@@ -75,9 +75,12 @@ final class SessionComposerModel {
   private(set) var agentAsset: String?
   private let service: SessionComposerService
   private var choice: ModelChoice
-  private var hydrated: Bool
+  private var hasInitialChoice: Bool
+  private var userEdited = false
   private var restored = ""
+  private var restoredPending: ModelChoice?
   private var snapshotChoice: ModelChoice?
+  private var latestTurnKey: String?
   private var capabilityKey: String?
   private(set) var capabilityTask: Task<Void, Never>?
   /// The last options read failed, or the runtime listed this conversation's computer before
@@ -123,7 +126,7 @@ final class SessionComposerModel {
 
   init(choice: ModelChoice?, service: SessionComposerService = .live) {
     self.choice = choice ?? ModelChoice()
-    hydrated = choice != nil
+    hasInitialChoice = choice != nil
     self.service = service
   }
 
@@ -135,36 +138,68 @@ final class SessionComposerModel {
     tierTimer?.invalidate()
   }
 
-  var active: ModelChoice { hydrated ? choice : snapshotChoice ?? choice }
+  var active: ModelChoice {
+    if userEdited { return choice }
+    if let restoredPending { return restoredPending }
+    if let snapshotChoice { return snapshotChoice }
+    return choice
+  }
   var steerable: Bool { capability?.steer == true }
 
-  func hydrate(pending: OutboxRecord?, ready: Bool, snapshot: ModelChoice?, role: String??, mcpServerIds: [String]? = nil) {
+  func hydrate(
+    pending: OutboxRecord?,
+    ready: Bool,
+    snapshot: ModelChoice?,
+    role: String??,
+    mcpServerIds: [String]? = nil,
+    turnKey: String? = nil
+  ) {
     snapshotChoice = snapshot
+    if turnKey != latestTurnKey {
+      if latestTurnKey != nil || (userEdited && turnKey != nil) {
+        userEdited = false
+        hasInitialChoice = false
+        pickedRole = nil
+        pickedMcpIds = nil
+      }
+      latestTurnKey = turnKey
+    }
     if role != durableRole {
       durableRole = role
-      pickedRole = nil
+      if !userEdited { pickedRole = nil }
     }
     if mcpServerIds != durableMcpIds {
       durableMcpIds = mcpServerIds
       pickedMcpIds = nil
     }
     guard ready else { return }
-    if let pending {
-      guard restored != pending.sendId else { return }
-      restored = pending.sendId
-      hydrated = true
-      choice = pending.send["choice"].flatMap(Self.choice) ?? ModelChoice()
-      switch pending.send["agentRoleId"] {
-      case .string(let id)?: pickedRole = .some(id)
-      case .null?: pickedRole = .some(nil)
-      default: break
+    if let pending, !["accepted", "queued"].contains(pending.phase) {
+      if restored != pending.sendId {
+        restored = pending.sendId
+        userEdited = false
+        hasInitialChoice = false
+        if let rawChoice = pending.send["choice"], rawChoice.object?.isEmpty == false {
+          restoredPending = Self.choice(rawChoice)
+        } else {
+          restoredPending = nil
+        }
+        switch pending.send["agentRoleId"] {
+        case .string(let id)?: pickedRole = .some(id)
+        case .null?: pickedRole = .some(nil)
+        default: break
+        }
+        if case .array(let items)? = pending.send["mcpServerIds"] {
+          pickedMcpIds = items.compactMap(\.string)
+        }
       }
-      if case .array(let items)? = pending.send["mcpServerIds"] {
-        pickedMcpIds = items.compactMap(\.string)
+    } else {
+      if let pending, restored != pending.sendId {
+        restored = pending.sendId
+        userEdited = false
+        hasInitialChoice = false
+        pickedMcpIds = nil
       }
-    } else if !hydrated, let snapshot {
-      hydrated = true
-      choice = snapshot
+      restoredPending = nil
     }
   }
 
@@ -371,7 +406,7 @@ final class SessionComposerModel {
     }
     guard let item = roleItems.first(where: { $0.role.id == id }), item.unavailable == nil else { return }
     choice = SessionRoles.choice(applying: item, to: active, capability: capability)
-    hydrated = true
+    userEdited = true
     pickedRole = .some(id)
     changed?()
   }
@@ -408,18 +443,20 @@ final class SessionComposerModel {
       id: "agent", glyph: Self.agentGlyph(agentKind.cliType, agentKind.agentType),
       title: displayAgentName ?? text("create.row.selectAgent"), placeholder: displayAgentName == nil))
     guard let capability else { return rows }
+    let selectedModelId = CreateLogic.selectedModelOptionId(capability, value)
+    let chosenEffort = CreateLogic.chosenEffort(capability, value)
     if !capability.models.isEmpty {
-      let current = capability.models.first { $0.id == value.modelId }
+      let current = capability.models.first { $0.id == selectedModelId }
       rows.append(CreatePicker(
         id: "model", glyph: .symbol("cpu"), title: CreateModelOptions.modelTitle(capability, value), placeholder: current == nil,
-        options: capability.models.map { CreateOption(id: $0.id, title: $0.name, selected: $0.id == value.modelId) },
+        options: capability.models.map { CreateOption(id: $0.id, title: $0.name, selected: $0.id == selectedModelId) },
         searchPlaceholder: text("create.context.searchModels")))
     }
-    let efforts = CreateLogic.effortsFor(capability, modelId: value.modelId)
+    let efforts = CreateLogic.effortsFor(capability, modelId: CreateLogic.chosenModelId(capability, value))
     if !efforts.isEmpty {
       rows.append(CreatePicker(
-        id: "effort", glyph: .symbol("brain"), title: CreateModelOptions.effortTitle(capability, value), placeholder: value.effort == nil,
-        options: efforts.map { CreateOption(id: $0, title: $0, selected: $0 == value.effort) }))
+        id: "effort", glyph: .symbol("brain"), title: CreateModelOptions.effortTitle(capability, value), placeholder: chosenEffort == nil,
+        options: efforts.map { CreateOption(id: $0, title: $0, selected: $0 == chosenEffort) }))
     }
     if let permission = CreateLogic.permissionMode(capability, value), !permission.options.isEmpty {
       let current = permission.options.first { $0.id == permission.value }
@@ -441,12 +478,12 @@ final class SessionComposerModel {
     switch row {
     case "role": selectRole(option == CreateSessionContext.roleNoneOption ? nil : option)
     case "model": change(["modelId": option, "effort": ""])
-    case "effort": change(["modelId": active.modelId ?? "", "effort": option])
+    case "effort": change(["modelId": CreateLogic.chosenModelId(capability, active) ?? "", "effort": option])
     case "permission": change(["permissionId": option])
     case "fast": change(["fast": option == CreateSessionContext.toggleOn])
     case "plan":
-      hydrated = true
       choice = CreateLogic.withPlanMode(capability, active, enabled: option == CreateSessionContext.toggleOn)
+      userEdited = true
       changed?()
     default: break
     }
@@ -496,15 +533,17 @@ final class SessionComposerModel {
   var optionsJSON: String {
     let value = active
     let permission = CreateLogic.permissionMode(capability, value)
+    let chosenModel = CreateLogic.chosenModelId(capability, value)
+    let chosenEffort = CreateLogic.chosenEffort(capability, value)
     var options: [String: Any] = [
       "permissionId": permission?.value ?? "",
       "permissions": (permission?.options ?? []).map { ["id": $0.id, "title": $0.name, "description": $0.description ?? ""] },
-      "modelId": value.modelId ?? "",
-      "effort": value.effort ?? "",
-      "displayModelId": CreateLogic.resolvedModelId(capability, modelId: value.modelId) ?? "",
+      "modelId": chosenModel ?? "",
+      "effort": chosenEffort ?? "",
+      "displayModelId": CreateLogic.resolvedModelId(capability, value) ?? "",
       "displayEffort": CreateLogic.resolvedEffort(capability, value) ?? "",
       "models": (capability?.models ?? []).map { ["id": $0.id, "title": $0.name] },
-      "efforts": CreateLogic.effortsFor(capability, modelId: value.modelId).map { ["id": $0, "title": $0] },
+      "efforts": CreateLogic.effortsFor(capability, modelId: chosenModel).map { ["id": $0, "title": $0] },
     ]
     options["fast"] = CreateLogic.fastMode(capability, value)?.enabled
     options["agentAsset"] = agentAsset
@@ -517,16 +556,23 @@ final class SessionComposerModel {
   }
 
   func change(_ body: [String: Any]) {
-    hydrated = true
     choice = CreateLogic.applyingComposerChange(capability, active, body: body)
+    userEdited = true
     changed?()
   }
 
   var sendChoice: [String: OutboxValue] {
+    guard userEdited || hasInitialChoice else { return [:] }
+    return explicitSendChoice
+  }
+
+  var explicitSendChoice: [String: OutboxValue] {
     let value = active
     var result: [String: OutboxValue] = [:]
     let explicit = capability != nil
-    for (key, field) in [("modelId", value.modelId), ("effort", value.effort)] {
+    let chosenModel = CreateLogic.chosenModelId(capability, value)
+    let chosenEffort = CreateLogic.chosenEffort(capability, value)
+    for (key, field) in [("modelId", chosenModel), ("effort", chosenEffort)] {
       if let field { result[key] = .string(field) } else if explicit { result[key] = .null }
     }
     if let mode = value.modeId { result["modeId"] = .string(mode) }

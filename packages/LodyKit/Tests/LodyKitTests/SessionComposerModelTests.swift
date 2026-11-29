@@ -563,6 +563,62 @@ final class SessionComposerModelTests: XCTestCase {
     XCTAssertEqual(composer.sendMcpServerIds, ["docs"])
   }
 
+  func testComposerFollowsLatestRemoteTurnsAndDropsUnsentOverrideWhenNewerTurnLands() async {
+    let options = Options()
+    let rich = CreationOptions(
+      sessionId: "s1",
+      agents: complete.agents,
+      capabilities: [Capability(
+        machineId: "m1", agentConfigId: "a1", cliType: "builtin", agentType: "codex",
+        models: [CapabilityChoice(id: "gpt", name: "GPT"), CapabilityChoice(id: "mini", name: "Mini")],
+        modes: [CapabilityChoice(id: "agent-auto-review", name: "Auto"), CapabilityChoice(id: "agent-full-access", name: "Full")],
+        reasoningEfforts: ["gpt": ["low", "high"], "mini": ["low"]],
+        reasoningEffortConfigId: "thinking",
+        configOptions: [ConfigOption(
+          id: "thinking", name: "Thinking", category: "thought_level", type: "select", currentValue: .string("low"),
+          options: [CapabilityChoice(id: "low", name: "Low"), CapabilityChoice(id: "high", name: "High")])])])
+    options.replies = [.success(rich)]
+    let composer = model(options)
+    await settle(composer) { composer.load(workspaceId: "w1", projectId: nil, session: session) }
+
+    // First remote turn uses custom `thinking` option key and `agent-auto-review`.
+    composer.hydrate(
+      pending: nil, ready: true,
+      snapshot: ModelChoice(modelId: "gpt", modeId: "agent-auto-review", configOptionValues: ["thinking": .string("high")]),
+      role: nil, turnKey: "turn:t1")
+    XCTAssertEqual(composer.active.modelId, "gpt")
+    XCTAssertEqual(CreateLogic.chosenEffort(composer.capability, composer.active), "high")
+    XCTAssertTrue(composer.sendChoice.isEmpty, "untouched composer delegates inheritance to sendTurn")
+
+    // Another client sends a second turn switching model and mode: iOS follows immediately.
+    composer.hydrate(
+      pending: nil, ready: true,
+      snapshot: ModelChoice(modelId: "mini", effort: "low", modeId: "agent-full-access"),
+      role: nil, turnKey: "turn:t2")
+    XCTAssertEqual(composer.active.modelId, "mini")
+    XCTAssertEqual(composer.active.modeId, "agent-full-access")
+
+    // Local unsent edit holds across streaming frames of the same turn, then yields to a newer turn.
+    composer.pick("model", "gpt")
+    composer.pick("effort", "high")
+    XCTAssertEqual(composer.active.modelId, "gpt")
+    XCTAssertEqual(composer.sendChoice["modelId"], .string("gpt"))
+    XCTAssertEqual(composer.sendChoice["effort"], .string("high"))
+    composer.hydrate(
+      pending: nil, ready: true,
+      snapshot: ModelChoice(modelId: "mini", effort: "low", modeId: "agent-full-access"),
+      role: nil, turnKey: "turn:t2")
+    XCTAssertEqual(composer.active.modelId, "gpt", "same-turn streaming frame preserves unsent edit")
+
+    composer.hydrate(
+      pending: nil, ready: true,
+      snapshot: ModelChoice(modelId: "mini", effort: "low", modeId: "agent-auto-review"),
+      role: nil, turnKey: "turn:t3")
+    XCTAssertEqual(composer.active.modelId, "mini", "a newly sent turn becomes the authority")
+    XCTAssertEqual(composer.active.modeId, "agent-auto-review")
+    XCTAssertTrue(composer.sendChoice.isEmpty)
+  }
+
   private static func descendantScrollViews(in root: UIView) -> [UIScrollView] {
     var result: [UIScrollView] = []
     if let scroll = root as? UIScrollView { result.append(scroll) }

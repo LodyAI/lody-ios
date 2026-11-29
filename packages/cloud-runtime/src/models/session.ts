@@ -117,7 +117,10 @@ export type Envelope = {
     modeId?: string;
     effort?: string;
     configOptionValues?: Record<string, string | boolean>;
+    agentRoleId?: string | null;
+    mcpServerIds?: string[];
   };
+  composerTurnKey?: string;
   entries: EntrySummary[];
 };
 

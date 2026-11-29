@@ -15,6 +15,7 @@ import {
   readTurnMetadata,
   type TurnMetadata,
 } from '../protocol/turnMetadata.ts';
+import { resolveSessionComposerState } from '../protocol/session-composer.ts';
 import { executionProjection, type SteerReceipt } from './execution';
 import type { LoroDoc, LoroList, LoroMap } from 'loro-crdt/base64';
 import {
@@ -182,6 +183,7 @@ export type Envelope = {
     /** The conversation's persisted MCP server selection (including [] when none). */
     mcpServerIds?: string[];
   };
+  composerTurnKey?: string;
   entries: EntrySummary[];
 };
 
@@ -702,6 +704,7 @@ export function projectSession(
    * billing, execution and the composer; only the transcript is windowed.
    */
   historyStart = 0,
+  pendingInputs?: readonly Record<string, unknown>[],
 ): Envelope {
   const history = historyOverride
     ? undefined
@@ -727,24 +730,6 @@ export function projectSession(
       ...entry,
       inputConfig: configFor(entry.id, entry.inputConfig),
     }),
-  );
-  const input =
-    raw.findLast((entry) => entry?.role === 'user')?.inputConfig ??
-    historyMetadata?.findLast((entry) => entry.role === 'user')?.inputConfig;
-  const options =
-    input?.configOptionValues && typeof input.configOptionValues === 'object'
-      ? input.configOptionValues
-      : {};
-  // Restore agent-specific permission selectors as well as Fast. Effort has
-  // its own composer field, so a model change can clear it independently.
-  const composerValues = Object.fromEntries(
-    Object.entries(
-      readTurnMetadata({ inputConfig: input }).inputConfig
-        ?.configOptionValues ?? {},
-    ).filter(([id]) => id !== 'effort' && id !== 'reasoning_effort'),
-  );
-  const effort = [options.reasoning_effort, options.effort].find(
-    (value) => typeof value === 'string',
   );
   const start = Math.min(Math.max(0, historyStart), raw.length);
   const summarized = raw
@@ -789,6 +774,13 @@ export function projectSession(
     ...item,
     acpSessionConfig: configFor(item.userTurnId, item.acpSessionConfig),
   }));
+  const composerState = resolveSessionComposerState({
+    history: raw,
+    historyMetadata,
+    messageQueue: queued,
+    pendingInputs,
+    acpRuntimeConfig: doc.getMap('acpRuntimeConfig').toJSON(),
+  });
   const execution = executionProjection(
     [
       ...raw,
@@ -809,50 +801,6 @@ export function projectSession(
   );
   revision += 1;
   const session = doc.getMap('session').toJSON();
-  const hasUserTurn =
-    raw.some((entry) => entry?.role === 'user') ||
-    (historyMetadata?.some((entry) => entry.role === 'user') ?? false);
-  const rawMcp =
-    queued.findLast((item) =>
-      Array.isArray(item.acpSessionConfig?.mcpServerIds),
-    )?.acpSessionConfig.mcpServerIds ??
-    raw.findLast(
-      (entry) =>
-        entry?.role === 'user' &&
-        Array.isArray(entry.inputConfig?.mcpServerIds),
-    )?.inputConfig.mcpServerIds ??
-    historyMetadata?.findLast(
-      (entry) =>
-        entry.role === 'user' &&
-        Array.isArray(
-          (entry.inputConfig as Record<string, unknown> | undefined)
-            ?.mcpServerIds,
-        ),
-    )?.inputConfig;
-  let rawMcpList: unknown[] | undefined;
-  if (Array.isArray(rawMcp)) {
-    rawMcpList = rawMcp;
-  } else if (
-    rawMcp &&
-    typeof rawMcp === 'object' &&
-    Array.isArray((rawMcp as Record<string, unknown>).mcpServerIds)
-  ) {
-    rawMcpList = (rawMcp as Record<string, unknown>).mcpServerIds as unknown[];
-  }
-  let composerMcpIds: string[] | undefined;
-  if (rawMcpList !== undefined) {
-    composerMcpIds = [
-      ...new Set(
-        rawMcpList
-          .filter((id): id is string => typeof id === 'string')
-          .map((id) => id.trim())
-          .filter((id) => id.length > 0),
-      ),
-    ];
-  } else if (hasUserTurn || queued.length > 0) {
-    composerMcpIds = [];
-  }
-  const hasComposer = Boolean(input) || composerMcpIds !== undefined;
   return {
     v: 1,
     status,
@@ -865,28 +813,9 @@ export function projectSession(
         ? session.awaitingUserSince
         : undefined,
     preview: previewSummary(doc),
-    ...(hasComposer
-      ? {
-          composer: {
-            ...(typeof input?.modelId === 'string'
-              ? { modelId: input.modelId }
-              : {}),
-            ...(typeof input?.modeId === 'string'
-              ? { modeId: input.modeId }
-              : {}),
-            ...(typeof effort === 'string' ? { effort } : {}),
-            ...(Object.keys(composerValues).length
-              ? { configOptionValues: composerValues }
-              : {}),
-            ...(typeof input?.agentRoleId === 'string' ||
-            input?.agentRoleId === null
-              ? { agentRoleId: input.agentRoleId }
-              : {}),
-            ...(composerMcpIds !== undefined
-              ? { mcpServerIds: composerMcpIds }
-              : {}),
-          },
-        }
+    ...(composerState.composer ? { composer: composerState.composer } : {}),
+    ...(composerState.composerTurnKey
+      ? { composerTurnKey: composerState.composerTurnKey }
       : {}),
     entries: [
       ...ordered.map((entry) => ({ ...entry, ...execution.get(entry.id) })),

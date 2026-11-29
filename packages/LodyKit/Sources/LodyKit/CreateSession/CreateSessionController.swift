@@ -357,12 +357,14 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     let page = form.current
     let capability = page.capability
     let fast = CreateLogic.fastMode(capability, page.choice)
+    let chosenModel = CreateLogic.chosenModelId(capability, page.choice)
+    let chosenEffort = CreateLogic.chosenEffort(capability, page.choice)
     var options: [String: Any] = [
-      "modelId": page.choice.modelId ?? "", "effort": page.choice.effort ?? "",
-      "displayModelId": CreateLogic.resolvedModelId(capability, modelId: page.choice.modelId) ?? "",
+      "modelId": chosenModel ?? "", "effort": chosenEffort ?? "",
+      "displayModelId": CreateLogic.resolvedModelId(capability, page.choice) ?? "",
       "displayEffort": CreateLogic.resolvedEffort(capability, page.choice) ?? "",
       "models": (capability?.models ?? []).map { ["id": $0.id, "title": $0.name] },
-      "efforts": CreateLogic.effortsFor(capability, modelId: page.choice.modelId).map { ["id": $0, "title": $0] },
+      "efforts": CreateLogic.effortsFor(capability, modelId: chosenModel).map { ["id": $0, "title": $0] },
     ]
     if let permission = CreateLogic.permissionMode(capability, page.choice) {
       options["permissionId"] = permission.value ?? ""

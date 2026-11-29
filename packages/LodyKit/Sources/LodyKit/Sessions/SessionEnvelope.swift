@@ -17,6 +17,7 @@ struct SessionEnvelope: Sendable {
   var historyHasMore = false
   var historyLoading = false
   var composerJSON: String?
+  var composerTurnKey: String?
   var usageJSON: String?
   var preview: SessionBrowserPreview?
   var transcript = SessionTranscriptFacts()
@@ -41,6 +42,7 @@ struct SessionEnvelope: Sendable {
     if let composer = object["composer"] as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: composer) {
       envelope.composerJSON = String(decoding: data, as: UTF8.self)
     }
+    envelope.composerTurnKey = (object["composerTurnKey"] as? String).flatMap { $0.isEmpty ? nil : $0 }
     guard let entries = object["entries"] as? [[String: Any]] else { return envelope }
     envelope.transcript = SessionTranscriptFacts(entries: entries)
     let ids = Set(entries.compactMap { $0["id"] as? String })

@@ -279,7 +279,7 @@ extension SessionController {
       creationFields["agentRoleId"] = role.id
       creationFields["agentRoleRevision"] = role.revision
     }
-    send["choice"] = .object(composerModel.sendChoice)
+    send["choice"] = .object(composerModel.explicitSendChoice)
     send["agentRoleId"] = composerModel.sendRole
     if let mcpServerIds = composerModel.sendMcpServerIds {
       send["mcpServerIds"] = .array(mcpServerIds.map(OutboxValue.string))
@@ -302,7 +302,8 @@ extension SessionController {
       pending: sender?.record, ready: sender?.ready == true,
       snapshot: feed.composerJSON.flatMap { CreateJSON.decode(ModelChoice.self, $0) },
       role: Self.composerRole(feed.composerJSON),
-      mcpServerIds: Self.composerMcpIds(feed.composerJSON)
+      mcpServerIds: Self.composerMcpIds(feed.composerJSON),
+      turnKey: feed.composerTurnKey
     )
     let project = state.catalog.projects.first { $0.id == session.projectId }
     // A multi-repository project's session reads workspace-wide options, as a plain chat.

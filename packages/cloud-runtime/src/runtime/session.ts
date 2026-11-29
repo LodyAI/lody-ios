@@ -16,6 +16,7 @@ import {
   projectPendingInputs,
   projectSession,
 } from './project';
+import { resolveSessionComposerState } from '../protocol/session-composer.ts';
 import type { SteerReceipt } from './execution';
 import { machineRpc, type RpcReply } from './machine-rpc';
 import type { HistoryProofBroker, RoostWindow } from './roost-history';
@@ -1240,9 +1241,22 @@ export function setSessionUsageReader(read: typeof readUsage) {
 /** Catalog updates (quota and context occupancy) reuse retained session owners; no new stream or timer. */
 export function refreshSessionUsage() {
   for (const state of sessions.values()) {
-    const history = state.doc.getList('history').toJSON() as any[];
-    const modelId = history.findLast((e) => e?.role === 'user')?.inputConfig
-      ?.modelId;
+    const pending =
+      state.target?.backend === 'roost'
+        ? (acceptedInputs?.getSnapshot() ?? [])
+            .filter((send) => send.sessionId === state.id)
+            .map((send) => send.entry as Record<string, unknown>)
+        : undefined;
+    const modelId = resolveSessionComposerState({
+      history:
+        state.target?.backend === 'roost'
+          ? state.roostWindow?.turns
+          : (state.doc.getList('history').toJSON() as any[]),
+      historyMetadata: state.roostMetadata,
+      messageQueue: state.doc.getMovableList('mq').toJSON() as any[],
+      pendingInputs: pending,
+      acpRuntimeConfig: state.doc.getMap('acpRuntimeConfig').toJSON(),
+    }).composer?.modelId;
     const usage = JSON.stringify(readUsage(state.id, modelId));
     if (usage !== state.lastUsage) flush(state);
   }
@@ -1255,6 +1269,12 @@ function flush(state: SessionState) {
   const loro = state.target?.backend !== 'roost';
   const history = state.doc.getList('history');
   let start = loro ? loroWindowStart(state, history) : 0;
+  const roostPendingEntries =
+    state.target?.backend === 'roost'
+      ? (acceptedInputs?.getSnapshot() ?? [])
+          .filter((send) => send.sessionId === state.id)
+          .map((send) => send.entry as Record<string, unknown>)
+      : undefined;
   const project = () =>
     projectSession(
       state.doc,
@@ -1267,6 +1287,7 @@ function flush(state: SessionState) {
       state.roostWindow?.turns,
       state.roostMetadata,
       start,
+      roostPendingEntries,
     );
   state.historyClipped = false;
   let snapshot = project();
@@ -2262,32 +2283,45 @@ export async function sendTurn(
       // Web order: the rewritten main text, then each quote block and its comment.
       ({ text, spans } = appendMessageQuotes(text, spans ?? [], quotes));
     }
-    const previous =
-      (snapshot(state).history as any[] | undefined)?.findLast(
-        (entry) => entry.role === 'user',
-      )?.inputConfig ??
-      state.roostMetadata?.findLast((entry) => entry.role === 'user')
-        ?.inputConfig ??
-      {};
-    const configOptionValues = {
-      ...(previous.configOptionValues &&
-      typeof previous.configOptionValues === 'object' &&
-      !Array.isArray(previous.configOptionValues)
-        ? previous.configOptionValues
-        : {}),
+    const rawSnapshot = snapshot(state);
+    const pendingQueue = (rawSnapshot.mq ?? []) as any[];
+    const roostPendingEntries =
+      state.target?.backend === 'roost'
+        ? (acceptedInputs?.getSnapshot() ?? [])
+            .filter((send) => send.sessionId === state.id)
+            .map((send) => send.entry as Record<string, unknown>)
+        : undefined;
+    const composerBaseline = resolveSessionComposerState({
+      history: rawSnapshot.history as any[] | undefined,
+      historyMetadata: state.roostMetadata,
+      pendingInputs: roostPendingEntries,
+      acpRuntimeConfig: state.doc.getMap('acpRuntimeConfig').toJSON(),
+      suppressRuntimeConfig: pendingQueue.length > 0,
+    }).sendBaseline;
+    const previous = composerBaseline.turnPrevious;
+    const configOptionValues: Record<string, unknown> = {
+      ...composerBaseline.configOptionValues,
       ...args.configOptionValues,
     };
     if (args.reasoningEffort !== undefined) {
       const id = args.reasoningEffortConfigId || 'reasoning_effort';
-      if (args.reasoningEffort === null) delete configOptionValues[id];
-      else configOptionValues[id] = args.reasoningEffort;
+      if (args.reasoningEffort === null) {
+        delete configOptionValues[id];
+        delete configOptionValues.reasoning_effort;
+        delete configOptionValues.effort;
+      } else {
+        if (id !== 'reasoning_effort')
+          delete configOptionValues.reasoning_effort;
+        if (id !== 'effort') delete configOptionValues.effort;
+        configOptionValues[id] = args.reasoningEffort;
+      }
     }
     // A Role runs a turn only while every value it pins is what will run (web). Any turn
     // may pick one, but its prompt prefix only ever starts the conversation.
     let role: TurnRole | undefined;
     const started = (
       state.roostMetadata ??
-      (snapshot(state).history as any[] | undefined) ??
+      (rawSnapshot.history as any[] | undefined) ??
       []
     ).some((entry) => entry.role === 'user');
     if (args.agentRoleId !== undefined && args.agentRoleId !== null) {
@@ -2313,13 +2347,14 @@ export async function sendTurn(
         throw new Error('session_not_ready');
       const applied = roleRunConfigApplied(role.runConfig, {
         modelId:
-          args.modelId === null ? null : (args.modelId ?? previous.modelId),
-        modeId: args.modeId ?? previous.modeId,
+          args.modelId === null
+            ? null
+            : (args.modelId ?? composerBaseline.modelId),
+        modeId: args.modeId ?? composerBaseline.modeId,
         configOptionValues,
       });
       if (!applied) throw new Error('role_changed');
     }
-    const pendingQueue = (state.doc.toJSON().mq ?? []) as any[];
     let persistedMcp: unknown;
     if (Array.isArray(args.mcpServerIds)) {
       persistedMcp = args.mcpServerIds;
@@ -2353,17 +2388,22 @@ export async function sendTurn(
         ...attachments,
       ],
       // An explicit pick wins; otherwise the turn inherits what the session
-      // already used, and an unset value leaves the machine on its default.
-      modeId: args.modeId ?? previous.modeId,
+      // already used (including ACP runtime updates and queued turns), and an
+      // unset value leaves the machine on its default.
+      modeId: args.modeId ?? composerBaseline.modeId,
       modelId:
-        args.modelId === null ? undefined : (args.modelId ?? previous.modelId),
+        args.modelId === null
+          ? undefined
+          : (args.modelId ?? composerBaseline.modelId),
       configOptionValues: Object.keys(configOptionValues).length
         ? configOptionValues
         : undefined,
       mcpServerIds,
       taskToolsEnabled: previous.taskToolsEnabled ?? false,
-      agentRoleId: role ? role.id : previous.agentRoleId,
-      agentRoleRevision: role ? role.revision : previous.agentRoleRevision,
+      agentRoleId: role ? role.id : composerBaseline.agentRoleId,
+      agentRoleRevision: role
+        ? role.revision
+        : composerBaseline.agentRoleRevision,
       ...(role?.runConfig.memory ? { memory: role.runConfig.memory } : {}),
       ...(role
         ? {
@@ -2381,8 +2421,16 @@ export async function sendTurn(
       // An explicit None: the conversation no longer runs as its Role.
       inputConfig.agentRoleId = null;
       inputConfig.agentRoleRevision = undefined;
-    } else if (!role && previous.agentRoleId) {
+    } else if (!role && composerBaseline.agentRoleId) {
       const previousOptions = previous.configOptionValues ?? {};
+      const isIndependentPlan = (key: string) =>
+        key === 'plan_mode' || key === 'collaboration_mode';
+      const nonPlanCurrent = Object.entries(configOptionValues).filter(
+        ([key]) => !isIndependentPlan(key),
+      );
+      const nonPlanPrevious = Object.entries(previousOptions).filter(
+        ([key]) => !isIndependentPlan(key),
+      );
       const changed =
         ['cliType', 'agentType', 'modelId', 'modeId'].some(
           (key) =>
@@ -2390,11 +2438,8 @@ export async function sendTurn(
         ) ||
         JSON.stringify(inputConfig.mcpServerIds) !==
           JSON.stringify(previous.mcpServerIds ?? []) ||
-        Object.keys(configOptionValues).length !==
-          Object.keys(previousOptions).length ||
-        Object.entries(configOptionValues).some(
-          ([key, value]) => previousOptions[key] !== value,
-        );
+        nonPlanCurrent.length !== nonPlanPrevious.length ||
+        nonPlanCurrent.some(([key, value]) => previousOptions[key] !== value);
       if (changed) {
         // A changed run configuration no longer represents the frozen Role.
         inputConfig.agentRoleId = null;

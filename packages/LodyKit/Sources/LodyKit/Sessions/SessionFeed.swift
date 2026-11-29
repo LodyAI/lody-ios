@@ -29,6 +29,7 @@ struct SessionFeedState: Equatable, Sendable {
   var historyHasMore = false
   var historyLoading = false
   var composerJSON: String?
+  var composerTurnKey: String?
   var usageJSON: String?
   var preview: SessionBrowserPreview?
   var transcript = SessionTranscriptFacts()
@@ -198,6 +199,7 @@ final class SessionFeed {
         status: envelope.status, revision: revision, sendReady: sendReady, controlReady: controlReady, entriesJSON: envelope.entriesJSON,
         billableTurnCount: envelope.billableTurnCount, historyHasMore: envelope.historyHasMore,
         historyLoading: envelope.historyLoading, composerJSON: envelope.composerJSON,
+        composerTurnKey: envelope.composerTurnKey,
         usageJSON: envelope.usageJSON, preview: envelope.preview, transcript: envelope.transcript
       )
       state.isLiveUpdate = isLiveUpdate
