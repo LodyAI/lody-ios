@@ -18,9 +18,51 @@ final class InboxController: UIViewController {
   private var shownLayout: StatusViewLayout?
   /// Re-renders Later countdowns each minute while any are listed.
   private var countdownTimer: Timer?
-  private var search: (key: String, catalog: SessionCatalog, hits: InboxSearchHits)?
-  private var requested: (key: String, catalog: SessionCatalog)?
+  private struct SearchKey: Equatable {
+    var userId: String
+    var workspaceId: String
+    var archived: Bool
+    var term: String
+  }
+
+  private struct SearchInput: Equatable {
+    struct Project: Equatable {
+      var id: String
+      var name: String
+      var rootPath: String
+    }
+
+    struct Session: Equatable {
+      var id: String
+      var title: String
+      var projectId: String
+      var branchName: String?
+      var archived: Bool
+      var lastMessageAt: Double?
+    }
+
+    var projects: [Project]
+    var sessions: [Session]
+
+    init(_ catalog: SessionCatalog) {
+      projects = catalog.projects.map { Project(id: $0.id, name: $0.name, rootPath: $0.rootPath) }
+      sessions = catalog.sessions.map {
+        let messageAt = $0.lastMessageAt.flatMap { $0.isFinite ? $0 : nil }
+        return Session(
+          id: $0.id, title: $0.title, projectId: $0.projectId, branchName: $0.branchName,
+          archived: $0.archived, lastMessageAt: messageAt
+        )
+      }
+    }
+  }
+
+  typealias SearchRunner = @Sendable (_ userId: String, _ workspaceId: String, _ query: String) async throws -> InboxSearchHits
+
+  private var search: (key: SearchKey, input: SearchInput, hits: InboxSearchHits)?
+  private var requested: (key: SearchKey, input: SearchInput)?
   private var searchTask: Task<Void, Never>?
+  private let searchDebounce: Duration
+  private let runSearch: SearchRunner
   private var views: [String: Double] = [:]
   private var viewsKey = ""
   private var viewsLoad = 0
@@ -33,8 +75,14 @@ final class InboxController: UIViewController {
   private var onboardingSettledKey: String?
   private var leaving = false
 
-  init(source: SessionSource = .live) {
+  init(
+    source: SessionSource = .live,
+    searchDebounce: Duration = .milliseconds(120),
+    runSearch: @escaping SearchRunner = InboxController.localSearch
+  ) {
     self.source = source
+    self.searchDebounce = searchDebounce
+    self.runSearch = runSearch
     super.init(nibName: nil, bundle: nil)
   }
 
@@ -154,13 +202,10 @@ final class InboxController: UIViewController {
     if let me = AuthSession.shared.snapshot.account?.user, me.id == state.userId {
       identities[me.id] = identities[me.id] ?? WorkspaceMember(id: me.id, name: me.name, image: me.image)
     }
-    let owners: [String: WorkspaceMember] = HomeScope.stored == .team ? Dictionary(state.catalog.sessions.map { session in
-      (session.id, identities[session.userId ?? ""] ?? WorkspaceMember(id: session.userId ?? "", name: "", image: nil))
-    }, uniquingKeysWith: { _, new in new }) : [:]
-    list.setOwners(owners)
     loadViews(state)
     list.setProjectIndexEnabled(!state.userId.isEmpty && !HomeArchive.shown && term.isEmpty && HomeGrouping.stored == .project)
     guard !state.userId.isEmpty else {
+      list.setOwners([:])
       list.setSections([])
       return
     }
@@ -169,15 +214,22 @@ final class InboxController: UIViewController {
     var catalog = state.catalog.viewed(views)
     // The Archived switch narrows every view, search included, to archived chats.
     if archived { catalog.sessions = catalog.sessions.filter(\.archived) }
+    let owners: [String: WorkspaceMember] = HomeScope.stored == .team ? Dictionary(catalog.sessions.map { session in
+      (session.id, identities[session.userId ?? ""] ?? WorkspaceMember(id: session.userId ?? "", name: "", image: nil))
+    }, uniquingKeysWith: { _, new in new }) : [:]
+    list.setOwners(owners)
     list.setPinsGroupLabels(term.isEmpty)
     let layout = statusLayout(state)
     shownLayout = term.isEmpty && !archived ? layout : nil
     list.setStatusHooks(shownLayout == nil ? nil : statusHooks)
     scheduleCountdown(shownLayout)
     guard term.isEmpty else {
-      renderSearch(term, state: state, catalog: catalog)
+      renderSearch(term, state: state, catalog: catalog, archived: archived)
       return
     }
+    searchTask?.cancel()
+    searchTask = nil
+    requested = nil
     if archived {
       setSections(InboxSections.archived(catalog, owner: HomeScope.stored == .mine ? state.userId : nil), for: state)
       return
@@ -311,45 +363,63 @@ final class InboxController: UIViewController {
       if self.chrome.destination == .schedules { HomeController.current?.newSchedule() } else { self.newSession() }
     }
     chrome.selectDestination = { HomeController.current?.selectTab($0) }
-    chrome.searchChanged = { [weak self] text in
-      guard let self, text != self.query else { return }
-      self.query = text
-      self.render()
-    }
+    chrome.searchChanged = { [weak self] text in self?.setQuery(text) }
   }
 
-  private func renderSearch(_ term: String, state: SessionListState, catalog: SessionCatalog) {
-    let key = [state.userId, state.workspaceId, term].joined(separator: "\0")
-    if requested?.key != key || requested?.catalog != catalog { requestSearch(term, key: key, state: state, catalog: catalog) }
-    let current = search.flatMap { $0.key == key && $0.catalog == catalog ? $0 : nil }
+  func setQuery(_ text: String) {
+    guard text != query else { return }
+    query = text
+    render()
+  }
+
+  private func renderSearch(_ term: String, state: SessionListState, catalog: SessionCatalog, archived: Bool) {
+    let key = SearchKey(userId: state.userId, workspaceId: state.workspaceId, archived: archived, term: term)
+    let input = SearchInput(catalog)
+    if requested?.key != key || requested?.input != input {
+      requestSearch(term, key: key, input: input, state: state, catalog: catalog)
+    }
+    // Keep the last completed hits for this query visible while a background refresh runs so live
+    // catalog ticks never wipe results to the loading placeholder.
+    let current = search.flatMap { $0.key == key ? $0 : nil }
     list.setPlaceholder(String(localized: String.LocalizationValue(current == nil ? "search.placeholder.loading" : "search.placeholder.noMatch"), bundle: .lody))
     setSections(InboxSections.search(catalog, hits: current?.hits ?? InboxSearchHits(), query: term), for: state)
   }
 
-  private func requestSearch(_ term: String, key: String, state: SessionListState, catalog: SessionCatalog) {
-    requested = (key, catalog)
+  private func requestSearch(_ term: String, key: SearchKey, input: SearchInput, state: SessionListState, catalog: SessionCatalog) {
+    requested = (key, input)
     searchTask?.cancel()
     guard !state.workspaceId.isEmpty else { return }
     let (user, workspace) = (state.userId, state.workspaceId)
+    let debounce = searchDebounce
+    let runner = runSearch
     searchTask = Task { [weak self] in
-      try? await Task.sleep(for: .milliseconds(120))
+      if debounce > .zero { try? await Task.sleep(for: debounce) }
       guard !Task.isCancelled else { return }
-      let result: Result<InboxSearchHits, Error> = await withCheckedContinuation { done in
-        LocalStore.queue.async {
-          done.resume(returning: Result {
-            Self.hits(try LocalStore.shared.searchInbox(userID: user, workspaceID: workspace, query: term))
-          })
-        }
-      }
-      guard let self, !Task.isCancelled, self.requested?.key == key else { return }
+      let result: Result<InboxSearchHits, Error>
+      do { result = .success(try await runner(user, workspace, term)) }
+      catch { result = .failure(error) }
+      guard let self, !Task.isCancelled, self.requested?.key == key, self.requested?.input == input else { return }
+      let previous = self.search
+      let hits: InboxSearchHits
       switch result {
-      case .success(let hits):
-        self.search = (key, catalog, hits)
+      case .success(let value):
+        hits = value
       case .failure:
         LodyToastOverlay.shared.show(message: String(localized: "search.toast.failed", bundle: .lody), kind: .error)
-        self.search = (key, catalog, InboxSections.match(catalog, keyword: term))
+        hits = InboxSections.match(catalog, keyword: term)
       }
-      self.render()
+      self.search = (key, input, hits)
+      if previous?.key != key || previous?.hits != hits { self.render() }
+    }
+  }
+
+  private nonisolated static func localSearch(userId: String, workspaceId: String, query: String) async throws -> InboxSearchHits {
+    try await withCheckedThrowingContinuation { done in
+      LocalStore.queue.async {
+        done.resume(with: Result {
+          Self.hits(try LocalStore.shared.searchInbox(userID: userId, workspaceID: workspaceId, query: query))
+        })
+      }
     }
   }
 
@@ -357,7 +427,7 @@ final class InboxController: UIViewController {
     let sessions = (raw["sessions"] as? [[String: Any]] ?? []).compactMap { item -> (id: String, snippet: String?)? in
       guard let id = item["id"] as? String else { return nil }
       return (id, item["snippet"] as? String)
-    }
+    }.sorted { $0.id < $1.id }
     return InboxSearchHits(projectIds: raw["projectIds"] as? [String] ?? [], sessions: sessions)
   }
 

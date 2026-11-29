@@ -283,11 +283,6 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   }
 
   private func apply(_ sections: [LodyListSection]) {
-    projectIndex.cancel()
-    projectIndex.update([])
-    applyingSections = true
-    sectionGeneration += 1
-    let generation = sectionGeneration
     lastSections = sections
     hasRows = sections.contains { !$0.rows.isEmpty }
     var snapshot = NSDiffableDataSourceSnapshot<String, Item>()
@@ -350,17 +345,31 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       guard let old = entries[key], let new = next[key] else { return false }
       return old.row.actions != new.row.actions || old.row.leadingActions != new.row.leadingActions
     }
-    entries = next
-    moveDirections = nextMoveDirections
     // Header content is not part of the item snapshot; reload labels whose count or menu changed.
     let headersChanged = Set(nextTitles.keys).filter { nextCounts[$0] != titleCounts[$0] || nextMenus[$0] != titleMenus[$0] }
+    let currentSnapshot = dataSource.snapshot()
+    let unchanged = snapshot.sectionIdentifiers == currentSnapshot.sectionIdentifiers
+      && snapshot.sectionIdentifiers.allSatisfy { snapshot.itemIdentifiers(inSection: $0) == currentSnapshot.itemIdentifiers(inSection: $0) }
+      && changed.isEmpty && actionsChanged.isEmpty && headersChanged.isEmpty
+      && titles == nextTitles && titleRepositories == nextRepositories && moveDirections == nextMoveDirections
+    entries = next
+    moveDirections = nextMoveDirections
     titles = nextTitles
     titleRepositories = nextRepositories
     titleCounts = nextCounts
     titleMenus = nextMenus
+    if unchanged {
+      updatePlaceholder()
+      return
+    }
+    projectIndex.cancel()
+    projectIndex.update([])
+    applyingSections = true
+    sectionGeneration += 1
+    let generation = sectionGeneration
     snapshot.reloadItems(Array(actionsChanged))
     snapshot.reconfigureItems(Array(changed.subtracting(actionsChanged)))
-    let current = Set(dataSource.snapshot().sectionIdentifiers)
+    let current = Set(currentSnapshot.sectionIdentifiers)
     let reloadedHeaders = snapshot.sectionIdentifiers.filter { current.contains($0) && headersChanged.contains($0) }
     if !reloadedHeaders.isEmpty { snapshot.reloadSections(reloadedHeaders) }
     dataSource.apply(snapshot, animatingDifferences: window != nil && !UIAccessibility.isReduceMotionEnabled) { [weak self] in

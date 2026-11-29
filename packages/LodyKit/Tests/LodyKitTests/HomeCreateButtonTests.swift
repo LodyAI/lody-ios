@@ -286,6 +286,127 @@ final class HomeCreateButtonTests: XCTestCase {
     XCTAssertEqual(latestToastMessage(), String(localized: "workspace.e2ee.unsupported", bundle: .lody))
   }
 
+  func testStatusViewRowNaNActivityAtEqualityIsReflexive() {
+    let nanRow = StatusViewRow(id: "s1", tier: .focus, activityAt: .nan, canManage: true)
+    XCTAssertEqual(nanRow, nanRow)
+    let finiteRow = StatusViewRow(id: "s1", tier: .focus, activityAt: 1_700_000_000_000, canManage: true)
+    XCTAssertNotEqual(nanRow, finiteRow)
+
+    let layout = StatusViewLayout(focus: [nanRow])
+    let catalog = SessionCatalog(statusView: StatusViewLayouts(mine: layout, team: layout, nowMs: 1_700_000_000_000))
+    XCTAssertEqual(catalog, catalog)
+  }
+
+  func testArchivedSearchIgnoresNonArchivedAndStatusViewUpdatesWithoutBlanking() async throws {
+    let suffix = UUID().uuidString
+    let workspaceId = "verify-archived-search-\(suffix)"
+    try WorkspaceModePins.shared.observe(workspaceId, mode: .plaintext)
+    let workspace = AuthWorkspace(id: workspaceId, name: "Plain", slug: nil, image: nil, contentMode: .plaintext)
+    let changed = Notification.Name("HomeArchivedSearchTests.\(suffix)")
+
+    let archivedOne = SessionItem(
+      id: "arch-1", title: "Alpha archive one", status: "completed", archived: true,
+      userId: "user-1", projectId: "proj-1", lastMessageAt: 1_700_000_000_000
+    )
+    let archivedTwo = SessionItem(
+      id: "arch-2", title: "Alpha archive two", status: "completed", archived: true,
+      userId: "user-1", projectId: "proj-1", lastMessageAt: 1_700_000_050_000
+    )
+    let activeOne = SessionItem(
+      id: "active-1", title: "Live work", status: "running", archived: false,
+      userId: "user-1", projectId: "proj-1", lastMessageAt: 1_700_000_100_000
+    )
+    let nanRow = StatusViewRow(id: activeOne.id, tier: .focus, activityAt: .nan, canManage: true)
+    let baseLayout = StatusViewLayout(focus: [nanRow])
+
+    var state = SessionListState(
+      userId: "user-1",
+      accountEmail: "tester@example.test",
+      workspaceId: workspaceId,
+      workspaces: [workspace],
+      catalog: SessionCatalog(
+        projects: [SessionProject(id: "proj-1", name: "Lody", rootPath: "/tmp/lody")],
+        sessions: [archivedOne, activeOne],
+        machineIds: ["m1"],
+        statusView: StatusViewLayouts(mine: baseLayout, team: baseLayout, nowMs: 1_700_000_100_000)
+      )
+    )
+    let source = SessionSource(changes: [changed], read: { state }, write: { _, _, _ in })
+
+    let box = SearchCallBox()
+    let inbox = InboxController(source: source, searchDebounce: .zero) { _, _, _ in
+      await box.next()
+    }
+    let window = makeWindow(size: CGSize(width: 393, height: 852))
+    let nav = UINavigationController(rootViewController: inbox)
+    window.rootViewController = nav
+    window.layoutIfNeeded()
+
+    let previousArchive = HomeArchive.shown
+    HomeArchive.set(true)
+    defer { HomeArchive.set(previousArchive) }
+
+    inbox.setQuery("Alpha")
+    await box.waitForStart(call: 1)
+    let loadingText = String(localized: "search.placeholder.loading", bundle: .lody)
+    let placeholderLabel = Self.descendants(inbox.list).compactMap { $0 as? UILabel }.first { $0.text == loadingText }
+    XCTAssertNotNil(placeholderLabel, "Initial search before first result should show loading placeholder")
+    XCTAssertEqual(placeholderLabel?.isHidden, false)
+
+    await box.complete(call: 1, hits: InboxSearchHits(sessions: [(archivedOne.id, nil)]))
+    await Task.yield()
+    await Task.yield()
+    window.layoutIfNeeded()
+
+    let collection = try XCTUnwrap(inbox.list.scrollView as? UICollectionView)
+    XCTAssertEqual(collection.numberOfSections, 1)
+    XCTAssertEqual(collection.numberOfItems(inSection: 0), 1)
+    XCTAssertEqual(placeholderLabel?.isHidden, true)
+    let callsAfterFirst = await box.startedCount()
+    XCTAssertEqual(callsAfterFirst, 1)
+
+    // Live updates to active (non-archived) sessions and statusView.nowMs must not re-run archived search or wipe rows.
+    for tick in 1...4 {
+      var updatedActive = activeOne
+      updatedActive.lastMessageAt = 1_700_000_100_000 + Double(tick) * 1_000
+      updatedActive.title = "Live work \(tick)"
+      let extraActive = SessionItem(
+        id: "active-extra-\(tick)", title: "Alpha live \(tick)", status: "running", archived: false,
+        userId: "user-1", projectId: "proj-1", lastMessageAt: 1_700_000_200_000 + Double(tick) * 1_000
+      )
+      let nextLayout = StatusViewLayout(focus: [
+        nanRow,
+        StatusViewRow(id: extraActive.id, tier: .focus, activityAt: extraActive.lastMessageAt ?? .nan, canManage: true),
+      ])
+      state.catalog.sessions = [archivedOne, updatedActive, extraActive]
+      state.catalog.statusView = StatusViewLayouts(
+        mine: nextLayout, team: nextLayout, nowMs: 1_700_000_200_000 + Double(tick) * 1_000
+      )
+      NotificationCenter.default.post(name: changed, object: nil)
+      await Task.yield()
+      window.layoutIfNeeded()
+      XCTAssertEqual(collection.numberOfItems(inSection: 0), 1, "Archived search result must stay rendered on live tick \(tick)")
+      XCTAssertEqual(placeholderLabel?.isHidden, true, "Loading placeholder must not flash on live tick \(tick)")
+    }
+    let callsAfterLiveUpdates = await box.startedCount()
+    XCTAssertEqual(callsAfterLiveUpdates, 1, "Live non-archived/statusView updates must not re-trigger archived search")
+
+    // When an archived session actually changes, re-search runs in the background while keeping current hits visible.
+    state.catalog.sessions = [archivedOne, archivedTwo, activeOne]
+    NotificationCenter.default.post(name: changed, object: nil)
+    await box.waitForStart(call: 2)
+    window.layoutIfNeeded()
+    XCTAssertEqual(collection.numberOfItems(inSection: 0), 1, "Existing hit must stay visible while refreshed search is in flight")
+    XCTAssertEqual(placeholderLabel?.isHidden, true, "Refreshing an existing query must not flash loading placeholder")
+
+    await box.complete(call: 2, hits: InboxSearchHits(sessions: [(archivedOne.id, nil), (archivedTwo.id, nil)]))
+    await Task.yield()
+    await Task.yield()
+    window.layoutIfNeeded()
+    XCTAssertEqual(collection.numberOfItems(inSection: 0), 2, "Refreshed search should append the new archived hit")
+    XCTAssertEqual(placeholderLabel?.isHidden, true)
+  }
+
   private static func findTabBarController(in controller: UIViewController) -> UITabBarController? {
     if let tab = controller as? UITabBarController { return tab }
     for child in controller.children {
@@ -301,4 +422,42 @@ final class HomeCreateButtonTests: XCTestCase {
     }
     return nil
   }
+}
+
+private actor SearchCallBox {
+  private var started = 0
+  private var startWaiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
+  private var resultContinuations: [Int: CheckedContinuation<InboxSearchHits, Never>] = [:]
+  private var prefilledResults: [Int: InboxSearchHits] = [:]
+
+  func next() async -> InboxSearchHits {
+    started += 1
+    let call = started
+    for waiter in startWaiters.removeValue(forKey: call) ?? [] {
+      waiter.resume()
+    }
+    if let ready = prefilledResults.removeValue(forKey: call) {
+      return ready
+    }
+    return await withCheckedContinuation { continuation in
+      resultContinuations[call] = continuation
+    }
+  }
+
+  func waitForStart(call: Int) async {
+    if started >= call { return }
+    await withCheckedContinuation { continuation in
+      startWaiters[call, default: []].append(continuation)
+    }
+  }
+
+  func complete(call: Int, hits: InboxSearchHits) {
+    if let continuation = resultContinuations.removeValue(forKey: call) {
+      continuation.resume(returning: hits)
+    } else {
+      prefilledResults[call] = hits
+    }
+  }
+
+  func startedCount() -> Int { started }
 }
