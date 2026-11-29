@@ -20641,49 +20641,49 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "路径不在项目内"
+            "value": "出于安全考虑，无法预览此敏感路径"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The path is outside the project"
+            "value": "This sensitive path cannot be previewed"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "路徑位於專案範圍之外"
+            "value": "基於安全考量，無法預覽此敏感路徑"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "パスがプロジェクト外にあります"
+            "value": "セキュリティのため、この機密パスはプレビューできません"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "프로젝트 외부 경로입니다"
+            "value": "보안을 위해 민감한 경로는 미리 볼 수 없습니다"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "La ruta está fuera del proyecto"
+            "value": "No se puede previsualizar esta ruta sensible"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Le chemin se trouve hors du projet"
+            "value": "Ce chemin sensible ne peut pas être prévisualisé"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Путь находится за пределами проекта"
+            "value": "Невозможно просмотреть этот защищённый путь"
           }
         }
       }
@@ -36603,49 +36603,49 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "路径不在项目内"
+            "value": "出于安全考虑，无法预览此敏感路径"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The path is outside the project"
+            "value": "This sensitive path cannot be previewed"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "路徑不在專案範圍內"
+            "value": "基於安全考量，無法預覽此敏感路徑"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "パスがプロジェクトの範囲外です"
+            "value": "セキュリティのため、この機密パスはプレビューできません"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "경로가 프로젝트 외부에 있습니다"
+            "value": "보안을 위해 민감한 경로는 미리 볼 수 없습니다"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "La ruta está fuera del proyecto"
+            "value": "No se puede previsualizar esta ruta sensible"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Le chemin est en dehors du projet"
+            "value": "Ce chemin sensible ne peut pas être prévisualisé"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Путь находится за пределами проекта"
+            "value": "Невозможно просмотреть этот защищённый путь"
           }
         }
       }
