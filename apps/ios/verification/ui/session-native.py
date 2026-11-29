@@ -249,6 +249,26 @@ for option, expected in [
     ui.wait(lambda items: not any(i.get('AXLabel') == copy_menu for i in items),
             'The Copy menu did not close after copying ' + catalog.text(option))
 
+# Share submenu groups Share conversation and Share as image under one Share menu.
+share_menu = catalog.text('session.action.share')
+share_conversation = catalog.text('session.share.conversation')
+share_image = catalog.text('session.action.shareImage')
+tap_more()
+more_labels = {i.get('AXLabel') for i in ui.state()}
+assert share_menu in more_labels, 'More menu must include Share submenu'
+assert share_conversation not in more_labels, 'Share conversation must live inside Share submenu'
+assert share_image not in more_labels, 'Share as image must live inside Share submenu'
+tap_label(share_menu)
+ui.wait(lambda items: any(i.get('AXLabel') == share_conversation for i in items)
+        and any(i.get('AXLabel') == share_image for i in items),
+        'Share submenu must offer Share conversation and Share as image')
+ui.capture('share-submenu')
+tap_menu_item(share_image)
+ui.element('chat.shareSelection.toolbar')
+ui.axe('tap', '--id', 'chat.shareSelection.cancel', '--post-delay', '.5')
+ui.wait(lambda items: not any(i.get('AXUniqueId') == 'chat.shareSelection.toolbar' for i in items),
+        'Share image selection toolbar did not dismiss')
+
 # Rename and Change owner write through the session service.
 tap_more()
 tap_label(catalog.text('session.action.rename'))

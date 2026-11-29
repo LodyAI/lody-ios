@@ -34,8 +34,9 @@ struct SessionCopyService {
 
 /// The conversation More menu's session actions, as web `SessionHeaderMenu`: Rename,
 /// Change owner (multi-member workspaces), the Copy submenu (base branch when it differs from the
-/// current one, path, Markdown, URL, deeplink), and the Conversation status submenu (Later / Settle
-/// / Move to Focus) placed above Archive.
+/// current one, path, Markdown, URL, deeplink), the Share submenu (Share conversation and, in
+/// open plaintext conversations, Share as image), and the Conversation status submenu (Later /
+/// Settle / Move to Focus) placed above Archive.
 extension SessionController {
   /// Web share origin for app session URLs (`VITE_SITE_URL`, official Lody Cloud).
   static let appShareOrigin = "https://lody.ai"
@@ -87,6 +88,36 @@ extension SessionController {
       title: text("session.remotePreview.title"),
       image: UIImage(systemName: "play.rectangle"),
       children: children
+    )
+  }
+
+  /// Groups conversation link sharing and Share as image under one Share submenu,
+  /// matching the Copy submenu structure.
+  func shareMenu(_ session: SessionItem) -> UIMenu {
+    let state = source.state
+    let shareConversation = UIAction(
+      title: text("session.share.conversation"),
+      image: UIImage(systemName: "link")
+    ) { [weak self] _ in
+      self?.perform("share")
+    }
+    shareConversation.accessibilityIdentifier = "session.more.shareConversation"
+    var items: [UIMenuElement] = [shareConversation]
+    if !session.archived, !session.isTabClosed,
+       WorkspaceModePins.shared.mode(state.workspaceId) == .plaintext {
+      let shareImage = UIAction(
+        title: text("session.action.shareImage"),
+        image: UIImage(systemName: "photo")
+      ) { [weak self] _ in
+        self?.beginShareAsImage()
+      }
+      shareImage.accessibilityIdentifier = "session.more.shareImage"
+      items.append(shareImage)
+    }
+    return UIMenu(
+      title: text("session.action.share"),
+      image: UIImage(systemName: "square.and.arrow.up"),
+      children: items
     )
   }
 

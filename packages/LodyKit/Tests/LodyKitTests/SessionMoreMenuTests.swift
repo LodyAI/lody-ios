@@ -197,6 +197,67 @@ final class SessionMoreMenuTests: XCTestCase {
     XCTAssertNil(archivedController.moreMenuElements().first { $0.title == remoteTitle })
   }
 
+  func testMoreMenuMergesShareConversationAndShareAsImageIntoShareSubmenu() throws {
+    let shareTitle = localized("session.action.share")
+    let shareConversationTitle = localized("session.share.conversation")
+    let shareImageTitle = localized("session.action.shareImage")
+
+    let session = SessionItem(id: "s-share", title: "Shareable", status: "idle")
+    let workspaceId = "ws-share-menu-\(UUID().uuidString)"
+    try WorkspaceModePins.shared.observe(workspaceId, mode: .plaintext)
+    let state = SessionListState(
+      userId: "user-1",
+      workspaceId: workspaceId,
+      workspaces: [AuthWorkspace(id: workspaceId, name: "Workspace", slug: "ws", image: nil)],
+      catalog: SessionCatalog(sessions: [session])
+    )
+    let controller = SessionController(
+      sessionId: session.id,
+      source: SessionSource(changes: [], read: { state }, write: { _, _, _ in }),
+      feed: SessionFeedService(watch: { _, _ in {} }, reconnect: { _ in }, cached: { _, _, _ in nil }),
+      previewCache: SessionPreviewCache(observeMemoryWarning: false)
+    )
+
+    let elements = controller.moreMenuElements()
+    let topTitles = elements.map(\.title)
+    XCTAssertFalse(topTitles.contains(shareConversationTitle))
+    XCTAssertFalse(topTitles.contains(shareImageTitle))
+
+    let shareMenus = elements.filter { $0.title == shareTitle }
+    XCTAssertEqual(shareMenus.count, 1, "More menu must contain one Share entry")
+    let shareSubmenu = try XCTUnwrap(shareMenus.first as? UIMenu, "Share entry must be a UIMenu submenu")
+    XCTAssertFalse(shareSubmenu.options.contains(.displayInline), "Share must be a secondary submenu, not inline")
+    XCTAssertEqual(shareSubmenu.children.map(\.title), [shareConversationTitle, shareImageTitle])
+    XCTAssertEqual((shareSubmenu.children[0] as? UIAction)?.accessibilityIdentifier, "session.more.shareConversation")
+    XCTAssertEqual((shareSubmenu.children[1] as? UIAction)?.accessibilityIdentifier, "session.more.shareImage")
+
+    // Archived and closed conversations omit Share as image but keep Share conversation in the Share submenu.
+    for restricted in [
+      SessionItem(id: "s-share-arch", title: "Archived", status: "idle", archived: true),
+      SessionItem(id: "s-share-closed", title: "Closed", status: "idle", isTabClosed: true),
+    ] {
+      let restrictedState = SessionListState(
+        userId: "user-1",
+        workspaceId: workspaceId,
+        workspaces: state.workspaces,
+        catalog: SessionCatalog(sessions: [restricted])
+      )
+      let restrictedController = SessionController(
+        sessionId: restricted.id,
+        source: SessionSource(changes: [], read: { restrictedState }, write: { _, _, _ in }),
+        feed: SessionFeedService(watch: { _, _ in {} }, reconnect: { _ in }, cached: { _, _, _ in nil }),
+        previewCache: SessionPreviewCache(observeMemoryWarning: false)
+      )
+      let restrictedShare = try XCTUnwrap(restrictedController.moreMenuElements().first { $0.title == shareTitle } as? UIMenu)
+      XCTAssertEqual(restrictedShare.children.map(\.title), [shareConversationTitle])
+    }
+
+    // Unverified/non-plaintext workspaces hide Share as image while keeping Share conversation.
+    let unverifiedController = makeController(session: session, layout: StatusViewLayout())
+    let unverifiedShare = try XCTUnwrap(unverifiedController.moreMenuElements().first { $0.title == shareTitle } as? UIMenu)
+    XCTAssertEqual(unverifiedShare.children.map(\.title), [shareConversationTitle])
+  }
+
   func testRemotePreviewPolicyHandlesMacOSOwnerCapabilityOfflineAndBrowserStates() {
     // Non-macOS computer dims iOS Simulator and reports requiresMacOS on tap.
     XCTAssertTrue(SessionRemotePreview.isIosSimulatorDimmed(machineSimulator: nil))

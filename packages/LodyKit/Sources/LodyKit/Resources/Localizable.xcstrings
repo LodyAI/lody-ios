@@ -105532,55 +105532,108 @@
         }
       }
     },
+    "session.share.conversation": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share conversation"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享对话"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享對話"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会話を共有"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "대화 공유"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compartir conversación"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Partager la conversation"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поделиться диалогом"
+          }
+        }
+      }
+    },
     "session.action.shareImage": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Share as image…"
+            "value": "Share as image"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "以图片分享…"
+            "value": "以图片分享"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "以圖片分享…"
+            "value": "以圖片分享"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "画像として共有…"
+            "value": "画像として共有"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이미지로 공유…"
+            "value": "이미지로 공유"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Compartir como imagen…"
+            "value": "Compartir como imagen"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Partager en image…"
+            "value": "Partager en image"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Поделиться как изображением…"
+            "value": "Поделиться как изображением"
           }
         }
       }

@@ -712,16 +712,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     if let remotePreview = remotePreviewMenu(session) {
       children.append(remotePreview)
     }
-    if WorkspaceModePins.shared.mode(state.workspaceId) == .plaintext {
-      let shareImage = UIAction(title: String(localized: "session.action.shareImage", bundle: .lody), image: UIImage(systemName: "photo")) { [weak self] _ in
-        self?.beginShareAsImage()
-      }
-      shareImage.accessibilityIdentifier = "session.more.shareImage"
-      children.append(shareImage)
-    }
-    children.append(UIAction(title: String(localized: "session.action.share", bundle: .lody), image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
-      self?.perform("share")
-    })
+    children.append(shareMenu(session))
     if let status = statusMenu(session) {
       children.append(status)
     }
