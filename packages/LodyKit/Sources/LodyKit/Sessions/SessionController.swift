@@ -14,6 +14,17 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   var draftRestoreToken = 0
   var activeSession: SessionItem? { source.state.catalog.session(sessionId) ?? draftTab }
   var isDraftTab: Bool { draftTab != nil && !draftTabSubmitted && source.state.catalog.session(sessionId) == nil }
+
+  /// Whether this page still owns a cataloged session, a pending Outbox creation, or an unsent draft Tab whose root conversation exists.
+  func retainsSession(in state: SessionListState) -> Bool {
+    if state.catalog.session(sessionId) != nil { return true }
+    if draftTabSubmitted,
+       environment.store(state.userId, state.workspaceId)?.snapshot.records.contains(where: { $0.sessionId == sessionId }) == true {
+      return true
+    }
+    guard isDraftTab, let parentId = draftTab?.parentSessionId, !parentId.isEmpty else { return false }
+    return state.catalog.session(parentId) != nil
+  }
   var environment: SessionSendEnvironment
   private let feedService: SessionFeedService
   private let findQuery: String
@@ -284,14 +295,19 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
           await WorkspaceMembers.load(userId: state.userId, workspaceId: state.workspaceId) { [weak self] members in
             guard let self, self.source.state.key == state.key else { return }
             self.chat.members = members
-            if self.source.state.catalog.session(self.sessionId) != nil {
+            if self.activeSession != nil {
               self.render()
             }
           }
         }
       }
     }
-    if state.catalog.session(sessionId) != nil { draftTab = nil }
+    if state.catalog.session(sessionId) != nil {
+      draftTab = nil
+    } else if !state.loading, draftTab != nil, !retainsSession(in: state) {
+      draftTab = nil
+      listed = true
+    }
     if let activeSelection = chat.shareSelection {
       let validScope = state.userId == activeSelection.userId
         && state.workspaceId == activeSelection.workspaceId
@@ -491,7 +507,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
 
   /// Opens a local draft Tab in the current working directory (matching Web's draftTabs):
   /// no remote write happens until the user sends the first message.
-  private func createTab() {
+  func createTab() {
     let state = source.state
     guard let current = activeSession, state.workspace?.resolvedMode == .plaintext else { return }
     let rootId = DirectoryTabs.root(current, all: state.catalog.sessions)
@@ -517,8 +533,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       projectRun: owner.projectRun,
       pending: true
     )
-    if let home = HomeController.current {
-      home.openDraftTab(draft, choice: composerModel.active)
+    if HomeController.current != nil {
+      LodyShell.shared.openDraftTabFromExternal(draft, choice: composerModel.active)
     } else {
       let page = SessionController(sessionId: draft.id, choice: composerModel.active, source: source, draftTab: draft)
       LodyShell.shared.pushRootNative(page, title: "")

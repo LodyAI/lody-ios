@@ -407,6 +407,114 @@ final class HomeCreateButtonTests: XCTestCase {
     XCTAssertEqual(placeholderLabel?.isHidden, true)
   }
 
+  func testMoreNewCurrentDirectoryDraftTabSurvivesCatalogUpdatesUntilParentDeleted() throws {
+    let suffix = UUID().uuidString
+    let workspaceId = "verify-draft-tab-\(suffix)"
+    try WorkspaceModePins.shared.observe(workspaceId, mode: .plaintext)
+    let workspace = AuthWorkspace(id: workspaceId, name: "Plain", slug: "plain", image: nil, contentMode: .plaintext)
+    let changed = Notification.Name("HomeDraftTabTests.\(suffix)")
+
+    let rootSession = SessionItem(
+      id: "root-\(suffix)",
+      title: "Root conversation",
+      status: "idle",
+      archived: false,
+      userId: "user-1",
+      agentConfigId: "cfg-1",
+      projectId: "proj-1",
+      machineId: "m1",
+      cliType: "claude-code",
+      agentType: "claude"
+    )
+    let siblingConversation = SessionItem(
+      id: "other-\(suffix)",
+      title: "Other conversation",
+      status: "running",
+      archived: false,
+      userId: "user-1",
+      projectId: "proj-1",
+      machineId: "m1"
+    )
+
+    var state = SessionListState(
+      userId: "user-1",
+      accountEmail: "tester@example.test",
+      workspaceId: workspaceId,
+      loading: false,
+      connected: true,
+      presence: SettingsMachinePresence(state: "live", onlineMachineIds: ["m1"]),
+      workspaces: [workspace],
+      catalog: SessionCatalog(
+        projects: [SessionProject(id: "proj-1", name: "Lody", rootPath: "/tmp/lody")],
+        sessions: [rootSession, siblingConversation],
+        machineIds: ["m1"],
+        machineNames: ["m1": "Studio"]
+      )
+    )
+    let source = SessionSource(changes: [changed], read: { state }, write: { _, _, _ in })
+
+    let window = makeWindow(size: CGSize(width: 393, height: 852))
+    let home = HomeController(source: source)
+    LodyShell.shared.start(in: window, content: home)
+    window.layoutIfNeeded()
+
+    UIView.performWithoutAnimation {
+      home.openSession(rootSession.id)
+      window.layoutIfNeeded()
+    }
+    let openedRoot = try XCTUnwrap(Self.findSessionController(in: home))
+    XCTAssertEqual(openedRoot.sessionId, rootSession.id)
+    XCTAssertNotNil(openedRoot.view.window)
+
+    let newTabTitle = String(localized: "session.tabs.new", bundle: .lody)
+    let newTabAction = try XCTUnwrap(
+      openedRoot.moreMenuElements().first { $0.title == newTabTitle } as? UIAction,
+      "Expected New session action in conversation More menu"
+    )
+    XCTAssertFalse(newTabAction.attributes.contains(.disabled))
+    UIView.performWithoutAnimation {
+      openedRoot.createTab()
+      window.layoutIfNeeded()
+    }
+
+    let draftController = try XCTUnwrap(Self.findSessionController(in: home))
+    XCTAssertNotEqual(draftController.sessionId, rootSession.id)
+    XCTAssertTrue(draftController.isDraftTab)
+    XCTAssertEqual(draftController.draftTab?.parentSessionId, rootSession.id)
+    XCTAssertNotNil(draftController.view.window, "Draft Tab conversation page must be visible after tapping More -> New session")
+
+    // Simulate background presence, view-watermark and catalog updates while the draft Tab is unsent.
+    state.presence = SettingsMachinePresence(state: "live", onlineMachineIds: [])
+    NotificationCenter.default.post(name: changed, object: nil)
+    window.layoutIfNeeded()
+    XCTAssertTrue(Self.findSessionController(in: home) === draftController, "Presence update must not pop unsent draft Tab back to list")
+    XCTAssertNotNil(draftController.view.window)
+
+    state.loading = true
+    NotificationCenter.default.post(name: changed, object: nil)
+    state.loading = false
+    state.catalog.sessions = [rootSession]
+    NotificationCenter.default.post(name: changed, object: nil)
+    window.layoutIfNeeded()
+    XCTAssertTrue(Self.findSessionController(in: home) === draftController, "Unrelated catalog updates and resyncs must keep unsent draft Tab open")
+    XCTAssertTrue(draftController.isDraftTab)
+    XCTAssertNotNil(draftController.view.window)
+
+    // Deleting the parent root conversation clears the orphaned draft Tab and returns to the list.
+    state.catalog.sessions = []
+    NotificationCenter.default.post(name: changed, object: nil)
+    window.layoutIfNeeded()
+    XCTAssertNil(Self.findSessionController(in: home), "Deleting the root conversation must clear its unsent draft Tab")
+  }
+
+  private static func findSessionController(in controller: UIViewController) -> SessionController? {
+    if let session = controller as? SessionController { return session }
+    for child in controller.children {
+      if let found = findSessionController(in: child) { return found }
+    }
+    return nil
+  }
+
   private static func findTabBarController(in controller: UIViewController) -> UITabBarController? {
     if let tab = controller as? UITabBarController { return tab }
     for child in controller.children {

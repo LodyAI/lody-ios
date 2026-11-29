@@ -147,12 +147,12 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     layoutColumns()
   }
   private func scopeChanged() {
-    let next = source.state.key
-    guard next != scope else {
-      if let session, !source.state.loading, source.state.catalog.session(session.sessionId) == nil { clearSession() }
+    let next = source.state
+    guard next.key != scope else {
+      if let session, !next.loading, !session.retainsSession(in: next) { clearSession() }
       return
     }
-    scope = next
+    scope = next.key
     reset()
   }
   func reset() {
@@ -204,8 +204,12 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
       dismissBookList { [weak self] in self?.openDraftTab(draft, choice: choice) }
       return
     }
-    leaveSchedulesDetail()
-    closePanel()
+    if compactTabsInstalled, session != nil {
+      reset()
+    } else {
+      leaveSchedulesDetail()
+      closePanel()
+    }
     let next = SessionController(sessionId: draft.id, choice: choice, source: source, draftTab: draft)
     session = next
     secondary.setViewControllers([page(next, title: "")], animated: false)
