@@ -148,7 +148,7 @@ extension DataRuntime {
   private func turnQuota(_ payload: String, billing: [String: Any]?) async -> String? {
     guard health.ready, contractReady, let channel, workspace != nil, payload.utf8.count <= 128 * 1024,
           let target = Self.scope(payload)?["sessionId"] as? String, !target.isEmpty else {
-      return notSentJSON("native.runtime.sessionNotSyncedRetry")
+      return notSentReasonJSON("session_not_ready")
     }
     let entitlement = billing.flatMap { try? RuntimeJSON.decode(RuntimeContract.BillingEntitlement.self, from: $0) }
     let params = RuntimeContract.CheckTurnQuotaParams(sessionId: target, billingEntitlement: entitlement)
@@ -165,7 +165,7 @@ extension DataRuntime {
     guard health.ready, let workspace,
           let target = args["sessionId"] as? String, !target.isEmpty,
           attachmentTasks[target] == nil else {
-      sink.resolve(notSentJSON("native.runtime.sessionNotReady")); return
+      sink.resolve(notSentReasonJSON("session_not_ready")); return
     }
     if !backgrounded {
       args["backgroundTaskId"] = SessionBackgroundTasks.shared.begin(owner: owner)
@@ -227,7 +227,7 @@ extension DataRuntime {
     guard health.ready, contractReady, channel != nil, let args, allowed else {
       if let task { SessionBackgroundTasks.shared.finish(task, success: false) }
       if edit { fail(sink, "not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody)) }
-      else { sink.resolve(notSentJSON("native.runtime.sessionNotSyncedRetry")) }
+      else { sink.resolve(notSentReasonJSON("session_not_ready")) }
       return
     }
     var inject: [String: Any] = ["billingEntitlement": billing ?? NSNull()]
@@ -247,7 +247,56 @@ extension DataRuntime {
     let text = args["text"] as? String ?? ""
     // Catalog/shortcut expansion precedes the durable send and has its own bounded read.
     let expands = text.contains("$") || text.contains("@session:") || text.contains("@role:") || text.contains("/shortcut:")
-    turnCall(RuntimeContract.Calls.SendTurn.self, payload, inject: inject, sink: sink, task: task, timeout: expands ? 120 : nil)
+    sendTurnCall(payload, inject: inject, sink: sink, task: task, timeout: expands ? 120 : nil)
+  }
+  private func sendTurnCall(_ payload: String, inject: [String: Any], sink: ReplySink, task: String?, timeout: Double?) {
+    let release: @MainActor (Bool) -> Void = { success in
+      if let task { SessionBackgroundTasks.shared.finish(task, success: success) }
+    }
+    guard let workspace, WorkspaceModePins.shared.mode(workspace) == .plaintext,
+          health.ready, contractReady, channel != nil,
+          let data = payload.data(using: .utf8), data.count <= 128 * 1024,
+          var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+      release(false)
+      sink.resolve(notSentReasonJSON("session_not_ready"))
+      return
+    }
+    object.merge(inject) { _, injected in injected }
+    let params: RuntimeContract.Calls.SendTurn.Params
+    do {
+      params = try RuntimeJSON.decode(RuntimeContract.Calls.SendTurn.Params.self, from: object)
+    } catch {
+      release(false)
+      sink.resolve(notSentReasonJSON("invalid_params"))
+      return
+    }
+    Task { @MainActor in
+      guard let workspace = self.workspace, WorkspaceModePins.shared.mode(workspace) == .plaintext,
+            self.health.ready, self.contractReady, let channel = self.channel else {
+        release(false)
+        sink.resolve(notSentReasonJSON("session_not_ready"))
+        return
+      }
+      do {
+        let result = try await channel.call(RuntimeContract.Calls.SendTurn.self, params, timeout: timeout)
+        let encoded = try? JSONEncoder().encode(result)
+        let reply = encoded.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        if reply?["state"] as? String != "accepted" && reply?["awaitingGuide"] as? Bool != true {
+          release(reply?["state"] as? String == "queued")
+        }
+        sink.resolve(encoded.map { String(decoding: $0, as: UTF8.self) })
+      } catch let failure as RuntimeFailure {
+        release(false)
+        switch failure.code {
+        case "timeout": sink.reject(Self.failure("send_timeout", String(localized: "native.runtime.sendTimeout", bundle: .lody)))
+        case "runtime_replaced": sink.reject(Self.failure("runtime_replaced", String(localized: "native.runtime.replaced", bundle: .lody)))
+        default: sink.reject(Self.failure("command_failed", failure.detail ?? failure.code))
+        }
+      } catch {
+        release(false)
+        sink.reject(Self.failure("command_failed", error.localizedDescription))
+      }
+    }
   }
   private func turnCall<C: RuntimeCall>(_ call: C.Type, _ payload: String, inject: [String: Any], sink: ReplySink,
     task: String?, timeout: Double? = nil) where C.Params: Decodable, C.Result: Encodable {
@@ -267,7 +316,11 @@ extension DataRuntime {
 }
 
 private func notSentJSON(_ key: String) -> String {
-  let payload: [String: Any] = ["state": "not_sent", "reason": String(localized: String.LocalizationValue(key), bundle: .lody)]
+  notSentReasonJSON(String(localized: String.LocalizationValue(key), bundle: .lody))
+}
+
+private func notSentReasonJSON(_ reason: String) -> String {
+  let payload: [String: Any] = ["state": "not_sent", "reason": reason]
   guard let data = try? JSONSerialization.data(withJSONObject: payload),
         let json = String(data: data, encoding: .utf8) else { return #"{"state":"not_sent"}"# }
   return json

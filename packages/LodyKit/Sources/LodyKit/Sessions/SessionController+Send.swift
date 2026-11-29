@@ -18,6 +18,8 @@ struct SessionSendEnvironment {
   var composer: SessionComposerService
   var retryInput: @MainActor (String, String, String, String) async throws -> RuntimeContract.RetryPendingInputResultState = { workspace, user, sessionId, inputId in
     guard let runtime = DataRuntime.current, runtime.workspace == workspace, runtime.userId == user else { throw OutboxError.scopeExpired }
+    _ = try await withCheckedThrowingContinuation { runtime.ensureSession(sessionId, sink: .continuation($0)) }
+    guard runtime.workspace == workspace, runtime.userId == user else { throw OutboxError.scopeExpired }
     let result = try await runtime.workspaceCall(RuntimeContract.Calls.RetryPendingInput.self) { _, _ in
       RuntimeContract.ForgetPendingInputParams(sessionId: sessionId, inputId: inputId)
     }

@@ -1,9 +1,14 @@
 import Foundation
+import LodyCore
 
 struct OutboxServices {
   var createSession: @MainActor (String) async throws -> String
   var ensureSession: @MainActor (String) async throws -> Void
   var sendSessionTurn: @MainActor (String) async throws -> String
+  var reconcilePendingInput: (@MainActor (_ sessionId: String, _ inputId: String) async throws -> RuntimeContract.RetryPendingInputResultState)? = nil
+  var sleep: @MainActor (_ milliseconds: Int) async throws -> Void = { milliseconds in
+    try await Task.sleep(for: .milliseconds(milliseconds))
+  }
   var releaseReserve: @MainActor (String) -> Void
   var alert: @MainActor (_ title: String, _ message: String) -> Void
 }
@@ -11,11 +16,18 @@ struct OutboxServices {
 final class OutboxInflight: @unchecked Sendable {
   private let lock = NSLock()
   private var ids = Set<String>()
+  private var reconcilingIds = Set<String>()
 
   func contains(_ id: String) -> Bool { lock.withLock { ids.contains(id) } }
   func set(_ id: String, _ active: Bool) {
     lock.withLock {
       if active { ids.insert(id) } else { ids.remove(id) }
+    }
+  }
+  func isReconciling(_ id: String) -> Bool { lock.withLock { reconcilingIds.contains(id) } }
+  func setReconciling(_ id: String, _ active: Bool) {
+    lock.withLock {
+      if active { reconcilingIds.insert(id) } else { reconcilingIds.remove(id) }
     }
   }
 }
@@ -40,6 +52,9 @@ final class OutboxDispatcher {
   }
 
   static let maxSessionReserves = 8
+  static let maxReconcileAttempts = 3
+  static let reconcileBackoffMs = [1_000, 2_000]
+  static let maxForegroundPendingWaits = 2
   private static let occupying: Set<String> = ["creating", "sending", "unknown", "uploaded"]
   private static let settled: Set<String> = ["accepted", "queued", "failed"]
   static let busy: Set<String> = ["running", "initializing", "processing", "in_progress", "queued", "requestPermission", "waiting"]
@@ -56,6 +71,10 @@ final class OutboxDispatcher {
   private var scheduled = false
   private var observer: NSObjectProtocol?
   private var holding = Set<String>()
+  private var reconcileAttempts: [String: (sendId: String, count: Int, waiting: Bool)] = [:]
+  private var reconcileTasks: [String: Task<Void, Never>] = [:]
+  private var pendingInputWaits: [String: (sendId: String, count: Int)] = [:]
+  private var wasReadyForReconcile = false
 
   init(services: OutboxServices, inflight: OutboxInflight, foreground: String? = nil, text: @escaping (String) -> String) {
     self.services = services
@@ -80,9 +99,25 @@ final class OutboxDispatcher {
 
   isolated deinit {
     if let observer { NotificationCenter.default.removeObserver(observer) }
+    for task in reconcileTasks.values { task.cancel() }
   }
 
   func update(store: OutboxStore?, inputs: Inputs) {
+    if store == nil {
+      for task in reconcileTasks.values { task.cancel() }
+      reconcileTasks.removeAll()
+      reconcileAttempts.removeAll()
+      pendingInputWaits.removeAll()
+      wasReadyForReconcile = false
+    } else {
+      let nowReady = foreground == nil ? inputs.connected : (inputs.context.live && !inputs.context.overflow)
+      if nowReady && !wasReadyForReconcile {
+        for task in reconcileTasks.values { task.cancel() }
+        reconcileTasks.removeAll()
+        reconcileAttempts.removeAll()
+      }
+      wasReadyForReconcile = nowReady
+    }
     self.store = store
     self.inputs = inputs
     schedule()
@@ -104,6 +139,11 @@ final class OutboxDispatcher {
     trigger = next
     guard let store, store.snapshot.ready else { return }
     let records = store.snapshot.records
+    let activeSessions = Set(records.map(\.sessionId))
+    for sessionId in Array(reconcileTasks.keys) where !activeSessions.contains(sessionId) {
+      reconcileTasks.removeValue(forKey: sessionId)?.cancel()
+      reconcileAttempts.removeValue(forKey: sessionId)
+    }
     if let foreground {
       if let record = records.first(where: { $0.sessionId == foreground }) { considerForeground(record, store: store) }
       return
@@ -116,6 +156,7 @@ final class OutboxDispatcher {
   private func consider(_ record: OutboxRecord, store: OutboxStore, slots: inout Int) {
     let id = record.sessionId, phase = record.phase
     if Self.settled.contains(phase) {
+      clearReconcileState(id)
       let key = "\(id):\(record.sendId):\(phase)"
       guard released[id] != key else { return }
       released[id] = key
@@ -125,6 +166,7 @@ final class OutboxDispatcher {
     released[id] = nil
     let latest = inputs.latestUserMessages[id]
     if phase == "unknown" || phase == "uploaded", latest == record.sendId {
+      clearReconcileState(id)
       let removal = store.remove(id)
       let services = services
       Task { @MainActor in
@@ -137,6 +179,14 @@ final class OutboxDispatcher {
       store.put(record.with(phase: "waiting", dropCreation: true))
       return
     }
+    if id != inputs.foregroundSessionId, record.creation == nil, !inflight.contains(id),
+       inputs.connected, services.reconcilePendingInput != nil,
+       phase == "unknown" || (phase == "uploaded" && record.send["guide"]?.truthy != true) {
+      if canReconcileNow(record) {
+        startReconcile(record, store: store)
+      }
+      return
+    }
     guard id != inputs.foregroundSessionId, phase == "waiting", !inflight.contains(id),
           inputs.connected, slots < Self.maxSessionReserves else { return }
     slots += 1
@@ -147,7 +197,10 @@ final class OutboxDispatcher {
     let id = record.sessionId, phase = record.phase, context = inputs.context
     guard !inflight.contains(id) else { return }
     if record.creation == nil,
-       context.transcript.replied.contains(record.sendId) || context.transcript.settled.contains(record.sendId) {
+       context.transcript.replied.contains(record.sendId)
+       || context.transcript.settled.contains(record.sendId)
+       || (phase == "queued" && context.transcript.queued.contains(record.sendId)) {
+      clearReconcileState(id)
       store.remove(id)
       return
     }
@@ -155,10 +208,131 @@ final class OutboxDispatcher {
       store.put(record.with(phase: "waiting", dropCreation: true))
       return
     }
+    let waitingLanded = phase == "waiting" && record.creation == nil && context.transcript.entryIds.contains(record.sendId)
+    let uncertain = record.creation == nil
+      && (phase == "unknown" || (phase == "uploaded" && record.send["guide"]?.truthy != true) || waitingLanded)
+    if uncertain {
+      if !context.overflow, !inputs.userId.isEmpty, context.live,
+         services.reconcilePendingInput != nil, canReconcileNow(record) {
+        startReconcile(record, store: store)
+      }
+      return
+    }
+    clearReconcileState(id)
     guard phase == "waiting", !context.overflow, !inputs.userId.isEmpty,
           record.creation != nil || !context.transcript.entryIds.contains(record.sendId),
           record.creation == nil ? context.live : inputs.connected else { return }
     start(record, store: store, plan: context.plan(record.send))
+  }
+
+  private func clearReconcileState(_ sessionId: String) {
+    reconcileTasks.removeValue(forKey: sessionId)?.cancel()
+    reconcileAttempts.removeValue(forKey: sessionId)
+  }
+
+  private func canReconcileNow(_ record: OutboxRecord) -> Bool {
+    let id = record.sessionId
+    if let current = reconcileAttempts[id] {
+      if current.sendId != record.sendId {
+        clearReconcileState(id)
+        return true
+      }
+      return !current.waiting && current.count < Self.maxReconcileAttempts
+    }
+    return true
+  }
+
+  private func startReconcile(_ record: OutboxRecord, store: OutboxStore) {
+    guard let reconcilePendingInput = services.reconcilePendingInput else { return }
+    let id = record.sessionId, sendId = record.sendId
+    reconcileTasks.removeValue(forKey: id)?.cancel()
+    let attempt = (reconcileAttempts[id]?.sendId == sendId ? (reconcileAttempts[id]?.count ?? 0) : 0) + 1
+    reconcileAttempts[id] = (sendId: sendId, count: attempt, waiting: true)
+    inflight.set(id, true)
+    inflight.setReconciling(id, true)
+    holding.insert(id)
+    settled?()
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      let resolved = await self.reconcile(record, store: store, reconcilePendingInput: reconcilePendingInput)
+      self.inflight.setReconciling(id, false)
+      self.release(id)
+      if resolved {
+        self.clearReconcileState(id)
+      } else if self.reconcileAttempts[id]?.sendId == sendId {
+        if attempt < Self.maxReconcileAttempts {
+          let delayMs = Self.reconcileBackoffMs[min(attempt - 1, Self.reconcileBackoffMs.count - 1)]
+          self.reconcileTasks[id] = Task { @MainActor [weak self] in
+            do { try await self?.services.sleep(delayMs) } catch { return }
+            guard let self, !Task.isCancelled, self.reconcileAttempts[id]?.sendId == sendId else { return }
+            self.reconcileTasks.removeValue(forKey: id)
+            self.reconcileAttempts[id]?.waiting = false
+            self.trigger = nil
+            self.schedule()
+          }
+        } else {
+          self.reconcileAttempts[id]?.waiting = false
+        }
+      }
+      if self.foreground != nil {
+        self.trigger = nil
+        self.schedule()
+        self.settled?()
+      }
+    }
+  }
+
+  private func reconcile(
+    _ record: OutboxRecord,
+    store: OutboxStore,
+    reconcilePendingInput: @MainActor (_ sessionId: String, _ inputId: String) async throws -> RuntimeContract.RetryPendingInputResultState
+  ) async -> Bool {
+    let id = record.sessionId, sendId = record.sendId
+    let stillMatches = { () -> OutboxRecord? in
+      guard let current = store.snapshot.records.first(where: { $0.sessionId == id }),
+            current.sendId == sendId, current.creation == nil,
+            ["unknown", "uploaded", "waiting"].contains(current.phase) else { return nil }
+      return current
+    }
+    guard stillMatches() != nil else { return true }
+    do {
+      try await services.ensureSession(id)
+      guard stillMatches() != nil else { return true }
+      let result = try await reconcilePendingInput(id, sendId)
+      guard let current = stillMatches() else { return true }
+      switch result {
+      case .settled:
+        let removal = store.remove(id)
+        _ = await removal.result
+        if foreground == nil { services.releaseReserve(id) }
+        return true
+      case .accepted:
+        var next = current.with(phase: "accepted")
+        next.send["reason"] = nil
+        next.send["rpcAccepted"] = .bool(false)
+        _ = await store.put(next).result
+        return true
+      case .queued:
+        var next = current.with(phase: "queued")
+        next.send["reason"] = nil
+        next.send["queue"] = .bool(true)
+        _ = await store.put(next).result
+        return true
+      case .notSaved:
+        let next = current.with(phase: "failed", reason: "not_saved")
+        _ = await store.put(next).result
+        return true
+      case .terminal:
+        var next = current.with(phase: "failed", reason: "input_already_terminal")
+        next.send["id"] = .string(UUID().uuidString.lowercased())
+        _ = await store.put(next).result
+        return true
+      case .pending:
+        return false
+      }
+    } catch {
+      return false
+    }
   }
 
   private func start(_ record: OutboxRecord, store: OutboxStore, plan: Plan?) {
@@ -223,15 +397,29 @@ final class OutboxDispatcher {
       if state == "not_sent" {
         let reason = result["reason"]?.string
         // An earlier Roost input still awaits its owner and nothing was written. Keep the send
-        // pending and continue with the same identity, as Web does, instead of failing it.
-        if reason == "previous_input_pending"
-          || (plan == nil && (reason == "session_not_ready" || reason == "metadata_not_ready")) {
+        // pending and continue with the same identity, as Web does, up to a bounded foreground cap.
+        if reason == "previous_input_pending" {
+          if plan != nil {
+            let count = (pendingInputWaits[id]?.sendId == record.sendId ? (pendingInputWaits[id]?.count ?? 0) : 0) + 1
+            pendingInputWaits[id] = (sendId: record.sendId, count: count)
+            if count > Self.maxForegroundPendingWaits {
+              pendingInputWaits.removeValue(forKey: id)
+              await fail(record, store: store, reason: quotaError(reason, fallback: "send.error.notSent"))
+              return
+            }
+          }
+          try await store.put(record.with(phase: "waiting")).value
+          return
+        }
+        pendingInputWaits.removeValue(forKey: id)
+        if plan == nil && (reason == "session_not_ready" || reason == "metadata_not_ready") {
           try await store.put(record.with(phase: "waiting")).value
           return
         }
         await fail(record, store: store, reason: quotaError(reason, fallback: "send.error.notSent"))
         return
       }
+      pendingInputWaits.removeValue(forKey: id)
       var next = record.with(phase: ["accepted", "uploaded", "queued"].contains(state) ? state : "unknown")
       if state == "accepted", result["rpcAccepted"] == .bool(false) {
         next.send["rpcAccepted"] = .bool(false)
@@ -258,6 +446,8 @@ final class OutboxDispatcher {
     let keys = [
       "session_not_ready": "native.runtime.sessionNotSyncedRetry",
       "metadata_not_ready": "native.runtime.sessionNotSyncedRetry",
+      "previous_input_pending": "native.runtime.sessionNotSyncedRetry",
+      "invalid_params": "send.error.notSent",
       "input_storage_unavailable": "send.error.draftSaveFailed",
       "shortcut_unavailable": "send.error.shortcut",
       "mcp_catalog_unavailable": "send.error.mcpCatalog",

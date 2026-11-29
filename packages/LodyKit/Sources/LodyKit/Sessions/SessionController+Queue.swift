@@ -129,7 +129,9 @@ extension SessionController {
       do {
         let raw = try await self.environment.manageQueue(payload)
         let state = Self.queueResultState(raw)
-        if state != "ok" && state != "gone" {
+        if state == "ok" || state == "gone" {
+          self.sender?.discardMatching(draft.id)
+        } else {
           LodyToastOverlay.shared.show(message: String(localized: "native.chat.queue.removeFailed", bundle: .lody), kind: .error)
         }
       } catch {
@@ -161,9 +163,12 @@ extension SessionController {
       do {
         let raw = try await self.environment.manageQueue(payload)
         let state = Self.queueResultState(raw)
-        if state == "gone" {
+        if state == "ok" {
+          self.sender?.discardMatching(draft.id)
+        } else if state == "gone" {
+          self.sender?.discardMatching(draft.id)
           LodyToastOverlay.shared.show(message: String(localized: "native.chat.queue.editTargetGone", bundle: .lody), kind: .neutral)
-        } else if state != "ok" {
+        } else {
           LodyToastOverlay.shared.show(message: String(localized: "native.chat.composer.controlError", bundle: .lody), kind: .error)
         }
       } catch {

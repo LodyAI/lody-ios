@@ -106,8 +106,12 @@ struct SessionEnvelope: Sendable {
     }
     envelope.composerTurnKey = (object["composerTurnKey"] as? String).flatMap { $0.isEmpty ? nil : $0 }
     envelope.queuedMessages = QueuedMessageItem.parseList(object["queuedMessages"])
-    guard let entries = object["entries"] as? [[String: Any]] else { return envelope }
-    envelope.transcript = SessionTranscriptFacts(entries: entries)
+    let queuedIds = Set(envelope.queuedMessages.map(\.id))
+    guard let entries = object["entries"] as? [[String: Any]] else {
+      envelope.transcript.queued = queuedIds
+      return envelope
+    }
+    envelope.transcript = SessionTranscriptFacts(entries: entries, queuedIds: queuedIds)
     let ids = Set(entries.compactMap { $0["id"] as? String })
     let pending = (object["pendingRoostInputs"] as? [[String: Any]] ?? []).filter {
       guard let id = $0["id"] as? String else { return false }
@@ -173,6 +177,7 @@ struct SessionTranscriptFacts: Equatable, Sendable {
   var entryIds: Set<String> = []
   var replied: Set<String> = []
   var settled: Set<String> = []
+  var queued: Set<String> = []
   var delivered: Set<String> = []
   var answered: Set<String> = []
   var unfinishedTurnId: String?
@@ -184,7 +189,8 @@ struct SessionTranscriptFacts: Equatable, Sendable {
 
   init() {}
 
-  init(entries: [[String: Any]]) {
+  init(entries: [[String: Any]], queuedIds: Set<String> = []) {
+    queued = queuedIds
     do { permission = try SessionPermission.first(in: entries) }
     catch { permissionError = error.localizedDescription }
     proposedPlan = Self.latestProposedPlan(entries)
@@ -213,9 +219,12 @@ struct SessionTranscriptFacts: Equatable, Sendable {
       case "user":
         preceding = id
         conversational = true
-        if let status = entry["status"] as? String,
-           ["handled", "failed", "canceled", "delivery_unknown"].contains(status) {
-          settled.insert(id)
+        if let status = entry["status"] as? String {
+          if status == "queued" {
+            queued.insert(id)
+          } else if ["seen", "processing", "handled", "failed", "canceled", "completed", "done", "delivery_unknown"].contains(status) {
+            settled.insert(id)
+          }
         }
       case "assistant":
         conversational = true

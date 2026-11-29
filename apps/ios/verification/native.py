@@ -143,6 +143,8 @@ for files in checks.values():
         files.append('Chat/ChatActionBar.swift')
         files.extend(['Projects/RepositoryIcon.swift', 'List/LodyListPhoto.swift', 'List/PhotoDiskCache.swift'])
         files.append('Chat/ChatShortcutInsertion.swift')
+    if 'Sessions/SessionEnvelope.swift' in files and 'Sessions/QueuedMessageModels.swift' not in files:
+        files.append('Sessions/QueuedMessageModels.swift')
     if 'Chat/ChatTranscript.swift' in files:
         for dependency in ['Chat/ChatPendingSend.swift', 'Chat/ChatTurnMetadata.swift', 'Chat/ChatImageGallery.swift',
                            'Chat/ChatCarriedPlan.swift', 'Chat/ChatMessageQuote.swift']:

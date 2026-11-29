@@ -79,6 +79,7 @@ final class SessionSender {
     send["status"] = .string(String(localized: String.LocalizationValue(OutboxForeground.statusKey(record.send, live: live)), bundle: .lody))
     send["reconnect"] = .bool(phase == "waiting" && !live)
     send["failed"] = .bool(phase == "failed")
+    send["reconciling"] = .bool(inflight.isReconciling(sessionId))
     return Self.encode(.object(send))
   }
 
@@ -122,6 +123,11 @@ final class SessionSender {
     guard let store, let record, record.sendId == inputId else { return }
     guard ["unknown", "uploaded"].contains(record.phase), !dispatching else { throw OutboxError.scopeExpired }
     try await store.remove(sessionId).value
+  }
+
+  func discardMatching(_ inputId: String) {
+    guard let store, let record, record.sendId == inputId, !dispatching else { return }
+    store.remove(sessionId)
   }
 
   func confirmPending(_ inputId: String) async throws {
@@ -180,7 +186,9 @@ final class SessionSender {
       progress = [:]
     }
     if let previous, previous.creation == nil, record?.sendId != previous.sendId,
-       inputs.context.transcript.replied.contains(previous.sendId) {
+       inputs.context.transcript.replied.contains(previous.sendId)
+       || inputs.context.transcript.settled.contains(previous.sendId)
+       || inputs.context.transcript.queued.contains(previous.sendId) {
       clear(previous)
     }
     if let record {

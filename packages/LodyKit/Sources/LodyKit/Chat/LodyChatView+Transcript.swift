@@ -232,9 +232,16 @@ extension LodyChatView {
     let previousOffset = collection.contentOffset.y
     let previousHistoryStart = historyStartID
     if composerHasAcknowledgedSend, let pendingSend,
-       transcript.entries.contains(where: { $0.id == pendingSend.id }),
+       transcript.entries.contains(where: { $0.id == pendingSend.id && !$0.isQueued }),
        pendingSend.rows(entries: transcript.entries).isEmpty {
       self.pendingSend = nil
+    }
+    let unconfirmedQueuedID: String?
+    if let pendingSend,
+       pendingSend.failed == true || (["unknown", "uploaded"].contains(pendingSend.phase ?? "") && pendingSend.guide != true) {
+      unconfirmedQueuedID = pendingSend.id
+    } else {
+      unconfirmedQueuedID = nil
     }
     var queue: [ChatQueuedDraft]
     if !queuedItems.isEmpty {
@@ -270,7 +277,10 @@ extension LodyChatView {
         )
       }
     }
-    if let pendingSend, pendingSend.queue == true, pendingSend.failed != true,
+    if let unconfirmedQueuedID {
+      queue.removeAll { $0.id == unconfirmedQueuedID }
+    }
+    if let pendingSend, pendingSend.queue == true, unconfirmedQueuedID == nil,
        !transcript.entries.contains(where: { $0.id == pendingSend.id }),
        !queue.contains(where: { $0.id == pendingSend.id }) {
       queue.append(ChatQueuedDraft(

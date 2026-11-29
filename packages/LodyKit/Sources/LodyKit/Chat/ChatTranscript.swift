@@ -1208,9 +1208,11 @@ extension ChatPendingSend {
 
   func rows(entries: [ChatEntry]) -> [ChatRow] {
     let recoverable = ["unknown", "uploaded"].contains(phase ?? "") && guide != true
-    guard (queue != true || failed == true || recoverable), !entries.contains(where: { $0.id == id && $0.isQueued }) else { return [] }
+    let hasQueuedEntry = entries.contains { $0.id == id && $0.isQueued }
+    guard queue != true || failed == true || recoverable else { return [] }
+    guard recoverable || failed == true || !hasQueuedEntry else { return [] }
     var result: [ChatRow] = []
-    if !entries.contains(where: { $0.id == id }) {
+    if !entries.contains(where: { $0.id == id && !$0.isQueued }) {
       let media = attachments.compactMap { attachment -> ChatMessageAttachment? in
         guard URL(string: attachment.uri)?.isFileURL == true else { return nil }
         let image = attachment.kind == "image"
@@ -1254,13 +1256,22 @@ extension ChatPendingSend {
       if entry.role == "user" { precedingUserID = entry.id }
       return entry.role == "assistant" && (entry.userTurnId ?? precedingUserID) == id
     }
-    let hasDelivery = entries.contains { $0.id == id && $0.delivery != nil }
+    let hasDelivery = entries.contains {
+      $0.id == id && ($0.delivery != nil || $0.inputState == "unknown" || $0.inputRetryable == true)
+    }
     let acknowledged = phase == "accepted" && rpcAccepted != false
     if !hasReply && !acknowledged && !hasDelivery {
       let delivery = status.isEmpty ? String(localized: "send.status.awaitingConnection", bundle: .lody) : status
-      let label = phase == "unknown" && !recoverable
-        ? delivery + " · " + String(localized: "send.forget.hint", bundle: .lody)
-        : delivery
+      let label: String
+      if phase == "unknown" && reconciling == true {
+        label = delivery
+      } else if phase == "unknown" && recoverable {
+        label = String(localized: "send.recover.title", bundle: .lody) + " · " + String(localized: "send.recover.action", bundle: .lody)
+      } else if phase == "unknown" {
+        label = String(localized: "send.recover.title", bundle: .lody) + " · " + String(localized: "send.forget.hint", bundle: .lody)
+      } else {
+        label = delivery
+      }
       result.append(ChatRow(id: id + ":delivery", entryID: id, kind: "delivery", text: label,
         actionable: phase == "unknown" || recoverable, attention: phase == "unknown"))
     }

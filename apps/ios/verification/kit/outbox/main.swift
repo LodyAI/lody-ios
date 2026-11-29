@@ -50,21 +50,39 @@ import LodyCore
 @MainActor final class Network {
   var ensured: [String] = []
   var sent: [[String: OutboxValue]] = []
+  var reconciled: [(String, String)] = []
+  var sleeps: [Int] = []
   var created: [String] = []
   var released: [String] = []
   var alerts: [(String, String)] = []
   var ensure: (String) async throws -> Void = { _ in }
   var send: ([String: OutboxValue]) async throws -> String = { _ in #"{"state":"accepted"}"# }
+  var reconcile: ((String, String) async throws -> RuntimeContract.RetryPendingInputResultState)? = nil
+  var sleep: (Int) async throws -> Void = { _ in }
   var create: (String) async throws -> String = { _ in throw OutboxError.invalidRecord }
 
   var services: OutboxServices {
-    OutboxServices(
+    let reconciler: (@MainActor (String, String) async throws -> RuntimeContract.RetryPendingInputResultState)?
+    if let fn = reconcile {
+      reconciler = { sessionId, inputId in
+        self.reconciled.append((sessionId, inputId))
+        return try await fn(sessionId, inputId)
+      }
+    } else {
+      reconciler = nil
+    }
+    return OutboxServices(
       createSession: { payload in self.created.append(payload); return try await self.create(payload) },
       ensureSession: { id in self.ensured.append(id); try await self.ensure(id) },
       sendSessionTurn: { payload in
         let args = try JSONDecoder().decode(OutboxValue.self, from: Data(payload.utf8)).object ?? [:]
         self.sent.append(args)
         return try await self.send(args)
+      },
+      reconcilePendingInput: reconciler,
+      sleep: { ms in
+        self.sleeps.append(ms)
+        try await self.sleep(ms)
       },
       releaseReserve: { self.released.append($0) },
       alert: { self.alerts.append(($0, $1)) })
@@ -163,6 +181,87 @@ func record(_ id: String, phase: String = "waiting", sendId: String? = nil, extr
     try await failedSendRecovery()
     try await retryReferences()
     try await reconciledDelivery()
+    try await automaticReconciliationAndQueue()
+  }
+
+  @MainActor static func automaticReconciliationAndQueue() async throws {
+    // 1. Foreground unknown send reconciles automatically across all authoritative states without replaying sendSessionTurn.
+    var network = Network()
+    network.reconcile = { _, _ in .accepted }
+    var (dispatcher, store, _) = await harness([record("s1", phase: "unknown", sendId: "auto-accepted")], network, inputs: page(), foreground: "s1")
+    precondition(network.sent.isEmpty && network.reconciled.count == 1 && network.reconciled[0] == ("s1", "auto-accepted"))
+    precondition(phases(store) == ["accepted"] && store.snapshot.records[0].send["rpcAccepted"] == .bool(false))
+
+    // 2. Unconfirmed queued send reconciles first (even when mq entry is already projected), then removes once queued.
+    network = Network()
+    network.reconcile = { _, _ in .queued }
+    let queuedEntries: [[String: Any]] = [["id": "auto-queued", "role": "user", "status": "queued"]]
+    (dispatcher, store, _) = await harness([record("s1", phase: "unknown", sendId: "auto-queued", extra: ["queue": .bool(true)])],
+                                           network, inputs: page(queuedEntries), foreground: "s1")
+    await settle()
+    precondition(network.sent.isEmpty && network.reconciled.count == 1 && network.reconciled[0] == ("s1", "auto-queued"),
+      "Queued unknown send must reconcile to repair messageQueueUpdatedAt before acknowledging")
+    precondition(store.snapshot.records.isEmpty, "Once reconciled to queued and present in transcript.queued, the Outbox record clears")
+
+    // 3. Authoritative not_saved and terminal transitions unlock the composer without replaying or showing modal alert storms.
+    network = Network()
+    network.reconcile = { _, _ in .notSaved }
+    (dispatcher, store, _) = await harness([record("s1", phase: "unknown", sendId: "auto-missing")], network, inputs: page(), foreground: "s1")
+    precondition(network.sent.isEmpty && phases(store) == ["failed"] && store.snapshot.records[0].send["reason"] == .string("not_saved"))
+    precondition(network.alerts.isEmpty, "Background/automatic reconciliation must not spam modal alerts")
+
+    network = Network()
+    network.reconcile = { _, _ in .terminal }
+    (dispatcher, store, _) = await harness([record("s1", phase: "unknown", sendId: "auto-terminal")], network, inputs: page(), foreground: "s1")
+    precondition(network.sent.isEmpty && phases(store) == ["failed"] && store.snapshot.records[0].sendId != "auto-terminal")
+
+    // 4. Persistent failure is bounded to maxReconcileAttempts per live epoch and resets after offline -> live reconnect.
+    network = Network()
+    var failReconcile = true
+    network.reconcile = { _, _ in
+      if failReconcile { throw OutboxError.invalidRecord }
+      return .settled
+    }
+    (dispatcher, store, _) = await harness([record("s1", phase: "unknown", sendId: "bounded")], network, inputs: page(), foreground: "s1")
+    await settle()
+    precondition(network.reconciled.count == OutboxDispatcher.maxReconcileAttempts, "Expected \(OutboxDispatcher.maxReconcileAttempts) bounded attempts, got \(network.reconciled.count)")
+    precondition(network.sleeps == OutboxDispatcher.reconcileBackoffMs, "Expected backoff \(OutboxDispatcher.reconcileBackoffMs), got \(network.sleeps)")
+    precondition(network.sent.isEmpty && phases(store) == ["unknown"])
+    dispatcher.update(store: store, inputs: page(live: false))
+    await settle()
+    failReconcile = false
+    dispatcher.update(store: store, inputs: page(live: true))
+    await settle()
+    precondition(network.reconciled.count == OutboxDispatcher.maxReconcileAttempts + 1 && store.snapshot.records.isEmpty,
+      "Offline -> live transition resets the bounded reconciliation budget and clears settled turns")
+
+    // 5. Background dispatcher reconciles non-foreground unknown records and releases reserves when settled.
+    network = Network()
+    network.reconcile = { _, _ in .settled }
+    (dispatcher, store, _) = await harness([record("bg1", phase: "unknown", sendId: "bg-settled")], network)
+    await settle()
+    precondition(network.sent.isEmpty && network.reconciled.count == 1 && store.snapshot.records.isEmpty && network.released == ["bg1"])
+
+    // 6. Foreground previous_input_pending is bounded and fails retryably instead of spinning forever.
+    network = Network()
+    network.send = { _ in #"{"state":"not_sent","reason":"previous_input_pending"}"# }
+    (dispatcher, store, _) = await harness([record("s1", sendId: "wedged-behind")], network, inputs: page(), foreground: "s1")
+    await settle()
+    precondition(network.sent.count == OutboxDispatcher.maxForegroundPendingWaits + 1, "Expected bounded waits, got \(network.sent.count)")
+    precondition(phases(store) == ["failed"] && network.alerts.count == 1, "Exhausted foreground previous_input_pending fails retryably")
+
+    // 7. Deleting a queued row discards its matching Outbox record.
+    let senderDisk = Disk(), senderNet = Network()
+    let senderStore = OutboxStore(key: "queue-discard", generation: 0, persistence: senderDisk.persistence, awaitingConfirmation: "unknown")
+    try await senderStore.put(record("s1", phase: "queued", sendId: "q-del", extra: ["queue": .bool(true)])).value
+    let sender = SessionSender(sessionId: "s1", store: senderStore, services: senderNet.services, inflight: OutboxInflight())
+    sender.discardMatching("other")
+    precondition(sender.record?.sendId == "q-del")
+    sender.discardMatching("q-del")
+    await settle()
+    precondition(sender.record == nil)
+    _ = dispatcher
+    print("PASS: automatic Outbox reconciliation repairs or fails uncertain turns within bounded retries without replaying, and bounds queued handoff")
   }
 
   @MainActor static func reconciledDelivery() async throws {

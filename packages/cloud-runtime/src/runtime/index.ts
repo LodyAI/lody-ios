@@ -749,13 +749,15 @@ function watch(mode: string) {
             caughtUp = true;
             if (mode === 'meta') {
               const first = !state.metaReplica;
+              const replaced = state.metaReplica?.flock !== flock;
+              const wasUnhealthy = unhealthy.has(mode);
               // Keep the replica's identity across polls: in-flight calls
               // compare it to detect a reconnect, not a routine update.
-              if (state.metaReplica?.flock !== flock)
-                state.metaReplica = { flock, client };
+              if (replaced) state.metaReplica = { flock, client };
               unhealthy.delete(mode);
               endCatchUp();
-              if (first) resumeAcceptedInputs();
+              if (first || replaced || wasUnhealthy || failures > 0)
+                resumeAcceptedInputs();
             } else {
               machineReplicas.set(mode, flock);
               unhealthy.delete(mode);

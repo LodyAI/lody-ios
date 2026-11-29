@@ -214,6 +214,7 @@ targets:
           - Chat/LodyCameraRotation.swift
           - Chat/ChatComposerView.swift
           - Chat/ChatQueueSheet.swift
+          - Sessions/QueuedMessageModels.swift
           - Chat/ChatComposerDictation.swift
           - Chat/ChatReferenceNode.swift
           - Chat/ChatComposerModelPanel.swift
