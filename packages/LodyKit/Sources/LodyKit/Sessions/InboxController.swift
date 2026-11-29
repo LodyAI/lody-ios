@@ -62,7 +62,7 @@ final class InboxController: UIViewController {
     }
     view.addSubview(list)
     wireChrome()
-    observers = (source.changes + [UIApplication.didBecomeActiveNotification, .lodyHomeGroupingChanged, .lodyProjectGroupsDidChange, .lodyWorkspaceRoleDidChange]).map { name in
+    observers = (source.changes + [UIApplication.didBecomeActiveNotification, .lodyHomeGroupingChanged, .lodyProjectGroupsDidChange, .lodyWorkspaceRoleDidChange, .lodyPreferencesDidChange]).map { name in
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated {
           self?.render(onlyIfContentChanged: name == .lodyCatalogDidChange || name == .lodySessionCatalogPreviewDidChange)
@@ -305,6 +305,7 @@ final class InboxController: UIViewController {
       LodyShell.shared.openPage("settings", options: ["present": true], from: self?.parent)
     }
     chrome.openDebug = { [weak self] in LodyShell.shared.openPage("debug", from: self?.parent) }
+    chrome.openToday = { [weak self] in self?.openToday() }
     // While Schedules fills the regular-width detail column, the list's create action adds a schedule.
     chrome.newSession = { [weak self] in
       guard let self else { return }
@@ -453,6 +454,22 @@ final class InboxController: UIViewController {
 
   /// Regular width: which Home destination the detail column shows (the bottom bar's selection).
   func setDestination(_ tab: HomeTab) { chrome.destination = tab }
+
+  func openToday() {
+    guard LodyPreferences.todayFeatureEnabled else { return }
+    let state = source.state
+    guard !state.userId.isEmpty, !state.workspaceId.isEmpty else {
+      LodyToastOverlay.shared.show(message: String(localized: "tabs.toast.signInFirst", bundle: .lody), kind: .neutral)
+      return
+    }
+    TodayCoordinator.shared.openStream(
+      workspaceId: state.workspaceId,
+      accountUserId: state.userId,
+      ownerUserId: state.userId,
+      anchorDate: nil,
+      from: self
+    )
+  }
 
   func newSession() {
     let state = source.state

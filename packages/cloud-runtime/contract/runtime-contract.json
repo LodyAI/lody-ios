@@ -156,6 +156,11 @@
       "result": "Empty",
       "timeoutMs": 45000
     },
+    "markSessionUnread": {
+      "params": "MarkSessionUnreadParams",
+      "result": "Empty",
+      "timeoutMs": 45000
+    },
     "mcpCatalog": {
       "params": "McpCatalogParams",
       "result": "McpCatalogResult",
@@ -293,6 +298,46 @@
       "result": "StatusViewCommandResult",
       "timeoutMs": 45000
     },
+    "todayAppendSession": {
+      "params": "TodayAppendSessionParams",
+      "result": "TodayAppendSessionResult",
+      "timeoutMs": 30000
+    },
+    "todayCloseAll": {
+      "params": "Empty",
+      "result": "Empty",
+      "timeoutMs": 10000
+    },
+    "todayClosePage": {
+      "params": "TodayClosePageParams",
+      "result": "Empty",
+      "timeoutMs": 10000
+    },
+    "todayCommand": {
+      "params": "TodayCommandParams",
+      "result": "TodayCommandResult",
+      "timeoutMs": 15000
+    },
+    "todayExtract": {
+      "params": "TodayExtractParams",
+      "result": "TodayExtractResult",
+      "timeoutMs": 15000
+    },
+    "todayGetSubtree": {
+      "params": "TodayGetSubtreeParams",
+      "result": "TodaySubtreePayload",
+      "timeoutMs": 15000
+    },
+    "todayListDates": {
+      "params": "TodayListDatesParams",
+      "result": "TodayListDatesResult",
+      "timeoutMs": 15000
+    },
+    "todayOpenPage": {
+      "params": "TodayOpenPageParams",
+      "result": "TodayPageSnapshotPayload",
+      "timeoutMs": 30000
+    },
     "turnDiff": {
       "params": "TurnDiffParams",
       "result": "DiffResult",
@@ -334,7 +379,9 @@
     "sessionTrace": "SessionTraceEvent",
     "shareProgress": "ShareProgressEvent",
     "synced": "SyncedEvent",
-    "syncError": "SyncErrorEvent"
+    "syncError": "SyncErrorEvent",
+    "todayDatesChanged": "TodayDatesChangedEvent",
+    "todayPageUpdated": "TodayPageSnapshotPayload"
   },
   "envelope": {
     "oneOf": [
@@ -2556,6 +2603,14 @@
       },
       "required": ["workspaceId", "sessionId", "lastReadAt"]
     },
+    "MarkSessionUnreadParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "sessionId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["workspaceId", "sessionId"]
+    },
     "McpCatalogParams": {
       "type": "object",
       "properties": { "workspaceId": { "type": "string", "minLength": 1 } },
@@ -4646,6 +4701,586 @@
       },
       "required": ["reason", "stream"]
     },
+    "TodayAppendSessionParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "userId": { "type": "string", "minLength": 1 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "sessionId": { "type": "string", "minLength": 1 },
+        "cachedSnapshotBase64": { "type": "string" }
+      },
+      "required": ["workspaceId", "userId", "date", "sessionId"]
+    },
+    "TodayAppendSessionResult": {
+      "type": "object",
+      "properties": {
+        "nodeId": { "type": "string", "minLength": 1 },
+        "snapshotBase64": { "type": "string" }
+      },
+      "required": ["nodeId"]
+    },
+    "TodayBreadcrumb": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "text": { "type": "string" },
+        "mentions": { "type": "array", "items": { "$ref": "TodayMention" } }
+      },
+      "required": ["id", "text", "mentions"]
+    },
+    "TodayClosePageParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "userId": { "type": "string", "minLength": 1 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" }
+      },
+      "required": ["workspaceId", "userId", "date"]
+    },
+    "TodayCommand": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "setSelection" },
+            "nodeId": { "type": "string", "minLength": 1 },
+            "anchor": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "focus": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "blockSelect": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
+          },
+          "required": ["type"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "editText" },
+            "nodeId": { "type": "string", "minLength": 1 },
+            "text": { "type": "string" },
+            "mentions": {
+              "type": "array",
+              "items": { "$ref": "TodayMention" }
+            },
+            "caretOffset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": ["type", "nodeId", "text", "mentions"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "insertFirst" },
+            "text": { "type": "string" },
+            "parentId": { "type": "string", "minLength": 1 }
+          },
+          "required": ["type"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "split" },
+            "nodeId": { "type": "string", "minLength": 1 },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "intoChildren": { "type": "boolean" }
+          },
+          "required": ["type", "nodeId", "offset"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "enterOnEmpty" },
+            "nodeId": { "type": "string", "minLength": 1 },
+            "within": { "type": "string", "minLength": 1 }
+          },
+          "required": ["type", "nodeId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "mergeWithPrevious" },
+            "nodeId": { "type": "string", "minLength": 1 },
+            "within": { "type": "string", "minLength": 1 }
+          },
+          "required": ["type", "nodeId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "mergeWithNext" },
+            "nodeId": { "type": "string", "minLength": 1 },
+            "within": { "type": "string", "minLength": 1 }
+          },
+          "required": ["type", "nodeId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "indent" },
+            "ids": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
+          },
+          "required": ["type", "ids"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "outdent" },
+            "ids": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "within": { "type": "string", "minLength": 1 }
+          },
+          "required": ["type", "ids"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "moveUp" },
+            "ids": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
+          },
+          "required": ["type", "ids"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "moveDown" },
+            "ids": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
+          },
+          "required": ["type", "ids"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "moveTo" },
+            "ids": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "parentId": { "type": ["string", "null"] },
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": ["type", "ids", "parentId", "index"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "cycleTodo" },
+            "ids": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
+          },
+          "required": ["type", "ids"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "setTodo" },
+            "ids": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "state": { "type": "string", "enum": ["todo", "done", "none"] }
+          },
+          "required": ["type", "ids", "state"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "setCollapsed" },
+            "nodeId": { "type": "string", "minLength": 1 },
+            "collapsed": { "type": "boolean" }
+          },
+          "required": ["type", "nodeId", "collapsed"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "deleteNodes" },
+            "ids": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "within": { "type": "string", "minLength": 1 }
+          },
+          "required": ["type", "ids"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "insertMention" },
+            "nodeId": { "type": "string", "minLength": 1 },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "deleteCount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "kind": { "type": "string", "minLength": 1 },
+            "id": { "type": "string", "minLength": 1 }
+          },
+          "required": ["type", "nodeId", "offset", "deleteCount", "kind", "id"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "insertMentionNode" },
+            "parentId": { "type": ["string", "null"] },
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "kind": { "type": "string", "minLength": 1 },
+            "id": { "type": "string", "minLength": 1 }
+          },
+          "required": ["type", "parentId", "index", "kind", "id"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "convertToMention" },
+            "nodeId": { "type": "string", "minLength": 1 },
+            "kind": { "type": "string", "minLength": 1 },
+            "id": { "type": "string", "minLength": 1 },
+            "expectedText": { "type": "string" },
+            "expectedMentions": {
+              "type": "array",
+              "items": { "$ref": "TodayMention" }
+            }
+          },
+          "required": [
+            "type",
+            "nodeId",
+            "kind",
+            "id",
+            "expectedText",
+            "expectedMentions"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "pasteText" },
+            "positionKind": { "$ref": "TodayPasteKind" },
+            "nodeId": { "type": "string", "minLength": 1 },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "text": { "type": "string" }
+          },
+          "required": ["type", "positionKind", "text"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "pasteFragments" },
+            "positionKind": { "$ref": "TodayPasteKind" },
+            "nodeId": { "type": "string", "minLength": 1 },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "fragmentsJson": { "type": "string" }
+          },
+          "required": ["type", "positionKind", "fragmentsJson"]
+        },
+        {
+          "type": "object",
+          "properties": { "type": { "type": "string", "const": "undo" } },
+          "required": ["type"]
+        },
+        {
+          "type": "object",
+          "properties": { "type": { "type": "string", "const": "redo" } },
+          "required": ["type"]
+        }
+      ]
+    },
+    "TodayCommandParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "userId": { "type": "string", "minLength": 1 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "command": { "$ref": "TodayCommand" }
+      },
+      "required": ["workspaceId", "userId", "date", "command"]
+    },
+    "TodayCommandResult": {
+      "type": "object",
+      "properties": {
+        "changed": { "type": "boolean" },
+        "page": { "$ref": "TodayPageSnapshotPayload" }
+      },
+      "required": ["changed", "page"]
+    },
+    "TodayDatesChangedEvent": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "userId": { "type": "string", "minLength": 1 },
+        "dates": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" }
+        }
+      },
+      "required": ["workspaceId", "userId", "dates"]
+    },
+    "TodayExtractParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "userId": { "type": "string", "minLength": 1 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "includeAncestors": { "type": "boolean" }
+      },
+      "required": ["workspaceId", "userId", "date", "ids"]
+    },
+    "TodayExtractResult": {
+      "type": "object",
+      "properties": {
+        "fragmentsJson": { "type": "string" },
+        "markdown": { "type": "string" },
+        "markdownWithAncestors": { "type": "string" }
+      },
+      "required": ["fragmentsJson", "markdown"]
+    },
+    "TodayFocusIntent": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string", "const": "caret" },
+            "nodeId": { "type": "string", "minLength": 1 },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "toEnd": { "type": "boolean" }
+          },
+          "required": ["kind", "nodeId", "toEnd"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string", "const": "blockSelect" },
+            "nodeIds": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
+          },
+          "required": ["kind", "nodeIds"]
+        }
+      ]
+    },
+    "TodayGetSubtreeParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "userId": { "type": "string", "minLength": 1 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "rootId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["workspaceId", "userId", "date", "rootId"]
+    },
+    "TodayListDatesParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "userId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["workspaceId", "userId"]
+    },
+    "TodayListDatesResult": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "userId": { "type": "string", "minLength": 1 },
+        "dates": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" }
+        }
+      },
+      "required": ["workspaceId", "userId", "dates"]
+    },
+    "TodayMention": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "kind": { "type": "string" },
+        "id": { "type": "string" }
+      },
+      "required": ["start", "kind", "id"]
+    },
+    "TodayOpenPageParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "userId": { "type": "string", "minLength": 1 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "cachedSnapshotBase64": { "type": "string" }
+      },
+      "required": ["workspaceId", "userId", "date"]
+    },
+    "TodayPageSnapshotPayload": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "userId": { "type": "string", "minLength": 1 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "visible": { "type": "array", "items": { "$ref": "TodayRow" } },
+        "isEmpty": { "type": "boolean" },
+        "canUndo": { "type": "boolean" },
+        "canRedo": { "type": "boolean" },
+        "syncState": { "$ref": "TodaySyncState" },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "focusIntent": { "$ref": "TodayFocusIntent" },
+        "snapshotBase64": { "type": "string" }
+      },
+      "required": [
+        "workspaceId",
+        "userId",
+        "date",
+        "visible",
+        "isEmpty",
+        "canUndo",
+        "canRedo",
+        "syncState",
+        "revision"
+      ]
+    },
+    "TodayPasteKind": {
+      "type": "string",
+      "enum": ["page-start", "page-end", "after", "text"]
+    },
+    "TodayRow": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "parentId": { "type": ["string", "null"] },
+        "depth": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "text": { "type": "string" },
+        "mentions": { "type": "array", "items": { "$ref": "TodayMention" } },
+        "collapsed": { "type": "boolean" },
+        "hasChildren": { "type": "boolean" },
+        "descendantCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "todo": { "$ref": "TodayTodoState" }
+      },
+      "required": [
+        "id",
+        "parentId",
+        "depth",
+        "text",
+        "mentions",
+        "collapsed",
+        "hasChildren",
+        "descendantCount"
+      ]
+    },
+    "TodaySubtreePayload": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "userId": { "type": "string", "minLength": 1 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "rootId": { "type": "string", "minLength": 1 },
+        "exists": { "type": "boolean" },
+        "root": { "$ref": "TodayRow" },
+        "breadcrumbs": {
+          "type": "array",
+          "items": { "$ref": "TodayBreadcrumb" }
+        },
+        "visible": { "type": "array", "items": { "$ref": "TodayRow" } },
+        "isEmpty": { "type": "boolean" },
+        "canUndo": { "type": "boolean" },
+        "canRedo": { "type": "boolean" },
+        "syncState": { "$ref": "TodaySyncState" },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "workspaceId",
+        "userId",
+        "date",
+        "rootId",
+        "exists",
+        "breadcrumbs",
+        "visible",
+        "isEmpty",
+        "canUndo",
+        "canRedo",
+        "syncState",
+        "revision"
+      ]
+    },
+    "TodaySyncState": {
+      "type": "string",
+      "enum": ["idle", "syncing", "live", "offline"]
+    },
+    "TodayTodoState": { "type": "string", "enum": ["todo", "done"] },
     "TurnDiffParams": {
       "type": "object",
       "properties": {

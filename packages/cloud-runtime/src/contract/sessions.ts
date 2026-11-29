@@ -114,6 +114,10 @@ export const MarkSessionReadParams = z
   .object({ workspaceId, sessionId, lastReadAt: z.number() })
   .meta({ id: 'MarkSessionReadParams' });
 
+export const MarkSessionUnreadParams = z
+  .object({ workspaceId, sessionId })
+  .meta({ id: 'MarkSessionUnreadParams' });
+
 export const RenameSessionParams = z
   .object({ workspaceId, sessionId, title: z.string() })
   .meta({ id: 'RenameSessionParams' });

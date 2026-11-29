@@ -70,6 +70,7 @@ export type RuntimeContext = {
   startPresence: () => void;
   stopPresence: () => void;
   disposeProviderOperations?: () => Promise<{ unconfirmedFlowIds: string[] }>;
+  closeTodayPages?: () => void;
 };
 
 export function scopedWorkspaceGrant(

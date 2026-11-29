@@ -202,6 +202,28 @@ export async function markSessionRead(
   await appendJson(meta.client, meta.flock.exportJson(version));
 }
 
+export async function markSessionUnread(
+  args: { sessionId: string },
+  meta: { flock: Flock; client: StreamsClient },
+) {
+  if (typeof args.sessionId !== 'string' || !args.sessionId)
+    throw new Error('invalid_session');
+  const room = `session-${args.sessionId}`;
+  if (!sessionPresent(meta.flock, room)) throw new Error('session_not_found');
+  const fields = docFields(meta.flock, room);
+  const lastMessageAt =
+    typeof fields.lastMessageAt === 'number' &&
+    Number.isFinite(fields.lastMessageAt)
+      ? fields.lastMessageAt
+      : undefined;
+  const target =
+    lastMessageAt !== undefined ? Math.max(0, lastMessageAt - 1) : 0;
+  const version = meta.flock.version();
+  meta.flock.set(['m', room, 'lastReadAt'], target);
+  meta.flock.commit();
+  await appendJson(meta.client, meta.flock.exportJson(version));
+}
+
 export async function archiveSession(
   args: { workspaceId: string; sessionId: string; archived: boolean },
   meta: { flock: Flock; client: StreamsClient },

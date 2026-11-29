@@ -3,7 +3,7 @@ import Foundation
 
 extension RuntimeContract {
   public static let version = 1
-  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","markSessionRead","mcpCatalog","mentionCatalog","openSession","ping","pinSession","probeSchema","projectGroups","promptShortcuts","readFile","releaseReserve","remoteSettings","renameSession","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","turnDiff","workspaceChanges"]
+  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","ping","pinSession","probeSchema","projectGroups","promptShortcuts","readFile","releaseReserve","remoteSettings","renameSession","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","turnDiff","workspaceChanges"]
 
   public struct AgentProviderAuthParamsStart: Codable, Sendable, Equatable {
     public var workspaceId: String
@@ -4961,6 +4961,25 @@ extension RuntimeContract {
     }
   }
 
+  public struct MarkSessionUnreadParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var sessionId: String
+    public init(workspaceId: String, sessionId: String) {
+      self.workspaceId = workspaceId
+      self.sessionId = sessionId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.sessionId, forKey: Key("sessionId"))
+    }
+  }
+
   public struct McpCatalogParams: Codable, Sendable, Equatable {
     public var workspaceId: String
     public init(workspaceId: String) {
@@ -9401,6 +9420,1204 @@ extension RuntimeContract {
     }
   }
 
+  public struct TodayAppendSessionParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var date: String
+    public var sessionId: String
+    public var cachedSnapshotBase64: String?
+    public init(workspaceId: String, userId: String, date: String, sessionId: String, cachedSnapshotBase64: String? = nil) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.date = date
+      self.sessionId = sessionId
+      self.cachedSnapshotBase64 = cachedSnapshotBase64
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.date = try c.decode(String.self, forKey: Key("date"))
+      self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
+      self.cachedSnapshotBase64 = try c.decodeIfPresent(String.self, forKey: Key("cachedSnapshotBase64"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.date, forKey: Key("date"))
+      try c.encode(self.sessionId, forKey: Key("sessionId"))
+      try c.encodeIfPresent(self.cachedSnapshotBase64, forKey: Key("cachedSnapshotBase64"))
+    }
+  }
+
+  public struct TodayAppendSessionResult: Codable, Sendable, Equatable {
+    public var nodeId: String
+    public var snapshotBase64: String?
+    public init(nodeId: String, snapshotBase64: String? = nil) {
+      self.nodeId = nodeId
+      self.snapshotBase64 = snapshotBase64
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.nodeId = try c.decode(String.self, forKey: Key("nodeId"))
+      self.snapshotBase64 = try c.decodeIfPresent(String.self, forKey: Key("snapshotBase64"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.nodeId, forKey: Key("nodeId"))
+      try c.encodeIfPresent(self.snapshotBase64, forKey: Key("snapshotBase64"))
+    }
+  }
+
+  public struct TodayBreadcrumb: Codable, Sendable, Equatable {
+    public var id: String
+    public var text: String
+    public var mentions: [TodayMention]
+    public init(id: String, text: String, mentions: [TodayMention]) {
+      self.id = id
+      self.text = text
+      self.mentions = mentions
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.id = try c.decode(String.self, forKey: Key("id"))
+      self.text = try c.decode(String.self, forKey: Key("text"))
+      self.mentions = try c.decode([TodayMention].self, forKey: Key("mentions"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.id, forKey: Key("id"))
+      try c.encode(self.text, forKey: Key("text"))
+      try c.encode(self.mentions, forKey: Key("mentions"))
+    }
+  }
+
+  public struct TodayClosePageParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var date: String
+    public init(workspaceId: String, userId: String, date: String) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.date = date
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.date = try c.decode(String.self, forKey: Key("date"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.date, forKey: Key("date"))
+    }
+  }
+
+  public struct TodayCommandSetSelection: Codable, Sendable, Equatable {
+    public var nodeId: String?
+    public var anchor: Int?
+    public var focus: Int?
+    public var blockSelect: [String]?
+    public init(nodeId: String? = nil, anchor: Int? = nil, focus: Int? = nil, blockSelect: [String]? = nil) {
+      self.nodeId = nodeId
+      self.anchor = anchor
+      self.focus = focus
+      self.blockSelect = blockSelect
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.nodeId = try c.decodeIfPresent(String.self, forKey: Key("nodeId"))
+      self.anchor = try c.decodeIfPresent(Int.self, forKey: Key("anchor"))
+      self.focus = try c.decodeIfPresent(Int.self, forKey: Key("focus"))
+      self.blockSelect = try c.decodeIfPresent([String].self, forKey: Key("blockSelect"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encodeIfPresent(self.nodeId, forKey: Key("nodeId"))
+      try c.encodeIfPresent(self.anchor, forKey: Key("anchor"))
+      try c.encodeIfPresent(self.focus, forKey: Key("focus"))
+      try c.encodeIfPresent(self.blockSelect, forKey: Key("blockSelect"))
+    }
+  }
+
+  public struct TodayCommandEditText: Codable, Sendable, Equatable {
+    public var nodeId: String
+    public var text: String
+    public var mentions: [TodayMention]
+    public var caretOffset: Int?
+    public init(nodeId: String, text: String, mentions: [TodayMention], caretOffset: Int? = nil) {
+      self.nodeId = nodeId
+      self.text = text
+      self.mentions = mentions
+      self.caretOffset = caretOffset
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.nodeId = try c.decode(String.self, forKey: Key("nodeId"))
+      self.text = try c.decode(String.self, forKey: Key("text"))
+      self.mentions = try c.decode([TodayMention].self, forKey: Key("mentions"))
+      self.caretOffset = try c.decodeIfPresent(Int.self, forKey: Key("caretOffset"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.nodeId, forKey: Key("nodeId"))
+      try c.encode(self.text, forKey: Key("text"))
+      try c.encode(self.mentions, forKey: Key("mentions"))
+      try c.encodeIfPresent(self.caretOffset, forKey: Key("caretOffset"))
+    }
+  }
+
+  public struct TodayCommandInsertFirst: Codable, Sendable, Equatable {
+    public var text: String?
+    public var parentId: String?
+    public init(text: String? = nil, parentId: String? = nil) {
+      self.text = text
+      self.parentId = parentId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.text = try c.decodeIfPresent(String.self, forKey: Key("text"))
+      self.parentId = try c.decodeIfPresent(String.self, forKey: Key("parentId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encodeIfPresent(self.text, forKey: Key("text"))
+      try c.encodeIfPresent(self.parentId, forKey: Key("parentId"))
+    }
+  }
+
+  public struct TodayCommandSplit: Codable, Sendable, Equatable {
+    public var nodeId: String
+    public var offset: Int
+    public var intoChildren: Bool?
+    public init(nodeId: String, offset: Int, intoChildren: Bool? = nil) {
+      self.nodeId = nodeId
+      self.offset = offset
+      self.intoChildren = intoChildren
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.nodeId = try c.decode(String.self, forKey: Key("nodeId"))
+      self.offset = try c.decode(Int.self, forKey: Key("offset"))
+      self.intoChildren = try c.decodeIfPresent(Bool.self, forKey: Key("intoChildren"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.nodeId, forKey: Key("nodeId"))
+      try c.encode(self.offset, forKey: Key("offset"))
+      try c.encodeIfPresent(self.intoChildren, forKey: Key("intoChildren"))
+    }
+  }
+
+  public struct TodayCommandEnterOnEmpty: Codable, Sendable, Equatable {
+    public var nodeId: String
+    public var within: String?
+    public init(nodeId: String, within: String? = nil) {
+      self.nodeId = nodeId
+      self.within = within
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.nodeId = try c.decode(String.self, forKey: Key("nodeId"))
+      self.within = try c.decodeIfPresent(String.self, forKey: Key("within"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.nodeId, forKey: Key("nodeId"))
+      try c.encodeIfPresent(self.within, forKey: Key("within"))
+    }
+  }
+
+  public struct TodayCommandMergeWithPrevious: Codable, Sendable, Equatable {
+    public var nodeId: String
+    public var within: String?
+    public init(nodeId: String, within: String? = nil) {
+      self.nodeId = nodeId
+      self.within = within
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.nodeId = try c.decode(String.self, forKey: Key("nodeId"))
+      self.within = try c.decodeIfPresent(String.self, forKey: Key("within"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.nodeId, forKey: Key("nodeId"))
+      try c.encodeIfPresent(self.within, forKey: Key("within"))
+    }
+  }
+
+  public struct TodayCommandMergeWithNext: Codable, Sendable, Equatable {
+    public var nodeId: String
+    public var within: String?
+    public init(nodeId: String, within: String? = nil) {
+      self.nodeId = nodeId
+      self.within = within
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.nodeId = try c.decode(String.self, forKey: Key("nodeId"))
+      self.within = try c.decodeIfPresent(String.self, forKey: Key("within"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.nodeId, forKey: Key("nodeId"))
+      try c.encodeIfPresent(self.within, forKey: Key("within"))
+    }
+  }
+
+  public struct TodayCommandIndent: Codable, Sendable, Equatable {
+    public var ids: [String]
+    public init(ids: [String]) {
+      self.ids = ids
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.ids = try c.decode([String].self, forKey: Key("ids"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.ids, forKey: Key("ids"))
+    }
+  }
+
+  public struct TodayCommandOutdent: Codable, Sendable, Equatable {
+    public var ids: [String]
+    public var within: String?
+    public init(ids: [String], within: String? = nil) {
+      self.ids = ids
+      self.within = within
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.ids = try c.decode([String].self, forKey: Key("ids"))
+      self.within = try c.decodeIfPresent(String.self, forKey: Key("within"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.ids, forKey: Key("ids"))
+      try c.encodeIfPresent(self.within, forKey: Key("within"))
+    }
+  }
+
+  public struct TodayCommandMoveUp: Codable, Sendable, Equatable {
+    public var ids: [String]
+    public init(ids: [String]) {
+      self.ids = ids
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.ids = try c.decode([String].self, forKey: Key("ids"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.ids, forKey: Key("ids"))
+    }
+  }
+
+  public struct TodayCommandMoveDown: Codable, Sendable, Equatable {
+    public var ids: [String]
+    public init(ids: [String]) {
+      self.ids = ids
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.ids = try c.decode([String].self, forKey: Key("ids"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.ids, forKey: Key("ids"))
+    }
+  }
+
+  public struct TodayCommandMoveTo: Codable, Sendable, Equatable {
+    public var ids: [String]
+    public var parentId: String?
+    public var index: Int
+    public init(ids: [String], parentId: String?, index: Int) {
+      self.ids = ids
+      self.parentId = parentId
+      self.index = index
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.ids = try c.decode([String].self, forKey: Key("ids"))
+      self.parentId = try c.decode(String?.self, forKey: Key("parentId"))
+      self.index = try c.decode(Int.self, forKey: Key("index"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.ids, forKey: Key("ids"))
+      try c.encode(self.parentId, forKey: Key("parentId"))
+      try c.encode(self.index, forKey: Key("index"))
+    }
+  }
+
+  public struct TodayCommandCycleTodo: Codable, Sendable, Equatable {
+    public var ids: [String]
+    public init(ids: [String]) {
+      self.ids = ids
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.ids = try c.decode([String].self, forKey: Key("ids"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.ids, forKey: Key("ids"))
+    }
+  }
+
+  public enum TodayCommandSetTodoState: String, Codable, Sendable, Equatable, CaseIterable {
+    case todo = "todo"
+    case done = "done"
+    case none = "none"
+  }
+
+  public struct TodayCommandSetTodo: Codable, Sendable, Equatable {
+    public var ids: [String]
+    public var state: TodayCommandSetTodoState
+    public init(ids: [String], state: TodayCommandSetTodoState) {
+      self.ids = ids
+      self.state = state
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.ids = try c.decode([String].self, forKey: Key("ids"))
+      self.state = try c.decode(TodayCommandSetTodoState.self, forKey: Key("state"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.ids, forKey: Key("ids"))
+      try c.encode(self.state, forKey: Key("state"))
+    }
+  }
+
+  public struct TodayCommandSetCollapsed: Codable, Sendable, Equatable {
+    public var nodeId: String
+    public var collapsed: Bool
+    public init(nodeId: String, collapsed: Bool) {
+      self.nodeId = nodeId
+      self.collapsed = collapsed
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.nodeId = try c.decode(String.self, forKey: Key("nodeId"))
+      self.collapsed = try c.decode(Bool.self, forKey: Key("collapsed"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.nodeId, forKey: Key("nodeId"))
+      try c.encode(self.collapsed, forKey: Key("collapsed"))
+    }
+  }
+
+  public struct TodayCommandDeleteNodes: Codable, Sendable, Equatable {
+    public var ids: [String]
+    public var within: String?
+    public init(ids: [String], within: String? = nil) {
+      self.ids = ids
+      self.within = within
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.ids = try c.decode([String].self, forKey: Key("ids"))
+      self.within = try c.decodeIfPresent(String.self, forKey: Key("within"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.ids, forKey: Key("ids"))
+      try c.encodeIfPresent(self.within, forKey: Key("within"))
+    }
+  }
+
+  public struct TodayCommandInsertMention: Codable, Sendable, Equatable {
+    public var nodeId: String
+    public var offset: Int
+    public var deleteCount: Int
+    public var kind: String
+    public var id: String
+    public init(nodeId: String, offset: Int, deleteCount: Int, kind: String, id: String) {
+      self.nodeId = nodeId
+      self.offset = offset
+      self.deleteCount = deleteCount
+      self.kind = kind
+      self.id = id
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.nodeId = try c.decode(String.self, forKey: Key("nodeId"))
+      self.offset = try c.decode(Int.self, forKey: Key("offset"))
+      self.deleteCount = try c.decode(Int.self, forKey: Key("deleteCount"))
+      self.kind = try c.decode(String.self, forKey: Key("kind"))
+      self.id = try c.decode(String.self, forKey: Key("id"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.nodeId, forKey: Key("nodeId"))
+      try c.encode(self.offset, forKey: Key("offset"))
+      try c.encode(self.deleteCount, forKey: Key("deleteCount"))
+      try c.encode(self.kind, forKey: Key("kind"))
+      try c.encode(self.id, forKey: Key("id"))
+    }
+  }
+
+  public struct TodayCommandInsertMentionNode: Codable, Sendable, Equatable {
+    public var parentId: String?
+    public var index: Int
+    public var kind: String
+    public var id: String
+    public init(parentId: String?, index: Int, kind: String, id: String) {
+      self.parentId = parentId
+      self.index = index
+      self.kind = kind
+      self.id = id
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.parentId = try c.decode(String?.self, forKey: Key("parentId"))
+      self.index = try c.decode(Int.self, forKey: Key("index"))
+      self.kind = try c.decode(String.self, forKey: Key("kind"))
+      self.id = try c.decode(String.self, forKey: Key("id"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.parentId, forKey: Key("parentId"))
+      try c.encode(self.index, forKey: Key("index"))
+      try c.encode(self.kind, forKey: Key("kind"))
+      try c.encode(self.id, forKey: Key("id"))
+    }
+  }
+
+  public struct TodayCommandConvertToMention: Codable, Sendable, Equatable {
+    public var nodeId: String
+    public var kind: String
+    public var id: String
+    public var expectedText: String
+    public var expectedMentions: [TodayMention]
+    public init(nodeId: String, kind: String, id: String, expectedText: String, expectedMentions: [TodayMention]) {
+      self.nodeId = nodeId
+      self.kind = kind
+      self.id = id
+      self.expectedText = expectedText
+      self.expectedMentions = expectedMentions
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.nodeId = try c.decode(String.self, forKey: Key("nodeId"))
+      self.kind = try c.decode(String.self, forKey: Key("kind"))
+      self.id = try c.decode(String.self, forKey: Key("id"))
+      self.expectedText = try c.decode(String.self, forKey: Key("expectedText"))
+      self.expectedMentions = try c.decode([TodayMention].self, forKey: Key("expectedMentions"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.nodeId, forKey: Key("nodeId"))
+      try c.encode(self.kind, forKey: Key("kind"))
+      try c.encode(self.id, forKey: Key("id"))
+      try c.encode(self.expectedText, forKey: Key("expectedText"))
+      try c.encode(self.expectedMentions, forKey: Key("expectedMentions"))
+    }
+  }
+
+  public struct TodayCommandPasteText: Codable, Sendable, Equatable {
+    public var positionKind: TodayPasteKind
+    public var nodeId: String?
+    public var offset: Int?
+    public var text: String
+    public init(positionKind: TodayPasteKind, nodeId: String? = nil, offset: Int? = nil, text: String) {
+      self.positionKind = positionKind
+      self.nodeId = nodeId
+      self.offset = offset
+      self.text = text
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.positionKind = try c.decode(TodayPasteKind.self, forKey: Key("positionKind"))
+      self.nodeId = try c.decodeIfPresent(String.self, forKey: Key("nodeId"))
+      self.offset = try c.decodeIfPresent(Int.self, forKey: Key("offset"))
+      self.text = try c.decode(String.self, forKey: Key("text"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.positionKind, forKey: Key("positionKind"))
+      try c.encodeIfPresent(self.nodeId, forKey: Key("nodeId"))
+      try c.encodeIfPresent(self.offset, forKey: Key("offset"))
+      try c.encode(self.text, forKey: Key("text"))
+    }
+  }
+
+  public struct TodayCommandPasteFragments: Codable, Sendable, Equatable {
+    public var positionKind: TodayPasteKind
+    public var nodeId: String?
+    public var offset: Int?
+    public var fragmentsJson: String
+    public init(positionKind: TodayPasteKind, nodeId: String? = nil, offset: Int? = nil, fragmentsJson: String) {
+      self.positionKind = positionKind
+      self.nodeId = nodeId
+      self.offset = offset
+      self.fragmentsJson = fragmentsJson
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.positionKind = try c.decode(TodayPasteKind.self, forKey: Key("positionKind"))
+      self.nodeId = try c.decodeIfPresent(String.self, forKey: Key("nodeId"))
+      self.offset = try c.decodeIfPresent(Int.self, forKey: Key("offset"))
+      self.fragmentsJson = try c.decode(String.self, forKey: Key("fragmentsJson"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.positionKind, forKey: Key("positionKind"))
+      try c.encodeIfPresent(self.nodeId, forKey: Key("nodeId"))
+      try c.encodeIfPresent(self.offset, forKey: Key("offset"))
+      try c.encode(self.fragmentsJson, forKey: Key("fragmentsJson"))
+    }
+  }
+
+  public struct TodayCommandUndo: Codable, Sendable, Equatable {
+    public init() {
+    }
+    public init(from decoder: any Decoder) throws {
+      _ = try decoder.container(keyedBy: Key.self)
+    }
+    public func encode(to encoder: any Encoder) throws {
+      _ = encoder.container(keyedBy: Key.self)
+    }
+  }
+
+  public struct TodayCommandRedo: Codable, Sendable, Equatable {
+    public init() {
+    }
+    public init(from decoder: any Decoder) throws {
+      _ = try decoder.container(keyedBy: Key.self)
+    }
+    public func encode(to encoder: any Encoder) throws {
+      _ = encoder.container(keyedBy: Key.self)
+    }
+  }
+
+  public enum TodayCommand: Codable, Sendable, Equatable {
+    case setSelection(TodayCommandSetSelection)
+    case editText(TodayCommandEditText)
+    case insertFirst(TodayCommandInsertFirst)
+    case split(TodayCommandSplit)
+    case enterOnEmpty(TodayCommandEnterOnEmpty)
+    case mergeWithPrevious(TodayCommandMergeWithPrevious)
+    case mergeWithNext(TodayCommandMergeWithNext)
+    case indent(TodayCommandIndent)
+    case outdent(TodayCommandOutdent)
+    case moveUp(TodayCommandMoveUp)
+    case moveDown(TodayCommandMoveDown)
+    case moveTo(TodayCommandMoveTo)
+    case cycleTodo(TodayCommandCycleTodo)
+    case setTodo(TodayCommandSetTodo)
+    case setCollapsed(TodayCommandSetCollapsed)
+    case deleteNodes(TodayCommandDeleteNodes)
+    case insertMention(TodayCommandInsertMention)
+    case insertMentionNode(TodayCommandInsertMentionNode)
+    case convertToMention(TodayCommandConvertToMention)
+    case pasteText(TodayCommandPasteText)
+    case pasteFragments(TodayCommandPasteFragments)
+    case undo(TodayCommandUndo)
+    case redo(TodayCommandRedo)
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      let tag = try c.decode(String.self, forKey: Key("type"))
+      switch tag {
+      case "setSelection": self = .setSelection(try TodayCommandSetSelection(from: decoder))
+      case "editText": self = .editText(try TodayCommandEditText(from: decoder))
+      case "insertFirst": self = .insertFirst(try TodayCommandInsertFirst(from: decoder))
+      case "split": self = .split(try TodayCommandSplit(from: decoder))
+      case "enterOnEmpty": self = .enterOnEmpty(try TodayCommandEnterOnEmpty(from: decoder))
+      case "mergeWithPrevious": self = .mergeWithPrevious(try TodayCommandMergeWithPrevious(from: decoder))
+      case "mergeWithNext": self = .mergeWithNext(try TodayCommandMergeWithNext(from: decoder))
+      case "indent": self = .indent(try TodayCommandIndent(from: decoder))
+      case "outdent": self = .outdent(try TodayCommandOutdent(from: decoder))
+      case "moveUp": self = .moveUp(try TodayCommandMoveUp(from: decoder))
+      case "moveDown": self = .moveDown(try TodayCommandMoveDown(from: decoder))
+      case "moveTo": self = .moveTo(try TodayCommandMoveTo(from: decoder))
+      case "cycleTodo": self = .cycleTodo(try TodayCommandCycleTodo(from: decoder))
+      case "setTodo": self = .setTodo(try TodayCommandSetTodo(from: decoder))
+      case "setCollapsed": self = .setCollapsed(try TodayCommandSetCollapsed(from: decoder))
+      case "deleteNodes": self = .deleteNodes(try TodayCommandDeleteNodes(from: decoder))
+      case "insertMention": self = .insertMention(try TodayCommandInsertMention(from: decoder))
+      case "insertMentionNode": self = .insertMentionNode(try TodayCommandInsertMentionNode(from: decoder))
+      case "convertToMention": self = .convertToMention(try TodayCommandConvertToMention(from: decoder))
+      case "pasteText": self = .pasteText(try TodayCommandPasteText(from: decoder))
+      case "pasteFragments": self = .pasteFragments(try TodayCommandPasteFragments(from: decoder))
+      case "undo": self = .undo(try TodayCommandUndo(from: decoder))
+      case "redo": self = .redo(try TodayCommandRedo(from: decoder))
+      default: throw DecodingError.dataCorruptedError(forKey: Key("type"), in: c, debugDescription: "Unknown type \(tag)")
+      }
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      switch self {
+      case .setSelection(let value):
+        try c.encode("setSelection", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .editText(let value):
+        try c.encode("editText", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .insertFirst(let value):
+        try c.encode("insertFirst", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .split(let value):
+        try c.encode("split", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .enterOnEmpty(let value):
+        try c.encode("enterOnEmpty", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .mergeWithPrevious(let value):
+        try c.encode("mergeWithPrevious", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .mergeWithNext(let value):
+        try c.encode("mergeWithNext", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .indent(let value):
+        try c.encode("indent", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .outdent(let value):
+        try c.encode("outdent", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .moveUp(let value):
+        try c.encode("moveUp", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .moveDown(let value):
+        try c.encode("moveDown", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .moveTo(let value):
+        try c.encode("moveTo", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .cycleTodo(let value):
+        try c.encode("cycleTodo", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .setTodo(let value):
+        try c.encode("setTodo", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .setCollapsed(let value):
+        try c.encode("setCollapsed", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .deleteNodes(let value):
+        try c.encode("deleteNodes", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .insertMention(let value):
+        try c.encode("insertMention", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .insertMentionNode(let value):
+        try c.encode("insertMentionNode", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .convertToMention(let value):
+        try c.encode("convertToMention", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .pasteText(let value):
+        try c.encode("pasteText", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .pasteFragments(let value):
+        try c.encode("pasteFragments", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .undo(let value):
+        try c.encode("undo", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .redo(let value):
+        try c.encode("redo", forKey: Key("type"))
+        try value.encode(to: encoder)
+      }
+    }
+  }
+
+  public struct TodayCommandParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var date: String
+    public var command: TodayCommand
+    public init(workspaceId: String, userId: String, date: String, command: TodayCommand) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.date = date
+      self.command = command
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.date = try c.decode(String.self, forKey: Key("date"))
+      self.command = try c.decode(TodayCommand.self, forKey: Key("command"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.date, forKey: Key("date"))
+      try c.encode(self.command, forKey: Key("command"))
+    }
+  }
+
+  public struct TodayCommandResult: Codable, Sendable, Equatable {
+    public var changed: Bool
+    public var page: TodayPageSnapshotPayload
+    public init(changed: Bool, page: TodayPageSnapshotPayload) {
+      self.changed = changed
+      self.page = page
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.changed = try c.decode(Bool.self, forKey: Key("changed"))
+      self.page = try c.decode(TodayPageSnapshotPayload.self, forKey: Key("page"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.changed, forKey: Key("changed"))
+      try c.encode(self.page, forKey: Key("page"))
+    }
+  }
+
+  public struct TodayDatesChangedEvent: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var dates: [String]
+    public init(workspaceId: String, userId: String, dates: [String]) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.dates = dates
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.dates = try c.decode([String].self, forKey: Key("dates"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.dates, forKey: Key("dates"))
+    }
+  }
+
+  public struct TodayExtractParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var date: String
+    public var ids: [String]
+    public var includeAncestors: Bool?
+    public init(workspaceId: String, userId: String, date: String, ids: [String], includeAncestors: Bool? = nil) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.date = date
+      self.ids = ids
+      self.includeAncestors = includeAncestors
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.date = try c.decode(String.self, forKey: Key("date"))
+      self.ids = try c.decode([String].self, forKey: Key("ids"))
+      self.includeAncestors = try c.decodeIfPresent(Bool.self, forKey: Key("includeAncestors"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.date, forKey: Key("date"))
+      try c.encode(self.ids, forKey: Key("ids"))
+      try c.encodeIfPresent(self.includeAncestors, forKey: Key("includeAncestors"))
+    }
+  }
+
+  public struct TodayExtractResult: Codable, Sendable, Equatable {
+    public var fragmentsJson: String
+    public var markdown: String
+    public var markdownWithAncestors: String?
+    public init(fragmentsJson: String, markdown: String, markdownWithAncestors: String? = nil) {
+      self.fragmentsJson = fragmentsJson
+      self.markdown = markdown
+      self.markdownWithAncestors = markdownWithAncestors
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.fragmentsJson = try c.decode(String.self, forKey: Key("fragmentsJson"))
+      self.markdown = try c.decode(String.self, forKey: Key("markdown"))
+      self.markdownWithAncestors = try c.decodeIfPresent(String.self, forKey: Key("markdownWithAncestors"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.fragmentsJson, forKey: Key("fragmentsJson"))
+      try c.encode(self.markdown, forKey: Key("markdown"))
+      try c.encodeIfPresent(self.markdownWithAncestors, forKey: Key("markdownWithAncestors"))
+    }
+  }
+
+  public struct TodayFocusIntentCaret: Codable, Sendable, Equatable {
+    public var nodeId: String
+    public var offset: Int?
+    public var toEnd: Bool
+    public init(nodeId: String, offset: Int? = nil, toEnd: Bool) {
+      self.nodeId = nodeId
+      self.offset = offset
+      self.toEnd = toEnd
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.nodeId = try c.decode(String.self, forKey: Key("nodeId"))
+      self.offset = try c.decodeIfPresent(Int.self, forKey: Key("offset"))
+      self.toEnd = try c.decode(Bool.self, forKey: Key("toEnd"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.nodeId, forKey: Key("nodeId"))
+      try c.encodeIfPresent(self.offset, forKey: Key("offset"))
+      try c.encode(self.toEnd, forKey: Key("toEnd"))
+    }
+  }
+
+  public struct TodayFocusIntentBlockSelect: Codable, Sendable, Equatable {
+    public var nodeIds: [String]
+    public init(nodeIds: [String]) {
+      self.nodeIds = nodeIds
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.nodeIds = try c.decode([String].self, forKey: Key("nodeIds"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.nodeIds, forKey: Key("nodeIds"))
+    }
+  }
+
+  public enum TodayFocusIntent: Codable, Sendable, Equatable {
+    case caret(TodayFocusIntentCaret)
+    case blockSelect(TodayFocusIntentBlockSelect)
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      let tag = try c.decode(String.self, forKey: Key("kind"))
+      switch tag {
+      case "caret": self = .caret(try TodayFocusIntentCaret(from: decoder))
+      case "blockSelect": self = .blockSelect(try TodayFocusIntentBlockSelect(from: decoder))
+      default: throw DecodingError.dataCorruptedError(forKey: Key("kind"), in: c, debugDescription: "Unknown kind \(tag)")
+      }
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      switch self {
+      case .caret(let value):
+        try c.encode("caret", forKey: Key("kind"))
+        try value.encode(to: encoder)
+      case .blockSelect(let value):
+        try c.encode("blockSelect", forKey: Key("kind"))
+        try value.encode(to: encoder)
+      }
+    }
+  }
+
+  public struct TodayGetSubtreeParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var date: String
+    public var rootId: String
+    public init(workspaceId: String, userId: String, date: String, rootId: String) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.date = date
+      self.rootId = rootId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.date = try c.decode(String.self, forKey: Key("date"))
+      self.rootId = try c.decode(String.self, forKey: Key("rootId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.date, forKey: Key("date"))
+      try c.encode(self.rootId, forKey: Key("rootId"))
+    }
+  }
+
+  public struct TodayListDatesParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public init(workspaceId: String, userId: String) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+    }
+  }
+
+  public struct TodayListDatesResult: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var dates: [String]
+    public init(workspaceId: String, userId: String, dates: [String]) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.dates = dates
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.dates = try c.decode([String].self, forKey: Key("dates"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.dates, forKey: Key("dates"))
+    }
+  }
+
+  public struct TodayMention: Codable, Sendable, Equatable {
+    public var start: Int
+    public var kind: String
+    public var id: String
+    public init(start: Int, kind: String, id: String) {
+      self.start = start
+      self.kind = kind
+      self.id = id
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.start = try c.decode(Int.self, forKey: Key("start"))
+      self.kind = try c.decode(String.self, forKey: Key("kind"))
+      self.id = try c.decode(String.self, forKey: Key("id"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.start, forKey: Key("start"))
+      try c.encode(self.kind, forKey: Key("kind"))
+      try c.encode(self.id, forKey: Key("id"))
+    }
+  }
+
+  public struct TodayOpenPageParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var date: String
+    public var cachedSnapshotBase64: String?
+    public init(workspaceId: String, userId: String, date: String, cachedSnapshotBase64: String? = nil) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.date = date
+      self.cachedSnapshotBase64 = cachedSnapshotBase64
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.date = try c.decode(String.self, forKey: Key("date"))
+      self.cachedSnapshotBase64 = try c.decodeIfPresent(String.self, forKey: Key("cachedSnapshotBase64"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.date, forKey: Key("date"))
+      try c.encodeIfPresent(self.cachedSnapshotBase64, forKey: Key("cachedSnapshotBase64"))
+    }
+  }
+
+  public struct TodayPageSnapshotPayload: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var date: String
+    public var visible: [TodayRow]
+    public var isEmpty: Bool
+    public var canUndo: Bool
+    public var canRedo: Bool
+    public var syncState: TodaySyncState
+    public var revision: Int
+    public var focusIntent: TodayFocusIntent?
+    public var snapshotBase64: String?
+    public init(workspaceId: String, userId: String, date: String, visible: [TodayRow], isEmpty: Bool, canUndo: Bool, canRedo: Bool, syncState: TodaySyncState, revision: Int, focusIntent: TodayFocusIntent? = nil, snapshotBase64: String? = nil) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.date = date
+      self.visible = visible
+      self.isEmpty = isEmpty
+      self.canUndo = canUndo
+      self.canRedo = canRedo
+      self.syncState = syncState
+      self.revision = revision
+      self.focusIntent = focusIntent
+      self.snapshotBase64 = snapshotBase64
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.date = try c.decode(String.self, forKey: Key("date"))
+      self.visible = try c.decode([TodayRow].self, forKey: Key("visible"))
+      self.isEmpty = try c.decode(Bool.self, forKey: Key("isEmpty"))
+      self.canUndo = try c.decode(Bool.self, forKey: Key("canUndo"))
+      self.canRedo = try c.decode(Bool.self, forKey: Key("canRedo"))
+      self.syncState = try c.decode(TodaySyncState.self, forKey: Key("syncState"))
+      self.revision = try c.decode(Int.self, forKey: Key("revision"))
+      self.focusIntent = try c.decodeIfPresent(TodayFocusIntent.self, forKey: Key("focusIntent"))
+      self.snapshotBase64 = try c.decodeIfPresent(String.self, forKey: Key("snapshotBase64"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.date, forKey: Key("date"))
+      try c.encode(self.visible, forKey: Key("visible"))
+      try c.encode(self.isEmpty, forKey: Key("isEmpty"))
+      try c.encode(self.canUndo, forKey: Key("canUndo"))
+      try c.encode(self.canRedo, forKey: Key("canRedo"))
+      try c.encode(self.syncState, forKey: Key("syncState"))
+      try c.encode(self.revision, forKey: Key("revision"))
+      try c.encodeIfPresent(self.focusIntent, forKey: Key("focusIntent"))
+      try c.encodeIfPresent(self.snapshotBase64, forKey: Key("snapshotBase64"))
+    }
+  }
+
+  public enum TodayPasteKind: String, Codable, Sendable, Equatable, CaseIterable {
+    case pageStart = "page-start"
+    case pageEnd = "page-end"
+    case after = "after"
+    case text = "text"
+  }
+
+  public struct TodayRow: Codable, Sendable, Equatable {
+    public var id: String
+    public var parentId: String?
+    public var depth: Int
+    public var text: String
+    public var mentions: [TodayMention]
+    public var collapsed: Bool
+    public var hasChildren: Bool
+    public var descendantCount: Int
+    public var todo: TodayTodoState?
+    public init(id: String, parentId: String?, depth: Int, text: String, mentions: [TodayMention], collapsed: Bool, hasChildren: Bool, descendantCount: Int, todo: TodayTodoState? = nil) {
+      self.id = id
+      self.parentId = parentId
+      self.depth = depth
+      self.text = text
+      self.mentions = mentions
+      self.collapsed = collapsed
+      self.hasChildren = hasChildren
+      self.descendantCount = descendantCount
+      self.todo = todo
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.id = try c.decode(String.self, forKey: Key("id"))
+      self.parentId = try c.decode(String?.self, forKey: Key("parentId"))
+      self.depth = try c.decode(Int.self, forKey: Key("depth"))
+      self.text = try c.decode(String.self, forKey: Key("text"))
+      self.mentions = try c.decode([TodayMention].self, forKey: Key("mentions"))
+      self.collapsed = try c.decode(Bool.self, forKey: Key("collapsed"))
+      self.hasChildren = try c.decode(Bool.self, forKey: Key("hasChildren"))
+      self.descendantCount = try c.decode(Int.self, forKey: Key("descendantCount"))
+      self.todo = try c.decodeIfPresent(TodayTodoState.self, forKey: Key("todo"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.id, forKey: Key("id"))
+      try c.encode(self.parentId, forKey: Key("parentId"))
+      try c.encode(self.depth, forKey: Key("depth"))
+      try c.encode(self.text, forKey: Key("text"))
+      try c.encode(self.mentions, forKey: Key("mentions"))
+      try c.encode(self.collapsed, forKey: Key("collapsed"))
+      try c.encode(self.hasChildren, forKey: Key("hasChildren"))
+      try c.encode(self.descendantCount, forKey: Key("descendantCount"))
+      try c.encodeIfPresent(self.todo, forKey: Key("todo"))
+    }
+  }
+
+  public struct TodaySubtreePayload: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var date: String
+    public var rootId: String
+    public var exists: Bool
+    public var root: TodayRow?
+    public var breadcrumbs: [TodayBreadcrumb]
+    public var visible: [TodayRow]
+    public var isEmpty: Bool
+    public var canUndo: Bool
+    public var canRedo: Bool
+    public var syncState: TodaySyncState
+    public var revision: Int
+    public init(workspaceId: String, userId: String, date: String, rootId: String, exists: Bool, root: TodayRow? = nil, breadcrumbs: [TodayBreadcrumb], visible: [TodayRow], isEmpty: Bool, canUndo: Bool, canRedo: Bool, syncState: TodaySyncState, revision: Int) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.date = date
+      self.rootId = rootId
+      self.exists = exists
+      self.root = root
+      self.breadcrumbs = breadcrumbs
+      self.visible = visible
+      self.isEmpty = isEmpty
+      self.canUndo = canUndo
+      self.canRedo = canRedo
+      self.syncState = syncState
+      self.revision = revision
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.date = try c.decode(String.self, forKey: Key("date"))
+      self.rootId = try c.decode(String.self, forKey: Key("rootId"))
+      self.exists = try c.decode(Bool.self, forKey: Key("exists"))
+      self.root = try c.decodeIfPresent(TodayRow.self, forKey: Key("root"))
+      self.breadcrumbs = try c.decode([TodayBreadcrumb].self, forKey: Key("breadcrumbs"))
+      self.visible = try c.decode([TodayRow].self, forKey: Key("visible"))
+      self.isEmpty = try c.decode(Bool.self, forKey: Key("isEmpty"))
+      self.canUndo = try c.decode(Bool.self, forKey: Key("canUndo"))
+      self.canRedo = try c.decode(Bool.self, forKey: Key("canRedo"))
+      self.syncState = try c.decode(TodaySyncState.self, forKey: Key("syncState"))
+      self.revision = try c.decode(Int.self, forKey: Key("revision"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.date, forKey: Key("date"))
+      try c.encode(self.rootId, forKey: Key("rootId"))
+      try c.encode(self.exists, forKey: Key("exists"))
+      try c.encodeIfPresent(self.root, forKey: Key("root"))
+      try c.encode(self.breadcrumbs, forKey: Key("breadcrumbs"))
+      try c.encode(self.visible, forKey: Key("visible"))
+      try c.encode(self.isEmpty, forKey: Key("isEmpty"))
+      try c.encode(self.canUndo, forKey: Key("canUndo"))
+      try c.encode(self.canRedo, forKey: Key("canRedo"))
+      try c.encode(self.syncState, forKey: Key("syncState"))
+      try c.encode(self.revision, forKey: Key("revision"))
+    }
+  }
+
+  public enum TodaySyncState: String, Codable, Sendable, Equatable, CaseIterable {
+    case idle = "idle"
+    case syncing = "syncing"
+    case live = "live"
+    case offline = "offline"
+  }
+
+  public enum TodayTodoState: String, Codable, Sendable, Equatable, CaseIterable {
+    case todo = "todo"
+    case done = "done"
+  }
+
   public struct TurnDiffParams: Codable, Sendable, Equatable {
     public var sessionId: String
     public var entryId: String
@@ -9850,6 +11067,16 @@ extension RuntimeContract {
         return nil
       }
     }
+    public enum MarkSessionUnread: RuntimeCall {
+      public typealias Params = RuntimeContract.MarkSessionUnreadParams
+      public typealias Result = RuntimeContract.Empty
+      public static let method = "markSessionUnread"
+      public static let timeout: Double = 45
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .markSessionUnread(let result) = value { return result }
+        return nil
+      }
+    }
     public enum McpCatalog: RuntimeCall {
       public typealias Params = RuntimeContract.McpCatalogParams
       public typealias Result = RuntimeContract.McpCatalogResult
@@ -10140,6 +11367,86 @@ extension RuntimeContract {
         return nil
       }
     }
+    public enum TodayAppendSession: RuntimeCall {
+      public typealias Params = RuntimeContract.TodayAppendSessionParams
+      public typealias Result = RuntimeContract.TodayAppendSessionResult
+      public static let method = "todayAppendSession"
+      public static let timeout: Double = 30
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .todayAppendSession(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum TodayCloseAll: RuntimeCall {
+      public typealias Params = RuntimeContract.Empty
+      public typealias Result = RuntimeContract.Empty
+      public static let method = "todayCloseAll"
+      public static let timeout: Double = 10
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .todayCloseAll(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum TodayClosePage: RuntimeCall {
+      public typealias Params = RuntimeContract.TodayClosePageParams
+      public typealias Result = RuntimeContract.Empty
+      public static let method = "todayClosePage"
+      public static let timeout: Double = 10
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .todayClosePage(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum TodayCommand: RuntimeCall {
+      public typealias Params = RuntimeContract.TodayCommandParams
+      public typealias Result = RuntimeContract.TodayCommandResult
+      public static let method = "todayCommand"
+      public static let timeout: Double = 15
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .todayCommand(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum TodayExtract: RuntimeCall {
+      public typealias Params = RuntimeContract.TodayExtractParams
+      public typealias Result = RuntimeContract.TodayExtractResult
+      public static let method = "todayExtract"
+      public static let timeout: Double = 15
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .todayExtract(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum TodayGetSubtree: RuntimeCall {
+      public typealias Params = RuntimeContract.TodayGetSubtreeParams
+      public typealias Result = RuntimeContract.TodaySubtreePayload
+      public static let method = "todayGetSubtree"
+      public static let timeout: Double = 15
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .todayGetSubtree(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum TodayListDates: RuntimeCall {
+      public typealias Params = RuntimeContract.TodayListDatesParams
+      public typealias Result = RuntimeContract.TodayListDatesResult
+      public static let method = "todayListDates"
+      public static let timeout: Double = 15
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .todayListDates(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum TodayOpenPage: RuntimeCall {
+      public typealias Params = RuntimeContract.TodayOpenPageParams
+      public typealias Result = RuntimeContract.TodayPageSnapshotPayload
+      public static let method = "todayOpenPage"
+      public static let timeout: Double = 30
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .todayOpenPage(let result) = value { return result }
+        return nil
+      }
+    }
     public enum TurnDiff: RuntimeCall {
       public typealias Params = RuntimeContract.TurnDiffParams
       public typealias Result = RuntimeContract.DiffResult
@@ -10215,6 +11522,7 @@ extension RuntimeContract {
     case loadOlderSession(RuntimeContract.Empty)
     case localProjects(RuntimeContract.LocalProjectsResult)
     case markSessionRead(RuntimeContract.Empty)
+    case markSessionUnread(RuntimeContract.Empty)
     case mcpCatalog(RuntimeContract.McpCatalogResult)
     case mentionCatalog(RuntimeContract.MentionCatalog)
     case openSession(RuntimeContract.Empty)
@@ -10244,6 +11552,14 @@ extension RuntimeContract {
     case snoozePresets(RuntimeContract.SnoozePresetsResult)
     case start(RuntimeContract.Empty)
     case statusViewCommand(RuntimeContract.StatusViewCommandResult)
+    case todayAppendSession(RuntimeContract.TodayAppendSessionResult)
+    case todayCloseAll(RuntimeContract.Empty)
+    case todayClosePage(RuntimeContract.Empty)
+    case todayCommand(RuntimeContract.TodayCommandResult)
+    case todayExtract(RuntimeContract.TodayExtractResult)
+    case todayGetSubtree(RuntimeContract.TodaySubtreePayload)
+    case todayListDates(RuntimeContract.TodayListDatesResult)
+    case todayOpenPage(RuntimeContract.TodayPageSnapshotPayload)
     case turnDiff(RuntimeContract.DiffResult)
     case workspaceChanges(RuntimeContract.WorkspaceChanges)
   }
@@ -10279,6 +11595,8 @@ extension RuntimeContract {
     case shareProgress(RuntimeContract.ShareProgressEvent)
     case synced(RuntimeContract.SyncedEvent)
     case syncError(RuntimeContract.SyncErrorEvent)
+    case todayDatesChanged(RuntimeContract.TodayDatesChangedEvent)
+    case todayPageUpdated(RuntimeContract.TodayPageSnapshotPayload)
   }
 
   public enum Inbound: Sendable, Equatable {
@@ -10341,6 +11659,7 @@ extension RuntimeContract {
         case "loadOlderSession": message = .result(id: id, .loadOlderSession(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "localProjects": message = .result(id: id, .localProjects(try c.decode(RuntimeContract.LocalProjectsResult.self, forKey: Key("payload"))))
         case "markSessionRead": message = .result(id: id, .markSessionRead(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
+        case "markSessionUnread": message = .result(id: id, .markSessionUnread(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "mcpCatalog": message = .result(id: id, .mcpCatalog(try c.decode(RuntimeContract.McpCatalogResult.self, forKey: Key("payload"))))
         case "mentionCatalog": message = .result(id: id, .mentionCatalog(try c.decode(RuntimeContract.MentionCatalog.self, forKey: Key("payload"))))
         case "openSession": message = .result(id: id, .openSession(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
@@ -10370,6 +11689,14 @@ extension RuntimeContract {
         case "snoozePresets": message = .result(id: id, .snoozePresets(try c.decode(RuntimeContract.SnoozePresetsResult.self, forKey: Key("payload"))))
         case "start": message = .result(id: id, .start(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "statusViewCommand": message = .result(id: id, .statusViewCommand(try c.decode(RuntimeContract.StatusViewCommandResult.self, forKey: Key("payload"))))
+        case "todayAppendSession": message = .result(id: id, .todayAppendSession(try c.decode(RuntimeContract.TodayAppendSessionResult.self, forKey: Key("payload"))))
+        case "todayCloseAll": message = .result(id: id, .todayCloseAll(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
+        case "todayClosePage": message = .result(id: id, .todayClosePage(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
+        case "todayCommand": message = .result(id: id, .todayCommand(try c.decode(RuntimeContract.TodayCommandResult.self, forKey: Key("payload"))))
+        case "todayExtract": message = .result(id: id, .todayExtract(try c.decode(RuntimeContract.TodayExtractResult.self, forKey: Key("payload"))))
+        case "todayGetSubtree": message = .result(id: id, .todayGetSubtree(try c.decode(RuntimeContract.TodaySubtreePayload.self, forKey: Key("payload"))))
+        case "todayListDates": message = .result(id: id, .todayListDates(try c.decode(RuntimeContract.TodayListDatesResult.self, forKey: Key("payload"))))
+        case "todayOpenPage": message = .result(id: id, .todayOpenPage(try c.decode(RuntimeContract.TodayPageSnapshotPayload.self, forKey: Key("payload"))))
         case "turnDiff": message = .result(id: id, .turnDiff(try c.decode(RuntimeContract.DiffResult.self, forKey: Key("payload"))))
         case "workspaceChanges": message = .result(id: id, .workspaceChanges(try c.decode(RuntimeContract.WorkspaceChanges.self, forKey: Key("payload"))))
         default: message = .unsupported(kind: kind, method: method, id: id)
@@ -10395,6 +11722,8 @@ extension RuntimeContract {
         case "shareProgress": message = .event(.shareProgress(try c.decode(RuntimeContract.ShareProgressEvent.self, forKey: Key("payload"))))
         case "synced": message = .event(.synced(try c.decode(RuntimeContract.SyncedEvent.self, forKey: Key("payload"))))
         case "syncError": message = .event(.syncError(try c.decode(RuntimeContract.SyncErrorEvent.self, forKey: Key("payload"))))
+        case "todayDatesChanged": message = .event(.todayDatesChanged(try c.decode(RuntimeContract.TodayDatesChangedEvent.self, forKey: Key("payload"))))
+        case "todayPageUpdated": message = .event(.todayPageUpdated(try c.decode(RuntimeContract.TodayPageSnapshotPayload.self, forKey: Key("payload"))))
         default: message = .unsupported(kind: kind, method: method, id: id)
         }
       default:

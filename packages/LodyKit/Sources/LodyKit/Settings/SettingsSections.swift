@@ -23,6 +23,7 @@ enum SettingsSections {
         rows: [row("debug-open", "Debug", image: "ladybug")]
       ))
     }
+    sections.append(experimentalFeatures())
     sections.append(developerMode())
     return sections
   }
@@ -64,6 +65,21 @@ enum SettingsSections {
     }
     return section(
       "remote", header: String.localizedStringWithFormat(String(localized: "settings.section.workspaceNamed", bundle: .lody), String(describing: workspace.name)), footer: footer, rows: rows
+    )
+  }
+
+  /// User-facing experimental features gate (matches desktop/web; not hidden under Developer Mode).
+  private static func experimentalFeatures() -> LodyListSection {
+    let enabled = LodyPreferences.experimentalFeaturesEnabled
+    var rows = [toggleRow("experimental-features", text("experimentalFeatures"), image: "flask", on: enabled)]
+    if enabled {
+      rows.append(toggleRow("today-experiment", String(localized: "today.title", bundle: .lody), image: "calendar", on: LodyPreferences.todayExperimentEnabled))
+    }
+    return section(
+      "experimental-features",
+      header: text("section.experimental"),
+      footer: enabled ? text("todayExperimentHint") : "",
+      rows: rows
     )
   }
 

@@ -2,6 +2,7 @@ import Foundation
 
 public enum AppLink: Equatable, Sendable {
   case session(workspace: String, session: String)
+  case today(workspace: String, userId: String, date: String)
   case share
   case page(String, [String: String])
 
@@ -17,6 +18,12 @@ public enum AppLink: Equatable, Sendable {
     }
     if segments.count == 2, segments[0] == "share", UUID(uuidString: String(segments[1])) != nil { return .share }
     let query = URLComponents(string: raw)?.queryItems?.reduce(into: [String: String]()) { $0[$1.name] = $1.value ?? "" } ?? [:]
+    if segments.count == 3, segments[0] == "today",
+       let userId = canonicalEncodedSegment(String(segments[1])),
+       let date = validTodayDate(String(segments[2])),
+       let rawWorkspace = query["workspace"], let workspace = segment(rawWorkspace) {
+      return .today(workspace: workspace, userId: userId, date: date)
+    }
     if segments.count == 1, ["activity", "diagnostics", "debug"].contains(String(segments[0])) {
       return .page(String(segments[0]), query)
     }
@@ -24,6 +31,48 @@ public enum AppLink: Equatable, Sendable {
       return .page("project", ["projectId": id])
     }
     return nil
+  }
+
+  public static func validTodayDate(_ raw: String) -> String? {
+    let parts = raw.split(separator: "-", omittingEmptySubsequences: false)
+    guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+          let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]),
+          (1...12).contains(month), (1...31).contains(day) else { return nil }
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+    let components = DateComponents(year: year, month: month, day: day)
+    guard let date = calendar.date(from: components) else { return nil }
+    let verified = calendar.dateComponents([.year, .month, .day], from: date)
+    guard verified.year == year, verified.month == month, verified.day == day else { return nil }
+    return raw
+  }
+
+  public static func encodeURIComponent(_ value: String) -> String {
+    var out = ""
+    let hex = Array("0123456789ABCDEF".utf8)
+    for byte in value.utf8 {
+      let unreserved = (byte >= 0x41 && byte <= 0x5A) // A-Z
+        || (byte >= 0x61 && byte <= 0x7A) // a-z
+        || (byte >= 0x30 && byte <= 0x39) // 0-9
+        || byte == 0x2D || byte == 0x5F || byte == 0x2E || byte == 0x21
+        || byte == 0x7E || byte == 0x2A || byte == 0x27 || byte == 0x28 || byte == 0x29
+      if unreserved {
+        out.append(Character(UnicodeScalar(byte)))
+      } else {
+        out.append("%")
+        out.append(Character(UnicodeScalar(hex[Int(byte >> 4)])))
+        out.append(Character(UnicodeScalar(hex[Int(byte & 0x0F)])))
+      }
+    }
+    return out
+  }
+
+  private static func canonicalEncodedSegment(_ raw: String) -> String? {
+    guard let decoded = raw.removingPercentEncoding, !decoded.isEmpty,
+          decoded != ".", decoded != "..",
+          !decoded.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 || $0 == "/" || $0 == "\\" }),
+          encodeURIComponent(decoded) == raw else { return nil }
+    return decoded
   }
 
   private static func segment(_ raw: String) -> String? {

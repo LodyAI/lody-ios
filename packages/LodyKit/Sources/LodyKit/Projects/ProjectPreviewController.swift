@@ -90,6 +90,9 @@ private final class ProjectFixture {
     case .read(let at):
       update(id) { $0.lastReadAt = at }
       record("read:\(id)")
+    case .unread:
+      update(id) { $0.lastReadAt = 0 }
+      record("unread:\(id)")
     case .tabClosed(let closed):
       update(id) { $0.isTabClosed = closed }
     case .owner(let userId):

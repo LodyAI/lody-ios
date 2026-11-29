@@ -142,6 +142,10 @@ enum NativeDebug {
       }
       content = page
     }
+    if scenario == "today-preview" || scenario == "today-e2ee-preview" {
+      LodyShell.shared.pushRootNative(content, title: String(localized: "today.title", bundle: .lody))
+      return
+    }
     if scenario.hasPrefix("session-preview-bar-") || scenario.hasPrefix("session-preview-usage") || scenario.hasPrefix("session-preview-cards-") {
       LodyShell.shared.pushRootNative(content, title: "")
       return
@@ -185,6 +189,8 @@ final class NativeDebugController: UIViewController {
       ("queued-message-behavior-preview", String(localized: "debug.native.queued.message.behavior.verification", bundle: .lody), "arrow.uturn.forward"),
       ("model-memory", "Model memory verification", "brain"),
       ("create-parity", "Create parity verification", "square.on.square"),
+      ("today-preview", "Today outline notes", "note.text"),
+      ("today-e2ee-preview", "Today encrypted lock", "lock.shield"),
     ]),
     ("chat", String(localized: "debug.native.chat.and.input", bundle: .lody), [
       ("item-detail-preview", "Item details", "doc.text.magnifyingglass"),

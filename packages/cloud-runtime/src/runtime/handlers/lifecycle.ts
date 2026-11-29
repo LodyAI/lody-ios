@@ -142,6 +142,7 @@ export function registerLifecycle(ctx: RuntimeContext) {
         workspaceId !== state.workspace || userId !== state.userId;
       if (scopeChanged) {
         stopSessions();
+        ctx.closeTodayPages?.();
         state.workspaceReplica = undefined;
         state.pinSections = { sections: [], loaded: false };
       }

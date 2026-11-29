@@ -20,6 +20,7 @@ enum SessionWrite: Sendable {
   case tabClosed(Bool)
   case pin(Bool)
   case read(Double)
+  case unread
   case rename(String)
   /// The owner `SessionMeta.userId` (web Change owner); sharing stays a separate action.
   case owner(String)
@@ -113,6 +114,27 @@ final class SessionSource {
           } else {
             LodyToastOverlay.shared.show(message: String(localized: "catalog.toast.localSaveFailed", bundle: .lody), kind: .error)
           }
+        }
+      }
+    }
+  }
+
+  static func clearViewed(userId: String, workspaceId: String, sessionId: String) {
+    guard !userId.isEmpty, !workspaceId.isEmpty,
+      let data = try? JSONSerialization.data(withJSONObject: [userId, workspaceId], options: .withoutEscapingSlashes)
+    else { return }
+    let key = "session-views:\(String(decoding: data, as: UTF8.self))"
+    let generation = LocalStore.shared.generation
+    LocalStore.queue.async {
+      let raw = (try? LocalStore.shared.read(key)) ?? nil
+      var views = raw.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
+      guard views.removeValue(forKey: sessionId) != nil else { return }
+      if let json = try? JSONSerialization.data(withJSONObject: views) {
+        _ = try? LocalStore.shared.write(key, String(decoding: json, as: UTF8.self), generation: generation)
+      }
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          NotificationCenter.default.post(name: .lodySessionViewsDidChange, object: nil)
         }
       }
     }

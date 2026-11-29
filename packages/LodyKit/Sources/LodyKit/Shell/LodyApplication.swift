@@ -25,9 +25,11 @@ public final class LodyApplication {
   private var onboarding: LodyPageController?
   private var link: (route: String, user: String?)?
   private let shares = NativeShareCoordinator()
+  private var lastTodayFeatureEnabled = false
 
   public func start(in window: UIWindow) {
     precondition(observers.isEmpty, "Lody supports one active scene")
+    lastTodayFeatureEnabled = LodyPreferences.todayFeatureEnabled
     var speech: ComposerDictating?
     if #available(iOS 26.0, *) { speech = SpeechDictation.shared }
     ComposerDictator.defaultEngine = DictationFixture.engine ?? speech
@@ -48,11 +50,17 @@ public final class LodyApplication {
         MainActor.assumeIsolated { self?.reconcile() }
       })
     }
-    // The in-app switch only starts or ends the conversation Live Activity.
+    // The in-app switch only starts or ends the conversation Live Activity, and turning off Today tears down its views and streams immediately.
     observers.append(NotificationCenter.default.addObserver(forName: .lodyPreferencesDidChange, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated {
+        guard let self else { return }
+        let nowEnabled = LodyPreferences.todayFeatureEnabled
+        if self.lastTodayFeatureEnabled && !nowEnabled {
+          TodayCoordinator.shared.teardownAll()
+        }
+        self.lastTodayFeatureEnabled = nowEnabled
         guard !LodyUIVerify.enabled else { return }
-        self?.activities.refresh()
+        self.activities.refresh()
       }
     })
     PushNotifications.shared.onClickAvailable = { [weak self] in self?.reconcile() }
@@ -75,6 +83,9 @@ public final class LodyApplication {
       link = (tail.hasPrefix("/") ? String(tail) : "/" + tail, AuthSession.shared.snapshot.account?.user.id)
       if NativeHomeFixture.active { routeNotification() }
       else { reconcile() }
+    case .today(let workspace, let userId, let date):
+      guard LodyPreferences.todayFeatureEnabled else { return }
+      TodayCoordinator.shared.openDeepLink(workspaceId: workspace, ownerUserId: userId, date: date)
     case .page(let id, let params):
       if id == "debug" { NativeDebug.open(params); return }
       var fields: [String: Any] = params

@@ -42,6 +42,7 @@ checks = {
     'home-create': [],
     'session-composer': [],
     'session-more-menu': [],
+    'today': [],
     'lexical-swift': [],
     'scroll-edges': ['Chrome/LodyScrollEdges.swift', 'LodyTint.swift', 'Chrome/LodyEdgeFade.swift'],
     'glass-transition': [],
@@ -156,8 +157,11 @@ for files in checks.values():
         files.append('Chat/ChatReferenceNode.swift')
     if 'LodyUIVerify.swift' not in files and ('Chat/ChatSendHandoff.swift' in files or 'Chat/ChatMentionPanel.swift' in files):
         files.insert(0, 'LodyUIVerify.swift')
-    if 'Auth/AuthAPI.swift' in files:
-        files.append('Auth/WorkspaceModePins.swift')
+    if 'Auth/AuthAPI.swift' in files or 'Cloud/LocalStore.swift' in files:
+        if 'Auth/WorkspaceModePins.swift' not in files:
+            files.append('Auth/WorkspaceModePins.swift')
+    if ('Sessions/SessionRows.swift' in files or 'Cloud/LocalStore.swift' in files) and 'Preferences/LodyPreferences.swift' not in files:
+        files.append('Preferences/LodyPreferences.swift')
     if 'Cloud/BackendEnvironment.swift' not in files:
         files.append('Cloud/BackendEnvironment.swift')
 if 'markdown-repair' in checks:
@@ -206,12 +210,13 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
         return lexical_dir
 
     for name, files in checks.items():
-        if name in ['chat-snapshot-reentrancy', 'home-create', 'session-composer', 'session-more-menu']:
+        if name in ['chat-snapshot-reentrancy', 'home-create', 'session-composer', 'session-more-menu', 'today']:
             suite = {
                 'chat-snapshot-reentrancy': 'ChatSnapshotReentrancyTests',
                 'home-create': 'HomeCreateButtonTests',
                 'session-composer': 'SessionComposerModelTests',
                 'session-more-menu': 'SessionMoreMenuTests',
+                'today': 'TodayTests',
             }[name]
             subprocess.run(['xcodebuild', 'test', '-scheme', 'LodyKit', '-destination', f'id={args.udid}',
                 '-derivedDataPath', str(root / '.artifacts/native-lody-kit'), '-collect-test-diagnostics', 'never',

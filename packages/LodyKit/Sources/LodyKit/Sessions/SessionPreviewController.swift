@@ -293,7 +293,7 @@ private final class SessionPreviewFixture {
       try await Task.sleep(for: .milliseconds(300))
       catalog.sessions.removeAll { $0.id == id }
       record("delete")
-    case .pin, .read:
+    case .pin, .read, .unread:
       return
     }
     NotificationCenter.default.post(name: Self.change, object: nil)

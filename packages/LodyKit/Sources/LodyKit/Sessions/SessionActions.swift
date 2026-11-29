@@ -80,8 +80,21 @@ final class SessionActions {
       write(workspace, session.id, .read(max(LodyRelativeTime.now(), message))) { failed in
         if failed { Self.toast("readFailed", kind: .error) }
       }
+    case "unread":
+      SessionSource.clearViewed(userId: state.userId, workspaceId: workspace, sessionId: session.id)
+      write(workspace, session.id, .unread) { failed in
+        if failed { Self.toast("unreadFailed", kind: .error) }
+      }
     case "rename":
       promptRename(session, workspace: workspace, from: controller)
+    case "addToToday":
+      guard LodyPreferences.todayFeatureEnabled else { return }
+      TodayCoordinator.shared.appendSessionToToday(
+        sessionId: session.id,
+        workspaceId: workspace,
+        accountUserId: state.userId,
+        from: controller
+      )
     default:
       break
     }
@@ -175,6 +188,10 @@ final class SessionActions {
     case .read(let at):
       _ = try await runtime.workspaceCall(RuntimeContract.Calls.MarkSessionRead.self) { workspace, _ in
         .init(workspaceId: workspace, sessionId: sessionId, lastReadAt: at)
+      }
+    case .unread:
+      _ = try await runtime.workspaceCall(RuntimeContract.Calls.MarkSessionUnread.self) { workspace, _ in
+        .init(workspaceId: workspace, sessionId: sessionId)
       }
     case .rename(let title):
       _ = try await runtime.workspaceCall(RuntimeContract.Calls.RenameSession.self) { workspace, _ in
