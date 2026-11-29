@@ -42,6 +42,7 @@ checks = {
     'home-create': [],
     'session-composer': [],
     'session-more-menu': [],
+    'permission-question': [],
     'today': [],
     'lexical-swift': [],
     'scroll-edges': ['Chrome/LodyScrollEdges.swift', 'LodyTint.swift', 'Chrome/LodyEdgeFade.swift'],
@@ -212,12 +213,13 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
         return lexical_dir
 
     for name, files in checks.items():
-        if name in ['chat-snapshot-reentrancy', 'home-create', 'session-composer', 'session-more-menu', 'today']:
+        if name in ['chat-snapshot-reentrancy', 'home-create', 'session-composer', 'session-more-menu', 'permission-question', 'today']:
             suite = {
                 'chat-snapshot-reentrancy': 'ChatSnapshotReentrancyTests',
                 'home-create': 'HomeCreateButtonTests',
                 'session-composer': 'SessionComposerModelTests',
                 'session-more-menu': 'SessionMoreMenuTests',
+                'permission-question': 'PermissionQuestionViewTests',
                 'today': 'TodayTests',
             }[name]
             subprocess.run(['xcodebuild', 'test', '-scheme', 'LodyKit', '-destination', f'id={args.udid}',
