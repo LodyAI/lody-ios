@@ -25,6 +25,7 @@ struct SessionFeedState: Equatable, Sendable {
   var sendReady = false
   var controlReady = false
   var entriesJSON = "[]"
+  var queuedMessages: [QueuedMessageItem] = []
   var billableTurnCount: Int?
   var historyHasMore = false
   var historyLoading = false
@@ -196,7 +197,8 @@ final class SessionFeed {
       received = true
       awaitingSnapshot = !live
       state = SessionFeedState(
-        status: envelope.status, revision: revision, sendReady: sendReady, controlReady: controlReady, entriesJSON: envelope.entriesJSON,
+        status: envelope.status, revision: revision, sendReady: sendReady, controlReady: controlReady,
+        entriesJSON: envelope.entriesJSON, queuedMessages: envelope.queuedMessages,
         billableTurnCount: envelope.billableTurnCount, historyHasMore: envelope.historyHasMore,
         historyLoading: envelope.historyLoading, composerJSON: envelope.composerJSON,
         composerTurnKey: envelope.composerTurnKey,

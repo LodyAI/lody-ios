@@ -69,6 +69,16 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   }
   var onStop: ([String: Any]) -> Void = { _ in }
   var onSteer: ([String: Any]) -> Void = { _ in }
+  var onQueueAction: (ChatQueueAction) -> Void = { _ in }
+  var onQueueEditSave: ([String: Any]) -> Void = { _ in }
+  var onQueueEditCancel: (String) -> Void = { _ in }
+  var queuedItems: [QueuedMessageItem] = []
+
+  func setQueuedItems(_ items: [QueuedMessageItem]) {
+    guard queuedItems != items else { return }
+    queuedItems = items
+    applyRows()
+  }
   var onErrorRetry: ([String: Any]) -> Void = { _ in }
   var onPlanDecision: ([String: Any]) -> Void = { _ in }
   /// Accept (`true`) or dismiss an Agent's proposal row; the owner reports back through `setProposalState`.
@@ -568,6 +578,9 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     }
     composer.onStop = { [weak self] in self?.onStop([:]) }
     composer.onSteer = { [weak self] in self?.onSteer(["id": $0]) }
+    composer.onQueueAction = { [weak self] in self?.onQueueAction($0) }
+    composer.onQueueEditSave = { [weak self] in self?.onQueueEditSave($0) }
+    composer.onQueueEditCancel = { [weak self] in self?.onQueueEditCancel($0) }
     composer.onReconnect = { [weak self] in self?.onReconnect([:]) }
     composer.onPreview = { [weak self] in self?.onPreview(["action": $0]) }
     addSubview(simulatorPreview)
@@ -1099,6 +1112,9 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     incoming.onSend = old.onSend
     incoming.onStop = old.onStop
     incoming.onSteer = old.onSteer
+    incoming.onQueueAction = old.onQueueAction
+    incoming.onQueueEditSave = old.onQueueEditSave
+    incoming.onQueueEditCancel = old.onQueueEditCancel
     incoming.onReconnect = old.onReconnect
     incoming.onPreview = old.onPreview
     incoming.onMentionBrowse = old.onMentionBrowse

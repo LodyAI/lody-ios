@@ -5736,3 +5736,102 @@ for (const lifecycle of ['archive', 'delete']) {
     },
   );
 }
+
+test('Roost recovery repairs a missing dispatch pointer without overwriting a newer turn', async () => {
+  const marked = [];
+  const turns = [
+    {
+      id: 'older-turn',
+      role: 'user',
+      status: 'pending',
+      timestamp: '2026-01-01',
+      items: [],
+    },
+    {
+      id: 'newer-turn',
+      role: 'user',
+      status: 'pending',
+      timestamp: '2026-01-02',
+      items: [],
+    },
+  ];
+  const fixture = await openTestSession({
+    target: {
+      backend: 'roost',
+      machineId: 'm1',
+      acceptsInput: true,
+      dispatchesInput: false,
+    },
+    markDispatch(sessionId, turnId, queued) {
+      marked.push([sessionId, turnId, Boolean(queued)]);
+    },
+    async onRpc(request, runtime) {
+      const params = await runtime.openPayload(request.params);
+      const query = params.query;
+      let result;
+      if (query?.kind === 'readTurn') {
+        const match = turns.find((item) => item.id === query.turnId);
+        result = match ? { state: 'ready', turn: match } : { state: 'missing' };
+      } else {
+        result = {
+          checkpoint: 'c1',
+          startPosition: 0,
+          totalCount: turns.length,
+          rows: turns.map((turn, position) => ({
+            position,
+            state: 'ready',
+            turnId: turn.id,
+          })),
+          hasMoreOlder: false,
+          cursor: null,
+        };
+      }
+      return {
+        result: await runtime.sealPayload('s1', {
+          type: 'session/history-read_response',
+          sessionId: 's1',
+          success: true,
+          historyRevision: 1,
+          historyCount: turns.length,
+          result,
+          ...(query?.kind !== 'readTurn' ? { pageTurns: turns } : {}),
+        }),
+      };
+    },
+  });
+  try {
+    assert.deepEqual(
+      await fixture.runtime.actOnPendingInput(
+        's1',
+        'older-turn',
+        'retry',
+        () => ({
+          userId: 'u1',
+          machineId: 'm1',
+          dispatchesInput: false,
+          latestUserMsgId: 'newer-turn',
+        }),
+      ),
+      { state: 'accepted' },
+    );
+    assert.deepEqual(marked, [], 'Must not overwrite a newer dispatch pointer');
+
+    assert.deepEqual(
+      await fixture.runtime.actOnPendingInput(
+        's1',
+        'newer-turn',
+        'retry',
+        () => ({
+          userId: 'u1',
+          machineId: 'm1',
+          dispatchesInput: false,
+          latestUserMsgId: 'older-turn',
+        }),
+      ),
+      { state: 'accepted' },
+    );
+    assert.deepEqual(marked, [['s1', 'newer-turn', false]]);
+  } finally {
+    fixture.close();
+  }
+});

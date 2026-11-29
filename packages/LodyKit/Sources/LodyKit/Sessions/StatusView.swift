@@ -26,6 +26,14 @@ struct StatusViewRow: Equatable, Sendable {
 
   /// This row and its children, depth first.
   var family: [StatusViewRow] { [self] + children.flatMap(\.family) }
+
+  static func == (left: StatusViewRow, right: StatusViewRow) -> Bool {
+    // `activityAt` defaults to NaN when absent; compare it by value so equal snapshots stay equal.
+    left.id == right.id && left.tier == right.tier && left.children == right.children
+      && (left.activityAt == right.activityAt || (left.activityAt.isNaN && right.activityAt.isNaN))
+      && left.unread == right.unread && left.snoozedUntil == right.snoozedUntil
+      && left.woken == right.woken && left.canManage == right.canManage && left.canPrefer == right.canPrefer
+  }
 }
 
 extension StatusViewRow: Decodable {

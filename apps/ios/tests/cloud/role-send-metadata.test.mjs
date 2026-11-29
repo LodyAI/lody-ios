@@ -24,7 +24,7 @@ const bundle = await build({
         b.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
           contents: `
       export const sendTurn = args => args;
-      export const checkTurnQuota = () => {}, controlTurn = () => {}, cancelRoostInputs = () => {}, actOnPendingInput = () => {}, editSession = () => {},
+      export const checkTurnQuota = () => {}, controlTurn = () => {}, manageMessageQueue = () => ({ state: 'ok' }), cancelRoostInputs = () => {}, actOnPendingInput = () => {}, editSession = () => {},
         sessionDoc = () => {}, sessionHistory = () => {}, readyHistory = () => [], releaseDeletedSessions = () => {}, respondPermission = () => {};
     `,
         }));

@@ -125,6 +125,8 @@ import {
   CheckTurnQuotaResult,
   ControlTurnParams,
   ControlTurnResult,
+  ManageMessageQueueParams,
+  ManageMessageQueueResult,
   CreateSessionParams,
   CreateTabParams,
   ForkSessionParams,
@@ -161,6 +163,7 @@ export type { Grant } from './core.ts';
 export type {
   CheckTurnQuotaResult,
   ControlTurnResult,
+  ManageMessageQueueResult,
   CreateSessionResult,
   EditSessionResult,
   SendTurnResult,
@@ -437,6 +440,11 @@ export const runtimeCalls = {
     params: ControlTurnParams,
     result: ControlTurnResult,
     timeoutMs: 45_000,
+  },
+  manageMessageQueue: {
+    params: ManageMessageQueueParams,
+    result: ManageMessageQueueResult,
+    timeoutMs: 90_000,
   },
   respondPermission: {
     params: RespondPermissionParams,

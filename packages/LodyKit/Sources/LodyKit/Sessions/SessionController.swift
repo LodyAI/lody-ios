@@ -14,6 +14,17 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   var draftRestoreToken = 0
   var activeSession: SessionItem? { source.state.catalog.session(sessionId) ?? draftTab }
   var isDraftTab: Bool { draftTab != nil && !draftTabSubmitted && source.state.catalog.session(sessionId) == nil }
+
+  /// Whether this page still owns a cataloged session, a pending Outbox creation, or an unsent draft Tab whose root conversation exists.
+  func retainsSession(in state: SessionListState) -> Bool {
+    if state.catalog.session(sessionId) != nil { return true }
+    if draftTabSubmitted,
+       environment.store(state.userId, state.workspaceId)?.snapshot.records.contains(where: { $0.sessionId == sessionId }) == true {
+      return true
+    }
+    guard isDraftTab, let parentId = draftTab?.parentSessionId, !parentId.isEmpty else { return false }
+    return state.catalog.session(parentId) != nil
+  }
   var environment: SessionSendEnvironment
   private let feedService: SessionFeedService
   private let findQuery: String
@@ -100,6 +111,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   private var tabViewsKey = ""
   private var tabViewsLoad = 0
   private var browsingVisible = false
+  var isQueueEditVisible: Bool { browsingVisible }
+  let queueEditState = SessionQueueEditState()
   var navigationVisit = UUID()
   private var renderedEntries: String?
   private var memberScope = ""
@@ -161,6 +174,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     optionsRefresh?.cancel()
     connectingTask?.cancel()
     browserCheckTask?.cancel()
+    queueEditState.leaseTask?.cancel()
     feed?.finish()
     for store in devicePreviews.values where !previewCache.isDeviceCached(store) { store.finish() }
     if sender != nil { environment.foreground(sessionId, false) }
@@ -204,16 +218,22 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       if let action = body["action"] as? String { self?.contextAction(action) }
     }
     wireMentionEvents()
-    observers = (source.changes + [UIApplication.didBecomeActiveNotification, .lodyPreferencesDidChange, .lodyWorkspaceRoleDidChange, .lodyWorkspaceEncryptionObserved]).map { name in
+    observers = (source.changes + [UIApplication.didBecomeActiveNotification, UIApplication.didEnterBackgroundNotification, .lodyPreferencesDidChange, .lodyWorkspaceRoleDidChange, .lodyWorkspaceEncryptionObserved]).map { name in
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
         let activated = note.name == UIApplication.didBecomeActiveNotification
+        let backgrounded = note.name == UIApplication.didEnterBackgroundNotification
         let viewsChanged = note.name == .lodySessionViewsDidChange
         MainActor.assumeIsolated {
           if viewsChanged { self?.loadTabViews() }
+          if backgrounded {
+            self?.stopQueueEditLeaseRenewal()
+            return
+          }
           self?.render()
           if activated {
             self?.markViewed()
             self?.chat.rereadProposals()
+            self?.updateQueueEditLeaseRenewal()
           }
         }
       }
@@ -241,6 +261,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     updatePageBack()
     view.setNeedsLayout()
     renderPermission()
+    updateQueueEditLeaseRenewal()
   }
 
   override func viewWillDisappear(_ animated: Bool) {
@@ -253,6 +274,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     }
     #endif
     browsingVisible = false
+    stopQueueEditLeaseRenewal()
     navigationVisit = UUID()
     PushNotifications.shared.visibleRoute = ""
     if SettingsPage.leaving(self) {
@@ -273,14 +295,19 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
           await WorkspaceMembers.load(userId: state.userId, workspaceId: state.workspaceId) { [weak self] members in
             guard let self, self.source.state.key == state.key else { return }
             self.chat.members = members
-            if self.source.state.catalog.session(self.sessionId) != nil {
+            if self.activeSession != nil {
               self.render()
             }
           }
         }
       }
     }
-    if state.catalog.session(sessionId) != nil { draftTab = nil }
+    if state.catalog.session(sessionId) != nil {
+      draftTab = nil
+    } else if !state.loading, draftTab != nil, !retainsSession(in: state) {
+      draftTab = nil
+      listed = true
+    }
     if let activeSelection = chat.shareSelection {
       let validScope = state.userId == activeSelection.userId
         && state.workspaceId == activeSelection.workspaceId
@@ -386,6 +413,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       return
     }
     chat.setTabClosed(false)
+    chat.setQueuedItems(state.queuedMessages)
+    reconcileQueueEdit(ready: state.status == "live" || state.controlReady, items: state.queuedMessages)
     renderComposer(session, state)
     if !isDraftTab { renderPermission() }
     chat.setEmptyText(String(localized: String.LocalizationValue(isDraftTab || state.status == "live" ? "chat.empty.prompt" : "chat.empty.loading"), bundle: .lody))
@@ -478,7 +507,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
 
   /// Opens a local draft Tab in the current working directory (matching Web's draftTabs):
   /// no remote write happens until the user sends the first message.
-  private func createTab() {
+  func createTab() {
     let state = source.state
     guard let current = activeSession, state.workspace?.resolvedMode == .plaintext else { return }
     let rootId = DirectoryTabs.root(current, all: state.catalog.sessions)
@@ -504,8 +533,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       projectRun: owner.projectRun,
       pending: true
     )
-    if let home = HomeController.current {
-      home.openDraftTab(draft, choice: composerModel.active)
+    if HomeController.current != nil {
+      LodyShell.shared.openDraftTabFromExternal(draft, choice: composerModel.active)
     } else {
       let page = SessionController(sessionId: draft.id, choice: composerModel.active, source: source, draftTab: draft)
       LodyShell.shared.pushRootNative(page, title: "")
