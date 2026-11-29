@@ -55,7 +55,9 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
   private var optionsRefresh: Task<Void, Never>?
   private var pendingOptionsRefresh = false
   private var pendingRolesRefresh = false
+  private var pendingMcpRefresh = false
   private var rolesRefresh: Task<Void, Never>?
+  private var mcpRefresh: Task<Void, Never>?
   private var capabilityTask: Task<Void, Never>?
   private var capabilityConfig: String?
   /// Set once the Outbox holds the typed turn, so a composer that keeps its text visible while
@@ -103,19 +105,24 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
           // again once it is live, so neither creation options nor the Role row stay missing.
           let needsOptions = optionsChanged || self.controller.optionsFailed
           let needsRoles = optionsChanged || !self.controller.rolesLoaded
-          guard needsOptions || needsRoles else { return }
+          let needsMcp = optionsChanged || !self.controller.mcpLoaded
+          guard needsOptions || needsRoles || needsMcp else { return }
           self.pendingOptionsRefresh = self.pendingOptionsRefresh || needsOptions
           self.pendingRolesRefresh = self.pendingRolesRefresh || needsRoles
+          self.pendingMcpRefresh = self.pendingMcpRefresh || needsMcp
           self.optionsRefresh?.cancel()
           self.optionsRefresh = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
             guard let self, self.controller.isViewLoaded, self.view.window != nil else { return }
             let refreshOptions = self.pendingOptionsRefresh
             let refreshRoles = self.pendingRolesRefresh
+            let refreshMcp = self.pendingMcpRefresh
             self.pendingOptionsRefresh = false
             self.pendingRolesRefresh = false
+            self.pendingMcpRefresh = false
             if refreshOptions { self.controller.load(background: true) }
             if refreshRoles { self.controller.loadAgentRoles() }
+            if refreshMcp { self.controller.loadMcp() }
           }
         }
       })
@@ -129,6 +136,18 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
             do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
             guard let self, self.controller.isViewLoaded, self.view.window != nil else { return }
             self.controller.loadAgentRoles()
+          }
+        }
+      })
+      optionsObservers.add(NotificationCenter.default.addObserver(forName: .lodyMcpCatalogChanged, object: nil, queue: .main) { [weak self] note in
+        guard note.userInfo?["scopeKey"] as? String == expectedScope else { return }
+        MainActor.assumeIsolated {
+          guard let self, DataRuntime.current?.workspace == self.params.workspaceId else { return }
+          self.mcpRefresh?.cancel()
+          self.mcpRefresh = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            guard let self, self.controller.isViewLoaded, self.view.window != nil else { return }
+            self.controller.loadMcp()
           }
         }
       })
@@ -206,6 +225,10 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
         try? ShareStore.writeRoles(roles, userId: params.userId, workspaceId: workspaceId)
       }
       return roles
+    }
+    controller.loadMcpCatalog = { [weak self] in
+      guard let self else { throw CancellationError() }
+      return try await service.mcpCatalog(workspaceId)
     }
     controller.loadProjectGroups = { [weak self] in
       guard let self else { throw CancellationError() }

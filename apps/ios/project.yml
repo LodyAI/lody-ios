@@ -228,6 +228,7 @@ targets:
           - Chat/ChatNumericText.swift
           - Chat/ChatPendingSend.swift
           - Chat/ChatMessageQuote.swift
+          - Chat/ChatMcpSelection.swift
           - Toast/LodyToastOverlay.swift
           - Toast/LodyToastPillView.swift
           - Toast/LodySessionBannerView.swift

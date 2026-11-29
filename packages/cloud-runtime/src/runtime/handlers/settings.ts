@@ -4,6 +4,7 @@ import type {
   ShortcutRequest,
 } from '../../models/prompt-shortcuts.ts';
 import { promptShortcuts } from '../prompt-shortcuts';
+import { readMcpCatalog } from '../mcp';
 import { roleSettings } from '../role-settings';
 import { remoteSettings } from '../settings';
 import { agentProviders } from '../provider-settings';
@@ -287,6 +288,23 @@ export function registerSettings(ctx: RuntimeContext) {
           if (live && live.synced && !live.missing)
             live.flock.importFile(written.exportFile());
         },
+      },
+    );
+  });
+  channel.handle('mcpCatalog', async (args) => {
+    const check = () => {
+      if (args.workspaceId !== state.workspace)
+        throw new Error('workspace_changed');
+    };
+    check();
+    return readMcpCatalog(
+      args.workspaceId,
+      scopedWorkspaceGrant(ctx, args.workspaceId, state.userId),
+      AbortSignal.timeout(35000),
+      check,
+      {
+        workspaceReplica: () => state.workspaceReplica,
+        onStreamDiscovered: () => ctx.refreshWorkspace(),
       },
     );
   });

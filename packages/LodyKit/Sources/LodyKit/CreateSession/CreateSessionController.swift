@@ -11,10 +11,13 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   var loadCachedRoles: (() async -> [RuntimeContract.AgentRoleItem]?)?
   /// The workspace's Agent Roles; the run config shows no Role row until they are listed.
   var loadRoles: (() async throws -> [RuntimeContract.AgentRoleItem])?
+  var loadMcpCatalog: (() async throws -> RuntimeContract.McpCatalogResult)?
   var loadProjectGroups: (() async throws -> [RuntimeContract.ProjectGroupItem])?
   private var groupsTask: Task<Void, Never>?
   private(set) var rolesTask: Task<Void, Never>?
   private(set) var rolesLoaded = false
+  private(set) var mcpTask: Task<Void, Never>?
+  private(set) var mcpLoaded = false
   var loadRepositories: (() async throws -> [CreateProject])?
   var loadCachedBranches: ((_ repo: String) async -> CreateBranches?)?
   var loadBranches: ((_ repo: String, _ page: Int) async throws -> CreateBranches)?
@@ -55,6 +58,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     branchTask?.cancel()
     optionsTask?.cancel()
     rolesTask?.cancel()
+    mcpTask?.cancel()
     groupsTask?.cancel()
 #if !LODY_SHARE_EXTENSION
     if let catalogObserver { NotificationCenter.default.removeObserver(catalogObserver) }
@@ -96,6 +100,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       guard let self else { return }
       self.load()
       if !self.rolesLoaded { self.loadAgentRoles() }
+      if !self.mcpLoaded { self.loadMcp() }
     }
     panelState.onWorktree = { [weak self] on in
       guard let self, !self.sending else { return }
@@ -111,6 +116,11 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       self?.updateComposerReservedHeight()
     }
     composer.onRunConfig = { [weak self] in self?.presentRunConfig() }
+    composer.onMcpSelectionChange = { [weak self] ids in
+      guard let self, !self.sending else { return }
+      self.form.setSelectedMcpIds(ids)
+      self.renderComposer()
+    }
     composer.onBeginEditing = { [weak self] in
       guard let self else { return }
       if self.panelState.open != nil { self.panelState.open = nil }
@@ -175,6 +185,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     load()
     fetchBranches()
     loadAgentRoles()
+    loadMcp()
     loadGroups()
   }
 
@@ -365,6 +376,16 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       options["roleName"] = role.role.name
     }
     composer.setComposerOptions(Self.json(options))
+    if let catalog = form.mcpCatalog, !catalog.servers.isEmpty {
+      composer.mcpState = ChatComposerMcpState(
+        servers: catalog.servers,
+        selectedIds: form.selectedMcpIds,
+        existingSession: false,
+        disabled: sending
+      )
+    } else {
+      composer.mcpState = nil
+    }
     var state: [String: Any] = [
       "editable": true, "canSend": form.canSend, "sending": sending, "notice": form.notice,
       "reconnect": false, "placeholder": placeholder,
@@ -473,6 +494,18 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       self.rolesLoaded = true
       self.form.roles = roles
       self.render()
+    }
+  }
+
+  /// Reads the workspace's MCP server catalog and project defaults; a failure keeps the last list.
+  func loadMcp() {
+    guard !sending, let loadMcpCatalog else { return }
+    mcpTask?.cancel()
+    mcpTask = Task { [weak self] in
+      guard let catalog = try? await loadMcpCatalog(), let self, !Task.isCancelled else { return }
+      self.mcpLoaded = true
+      self.form.mcpCatalog = catalog
+      self.renderComposer()
     }
   }
 

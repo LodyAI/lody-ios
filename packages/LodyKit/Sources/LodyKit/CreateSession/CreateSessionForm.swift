@@ -77,6 +77,8 @@ struct CreateSessionDraft: Codable, Equatable {
   var agentRoleRevision: Int?
   /// Local project in a new git worktree; nil keeps drafts saved before the field decodable.
   var useWorktree: Bool?
+  /// Explicit per-turn MCP server selection; nil falls back to runtime default resolution.
+  var mcpServerIds: [String]?
 }
 
 struct CreateSessionForm {
@@ -89,6 +91,10 @@ struct CreateSessionForm {
   var prefs: CreatePrefs?
   /// The workspace's Agent Roles readable by this user; nil until listed (no Role row then).
   var roles: [RuntimeContract.AgentRoleItem]?
+  /// The workspace's MCP server catalog and per-project defaults; nil until loaded.
+  var mcpCatalog: RuntimeContract.McpCatalogResult?
+  /// User's manual MCP selection override, scoped to the current target project key.
+  var mcpOverride: (projectKey: String?, ids: [String])?
   /// Members per multi-repository project, by project id (`group:<uuid>`), for the picker.
   var groupMembers: [String: Int] = [:]
   var locked = false
@@ -176,7 +182,9 @@ struct CreateSessionForm {
     if let picked, !projects.contains(where: { $0.id == picked.id }) { projects.append(picked) }
     let id = picked?.id ?? ""
     guard id != current.projectId else { return }
+    let previousMcpKey = mcpProjectKey
     current.projectId = id
+    if mcpProjectKey != previousMcpKey { mcpOverride = nil }
     current.branch = ""
     current.branches = nil
     current.branchesStale = false
@@ -308,6 +316,25 @@ struct CreateSessionForm {
     return ""
   }
 
+  var mcpProjectKey: String? {
+    SessionMcpLogic.projectKey(projectId: current.chat ? nil : current.projectId)
+  }
+
+  var selectedMcpIds: [String] {
+    let scopedOverride = mcpOverride?.projectKey == mcpProjectKey ? mcpOverride?.ids : nil
+    return SessionMcpLogic.resolveSelected(
+      catalog: mcpCatalog,
+      override: scopedOverride,
+      persisted: nil,
+      existingSession: false,
+      projectId: current.chat ? nil : current.projectId
+    )
+  }
+
+  mutating func setSelectedMcpIds(_ ids: [String]) {
+    mcpOverride = (mcpProjectKey, ids)
+  }
+
   func draft(sessionId: String) -> CreateSessionDraft? {
     let page = current
     guard let agent = page.agent, !userId.isEmpty, !page.github || !page.branch.isEmpty else { return nil }
@@ -324,7 +351,8 @@ struct CreateSessionForm {
       reasoningEffortConfigId: page.capability?.reasoningEffortConfigId,
       agentRoleId: activeRole?.role.id,
       agentRoleRevision: activeRole?.role.revision,
-      useWorktree: page.local && page.worktree ? true : nil
+      useWorktree: page.local && page.worktree ? true : nil,
+      mcpServerIds: mcpCatalog != nil ? selectedMcpIds : nil
     )
   }
 }

@@ -20,7 +20,7 @@ import {
 import { creationOptions, createSession, machineMeta } from '../create-session';
 import { planCommand } from '../status-view.ts';
 import { readWorkspaceProjects } from '../project-groups';
-import { sessionMcpSelection } from '../mcp';
+import { projectMcpKeyFromMeta, sessionMcpSelection } from '../mcp';
 import { expandMentions } from '../mention-expansion';
 import { expandShortcuts, shortcutAccess } from '../prompt-shortcuts';
 import {
@@ -614,6 +614,7 @@ export function registerSessions(
       },
       async (persisted) => {
         scoped();
+        const projectKey = projectMcpKeyFromMeta(meta.project, meta.machineId);
         const ids = await sessionMcpSelection(
           sourceWorkspace,
           scopedWorkspaceGrant(ctx, sourceWorkspace, state.userId),
@@ -626,6 +627,7 @@ export function registerSessions(
             state.workspace === sourceWorkspace
               ? state.workspaceReplica
               : undefined,
+          projectKey,
         );
         scoped();
         return ids;

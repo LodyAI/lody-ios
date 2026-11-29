@@ -486,6 +486,83 @@ final class SessionComposerModelTests: XCTestCase {
     XCTAssertEqual(composer.active.modelId, "gpt")
   }
 
+  func testMcpSelectionResolvesProjectDefaultsOverridesAndPersistedSelections() async {
+    let catalog = RuntimeContract.McpCatalogResult(
+      servers: [
+        .init(id: "docs", name: "Docs", transport: .http, description: "Docs API", connectionSummary: "https://example.invalid/mcp", enabledByDefault: true),
+        .init(id: "local", name: "Local", transport: .stdio, description: nil, connectionSummary: "npx -y @acme/mcp", enabledByDefault: false),
+        .init(id: "bare", name: "Bare", transport: .http, description: nil, connectionSummary: nil, enabledByDefault: false),
+      ],
+      projectDefaults: [
+        "github:lodyai/lody": ["local"],
+        "m1:local:p1": [],
+      ],
+      synced: true
+    )
+
+    // New conversation inherits workspace defaults without a project override, or project overrides (including []).
+    XCTAssertEqual(SessionMcpLogic.effectiveDefaults(catalog: catalog, projectId: nil), ["docs"])
+    XCTAssertEqual(SessionMcpLogic.effectiveDefaults(catalog: catalog, projectId: "github:LodyAI/Lody"), ["local"])
+    XCTAssertEqual(SessionMcpLogic.effectiveDefaults(catalog: catalog, projectId: "m1:local:p1"), [])
+    XCTAssertEqual(SessionMcpLogic.effectiveDefaults(catalog: catalog, projectId: "group:1234"), ["docs"])
+
+    // Detail formatting matches Web: description (non-mono), connectionSummary (mono), then transport label (mono).
+    let docsDetail = SessionMcpLogic.detail(for: catalog.servers[0])
+    XCTAssertEqual(docsDetail.text, "Docs API")
+    XCTAssertFalse(docsDetail.monospaced)
+    let localDetail = SessionMcpLogic.detail(for: catalog.servers[1])
+    XCTAssertEqual(localDetail.text, "npx -y @acme/mcp")
+    XCTAssertTrue(localDetail.monospaced)
+    let bareDetail = SessionMcpLogic.detail(for: catalog.servers[2])
+    XCTAssertEqual(bareDetail.text, "Streamable HTTP")
+    XCTAssertTrue(bareDetail.monospaced)
+
+    // CreateSessionForm scopes manual MCP edits to the target project and includes mcpServerIds on the draft.
+    var form = CreateSessionForm(
+      userId: "u1",
+      workspaceId: "w1",
+      projects: [
+        CreateProject(id: "github:LodyAI/Lody", machineId: "", name: "LodyAI/Lody"),
+        CreateProject(id: "m1:local:p1", machineId: "m1", name: "Local"),
+      ]
+    )
+    form.mcpCatalog = catalog
+    form.open(projectId: "github:LodyAI/Lody", context: nil)
+    form.applyOptions(complete)
+    form.applyBranches(CreateBranches(names: ["main"], defaultBranch: "main"))
+    XCTAssertEqual(form.selectedMcpIds, ["local"])
+    form.setSelectedMcpIds(["docs", "local"])
+    XCTAssertEqual(form.draft(sessionId: "s1")?.mcpServerIds, ["docs", "local"])
+
+    // Switching project resets the manual override and adopts the new project's defaults ([] disables all).
+    form.selectProject(form.projects[1])
+    XCTAssertEqual(form.selectedMcpIds, [])
+    XCTAssertEqual(form.draft(sessionId: "s1")?.mcpServerIds, [])
+
+    // Existing session retains persisted selection (including []) and drops local edits when a newer turn lands.
+    let options = Options()
+    options.replies = [.success(complete)]
+    let composer = SessionComposerModel(choice: nil, service: SessionComposerService(
+      options: { _, _ in try options.replies.removeFirst().get() },
+      tier: { _, _ in nil },
+      roles: { _ in [] },
+      mcpCatalog: { _ in catalog }
+    ))
+    composer.load(workspaceId: "w1", projectId: nil, session: session, isDraftTab: false)
+    await composer.mcpTask?.value
+    composer.hydrate(pending: nil, ready: true, snapshot: nil, role: nil, mcpServerIds: [])
+    XCTAssertEqual(composer.selectedMcpIds, [], "existing session with [] must not adopt workspace defaults")
+    composer.setSelectedMcpIds(["local"])
+    XCTAssertEqual(composer.selectedMcpIds, ["local"])
+    XCTAssertEqual(composer.sendMcpServerIds, ["local"])
+    XCTAssertEqual(composer.mcpState(disabled: false)?.existingSession, true)
+
+    // A newer persisted turn resets the local override to the new persisted selection.
+    composer.hydrate(pending: nil, ready: true, snapshot: nil, role: nil, mcpServerIds: ["docs"])
+    XCTAssertEqual(composer.selectedMcpIds, ["docs"])
+    XCTAssertEqual(composer.sendMcpServerIds, ["docs"])
+  }
+
   private static func descendantScrollViews(in root: UIView) -> [UIScrollView] {
     var result: [UIScrollView] = []
     if let scroll = root as? UIScrollView { result.append(scroll) }

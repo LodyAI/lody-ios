@@ -3,7 +3,7 @@ import Foundation
 
 extension RuntimeContract {
   public static let version = 1
-  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","markSessionRead","mentionCatalog","openSession","ping","pinSession","probeSchema","projectGroups","promptShortcuts","readFile","releaseReserve","remoteSettings","renameSession","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","turnDiff","workspaceChanges"]
+  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","markSessionRead","mcpCatalog","mentionCatalog","openSession","ping","pinSession","probeSchema","projectGroups","promptShortcuts","readFile","releaseReserve","remoteSettings","renameSession","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","turnDiff","workspaceChanges"]
 
   public struct AgentProviderAuthParamsStart: Codable, Sendable, Equatable {
     public var workspaceId: String
@@ -4961,6 +4961,84 @@ extension RuntimeContract {
     }
   }
 
+  public struct McpCatalogParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public init(workspaceId: String) {
+      self.workspaceId = workspaceId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+    }
+  }
+
+  public struct McpCatalogResult: Codable, Sendable, Equatable {
+    public var servers: [McpServerItem]
+    public var projectDefaults: [String: [String]]
+    public var synced: Bool
+    public init(servers: [McpServerItem], projectDefaults: [String: [String]], synced: Bool) {
+      self.servers = servers
+      self.projectDefaults = projectDefaults
+      self.synced = synced
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.servers = try c.decode([McpServerItem].self, forKey: Key("servers"))
+      self.projectDefaults = try c.decode([String: [String]].self, forKey: Key("projectDefaults"))
+      self.synced = try c.decode(Bool.self, forKey: Key("synced"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.servers, forKey: Key("servers"))
+      try c.encode(self.projectDefaults, forKey: Key("projectDefaults"))
+      try c.encode(self.synced, forKey: Key("synced"))
+    }
+  }
+
+  public enum McpServerItemTransport: String, Codable, Sendable, Equatable, CaseIterable {
+    case stdio = "stdio"
+    case http = "http"
+  }
+
+  public struct McpServerItem: Codable, Sendable, Equatable {
+    public var id: String
+    public var name: String
+    public var transport: McpServerItemTransport
+    public var description: String?
+    public var connectionSummary: String?
+    public var enabledByDefault: Bool
+    public init(id: String, name: String, transport: McpServerItemTransport, description: String? = nil, connectionSummary: String? = nil, enabledByDefault: Bool) {
+      self.id = id
+      self.name = name
+      self.transport = transport
+      self.description = description
+      self.connectionSummary = connectionSummary
+      self.enabledByDefault = enabledByDefault
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.id = try c.decode(String.self, forKey: Key("id"))
+      self.name = try c.decode(String.self, forKey: Key("name"))
+      self.transport = try c.decode(McpServerItemTransport.self, forKey: Key("transport"))
+      self.description = try c.decodeIfPresent(String.self, forKey: Key("description"))
+      self.connectionSummary = try c.decodeIfPresent(String.self, forKey: Key("connectionSummary"))
+      self.enabledByDefault = try c.decode(Bool.self, forKey: Key("enabledByDefault"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.id, forKey: Key("id"))
+      try c.encode(self.name, forKey: Key("name"))
+      try c.encode(self.transport, forKey: Key("transport"))
+      try c.encodeIfPresent(self.description, forKey: Key("description"))
+      try c.encodeIfPresent(self.connectionSummary, forKey: Key("connectionSummary"))
+      try c.encode(self.enabledByDefault, forKey: Key("enabledByDefault"))
+    }
+  }
+
   public enum MentionCatalogItemsItemKind: String, Codable, Sendable, Equatable, CaseIterable {
     case file = "file"
     case skill = "skill"
@@ -7307,8 +7385,9 @@ extension RuntimeContract {
     public var reasoningEffortConfigId: String?
     public var configOptionValues: [String: JSONValue]?
     public var agentRoleId: ClearableString?
+    public var mcpServerIds: [String]?
     public var billingEntitlement: BillingEntitlement?
-    public init(sessionId: String, id: String? = nil, backgroundTaskId: String? = nil, queue: Bool? = nil, guide: Bool? = nil, machineId: String, userId: String? = nil, text: String, attachmentBlocks: [[String: JSONValue]]? = nil, quotes: [MessageQuoteInput]? = nil, cliType: String? = nil, agentType: String? = nil, resume: String? = nil, modelId: ClearableString? = nil, modeId: String? = nil, reasoningEffort: ClearableString? = nil, reasoningEffortConfigId: String? = nil, configOptionValues: [String: JSONValue]? = nil, agentRoleId: ClearableString? = nil, billingEntitlement: BillingEntitlement?) {
+    public init(sessionId: String, id: String? = nil, backgroundTaskId: String? = nil, queue: Bool? = nil, guide: Bool? = nil, machineId: String, userId: String? = nil, text: String, attachmentBlocks: [[String: JSONValue]]? = nil, quotes: [MessageQuoteInput]? = nil, cliType: String? = nil, agentType: String? = nil, resume: String? = nil, modelId: ClearableString? = nil, modeId: String? = nil, reasoningEffort: ClearableString? = nil, reasoningEffortConfigId: String? = nil, configOptionValues: [String: JSONValue]? = nil, agentRoleId: ClearableString? = nil, mcpServerIds: [String]? = nil, billingEntitlement: BillingEntitlement?) {
       self.sessionId = sessionId
       self.id = id
       self.backgroundTaskId = backgroundTaskId
@@ -7328,6 +7407,7 @@ extension RuntimeContract {
       self.reasoningEffortConfigId = reasoningEffortConfigId
       self.configOptionValues = configOptionValues
       self.agentRoleId = agentRoleId
+      self.mcpServerIds = mcpServerIds
       self.billingEntitlement = billingEntitlement
     }
     public init(from decoder: any Decoder) throws {
@@ -7351,6 +7431,7 @@ extension RuntimeContract {
       self.reasoningEffortConfigId = try c.decodeIfPresent(String.self, forKey: Key("reasoningEffortConfigId"))
       self.configOptionValues = try c.decodeIfPresent([String: JSONValue].self, forKey: Key("configOptionValues"))
       self.agentRoleId = try c.decodeIfPresent(ClearableString.self, forKey: Key("agentRoleId"))
+      self.mcpServerIds = try c.decodeIfPresent([String].self, forKey: Key("mcpServerIds"))
       self.billingEntitlement = try c.decode(BillingEntitlement?.self, forKey: Key("billingEntitlement"))
     }
     public func encode(to encoder: any Encoder) throws {
@@ -7374,6 +7455,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.reasoningEffortConfigId, forKey: Key("reasoningEffortConfigId"))
       try c.encodeIfPresent(self.configOptionValues, forKey: Key("configOptionValues"))
       try c.encodeIfPresent(self.agentRoleId, forKey: Key("agentRoleId"))
+      try c.encodeIfPresent(self.mcpServerIds, forKey: Key("mcpServerIds"))
       try c.encode(self.billingEntitlement, forKey: Key("billingEntitlement"))
     }
   }
@@ -9768,6 +9850,16 @@ extension RuntimeContract {
         return nil
       }
     }
+    public enum McpCatalog: RuntimeCall {
+      public typealias Params = RuntimeContract.McpCatalogParams
+      public typealias Result = RuntimeContract.McpCatalogResult
+      public static let method = "mcpCatalog"
+      public static let timeout: Double = 45
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .mcpCatalog(let result) = value { return result }
+        return nil
+      }
+    }
     public enum MentionCatalog: RuntimeCall {
       public typealias Params = RuntimeContract.MentionCatalogParams
       public typealias Result = RuntimeContract.MentionCatalog
@@ -10123,6 +10215,7 @@ extension RuntimeContract {
     case loadOlderSession(RuntimeContract.Empty)
     case localProjects(RuntimeContract.LocalProjectsResult)
     case markSessionRead(RuntimeContract.Empty)
+    case mcpCatalog(RuntimeContract.McpCatalogResult)
     case mentionCatalog(RuntimeContract.MentionCatalog)
     case openSession(RuntimeContract.Empty)
     case ping(RuntimeContract.Empty)
@@ -10178,6 +10271,7 @@ extension RuntimeContract {
     case creationOptionsChanged(RuntimeContract.Empty)
     case diagnostic(RuntimeContract.DiagnosticEvent)
     case machinePresence(RuntimeContract.MachinePresence)
+    case mcpCatalogChanged(RuntimeContract.Empty)
     case session(RuntimeContract.SessionEvent)
     case sessionCache(RuntimeContract.SessionCacheEvent)
     case sessionSubscriptions(RuntimeContract.SessionSubscriptionsEvent)
@@ -10247,6 +10341,7 @@ extension RuntimeContract {
         case "loadOlderSession": message = .result(id: id, .loadOlderSession(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "localProjects": message = .result(id: id, .localProjects(try c.decode(RuntimeContract.LocalProjectsResult.self, forKey: Key("payload"))))
         case "markSessionRead": message = .result(id: id, .markSessionRead(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
+        case "mcpCatalog": message = .result(id: id, .mcpCatalog(try c.decode(RuntimeContract.McpCatalogResult.self, forKey: Key("payload"))))
         case "mentionCatalog": message = .result(id: id, .mentionCatalog(try c.decode(RuntimeContract.MentionCatalog.self, forKey: Key("payload"))))
         case "openSession": message = .result(id: id, .openSession(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "ping": message = .result(id: id, .ping(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
@@ -10292,6 +10387,7 @@ extension RuntimeContract {
         case "creationOptionsChanged": message = .event(.creationOptionsChanged(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "diagnostic": message = .event(.diagnostic(try c.decode(RuntimeContract.DiagnosticEvent.self, forKey: Key("payload"))))
         case "machinePresence": message = .event(.machinePresence(try c.decode(RuntimeContract.MachinePresence.self, forKey: Key("payload"))))
+        case "mcpCatalogChanged": message = .event(.mcpCatalogChanged(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "session": message = .event(.session(try c.decode(RuntimeContract.SessionEvent.self, forKey: Key("payload"))))
         case "sessionCache": message = .event(.sessionCache(try c.decode(RuntimeContract.SessionCacheEvent.self, forKey: Key("payload"))))
         case "sessionSubscriptions": message = .event(.sessionSubscriptions(try c.decode(RuntimeContract.SessionSubscriptionsEvent.self, forKey: Key("payload"))))

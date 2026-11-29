@@ -564,6 +564,7 @@ function watch(mode: string) {
     let failures = 0;
     let providerSignature = '';
     let roleSignature = '';
+    let mcpSignature = '';
     let preparedBootstrap: Awaited<ReturnType<typeof readCatalogRefresh>>;
     while (!signal.aborted) {
       let caughtUp = false;
@@ -636,6 +637,10 @@ function watch(mode: string) {
             if (roleSignature !== '[]') {
               roleSignature = '[]';
               channel.emit('agentRolesChanged', {});
+            }
+            if (mcpSignature !== '[]') {
+              mcpSignature = '[]';
+              channel.emit('mcpCatalogChanged', {});
             }
             publish();
             await delay(30000, signal);
@@ -710,6 +715,27 @@ function watch(mode: string) {
             if (nextRoleSignature !== roleSignature) {
               roleSignature = nextRoleSignature;
               channel.emit('agentRolesChanged', {});
+            }
+            const nextMcpSignature = JSON.stringify([
+              flock
+                .scan({ prefix: ['mcpServer'] })
+                .filter(
+                  (row) => row.key.length === 2 && row.key[0] === 'mcpServer',
+                )
+                .map((row) => [String(row.key[1]), row.value] as const)
+                .sort(([a], [b]) => a.localeCompare(b)),
+              flock
+                .scan({ prefix: ['projectMcpDefault'] })
+                .filter(
+                  (row) =>
+                    row.key.length === 2 && row.key[0] === 'projectMcpDefault',
+                )
+                .map((row) => [String(row.key[1]), row.value] as const)
+                .sort(([a], [b]) => a.localeCompare(b)),
+            ]);
+            if (nextMcpSignature !== mcpSignature) {
+              mcpSignature = nextMcpSignature;
+              channel.emit('mcpCatalogChanged', {});
             }
             publish();
             checkedWindow = false;

@@ -16,6 +16,10 @@ struct CreateSessionService {
   var cachedRoles: (_ userId: String, _ workspaceId: String) async -> [RuntimeContract.AgentRoleItem]? = { _, _ in nil }
   /// Agent Roles readable by this user (runtime `agentRoles` list); none without a runtime.
   var roles: (_ workspaceId: String) async throws -> [RuntimeContract.AgentRoleItem] = { _ in [] }
+  /// The workspace's MCP server catalog and project defaults (runtime `mcpCatalog`); empty without a runtime.
+  var mcpCatalog: (_ workspaceId: String) async throws -> RuntimeContract.McpCatalogResult = { _ in
+    .init(servers: [], projectDefaults: [:], synced: false)
+  }
   /// The workspace's multi-repository projects (runtime `projectGroups`); none without a runtime.
   var projectGroups: (_ workspaceId: String) async throws -> [RuntimeContract.ProjectGroupItem] = { _ in [] }
 
@@ -125,6 +129,15 @@ struct CreateSessionService {
           }
         }
         return roles
+      },
+      mcpCatalog: { workspaceId in
+        guard !LodyUIVerify.enabled else { return .init(servers: [], projectDefaults: [:], synced: true) }
+        guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
+          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+        }
+        return try await runtime.workspaceCall(RuntimeContract.Calls.McpCatalog.self) { workspace, _ in
+          RuntimeContract.McpCatalogParams(workspaceId: workspace)
+        }
       },
       projectGroups: { workspaceId in
         guard !LodyUIVerify.enabled, let runtime = DataRuntime.current, runtime.workspace == workspaceId else { return [] }

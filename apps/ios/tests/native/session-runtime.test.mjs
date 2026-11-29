@@ -3656,6 +3656,7 @@ test('send persists user before dispatch; duplicate incremental imports preserve
   assert.deepEqual(projection.composer, {
     modelId: 'gpt-test',
     effort: 'high',
+    mcpServerIds: [],
   });
   const projectedImage = projection.entries[0].items[1];
   assert.equal(projectedImage.type, 'image');

@@ -75,7 +75,12 @@ extension SessionController {
         self.submitDraftTab(body)
         return
       }
-      self.sender?.submit(body, choice: self.composerModel.sendChoice, role: self.composerModel.sendRole)
+      self.sender?.submit(
+        body,
+        choice: self.composerModel.sendChoice,
+        role: self.composerModel.sendRole,
+        mcpServerIds: self.composerModel.sendMcpServerIds
+      )
     }
     chat.onRetrySend = { [weak self] body in
       if body["pendingActions"] as? Bool == true { self?.presentPendingActions(body["id"] as? String) }
@@ -90,6 +95,7 @@ extension SessionController {
     // At rest one line (+, prompt, agent mark ⌄, Send); the card opens while editing.
     chat.composer.restsCollapsed = true
     chat.composer.onRunConfig = { [weak self] in self?.presentRunConfig() }
+    chat.composer.onMcpSelectionChange = { [weak self] ids in self?.composerModel.setSelectedMcpIds(ids) }
     // Quotes need the conversation's computer to advertise `messageQuotes` (web gate).
     chat.composer.quotesSupported = { [weak self] in self?.supportsMessageQuotes == true }
     chat.onStop = { [weak self] _ in self?.controlTurn("stop") }
@@ -104,6 +110,16 @@ extension SessionController {
       MainActor.assumeIsolated {
         guard let self, eventScope == self.source.state.key else { return }
         self.composerModel.rolesChanged()
+      }
+    }
+  }
+
+  func observeMcpCatalog() -> NSObjectProtocol {
+    NotificationCenter.default.addObserver(forName: .lodyMcpCatalogChanged, object: nil, queue: .main) { [weak self] note in
+      let eventScope = note.userInfo?["scopeKey"] as? String
+      MainActor.assumeIsolated {
+        guard let self, eventScope == self.source.state.key else { return }
+        self.composerModel.mcpCatalogChanged()
       }
     }
   }
@@ -265,6 +281,9 @@ extension SessionController {
     }
     send["choice"] = .object(composerModel.sendChoice)
     send["agentRoleId"] = composerModel.sendRole
+    if let mcpServerIds = composerModel.sendMcpServerIds {
+      send["mcpServerIds"] = .array(mcpServerIds.map(OutboxValue.string))
+    }
     send["creation"] = .string(Self.json(creationFields))
     send["phase"] = .string("waiting")
     let record = OutboxRecord(session: sessionValue, send: send)
@@ -282,12 +301,13 @@ extension SessionController {
     composerModel.hydrate(
       pending: sender?.record, ready: sender?.ready == true,
       snapshot: feed.composerJSON.flatMap { CreateJSON.decode(ModelChoice.self, $0) },
-      role: Self.composerRole(feed.composerJSON)
+      role: Self.composerRole(feed.composerJSON),
+      mcpServerIds: Self.composerMcpIds(feed.composerJSON)
     )
     let project = state.catalog.projects.first { $0.id == session.projectId }
     // A multi-repository project's session reads workspace-wide options, as a plain chat.
     let optionsProject = project?.id.hasPrefix(CreateSessionSelection.groupPrefix) == true ? nil : project?.id
-    composerModel.load(workspaceId: state.workspaceId, projectId: optionsProject, session: session)
+    composerModel.load(workspaceId: state.workspaceId, projectId: optionsProject, session: session, isDraftTab: isDraftTab)
     let billable = feed.sendReady ? feed.billableTurnCount : nil
     composerModel.watchTier(workspaceId: state.workspaceId, userId: state.userId, watch: (billable ?? 0) >= 25)
     let locked = SessionQuota.locked(count: billable, tier: composerModel.tier)
@@ -331,6 +351,7 @@ extension SessionController {
     adjustComposer(&composer)
     apply("composer", Self.json(composer), chat.setComposerState)
     apply("options", composerModel.optionsJSON, chat.setComposerOptions)
+    chat.composer.mcpState = composerModel.mcpState(disabled: session.archived || deleting || locked || sender?.sending == true)
     if let sheet = runConfigSheet {
       let rows = composerModel.runConfig
       if rows.isEmpty || session.archived || deleting {
@@ -417,6 +438,14 @@ extension SessionController {
           let value = object["agentRoleId"] else { return nil }
     if let id = value as? String, !id.isEmpty { return .some(id) }
     return value is NSNull ? .some(nil) : nil
+  }
+
+  /// The conversation's persisted MCP server selection from the runtime's composer projection.
+  static func composerMcpIds(_ json: String?) -> [String]? {
+    guard let data = json?.data(using: .utf8),
+          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let ids = object["mcpServerIds"] as? [String] else { return nil }
+    return ids
   }
 
   /// Web's mobile run-config sheet from the composer chip, the same sheet as a new chat.

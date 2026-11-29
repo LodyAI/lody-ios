@@ -2118,6 +2118,8 @@ export async function sendTurn(
     agentRoleId?: string | null;
     /** The session's own Agent Config, from trusted state (meta / the creator), never the wire. */
     agentConfigId?: string;
+    /** Explicit per-turn MCP server selection; [] disables all servers. */
+    mcpServerIds?: string[];
     billingEntitlement?: BillingEntitlement | null;
   },
   expand: (
@@ -2184,6 +2186,15 @@ export async function sendTurn(
       ))
   )
     return { state: 'not_sent', reason: 'invalid_config_options' };
+  if (
+    args.mcpServerIds !== undefined &&
+    (!Array.isArray(args.mcpServerIds) ||
+      args.mcpServerIds.length > 256 ||
+      args.mcpServerIds.some(
+        (id) => typeof id !== 'string' || !id.trim() || id.length > 256,
+      ))
+  )
+    return { state: 'not_sent', reason: 'invalid_message' };
   const attachments = args.attachmentBlocks ?? [];
   if (
     !Array.isArray(attachments) ||
@@ -2309,12 +2320,17 @@ export async function sendTurn(
       if (!applied) throw new Error('role_changed');
     }
     const pendingQueue = (state.doc.toJSON().mq ?? []) as any[];
-    let persistedMcp: unknown =
-      pendingQueue.findLast((item) =>
-        Array.isArray(item.acpSessionConfig?.mcpServerIds),
-      )?.acpSessionConfig.mcpServerIds ?? previous.mcpServerIds;
-    if (!Array.isArray(persistedMcp) && (started || pendingQueue.length > 0))
-      persistedMcp = [];
+    let persistedMcp: unknown;
+    if (Array.isArray(args.mcpServerIds)) {
+      persistedMcp = args.mcpServerIds;
+    } else {
+      persistedMcp =
+        pendingQueue.findLast((item) =>
+          Array.isArray(item.acpSessionConfig?.mcpServerIds),
+        )?.acpSessionConfig.mcpServerIds ?? previous.mcpServerIds;
+      if (!Array.isArray(persistedMcp) && (started || pendingQueue.length > 0))
+        persistedMcp = [];
+    }
     const mcpServerIds = await raceWithAbort(
       sendSignal,
       selectMcp(persistedMcp),

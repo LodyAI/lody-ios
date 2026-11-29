@@ -9,6 +9,10 @@ struct SessionComposerService {
   var cachedRoles: @MainActor (_ workspaceId: String) async -> [RuntimeContract.AgentRoleItem]? = { _ in nil }
   /// Agent Roles readable by this user (runtime `agentRoles` list).
   var roles: @MainActor (_ workspaceId: String) async throws -> [RuntimeContract.AgentRoleItem] = { _ in [] }
+  /// Workspace MCP server catalog and project defaults (runtime `mcpCatalog`).
+  var mcpCatalog: @MainActor (_ workspaceId: String) async throws -> RuntimeContract.McpCatalogResult = { _ in
+    .init(servers: [], projectDefaults: [:], synced: false)
+  }
   /// Asks the computer to probe an agent config the options list without a capability (the
   /// new-chat page's `creationOptions` with `agentConfigId`); the result arrives as changed options.
   var probe: @MainActor (_ workspaceId: String, _ projectId: String?, _ agentConfigId: String) async -> Void = { _, _, _ in }
@@ -37,6 +41,9 @@ struct SessionComposerService {
     },
     roles: { workspaceId in
       try await CreateSessionService.live.roles(workspaceId)
+    },
+    mcpCatalog: { workspaceId in
+      try await CreateSessionService.live.mcpCatalog(workspaceId)
     },
     probe: { workspaceId, projectId, agentConfigId in
       guard let runtime = DataRuntime.current else { return }
@@ -102,6 +109,17 @@ final class SessionComposerModel {
   private var pickedRole: String??
   /// The Role the latest turn ran as (runtime composer projection); `.some(nil)` after a None.
   private var durableRole: String??
+  /// Workspace MCP server catalog and project defaults; nil until loaded.
+  private(set) var mcpCatalog: RuntimeContract.McpCatalogResult?
+  private var mcpKey = ""
+  private var mcpLoaded = false
+  private(set) var mcpTask: Task<Void, Never>?
+  /// Persisted MCP server selection from the session composer projection; nil before any turn.
+  private var durableMcpIds: [String]?
+  /// User's explicit MCP selection edit in this composer; cleared when a newer turn lands.
+  private var pickedMcpIds: [String]?
+  private var isDraftTab = false
+  private var sessionProjectId: String?
 
   init(choice: ModelChoice?, service: SessionComposerService = .live) {
     self.choice = choice ?? ModelChoice()
@@ -113,17 +131,22 @@ final class SessionComposerModel {
     capabilityTask?.cancel()
     probeTask?.cancel()
     rolesTask?.cancel()
+    mcpTask?.cancel()
     tierTimer?.invalidate()
   }
 
   var active: ModelChoice { hydrated ? choice : snapshotChoice ?? choice }
   var steerable: Bool { capability?.steer == true }
 
-  func hydrate(pending: OutboxRecord?, ready: Bool, snapshot: ModelChoice?, role: String??) {
+  func hydrate(pending: OutboxRecord?, ready: Bool, snapshot: ModelChoice?, role: String??, mcpServerIds: [String]? = nil) {
     snapshotChoice = snapshot
     if role != durableRole {
       durableRole = role
       pickedRole = nil
+    }
+    if mcpServerIds != durableMcpIds {
+      durableMcpIds = mcpServerIds
+      pickedMcpIds = nil
     }
     guard ready else { return }
     if let pending {
@@ -136,13 +159,18 @@ final class SessionComposerModel {
       case .null?: pickedRole = .some(nil)
       default: break
       }
+      if case .array(let items)? = pending.send["mcpServerIds"] {
+        pickedMcpIds = items.compactMap(\.string)
+      }
     } else if !hydrated, let snapshot {
       hydrated = true
       choice = snapshot
     }
   }
 
-  func load(workspaceId: String, projectId: String?, session: SessionItem) {
+  func load(workspaceId: String, projectId: String?, session: SessionItem, isDraftTab: Bool = false) {
+    self.isDraftTab = isDraftTab
+    self.sessionProjectId = session.projectId
     let key = [workspaceId, projectId ?? "", session.machineId, session.agentConfigId ?? "", session.cliType, session.agentType].joined(separator: "\n")
     guard key != capabilityKey else { return }
     agentAsset = LodyAgentIcon.asset(cliType: session.cliType, agentType: session.agentType)
@@ -156,6 +184,7 @@ final class SessionComposerModel {
     probed = false
     configuredName = session.agentConfigId.flatMap { service.configName(session.machineId, $0) }
     loadRoles(workspaceId)
+    loadMcp(workspaceId)
     // A plain chat's `<machine>:unassigned` project is not in the catalog: still load the
     // workspace's options, or the composer loses its model, reasoning and permission controls.
     guard !workspaceId.isEmpty, !session.cliType.isEmpty, !session.agentType.isEmpty else {
@@ -174,6 +203,9 @@ final class SessionComposerModel {
     if !rolesKey.isEmpty, refreshRoles || !rolesLoaded {
       readRoles(rolesKey)
     }
+    if !mcpLoaded, !mcpKey.isEmpty {
+      readMcp(mcpKey)
+    }
     guard let read = optionsRead, let key = capabilityKey else { return }
     readOptions(read, key: key, retry: true)
   }
@@ -182,6 +214,12 @@ final class SessionComposerModel {
   func rolesChanged() {
     guard !rolesKey.isEmpty else { return }
     readRoles(rolesKey)
+  }
+
+  /// The workspace's MCP rows changed: refresh the composer's MCP catalog while keeping the last one on error.
+  func mcpCatalogChanged() {
+    guard !mcpKey.isEmpty else { return }
+    readMcp(mcpKey)
   }
 
   private func readOptions(_ read: OptionsRead, key: String, retry: Bool) {
@@ -249,6 +287,68 @@ final class SessionComposerModel {
       self.roles = roles
       self.changed?()
     }
+  }
+
+  private func loadMcp(_ workspaceId: String) {
+    guard workspaceId != mcpKey else { return }
+    mcpKey = workspaceId
+    mcpCatalog = nil
+    mcpLoaded = false
+    mcpTask?.cancel()
+    guard !workspaceId.isEmpty else { return }
+    readMcp(workspaceId)
+  }
+
+  private func readMcp(_ workspaceId: String) {
+    mcpTask?.cancel()
+    let service = service
+    mcpTask = Task { [weak self] in
+      guard let catalog = try? await service.mcpCatalog(workspaceId), let self, !Task.isCancelled, self.mcpKey == workspaceId else { return }
+      self.mcpLoaded = true
+      self.mcpCatalog = catalog
+      self.changed?()
+    }
+  }
+
+  // MARK: MCP (web composer "+" menu)
+
+  var selectedMcpIds: [String] {
+    SessionMcpLogic.resolveSelected(
+      catalog: mcpCatalog,
+      override: pickedMcpIds,
+      persisted: durableMcpIds,
+      existingSession: !isDraftTab,
+      projectId: sessionProjectId
+    )
+  }
+
+  func setSelectedMcpIds(_ ids: [String]) {
+    pickedMcpIds = ids
+    changed?()
+  }
+
+  func mcpState(disabled: Bool) -> ChatComposerMcpState? {
+    guard let mcpCatalog, !mcpCatalog.servers.isEmpty else { return nil }
+    return ChatComposerMcpState(
+      servers: mcpCatalog.servers,
+      selectedIds: selectedMcpIds,
+      existingSession: !isDraftTab,
+      disabled: disabled
+    )
+  }
+
+  /// Explicit MCP server IDs to attach to the next turn, or nil to let the runtime resolve defaults/persisted selection.
+  var sendMcpServerIds: [String]? {
+    if pickedMcpIds != nil {
+      return selectedMcpIds
+    }
+    if isDraftTab {
+      return mcpCatalog != nil ? selectedMcpIds : nil
+    }
+    if durableMcpIds != nil {
+      return selectedMcpIds
+    }
+    return nil
   }
 
   // MARK: Roles (web session composer)

@@ -156,6 +156,11 @@
       "result": "Empty",
       "timeoutMs": 45000
     },
+    "mcpCatalog": {
+      "params": "McpCatalogParams",
+      "result": "McpCatalogResult",
+      "timeoutMs": 45000
+    },
     "mentionCatalog": {
       "params": "MentionCatalogParams",
       "result": "MentionCatalog",
@@ -322,6 +327,7 @@
     "creationOptionsChanged": "Empty",
     "diagnostic": "DiagnosticEvent",
     "machinePresence": "MachinePresence",
+    "mcpCatalogChanged": "Empty",
     "session": "SessionEvent",
     "sessionCache": "SessionCacheEvent",
     "sessionSubscriptions": "SessionSubscriptionsEvent",
@@ -2550,6 +2556,39 @@
       },
       "required": ["workspaceId", "sessionId", "lastReadAt"]
     },
+    "McpCatalogParams": {
+      "type": "object",
+      "properties": { "workspaceId": { "type": "string", "minLength": 1 } },
+      "required": ["workspaceId"]
+    },
+    "McpCatalogResult": {
+      "type": "object",
+      "properties": {
+        "servers": { "type": "array", "items": { "$ref": "McpServerItem" } },
+        "projectDefaults": {
+          "type": "object",
+          "propertyNames": { "type": "string" },
+          "additionalProperties": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        },
+        "synced": { "type": "boolean" }
+      },
+      "required": ["servers", "projectDefaults", "synced"]
+    },
+    "McpServerItem": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "transport": { "type": "string", "enum": ["stdio", "http"] },
+        "description": { "type": "string" },
+        "connectionSummary": { "type": "string" },
+        "enabledByDefault": { "type": "boolean" }
+      },
+      "required": ["id", "name", "transport", "enabledByDefault"]
+    },
     "MentionCatalog": {
       "type": "object",
       "properties": {
@@ -3698,6 +3737,11 @@
           "additionalProperties": {}
         },
         "agentRoleId": { "$ref": "ClearableString" },
+        "mcpServerIds": {
+          "maxItems": 256,
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+        },
         "billingEntitlement": {
           "anyOf": [{ "$ref": "BillingEntitlement" }, { "type": "null" }]
         }

@@ -348,6 +348,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       NotificationCenter.default.post(name: .lodyProvidersChanged, object: value, userInfo: ["scopeKey": "\(userId):\(workspace ?? "")"])
     case .agentRolesChanged:
       NotificationCenter.default.post(name: .lodyRolesChanged, object: nil, userInfo: ["scopeKey": "\(userId):\(workspace ?? "")"])
+    case .mcpCatalogChanged:
+      NotificationCenter.default.post(name: .lodyMcpCatalogChanged, object: nil, userInfo: ["scopeKey": "\(userId):\(workspace ?? "")"])
     case .agentProviderAuthChanged(let value):
       NotificationCenter.default.post(name: .lodyProviderAuthChanged, object: value, userInfo: ["scopeKey": "\(userId):\(workspace ?? "")"])
     case .agentProviderOperationProgress(let value):

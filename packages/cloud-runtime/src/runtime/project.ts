@@ -179,6 +179,8 @@ export type Envelope = {
     configOptionValues?: Record<string, string | boolean>;
     /** The Role the latest turn ran as; null after an explicit None (web). */
     agentRoleId?: string | null;
+    /** The conversation's persisted MCP server selection (including [] when none). */
+    mcpServerIds?: string[];
   };
   entries: EntrySummary[];
 };
@@ -807,6 +809,50 @@ export function projectSession(
   );
   revision += 1;
   const session = doc.getMap('session').toJSON();
+  const hasUserTurn =
+    raw.some((entry) => entry?.role === 'user') ||
+    (historyMetadata?.some((entry) => entry.role === 'user') ?? false);
+  const rawMcp =
+    queued.findLast((item) =>
+      Array.isArray(item.acpSessionConfig?.mcpServerIds),
+    )?.acpSessionConfig.mcpServerIds ??
+    raw.findLast(
+      (entry) =>
+        entry?.role === 'user' &&
+        Array.isArray(entry.inputConfig?.mcpServerIds),
+    )?.inputConfig.mcpServerIds ??
+    historyMetadata?.findLast(
+      (entry) =>
+        entry.role === 'user' &&
+        Array.isArray(
+          (entry.inputConfig as Record<string, unknown> | undefined)
+            ?.mcpServerIds,
+        ),
+    )?.inputConfig;
+  let rawMcpList: unknown[] | undefined;
+  if (Array.isArray(rawMcp)) {
+    rawMcpList = rawMcp;
+  } else if (
+    rawMcp &&
+    typeof rawMcp === 'object' &&
+    Array.isArray((rawMcp as Record<string, unknown>).mcpServerIds)
+  ) {
+    rawMcpList = (rawMcp as Record<string, unknown>).mcpServerIds as unknown[];
+  }
+  let composerMcpIds: string[] | undefined;
+  if (rawMcpList !== undefined) {
+    composerMcpIds = [
+      ...new Set(
+        rawMcpList
+          .filter((id): id is string => typeof id === 'string')
+          .map((id) => id.trim())
+          .filter((id) => id.length > 0),
+      ),
+    ];
+  } else if (hasUserTurn || queued.length > 0) {
+    composerMcpIds = [];
+  }
+  const hasComposer = Boolean(input) || composerMcpIds !== undefined;
   return {
     v: 1,
     status,
@@ -819,22 +865,25 @@ export function projectSession(
         ? session.awaitingUserSince
         : undefined,
     preview: previewSummary(doc),
-    ...(input
+    ...(hasComposer
       ? {
           composer: {
-            ...(typeof input.modelId === 'string'
+            ...(typeof input?.modelId === 'string'
               ? { modelId: input.modelId }
               : {}),
-            ...(typeof input.modeId === 'string'
+            ...(typeof input?.modeId === 'string'
               ? { modeId: input.modeId }
               : {}),
             ...(typeof effort === 'string' ? { effort } : {}),
             ...(Object.keys(composerValues).length
               ? { configOptionValues: composerValues }
               : {}),
-            ...(typeof input.agentRoleId === 'string' ||
-            input.agentRoleId === null
+            ...(typeof input?.agentRoleId === 'string' ||
+            input?.agentRoleId === null
               ? { agentRoleId: input.agentRoleId }
+              : {}),
+            ...(composerMcpIds !== undefined
+              ? { mcpServerIds: composerMcpIds }
               : {}),
           },
         }

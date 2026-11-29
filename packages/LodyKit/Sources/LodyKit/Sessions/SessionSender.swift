@@ -88,7 +88,7 @@ final class SessionSender {
     settle()
   }
 
-  func submit(_ event: [String: Any], choice: [String: OutboxValue], role: OutboxValue? = nil) {
+  func submit(_ event: [String: Any], choice: [String: OutboxValue], role: OutboxValue? = nil, mcpServerIds: [String]? = nil) {
     let current = record
     guard let store, ready, !dispatching, !sending, !inputs.context.overflow, inputs.session?.archived != true,
           !inputs.userId.isEmpty, let session = inputs.session?.outboxValue ?? current?.session,
@@ -104,6 +104,9 @@ final class SessionSender {
     send["choice"] = .object(choice)
     // The turn's Agent Role (web session composer); absent inherits the latest turn's.
     send["agentRoleId"] = role
+    if let mcpServerIds {
+      send["mcpServerIds"] = .array(mcpServerIds.map(OutboxValue.string))
+    }
     send["guide"] = .bool(send["guide"] == .bool(true) && inputs.context.steerable)
     send["creation"] = current?.send["creation"]
     send["phase"] = .string("waiting")

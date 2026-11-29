@@ -751,7 +751,24 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   #if !LODY_SHARE_EXTENSION
   private let attachmentOverlay = AnchoredOverlayController()
   private lazy var attachmentPages = OverlayPages(controller: attachmentOverlay, transitionStyle: .blurredCrossfade)
+  private weak var attachmentMenuView: ChatAttachmentMenuView?
+  private weak var mcpSelectionView: ChatMcpSelectionView?
   #endif
+  /// Per-turn MCP selection exposed in the `+` menu when the workspace has servers.
+  var mcpState: ChatComposerMcpState? {
+    didSet {
+      guard mcpState != oldValue else { return }
+      #if !LODY_SHARE_EXTENSION
+      attachmentMenuView?.updateMcp(mcpState)
+      if let mcpState, mcpState.hasServers {
+        mcpSelectionView?.update(mcpState)
+      } else if attachmentPages.pageID == "mcp" {
+        attachmentPages.back()
+      }
+      #endif
+    }
+  }
+  var onMcpSelectionChange: (([String]) -> Void)?
   private enum AttachmentPage { case photos, camera }
   private let attach = UIButton(type: .system)
   private var attachLeading: NSLayoutConstraint!
@@ -1395,21 +1412,42 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   @objc private func presentAttachments() {
     guard attach.isEnabled else { return }
     if attachmentOverlay.isPresented { attachmentOverlay.dismiss(); return }
-    let page = OverlayPage(id: "attachments", layout: OverlayLayout(width: .fixed(280), height: .content(max: 300)),
+    let page = OverlayPage(id: "attachments", layout: OverlayLayout(width: .fixed(280), height: .content(max: 340)),
       appearance: OverlayAppearance(corners: .fixed(OverlayControlMetrics().menuRadius)), contentScaling: .fit) { [weak self] in
-      ChatAttachmentMenu.content { [weak self] action in
+      let menu = ChatAttachmentMenu.content(mcp: self?.mcpState) { [weak self] action in
         guard let self else { return }
         switch action {
         case .recentPhotos: self.presentRecentPhotos()
         case .takePhoto: self.openCamera()
         case .files:
           self.finishAttachmentOverlay { owner, controller in owner.filePicker.files(from: controller) }
+        case .mcp: self.presentMcpSelection()
         }
       }
+      self?.attachmentMenuView = menu
+      return menu
     }
     if attachmentPages.present(page, anchoredTo: attach, dismissLabel: String(localized: "native.close", bundle: .lody)) == .presented {
       UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
+  }
+
+  private func presentMcpSelection() {
+    guard let initial = mcpState, initial.hasServers else { return }
+    let page = OverlayPage(id: "mcp", layout: OverlayLayout(width: .fixed(320), height: .content(max: 380)),
+      appearance: OverlayAppearance(corners: .fixed(OverlayControlMetrics().menuRadius)), contentScaling: .fit) { [weak self] in
+      let current = self?.mcpState ?? initial
+      let view = ChatMcpSelectionView(state: current)
+      view.onBack = { [weak self] in self?.attachmentPages.back() }
+      view.onToggle = { [weak self] serverId in
+        guard let self, let active = self.mcpState else { return }
+        let next = SessionMcpLogic.toggled(selectedIds: active.selectedIds, serverId: serverId)
+        self.onMcpSelectionChange?(next)
+      }
+      self?.mcpSelectionView = view
+      return view
+    }
+    attachmentPages.push(page)
   }
 
   private func finishAttachmentOverlay(onCancel: (() -> Void)? = nil, _ action: @escaping (ChatComposerView, UIViewController) -> Void) {

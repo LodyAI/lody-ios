@@ -270,6 +270,11 @@ export const SendTurnParams = z
      * explicit None that ends the conversation's Role; omitted inherits it.
      */
     agentRoleId: ClearableString.optional(),
+    /**
+     * Explicit per-turn MCP server selection; `[]` disables all MCP servers.
+     * Omitted uses the session's persisted selection or project/workspace defaults.
+     */
+    mcpServerIds: z.array(z.string().min(1).max(256)).max(256).optional(),
     billingEntitlement: BillingEntitlement.nullable(),
   })
   .meta({ id: 'SendTurnParams' });

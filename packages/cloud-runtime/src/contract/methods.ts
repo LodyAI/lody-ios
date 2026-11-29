@@ -60,6 +60,8 @@ import {
   AgentProvidersResult,
   AgentRoleSnapshot,
   AgentRolesParams,
+  McpCatalogParams,
+  McpCatalogResult,
   RemoteSettingsParams,
   RemoteSettingsResult,
 } from './settings.ts';
@@ -228,6 +230,11 @@ export const runtimeCalls = {
   agentRoles: {
     params: AgentRolesParams,
     result: AgentRoleSnapshot,
+    timeoutMs: 45_000,
+  },
+  mcpCatalog: {
+    params: McpCatalogParams,
+    result: McpCatalogResult,
     timeoutMs: 45_000,
   },
   mentionCatalog: {
@@ -453,6 +460,7 @@ export const runtimeEvents = {
     .object({ machineId: z.string() })
     .meta({ id: 'AgentProvidersChangedEvent' }),
   agentRolesChanged: Empty,
+  mcpCatalogChanged: Empty,
   catalog: CatalogEvent,
   shareProgress: ShareProgressEvent,
   creationOptionsChanged: Empty,
