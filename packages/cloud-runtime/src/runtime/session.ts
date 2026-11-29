@@ -44,12 +44,14 @@ import { record, roleRunConfigApplied } from '../protocol/agent-roles';
 import type {
   CheckTurnQuotaResult,
   ControlTurnResult,
+  ManageMessageQueueResult,
   EditSessionResult,
   SendTurnResult,
   RetryPendingInputResult,
   SessionRuntimeEvent,
   SessionTrace,
 } from '../contract/methods.ts';
+import { serverClock } from './server-clock';
 import { runtimeCalls } from '../contract/methods.ts';
 import {
   editableUserTurn,
@@ -2533,7 +2535,7 @@ export async function sendTurn(
             .set(id, { userId: args.userId!.trim() });
           const item = staged.getMovableList('mq').pushContainer(new LoroMap());
           for (const [key, value] of Object.entries({
-            task: text,
+            task: queueTaskPreview(text, attachments),
             userId: args.userId,
             userTurnId: id,
             timestamp,
@@ -2787,9 +2789,7 @@ export async function controlTurn(
       if (typeof args.messageId !== 'string' || !args.messageId.trim())
         throw new Error('invalid_message');
       const queue = state.doc.getMovableList('mq');
-      const index = (queue.toJSON() as any[]).findIndex(
-        (item) => item.userTurnId === args.messageId,
-      );
+      const index = findQueueItemIndex(queue, args.messageId);
       const entry = entries.find((item) => item.id === args.messageId);
       const linked = state.doc.getMap('lodySteerLinks').get(args.messageId);
       if (
@@ -2804,6 +2804,11 @@ export async function controlTurn(
       )
         throw new Error('message_not_queued');
       const item = index >= 0 ? (queue.toJSON() as any[])[index] : undefined;
+      const itemTurnId =
+        typeof item?.userTurnId === 'string' && item.userTurnId.trim()
+          ? item.userTurnId.trim()
+          : args.messageId;
+      trackedSteerId = itemTurnId;
       const config = entry?.inputConfig ?? item?.acpSessionConfig;
       const userId = entry?.userId ?? item?.userId;
       const timestamp = entry?.timestamp ?? item?.timestamp;
@@ -2817,10 +2822,10 @@ export async function controlTurn(
         !timestamp
       )
         throw new Error('message_not_queued');
-      if (args.interrupt && (index !== 0 || entry))
+      if (args.interrupt && ((index !== 0 && item?.paused !== true) || entry))
         throw new Error('message_not_first');
       state.steerReceipts ??= new Map();
-      state.steerReceipts.set(args.messageId, {
+      state.steerReceipts.set(itemTurnId, {
         targetId: args.turnId,
         state: 'confirming',
       });
@@ -2844,12 +2849,12 @@ export async function controlTurn(
         if (!prepared) throw new Error('invalid_message');
         const input = parseHistoryWrite(HistoryEntryWriteSchema, {
           ...prepared,
-          id: args.messageId,
+          id: itemTurnId,
         });
         const owner = acceptedInputs;
         if (!owner) throw new Error('input_storage_unavailable');
         owner.enqueue({
-          id: args.messageId,
+          id: itemTurnId,
           sessionId: state.id,
           workspaceId: state.workspace,
           targetMachineId: args.machineId,
@@ -2858,16 +2863,14 @@ export async function controlTurn(
           delivery: { kind: 'guide', expectedTurnId: args.turnId },
           attachments: [],
         });
-        await waitForAcceptedInputSave(owner, state.id, args.messageId);
+        await waitForAcceptedInputSave(owner, state.id, itemTurnId);
         if (!targetIsCurrent(state)) throw new Error('workspace_changed');
-        const currentIndex = (queue.toJSON() as any[]).findIndex(
-          (queued) => queued.userTurnId === args.messageId,
-        );
+        const currentIndex = findQueueItemIndex(queue, args.messageId);
         if (currentIndex < 0) throw new Error('message_not_queued');
         const beforeRemove = state.doc.version();
         state.doc
           .getMap('lodySteerLinks')
-          .set(args.messageId, { targetId: args.turnId, mode: 'native' });
+          .set(itemTurnId, { targetId: args.turnId, mode: 'native' });
         queue.delete(currentIndex, 1);
         state.doc.commit();
         const removed = await state.client.append({
@@ -2889,20 +2892,22 @@ export async function controlTurn(
       if (args.interrupt) {
         // Cancellation resumes the existing FIFO queue. Persist the exact edge
         // before cancellation; do not move/replay the machine-owned queue.
-        const queued = queue.get(index);
+        if (index > 0 && item?.paused === true) queue.move(index, 0);
+        const targetIndex = index > 0 && item?.paused === true ? 0 : index;
+        const queued = queue.get(targetIndex);
         if (!(queued instanceof LoroMap)) throw new Error('invalid_queue');
         const queuedConfig = queued.get('acpSessionConfig');
         if (!(queuedConfig instanceof LoroMap))
           throw new Error('invalid_queue');
         const paused = queued.get('paused') === true;
         const steerMessageId = paused
-          ? `queue-resend:${args.messageId}`
-          : args.messageId;
+          ? `queue-resend:${itemTurnId}`
+          : itemTurnId;
         trackedSteerId = steerMessageId;
         if (paused) {
           queued.delete('paused');
           queued.set('userTurnId', steerMessageId);
-          state.steerReceipts.delete(args.messageId);
+          state.steerReceipts.delete(itemTurnId);
           state.steerReceipts.set(steerMessageId, {
             targetId: args.turnId,
             state: 'confirming',
@@ -2954,10 +2959,20 @@ export async function controlTurn(
           throw new Error('steer_unconfirmed');
         return { state: 'applied' };
       }
+      const nativeSteerId =
+        item?.paused === true ? `queue-resend:${itemTurnId}` : itemTurnId;
+      trackedSteerId = nativeSteerId;
+      if (nativeSteerId !== itemTurnId) {
+        state.steerReceipts.delete(itemTurnId);
+        state.steerReceipts.set(nativeSteerId, {
+          targetId: args.turnId,
+          state: 'confirming',
+        });
+      }
       state.doc
         .getMap('humanInputReceipts')
-        .set(args.messageId, { userId: userId.trim() });
-      state.doc.getMap('lodySteerLinks').set(args.messageId, {
+        .set(nativeSteerId, { userId: userId.trim() });
+      state.doc.getMap('lodySteerLinks').set(nativeSteerId, {
         targetId: args.turnId,
         mode: 'native',
       });
@@ -2968,7 +2983,7 @@ export async function controlTurn(
       if (!entry) {
         appendUserTurn(
           state.doc,
-          args.messageId,
+          nativeSteerId,
           item.task,
           userId,
           steerConfig,
@@ -2997,7 +3012,7 @@ export async function controlTurn(
       params = {
         sessionId: state.id,
         expectedTurnId: args.turnId,
-        userTurnId: args.messageId,
+        userTurnId: nativeSteerId,
         userId,
         timestamp,
         inputConfig: steerConfig,
@@ -3598,4 +3613,732 @@ export async function writeNoticeMeta(
   if (!result.ok) throw new Error('upload_failed');
   state.unsent.delete(key);
   if (active === state) scheduleEmit(state, 'live');
+}
+
+function findQueueItemIndex(
+  list: ReturnType<LoroDoc['getMovableList']>,
+  itemId: string,
+): number {
+  const json = list.toJSON() as any[];
+  for (let i = 0; i < list.length; i++) {
+    const elem = list.get(i);
+    if (elem instanceof LoroMap && elem.id === itemId) return i;
+    const raw = json[i];
+    if (raw && typeof raw.userTurnId === 'string' && raw.userTurnId === itemId)
+      return i;
+  }
+  return -1;
+}
+
+function queueTaskPreview(text: string, blocks: readonly any[]): string {
+  const trimmed = text.trim();
+  if (trimmed) return trimmed;
+  const files: string[] = [];
+  for (const block of blocks) {
+    if (!block || typeof block !== 'object') continue;
+    if (
+      (block.type === 'file' ||
+        (block.type === 'local_attachment' && block.kind === 'file')) &&
+      typeof block.fileName === 'string' &&
+      block.fileName.trim()
+    ) {
+      files.push(block.fileName.trim());
+    }
+  }
+  if (files.length > 0) return files.join(', ');
+  const imagesOnly =
+    blocks.length > 0 &&
+    blocks.every(
+      (block) =>
+        block?.type === 'image' ||
+        (block?.type === 'local_attachment' && block?.kind === 'image'),
+    );
+  return imagesOnly ? '[Image message]' : '[Attachment]';
+}
+
+function isValidQueueAttachmentBlock(block: any): boolean {
+  if (!block || typeof block !== 'object') return false;
+  if (block.type !== 'image' && block.type !== 'file') return false;
+  const idKey = block.type === 'image' ? 'imageId' : 'fileId';
+  if (typeof block[idKey] !== 'string' || !block[idKey]) return false;
+  if (typeof block.mimeType !== 'string') return false;
+  if (!Number.isInteger(block.sizeBytes) || block.sizeBytes <= 0) return false;
+  if (block.type === 'file') {
+    if (
+      block.transport !== 'r2' ||
+      typeof block.sha256 !== 'string' ||
+      typeof block.fileName !== 'string' ||
+      typeof block.textPreview !== 'boolean' ||
+      typeof block.uploadedAt !== 'number'
+    )
+      return false;
+  }
+  return true;
+}
+
+function isValidQueueConfigOptions(
+  options: Record<string, unknown> | undefined,
+): boolean {
+  if (options === undefined) return true;
+  if (!options || typeof options !== 'object' || Array.isArray(options))
+    return false;
+  if (Object.keys(options).length > 64) return false;
+  return !Object.entries(options).some(
+    ([id, value]) =>
+      !id ||
+      id.length > 128 ||
+      /(?:api[_-]?key|auth|bearer|credential|password|passwd|secret|token)/i.test(
+        id,
+      ) ||
+      !(
+        typeof value === 'boolean' ||
+        (typeof value === 'string' && value.length > 0 && value.length <= 512)
+      ),
+  );
+}
+
+async function appendStagedQueueUpdate(
+  state: SessionState,
+  mutate: (staged: LoroDoc) => { changed: boolean; turnId?: string },
+  options?: { bumpQueueWatermark?: boolean },
+): Promise<'ok' | 'noop' | 'gone' | 'failed'> {
+  if (!targetIsCurrent(state)) throw new Error('workspace_changed');
+  const before = state.doc.version();
+  const staged = state.doc.fork();
+  let update: Uint8Array | undefined;
+  let outcome: { changed: boolean; turnId?: string };
+  try {
+    outcome = mutate(staged);
+    if (!outcome.changed)
+      return outcome.turnId === '__gone__' ? 'gone' : 'noop';
+    staged.commit();
+    update = staged.export({ mode: 'update', from: before });
+  } finally {
+    staged.free();
+  }
+  if (!update) return 'noop';
+  const result = await state.client.append({
+    part: {
+      contentType: 'application/octet-stream',
+      body: encodeFrame(update),
+    },
+  });
+  if (!result.ok) return 'failed';
+  state.doc.import(update);
+  if (options?.bumpQueueWatermark !== false) {
+    await state
+      .markDispatch(state.id, outcome.turnId ?? state.id, true)
+      .catch(() => undefined);
+  }
+  scheduleEmit(state, state.status);
+  return 'ok';
+}
+
+export type ManageMessageQueueArgs =
+  | { action: 'remove'; sessionId: string; itemId: string }
+  | { action: 'reorder'; sessionId: string; orderedIds: string[] }
+  | { action: 'lock'; sessionId: string; itemId: string }
+  | { action: 'unlock'; sessionId: string; itemId: string }
+  | {
+      action: 'save';
+      sessionId: string;
+      itemId: string;
+      userId: string;
+      userName?: string;
+      text: string;
+      quotes?: { id: string; text: string; comment?: string }[];
+      retainedIds?: string[];
+      attachmentBlocks?: any[];
+      configChanged?: boolean;
+      modelId?: string | null;
+      modeId?: string;
+      reasoningEffort?: string | null;
+      reasoningEffortConfigId?: string;
+      configOptionValues?: Record<string, unknown>;
+      agentRoleId?: string | null;
+      machineId?: string;
+      agentConfigId?: string;
+    }
+  | {
+      action: 'send';
+      sessionId: string;
+      machineId: string;
+      itemId: string;
+      userId: string;
+      userName?: string;
+    };
+
+export async function manageMessageQueue(
+  args: ManageMessageQueueArgs,
+  expand: (
+    text: string,
+  ) => Promise<string | { text: string; spans?: MessageReference[] }> = async (
+    text,
+  ) => text,
+  signal?: AbortSignal,
+): Promise<ManageMessageQueueResult> {
+  const state = active;
+  if (!state || state.id !== args.sessionId || !sessionControlsReady(state)) {
+    return { state: 'rejected', reason: 'session_not_ready' };
+  }
+  if (!targetIsCurrent(state)) {
+    return { state: 'rejected', reason: 'workspace_changed' };
+  }
+
+  if (args.action === 'remove') {
+    if (state.sending)
+      return { state: 'rejected', reason: 'session_not_ready' };
+    state.sending = true;
+    try {
+      const outcome = await appendStagedQueueUpdate(state, (staged) => {
+        const list = staged.getMovableList('mq');
+        const index = findQueueItemIndex(list, args.itemId);
+        if (index < 0) return { changed: false, turnId: '__gone__' };
+        list.delete(index, 1);
+        return { changed: true, turnId: args.itemId };
+      });
+      if (outcome === 'gone') return { state: 'gone' };
+      if (outcome === 'failed')
+        return { state: 'unknown', reason: 'upload_failed' };
+      return { state: 'ok' };
+    } catch (error) {
+      return {
+        state: 'unknown',
+        reason: error instanceof Error ? error.message : 'queue_write_failed',
+      };
+    } finally {
+      state.sending = false;
+    }
+  }
+
+  if (args.action === 'reorder') {
+    if (state.sending)
+      return { state: 'rejected', reason: 'session_not_ready' };
+    if (!Array.isArray(args.orderedIds) || args.orderedIds.length === 0) {
+      return { state: 'rejected', reason: 'invalid_order' };
+    }
+    state.sending = true;
+    try {
+      const outcome = await appendStagedQueueUpdate(state, (staged) => {
+        const list = staged.getMovableList('mq');
+        let targetPos = 0;
+        let moved = false;
+        const seen = new Set<string>();
+        for (const wantedId of args.orderedIds) {
+          if (seen.has(wantedId)) continue;
+          seen.add(wantedId);
+          const currentIndex = findQueueItemIndex(list, wantedId);
+          if (currentIndex < 0) continue;
+          if (currentIndex !== targetPos) {
+            list.move(currentIndex, targetPos);
+            moved = true;
+          }
+          targetPos += 1;
+        }
+        return { changed: moved, turnId: args.orderedIds[0] };
+      });
+      if (outcome === 'failed')
+        return { state: 'unknown', reason: 'upload_failed' };
+      return { state: 'ok' };
+    } catch (error) {
+      return {
+        state: 'unknown',
+        reason: error instanceof Error ? error.message : 'queue_write_failed',
+      };
+    } finally {
+      state.sending = false;
+    }
+  }
+
+  if (args.action === 'lock') {
+    if (state.sending)
+      return { state: 'rejected', reason: 'session_not_ready' };
+    state.sending = true;
+    try {
+      const startedAt = serverClock.now();
+      const outcome = await appendStagedQueueUpdate(state, (staged) => {
+        const list = staged.getMovableList('mq');
+        const index = findQueueItemIndex(list, args.itemId);
+        if (index < 0) return { changed: false, turnId: '__gone__' };
+        const map = list.get(index);
+        if (!(map instanceof LoroMap)) throw new Error('invalid_queue');
+        map.set('isEditing', true);
+        map.set('editingStartedAt', startedAt);
+        return { changed: true, turnId: args.itemId };
+      });
+      if (outcome === 'gone') return { state: 'gone' };
+      if (outcome === 'failed')
+        return { state: 'unknown', reason: 'upload_failed' };
+      return { state: 'ok' };
+    } catch (error) {
+      return {
+        state: 'unknown',
+        reason: error instanceof Error ? error.message : 'queue_write_failed',
+      };
+    } finally {
+      state.sending = false;
+    }
+  }
+
+  if (args.action === 'unlock') {
+    if (state.sending)
+      return { state: 'rejected', reason: 'session_not_ready' };
+    state.sending = true;
+    try {
+      const outcome = await appendStagedQueueUpdate(state, (staged) => {
+        const list = staged.getMovableList('mq');
+        const index = findQueueItemIndex(list, args.itemId);
+        if (index < 0) return { changed: false, turnId: '__gone__' };
+        const map = list.get(index);
+        if (!(map instanceof LoroMap)) throw new Error('invalid_queue');
+        if (map.get('isEditing') !== true) return { changed: false };
+        map.set('isEditing', false);
+        map.delete('editingStartedAt');
+        return { changed: true, turnId: args.itemId };
+      });
+      if (outcome === 'gone') return { state: 'gone' };
+      if (outcome === 'failed')
+        return { state: 'unknown', reason: 'upload_failed' };
+      return { state: 'ok' };
+    } catch (error) {
+      return {
+        state: 'unknown',
+        reason: error instanceof Error ? error.message : 'queue_write_failed',
+      };
+    } finally {
+      state.sending = false;
+    }
+  }
+
+  if (args.action === 'save') {
+    if (state.sending)
+      return { state: 'rejected', reason: 'session_not_ready' };
+    const quotes = messageQuotes(args.quotes);
+    if (!quotes) return { state: 'rejected', reason: 'invalid_message' };
+    if (typeof args.text !== 'string' || args.text.length > 32000) {
+      return { state: 'rejected', reason: 'invalid_message' };
+    }
+    if (!isValidQueueConfigOptions(args.configOptionValues)) {
+      return { state: 'rejected', reason: 'invalid_config_options' };
+    }
+    const added = args.attachmentBlocks ?? [];
+    if (
+      !Array.isArray(added) ||
+      added.length > 16 ||
+      added.some((block) => !isValidQueueAttachmentBlock(block))
+    ) {
+      return { state: 'rejected', reason: 'invalid_attachment' };
+    }
+    const saveSignal = signal
+      ? AbortSignal.any([state.controller.signal, signal])
+      : state.controller.signal;
+    state.sending = true;
+    try {
+      saveSignal.throwIfAborted();
+      let composedText = args.text.trim();
+      let composedSpans: (MessageReference | MessageQuoteSpan)[] | undefined;
+      if (composedText) {
+        const expanded = await raceWithAbort(saveSignal, expand(composedText));
+        saveSignal.throwIfAborted();
+        composedText = typeof expanded === 'string' ? expanded : expanded.text;
+        composedSpans =
+          typeof expanded === 'string' ? undefined : expanded.spans;
+      }
+      if (composedText.length > 32000) {
+        return { state: 'rejected', reason: 'invalid_message' };
+      }
+      if (quotes.length > 0) {
+        ({ text: composedText, spans: composedSpans } = appendMessageQuotes(
+          composedText,
+          composedSpans ?? [],
+          quotes,
+        ));
+      }
+      if (sessions.get(state.id) !== state || !sessionControlsReady(state)) {
+        return { state: 'rejected', reason: 'session_not_ready' };
+      }
+      const liveList = state.doc.getMovableList('mq');
+      const liveIndex = findQueueItemIndex(liveList, args.itemId);
+      if (liveIndex < 0) return { state: 'gone' };
+      const orig = (liveList.toJSON() as any[])[liveIndex] as Record<
+        string,
+        any
+      >;
+      const origConfig =
+        orig?.acpSessionConfig && typeof orig.acpSessionConfig === 'object'
+          ? (orig.acpSessionConfig as Record<string, any>)
+          : {};
+      const origNonText = (
+        Array.isArray(origConfig.inputBlocks) ? origConfig.inputBlocks : []
+      ).filter(
+        (block: any) =>
+          block && typeof block === 'object' && block.type !== 'text',
+      );
+      let keptNonText: any[];
+      if (args.retainedIds !== undefined) {
+        const retained = new Set(args.retainedIds);
+        keptNonText = origNonText.filter((_, idx) =>
+          retained.has(`kept:${idx}`),
+        );
+      } else {
+        keptNonText = origNonText;
+      }
+      const combinedAttachments = [...keptNonText, ...added];
+      const imageCount = combinedAttachments.filter(
+        (block) => block.type === 'image',
+      ).length;
+      const fileCount = combinedAttachments.filter(
+        (block) => block.type === 'file',
+      ).length;
+      if (imageCount > 8 || fileCount > 8 || combinedAttachments.length > 16) {
+        return { state: 'rejected', reason: 'attachment_limit' };
+      }
+      const inputBlocks: any[] = [
+        ...combinedAttachments,
+        ...(composedText
+          ? [
+              {
+                type: 'text',
+                text: composedText,
+                ...(composedSpans?.length ? { spans: composedSpans } : {}),
+              },
+            ]
+          : []),
+      ];
+      if (inputBlocks.length === 0) {
+        return { state: 'rejected', reason: 'empty_message' };
+      }
+      const task = queueTaskPreview(composedText, inputBlocks);
+      let nextConfig: Record<string, any>;
+      if (!args.configChanged) {
+        nextConfig = {
+          ...origConfig,
+          prompt: composedText,
+          inputBlocks,
+        };
+      } else {
+        const baseOptions =
+          origConfig.configOptionValues &&
+          typeof origConfig.configOptionValues === 'object' &&
+          !Array.isArray(origConfig.configOptionValues)
+            ? { ...(origConfig.configOptionValues as Record<string, unknown>) }
+            : {};
+        const nextOptions: Record<string, unknown> = {
+          ...baseOptions,
+          ...args.configOptionValues,
+        };
+        if (args.reasoningEffort !== undefined) {
+          const effortKey = args.reasoningEffortConfigId || 'reasoning_effort';
+          if (args.reasoningEffort === null) {
+            delete nextOptions[effortKey];
+            delete nextOptions.reasoning_effort;
+            delete nextOptions.effort;
+          } else {
+            if (effortKey !== 'reasoning_effort')
+              delete nextOptions.reasoning_effort;
+            if (effortKey !== 'effort') delete nextOptions.effort;
+            nextOptions[effortKey] = args.reasoningEffort;
+          }
+        }
+        const nextModeId = args.modeId ?? origConfig.modeId;
+        const nextModelId =
+          args.modelId === null
+            ? undefined
+            : (args.modelId ?? origConfig.modelId);
+        let role: TurnRole | undefined;
+        if (
+          args.agentRoleId !== undefined &&
+          args.agentRoleId !== null &&
+          args.agentRoleId.trim()
+        ) {
+          if (!args.machineId || !args.agentConfigId) {
+            return { state: 'rejected', reason: 'role_unavailable' };
+          }
+          try {
+            role = await resolveTurnRole(
+              {
+                workspaceId: state.workspace,
+                roleId: args.agentRoleId,
+                userId: args.userId,
+                machineId: args.machineId,
+                agentConfigId: args.agentConfigId,
+              },
+              () => sessionGrant(state),
+              AbortSignal.any([saveSignal, AbortSignal.timeout(15000)]),
+            );
+          } catch (error) {
+            return {
+              state: 'rejected',
+              reason:
+                error instanceof Error ? error.message : 'role_unavailable',
+            };
+          }
+          saveSignal.throwIfAborted();
+          if (
+            sessions.get(state.id) !== state ||
+            !sessionControlsReady(state)
+          ) {
+            return { state: 'rejected', reason: 'session_not_ready' };
+          }
+          const applied = roleRunConfigApplied(role.runConfig, {
+            modelId: nextModelId ?? null,
+            modeId: nextModeId,
+            configOptionValues: nextOptions,
+          });
+          if (!applied) return { state: 'rejected', reason: 'role_changed' };
+        }
+        nextConfig = {
+          ...origConfig,
+          prompt: composedText,
+          inputBlocks,
+          modeId: nextModeId,
+          modelId: nextModelId,
+          configOptionValues:
+            Object.keys(nextOptions).length > 0 ? nextOptions : undefined,
+        };
+        if (args.agentRoleId === null) {
+          nextConfig.agentRoleId = null;
+          delete nextConfig.agentRoleRevision;
+          delete nextConfig.agentRoleSnapshot;
+          delete nextConfig.memory;
+        } else if (role) {
+          nextConfig.agentRoleId = role.id;
+          nextConfig.agentRoleRevision = role.revision;
+          nextConfig.agentRoleSnapshot = {
+            id: role.id,
+            revision: role.revision,
+            name: role.name,
+            emoji: role.emoji,
+          };
+          if (role.runConfig.memory) {
+            nextConfig.memory = role.runConfig.memory;
+          } else {
+            delete nextConfig.memory;
+          }
+        } else if (origConfig.agentRoleId) {
+          const isIndependentPlan = (key: string) =>
+            key === 'plan_mode' || key === 'collaboration_mode';
+          const prevNonPlan = Object.entries(baseOptions).filter(
+            ([key]) => !isIndependentPlan(key),
+          );
+          const nextNonPlan = Object.entries(nextOptions).filter(
+            ([key]) => !isIndependentPlan(key),
+          );
+          const drifted =
+            nextModelId !== origConfig.modelId ||
+            nextModeId !== origConfig.modeId ||
+            prevNonPlan.length !== nextNonPlan.length ||
+            nextNonPlan.some(([key, value]) => baseOptions[key] !== value);
+          if (drifted) {
+            nextConfig.agentRoleId = null;
+            delete nextConfig.agentRoleRevision;
+            delete nextConfig.agentRoleSnapshot;
+            delete nextConfig.memory;
+          }
+        }
+      }
+      const userTurnId =
+        typeof orig.userTurnId === 'string' && orig.userTurnId.trim()
+          ? orig.userTurnId.trim()
+          : args.itemId;
+      const outcome = await appendStagedQueueUpdate(state, (staged) => {
+        const list = staged.getMovableList('mq');
+        const index = findQueueItemIndex(list, args.itemId);
+        if (index < 0) return { changed: false, turnId: '__gone__' };
+        const map = list.get(index);
+        if (!(map instanceof LoroMap)) throw new Error('invalid_queue');
+        staged
+          .getMap('humanInputReceipts')
+          .set(userTurnId, { userId: args.userId.trim() });
+        map.set('task', task);
+        map.set('userId', args.userId);
+        if (typeof args.userName === 'string' && args.userName.trim()) {
+          map.set('userName', args.userName.trim());
+        }
+        map.set('isEditing', false);
+        map.delete('editingStartedAt');
+        const configMap = map.setContainer('acpSessionConfig', new LoroMap());
+        for (const [key, value] of Object.entries(nextConfig)) {
+          if (value !== undefined) configMap.set(key, value);
+        }
+        return { changed: true, turnId: userTurnId };
+      });
+      if (outcome === 'gone') return { state: 'gone' };
+      if (outcome === 'failed')
+        return { state: 'unknown', reason: 'upload_failed' };
+      return { state: 'ok' };
+    } catch (error) {
+      return {
+        state: 'unknown',
+        reason: error instanceof Error ? error.message : 'queue_write_failed',
+      };
+    } finally {
+      state.sending = false;
+    }
+  }
+
+  // action === 'send': explicitly promote & dispatch a queued/paused row while idle
+  if (state.sending) return { state: 'rejected', reason: 'session_not_ready' };
+  if (
+    state.target?.backend === 'roost' &&
+    state.target.machineId !== args.machineId
+  ) {
+    return { state: 'rejected', reason: 'session_owner_changed' };
+  }
+  state.sending = true;
+  try {
+    const liveList = state.doc.getMovableList('mq');
+    const liveIndex = findQueueItemIndex(liveList, args.itemId);
+    if (liveIndex < 0) return { state: 'gone' };
+    const elem = liveList.get(liveIndex);
+    const cid = elem instanceof LoroMap ? elem.id : args.itemId;
+    const item = (liveList.toJSON() as any[])[liveIndex] as Record<string, any>;
+    const rawConfig = item?.acpSessionConfig;
+    if (
+      !rawConfig ||
+      typeof rawConfig !== 'object' ||
+      Array.isArray(rawConfig)
+    ) {
+      return { state: 'rejected', reason: 'invalid_queue' };
+    }
+    const {
+      _lodyDeliveryKind: _d,
+      _lodySteerMode: _m,
+      _lodySteerTarget: _t,
+      ...inputConfig
+    } = rawConfig as Record<string, any>;
+    const paused = item.paused === true;
+    const originalTurnId =
+      typeof item.userTurnId === 'string' && item.userTurnId.trim()
+        ? item.userTurnId.trim()
+        : `queued-${cid}`;
+    const userTurnId = paused
+      ? `queue-resend:${originalTurnId}`
+      : originalTurnId;
+    let promotedUserId = args.userId;
+    if (!paused && typeof item.userId === 'string' && item.userId) {
+      promotedUserId = item.userId;
+    }
+    let promotedTimestamp = new Date().toISOString();
+    if (!paused && typeof item.timestamp === 'string' && item.timestamp) {
+      promotedTimestamp = item.timestamp;
+    }
+    let taskText = '';
+    if (typeof inputConfig.prompt === 'string') {
+      taskText = inputConfig.prompt;
+    } else if (typeof item.task === 'string') {
+      taskText = item.task;
+    }
+    if (state.target?.backend === 'roost') {
+      if (!state.target.acceptsInput || !state.roostReader) {
+        return { state: 'rejected', reason: 'session_not_ready' };
+      }
+      const owner = acceptedInputs;
+      if (!owner) {
+        return { state: 'rejected', reason: 'input_storage_unavailable' };
+      }
+      const prepared = buildPendingUserHistoryEntry({
+        userId: promotedUserId,
+        inputBlocks: inputConfig.inputBlocks ?? [
+          { type: 'text', text: taskText },
+        ],
+        timestamp: promotedTimestamp,
+        status: 'pending',
+        inputConfig,
+      });
+      if (!prepared) return { state: 'rejected', reason: 'invalid_message' };
+      const input = parseHistoryWrite(HistoryEntryWriteSchema, {
+        ...prepared,
+        id: userTurnId,
+      });
+      owner.enqueue({
+        id: userTurnId,
+        sessionId: state.id,
+        workspaceId: state.workspace,
+        targetMachineId: args.machineId,
+        historyBackend: 'roost',
+        entry: input,
+        delivery: { kind: 'dispatch' },
+        attachments: [],
+      });
+      await waitForAcceptedInputSave(owner, state.id, userTurnId);
+      const outcome = await appendStagedQueueUpdate(
+        state,
+        (staged) => {
+          const list = staged.getMovableList('mq');
+          const idx = findQueueItemIndex(list, args.itemId);
+          if (idx < 0) return { changed: false, turnId: '__gone__' };
+          list.delete(idx, 1);
+          return { changed: true, turnId: userTurnId };
+        },
+        { bumpQueueWatermark: false },
+      );
+      if (outcome === 'failed')
+        return { state: 'unknown', reason: 'upload_failed' };
+      return { state: 'ok' };
+    }
+    const outcome = await appendStagedQueueUpdate(
+      state,
+      (staged) => {
+        const list = staged.getMovableList('mq');
+        const idx = findQueueItemIndex(list, args.itemId);
+        if (idx < 0) return { changed: false, turnId: '__gone__' };
+        staged
+          .getMap('humanInputReceipts')
+          .set(userTurnId, { userId: promotedUserId.trim() });
+        appendUserTurn(
+          staged,
+          userTurnId,
+          taskText,
+          promotedUserId,
+          inputConfig,
+          promotedTimestamp,
+          'pending',
+        );
+        list.delete(idx, 1);
+        return { changed: true, turnId: userTurnId };
+      },
+      { bumpQueueWatermark: false },
+    );
+    if (outcome === 'gone') return { state: 'gone' };
+    if (outcome === 'failed')
+      return { state: 'unknown', reason: 'upload_failed' };
+    await state.markDispatch(state.id, userTurnId);
+    scheduleEmit(state, 'live');
+    try {
+      const rpcSignal = AbortSignal.any([
+        state.controller.signal,
+        AbortSignal.timeout(DISPATCH_RPC_TIMEOUT_MS),
+      ]);
+      await raceWithAbort(
+        rpcSignal,
+        machineRpc(
+          state.workspace,
+          args.machineId,
+          'session/dispatch-turn',
+          {
+            sessionId: state.id,
+            userTurnId,
+            userId: promotedUserId,
+            timestamp: promotedTimestamp,
+            inputConfig,
+          },
+          () => sessionGrant(state),
+          rpcSignal,
+          undefined,
+          DISPATCH_RPC_TIMEOUT_MS,
+        ),
+      );
+    } catch {
+      // Durable dispatch pointer already landed.
+    }
+    return { state: 'ok' };
+  } catch (error) {
+    return {
+      state: 'unknown',
+      reason: error instanceof Error ? error.message : 'queue_write_failed',
+    };
+  } finally {
+    state.sending = false;
+  }
 }

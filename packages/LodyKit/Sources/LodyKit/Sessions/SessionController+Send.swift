@@ -11,6 +11,10 @@ struct SessionSendEnvironment {
   var serverCreated: @MainActor (_ sessionId: String) -> Bool
   var foreground: @MainActor (_ sessionId: String, _ active: Bool) -> Void
   var control: SessionControl.Request
+  var manageQueue: @MainActor (_ payload: String) async throws -> String = { payload in
+    guard let runtime = DataRuntime.current else { throw OutboxError.scopeExpired }
+    return try await withCheckedThrowingContinuation { runtime.manageMessageQueue(payload, sink: .continuation($0)) }
+  }
   var composer: SessionComposerService
   var retryInput: @MainActor (String, String, String, String) async throws -> RuntimeContract.RetryPendingInputResultState = { workspace, user, sessionId, inputId in
     guard let runtime = DataRuntime.current, runtime.workspace == workspace, runtime.userId == user else { throw OutboxError.scopeExpired }
@@ -100,6 +104,9 @@ extension SessionController {
     chat.composer.quotesSupported = { [weak self] in self?.supportsMessageQuotes == true }
     chat.onStop = { [weak self] _ in self?.controlTurn("stop") }
     chat.onSteer = { [weak self] body in self?.controlTurn("steer", messageId: body["id"] as? String) }
+    chat.onQueueAction = { [weak self] action in self?.handleQueueAction(action) }
+    chat.onQueueEditSave = { [weak self] payload in self?.saveQueueEdit(payload) }
+    chat.onQueueEditCancel = { [weak self] cid in self?.cancelQueueEdit(cid: cid) }
   }
 
   /// A computer that catches up, comes online or a runtime that becomes ready changes the
@@ -218,7 +225,7 @@ extension SessionController {
     }
   }
 
-  private func controlTurn(_ action: String, messageId: String? = nil) {
+  func controlTurn(_ action: String, messageId: String? = nil) {
     guard let session = source.state.catalog.session(sessionId), let state = feed?.state else { return }
     control.act(
       action, messageId: messageId, session: session, transcript: state.transcript, live: state.controlReady,
@@ -334,6 +341,7 @@ extension SessionController {
     var composer: [String: Any] = [
       "editable": !session.archived && !deleting && !locked,
       "canSend": (draft ? draftReady : sender?.canSend == true) && !deleting && !locked && !planDecision.pending && !errorRetry.pending,
+      "canMutateQueue": !session.archived && !deleting && !locked && (feed.sendReady || feed.controlReady) && !queueEditState.busy,
       "sending": sender?.sending == true,
       "running": control.running || sender?.awaitingReply == true,
       "canStop": control.canStop, "stopping": control.stopping, "controlling": control.controlling,

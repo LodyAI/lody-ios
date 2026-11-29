@@ -32,6 +32,66 @@ extension DataRuntime {
     guard inOpenSession(payload, sink: sink) else { return }
     callJSON(RuntimeContract.Calls.ControlTurn.self, payload: payload, sink: sink)
   }
+  func manageMessageQueue(_ payload: String, sink: ReplySink) {
+    guard inOpenSession(payload, sink: sink) else { return }
+    guard let data = payload.data(using: .utf8), data.count <= 128 * 1024,
+          var args = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+      fail(sink, "invalid_params", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+      return
+    }
+    let action = args["action"] as? String ?? ""
+    if action == "save",
+       let attachments = args.removeValue(forKey: "attachments") as? [[String: Any]],
+       !attachments.isEmpty {
+      guard health.ready, let workspace, let target = args["sessionId"] as? String, !target.isEmpty else {
+        fail(sink, "not_ready", String(localized: "native.runtime.sessionNotReady", bundle: .lody))
+        return
+      }
+      let generation = self.generation
+      Task.detached { [weak self] in
+        do {
+          let blocks = try await SessionAttachments.upload(attachments, workspace: workspace, session: target) { _, _, _ in }
+          try Task.checkCancellation()
+          args["attachmentBlocks"] = blocks
+          let prepared = String(data: try JSONSerialization.data(withJSONObject: args), encoding: .utf8)!
+          await MainActor.run { [weak self] in
+            guard let self, self.generation == generation, !Task.isCancelled else {
+              sink.resolve(#"{"state":"rejected","reason":"connection_switched"}"#)
+              return
+            }
+            self.dispatchManageMessageQueue(prepared, sink: sink)
+          }
+        } catch {
+          let result = (try? JSONSerialization.data(withJSONObject: ["state": "rejected", "reason": error.localizedDescription])) ?? Data()
+          await MainActor.run {
+            sink.resolve(String(decoding: result, as: UTF8.self))
+          }
+        }
+      }
+      return
+    }
+    dispatchManageMessageQueue(payload, sink: sink)
+  }
+  private func dispatchManageMessageQueue(_ payload: String, sink: ReplySink) {
+    let args = payload.data(using: .utf8).flatMap { data in
+      data.count <= 128 * 1024 ? (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] : nil
+    }
+    guard let args else {
+      fail(sink, "invalid_params", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+      return
+    }
+    var inject: [String: Any] = [:]
+    let action = args["action"] as? String ?? ""
+    if action == "save" || action == "send" {
+      inject["userId"] = userId
+    }
+    if action == "save" {
+      for key in ["modelId", "reasoningEffort", "agentRoleId"] {
+        if let value = args[key] { inject[key] = ["value": value] }
+      }
+    }
+    callJSON(RuntimeContract.Calls.ManageMessageQueue.self, payload: payload, inject: inject, sink: sink)
+  }
   func prepareSessionEdit(_ payload: String, sink: ReplySink) {
     let generation = self.generation
     guard let workspace, let session = sessionId else { fail(sink, "not_ready", "Session unavailable"); return }

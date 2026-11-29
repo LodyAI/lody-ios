@@ -22,6 +22,7 @@ private struct ChatComposerState: Decodable {
 #endif
   var editable = true
   var canSend = false
+  var canMutateQueue: Bool?
   var sending = false
   var running: Bool?
   var canStop: Bool?
@@ -35,145 +36,6 @@ private struct ChatComposerState: Decodable {
   var reconnect = false
   var connection: String?
   var placeholder = String(localized: "native.chat.composer.placeholder", bundle: .lody)
-}
-
-struct ChatQueuedDraft: Equatable {
-  let id: String
-  let text: String
-  var canSteer = true
-  var attachments: [String] = []
-
-  static func rowHeight(_ draft: ChatQueuedDraft) -> CGFloat {
-    let caption = draft.attachments.isEmpty ? 0 : ceil(UIFont.dynamic(of: 12).lineHeight) + 2
-    return max(44, ceil(UIFont.dynamic(of: 15).lineHeight) + caption + 10)
-  }
-
-  static func panelHeight(_ drafts: [ChatQueuedDraft]) -> CGFloat {
-    drafts.prefix(3).reduce(0) { $0 + rowHeight($1) }
-  }
-}
-
-private final class ChatQueueView: CKGlassSurface {
-  private let scroll = UIScrollView()
-  private let stack = UIStackView()
-  private var rendered: [ChatQueuedDraft] = []
-  private var buttons: [String: UIButton] = [:]
-  private var rows: [String: UIView] = [:]
-  var onSteer: ((String) -> Void)?
-  var onHeightChange: (() -> Void)?
-  private(set) var panelHeight: CGFloat = 0
-
-  init() {
-    super.init(interactive: true)
-    accessibilityIdentifier = "session-queue"
-    onHidden = { [weak self] in
-      guard let self else { return }
-      self.panelHeight = 0
-      self.onHeightChange?()
-    }
-    lodySetCorners(.fixed(20))
-    stack.axis = .vertical
-    scroll.addSubview(stack)
-    contentView.addSubview(scroll)
-    scroll.translatesAutoresizingMaskIntoConstraints = false
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    NSLayoutConstraint.activate([
-      scroll.topAnchor.constraint(equalTo: contentView.topAnchor),
-      scroll.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-      scroll.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-      scroll.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-      stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-      stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-      stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-      stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-      stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
-    ])
-  }
-  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-  func render(_ drafts: [ChatQueuedDraft], enabled: Bool, steeringID: String, firstOnly: Bool) {
-    if rendered != drafts {
-      // A row that leaves the queue is on its way into the transcript: hand its
-      // frame to the send animation before the row disappears.
-      for draft in rendered where !drafts.contains(where: { $0.id == draft.id }) {
-        guard let row = rows[draft.id], !draft.text.isEmpty else { continue }
-        ChatSendHandoff.begin(id: draft.id, source: row, straight: true)
-      }
-      rendered = drafts
-      stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-      buttons.removeAll()
-      rows.removeAll()
-      for draft in drafts {
-        let text = UILabel()
-        text.text = draft.text.isEmpty ? String(localized: "native.chat.row.queuedAttachmentsOnly", bundle: .lody) : draft.text
-        text.font = .dynamic(of: 15)
-        text.textColor = draft.text.isEmpty ? .tertiaryLabel : .secondaryLabel
-        text.accessibilityIdentifier = draft.id + ":queued"
-        text.accessibilityLabel = ([String(localized: "native.chat.row.queued", bundle: .lody) + ": " + draft.text] + draft.attachments)
-          .filter { !$0.isEmpty }.joined(separator: ", ")
-        let body = UIStackView(arrangedSubviews: [text])
-        body.axis = .vertical
-        body.spacing = 2
-        if !draft.attachments.isEmpty { body.addArrangedSubview(Self.caption(draft.attachments)) }
-        let button = UIButton(type: .system)
-        button.configuration = .plain()
-        button.setImage(
-          UIImage(systemName: "arrow.up.circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)),
-          for: .normal
-        )
-        button.accessibilityIdentifier = draft.id + ":steer"
-        button.accessibilityLabel = String(localized: "native.chat.composer.steer", bundle: .lody) + ": " + draft.text
-        button.addAction(UIAction { [weak self] _ in self?.onSteer?(draft.id) }, for: .touchUpInside)
-        button.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let row = UIStackView(arrangedSubviews: [body, button])
-        row.alignment = .center
-        row.spacing = 8
-        row.isLayoutMarginsRelativeArrangement = true
-        row.directionalLayoutMargins = .init(top: 4, leading: 16, bottom: 4, trailing: 2)
-        if !stack.arrangedSubviews.isEmpty {
-          let separator = UIView()
-          separator.backgroundColor = .separator
-          separator.translatesAutoresizingMaskIntoConstraints = false
-          row.addSubview(separator)
-          NSLayoutConstraint.activate([
-            separator.topAnchor.constraint(equalTo: row.topAnchor),
-            separator.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 16),
-            separator.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-            separator.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale),
-          ])
-        }
-        stack.addArrangedSubview(row)
-        row.heightAnchor.constraint(equalToConstant: ChatQueuedDraft.rowHeight(draft)).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        button.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        buttons[draft.id] = button
-        rows[draft.id] = row
-      }
-    }
-    let first = drafts.first(where: \.canSteer)?.id
-    for draft in drafts {
-      let waiting = steeringID == draft.id || !draft.canSteer
-      buttons[draft.id]?.isEnabled = enabled && draft.canSteer && (!firstOnly || draft.id == first)
-      buttons[draft.id]?.accessibilityHint = waiting ? String(localized: "native.chat.composer.steering", bundle: .lody) : nil
-    }
-    if !drafts.isEmpty { panelHeight = ChatQueuedDraft.panelHeight(drafts) }
-    setVisible(!drafts.isEmpty)
-  }
-
-  private static func caption(_ attachments: [String]) -> UIView {
-    let clip = UIImageView(image: UIImage(systemName: "paperclip", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .regular)))
-    clip.tintColor = .tertiaryLabel
-    clip.setContentHuggingPriority(.required, for: .horizontal)
-    let names = UILabel()
-    names.text = attachments.joined(separator: " · ")
-    names.font = .dynamic(of: 12)
-    names.textColor = .tertiaryLabel
-    names.lineBreakMode = .byTruncatingMiddle
-    let line = UIStackView(arrangedSubviews: [clip, names])
-    line.alignment = .center
-    line.spacing = 4
-    return line
-  }
 }
 
 struct ComposerPaste {
@@ -590,13 +452,14 @@ private final class ChatComposerProgressView: UIView {
 
 private enum ChatComposerActionMode {
   case send
+  case save
   case loading
   case stop
   case dictate
 
   var color: UIColor {
     switch self {
-    case .send: LodyAccent.color
+    case .send, .save: LodyAccent.color
     case .loading: .systemGray
     case .stop: LodyAccent.color
     case .dictate: .clear
@@ -605,7 +468,7 @@ private enum ChatComposerActionMode {
 
   var symbolTint: UIColor {
     switch self {
-    case .send, .stop: LodyAccent.foregroundColor
+    case .send, .save, .stop: LodyAccent.foregroundColor
     case .dictate: .label
     case .loading: .white
     }
@@ -614,6 +477,7 @@ private enum ChatComposerActionMode {
   var symbolName: String {
     switch self {
     case .send, .loading: "arrow.up"
+    case .save: "checkmark"
     case .stop: "stop.fill"
     case .dictate: "mic"
     }
@@ -825,6 +689,13 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   private let queueView = ChatQueueView()
   private var queueHeight: NSLayoutConstraint!
   private var queueGap: NSLayoutConstraint!
+  private let queueEditBanner = ChatQueueEditBannerView()
+  private var queueEditBannerHeight: NSLayoutConstraint!
+  private var queueEdit: ChatComposerQueueEdit?
+  private var queueEditSaving = false
+  private var queueEditStash: (text: String, attachments: [ChatAttachment], state: String?, quotes: [ChatMessageQuote])?
+  var editingQueueCid: String? { queueEdit?.cid }
+  var isEditingQueuedMessage: Bool { queueEdit != nil }
   private let actionBar = ChatActionBarView(frame: .zero)
   var primaryActionAnchor: (view: UIView, rect: CGRect) {
     (actionBar, actionBar.primaryFrame.isEmpty ? CGRect(x: actionBar.bounds.maxX - ChatActionBarView.rowHeight, y: 0, width: ChatActionBarView.rowHeight, height: ChatActionBarView.rowHeight) : actionBar.primaryFrame)
@@ -880,6 +751,9 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   var previewBeforeSubmit: (() -> Bool)?
   var onStop: (() -> Void)?
   var onSteer: ((String) -> Void)?
+  var onQueueAction: ((ChatQueueAction) -> Void)?
+  var onQueueEditSave: (([String: Any]) -> Void)?
+  var onQueueEditCancel: ((String) -> Void)?
   var guidesSubmission: Bool {
     state.queuedMessageBehavior == "guide" && state.running == true && state.steerInterrupts != true
   }
@@ -917,7 +791,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   }
   /// The card is open: always on the new-chat page; in a conversation while editing, and at
   /// rest while a typed draft remains, so the prompt keeps showing its lines.
-  private var cardOpen: Bool { cardStyle && (!restsCollapsed || input.isFirstResponder || hasDraftText) }
+  private var cardOpen: Bool { cardStyle && (!restsCollapsed || input.isFirstResponder || hasDraftText || queueEdit != nil) }
   private var hasDraftText: Bool { !input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
   /// The action bar and queue line up with the resting surface's edges.
   private var laneInset: CGFloat { ChatComposerLiquidGlassSurfaceLayout.restInset(card: cardStyle) }
@@ -1106,6 +980,10 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     addSubview(composer)
     composer.contentView.addSubview(queueView)
     queueView.onSteer = { [weak self] in self?.onSteer?($0) }
+    queueView.onAction = { [weak self] in self?.onQueueAction?($0) }
+    queueEditBanner.isHidden = true
+    queueEditBanner.onCancel = { [weak self] in self?.cancelQueueEditFromUI() }
+    queueEditBanner.onRemoveKept = { [weak self] in self?.removeKeptAttachment($0) }
     // Its own glass panel: it must not also contribute to the composer's merged glass.
     addSubview(actionBar)
     actionBar.onAction = { [weak self] in self?.onPreview?("bar:" + $0) }
@@ -1126,10 +1004,10 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     for view in [mentionButton, modelButton, permissionButton] { controls.addArrangedSubview(view) }
     // Above the composer's glass, on the keyboard: not part of the merged glass surface.
     addSubview(mentionPanel)
-    for view in [attachmentBar, editorView, hint, accessoryBar, attach, attachmentStack, controls, collapsedMark, usageButton, send, grabber] {
+    for view in [queueEditBanner, attachmentBar, editorView, hint, accessoryBar, attach, attachmentStack, controls, collapsedMark, usageButton, send, grabber] {
       inputSurface.contentView.addSubview(view)
     }
-    for view in [composer, mentionPanel, mentionButton, permissionButton, queueView, actionBar, inputSurface, attachmentStack, notice, attachmentBar, quotaNotice, editorView, hint, accessoryBar, send, attach, modelButton, controls, collapsedMark, usageButton, grabber] {
+    for view in [composer, mentionPanel, mentionButton, permissionButton, queueView, queueEditBanner, actionBar, inputSurface, attachmentStack, notice, attachmentBar, quotaNotice, editorView, hint, accessoryBar, send, attach, modelButton, controls, collapsedMark, usageButton, grabber] {
       view.translatesAutoresizingMaskIntoConstraints = false
     }
     usageWidth = usageButton.widthAnchor.constraint(equalToConstant: 0)
@@ -1146,9 +1024,10 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     noticeHeight = notice.heightAnchor.constraint(equalToConstant: 0)
     quotaNoticeHeight = quotaNotice.heightAnchor.constraint(equalToConstant: 0)
     quotaGap = inputSurface.topAnchor.constraint(equalTo: quotaNotice.bottomAnchor)
+    queueEditBannerHeight = queueEditBanner.heightAnchor.constraint(equalToConstant: 0)
     attachmentHeight = attachmentBar.heightAnchor.constraint(equalToConstant: 0)
     grabberHeight = grabber.heightAnchor.constraint(equalToConstant: 0)
-    attachmentTop = attachmentBar.topAnchor.constraint(equalTo: grabber.bottomAnchor)
+    attachmentTop = attachmentBar.topAnchor.constraint(equalTo: queueEditBanner.bottomAnchor)
     queueHeight = queueView.heightAnchor.constraint(equalToConstant: 0)
     queueGap = queueView.topAnchor.constraint(equalTo: actionBar.bottomAnchor)
     actionBarHeight = actionBar.heightAnchor.constraint(equalToConstant: 0)
@@ -1164,6 +1043,9 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       grabber.topAnchor.constraint(equalTo: inputSurface.contentView.topAnchor),
       grabber.leadingAnchor.constraint(equalTo: inputSurface.contentView.leadingAnchor),
       grabber.trailingAnchor.constraint(equalTo: inputSurface.contentView.trailingAnchor), grabberHeight,
+      queueEditBanner.topAnchor.constraint(equalTo: grabber.bottomAnchor),
+      queueEditBanner.leadingAnchor.constraint(equalTo: inputSurface.contentView.leadingAnchor),
+      queueEditBanner.trailingAnchor.constraint(equalTo: inputSurface.contentView.trailingAnchor), queueEditBannerHeight,
       mentionPanel.leadingAnchor.constraint(equalTo: leadingAnchor),
       mentionPanel.trailingAnchor.constraint(equalTo: trailingAnchor),
       mentionPanel.bottomAnchor.constraint(equalTo: bottomAnchor), mentionHeight,
@@ -1269,6 +1151,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     return value
   }
   private func saveDraft() {
+    guard queueEdit == nil else { return }
     draftSave?.cancel()
     draftSave = nil
     onDraftChange?(draftValue)
@@ -1277,7 +1160,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   /// while the page is open, not only leaving the page or the app.
   private var draftSave: DispatchWorkItem?
   private func scheduleDraftSave() {
-    guard onDraftChange != nil else { return }
+    guard queueEdit == nil, onDraftChange != nil else { return }
     draftSave?.cancel()
     let work = DispatchWorkItem { [weak self] in self?.saveDraft() }
     draftSave = work
@@ -1807,6 +1690,83 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   func setQueue(_ drafts: [ChatQueuedDraft]) {
     guard queuedDrafts != drafts else { return }
     queuedDrafts = drafts
+    if let edit = queueEdit,
+       let idx = drafts.firstIndex(where: { $0.cid == edit.cid || $0.id == edit.id }),
+       edit.position != idx + 1 {
+      queueEdit = ChatComposerQueueEdit(
+        cid: edit.cid,
+        id: edit.id,
+        position: idx + 1,
+        keptAttachments: edit.keptAttachments,
+        original: edit.original
+      )
+    }
+    updateComposer()
+  }
+
+  func beginQueueEdit(_ item: ChatQueuedDraft, position: Int) {
+    dictator.cancel()
+    if queueEditStash == nil {
+      queueEditStash = (input.markdown, attachments, input.serializedState, quotes)
+    }
+    queueEditSaving = false
+    queueEdit = ChatComposerQueueEdit(
+      cid: item.cid,
+      id: item.id,
+      position: position,
+      keptAttachments: item.keptAttachments,
+      original: item
+    )
+    attachments = []
+    quotes = item.quotes.map { ChatMessageQuote(id: $0.id, text: $0.text, comment: $0.comment ?? "") }
+    input.text = item.editText
+    updateComposer()
+    input.becomeFirstResponder()
+    let end = (input.text as NSString).length
+    input.selectedRange = NSRange(location: end, length: 0)
+  }
+
+  func setQueueEditSaving(_ saving: Bool) {
+    guard queueEditSaving != saving else { return }
+    queueEditSaving = saving
+    updateComposer()
+  }
+
+  func finishQueueEdit(restore: Bool) {
+    guard queueEdit != nil else { return }
+    queueEdit = nil
+    queueEditSaving = false
+    let stash = queueEditStash
+    queueEditStash = nil
+    if restore, let stash {
+      if stash.state.map({ input.restore(state: $0) }) != true {
+        input.text = stash.text
+      }
+      attachments = stash.attachments
+      quotes = stash.quotes
+    }
+    if restore && dismissesKeyboardOnSend && input.isFirstResponder {
+      input.resignFirstResponder()
+    }
+    updateComposer()
+    saveDraft()
+  }
+
+  func focusComposer() {
+    input.becomeFirstResponder()
+    updateComposer()
+  }
+
+  private func cancelQueueEditFromUI() {
+    guard let cid = queueEdit?.cid, !queueEditSaving else { return }
+    finishQueueEdit(restore: true)
+    onQueueEditCancel?(cid)
+  }
+
+  private func removeKeptAttachment(_ editId: String) {
+    guard var edit = queueEdit, !queueEditSaving else { return }
+    edit.keptAttachments.removeAll { $0.editId == editId }
+    queueEdit = edit
     updateComposer()
   }
   private func updateComposer() {
@@ -1819,8 +1779,10 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     // Card style (new session) has no @ button, like web: typing @ still opens mentions.
     mentionButton.isHidden = cardStyle || activeMentionItems == nil || !input.isFirstResponder
     mentionButton.isEnabled = state.editable && !state.sending && pendingDraft == nil
-    let sending = state.sending || pendingDraft != nil
+    let sending = state.sending || pendingDraft != nil || queueEditSaving
     if !state.editable && input.isFirstResponder { input.resignFirstResponder() }
+    queueEditBanner.render(queueEdit)
+    queueEditBannerHeight.constant = queueEditBanner.bannerHeight
     let expanded = input.isFirstResponder || cardOpen
     // The card always shows its controls; editing is what gives the bar's row to the editor.
     let editing = input.isFirstResponder
@@ -1867,17 +1829,29 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     hint.text = attachments.isEmpty && quotes.isEmpty ? state.placeholder : String(localized: "native.chat.composer.addMessage", bundle: .lody)
     hint.isHidden = !input.text.isEmpty
     // A quote card alone is a message: Send is enabled without main text.
-    let hasContent = !input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty || !quotes.isEmpty
-    let stop = !hasContent && state.running == true
+    let keptCount = queueEdit?.keptAttachments.count ?? 0
+    let hasContent = !input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty || !quotes.isEmpty || keptCount > 0
+    let isQueueEdit = queueEdit != nil
+    let stop = !isQueueEdit && !hasContent && state.running == true
     let loading = sending || state.stopping == true
     let blocked = failedDraft != nil || displayError != nil || !state.editable || state.controlling == true
-    offersDictation = dictator.isAvailable && !dictator.isActive && !hasContent && !stop && !loading && !blocked
+    offersDictation = !isQueueEdit && dictator.isAvailable && !dictator.isActive && !hasContent && !stop && !loading && !blocked
     var label = "native.chat.composer.send"
+    if isQueueEdit { label = "native.chat.queue.saveEdit" }
     if stop { label = "native.chat.composer.stop" }
-    if sending { label = "native.chat.composer.sending" }
+    if sending { label = isQueueEdit ? "native.chat.queue.savingEdit" : "native.chat.composer.sending" }
     if state.stopping == true { label = "native.chat.composer.stopping" }
-    let actionable = stop ? state.canStop == true : state.canSend && hasContent
-    var actionMode: ChatComposerActionMode = stop ? .stop : .send
+    let actionable: Bool
+    if isQueueEdit {
+      actionable = state.editable && hasContent
+    } else if stop {
+      actionable = state.canStop == true
+    } else {
+      actionable = state.canSend && hasContent
+    }
+    var actionMode: ChatComposerActionMode = .send
+    if isQueueEdit { actionMode = .save }
+    if stop { actionMode = .stop }
     if loading { actionMode = .loading }
     send.isEnabled = !blocked && actionable && !loading
     switch dictator.state {
@@ -1896,15 +1870,30 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     case .idle:
       break
     }
-    if send.isEnabled && actionMode == .send { sendFeedback.prepare() }
+    if send.isEnabled && (actionMode == .send || actionMode == .save) { sendFeedback.prepare() }
     send.accessibilityLabel = String(localized: String.LocalizationValue(label), bundle: .lody)
-    send.accessibilityIdentifier = stop && !dictator.isActive ? "session-stop" : "session-send"
+    if isQueueEdit {
+      send.accessibilityIdentifier = "composer-queue-edit-save"
+    } else if stop && !dictator.isActive {
+      send.accessibilityIdentifier = "session-stop"
+    } else {
+      send.accessibilityIdentifier = "session-send"
+    }
     sendVisual.render(actionMode)
     sendVisual.isHidden = false
     sendVisual.alpha = send.isEnabled || actionMode == .loading ? 1 : 0.35
     // The one-line composer keeps Send in place (dimmed until there is something to send).
     send.isHidden = false
-    queueView.render(queuedDrafts, enabled: state.canStop == true && !sending && state.controlling != true, steeringID: state.steerID ?? "", firstOnly: state.steerInterrupts == true)
+    let canMutate = state.editable && !sending && state.controlling != true && (state.canMutateQueue ?? (state.canSend || state.canStop == true))
+    queueView.render(
+      queuedDrafts,
+      canMutate: canMutate,
+      running: state.running == true,
+      canSteerNow: state.canStop == true && !sending && state.controlling != true,
+      steeringID: state.steerID ?? "",
+      firstOnly: state.steerInterrupts == true,
+      editingCid: queueEdit?.cid
+    )
     queueHeight.constant = queueView.panelHeight
     // The action bar stays while typing; expanded editing gives its row to the editor.
     let showsBar = !editing && ChatActionBarView.shows(state.actionBar)
@@ -1966,7 +1955,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     hintLeading.constant = leadingInset + input.textContainer.lineFragmentPadding
     hintTop.constant = topInset
     let height = input.sizeThatFits(CGSize(width: max(1, input.bounds.width), height: .greatestFiniteMagnitude)).height
-    let others = queueHeight.constant + queueGap.constant + actionBarHeight.constant + noticeHeight.constant + attachmentTop.constant + attachmentHeight.constant + quotaNoticeHeight.constant + accessoryHeight.constant + grabberHeight.constant + (expanded ? 8 : 16)
+    let others = queueHeight.constant + queueGap.constant + actionBarHeight.constant + noticeHeight.constant + queueEditBannerHeight.constant + attachmentTop.constant + attachmentHeight.constant + quotaNoticeHeight.constant + accessoryHeight.constant + grabberHeight.constant + (expanded ? 8 : 16)
     // Attached media takes the third line's room so larger previews grow upward
     // without adding an empty writing line. Typed text can still grow naturally.
     var minimumHeight: CGFloat = 132
@@ -2373,7 +2362,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   }
   /// Return never stops a running turn: with nothing to send, Send is Stop, and only a tap means it.
   private func submitFromKeyboard() {
-    guard hasDraftText || !attachments.isEmpty || !quotes.isEmpty else { return }
+    guard hasDraftText || !attachments.isEmpty || !quotes.isEmpty || (queueEdit?.keptAttachments.isEmpty == false) else { return }
     submit()
   }
 
@@ -2390,6 +2379,26 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       return
     case .idle:
       break
+    }
+    if let edit = queueEdit {
+      if !quotes.isEmpty && quotesSupported?() != true {
+        LodyToastOverlay.shared.show(message: ChatMessageQuote.upgradeMessage, kind: .warning)
+        return
+      }
+      sendFeedback.impactOccurred(intensity: 0.85)
+      if fullScreen { UIView.performWithoutAnimation { setFullScreen(false, animated: false) } }
+      var payload: [String: Any] = [
+        "cid": edit.cid,
+        "id": edit.id,
+        "text": input.markdown,
+        "retainedIds": edit.keptAttachments.map(\.editId),
+        "attachments": attachments.map {
+          ["id": $0.id, "name": $0.name, "uri": $0.url.absoluteString, "kind": $0.isImage ? "image" : "file"]
+        },
+      ]
+      if !quotes.isEmpty { payload["quotes"] = quotes.map(\.json) }
+      onQueueEditSave?(payload)
+      return
     }
     if previewBeforeSubmit?() == true { return }
     if state.running == true && input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && quotes.isEmpty {

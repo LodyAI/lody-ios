@@ -124,6 +124,16 @@ final class SessionComposerModel {
   private var isDraftTab = false
   private var sessionProjectId: String?
 
+  private struct QueueEditRunConfigStash {
+    var choice: ModelChoice
+    var userEdited: Bool
+    var pickedRole: String??
+    var originalChoice: ModelChoice
+    var originalRole: String??
+  }
+  private var queueEditStash: QueueEditRunConfigStash?
+  var isQueueEditing: Bool { queueEditStash != nil }
+
   init(choice: ModelChoice?, service: SessionComposerService = .live) {
     self.choice = choice ?? ModelChoice()
     hasInitialChoice = choice != nil
@@ -155,6 +165,13 @@ final class SessionComposerModel {
     turnKey: String? = nil
   ) {
     snapshotChoice = snapshot
+    // While editing a queued row in the composer, preserve the edit's own run-config scope.
+    if queueEditStash != nil {
+      if turnKey != latestTurnKey { latestTurnKey = turnKey }
+      if role != durableRole { durableRole = role }
+      if mcpServerIds != durableMcpIds { durableMcpIds = mcpServerIds }
+      return
+    }
     if turnKey != latestTurnKey {
       if latestTurnKey != nil || (userEdited && turnKey != nil) {
         userEdited = false
@@ -591,5 +608,151 @@ final class SessionComposerModel {
   static func choice(_ value: OutboxValue) -> ModelChoice? {
     guard let data = try? JSONEncoder().encode(value) else { return nil }
     return try? JSONDecoder().decode(ModelChoice.self, from: data)
+  }
+
+  // MARK: Queue edit run-config scope
+
+  func beginQueueEdit(runConfig: QueuedMessageRunConfig?) {
+    let baseChoice = Self.modelChoice(from: runConfig, fallback: active)
+    let baseRole: String??
+    if let runConfig, runConfig.hasAgentRoleId {
+      baseRole = .some(runConfig.agentRoleId)
+    } else {
+      baseRole = pickedRole ?? durableRole
+    }
+    if queueEditStash == nil {
+      queueEditStash = QueueEditRunConfigStash(
+        choice: choice,
+        userEdited: userEdited,
+        pickedRole: pickedRole,
+        originalChoice: baseChoice,
+        originalRole: baseRole
+      )
+    } else {
+      queueEditStash?.originalChoice = baseChoice
+      queueEditStash?.originalRole = baseRole
+    }
+    choice = baseChoice
+    userEdited = true
+    pickedRole = baseRole
+    changed?()
+  }
+
+  func endQueueEdit() {
+    guard let stash = queueEditStash else { return }
+    queueEditStash = nil
+    choice = stash.choice
+    userEdited = stash.userEdited
+    pickedRole = stash.pickedRole
+    changed?()
+  }
+
+  var queueEditConfigChanged: Bool {
+    guard let stash = queueEditStash else { return false }
+    if choice != stash.originalChoice { return true }
+    let origRole = stash.originalRole.flatMap { $0 }
+    let curRole = pickedRole.flatMap { $0 }
+    return origRole != curRole
+  }
+
+  func queueEditRunConfigPayload() -> [String: Any] {
+    var payload: [String: Any] = [:]
+    let value = active
+    let chosenModel = CreateLogic.chosenModelId(capability, value)
+    let chosenEffort = CreateLogic.chosenEffort(capability, value)
+    if let chosenModel { payload["modelId"] = chosenModel }
+    else if capability != nil { payload["modelId"] = NSNull() }
+    if let chosenEffort { payload["reasoningEffort"] = chosenEffort }
+    else if capability != nil { payload["reasoningEffort"] = NSNull() }
+    if let effortId = capability?.reasoningEffortConfigId {
+      payload["reasoningEffortConfigId"] = effortId
+    }
+    if let mode = value.modeId { payload["modeId"] = mode }
+    if let values = value.configOptionValues {
+      payload["configOptionValues"] = values.mapValues { config -> Any in
+        switch config {
+        case .string(let text): return text
+        case .bool(let flag): return flag
+        }
+      }
+    }
+    if let pickedRole {
+      if let id = pickedRole {
+        payload["agentRoleId"] = id
+      } else {
+        payload["agentRoleId"] = NSNull()
+      }
+    }
+    return payload
+  }
+
+  struct DescribedQueuedRunConfig: Equatable {
+    var agentLabel: String?
+    var roleName: String?
+    var modelLabel: String?
+    var reasoningLabel: String?
+    var modeLabel: String?
+    var planOn = false
+    var fastOn = false
+  }
+
+  func describeQueuedRunConfig(_ runConfig: QueuedMessageRunConfig?) -> DescribedQueuedRunConfig {
+    let frozenChoice = Self.modelChoice(from: runConfig, fallback: active)
+    let modelId = CreateLogic.resolvedModelId(capability, frozenChoice) ?? runConfig?.modelId
+    let modelLabel: String?
+    if let modelId, let matched = capability?.models.first(where: { $0.id == modelId }) {
+      modelLabel = matched.name
+    } else {
+      modelLabel = modelId
+    }
+    let reasoningLabel = CreateLogic.resolvedEffort(capability, frozenChoice) ?? runConfig?.effort
+    let modeLabel: String?
+    if let modeId = runConfig?.modeId {
+      if let permission = CreateLogic.permissionMode(capability, frozenChoice),
+         let option = permission.options.first(where: { $0.id == modeId }) {
+        modeLabel = option.name
+      } else {
+        modeLabel = modeId
+      }
+    } else {
+      modeLabel = nil
+    }
+    let roleName: String?
+    if let explicitName = runConfig?.agentRoleName, !explicitName.isEmpty {
+      roleName = explicitName
+    } else if let roleId = runConfig?.agentRoleId,
+              let item = roleItems.first(where: { $0.role.id == roleId }) {
+      roleName = item.role.name
+    } else {
+      roleName = nil
+    }
+    let planOn = CreateLogic.planMode(capability, frozenChoice)?.enabled == true
+    let fastOn = CreateLogic.fastMode(capability, frozenChoice)?.enabled == true
+    return DescribedQueuedRunConfig(
+      agentLabel: displayAgentName,
+      roleName: roleName,
+      modelLabel: modelLabel,
+      reasoningLabel: reasoningLabel,
+      modeLabel: modeLabel,
+      planOn: planOn,
+      fastOn: fastOn
+    )
+  }
+
+  private static func modelChoice(from runConfig: QueuedMessageRunConfig?, fallback: ModelChoice) -> ModelChoice {
+    guard let runConfig else { return fallback }
+    var values: [String: ConfigValue] = fallback.configOptionValues ?? [:]
+    for (key, text) in runConfig.configOptionValues {
+      values[key] = .string(text)
+    }
+    for (key, flag) in runConfig.configOptionBools {
+      values[key] = .bool(flag)
+    }
+    return ModelChoice(
+      modelId: runConfig.modelId ?? fallback.modelId,
+      effort: runConfig.effort ?? fallback.effort,
+      modeId: runConfig.modeId ?? fallback.modeId,
+      configOptionValues: values.isEmpty ? nil : values
+    )
   }
 }

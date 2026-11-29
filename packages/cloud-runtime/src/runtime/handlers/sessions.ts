@@ -27,6 +27,7 @@ import {
   checkTurnQuota,
   cancelRoostInputs,
   controlTurn,
+  manageMessageQueue,
   actOnPendingInput,
   editSession,
   sessionDoc,
@@ -528,6 +529,75 @@ export function registerSessions(
       typeof capabilities === 'object' &&
       Number((capabilities as Record<string, unknown>).operationInbox) >= 1;
     return controlTurn(args, { supportsOperationInbox });
+  });
+  channel.handle('manageMessageQueue', (wire) => {
+    if (wire.action !== 'save') {
+      return manageMessageQueue(wire);
+    }
+    if (!state.metaReplica) {
+      return { state: 'rejected' as const, reason: 'metadata_not_ready' };
+    }
+    const room = `session-${wire.sessionId}`;
+    const flock = state.metaReplica.flock;
+    const meta = sessionActionMeta(
+      flock.get(['m', room]),
+      flock.scan({ prefix: ['m', room] }),
+      flock.get(['e', room]),
+    );
+    if (!meta) {
+      return { state: 'rejected' as const, reason: 'session_not_ready' };
+    }
+    const sourceWorkspace = state.workspace;
+    const source = {
+      workspaceId: sourceWorkspace,
+      sessionId: wire.sessionId,
+      userId: wire.userId,
+      cliType: typeof meta.cliType === 'string' ? meta.cliType : undefined,
+      agentType:
+        typeof meta.agentType === 'string' ? meta.agentType : undefined,
+    };
+    const expands =
+      wire.text.includes('$') ||
+      wire.text.includes('@session:') ||
+      wire.text.includes('@role:') ||
+      wire.text.includes('/shortcut:');
+    const saveSignal = AbortSignal.timeout(expands ? 75_000 : 45_000);
+    const access = shortcutAccess(
+      sourceWorkspace,
+      state.userId,
+      scopedWorkspaceGrant(ctx, sourceWorkspace, state.userId),
+      AbortSignal.any([saveSignal, AbortSignal.timeout(30000)]),
+    );
+    return manageMessageQueue(
+      {
+        ...wire,
+        modelId: cleared(wire.modelId),
+        reasoningEffort: cleared(wire.reasoningEffort),
+        agentRoleId: cleared(wire.agentRoleId),
+        machineId:
+          typeof meta.machineId === 'string' ? meta.machineId : undefined,
+        agentConfigId:
+          typeof meta.agentConfigId === 'string'
+            ? meta.agentConfigId
+            : undefined,
+      },
+      async (inputText) => {
+        const items: MentionItem[] = [];
+        const expanded = await expandShortcuts(
+          inputText,
+          access.list,
+          access.read,
+          (part) =>
+            expandMentions(part, async (category) => {
+              const catalog = await getMentions({ ...source, category });
+              items.push(...catalog.items);
+              return catalog;
+            }),
+        );
+        return { text: expanded, spans: referenceSpans(expanded, items) };
+      },
+      saveSignal,
+    );
   });
   channel.handle('checkTurnQuota', checkTurnQuota);
   channel.handle('editSession', (args) => {

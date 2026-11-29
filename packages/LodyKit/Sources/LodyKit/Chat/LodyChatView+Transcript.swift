@@ -236,21 +236,49 @@ extension LodyChatView {
        pendingSend.rows(entries: transcript.entries).isEmpty {
       self.pendingSend = nil
     }
-    var queue = transcript.entries.filter(\.isQueued).map { entry in
-      ChatQueuedDraft(
-        id: entry.id,
-        text: entry.items.compactMap { $0.type == "text" ? $0.text : nil }.joined(separator: "\n"),
-        canSteer: entry.canSteer != false,
-        attachments: entry.items.compactMap { $0.image?.fileName ?? $0.file?.fileName }
-      )
+    var queue: [ChatQueuedDraft]
+    if !queuedItems.isEmpty {
+      queue = queuedItems.map { item in
+        ChatQueuedDraft(
+          cid: item.cid,
+          id: item.id,
+          text: item.task,
+          displayText: item.displayText,
+          editText: item.editText,
+          quotes: item.quotes,
+          keptAttachments: item.attachments,
+          canSteer: item.canSteer,
+          attachments: item.attachments.map(\.displayName),
+          userId: item.userId,
+          userName: item.userName,
+          timestamp: item.timestamp,
+          paused: item.paused,
+          isEditing: item.isEditing,
+          editingStartedAt: item.editingStartedAt,
+          steering: item.steering,
+          isPendingLocal: false,
+          runConfig: item.runConfig
+        )
+      }
+    } else {
+      queue = transcript.entries.filter(\.isQueued).map { entry in
+        ChatQueuedDraft(
+          id: entry.id,
+          text: entry.items.compactMap { $0.type == "text" ? $0.text : nil }.joined(separator: "\n"),
+          canSteer: entry.canSteer != false,
+          attachments: entry.items.compactMap { $0.image?.fileName ?? $0.file?.fileName }
+        )
+      }
     }
     if let pendingSend, pendingSend.queue == true, pendingSend.failed != true,
-       !transcript.entries.contains(where: { $0.id == pendingSend.id }) {
+       !transcript.entries.contains(where: { $0.id == pendingSend.id }),
+       !queue.contains(where: { $0.id == pendingSend.id }) {
       queue.append(ChatQueuedDraft(
         id: pendingSend.id,
         text: pendingSend.displayText ?? pendingSend.text,
         canSteer: false,
-        attachments: pendingSend.attachments.map(\.name)
+        attachments: pendingSend.attachments.map(\.name),
+        isPendingLocal: true
       ))
     }
     composer.setQueue(queue)

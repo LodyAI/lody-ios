@@ -398,6 +398,64 @@ export const ControlTurnResult = z
   ])
   .meta({ id: 'ControlTurnResult' });
 
+export const ManageMessageQueueParams = z
+  .discriminatedUnion('action', [
+    z.object({
+      action: z.literal('remove'),
+      sessionId,
+      itemId: z.string().min(1),
+    }),
+    z.object({
+      action: z.literal('reorder'),
+      sessionId,
+      orderedIds: z.array(z.string().min(1)).min(1),
+    }),
+    z.object({
+      action: z.literal('lock'),
+      sessionId,
+      itemId: z.string().min(1),
+    }),
+    z.object({
+      action: z.literal('unlock'),
+      sessionId,
+      itemId: z.string().min(1),
+    }),
+    z.object({
+      action: z.literal('save'),
+      sessionId,
+      itemId: z.string().min(1),
+      userId: z.string().min(1),
+      userName: z.string().optional(),
+      text: z.string(),
+      quotes: z.array(MessageQuoteInput).optional(),
+      retainedIds: z.array(z.string()).optional(),
+      attachmentBlocks: blocks.optional(),
+      configChanged: z.boolean().optional(),
+      modelId: ClearableString.optional(),
+      modeId: z.string().optional(),
+      reasoningEffort: ClearableString.optional(),
+      reasoningEffortConfigId: z.string().optional(),
+      configOptionValues: z.record(z.string(), z.unknown()).optional(),
+      agentRoleId: ClearableString.optional(),
+    }),
+    z.object({
+      action: z.literal('send'),
+      sessionId,
+      machineId: z.string().min(1),
+      itemId: z.string().min(1),
+      userId: z.string().min(1),
+      userName: z.string().optional(),
+    }),
+  ])
+  .meta({ id: 'ManageMessageQueueParams' });
+
+export const ManageMessageQueueResult = z
+  .object({
+    state: z.enum(['ok', 'gone', 'rejected', 'unknown']),
+    reason: z.string().optional(),
+  })
+  .meta({ id: 'ManageMessageQueueResult' });
+
 export const RespondPermissionParams = z
   .object({
     sessionId,
@@ -484,6 +542,7 @@ export type CheckTurnQuotaResult = z.input<typeof CheckTurnQuotaResult>;
 export type SendTurnResult = z.input<typeof SendTurnResult>;
 export type EditSessionResult = z.input<typeof EditSessionResult>;
 export type ControlTurnResult = z.input<typeof ControlTurnResult>;
+export type ManageMessageQueueResult = z.input<typeof ManageMessageQueueResult>;
 
 export const ForkSessionParams = z
   .object({

@@ -151,6 +151,11 @@
       "result": "LocalProjectsResult",
       "timeoutMs": 130000
     },
+    "manageMessageQueue": {
+      "params": "ManageMessageQueueParams",
+      "result": "ManageMessageQueueResult",
+      "timeoutMs": 90000
+    },
     "markSessionRead": {
       "params": "MarkSessionReadParams",
       "result": "Empty",
@@ -2546,6 +2551,109 @@
         }
       },
       "required": ["otherKeys", "capabilities"]
+    },
+    "ManageMessageQueueParams": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": { "type": "string", "const": "remove" },
+            "sessionId": { "type": "string", "minLength": 1 },
+            "itemId": { "type": "string", "minLength": 1 }
+          },
+          "required": ["action", "sessionId", "itemId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": { "type": "string", "const": "reorder" },
+            "sessionId": { "type": "string", "minLength": 1 },
+            "orderedIds": {
+              "minItems": 1,
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
+          },
+          "required": ["action", "sessionId", "orderedIds"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": { "type": "string", "const": "lock" },
+            "sessionId": { "type": "string", "minLength": 1 },
+            "itemId": { "type": "string", "minLength": 1 }
+          },
+          "required": ["action", "sessionId", "itemId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": { "type": "string", "const": "unlock" },
+            "sessionId": { "type": "string", "minLength": 1 },
+            "itemId": { "type": "string", "minLength": 1 }
+          },
+          "required": ["action", "sessionId", "itemId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": { "type": "string", "const": "save" },
+            "sessionId": { "type": "string", "minLength": 1 },
+            "itemId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string", "minLength": 1 },
+            "userName": { "type": "string" },
+            "text": { "type": "string" },
+            "quotes": {
+              "type": "array",
+              "items": { "$ref": "MessageQuoteInput" }
+            },
+            "retainedIds": { "type": "array", "items": { "type": "string" } },
+            "attachmentBlocks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "propertyNames": { "type": "string" },
+                "additionalProperties": {}
+              }
+            },
+            "configChanged": { "type": "boolean" },
+            "modelId": { "$ref": "ClearableString" },
+            "modeId": { "type": "string" },
+            "reasoningEffort": { "$ref": "ClearableString" },
+            "reasoningEffortConfigId": { "type": "string" },
+            "configOptionValues": {
+              "type": "object",
+              "propertyNames": { "type": "string" },
+              "additionalProperties": {}
+            },
+            "agentRoleId": { "$ref": "ClearableString" }
+          },
+          "required": ["action", "sessionId", "itemId", "userId", "text"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": { "type": "string", "const": "send" },
+            "sessionId": { "type": "string", "minLength": 1 },
+            "machineId": { "type": "string", "minLength": 1 },
+            "itemId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string", "minLength": 1 },
+            "userName": { "type": "string" }
+          },
+          "required": ["action", "sessionId", "machineId", "itemId", "userId"]
+        }
+      ]
+    },
+    "ManageMessageQueueResult": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": ["ok", "gone", "rejected", "unknown"]
+        },
+        "reason": { "type": "string" }
+      },
+      "required": ["state"]
     },
     "MarkSessionReadParams": {
       "type": "object",

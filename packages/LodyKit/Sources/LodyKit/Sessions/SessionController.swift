@@ -100,6 +100,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   private var tabViewsKey = ""
   private var tabViewsLoad = 0
   private var browsingVisible = false
+  var isQueueEditVisible: Bool { browsingVisible }
+  let queueEditState = SessionQueueEditState()
   var navigationVisit = UUID()
   private var renderedEntries: String?
   private var memberScope = ""
@@ -161,6 +163,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     optionsRefresh?.cancel()
     connectingTask?.cancel()
     browserCheckTask?.cancel()
+    queueEditState.leaseTask?.cancel()
     feed?.finish()
     for store in devicePreviews.values where !previewCache.isDeviceCached(store) { store.finish() }
     if sender != nil { environment.foreground(sessionId, false) }
@@ -204,16 +207,22 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       if let action = body["action"] as? String { self?.contextAction(action) }
     }
     wireMentionEvents()
-    observers = (source.changes + [UIApplication.didBecomeActiveNotification, .lodyPreferencesDidChange, .lodyWorkspaceRoleDidChange, .lodyWorkspaceEncryptionObserved]).map { name in
+    observers = (source.changes + [UIApplication.didBecomeActiveNotification, UIApplication.didEnterBackgroundNotification, .lodyPreferencesDidChange, .lodyWorkspaceRoleDidChange, .lodyWorkspaceEncryptionObserved]).map { name in
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
         let activated = note.name == UIApplication.didBecomeActiveNotification
+        let backgrounded = note.name == UIApplication.didEnterBackgroundNotification
         let viewsChanged = note.name == .lodySessionViewsDidChange
         MainActor.assumeIsolated {
           if viewsChanged { self?.loadTabViews() }
+          if backgrounded {
+            self?.stopQueueEditLeaseRenewal()
+            return
+          }
           self?.render()
           if activated {
             self?.markViewed()
             self?.chat.rereadProposals()
+            self?.updateQueueEditLeaseRenewal()
           }
         }
       }
@@ -241,6 +250,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     updatePageBack()
     view.setNeedsLayout()
     renderPermission()
+    updateQueueEditLeaseRenewal()
   }
 
   override func viewWillDisappear(_ animated: Bool) {
@@ -253,6 +263,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     }
     #endif
     browsingVisible = false
+    stopQueueEditLeaseRenewal()
     navigationVisit = UUID()
     PushNotifications.shared.visibleRoute = ""
     if SettingsPage.leaving(self) {
@@ -386,6 +397,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       return
     }
     chat.setTabClosed(false)
+    chat.setQueuedItems(state.queuedMessages)
+    reconcileQueueEdit(ready: state.status == "live" || state.controlReady, items: state.queuedMessages)
     renderComposer(session, state)
     if !isDraftTab { renderPermission() }
     chat.setEmptyText(String(localized: String.LocalizationValue(isDraftTab || state.status == "live" ? "chat.empty.prompt" : "chat.empty.loading"), bundle: .lody))

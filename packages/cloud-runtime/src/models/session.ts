@@ -103,6 +103,54 @@ export type EntrySummary = TurnMetadata & {
   fileDiffs?: { path: string; add: number; del: number }[];
 };
 
+export type QueuedAttachmentSummary = {
+  editId: string;
+  type:
+    | 'image'
+    | 'file'
+    | 'comment_reference'
+    | 'visual_annotation_reference'
+    | 'local_attachment';
+  fileName?: string;
+  imageId?: string;
+  fileId?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  width?: number;
+  height?: number;
+  storageSessionId?: string;
+  path?: string;
+  lineNumber?: number;
+};
+
+export type QueuedRunConfigSummary = {
+  modelId?: string;
+  modeId?: string;
+  effort?: string;
+  configOptionValues?: Record<string, string | boolean>;
+  agentRoleId?: string | null;
+  agentRoleName?: string;
+};
+
+export type QueuedMessageSummary = {
+  cid: string;
+  id: string;
+  task: string;
+  displayText: string;
+  editText: string;
+  quotes?: { id: string; text: string; comment?: string }[];
+  attachments: QueuedAttachmentSummary[];
+  userId?: string;
+  userName?: string;
+  timestamp?: string;
+  paused?: boolean;
+  isEditing?: boolean;
+  editingStartedAt?: number;
+  steering?: boolean;
+  canSteer?: boolean;
+  runConfig?: QueuedRunConfigSummary;
+};
+
 export type Envelope = {
   v: 1;
   status: string;
@@ -121,6 +169,7 @@ export type Envelope = {
     mcpServerIds?: string[];
   };
   composerTurnKey?: string;
+  queuedMessages?: QueuedMessageSummary[];
   entries: EntrySummary[];
 };
 
