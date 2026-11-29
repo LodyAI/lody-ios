@@ -53,6 +53,8 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
   private var opening = false
   private let optionsObservers = NotificationObservers()
   private var optionsRefresh: Task<Void, Never>?
+  private var pendingOptionsRefresh = false
+  private var pendingRolesRefresh = false
   private var rolesRefresh: Task<Void, Never>?
   private var capabilityTask: Task<Void, Never>?
   private var capabilityConfig: String?
@@ -102,12 +104,18 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
           let needsOptions = optionsChanged || self.controller.optionsFailed
           let needsRoles = optionsChanged || !self.controller.rolesLoaded
           guard needsOptions || needsRoles else { return }
+          self.pendingOptionsRefresh = self.pendingOptionsRefresh || needsOptions
+          self.pendingRolesRefresh = self.pendingRolesRefresh || needsRoles
           self.optionsRefresh?.cancel()
           self.optionsRefresh = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
             guard let self, self.controller.isViewLoaded, self.view.window != nil else { return }
-            if needsOptions { self.controller.load(background: true) }
-            if optionsChanged || !self.controller.rolesLoaded { self.controller.loadAgentRoles() }
+            let refreshOptions = self.pendingOptionsRefresh
+            let refreshRoles = self.pendingRolesRefresh
+            self.pendingOptionsRefresh = false
+            self.pendingRolesRefresh = false
+            if refreshOptions { self.controller.load(background: true) }
+            if refreshRoles { self.controller.loadAgentRoles() }
           }
         }
       })

@@ -517,12 +517,7 @@ function watch(mode: string) {
     unhealthy.add(mode);
   };
   let finishCatchUp: (() => void) | undefined;
-  const startCatchUp = () => {
-    if (workspaceStream) {
-      if (state.workspaceReplica) state.workspaceReplica.synced = false;
-      return;
-    }
-    unhealthy.add(mode);
+  const trackCatchUp = () => {
     if (finishCatchUp || !state.catchingUp) return;
     let pending!: Promise<void>;
     pending = new Promise<void>((resolve) => {
@@ -535,12 +530,23 @@ function watch(mode: string) {
     });
     state.catchingUp.set(mode, pending);
   };
+  const startCatchUp = () => {
+    if (workspaceStream) {
+      if (state.workspaceReplica) state.workspaceReplica.synced = false;
+      return;
+    }
+    unhealthy.add(mode);
+    trackCatchUp();
+  };
   const endCatchUp = () => finishCatchUp?.();
   watchers.get(mode)?.abort();
   const controller = new AbortController();
   watchers.set(mode, controller);
   const { signal } = controller;
   signal.addEventListener('abort', endCatchUp, { once: true });
+  // Track initial error-free machine bootstraps without marking unhealthy so
+  // read-only Role listings can wait briefly instead of reporting missing machines.
+  if (mode !== 'meta' && !workspaceStream) trackCatchUp();
   const reportError = (
     reason:
       'catalog_limit' | 'stream_closed' | 'stalled_cursor' | 'network_or_auth',

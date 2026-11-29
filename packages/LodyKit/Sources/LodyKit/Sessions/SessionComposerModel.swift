@@ -167,9 +167,11 @@ final class SessionComposerModel {
 
   /// The runtime reports changed creation options (a computer caught up, came online or the
   /// runtime became ready): read them again while the last read left this conversation's
-  /// capability, agent or Role list incomplete.
-  func optionsChanged() {
-    if !rolesLoaded, !rolesKey.isEmpty {
+  /// capability, agent or Role list incomplete. When `refreshRoles` is true (a machine stream
+  /// or presence changed), re-read Roles even after an earlier read so target availability
+  /// updates once the computer's stream catches up (matching `CreateSessionHostController`).
+  func optionsChanged(refreshRoles: Bool = false) {
+    if !rolesKey.isEmpty, refreshRoles || !rolesLoaded {
       readRoles(rolesKey)
     }
     guard let read = optionsRead, let key = capabilityKey else { return }

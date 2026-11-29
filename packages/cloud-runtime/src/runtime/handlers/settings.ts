@@ -231,14 +231,19 @@ export function registerSettings(ctx: RuntimeContext) {
         : undefined,
     );
   });
-  async function waitMetaCatchUp() {
-    const wait = state.unhealthy.has('meta')
-      ? state.catchingUp?.get('meta')
-      : undefined;
-    if (!wait) return;
+  async function waitCatchUp(modes: readonly string[]) {
+    const pending = modes.flatMap((mode) => {
+      const waiting =
+        mode === 'meta'
+          ? state.unhealthy.has('meta')
+          : state.unhealthy.has(mode) || !state.machineReplicas.has(mode);
+      const wait = waiting ? state.catchingUp?.get(mode) : undefined;
+      return wait ? [wait] : [];
+    });
+    if (!pending.length) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
-      wait,
+      Promise.all(pending),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, 3000);
       }),
@@ -246,8 +251,18 @@ export function registerSettings(ctx: RuntimeContext) {
     if (timer !== undefined) clearTimeout(timer);
   }
   channel.handle('agentRoles', async (args) => {
-    if (args.action === 'list' && args.workspaceId === state.workspace)
-      await waitMetaCatchUp();
+    if (args.action === 'list' && args.workspaceId === state.workspace) {
+      await waitCatchUp(['meta']);
+      if (args.workspaceId === state.workspace) {
+        const machineModes = new Set<string>([
+          ...state.machineReplicas.keys(),
+          ...(state.catalogs.get('meta')?.machineIds ?? []),
+          ...(state.catchingUp?.keys() ?? []),
+        ]);
+        machineModes.delete('meta');
+        await waitCatchUp([...machineModes]);
+      }
+    }
     const { flock, check, scopedGrant } = replicaScope(args);
     const machines = new Map(
       [...state.machineReplicas].filter(([id]) => !state.unhealthy.has(id)),

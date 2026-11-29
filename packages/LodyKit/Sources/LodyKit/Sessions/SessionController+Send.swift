@@ -115,10 +115,14 @@ extension SessionController {
       guard optionsChanged || live else { return }
       MainActor.assumeIsolated {
         guard let self, DataRuntime.current?.workspace == self.source.state.workspaceId else { return }
+        self.pendingRoleRefresh = self.pendingRoleRefresh || optionsChanged
         self.optionsRefresh?.cancel()
         self.optionsRefresh = Task { [weak self] in
           do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-          self?.composerModel.optionsChanged()
+          guard let self else { return }
+          let refreshRoles = self.pendingRoleRefresh
+          self.pendingRoleRefresh = false
+          self.composerModel.optionsChanged(refreshRoles: refreshRoles)
         }
       }
     }

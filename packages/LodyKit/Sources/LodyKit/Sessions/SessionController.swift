@@ -66,6 +66,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   var githubUpdates = SessionPullRequestUpdates()
   var githubSettle: Task<Void, Never>?
   var optionsRefresh: Task<Void, Never>?
+  var pendingRoleRefresh = false
   var connectingShown = false
   var connectingTask: Task<Void, Never>?
   /// The open run-config sheet, refreshed when the computer's options arrive.

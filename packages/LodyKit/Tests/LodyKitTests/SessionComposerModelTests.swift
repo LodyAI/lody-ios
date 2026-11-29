@@ -295,7 +295,11 @@ final class SessionComposerModelTests: XCTestCase {
     Self.descendantScrollViews(in: root)
   }
 
-  private func roleItem(_ id: String, _ name: String) -> RuntimeContract.AgentRoleItem {
+  private func roleItem(
+    _ id: String,
+    _ name: String,
+    state: RuntimeContract.AgentRoleItemTargetsItemState = .configured
+  ) -> RuntimeContract.AgentRoleItem {
     RuntimeContract.AgentRoleItem(
       id: id,
       ownerUserId: "u1",
@@ -313,7 +317,7 @@ final class SessionComposerModelTests: XCTestCase {
           runConfig: .init(modelId: "gpt"),
           machineName: "Mac",
           agentName: "Codex",
-          state: .configured
+          state: state
         ),
       ]
     )
@@ -430,7 +434,8 @@ final class SessionComposerModelTests: XCTestCase {
     XCTAssertEqual(roleReads, 2)
     XCTAssertEqual(composer.runConfig.first?.options.map(\.title), [noneLabel, "Live Reviewer"])
 
-    // Once loaded, `optionsChanged` stops re-reading Roles, while `rolesChanged` refreshes and retains on failure.
+    // Once loaded, routine live `optionsChanged()` stops re-reading Roles, while explicit
+    // `optionsChanged(refreshRoles: true)` (creationOptionsChanged) and `rolesChanged` refresh.
     composer.optionsChanged()
     await composer.rolesTask?.value
     XCTAssertEqual(roleReads, 2)
@@ -438,6 +443,47 @@ final class SessionComposerModelTests: XCTestCase {
     await composer.rolesTask?.value
     XCTAssertEqual(roleReads, 3)
     XCTAssertEqual(composer.runConfig.first?.options.map(\.title), [noneLabel, "Live Reviewer"])
+  }
+
+  func testSessionComposerRefreshesUnavailableRoleStateWhenMachineOptionsCatchUp() async {
+    let options = Options()
+    options.replies = [.success(caughtUpLate), .success(complete)]
+    let staleRole = roleItem("r1", "Steward", state: .machineUnavailable)
+    let readyRole = roleItem("r1", "Steward", state: .configured)
+    var roleReads = 0
+    var roleReplies: [Result<[RuntimeContract.AgentRoleItem], Error>] = [
+      .success([staleRole]),
+      .success([readyRole]),
+    ]
+    let composer = SessionComposerModel(choice: nil, service: SessionComposerService(
+      options: { _, _ in
+        options.reads += 1
+        return try options.replies.removeFirst().get()
+      },
+      tier: { _, _ in nil },
+      roles: { _ in
+        roleReads += 1
+        return try roleReplies.removeFirst().get()
+      }
+    ))
+
+    await settle(composer) { composer.load(workspaceId: "w1", projectId: nil, session: session) }
+    await composer.rolesTask?.value
+    XCTAssertEqual(roleReads, 1)
+    XCTAssertEqual(composer.roleItems.first?.unavailable, "create.role.unavailable.machine")
+    XCTAssertEqual(composer.runConfig.first?.options.last?.disabled, true)
+
+    // Machine stream finishes catching up: creationOptionsChanged refreshes both options and Roles
+    // even though the initial Roles read already succeeded.
+    await settle(composer) { composer.optionsChanged(refreshRoles: true) }
+    await composer.rolesTask?.value
+    XCTAssertEqual(roleReads, 2)
+    XCTAssertNil(composer.roleItems.first?.unavailable)
+    XCTAssertEqual(composer.runConfig.first?.options.last?.disabled, false)
+
+    composer.selectRole("r1")
+    XCTAssertEqual(composer.activeRole?.role.id, "r1")
+    XCTAssertEqual(composer.active.modelId, "gpt")
   }
 
   private static func descendantScrollViews(in root: UIView) -> [UIScrollView] {

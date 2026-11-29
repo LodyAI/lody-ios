@@ -665,6 +665,57 @@ test('agentRoles handler ignores unhealthy machine streams, reuses synced worksp
     afterCatchUp.roles.find((r) => r.id === 'reviewer').name,
     'Renamed Reviewer',
   );
+  // Active error-free machine catch-up (unhealthy) and initial bootstrap (missing from
+  // machineReplicas) both resolve before agentRoles list classifies target availability.
+  let finishM2CatchUp;
+  catchingUp.set(
+    'm2',
+    new Promise((resolve) => {
+      finishM2CatchUp = resolve;
+    }),
+  );
+  unhealthy.add('m2');
+  const pendingMachineCatchUp = agentRoles({
+    workspaceId: 'w',
+    userId: 'me',
+    action: 'list',
+  });
+  setTimeout(() => {
+    unhealthy.delete('m2');
+    catchingUp.delete('m2');
+    finishM2CatchUp();
+  }, 10);
+  const afterMachineCatchUp = await pendingMachineCatchUp;
+  assert.equal(
+    afterMachineCatchUp.roles.find((r) => r.id === 'other-machine').targets[0]
+      .state,
+    'configured',
+  );
+  const m2Flock = state.machineReplicas.get('m2');
+  state.machineReplicas.delete('m2');
+  let finishM2Bootstrap;
+  catchingUp.set(
+    'm2',
+    new Promise((resolve) => {
+      finishM2Bootstrap = resolve;
+    }),
+  );
+  const pendingMachineBootstrap = agentRoles({
+    workspaceId: 'w',
+    userId: 'me',
+    action: 'list',
+  });
+  setTimeout(() => {
+    state.machineReplicas.set('m2', m2Flock);
+    catchingUp.delete('m2');
+    finishM2Bootstrap();
+  }, 10);
+  const afterMachineBootstrap = await pendingMachineBootstrap;
+  assert.equal(
+    afterMachineBootstrap.roles.find((r) => r.id === 'other-machine').targets[0]
+      .state,
+    'configured',
+  );
   // Meta unhealthy without an active catch-up must still reject agentRoles immediately.
   unhealthy.add('meta');
   await assert.rejects(
