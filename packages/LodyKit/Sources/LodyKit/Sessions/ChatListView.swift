@@ -462,7 +462,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
 
   private static func same(_ a: LodyListRow, _ b: LodyListRow, _ ea: Bool?, _ eb: Bool?) -> Bool {
     a.title == b.title && a.subtitle == b.subtitle && a.unread == b.unread && a.imageTint == b.imageTint
-      && a.value == b.value && a.place == b.place && a.placeIsRepo == b.placeIsRepo && a.repository == b.repository && a.branch == b.branch && a.prStatus == b.prStatus && a.prCI == b.prCI
+      && a.value == b.value && a.place == b.place && a.placeIsRepo == b.placeIsRepo && a.placeIsChat == b.placeIsChat && a.repository == b.repository && a.branch == b.branch && a.prStatus == b.prStatus && a.prCI == b.prCI
       && a.collapsedImageTint == b.collapsedImageTint && a.collapsedBadge == b.collapsedBadge
       && a.valueSymbol == b.valueSymbol && a.accessibilityValue == b.accessibilityValue && a.menuActions == b.menuActions
       && a.badge == b.badge && a.pinned == b.pinned && a.parentId == b.parentId && a.lastChild == b.lastChild && a.treeParent == b.treeParent && a.childCount == b.childCount && a.highlight == b.highlight && ea == eb
@@ -998,8 +998,8 @@ extension Notification.Name {
   static let lodyChatRowDetailsChanged = Notification.Name("LodyChatRowDetailsChanged")
 }
 
-/// Line 1: title · status or updated time. Line 2 (aligned with the title): folder or
-/// repository mark · project · branch, with the pull request mark trailing.
+/// Line 1: title · status or updated time. Line 2 (aligned with the title): folder, repository or
+/// chat mark · project · branch, with the pull request mark trailing.
 private struct ChatRowContent: View {
   let row: LodyListRow
   let details: ChatRowDetails
@@ -1223,6 +1223,8 @@ private struct ChatRowContent: View {
       if !project.isEmpty {
         if row.placeIsRepo {
           RepositoryIcon(repository: row.repository, size: LodyIconSize.xxs)
+        } else if row.placeIsChat {
+          Glyph(icon: .session, size: LodyIconSize.xxs, color: LodyColor.iconSecondary)
         } else {
           Glyph(icon: .folder, size: LodyIconSize.xxs, color: LodyColor.iconSecondary)
         }

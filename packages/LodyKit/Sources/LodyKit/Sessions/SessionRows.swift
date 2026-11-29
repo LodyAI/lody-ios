@@ -165,7 +165,10 @@ enum SessionRows {
         item.parentId = group.session.id
         item.lastChild = index == group.children.count - 1
         // A child almost always shares its opener's project: show it only when it differs.
-        if item.place == parent.place { item.place = "" }
+        if item.place == parent.place && item.placeIsChat == parent.placeIsChat {
+          item.place = ""
+          item.placeIsChat = false
+        }
         return item
       }
     }
