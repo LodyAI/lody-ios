@@ -434,8 +434,8 @@ extension CreateSessionForm {
     let effortKey = effortId ?? "reasoning_effort"
     for (key, value) in pinned.configOptionValues ?? [:] {
       let selected: RuntimeContract.JSONValue?
-      if key == effortKey {
-        selected = choice.effort.map { .string($0) }
+      if key == effortKey, let effort = choice.effort, !effort.isEmpty {
+        selected = .string(effort)
       } else {
         switch choice.configOptionValues?[key] {
         case .string(let text): selected = .string(text)

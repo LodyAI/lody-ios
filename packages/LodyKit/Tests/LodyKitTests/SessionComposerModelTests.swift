@@ -619,6 +619,65 @@ final class SessionComposerModelTests: XCTestCase {
     XCTAssertTrue(composer.sendChoice.isEmpty)
   }
 
+  func testDurableRoleStaysActiveWhenSnapshotStoresCustomThoughtLevelInConfigOptionValues() async {
+    let antigravitySession = SessionItem(
+      id: "s-ag", agentConfigId: "ag1", machineId: "m1", cliType: "builtin", agentType: "antigravity"
+    )
+    let options = Options()
+    options.replies = [.success(CreationOptions(
+      sessionId: "s-ag",
+      agents: [CreationAgent(id: "ag1", name: "Antigravity", machineId: "m1", machineName: "Mac", cliType: "builtin", agentType: "antigravity")],
+      capabilities: [Capability(
+        machineId: "m1", agentConfigId: "ag1", cliType: "builtin", agentType: "antigravity",
+        models: [CapabilityChoice(id: "gemini", name: "Gemini")],
+        modes: [CapabilityChoice(id: "auto", name: "Auto")],
+        reasoningEfforts: ["gemini": ["low", "high", "xhigh"]],
+        reasoningEffortConfigId: "thought_level",
+        configOptions: [ConfigOption(
+          id: "thought_level", name: "Thinking", category: "thought_level", type: "select",
+          currentValue: .string("high"),
+          options: [
+            CapabilityChoice(id: "low", name: "Low"),
+            CapabilityChoice(id: "high", name: "High"),
+            CapabilityChoice(id: "xhigh", name: "Extra"),
+          ]
+        )]
+      )]
+    ))]
+    let leader = RuntimeContract.AgentRoleItem(
+      id: "leader", ownerUserId: "u1", visibility: .private, name: "Leader", description: "",
+      promptPrefix: "Lead.", emoji: nil, revision: 1, updatedAt: 1,
+      targets: [.init(
+        machineId: "m1", agentConfigId: "ag1",
+        runConfig: .init(modelId: "gemini", modeId: "auto", configOptionValues: ["thought_level": .string("xhigh")]),
+        machineName: "Mac", agentName: "Antigravity", state: .configured
+      )]
+    )
+    let composer = SessionComposerModel(choice: nil, service: SessionComposerService(
+      options: { _, _ in try options.replies.removeFirst().get() },
+      tier: { _, _ in nil },
+      roles: { _ in [leader] }
+    ))
+    await settle(composer) { composer.load(workspaceId: "w1", projectId: nil, session: antigravitySession) }
+    await composer.rolesTask?.value
+
+    // Hydrated snapshot from cloud-runtime leaves custom thought_level in configOptionValues with effort == nil.
+    composer.hydrate(
+      pending: nil, ready: true,
+      snapshot: ModelChoice(modelId: "gemini", modeId: "auto", configOptionValues: ["thought_level": .string("xhigh")]),
+      role: .some("leader"),
+      turnKey: "turn:t1"
+    )
+    XCTAssertEqual(composer.activeRole?.role.id, "leader")
+    XCTAssertEqual(composer.sendRole, .string("leader"))
+    XCTAssertEqual(CreateLogic.chosenEffort(composer.capability, composer.active), "xhigh")
+
+    // Changing effort away from the pinned custom thought_level detaches the Role and sends explicit null.
+    composer.pick("effort", "high")
+    XCTAssertNil(composer.activeRole)
+    XCTAssertEqual(composer.sendRole, .null)
+  }
+
   private static func descendantScrollViews(in root: UIView) -> [UIScrollView] {
     var result: [UIScrollView] = []
     if let scroll = root as? UIScrollView { result.append(scroll) }
