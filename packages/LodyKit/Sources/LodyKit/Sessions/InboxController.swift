@@ -110,7 +110,7 @@ final class InboxController: UIViewController {
     }
     view.addSubview(list)
     wireChrome()
-    observers = (source.changes + [UIApplication.didBecomeActiveNotification, .lodyHomeGroupingChanged, .lodyProjectGroupsDidChange, .lodyWorkspaceRoleDidChange, .lodyPreferencesDidChange]).map { name in
+    observers = (source.changes + [UIApplication.didBecomeActiveNotification, .lodyHomeGroupingChanged, .lodyProjectGroupsDidChange, .lodyWorkspaceRoleDidChange]).map { name in
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated {
           self?.render(onlyIfContentChanged: name == .lodyCatalogDidChange || name == .lodySessionCatalogPreviewDidChange)
@@ -526,7 +526,6 @@ final class InboxController: UIViewController {
   func setDestination(_ tab: HomeTab) { chrome.destination = tab }
 
   func openToday() {
-    guard LodyPreferences.todayFeatureEnabled else { return }
     let state = source.state
     guard !state.userId.isEmpty, !state.workspaceId.isEmpty else {
       LodyToastOverlay.shared.show(message: String(localized: "tabs.toast.signInFirst", bundle: .lody), kind: .neutral)

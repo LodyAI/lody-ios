@@ -5,7 +5,7 @@ import UIKit
 /// Zoomed Focus View for either a single Day or a Node Subtree (locked spec 6.1A).
 /// Lives on the same linear UIKit Navigation stack: Home -> Today Stream -> Focus Level(s) -> Session Detail.
 @MainActor
-final class TodayFocusController: UIViewController, UICollectionViewDelegateFlowLayout, TodayHostedController {
+final class TodayFocusController: UIViewController, UICollectionViewDelegateFlowLayout {
   private enum Item: Hashable {
     case breadcrumbs
     case heroTitle
@@ -52,14 +52,12 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
   required init?(coder: NSCoder) { fatalError() }
 
   isolated deinit {
-    TodayCoordinator.shared.unregister(self)
     observers.forEach(NotificationCenter.default.removeObserver)
     store.pinDate(date, pinned: false)
   }
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    TodayCoordinator.shared.register(self)
     store.pinDate(date, pinned: true)
     view.backgroundColor = TodayPalette.background
     view.accessibilityIdentifier = rootNodeId == nil ? "today-focus-day-\(date)" : "today-focus-node-\(rootNodeId!)"
@@ -80,35 +78,9 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
     }
   }
 
-  private var pendingGateDismiss = false
-
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     updateNavigationItems()
-  }
-
-  override func viewDidAppear(_ animated: Bool) {
-    super.viewDidAppear(animated)
-    if pendingGateDismiss {
-      pendingGateDismiss = false
-      LodyShell.shared.close(from: self)
-    }
-  }
-
-  func teardownForGateDisable() {
-    activeEditor.resignFocus()
-    popoverPresenter.dismiss()
-    let host: UIViewController = (parent as? LodyPageController) ?? self
-    guard let nav = host.navigationController, let idx = nav.viewControllers.firstIndex(of: host) else { return }
-    if idx > 0 {
-      var stack = nav.viewControllers
-      stack.removeSubrange(idx...)
-      nav.setViewControllers(stack, animated: false)
-    } else if nav.presentedViewController != nil {
-      pendingGateDismiss = true
-    } else if nav.presentingViewController != nil {
-      LodyShell.shared.close(from: self)
-    }
   }
 
   // MARK: - Setup

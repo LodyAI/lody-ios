@@ -81,12 +81,9 @@ enum SessionRows {
     row.actions = trailingActions(session)
     // Archived chats only offer unarchive on the swipe; pinning waits until they return.
     row.leadingActions = session.archived ? [] : [pin(session.pinned)]
-    var menu: [LodyListAction] = session.archived
+    let menu: [LodyListAction] = session.archived
       ? [archive(true), share(), delete()]
-      : [rename(), pin(session.pinned), archive(false), share(), delete()]
-    if !session.archived, LodyPreferences.todayFeatureEnabled {
-      menu.insert(addToToday(), at: 2)
-    }
+      : [rename(), pin(session.pinned), addToToday(), archive(false), share(), delete()]
     row.menuActions = menu
     row.preview = "session"
     row.branch = session.branchName ?? ""

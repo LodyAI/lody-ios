@@ -29,8 +29,6 @@ class SettingsController: UIViewController {
       guard let self, let id = body["id"] as? String else { return }
       if name == "rowToggle", let value = body["value"] as? Bool {
         switch id {
-        case "experimental-features": LodyPreferences.saveExperimentalFeatures(value)
-        case "today-experiment": LodyPreferences.saveTodayExperiment(value)
         case "developer-mode": LodyPreferences.saveDeveloperMode(value)
         case "roost-history": LodyPreferences.saveRoostHistoryExperiment(value)
         default: return

@@ -2,36 +2,10 @@ import Foundation
 import LodyCore
 import UIKit
 
-@MainActor
-protocol TodayHostedController: AnyObject {
-  func teardownForGateDisable()
-}
-
-/// Application-wide coordinator for Today entry points, deep links, add-to-Today, and immediate gate teardown.
+/// Application-wide coordinator for Today entry points, deep links, and add-to-Today.
 @MainActor
 final class TodayCoordinator {
   static let shared = TodayCoordinator()
-
-  private var controllers: [WeakTodayHost] = []
-
-  func register(_ controller: TodayHostedController) {
-    controllers.removeAll { $0.value == nil || $0.value === controller }
-    controllers.append(WeakTodayHost(controller))
-  }
-
-  func unregister(_ controller: TodayHostedController) {
-    controllers.removeAll { $0.value == nil || $0.value === controller }
-  }
-
-  /// Immediately unmounts every open Today view stack and disposes all Today Loro stream subscriptions.
-  func teardownAll() {
-    DataRuntime.current?.todayCloseAll()
-    let active = controllers.compactMap(\.value)
-    controllers.removeAll()
-    for controller in active {
-      controller.teardownForGateDisable()
-    }
-  }
 
   func openStream(
     workspaceId: String,
@@ -42,7 +16,6 @@ final class TodayCoordinator {
     service: TodayService = .live,
     from presenter: UIViewController?
   ) {
-    guard LodyPreferences.todayFeatureEnabled || LodyUIVerify.enabled else { return }
     let store = TodayStore(
       workspaceId: workspaceId,
       accountUserId: accountUserId,
@@ -60,16 +33,11 @@ final class TodayCoordinator {
   }
 
   func openDeepLink(workspaceId: String, ownerUserId: String, date: String) {
-    guard LodyPreferences.todayFeatureEnabled else { return }
     let state = SessionSource.live.state
     guard !state.userId.isEmpty else { return }
     if state.workspaceId != workspaceId {
       guard state.workspaces.contains(where: { $0.id == workspaceId }) else { return }
       CatalogSession.shared.selectWorkspace(workspaceId)
-    }
-    guard WorkspaceModePins.shared.mode(workspaceId) == .plaintext else {
-      openStream(workspaceId: workspaceId, accountUserId: state.userId, ownerUserId: ownerUserId, anchorDate: date, from: nil)
-      return
     }
     openStream(workspaceId: workspaceId, accountUserId: state.userId, ownerUserId: ownerUserId, anchorDate: date, from: nil)
   }
@@ -82,7 +50,6 @@ final class TodayCoordinator {
     service: TodayService = .live,
     from presenter: UIViewController?
   ) {
-    guard LodyPreferences.todayFeatureEnabled else { return }
     guard service.workspaceMode(workspaceId) == .plaintext else {
       LodyToastOverlay.shared.show(message: String(localized: "today.e2ee.blockedToast", bundle: .lody), kind: .warning)
       return
@@ -116,11 +83,6 @@ final class TodayCoordinator {
       }
     }
   }
-}
-
-private final class WeakTodayHost {
-  weak var value: TodayHostedController?
-  init(_ value: TodayHostedController) { self.value = value }
 }
 
 /// Manages Today pages, lazy loading/release, local snapshot caching, member switching, and live runtime updates.

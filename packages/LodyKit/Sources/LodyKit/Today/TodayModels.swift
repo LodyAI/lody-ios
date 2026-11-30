@@ -500,7 +500,7 @@ struct TodayService {
       return (result.nodeId, result.snapshotBase64)
     },
     readLocalSnapshot: { accountUserId, workspaceId, ownerUserId, date in
-      guard LodyPreferences.todayFeatureEnabled, WorkspaceModePins.shared.mode(workspaceId) == .plaintext else { return nil }
+      guard WorkspaceModePins.shared.mode(workspaceId) == .plaintext else { return nil }
       return await withCheckedContinuation { done in
         LocalStore.queue.async {
           let data = (try? LocalStore.shared.readTodaySnapshot(
@@ -511,8 +511,7 @@ struct TodayService {
       }
     },
     writeLocalSnapshot: { base64, accountUserId, workspaceId, ownerUserId, date, generation in
-      guard LodyPreferences.todayFeatureEnabled,
-            WorkspaceModePins.shared.mode(workspaceId) == .plaintext,
+      guard WorkspaceModePins.shared.mode(workspaceId) == .plaintext,
             let data = Data(base64Encoded: base64) else { return }
       LocalStore.queue.async {
         try? LocalStore.shared.writeTodaySnapshot(
@@ -521,7 +520,7 @@ struct TodayService {
       }
     },
     listLocalDates: { accountUserId, workspaceId, ownerUserId in
-      guard LodyPreferences.todayFeatureEnabled, WorkspaceModePins.shared.mode(workspaceId) == .plaintext else { return [] }
+      guard WorkspaceModePins.shared.mode(workspaceId) == .plaintext else { return [] }
       return await withCheckedContinuation { done in
         LocalStore.queue.async {
           let dates = (try? LocalStore.shared.listCachedTodayDates(

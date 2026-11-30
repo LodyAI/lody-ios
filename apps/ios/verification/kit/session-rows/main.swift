@@ -100,7 +100,7 @@ precondition(row.actions.map(\.id) == ["archive"] && row.actions[0].title == "se
 precondition(row.leadingActions.isEmpty && row.menuActions.map(\.id) == ["archive", "share", "delete"] && row.menuActions[2].destructive)
 let openRow = SessionRows.row(chat, now: now)
 precondition(openRow.leadingActions.map(\.id) == ["pin"] && openRow.leadingActions[0].tint == "yellow")
-precondition(openRow.menuActions.map(\.id) == ["rename", "pin", "archive", "share", "delete"] && openRow.menuActions[4].destructive)
+precondition(openRow.menuActions.map(\.id) == ["rename", "pin", "addToToday", "archive", "share", "delete"] && openRow.menuActions[5].destructive)
 precondition(row.preview == "session" && row.navigates && row.action && row.diff == ["add": 3, "del": 1])
 precondition(SessionRows.row(child).modelName == "session.notRun")
 var viewed = root
@@ -505,7 +505,7 @@ precondition(focusSection.rows[0].leadingActions.map(\.id) == ["pin"] && !focusS
 precondition(!focusSection.rows[0].menuActions.contains { $0.id == "pin" }, "Pin lives in the status menu beside Move to section")
 let readOnlyRow = focusSection.rows[3]
 precondition(readOnlyRow.actions.isEmpty && readOnlyRow.leadingActions.isEmpty, "Read-only members are offered no status or pin actions")
-precondition(readOnlyRow.menuActions.map(\.id) == ["share"], "Without canManage, Rename, Archive and Delete leave the menu too")
+precondition(readOnlyRow.menuActions.map(\.id) == ["addToToday", "share"], "Without canManage, Rename, Archive and Delete leave the menu too")
 let laterRow = statusSections[4].rows[0]
 precondition(swipeIds(laterRow) == [InboxSections.statusActions.settle, InboxSections.statusActions.later])
 precondition(laterRow.value == "3h" && laterRow.valueSymbol == "clock", "Later rows show their countdown")

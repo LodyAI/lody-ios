@@ -741,7 +741,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     if let remotePreview = remotePreviewMenu(session) {
       children.append(remotePreview)
     }
-    if !session.archived, LodyPreferences.todayFeatureEnabled, state.workspace?.resolvedMode == .plaintext {
+    if !session.archived, state.workspace?.resolvedMode == .plaintext {
       children.append(UIAction(
         title: String(localized: "today.action.addToToday", bundle: .lody),
         image: UIImage(systemName: "calendar.badge.plus")

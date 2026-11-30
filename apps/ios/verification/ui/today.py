@@ -1,4 +1,4 @@
-"""Today daily outline: 1:1 compact spacing (r=16+depth*18), linear chevrons, invisible expanded non-overlapping hit targets, tight wrapped @Session mentions, edit toolbar (incl. Focus), Focus push & breadcrumbs, Calendar sheet, E2EE lock, and Feature Gate."""
+"""Today daily outline: 1:1 compact spacing (r=16+depth*18), linear chevrons, invisible expanded non-overlapping hit targets, tight wrapped @Session mentions, edit toolbar (incl. Focus), Focus push & breadcrumbs, Calendar sheet, E2EE lock, and promoted Settings state."""
 import sys
 import time
 from driver import UI
@@ -163,28 +163,17 @@ ui.open_case('today-e2ee-preview')
 ui.element('today-e2ee-lock')
 ui.capture('e2ee-lock')
 
-# 9. Settings Feature Gate toggle (default OFF; master preserves sub-toggle).
+# 9. Settings no longer shows Experimental features or Today experiment toggle.
 ui.open_case('settings-baseline-live')
 ui.element('settings-baseline-ready')
 for _ in range(4):
-    if has_id(ui.state(), 'experimental-features:toggle'):
+    if has_id(ui.state(), 'developer-mode:toggle'):
         break
-    ui.axe('swipe', '--start-x', '200', '--start-y', '640', '--end-x', '200', '--end-y', '240', '--duration', '0.35')
-    time.sleep(0.3)
-exp = ui.element('experimental-features:toggle')
-assert str(exp.get('AXValue')).lower() in ('0', 'false', 'off'), f'Expected experimental gate default OFF, got {exp}'
-assert not has_id(ui.state(), 'today-experiment:toggle'), 'Today toggle must be hidden when master is OFF'
-ui.tap_switch(exp)
-today_toggle = ui.element('today-experiment:toggle')
-assert str(today_toggle.get('AXValue')).lower() in ('0', 'false', 'off'), f'Expected Today gate default OFF, got {today_toggle}'
-ui.tap_switch(today_toggle)
-ui.wait(lambda _: str(ui.element('today-experiment:toggle').get('AXValue')).lower() in ('1', 'true', 'on'), 'Today toggle did not turn ON')
-ui.capture('settings-gate-on')
-ui.tap_switch(ui.element('experimental-features:toggle'))
-ui.wait(lambda items: not has_id(items, 'today-experiment:toggle'), 'Today toggle did not hide when master turned OFF')
-ui.tap_switch(ui.element('experimental-features:toggle'))
-ui.wait(lambda _: str(ui.element('today-experiment:toggle').get('AXValue')).lower() in ('1', 'true', 'on'), 'Today sub-toggle was not preserved when master toggled OFF and ON')
-ui.tap_switch(ui.element('today-experiment:toggle'))
-ui.tap_switch(ui.element('experimental-features:toggle'))
+    ui.axe('drag', '--start-x', '200', '--start-y', '640', '--end-x', '200', '--end-y', '240', '--duration', '0.35', '--post-delay', '.3')
+ui.element('developer-mode:toggle')
+settings_state = ui.state()
+assert not has_id(settings_state, 'experimental-features:toggle'), 'Experimental features toggle must be removed'
+assert not has_id(settings_state, 'today-experiment:toggle'), 'Today experiment toggle must be removed'
+ui.capture('settings-no-today-gate')
 
-print('PASS: 1:1 compact Today spacing (r=16+depth*18), linear chevrons, expanded non-overlapping hit targets, tight wrapped @Session highlights, toolbar Focus, Focus push, Calendar, E2EE lock, and Feature Gate all verified.')
+print('PASS: 1:1 compact Today spacing (r=16+depth*18), linear chevrons, expanded non-overlapping hit targets, tight wrapped @Session highlights, toolbar Focus, Focus push, Calendar, E2EE lock, and promoted Settings verified.')

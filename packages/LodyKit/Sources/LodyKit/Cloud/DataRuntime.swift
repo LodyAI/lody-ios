@@ -382,13 +382,11 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     case .sessionTrace(let value):
       recordSessionTrace(value)
     case .todayPageUpdated(let value):
-      guard LodyPreferences.todayFeatureEnabled,
-            let workspace, workspace == value.workspaceId,
+      guard let workspace, workspace == value.workspaceId,
             WorkspaceModePins.shared.mode(workspace) == .plaintext else { return }
       NotificationCenter.default.post(name: .lodyTodayPageUpdated, object: value)
     case .todayDatesChanged(let value):
-      guard LodyPreferences.todayFeatureEnabled,
-            let workspace, workspace == value.workspaceId,
+      guard let workspace, workspace == value.workspaceId,
             WorkspaceModePins.shared.mode(workspace) == .plaintext else { return }
       NotificationCenter.default.post(name: .lodyTodayDatesChanged, object: value)
     #if DEBUG

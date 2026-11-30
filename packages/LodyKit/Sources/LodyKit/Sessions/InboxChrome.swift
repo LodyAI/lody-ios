@@ -121,9 +121,9 @@ final class InboxChrome {
     filter.menu = pageMenu?() ?? compactMenu?() ?? viewMenu()
     if header.search !== search { header.search = search }
     // Destinations, Settings and create sit in the iPhone tab bar, or in `InboxPadBar` at regular width.
-    // The view menu is the primary trailing item; Today appears beside it only while its experiment gate is on.
+    // The view menu is the primary trailing item; Today appears beside it on the Home bar.
     var right = [filter]
-    if openToday != nil, detailTitle == nil, LodyPreferences.todayFeatureEnabled {
+    if showsTodayButton {
       let today = todayItem ?? UIBarButtonItem(
         image: UIImage(systemName: "note.text"),
         primaryAction: UIAction { [weak self] _ in self?.openToday?() }
@@ -198,11 +198,14 @@ final class InboxChrome {
     }
   }
 
+  private var showsTodayButton: Bool { openToday != nil && detailTitle == nil }
+
   func layout() {
     guard let host else { return }
     let insets = host.view.safeAreaInsets
     let width = host.view.bounds.width - insets.left - insets.right
-    let limit = max(44, width - 192)
+    let trailingReserve: CGFloat = showsTodayButton ? 236 : 192
+    let limit = max(44, width - trailingReserve)
     workspaceSlot.size = CGSize(width: min(naturalWidth, limit), height: 44)
   }
 

@@ -10,6 +10,8 @@ avatar_label = catalog.workspace_switch(workspace_name)
 def home_ready():
     ui.wait(lambda items: any(i.get('AXLabel') == avatar_label for i in items), 'Missing workspace avatar')
 home_ready()
+ui.element('home-today-button')
+assert not any(i.get('AXUniqueId') == 'OverflowBarButtonItem' for i in ui.state()), 'Home navigation bar overflowed'
 
 ui.axe('tap', '--id', 'home-tab-settings')
 ui.element('account')
@@ -37,6 +39,8 @@ ui.axe('tap', '--label', catalog.text('common.back'))
 ui.element('account')
 ui.axe('tap', '--id', 'home-tab-chats')
 home_ready()
+ui.element('home-today-button')
+assert not any(i.get('AXUniqueId') == 'OverflowBarButtonItem' for i in ui.state()), 'Home navigation bar overflowed'
 ui.capture('settings-closed')
 
 print('PASS: Home switches to Settings, enters Debug and Preferences, and returns to Chats.')

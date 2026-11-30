@@ -7,10 +7,7 @@ extension Notification.Name {
 }
 
 extension DataRuntime {
-  private func requireTodayEnabled() throws -> String {
-    guard LodyPreferences.todayFeatureEnabled else {
-      throw Self.failure("today_disabled", "Today experiment is disabled")
-    }
+  private func requireTodayPlaintextWorkspace() throws -> String {
     guard let workspace, WorkspaceModePins.shared.mode(workspace) == .plaintext else {
       throw WorkspaceContentError.blocked
     }
@@ -18,7 +15,7 @@ extension DataRuntime {
   }
 
   func todayListDates(userId: String) async throws -> RuntimeContract.TodayListDatesResult {
-    let workspace = try requireTodayEnabled()
+    let workspace = try requireTodayPlaintextWorkspace()
     return try await perform(RuntimeContract.Calls.TodayListDates.self, .init(workspaceId: workspace, userId: userId))
   }
 
@@ -27,7 +24,7 @@ extension DataRuntime {
     date: String,
     cachedSnapshotBase64: String? = nil
   ) async throws -> RuntimeContract.TodayPageSnapshotPayload {
-    let workspace = try requireTodayEnabled()
+    let workspace = try requireTodayPlaintextWorkspace()
     return try await perform(
       RuntimeContract.Calls.TodayOpenPage.self,
       .init(workspaceId: workspace, userId: userId, date: date, cachedSnapshotBase64: cachedSnapshotBase64)
@@ -48,7 +45,7 @@ extension DataRuntime {
     date: String,
     rootId: String
   ) async throws -> RuntimeContract.TodaySubtreePayload {
-    let workspace = try requireTodayEnabled()
+    let workspace = try requireTodayPlaintextWorkspace()
     return try await perform(
       RuntimeContract.Calls.TodayGetSubtree.self,
       .init(workspaceId: workspace, userId: userId, date: date, rootId: rootId)
@@ -60,7 +57,7 @@ extension DataRuntime {
     date: String,
     command: RuntimeContract.TodayCommand
   ) async throws -> RuntimeContract.TodayCommandResult {
-    let workspace = try requireTodayEnabled()
+    let workspace = try requireTodayPlaintextWorkspace()
     return try await perform(
       RuntimeContract.Calls.TodayCommand.self,
       .init(workspaceId: workspace, userId: userId, date: date, command: command)
@@ -73,7 +70,7 @@ extension DataRuntime {
     ids: [String],
     includeAncestors: Bool = false
   ) async throws -> RuntimeContract.TodayExtractResult {
-    let workspace = try requireTodayEnabled()
+    let workspace = try requireTodayPlaintextWorkspace()
     return try await perform(
       RuntimeContract.Calls.TodayExtract.self,
       .init(workspaceId: workspace, userId: userId, date: date, ids: ids, includeAncestors: includeAncestors)
@@ -86,7 +83,7 @@ extension DataRuntime {
     sessionId: String,
     cachedSnapshotBase64: String? = nil
   ) async throws -> RuntimeContract.TodayAppendSessionResult {
-    let workspace = try requireTodayEnabled()
+    let workspace = try requireTodayPlaintextWorkspace()
     return try await perform(
       RuntimeContract.Calls.TodayAppendSession.self,
       .init(

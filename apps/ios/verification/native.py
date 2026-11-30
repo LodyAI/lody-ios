@@ -163,8 +163,6 @@ for files in checks.values():
     if 'Auth/AuthAPI.swift' in files or 'Cloud/LocalStore.swift' in files:
         if 'Auth/WorkspaceModePins.swift' not in files:
             files.append('Auth/WorkspaceModePins.swift')
-    if ('Sessions/SessionRows.swift' in files or 'Cloud/LocalStore.swift' in files) and 'Preferences/LodyPreferences.swift' not in files:
-        files.append('Preferences/LodyPreferences.swift')
     if 'Cloud/BackendEnvironment.swift' not in files:
         files.append('Cloud/BackendEnvironment.swift')
 if 'markdown-repair' in checks:

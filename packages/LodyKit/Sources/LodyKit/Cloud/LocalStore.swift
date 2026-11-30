@@ -167,8 +167,7 @@ final class LocalStore: @unchecked Sendable {
     return ["account": account, "workspace": workspace, "catalog": try read("catalog:\(id):\(workspace)") ?? "null"]
   }
   func readTodaySnapshot(accountUserId: String, workspaceId: String, ownerUserId: String, date: String) throws -> Data? {
-    guard LodyPreferences.todayFeatureEnabled,
-          WorkspaceModePins.shared.mode(workspaceId) == .plaintext,
+    guard WorkspaceModePins.shared.mode(workspaceId) == .plaintext,
           !accountUserId.isEmpty, !workspaceId.isEmpty, !ownerUserId.isEmpty, !date.isEmpty else { return nil }
     try open()
     let statement = try prepare(
@@ -193,8 +192,7 @@ final class LocalStore: @unchecked Sendable {
     generation expected: Int?
   ) throws {
     guard expected.map({ $0 == generation }) ?? true else { return }
-    guard LodyPreferences.todayFeatureEnabled,
-          WorkspaceModePins.shared.mode(workspaceId) == .plaintext,
+    guard WorkspaceModePins.shared.mode(workspaceId) == .plaintext,
           !accountUserId.isEmpty, !workspaceId.isEmpty, !ownerUserId.isEmpty, !date.isEmpty,
           snapshot.count <= 8 * 1024 * 1024 else { return }
     try open()
@@ -219,8 +217,7 @@ final class LocalStore: @unchecked Sendable {
   }
 
   func listCachedTodayDates(accountUserId: String, workspaceId: String, ownerUserId: String) throws -> [String] {
-    guard LodyPreferences.todayFeatureEnabled,
-          WorkspaceModePins.shared.mode(workspaceId) == .plaintext,
+    guard WorkspaceModePins.shared.mode(workspaceId) == .plaintext,
           !accountUserId.isEmpty, !workspaceId.isEmpty, !ownerUserId.isEmpty else { return [] }
     try open()
     let statement = try prepare(

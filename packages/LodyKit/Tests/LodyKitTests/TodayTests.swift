@@ -5,57 +5,59 @@ import XCTest
 final class TodayTests: XCTestCase {
   override func setUp() {
     super.setUp()
-    LodyPreferences.saveExperimentalFeatures(false)
-    LodyPreferences.saveTodayExperiment(false)
+    UserDefaults.standard.removeObject(forKey: "experimentalFeaturesEnabled")
+    UserDefaults.standard.removeObject(forKey: "todayExperimentEnabled")
   }
 
   override func tearDown() {
-    LodyPreferences.saveExperimentalFeatures(false)
-    LodyPreferences.saveTodayExperiment(false)
+    UserDefaults.standard.removeObject(forKey: "experimentalFeaturesEnabled")
+    UserDefaults.standard.removeObject(forKey: "todayExperimentEnabled")
     super.tearDown()
   }
 
-  func testFeatureGateDefaultsOffAndMasterTogglePreservesSubPreference() {
-    XCTAssertFalse(LodyPreferences.experimentalFeaturesEnabled)
-    XCTAssertFalse(LodyPreferences.todayExperimentEnabled)
-    XCTAssertFalse(LodyPreferences.todayFeatureEnabled)
+  func testSettingsSectionsOmitExperimentalTodayToggleEvenWithLegacyDisabledPreferences() {
+    UserDefaults.standard.set(false, forKey: "experimentalFeaturesEnabled")
+    UserDefaults.standard.set(false, forKey: "todayExperimentEnabled")
 
-    LodyPreferences.saveExperimentalFeatures(true)
-    XCTAssertFalse(LodyPreferences.todayFeatureEnabled)
-
-    LodyPreferences.saveTodayExperiment(true)
-    XCTAssertTrue(LodyPreferences.todayFeatureEnabled)
-
-    // Turning off master switch disables Today without clearing the sub-switch preference.
-    LodyPreferences.saveExperimentalFeatures(false)
-    XCTAssertFalse(LodyPreferences.todayFeatureEnabled)
-    XCTAssertTrue(LodyPreferences.todayExperimentEnabled)
-
-    LodyPreferences.saveExperimentalFeatures(true)
-    XCTAssertTrue(LodyPreferences.todayFeatureEnabled)
+    let sections = SettingsSections.make(SettingsState(), developer: false)
+    XCTAssertFalse(sections.contains { $0.id == "experimental-features" })
+    XCTAssertFalse(sections.flatMap(\.rows).contains { $0.id == "today-experiment" })
+    XCTAssertEqual(sections.last?.id, "developer-mode")
   }
 
-  func testSettingsSectionsExposeExperimentalGroupOutsideDeveloperMode() {
-    let sectionsOff = SettingsSections.make(SettingsState(), developer: false)
-    let expOff = sectionsOff.first { $0.id == "experimental-features" }
-    XCTAssertNotNil(expOff)
-    XCTAssertEqual(expOff?.rows.map(\.id), ["experimental-features"])
+  func testHomeTopBarExposesTodayEntryByDefaultEvenWithLegacyDisabledPreferences() {
+    UserDefaults.standard.set(false, forKey: "experimentalFeaturesEnabled")
+    UserDefaults.standard.set(false, forKey: "todayExperimentEnabled")
 
-    LodyPreferences.saveExperimentalFeatures(true)
-    let sectionsOn = SettingsSections.make(SettingsState(), developer: false)
-    let expOn = sectionsOn.first { $0.id == "experimental-features" }
-    XCTAssertEqual(expOn?.rows.map(\.id), ["experimental-features", "today-experiment"])
+    let host = UIViewController()
+    let scrollView = UIScrollView()
+    let chrome = InboxChrome()
+    chrome.openToday = {}
+    chrome.attach(to: host, content: host, scrollView: scrollView)
+    let workspace = AuthWorkspace(id: "ws-1", name: "Acme", slug: "acme", image: nil)
+    let state = SessionListState()
+    chrome.update(InboxChrome.Model(
+      accountEmail: "u@lody.ai",
+      workspaces: [workspace],
+      selected: workspace,
+      devices: InboxDevices(catalog: state.catalog, presence: state.presence)
+    ))
+
+    let rightIds = (host.navigationItem.rightBarButtonItems ?? []).compactMap(\.accessibilityIdentifier)
+    XCTAssertTrue(rightIds.contains("home-today-button"))
+
+    // Detail column headers (such as Schedules in split view) keep Today out of their bar.
+    chrome.setDetailTitle("Schedules")
+    let detailRightIds = (host.navigationItem.rightBarButtonItems ?? []).compactMap(\.accessibilityIdentifier)
+    XCTAssertFalse(detailRightIds.contains("home-today-button"))
   }
 
-  func testSessionRowMenuGatingForAddToToday() {
-    let session = SessionItem(id: "s-1", title: "Test chat", archived: false)
-    let offRow = SessionRows.row(session)
-    XCTAssertFalse(offRow.menuActions.contains { $0.id == "addToToday" })
+  func testSessionRowMenuOffersAddToTodayByDefaultForActiveSessionsOnly() {
+    UserDefaults.standard.set(false, forKey: "experimentalFeaturesEnabled")
+    UserDefaults.standard.set(false, forKey: "todayExperimentEnabled")
 
-    LodyPreferences.saveExperimentalFeatures(true)
-    LodyPreferences.saveTodayExperiment(true)
-    let onRow = SessionRows.row(session)
-    XCTAssertTrue(onRow.menuActions.contains { $0.id == "addToToday" })
+    let activeRow = SessionRows.row(SessionItem(id: "s-1", title: "Test chat", archived: false))
+    XCTAssertTrue(activeRow.menuActions.contains { $0.id == "addToToday" })
 
     let archivedRow = SessionRows.row(SessionItem(id: "s-2", title: "Archived", archived: true))
     XCTAssertFalse(archivedRow.menuActions.contains { $0.id == "addToToday" })
@@ -108,7 +110,10 @@ final class TodayTests: XCTestCase {
     XCTAssertEqual(TodayRowCell.textWidth(forCellWidth: 390, depth: 0, hasTodo: true), 312)
   }
 
-  func testTodayLocalStoreRequiresFeatureGatePlaintextAndGenerationFence() throws {
+  func testTodayLocalStoreAllowsPlaintextWithLegacyDisabledPrefsAndEnforcesE2EEAndGenerationFence() throws {
+    UserDefaults.standard.set(false, forKey: "experimentalFeaturesEnabled")
+    UserDefaults.standard.set(false, forKey: "todayExperimentEnabled")
+
     let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -121,14 +126,7 @@ final class TodayTests: XCTestCase {
 
     let payload = Data([1, 2, 3, 4])
 
-    // Gate OFF: writes and reads are completely blocked.
-    try store.writeTodaySnapshot(payload, accountUserId: "u-1", workspaceId: wsPlain, ownerUserId: "u-1", date: "2026-11-29", generation: store.generation)
-    XCTAssertNil(try store.readTodaySnapshot(accountUserId: "u-1", workspaceId: wsPlain, ownerUserId: "u-1", date: "2026-11-29"))
-
-    // Gate ON: E2EE workspace still blocked; plaintext works.
-    LodyPreferences.saveExperimentalFeatures(true)
-    LodyPreferences.saveTodayExperiment(true)
-
+    // E2EE workspace remains blocked; plaintext works without any experimental switch.
     try store.writeTodaySnapshot(payload, accountUserId: "u-1", workspaceId: wsE2EE, ownerUserId: "u-1", date: "2026-11-29", generation: store.generation)
     XCTAssertNil(try store.readTodaySnapshot(accountUserId: "u-1", workspaceId: wsE2EE, ownerUserId: "u-1", date: "2026-11-29"))
 

@@ -4,7 +4,7 @@ import UIKit
 
 /// Main Today daily stream page (locked specs 1A, 2A, 3B, 4A, 5A, 6.1A, 6.2A, 7.1B, 7.2A).
 @MainActor
-final class TodayStreamController: UIViewController, UICollectionViewDelegateFlowLayout, TodayHostedController {
+final class TodayStreamController: UIViewController, UICollectionViewDelegateFlowLayout {
   private enum Item: Hashable {
     case dayHeader(String)
     case node(date: String, nodeId: String)
@@ -49,13 +49,11 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
   required init?(coder: NSCoder) { fatalError() }
 
   isolated deinit {
-    TodayCoordinator.shared.unregister(self)
     store.dispose()
   }
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    TodayCoordinator.shared.register(self)
     view.backgroundColor = TodayPalette.background
     view.accessibilityIdentifier = "today-stream-page"
 
@@ -83,36 +81,9 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     }
   }
 
-  private var pendingGateDismiss = false
-
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     updateNavigationItems()
-  }
-
-  override func viewDidAppear(_ animated: Bool) {
-    super.viewDidAppear(animated)
-    if pendingGateDismiss {
-      pendingGateDismiss = false
-      LodyShell.shared.close(from: self)
-    }
-  }
-
-  func teardownForGateDisable() {
-    activeEditor.resignFocus()
-    popoverPresenter.dismiss()
-    store.dispose()
-    let host: UIViewController = (parent as? LodyPageController) ?? self
-    guard let nav = host.navigationController, let idx = nav.viewControllers.firstIndex(of: host) else { return }
-    if idx > 0 {
-      var stack = nav.viewControllers
-      stack.removeSubrange(idx...)
-      nav.setViewControllers(stack, animated: false)
-    } else if nav.presentedViewController != nil {
-      pendingGateDismiss = true
-    } else if nav.presentingViewController != nil {
-      LodyShell.shared.close(from: self)
-    }
   }
 
   // MARK: - Setup

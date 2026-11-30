@@ -88,7 +88,6 @@ final class SessionActions {
     case "rename":
       promptRename(session, workspace: workspace, from: controller)
     case "addToToday":
-      guard LodyPreferences.todayFeatureEnabled else { return }
       TodayCoordinator.shared.appendSessionToToday(
         sessionId: session.id,
         workspaceId: workspace,
