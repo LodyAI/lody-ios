@@ -82,6 +82,8 @@ class SettingsController: UIViewController {
       LodyShell.shared.presentNative(
         WorkspaceEditorController(params: params), title: text("workspace.general"), detents: [0.5]
       )
+    } else if id == "workspace-members", let workspace {
+      LodyShell.shared.pushNative(WorkspaceMembersController(workspaceId: workspace.id), title: String(localized: "workspace.members.title", bundle: .lody), from: self)
     } else if id == "account", state.account != nil {
       LodyShell.shared.pushNative(AccountController(source: source), title: String(localized: "account.title", bundle: .lody), from: self)
     } else if id == "diagnostics" {

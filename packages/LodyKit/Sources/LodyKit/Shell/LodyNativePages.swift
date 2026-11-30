@@ -60,6 +60,7 @@ enum LodyNativePages {
     "settings": { _ in SettingsController() },
     "settings-baseline": { params in SettingsBaselineController(scenario: params["scenario"] as? String ?? "live") },
     "workspace-editor": { params in WorkspaceEditorController(params: params) },
+    "workspace-members-preview": { _ in WorkspaceMembersPreview.make() },
     "session": { params in SessionController(params: params) },
     "session-permission": { params in
       let sessionId = params["sessionId"] as! String

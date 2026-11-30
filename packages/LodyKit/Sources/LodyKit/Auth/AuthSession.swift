@@ -131,6 +131,24 @@ final class AuthSession {
     return image
   }
 
+  /// Member management with the signed-in credential (Settings › Members). Only `leaveWorkspace` changes the account.
+  func team<T: Sendable>(_ body: @Sendable (AuthAPI, String) async throws -> T) async throws -> T {
+    guard account != nil, let credential else { throw AuthFailure(message: String(localized: "workspace.edit.signedOut", bundle: .lody)) }
+    return try await body(api, credential)
+  }
+
+  /// Leaves on the server, then drops the workspace from the account; the catalog falls back to another workspace.
+  func leaveWorkspace(id: String) async throws {
+    guard let account, let credential else { throw AuthFailure(message: String(localized: "workspace.edit.signedOut", bundle: .lody)) }
+    let generation = LocalStore.shared.generation
+    try await api.leave(token: credential, workspaceId: id)
+    guard self.credential == credential, var current = self.account, current.user.id == account.user.id else { return }
+    current.workspaces.removeAll { $0.id == id }
+    self.account = current
+    publish()
+    await save(current, generation: generation)
+  }
+
   private func begin(_ work: @escaping @MainActor (Int) async -> Void) async {
     modeRefresh?.cancel(); modeRefresh = nil
     let previous = current

@@ -22,7 +22,7 @@ CHAT = ROOT / 'apps/ios/verification/kit/chat'
 BATCHES = {
     'pages': ['onboarding', 'home', 'home-grouping-crash', 'home-settings', 'home-workspace', 'schedules', 'home-states', 'navigation', 'licenses', 'create-parity', 'model-memory', 'project-picker', 'branch-picker', 'directory', 'project', 'activity', 'notifications', 'diagnostics', 'settings-baseline', 'preferences', 'queued-message-behavior'],
     'send': ['send', 'send-queue', 'send-guide', 'send-interrupt', 'send-rounds', 'send-scroll-guide', 'send-scroll-queue', 'send-scroll-normal', 'session-native', 'proposal-cards', 'session-simulator', 'permission-native', 'item-details', 'edit-message', 'message-quote', 'session-share', 'agent-error', 'native-diff', 'native-workspace-changes', 'native-file-content', 'dictation', 'run-config-late'],
-    'settings': ['agents-settings', 'agents-presets', 'agents-pi', 'agents-auth-methods', 'prompt-shortcuts', 'project-visibility', 'github-settings', 'ai-usage', 'agent-roles'],
+    'settings': ['agents-settings', 'agents-presets', 'agents-pi', 'agents-auth-methods', 'prompt-shortcuts', 'project-visibility', 'github-settings', 'ai-usage', 'agent-roles', 'workspace-members'],
 }
 SUITES = {
     'settings-workspace': BATCHES['settings'],
@@ -56,6 +56,7 @@ PREVIEW = {
     'native-file-content': 'file-content-preview',
     'ai-usage': 'ai-usage-preview',
     'github-settings': 'github-settings-preview',
+    'workspace-members': 'workspace-members-preview',
     'project-visibility': 'project-visibility-preview',
     'prompt-shortcuts': 'prompt-shortcuts-preview',
     'agents-settings': 'agent-providers-preview',
@@ -175,6 +176,7 @@ READY = {
     'native-file-content': 'file:report.md',
     'ai-usage': 'list-unavailable-action',
     'github-settings': 'list-unavailable-action',
+    'workspace-members': 'list-unavailable-action',
     'project-visibility': 'visibility:m1:same',
     'prompt-shortcuts': 'list-unavailable-action',
     'agents-settings': 'provider-machine-picker',
@@ -540,7 +542,7 @@ try:
                     script = Path(__file__).with_name('send-scroll.py')
                 if case in {'devices', 'devices-pad'}:
                     script = Path(__file__).with_name('devices.py')
-                if case in ('diagnostics', 'directory', 'project', 'activity', 'settings-baseline', 'workspace-general', 'machine-settings', 'settings-form-backgrounds', 'prompt-shortcuts', 'project-visibility', 'github-settings', 'ai-usage', 'agent-roles'):
+                if case in ('diagnostics', 'directory', 'project', 'activity', 'settings-baseline', 'workspace-general', 'machine-settings', 'settings-form-backgrounds', 'prompt-shortcuts', 'project-visibility', 'github-settings', 'ai-usage', 'agent-roles', 'workspace-members'):
                     script = Path(__file__).with_name(f'{case}.py')
                 if case in ('session-native', 'proposal-cards', 'session-simulator', 'permission-native', 'native-diff', 'native-workspace-changes', 'native-file-content'):
                     script = Path(__file__).with_name(f'{case}.py')
