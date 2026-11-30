@@ -39,6 +39,7 @@ checks = {
     'simulator-transport': ['LodyLocalization.swift', 'SimulatorStream/SimulatorDeviceView.swift', 'SimulatorStream/SimulatorRemote.swift', 'SimulatorStream/SimulatorRTCFrame.swift', 'SimulatorStream/SimulatorRTC.swift', 'SimulatorStream/SimulatorTransport.swift'],
     'chat-kit': [],
     'chat-snapshot-reentrancy': [],
+    'markdown-links': [],
     'home-create': [],
     'session-composer': [],
     'session-more-menu': [],
@@ -59,7 +60,7 @@ checks = {
     'notifications': ['Notifications/PushRegistration.swift', 'Notifications/PushPermissionLaunchRequest.swift', 'Notifications/PushClickBuffer.swift'],
     'diagnostics': ['Diagnostics/DiagnosticsStore.swift'],
     'photo-cache': ['List/PhotoDiskCache.swift'],
-    'file-link': ['Chat/ChatFileLink.swift', 'Sessions/SessionController+Files.swift', 'Shell/LodyPageController.swift', 'Shell/LodyPageStackHost.swift', 'Chrome/LodyTraitChanges.swift', 'LodyLocalization.swift'],
+    'file-link': ['Chat/ChatFileLink.swift', 'Chat/ChatWebLink.swift', 'Sessions/SessionController+Files.swift', 'Shell/LodyPageController.swift', 'Shell/LodyPageStackHost.swift', 'Chrome/LodyTraitChanges.swift', 'LodyLocalization.swift'],
     'strings': ['LodyLocalization.swift'],
     'auth': ['LodyLocalization.swift', 'Auth/AuthAPI.swift', 'Auth/NativeAuthHandoff.swift'],
     'auth-session': ['LodyLocalization.swift', 'Chrome/LodyTraitChanges.swift', 'Auth/AuthAPI.swift', 'Auth/AuthSession.swift', 'Auth/NativeLoginMethod.swift', 'Onboarding/OnboardingService.swift', 'Onboarding/LoginAppearance.swift', 'Onboarding/LoginDitherView.swift', 'Onboarding/OnboardingController.swift', 'Onboarding/PasswordResetController.swift'],
@@ -213,9 +214,10 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
         return lexical_dir
 
     for name, files in checks.items():
-        if name in ['chat-snapshot-reentrancy', 'home-create', 'session-composer', 'session-more-menu', 'permission-question', 'today']:
+        if name in ['chat-snapshot-reentrancy', 'markdown-links', 'home-create', 'session-composer', 'session-more-menu', 'permission-question', 'today']:
             suite = {
                 'chat-snapshot-reentrancy': 'ChatSnapshotReentrancyTests',
+                'markdown-links': 'MarkdownLinkTests',
                 'home-create': 'HomeCreateButtonTests',
                 'session-composer': 'SessionComposerModelTests',
                 'session-more-menu': 'SessionMoreMenuTests',

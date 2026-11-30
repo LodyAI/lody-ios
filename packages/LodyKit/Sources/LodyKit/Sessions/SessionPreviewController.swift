@@ -525,6 +525,21 @@ private final class SessionPreviewFixture {
       object["entries"] = entries
       session = SessionController.json(object)
     }
+    if bar == "markdown-links", let data = session?.data(using: .utf8),
+       var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       var entries = object["entries"] as? [[String: Any]] {
+      let markdown = [
+        "`https://example.com/docs`",
+        "`https://github.com/LodyAI/lody-ios/pull/42`",
+        "`http://localhost:3000/api` · `curl https://example.com`",
+        "See https://example.com/a\u{3002}then",
+        "Local http://localhost:3000/a\u{3002}then · [Admin](http://localhost:3000)",
+      ].joined(separator: "\n\n")
+      entries[0]["items"] = [["itemId": "text", "type": "text", "text": "Share the preview links and local dev server."]]
+      entries[1]["items"] = [["itemId": "reply", "type": "text", "text": markdown]]
+      object["entries"] = entries
+      session = SessionController.json(object)
+    }
     if bar == "video", let data = session?.data(using: .utf8),
        var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
        var entries = object["entries"] as? [[String: Any]] {

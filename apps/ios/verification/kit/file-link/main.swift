@@ -13,7 +13,76 @@ import UIKit
   for href in ["https://example.com/report.md", "javascript:alert(1)", "file://example.com/report.md", "//example.com/a.md", "#heading", "report.md?download", "a%00.md"] {
     assert(ChatFileLink(href) == nil, href)
   }
-  print("PASS: file links preserve paths and line anchors while rejecting external schemes and malformed targets")
+  assert(ChatFileLink.markdownCode("docs/report.md") == "docs/report.md")
+  assert(ChatFileLink.markdownCode("www.md") == "www.md")
+  assert(ChatFileLink.markdownCode("www.ts") == nil)
+  assert(ChatFileLink.markdownCode("www.example.com") == nil)
+  assert(ChatFileLink.markdownCode("https://example.com/report.md") == nil)
+
+  assert(ChatWebLink.inlineCodeURL("https://example.com/docs?q=1#top") == "https://example.com/docs?q=1#top")
+  assert(ChatWebLink.inlineCodeURL("  HTTPS://EXAMPLE.COM/Path  ") == "HTTPS://EXAMPLE.COM/Path")
+  assert(ChatWebLink.inlineCodeURL("https://zh.example.com/wiki/中文") == "https://zh.example.com/wiki/中文")
+  assert(ChatWebLink.inlineCodeURL("https://example.com:1/ok") == "https://example.com:1/ok")
+  assert(ChatWebLink.inlineCodeURL("https://example.com:65535/ok") == "https://example.com:65535/ok")
+  assert(ChatWebLink.inlineCodeURL("https://0x.org/docs") == "https://0x.org/docs")
+  for rejected in [
+    "curl https://example.com",
+    "www.example.com",
+    "www.ts",
+    "www.md",
+    "https://example.com/${id}",
+    "https://example.com/<token>",
+    "https://example.com/a\\b",
+    "https://example.com/a^b",
+    "https://example.com/a|b",
+    "https://example.com/\0a",
+    "https://example.com:0/bad",
+    "https://example.com:65536/bad",
+    "https://example.com:9223372036854775808/bad",
+    "https://example.com:99999999999999999999/bad",
+    "https://[2001:db8::1]:99999999999999999999/bad",
+    "javascript:alert(1)",
+    "file:///workspace/report.md",
+    "http://localhost:3000",
+    "http://sub.localhost:3000",
+    "http://localhost.:3000",
+    "http://127.0.0.1:8080/x",
+    "http://127.1.2.3/x",
+    "http://0x7f.0x.0x.0x1/x",
+    "http://0x/x",
+    "http://[::1]:3000/x",
+    "http://[0:0:0:0:0:0:0:1]:3000/x",
+    "http://[::ffff:127.0.0.1]:3000/x",
+    "http://[::ffff:7f00:1]:3000/x",
+    "http://0.0.0.0:8080/x",
+    "http://[::]:8080/x",
+  ] {
+    assert(ChatWebLink.inlineCodeURL(rejected) == nil, rejected)
+  }
+  assert(ChatWebLink.openableURL("https://zh.example.com/wiki/中文") != nil)
+  assert(ChatWebLink.openableURL("https://example.com:1/ok") != nil)
+  assert(ChatWebLink.openableURL("https://example.com:65535/ok") != nil)
+  assert(ChatWebLink.openableURL("http://localhost:3000") != nil)
+  for badOpenable in [
+    "javascript:alert(1)",
+    "https://example.com:0/bad",
+    "https://example.com:65536/bad",
+    "https://example.com:9223372036854775808/bad",
+    "https://example.com:99999999999999999999/bad",
+  ] {
+    assert(ChatWebLink.openableURL(badOpenable) == nil, badOpenable)
+  }
+  assert(ChatWebLink.isLoopbackURL("http://local%68ost:abc/x"))
+  assert(ChatWebLink.isLoopbackURL("http://%6cocalhost:abc/x"))
+  assert(ChatWebLink.isLoopbackURL("http://%31%32%37.0.0.1:abc/x"))
+  assert(ChatWebLink.isLoopbackURL("http://localhost\\foo"))
+  assert(ChatWebLink.isLoopbackHost("local%68ost"))
+  assert(!ChatWebLink.isLoopbackHost("[2001:db8::1%25en0]"))
+  let split = ChatWebLink.splitBareAutolink(destination: "https://example.com/path)。然后", label: "https://example.com/path)。然后")
+  assert(split == ChatWebLink.SplitAutolink(destination: "https://example.com/path", label: "https://example.com/path", trailing: ")。然后"))
+  assert(ChatWebLink.truncateAutolinkDestination("https://example.com/a%E3%80%82%E7%84%B6%E5%90%8E", tail: "。然后") == "https://example.com/a")
+  assert(ChatWebLink.truncateAutolinkDestination("https://example.com/other", tail: "。然后") == nil)
+  print("PASS: file links and web links preserve contracts while rejecting loopback, templates, and malformed targets")
 
 }
 

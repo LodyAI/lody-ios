@@ -923,7 +923,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
       onFilePress(["path": target.path, "line": target.line ?? 0])
     } else if let pr = ChatPullRequestLink(href), onPullRequestLink(pr) {
       return
-    } else if let url = URL(string: href), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+    } else if let url = ChatWebLink.openableURL(href) {
       UIApplication.shared.open(url)
     }
   }
