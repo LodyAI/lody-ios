@@ -25,7 +25,7 @@ const bundle = await build({
           contents: `
       export const sendTurn = args => args;
       export const checkTurnQuota = () => {}, controlTurn = () => {}, manageMessageQueue = () => ({ state: 'ok' }), cancelRoostInputs = () => {}, actOnPendingInput = () => {}, editSession = () => {},
-        sessionDoc = () => {}, sessionHistory = () => {}, readyHistory = () => [], releaseDeletedSessions = () => {}, respondPermission = () => {};
+        sessionDoc = () => {}, sessionHistory = () => {}, sessionHistoryMetadata = () => {}, readyHistory = () => [], releaseDeletedSessions = () => {}, respondPermission = () => {};
     `,
         }));
       },

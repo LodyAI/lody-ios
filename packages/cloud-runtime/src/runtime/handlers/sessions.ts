@@ -34,7 +34,7 @@ import {
   editSession,
   sessionDoc,
   readyHistory,
-  sessionHistory,
+  sessionHistoryMetadata,
   releaseDeletedSessions,
   respondPermission,
   sendTurn,
@@ -131,7 +131,7 @@ export function registerSessions(
         .get(meta.machineId)
         ?.get(['acpCapability', meta.agentConfigId]) as
         Record<string, any> | undefined);
-    const history = sessionHistory(args.sourceSessionId) as
+    const history = sessionHistoryMetadata(args.sourceSessionId) as
       Record<string, any>[] | undefined;
     if (
       !meta ||
