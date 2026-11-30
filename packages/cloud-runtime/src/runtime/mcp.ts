@@ -213,23 +213,30 @@ export async function sessionMcpSelection(
 ): Promise<string[]> {
   if (Array.isArray(persisted) && persisted.length === 0) return [];
   let rows: Iterable<{ key: unknown[]; value?: unknown }> = [];
-  try {
-    const { flock } = await openSettings(
-      `${workspaceId}:wf:workspace`,
-      grant,
-      signal,
-    );
-    rows = flock.scan();
-  } catch (error) {
-    if (error instanceof Error && error.message === 'not_found') return [];
-    if (error instanceof Error && error.message === 'workspace_changed')
-      throw error;
-    if (error instanceof Error && error.message === 'forbidden')
-      throw new Error('mcp_catalog_unavailable');
-    const synced = fallback?.();
-    if (!synced) throw new Error('mcp_catalog_unavailable');
-    if (synced.missing) return [];
-    rows = synced.flock.scan();
+  const live = fallback?.();
+  if (live?.synced) {
+    if (live.missing) return [];
+    rows = live.flock.scan();
+  } else {
+    try {
+      const { flock } = await openSettings(
+        `${workspaceId}:wf:workspace`,
+        grant,
+        signal,
+        { cached: true },
+      );
+      rows = flock.scan();
+    } catch (error) {
+      if (error instanceof Error && error.message === 'not_found') return [];
+      if (error instanceof Error && error.message === 'workspace_changed')
+        throw error;
+      if (error instanceof Error && error.message === 'forbidden')
+        throw new Error('mcp_catalog_unavailable');
+      const synced = fallback?.();
+      if (!synced) throw new Error('mcp_catalog_unavailable');
+      if (synced.missing) return [];
+      rows = synced.flock.scan();
+    }
   }
   const { servers, projectDefaults } = mcpCatalogFromRows(rows);
   let selected: unknown[];

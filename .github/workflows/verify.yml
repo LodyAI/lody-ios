@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  LODY_LORO_STREAMS_WS_ENABLED: '1'
+
 concurrency:
   group: verify-${{ github.ref }}
   cancel-in-progress: true

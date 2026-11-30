@@ -14,8 +14,16 @@ import {
   setSessionTraceSink,
   setSessionUsageReader,
   setSessionSendObserver,
+  setSessionWorkspaceRepo,
   refreshSessionUsage,
 } from './session';
+import { setSettingsWorkspaceRepo } from './settings';
+import {
+  isStreamNotFoundError,
+  isWorkspaceRepoAvailable,
+  openWorkspaceRepo,
+  type WorkspaceRepoSession,
+} from './workspace-repo.ts';
 import { machineRpc } from './machine-rpc';
 import { retrySessionRead } from './session-read';
 import { providerRows } from './provider-settings';
@@ -153,6 +161,121 @@ const state: RuntimeState = {
   pinSections: { sections: [], loaded: false },
 };
 const { machineReplicas, catalogs, unhealthy } = state;
+let workspaceRepo: WorkspaceRepoSession | undefined;
+let workspaceRepoPending:
+  { key: string; promise: Promise<WorkspaceRepoSession> } | undefined;
+
+function currentWorkspaceRepo(): WorkspaceRepoSession | undefined {
+  if (
+    workspaceRepo &&
+    workspaceRepo.workspaceId === state.workspace &&
+    workspaceRepo.accountId === state.userId &&
+    !workspaceRepo.destroyed()
+  ) {
+    return workspaceRepo;
+  }
+  return undefined;
+}
+
+setSettingsWorkspaceRepo(currentWorkspaceRepo);
+setSessionWorkspaceRepo(currentWorkspaceRepo);
+
+async function resetWorkspaceRepo() {
+  const existing = workspaceRepo;
+  workspaceRepo = undefined;
+  workspaceRepoPending = undefined;
+  if (existing) await existing.destroy();
+}
+
+function reconnectWorkspaceRepo() {
+  void currentWorkspaceRepo()?.reconnect();
+}
+
+function raceSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    void promise.catch(() => {});
+    return Promise.reject(new Error('cancelled'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      void promise.catch(() => {});
+      reject(new Error('cancelled'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+async function ensureWorkspaceRepo(
+  signal: AbortSignal,
+): Promise<WorkspaceRepoSession> {
+  const existing = currentWorkspaceRepo();
+  if (existing) return existing;
+  const accountId = state.userId;
+  const workspaceId = state.workspace;
+  const key = `${accountId}:${workspaceId}`;
+  if (!workspaceRepoPending || workspaceRepoPending.key !== key) {
+    const stale = workspaceRepo;
+    workspaceRepo = undefined;
+    const promise = (async () => {
+      if (stale) await stale.destroy();
+      const created = await openWorkspaceRepo({
+        accountId,
+        workspaceId,
+        getGrant,
+      });
+      if (state.workspace !== workspaceId || state.userId !== accountId) {
+        await created.destroy();
+        throw new Error('workspace_changed');
+      }
+      workspaceRepo = created;
+      return created;
+    })();
+    workspaceRepoPending = { key, promise };
+    void promise.finally(() => {
+      if (workspaceRepoPending?.promise === promise) {
+        workspaceRepoPending = undefined;
+      }
+    });
+  }
+  return raceSignal(workspaceRepoPending.promise, signal);
+}
+
+function retryAfterOf(error: unknown): number {
+  if (!error || typeof error !== 'object') return 0;
+  const record = error as { retryAfterMs?: unknown; cause?: unknown };
+  if (
+    typeof record.retryAfterMs === 'number' &&
+    Number.isFinite(record.retryAfterMs) &&
+    record.retryAfterMs > 0
+  ) {
+    return record.retryAfterMs;
+  }
+  return record.cause ? retryAfterOf(record.cause) : 0;
+}
+
+function streamErrorFrom(
+  result: { code: string; retryAfterMs?: number },
+  fallbackMessage?: string,
+): Error {
+  const error = new Error(fallbackMessage ?? result.code) as Error & {
+    retryAfterMs?: number;
+  };
+  if (typeof result.retryAfterMs === 'number' && result.retryAfterMs > 0) {
+    error.retryAfterMs = result.retryAfterMs;
+  }
+  return error;
+}
+
 let stopPresence: (() => void) | undefined;
 function startPresence() {
   stopPresence?.();
@@ -228,6 +351,7 @@ async function touchOnSend(sessionId: string) {
   await applyStatusViewWrites(writes, meta, undefined, (replica) =>
     discardReplica(replica, meta.flock),
   );
+  void currentWorkspaceRepo()?.persistMeta();
   if (state.metaReplica === meta) {
     catalogs.set('meta', projectRows(meta.flock.scan(), 'meta'));
     publish();
@@ -245,15 +369,17 @@ setSessionSendObserver((sessionId) => {
 async function markDispatch(sessionId: string, turnId: string, queued = false) {
   if (!state.metaReplica) throw new Error('metadata_not_ready');
   const { flock, client } = state.metaReplica;
-  const version = flock.version();
+  const staged = new Flock(`lody-ios-${crypto.randomUUID()}`);
+  staged.importFile(flock.exportFile());
+  const version = staged.version();
   // A sent message brings a Later or Settled conversation back (`touchOnSend`),
   // in the same append as the dispatch pointer.
   for (const write of touchWrites(sessionId))
-    if (write.type === 'session') setSessionPatch(flock, write);
+    if (write.type === 'session') setSessionPatch(staged, write);
   if (queued) {
     const key = ['m', `session-${sessionId}`, 'messageQueueUpdatedAt'];
-    const previous = flock.get(key);
-    flock.set(
+    const previous = staged.get(key);
+    staged.set(
       key,
       Math.max(
         Date.now(),
@@ -263,32 +389,28 @@ async function markDispatch(sessionId: string, turnId: string, queued = false) {
       ),
     );
   } else {
-    flock.set(['m', `session-${sessionId}`, 'latestUserMsgId'], turnId);
-    flock.set(
+    staged.set(['m', `session-${sessionId}`, 'latestUserMsgId'], turnId);
+    staged.set(
       ['m', `session-${sessionId}`, 'lastMissingHistoryUserMsgId'],
       undefined,
     );
   }
-  flock.commit();
-  try {
-    const result = await client.append({
-      part: {
-        contentType: 'application/octet-stream',
-        body: encodeFrame(
-          new TextEncoder().encode(JSON.stringify(flock.exportJson(version))),
-        ),
-      },
-    });
-    if (!result.ok) throw new Error(result.result.code);
-    if (state.metaReplica?.flock === flock) {
-      catalogs.set('meta', projectRows(flock.scan(), 'meta'));
-      publish();
-    }
-  } catch (error) {
-    // An unsent dispatch pointer left in the replica would read as delivered
-    // and stop the owner from retrying it.
-    discardReplica('meta', flock);
-    throw error;
+  staged.commit();
+  const update = staged.exportJson(version);
+  const result = await client.append({
+    part: {
+      contentType: 'application/octet-stream',
+      body: encodeFrame(new TextEncoder().encode(JSON.stringify(update))),
+    },
+  });
+  if (!result.ok) throw streamErrorFrom(result.result);
+  // Import as `import_json` only after server ACK: a failed append never
+  // dirties the live replica and StreamsCrdt never double-uploads.
+  flock.importJson(update);
+  void currentWorkspaceRepo()?.persistMeta();
+  if (state.metaReplica?.flock === flock) {
+    catalogs.set('meta', projectRows(flock.scan(), 'meta'));
+    publish();
   }
 }
 const watchers = new Map<string, AbortController>();
@@ -568,6 +690,259 @@ function watch(mode: string) {
     let roleSignature = '';
     let mcpSignature = '';
     let preparedBootstrap: Awaited<ReturnType<typeof readCatalogRefresh>>;
+    const streamNameFor = () => {
+      if (mode === 'meta') return `${state.workspace}:meta`;
+      if (workspaceStream) return `${state.workspace}:wf:workspace`;
+      return `${state.workspace}:mf:${mode}`;
+    };
+    const publishWorkspaceFlock = (flock: Flock, client: StreamsClient) => {
+      if (state.workspaceReplica?.flock !== flock)
+        state.workspaceReplica = { flock, client, synced: true };
+      else {
+        state.workspaceReplica.missing = false;
+        state.workspaceReplica.synced = true;
+      }
+      state.pinSections = {
+        sections: pinSectionRows(flock.scan({ prefix: ['pinSection'] })),
+        loaded: true,
+      };
+      const nextRoleSignature = JSON.stringify(
+        flock
+          .scan({ prefix: ['agentRole'] })
+          .filter((row) => row.key.length === 2 && row.key[0] === 'agentRole')
+          .map((row) => [String(row.key[1]), row.value] as const)
+          .sort(([a], [b]) => a.localeCompare(b)),
+      );
+      if (nextRoleSignature !== roleSignature) {
+        roleSignature = nextRoleSignature;
+        channel.emit('agentRolesChanged', {});
+      }
+      const nextMcpSignature = JSON.stringify([
+        flock
+          .scan({ prefix: ['mcpServer'] })
+          .filter((row) => row.key.length === 2 && row.key[0] === 'mcpServer')
+          .map((row) => [String(row.key[1]), row.value] as const)
+          .sort(([a], [b]) => a.localeCompare(b)),
+        flock
+          .scan({ prefix: ['projectMcpDefault'] })
+          .filter(
+            (row) => row.key.length === 2 && row.key[0] === 'projectMcpDefault',
+          )
+          .map((row) => [String(row.key[1]), row.value] as const)
+          .sort(([a], [b]) => a.localeCompare(b)),
+      ]);
+      if (nextMcpSignature !== mcpSignature) {
+        mcpSignature = nextMcpSignature;
+        channel.emit('mcpCatalogChanged', {});
+      }
+      publish();
+    };
+    const publishCatalogFlock = (flock: Flock, client: StreamsClient) => {
+      const rows = flock.scan();
+      catalogs.set(mode, projectRows(rows, mode));
+      if (mode === 'meta') {
+        const first = !state.metaReplica;
+        const replaced = state.metaReplica?.flock !== flock;
+        const wasUnhealthy = unhealthy.has(mode);
+        // Keep the replica's identity across polls: in-flight calls
+        // compare it to detect a reconnect, not a routine update.
+        if (replaced) state.metaReplica = { flock, client };
+        unhealthy.delete(mode);
+        endCatchUp();
+        if (first || replaced || wasUnhealthy || failures > 0)
+          resumeAcceptedInputs();
+      } else {
+        machineReplicas.set(mode, flock);
+        unhealthy.delete(mode);
+        endCatchUp();
+      }
+      if (mode !== 'meta') {
+        const nextSignature = JSON.stringify(
+          providerRows(flock, mode, false, rows),
+        );
+        if (nextSignature !== providerSignature) {
+          providerSignature = nextSignature;
+          channel.emit('agentProvidersChanged', { machineId: mode });
+        }
+      }
+      publish();
+    };
+
+    if (isWorkspaceRepoAvailable()) {
+      while (!signal.aborted) {
+        let subscription:
+          | Awaited<
+              ReturnType<WorkspaceRepoSession['joinMeta']>
+            >['subscription']
+          | undefined;
+        let unsubFlock: (() => void) | undefined;
+        let unsubStatus: (() => void) | undefined;
+        try {
+          const repoSession = await ensureWorkspaceRepo(signal);
+          if (signal.aborted) return;
+          const stream = streamNameFor();
+          const client = new StreamsClient({
+            url: `${repoSession.gatewayBaseUrl}/ds/lody/${encodeURIComponent(stream)}`,
+            auth: async () => (await getGrant()).token,
+            ...streamsWebSocketFor(
+              getGrant,
+              repoSession.gatewayBaseUrl,
+              stream,
+            ),
+            retry: { maxAttempts: 1 },
+            timeout: {
+              connectTimeoutMs: 15000,
+              uploadTimeoutMs: 15000,
+              pollTimeoutMs: 35000,
+            },
+          });
+          channel.emit('diagnostic', { stage: 'repo_join', stream: mode });
+          const joined =
+            mode === 'meta'
+              ? await raceSignal(repoSession.joinMeta(), signal)
+              : await raceSignal(repoSession.joinFlock(stream), signal);
+          const { flock } = joined;
+          subscription = joined.subscription;
+          if (signal.aborted) {
+            subscription.unsubscribe();
+            return;
+          }
+          let syncedOnce = false;
+          let wasDown = false;
+          const applyCurrent = () => {
+            if (signal.aborted) return;
+            if (workspaceStream) {
+              if (stream !== `${state.workspace}:wf:workspace`) return;
+              publishWorkspaceFlock(flock, client);
+            } else {
+              publishCatalogFlock(flock, client);
+            }
+          };
+          unsubStatus = subscription.onStatusChange((status) => {
+            if (signal.aborted) return;
+            if (status === 'joined') {
+              if (syncedOnce && wasDown) {
+                wasDown = false;
+                applyCurrent();
+                if (mode === 'meta') resumeAcceptedInputs();
+              }
+            } else if (
+              status === 'reconnecting' ||
+              status === 'disconnected' ||
+              status === 'error'
+            ) {
+              wasDown = true;
+              markUnhealthy();
+              endCatchUp();
+              channel.emit('creationOptionsChanged', {});
+              if (status === 'error') reportError('network_or_auth');
+            }
+          });
+          const waited = await subscription.waitFor({
+            phase: 'caught-up',
+            signal,
+          });
+          if (signal.aborted || waited.status === 'aborted') return;
+          if (waited.status !== 'complete') {
+            throw waited.error ?? new Error(`repo_sync_${waited.status}`);
+          }
+          channel.emit('diagnostic', { stage: 'repo_synced', stream: mode });
+          syncedOnce = true;
+          applyCurrent();
+          failures = 0;
+          unsubFlock = flock.subscribe(() => {
+            if (!signal.aborted && syncedOnce) applyCurrent();
+          });
+          await new Promise<void>((resolve) => {
+            if (signal.aborted) resolve();
+            else
+              signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+          return;
+        } catch (error) {
+          if (signal.aborted) return;
+          if (isStreamNotFoundError(error) && workspaceStream) {
+            const authorization = await getGrant().catch(() => undefined);
+            if (signal.aborted) return;
+            const stream = `${state.workspace}:wf:workspace`;
+            if (
+              authorization &&
+              (!state.workspaceReplica || state.workspaceReplica.missing)
+            ) {
+              const missingClient = new StreamsClient({
+                url: `${authorization.gatewayBaseUrl.replace(/\/$/, '')}/ds/lody/${encodeURIComponent(stream)}`,
+                auth: async () => (await getGrant()).token,
+                ...streamsWebSocketFor(
+                  getGrant,
+                  authorization.gatewayBaseUrl,
+                  stream,
+                ),
+                retry: { maxAttempts: 1 },
+                timeout: {
+                  connectTimeoutMs: 15000,
+                  uploadTimeoutMs: 15000,
+                  pollTimeoutMs: 35000,
+                },
+              });
+              state.workspaceReplica = {
+                flock: new Flock(`lody-ios-${crypto.randomUUID()}`),
+                client: missingClient,
+                missing: true,
+                synced: false,
+              };
+              state.pinSections = { sections: [], loaded: true };
+            }
+            if (roleSignature !== '[]') {
+              roleSignature = '[]';
+              channel.emit('agentRolesChanged', {});
+            }
+            if (mcpSignature !== '[]') {
+              mcpSignature = '[]';
+              channel.emit('mcpCatalogChanged', {});
+            }
+            publish();
+            try {
+              await delay(30000, signal);
+            } catch {
+              return;
+            }
+            continue;
+          }
+          if (isStreamNotFoundError(error) && mode !== 'meta') {
+            unhealthy.delete(mode);
+            endCatchUp();
+            catalogs.set(mode, { projects: [], sessions: [], machineIds: [] });
+            publish();
+            try {
+              await delay(30000, signal);
+            } catch {
+              return;
+            }
+            continue;
+          }
+          markUnhealthy();
+          endCatchUp();
+          channel.emit('creationOptionsChanged', {});
+          reportError('network_or_auth');
+          const retryDelay = Math.max(
+            Math.min(30000, 2000 * 2 ** Math.min(failures++, 4)),
+            retryAfterOf(error),
+          );
+          try {
+            await delay(retryDelay, signal);
+          } catch {
+            return;
+          }
+        } finally {
+          unsubFlock?.();
+          unsubStatus?.();
+          subscription?.unsubscribe();
+          endCatchUp();
+        }
+      }
+      return;
+    }
+
     while (!signal.aborted) {
       let caughtUp = false;
       let releaseBootstrap = () => {};
@@ -575,12 +950,7 @@ function watch(mode: string) {
       try {
         const authorization = await getGrant();
         if (signal.aborted) return;
-        const stream =
-          mode === 'meta'
-            ? `${state.workspace}:meta`
-            : workspaceStream
-              ? `${state.workspace}:wf:workspace`
-              : `${state.workspace}:mf:${mode}`;
+        const stream = streamNameFor();
         const client = new StreamsClient({
           url: `${authorization.gatewayBaseUrl.replace(/\/$/, '')}/ds/lody/${encodeURIComponent(stream)}`,
           auth: async () => (await getGrant()).token,
@@ -657,7 +1027,7 @@ function watch(mode: string) {
             await delay(30000, signal);
             continue;
           }
-          throw new Error(initial.result.code);
+          throw streamErrorFrom(initial.result);
         }
         const flock = new Flock(`lody-ios-${crypto.randomUUID()}`);
         const data = initial.result;
@@ -694,88 +1064,17 @@ function watch(mode: string) {
             if (stream !== `${state.workspace}:wf:workspace`)
               throw new Error('workspace_changed');
             caughtUp = true;
-            if (state.workspaceReplica?.flock !== flock)
-              state.workspaceReplica = { flock, client, synced: true };
-            else {
-              state.workspaceReplica.missing = false;
-              state.workspaceReplica.synced = true;
-            }
             await checkpoint();
-            state.pinSections = {
-              sections: pinSectionRows(flock.scan({ prefix: ['pinSection'] })),
-              loaded: true,
-            };
-            const nextRoleSignature = JSON.stringify(
-              flock
-                .scan({ prefix: ['agentRole'] })
-                .filter(
-                  (row) => row.key.length === 2 && row.key[0] === 'agentRole',
-                )
-                .map((row) => [String(row.key[1]), row.value] as const)
-                .sort(([a], [b]) => a.localeCompare(b)),
-            );
-            if (nextRoleSignature !== roleSignature) {
-              roleSignature = nextRoleSignature;
-              channel.emit('agentRolesChanged', {});
-            }
-            const nextMcpSignature = JSON.stringify([
-              flock
-                .scan({ prefix: ['mcpServer'] })
-                .filter(
-                  (row) => row.key.length === 2 && row.key[0] === 'mcpServer',
-                )
-                .map((row) => [String(row.key[1]), row.value] as const)
-                .sort(([a], [b]) => a.localeCompare(b)),
-              flock
-                .scan({ prefix: ['projectMcpDefault'] })
-                .filter(
-                  (row) =>
-                    row.key.length === 2 && row.key[0] === 'projectMcpDefault',
-                )
-                .map((row) => [String(row.key[1]), row.value] as const)
-                .sort(([a], [b]) => a.localeCompare(b)),
-            ]);
-            if (nextMcpSignature !== mcpSignature) {
-              mcpSignature = nextMcpSignature;
-              channel.emit('mcpCatalogChanged', {});
-            }
-            publish();
+            publishWorkspaceFlock(flock, client);
             checkedWindow = false;
             failures = 0;
             pages = 0;
             size = 0;
           } else if (upToDate) {
             await checkpoint();
-            const rows = flock.scan();
-            catalogs.set(mode, projectRows(rows, mode));
             caughtUp = true;
-            if (mode === 'meta') {
-              const first = !state.metaReplica;
-              const replaced = state.metaReplica?.flock !== flock;
-              const wasUnhealthy = unhealthy.has(mode);
-              // Keep the replica's identity across polls: in-flight calls
-              // compare it to detect a reconnect, not a routine update.
-              if (replaced) state.metaReplica = { flock, client };
-              unhealthy.delete(mode);
-              endCatchUp();
-              if (first || replaced || wasUnhealthy || failures > 0)
-                resumeAcceptedInputs();
-            } else {
-              machineReplicas.set(mode, flock);
-              unhealthy.delete(mode);
-              endCatchUp();
-            }
-            if (mode !== 'meta') {
-              const nextSignature = JSON.stringify(
-                providerRows(flock, mode, false, rows),
-              );
-              if (nextSignature !== providerSignature) {
-                providerSignature = nextSignature;
-                channel.emit('agentProvidersChanged', { machineId: mode });
-              }
-            }
+            publishCatalogFlock(flock, client);
             releaseBootstrap();
-            publish();
             checkedWindow = false;
             failures = 0;
             pages = 0;
@@ -818,7 +1117,10 @@ function watch(mode: string) {
                   aborted ||
                   (error.code === 'unknown' && (error.status ?? 0) >= 500)
                 )
-                  throw new Error(suspended ? 'runtime_suspended' : error.code);
+                  throw streamErrorFrom(
+                    error,
+                    suspended ? 'runtime_suspended' : error.code,
+                  );
               }
               return result;
             },
@@ -829,12 +1131,14 @@ function watch(mode: string) {
               channel.emit('creationOptionsChanged', {});
               reportError('network_or_auth');
               if (!(
-                error instanceof Error && error.message === 'runtime_suspended'
+                error instanceof Error &&
+                (error.message === 'runtime_suspended' ||
+                  error.message === 'rate_limited')
               ))
                 grant = undefined;
             },
           );
-          if (!response.ok) throw new Error(response.result.code);
+          if (!response.ok) throw streamErrorFrom(response.result);
           const next = response.result;
           if (signal.aborted) return;
           if (
@@ -875,13 +1179,14 @@ function watch(mode: string) {
       } catch (error) {
         releaseBootstrap();
         if (signal.aborted) return;
+        const reason = error instanceof Error ? error.message : 'sync_failed';
         if (mode === 'meta') state.metaReplica = undefined;
-        else if (workspaceStream) state.workspaceReplica = undefined;
-        else machineReplicas.delete(mode);
+        else if (workspaceStream && reason !== 'rate_limited')
+          state.workspaceReplica = undefined;
+        else if (!workspaceStream) machineReplicas.delete(mode);
         markUnhealthy();
         endCatchUp();
         channel.emit('creationOptionsChanged', {});
-        const reason = error instanceof Error ? error.message : 'sync_failed';
         if (
           reason === 'catalog_rebootstrap' ||
           (reason === 'catalog_limit' && caughtUp)
@@ -899,13 +1204,14 @@ function watch(mode: string) {
             (known) => known === reason,
           ) ?? 'network_or_auth',
         );
-        grant = undefined;
+        if (reason !== 'rate_limited') grant = undefined;
         if (reason === 'catalog_limit') return;
         try {
-          await delay(
+          const retryDelay = Math.max(
             Math.min(30000, 2000 * 2 ** Math.min(failures++, 4)),
-            signal,
+            retryAfterOf(error),
           );
+          await delay(retryDelay, signal);
         } catch {
           return;
         }
@@ -929,6 +1235,8 @@ const ctx: RuntimeContext = {
   statusSources,
   discardReplica,
   observeMeta,
+  resetWorkspaceRepo,
+  reconnectWorkspaceRepo,
   refreshWorkspace() {
     watchers.get(WORKSPACE_STREAM)?.abort();
     watchers.delete(WORKSPACE_STREAM);

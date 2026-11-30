@@ -25,6 +25,7 @@ env:
   IOS_DIR: apps/ios
   APPLE_TEAM_ID: YTRMX32C99
   LODY_BUNDLE_ID: ai.lody.mobile
+  LODY_LORO_STREAMS_WS_ENABLED: '1'
   ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
   ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
   ASC_BYPASS_KEYCHAIN: '1'

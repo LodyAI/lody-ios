@@ -15,6 +15,7 @@ import {
 } from '../session';
 import { scopedWorkspaceGrant, type RuntimeContext } from './context.ts';
 import {
+  resumeTailReaders,
   setWorkspaceSocketGrant,
   streamsWebSocketEnabled,
 } from '../live-read.ts';
@@ -143,6 +144,7 @@ export function registerLifecycle(ctx: RuntimeContext) {
       if (scopeChanged) {
         stopSessions();
         ctx.closeTodayPages?.();
+        await ctx.resetWorkspaceRepo?.();
         state.workspaceReplica = undefined;
         state.pinSections = { sections: [], loaded: false };
       }
@@ -196,6 +198,8 @@ export function registerLifecycle(ctx: RuntimeContext) {
       refreshClock();
       ctx.publish();
       ctx.startPresence();
+      ctx.reconnectWorkspaceRepo?.();
+      resumeTailReaders();
       resumeSessions();
       traceSessionResume();
       resumeAcceptedInputs();

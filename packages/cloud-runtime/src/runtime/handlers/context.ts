@@ -66,6 +66,10 @@ export type RuntimeContext = {
   observeMeta: (wake: () => void) => () => void;
   /** Restarts the live workspace settings read, keeping the current replica. */
   refreshWorkspace: () => void;
+  /** Reinitializes the workspace LoroRepo when account or workspace changes. */
+  resetWorkspaceRepo?: () => Promise<void>;
+  /** Reconnects LoroRepo rooms after foreground resume. */
+  reconnectWorkspaceRepo?: () => void;
   watch: (mode: string) => void;
   startPresence: () => void;
   stopPresence: () => void;

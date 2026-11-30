@@ -129,6 +129,7 @@ export function watchMachinePresence(
   let generation = 0;
   let close = () => {};
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let retryAttempt = 0;
   let last = '';
   const emit = (value: MachinePresence) => {
     const next = JSON.stringify(value);
@@ -199,6 +200,7 @@ export function watchMachinePresence(
           if (joined && status !== 'joined') disconnectedAt = Date.now();
           joined = status === 'joined';
           if (joined) {
+            retryAttempt = 0;
             onSessionReader?.(readSessionStatus);
             emitSnapshot();
           } else {
@@ -218,10 +220,11 @@ export function watchMachinePresence(
     close();
     close = () => {};
     unknown();
+    const delayMs = Math.min(30_000, 3_000 * 2 ** Math.min(retryAttempt++, 4));
     retry = setTimeout(() => {
       retry = undefined;
       void start();
-    }, 3_000);
+    }, delayMs);
   }
   void start();
   return () => {

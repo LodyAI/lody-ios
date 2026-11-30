@@ -284,6 +284,10 @@ export function registerSessions(
                 workspace,
                 getGrant,
                 AbortSignal.timeout(30000),
+                () =>
+                  state.workspace === workspace
+                    ? state.workspaceReplica
+                    : undefined,
               )
             ).find((project) => project.id === args.projectGroupId)
           : undefined;
@@ -611,6 +615,10 @@ export function registerSessions(
         return { text: expanded, spans: referenceSpans(expanded, items) };
       },
       saveSignal,
+      () =>
+        state.workspace === sourceWorkspace
+          ? state.workspaceReplica
+          : undefined,
     );
   });
   channel.handle('checkTurnQuota', checkTurnQuota);
@@ -717,6 +725,10 @@ export function registerSessions(
         return ids;
       },
       sendSignal,
+      () =>
+        state.workspace === sourceWorkspace
+          ? state.workspaceReplica
+          : undefined,
     );
   });
 }

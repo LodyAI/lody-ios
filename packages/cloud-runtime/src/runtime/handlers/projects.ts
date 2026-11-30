@@ -128,6 +128,8 @@ export function registerProjects(ctx: RuntimeContext) {
       workspace,
       getGrant,
       AbortSignal.timeout(30000),
+      () =>
+        state.workspace === workspace ? state.workspaceReplica : undefined,
     );
     if (state.workspace !== workspace) throw new Error('workspace_changed');
     const names = (machineId: string, localProjectId: string) => {

@@ -1,0 +1,863 @@
+import type { Flock } from '@loro-dev/flock-wasm/base64';
+import type { LoroDoc } from 'loro-crdt/base64';
+import {
+  IndexedDbRemoteCursorStore,
+  InMemoryRemoteCursorStore,
+  type IncompleteRecoveryStore,
+  type IndexedDbRemoteCursorStoreOptions,
+  type JsonObject,
+  type RemoteCursor,
+  type RemoteCursorStore,
+  type SnapshotCodec,
+  type StreamsAuthProvider,
+  type StreamsCrdtShardUrlsOptions,
+} from '@loro-dev/streams-crdt';
+import { decompress } from 'fzstd';
+import {
+  LoroRepo,
+  type RepoRoomSubscription,
+  type TransportSyncResult,
+} from 'loro-repo';
+import { IndexedDBStorageAdaptor } from 'loro-repo/storage/indexeddb';
+import {
+  StreamsTransportAdapter,
+  createRepoStreamsPersistence,
+  type StreamsReplicaPersistence,
+} from 'loro-repo/transport/streams';
+import { z } from 'zod';
+import type { Grant } from '../contract/methods.ts';
+import { streamsWebSocketEnabled } from './live-read.ts';
+
+declare const LODY_MOBILE_STORAGE_SUFFIX: string;
+
+const LORO_STREAMS_BUCKET_ID = 'lody';
+const DEFAULT_REMOTE_CURSOR_STORE_TIMEOUT_MS = 2_000;
+const MIN_CATCHUP_BYTES = 1024 * 1024;
+const SNAPSHOT_COST_FACTOR = 2n;
+const PROBE_TIMEOUT_MS = 1_500;
+const LORO_STREAMS_CONTROL_SHARD_IDS = ['a', 'b', 'c'] as const;
+const LORO_STREAMS_OTHER_SHARD_IDS = ['a', 'b'] as const;
+const LORO_STREAMS_WRITE_SHARD_IDS = ['a', 'b', 'c', 'd'] as const;
+const LORO_STREAMS_LARGE_POST_SHARD_MIN_BYTES = 64 * 1024;
+const SHARD_HOST_SUFFIX_PATTERN =
+  /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
+const ZSTD_MAGIC = [0x28, 0xb5, 0x2f, 0xfd] as const;
+
+export type GrantSource = (() => Promise<Grant>) & {
+  invalidate?: (failedToken?: string) => void;
+};
+
+/** Whether the runtime host provides IndexedDB for LoroRepo persistence. */
+export function isWorkspaceRepoAvailable(): boolean {
+  return typeof indexedDB !== 'undefined';
+}
+
+function storageSuffix(): string {
+  return typeof LODY_MOBILE_STORAGE_SUFFIX === 'undefined'
+    ? ''
+    : LODY_MOBILE_STORAGE_SUFFIX;
+}
+
+/** Deterministic per-account, per-workspace, per-backend IndexedDB database names. */
+export function workspaceRepoDbNames(
+  accountId: string,
+  workspaceId: string,
+  suffix = storageSuffix(),
+) {
+  const scope = `${suffix}:${accountId}:${workspaceId}`;
+  const repoDbName = `lody-mobile-repo:${scope}`;
+  return {
+    repoDbName,
+    remoteCursorDbName: `lody-mobile-cursors:${scope}`,
+    incompleteRecoveryDbName: `${repoDbName}-incomplete-recovery`,
+  };
+}
+
+/** Validates a runtime-injected shard host suffix delivered in the Streams grant. */
+export function normalizeShardHostSuffix(
+  value?: string | null,
+): string | undefined {
+  const trimmed = value?.trim().toLowerCase();
+  if (!trimmed) return undefined;
+  return SHARD_HOST_SUFFIX_PATTERN.test(trimmed) ? trimmed : undefined;
+}
+
+/** Builds per-traffic-class shard origin pools from the runtime-injected suffix. */
+export function getLoroStreamsShardUrls(
+  baseUrl: string,
+  shardHostSuffix?: string | null,
+): StreamsCrdtShardUrlsOptions | undefined {
+  try {
+    new URL(baseUrl);
+  } catch {
+    return undefined;
+  }
+  const suffix = normalizeShardHostSuffix(shardHostSuffix);
+  if (!suffix) return undefined;
+  const origin = (traffic: string, id: string) =>
+    `https://${traffic}-${id}.${suffix}`;
+  return {
+    bootstrap: LORO_STREAMS_CONTROL_SHARD_IDS.map((id) =>
+      origin('control', id),
+    ),
+    catchup: LORO_STREAMS_CONTROL_SHARD_IDS.map((id) => origin('control', id)),
+    largePost: LORO_STREAMS_WRITE_SHARD_IDS.map((id) => origin('write', id)),
+    other: LORO_STREAMS_OTHER_SHARD_IDS.map((id) => origin('api', id)),
+    largePostMinBytes: LORO_STREAMS_LARGE_POST_SHARD_MIN_BYTES,
+  };
+}
+
+/** Pure-JS Zstd decompression codec for inline WKWebView DataRuntime HTML (no external wasm/worker). */
+export const mobileSnapshotCodec: SnapshotCodec = {
+  compress: async (snapshot) => snapshot,
+  decompress: async (snapshot) => {
+    if (
+      snapshot.byteLength >= 4 &&
+      snapshot[0] === ZSTD_MAGIC[0] &&
+      snapshot[1] === ZSTD_MAGIC[1] &&
+      snapshot[2] === ZSTD_MAGIC[2] &&
+      snapshot[3] === ZSTD_MAGIC[3]
+    ) {
+      return decompress(snapshot);
+    }
+    return snapshot;
+  },
+};
+
+export function createWorkspaceRepoStorage(
+  dbName: string,
+): IndexedDBStorageAdaptor {
+  return new IndexedDBStorageAdaptor({ dbName });
+}
+
+class RemoteCursorStoreTimeoutError extends Error {
+  constructor(operation: string, dbName: string, timeoutMs: number) {
+    super(
+      `Timed out while accessing Loro Streams remote cursor cache (${operation}, ${dbName}, ${timeoutMs}ms)`,
+    );
+    this.name = 'RemoteCursorStoreTimeoutError';
+  }
+}
+
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  createTimeoutError: () => Error,
+): Promise<T> {
+  if (timeoutMs <= 0) return await promise;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(createTimeoutError()), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+export type ResilientRemoteCursorStoreOptions<
+  TVersion extends JsonObject = JsonObject,
+> = {
+  dbName: string;
+  timeoutMs?: number;
+  indexedDb?: IDBFactory;
+  locks?: Pick<LockManager, 'request'>;
+  createPrimaryStore?: (
+    options: IndexedDbRemoteCursorStoreOptions,
+  ) => RemoteCursorStore<TVersion>;
+  createFallbackStore?: () => RemoteCursorStore<TVersion>;
+};
+
+/**
+ * Resilient IndexedDB-backed RemoteCursorStore modeled on LodyAI/Lody:
+ * bounds every IDB call with a timeout and fails open to an in-memory store
+ * so a wedged IndexedDB never blocks sync.
+ */
+export class ResilientRemoteCursorStore<
+  TVersion extends JsonObject = JsonObject,
+> implements RemoteCursorStore<TVersion> {
+  private readonly primary: RemoteCursorStore<TVersion>;
+  private readonly fallback: RemoteCursorStore<TVersion>;
+  private readonly dbName: string;
+  private readonly timeoutMs: number;
+  private readonly locks: Pick<LockManager, 'request'> | undefined;
+  private degraded = false;
+
+  constructor(options: ResilientRemoteCursorStoreOptions<TVersion>) {
+    this.dbName = options.dbName;
+    this.timeoutMs =
+      options.timeoutMs ?? DEFAULT_REMOTE_CURSOR_STORE_TIMEOUT_MS;
+    this.locks = options.locks ?? globalThis.navigator?.locks;
+    this.primary =
+      options.createPrimaryStore?.({
+        dbName: options.dbName,
+        indexedDb: options.indexedDb,
+      }) ??
+      new IndexedDbRemoteCursorStore<TVersion>({
+        dbName: options.dbName,
+        indexedDb: options.indexedDb,
+      });
+    this.fallback =
+      options.createFallbackStore?.() ??
+      new InMemoryRemoteCursorStore<TVersion>();
+  }
+
+  private async withWriter<T>(
+    streamUrl: string,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    if (!this.locks) return operation();
+    const budget =
+      this.timeoutMs > 0
+        ? this.timeoutMs
+        : DEFAULT_REMOTE_CURSOR_STORE_TIMEOUT_MS;
+    return await this.locks.request(
+      JSON.stringify([
+        'lody-mobile:remote-cursor-write',
+        this.dbName,
+        streamUrl,
+      ]),
+      { signal: AbortSignal.timeout(budget) },
+      operation,
+    );
+  }
+
+  async load(streamUrl: string): Promise<RemoteCursor<TVersion> | null> {
+    if (this.degraded) return await this.fallback.load(streamUrl);
+    return await this.runPrimary(
+      'load',
+      () => this.primary.load(streamUrl),
+      () => this.fallback.load(streamUrl),
+    );
+  }
+
+  save(cursor: RemoteCursor<TVersion>): Promise<void> {
+    return this.withWriter(cursor.streamUrl, async () => {
+      if (this.degraded) {
+        await this.fallback.save(cursor);
+        return;
+      }
+      await this.runPrimary(
+        'save',
+        () => this.primary.save(cursor),
+        () => this.fallback.save(cursor),
+      );
+    });
+  }
+
+  delete(streamUrl: string): Promise<void> {
+    return this.withWriter(streamUrl, async () => {
+      if (this.degraded) {
+        await this.fallback.delete?.(streamUrl);
+        return;
+      }
+      await this.runPrimary(
+        'delete',
+        async () => {
+          await this.primary.delete?.(streamUrl);
+        },
+        async () => {
+          await this.fallback.delete?.(streamUrl);
+        },
+      );
+    });
+  }
+
+  private async runPrimary<T>(
+    operation: 'load' | 'save' | 'delete',
+    primaryOp: () => Promise<T>,
+    fallbackOp: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await withTimeout(
+        Promise.resolve().then(primaryOp),
+        this.timeoutMs,
+        () =>
+          new RemoteCursorStoreTimeoutError(
+            operation,
+            this.dbName,
+            this.timeoutMs,
+          ),
+      );
+    } catch {
+      this.degraded = true;
+      return await fallbackOp();
+    }
+  }
+}
+
+export function createResilientRemoteCursorStore<
+  TVersion extends JsonObject = JsonObject,
+>(
+  options: ResilientRemoteCursorStoreOptions<TVersion>,
+): ResilientRemoteCursorStore<TVersion> {
+  return new ResilientRemoteCursorStore<TVersion>(options);
+}
+
+const incompleteRecoveryRecord = z.object({
+  streamUrl: z.string().url(),
+  observedTailOffset: z.string().min(1),
+  observedSnapshotOffset: z.string().nullable(),
+  attempts: z.number().int().nonnegative(),
+  updatedAtMs: z.number().finite(),
+});
+
+/** Separate rebuildable metadata DB for incomplete-recovery budgets (never upgrades the Repo DB). */
+export function createWorkspaceIncompleteRecoveryStore(
+  repoDbName: string,
+): IncompleteRecoveryStore {
+  const dbName = `${repoDbName}-incomplete-recovery`;
+  let dbPromise: Promise<IDBDatabase> | null = null;
+
+  const openDb = (): Promise<IDBDatabase> => {
+    if (dbPromise) return dbPromise;
+    let expired = false;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const opening = new Promise<IDBDatabase>((resolve, reject) => {
+      const fail = (error: unknown) => {
+        expired = true;
+        if (timeout !== undefined) clearTimeout(timeout);
+        if (dbPromise === opening) dbPromise = null;
+        reject(error);
+      };
+      timeout = setTimeout(() => {
+        fail(new Error('Recovery metadata database timed out'));
+      }, DEFAULT_REMOTE_CURSOR_STORE_TIMEOUT_MS);
+      const request = indexedDB.open(dbName, 1);
+      request.onupgradeneeded = () => {
+        if (!request.result.objectStoreNames.contains('records')) {
+          request.result.createObjectStore('records');
+        }
+      };
+      request.onerror = () => fail(request.error);
+      request.onblocked = () =>
+        fail(new Error('Recovery metadata database blocked'));
+      request.onsuccess = () => {
+        if (timeout !== undefined) clearTimeout(timeout);
+        const db = request.result;
+        if (expired) {
+          db.close();
+          return;
+        }
+        const clear = () => {
+          if (dbPromise === opening) dbPromise = null;
+        };
+        db.onversionchange = () => {
+          clear();
+          db.close();
+        };
+        db.onclose = clear;
+        resolve(db);
+      };
+    });
+    dbPromise = opening;
+    return opening;
+  };
+
+  async function run<T>(
+    mode: IDBTransactionMode,
+    action: (store: IDBObjectStore) => IDBRequest<T>,
+  ): Promise<T> {
+    const db = await openDb();
+    let transaction: IDBTransaction | undefined;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        const fail = (error: unknown) => {
+          if (timeout !== undefined) clearTimeout(timeout);
+          reject(error);
+        };
+        timeout = setTimeout(() => {
+          fail(new Error('Recovery metadata database timed out'));
+          transaction?.abort();
+        }, DEFAULT_REMOTE_CURSOR_STORE_TIMEOUT_MS);
+        try {
+          const tx = db.transaction('records', mode);
+          transaction = tx;
+          const result = action(tx.objectStore('records'));
+          tx.oncomplete = () => {
+            if (timeout !== undefined) clearTimeout(timeout);
+            resolve(result.result);
+          };
+          tx.onabort = () => fail(tx.error);
+          tx.onerror = () => fail(tx.error);
+        } catch (error) {
+          dbPromise = null;
+          fail(error);
+        }
+      });
+    } finally {
+      if (timeout !== undefined) clearTimeout(timeout);
+    }
+  }
+
+  return {
+    async load(streamUrl) {
+      try {
+        const parsed = incompleteRecoveryRecord.safeParse(
+          await run<unknown>('readonly', (store) => store.get(streamUrl)),
+        );
+        return parsed.success && parsed.data.streamUrl === streamUrl
+          ? parsed.data
+          : null;
+      } catch {
+        return null;
+      }
+    },
+    async save(record) {
+      try {
+        await run('readwrite', (store) => store.put(record, record.streamUrl));
+      } catch {
+        // Advisory recovery metadata must never break sync.
+      }
+    },
+    async delete(streamUrl) {
+      try {
+        await run('readwrite', (store) => store.delete(streamUrl));
+      } catch {
+        // Advisory recovery metadata must never break sync.
+      }
+    },
+  };
+}
+
+const byteOffset = (value: string | null | undefined): bigint | null =>
+  value && /^\d{20}$/.test(value) ? BigInt(value) : null;
+
+function covers(local: JsonObject, remote: JsonObject): boolean {
+  return Object.entries(local).every(([peer, clock]) => {
+    const known = remote[peer];
+    return (
+      clock !== null &&
+      typeof clock === 'object' &&
+      !Array.isArray(clock) &&
+      known !== null &&
+      typeof known === 'object' &&
+      !Array.isArray(known) &&
+      typeof clock.physicalTime === 'number' &&
+      typeof clock.logicalCounter === 'number' &&
+      clock.physicalTime === known.physicalTime &&
+      clock.logicalCounter === known.logicalCounter
+    );
+  });
+}
+
+async function snapshotIsCheaper(
+  url: string,
+  cursor: RemoteCursor,
+  auth: StreamsAuthProvider | undefined,
+): Promise<{ useSnapshot: boolean; conclusive: boolean }> {
+  const local = byteOffset(cursor.nextOffset);
+  if (local === null) return { useSnapshot: false, conclusive: false };
+  const signal = AbortSignal.timeout(PROBE_TIMEOUT_MS);
+  let rejectAbort!: (reason: unknown) => void;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    rejectAbort = reject;
+  });
+  const onAbort = () => rejectAbort(signal.reason);
+  signal.addEventListener('abort', onAbort, { once: true });
+  const request = async (
+    endpoint: string,
+    method: 'HEAD' | 'GET',
+  ): Promise<Response> => {
+    const token =
+      typeof auth === 'function'
+        ? await Promise.race([
+            Promise.resolve(auth({ reason: 'request' }, signal)),
+            aborted,
+          ])
+        : auth;
+    signal.throwIfAborted();
+    return Promise.race([
+      fetch(endpoint, {
+        method,
+        signal,
+        redirect: 'error',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      }),
+      aborted,
+    ]);
+  };
+  try {
+    const response = await request(url, 'HEAD');
+    if (!response.ok) {
+      return {
+        useSnapshot: false,
+        conclusive: response.status === 404 || response.status === 410,
+      };
+    }
+    const tail = byteOffset(response.headers.get('Stream-Next-Offset'));
+    const snapshot = byteOffset(response.headers.get('Stream-Snapshot-Offset'));
+    if (
+      tail === null ||
+      snapshot === null ||
+      snapshot <= local ||
+      tail < snapshot ||
+      tail - local <= BigInt(MIN_CATCHUP_BYTES)
+    ) {
+      return { useSnapshot: false, conclusive: true };
+    }
+    const sizeResponse = await request(
+      `${url}/snapshot/${snapshot.toString().padStart(20, '0')}`,
+      'GET',
+    );
+    await Promise.race([sizeResponse.body?.cancel(), aborted]);
+    if (!sizeResponse.ok) {
+      return {
+        useSnapshot: false,
+        conclusive: sizeResponse.status === 404 || sizeResponse.status === 410,
+      };
+    }
+    const length = sizeResponse.headers.get('Content-Length');
+    if (!length || !/^\d{1,20}$/.test(length))
+      return { useSnapshot: false, conclusive: true };
+    const bytes = BigInt(length);
+    if (bytes <= 0n) return { useSnapshot: false, conclusive: true };
+    const cost = SNAPSHOT_COST_FACTOR * bytes + tail - snapshot;
+    const minCost =
+      cost > BigInt(MIN_CATCHUP_BYTES) ? cost : BigInt(MIN_CATCHUP_BYTES);
+    return { useSnapshot: tail - local > minCost, conclusive: true };
+  } catch {
+    return { useSnapshot: false, conclusive: false };
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+function wrapAdapterPersistence(
+  createAdapter: (
+    persistence: StreamsReplicaPersistence,
+  ) => StreamsTransportAdapter,
+  options: {
+    persistence: StreamsReplicaPersistence;
+    auth: StreamsAuthProvider | undefined;
+    recoverFlockCheckpointsOnTimeout?: boolean;
+  },
+): StreamsTransportAdapter {
+  const { persistence } = options;
+  const forced = new WeakSet<object>();
+  const recovered = new WeakSet<object>();
+  const probedUrls = new Set<string>();
+  const inFlightProbes = new Map<string, Promise<boolean>>();
+
+  const probeSnapshotOnce = async (
+    url: string,
+    cursor: RemoteCursor,
+  ): Promise<boolean> => {
+    if (byteOffset(cursor.nextOffset) === null) return false;
+    if (probedUrls.has(url)) return false;
+    const inFlight = inFlightProbes.get(url);
+    if (inFlight) return inFlight;
+    const probe = snapshotIsCheaper(url, cursor, options.auth)
+      .then((outcome) => {
+        if (outcome.conclusive) probedUrls.add(url);
+        return outcome.useSnapshot;
+      })
+      .finally(() => {
+        if (inFlightProbes.get(url) === probe) inFlightProbes.delete(url);
+      });
+    inFlightProbes.set(url, probe);
+    return probe;
+  };
+
+  const adapter = createAdapter({
+    ...persistence,
+    cursorStoreFor: (target) => {
+      const store = persistence.cursorStoreFor(target);
+      return {
+        async load(url) {
+          const cursor = await store.load(url);
+          if (!cursor) {
+            forced.delete(target.flock);
+            return null;
+          }
+          if (
+            forced.has(target.flock) ||
+            (covers(target.flock.version(), cursor.serverLowerBoundVersion) &&
+              (await probeSnapshotOnce(url, cursor)) &&
+              covers(target.flock.version(), cursor.serverLowerBoundVersion))
+          ) {
+            await store.delete?.(url);
+            forced.delete(target.flock);
+            return null;
+          }
+          return cursor;
+        },
+        save: (cursor) => store.save(cursor),
+        delete: store.delete ? (url) => store.delete!(url) : undefined,
+      };
+    },
+  });
+
+  const requestBootstrap = (flock: object) => {
+    if (!options.recoverFlockCheckpointsOnTimeout || recovered.has(flock))
+      return;
+    recovered.add(flock);
+    forced.add(flock);
+  };
+
+  const join = adapter.joinFlockDocRoom.bind(adapter);
+  adapter.joinFlockDocRoom = (id, flock, params) => {
+    const subscription = join(id, flock, params);
+    void subscription.firstSyncedWithRemote.catch((error: unknown) => {
+      if (
+        error &&
+        typeof error === 'object' &&
+        'streamsCode' in error &&
+        error.streamsCode === 'initial_sync_timeout'
+      ) {
+        requestBootstrap(flock);
+      }
+    });
+    return subscription;
+  };
+  const sync = adapter.syncFlockDoc.bind(adapter);
+  adapter.syncFlockDoc = async (id, flock, params) => {
+    const result = await sync(id, flock, params);
+    if (!result.ok && result.error?.streamsCode === 'initial_sync_timeout') {
+      requestBootstrap(flock);
+    }
+    return result;
+  };
+  return adapter;
+}
+
+export type WorkspaceRepoSession = {
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly gatewayBaseUrl: string;
+  readonly repo: LoroRepo;
+  readonly transport: StreamsTransportAdapter;
+  readonly remoteCursorStore: ResilientRemoteCursorStore;
+  readonly destroyed: () => boolean;
+  joinMeta: () => Promise<{ flock: Flock; subscription: RepoRoomSubscription }>;
+  joinFlock: (
+    streamId: string,
+  ) => Promise<{ flock: Flock; subscription: RepoRoomSubscription }>;
+  syncFlockOnce: (
+    streamId: string,
+    signal?: AbortSignal,
+  ) => Promise<{ flock: Flock; result: TransportSyncResult }>;
+  joinSessionDoc: (
+    sessionId: string,
+  ) => Promise<{ doc: LoroDoc; subscription: RepoRoomSubscription }>;
+  persistMeta: () => Promise<void>;
+  persistFlock: (streamId: string, flock: Flock) => Promise<void>;
+  persistSessionDoc: (sessionId: string, doc: LoroDoc) => Promise<void>;
+  reconnect: () => Promise<void>;
+  destroy: () => Promise<void>;
+};
+
+let generationCounter = 0;
+
+/**
+ * Creates a workspace-scoped LoroRepo + StreamsTransportAdapter modeled on LodyAI/Lody:
+ * - Meta and named Flock docs (`:meta`, `:wf:workspace`, `:mf:*`, `:sr`, `:shortcut-index`)
+ *   persist in IndexedDBStorageAdaptor with atomic replica-bound checkpoints.
+ * - LoroDoc sessions (`:s:<id>`) persist in IndexedDBStorageAdaptor with
+ *   ResilientRemoteCursorStore checkpoints.
+ * - All live rooms share one pooled loro-ds-v1 WebSocket per workspace when enabled.
+ */
+export async function openWorkspaceRepo(options: {
+  accountId: string;
+  workspaceId: string;
+  getGrant: GrantSource;
+  webSocketEnabled?: boolean;
+  storageSuffix?: string;
+  authPoolKey?: string;
+  signal?: AbortSignal;
+}): Promise<WorkspaceRepoSession> {
+  const { accountId, workspaceId, getGrant, signal } = options;
+  signal?.throwIfAborted();
+  const initialGrant = await getGrant();
+  signal?.throwIfAborted();
+
+  const gatewayBaseUrl = initialGrant.gatewayBaseUrl.replace(/\/+$/g, '');
+  const names = workspaceRepoDbNames(
+    accountId,
+    workspaceId,
+    options.storageSuffix,
+  );
+  const repoStorage = createWorkspaceRepoStorage(names.repoDbName);
+  const remoteCursorStore = createResilientRemoteCursorStore({
+    dbName: names.remoteCursorDbName,
+  });
+  const incompleteRecoveryStore = createWorkspaceIncompleteRecoveryStore(
+    names.repoDbName,
+  );
+  const repo = await LoroRepo.create({
+    storageAdapter: repoStorage,
+    metaDebounceCommitMs: 0,
+    metaPersistDebounceMs: 0,
+  });
+  if (signal?.aborted) {
+    await repo.destroy().catch(() => {});
+    signal.throwIfAborted();
+  }
+
+  let lastToken: string | undefined = initialGrant.token;
+  const auth: StreamsAuthProvider = async (context) => {
+    if (context?.reason === 'unauthorized') {
+      getGrant.invalidate?.(lastToken);
+    }
+    const next = await getGrant();
+    lastToken = next.token;
+    return next.token;
+  };
+
+  const wsEnabled = options.webSocketEnabled ?? streamsWebSocketEnabled;
+  const poolKey =
+    options.authPoolKey ??
+    `lody-mobile-repo:${workspaceId}:${++generationCounter}`;
+  const incompleteRecoveryScope = {};
+  const shardUrls = getLoroStreamsShardUrls(
+    gatewayBaseUrl,
+    initialGrant.shardHostSuffix,
+  );
+
+  const transport = wrapAdapterPersistence(
+    (persistence) =>
+      new StreamsTransportAdapter({
+        bucketId: LORO_STREAMS_BUCKET_ID,
+        metaStreamId: `${workspaceId}:meta`,
+        docStreamId: (docId) =>
+          docId.startsWith('session-')
+            ? `${workspaceId}:s:${docId.slice('session-'.length)}`
+            : docId,
+        flockDocStreamId: (flockDocId) => flockDocId,
+        auth,
+        baseUrl: gatewayBaseUrl,
+        shardUrls,
+        snapshotCodec: mobileSnapshotCodec,
+        snapshotUpload: { canUpload: async () => false },
+        createStreamIfMissing: false,
+        incompleteRecoveryScope,
+        incompleteRecoveryStore,
+        ...(wsEnabled
+          ? {
+              webSocket: {
+                enabled: true,
+                url: gatewayBaseUrl,
+                authPoolKey: poolKey,
+                auth: async ({ reason }) => {
+                  if (reason === 'reauth' || reason === 'renew') {
+                    getGrant.invalidate?.(lastToken);
+                  }
+                  const next = await getGrant();
+                  lastToken = next.token;
+                  return next.token;
+                },
+              },
+            }
+          : {}),
+        persistence,
+      }),
+    {
+      auth,
+      persistence: createRepoStreamsPersistence(repo, {
+        documentRemoteCursorStore: remoteCursorStore,
+      }),
+      recoverFlockCheckpointsOnTimeout: true,
+    },
+  );
+
+  await repo.addTransport('cloud', transport);
+  if (signal?.aborted) {
+    await repo.destroy().catch(() => {});
+    signal.throwIfAborted();
+  }
+
+  let isDestroyed = false;
+
+  return {
+    accountId,
+    workspaceId,
+    gatewayBaseUrl,
+    repo,
+    transport,
+    remoteCursorStore,
+    destroyed: () => isDestroyed || repo.destroyed,
+    async joinMeta() {
+      const flock = repo.getMeta() as unknown as Flock;
+      const subscription = await repo.joinMetaRoom();
+      return { flock, subscription };
+    },
+    async joinFlock(streamId) {
+      const handle = await repo.openFlockDoc(streamId);
+      const subscription = await repo.joinFlockDocRoom(streamId);
+      return { flock: handle.flock as unknown as Flock, subscription };
+    },
+    async syncFlockOnce(streamId, syncSignal) {
+      const handle = await repo.openFlockDoc(streamId);
+      const result = await transport.syncFlockDoc(streamId, handle.flock, {
+        signal: syncSignal,
+      });
+      return { flock: handle.flock as unknown as Flock, result };
+    },
+    async joinSessionDoc(sessionId) {
+      const docId = `session-${sessionId}`;
+      const handle = await repo.openPersistedDoc(docId);
+      const subscription = await repo.joinDocRoom(docId);
+      return { doc: handle.doc as unknown as LoroDoc, subscription };
+    },
+    async persistMeta() {
+      if (!isDestroyed && !repo.destroyed) await repo.persistMetaNow();
+    },
+    async persistFlock(streamId, flock) {
+      if (!isDestroyed && !repo.destroyed) {
+        await repo.persistFlockDocNow(
+          streamId,
+          flock as unknown as Parameters<LoroRepo['persistFlockDocNow']>[1],
+        );
+      }
+    },
+    async persistSessionDoc(sessionId, doc) {
+      if (!isDestroyed && !repo.destroyed) {
+        await repo.persistDocNow(
+          `session-${sessionId}`,
+          doc as unknown as Parameters<LoroRepo['persistDocNow']>[1],
+        );
+      }
+    },
+    async reconnect() {
+      if (!isDestroyed && !repo.destroyed) {
+        await repo
+          .reconnect({ verifyLive: true, resetBackoff: true })
+          .catch(() => {});
+      }
+    },
+    async destroy() {
+      if (isDestroyed) return;
+      isDestroyed = true;
+      await repo.destroy().catch(() => {});
+    },
+  };
+}
+
+/** True when a Repo/Streams error indicates the remote stream does not exist yet (HTTP 404). */
+export function isStreamNotFoundError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as {
+    status?: unknown;
+    streamsCode?: unknown;
+    code?: unknown;
+    cause?: unknown;
+    message?: unknown;
+  };
+  if (
+    record.status === 404 ||
+    record.streamsCode === 'not_found' ||
+    record.streamsCode === 'stream_not_found'
+  )
+    return true;
+  if (record.code === 'not_found' || record.code === 'stream_not_found')
+    return true;
+  if (record.cause && isStreamNotFoundError(record.cause)) return true;
+  return (
+    typeof record.message === 'string' &&
+    /\b404\b|not_found|stream not found/i.test(record.message)
+  );
+}

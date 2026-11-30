@@ -120,6 +120,10 @@ export function registerMentions(ctx: RuntimeContext) {
         () => state.presence,
         catalogs.get('meta')?.machineNames,
         state.unhealthy,
+        () =>
+          state.workspace === sourceWorkspace
+            ? state.workspaceReplica
+            : undefined,
       );
       check();
       return result;

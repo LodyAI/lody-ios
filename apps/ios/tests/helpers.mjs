@@ -9,7 +9,7 @@ export async function loadRuntime(storageSuffix = '') {
     define: { LODY_MOBILE_STORAGE_SUFFIX: JSON.stringify(storageSuffix) },
     stdin: {
       contents:
-        "export * from './session.ts'; export { createRoostHistoryTransport } from './roost-history.ts'; export { sealPayload, openPayload } from './machine-rpc.ts'; export { registerSessions } from './handlers/sessions.ts';",
+        "export * from './session.ts'; export { forgetSettings } from './settings.ts'; export { createRoostHistoryTransport } from './roost-history.ts'; export { sealPayload, openPayload } from './machine-rpc.ts'; export { registerSessions } from './handlers/sessions.ts';",
       resolveDir: new URL(
         '../../../packages/cloud-runtime/src/runtime/',
         import.meta.url,
@@ -225,6 +225,13 @@ export async function openTestSession({
           },
         });
       }
+      if (this.url.includes(':wf:') && settings) {
+        return ok({
+          nextOffset: options.offset ?? '1',
+          upToDate: true,
+          closed: false,
+        });
+      }
       if (catchupUpdate) {
         const bytes = catchupUpdate;
         catchupUpdate = undefined;
@@ -397,6 +404,7 @@ export async function openTestSession({
     return emitted;
   };
   const close = () => {
+    runtime.forgetSettings();
     runtime.stopSessions();
     void runtime.stopAcceptedInputs();
     if (previousNavigator)

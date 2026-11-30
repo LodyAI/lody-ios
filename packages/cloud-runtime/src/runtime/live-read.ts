@@ -141,6 +141,12 @@ function joinMessages(contentType: string, parts: Uint8Array[]) {
 
 /** Pushed bytes held before an up-to-date checkpoint, as one long-poll window. */
 const MAX_PENDING_BYTES = 8 * 1024 * 1024;
+const cooldownResetters = new Set<() => void>();
+
+/** Clears WebSocket fallback cooldowns after foreground resume so suspended sockets reconnect over WS. */
+export function resumeTailReaders() {
+  for (const reset of [...cooldownResetters]) reset();
+}
 
 /**
  * Caught-up reads with the result shape of `readOnce({live: 'long-poll'})`.
@@ -175,14 +181,23 @@ export function createTailReader(
   const coolDown = () => {
     wsOffUntil = now() + cooldownMs * Math.min(20, 2 ** failures++);
   };
+  const resetCooldown = () => {
+    wsOffUntil = 0;
+    failures = 0;
+  };
+  cooldownResetters.add(resetCooldown);
 
-  const close = () => {
+  const closeSubscription = () => {
     waiting?.('aborted');
     stop?.();
     void subscription?.return?.().catch(() => {});
     subscription = stop = expected = joinedOffset = buffered = undefined;
     pulling = false;
     reportedTail = false;
+  };
+  const close = () => {
+    cooldownResetters.delete(resetCooldown);
+    closeSubscription();
   };
   const longPoll = (input: TailRead) =>
     client.readOnce({
@@ -192,7 +207,7 @@ export function createTailReader(
       live: 'long-poll',
     });
   const fallBack = (input: TailRead) => {
-    close();
+    closeSubscription();
     coolDown();
     return longPoll(input);
   };
@@ -251,11 +266,11 @@ export function createTailReader(
 
   async function read(input: TailRead): Promise<ReadOnceResult> {
     if (!webSocket || now() < wsOffUntil || input.signal.aborted) {
-      if (subscription) close();
+      if (subscription) closeSubscription();
       return longPoll(input);
     }
     if (!subscription || expected !== input.offset) {
-      close();
+      closeSubscription();
       try {
         open(input);
       } catch {
@@ -276,7 +291,7 @@ export function createTailReader(
       if (upToDate && !closed) {
         expected = nextOffset;
         reportedTail = true;
-      } else close();
+      } else closeSubscription();
       return {
         ok: true,
         result: {
@@ -300,7 +315,7 @@ export function createTailReader(
     for (;;) {
       const next = await nextEvent(input.signal);
       if (next === 'aborted' || input.signal.aborted) {
-        close();
+        closeSubscription();
         const signal = input.signal.aborted
           ? input.signal
           : AbortSignal.abort();

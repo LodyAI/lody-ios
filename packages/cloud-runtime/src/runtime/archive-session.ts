@@ -139,6 +139,21 @@ export async function deleteSession(
   return targets.map((session) => session.id);
 }
 
+async function stageFlockAppend(
+  flock: Flock,
+  client: StreamsClient,
+  mutate: (staged: Flock) => void,
+) {
+  const staged = new Flock(`lody-ios-${crypto.randomUUID()}`);
+  staged.importFile(flock.exportFile());
+  const version = staged.version();
+  mutate(staged);
+  staged.commit();
+  const update = staged.exportJson(version);
+  await appendJson(client, update);
+  flock.importJson(update);
+}
+
 export async function renameSession(
   args: { sessionId: string; title: string },
   meta: { flock: Flock; client: StreamsClient },
@@ -149,11 +164,10 @@ export async function renameSession(
   if (!title || title.length > 200) throw new Error('invalid_session');
   const room = `session-${args.sessionId}`;
   if (!sessionPresent(meta.flock, room)) throw new Error('session_not_found');
-  const version = meta.flock.version();
-  meta.flock.set(['m', room, 'title'], title);
-  meta.flock.set(['m', room, 'titleSource'], 'user');
-  meta.flock.commit();
-  await appendJson(meta.client, meta.flock.exportJson(version));
+  await stageFlockAppend(meta.flock, meta.client, (staged) => {
+    staged.set(['m', room, 'title'], title);
+    staged.set(['m', room, 'titleSource'], 'user');
+  });
 }
 
 /** Web `transferSessionOwner`: rewrites only the owner `userId`, never sharing or visibility. */
@@ -167,10 +181,9 @@ export async function setSessionOwner(
   if (!userId) throw new Error('invalid_session');
   const room = `session-${args.sessionId}`;
   if (!sessionPresent(meta.flock, room)) throw new Error('session_not_found');
-  const version = meta.flock.version();
-  meta.flock.set(['m', room, 'userId'], userId);
-  meta.flock.commit();
-  await appendJson(meta.client, meta.flock.exportJson(version));
+  await stageFlockAppend(meta.flock, meta.client, (staged) => {
+    staged.set(['m', room, 'userId'], userId);
+  });
 }
 
 export async function pinSession(
@@ -181,10 +194,9 @@ export async function pinSession(
     throw new Error('invalid_session');
   const room = `session-${args.sessionId}`;
   if (!sessionPresent(meta.flock, room)) throw new Error('session_not_found');
-  const version = meta.flock.version();
-  meta.flock.set(['m', room, 'isPinned'], args.pinned);
-  meta.flock.commit();
-  await appendJson(meta.client, meta.flock.exportJson(version));
+  await stageFlockAppend(meta.flock, meta.client, (staged) => {
+    staged.set(['m', room, 'isPinned'], args.pinned);
+  });
 }
 
 export async function markSessionRead(
@@ -197,10 +209,9 @@ export async function markSessionRead(
   if (!sessionPresent(meta.flock, room)) throw new Error('session_not_found');
   const current = meta.flock.get(['m', room, 'lastReadAt']);
   if (typeof current === 'number' && current >= args.lastReadAt) return;
-  const version = meta.flock.version();
-  meta.flock.set(['m', room, 'lastReadAt'], args.lastReadAt);
-  meta.flock.commit();
-  await appendJson(meta.client, meta.flock.exportJson(version));
+  await stageFlockAppend(meta.flock, meta.client, (staged) => {
+    staged.set(['m', room, 'lastReadAt'], args.lastReadAt);
+  });
 }
 
 export async function markSessionUnread(
@@ -219,10 +230,9 @@ export async function markSessionUnread(
       : undefined;
   const target =
     lastMessageAt !== undefined ? Math.max(0, lastMessageAt - 1) : 0;
-  const version = meta.flock.version();
-  meta.flock.set(['m', room, 'lastReadAt'], target);
-  meta.flock.commit();
-  await appendJson(meta.client, meta.flock.exportJson(version));
+  await stageFlockAppend(meta.flock, meta.client, (staged) => {
+    staged.set(['m', room, 'lastReadAt'], target);
+  });
 }
 
 export async function archiveSession(
@@ -252,20 +262,22 @@ export async function archiveSession(
         throw new Error('session_archive_targets_changed');
     }
   }
-  const version = meta.flock.version();
   const roots: { id: string; machineId: string }[] = [];
   for (const id of ids) {
     const sessionRoom = `session-${id}`;
     const fields = docFields(meta.flock, sessionRoom);
-    meta.flock.set(['m', sessionRoom, 'isArchived'], args.archived);
-    if (args.archived)
-      meta.flock.set(['m', sessionRoom, 'status'], { type: 'idle' });
     if (childTab(fields)) continue;
     const machineId = String(fields.machineId ?? '');
     roots.push({ id, machineId });
   }
-  meta.flock.commit();
-  await appendJson(meta.client, meta.flock.exportJson(version));
+  await stageFlockAppend(meta.flock, meta.client, (staged) => {
+    for (const id of ids) {
+      const sessionRoom = `session-${id}`;
+      staged.set(['m', sessionRoom, 'isArchived'], args.archived);
+      if (args.archived)
+        staged.set(['m', sessionRoom, 'status'], { type: 'idle' });
+    }
+  });
   // Mirrors desktop: the session flag is the archive; the machine cleanup
   // command is best effort so an offline or unsynced machine cannot block it.
   const queued = new Map<string, string[]>();
@@ -278,21 +290,20 @@ export async function archiveSession(
   for (const [machineId, sessionIds] of queued) {
     const machine = machines.get(machineId);
     if (!machine) continue;
-    const machineVersion = machine.version();
-    for (const id of sessionIds) {
-      const key = ['cmd', 'archiveSession', id];
-      if (args.archived) machine.set(key, { v: 1, requestedAt: Date.now() });
-      else machine.delete(key);
-    }
-    machine.commit();
     try {
       const client = await clientFor(
         `${args.workspaceId}:mf:${machineId}`,
         getGrant,
       );
-      await appendJson(client, machine.exportJson(machineVersion));
+      await stageFlockAppend(machine, client, (staged) => {
+        for (const id of sessionIds) {
+          const key = ['cmd', 'archiveSession', id];
+          if (args.archived) staged.set(key, { v: 1, requestedAt: Date.now() });
+          else staged.delete(key);
+        }
+      });
     } catch {
-      /* archived state is already saved; machine cleanup waits for the next request */
+      // Best-effort machine notification; the archived flag in meta is already committed.
     }
   }
 }

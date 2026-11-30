@@ -1,4 +1,4 @@
-import type { Flock } from '@loro-dev/flock-wasm/base64';
+import { Flock } from '@loro-dev/flock-wasm/base64';
 import type { StreamsClient } from '@loro-dev/streams-client';
 import type { Catalog, Session } from '../models/catalog.ts';
 import type {
@@ -311,10 +311,16 @@ export function setSessionPatch(
   }
 }
 
-async function appendSince(replica: Replica, version: unknown) {
-  const update = replica.flock.exportJson(
-    version as Parameters<Flock['exportJson']>[0],
-  );
+async function stageFlockAppend(
+  replica: Replica,
+  mutate: (staged: Flock) => void,
+) {
+  const staged = new Flock(`lody-ios-${crypto.randomUUID()}`);
+  staged.importFile(replica.flock.exportFile());
+  const version = staged.version();
+  mutate(staged);
+  staged.commit();
+  const update = staged.exportJson(version);
   const result = await replica.client.append({
     part: {
       contentType: 'application/octet-stream',
@@ -322,6 +328,9 @@ async function appendSince(replica: Replica, version: unknown) {
     },
   });
   if (!result.ok) throw new Error(result.result.code);
+  // Import as `import_json` only after the server accepts the append so failed
+  // writes never dirty the live replica and StreamsCrdt never double-uploads.
+  replica.flock.importJson(update);
 }
 
 /** A replica that has a local commit the server never accepted. */
@@ -329,17 +338,16 @@ export type StatusViewDirtyReplica = 'meta' | 'workspace';
 
 /**
  * Applies planned writes: session patches to the meta Flock (`null` deletes a
- * field, as loro-repo does), sections to the workspace Flock, each committed and
- * appended once. A workspace stream that does not exist yet (`missing`) is
- * created first, as Agent Role saves do. When an append fails after its local
- * commit, `dirty` names that replica so the caller rebuilds it from the server;
- * the commit is never replayed.
+ * field, as loro-repo does), sections to the workspace Flock, each staged on a
+ * temporary Flock, appended once, and imported into the live replica only after
+ * server confirmation. A workspace stream that does not exist yet (`missing`)
+ * is created first, as Agent Role saves do.
  */
 export async function applyStatusViewWrites(
   writes: readonly StatusViewWrite[],
   meta: Replica,
   workspace: (Replica & { missing?: boolean }) | undefined,
-  dirty: (replica: StatusViewDirtyReplica) => void = () => {},
+  _dirty: (replica: StatusViewDirtyReplica) => void = () => {},
 ) {
   const sessionWrites = writes.filter((w) => w.type === 'session');
   const sectionWrites = writes.filter((w) => w.type !== 'session');
@@ -353,34 +361,22 @@ export async function applyStatusViewWrites(
       if (!created.ok) throw new Error(created.result.code);
       workspace.missing = false;
     }
-    const version = workspace.flock.version();
-    for (const write of sectionWrites) {
-      if (write.type === 'deleteSection')
-        workspace.flock.delete(['pinSection', write.sectionId]);
-      else
-        workspace.flock.set(
-          ['pinSection', write.section.id],
-          write.section as FlockValue,
-        );
-    }
-    workspace.flock.commit();
-    try {
-      await appendSince(workspace, version);
-    } catch (error) {
-      dirty('workspace');
-      throw error;
-    }
+    await stageFlockAppend(workspace, (staged) => {
+      for (const write of sectionWrites) {
+        if (write.type === 'deleteSection')
+          staged.delete(['pinSection', write.sectionId]);
+        else
+          staged.set(
+            ['pinSection', write.section.id],
+            write.section as FlockValue,
+          );
+      }
+    });
   }
   if (sessionWrites.length) {
-    const version = meta.flock.version();
-    for (const write of sessionWrites) setSessionPatch(meta.flock, write);
-    meta.flock.commit();
-    try {
-      await appendSince(meta, version);
-    } catch (error) {
-      dirty('meta');
-      throw error;
-    }
+    await stageFlockAppend(meta, (staged) => {
+      for (const write of sessionWrites) setSessionPatch(staged, write);
+    });
   }
   return writes.length;
 }

@@ -131,9 +131,26 @@ test('persistent runtime applies live increments to the existing replica and adv
       {
         name: 'synthetic-stream',
         setup(build) {
-          // Match the production runtime's inline-WASM resolution for loro-mirror.
+          // Match the production runtime's inline-WASM resolution for loro-mirror / loro-repo.
           build.onResolve({ filter: /^loro-crdt$/ }, () =>
             build.resolve('loro-crdt/base64', {
+              resolveDir: new URL('../../../../', import.meta.url).pathname,
+              kind: 'import-statement',
+            }),
+          );
+          build.onResolve({ filter: /\.\/workspace-repo(\.ts)?$/ }, () => ({
+            path: 'workspace-repo',
+            namespace: 'workspace-repo-stub',
+          }));
+          build.onLoad(
+            { filter: /.*/, namespace: 'workspace-repo-stub' },
+            () => ({
+              contents:
+                'export const isWorkspaceRepoAvailable = () => false; export const isStreamNotFoundError = () => false; export const openWorkspaceRepo = async () => { throw new Error("stub"); };',
+            }),
+          );
+          build.onResolve({ filter: /^@loro-dev\/flock-wasm$/ }, () =>
+            build.resolve('@loro-dev/flock-wasm/base64', {
               resolveDir: new URL('../../../../', import.meta.url).pathname,
               kind: 'import-statement',
             }),
@@ -499,6 +516,23 @@ async function providerHandlerFixture(t) {
         setup(build) {
           build.onResolve({ filter: /^loro-crdt$/ }, () =>
             build.resolve('loro-crdt/base64', {
+              resolveDir: new URL('../../../../', import.meta.url).pathname,
+              kind: 'import-statement',
+            }),
+          );
+          build.onResolve({ filter: /\.\/workspace-repo(\.ts)?$/ }, () => ({
+            path: 'workspace-repo',
+            namespace: 'workspace-repo-stub',
+          }));
+          build.onLoad(
+            { filter: /.*/, namespace: 'workspace-repo-stub' },
+            () => ({
+              contents:
+                'export const isWorkspaceRepoAvailable = () => false; export const isStreamNotFoundError = () => false; export const openWorkspaceRepo = async () => { throw new Error("stub"); };',
+            }),
+          );
+          build.onResolve({ filter: /^@loro-dev\/flock-wasm$/ }, () =>
+            build.resolve('@loro-dev/flock-wasm/base64', {
               resolveDir: new URL('../../../../', import.meta.url).pathname,
               kind: 'import-statement',
             }),
@@ -1050,6 +1084,23 @@ test('catalog sync combines and cancels signals on a WebKit without AbortSignal.
         setup(build) {
           build.onResolve({ filter: /^loro-crdt$/ }, () =>
             build.resolve('loro-crdt/base64', {
+              resolveDir: root,
+              kind: 'import-statement',
+            }),
+          );
+          build.onResolve({ filter: /\.\/workspace-repo(\.ts)?$/ }, () => ({
+            path: 'workspace-repo',
+            namespace: 'workspace-repo-stub',
+          }));
+          build.onLoad(
+            { filter: /.*/, namespace: 'workspace-repo-stub' },
+            () => ({
+              contents:
+                'export const isWorkspaceRepoAvailable = () => false; export const isStreamNotFoundError = () => false; export const openWorkspaceRepo = async () => { throw new Error("stub"); };',
+            }),
+          );
+          build.onResolve({ filter: /^@loro-dev\/flock-wasm$/ }, () =>
+            build.resolve('@loro-dev/flock-wasm/base64', {
               resolveDir: root,
               kind: 'import-statement',
             }),

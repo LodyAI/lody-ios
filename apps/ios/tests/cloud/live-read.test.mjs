@@ -8,8 +8,13 @@ import {
 } from '@loro-dev/streams-client';
 import {
   createTailReader,
+  resumeTailReaders,
   streamsWebSocket,
 } from '../../../../packages/cloud-runtime/src/runtime/live-read.ts';
+import {
+  buildDataRuntime,
+  resolveStreamsWebSocket,
+} from '../../../../packages/cloud-runtime/scripts/build.mjs';
 
 const GATEWAY = 'https://streams.invalid';
 const STREAM = `${GATEWAY}/ds/lody/${encodeURIComponent('w1:meta')}`;
@@ -593,4 +598,96 @@ test('machine presence is read over the workspace socket and publishes nothing',
   // Stopping presence releases the pooled socket.
   stop();
   await settle(() => peer.sockets[0].closed, 400);
+});
+
+test('resumeTailReaders clears WebSocket fallback cooldowns after foreground resume', async (t) => {
+  const peer = streamsPeer();
+  let clock = 1_000;
+  const reader = createTailReader(
+    peer.client,
+    {
+      ...streamsWebSocket(
+        async () => ({ token: 'synthetic' }),
+        GATEWAY,
+        'w1',
+        true,
+      ),
+      webSocketFactory: peer.factory,
+    },
+    { cooldownMs: 30_000, now: () => clock },
+  );
+  t.after(() => reader.close());
+  const signal = new AbortController();
+
+  // First read drops over WebSocket and falls back to HTTP long-poll with cooldown.
+  const first = reader.read({ offset: at(0), signal: signal.signal });
+  await settle(() => peer.joined.length === 1);
+  peer.sockets[0].drop();
+  await settle(() => peer.polls.length === 1);
+  reply(peer.polls[0], 'http', 10);
+  assert.equal(text(await first), 'http');
+
+  // While cooling down, reads stay on HTTP long-poll.
+  clock += 5_000;
+  const duringCooldown = reader.read({ offset: at(10), signal: signal.signal });
+  await settle(() => peer.polls.length === 2);
+  reply(peer.polls[1], 'http-2', 20);
+  assert.equal(text(await duringCooldown), 'http-2');
+
+  // Foreground resume clears cooldown so the next read reconnects over WebSocket.
+  resumeTailReaders();
+  const resumed = reader.read({ offset: at(20), signal: signal.signal });
+  await settle(() => peer.joined.length === 2);
+  peer.sockets[1].data(['ws-again'], 30);
+  assert.equal(text(await resumed), 'ws-again');
+  assert.equal(peer.polls.length, 2);
+});
+
+test('buildDataRuntime enables Streams WebSocket by default and honors explicit opt-out', async () => {
+  assert.equal(await resolveStreamsWebSocket({}, ''), true);
+  assert.equal(
+    await resolveStreamsWebSocket({}, 'LODY_LORO_STREAMS_WS_ENABLED=0\n'),
+    false,
+  );
+  assert.equal(
+    await resolveStreamsWebSocket({}, 'LODY_LORO_STREAMS_WS_ENABLED=false\n'),
+    false,
+  );
+  assert.equal(
+    await resolveStreamsWebSocket(
+      { LODY_LORO_STREAMS_WS_ENABLED: '1' },
+      'LODY_LORO_STREAMS_WS_ENABLED=0\n',
+    ),
+    true,
+  );
+  assert.equal(
+    await resolveStreamsWebSocket({ LODY_LORO_STREAMS_WS_ENABLED: '0' }, ''),
+    false,
+  );
+
+  const { mkdtemp, readFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'lody-ws-build-'));
+  const previous = process.env.LODY_LORO_STREAMS_WS_ENABLED;
+  delete process.env.LODY_LORO_STREAMS_WS_ENABLED;
+  try {
+    await buildDataRuntime(dir, {
+      CONVEX_URL: 'https://convex.lody.ai',
+      CONVEX_SITE_URL: 'https://backend.lody.ai',
+      CF_WORKER_URL: 'https://api.lody.ai',
+      STORAGE_SUFFIX: '',
+      LORO_STREAMS_WS_ENABLED: '0',
+    });
+    const html = await readFile(join(dir, 'DataRuntime.html'), 'utf8');
+    assert.match(
+      html,
+      /streamsWebSocketEnabled\s*=\s*!0|streamsWebSocketEnabled\s*=\s*true/,
+    );
+    assert.ok(html.includes('createTailReader'));
+  } finally {
+    if (previous === undefined) delete process.env.LODY_LORO_STREAMS_WS_ENABLED;
+    else process.env.LODY_LORO_STREAMS_WS_ENABLED = previous;
+    await rm(dir, { recursive: true, force: true });
+  }
 });
