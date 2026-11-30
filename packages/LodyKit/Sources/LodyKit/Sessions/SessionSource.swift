@@ -24,6 +24,8 @@ enum SessionWrite: Sendable {
   case rename(String)
   /// The owner `SessionMeta.userId` (web Change owner); sharing stays a separate action.
   case owner(String)
+  /// The user's unlink record for one linked PR URL (web `unlinkSessionPullRequestFromUi`).
+  case unlinkPullRequest(String)
   case delete([String])
 }
 

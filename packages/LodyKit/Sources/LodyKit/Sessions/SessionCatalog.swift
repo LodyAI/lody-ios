@@ -10,6 +10,16 @@ struct SessionPullRequest: Decodable, Equatable, Sendable {
   var merge: String? = nil
 }
 
+/// A PR link the computer has not associated yet (web `SessionPullRequestLinkListItem` pending):
+/// `checking` until GitHub confirms it, `unreadable` when the computer's GitHub account could not
+/// read it, `unsupported` for a provider Lody does not read.
+struct SessionPullRequestLink: Decodable, Equatable, Sendable {
+  var url: String
+  var repository: String?
+  var number: Int?
+  var reason: String
+}
+
 /// One repository or folder of a Project group conversation, in placement order.
 struct SessionProjectMember: Decodable, Equatable, Sendable {
   var id: String
@@ -86,6 +96,8 @@ struct SessionItem: Equatable, Sendable {
   var agentType = ""
   var resume: String?
   var pullRequests: [SessionPullRequest] = []
+  /// Linked PRs not yet associated, in link order (runtime `pullRequestLinks`).
+  var pullRequestLinks: [SessionPullRequestLink] = []
   var iosSimulatorPreviewRequestId: String?
   var androidEmulatorPreviewRequestId: String?
   /// Uncommitted changes / local commits the remote lacks (the action bar's Commit & Push).
@@ -115,6 +127,15 @@ extension SessionItem {
 }
 
 extension SessionItem {
+  /// Offline fixtures only: what the catalog shows once the runtime has written the unlink.
+  mutating func unlinkPullRequest(_ url: String) {
+    let key = url.lowercased()
+    pullRequests.removeAll { ($0.url ?? "").lowercased() == key }
+    pullRequestLinks.removeAll { $0.url.lowercased() == key }
+  }
+}
+
+extension SessionItem {
   static func markedPending(_ session: SessionItem) -> SessionItem {
     var session = session
     session.pending = true
@@ -127,7 +148,7 @@ extension SessionItem: Decodable {
     case id, title, status, isTabClosed, archived, pinned, projectId, createdAt, openedBySessionId, openedByRootSessionId
     case childSessionPlacement, parentSessionId, lastMessageAt, lastReadAt, awaitingUserSince, branchName, baseBranch, lastModel, diff, machineId
     case lastHandledUserMsgId, lastFailedUserMsgId
-    case cliType, agentType, resume, pullRequests, iosSimulatorPreviewRequestId, androidEmulatorPreviewRequestId, userId, agentConfigId
+    case cliType, agentType, resume, pullRequests, pullRequestLinks, iosSimulatorPreviewRequestId, androidEmulatorPreviewRequestId, userId, agentConfigId
     case workspaceDirty, workspaceUnpushed, projectRun
   }
 
@@ -172,6 +193,7 @@ extension SessionItem: Decodable {
     agentType = value(.agentType) ?? ""
     resume = present(value(.resume))
     pullRequests = value(.pullRequests) ?? []
+    pullRequestLinks = value(.pullRequestLinks) ?? []
     iosSimulatorPreviewRequestId = present(value(.iosSimulatorPreviewRequestId))
     androidEmulatorPreviewRequestId = present(value(.androidEmulatorPreviewRequestId))
     workspaceDirty = value(.workspaceDirty) ?? false

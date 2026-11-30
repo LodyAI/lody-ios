@@ -348,6 +348,11 @@
       "result": "DiffResult",
       "timeoutMs": 45000
     },
+    "unlinkPullRequest": {
+      "params": "UnlinkPullRequestParams",
+      "result": "Empty",
+      "timeoutMs": 45000
+    },
     "workspaceChanges": {
       "params": "WorkspaceChangesParams",
       "result": "WorkspaceChanges",
@@ -5397,6 +5402,15 @@
         "path": { "type": "string" }
       },
       "required": ["sessionId", "entryId", "path"]
+    },
+    "UnlinkPullRequestParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "sessionId": { "type": "string", "minLength": 1 },
+        "url": { "type": "string" }
+      },
+      "required": ["workspaceId", "sessionId", "url"]
     },
     "WorkspaceChanges": {
       "oneOf": [

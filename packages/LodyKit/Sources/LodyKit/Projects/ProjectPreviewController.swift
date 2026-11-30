@@ -101,6 +101,9 @@ private final class ProjectFixture {
     case .rename(let title):
       update(id) { $0.title = title }
       record("rename:\(id)")
+    case .unlinkPullRequest(let url):
+      update(id) { $0.unlinkPullRequest(url) }
+      record("unlink-pr:\(id)")
     case .delete(let ids):
       catalog.sessions.removeAll { ids.contains($0.id) }
       record("delete:\(ids.joined(separator: "+"))")

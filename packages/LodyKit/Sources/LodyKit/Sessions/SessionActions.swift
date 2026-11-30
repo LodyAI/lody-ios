@@ -201,6 +201,10 @@ final class SessionActions {
       _ = try await runtime.workspaceCall(RuntimeContract.Calls.SetSessionOwner.self) { workspace, _ in
         .init(workspaceId: workspace, sessionId: sessionId, userId: userId)
       }
+    case .unlinkPullRequest(let url):
+      _ = try await runtime.workspaceCall(RuntimeContract.Calls.UnlinkPullRequest.self) { workspace, _ in
+        .init(workspaceId: workspace, sessionId: sessionId, url: url)
+      }
     case .delete(let ids):
       let payload = json(["workspaceId": workspaceId, "sessionId": sessionId, "sessionIds": ids])
       guard OutboxSession.shared.allowsDeletion(payload) else {

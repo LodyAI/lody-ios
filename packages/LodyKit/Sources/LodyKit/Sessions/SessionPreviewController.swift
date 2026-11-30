@@ -464,6 +464,9 @@ private final class SessionPreviewFixture {
     case .rename(let title):
       catalog.sessions[index].title = title
       record("rename")
+    case .unlinkPullRequest(let url):
+      catalog.sessions[index].unlinkPullRequest(url)
+      record("unlink-pr")
     case .delete:
       try await Task.sleep(for: .milliseconds(300))
       catalog.sessions.removeAll { $0.id == id }

@@ -106,6 +106,10 @@ export const SetTabClosedParams = z
   .object({ workspaceId, sessionId, closed: z.boolean() })
   .meta({ id: 'SetTabClosedParams' });
 
+export const UnlinkPullRequestParams = z
+  .object({ workspaceId, sessionId, url: z.string() })
+  .meta({ id: 'UnlinkPullRequestParams' });
+
 export const PinSessionParams = z
   .object({ workspaceId, sessionId, pinned: z.boolean() })
   .meta({ id: 'PinSessionParams' });

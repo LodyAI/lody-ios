@@ -3,7 +3,7 @@ import Foundation
 
 extension RuntimeContract {
   public static let version = 1
-  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","ping","pinSession","probeSchema","projectGroups","promptShortcuts","readFile","releaseReserve","remoteSettings","renameSession","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","turnDiff","workspaceChanges"]
+  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","ping","pinSession","probeSchema","projectGroups","promptShortcuts","readFile","releaseReserve","remoteSettings","renameSession","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","turnDiff","unlinkPullRequest","workspaceChanges"]
 
   public struct AgentProviderAuthParamsStart: Codable, Sendable, Equatable {
     public var workspaceId: String
@@ -10890,6 +10890,29 @@ extension RuntimeContract {
     }
   }
 
+  public struct UnlinkPullRequestParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var sessionId: String
+    public var url: String
+    public init(workspaceId: String, sessionId: String, url: String) {
+      self.workspaceId = workspaceId
+      self.sessionId = sessionId
+      self.url = url
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
+      self.url = try c.decode(String.self, forKey: Key("url"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.sessionId, forKey: Key("sessionId"))
+      try c.encode(self.url, forKey: Key("url"))
+    }
+  }
+
   public enum WorkspaceChangesOkFilesItemKind: String, Codable, Sendable, Equatable, CaseIterable {
     case added = "added"
     case deleted = "deleted"
@@ -11716,6 +11739,16 @@ extension RuntimeContract {
         return nil
       }
     }
+    public enum UnlinkPullRequest: RuntimeCall {
+      public typealias Params = RuntimeContract.UnlinkPullRequestParams
+      public typealias Result = RuntimeContract.Empty
+      public static let method = "unlinkPullRequest"
+      public static let timeout: Double = 45
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .unlinkPullRequest(let result) = value { return result }
+        return nil
+      }
+    }
     public enum WorkspaceChanges: RuntimeCall {
       public typealias Params = RuntimeContract.WorkspaceChangesParams
       public typealias Result = RuntimeContract.WorkspaceChanges
@@ -11821,6 +11854,7 @@ extension RuntimeContract {
     case todayListDates(RuntimeContract.TodayListDatesResult)
     case todayOpenPage(RuntimeContract.TodayPageSnapshotPayload)
     case turnDiff(RuntimeContract.DiffResult)
+    case unlinkPullRequest(RuntimeContract.Empty)
     case workspaceChanges(RuntimeContract.WorkspaceChanges)
   }
 
@@ -11959,6 +11993,7 @@ extension RuntimeContract {
         case "todayListDates": message = .result(id: id, .todayListDates(try c.decode(RuntimeContract.TodayListDatesResult.self, forKey: Key("payload"))))
         case "todayOpenPage": message = .result(id: id, .todayOpenPage(try c.decode(RuntimeContract.TodayPageSnapshotPayload.self, forKey: Key("payload"))))
         case "turnDiff": message = .result(id: id, .turnDiff(try c.decode(RuntimeContract.DiffResult.self, forKey: Key("payload"))))
+        case "unlinkPullRequest": message = .result(id: id, .unlinkPullRequest(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "workspaceChanges": message = .result(id: id, .workspaceChanges(try c.decode(RuntimeContract.WorkspaceChanges.self, forKey: Key("payload"))))
         default: message = .unsupported(kind: kind, method: method, id: id)
         }

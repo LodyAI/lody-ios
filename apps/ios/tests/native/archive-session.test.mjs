@@ -38,6 +38,7 @@ const {
   markSessionRead,
   renameSession,
   setSessionOwner,
+  unlinkPullRequest,
 } = await import(
   `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`
 );
@@ -508,6 +509,65 @@ test('closing and reopening a Tab changes only that shared flag after acknowledg
   assert.equal(remote.get(['m', 'session-root', 'isTabClosed']), false);
   await assert.rejects(
     setTabClosed({ sessionId: 'missing', closed: true }, meta),
+    /session_not_found/,
+  );
+});
+
+test("unlinking a PR writes only the user's case-folded link record after acknowledgement", async () => {
+  const flock = new Flock('pr-links'),
+    remote = new Flock('pr-links-remote');
+  const url = 'https://github.com/Acme/Web/pull/7';
+  const field = 'prLink:https://github.com/acme/web/pull/7';
+  flock.set(['e', 'session-s1'], true);
+  flock.set(['m', 'session-s1'], {
+    id: 's1',
+    pullRequests: [{ url, status: 'open' }],
+  });
+  // A skewed clock elsewhere wrote a newer link; the unlink must still win.
+  flock.set(['m', 'session-s1', field], { k: 'l', o: 'a', t: 2000 });
+  flock.commit();
+  remote.importFile(flock.exportFile());
+  let fail = true;
+  const meta = {
+    flock,
+    client: {
+      async append({ part }) {
+        if (fail) throw new Error('offline');
+        remote.importJson(unframe(part.body));
+        return { ok: true };
+      },
+    },
+  };
+  const args = { sessionId: 's1', url: `${url}/files` };
+  await assert.rejects(
+    unlinkPullRequest(args, meta, () => 1000),
+    /offline/,
+  );
+  assert.deepEqual(flock.get(['m', 'session-s1', field]), {
+    k: 'l',
+    o: 'a',
+    t: 2000,
+  });
+  fail = false;
+  await unlinkPullRequest(args, meta, () => 1000);
+  for (const replica of [flock, remote])
+    assert.deepEqual(replica.get(['m', 'session-s1', field]), {
+      k: 'u',
+      o: 'u',
+      t: 2001,
+    });
+  assert.deepEqual(remote.get(['m', 'session-s1']).pullRequests, [
+    { url, status: 'open' },
+  ]);
+  await assert.rejects(
+    unlinkPullRequest(
+      { sessionId: 's1', url: 'https://gitlab.com/a/b/-/merge_requests/1' },
+      meta,
+    ),
+    /pull_request_unlink_unavailable/,
+  );
+  await assert.rejects(
+    unlinkPullRequest({ sessionId: 'missing', url }, meta),
     /session_not_found/,
   );
 });

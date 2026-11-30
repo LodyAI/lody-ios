@@ -17,6 +17,7 @@ import {
   pinSession,
   renameSession,
   setSessionOwner,
+  unlinkPullRequest,
 } from '../archive-session';
 import { creationOptions, createSession, machineMeta } from '../create-session';
 import { planCommand } from '../status-view.ts';
@@ -369,6 +370,12 @@ export function registerSessions(
   channel.handle('setTabClosed', async (args) => {
     const replica = metaWrite(args);
     await setTabClosed(args, replica);
+    republish(replica);
+    return {};
+  });
+  channel.handle('unlinkPullRequest', async (args) => {
+    const replica = metaWrite(args);
+    await unlinkPullRequest(args, replica);
     republish(replica);
     return {};
   });

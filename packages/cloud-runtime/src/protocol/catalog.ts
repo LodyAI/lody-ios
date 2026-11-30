@@ -1,5 +1,5 @@
 import { projectAgentUsage, legacyAgentQuotas } from './agent-usage.ts';
-import { pullRequestReferences } from './pull-request.ts';
+import { pullRequestLinks, pullRequestReferences } from './pull-request.ts';
 import { projectRunOf } from './project-run.ts';
 import type { Catalog, Project, Session } from '../models/catalog.ts';
 
@@ -204,7 +204,9 @@ export function projectRows(
     const pullRequests = pullRequestReferences(
       value.pullRequests,
       value.pullRequestState,
+      value,
     );
+    const links = pullRequestLinks(value, pullRequests);
     const projectRun = runId ? projectRunOf(run, pullRequests) : undefined;
     sessions.push({
       lastModel: modelOf(value.lastModel),
@@ -252,6 +254,7 @@ export function projectRows(
       androidEmulatorPreviewRequestId:
         text(value.androidEmulatorPreviewRequestId) || undefined,
       pullRequests,
+      ...(links.length ? { pullRequestLinks: links } : {}),
       diff: diffOf(value.diffStats),
       workspaceDirty: value.workspaceDirty === true || undefined,
       workspaceUnpushed: value.workspaceUnpushed === true || undefined,

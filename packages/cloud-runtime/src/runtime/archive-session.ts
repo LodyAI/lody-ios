@@ -1,5 +1,6 @@
 import { Flock, type Value } from '@loro-dev/flock-wasm/base64';
 import { projectRows } from '../protocol/catalog.ts';
+import { planPullRequestUnlink } from '../protocol/pull-request.ts';
 import {
   sessionDeletionTargets,
   sessionDeletionBlocked,
@@ -294,6 +295,35 @@ export async function archiveSession(
       /* archived state is already saved; machine cleanup waits for the next request */
     }
   }
+}
+
+/**
+ * The user's unlink record for one PR (web `unlinkSessionPullRequestFromUi`). It is global
+ * for the conversation, hides the PR from every reader at once, and a later link wins.
+ */
+export async function unlinkPullRequest(
+  args: { sessionId: string; url: string },
+  meta: { flock: Flock; client: StreamsClient },
+  now: () => number = Date.now,
+) {
+  if (!args.sessionId || typeof args.url !== 'string')
+    throw new Error('invalid_session');
+  const room = `session-${args.sessionId}`;
+  if (!sessionPresent(meta.flock, room)) throw new Error('session_not_found');
+  const plan = planPullRequestUnlink(
+    docFields(meta.flock, room),
+    args.url,
+    now(),
+  );
+  if (!plan) throw new Error('pull_request_unlink_unavailable');
+  const staged = new Flock(`lody-pr-link-${crypto.randomUUID()}`);
+  staged.importFile(meta.flock.exportFile());
+  const version = staged.version();
+  staged.set(['m', room, plan.field], plan.value);
+  staged.commit();
+  const update = staged.exportJson(version);
+  await appendJson(meta.client, update);
+  meta.flock.importJson(update);
 }
 
 /** Tab visibility is independent of archive, worktree and agent lifecycle. */

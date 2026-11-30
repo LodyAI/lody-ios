@@ -85,6 +85,8 @@ export type Session = {
   iosSimulatorPreviewRequestId?: string;
   androidEmulatorPreviewRequestId?: string;
   pullRequests?: import('./pull-request').PullRequestReference[];
+  /** Linked PRs not yet associated, in link order (omitted when none). */
+  pullRequestLinks?: import('./pull-request').PullRequestLink[];
   diff?: { add: number; del: number; files?: number };
   /** Uncommitted changes / local commits the remote lacks; drive the action bar's Commit & Push. */
   workspaceDirty?: boolean;
