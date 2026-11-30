@@ -6102,3 +6102,93 @@ test('stopSessions during an in-flight send defers LoroDoc.free() until the send
     fixture.close();
   }
 });
+
+test('stopSessions during an in-flight guide steer holds LoroDoc until steer settles', async () => {
+  for (const mode of ['promotion-failed', 'applied']) {
+    const steerGate = Promise.withResolvers();
+    const backgroundWorkDone = Promise.withResolvers();
+    const fixture = await openTestSession({
+      resolveTarget: () => ({ backend: 'loro' }),
+      seedServer(doc) {
+        doc.getList('history').push({
+          id: 'running',
+          role: 'assistant',
+          finished: false,
+          items: [],
+        });
+        doc.commit();
+      },
+      readSession({ signal }) {
+        return new Promise((_, reject) => {
+          if (signal.aborted) reject(signal.reason);
+          else
+            signal.addEventListener('abort', () => reject(signal.reason), {
+              once: true,
+            });
+        });
+      },
+      onEvent(event) {
+        if (event.type === 'sessionCache' && event.backgroundWork)
+          backgroundWorkDone.resolve(event.backgroundWork);
+      },
+      onRpc(request) {
+        if (request.method === 'session/steer') return steerGate.promise;
+        return { result: { accepted: true } };
+      },
+    });
+    try {
+      const liveDoc = fixture.runtime.sessionDoc('s1');
+      let docFreed = false;
+      const origFree = liveDoc.free.bind(liveDoc);
+      liveDoc.free = () => {
+        docFreed = true;
+        return origFree();
+      };
+
+      const sent = await fixture.runtime.sendTurn({
+        sessionId: 's1',
+        machineId: 'm1',
+        userId: 'u1',
+        cliType: 'builtin',
+        agentType: 'codex',
+        text: `guide during stop (${mode})`,
+        guide: true,
+        backgroundTaskId: `bg-${mode}`,
+      });
+      assert.equal(sent.state, 'uploaded');
+      assert.equal(sent.awaitingGuide, true);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      fixture.runtime.stopSessions();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(
+        docFreed,
+        false,
+        `LoroDoc should remain held while steer (${mode}) is in flight`,
+      );
+
+      if (mode === 'promotion-failed') {
+        steerGate.resolve({
+          result: { applied: false, disposition: 'promotion-failed' },
+        });
+      } else {
+        steerGate.resolve({ result: { applied: true } });
+      }
+
+      const work = await backgroundWorkDone.promise;
+      assert.equal(work.id, `bg-${mode}`);
+      assert.equal(work.state, mode === 'applied' ? 'completed' : 'failed');
+      assert.equal(docFreed, true);
+
+      const persisted = fixture.server
+        .toJSON()
+        .history.find((entry) => entry.id === sent.id);
+      assert.equal(
+        persisted?.status,
+        mode === 'applied' ? 'processing' : 'pending',
+      );
+    } finally {
+      fixture.close();
+    }
+  }
+});

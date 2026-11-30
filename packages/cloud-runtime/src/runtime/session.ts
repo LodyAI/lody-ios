@@ -261,7 +261,7 @@ export function startAcceptedInputs(options: {
           const releaseDoc = holdDoc(state);
           const signal = AbortSignal.any([owned, state.controller.signal]);
           const sessionData = state.roostReader.sessionData;
-          const before = state.doc.version();
+          let before = state.doc.version();
           let staged: LoroDoc | undefined;
           const store: MobileSendStore = {
             sessionData,
@@ -269,7 +269,11 @@ export function startAcceptedInputs(options: {
               waitForSessionControls(state, signal),
             getState: () => controlPlaneSnapshot(staged ?? state.doc),
             setState: (change) => {
-              const doc = (staged ??= forkStagedSessionDoc(state.doc));
+              if (!staged) {
+                before = state.doc.version();
+                staged = forkStagedSessionDoc(state.doc);
+              }
+              const doc = staged;
               const receipts = doc.getMap('humanInputReceipts');
               const draft = {
                 humanInputReceipts: receipts.toJSON() as Record<
@@ -3443,76 +3447,84 @@ async function steerTurn(
   machineId: string,
   params: Record<string, unknown>,
 ): Promise<ControlTurnResult> {
-  state.steerReceipts ??= new Map();
-  const record = (delivery: SteerReceipt['state']) => {
-    state.steerReceipts!.set(String(params.userTurnId), {
-      targetId: String(params.expectedTurnId),
-      state: delivery,
-    });
-    scheduleEmit(state, state.status);
-  };
-  record('confirming');
-  const reply = await machineRpc(
-    state.workspace,
-    machineId,
-    'session/steer',
-    params,
-    () => sessionGrant(state),
-    AbortSignal.any([state.controller.signal, AbortSignal.timeout(35000)]),
-  ).catch((error: unknown): RpcReply => ({
-    error: {
-      message: error instanceof Error ? error.message : 'control_failed',
-    },
-  }));
-  if (reply.error) {
-    record('unknown');
-    return { state: 'not_applied', reason: reply.error.message };
-  }
-  const result = reply.result as
-    | { applied?: boolean; disposition?: string; recoveryOwned?: boolean }
-    | undefined;
-  if (result?.applied !== true) {
-    if (!result?.recoveryOwned && result?.disposition === 'promotion-failed') {
-      await promoteUndeliveredSteer(state, machineId, params);
-      record('waiting');
-      return { state: 'not_applied', reason: result.disposition };
-    }
-    const requeued =
-      result?.recoveryOwned === true &&
-      ['no-active-turn', 'stale-turn', 'unsupported', 'busy'].includes(
-        result.disposition ?? '',
-      );
-    record(requeued ? 'waiting' : 'unknown');
-    return { state: 'not_applied', reason: result?.disposition ?? 'unknown' };
-  }
-  record('accepted');
-  const history = state.doc.getList('history');
-  const before = state.doc.version();
-  for (let i = 0; i < history.length; i++) {
-    const entry = history.get(i);
-    if (
-      entry instanceof LoroMap &&
-      entry.get('id') === params.userTurnId &&
-      entry.get('status') === 'pending_apply'
-    ) {
-      entry.set('status', 'processing');
-      entry.set('read', true);
-      const input = entry.get('inputConfig');
-      if (input instanceof LoroMap) input.set('_lodyDeliveryKind', 'steer');
-    }
-  }
-  state.doc.commit();
-  scheduleEmit(state, state.status);
-  // Delivery is confirmed even if this redundant display-status append fails.
-  await state.client
-    .append({
-      part: {
-        contentType: 'application/octet-stream',
-        body: encodeFrame(state.doc.export({ mode: 'update', from: before })),
+  const releaseDoc = holdDoc(state);
+  try {
+    state.steerReceipts ??= new Map();
+    const record = (delivery: SteerReceipt['state']) => {
+      state.steerReceipts!.set(String(params.userTurnId), {
+        targetId: String(params.expectedTurnId),
+        state: delivery,
+      });
+      scheduleEmit(state, state.status);
+    };
+    record('confirming');
+    const reply = await machineRpc(
+      state.workspace,
+      machineId,
+      'session/steer',
+      params,
+      () => sessionGrant(state),
+      AbortSignal.any([state.controller.signal, AbortSignal.timeout(35000)]),
+    ).catch((error: unknown): RpcReply => ({
+      error: {
+        message: error instanceof Error ? error.message : 'control_failed',
       },
-    })
-    .catch(() => {});
-  return { state: 'applied' };
+    }));
+    if (reply.error) {
+      record('unknown');
+      return { state: 'not_applied', reason: reply.error.message };
+    }
+    const result = reply.result as
+      | { applied?: boolean; disposition?: string; recoveryOwned?: boolean }
+      | undefined;
+    if (result?.applied !== true) {
+      if (
+        !result?.recoveryOwned &&
+        result?.disposition === 'promotion-failed'
+      ) {
+        await promoteUndeliveredSteer(state, machineId, params);
+        record('waiting');
+        return { state: 'not_applied', reason: result.disposition };
+      }
+      const requeued =
+        result?.recoveryOwned === true &&
+        ['no-active-turn', 'stale-turn', 'unsupported', 'busy'].includes(
+          result.disposition ?? '',
+        );
+      record(requeued ? 'waiting' : 'unknown');
+      return { state: 'not_applied', reason: result?.disposition ?? 'unknown' };
+    }
+    record('accepted');
+    const history = state.doc.getList('history');
+    const before = state.doc.version();
+    for (let i = 0; i < history.length; i++) {
+      const entry = history.get(i);
+      if (
+        entry instanceof LoroMap &&
+        entry.get('id') === params.userTurnId &&
+        entry.get('status') === 'pending_apply'
+      ) {
+        entry.set('status', 'processing');
+        entry.set('read', true);
+        const input = entry.get('inputConfig');
+        if (input instanceof LoroMap) input.set('_lodyDeliveryKind', 'steer');
+      }
+    }
+    state.doc.commit();
+    scheduleEmit(state, state.status);
+    // Delivery is confirmed even if this redundant display-status append fails.
+    await state.client
+      .append({
+        part: {
+          contentType: 'application/octet-stream',
+          body: encodeFrame(state.doc.export({ mode: 'update', from: before })),
+        },
+      })
+      .catch(() => {});
+    return { state: 'applied' };
+  } finally {
+    releaseDoc();
+  }
 }
 
 export function docSnapshot() {
