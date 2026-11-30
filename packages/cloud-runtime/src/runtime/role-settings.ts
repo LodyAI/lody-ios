@@ -24,11 +24,46 @@ type TargetChange = NonNullable<
   Extract<AgentRoleRequest, { action: 'save' }>['targetChanges']
 >[number];
 
+function hasMachineMemory(
+  machines: Map<string, Flock>,
+  machineId: string,
+  memory: unknown,
+): boolean {
+  if (
+    !record(memory) ||
+    typeof memory.providerId !== 'string' ||
+    typeof memory.memoryId !== 'string'
+  )
+    return false;
+  const providerId = memory.providerId.trim();
+  const memoryId = memory.memoryId.trim();
+  if (!providerId || !memoryId) return false;
+  const stored = machines.get(machineId)?.get(['memory', providerId, memoryId]);
+  return (
+    record(stored) &&
+    stored.machineId === machineId &&
+    stored.providerId === providerId &&
+    stored.memoryId === memoryId &&
+    typeof stored.name === 'string' &&
+    !!stored.name.trim()
+  );
+}
+
+function machineNameFor(meta: Flock, machineId: string): string | undefined {
+  const direct = meta.get(['m', `machine-${machineId}`, 'name']);
+  if (typeof direct === 'string' && direct) return direct;
+  const entry = meta.get(['m', `machine-${machineId}`]);
+  if (record(entry) && typeof entry.name === 'string' && entry.name)
+    return entry.name;
+  return undefined;
+}
+
 function changeRoleTargets(
   value: Record<string, unknown>,
   targets: RoleTarget[],
   changes: TargetChange[],
   agents: RoleAgent[],
+  machines: Map<string, Flock>,
 ) {
   const changesByMachine = new Map<string, TargetChange>();
   const sources = new Set<string>();
@@ -65,37 +100,57 @@ function changeRoleTargets(
   if (expected.size !== targets.length) throw new Error('role_invalid');
 
   const seenSources = new Set<string>();
-  const visibleDestinations = new Set<string>();
-  const replace = (target: unknown) => {
+  const rewrite = (target: unknown) => {
     if (!record(target) || typeof target.machineId !== 'string') return target;
     const machineId = target.machineId;
-    if (seenSources.has(machineId)) {
-      // The reader keeps the first binding per machine. A hidden binding
-      // must not become that first binding after a move.
-      if (!visibleDestinations.has(machineId)) throw new Error('role_invalid');
-      return target;
-    }
     seenSources.add(machineId);
     const change = changesByMachine.get(machineId);
-    visibleDestinations.add(change?.machineId ?? machineId);
     if (!change) return target;
-    const memory = record(target.runConfig)
+    const rawMemory = record(target.runConfig)
       ? target.runConfig.memory
       : undefined;
+    // Memory associations belong to a machine: preserve on the same machine,
+    // and across machines only when the destination has the same association.
+    const keepMemory =
+      rawMemory !== undefined &&
+      (change.machineId === machineId ||
+        hasMachineMemory(machines, change.machineId, rawMemory));
     return {
       ...target,
       machineId: change.machineId,
       agentConfigId: change.agentConfigId,
-      runConfig: memory === undefined ? {} : { memory },
+      runConfig: keepMemory ? { memory: rawMemory } : {},
     };
   };
 
   if (value.v === 2 && Array.isArray(value.targets)) {
-    value.targets = value.targets.map(replace);
+    const next: unknown[] = [];
+    for (const target of value.targets) {
+      if (
+        record(target) &&
+        typeof target.machineId === 'string' &&
+        seenSources.has(target.machineId)
+      )
+        continue;
+      next.push(rewrite(target));
+    }
+    value.targets = next;
   } else {
-    Object.assign(value, replace(value));
-    if (Array.isArray(value.additionalTargets))
-      value.additionalTargets = value.additionalTargets.map(replace);
+    Object.assign(value, rewrite(value));
+    if (Array.isArray(value.additionalTargets)) {
+      const next: unknown[] = [];
+      for (const target of value.additionalTargets) {
+        if (
+          record(target) &&
+          typeof target.machineId === 'string' &&
+          seenSources.has(target.machineId)
+        )
+          continue;
+        next.push(rewrite(target));
+      }
+      if (next.length) value.additionalTargets = next;
+      else delete value.additionalTargets;
+    }
   }
   const updated = readRole(value, value.id)?.targets;
   if (
@@ -156,7 +211,10 @@ export function roleSnapshot(
           agentConfigId: target.agentConfigId,
           ...(target.alias ? { alias: target.alias } : {}),
           ...(Object.keys(pinned).length ? { runConfig: pinned } : {}),
-          machineName: agent?.machineName ?? target.machineId,
+          machineName:
+            agent?.machineName ??
+            machineNameFor(meta, target.machineId) ??
+            target.machineId,
           agentName: agent?.name ?? target.agentConfigId,
           state,
         };
@@ -302,6 +360,7 @@ export async function roleSettings(
         current.targets,
         request.targetChanges ?? [],
         before.agents,
+        machines,
       );
     } else {
       if (request.targetChanges?.length) throw new Error('role_invalid');

@@ -22,7 +22,7 @@ CHAT = ROOT / 'apps/ios/verification/kit/chat'
 BATCHES = {
     'pages': ['onboarding', 'home', 'home-grouping-crash', 'home-settings', 'home-workspace', 'schedules', 'home-states', 'navigation', 'licenses', 'create-parity', 'model-memory', 'project-picker', 'branch-picker', 'directory', 'project', 'activity', 'notifications', 'diagnostics', 'settings-baseline', 'preferences', 'queued-message-behavior'],
     'send': ['send', 'send-queue', 'send-guide', 'send-interrupt', 'send-rounds', 'send-scroll-guide', 'send-scroll-queue', 'send-scroll-normal', 'session-native', 'proposal-cards', 'session-simulator', 'permission-native', 'item-details', 'edit-message', 'message-quote', 'session-share', 'agent-error', 'native-diff', 'native-workspace-changes', 'native-file-content', 'dictation', 'run-config-late'],
-    'settings': ['agents-settings', 'agents-presets', 'agents-pi', 'agents-auth-methods', 'prompt-shortcuts', 'project-visibility', 'github-settings', 'ai-usage', 'agent-roles', 'agent-role-agent-menu'],
+    'settings': ['agents-settings', 'agents-presets', 'agents-pi', 'agents-auth-methods', 'prompt-shortcuts', 'project-visibility', 'github-settings', 'ai-usage', 'agent-roles'],
 }
 SUITES = {
     'settings-workspace': BATCHES['settings'],
@@ -45,7 +45,6 @@ PREVIEW = {
     'role-mention-chat': 'mention-chat',
     'role-mention-sheet': 'mention-sheet',
     'agent-roles': 'agent-roles-preview',
-    'agent-role-agent-menu': 'agent-roles-preview',
     'session-native': ('session-preview-offline' if os.environ.get('LODY_VERIFY_SESSION_RECONNECT_ONLY') == '1'
                        else 'session-preview-live'),
     'dictation': 'session-preview-live',
@@ -524,7 +523,7 @@ try:
                 if case not in HOME_CASES:
                     ui.open_case(preview)
                     result['caseEntry'] = 'deep-link'
-                if case in ('agent-roles', 'agent-role-agent-menu'):
+                if case == 'agent-roles':
                     ui.wait(lambda items: any(item.get('AXUniqueId') in ('list-unavailable-action', 'list-notice-action') for item in items),
                             'Missing role list retry action')
                 else:
@@ -536,8 +535,7 @@ try:
                     ui.axe('tap', '--label', 'Fixtures')
                     ui.axe('tap', '--label', 'Image Fixture')
                     ui.element('preview-image:attachment:ui-verify-image')
-                if case != 'agent-role-agent-menu':
-                    ui.capture('before')
+                ui.capture('before')
                 script = Path(__file__).with_name(f'{case}.py') if case in ['toast', 'message-quote', 'workspace-changes', 'simulator-preview', 'item-details', 'message-details', 'message-share', 'pull-request', 'project-picker', 'branch-picker', 'notifications', 'user-mentions', 'file-preview', 'html-preview', 'chat-performance', 'chat-stream-performance', 'settings', 'preferences', 'queued-message-behavior', 'send', 'send-handoff', 'send-rounds', 'send-queue', 'steer', 'send-guide', 'send-interrupt', 'smooth-scroll', 'composer', 'composer-glass', 'composer-video', 'markdown', 'mermaid', 'duration', 'process-counts', 'process-failed', 'agent-error', 'proposed-plan', 'changes', 'inline-diff', 'background', 'inbox', 'home', 'home-settings', 'schedules', 'home-workspace', 'home-states', 'ipad', 'licenses', 'navigation', 'model-memory', 'onboarding', 'context-menu', 'chat-chrome', 'title-rename', 'composer-rich', 'composer-fullscreen'] else CHAT / ('composer.py' if case.startswith('composer-') else f'{case}.py')
                 if case == 'home-grouping-crash' or case in STATUS_CASES:
                     script = Path(__file__).with_name(f'{case}.py')
@@ -547,8 +545,6 @@ try:
                     script = Path(__file__).with_name('devices.py')
                 if case in ('diagnostics', 'directory', 'project', 'activity', 'settings-baseline', 'workspace-general', 'machine-settings', 'settings-form-backgrounds', 'prompt-shortcuts', 'project-visibility', 'github-settings', 'ai-usage', 'agent-roles'):
                     script = Path(__file__).with_name(f'{case}.py')
-                if case == 'agent-role-agent-menu':
-                    script = Path(__file__).with_name('agent-roles.py')
                 if case in ('session-native', 'proposal-cards', 'session-simulator', 'permission-native', 'native-diff', 'native-workspace-changes', 'native-file-content'):
                     script = Path(__file__).with_name(f'{case}.py')
                 if case == 'file-selection':
@@ -608,8 +604,6 @@ try:
                     command += ['--send']
                 else:
                     command += [str(output)]
-                if case == 'agent-role-agent-menu':
-                    command += ['--agent-menu-only']
                 if case.startswith('send-scroll-'):
                     command.append(case.removeprefix('send-scroll-'))
                 if case == 'agents-settings':
@@ -624,7 +618,8 @@ try:
                     # Source, links, HTML navigation and three feedback outcomes share this case.
                     check_timeout = 300
                 if case == 'agent-roles':
-                    check_timeout = 420
+                    # Full CRUD, native grouped Agent switching, failure recovery and scope isolation.
+                    check_timeout = 600
                 if case in ('settings', 'agents-settings', 'agents-presets', 'agents-pi', 'agents-auth-methods'):
                     # These cases visit several Settings contexts or editors; settings reaches ~300s under load.
                     check_timeout = 420

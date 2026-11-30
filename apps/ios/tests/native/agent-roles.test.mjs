@@ -196,6 +196,7 @@ test('discovery filters private rows, keeps broken targets visible, and lists on
     ['broken', 'mine', 'shared'],
   );
   assert.equal(snapshot.roles[0].targets[0].state, 'agentUnavailable');
+  assert.equal(snapshot.roles[0].targets[0].machineName, 'Machine 1');
   assert.equal(JSON.stringify(snapshot).includes('fixture-secret'), false);
   // The new-chat Role row seeds the composer from what a target pins (web), so the
   // safe pinned values are listed; secret-shaped keys and memory never leave the row.
@@ -317,35 +318,93 @@ test('editing shared fields preserves v2 targets, memory, future fields and froz
     }),
   );
 });
-test('switching an inline target persists the new agent and preserves the role memory', async () => {
+test('switching an inline target preserves memory on the same machine and only carries it across machines with a matching association', async () => {
   const c = catalog();
+  const m1 = c.machines.get('m1');
+  m1.set(['agentConfig', 'a1b'], {
+    id: 'a1b',
+    machineId: 'm1',
+    name: 'Researcher',
+    cliType: 'builtin',
+    agentType: 'claude',
+  });
+  m1.commit();
   const memory = { providerId: 'p', memoryId: 'mem' };
   c.put('review', {
     alias: 'Studio-review',
     runConfig: { modelId: 'old', modeId: 'plan', memory },
   });
-  const [base] = (await c.list()).roles;
-  const request = {
+
+  // Same-machine switch clears model/mode and keeps the machine's memory binding.
+  const [initial] = (await c.list()).roles;
+  const sameMachineRequest = {
     action: 'save',
-    id: base.id,
-    base,
-    fields: fields(base.name),
+    id: initial.id,
+    base: initial,
+    fields: fields(initial.name),
+    targetChanges: [
+      { fromMachineId: 'm1', machineId: 'm1', agentConfigId: 'a1b' },
+    ],
+  };
+  await c.call(sameMachineRequest);
+  const sameMachine = c.remote.get(['agentRole', initial.id]);
+  assert.equal(sameMachine.v, 1);
+  assert.equal(sameMachine.machineId, 'm1');
+  assert.equal(sameMachine.agentConfigId, 'a1b');
+  assert.equal(sameMachine.alias, 'Studio-review');
+  assert.equal(sameMachine.revision, 2);
+  assert.deepEqual(sameMachine.runConfig, { memory });
+  await assert.rejects(c.call(sameMachineRequest), /role_conflict/);
+  assert.equal(c.writes(), 1);
+
+  // Moving to another machine without that memory association drops memory.
+  const [afterSame] = (await c.list()).roles;
+  await c.call({
+    action: 'save',
+    id: afterSame.id,
+    base: afterSame,
+    fields: fields(afterSame.name),
     targetChanges: [
       { fromMachineId: 'm1', machineId: 'm2', agentConfigId: 'a2' },
     ],
-  };
-  await c.call(request);
-  const saved = c.remote.get(['agentRole', base.id]);
-  assert.equal(saved.v, 1);
-  assert.equal(saved.machineId, 'm2');
-  assert.equal(saved.agentConfigId, 'a2');
-  assert.equal(saved.alias, 'Studio-review');
-  assert.equal(saved.revision, 2);
-  assert.deepEqual(saved.runConfig, { memory });
-  const [readback] = (await c.list()).roles;
+  });
+  const movedWithoutMemory = c.remote.get(['agentRole', initial.id]);
+  assert.equal(movedWithoutMemory.machineId, 'm2');
+  assert.equal(movedWithoutMemory.agentConfigId, 'a2');
+  assert.deepEqual(movedWithoutMemory.runConfig, {});
+
+  // Moving to another machine that has the same memory association preserves it.
+  const m2 = c.machines.get('m2');
+  m2.set(['memory', 'p', 'mem'], {
+    providerId: 'p',
+    memoryId: 'mem',
+    machineId: 'm2',
+    name: 'Shared identity',
+  });
+  m2.commit();
+  c.put('with-memory', {
+    runConfig: { modelId: 'old', memory },
+  });
+  const withMemory = (await c.list()).roles.find(
+    (role) => role.id === 'with-memory',
+  );
+  await c.call({
+    action: 'save',
+    id: withMemory.id,
+    base: withMemory,
+    fields: fields(withMemory.name),
+    targetChanges: [
+      { fromMachineId: 'm1', machineId: 'm2', agentConfigId: 'a2' },
+    ],
+  });
+  const movedWithMemory = c.remote.get(['agentRole', 'with-memory']);
+  assert.equal(movedWithMemory.machineId, 'm2');
+  assert.equal(movedWithMemory.agentConfigId, 'a2');
+  assert.deepEqual(movedWithMemory.runConfig, { memory });
+  const readback = (await c.list()).roles.find(
+    (role) => role.id === 'with-memory',
+  );
   assert.equal(readback.targets[0].agentConfigId, 'a2');
-  await assert.rejects(c.call(request), /role_conflict/);
-  assert.equal(c.writes(), 1);
 });
 
 test('switches in v2 and legacy additional targets preserve the other binding', async () => {
@@ -408,7 +467,7 @@ test('switches in v2 and legacy additional targets preserve the other binding', 
   }
 });
 
-test('moving two bindings rejects a hidden binding even when its agent matches the destination', async () => {
+test('moving bindings prunes shadowed duplicate targets instead of exposing stale config', async () => {
   for (const v of [1, 2]) {
     const c = catalog(['m1', 'm2', 'm3']);
     const first = { machineId: 'm1', agentConfigId: 'a1' };
@@ -427,22 +486,27 @@ test('moving two bindings rejects a hidden binding even when its agent matches t
     );
     const [base] = (await c.list()).roles;
     assert.equal(base.targets.length, 2);
-    const stored = c.remote.get(['agentRole', base.id]);
-    await assert.rejects(
-      c.call({
-        action: 'save',
-        id: base.id,
-        base,
-        fields: fields(base.name),
-        targetChanges: [
-          { fromMachineId: 'm1', machineId: 'm3', agentConfigId: 'a3' },
-          { fromMachineId: 'm2', machineId: 'm1', agentConfigId: 'a1' },
-        ],
-      }),
-      /role_invalid/,
-    );
-    assert.equal(c.writes(), 0);
-    assert.deepEqual(c.remote.get(['agentRole', base.id]), stored);
+    await c.call({
+      action: 'save',
+      id: base.id,
+      base,
+      fields: fields(base.name),
+      targetChanges: [
+        { fromMachineId: 'm1', machineId: 'm3', agentConfigId: 'a3' },
+        { fromMachineId: 'm2', machineId: 'm1', agentConfigId: 'a1' },
+      ],
+    });
+    assert.equal(c.writes(), 1);
+    const saved = c.remote.get(['agentRole', base.id]);
+    const storedTargets =
+      v === 1 ? [saved, ...(saved.additionalTargets ?? [])] : saved.targets;
+    assert.equal(storedTargets.length, 2);
+    assert.equal(storedTargets[0].machineId, 'm3');
+    assert.equal(storedTargets[0].agentConfigId, 'a3');
+    assert.equal(storedTargets[1].machineId, 'm1');
+    assert.equal(storedTargets[1].agentConfigId, 'a1');
+    assert.equal(storedTargets[1].alias, 'Current');
+    assert.deepEqual(storedTargets[1].runConfig, {});
   }
 });
 

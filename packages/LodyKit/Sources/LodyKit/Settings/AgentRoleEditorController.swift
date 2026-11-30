@@ -246,15 +246,11 @@ final class AgentRoleEditorController: LodyFormController {
       let value = bound.state == .configured ? bound.agentName : "\(bound.agentName) · \(text(bound.state.rawValue))"
       controls.row.label.text = bound.machineName
       controls.button.configuration?.title = value
+      controls.button.configuration?.baseForegroundColor = bound.state == .configured ? .lodyInk : .systemOrange
       controls.button.accessibilityLabel = "\(text("agent")), \(bound.machineName)"
       controls.button.accessibilityValue = value
       controls.button.isEnabled = editable && !choices.isEmpty
-      controls.button.menu = UIMenu(children: choices.map { agent in
-        let selected = agent.machineId == bound.machineId && agent.id == bound.agentConfigId
-        return UIAction(title: "\(agent.name) · \(agent.machineName)", state: selected ? .on : .off) { [weak self] _ in
-          self?.selectBoundAgent(agent, at: index)
-        }
-      })
+      controls.button.menu = boundAgentMenu(for: bound, choices: choices, at: index)
     }
     errorLabel.text = failure
     errorView.isHidden = failure.isEmpty
@@ -304,6 +300,33 @@ final class AgentRoleEditorController: LodyFormController {
   private func boundAgentChoices(at index: Int) -> [AgentRoleAgent] {
     let occupied = Set(draftTargets.enumerated().compactMap { $0.offset == index ? nil : $0.element.machineId })
     return agents.filter { !occupied.contains($0.machineId) }
+  }
+
+  private func boundAgentMenu(for bound: AgentRoleTarget, choices: [AgentRoleAgent], at index: Int) -> UIMenu {
+    var machineOrder: [String] = []
+    var grouped: [String: (name: String, agents: [AgentRoleAgent])] = [:]
+    for agent in choices {
+      if grouped[agent.machineId] == nil {
+        machineOrder.append(agent.machineId)
+        grouped[agent.machineId] = (agent.machineName, [])
+      }
+      grouped[agent.machineId]?.agents.append(agent)
+    }
+    if let currentIndex = machineOrder.firstIndex(of: bound.machineId), currentIndex > 0 {
+      let current = machineOrder.remove(at: currentIndex)
+      machineOrder.insert(current, at: 0)
+    }
+    let children: [UIMenuElement] = machineOrder.compactMap { machineId in
+      guard let group = grouped[machineId] else { return nil }
+      let actions = group.agents.map { agent in
+        let selected = agent.machineId == bound.machineId && agent.id == bound.agentConfigId
+        return UIAction(title: agent.name, state: selected ? .on : .off) { [weak self] _ in
+          self?.selectBoundAgent(agent, at: index)
+        }
+      }
+      return UIMenu(title: group.name, options: .displayInline, children: actions)
+    }
+    return UIMenu(children: children)
   }
 
   private func selectBoundAgent(_ agent: AgentRoleAgent, at index: Int) {
