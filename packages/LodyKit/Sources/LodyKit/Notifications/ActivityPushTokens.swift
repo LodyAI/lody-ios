@@ -93,7 +93,7 @@ final class ActivityPushTokens {
       return
     }
     // Keep the upload alive if the user locks or backgrounds the app right after starting a turn.
-    let lease = BackgroundLease(name: "Upload Live Activity token")
+    let lease = ActivityBackgroundLease(name: "Upload Live Activity token")
     defer { lease.end() }
     for attempt in 0..<2 {
       guard sync.active == target, !Task.isCancelled else { return }
@@ -115,7 +115,7 @@ final class ActivityPushTokens {
 }
 
 @MainActor
-private final class BackgroundLease {
+final class ActivityBackgroundLease {
   private var id: UIBackgroundTaskIdentifier = .invalid
 
   init(name: String) {

@@ -113,6 +113,17 @@ final class PushNotifications: NSObject, OSNotificationClickListener, OSNotifica
     sdkDelegate = UNUserNotificationCenter.current().delegate
   }
 
+  /// Register a newly started Live Activity with OneSignal so tokens emitted after
+  /// `Activity.request` still land even if the user immediately backgrounds or locks the phone.
+  func registerLiveActivity(_ activity: Activity<LodyConversationLiveActivityAttributes>) {
+    guard ConversationActivities.supported,
+          sdkStarted,
+          registration.provider == .oneSignal,
+          registration.authorized,
+          let user = userId else { return }
+    observeOneSignalActivity(activity, userId: user, currentEpoch: identityEpoch, holdInitialLease: true)
+  }
+
   /// Because OneSignal initializes lazily after `pushSubscriptions:configuration`,
   /// a Live Activity may already have started before `OneSignal.LiveActivities.setup`.
   /// Register existing activities' push tokens directly so remote updates still land.
@@ -120,20 +131,44 @@ final class PushNotifications: NSObject, OSNotificationClickListener, OSNotifica
     guard ConversationActivities.supported else { return }
     let currentEpoch = identityEpoch
     for activity in Activity<LodyConversationLiveActivityAttributes>.activities {
-      let attributes = activity.attributes
-      guard attributes.activityId == "lody-conversations:v5:\(attributes.workspaceId):\(userId)" else { continue }
-      if let token = activity.pushToken {
+      observeOneSignalActivity(activity, userId: userId, currentEpoch: currentEpoch, holdInitialLease: false)
+    }
+  }
+
+  private func observeOneSignalActivity(
+    _ activity: Activity<LodyConversationLiveActivityAttributes>,
+    userId: String,
+    currentEpoch: Int,
+    holdInitialLease: Bool
+  ) {
+    let attributes = activity.attributes
+    guard attributes.activityId == "lody-conversations:v5:\(attributes.workspaceId):\(userId)" else { return }
+    if let token = activity.pushToken {
+      OneSignal.LiveActivities.enter(attributes.activityId, withToken: token.map { String(format: "%02x", $0) }.joined())
+    }
+    guard oneSignalActivityTasks[activity.id] == nil else { return }
+    let lease: ActivityBackgroundLease? = holdInitialLease && activity.pushToken == nil
+      ? ActivityBackgroundLease(name: "Sync Live Activity token")
+      : nil
+    let leaseTimeout: Task<Void, Never>? = lease.map { activeLease in
+      Task { @MainActor in
+        try? await Task.sleep(nanoseconds: 10_000_000_000)
+        activeLease.end()
+      }
+    }
+    oneSignalActivityTasks[activity.id] = Task { [weak self] in
+      defer {
+        leaseTimeout?.cancel()
+        lease?.end()
+      }
+      for await token in activity.pushTokenUpdates {
+        guard !Task.isCancelled, let self, self.identityEpoch == currentEpoch,
+              self.registration.provider == .oneSignal, self.registration.authorized else { return }
         OneSignal.LiveActivities.enter(attributes.activityId, withToken: token.map { String(format: "%02x", $0) }.joined())
+        leaseTimeout?.cancel()
+        lease?.end()
       }
-      guard oneSignalActivityTasks[activity.id] == nil else { continue }
-      oneSignalActivityTasks[activity.id] = Task { [weak self] in
-        for await token in activity.pushTokenUpdates {
-          guard !Task.isCancelled, let self, self.identityEpoch == currentEpoch,
-                self.registration.provider == .oneSignal, self.registration.authorized else { return }
-          OneSignal.LiveActivities.enter(attributes.activityId, withToken: token.map { String(format: "%02x", $0) }.joined())
-        }
-        if !Task.isCancelled { self?.oneSignalActivityTasks.removeValue(forKey: activity.id) }
-      }
+      if !Task.isCancelled { self?.oneSignalActivityTasks.removeValue(forKey: activity.id) }
     }
   }
 

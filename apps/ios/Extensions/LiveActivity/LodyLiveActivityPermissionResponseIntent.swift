@@ -129,7 +129,7 @@ struct LodyLiveActivityPermissionResponseIntent: LiveActivityIntent {
             await activity.update(
                 ActivityContent(
                     state: nextState,
-                    staleDate: Date(timeIntervalSinceNow: 5 * 60),
+                    staleDate: Date(timeIntervalSinceNow: LodyConversationLiveActivityAttributes.defaultStaleInterval),
                     relevanceScore: 100
                 )
             )
@@ -191,7 +191,7 @@ struct LodyLiveActivityPermissionFeedbackIntent: LiveActivityIntent {
             await activity.update(
                 ActivityContent(
                     state: nextState,
-                    staleDate: Date(timeIntervalSinceNow: 5 * 60),
+                    staleDate: Date(timeIntervalSinceNow: LodyConversationLiveActivityAttributes.defaultStaleInterval),
                     relevanceScore: 100
                 )
             )

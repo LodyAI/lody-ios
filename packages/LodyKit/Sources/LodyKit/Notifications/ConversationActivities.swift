@@ -31,42 +31,121 @@ final class ConversationActivities {
   private func reconcile() async {
     let list = SessionPublished.state()
     let workspace = list.workspace
-    let enabled = Self.supported && LodyPreferences.liveActivitiesEnabled
-      && workspace?.resolvedMode == .plaintext && !list.userId.isEmpty
-      && ActivityAuthorizationInfo().areActivitiesEnabled
-    let id = "lody-conversations:v5:\(list.workspaceId):\(list.userId)"
-    var existing: Activity<Attributes>?
-    for activity in Activity<Attributes>.activities {
-      if enabled, activity.attributes.activityId == id, existing == nil {
-        existing = activity
-      } else {
-        await activity.end(nil, dismissalPolicy: .immediate)
+    let activities = Activity<Attributes>.activities
+    let activitiesById = Dictionary(uniqueKeysWithValues: activities.map { ($0.id, $0) })
+    let context = ConversationActivityPolicy.ReconcileContext(
+      supported: Self.supported,
+      preferenceEnabled: LodyPreferences.liveActivitiesEnabled,
+      systemAuthorized: ActivityAuthorizationInfo().areActivitiesEnabled,
+      userId: list.userId,
+      workspaceId: list.workspaceId,
+      workspaceMode: Self.policyWorkspaceMode(workspace?.resolvedMode),
+      loading: list.loading
+    )
+    let descriptors = activities.map { activity in
+      ConversationActivityPolicy.ExistingActivity(
+        id: activity.id,
+        activityId: activity.attributes.activityId,
+        workspaceId: activity.attributes.workspaceId,
+        lifecycle: Self.policyLifecycle(activity.activityState),
+        workspaceMode: Self.policyWorkspaceMode(WorkspaceModePins.shared.mode(activity.attributes.workspaceId))
+      )
+    }
+
+    switch ConversationActivityPolicy.planExisting(descriptors, context: context) {
+    case .disabled(let endIds), .deferReconcile(let endIds):
+      for id in endIds {
+        await activitiesById[id]?.end(nil, dismissalPolicy: .immediate)
         if pending { return }
       }
-    }
-    guard enabled, let workspace, !list.loading else { return }
-    let state = Self.summary(list)
-    // Match backend syncLiveActivitySummary: unread history alone never keeps an activity alive.
-    let activeCount = state.statusCounts.running + state.statusCounts.permission + state.statusCounts.question
-    guard activeCount > 0, !state.items.isEmpty else {
-      await existing?.end(nil, dismissalPolicy: .immediate)
       return
-    }
-    let content = ActivityContent(state: state, staleDate: Date(timeIntervalSinceNow: 1800))
-    if let existing {
-      let old = existing.content.state
-      if old.items != state.items || old.statusCounts != state.statusCounts || existing.activityState == .stale {
-        await existing.update(content)
+    case .ready(let keepId, let endIds, let endedSummaryIds):
+      for id in endIds {
+        await activitiesById[id]?.end(nil, dismissalPolicy: .immediate)
+        if pending { return }
       }
-    } else {
-      let attributes = Attributes(activityId: id, workspaceId: workspace.id, workspaceName: workspace.name,
-                                  onesignal: .create(activityId: id))
-      do {
-        _ = try Activity.request(attributes: attributes, content: content, pushType: .token)
-      } catch {
-        DiagnosticsStore.shared.record("notification", "activity_start_failed")
+      guard let workspace else { return }
+      let existing = keepId.flatMap { activitiesById[$0] }
+      let state = Self.summary(list)
+      let activeCount = state.statusCounts.running + state.statusCounts.permission + state.statusCounts.question
+      switch ConversationActivityPolicy.endStrategy(
+        activeCount: activeCount,
+        hasItems: !state.items.isEmpty,
+        hasActiveActivity: existing != nil
+      ) {
+      case .dismissImmediately:
+        await existing?.end(nil, dismissalPolicy: .immediate)
+        for id in endedSummaryIds {
+          await activitiesById[id]?.end(nil, dismissalPolicy: .immediate)
+        }
+        return
+      case .keepCompletedSummary:
+        // Keep the completed/unread summary visible on the Lock Screen via `.default` dismissal
+        // while ending the active Dynamic Island session when no work is actively running.
+        await existing?.end(ActivityContent(state: state, staleDate: nil), dismissalPolicy: .default)
+        for id in endedSummaryIds {
+          await activitiesById[id]?.end(nil, dismissalPolicy: .immediate)
+        }
+        return
+      case .preserveEndedSummary:
+        return
+      case .none:
+        for id in endedSummaryIds {
+          await activitiesById[id]?.end(nil, dismissalPolicy: .immediate)
+          if pending { return }
+        }
+      }
+
+      let nowDate = Date()
+      let content = ActivityContent(
+        state: state,
+        staleDate: nowDate.addingTimeInterval(Attributes.defaultStaleInterval)
+      )
+      if let existing {
+        let old = existing.content.state
+        let needsUpdate = old.items != state.items
+          || old.statusCounts != state.statusCounts
+          || existing.activityState == .stale
+          || ConversationActivityPolicy.needsStaleRefresh(staleDate: existing.content.staleDate, now: nowDate)
+        if needsUpdate {
+          await existing.update(content)
+        }
+      } else {
+        let id = context.expectedActivityId
+        let attributes = Attributes(
+          activityId: id,
+          workspaceId: workspace.id,
+          workspaceName: workspace.name,
+          onesignal: .create(activityId: id)
+        )
+        do {
+          let created = try Activity.request(attributes: attributes, content: content, pushType: .token)
+          PushNotifications.shared.registerLiveActivity(created)
+        } catch {
+          DiagnosticsStore.shared.record("notification", "activity_start_failed")
+        }
       }
     }
+  }
+
+  private static func policyWorkspaceMode(_ mode: WorkspaceContentMode?) -> ConversationActivityPolicy.WorkspaceMode {
+    switch mode {
+    case .plaintext:
+      return .plaintext
+    case .e2ee:
+      return .e2ee
+    case .unknown, .none:
+      return .unknown
+    }
+  }
+
+  private static func policyLifecycle(_ state: ActivityState) -> ConversationActivityPolicy.ActivityLifecycle {
+    if state == .active { return .active }
+    if state == .stale { return .stale }
+    if state == .ended { return .ended }
+    if state == .dismissed { return .dismissed }
+    // Preserve newer pre-active states (e.g. `.pending` on iOS 26+) without breaking older SDKs.
+    return .active
   }
 
   static func summary(_ list: SessionListState) -> Attributes.ContentState {
