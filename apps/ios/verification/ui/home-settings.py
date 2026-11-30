@@ -10,9 +10,12 @@ avatar_label = catalog.workspace_switch(workspace_name)
 def home_ready():
     ui.wait(lambda items: any(i.get('AXLabel') == avatar_label for i in items), 'Missing workspace avatar')
 home_ready()
-ui.element('home-today-button')
+ui.element('home-tab-today')
+assert not any(i.get('AXUniqueId') == 'home-today-button' for i in ui.state()), 'Today button must not appear in top bar'
 assert not any(i.get('AXUniqueId') == 'OverflowBarButtonItem' for i in ui.state()), 'Home navigation bar overflowed'
 
+ui.axe('tap', '--id', 'home-tab-today')
+ui.element('today-stream-page')
 ui.axe('tap', '--id', 'home-tab-settings')
 ui.element('account')
 subprocess.run(['xcrun', 'simctl', 'openurl', ui.udid, 'lody:///debug'], check=True, timeout=30)
@@ -39,7 +42,7 @@ ui.axe('tap', '--label', catalog.text('common.back'))
 ui.element('account')
 ui.axe('tap', '--id', 'home-tab-chats')
 home_ready()
-ui.element('home-today-button')
+ui.element('home-tab-today')
 assert not any(i.get('AXUniqueId') == 'OverflowBarButtonItem' for i in ui.state()), 'Home navigation bar overflowed'
 ui.capture('settings-closed')
 

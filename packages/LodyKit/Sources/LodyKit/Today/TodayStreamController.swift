@@ -86,6 +86,21 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     updateNavigationItems()
   }
 
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    if editingTarget != nil {
+      activeEditor.flushPendingEditNow()
+      activeEditor.resignFocus()
+    }
+  }
+
+  override func didMove(toParent parent: UIViewController?) {
+    super.didMove(toParent: parent)
+    if parent != nil, isViewLoaded {
+      updateNavigationItems()
+    }
+  }
+
   // MARK: - Setup
 
   private func setupMemberBanner() {
@@ -158,6 +173,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     collectionView.register(TodayDayHeaderCell.self, forCellWithReuseIdentifier: TodayDayHeaderCell.reuseId)
     collectionView.register(TodayRowCell.self, forCellWithReuseIdentifier: TodayRowCell.reuseId)
     collectionView.register(TodayAppendAreaCell.self, forCellWithReuseIdentifier: TodayAppendAreaCell.reuseId)
+    LodyScrollEdges.navigation(collectionView)
     view.addSubview(collectionView)
 
     NSLayoutConstraint.activate([
@@ -530,8 +546,17 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     }
   }
 
+  private func enclosingPageNavigationItem() -> UINavigationItem {
+    var cursor = parent
+    while let current = cursor {
+      if let page = current as? LodyPageController { return page.navigationItem }
+      cursor = current.parent
+    }
+    return navigationItem
+  }
+
   private func updateNavigationItems() {
-    let navItem = (parent as? LodyPageController)?.navigationItem ?? navigationItem
+    let navItem = enclosingPageNavigationItem()
     navItem.title = String(localized: "today.title", bundle: .lody)
 
     guard store.isPlaintext else {
@@ -655,7 +680,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     backToTodayButton.isHidden = store.isAnchoredAtToday || !selectedNodeIds.isEmpty
   }
 
-  private func exitEditAndSelection() {
+  func exitEditAndSelection() {
     activeEditor.resignFocus()
     finishEditing()
     exitBatchSelection()

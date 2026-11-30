@@ -15,7 +15,6 @@ final class InboxChrome {
   var selectWorkspace: ((String) -> Void)?
   var openSettings: (() -> Void)?
   var openDebug: (() -> Void)?
-  var openToday: (() -> Void)?
   var newSession: (() -> Void)?
   var searchChanged: ((String) -> Void)?
   /// Regular width: the Home destination this page is, and how to switch to another (`InboxPadBar`).
@@ -39,7 +38,6 @@ final class InboxChrome {
   private lazy var workspaceSlot = InboxBarSlot(workspace)
   private var workspaceItem: UIBarButtonItem?
   private var filterItem: UIBarButtonItem?
-  private var todayItem: UIBarButtonItem?
   private var toolbar: [UIBarButtonItem] = []
   private var naturalWidth: CGFloat = 44
   private var waitingForTransition = false
@@ -120,20 +118,8 @@ final class InboxChrome {
     // Every size class shares the Chats view menu (grouping, scope, row details, archive).
     filter.menu = pageMenu?() ?? compactMenu?() ?? viewMenu()
     if header.search !== search { header.search = search }
-    // Destinations, Settings and create sit in the iPhone tab bar, or in `InboxPadBar` at regular width.
-    // The view menu is the primary trailing item; Today appears beside it on the Home bar.
-    var right = [filter]
-    if showsTodayButton {
-      let today = todayItem ?? UIBarButtonItem(
-        image: UIImage(systemName: "note.text"),
-        primaryAction: UIAction { [weak self] _ in self?.openToday?() }
-      )
-      today.tintColor = .label
-      today.accessibilityIdentifier = "home-today-button"
-      today.accessibilityLabel = String(localized: "today.title", bundle: .lody)
-      todayItem = today
-      right.append(today)
-    }
+    // Destinations (including Today), Settings and create sit in the iPhone tab bar, or in `InboxPadBar` at regular width.
+    let right = [filter]
     (workspaceItem, filterItem) = (left[0], filter)
     let shownLeft = searching || detailTitle != nil ? [] : left
     host.navigationItem.title = detailTitle
@@ -198,14 +184,11 @@ final class InboxChrome {
     }
   }
 
-  private var showsTodayButton: Bool { openToday != nil && detailTitle == nil }
-
   func layout() {
     guard let host else { return }
     let insets = host.view.safeAreaInsets
     let width = host.view.bounds.width - insets.left - insets.right
-    let trailingReserve: CGFloat = showsTodayButton ? 236 : 192
-    let limit = max(44, width - trailingReserve)
+    let limit = max(44, width - 192)
     workspaceSlot.size = CGSize(width: min(naturalWidth, limit), height: 44)
   }
 

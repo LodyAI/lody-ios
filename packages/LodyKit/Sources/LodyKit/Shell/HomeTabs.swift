@@ -3,11 +3,12 @@ import UIKit
 
 /// iPhone Home's top-level destinations. iPad keeps the split view and does not show tabs.
 enum HomeTab: CaseIterable, Sendable {
-  case chats, schedules, settings
+  case chats, today, schedules, settings
 
   var icon: LodyIcon {
     switch self {
     case .chats: .sessions
+    case .today: .calendarDays
     case .schedules: .clock
     case .settings: .settings
     }
@@ -16,6 +17,7 @@ enum HomeTab: CaseIterable, Sendable {
   var title: String {
     switch self {
     case .chats: String(localized: "home.tab.chats", bundle: .lody)
+    case .today: String(localized: "today.title", bundle: .lody)
     case .schedules: String(localized: "schedules.title", bundle: .lody)
     case .settings: String(localized: "tabs.settings", bundle: .lody)
     }

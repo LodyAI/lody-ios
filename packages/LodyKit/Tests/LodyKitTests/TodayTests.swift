@@ -25,14 +25,13 @@ final class TodayTests: XCTestCase {
     XCTAssertEqual(sections.last?.id, "developer-mode")
   }
 
-  func testHomeTopBarExposesTodayEntryByDefaultEvenWithLegacyDisabledPreferences() {
+  func testHomeTopBarOmitsTodayButtonAndBottomTabsIncludeToday() {
     UserDefaults.standard.set(false, forKey: "experimentalFeaturesEnabled")
     UserDefaults.standard.set(false, forKey: "todayExperimentEnabled")
 
     let host = UIViewController()
     let scrollView = UIScrollView()
     let chrome = InboxChrome()
-    chrome.openToday = {}
     chrome.attach(to: host, content: host, scrollView: scrollView)
     let workspace = AuthWorkspace(id: "ws-1", name: "Acme", slug: "acme", image: nil)
     let state = SessionListState()
@@ -44,12 +43,67 @@ final class TodayTests: XCTestCase {
     ))
 
     let rightIds = (host.navigationItem.rightBarButtonItems ?? []).compactMap(\.accessibilityIdentifier)
-    XCTAssertTrue(rightIds.contains("home-today-button"))
+    XCTAssertFalse(rightIds.contains("home-today-button"))
 
-    // Detail column headers (such as Schedules in split view) keep Today out of their bar.
-    chrome.setDetailTitle("Schedules")
-    let detailRightIds = (host.navigationItem.rightBarButtonItems ?? []).compactMap(\.accessibilityIdentifier)
-    XCTAssertFalse(detailRightIds.contains("home-today-button"))
+    XCTAssertEqual(HomeTab.allCases, [.chats, .today, .schedules, .settings])
+    XCTAssertEqual(HomeTab.today.icon, .calendarDays)
+    XCTAssertNotNil(HomeTab.today.icon.uiImage)
+    XCTAssertEqual(HomeTab.today.title, String(localized: "today.title", bundle: .lody))
+  }
+
+  func testHomeBottomBarHostsTodayTabAndPadBarFitsFourTabs() throws {
+    let suffix = UUID().uuidString
+    let plainID = "today-tab-plain-\(suffix)"
+    let e2eeID = "today-tab-e2ee-\(suffix)"
+    try WorkspaceModePins.shared.observe(plainID, mode: .plaintext)
+    try WorkspaceModePins.shared.observe(e2eeID, mode: .e2ee)
+
+    let plainWorkspace = AuthWorkspace(id: plainID, name: "Plain", slug: "plain", image: nil, contentMode: .plaintext)
+    let e2eeWorkspace = AuthWorkspace(id: e2eeID, name: "Encrypted", slug: "e2ee", image: nil, contentMode: .e2ee)
+    let changed = Notification.Name("TodayTabTests.\(suffix)")
+    var state = SessionListState(
+      userId: "u-1",
+      accountEmail: "u@lody.ai",
+      workspaceId: plainID,
+      workspaces: [plainWorkspace, e2eeWorkspace]
+    )
+    let source = SessionSource(changes: [changed], read: { state }, write: { _, _, _ in })
+
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    let home = HomeController(source: source)
+    LodyShell.shared.start(in: window, content: home)
+    window.layoutIfNeeded()
+
+    home.selectTab(.today)
+    window.layoutIfNeeded()
+
+    func descendants(_ view: UIView) -> [UIView] {
+      [view] + view.subviews.flatMap(descendants)
+    }
+
+    let plainViews = descendants(window)
+    XCTAssertTrue(plainViews.contains { $0.accessibilityIdentifier == "today-stream-page" })
+    XCTAssertTrue(plainViews.contains { $0.accessibilityIdentifier == "today-outline-list" })
+    XCTAssertFalse(plainViews.contains { $0.accessibilityIdentifier == "today-e2ee-lock" })
+
+    // Switching to an E2EE workspace updates the persistent Today tab to its lock state.
+    state.workspaceId = e2eeID
+    NotificationCenter.default.post(name: changed, object: nil)
+    window.layoutIfNeeded()
+    let e2eeViews = descendants(window)
+    XCTAssertTrue(e2eeViews.contains { $0.accessibilityIdentifier == "today-e2ee-lock" })
+
+    // Regular-width InboxPadBar fits all 4 tabs + create within the 320pt sidebar column without overlap.
+    let padBar = InboxPadBar(frame: CGRect(x: 0, y: 0, width: 320, height: InboxPadBar.height))
+    padBar.layoutIfNeeded()
+    let buttons = descendants(padBar).compactMap { $0 as? UIButton }
+    let orderedIds = ["home-tab-chats", "home-tab-today", "home-tab-schedules", "home-tab-settings", "home-create"]
+    let frames = orderedIds.compactMap { id in buttons.first(where: { $0.accessibilityIdentifier == id })?.convert(buttons.first(where: { $0.accessibilityIdentifier == id })!.bounds, to: padBar) }
+    XCTAssertEqual(frames.count, orderedIds.count)
+    for idx in 0..<(frames.count - 1) {
+      XCTAssertLessThanOrEqual(frames[idx].maxX, frames[idx + 1].minX + 0.5)
+    }
+    XCTAssertLessThanOrEqual(frames.last?.maxX ?? 999, 320)
   }
 
   func testSessionRowMenuOffersAddToTodayByDefaultForActiveSessionsOnly() {

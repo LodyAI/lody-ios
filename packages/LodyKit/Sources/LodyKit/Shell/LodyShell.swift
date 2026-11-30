@@ -203,6 +203,17 @@ final class LodyShell {
     else { open() }
   }
 
+  func openTodayFromExternal(ownerUserId: String, anchorDate: String) {
+    guard let navigation else { preconditionFailure("Application navigation has not started") }
+    let open = {
+      HomeController.current?.reset()
+      navigation.popToRootViewController(animated: false)
+      HomeController.current?.openToday(ownerUserId: ownerUserId, anchorDate: anchorDate)
+    }
+    if navigation.presentedViewController != nil { navigation.dismiss(animated: true, completion: open) }
+    else { open() }
+  }
+
   func popToRoot() {
     guard let navigation else { return }
     if navigation.presentedViewController != nil {

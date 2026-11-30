@@ -15,6 +15,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   /// iPhone tabs: each root page is built on first use and kept, so lists keep their scroll and state.
   private var selectedTab: HomeTab = .chats
   private var tabPages: [HomeTab: LodyPageController] = [:]
+  private weak var today: TodayTabController?
   private weak var schedules: SchedulesController?
   private let tabsHost = HomeTabsController()
   private let compactNavigation = HomeCompactNavigation()
@@ -161,9 +162,9 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
       compactNavigation.popToRootViewController(animated: false)
       compactNavigation.view.layoutIfNeeded()
     }
-    let keepsSchedules = schedulesInDetail
+    let detail = detailDestination
     clearSession()
-    if keepsSchedules { showSchedulesInDetail() }
+    if let detail { showInDetail(detail) }
   }
   /// Clear only the initiating conversation when Archive optimistically returns to Home.
   func returnToList(from controller: SessionController) {
@@ -171,7 +172,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     clearSession()
   }
   private func clearSession() {
-    leaveSchedulesDetail()
+    leaveDetailDestination()
     session = nil
     closePanel()
     secondary.setViewControllers([placeholder()], animated: false)
@@ -186,7 +187,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
       dismissBookList { [weak self] in self?.openSession(id, query: query, choice: choice) }
       return
     }
-    leaveSchedulesDetail()
+    leaveDetailDestination()
     if session?.sessionId != id {
       closePanel()
       let next = SessionController(sessionId: id, findQuery: query, choice: choice, source: source)
@@ -207,7 +208,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     if compactTabsInstalled, session != nil {
       reset()
     } else {
-      leaveSchedulesDetail()
+      leaveDetailDestination()
       closePanel()
     }
     let next = SessionController(sessionId: draft.id, choice: choice, source: source, draftTab: draft)
@@ -330,8 +331,9 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     split.setViewController(nil, for: .primary)
     if compact {
       moveChatPages(from: primary, to: compactChats)
-      // Schedules leaves the regular-width detail column for its tab; the selection stays.
-      if schedulesInDetail {
+      // Today and Schedules leave the regular-width detail column for their tabs; the selection stays.
+      if detailDestination != nil {
+        today?.inDetailColumn = false
         schedules?.inDetailColumn = false
         secondary.setViewControllers([placeholder()], animated: false)
       }
@@ -352,7 +354,8 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     tabPages.values.forEach { $0.additionalSafeAreaInsets.bottom = compact ? Self.tabContentClearance : 0 }
     markListSelection()
     if !compact {
-      if selectedTab == .schedules, session == nil { showSchedulesInDetail() } else { selectedTab = .chats }
+      if (selectedTab == .today || selectedTab == .schedules), session == nil { showInDetail(selectedTab) }
+      else { selectedTab = .chats }
       inbox.setDestination(selectedTab)
     }
   }
@@ -392,16 +395,16 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   func selectTab(_ next: HomeTab) {
     guard compactTabsInstalled else {
       // Regular width: the list column keeps Chats (the desktop sidebar); its bottom bar shows
-      // Schedules in the detail column (the desktop main area) or returns to the conversation view.
+      // Today or Schedules in the detail column (the desktop main area) or returns to the conversation view.
       if listInPopover {
         dismissBookList { [weak self] in self?.selectTab(next) }
         return
       }
       switch next {
       case .settings: return
-      case .schedules: showSchedulesInDetail()
+      case .today, .schedules: showInDetail(next)
       case .chats:
-        if schedulesInDetail { clearSession() }
+        if detailDestination != nil { clearSession() }
         else { primary.popToRootViewController(animated: !UIAccessibility.isReduceMotionEnabled) }
       }
       return
@@ -411,31 +414,41 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     tabsHost.show(next)
   }
 
-  private var schedulesInDetail: Bool {
-    !compactTabsInstalled && selectedTab == .schedules && tabPages[.schedules].map { secondary.viewControllers.first === $0 } == true
+  /// Switches to the Today tab (or detail column on regular width) and optionally jumps to a member/date.
+  func openToday(ownerUserId: String? = nil, anchorDate: String? = nil) {
+    selectTab(.today)
+    _ = tabPage(.today)
+    today?.open(ownerUserId: ownerUserId, anchorDate: anchorDate)
   }
 
-  /// Regular width: Schedules fills the detail column, as the desktop main area, while the list
+  private var detailDestination: HomeTab? {
+    guard !compactTabsInstalled, (selectedTab == .today || selectedTab == .schedules) else { return nil }
+    return tabPages[selectedTab].map { secondary.viewControllers.first === $0 } == true ? selectedTab : nil
+  }
+
+  /// Regular width: Today or Schedules fills the detail column, as the desktop main area, while the list
   /// column keeps Chats. A root page has one parent, so it leaves its compact tab navigation here.
-  private func showSchedulesInDetail() {
-    let root = tabPage(.schedules)
-    if let navigation = tabNavigations[.schedules] { navigation.setViewControllers([], animated: false) }
+  private func showInDetail(_ destination: HomeTab) {
+    let root = tabPage(destination)
+    if let navigation = tabNavigations[destination] { navigation.setViewControllers([], animated: false) }
     session = nil
     closePanel()
     markListSelection()
-    selectedTab = .schedules
-    schedules?.inDetailColumn = true
+    selectedTab = destination
+    today?.inDetailColumn = destination == .today
+    schedules?.inDetailColumn = destination == .schedules
     if secondary.viewControllers.first !== root { secondary.setViewControllers([root], animated: false) }
-    inbox.setDestination(.schedules)
+    inbox.setDestination(destination)
     updateBookSidebar()
     layoutColumns()
     if !folded { split.show(.secondary) }
   }
 
-  /// A conversation or the empty detail replaces Schedules; the bottom bar returns to Chats.
-  private func leaveSchedulesDetail() {
-    guard !compactTabsInstalled, selectedTab == .schedules else { return }
+  /// A conversation or the empty detail replaces Today/Schedules; the bottom bar returns to Chats.
+  private func leaveDetailDestination() {
+    guard !compactTabsInstalled, selectedTab == .today || selectedTab == .schedules else { return }
     selectedTab = .chats
+    today?.inDetailColumn = false
     schedules?.inDetailColumn = false
     inbox.setDestination(.chats)
   }
@@ -449,6 +462,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     if let page = tabPages[tab] { return page }
     let (content, title): (UIViewController, String) = switch tab {
     case .chats: (inbox, "")
+    case .today: (todayPage(), tab.title)
     // Schedules shares the Chats header (workspace capsule, search): no title.
     case .schedules: (schedulesPage(), "")
     case .settings: (SettingsController(), tab.title)
@@ -458,6 +472,12 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     next.additionalSafeAreaInsets.bottom = compactTabsInstalled ? Self.tabContentClearance : 0
     tabPages[tab] = next
     return next
+  }
+
+  private func todayPage() -> TodayTabController {
+    let page = TodayTabController(source: source)
+    today = page
+    return page
   }
 
   private func schedulesPage() -> SchedulesController {

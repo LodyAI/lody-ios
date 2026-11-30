@@ -39,7 +39,11 @@ final class TodayCoordinator {
       guard state.workspaces.contains(where: { $0.id == workspaceId }) else { return }
       CatalogSession.shared.selectWorkspace(workspaceId)
     }
-    openStream(workspaceId: workspaceId, accountUserId: state.userId, ownerUserId: ownerUserId, anchorDate: date, from: nil)
+    if HomeController.current != nil {
+      LodyShell.shared.openTodayFromExternal(ownerUserId: ownerUserId, anchorDate: date)
+    } else {
+      openStream(workspaceId: workspaceId, accountUserId: state.userId, ownerUserId: ownerUserId, anchorDate: date, from: nil)
+    }
   }
 
   func appendSessionToToday(
@@ -68,15 +72,19 @@ final class TodayCoordinator {
           kind: .neutral,
           actionTitle: String(localized: "today.toast.open", bundle: .lody)
         ) { [weak presenter] in
-          self.openStream(
-            workspaceId: workspaceId,
-            accountUserId: accountUserId,
-            ownerUserId: accountUserId,
-            anchorDate: today,
-            source: source,
-            service: service,
-            from: presenter
-          )
+          if (presenter == nil || presenter is InboxController), let home = HomeController.current {
+            home.openToday(ownerUserId: accountUserId, anchorDate: today)
+          } else {
+            self.openStream(
+              workspaceId: workspaceId,
+              accountUserId: accountUserId,
+              ownerUserId: accountUserId,
+              anchorDate: today,
+              source: source,
+              service: service,
+              from: presenter
+            )
+          }
         }
       } catch {
         LodyToastOverlay.shared.show(message: String(localized: "today.toast.addFailed", bundle: .lody), kind: .error)
