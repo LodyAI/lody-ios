@@ -236,7 +236,7 @@ export function registerSettings(ctx: RuntimeContext) {
     const pending = modes.flatMap((mode) => {
       const waiting =
         mode === 'meta'
-          ? state.unhealthy.has('meta')
+          ? state.unhealthy.has('meta') || !state.metaReplica
           : state.unhealthy.has(mode) || !state.machineReplicas.has(mode);
       const wait = waiting ? state.catchingUp?.get(mode) : undefined;
       return wait ? [wait] : [];

@@ -545,9 +545,10 @@ function watch(mode: string) {
   watchers.set(mode, controller);
   const { signal } = controller;
   signal.addEventListener('abort', endCatchUp, { once: true });
-  // Track initial error-free machine bootstraps without marking unhealthy so
-  // read-only Role listings can wait briefly instead of reporting missing machines.
-  if (mode !== 'meta' && !workspaceStream) trackCatchUp();
+  // Track initial error-free meta and machine stream bootstraps without marking
+  // unhealthy so read-only creation options and Role listings can wait briefly
+  // instead of failing or reporting missing machines right after Home syncs.
+  if (!workspaceStream) trackCatchUp();
   const reportError = (
     reason:
       'catalog_limit' | 'stream_closed' | 'stalled_cursor' | 'network_or_auth',

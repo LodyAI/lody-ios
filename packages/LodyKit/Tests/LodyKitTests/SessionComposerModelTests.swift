@@ -678,6 +678,79 @@ final class SessionComposerModelTests: XCTestCase {
     XCTAssertEqual(composer.sendRole, .null)
   }
 
+  func testCreateSessionHidesFailureWarningAndAutoRetriesWithoutPollingOnceLive() async {
+    UIView.setAnimationsEnabled(false)
+    defer { UIView.setAnimationsEnabled(true) }
+
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    let input = LodyComposerView(frame: .zero)
+    let controller = CreateSessionController(composer: input.composer, host: input)
+    controller.retryDelays = [.milliseconds(15), .milliseconds(15), .milliseconds(15)]
+    controller.form = CreateSessionForm(
+      userId: "u1",
+      workspaceId: "w1",
+      projects: [CreateProject(id: "m1:local:p1", machineId: "m1", name: "App", rootPath: "/app")],
+      machineNames: ["m1": "Mac"],
+      machineOs: ["m1": "darwin"]
+    )
+    controller.form.open(projectId: nil, context: nil)
+    // While still loading a local project without options, never falsely show an offline warning.
+    XCTAssertNil(controller.form.current.unavailableMessage)
+    XCTAssertEqual(CreateSessionContext.panel(controller.form).note, "")
+
+    let unknown = CreationOptions(availability: "unknown", sessionId: "s-unknown", agents: [], capabilities: [])
+    let replies: [Result<CreationOptions, Error>] = [
+      .failure(Unready()),
+      .success(unknown),
+      .success(complete),
+    ]
+    var attempts = 0
+    var beforeRetries = 0
+    let recovered = Signal()
+    let firstFailure = Signal()
+
+    controller.onBeforeRetry = { beforeRetries += 1 }
+    controller.loadCachedOptions = { [complete] in complete }
+    controller.loadOptions = {
+      let index = attempts
+      attempts += 1
+      let reply = replies[min(index, replies.count - 1)]
+      return try reply.get()
+    }
+    controller.onSelection = { form in
+      if form.current.failed && attempts == 1 {
+        firstFailure.fire()
+      }
+      if form.canSend {
+        recovered.fire()
+      }
+    }
+
+    window.rootViewController = UINavigationController(rootViewController: controller)
+    window.makeKeyAndVisible()
+    controller.loadViewIfNeeded()
+    window.layoutIfNeeded()
+
+    await firstFailure.wait()
+    XCTAssertTrue(controller.form.current.failed)
+    XCTAssertFalse(controller.form.canSend)
+    XCTAssertEqual(controller.form.current.options, complete, "failed refresh retains cached options")
+    XCTAssertNil(controller.form.current.unavailableMessage, "transient failure must not surface a tap-to-retry warning")
+    XCTAssertEqual(CreateSessionContext.panel(controller.form).note, "")
+
+    await recovered.wait()
+    XCTAssertEqual(attempts, 3, "bounded auto-retry recovers across failure and unknown presence")
+    XCTAssertEqual(beforeRetries, 2)
+    XCTAssertTrue(controller.form.canSend)
+    XCTAssertFalse(controller.form.current.failed)
+    XCTAssertEqual(CreateSessionContext.panel(controller.form).note, "")
+
+    // Once live options succeed, auto-retry stops and does not poll.
+    try? await Task.sleep(for: .milliseconds(60))
+    XCTAssertEqual(attempts, 3)
+    window.isHidden = true
+  }
+
   private static func descendantScrollViews(in root: UIView) -> [UIScrollView] {
     var result: [UIScrollView] = []
     if let scroll = root as? UIScrollView { result.append(scroll) }

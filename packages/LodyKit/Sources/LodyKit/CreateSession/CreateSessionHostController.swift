@@ -78,6 +78,13 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
 
+  isolated deinit {
+    optionsRefresh?.cancel()
+    rolesRefresh?.cancel()
+    mcpRefresh?.cancel()
+    capabilityTask?.cancel()
+  }
+
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = .clear
@@ -95,6 +102,7 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     input.composer.cardStyle = true
     wire()
     if service.persistShare {
+      DataRuntime.current?.recoverIfRestartLimitReached()
       optionsObservers.add(NotificationCenter.default.addObserver(forName: .lodyDataRuntimeEvent, object: nil, queue: .main) { [weak self] note in
         let optionsChanged = note.userInfo?["creationOptionsChanged"] as? Bool == true
         let live = note.userInfo?["state"] as? String == "live"
@@ -107,23 +115,18 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
           let needsRoles = optionsChanged || !self.controller.rolesLoaded
           let needsMcp = optionsChanged || !self.controller.mcpLoaded
           guard needsOptions || needsRoles || needsMcp else { return }
-          self.pendingOptionsRefresh = self.pendingOptionsRefresh || needsOptions
-          self.pendingRolesRefresh = self.pendingRolesRefresh || needsRoles
-          self.pendingMcpRefresh = self.pendingMcpRefresh || needsMcp
-          self.optionsRefresh?.cancel()
-          self.optionsRefresh = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-            guard let self, self.controller.isViewLoaded, self.view.window != nil else { return }
-            let refreshOptions = self.pendingOptionsRefresh
-            let refreshRoles = self.pendingRolesRefresh
-            let refreshMcp = self.pendingMcpRefresh
-            self.pendingOptionsRefresh = false
-            self.pendingRolesRefresh = false
-            self.pendingMcpRefresh = false
-            if refreshOptions { self.controller.load(background: true) }
-            if refreshRoles { self.controller.loadAgentRoles() }
-            if refreshMcp { self.controller.loadMcp() }
-          }
+          self.scheduleRefresh(options: needsOptions, roles: needsRoles, mcp: needsMcp)
+        }
+      })
+      optionsObservers.add(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated {
+          guard let self, DataRuntime.current?.workspace == self.params.workspaceId else { return }
+          DataRuntime.current?.recoverIfRestartLimitReached()
+          let needsOptions = self.controller.optionsFailed
+          let needsRoles = !self.controller.rolesLoaded
+          let needsMcp = !self.controller.mcpLoaded
+          guard needsOptions || needsRoles || needsMcp else { return }
+          self.scheduleRefresh(options: needsOptions, roles: needsRoles, mcp: needsMcp)
         }
       })
       let expectedScope = "\(params.userId):\(params.workspaceId)"
@@ -155,7 +158,38 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     Task {
       await configure()
       embedForm()
+      flushPendingRefreshes()
     }
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    flushPendingRefreshes()
+  }
+
+  private func scheduleRefresh(options: Bool, roles: Bool, mcp: Bool) {
+    pendingOptionsRefresh = pendingOptionsRefresh || options
+    pendingRolesRefresh = pendingRolesRefresh || roles
+    pendingMcpRefresh = pendingMcpRefresh || mcp
+    optionsRefresh?.cancel()
+    optionsRefresh = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+      self?.flushPendingRefreshes()
+    }
+  }
+
+  private func flushPendingRefreshes() {
+    guard controller.isViewLoaded, view.window != nil else { return }
+    let refreshOptions = pendingOptionsRefresh
+    let refreshRoles = pendingRolesRefresh
+    let refreshMcp = pendingMcpRefresh
+    guard refreshOptions || refreshRoles || refreshMcp else { return }
+    pendingOptionsRefresh = false
+    pendingRolesRefresh = false
+    pendingMcpRefresh = false
+    if refreshOptions { controller.load(background: true) }
+    if refreshRoles { controller.loadAgentRoles() }
+    if refreshMcp { controller.loadMcp() }
   }
 
   // The form loads its options when its view loads, so it is embedded only once prefs are in place.
@@ -191,6 +225,10 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
       self?.input.restoreDraft(token: token)
     }
     controller.showMessage = { LodyToastOverlay.shared.show(message: $0, kind: $1) }
+    controller.onBeforeRetry = { [weak self] in
+      guard let self, self.service.persistShare else { return }
+      DataRuntime.current?.recoverIfRestartLimitReached()
+    }
     controller.onCancel = { [weak self] in self?.close() }
     let prefsKey = CreateSessionService.prefsKey(userId: params.userId, workspaceId: params.workspaceId)
     controller.onPrefs = { [weak self] prefs in

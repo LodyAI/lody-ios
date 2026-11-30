@@ -32,6 +32,8 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   var showMessage: ((String, LodyToastKind) -> Void)?
   var restoreDraft: ((Int) -> Void)?
   var presentSheet: ((UIViewController, Bool) -> Void)?
+  var onBeforeRetry: (() -> Void)?
+  var retryDelays: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(8)]
   private(set) var sending = false
   /// Pushed full screen: lead with a back button instead of the sheet's close button.
   var pushed = false
@@ -49,6 +51,9 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   private lazy var contextBottom = context.view.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -64)
   private var collapsedContextHeight: CGFloat = 0
   private var optionsTask: Task<Void, Never>?
+  private var optionsLoadGeneration = 0
+  private var optionsRetryTask: Task<Void, Never>?
+  private var optionsRetryAttempt = 0
   private var composingConstraints: [NSLayoutConstraint] = []
   private var searchingConstraints: [NSLayoutConstraint] = []
 #if !LODY_SHARE_EXTENSION
@@ -57,6 +62,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   isolated deinit {
     branchTask?.cancel()
     optionsTask?.cancel()
+    optionsRetryTask?.cancel()
     rolesTask?.cancel()
     mcpTask?.cancel()
     groupsTask?.cancel()
@@ -96,12 +102,6 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     dismissKeyboard.delegate = self
     view.addGestureRecognizer(dismissKeyboard)
     panelState.onPick = { [weak self] id, option in self?.optionPicked(id, option) }
-    panelState.onRetry = { [weak self] in
-      guard let self else { return }
-      self.load()
-      if !self.rolesLoaded { self.loadAgentRoles() }
-      if !self.mcpLoaded { self.loadMcp() }
-    }
     panelState.onWorktree = { [weak self] on in
       guard let self, !self.sending else { return }
       self.form.current.worktree = on
@@ -187,6 +187,16 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     loadAgentRoles()
     loadMcp()
     loadGroups()
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    if form.current.failed && optionsTask == nil {
+      onBeforeRetry?()
+      load(background: true)
+      if !rolesLoaded { loadAgentRoles() }
+      if !mcpLoaded { loadMcp() }
+    }
   }
 
   override func viewDidLayoutSubviews() {
@@ -438,17 +448,28 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     onSelection?(form)
   }
 
-  /// The last options read failed; the host reads again when the runtime comes back.
+  /// The last options read failed or presence was unknown; auto-retry and host events recover it.
   var optionsFailed: Bool { form.current.failed }
 
-  func load(background: Bool = false) {
+  func load(background: Bool = false, resetRetry: Bool = true) {
     guard !sending else { return }
+    optionsRetryTask?.cancel()
+    optionsRetryTask = nil
+    if resetRetry { optionsRetryAttempt = 0 }
     if !background {
       form.current.loading = true
+      form.current.failed = false
       render()
     }
     optionsTask?.cancel()
+    optionsLoadGeneration += 1
+    let generation = optionsLoadGeneration
     optionsTask = Task { [weak self] in
+      defer {
+        if let self, self.optionsLoadGeneration == generation {
+          self.optionsTask = nil
+        }
+      }
       do {
         if let self, self.form.current.options == nil, let cached = await self.loadCachedOptions?() {
           guard !Task.isCancelled else { return }
@@ -457,6 +478,13 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
         }
         guard let options = try await self?.loadOptions?() else { return }
         guard let self, !Task.isCancelled else { return }
+        if options.availability == "unknown" {
+          self.form.failOptions()
+          self.changed(prefs: false)
+          self.scheduleOptionsRetry()
+          return
+        }
+        self.optionsRetryAttempt = 0
         self.form.applyOptions(options)
         self.changed(prefs: false)
       } catch is CancellationError {
@@ -465,7 +493,24 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
         guard let self, !Task.isCancelled else { return }
         self.form.failOptions()
         self.changed(prefs: false)
+        self.scheduleOptionsRetry()
       }
+    }
+  }
+
+  private func scheduleOptionsRetry() {
+    guard !sending, !form.signedOut, !form.deferUnresolved, loadOptions != nil,
+          optionsRetryAttempt < retryDelays.count else { return }
+    let delay = retryDelays[optionsRetryAttempt]
+    optionsRetryAttempt += 1
+    optionsRetryTask?.cancel()
+    optionsRetryTask = Task { [weak self] in
+      do { try await Task.sleep(for: delay) } catch { return }
+      guard let self, !Task.isCancelled, !self.sending, self.isViewLoaded, self.view.window != nil else { return }
+      self.onBeforeRetry?()
+      self.load(background: true, resetRetry: false)
+      if !self.rolesLoaded { self.loadAgentRoles() }
+      if !self.mcpLoaded { self.loadMcp() }
     }
   }
 

@@ -249,6 +249,11 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     let payload = fits ? session : #"{"v":1,"overflow":true}"#
     emitStatus(["sessionId": id, "session": payload])
   }
+  func recoverIfRestartLimitReached() {
+    guard restartLimitReached, !backgrounded, workspace != nil else { return }
+    health = RuntimeHealth()
+    build(reason: "create_retry")
+  }
   func reconnectSession(_ id: String) {
     if restartLimitReached {
       guard !backgrounded, sessionId == id else { return }

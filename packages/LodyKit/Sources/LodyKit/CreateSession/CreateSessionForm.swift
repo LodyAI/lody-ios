@@ -42,19 +42,15 @@ struct CreateSessionSelection: Equatable {
   var unavailableMessage: String? {
     unavailableKey.map { String(localized: String.LocalizationValue($0), bundle: .lody) }
   }
-  /// The read failed, or listed no assistant: the page note ("Tap to retry") reads the options again.
-  var retriesOptions: Bool { unavailableKey == "create.devices.failed" || unavailableKey == "create.devices.noAgents" }
   private var unavailableKey: String? {
-    if failed { return "create.devices.failed" }
-    if options?.availability == "unknown" { return "devices.unknown" }
+    guard !loading, !failed, let options, options.availability != "unknown" else { return nil }
     if !machineId.isEmpty && machine == nil {
       return !chat && !github ? "create.devices.projectOffline" : "create.devices.selectedOffline"
     }
-    if options?.availability == "offline" {
+    if options.availability == "offline" {
       return !chat && !github ? "create.devices.projectOffline" : "create.devices.offline"
     }
     if !agents.isEmpty && agent == nil { return "create.devices.chooseAgent" }
-    if options != nil && agent == nil { return "create.devices.noAgents" }
     return nil
   }
   var agents: [CreationAgent] { (options?.agents ?? []).filter { $0.machineId == machine?.id } }
@@ -303,13 +299,18 @@ struct CreateSessionForm {
 
   var canSend: Bool {
     !userId.isEmpty && !current.loading &&
-      (deferUnresolved || (!current.failed && current.agent != nil && (!current.github || !current.branch.isEmpty)))
+      (deferUnresolved || (!current.failed && current.options?.availability != "unknown" && current.agent != nil && (!current.github || !current.branch.isEmpty)))
   }
 
   var notice: String {
     if signedOut { return "" }
     if !deferUnresolved, current.unavailableMessage != nil { return "" }
-    if current.loading { return String(localized: "create.composer.loading", bundle: .lody) }
+    if current.loading || current.failed || current.options?.availability == "unknown" {
+      if deferUnresolved {
+        return current.agent == nil ? String(localized: "native.share.deferred", bundle: .lody) : ""
+      }
+      return String(localized: "create.composer.loading", bundle: .lody)
+    }
     if current.agent == nil {
       return String(localized: String.LocalizationValue(deferUnresolved ? "native.share.deferred" : "create.composer.needAgent"), bundle: .lody)
     }

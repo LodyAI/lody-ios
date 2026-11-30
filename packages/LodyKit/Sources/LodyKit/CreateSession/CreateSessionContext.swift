@@ -65,8 +65,6 @@ struct CreatePanel: Equatable {
   var branch: CreatePicker?
   var note = ""
   var noteWarning = false
-  /// The note reads "Tap to retry": tapping it reads the creation options again.
-  var noteRetry = false
 }
 
 enum CreateSessionContext {
@@ -124,10 +122,6 @@ enum CreateSessionContext {
     } else if !form.deferUnresolved, let message = page.unavailableMessage {
       panel.note = message
       panel.noteWarning = true
-      panel.noteRetry = page.retriesOptions
-    } else if page.failed {
-      panel.note = text("create.machineConfig.retry")
-      panel.noteRetry = true
     }
     return panel
   }
@@ -350,7 +344,6 @@ final class CreatePanelState: ObservableObject {
   @Published var openInSheet: String?
   var onPick: (String, String) -> Void = { _, _ in }
   var onWorktree: (Bool) -> Void = { _ in }
-  var onRetry: () -> Void = {}
   var onCollapsedHeight: ((CGFloat) -> Void)?
   var onOpenChange: ((Bool) -> Void)?
 }
@@ -416,16 +409,8 @@ struct CreateContextPanel: View {
     .onAppear { if collapsedHeight > 0 { state.onCollapsedHeight?(collapsedHeight) } }
   }
 
-  @ViewBuilder
   private var noteRow: some View {
-    if state.panel.noteRetry {
-      Button { state.onRetry() } label: {
-        note.frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-    } else {
-      note
-    }
+    note
   }
 
   private var note: some View {
