@@ -21,7 +21,12 @@ enum LodyAgentIcon {
   ]
   /// Agent types whose mark has another name (web `AgentIcon`'s special cases).
   private static let agentAliases: [String: String] = [
-    "claude-p": "claude", "claude-code": "claude", "kimi-code": "kimi", "grok-build": "grok", "pi": "pi-acp",
+    "claude-p": "claude",
+    "claude-code": "claude",
+    "kimi-code": "kimi",
+    "grok-build": "grok",
+    "pi": "pi-acp",
+    "antigravity": "antigravity-acp",
   ]
   /// Brand words in model ids / names → mark.
   private static let modelKinds: Set<String> = [
@@ -120,6 +125,20 @@ enum LodyAgentIcon {
   static func asset(cliType: String?, agentType: String?) -> String? {
     if case .asset(let name) = mark(cliType: cliType, agentType: agentType) { return name }
     return nil
+  }
+
+  /// Normalized Live Activity logo kind for an agent type (`LodyWidgetAppearance`).
+  static func liveActivityLogoKind(for agentType: String) -> String {
+    switch agentType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "claude-p", "claude-code":
+      return "claude"
+    case "antigravity-acp":
+      return "antigravity"
+    case "kimi-code":
+      return "kimi"
+    case let value:
+      return value
+    }
   }
 
   /// A model's brand from its id or display name ("claude-opus-4", "GPT-5"); nil when unknown.

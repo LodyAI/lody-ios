@@ -51,6 +51,8 @@ struct LodyAgentLogo: View {
                 AgentAssetImage(name: "AgentKimi")
             case "deepseek":
                 AgentAssetImage(name: "AgentDeepSeek")
+            case "antigravity", "antigravity-acp":
+                AgentAssetImage(name: "AgentAntigravity")
             case "mimo":
                 Text("mi")
                     .font(.system(size: 9, weight: .black, design: .rounded))

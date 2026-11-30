@@ -94,6 +94,13 @@ assert(LodyAgentIcon.asset(modelId: "grok-4.6", name: nil) == "lody-agent-grok")
 assert(LodyAgentIcon.asset(modelId: "kimi-code", name: nil) == "lody-agent-kimi")
 assert(LodyAgentIcon.asset(modelId: "gemini-2.5-pro", name: "Gemini 2.5 Pro") == "lody-agent-gemini")
 assert(LodyAgentIcon.asset(modelId: "actual", name: "Actual Model") == nil)
+assert(LodyAgentIcon.mark(cliType: "builtin", agentType: "antigravity") == .asset("lody-agent-antigravity-acp"))
+assert(LodyAgentIcon.asset(cliType: "builtin", agentType: "antigravity") == "lody-agent-antigravity-acp")
+assert(LodyAgentIcon.asset(cliType: "registry", agentType: "antigravity-acp") == "lody-agent-antigravity-acp")
+assert(LodyAgentIcon.liveActivityLogoKind(for: "antigravity") == "antigravity")
+assert(LodyAgentIcon.liveActivityLogoKind(for: "antigravity-acp") == "antigravity")
+assert(LodyAgentIcon.liveActivityLogoKind(for: "claude-p") == "claude")
+assert(LodyAgentIcon.liveActivityLogoKind(for: "kimi-code") == "kimi")
 let modelOnlyJSON = """
 [{"id":"no-text","role":"assistant","status":"completed","finished":true,
 "modelInfo":{"modelId":"id-only"},"items":[]}]

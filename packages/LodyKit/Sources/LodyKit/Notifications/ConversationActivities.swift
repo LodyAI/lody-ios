@@ -97,7 +97,7 @@ final class ConversationActivities {
       return $0.1.id < $1.1.id
     }
     let items = rows.prefix(4).map { _, session, status in
-      let kind = session.agentType == "claude-p" ? "claude" : session.agentType
+      let kind = LodyAgentIcon.liveActivityLogoKind(for: session.agentType)
       return Attributes.ConversationItem(id: session.id, status: status, statusLabel: status.rawValue,
         agentLogoKind: kind, agentLogoText: String(kind.prefix(2)).uppercased(),
         title: String(session.title.prefix(96)), updatedAt: stamp(session),
