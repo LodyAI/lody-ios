@@ -14,6 +14,26 @@ final class AppRoutingTests: XCTestCase {
     XCTAssertNil(AppLink.parse("lody://share/arbitrary"))
   }
 
+  func testTodayLinksValidateCanonicalUserIdRealDatesAndWorkspace() {
+    XCTAssertEqual(
+      AppLink.parse("lody://today/local%3Aalice/2026-11-29?workspace=ws-1"),
+      .today(workspace: "ws-1", userId: "local:alice", date: "2026-11-29")
+    )
+    XCTAssertEqual(
+      AppLink.parse("lody://today/user_1/2026-02-28?workspace=team"),
+      .today(workspace: "team", userId: "user_1", date: "2026-02-28")
+    )
+    for bad in [
+      "lody://today/local%3aalice/2026-11-29?workspace=ws-1",
+      "lody://today/alice/2026-02-30?workspace=ws-1",
+      "lody://today/alice/2026-11-29",
+      "lody://today/alice/2026-11-29?workspace=",
+      "lody://today/a%2Fb/2026-11-29?workspace=ws-1",
+    ] {
+      XCTAssertNil(AppLink.parse(bad), bad)
+    }
+  }
+
   func testNotificationCannotCrossAccountsOrInventSessions() {
     var state = NotificationNavigation.Context(ready: true, userId: "alice", workspaces: [("w", "team")],
       selectedId: "w", loading: false, connected: true, sessionIds: ["s"])

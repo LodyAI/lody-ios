@@ -39,7 +39,7 @@ final class ConversationTreeRow: UIView {
     detailLabel.textColor = LodyUIColor.textSecondary
     statusLabel.textColor = LodyUIColor.textTertiary
     for label in [titleLabel, detailLabel, statusLabel] { label.numberOfLines = 1 }
-    registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self, UITraitPreferredContentSizeCategory.self]) { (view: ConversationTreeRow, _) in view.setNeedsLayout() }
+    lodyObserveTraitChanges([.userInterfaceStyle, .accessibilityContrast, .preferredContentSizeCategory]) { (view: ConversationTreeRow, _) in view.setNeedsLayout() }
   }
   required init?(coder: NSCoder) { fatalError() }
 
@@ -66,7 +66,7 @@ final class ConversationTreeRow: UIView {
     let indent = CGFloat(depth) * step + padding
     selectionBackground.isHidden = !isCurrent
     // Padded rows (the relations sheet) get a full capsule; flush receipt rows keep the small radius.
-    selectionBackground.cornerConfiguration = padding > 0 ? .capsule() : .corners(radius: .fixed(6))
+    selectionBackground.lodySetCorners(padding > 0 ? .capsule() : .fixed(6))
     selectionBackground.frame = CGRect(x: indent - padding, y: 2, width: max(0, bounds.width - indent + padding), height: max(0, bounds.height - 4))
     let trailing = bounds.width - padding
     let textX = indent + (showsAgent ? LodyIconSize.sm + LodySpacing.sm : 0)

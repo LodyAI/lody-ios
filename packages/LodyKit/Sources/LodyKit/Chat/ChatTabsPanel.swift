@@ -66,7 +66,7 @@ struct ChatTabsPanel: View {
     }
     .clipped()
     .padding(.vertical, LodySpacing.xs)
-    .onChange(of: state.height) { _, height in state.resize?(height) }
+    .onChange(of: state.height) { height in state.resize?(height) }
   }
 
   private func changePage(_ closed: Bool) {
@@ -129,7 +129,7 @@ struct ChatTabsPanel: View {
 /// this always opens under it and drops in from the header.
 @MainActor
 final class ChatTabsOverlay: UIView {
-  private let card = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+  private let card = UIVisualEffectView(effect: LodyGlass.effect())
   private let content: UIHostingController<ChatTabsPanel>
   private var heightConstraint: NSLayoutConstraint?
   let state: ChatTabsState
@@ -158,7 +158,7 @@ final class ChatTabsOverlay: UIView {
     let dismiss = UITapGestureRecognizer(target: self, action: #selector(backgroundTapped(_:)))
     dismiss.cancelsTouchesInView = false
     addGestureRecognizer(dismiss)
-    card.cornerConfiguration = .corners(radius: .fixed(22))
+    card.lodySetCorners(.fixed(22))
     card.clipsToBounds = true
     content.view.backgroundColor = .clear
     content.view.translatesAutoresizingMaskIntoConstraints = false
@@ -180,16 +180,51 @@ final class ChatTabsOverlay: UIView {
     host.addChild(content)
     translatesAutoresizingMaskIntoConstraints = false
     root.addSubview(self)
-    heightConstraint = card.heightAnchor.constraint(equalToConstant: min(height, max(100, root.bounds.height - root.safeAreaInsets.top - root.safeAreaInsets.bottom - 32)))
-    NSLayoutConstraint.activate([
+    let safeFrame = root.safeAreaLayoutGuide.layoutFrame
+    let safeWidth = safeFrame.width > 0 ? safeFrame.width : (root.bounds.width - root.safeAreaInsets.left - root.safeAreaInsets.right)
+    let cardWidth = min(320, max(200, safeWidth - 2 * LodyLayout.screenPaddingX))
+    let maxHeight = max(100, root.bounds.height - root.safeAreaInsets.top - root.safeAreaInsets.bottom - 32)
+    heightConstraint = card.heightAnchor.constraint(equalToConstant: min(height, maxHeight))
+    let sourceInRoot = source.map { $0.convert($0.bounds, to: root) }
+    let inRightRail = sourceInRoot.map { safeFrame.width > 0 && $0.minX >= safeFrame.maxX - 1 } ?? false
+    let inLeftRail = sourceInRoot.map { safeFrame.width > 0 && $0.maxX <= safeFrame.minX + 1 } ?? false
+    let inTopBar = sourceInRoot.map { safeFrame.minY > 0 && $0.maxY <= safeFrame.minY + 1 } ?? false
+    var constraints: [NSLayoutConstraint] = [
       topAnchor.constraint(equalTo: root.topAnchor), bottomAnchor.constraint(equalTo: root.bottomAnchor),
       leadingAnchor.constraint(equalTo: root.leadingAnchor), trailingAnchor.constraint(equalTo: root.trailingAnchor),
-      // Below the directory button, aligned to the trailing controls.
-      card.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: LodySpacing.sm),
-      card.trailingAnchor.constraint(equalTo: root.safeAreaLayoutGuide.trailingAnchor, constant: -LodyLayout.screenPaddingX),
-      card.widthAnchor.constraint(equalToConstant: min(320, max(200, root.bounds.width - 2 * LodyLayout.screenPaddingX))),
+      card.widthAnchor.constraint(equalToConstant: cardWidth),
       heightConstraint!,
-    ])
+    ]
+    if let sourceInRoot, inRightRail || inLeftRail {
+      // Anchored beside the vertical-bar side rail, kept fully inside the safe area.
+      let preferredTop = card.topAnchor.constraint(equalTo: root.topAnchor, constant: sourceInRoot.minY)
+      preferredTop.priority = .defaultHigh
+      constraints += [
+        preferredTop,
+        card.topAnchor.constraint(greaterThanOrEqualTo: root.safeAreaLayoutGuide.topAnchor, constant: LodySpacing.sm),
+        card.bottomAnchor.constraint(lessThanOrEqualTo: root.safeAreaLayoutGuide.bottomAnchor, constant: -LodySpacing.sm),
+        inLeftRail
+          ? card.leadingAnchor.constraint(equalTo: root.safeAreaLayoutGuide.leadingAnchor, constant: LodyLayout.screenPaddingX)
+          : card.trailingAnchor.constraint(equalTo: root.safeAreaLayoutGuide.trailingAnchor, constant: -LodyLayout.screenPaddingX),
+      ]
+    } else if let sourceInRoot, inTopBar {
+      // Below the lifted top-bar button (e.g. Duo unfolded portrait), aligned to the button's trailing edge.
+      let trailing = min(
+        safeFrame.maxX - LodyLayout.screenPaddingX,
+        max(safeFrame.minX + LodyLayout.screenPaddingX + cardWidth, sourceInRoot.maxX)
+      )
+      constraints += [
+        card.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: LodySpacing.sm),
+        card.trailingAnchor.constraint(equalTo: root.leadingAnchor, constant: trailing),
+      ]
+    } else {
+      // Below the directory button, aligned to the trailing controls.
+      constraints += [
+        card.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: LodySpacing.sm),
+        card.trailingAnchor.constraint(equalTo: root.safeAreaLayoutGuide.trailingAnchor, constant: -LodyLayout.screenPaddingX),
+      ]
+    }
+    NSLayoutConstraint.activate(constraints)
     content.didMove(toParent: host)
     root.layoutIfNeeded()
     UISelectionFeedbackGenerator().selectionChanged()
@@ -203,8 +238,8 @@ final class ChatTabsOverlay: UIView {
     card.alpha = 0
     content.view.alpha = 0
     if !UIAccessibility.isReduceMotionEnabled { card.transform = collapsedTransform }
-    UIView.animate(springDuration: 0.3, bounce: 0, initialSpringVelocity: 0,
-                   options: [.beginFromCurrentState, .allowUserInteraction]) {
+    UIView.lodySpring(duration: 0.3, bounce: 0, initialSpringVelocity: 0,
+                      options: [.beginFromCurrentState, .allowUserInteraction]) {
       self.card.alpha = 1
       self.card.transform = .identity
       self.content.view.alpha = 1

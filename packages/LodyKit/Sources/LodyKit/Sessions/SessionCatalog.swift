@@ -10,6 +10,16 @@ struct SessionPullRequest: Decodable, Equatable, Sendable {
   var merge: String? = nil
 }
 
+/// A PR link the computer has not associated yet (web `SessionPullRequestLinkListItem` pending):
+/// `checking` until GitHub confirms it, `unreadable` when the computer's GitHub account could not
+/// read it, `unsupported` for a provider Lody does not read.
+struct SessionPullRequestLink: Decodable, Equatable, Sendable {
+  var url: String
+  var repository: String?
+  var number: Int?
+  var reason: String
+}
+
 /// One repository or folder of a Project group conversation, in placement order.
 struct SessionProjectMember: Decodable, Equatable, Sendable {
   var id: String
@@ -86,6 +96,8 @@ struct SessionItem: Equatable, Sendable {
   var agentType = ""
   var resume: String?
   var pullRequests: [SessionPullRequest] = []
+  /// Linked PRs not yet associated, in link order (runtime `pullRequestLinks`).
+  var pullRequestLinks: [SessionPullRequestLink] = []
   var iosSimulatorPreviewRequestId: String?
   var androidEmulatorPreviewRequestId: String?
   /// Uncommitted changes / local commits the remote lacks (the action bar's Commit & Push).
@@ -93,6 +105,8 @@ struct SessionItem: Equatable, Sendable {
   var workspaceUnpushed = false
   /// Present for Project group conversations.
   var projectRun: SessionProjectRun?
+  /// A local creation the catalog has not read back yet (Outbox); the runtime layout cannot list it.
+  var pending = false
 
   var activityAt: Double { lastMessageAt ?? SessionItem.parse(createdAt) }
 
@@ -112,12 +126,29 @@ extension SessionItem {
   }
 }
 
+extension SessionItem {
+  /// Offline fixtures only: what the catalog shows once the runtime has written the unlink.
+  mutating func unlinkPullRequest(_ url: String) {
+    let key = url.lowercased()
+    pullRequests.removeAll { ($0.url ?? "").lowercased() == key }
+    pullRequestLinks.removeAll { $0.url.lowercased() == key }
+  }
+}
+
+extension SessionItem {
+  static func markedPending(_ session: SessionItem) -> SessionItem {
+    var session = session
+    session.pending = true
+    return session
+  }
+}
+
 extension SessionItem: Decodable {
   private enum CodingKeys: String, CodingKey {
     case id, title, status, isTabClosed, archived, pinned, projectId, createdAt, openedBySessionId, openedByRootSessionId
     case childSessionPlacement, parentSessionId, lastMessageAt, lastReadAt, awaitingUserSince, branchName, baseBranch, lastModel, diff, machineId
     case lastHandledUserMsgId, lastFailedUserMsgId
-    case cliType, agentType, resume, pullRequests, iosSimulatorPreviewRequestId, androidEmulatorPreviewRequestId, userId, agentConfigId
+    case cliType, agentType, resume, pullRequests, pullRequestLinks, iosSimulatorPreviewRequestId, androidEmulatorPreviewRequestId, userId, agentConfigId
     case workspaceDirty, workspaceUnpushed, projectRun
   }
 
@@ -162,6 +193,7 @@ extension SessionItem: Decodable {
     agentType = value(.agentType) ?? ""
     resume = present(value(.resume))
     pullRequests = value(.pullRequests) ?? []
+    pullRequestLinks = value(.pullRequestLinks) ?? []
     iosSimulatorPreviewRequestId = present(value(.iosSimulatorPreviewRequestId))
     androidEmulatorPreviewRequestId = present(value(.androidEmulatorPreviewRequestId))
     workspaceDirty = value(.workspaceDirty) ?? false
@@ -230,8 +262,18 @@ struct SessionCatalog: Equatable, Sendable {
   var machineSimulators: [String: String] = [:]
   /// Computer id to `available` when its CLI offers Android Emulator preview, on any OS.
   var machineEmulators: [String: String] = [:]
+  /// Computer id to numeric protocol capability versions advertised by its CLI.
+  var machineCapabilities: [String: [String: Int]] = [:]
+  /// The shared runtime's Status view and pin layout; nil from a runtime or cache older than it.
+  var statusView: StatusViewLayouts?
+  /// Pin section definitions in display order.
+  var pinSections: [StatusViewPinSection] = []
 
   func session(_ id: String) -> SessionItem? { sessions.first { $0.id == id } }
+
+  func supportsPreviewStopProcess(machineId: String) -> Bool {
+    (machineCapabilities[machineId]?["previewStopProcess"] ?? 0) >= 1
+  }
 
   func viewed(_ views: [String: Double]) -> SessionCatalog {
     guard !views.isEmpty else { return self }
@@ -253,13 +295,24 @@ struct SessionCatalog: Equatable, Sendable {
       var machineOs: Lossy<[String: String]>?
       var machineSimulators: Lossy<[String: String]>?
       var machineEmulators: Lossy<[String: String]>?
+      var machineCapabilities: Lossy<[String: [String: Int]]>?
+      var statusView: Lossy<StatusViewLayouts>?
+      var pinSections: [Lossy<StatusViewPinSection>]?
     }
-    struct Saved: Decodable { var catalog: Shape }
-    guard let shape = try? JSONDecoder().decode(Saved.self, from: saved).catalog else { return nil }
+    struct Saved: Decodable {
+      var catalog: Shape
+      /// Device time the catalog was received (`CatalogSession` wraps every saved catalog with it).
+      var syncedAt: Double?
+    }
+    guard let wrapper = try? JSONDecoder().decode(Saved.self, from: saved) else { return nil }
+    let shape = wrapper.catalog
+    var statusView = shape.statusView?.value
+    statusView?.receivedAt = wrapper.syncedAt
     return SessionCatalog(
       projects: shape.projects.compactMap(\.value), sessions: shape.sessions.compactMap(\.value) + pending,
       machineIds: shape.machineIds.compactMap(\.value), machineNames: shape.machineNames?.value ?? [:], machineOs: shape.machineOs?.value ?? [:], machineSimulators: shape.machineSimulators?.value ?? [:],
-      machineEmulators: shape.machineEmulators?.value ?? [:]
+      machineEmulators: shape.machineEmulators?.value ?? [:], machineCapabilities: shape.machineCapabilities?.value ?? [:],
+      statusView: statusView, pinSections: (shape.pinSections ?? []).compactMap(\.value)
     )
   }
 }

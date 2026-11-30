@@ -6,6 +6,8 @@ export const StartParams = z
     userId: z.string(),
     active: z.boolean(),
     knownRepos: z.record(z.string(), z.string()).optional(),
+    /** The member lacks workspace write permission: no Status view writes are offered. */
+    workspaceReadOnly: z.boolean().optional(),
   })
   .meta({ id: 'StartParams' });
 
@@ -14,6 +16,7 @@ export const RestoreSessionsParams = z
     ids: z.array(z.string().min(1)),
     current: z.string().min(1).nullable(),
     reserved: z.array(z.string().min(1)),
+    historyStart: z.number().int().nonnegative().optional(),
   })
   .meta({ id: 'RestoreSessionsParams' });
 
@@ -22,7 +25,10 @@ export const SetActiveParams = z
   .meta({ id: 'SetActiveParams' });
 
 export const OpenSessionParams = z
-  .object({ sessionId: z.string().min(1) })
+  .object({
+    sessionId: z.string().min(1),
+    historyStart: z.number().int().nonnegative().optional(),
+  })
   .meta({ id: 'OpenSessionParams' });
 
 export const ReleaseReserveParams = z

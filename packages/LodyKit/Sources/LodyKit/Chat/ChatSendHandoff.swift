@@ -79,6 +79,7 @@ final class ChatMessageContent: UIView {
 /// Draws a rounded chip behind each line's run of a reference in a user bubble, matching
 /// `ChatReferenceNode.registerChipDrawing` in the composer.
 final class ChatReferenceChipsView: UIView {
+  var quoteBarColor: UIColor = .lodyTertiary
   private var runs: [(rect: CGRect, fill: UIColor)] = []
 
   override init(frame: CGRect) {
@@ -86,7 +87,7 @@ final class ChatReferenceChipsView: UIView {
     isOpaque = false
     isUserInteractionEnabled = false
     contentMode = .redraw
-    registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: ChatReferenceChipsView, _: UITraitCollection) in view.setNeedsDisplay() }
+    lodyObserveTraitChanges([.userInterfaceStyle]) { (view: ChatReferenceChipsView, _: UITraitCollection) in view.setNeedsDisplay() }
   }
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -99,6 +100,14 @@ final class ChatReferenceChipsView: UIView {
       for rect in label.rectangles(for: range) where rect.width > 0 && rect.minY < visible {
         next.append((rect.offsetBy(dx: label.frame.minX, dy: label.frame.minY).insetBy(dx: -3, dy: 2), fill))
       }
+    }
+    // A sent quote's leading bar spans its lines (web's quote block).
+    text.enumerateAttribute(.lodyQuoteBar, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+      guard value != nil, range.length > 0 else { return }
+      let lines = label.rectangles(for: range).filter { $0.height > 0 && $0.minY < visible }
+      guard let top = lines.map(\.minY).min(), let bottom = lines.map(\.maxY).max() else { return }
+      let bar = CGRect(x: label.frame.minX, y: label.frame.minY + top + 2, width: 3, height: max(0, min(bottom, visible) - top - 4))
+      next.append((bar, quoteBarColor))
     }
     guard next.count != runs.count || zip(next, runs).contains(where: { $0.rect != $1.rect || $0.fill != $1.fill }) else { return }
     runs = next

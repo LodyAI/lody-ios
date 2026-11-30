@@ -57,36 +57,82 @@ export function withFastMode(
   };
 }
 
-// Match OSS resolvePermissionModeFace: explicit permissions, legacy modes,
-// then a generic mode selector. Interaction mode is a separate control.
+// Match @lody/shared BUILTIN_DEFAULT_MODE_IDS and resolvePermissionModeFace:
+// explicit permissions, legacy modes, then a generic mode selector.
+const BUILTIN_DEFAULT_MODE_IDS: Record<string, string> = {
+  antigravity: 'default',
+  kimi: 'auto',
+  grok: 'default',
+  claude: 'auto',
+  codex: 'agent-auto-review',
+  deepseek: 'workspace-write',
+};
+
+export function builtinDefaultModeId(
+  cliType?: string,
+  agentType?: string,
+): string | undefined {
+  return cliType === 'builtin' && agentType
+    ? BUILTIN_DEFAULT_MODE_IDS[agentType]
+    : undefined;
+}
+
 export function permissionModeFor(
   capability: Capability | undefined,
   choice: ModelChoice,
 ) {
   const selectors =
     capability?.configOptions?.filter((item) => item.type === 'select') ?? [];
-  let option = selectors.find(
+  const explicitOption = selectors.find(
     (item) => item.id === 'permission_mode' || item.category === '_permission',
   );
-  const modes = capability?.legacyModes ?? capability?.modes ?? [];
-  if (!option && modes.length) {
-    return {
-      options: modes,
-      value: choice.modeId,
-      configId: undefined,
-    };
-  }
-  option ??= selectors.find(
+  const modeOption = selectors.find(
     (item) =>
       item.category === 'mode' &&
       item.id !== 'interaction_mode' &&
       !isThoughtLevel(item),
   );
+  const builtinDefault = builtinDefaultModeId(
+    capability?.cliType,
+    capability?.agentType,
+  );
+  const modes = capability?.legacyModes ?? capability?.modes ?? [];
+  if (!explicitOption && modes.length) {
+    const validMode = (candidate: unknown): string | undefined =>
+      typeof candidate === 'string' &&
+      modes.some((item) => item.id === candidate)
+        ? candidate
+        : undefined;
+    const value =
+      validMode(choice.modeId) ??
+      (modeOption
+        ? validMode(choice.configOptionValues?.[modeOption.id])
+        : undefined) ??
+      validMode(builtinDefault) ??
+      validMode(modeOption?.currentValue);
+    return {
+      options: modes,
+      value,
+      configId: undefined,
+    };
+  }
+  const option = explicitOption ?? modeOption;
   if (!option?.options.length) return undefined;
   const selected = choice.configOptionValues?.[option.id];
+  const fallbackModeId =
+    !explicitOption && validConfigValue(option, choice.modeId)
+      ? choice.modeId
+      : undefined;
+  const fallbackBuiltin = validConfigValue(option, builtinDefault)
+    ? builtinDefault
+    : undefined;
   const value = validConfigValue(option, selected)
     ? selected
-    : option.currentValue;
+    : (fallbackModeId ??
+      fallbackBuiltin ??
+      (validConfigValue(option, option.currentValue)
+        ? option.currentValue
+        : undefined));
   return {
     options: option.options,
     value: typeof value === 'string' ? value : undefined,

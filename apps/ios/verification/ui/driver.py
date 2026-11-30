@@ -121,6 +121,11 @@ class UI:
         finally:
             self.axe('touch', *point, '--up')
 
+    def tap_frame(self, frame, post_delay='.2'):
+        x = frame['x'] + frame['width'] / 2
+        y = frame['y'] + frame['height'] / 2
+        self.axe('tap', '-x', str(x), '-y', str(y), '--post-delay', post_delay)
+
     def restore_software_keyboard(self):
         """Undo AXe composite typing's simulated hardware-keyboard attachment.
 
@@ -196,6 +201,7 @@ class UI:
         got = self.element(identifier).get('AXValue') or ''
         if got.casefold() != text.casefold():
             self.axe('tap', '--id', identifier, '--post-delay', '.4')
+            self.axe('key-combo', '--modifiers', '227', '--key', '4')
             self.axe('type', text)
             got = self.element(identifier).get('AXValue') or ''
         self.restore_software_keyboard()

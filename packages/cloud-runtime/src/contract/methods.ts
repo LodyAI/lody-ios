@@ -45,6 +45,8 @@ import {
   ScheduleDetailParams,
   SchedulesParams,
   SchedulesResult,
+  SessionLiveStatusParams,
+  SessionLiveStatusResult,
 } from './schedules.ts';
 import {
   OpenSessionParams,
@@ -58,6 +60,8 @@ import {
   AgentProvidersResult,
   AgentRoleSnapshot,
   AgentRolesParams,
+  McpCatalogParams,
+  McpCatalogResult,
   RemoteSettingsParams,
   RemoteSettingsResult,
 } from './settings.ts';
@@ -74,12 +78,7 @@ import {
   SessionSubscriptionsEvent,
   SessionTraceEvent,
 } from './session-events.ts';
-import {
-  PromptShortcutsParams,
-  PromptShortcutsResult,
-  ShortcutCloudParams,
-  ShortcutCloudResult,
-} from './shortcuts.ts';
+import { PromptShortcutsParams, PromptShortcutsResult } from './shortcuts.ts';
 import {
   DiagnosticEvent,
   MachinePresence,
@@ -99,12 +98,36 @@ import {
 } from './files.ts';
 import { ItemDetail, ItemDetailParams } from './item-detail.ts';
 import {
+  SnoozePresetsResult,
+  StatusViewCommandParams,
+  StatusViewCommandResult,
+} from './status-view.ts';
+import {
+  TodayAppendSessionParams,
+  TodayAppendSessionResult,
+  TodayClosePageParams,
+  TodayCommandParams,
+  TodayCommandResult,
+  TodayDatesChangedEvent,
+  TodayExtractParams,
+  TodayExtractResult,
+  TodayGetSubtreeParams,
+  TodayListDatesParams,
+  TodayListDatesResult,
+  TodayOpenPageParams,
+  TodayPageSnapshotPayload,
+  TodaySubtreePayload,
+} from './today.ts';
+import {
   ArchiveSessionParams,
   SetTabClosedParams,
+  UnlinkPullRequestParams,
   CheckTurnQuotaParams,
   CheckTurnQuotaResult,
   ControlTurnParams,
   ControlTurnResult,
+  ManageMessageQueueParams,
+  ManageMessageQueueResult,
   CreateSessionParams,
   CreateTabParams,
   ForkSessionParams,
@@ -117,6 +140,7 @@ import {
   EditSessionParams,
   EditSessionResult,
   MarkSessionReadParams,
+  MarkSessionUnreadParams,
   PinSessionParams,
   RenameSessionParams,
   SetSessionOwnerParams,
@@ -124,9 +148,13 @@ import {
   SessionWorkspacePathResult,
   ConversationMarkdownParams,
   ConversationMarkdownResult,
+  ConversationShareMessagesParams,
+  ConversationShareMessagesResult,
   RespondPermissionParams,
   DecideProposalParams,
   DecideProposalResult,
+  InspectProposalParams,
+  InspectProposalResult,
   RespondPermissionResult,
   SendTurnParams,
   SendTurnResult,
@@ -136,6 +164,7 @@ export type { Grant } from './core.ts';
 export type {
   CheckTurnQuotaResult,
   ControlTurnResult,
+  ManageMessageQueueResult,
   CreateSessionResult,
   EditSessionResult,
   SendTurnResult,
@@ -144,7 +173,6 @@ export type {
 export type { CreationOptions } from './projects.ts';
 export type { SessionRuntimeEvent, SessionTrace } from './session-events.ts';
 export type { ShareRequestParams } from './sharing.ts';
-export type { ShortcutCloudParams } from './shortcuts.ts';
 
 export type CallSpec = {
   params: z.ZodType;
@@ -225,6 +253,11 @@ export const runtimeCalls = {
     result: AgentRoleSnapshot,
     timeoutMs: 45_000,
   },
+  mcpCatalog: {
+    params: McpCatalogParams,
+    result: McpCatalogResult,
+    timeoutMs: 45_000,
+  },
   mentionCatalog: {
     params: MentionCatalogParams,
     result: MentionCatalog,
@@ -254,6 +287,11 @@ export const runtimeCalls = {
     params: ScheduleCommandParams,
     result: ScheduleCommandResult,
     timeoutMs: 70_000,
+  },
+  sessionLiveStatus: {
+    params: SessionLiveStatusParams,
+    result: SessionLiveStatusResult,
+    timeoutMs: 15_000,
   },
   localProjects: {
     params: LocalProjectsParams,
@@ -323,9 +361,29 @@ export const runtimeCalls = {
     result: Empty,
     timeoutMs: 45_000,
   },
+  unlinkPullRequest: {
+    params: UnlinkPullRequestParams,
+    result: Empty,
+    timeoutMs: 45_000,
+  },
   pinSession: { params: PinSessionParams, result: Empty, timeoutMs: 45_000 },
+  statusViewCommand: {
+    params: StatusViewCommandParams,
+    result: StatusViewCommandResult,
+    timeoutMs: 45_000,
+  },
+  snoozePresets: {
+    params: Empty,
+    result: SnoozePresetsResult,
+    timeoutMs: 10_000,
+  },
   markSessionRead: {
     params: MarkSessionReadParams,
+    result: Empty,
+    timeoutMs: 45_000,
+  },
+  markSessionUnread: {
+    params: MarkSessionUnreadParams,
     result: Empty,
     timeoutMs: 45_000,
   },
@@ -349,6 +407,11 @@ export const runtimeCalls = {
     result: ConversationMarkdownResult,
     timeoutMs: 15_000,
   },
+  conversationShareMessages: {
+    params: ConversationShareMessagesParams,
+    result: ConversationShareMessagesResult,
+    timeoutMs: 15_000,
+  },
   checkTurnQuota: {
     params: CheckTurnQuotaParams,
     result: CheckTurnQuotaResult,
@@ -357,7 +420,7 @@ export const runtimeCalls = {
   sendTurn: {
     params: SendTurnParams,
     result: SendTurnResult,
-    timeoutMs: 45_000,
+    timeoutMs: 90_000,
   },
   forkSession: {
     params: ForkSessionParams,
@@ -372,7 +435,7 @@ export const runtimeCalls = {
   retryPendingInput: {
     params: ForgetPendingInputParams,
     result: RetryPendingInputResult,
-    timeoutMs: 30_000,
+    timeoutMs: 60_000,
   },
   forgetPendingInput: {
     params: ForgetPendingInputParams,
@@ -384,6 +447,11 @@ export const runtimeCalls = {
     result: ControlTurnResult,
     timeoutMs: 45_000,
   },
+  manageMessageQueue: {
+    params: ManageMessageQueueParams,
+    result: ManageMessageQueueResult,
+    timeoutMs: 90_000,
+  },
   respondPermission: {
     params: RespondPermissionParams,
     result: RespondPermissionResult,
@@ -394,20 +462,60 @@ export const runtimeCalls = {
     result: DecideProposalResult,
     timeoutMs: 75_000,
   },
+  inspectProposal: {
+    params: InspectProposalParams,
+    result: InspectProposalResult,
+    timeoutMs: 45_000,
+  },
   probeSchema: {
     params: ProbeSchemaParams,
     result: ProbeSchemaReport,
     timeoutMs: 45_000,
   },
+  todayListDates: {
+    params: TodayListDatesParams,
+    result: TodayListDatesResult,
+    timeoutMs: 15_000,
+  },
+  todayOpenPage: {
+    params: TodayOpenPageParams,
+    result: TodayPageSnapshotPayload,
+    timeoutMs: 30_000,
+  },
+  todayClosePage: {
+    params: TodayClosePageParams,
+    result: Empty,
+    timeoutMs: 10_000,
+  },
+  todayCloseAll: {
+    params: Empty,
+    result: Empty,
+    timeoutMs: 10_000,
+  },
+  todayGetSubtree: {
+    params: TodayGetSubtreeParams,
+    result: TodaySubtreePayload,
+    timeoutMs: 15_000,
+  },
+  todayCommand: {
+    params: TodayCommandParams,
+    result: TodayCommandResult,
+    timeoutMs: 15_000,
+  },
+  todayExtract: {
+    params: TodayExtractParams,
+    result: TodayExtractResult,
+    timeoutMs: 15_000,
+  },
+  todayAppendSession: {
+    params: TodayAppendSessionParams,
+    result: TodayAppendSessionResult,
+    timeoutMs: 30_000,
+  },
 } satisfies Record<string, CallSpec>;
 
 export const hostCalls = {
   grant: { params: Empty, result: Grant, timeoutMs: 30_000 },
-  shortcutCloud: {
-    params: ShortcutCloudParams,
-    result: ShortcutCloudResult,
-    timeoutMs: 20_000,
-  },
   githubMentions: {
     params: GitHubMentionsParams,
     result: GitHubMentionsResult,
@@ -427,6 +535,8 @@ export const runtimeEvents = {
   agentProvidersChanged: z
     .object({ machineId: z.string() })
     .meta({ id: 'AgentProvidersChangedEvent' }),
+  agentRolesChanged: Empty,
+  mcpCatalogChanged: Empty,
   catalog: CatalogEvent,
   shareProgress: ShareProgressEvent,
   creationOptionsChanged: Empty,
@@ -437,5 +547,7 @@ export const runtimeEvents = {
   session: SessionEvent,
   sessionCache: SessionCacheEvent,
   sessionTrace: SessionTraceEvent,
+  todayPageUpdated: TodayPageSnapshotPayload,
+  todayDatesChanged: TodayDatesChangedEvent,
   diagnostic: DiagnosticEvent,
 } satisfies Record<string, z.ZodType>;

@@ -50,9 +50,18 @@ final class LodyPageController: UIViewController {
     if inSheet, spec.headerVariant == "glass" {
       appearance.backgroundEffect = UIBlurEffect(style: .systemChromeMaterial)
     }
-    navigationItem.standardAppearance = appearance
+    let scrolledAppearance: UINavigationBarAppearance
+    if #available(iOS 26.0, *) {
+      scrolledAppearance = appearance
+    } else if inSheet {
+      scrolledAppearance = UINavigationBarAppearance()
+      scrolledAppearance.configureWithDefaultBackground()
+    } else {
+      scrolledAppearance = appearance
+    }
+    navigationItem.standardAppearance = scrolledAppearance
     navigationItem.scrollEdgeAppearance = appearance
-    navigationItem.compactAppearance = appearance
+    navigationItem.compactAppearance = scrolledAppearance
     navigationItem.backButtonDisplayMode = .minimal
     NotificationCenter.default.addObserver(
       self, selector: #selector(appearanceChanged), name: .lodyAppearanceDidChange, object: nil
@@ -135,7 +144,7 @@ final class LodyPageController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (page: LodyPageController, _: UITraitCollection) in
+    lodyObserveTraitChanges([.horizontalSizeClass]) { (page: LodyPageController, _: UITraitCollection) in
       page.updateBackground()
     }
   }
@@ -167,8 +176,13 @@ final class LodyPageController: UIViewController {
     let container = navigationController?.modalPresentationStyle
     let regular = (view.window?.traitCollection ?? traitCollection).horizontalSizeClass == .regular
     let overlay = spec.style == "overFullScreen" || container == .overFullScreen
-    let compactSheet = inSheet && !regular && (container == .formSheet || container == .pageSheet)
-    view.backgroundColor = overlay || compactSheet ? .clear : .lodyGroupedBackground
+    let glassSheet: Bool
+    if #available(iOS 26.0, *) {
+      glassSheet = inSheet && !regular && (container == .formSheet || container == .pageSheet)
+    } else {
+      glassSheet = false
+    }
+    view.backgroundColor = overlay || glassSheet ? .clear : .lodyGroupedBackground
   }
 }
 
@@ -188,7 +202,9 @@ final class PageHeaderPopGestureDelegate: NSObject, UIGestureRecognizerDelegate 
     let top = navigation.topViewController
     let page = (top as? UINavigationController)?.topViewController ?? top
     let pageOwned = (page as? LodyPageController)?.ownsHeader == true && navigation.viewControllers.count > 1
-    for gesture in [navigation.interactivePopGestureRecognizer, navigation.interactiveContentPopGestureRecognizer].compactMap({ $0 }) {
+    var gestures = [navigation.interactivePopGestureRecognizer]
+    if #available(iOS 26.0, *) { gestures.append(navigation.interactiveContentPopGestureRecognizer) }
+    for gesture in gestures.compactMap({ $0 }) {
       let proxy: PageHeaderPopGestureDelegate
       if let existing = objc_getAssociatedObject(gesture, &association) as? PageHeaderPopGestureDelegate { proxy = existing }
       else {

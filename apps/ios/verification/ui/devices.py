@@ -122,13 +122,31 @@ if 'devices-pad' not in str(ui.output):
     assert 'keep this draft' in draft.lower() and 'with edits' in draft.lower(), 'Typing did not edit the creation draft'
     seed('ui-device-options-error', False)
     presence(['ui', 'mini'])
-    # Cross the removed retry interval. A creation page reads once, even after a failure;
-    # changing the backing fixture must not silently replace the current form.
-    time.sleep(6)
-    send_enabled(False)
-    assert not any(i.get('AXLabel') == 'Fixture Agent' for i in ui.state()), 'Creation unexpectedly polled options'
+    # Transient creation read failures recover automatically without a manual retry prompt
+    # while keeping the user's edited draft and attachments intact.
+    send_enabled(True)
     draft_intact(draft)
-    capture_creation('create-no-polling')
+    capture_creation('create-auto-recovered')
+    tap_label(catalog.text('accessibility.closeSheet', title=catalog.text('create.title')))
+
+    presence([])
+    ui.open_case('create-run-config-offline')
+    ui.element('create-session-input')
+    ui.element('session-model')
+    ui.axe('tap', '--id', 'session-model', '--post-delay', '.6')
+    ui.element('run-config-agent')
+    ui.element('run-config-model')
+    capture_creation('create-run-config-cached')
+    seed('ui-create-live-gate', 'release')
+    label(catalog.text('create.devices.projectOffline'))
+    ui.wait(
+        lambda items: not any(
+            i.get('AXUniqueId') in ('run-config-agent', 'run-config-model', 'create-run-config')
+            for i in items
+        ),
+        'Run configuration sheet remained open over the composer when the computer went offline',
+    )
+    capture_creation('create-run-config-offline-dismissed')
     tap_label(catalog.text('accessibility.closeSheet', title=catalog.text('create.title')))
 
 (ui.output / 'device-events.json').write_text(json.dumps(events, indent=2))

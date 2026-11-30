@@ -5,16 +5,81 @@ struct SessionBrowserPreview: Equatable, Sendable {
   var active: Bool
 }
 
+struct QueuedMessageItem: Equatable, Sendable {
+  var cid: String
+  var id: String
+  var task: String
+  var displayText: String
+  var editText: String
+  var quotes: [QueuedMessageQuote] = []
+  var attachments: [QueuedMessageAttachment] = []
+  var userId: String?
+  var userName: String?
+  var timestamp: String?
+  var paused = false
+  var isEditing = false
+  var editingStartedAt: Double?
+  var steering = false
+  var canSteer = true
+  var runConfig: QueuedMessageRunConfig?
+
+  static func parseList(_ raw: Any?) -> [QueuedMessageItem] {
+    guard let list = raw as? [[String: Any]] else { return [] }
+    return list.compactMap { item in
+      guard let cid = item["cid"] as? String, !cid.isEmpty else { return nil }
+      let id = (item["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? cid
+      let task = item["task"] as? String ?? ""
+      let displayText = item["displayText"] as? String ?? task
+      let editText = item["editText"] as? String ?? task
+      var quotes: [QueuedMessageQuote] = []
+      if let rawQuotes = item["quotes"] as? [[String: Any]],
+         let data = try? JSONSerialization.data(withJSONObject: rawQuotes),
+         let decoded = try? JSONDecoder().decode([QueuedMessageQuote].self, from: data) {
+        quotes = decoded
+      }
+      var attachments: [QueuedMessageAttachment] = []
+      if let rawAttachments = item["attachments"] as? [[String: Any]],
+         let data = try? JSONSerialization.data(withJSONObject: rawAttachments),
+         let decoded = try? JSONDecoder().decode([QueuedMessageAttachment].self, from: data) {
+        attachments = decoded
+      }
+      let runConfig = (item["runConfig"] as? [String: Any]).map(QueuedMessageRunConfig.init(json:))
+      return QueuedMessageItem(
+        cid: cid,
+        id: id,
+        task: task,
+        displayText: displayText,
+        editText: editText,
+        quotes: quotes,
+        attachments: attachments,
+        userId: (item["userId"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+        userName: (item["userName"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+        timestamp: (item["timestamp"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+        paused: item["paused"] as? Bool == true,
+        isEditing: item["isEditing"] as? Bool == true,
+        editingStartedAt: (item["editingStartedAt"] as? NSNumber)?.doubleValue,
+        steering: item["steering"] as? Bool == true,
+        canSteer: item["canSteer"] as? Bool != false,
+        runConfig: runConfig
+      )
+    }
+  }
+}
+
 struct SessionEnvelope: Sendable {
   var version: Int?
   var revision: Int?
   var status = ""
   var overflow = false
+  var sendReady: Bool?
+  var controlReady: Bool?
   var entriesJSON = "[]"
+  var queuedMessages: [QueuedMessageItem] = []
   var billableTurnCount: Int?
   var historyHasMore = false
   var historyLoading = false
   var composerJSON: String?
+  var composerTurnKey: String?
   var usageJSON: String?
   var preview: SessionBrowserPreview?
   var transcript = SessionTranscriptFacts()
@@ -25,6 +90,8 @@ struct SessionEnvelope: Sendable {
       version: (object["v"] as? NSNumber)?.intValue, revision: (object["revision"] as? NSNumber)?.intValue,
       status: object["status"] as? String ?? "", overflow: object["overflow"] as? Bool == true
     )
+    envelope.sendReady = object["sendReady"] as? Bool
+    envelope.controlReady = object["controlReady"] as? Bool
     if let preview = object["preview"] as? [String: Any], let label = preview["label"] as? String {
       envelope.preview = SessionBrowserPreview(label: label, active: preview["active"] as? Bool == true)
     }
@@ -37,8 +104,14 @@ struct SessionEnvelope: Sendable {
     if let composer = object["composer"] as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: composer) {
       envelope.composerJSON = String(decoding: data, as: UTF8.self)
     }
-    guard let entries = object["entries"] as? [[String: Any]] else { return envelope }
-    envelope.transcript = SessionTranscriptFacts(entries: entries)
+    envelope.composerTurnKey = (object["composerTurnKey"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    envelope.queuedMessages = QueuedMessageItem.parseList(object["queuedMessages"])
+    let queuedIds = Set(envelope.queuedMessages.map(\.id))
+    guard let entries = object["entries"] as? [[String: Any]] else {
+      envelope.transcript.queued = queuedIds
+      return envelope
+    }
+    envelope.transcript = SessionTranscriptFacts(entries: entries, queuedIds: queuedIds)
     let ids = Set(entries.compactMap { $0["id"] as? String })
     let pending = (object["pendingRoostInputs"] as? [[String: Any]] ?? []).filter {
       guard let id = $0["id"] as? String else { return false }
@@ -103,6 +176,8 @@ struct SessionTranscriptFacts: Equatable, Sendable {
   var permissionError: String?
   var entryIds: Set<String> = []
   var replied: Set<String> = []
+  var settled: Set<String> = []
+  var queued: Set<String> = []
   var delivered: Set<String> = []
   var answered: Set<String> = []
   var unfinishedTurnId: String?
@@ -114,7 +189,8 @@ struct SessionTranscriptFacts: Equatable, Sendable {
 
   init() {}
 
-  init(entries: [[String: Any]]) {
+  init(entries: [[String: Any]], queuedIds: Set<String> = []) {
+    queued = queuedIds
     do { permission = try SessionPermission.first(in: entries) }
     catch { permissionError = error.localizedDescription }
     proposedPlan = Self.latestProposedPlan(entries)
@@ -143,10 +219,21 @@ struct SessionTranscriptFacts: Equatable, Sendable {
       case "user":
         preceding = id
         conversational = true
+        if let status = entry["status"] as? String {
+          if status == "queued" {
+            queued.insert(id)
+          } else if ["seen", "processing", "handled", "failed", "canceled", "completed", "done", "delivery_unknown"].contains(status) {
+            settled.insert(id)
+          }
+        }
       case "assistant":
         conversational = true
         if let target = entry["userTurnId"] as? String ?? preceding { replied.insert(target) }
-        if entry["finished"] as? Bool != true { unfinishedTurnId = id }
+        if entry["finished"] as? Bool == true || entry["endedAt"] is NSNumber {
+          unfinishedTurnId = nil
+        } else {
+          unfinishedTurnId = id
+        }
       default:
         break
       }

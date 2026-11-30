@@ -11,9 +11,15 @@ struct SessionSendEnvironment {
   var serverCreated: @MainActor (_ sessionId: String) -> Bool
   var foreground: @MainActor (_ sessionId: String, _ active: Bool) -> Void
   var control: SessionControl.Request
+  var manageQueue: @MainActor (_ payload: String) async throws -> String = { payload in
+    guard let runtime = DataRuntime.current else { throw OutboxError.scopeExpired }
+    return try await withCheckedThrowingContinuation { runtime.manageMessageQueue(payload, sink: .continuation($0)) }
+  }
   var composer: SessionComposerService
   var retryInput: @MainActor (String, String, String, String) async throws -> RuntimeContract.RetryPendingInputResultState = { workspace, user, sessionId, inputId in
     guard let runtime = DataRuntime.current, runtime.workspace == workspace, runtime.userId == user else { throw OutboxError.scopeExpired }
+    _ = try await withCheckedThrowingContinuation { runtime.ensureSession(sessionId, sink: .continuation($0)) }
+    guard runtime.workspace == workspace, runtime.userId == user else { throw OutboxError.scopeExpired }
     let result = try await runtime.workspaceCall(RuntimeContract.Calls.RetryPendingInput.self) { _, _ in
       RuntimeContract.ForgetPendingInputParams(sessionId: sessionId, inputId: inputId)
     }
@@ -67,16 +73,26 @@ extension SessionController {
   }
 
   func wireSendEvents() {
+    composerModel.changed = { [weak self] in self?.renderComposer() }
     chat.onSend = { [weak self] body in
       guard let self, !SessionActions.isDeleting(self.source.state.workspaceId, self.sessionId), !self.planDecision.pending
       else { return }
-      self.sender?.submit(body, choice: self.composerModel.sendChoice, role: self.composerModel.sendRole)
+      if self.isDraftTab {
+        self.submitDraftTab(body)
+        return
+      }
+      self.sender?.submit(
+        body,
+        choice: self.composerModel.sendChoice,
+        role: self.composerModel.sendRole,
+        mcpServerIds: self.composerModel.sendMcpServerIds
+      )
     }
     chat.onRetrySend = { [weak self] body in
       if body["pendingActions"] as? Bool == true { self?.presentPendingActions(body["id"] as? String) }
       else if body["forget"] as? Bool == true { self?.confirmForgetPendingInput(body["id"] as? String) }
       else if body["retryPending"] as? Bool == true, let id = body["id"] as? String { self?.retryPendingInput(id) }
-      else { self?.sender?.retry() }
+      else if let id = body["id"] as? String { self?.sender?.retry(id) }
     }
     chat.onComposerOptionChange = { [weak self] body in self?.composerModel.change(body) }
     // The conversation composer is the new-chat composer (web's mobile session page): a card
@@ -85,8 +101,62 @@ extension SessionController {
     // At rest one line (+, prompt, agent mark ⌄, Send); the card opens while editing.
     chat.composer.restsCollapsed = true
     chat.composer.onRunConfig = { [weak self] in self?.presentRunConfig() }
+    chat.composer.onMcpSelectionChange = { [weak self] ids in self?.composerModel.setSelectedMcpIds(ids) }
+    // Quotes need the conversation's computer to advertise `messageQuotes` (web gate).
+    chat.composer.quotesSupported = { [weak self] in self?.supportsMessageQuotes == true }
     chat.onStop = { [weak self] _ in self?.controlTurn("stop") }
     chat.onSteer = { [weak self] body in self?.controlTurn("steer", messageId: body["id"] as? String) }
+    chat.onQueueAction = { [weak self] action in self?.handleQueueAction(action) }
+    chat.onQueueEditSave = { [weak self] payload in self?.saveQueueEdit(payload) }
+    chat.onQueueEditCancel = { [weak self] cid in self?.cancelQueueEdit(cid: cid) }
+  }
+
+  /// A computer that catches up, comes online or a runtime that becomes ready changes the
+  /// creation options; the composer reads them again while its last read was incomplete.
+  func observeAgentRoles() -> NSObjectProtocol {
+    NotificationCenter.default.addObserver(forName: .lodyRolesChanged, object: nil, queue: .main) { [weak self] note in
+      let eventScope = note.userInfo?["scopeKey"] as? String
+      MainActor.assumeIsolated {
+        guard let self, eventScope == self.source.state.key else { return }
+        self.composerModel.rolesChanged()
+      }
+    }
+  }
+
+  func observeMcpCatalog() -> NSObjectProtocol {
+    NotificationCenter.default.addObserver(forName: .lodyMcpCatalogChanged, object: nil, queue: .main) { [weak self] note in
+      let eventScope = note.userInfo?["scopeKey"] as? String
+      MainActor.assumeIsolated {
+        guard let self, eventScope == self.source.state.key else { return }
+        self.composerModel.mcpCatalogChanged()
+      }
+    }
+  }
+
+  func observeCreationOptions() -> NSObjectProtocol {
+    NotificationCenter.default.addObserver(forName: .lodyDataRuntimeEvent, object: nil, queue: .main) { [weak self] note in
+      let optionsChanged = note.userInfo?["creationOptionsChanged"] as? Bool == true
+      let live = note.userInfo?["state"] as? String == "live"
+      guard optionsChanged || live else { return }
+      MainActor.assumeIsolated {
+        guard let self, DataRuntime.current?.workspace == self.source.state.workspaceId else { return }
+        self.pendingRoleRefresh = self.pendingRoleRefresh || optionsChanged
+        self.optionsRefresh?.cancel()
+        self.optionsRefresh = Task { [weak self] in
+          do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+          guard let self else { return }
+          let refreshRoles = self.pendingRoleRefresh
+          self.pendingRoleRefresh = false
+          self.composerModel.optionsChanged(refreshRoles: refreshRoles)
+        }
+      }
+    }
+  }
+
+  var supportsMessageQuotes: Bool {
+    let catalog = source.state.catalog
+    guard let session = catalog.session(sessionId) else { return false }
+    return (catalog.machineCapabilities[session.machineId]?[ChatMessageQuote.capability] ?? 0) >= 1
   }
 
   private func retryPendingInput(_ id: String) {
@@ -99,6 +169,9 @@ extension SessionController {
         switch result {
         case .settled: try await self.sender?.discardPending(id)
         case .accepted: try await self.sender?.confirmPending(id)
+        case .queued: try await self.sender?.markQueued(id)
+        case .notSaved: try await self.sender?.markNotSaved(id)
+        case .terminal: try await self.sender?.markTerminal(id)
         case .pending: break
         }
       } catch {
@@ -154,17 +227,82 @@ extension SessionController {
     }
   }
 
-  private func controlTurn(_ action: String, messageId: String? = nil) {
+  func controlTurn(_ action: String, messageId: String? = nil) {
     guard let session = source.state.catalog.session(sessionId), let state = feed?.state else { return }
     control.act(
-      action, messageId: messageId, session: session, transcript: state.transcript, live: state.status == "live",
+      action, messageId: messageId, session: session, transcript: state.transcript, live: state.controlReady,
       overflow: state.overflow, steerable: composerModel.steerable
     )
   }
 
   func renderComposer() {
-    guard isViewLoaded, let session = source.state.catalog.session(sessionId) else { return }
+    guard isViewLoaded, let session = activeSession else { return }
     renderComposer(session, feed?.state ?? SessionFeedState())
+  }
+
+  /// Creates the shared-directory Tab and sends its first turn through the shared Outbox pipeline
+  /// (same createSession + sendTurn flow as CreateSessionHostController).
+  func submitDraftTab(_ body: [String: Any]) {
+    let state = source.state
+    guard let draft = draftTab,
+          state.workspace?.resolvedMode == .plaintext,
+          !state.userId.isEmpty, !state.workspaceId.isEmpty,
+          let agentConfigId = draft.agentConfigId ?? composerModel.matchedAgentConfigId,
+          let store = environment.store(state.userId, state.workspaceId),
+          let parentSessionId = draft.parentSessionId, !parentSessionId.isEmpty,
+          var send = SessionSender.object(body) else {
+      draftRestoreToken += 1
+      chat.restoreDraft(token: draftRestoreToken)
+      LodyToastOverlay.shared.show(message: String(localized: "session.tabs.failed", bundle: .lody), kind: .error)
+      return
+    }
+    let message = body["text"] as? String ?? ""
+    let shown = (body["displayText"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    let title = CreateDraftRecord.title(shown ?? message, fallback: String(localized: "session.tabs.defaultTitle", bundle: .lody))
+    let createdAt = CreateDraftRecord.now()
+    var sessionValue: [String: OutboxValue] = [
+      "id": .string(sessionId),
+      "projectId": .string(draft.projectId),
+      "machineId": .string(draft.machineId),
+      "cliType": .string(draft.cliType),
+      "agentType": .string(draft.agentType),
+      "agentConfigId": .string(agentConfigId),
+      "parentSessionId": .string(parentSessionId),
+      "title": .string(title),
+      "status": .string("idle"),
+      "archived": .bool(false),
+      "pinned": .bool(false),
+      "createdAt": .string(createdAt),
+    ]
+    if let branch = draft.branchName, !branch.isEmpty { sessionValue["branchName"] = .string(branch) }
+    var creationFields: [String: Any] = [
+      "workspaceId": state.workspaceId,
+      "sessionId": sessionId,
+      "parentSessionId": parentSessionId,
+      "machineId": draft.machineId,
+      "agentConfigId": agentConfigId,
+      "userId": state.userId,
+      "title": title,
+    ]
+    if let role = composerModel.activeRole?.role {
+      creationFields["agentRoleId"] = role.id
+      creationFields["agentRoleRevision"] = role.revision
+    }
+    send["choice"] = .object(composerModel.explicitSendChoice)
+    send["agentRoleId"] = composerModel.sendRole
+    if let mcpServerIds = composerModel.sendMcpServerIds {
+      send["mcpServerIds"] = .array(mcpServerIds.map(OutboxValue.string))
+    }
+    send["creation"] = .string(Self.json(creationFields))
+    send["phase"] = .string("waiting")
+    let record = OutboxRecord(session: sessionValue, send: send)
+    draftTabSubmitted = true
+    let put = store.put(record)
+    render()
+    Task { @MainActor in
+      guard case .failure = await put.result else { return }
+      store.put(record.with(phase: "failed", reason: String(localized: "send.error.draftSaveShort", bundle: .lody)))
+    }
   }
 
   func renderComposer(_ session: SessionItem, _ feed: SessionFeedState) {
@@ -172,20 +310,22 @@ extension SessionController {
     composerModel.hydrate(
       pending: sender?.record, ready: sender?.ready == true,
       snapshot: feed.composerJSON.flatMap { CreateJSON.decode(ModelChoice.self, $0) },
-      role: Self.composerRole(feed.composerJSON)
+      role: Self.composerRole(feed.composerJSON),
+      mcpServerIds: Self.composerMcpIds(feed.composerJSON),
+      turnKey: feed.composerTurnKey
     )
     let project = state.catalog.projects.first { $0.id == session.projectId }
     // A multi-repository project's session reads workspace-wide options, as a plain chat.
     let optionsProject = project?.id.hasPrefix(CreateSessionSelection.groupPrefix) == true ? nil : project?.id
-    composerModel.load(workspaceId: state.workspaceId, projectId: optionsProject, session: session)
-    let billable = live ? feed.billableTurnCount : nil
+    composerModel.load(workspaceId: state.workspaceId, projectId: optionsProject, session: session, isDraftTab: isDraftTab)
+    let billable = feed.sendReady ? feed.billableTurnCount : nil
     composerModel.watchTier(workspaceId: state.workspaceId, userId: state.userId, watch: (billable ?? 0) >= 25)
     let locked = SessionQuota.locked(count: billable, tier: composerModel.tier)
     announceQuota(live: live, locked: locked)
     let steerable = composerModel.steerable
     let behavior = queuedMessageBehavior
     let context = OutboxForeground(
-      live: live, overflow: feed.overflow, serverCreated: environment.serverCreated(sessionId), steerable: steerable,
+      live: feed.sendReady, overflow: feed.overflow, serverCreated: environment.serverCreated(sessionId), steerable: steerable,
       promptBusy: OutboxDispatcher.busy.contains(session.status), queuedMessageBehavior: behavior, transcript: feed.transcript
     )
     let inputs = SessionSender.Inputs(
@@ -193,12 +333,17 @@ extension SessionController {
     )
     if let sender, sender.inputs != inputs { sender.update(inputs) }
     let control = self.control.state(
-      session: session, transcript: feed.transcript, live: live, overflow: feed.overflow, steerable: steerable
+      session: session, transcript: feed.transcript, live: feed.controlReady, overflow: feed.overflow, steerable: steerable
     )
     let deleting = SessionActions.isDeleting(state.workspaceId, sessionId)
+    let draft = isDraftTab
+    let draftReady = draft && state.workspace?.resolvedMode == .plaintext
+      && !state.userId.isEmpty && !state.workspaceId.isEmpty
+      && (session.agentConfigId ?? composerModel.matchedAgentConfigId) != nil
     var composer: [String: Any] = [
       "editable": !session.archived && !deleting && !locked,
-      "canSend": sender?.canSend == true && !deleting && !locked && !planDecision.pending && !errorRetry.pending,
+      "canSend": (draft ? draftReady : sender?.canSend == true) && !deleting && !locked && !planDecision.pending && !errorRetry.pending,
+      "canMutateQueue": !session.archived && !deleting && !locked && (feed.sendReady || feed.controlReady) && !queueEditState.busy,
       "sending": sender?.sending == true,
       "running": control.running || sender?.awaitingReply == true,
       "canStop": control.canStop, "stopping": control.stopping, "controlling": control.controlling,
@@ -208,15 +353,29 @@ extension SessionController {
       "quotaNotice": locked ? "" : quotaNotice(feed.billableTurnCount, live: live),
       "quotaLocked": locked,
       "reconnect": feed.overflow,
-      "connection": connection(feed),
+      "connection": draft ? "" : connection(feed),
       "placeholder": placeholder(session, locked: locked),
     ]
     let busy = control.running || sender?.awaitingReply == true || sender?.sending == true || OutboxDispatcher.busy.contains(session.status)
-    composer["actionBar"] = actionBarState(session, busy: busy)
+    composer["actionBar"] = draft ? [:] : actionBarState(session, busy: busy)
     composer["usage"] = sessionUsage(session, feed: feed)
     adjustComposer(&composer)
     apply("composer", Self.json(composer), chat.setComposerState)
     apply("options", composerModel.optionsJSON, chat.setComposerOptions)
+    chat.composer.mcpState = composerModel.mcpState(disabled: session.archived || deleting || locked || sender?.sending == true)
+    if let sheet = runConfigSheet {
+      let rows = composerModel.runConfig
+      if rows.isEmpty || session.archived || deleting {
+        runConfigSheet = nil
+        sheet.dismissCleanly()
+      } else if !sheet.isDismissPending {
+        if sheet.state.runConfig != rows { sheet.state.runConfig = rows }
+        if let open = sheet.state.openInSheet,
+           !rows.contains(where: { $0.id == open && !$0.options.isEmpty }) {
+          sheet.state.openInSheet = nil
+        }
+      }
+    }
     apply("pending", sender?.pendingSendJSON ?? "", chat.setPendingSendJSON)
     renderDecisions(feed)
     renderEditable(feed, enabled: live && state.connected && !state.loading && !session.archived && sender?.sending != true
@@ -247,9 +406,29 @@ extension SessionController {
   }
 
   private func connection(_ feed: SessionFeedState) -> String {
-    if feed.overflow { return "" }
-    if ["offline", "failed", "stopped"].contains(feed.status) { return "paused" }
-    return feed.status == "live" ? "" : "connecting"
+    if feed.overflow || feed.status == "live" {
+      connectingTask?.cancel()
+      connectingTask = nil
+      connectingShown = false
+      return ""
+    }
+    if ["offline", "failed", "stopped"].contains(feed.status) {
+      connectingTask?.cancel()
+      connectingTask = nil
+      connectingShown = false
+      return "paused"
+    }
+    if connectingShown { return "connecting" }
+    if connectingTask == nil {
+      connectingTask = Task { @MainActor [weak self] in
+        do { try await Task.sleep(for: .milliseconds(4000)) } catch { return }
+        guard let self else { return }
+        self.connectingTask = nil
+        self.connectingShown = true
+        self.renderComposer()
+      }
+    }
+    return ""
   }
 
   private func placeholder(_ session: SessionItem, locked: Bool) -> String {
@@ -272,9 +451,17 @@ extension SessionController {
     return value is NSNull ? .some(nil) : nil
   }
 
+  /// The conversation's persisted MCP server selection from the runtime's composer projection.
+  static func composerMcpIds(_ json: String?) -> [String]? {
+    guard let data = json?.data(using: .utf8),
+          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let ids = object["mcpServerIds"] as? [String] else { return nil }
+    return ids
+  }
+
   /// Web's mobile run-config sheet from the composer chip, the same sheet as a new chat.
   func presentRunConfig() {
-    guard presentedViewController == nil else { return }
+    guard presentedViewController == nil, runConfigSheet?.isActive != true else { return }
     let rows = composerModel.runConfig
     guard !rows.isEmpty else { return }
     chat.endEditing(true)
@@ -285,24 +472,10 @@ extension SessionController {
       self.composerModel.pick(row, option)
       state?.runConfig = self.composerModel.runConfig
     }
-    let sheet = UIHostingController(rootView: CreateRunConfigSheet(state: state))
-    var contentHeight = CGFloat(rows.count) * (LodySize.controlMd + LodySpacing.xs * 2)
-      + LodySpacing.xl + LodySize.controlMd + LodySpacing.lg
-    sheet.rootView = CreateRunConfigSheet(state: state, onHeightChange: { [weak sheet] height in
-      guard height > 0, abs(contentHeight - height) > 1 else { return }
-      contentHeight = height
-      sheet?.sheetPresentationController?.animateChanges {
-        sheet?.sheetPresentationController?.invalidateDetents()
-      }
-    })
-    if let presentation = sheet.sheetPresentationController {
-      presentation.detents = [.custom(identifier: .init("runConfigContent")) { context in
-        min(contentHeight, context.maximumDetentValue)
-      }]
-      presentation.prefersGrabberVisible = true
-    }
+    let sheet = CreateRunConfigSheetController(state: state)
     sheet.view.accessibilityIdentifier = "session-run-config"
-    present(sheet, animated: true)
+    runConfigSheet = sheet
+    present(sheet, animated: UIView.areAnimationsEnabled)
   }
 
   private func quotaNotice(_ count: Int?, live: Bool) -> String {

@@ -90,6 +90,9 @@ private final class ProjectFixture {
     case .read(let at):
       update(id) { $0.lastReadAt = at }
       record("read:\(id)")
+    case .unread:
+      update(id) { $0.lastReadAt = 0 }
+      record("unread:\(id)")
     case .tabClosed(let closed):
       update(id) { $0.isTabClosed = closed }
     case .owner(let userId):
@@ -98,6 +101,9 @@ private final class ProjectFixture {
     case .rename(let title):
       update(id) { $0.title = title }
       record("rename:\(id)")
+    case .unlinkPullRequest(let url):
+      update(id) { $0.unlinkPullRequest(url) }
+      record("unlink-pr:\(id)")
     case .delete(let ids):
       catalog.sessions.removeAll { ids.contains($0.id) }
       record("delete:\(ids.joined(separator: "+"))")

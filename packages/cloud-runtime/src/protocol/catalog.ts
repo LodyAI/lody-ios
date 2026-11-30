@@ -1,5 +1,5 @@
 import { projectAgentUsage, legacyAgentQuotas } from './agent-usage.ts';
-import { pullRequestReferences } from './pull-request.ts';
+import { pullRequestLinks, pullRequestReferences } from './pull-request.ts';
 import { projectRunOf } from './project-run.ts';
 import type { Catalog, Project, Session } from '../models/catalog.ts';
 
@@ -70,6 +70,12 @@ const modelOf = (value: unknown): Session['lastModel'] => {
     name: text(model.name).trim() || undefined,
   };
 };
+const contextWindowOf = (value: unknown): Session['contextWindowUsage'] => {
+  const usage = object(value);
+  const size = stamp(usage.size);
+  if (size === undefined || size <= 0) return;
+  return { size, used: Math.max(0, stamp(usage.used) ?? 0) };
+};
 const diffOf = (value: unknown) => {
   const change = object(object(value).allChange);
   const add = stamp(change.add) ?? 0,
@@ -95,7 +101,9 @@ export function projectRows(
     machineNames: Record<string, string> = {},
     machineOs: Record<string, string> = {},
     machineSimulators: NonNullable<Catalog['machineSimulators']> = {},
-    machineEmulators: NonNullable<Catalog['machineEmulators']> = {};
+    machineEmulators: NonNullable<Catalog['machineEmulators']> = {},
+    machineCapabilities: NonNullable<Catalog['machineCapabilities']> = {},
+    machineOwners: NonNullable<Catalog['machineOwners']> = {};
   if (mode !== 'meta') {
     for (const row of rows) {
       if (row.key[0] !== 'localProject' || row.value === undefined) continue;
@@ -145,13 +153,23 @@ export function projectRows(
       if (name) machineNames[machineId] = name;
       const os = text(value.os);
       if (os) machineOs[machineId] = os;
+      const owner = text(value.ownerUserId);
+      if (owner) machineOwners[machineId] = owner;
+      const caps = object(value.protocolCapabilities);
+      const numericCaps: Record<string, number> = {};
+      for (const [capKey, capValue] of Object.entries(caps)) {
+        if (typeof capValue === 'number' && Number.isFinite(capValue)) {
+          numericCaps[capKey] = capValue;
+        }
+      }
+      if (Object.keys(numericCaps).length > 0) {
+        machineCapabilities[machineId] = numericCaps;
+      }
       if (value.os === 'darwin')
         machineSimulators[machineId] =
-          Number(object(value.protocolCapabilities).iosSimulator) >= 1
-            ? 'available'
-            : 'upgrade-required';
+          Number(caps.iosSimulator) >= 1 ? 'available' : 'upgrade-required';
       // Android preview has no OS gate; an old CLI simply does not offer it.
-      if (Number(object(value.protocolCapabilities).androidEmulator) >= 1)
+      if (Number(caps.androidEmulator) >= 1)
         machineEmulators[machineId] = 'available';
       // Match the CLI's legacy metadata + machine Flock project merge.
       for (const [localId, item] of Object.entries(
@@ -186,10 +204,13 @@ export function projectRows(
     const pullRequests = pullRequestReferences(
       value.pullRequests,
       value.pullRequestState,
+      value,
     );
+    const links = pullRequestLinks(value, pullRequests);
     const projectRun = runId ? projectRunOf(run, pullRequests) : undefined;
     sessions.push({
       lastModel: modelOf(value.lastModel),
+      contextWindowUsage: contextWindowOf(value.contextWindowUsage),
       cliType: text(value.cliType),
       agentType: text(value.agentType),
       resume: text(value.acpSessionId),
@@ -207,6 +228,11 @@ export function projectRows(
       archived: value.isArchived === true,
       isTabClosed: value.isTabClosed === true,
       pinned: value.isPinned === true,
+      pinSectionId: text(value.pinSectionId).trim() || undefined,
+      orderKey: text(value.orderKey) || undefined,
+      snoozedUntil: stamp(value.snoozedUntil),
+      settledAt: stamp(value.settledAt),
+      focusRestoredAt: stamp(value.focusRestoredAt),
       userId: text(value.userId) || undefined,
       agentConfigId: text(value.agentConfigId) || undefined,
       projectId,
@@ -228,6 +254,7 @@ export function projectRows(
       androidEmulatorPreviewRequestId:
         text(value.androidEmulatorPreviewRequestId) || undefined,
       pullRequests,
+      ...(links.length ? { pullRequestLinks: links } : {}),
       diff: diffOf(value.diffStats),
       workspaceDirty: value.workspaceDirty === true || undefined,
       workspaceUnpushed: value.workspaceUnpushed === true || undefined,
@@ -279,6 +306,8 @@ export function projectRows(
     machineOs,
     machineSimulators,
     machineEmulators,
+    machineCapabilities,
+    machineOwners,
     agentUsage,
   };
 }

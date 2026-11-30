@@ -30,6 +30,7 @@ const bundle = await build({
 });
 const {
   forgetShortcuts,
+  listedShortcuts,
   promptShortcuts,
   shortcutAccess,
   expandShortcuts,
@@ -46,7 +47,6 @@ const value = {
   id: 'review',
   workspaceId: 'w',
   ownerUserId: 'owner',
-  visibility: 'private',
   name: 'Review',
   slug: 'review',
   prompt: 'Review $literal /review',
@@ -60,8 +60,16 @@ const entry = (() => {
   const { prompt, mentions, ...rest } = value;
   return { ...rest, bodyDocId: 'body', dependencySummary: [] };
 })();
+const workspaceGrant = async () => ({
+  token: 'workspace-token',
+  gatewayBaseUrl: 'https://example.com',
+});
 
-test('validates byte limits, UTF-16 mention ranges and immutable coherent revisions', () => {
+test('validates byte limits, UTF-16 mention ranges, legacy visibility stripping and immutable coherent revisions', () => {
+  assert.deepEqual(
+    parsePromptShortcut({ ...value, visibility: 'private' }),
+    value,
+  );
   assert.throws(() =>
     parsePromptShortcut({ ...value, prompt: '中'.repeat(90000) }),
   );
@@ -95,6 +103,7 @@ test('validates byte limits, UTF-16 mention ranges and immutable coherent revisi
   );
   assert.equal(doc.read().prompt, 'Next');
 });
+
 test('slash expansion reads fresh bodies once and never interprets inserted text', async () => {
   const result = await expandShortcuts(
     'Before /shortcut:review after',
@@ -150,10 +159,12 @@ test('slash expansion reads fresh bodies once and never interprets inserted text
     /unavailable/,
   );
 });
-test('publication readback, owner fences, revoked access and explicit repair after lost index acknowledgement', async () => {
+
+test('workspace-scoped publication, in-place body updates, owner fences and explicit index repair', async () => {
+  forgetShortcuts();
+  forgetSettings();
   const streams = new Map();
-  let directory = [],
-    writes = 0,
+  let writes = 0,
     failIndex = false;
   globalThis.__shortcutClient = class {
     constructor({ url }) {
@@ -171,53 +182,23 @@ test('publication readback, owner fences, revoked access and explicit repair aft
         result: {
           snapshotOffset: '-1',
           updates: data.updates.map((body) => ({ body })),
-          nextOffset: '1',
+          nextOffset: String(data.updates.length),
           upToDate: true,
         },
       };
     }
+    async readOnce() {
+      return { ok: true, result: { nextOffset: '1', upToDate: true } };
+    }
     async append({ part }) {
       writes++;
-      streams.get(this.id).updates.push(part.body);
-      if (failIndex && this.id.startsWith('shortcut-index')) {
+      if (failIndex && this.id === 'w:shortcut-index') {
         failIndex = false;
         return { ok: false, result: { code: 'network' } };
       }
+      streams.get(this.id).updates.push(part.body);
       return { ok: true, result: {} };
     }
-  };
-  const calls = [];
-  const cloud = async (op, args) => {
-    calls.push({ op, args });
-    if (op === 'listAccessibleDocuments') return directory;
-    if (op === 'getStreamToken') {
-      const t = args.target;
-      return {
-        token: 'fixture-only',
-        expiresIn: 60,
-        gatewayBaseUrl: 'https://example.com',
-        streamId:
-          t.kind === 'body'
-            ? `shortcut-body:${t.bodyDocId}`
-            : `shortcut-index:w:${t.ownerUserId}:${t.visibility}`,
-      };
-    }
-    if (op === 'stageDocument')
-      return { bodyDocId: args.bodyDocId, status: 'staged' };
-    if (op === 'activateDocument') {
-      assert.equal(args.previousRevision, directory[0]?.revision ?? null);
-      directory = [
-        {
-          shortcutId: 'review',
-          bodyDocId: args.bodyDocId,
-          ownerUserId: 'owner',
-          visibility: 'private',
-          revision: args.revision,
-        },
-      ];
-      return null;
-    }
-    throw new Error(op);
   };
   const req = {
     workspaceId: 'w',
@@ -228,29 +209,51 @@ test('publication readback, owner fences, revoked access and explicit repair aft
   };
   failIndex = true;
   await assert.rejects(
-    promptShortcuts(req, 'owner', cloud, AbortSignal.timeout(5000)),
+    promptShortcuts(req, 'owner', workspaceGrant, AbortSignal.timeout(5000)),
     /unknown/,
   );
+  assert.ok(streams.has('w:shortcut:body'), 'body written to workspace stream');
   const previous = writes;
   const saved = await promptShortcuts(
     req,
     'owner',
-    cloud,
+    workspaceGrant,
     AbortSignal.timeout(5000),
   );
   assert.equal(writes, previous + 1, 'explicit retry repairs only the index');
-  assert.equal(
-    calls.filter((call) => call.op === 'activateDocument').length,
-    1,
+  const access = shortcutAccess(
+    'w',
+    'owner',
+    workspaceGrant,
+    AbortSignal.timeout(5000),
   );
-  const access = shortcutAccess('w', 'owner', cloud, AbortSignal.timeout(5000));
   assert.equal((await access.list()).length, 1);
   assert.equal((await access.read(saved)).prompt, value.prompt);
   await assert.rejects(
     promptShortcuts(
       { ...req, value: { ...value, ownerUserId: 'another' } },
       'owner',
-      cloud,
+      workspaceGrant,
+      AbortSignal.timeout(5000),
+    ),
+    /invalid/,
+  );
+  // Rotating bodyDocId on edit is rejected; edits update `{workspaceId}:shortcut:{bodyDocId}` in place.
+  await assert.rejects(
+    promptShortcuts(
+      {
+        ...req,
+        entry: saved,
+        bodyDocId: 'body-rotated',
+        value: {
+          ...value,
+          revision: 'r2',
+          prompt: 'Updated review',
+          updatedAt: 2,
+        },
+      },
+      'owner',
+      workspaceGrant,
       AbortSignal.timeout(5000),
     ),
     /invalid/,
@@ -259,7 +262,7 @@ test('publication readback, owner fences, revoked access and explicit repair aft
     {
       ...req,
       entry: saved,
-      bodyDocId: 'body-next',
+      bodyDocId: 'body',
       value: {
         ...value,
         revision: 'r2',
@@ -268,130 +271,72 @@ test('publication readback, owner fences, revoked access and explicit repair aft
       },
     },
     'owner',
-    cloud,
+    workspaceGrant,
     AbortSignal.timeout(5000),
   );
+  assert.equal(edited.bodyDocId, 'body');
   assert.equal((await access.read(edited)).prompt, 'Updated review');
-  await assert.rejects(access.read(saved), /changed/);
-  directory = [];
-  await assert.rejects(access.read(saved), /changed/);
-  // Grants are remembered per runtime scope; a fetched grant must still name its stream.
-  forgetShortcuts();
-  const mismatch = shortcutAccess(
-    'w',
-    'owner',
-    async () => ({
-      token: 'fixture',
-      expiresIn: 60,
-      gatewayBaseUrl: 'https://example.com',
-      streamId: 'wrong',
-    }),
-    AbortSignal.timeout(5000),
-  );
-  await assert.rejects(
-    mismatch.grant(
-      'shortcut-body:body',
-      { kind: 'body', bodyDocId: 'body' },
-      false,
-    )(),
-  );
+  await assert.rejects(access.read(saved, true), /changed/);
 });
 
-test('opening a listed shortcut reuses the directory, grants and prefetched body', async () => {
+test('a composer choice reads the body against the listing it showed, without re-reading the index', async () => {
   forgetShortcuts();
   forgetSettings();
   const body = new LoroDoc();
   new PromptShortcutDocument(body).save(value, []);
-  const catalog = new Flock('fixture-index');
-  new PromptShortcutCatalog(catalog).put(entry);
-  const parts = {
-    'shortcut-body:body': [body.export({ mode: 'snapshot' })],
-    'shortcut-index:w:owner:private': [
-      new TextEncoder().encode(JSON.stringify(catalog.exportJson())),
+  const index = new Flock('fixture-ws-index');
+  new PromptShortcutCatalog(index).put(entry);
+  const parts = new Map([
+    [
+      'w:shortcut-index',
+      [new TextEncoder().encode(JSON.stringify(index.exportJson()))],
     ],
-  };
-  let bootstraps = 0;
+    ['w:shortcut:body', [body.export({ mode: 'snapshot' })]],
+  ]);
+  const reads = [];
   globalThis.__shortcutClient = class {
     constructor({ url }) {
       this.id = decodeURIComponent(url.split('/').at(-1));
     }
     async bootstrap() {
-      bootstraps++;
+      reads.push(this.id);
+      const streamParts = parts.get(this.id);
+      if (!streamParts) return { ok: false, result: { code: 'not_found' } };
       return {
         ok: true,
         result: {
           snapshotOffset: '-1',
-          updates: (parts[this.id] ?? []).map((bytes) => ({
-            body: encodeFrame(bytes),
-          })),
+          updates: streamParts.map((bytes) => ({ body: encodeFrame(bytes) })),
           nextOffset: '1',
           upToDate: true,
         },
       };
     }
     async readOnce() {
+      reads.push(this.id);
       return { ok: true, result: { nextOffset: '1', upToDate: true } };
     }
   };
-  const row = {
-    shortcutId: entry.id,
-    bodyDocId: entry.bodyDocId,
-    ownerUserId: 'owner',
-    visibility: 'private',
-    revision: entry.revision,
-  };
-  let directory = [row];
-  const calls = [];
-  const cloud = async (op, args) => {
-    calls.push(op);
-    if (op === 'listAccessibleDocuments') return directory;
-    const t = args.target;
-    return {
-      token: 'fixture-only',
-      expiresIn: 600,
-      gatewayBaseUrl: 'https://example.com',
-      streamId:
-        t.kind === 'body'
-          ? `shortcut-body:${t.bodyDocId}`
-          : `shortcut-index:w:${t.ownerUserId}:${t.visibility}`,
-    };
-  };
-  const run = (request) =>
+  const select = (id) =>
     promptShortcuts(
-      { workspaceId: 'w', ...request },
+      { workspaceId: 'w', action: 'select', id },
       'owner',
-      cloud,
+      workspaceGrant,
       AbortSignal.timeout(5000),
     );
-  const [listed] = await run({ action: 'list', fresh: true });
-  assert.deepEqual(listed, entry);
-  // The listing prefetches the body; the open joins that download instead of starting one.
+  const listing = await listedShortcuts('w', 'owner', workspaceGrant);
+  assert.deepEqual(listing.entries, [entry]);
+  assert.equal((await select('review')).prompt, value.prompt);
+  const before = reads.length;
+  assert.equal((await select('review')).prompt, value.prompt);
   assert.equal(
-    (await run({ action: 'read', entry: listed })).prompt,
-    value.prompt,
+    reads.length,
+    before,
+    'a listed, already read body needs no stream read',
   );
-  assert.equal(bootstraps, 2, 'one index and one body bootstrap');
-  const before = calls.length;
-  assert.equal(
-    (await run({ action: 'read', entry: listed })).prompt,
-    value.prompt,
+  assert.ok(
+    !reads.slice(1).includes('w:shortcut-index'),
+    'choosing never re-reads the index the listing came from',
   );
-  assert.equal(calls.length, before, 'a second open makes no cloud call');
-  assert.equal(bootstraps, 2, 'a second open downloads nothing');
-  // A recent directory is reused, so a revocation shows on the next fresh listing.
-  directory = [];
-  assert.equal(
-    (await run({ action: 'read', entry: listed })).prompt,
-    value.prompt,
-  );
-  assert.deepEqual(await run({ action: 'list', fresh: true }), []);
-  await assert.rejects(run({ action: 'read', entry: listed }), /changed/);
-  // A new scope starts empty.
-  forgetShortcuts();
-  directory = [row];
-  assert.equal(
-    (await run({ action: 'read', entry: listed })).prompt,
-    value.prompt,
-  );
-  assert.equal(bootstraps, 3);
+  await assert.rejects(select('missing'), /shortcut_changed/);
 });

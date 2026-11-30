@@ -7,6 +7,7 @@ import UIKit
 public final class LodyApplication {
   public static let shared = LodyApplication()
   private let accent = LodyAccentLifecycle()
+  private let activities = ConversationActivities()
   private let push = PushLifecycle()
 
   public func launch(_ application: UIApplication, options: [UIApplication.LaunchOptionsKey: Any]?) {
@@ -27,13 +28,18 @@ public final class LodyApplication {
 
   public func start(in window: UIWindow) {
     precondition(observers.isEmpty, "Lody supports one active scene")
-    ComposerDictator.defaultEngine = DictationFixture.engine ?? SpeechDictation.shared
+    var speech: ComposerDictating?
+    if #available(iOS 26.0, *) { speech = SpeechDictation.shared }
+    ComposerDictator.defaultEngine = DictationFixture.engine ?? speech
     ContentPreview.clearAll()
     if LodyUIVerify.offline { URLProtocol.registerClass(OfflineProbe.self) }
     lodyApplyWindowAccent()
     DataRuntime.current = runtime
     AuthSession.shared.presenter = { LodyShell.shared.presenter }
-    AuthSession.shared.stopRuntime = { [weak self] in self?.runtime.stop() }
+    AuthSession.shared.stopRuntime = { [weak self] in
+      SessionPreviewCache.shared.clearAll()
+      self?.runtime.stop()
+    }
     OutboxSession.shared.presenter = { LodyShell.shared.presenter }
     OutboxSession.shared.attach(runtime)
     CatalogSession.shared.attach(runtime)
@@ -42,6 +48,13 @@ public final class LodyApplication {
         MainActor.assumeIsolated { self?.reconcile() }
       })
     }
+    // The in-app switch only starts or ends the conversation Live Activity.
+    observers.append(NotificationCenter.default.addObserver(forName: .lodyPreferencesDidChange, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard !LodyUIVerify.enabled else { return }
+        self?.activities.refresh()
+      }
+    })
     PushNotifications.shared.onClickAvailable = { [weak self] in self?.reconcile() }
     if LodyUIVerify.enabled {
       NativeDebug.start(in: window)
@@ -62,6 +75,8 @@ public final class LodyApplication {
       link = (tail.hasPrefix("/") ? String(tail) : "/" + tail, AuthSession.shared.snapshot.account?.user.id)
       if NativeHomeFixture.active { routeNotification() }
       else { reconcile() }
+    case .today(let workspace, let userId, let date):
+      TodayCoordinator.shared.openDeepLink(workspaceId: workspace, ownerUserId: userId, date: date)
     case .page(let id, let params):
       if id == "debug" { NativeDebug.open(params); return }
       var fields: [String: Any] = params
@@ -78,7 +93,9 @@ public final class LodyApplication {
     guard !LodyUIVerify.enabled else { return }
     let auth = AuthSession.shared.snapshot
     guard auth.localReady, !auth.busy else { return }
+    activities.refresh()
     if auth.account == nil {
+      SessionPreviewCache.shared.clearAll()
       shares.stop()
       guard onboarding == nil else { return }
       let regular = HomeController.current?.traitCollection.horizontalSizeClass == .regular

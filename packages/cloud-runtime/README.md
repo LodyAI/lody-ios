@@ -14,38 +14,104 @@ Mobile attachment drafts and the durable send scheduler remain mobile-owned.
 HTML document with the existing CSP and inline WASM and copies dependency license
 text alongside it. Platform builders supply their own output directory.
 
-The runtime and native decoder pin Flock 0.5.0, Streams Client 0.13.1,
-Streams CRDT 0.21.1 and Loro 1.17.0, matching the Lody workspace.
+The runtime and native decoder pin Flock 0.5.0, Streams Client 0.16.0,
+Streams CRDT 0.24.0 and Loro 1.17.0, matching the Lody workspace.
 Control reads and durable uploads retain separate 15-second budgets; long-poll
 uses a 35-second poll budget. Uploads explicitly set `uploadTimeoutMs` because
 Streams Client 0.12+ otherwise defaults to 60 seconds, beyond native command
 budgets. An unconfirmed append remains an unknown outcome and is not replayed.
 
+An open session waiting for its history route checks the in-memory workspace
+metadata every 250 ms. Network read failures use exponential backoff.
+
 Run `pnpm --filter @lody/cloud-runtime typecheck`. Existing behavioral fixtures
 under `apps/ios/tests` now load these shared production sources, retaining
 protocol, write ordering, uncertain delivery and recovery checks.
 
+## Streams WebSocket
+
+`LODY_LORO_STREAMS_WS_ENABLED=1` (or `true`) in the shared mobile backend config
+(`.env.local` or the build environment, same rule as desktop and CLI) builds the
+runtime with `LODY_MOBILE_STREAMS_WS`. It is off by default, does not change the
+storage namespace, and with it off every read and write is unchanged. When on, one
+pooled `loro-ds-v1` socket per workspace and gateway, authenticated with the
+workspace Streams grant, carries:
+
+- caught-up catalog watchers (`:meta`, machine streams, the workspace stream) and
+  Loro session reads;
+- Machine RPC replies, including the Roost history subscription;
+- machine presence: a read-only ephemeral JOIN of `:meta` `presence` on the grant
+  gateway, even when HTTP presence would use the shard host. Stopping it disposes
+  the room, which releases its socket lease;
+- appends from every `clientFor` and catalog client once that socket is ready.
+  Before it is ready, appends use HTTP. The SDK resends over HTTP only when the
+  server reports the frame not executed; an unacknowledged socket append is an
+  unknown outcome and is not replayed.
+
+The socket renews its grant for the active workspace even after the RPC that
+opened it ends. A server auth close invalidates the refused grant before the
+read falls back to HTTP. Bootstrap, catch-up, stream creation and every other
+request stay on HTTP.
+
+`createTailReader` returns each up-to-date checkpoint in the shape of a
+`readOnce({live: 'long-poll'})` result (JSON streams as one JSON array, as HTTP
+returns them), so the callers' budgets, cursors and retry rules are unchanged; 30
+quiet seconds return an empty up-to-date window, as a long-poll timeout does. Bytes
+inside an unfinished batch are never returned past the last offset the server
+confirmed. A dropped socket or error finishes that read over HTTP long-poll from
+that offset and keeps WebSocket reads off for 30 seconds, doubling to 10 minutes
+while it keeps failing.
+
 ## Roost sessions
 
 The Developer Mode / Roost History beta preference selects Roost for new sessions
-only when the owner advertises `sessionHistory` v3, using the pinned upstream
+only when the owner advertises `sessionHistory` v4, using the pinned upstream
 `resolveNewSessionHistoryBackend` policy. The preference is off by default;
 unsupported machines create Loro sessions. The resulting backend is written in
 session metadata and never changed by this preference. New Tabs use the same
 selection policy.
 
-The session's metadata selects its history backend. For Roost, the runtime waits
-for the owner and its `sessionHistory` v3 capability, and negotiates incremental
-reads, watches and patches separately. An existing nonempty Loro history can open
-without metadata after control-stream catchup; an explicitly Roost session or a
-retired Roost cursor never takes that fallback. The pinned upstream Roost bridge
-and history cache read and observe history, capture sharing snapshots, and submit
-permission responses through the encrypted owner RPC. The control document
+The session's metadata selects its history backend. A remote plaintext Roost
+session requests an exact-session Streams grant, including before its metadata
+contains publication fields. Pending publication, a request for machine
+authorization, temporary transport failure, or local replica quota exhaustion
+can use the owning machine after a fresh session read admits access. The native
+host reports a backend without the read-grant route (HTTP 404) as required
+machine authorization, so the machine read path remains. A Streams
+access refusal ends the read route. Streams prepares its first readable
+window independently during machine admission and while the machine serves
+history. A source switch releases waiting reads to the new source and expires
+former replies and cursors. The sync status shows the selected source and the
+current Streams outcome, including when a previous publication is still readable.
+Sharing from Streams applies the captured tail and reads a complete history.
+Permission responses and history writes use owner RPC. The control document
 carries the shared queue and human-input receipts.
 
-Both the control stream and owner history must be ready before the runtime
+The native `historyToken` broker obtains an exact-session Streams lease for the
+published history and intent-bound owner RPC proofs for writes. The runtime
+long-polls the history stream from its last locally applied position. The account
+credential stays native.
+
+Both the control stream and published history must be ready before the runtime
 reports a Roost session as live. A failed read clears that reader's readiness
-until it recovers, while the other reader can continue.
+while the other reader continues. The host obtains a short-lived exact-session
+Streams grant. The runtime opens the latest published window, backs scroll with
+older windows, and resumes from its durable applied offset. After a history
+subscription failure, live readiness requires a fresh checkpoint that the
+transcript has loaded.
+The replica checkpoint includes its forward offset. A caught-up checkpoint that
+differs from the installed window reloads the window. An idle tail long poll
+starts again. An access refusal clears readiness and stops retries for that
+binding. Binding observers follow the current meta replica across reconnects
+(`RuntimeContext.observeMeta`).
+With the control stream caught up and a readable history window installed, Stop
+and Steer can target the known turn and permission requests can be answered
+while the subscription reconnects. Sending
+also requires the session's history metadata. These commands keep their existing
+owner checks. The host displays the sync status independently of command readiness.
+New history on the same source queues a metadata refresh after the in-flight
+read finishes. The runtime can use the last complete metadata from that source
+while the refresh runs. Changing the source clears that metadata.
 
 The iOS runtime package holds the authoring source in `vendor/upstream-roost`.
 The iOS asset build verifies the generated `src/runtime/upstream-roost.js` against
@@ -69,13 +135,11 @@ input while its session is syncing; an owner may already
 have accepted it. Archiving or deleting a Roost session cancels its pending inputs through the shared
 coordinator before changing metadata. Signing out does not erase pending input data.
 
-The transcript opens with the latest owner page and requests older pages as the
-reader scrolls. The full history directory is read in the background for send
-configuration and turn counts. The upstream bridge applies negotiated patches,
-repairs bodies at the owner checkpoint, and resumes observation from its local
-cache. Both mobile runtime WebViews allow persistent browser storage for the
-upstream cache and pending-input database. Sharing takes an authoritative owner
-snapshot rather than exporting the loaded transcript window.
+The transcript opens with the latest published page and requests older pages as
+the reader scrolls. The full history directory is read in the background for
+send configuration and turn counts. Both mobile runtime WebViews allow
+persistent storage for the replica and pending inputs. Sharing captures the
+full published snapshot.
 
 ## Host contract
 
@@ -219,6 +283,63 @@ capability/identity checks with synthetic data and deterministic signals.
 After changing this canonical package, Android must review and export a new
 whole-package vendor snapshot with updated source provenance and file hashes;
 do not patch the Android vendor copy by hand.
+
+## Status view
+
+The catalog snapshot carries `pinSections` (the workspace Flock's `pinSection`
+rows in render order) and `statusView: { mine, team, nowMs, sectionsLoaded }`,
+two `StatusViewLayout`s computed by the shared Lody planner vendored in
+`src/protocol/lody-shared` (see its README). Native hosts render the pinned
+sections and the Focus / Later / Settled rows in the given order and never sort
+or classify them. Layout and rows arrive in one catalog event and restore with
+the catalog cache.
+
+`src/runtime/status-view.ts` builds the planner input as the desktop sidebar
+does. Tabs and side chats never list. A conversation's activity is the latest
+`lastMessageAt` (or creation time) of itself and its non-archived Tabs and side
+chats, on any machine, while its unread state stays its own. Same-machine Tabs,
+but not side chats, lend it their running / waiting state. Rows nest under
+`openedBySessionId`, then `openedByRootSessionId`, resolved through Tabs. My
+tasks lists each conversation the user owns (`session.userId`, desktop
+`isSessionInMyScope`), not whole families, and counts every Pinned-area row it
+hid (pinned roots and the rows they carry) under the pinned root's section.
+Working and waiting come from durable status (`status`, `awaitingUserSince`),
+not live presence. `canManage` ports the web `isSessionEditableToUser` with what
+the runtime knows: the machine's `ownerUserId` is the user, or its machine stream
+was readable and the conversation is not a local-project one (a Project group
+with a local member included). Whether a teammate's local project is shared is
+server access state the runtime cannot read, and a machine Flock lists private
+projects too, so those rows offer no status actions on native even when desktop
+does. `canPrefer` also admits the session's author. Read grants on another
+member's machine are not discoverable here and are refused.
+`start({ workspaceReadOnly })` removes every status, pin and section action, and
+section management waits until the section rows are known.
+
+The workspace Flock is read live beside `:meta` and `:mf:<id>`. `start` opens it
+together with `:meta` rather than after the first catalog, so the small section
+stream is usually ready before the full conversation list publishes and pinned
+sections do not appear after the rows. Its failures are
+diagnostics, never `syncError`, and keep the last sections. A workspace without
+that stream has no sections; the first section write creates the stream, as Agent
+Role saves do, and the read restarts at once. Time is the server clock: the
+`/api/time` round-trip midpoint (Lody `time-sync.ts`), using the device clock until a sample succeeds. A foreground return reuses a
+calibration younger than a minute if wall and monotonic elapsed time still agree. The runtime republishes at
+the layouts' `nextChangeAt` while the host is active, on every foreground, and
+whenever a calibration changes the offset, since hosts learn it from `nowMs`.
+
+`statusViewCommand({ workspaceId, command, scope? })` plans against the current
+replicas (`scope` names the list a `move` happened in, default `team`) and
+writes session fields to the meta Flock and sections to the workspace Flock,
+one append each; it returns `{ writes }`, 0 when the planner refused. A write
+commits to the live replica before its append, so a failed append (this or a
+dispatch pointer) discards that replica and bootstraps it again: the unsent
+commit is neither shown nor replayed. `snoozePresets()` resolves the four presets
+on the server clock. Every send clears Later / Settled on the conversation it
+belongs to (a Tab or side chat resolves to its conversation, `touchOnSend`): a
+dispatch in its pointer append, Loro or Roost, and a guide or an accepted edit
+and resend in an append of its own. A new top-level conversation gets the top
+Focus `orderKey` (`newSessionOrder`).
+`contract/fixtures/catalog-status-view.json` is a decoded catalog with both.
 
 ## Catalog recovery
 

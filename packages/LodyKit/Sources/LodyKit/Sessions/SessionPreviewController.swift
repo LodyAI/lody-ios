@@ -12,6 +12,7 @@ final class SessionPreviewController: SessionController {
     self.scenario = scenario
     let fixture = SessionPreviewFixture(offline: scenario == "offline", tools: LodyUIVerify.has("--ui-verify-process-tools"), bar: scenario)
     self.fixture = fixture
+    _ = try? WorkspaceModePins.shared.observe("preview-workspace", mode: .plaintext)
     super.init(
       sessionId: SessionPreviewFixture.sessionId, findQuery: scenario == "find" ? "needle" : "",
       source: SessionSource(
@@ -23,6 +24,7 @@ final class SessionPreviewController: SessionController {
         reconnect: { _ in fixture.reconnect() },
         cached: { _, _, _ in SessionPreviewFixture.envelope(status: "syncing", revision: 0, reply: "Cached reply") }
       ),
+      environment: fixture.queueEnvironment,
       itemDetail: ItemDetailService(load: { params in
         .init(itemId: params.itemId, rev: 1, blocks: [.object([
           "type": .string("terminal_output"), "output": .string("Native session tool detail"),
@@ -36,7 +38,8 @@ final class SessionPreviewController: SessionController {
         return .init(success: true, preview: .init(operationId: "native-fixture", udid: "native-fixture-phone", phase: .ready, transport: .remote, viewerUrl: "lody-simulator-fixture://stream"))
       },
       pullRequest: { reference, _ in PullRequestPreviewController(params: scenario.hasPrefix("bar-") ? ["state": reference.status, "reference": reference] : [:]) },
-      browser: { _, _ in .init(url: "https://native-fixture.trycloudflare.com") }
+      browser: { _, _, _, _ in .init(url: "https://native-fixture.trycloudflare.com", active: true) },
+      previewCache: SessionPreviewCache(observeMemoryWarning: false)
     )
   }
 
@@ -49,6 +52,18 @@ final class SessionPreviewController: SessionController {
     markdown: { _ in
       .ready(.init(markdown: "# Native session preview\n\nLive reply with a needle\n", estimatedTokens: 12, overBudget: false,
                    toolCallsCollapsed: false, thinkingTruncated: false, terminalTrimmed: false, toolResultsTruncated: 0))
+    },
+    shareMessages: { _ in
+      .ready(.init(
+        title: "Native session preview",
+        createdAt: "2026-10-29T10:00:00Z",
+        cliType: "builtin",
+        agentType: "claude",
+        messages: [
+          .init(id: "preview-user", role: .user, text: "Show the native session page", estimatedTokens: 18),
+          .init(id: "preview-answer", role: .assistant, text: "Live reply with a needle", estimatedTokens: 64, modelName: "Native fixture model", userTurnId: "preview-user"),
+        ]
+      ))
     }
   )
 
@@ -60,6 +75,12 @@ final class SessionPreviewController: SessionController {
   }
 
   override func adjustComposer(_ state: inout [String: Any]) {
+    if scenario == "queue" {
+      state["connection"] = ""
+      state["canStop"] = true
+      state["canMutateQueue"] = true
+      return
+    }
     if scenario.hasPrefix("usage") {
       state["connection"] = ""
       state["usage"] = [
@@ -102,11 +123,23 @@ final class SessionPreviewController: SessionController {
         self?.fixture.decideCard(itemId: row.itemID, accept: accept)
         self?.chat.setProposalState(entryId: row.entryID, itemId: row.itemID, nil)
       }
-      chat.onProposalOpenSchedule = { [weak self] _ in
+      chat.onProposalOpenSchedule = { [weak self] id in
         guard let self else { return }
-        LodyShell.shared.presentNative(
-          SchedulesController(source: source, service: ScheduleFixture.shared.service),
-          title: String(localized: "native.chat.proposal.schedules", bundle: .lody), detents: [1])
+        let page = SchedulesController(source: source, service: ScheduleFixture.shared.service)
+        page.opening = id
+        LodyShell.shared.presentNative(page, title: String(localized: "native.chat.proposal.schedules", bundle: .lody), detents: [1])
+      }
+      if scenario == "cards-notices" {
+        fixtureSignIn = true
+        chat.agentSignInAvailable = true
+        chat.onAgentSignIn = {
+          LodyShell.shared.presentNative(AgentProvidersAuthPreview.make(), title: String(localized: "native.chat.error.signIn", bundle: .lody), detents: [1])
+        }
+      }
+      chat.onProposalInspect = { [weak self] row in
+        guard let result = SessionPreviewFixture.inspection(row.itemID) else { return }
+        // The runtime answers asynchronously; never re-enter the projection that asked.
+        DispatchQueue.main.async { self?.chat.setProposalInspection(entryId: row.entryID, itemId: row.itemID, result) }
       }
       if scenario == "cards-states" {
         chat.setProposalState(entryId: "preview-answer", itemId: "error", .init(message: String(localized: "native.chat.proposal.error.failed", bundle: .lody)))
@@ -158,6 +191,10 @@ final class SessionPreviewController: SessionController {
     super.viewDidAppear(animated)
     if scenario.hasPrefix("usage") { chat.composer.usageNow = { Date(timeIntervalSince1970: 1_799_596_400) } }
     if scenario == "usage-popup" { chat.composer.presentUsage() }
+    if scenario == "quote" {
+      chat.composer.quotesSupported = { true }
+      chat.composer.beginQuote("What can I help you with?")
+    }
     if scenario == "bar-tabs" {
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.chat.onTitlePress([:]) }
     }
@@ -181,11 +218,15 @@ private final class SessionPreviewFixture {
   private var receive: (@MainActor (SessionRuntimeEvent) -> Void)?
   private var revision = 1
   private var cardOutcomes: [String: String] = [:]
+  private var queuedItems: [[String: Any]] = []
 
   init(offline: Bool, tools: Bool = false, bar: String = "", now: Double = LodyRelativeTime.now()) {
     self.bar = bar
     self.offline = offline
     self.tools = tools
+    if bar == "queue" {
+      queuedItems = Self.initialQueuedItems()
+    }
     catalog = SessionCatalog(
       projects: [SessionProject(id: "preview-lody", name: "Lody", rootPath: "/Users/preview/lody")],
       sessions: [
@@ -197,6 +238,13 @@ private final class SessionPreviewFixture {
       ],
       machineIds: ["preview-mac"], machineNames: ["preview-mac": "Preview Mac"], machineSimulators: ["preview-mac": "available"]
     )
+    if bar == "live" { catalog.projects[0].repoFullName = "Innei/lody-ios" }
+    if bar == "queue" {
+      catalog.sessions[0].status = "running"
+      catalog.sessions[0].cliType = "builtin"
+      catalog.sessions[0].agentType = "claude"
+      catalog.sessions[0].agentConfigId = "preview-claude"
+    }
     if bar == "simulator" { catalog.sessions[0].iosSimulatorPreviewRequestId = "native-fixture" }
     if bar == "archived" { catalog.sessions[0].archived = true }
     if bar == "bar-tabs", let root = catalog.sessions.first {
@@ -223,6 +271,164 @@ private final class SessionPreviewFixture {
     )
   }
 
+  var queueEnvironment: SessionSendEnvironment {
+    var env = SessionSendEnvironment.live
+    guard bar == "queue" else { return env }
+    env.store = { _, _ in nil }
+    env.control = { _ in #"{"state":"applied"}"# }
+    env.composer = SessionComposerService(
+      options: { _, _ in
+        CreationOptions(
+          sessionId: Self.sessionId,
+          agents: [CreationAgent(id: "preview-claude", name: "Claude Code", machineId: "preview-mac", machineName: "Preview Mac", cliType: "builtin", agentType: "claude")],
+          capabilities: [
+            Capability(
+              machineId: "preview-mac",
+              agentConfigId: "preview-claude",
+              cliType: "builtin",
+              agentType: "claude",
+              models: [
+                CapabilityChoice(id: "claude-sonnet-4.5", name: "Claude Sonnet 4.5"),
+                CapabilityChoice(id: "claude-opus-4.5", name: "Claude Opus 4.5"),
+              ],
+              modes: [
+                CapabilityChoice(id: "auto", name: "Auto"),
+                CapabilityChoice(id: "plan", name: "Plan"),
+              ],
+              reasoningEfforts: [
+                "claude-sonnet-4.5": ["low", "medium", "high"],
+                "claude-opus-4.5": ["low", "medium", "high"],
+              ],
+              steer: true
+            ),
+          ]
+        )
+      },
+      tier: { _, _ in nil }
+    )
+    env.manageQueue = { [weak self] raw in
+      guard let self else { return #"{"state":"unknown"}"# }
+      return self.applyQueueMutation(raw)
+    }
+    return env
+  }
+
+  private func applyQueueMutation(_ raw: String) -> String {
+    guard let data = raw.data(using: .utf8),
+          let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let action = body["action"] as? String else {
+      return #"{"state":"rejected"}"#
+    }
+    switch action {
+    case "lock", "unlock":
+      let itemId = body["itemId"] as? String ?? ""
+      guard let index = queuedItems.firstIndex(where: { ($0["cid"] as? String) == itemId || ($0["id"] as? String) == itemId }) else {
+        return #"{"state":"gone"}"#
+      }
+      queuedItems[index]["isEditing"] = action == "lock"
+    case "remove", "send":
+      let itemId = body["itemId"] as? String ?? ""
+      let before = queuedItems.count
+      queuedItems.removeAll { ($0["cid"] as? String) == itemId || ($0["id"] as? String) == itemId }
+      if queuedItems.count == before { return #"{"state":"gone"}"# }
+    case "reorder":
+      let orderedIds = body["orderedIds"] as? [String] ?? []
+      let byId = Dictionary(uniqueKeysWithValues: queuedItems.compactMap { item -> (String, [String: Any])? in
+        guard let cid = item["cid"] as? String else { return nil }
+        return (cid, item)
+      })
+      queuedItems = orderedIds.compactMap { byId[$0] }
+    case "save":
+      let itemId = body["itemId"] as? String ?? ""
+      guard let index = queuedItems.firstIndex(where: { ($0["cid"] as? String) == itemId || ($0["id"] as? String) == itemId }) else {
+        return #"{"state":"gone"}"#
+      }
+      let text = body["text"] as? String ?? ""
+      queuedItems[index]["task"] = text
+      queuedItems[index]["displayText"] = text
+      queuedItems[index]["editText"] = text
+      queuedItems[index]["isEditing"] = false
+      if let retainedIds = body["retainedIds"] as? [String],
+         let existing = queuedItems[index]["attachments"] as? [[String: Any]] {
+        let keptSet = Set(retainedIds)
+        queuedItems[index]["attachments"] = existing.filter { keptSet.contains($0["editId"] as? String ?? "") }
+      }
+    default:
+      return #"{"state":"rejected"}"#
+    }
+    revision += 1
+    emit()
+    return #"{"state":"ok"}"#
+  }
+
+  private static func initialQueuedItems() -> [[String: Any]] {
+    [
+      [
+        "cid": "cid:1@preview:Map",
+        "id": "queue-1",
+        "task": "Update the retry timeout metrics and export the summary table",
+        "displayText": "Update the retry timeout metrics and export the summary table",
+        "editText": "Update the retry timeout metrics and export the summary table",
+        "attachments": [
+          [
+            "editId": "kept:0",
+            "type": "file",
+            "fileName": "metrics-report.csv",
+            "fileId": "file-metrics-1",
+          ],
+        ],
+        "userId": "preview-user",
+        "userName": "Preview User",
+        "timestamp": "2026-11-29T08:30:00Z",
+        "paused": false,
+        "isEditing": false,
+        "steering": false,
+        "canSteer": true,
+        "runConfig": [
+          "modelId": "claude-sonnet-4.5",
+          "effort": "high",
+          "modeId": "plan",
+          "agentRoleName": "Reviewer",
+        ],
+      ],
+      [
+        "cid": "cid:2@preview:Map",
+        "id": "queue-2",
+        "task": "Run the iOS and Android contract verification suite before merging",
+        "displayText": "Run the iOS and Android contract verification suite before merging",
+        "editText": "Run the iOS and Android contract verification suite before merging",
+        "attachments": [],
+        "userId": "preview-teammate",
+        "userName": "Ada Lovelace",
+        "timestamp": "2026-11-29T08:32:00Z",
+        "paused": false,
+        "isEditing": false,
+        "steering": false,
+        "canSteer": true,
+      ],
+      [
+        "cid": "cid:3@preview:Map",
+        "id": "queue-3",
+        "task": "Draft release notes highlighting queued message editing and reordering",
+        "displayText": "Draft release notes highlighting queued message editing and reordering",
+        "editText": "Draft release notes highlighting queued message editing and reordering",
+        "attachments": [],
+        "userId": "preview-user",
+        "userName": "Preview User",
+        "timestamp": "2026-11-29T08:35:00Z",
+        "paused": true,
+        "isEditing": false,
+        "steering": false,
+        "canSteer": true,
+        "runConfig": [
+          "modelId": "claude-opus-4.5",
+          "effort": "medium",
+          "modeId": "auto",
+        ],
+      ],
+    ]
+  }
+
   func watch(_ receive: @escaping @MainActor (SessionRuntimeEvent) -> Void) -> @MainActor () -> Void {
     self.receive = receive
     record("watch")
@@ -246,7 +452,10 @@ private final class SessionPreviewFixture {
       catalog.sessions[index].isTabClosed = closed
       record(closed ? "close-tab" : "restore-tab")
     case .archive(let archived):
-      if bar == "archive-error" { throw NSError(domain: "SessionPreview", code: 1) }
+      if bar == "archive-error" {
+        try await Task.sleep(for: .seconds(1))
+        throw NSError(domain: "SessionPreview", code: 1)
+      }
       catalog.sessions[index].archived = archived
       record(archived ? "archive" : "unarchive")
     case .owner(let userId):
@@ -255,25 +464,31 @@ private final class SessionPreviewFixture {
     case .rename(let title):
       catalog.sessions[index].title = title
       record("rename")
+    case .unlinkPullRequest(let url):
+      catalog.sessions[index].unlinkPullRequest(url)
+      record("unlink-pr")
     case .delete:
       try await Task.sleep(for: .milliseconds(300))
       catalog.sessions.removeAll { $0.id == id }
       record("delete")
-    case .pin, .read:
+    case .pin, .read, .unread:
       return
     }
     NotificationCenter.default.post(name: Self.change, object: nil)
   }
 
   func decideCard(itemId: String, accept: Bool) {
-    cardOutcomes[itemId] = accept ? (bar == "cards-schedules" ? "created" : "saved") : "dismissed"
+    let accepted = ["cards-schedules": "created", "cards-schedule-edit": "applied"][bar] ?? "saved"
+    cardOutcomes[itemId] = accept ? accepted : "dismissed"
     revision += 1
     emit()
   }
 
   private func emit(forceLive: Bool = false) {
     let status = offline && !forceLive ? "offline" : "live"
-    var session = Self.envelope(status: status, revision: revision, reply: "Live reply with a needle", tools: tools)
+    var session = Self.envelope(
+      status: status, revision: revision, reply: "Live reply with a needle", tools: tools, reportsHistorySync: offline
+    )
     if bar.hasPrefix("bar-"), let data = session?.data(using: .utf8),
        var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
        var entries = object["entries"] as? [[String: Any]] {
@@ -289,6 +504,16 @@ private final class SessionPreviewFixture {
       object["entries"] = entries
       session = SessionController.json(object)
     }
+    if bar == "queue", let data = session?.data(using: .utf8),
+       var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       var entries = object["entries"] as? [[String: Any]] {
+      entries[0]["items"] = [["itemId": "text", "type": "text", "text": "Refactor the message queue sync pipeline and verify CRDT ordering."]]
+      entries[1]["finished"] = false
+      entries[1]["items"] = [["itemId": "reply", "type": "text", "text": "Analyzing the Loro MovableList move semantics and verifying edit lease behavior across clients..."]]
+      object["entries"] = entries
+      object["queuedMessages"] = queuedItems
+      session = SessionController.json(object)
+    }
     if bar == "mentions", let data = session?.data(using: .utf8),
        var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
        var entries = object["entries"] as? [[String: Any]] {
@@ -300,6 +525,28 @@ private final class SessionPreviewFixture {
       }
       entries[0]["items"] = [["itemId": "text", "type": "text", "text": text, "references": refs]]
       entries[1]["items"] = [["itemId": "reply", "type": "text", "text": "References keep their readable names in the conversation."]]
+      object["entries"] = entries
+      session = SessionController.json(object)
+    }
+    if bar == "video", let data = session?.data(using: .utf8),
+       var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       var entries = object["entries"] as? [[String: Any]] {
+      entries[0]["items"] = [["itemId": "text", "type": "text", "text": "Play the recorded walkthrough video."]]
+      entries[1]["items"] = [
+        ["itemId": "reply", "type": "text", "text": "Here is the walkthrough clip."],
+        [
+          "itemId": "video",
+          "type": "file",
+          "file": [
+            "id": "video",
+            "fileName": "walkthrough.mp4",
+            "mimeType": "video/mp4",
+            "sizeBytes": 65_536,
+            "storageSessionId": "ui-verify-attachments",
+            "transport": "r2",
+          ],
+        ],
+      ]
       object["entries"] = entries
       session = SessionController.json(object)
     }
@@ -325,6 +572,24 @@ private final class SessionPreviewFixture {
     changed?()
   }
 
+  /// Synthetic `inspectProposal` answers for the edit proposal scenes, by item.
+  nonisolated static func inspection(_ itemId: String) -> RuntimeContract.InspectProposalResult? {
+    let daily = RuntimeContract.ScheduleRule(kind: .daily, hour: 9, minute: 0, timeZone: "UTC")
+    let states: [String: RuntimeContract.InspectProposalResultState] = [
+      "edit-pending": .ready, "edit-stale": .stale, "edit-deleted": .unavailable, "edit-teammate": .notOwner,
+    ]
+    guard let state = states[itemId] else { return nil }
+    if state == .unavailable { return .init(state: state, isOwner: false, timeZone: "UTC") }
+    let diff: [RuntimeContract.PromptDiffLine] = [
+      .init(kind: .same, text: "Summarize open tasks."),
+      .init(kind: .del, text: "Post in the team chat."),
+      .init(kind: .add, text: "Post in the team chat with owners."),
+      .init(kind: .add, text: "Flag anything blocked for two days."),
+    ]
+    return .init(state: state, isOwner: state != .notOwner, currentTitle: "Daily review", currentRule: daily,
+      timeZone: "UTC", promptDiff: diff)
+  }
+
   /// Synthetic summaries in the same JSON shape delivered by the cloud runtime.
   /// Keep taller cards separate so each launch is a useful phone screenshot.
   nonisolated static func cardsEnvelope(scenario: String, revision: Int, outcomes: [String: String]) -> String {
@@ -345,8 +610,33 @@ private final class SessionPreviewFixture {
       if outcome == "created" { proposal["scheduleId"] = "daily-review" }
       return ["itemId": id, "type": "system_notice", "name": "schedule_proposal", "proposal": proposal]
     }
+    func edit(_ id: String, outcome: String? = nil) -> [String: Any] {
+      var proposal: [String: Any] = ["kind": "schedule_edit", "proposalId": id, "scheduleId": "daily-review",
+        "title": "Daily review", "baseActivityId": "created-1",
+        "patch": ["title": "Morning review", "prompt": "Summarize open tasks.\nPost in the team chat with owners.",
+          "rule": ["kind": "weekdays", "hour": 8, "minute": 30]]]
+      proposal["outcome"] = outcomes[id] ?? outcome
+      return ["itemId": id, "type": "system_notice", "name": "schedule_edit_proposal", "proposal": proposal]
+    }
     let items: [[String: Any]]
     switch scenario {
+    case "cards-schedule-edit":
+      items = [edit("edit-pending"), edit("edit-applied", outcome: "applied")]
+    case "cards-schedule-edit-states":
+      items = [edit("edit-stale"), edit("edit-deleted"), edit("edit-teammate")]
+    case "cards-notices":
+      items = [
+        ["itemId": "fork", "type": "system_notice", "name": "session_fork_origin",
+         "meta": ["sourceSessionId": "preview-source", "sourceTitle": "Fix the login redirect"]],
+        ["itemId": "resume", "type": "system_notice", "name": "resume_from_external_chat_history", "meta": ["truncated": true]],
+        ["itemId": "warning", "type": "system_notice", "name": "agent_warning",
+         "meta": ["source": "sessionStopTimedOut", "message": "SIGTERM sent; the process is still running."]],
+        ["itemId": "future", "type": "system_notice", "name": "future_notice", "meta": ["message": "never shown"]],
+        ["itemId": "auth", "type": "system_notice", "name": "chat_failed", "meta": ["reason": "acp_auth_required", "message": "Authentication required"]],
+        ["itemId": "setup", "type": "worktree_script", "phase": "setup", "status": "failed",
+         "steps": [["command": "pnpm install", "status": "completed", "output": "Done in 2.1s"],
+                   ["command": "pnpm build", "status": "failed", "output": "error TS2304: Cannot find name 'x'."]]],
+      ]
     case "cards-role-create":
       items = [role("create", fields: ["name": "Reviewer", "description": "Reviews proposed changes.",
         "promptPrefix": "Focus on correctness and clear feedback."])]
@@ -376,7 +666,9 @@ private final class SessionPreviewFixture {
     return String(decoding: try! JSONSerialization.data(withJSONObject: object), as: UTF8.self)
   }
 
-  nonisolated static func envelope(status: String, revision: Int, reply: String, tools: Bool = false) -> String? {
+  nonisolated static func envelope(
+    status: String, revision: Int, reply: String, tools: Bool = false, reportsHistorySync: Bool = false
+  ) -> String? {
     var object: [String: Any] = [
       "v": 1, "status": status, "revision": revision,
       "preview": ["label": "localhost:5173", "active": true],
@@ -398,6 +690,7 @@ private final class SessionPreviewFixture {
         ],
       ],
     ]
+    if reportsHistorySync { object["historySync"] = ["source": "machine", "phase": "pending"] }
     if tools {
       var entries = object["entries"] as! [[String: Any]]
       entries[1]["items"] = [

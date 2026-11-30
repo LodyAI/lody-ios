@@ -60,6 +60,7 @@ final class SessionActions {
 
   private func sessionAction(_ actionId: String, _ session: SessionItem, in state: SessionListState, from controller: UIViewController) {
     let workspace = state.workspaceId
+    if ["archive", "delete", "pin", "rename"].contains(actionId), StatusViewActions.readOnly(state) { return }
     switch actionId {
     case "delete":
       confirmDeletion(session, in: state, from: controller)
@@ -79,8 +80,20 @@ final class SessionActions {
       write(workspace, session.id, .read(max(LodyRelativeTime.now(), message))) { failed in
         if failed { Self.toast("readFailed", kind: .error) }
       }
+    case "unread":
+      SessionSource.clearViewed(userId: state.userId, workspaceId: workspace, sessionId: session.id)
+      write(workspace, session.id, .unread) { failed in
+        if failed { Self.toast("unreadFailed", kind: .error) }
+      }
     case "rename":
       promptRename(session, workspace: workspace, from: controller)
+    case "addToToday":
+      TodayCoordinator.shared.appendSessionToToday(
+        sessionId: session.id,
+        workspaceId: workspace,
+        accountUserId: state.userId,
+        from: controller
+      )
     default:
       break
     }
@@ -175,6 +188,10 @@ final class SessionActions {
       _ = try await runtime.workspaceCall(RuntimeContract.Calls.MarkSessionRead.self) { workspace, _ in
         .init(workspaceId: workspace, sessionId: sessionId, lastReadAt: at)
       }
+    case .unread:
+      _ = try await runtime.workspaceCall(RuntimeContract.Calls.MarkSessionUnread.self) { workspace, _ in
+        .init(workspaceId: workspace, sessionId: sessionId)
+      }
     case .rename(let title):
       _ = try await runtime.workspaceCall(RuntimeContract.Calls.RenameSession.self) { workspace, _ in
         .init(workspaceId: workspace, sessionId: sessionId, title: title)
@@ -182,6 +199,10 @@ final class SessionActions {
     case .owner(let userId):
       _ = try await runtime.workspaceCall(RuntimeContract.Calls.SetSessionOwner.self) { workspace, _ in
         .init(workspaceId: workspace, sessionId: sessionId, userId: userId)
+      }
+    case .unlinkPullRequest(let url):
+      _ = try await runtime.workspaceCall(RuntimeContract.Calls.UnlinkPullRequest.self) { workspace, _ in
+        .init(workspaceId: workspace, sessionId: sessionId, url: url)
       }
     case .delete(let ids):
       let payload = json(["workspaceId": workspaceId, "sessionId": sessionId, "sessionIds": ids])

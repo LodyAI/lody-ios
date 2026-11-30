@@ -47,32 +47,6 @@
     "v": 1,
     "gen": 3,
     "kind": "result",
-    "id": "req-shortcut",
-    "method": "shortcutCloud",
-    "payload": {
-      "value": {
-        "token": "synthetic",
-        "expiresIn": 600,
-        "gatewayBaseUrl": "https://gateway.example",
-        "streamId": "stream-1"
-      }
-    }
-  },
-  {
-    "v": 1,
-    "gen": 3,
-    "kind": "error",
-    "id": "req-shortcut",
-    "method": "shortcutCloud",
-    "error": {
-      "code": "shortcut_unavailable",
-      "retryable": false
-    }
-  },
-  {
-    "v": 1,
-    "gen": 3,
-    "kind": "result",
     "id": "req-github",
     "method": "githubMentions",
     "payload": {
@@ -296,7 +270,6 @@
         "id": "shortcut-2",
         "workspaceId": "workspace-1",
         "ownerUserId": "user-1",
-        "visibility": "workspace",
         "name": "Review",
         "slug": "review",
         "prompt": "Review @README.md",
@@ -718,5 +691,121 @@
       "sessionId": "session-1",
       "inputId": "input-1"
     }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "req-status-move",
+    "method": "statusViewCommand",
+    "payload": {
+      "workspaceId": "workspace-1",
+      "command": {
+        "type": "move",
+        "sessionId": "session-2",
+        "to": {
+          "area": "pinned",
+          "sectionId": "section-a"
+        },
+        "beforeId": null
+      }
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "req-status-snooze",
+    "method": "statusViewCommand",
+    "payload": {
+      "workspaceId": "workspace-1",
+      "command": {
+        "type": "snooze",
+        "sessionId": "session-3",
+        "until": 1763730000000,
+        "includeOpened": true
+      }
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "req-status-section",
+    "method": "statusViewCommand",
+    "payload": {
+      "workspaceId": "workspace-1",
+      "command": {
+        "type": "moveSection",
+        "sectionId": "section-a",
+        "beforeId": null
+      }
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "req-snooze-presets",
+    "method": "snoozePresets",
+    "payload": {}
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "req-mark-unread",
+    "method": "markSessionUnread",
+    "payload": {
+      "workspaceId": "workspace-1",
+      "sessionId": "session-1"
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "req-today-list",
+    "method": "todayListDates",
+    "payload": {
+      "workspaceId": "workspace-1",
+      "userId": "user-1"
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "req-today-open",
+    "method": "todayOpenPage",
+    "payload": {
+      "workspaceId": "workspace-1",
+      "userId": "user-1",
+      "date": "2026-11-29"
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "req-today-command",
+    "method": "todayCommand",
+    "payload": {
+      "workspaceId": "workspace-1",
+      "userId": "user-1",
+      "date": "2026-11-29",
+      "command": {
+        "type": "insertFirst",
+        "text": "Plan release"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "req-today-close-all",
+    "method": "todayCloseAll",
+    "payload": {}
   }
 ]

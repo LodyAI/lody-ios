@@ -1,3 +1,5 @@
+// First: later modules use Web APIs newer than the oldest supported WebView.
+import './platform-fallbacks.ts';
 import { sessionQuotaProjection } from '../protocol/session-usage.ts';
 import { Flock } from '@loro-dev/flock-wasm/base64';
 import { StreamsClient } from '@loro-dev/streams-client';
@@ -11,6 +13,7 @@ import {
   retainedSessionIds,
   setSessionTraceSink,
   setSessionUsageReader,
+  setSessionSendObserver,
   refreshSessionUsage,
 } from './session';
 import { machineRpc } from './machine-rpc';
@@ -24,6 +27,19 @@ import {
   catalogBootstrapSlots,
 } from './catalog-sync';
 import { watchMachinePresence } from './machine-presence';
+import {
+  applyStatusViewWrites,
+  catalogStatusView,
+  conversationOf,
+  pinSectionRows,
+  planCommand,
+  setSessionPatch,
+  type StatusViewDirtyReplica,
+  statusViewNextChangeAt,
+  WORKSPACE_STREAM,
+  type StatusViewSources,
+} from './status-view.ts';
+import { serverClock } from './server-clock.ts';
 import { unknownPresence } from '../models/machines.ts';
 import type {
   Grant,
@@ -42,6 +58,14 @@ import { registerSettings } from './handlers/settings.ts';
 import { registerSchedules } from './handlers/schedules.ts';
 import { registerProposals } from './handlers/proposals.ts';
 import { registerSharing } from './handlers/sharing.ts';
+import { registerStatusView } from './handlers/status-view.ts';
+import { registerToday } from './handlers/today.ts';
+import {
+  createTailReader,
+  streamsWebSocket,
+  streamsWebSocketEnabled,
+  streamsWebSocketFor,
+} from './live-read.ts';
 const host = (globalThis as any).webkit.messageHandlers.dataRuntime;
 const send = (message: object) => host.postMessage(message);
 const channel = createChannel(
@@ -75,20 +99,29 @@ const publishSubscriptions = () =>
 let grant: Grant | undefined,
   expiresAt = 0;
 let grantPending: Promise<Grant> | undefined;
-async function getGrant() {
-  if (grant && Date.now() < expiresAt) return grant;
-  grantPending ??= channel
-    .request('grant', {})
-    .then((value) => {
-      grant = value;
-      expiresAt = Date.now() + Math.max(1, value.expiresIn - 30) * 1000;
-      return value;
-    })
-    .finally(() => {
-      grantPending = undefined;
-    });
-  return grantPending;
+function invalidateGrant(failedToken?: string) {
+  if (!failedToken || grant?.token === failedToken) {
+    grant = undefined;
+    expiresAt = 0;
+  }
 }
+const getGrant = Object.assign(
+  async function getGrant() {
+    if (grant && Date.now() < expiresAt) return grant;
+    grantPending ??= channel
+      .request('grant', {})
+      .then((value) => {
+        grant = value;
+        expiresAt = Date.now() + Math.max(1, value.expiresIn - 30) * 1000;
+        return value;
+      })
+      .finally(() => {
+        grantPending = undefined;
+      });
+    return grantPending;
+  },
+  { invalidate: invalidateGrant },
+);
 const delay = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
     if (signal.aborted) {
@@ -108,27 +141,115 @@ const delay = (ms: number, signal: AbortSignal) =>
 const state: RuntimeState = {
   workspace: '',
   userId: '',
+  workspaceReadOnly: false,
   metaReplica: undefined,
   presence: unknownPresence,
   knownProjects: [],
   machineReplicas: new Map(),
   catalogs: new Map(),
   unhealthy: new Set(),
+  catchingUp: new Map(),
+  workspaceReplica: undefined,
+  pinSections: { sections: [], loaded: false },
 };
 const { machineReplicas, catalogs, unhealthy } = state;
 let stopPresence: (() => void) | undefined;
 function startPresence() {
   stopPresence?.();
-  stopPresence = watchMachinePresence(state.workspace, getGrant, (value) => {
-    state.presence = value;
-    channel.emit('machinePresence', value);
-  });
+  stopPresence = watchMachinePresence(
+    state.workspace,
+    getGrant,
+    (value) => {
+      state.presence = value;
+      channel.emit('machinePresence', value);
+    },
+    (reader) => {
+      state.getLiveSessionPresence = reader;
+    },
+  );
 }
+
+/** What the Status view layout and planner read, at the server clock's now. */
+function statusSources(): StatusViewSources | undefined {
+  const meta = catalogs.get('meta');
+  if (!meta) return undefined;
+  const machineCatalogs = new Map(
+    meta.machineIds.flatMap((id) => {
+      const catalog = catalogs.get(id);
+      return catalog ? [[id, catalog] as const] : [];
+    }),
+  );
+  return {
+    catalog: meta,
+    machineCatalogs,
+    userId: state.userId,
+    readOnly: state.workspaceReadOnly,
+    sections: state.pinSections.sections,
+    sectionsLoaded: state.pinSections.loaded,
+    nowMs: serverClock.now(),
+  };
+}
+
+/**
+ * A failed append left a local commit the server never accepted. Drop that
+ * replica and bootstrap it again so the commit is neither shown nor replayed.
+ * A newer replica (the stream already reconnected) is left alone.
+ */
+function discardReplica(replica: StatusViewDirtyReplica, flock: Flock) {
+  const current =
+    replica === 'meta' ? state.metaReplica : state.workspaceReplica;
+  if (current?.flock !== flock) return;
+  const mode = replica === 'meta' ? 'meta' : WORKSPACE_STREAM;
+  watchers.get(mode)?.abort();
+  watchers.delete(mode);
+  if (replica === 'meta') state.metaReplica = undefined;
+  else state.workspaceReplica = undefined;
+  channel.emit('diagnostic', { stage: 'replica_discarded', stream: mode });
+  watch(mode);
+}
+
+/** The Status view plans for the conversation a Tab or side chat belongs to. */
+function touchWrites(sessionId: string) {
+  const sources = statusSources();
+  return sources
+    ? planCommand(sources, {
+        type: 'touchOnSend',
+        sessionId: conversationOf(sources.catalog.sessions, sessionId),
+      })
+    : [];
+}
+
+/** A send outside the dispatch pointer (guide, edit and resend): `touchOnSend` alone. */
+async function touchOnSend(sessionId: string) {
+  const meta = state.metaReplica;
+  if (!meta || state.unhealthy.has('meta')) return;
+  const writes = touchWrites(sessionId);
+  if (!writes.length) return;
+  await applyStatusViewWrites(writes, meta, undefined, (replica) =>
+    discardReplica(replica, meta.flock),
+  );
+  if (state.metaReplica === meta) {
+    catalogs.set('meta', projectRows(meta.flock.scan(), 'meta'));
+    publish();
+  }
+}
+setSessionSendObserver((sessionId) => {
+  void touchOnSend(sessionId).catch(() =>
+    channel.emit('diagnostic', {
+      stage: 'touch_on_send_failed',
+      stream: 'meta',
+    }),
+  );
+});
 
 async function markDispatch(sessionId: string, turnId: string, queued = false) {
   if (!state.metaReplica) throw new Error('metadata_not_ready');
   const { flock, client } = state.metaReplica;
   const version = flock.version();
+  // A sent message brings a Later or Settled conversation back (`touchOnSend`),
+  // in the same append as the dispatch pointer.
+  for (const write of touchWrites(sessionId))
+    if (write.type === 'session') setSessionPatch(flock, write);
   if (queued) {
     const key = ['m', `session-${sessionId}`, 'messageQueueUpdatedAt'];
     const previous = flock.get(key);
@@ -149,15 +270,26 @@ async function markDispatch(sessionId: string, turnId: string, queued = false) {
     );
   }
   flock.commit();
-  const result = await client.append({
-    part: {
-      contentType: 'application/octet-stream',
-      body: encodeFrame(
-        new TextEncoder().encode(JSON.stringify(flock.exportJson(version))),
-      ),
-    },
-  });
-  if (!result.ok) throw new Error(result.result.code);
+  try {
+    const result = await client.append({
+      part: {
+        contentType: 'application/octet-stream',
+        body: encodeFrame(
+          new TextEncoder().encode(JSON.stringify(flock.exportJson(version))),
+        ),
+      },
+    });
+    if (!result.ok) throw new Error(result.result.code);
+    if (state.metaReplica?.flock === flock) {
+      catalogs.set('meta', projectRows(flock.scan(), 'meta'));
+      publish();
+    }
+  } catch (error) {
+    // An unsent dispatch pointer left in the replica would read as delivered
+    // and stop the owner from retrying it.
+    discardReplica('meta', flock);
+    throw error;
+  }
 }
 const watchers = new Map<string, AbortController>();
 const broker = async (operation: string, args: object) => {
@@ -241,7 +373,52 @@ const acquireCatalogBootstrap = catalogBootstrapSlots(2);
 let revision = 0;
 let lastPublished = '';
 let publishTimer: ReturnType<typeof setTimeout> | undefined;
+let statusTimer: ReturnType<typeof setTimeout> | undefined;
+let foreground = false;
+/**
+ * Republishes when the Status view changes by time alone (wake-up, auto-settle).
+ * Only in the foreground: becoming active republishes anyway.
+ */
+function scheduleStatusRefresh(at: number | null) {
+  if (statusTimer !== undefined) clearTimeout(statusTimer);
+  statusTimer = undefined;
+  if (at === null || !foreground) return;
+  const delay = Math.min(2 ** 31 - 1, Math.max(0, at - serverClock.now()) + 50);
+  statusTimer = setTimeout(() => {
+    statusTimer = undefined;
+    publish();
+  }, delay);
+}
+/**
+ * Metadata observers follow the current meta replica. A reconnect replaces
+ * that replica, so callers never subscribe to a Flock captured earlier.
+ */
+const metaObservers = new Set<() => void>();
+let metaObserved: { flock: Flock; unsubscribe: () => void } | undefined;
+function notifyMetaObservers() {
+  for (const wake of [...metaObservers]) wake();
+}
+function followMetaReplica(notify: boolean) {
+  const flock = metaObservers.size ? state.metaReplica?.flock : undefined;
+  if (metaObserved?.flock === flock) return;
+  metaObserved?.unsubscribe();
+  metaObserved = flock && {
+    flock,
+    unsubscribe: flock.subscribe(notifyMetaObservers),
+  };
+  if (flock && notify) notifyMetaObservers();
+}
+function observeMeta(wake: () => void) {
+  metaObservers.add(wake);
+  followMetaReplica(false);
+  return () => {
+    metaObservers.delete(wake);
+    followMetaReplica(false);
+  };
+}
 function publish() {
+  // Every installed or caught-up catalog publishes; follow a replaced replica.
+  followMetaReplica(true);
   if (publishTimer !== undefined) return;
   // Read the current scope at flush time; never retain an old catalog payload.
   publishTimer = setTimeout(() => {
@@ -252,7 +429,7 @@ function publish() {
 function publishNow() {
   const meta = catalogs.get('meta');
   if (!meta) return;
-  const expected = new Set(['meta', ...meta.machineIds]);
+  const expected = new Set(['meta', WORKSPACE_STREAM, ...meta.machineIds]);
   for (const [id, controller] of watchers)
     if (!expected.has(id)) {
       controller.abort();
@@ -263,6 +440,7 @@ function publishNow() {
     }
   for (const machine of meta.machineIds)
     if (!watchers.has(machine)) watch(machine);
+  if (!watchers.has(WORKSPACE_STREAM)) watch(WORKSPACE_STREAM);
   refreshSessionUsage();
   channel.emit('creationOptionsChanged', {});
   if (unhealthy.has('meta')) return;
@@ -303,17 +481,74 @@ function publishNow() {
     { projects: state.knownProjects },
   );
   state.knownProjects = merged.projects;
-  const catalog = JSON.stringify(merged);
-  if (catalog !== lastPublished) {
-    lastPublished = catalog;
-    channel.emit('catalog', { catalog, revision: ++revision });
+  const sources = statusSources();
+  const statusView = sources && catalogStatusView(sources);
+  scheduleStatusRefresh(statusView ? statusViewNextChangeAt(statusView) : null);
+  const published = {
+    ...merged,
+    pinSections: state.pinSections.sections,
+    ...(statusView ? { statusView } : {}),
+  };
+  // The computation instant alone is not a change worth a new revision, but a
+  // new server-clock calibration is: hosts learn the offset from `nowMs`.
+  const signature = JSON.stringify({
+    ...published,
+    ...(statusView ? { statusView: { ...statusView, nowMs: 0 } } : {}),
+    clockOffset: serverClock.offset(),
+  });
+  if (signature !== lastPublished) {
+    lastPublished = signature;
+    channel.emit('catalog', {
+      catalog: JSON.stringify(published),
+      revision: ++revision,
+    });
   }
   channel.emit('synced', { revision, streams: watchers.size });
 }
 function watch(mode: string) {
+  // The workspace settings stream only feeds pin sections: its health never
+  // gates machines, files or the catalog (`unhealthy`), and it keeps the last
+  // sections through failures.
+  const workspaceStream = mode === WORKSPACE_STREAM;
+  const markUnhealthy = () => {
+    if (workspaceStream) {
+      if (state.workspaceReplica) state.workspaceReplica.synced = false;
+      return;
+    }
+    unhealthy.add(mode);
+  };
+  let finishCatchUp: (() => void) | undefined;
+  const trackCatchUp = () => {
+    if (finishCatchUp || !state.catchingUp) return;
+    let pending!: Promise<void>;
+    pending = new Promise<void>((resolve) => {
+      finishCatchUp = () => {
+        finishCatchUp = undefined;
+        if (state.catchingUp?.get(mode) === pending)
+          state.catchingUp.delete(mode);
+        resolve();
+      };
+    });
+    state.catchingUp.set(mode, pending);
+  };
+  const startCatchUp = () => {
+    if (workspaceStream) {
+      if (state.workspaceReplica) state.workspaceReplica.synced = false;
+      return;
+    }
+    unhealthy.add(mode);
+    trackCatchUp();
+  };
+  const endCatchUp = () => finishCatchUp?.();
+  watchers.get(mode)?.abort();
   const controller = new AbortController();
   watchers.set(mode, controller);
   const { signal } = controller;
+  signal.addEventListener('abort', endCatchUp, { once: true });
+  // Track initial error-free meta and machine stream bootstraps without marking
+  // unhealthy so read-only creation options and Role listings can wait briefly
+  // instead of failing or reporting missing machines right after Home syncs.
+  if (!workspaceStream) trackCatchUp();
   const reportError = (
     reason:
       'catalog_limit' | 'stream_closed' | 'stalled_cursor' | 'network_or_auth',
@@ -330,20 +565,30 @@ function watch(mode: string) {
   void (async () => {
     let failures = 0;
     let providerSignature = '';
+    let roleSignature = '';
+    let mcpSignature = '';
     let preparedBootstrap: Awaited<ReturnType<typeof readCatalogRefresh>>;
     while (!signal.aborted) {
       let caughtUp = false;
       let releaseBootstrap = () => {};
+      let tail: ReturnType<typeof createTailReader> | undefined;
       try {
         const authorization = await getGrant();
         if (signal.aborted) return;
         const stream =
           mode === 'meta'
             ? `${state.workspace}:meta`
-            : `${state.workspace}:mf:${mode}`;
+            : workspaceStream
+              ? `${state.workspace}:wf:workspace`
+              : `${state.workspace}:mf:${mode}`;
         const client = new StreamsClient({
           url: `${authorization.gatewayBaseUrl.replace(/\/$/, '')}/ds/lody/${encodeURIComponent(stream)}`,
           auth: async () => (await getGrant()).token,
+          ...streamsWebSocketFor(
+            getGrant,
+            authorization.gatewayBaseUrl,
+            stream,
+          ),
           retry: { maxAttempts: 1 },
           // Keep writes within the native command budget; SDK 0.12+ defaults uploads to 60s.
           timeout: {
@@ -352,9 +597,22 @@ function watch(mode: string) {
             pollTimeoutMs: 35000,
           },
         });
-        if (mode !== 'meta')
+        // Without the build switch every read stays exactly as before.
+        const reader = (tail = streamsWebSocketEnabled
+          ? createTailReader(
+              client,
+              streamsWebSocket(
+                getGrant,
+                authorization.gatewayBaseUrl,
+                state.workspace,
+              ),
+            )
+          : undefined);
+        if (mode !== 'meta' && !workspaceStream)
           releaseBootstrap = await acquireCatalogBootstrap(signal);
-        const checkpoint = catalogImportCheckpoint(signal);
+        const checkpoint = catalogImportCheckpoint(signal, () => {
+          if (caughtUp) startCatchUp();
+        });
         channel.emit('diagnostic', { stage: 'bootstrap', stream: mode });
         const initial = preparedBootstrap
           ? { ok: true as const, result: preparedBootstrap }
@@ -365,8 +623,34 @@ function watch(mode: string) {
           stream: mode,
         });
         if (!initial.ok) {
+          if (initial.result.code === 'not_found' && workspaceStream) {
+            // No settings stream yet: sections are known to be empty, and the
+            // first section write creates the stream (`missing`). A replica
+            // that has just created it keeps its rows until a read returns them.
+            if (!state.workspaceReplica || state.workspaceReplica.missing) {
+              state.workspaceReplica = {
+                flock: new Flock(`lody-ios-${crypto.randomUUID()}`),
+                client,
+                missing: true,
+                synced: false,
+              };
+              state.pinSections = { sections: [], loaded: true };
+            }
+            if (roleSignature !== '[]') {
+              roleSignature = '[]';
+              channel.emit('agentRolesChanged', {});
+            }
+            if (mcpSignature !== '[]') {
+              mcpSignature = '[]';
+              channel.emit('mcpCatalogChanged', {});
+            }
+            publish();
+            await delay(30000, signal);
+            continue;
+          }
           if (initial.result.code === 'not_found' && mode !== 'meta') {
             unhealthy.delete(mode);
+            endCatchUp();
             catalogs.set(mode, { projects: [], sessions: [], machineIds: [] });
             publish();
             releaseBootstrap();
@@ -405,20 +689,82 @@ function watch(mode: string) {
         let pages = 0;
         let checkedWindow = false;
         while (!signal.aborted) {
-          if (upToDate) {
+          if (upToDate && workspaceStream) {
+            // A scope change mid-loop must not publish another workspace's sections.
+            if (stream !== `${state.workspace}:wf:workspace`)
+              throw new Error('workspace_changed');
             caughtUp = true;
-            if (mode === 'meta') {
-              const first = !state.metaReplica;
-              // Keep the replica's identity across polls: in-flight calls
-              // compare it to detect a reconnect, not a routine update.
-              if (state.metaReplica?.flock !== flock)
-                state.metaReplica = { flock, client };
-              if (first) resumeAcceptedInputs();
-            } else machineReplicas.set(mode, flock);
-            unhealthy.delete(mode);
+            if (state.workspaceReplica?.flock !== flock)
+              state.workspaceReplica = { flock, client, synced: true };
+            else {
+              state.workspaceReplica.missing = false;
+              state.workspaceReplica.synced = true;
+            }
+            await checkpoint();
+            state.pinSections = {
+              sections: pinSectionRows(flock.scan({ prefix: ['pinSection'] })),
+              loaded: true,
+            };
+            const nextRoleSignature = JSON.stringify(
+              flock
+                .scan({ prefix: ['agentRole'] })
+                .filter(
+                  (row) => row.key.length === 2 && row.key[0] === 'agentRole',
+                )
+                .map((row) => [String(row.key[1]), row.value] as const)
+                .sort(([a], [b]) => a.localeCompare(b)),
+            );
+            if (nextRoleSignature !== roleSignature) {
+              roleSignature = nextRoleSignature;
+              channel.emit('agentRolesChanged', {});
+            }
+            const nextMcpSignature = JSON.stringify([
+              flock
+                .scan({ prefix: ['mcpServer'] })
+                .filter(
+                  (row) => row.key.length === 2 && row.key[0] === 'mcpServer',
+                )
+                .map((row) => [String(row.key[1]), row.value] as const)
+                .sort(([a], [b]) => a.localeCompare(b)),
+              flock
+                .scan({ prefix: ['projectMcpDefault'] })
+                .filter(
+                  (row) =>
+                    row.key.length === 2 && row.key[0] === 'projectMcpDefault',
+                )
+                .map((row) => [String(row.key[1]), row.value] as const)
+                .sort(([a], [b]) => a.localeCompare(b)),
+            ]);
+            if (nextMcpSignature !== mcpSignature) {
+              mcpSignature = nextMcpSignature;
+              channel.emit('mcpCatalogChanged', {});
+            }
+            publish();
+            checkedWindow = false;
+            failures = 0;
+            pages = 0;
+            size = 0;
+          } else if (upToDate) {
             await checkpoint();
             const rows = flock.scan();
             catalogs.set(mode, projectRows(rows, mode));
+            caughtUp = true;
+            if (mode === 'meta') {
+              const first = !state.metaReplica;
+              const replaced = state.metaReplica?.flock !== flock;
+              const wasUnhealthy = unhealthy.has(mode);
+              // Keep the replica's identity across polls: in-flight calls
+              // compare it to detect a reconnect, not a routine update.
+              if (replaced) state.metaReplica = { flock, client };
+              unhealthy.delete(mode);
+              endCatchUp();
+              if (first || replaced || wasUnhealthy || failures > 0)
+                resumeAcceptedInputs();
+            } else {
+              machineReplicas.set(mode, flock);
+              unhealthy.delete(mode);
+              endCatchUp();
+            }
             if (mode !== 'meta') {
               const nextSignature = JSON.stringify(
                 providerRows(flock, mode, false, rows),
@@ -440,15 +786,18 @@ function watch(mode: string) {
           // A failed read has not imported bytes or advanced the cursor. Keep
           // that verified replica through transport loss and host suspension.
           // Protocol/cursor failures still leave this loop for a fresh bootstrap.
+          let livePoll = upToDate;
           const response = await retrySessionRead(
             signal,
             async () => {
-              const result = await client.readOnce({
-                offset,
-                cursor,
-                signal,
-                ...(upToDate ? { live: 'long-poll' as const } : {}),
-              });
+              const read = { offset, cursor, signal };
+              const result =
+                livePoll && reader
+                  ? await reader.read(read)
+                  : await client.readOnce({
+                      ...read,
+                      ...(livePoll ? { live: 'long-poll' as const } : {}),
+                    });
               if (!result.ok) {
                 const error = result.result;
                 const aborted =
@@ -474,7 +823,9 @@ function watch(mode: string) {
               return result;
             },
             (error) => {
-              unhealthy.add(mode);
+              livePoll = false;
+              markUnhealthy();
+              endCatchUp();
               channel.emit('creationOptionsChanged', {});
               reportError('network_or_auth');
               if (!(
@@ -504,10 +855,11 @@ function watch(mode: string) {
               throw new Error('catalog_rebootstrap');
             }
           }
-          if (next.payload?.body.length || !next.upToDate) unhealthy.add(mode);
+          if (!next.upToDate) startCatchUp();
           if (next.payload) {
             size += next.payload.body.length;
             if (size > 16 * 1024 * 1024) throw new Error('catalog_limit');
+            checkpoint.reset?.();
             await importCatalogUpdates(flock, next.payload.body, checkpoint);
           }
           if (next.nextOffset === offset && !next.upToDate)
@@ -524,8 +876,10 @@ function watch(mode: string) {
         releaseBootstrap();
         if (signal.aborted) return;
         if (mode === 'meta') state.metaReplica = undefined;
+        else if (workspaceStream) state.workspaceReplica = undefined;
         else machineReplicas.delete(mode);
-        unhealthy.add(mode);
+        markUnhealthy();
+        endCatchUp();
         channel.emit('creationOptionsChanged', {});
         const reason = error instanceof Error ? error.message : 'sync_failed';
         if (
@@ -556,7 +910,9 @@ function watch(mode: string) {
           return;
         }
       } finally {
+        tail?.close();
         releaseBootstrap();
+        endCatchUp();
       }
     }
   })();
@@ -570,11 +926,25 @@ const ctx: RuntimeContext = {
   publishSubscriptions,
   emitSession,
   markDispatch,
+  statusSources,
+  discardReplica,
+  observeMeta,
+  refreshWorkspace() {
+    watchers.get(WORKSPACE_STREAM)?.abort();
+    watchers.delete(WORKSPACE_STREAM);
+    watch(WORKSPACE_STREAM);
+  },
+  syncClock: () => serverClock.sync(undefined, 60_000),
+  setForeground(active) {
+    foreground = active;
+    if (!active) scheduleStatusRefresh(null);
+  },
   watch,
   startPresence,
   stopPresence: () => {
     stopPresence?.();
     stopPresence = undefined;
+    state.getLiveSessionPresence = undefined;
   },
 };
 registerLifecycle(ctx);
@@ -584,6 +954,9 @@ registerProjects(ctx);
 registerSchedules(ctx);
 registerProposals(ctx);
 registerSharing(ctx);
+registerStatusView(ctx);
+const today = registerToday(ctx);
+ctx.closeTodayPages = () => today.closeAll();
 registerContent(ctx);
 registerSessions(ctx, getMentions);
 registerDebug(ctx);

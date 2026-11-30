@@ -1,4 +1,5 @@
 """Exercise the production notification settings with resettable service outcomes."""
+import subprocess
 import sys
 
 import catalog
@@ -19,11 +20,7 @@ def tap(value):
 
 
 def reset():
-    back = [i for i in ui.state() if i.get('AXUniqueId') == 'BackButton'][-1]
-    touch(back)
-    ui.wait(lambda items: not any(i.get('AXUniqueId') == 'notification-preview-ready' for i in items), 'Notification fixture did not close')
-    ui.open_case('notification-preview')
-    ui.element('notification-preview-ready')
+    touch(ui.element('notification-reset'))
     text(catalog.text('notifications.hint.default'))
 
 text(catalog.text('notifications.hint.default'))
@@ -45,3 +42,23 @@ text(catalog.text('notifications.hint.authorized'))
 ui.capture('permission-authorized')
 reset()
 ui.capture('reset')
+
+touch(ui.element('activity-demo'))
+result = ui.wait(lambda items: next((i['AXLabel'] for i in items
+                 if i.get('AXLabel') in ('Sample activity started', 'Sample activity ended')), None),
+                 'Sample activity did not change state')
+if result == 'Sample activity ended':
+    touch(ui.element('activity-demo'))
+    text('Sample activity started')
+
+screen = next(i['frame'] for i in ui.state() if i.get('type') == 'Application')
+ui.axe('button', 'home')
+ui.wait(lambda items: any(i.get('AXUniqueId') == 'Lody' and i.get('type') == 'Button' for i in items), 'Home screen missing')
+ui.screenshot('live-activity-compact')
+ui.axe('touch', '-x', str(screen['width'] / 2), '-y', '33', '--down', '--up', '--delay', '1')
+text('Review the release notes')
+ui.screenshot('live-activity-expanded')
+ui.axe('button', 'home')
+subprocess.run(['xcrun', 'simctl', 'launch', ui.udid, 'ai.lody.mobile'], check=True, timeout=30)
+touch(ui.element('activity-demo'))
+text('Sample activity ended')

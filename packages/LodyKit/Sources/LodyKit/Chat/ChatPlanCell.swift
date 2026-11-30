@@ -1,3 +1,4 @@
+import Litext
 import UIKit
 
 final class ChatPlanCell: UICollectionViewCell {
@@ -16,7 +17,10 @@ final class ChatPlanCell: UICollectionViewCell {
   private let decisionMessage = UILabel()
   var onDecision: ((String) -> Void)?
   private var markdown: ChatMarkdownView?
-  private var row: ChatRow?
+  private(set) var row: ChatRow?
+  var selectionLabels: [TextLabelView] { markdown?.selectionLabels ?? [] }
+  var codeSelectionLabels: [TextLabelView] { markdown?.codeSelectionLabels ?? [] }
+  var tableSelectionGroups: [TextSelectionGroup] { markdown?.tableSelectionGroups ?? [] }
   var expanded = false { didSet { setNeedsLayout() } }
   var onToggle: (() -> Void)?
   var onReview: (() -> Void)?
@@ -61,7 +65,7 @@ final class ChatPlanCell: UICollectionViewCell {
     review.setTitle(String(localized: "native.chat.proposedPlan.review", bundle: .lody), for: .normal)
     execute.setTitle(String(localized: "native.chat.proposedPlan.execute", bundle: .lody), for: .normal)
     for button in [execute, discuss] {
-      var configuration: UIButton.Configuration = button === execute ? .prominentGlass() : .glass()
+      var configuration: UIButton.Configuration = button === execute ? .lodyProminentGlass() : .lodyGlass()
       configuration.baseForegroundColor = button === execute ? .white : .label
       if button === execute { configuration.baseBackgroundColor = .systemBlue }
       configuration.cornerStyle = .capsule
@@ -82,7 +86,7 @@ final class ChatPlanCell: UICollectionViewCell {
     decisionMessage.font = .preferredFont(forTextStyle: .footnote)
     decisionMessage.textColor = .secondaryLabel
     decisionMessage.numberOfLines = 0
-    registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) { (self: ChatPlanCell, _) in
+    lodyObserveTraitChanges([.userInterfaceStyle, .accessibilityContrast]) { (self: ChatPlanCell, _) in
       self.card.layer.borderColor = UIColor.separator.cgColor
     }
   }

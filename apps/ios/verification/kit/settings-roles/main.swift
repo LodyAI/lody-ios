@@ -2,11 +2,11 @@ import Foundation
 import LodyCore
 
 func entry(
-  _ id: String, visibility: RuntimeContract.PromptShortcutIndexEntryVisibility = .private, owner: String = "me",
+  _ id: String, owner: String = "me",
   scope: RuntimeContract.PromptShortcutScope = .init()
 ) -> PromptShortcutEntry {
   PromptShortcutEntry(
-    v: 1, id: id, workspaceId: "w", ownerUserId: owner, visibility: visibility, name: id.uppercased(), slug: id,
+    v: 1, id: id, workspaceId: "w", ownerUserId: owner, name: id.uppercased(), slug: id,
     scope: scope, revision: "r1", createdAt: 1, updatedAt: 1, bodyDocId: "body-\(id)", dependencySummary: []
   )
 }
@@ -17,15 +17,15 @@ precondition(row.subtitle == "/review-pr" && row.subtitleMono, "Rows show only t
 precondition(row.trailingSymbol.isEmpty, "An owned plain shortcut is editable")
 
 let marked = PromptShortcutSections.make(
-  [entry("mine"), entry("theirs", visibility: .workspace, owner: "other"), entry("context", scope: .init(machineId: "m"))],
+  [entry("mine"), entry("theirs", owner: "other"), entry("context", scope: .init(machineId: "m"))],
   userId: "me"
 ).flatMap(\.rows).filter { $0.trailingSymbol == "eye" }
-precondition(marked.map(\.id) == ["context", "theirs"], "Templates another member owns or that need context are view only")
+precondition(marked.map(\.id) == ["theirs", "context"], "Templates another member owns or that need context are view only")
 precondition(marked.allSatisfy { $0.trailingSymbolLabel == "settings.shortcuts.viewOnly" })
 
-let sections = PromptShortcutSections.make([entry("a", visibility: .workspace), entry("b")], userId: "me")
-precondition(sections.map(\.id) == ["private", "workspace"], "Private and shared sections keep their order")
-precondition(sections[0].footer.isEmpty && sections[1].footer == "settings.shortcuts.hintShort")
+let sections = PromptShortcutSections.make([entry("a"), entry("b")], userId: "me")
+precondition(sections.map(\.id) == ["shortcuts"], "Workspace shortcuts render in a single section")
+precondition(sections[0].footer == "settings.shortcuts.hintShort")
 precondition(PromptShortcutSections.make([], userId: "me").isEmpty)
 
 precondition(PromptShortcutSections.validSlug("review-pr") && PromptShortcutSections.validSlug("a"))
@@ -34,7 +34,7 @@ for slug in ["", "-review", "Review", "review pr", "review\n", String(repeating:
 }
 
 let value = PromptShortcutValue(
-  v: 1, id: "review", workspaceId: "w", ownerUserId: "me", visibility: .private, name: "Review", slug: "review",
+  v: 1, id: "review", workspaceId: "w", ownerUserId: "me", name: "Review", slug: "review",
   scope: .init(), revision: "r1", createdAt: 1, updatedAt: 1, prompt: "Review", mentions: []
 )
 precondition(!PromptShortcutSections.readOnly(value, userId: "me"))
@@ -55,12 +55,13 @@ func role(_ id: String, owner: String = "me", name: String = "Reviewer", targets
 var missing = target
 missing.state = .agentUnavailable
 let roles = AgentRoleSections.make([role("review"), role("search", owner: "other"), role("missing", targets: [missing])], userId: "me")
-let roleRows = roles[0].rows
-precondition(roleRows.map(\.id) == ["role:review", "role:search", "role:missing"])
-precondition(roleRows[0].subtitle == "Review changes\nStudio · Coder" && roleRows[0].value == "settings.roles.private")
-precondition(roleRows[1].subtitle.hasSuffix("\nsettings.roles.ownerOnly") && roleRows[1].value == "settings.roles.sharedValue")
-precondition(roleRows[2].subtitle.hasSuffix("Studio · Coder · settings.roles.agentUnavailable"))
-precondition(roles[0].footer == "settings.roles.hint")
+precondition(roles.map(\.id) == ["mine", "shared"])
+precondition(roles[0].rows.map(\.id) == ["role:review", "role:missing"])
+precondition(roles[0].rows[0].subtitle == "Review changes" && roles[0].rows[0].value == "settings.roles.private")
+precondition(roles[0].rows[1].subtitle == "settings.roles.agentUnavailable · Review changes")
+precondition(roles[1].rows.map(\.id) == ["role:search"])
+precondition(roles[1].rows[0].subtitle == "Review changes" && roles[1].rows[0].value.isEmpty)
+precondition(roles[1].footer == "settings.roles.hintShort")
 
 precondition(AgentRoleSections.editable(role("r"), userId: "me"))
 precondition(!AgentRoleSections.editable(role("r", owner: "other"), userId: "me"))
@@ -68,6 +69,8 @@ precondition(AgentRoleSections.editable(role("r", name: String(repeating: "😀"
 precondition(!AgentRoleSections.editable(role("r", name: String(repeating: "a", count: 61)), userId: "me"))
 precondition(AgentRoleSections.readOnlyHint(role("r", owner: "other"), userId: "me") == "settings.roles.readOnly")
 precondition(AgentRoleSections.readOnlyHint(role("r", name: String(repeating: "a", count: 61)), userId: "me") == "settings.roles.longReadOnly")
+precondition(AgentRoleSections.readOnlyHint(role("r"), userId: "me", live: false) == "settings.roles.cachedReadOnly")
+precondition(AgentRoleSections.readOnlyHint(role("r", owner: "other"), userId: "me", live: false) == "settings.roles.readOnly")
 precondition(AgentRoleSections.readOnlyHint(role("r"), userId: "me") == nil)
 
 func error(_ text: String) -> NSError { NSError(domain: "t", code: 1, userInfo: [NSLocalizedDescriptionKey: text]) }

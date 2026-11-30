@@ -10,6 +10,8 @@ struct ChatComposerOption: Decodable {
 struct ChatComposerOptions: Decodable {
   var modelId = ""
   var effort = ""
+  var displayModelId: String?
+  var displayEffort: String?
   var permissionId: String?
   var permissions: [ChatComposerOption]?
   var fast: Bool?
@@ -30,6 +32,9 @@ extension ChatComposerOptions {
       ?? (modelId.isEmpty ? String(localized: "native.chat.composer.defaultModel", bundle: .lody) : modelId)
   }
   var effortTitle: String {
+    effortTitle(for: effort)
+  }
+  func effortTitle(for effort: String) -> String {
     let title = efforts.first { $0.id == effort }?.title ?? effort
     switch title.lowercased() {
     case "": return String(localized: "native.chat.composer.defaultEffort", bundle: .lody)
@@ -124,7 +129,7 @@ private final class ChatEffortHeat: MTKView, MTKViewDelegate {
     preferredFramesPerSecond = 60
     isPaused = true
     delegate = self
-    registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) { (view: ChatEffortHeat, _) in
+    lodyObserveTraitChanges([.userInterfaceStyle, .accessibilityContrast]) { (view: ChatEffortHeat, _) in
       view.wake()
     }
   }
@@ -364,7 +369,7 @@ final class ChatComposerModelPanel: UIViewController, UIPopoverPresentationContr
     fastConfiguration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 14, weight: .regular)
     fastConfiguration.baseForegroundColor = enabled ? .lodyAccent : .secondaryLabel
     fastConfiguration.contentInsets = .zero
-    if fast.configuration?.image != nil {
+    if #available(iOS 26.0, *), fast.configuration?.image != nil {
       fastConfiguration.symbolContentTransition = .init(.replace.byLayer)
     }
     fast.configuration = fastConfiguration

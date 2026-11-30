@@ -66,6 +66,10 @@ semantic headings and the app process survive. Run it in light and dark with:
 pnpm verify:ui --case home-grouping-crash --require-video --app /absolute/path/to/Lody.app
 ```
 
+`home-status-drag` uses AXe 2.1 or newer for `drag --hold`. It checks a straight
+vertical drag within Focus, a drop onto an empty pin section, and the native menu
+on a stationary long press. Run it with `--case home-status-drag --require-video`.
+
 `pad-layout` checks rotation and size-class changes with a retained conversation,
 its draft and sheets, and returns to Chats to exercise a row after each compact
 handoff. Its width overrides preserve window bounds and do not simulate a held
@@ -111,7 +115,10 @@ regression runs remain programmatic gates and are not ingested.
 
 `proposal-cards` uses Debug-only synthetic transcript scenes for Role creation,
 updates, owner-only actions, saved/dismissed receipts, schedule creation/Open,
-failed and pending decisions, and agent-shared PDF/Markdown files. The runner
+schedule edit proposals (current/proposed values, prompt diff, Apply, stale,
+deleted and owner-only states), system notices (fork origin, resumed history,
+agent warning, worktree script, a hidden unknown notice), failed and pending
+decisions, and agent-shared PDF/Markdown files. The runner
 captures light/dark appearances and exercises the fixture's decision transitions
 through production card controls. It does not verify cloud persistence or file downloads.
 

@@ -6,7 +6,8 @@ import { openTestSession } from '../helpers.mjs';
 
 const bundle = await build({
   stdin: {
-    contents: `export {sessionMcpSelection} from './packages/cloud-runtime/src/runtime/mcp.ts';`,
+    contents: `export {sessionMcpSelection, readMcpCatalog, projectMcpKeyFromMeta} from './packages/cloud-runtime/src/runtime/mcp.ts';
+export {projectSession} from './packages/cloud-runtime/src/runtime/project.ts';`,
     resolveDir: process.cwd(),
   },
   bundle: true,
@@ -29,7 +30,12 @@ const bundle = await build({
     },
   ],
 });
-const { sessionMcpSelection } = await import(
+const {
+  sessionMcpSelection,
+  readMcpCatalog,
+  projectMcpKeyFromMeta,
+  projectSession,
+} = await import(
   `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`
 );
 const grant = async () => ({
@@ -235,14 +241,14 @@ test('catalog failure or a missing connection stops sending before any history, 
   }
 });
 
-test('persisted empty and deleted selections reach the machine without adopting another default', async () => {
+test('persisted empty, absent and deleted selections reach the machine without adopting another default', async () => {
   const c = catalog();
   c.remote.set(['mcpServer', 'search'], {
     ...c.remote.get(['mcpServer', 'search']),
     enabledByDefault: true,
   });
   c.remote.delete(['mcpServer', 'docs']);
-  for (const mcpServerIds of [[], ['docs']]) {
+  for (const mcpServerIds of [undefined, [], ['docs']]) {
     let payload;
     const f = await openTestSession({
       onRpc(request) {
@@ -251,6 +257,7 @@ test('persisted empty and deleted selections reach the machine without adopting 
       },
     });
     try {
+      c.fail(mcpServerIds?.length ? undefined : 'forbidden');
       f.server.getList('history').push({
         id: 'previous',
         role: 'user',
@@ -258,7 +265,7 @@ test('persisted empty and deleted selections reach the machine without adopting 
         inputConfig: {
           cliType: turn.cliType,
           agentType: turn.agentType,
-          mcpServerIds,
+          ...(mcpServerIds === undefined ? {} : { mcpServerIds }),
           agentRoleId: 'role-fixture',
           agentRoleRevision: 1,
         },
@@ -273,7 +280,7 @@ test('persisted empty and deleted selections reach the machine without adopting 
       assert.deepEqual(payload.mcpServerIds, []);
       assert.equal(
         payload.agentRoleId,
-        mcpServerIds.length ? null : 'role-fixture',
+        mcpServerIds?.length ? null : 'role-fixture',
       );
       console.log(
         JSON.stringify({
@@ -287,9 +294,91 @@ test('persisted empty and deleted selections reach the machine without adopting 
         [],
       );
     } finally {
+      c.fail(undefined);
       f.close();
     }
   }
+});
+
+test('transient catalog errors retry with grant invalidation and fall back to a synced workspace replica unless forbidden', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const c = catalog();
+  c.remote.set(['mcpServer', 'docs'], {
+    ...c.remote.get(['mcpServer', 'docs']),
+    enabledByDefault: true,
+  });
+  const invalidated = [];
+  let attempts = 0;
+  globalThis.__mcpClient = class {
+    async bootstrap() {
+      attempts += 1;
+      if (attempts === 1)
+        return { ok: false, result: { code: 'unauthorized' } };
+      if (attempts === 2)
+        return { ok: false, result: { code: 'network_error' } };
+      return {
+        ok: true,
+        result: {
+          snapshotOffset: '1',
+          snapshot: { body: c.remote.exportFile() },
+          updates: [],
+          nextOffset: '1',
+          upToDate: true,
+        },
+      };
+    }
+  };
+  const trackedGrant = Object.assign(
+    async () => ({
+      token: `token-${invalidated.length}`,
+      gatewayBaseUrl: 'https://example.invalid',
+    }),
+    { invalidate: (token) => invalidated.push(token) },
+  );
+  const flush = async (ms) => {
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(ms);
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(0);
+  };
+  const recovered = sessionMcpSelection(
+    'w1',
+    trackedGrant,
+    undefined,
+    signal(),
+  );
+  await flush(250);
+  await flush(750);
+  assert.deepEqual(await recovered, ['docs']);
+  assert.deepEqual(invalidated, ['token-0']);
+
+  globalThis.__mcpClient = class {
+    async bootstrap() {
+      return { ok: false, result: { code: 'network_error' } };
+    }
+  };
+  const fallbackSend = sessionMcpSelection(
+    'w1',
+    grant,
+    undefined,
+    signal(),
+    () => ({ flock: c.remote }),
+  );
+  await flush(250);
+  await flush(750);
+  assert.deepEqual(await fallbackSend, ['docs']);
+
+  globalThis.__mcpClient = class {
+    async bootstrap() {
+      return { ok: false, result: { code: 'forbidden' } };
+    }
+  };
+  await assert.rejects(
+    sessionMcpSelection('w1', grant, undefined, signal(), () => ({
+      flock: c.remote,
+    })),
+    /mcp_catalog_unavailable/,
+  );
 });
 
 test('replacing the session during MCP lookup cannot write a late turn', async () => {
@@ -324,4 +413,148 @@ test('daemon environment references remain valid configured connections without 
     enabledByDefault: true,
   });
   assert.deepEqual(await c.select(undefined), ['docs']);
+});
+
+test('readMcpCatalog projects safe display fields and projectMcpDefault overrides without secrets', async () => {
+  const c = catalog();
+  c.remote.set(['mcpServer', 'docs'], {
+    ...c.remote.get(['mcpServer', 'docs']),
+    name: 'Docs',
+    description: 'Internal docs server',
+    enabledByDefault: true,
+  });
+  c.remote.set(['mcpServer', 'local-tool'], {
+    id: 'local-tool',
+    name: 'Local Tool',
+    transport: 'stdio',
+    enabledByDefault: false,
+    createdAt: 1,
+    updatedAt: 1,
+    connection: {
+      transport: 'stdio',
+      command: 'npx',
+      args: ['-y', '@acme/mcp'],
+      env: { SECRET: 'super-secret-value' },
+    },
+  });
+  c.remote.set(
+    ['projectMcpDefault', JSON.stringify(['v1', 'github', 'lodyai/lody'])],
+    { ids: ['local-tool'] },
+  );
+  c.remote.set(
+    ['projectMcpDefault', JSON.stringify(['v1', 'local', 'm1', 'p1'])],
+    { ids: [] },
+  );
+  const snapshot = await readMcpCatalog('w1', grant, signal());
+  assert.equal(snapshot.synced, true);
+  assert.equal(JSON.stringify(snapshot).includes('fixture-secret'), false);
+  assert.equal(JSON.stringify(snapshot).includes('super-secret-value'), false);
+  assert.deepEqual(snapshot.servers, [
+    {
+      id: 'docs',
+      name: 'Docs',
+      transport: 'http',
+      description: 'Internal docs server',
+      connectionSummary: 'https://example.invalid/mcp',
+      enabledByDefault: true,
+    },
+    {
+      id: 'local-tool',
+      name: 'Local Tool',
+      transport: 'stdio',
+      connectionSummary: 'npx -y @acme/mcp',
+      enabledByDefault: false,
+    },
+    {
+      id: 'search',
+      name: 'search',
+      transport: 'http',
+      connectionSummary: 'https://example.invalid/mcp',
+      enabledByDefault: false,
+    },
+  ]);
+  assert.deepEqual(snapshot.projectDefaults, {
+    'github:lodyai/lody': ['local-tool'],
+    'm1:local:p1': [],
+  });
+  assert.equal(
+    projectMcpKeyFromMeta(
+      { kind: 'github', repoFullName: 'LodyAI/Lody' },
+      'm1',
+    ),
+    'github:lodyai/lody',
+  );
+  assert.equal(
+    projectMcpKeyFromMeta({ kind: 'local', localProjectId: 'p1' }, 'm1'),
+    'm1:local:p1',
+  );
+  assert.deepEqual(
+    await sessionMcpSelection(
+      'w1',
+      grant,
+      undefined,
+      signal(),
+      undefined,
+      'github:lodyai/lody',
+    ),
+    ['local-tool'],
+  );
+  assert.deepEqual(
+    await sessionMcpSelection(
+      'w1',
+      grant,
+      undefined,
+      signal(),
+      undefined,
+      'm1:local:p1',
+    ),
+    [],
+  );
+});
+
+test('explicit mcpServerIds on sendTurn overrides persisted selection and projects into composer', async () => {
+  const c = catalog();
+  const calls = [];
+  const f = await openTestSession({
+    onRpc(request) {
+      calls.push(request);
+      return { result: { accepted: true } };
+    },
+  });
+  try {
+    assert.equal(
+      (
+        await f.runtime.sendTurn(
+          { ...turn, mcpServerIds: ['search'] },
+          undefined,
+          c.select,
+        )
+      ).state,
+      'accepted',
+    );
+    assert.deepEqual(calls[0].params.inputConfig.mcpServerIds, ['search']);
+    assert.deepEqual(projectSession(f.server, 'live').composer?.mcpServerIds, [
+      'search',
+    ]);
+    f.server.getList('history').get(0).set('status', 'handled');
+    f.server.commit();
+    await f.pushUpdate();
+    assert.equal(
+      (
+        await f.runtime.sendTurn(
+          { ...turn, mcpServerIds: [] },
+          undefined,
+          c.select,
+        )
+      ).state,
+      'accepted',
+    );
+    assert.deepEqual(calls[1].params.inputConfig.mcpServerIds, []);
+    assert.deepEqual(
+      projectSession(f.server, 'live').composer?.mcpServerIds,
+      [],
+    );
+  } finally {
+    f.close();
+  }
 });

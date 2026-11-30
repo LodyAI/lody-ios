@@ -13,13 +13,12 @@ private func inkBottom(text: String, font: UIFont) -> CGFloat {
   return ceil(max(0, font.ascender - ink.origin.y))
 }
 
-@Observable
-final class ChatNavigationTitleModel {
-  var text = ""
+final class ChatNavigationTitleModel: ObservableObject {
+  @Published var text = ""
 }
 
 struct ChatNavigationTitleBridge: View {
-  var model: ChatNavigationTitleModel
+  @ObservedObject var model: ChatNavigationTitleModel
 
   var body: some View {
     Text(model.text)
@@ -253,6 +252,7 @@ enum ChatNavigationTitle {
     button.accessibilityLabel = [title, branch, subtitle, machine, status].filter { !$0.isEmpty }.joined(separator: ", ")
     button.sizeToFit()
     button.bounds.size.height = 44
+    button.setNeedsLayout()
   }
 
   static func apply(title: String, subtitle: String, button: UIButton, to item: UINavigationItem) {
@@ -264,7 +264,7 @@ enum ChatNavigationTitle {
   }
 
   static func clearNativeSubtitle(_ item: UINavigationItem) {
-    item.subtitle = nil
+    if #available(iOS 26.0, *) { item.subtitle = nil }
   }
 
   static func detach(button: UIButton, from item: UINavigationItem) {

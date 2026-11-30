@@ -43,9 +43,11 @@ def open_url(path):
 
 
 def session(title):
-    stack(['index', 'presented/[presentationId]'])
-    ui.element('session-input')
-    ui.wait(lambda items: any(title in (i.get('AXLabel') or '') for i in items), f'Missing session title {title}')
+    def matches(items):
+        has_input = any(i.get('AXUniqueId') == 'session-input' for i in items)
+        has_title = any(i.get('AXUniqueId') == 'chat-navigation-title' and title in (i.get('AXLabel') or '') for i in items)
+        return has_input and has_title
+    ui.wait(matches, f'Missing session titled {title} above Home')
 
 
 embedded = bool(os.environ.get('LODY_UI_NATIVE'))
@@ -85,6 +87,15 @@ for index in range(2 if embedded else 3):
     subprocess.run(launch, check=True, timeout=30)
     ui.element('ui-verify-ready', timeout=90)
     home(f'cold-home-{index}')
+# iOS 18 aborted when a link replaced the open conversation: Home's queued pop and the
+# detail navigation's queued swap both ran inside the keyboard-guide layout pass.
+open_url('ui-home/sessions/ui-design')
+session('首页交互设计')
+open_url('ui-home/sessions/ui-chat')
+session('纯对话草稿')
+ui.capture('relinked-open-session')
+ui.axe('tap', '--id', 'BackButton', '--post-delay', '1')
+stack(['index'])
 # Exercise the production row push, then cancel an edge pop before completing
 # it. The recording also covers toolbar retirement during the push itself.
 # Separate HID down/up events can become a long press on a busy CI Simulator.
@@ -124,7 +135,7 @@ def held_pop():
         while not signal.exists() and process.poll() is None and time.monotonic() < deadline:
             time.sleep(.05)
         assert signal.exists(), 'No held interactive transition was observed'
-        subprocess.run(['xcrun', 'simctl', 'io', udid, 'screenshot', str(ui.output / 'header-held.png')], check=True, timeout=10)
+        subprocess.run(['xcrun', 'simctl', 'io', udid, 'screenshot', str(ui.output / 'header-held.png')], check=True, timeout=20)
         assert process.wait(timeout=25) == 0
     finally:
         if process.poll() is None:
@@ -177,21 +188,24 @@ ui.capture('detail-returned')
 # The header dot announces unseen output in other Tabs. Working status belongs
 # to each row in the expanded panel, even after all background output is viewed.
 unread = catalog.text('session.relations.unread')
-assert ui.element('chat-directory-tabs').get('AXValue') == unread
-ui.axe('tap', '--id', 'chat-directory-tabs', '--post-delay', '.3')
-ui.element('tab:ui-history-tab')
+tabs = ui.element('chat-directory-tabs')
+assert tabs.get('AXValue') == unread
+ui.tap_frame(tabs['frame'], post_delay='.3')
+history_tab = ui.element('tab:ui-history-tab')
 ui.element('tab:ui-unread-tab')
 ui.capture('tab-panel-working-and-unread')
-ui.axe('tap', '--id', 'tab:ui-history-tab', '--post-delay', '.3')
+ui.tap_frame(history_tab['frame'], post_delay='.3')
 session('Waiting for tab history')
-assert ui.element('chat-directory-tabs').get('AXValue') == unread
+tabs = ui.element('chat-directory-tabs')
+assert tabs.get('AXValue') == unread
 ui.capture('tab-background-unread')
-ui.axe('tap', '--id', 'chat-directory-tabs', '--post-delay', '.3')
-ui.axe('tap', '--id', 'tab:ui-unread-tab', '--post-delay', '.3')
+ui.tap_frame(tabs['frame'], post_delay='.3')
+ui.tap_frame(ui.element('tab:ui-unread-tab')['frame'], post_delay='.3')
 session('Unread tab output')
-assert not ui.element('chat-directory-tabs').get('AXValue'), 'The selected Tab must not light the header dot'
-ui.axe('tap', '--id', 'chat-directory-tabs', '--post-delay', '.3')
-ui.axe('tap', '--id', 'tab:ui-design', '--post-delay', '.3')
+tabs = ui.element('chat-directory-tabs')
+assert not tabs.get('AXValue'), 'The selected Tab must not light the header dot'
+ui.tap_frame(tabs['frame'], post_delay='.3')
+ui.tap_frame(ui.element('tab:ui-design')['frame'], post_delay='.3')
 session('首页交互设计')
 assert not ui.element('chat-directory-tabs').get('AXValue'), 'Local viewing must clear the dot while the other Tab is still working'
 ui.capture('tab-working-without-unread-dot')

@@ -11,25 +11,43 @@ import {
   projectSessionUsage,
 } from '../protocol/session-usage.ts';
 import { presentMessageText } from '../protocol/message-references.ts';
+import { splitMessageQuotes } from '../protocol/message-quotes.ts';
 import {
   readTurnMetadata,
   type TurnMetadata,
 } from '../protocol/turnMetadata.ts';
+import { resolveSessionComposerState } from '../protocol/session-composer.ts';
 import { executionProjection, type SteerReceipt } from './execution';
 import type { LoroDoc, LoroList, LoroMap } from 'loro-crdt/base64';
 import {
   parseQuestionMeta,
   samePermissionOutcome,
 } from '../protocol/permissionQuestions.ts';
-import type { QuestionMeta } from '../models/session.ts';
+import type {
+  QuestionMeta,
+  QueuedAttachmentSummary,
+  QueuedMessageSummary,
+  QueuedRunConfigSummary,
+} from '../models/session.ts';
 import { billableTurnCount } from './billing';
+import type { RoostHistorySyncState } from './upstream-roost.js';
 import { previewSummary } from './preview';
 
 export type SystemNoticeMeta = {
   reason?: string;
   code?: string;
   message?: string;
+  /** `agent_warning`: which Lody path raised it (web `AgentWarningNoticeBody`). */
+  source?: string;
+  /** `session_fork_origin`: the conversation this one was forked from. */
+  sourceSessionId?: string;
+  sourceTitle?: string;
+  /** `resume_from_external_chat_history`: the imported history was cut to fit. */
+  truncated?: boolean;
 };
+
+/** Web `WorktreeScriptNoticeView` reads at most this much of a step's output. */
+const WORKTREE_OUTPUT_TAIL = 8000;
 
 export type ItemSummary =
   | {
@@ -47,8 +65,21 @@ export type ItemSummary =
       type: 'system_notice';
       name: string;
       meta?: SystemNoticeMeta;
-      /** `agent_role_proposal` / `schedule_proposal`, when well-formed. */
+      /** `agent_role_proposal` / `schedule_proposal` / `schedule_edit_proposal`, when well-formed. */
       proposal?: ProposalPresentation;
+    }
+  | {
+      itemId: string;
+      rev: number;
+      type: 'worktree_script';
+      phase: 'setup' | 'cleanup';
+      status: 'in_progress' | 'completed' | 'failed';
+      /** Each command with the tail of its output. */
+      steps: {
+        command: string;
+        status: 'in_progress' | 'completed' | 'failed';
+        output: string;
+      }[];
     }
   | { itemId: string; rev: number; type: 'text'; text: string }
   | { itemId: string; rev: number; type: 'thought'; text: string }
@@ -74,6 +105,8 @@ export type ItemSummary =
       hasDetail: boolean;
       /** Plan text a `switch_mode` (plan-approval) card carries; see `planExitMarkdown`. */
       plan?: string;
+      /** Web `isProcessStatusToolCall`: a one-line status (e.g. context compaction), not a tool card. */
+      activityKind?: 'context_compaction' | 'codex_retry';
       permission?: {
         requestId: string;
         pending: boolean;
@@ -135,10 +168,13 @@ export type Envelope = {
   status: string;
   reason?: string;
   revision: number;
+  sendReady?: boolean;
+  controlReady?: boolean;
   billableTurnCount?: number;
   usage?: SessionUsage;
   historyHasMore?: boolean;
   historyLoading?: boolean;
+  historySync?: RoostHistorySyncState;
   /** Locally persisted owner inputs whose delivery is still being reconciled. */
   pendingRoostInputs?: readonly Record<string, unknown>[];
   awaitingUserSince?: number;
@@ -150,7 +186,11 @@ export type Envelope = {
     configOptionValues?: Record<string, string | boolean>;
     /** The Role the latest turn ran as; null after an explicit None (web). */
     agentRoleId?: string | null;
+    /** The conversation's persisted MCP server selection (including [] when none). */
+    mcpServerIds?: string[];
   };
+  composerTurnKey?: string;
+  queuedMessages?: QueuedMessageSummary[];
   entries: EntrySummary[];
 };
 
@@ -262,13 +302,20 @@ function summarizeItem(
 
   if (type === 'system_notice') {
     const name = typeof raw.name === 'string' ? raw.name : '';
-    const meta = {
-      reason:
-        typeof raw.meta?.reason === 'string' ? raw.meta.reason : undefined,
-      code: typeof raw.meta?.code === 'string' ? raw.meta.code : undefined,
-      message:
-        typeof raw.meta?.message === 'string' ? raw.meta.message : undefined,
+    const string = (key: string) =>
+      typeof raw.meta?.[key] === 'string'
+        ? (raw.meta[key] as string)
+        : undefined;
+    const meta: SystemNoticeMeta = {
+      reason: string('reason'),
+      code: string('code'),
+      message: string('message'),
     };
+    for (const key of ['source', 'sourceSessionId', 'sourceTitle'] as const) {
+      const value = string(key);
+      if (value !== undefined) meta[key] = value;
+    }
+    if (raw.meta?.truncated === true) meta.truncated = true;
     const proposal = proposalOf(name, raw.meta);
     return {
       itemId,
@@ -278,6 +325,42 @@ function summarizeItem(
       meta,
       ...(proposal ? { proposal } : {}),
     };
+  }
+
+  if (
+    type === 'worktree_script' &&
+    (raw.phase === 'setup' || raw.phase === 'cleanup') &&
+    ['in_progress', 'completed', 'failed'].includes(raw.status)
+  ) {
+    const status = (value: unknown) =>
+      value === 'in_progress' || value === 'completed' || value === 'failed'
+        ? value
+        : undefined;
+    const steps = (Array.isArray(raw.steps) ? raw.steps : []).flatMap(
+      (step: any) => {
+        const state = status(step?.status);
+        if (typeof step?.command !== 'string' || !state) return [];
+        const output = typeof step.output === 'string' ? step.output : '';
+        return [
+          {
+            command: step.command,
+            status: state,
+            output: output.slice(-WORKTREE_OUTPUT_TAIL),
+          },
+        ];
+      },
+    );
+    const script = {
+      phase: raw.phase,
+      status: raw.status,
+      steps,
+    };
+    return {
+      itemId,
+      rev: bump(projection, key, JSON.stringify(script)),
+      type,
+      ...script,
+    } as ItemSummary;
   }
 
   if (type === 'text' || type === 'thought') {
@@ -368,6 +451,11 @@ function summarizeItem(
   if (type === 'tool_call') {
     const diff = countDiff(raw.content);
     const plan = raw.kind === 'switch_mode' ? planExitMarkdown(raw) : undefined;
+    const activityKind =
+      raw.activityKind === 'context_compaction' ||
+      raw.activityKind === 'codex_retry'
+        ? (raw.activityKind as 'context_compaction' | 'codex_retry')
+        : undefined;
     const questionMeta = parseQuestionMeta(raw.permissionRequest?._meta);
     const isQuestion =
       !!questionMeta ||
@@ -407,6 +495,7 @@ function summarizeItem(
         raw.rawInput != null ||
         raw.rawOutput != null,
       ...(plan ? { plan } : {}),
+      ...(activityKind ? { activityKind } : {}),
       permission,
     };
     summary.rev = bump(
@@ -622,6 +711,7 @@ export function projectSession(
    * billing, execution and the composer; only the transcript is windowed.
    */
   historyStart = 0,
+  pendingInputs?: readonly Record<string, unknown>[],
 ): Envelope {
   const history = historyOverride
     ? undefined
@@ -647,24 +737,6 @@ export function projectSession(
       ...entry,
       inputConfig: configFor(entry.id, entry.inputConfig),
     }),
-  );
-  const input =
-    raw.findLast((entry) => entry?.role === 'user')?.inputConfig ??
-    historyMetadata?.findLast((entry) => entry.role === 'user')?.inputConfig;
-  const options =
-    input?.configOptionValues && typeof input.configOptionValues === 'object'
-      ? input.configOptionValues
-      : {};
-  // Restore agent-specific permission selectors as well as Fast. Effort has
-  // its own composer field, so a model change can clear it independently.
-  const composerValues = Object.fromEntries(
-    Object.entries(
-      readTurnMetadata({ inputConfig: input }).inputConfig
-        ?.configOptionValues ?? {},
-    ).filter(([id]) => id !== 'effort' && id !== 'reasoning_effort'),
-  );
-  const effort = [options.reasoning_effort, options.effort].find(
-    (value) => typeof value === 'string',
   );
   const start = Math.min(Math.max(0, historyStart), raw.length);
   const summarized = raw
@@ -705,15 +777,49 @@ export function projectSession(
         ],
   );
 
-  const queued = (doc.getMovableList('mq').toJSON() as any[]).map((item) => ({
-    ...item,
-    acpSessionConfig: configFor(item.userTurnId, item.acpSessionConfig),
-  }));
+  const mqList = doc.getMovableList('mq');
+  const rawMq = mqList.toJSON() as any[];
+  const queued = rawMq.map((item, index) => {
+    const container = mqList.get(index) as { id?: unknown } | undefined;
+    let cid = `idx:${index}`;
+    if (
+      container &&
+      typeof container === 'object' &&
+      typeof container.id === 'string' &&
+      container.id
+    ) {
+      cid = container.id;
+    } else if (typeof item?.userTurnId === 'string' && item.userTurnId) {
+      cid = item.userTurnId;
+    }
+    return {
+      ...item,
+      $cid: cid,
+      acpSessionConfig: configFor(item?.userTurnId, item?.acpSessionConfig),
+    };
+  });
+  const composerState = resolveSessionComposerState({
+    history: raw,
+    historyMetadata,
+    messageQueue: queued,
+    pendingInputs,
+    acpRuntimeConfig: doc.getMap('acpRuntimeConfig').toJSON(),
+  });
+  const activeQueued = queued.filter((item) => {
+    const turnId =
+      typeof item.userTurnId === 'string' && item.userTurnId.trim()
+        ? item.userTurnId.trim()
+        : undefined;
+    return !turnId || !landedUserIds.has(turnId);
+  });
+  const queuedMessages: QueuedMessageSummary[] = activeQueued.map((item) =>
+    summarizeQueuedItem(item),
+  );
   const execution = executionProjection(
     [
       ...raw,
-      ...queued
-        .filter((item) => !landedUserIds.has(item.userTurnId))
+      ...activeQueued
+        .filter((item) => typeof item.userTurnId === 'string')
         .map((item) => ({
           id: item.userTurnId,
           role: 'user',
@@ -734,41 +840,22 @@ export function projectSession(
     status,
     reason,
     revision,
-    usage: projectSessionUsage(session, raw),
+    usage: projectSessionUsage(raw),
     billableTurnCount: billableTurnCount({ history: raw, mq: queued }),
     awaitingUserSince:
       typeof session?.awaitingUserSince === 'number'
         ? session.awaitingUserSince
         : undefined,
     preview: previewSummary(doc),
-    ...(input
-      ? {
-          composer: {
-            ...(typeof input.modelId === 'string'
-              ? { modelId: input.modelId }
-              : {}),
-            ...(typeof input.modeId === 'string'
-              ? { modeId: input.modeId }
-              : {}),
-            ...(typeof effort === 'string' ? { effort } : {}),
-            ...(Object.keys(composerValues).length
-              ? { configOptionValues: composerValues }
-              : {}),
-            ...(typeof input.agentRoleId === 'string' ||
-            input.agentRoleId === null
-              ? { agentRoleId: input.agentRoleId }
-              : {}),
-          },
-        }
+    ...(composerState.composer ? { composer: composerState.composer } : {}),
+    ...(composerState.composerTurnKey
+      ? { composerTurnKey: composerState.composerTurnKey }
       : {}),
+    ...(queuedMessages.length ? { queuedMessages } : {}),
     entries: [
       ...ordered.map((entry) => ({ ...entry, ...execution.get(entry.id) })),
-      ...queued
-        .filter(
-          (item) =>
-            typeof item.userTurnId === 'string' &&
-            !landedUserIds.has(item.userTurnId),
-        )
+      ...activeQueued
+        .filter((item) => typeof item.userTurnId === 'string')
         .map((item) => ({
           id: item.userTurnId,
           role: 'user',
@@ -777,6 +864,9 @@ export function projectSession(
               ? 'pending_apply'
               : 'queued',
           ...execution.get(item.userTurnId),
+          ...(typeof item.userId === 'string' && item.userId
+            ? { userId: item.userId }
+            : {}),
           finished: false,
           rev: 0,
           timestamp: item.timestamp,
@@ -799,6 +889,208 @@ export function projectSession(
           ),
         })),
     ],
+  };
+}
+
+const QUEUED_SENSITIVE_KEY =
+  /(?:api[_-]?key|auth|bearer|credential|password|passwd|secret|token)/i;
+
+function summarizeQueuedRunConfig(
+  rawConfig: unknown,
+): QueuedRunConfigSummary | undefined {
+  if (!rawConfig || typeof rawConfig !== 'object' || Array.isArray(rawConfig))
+    return undefined;
+  const config = rawConfig as Record<string, unknown>;
+  const modelId =
+    typeof config.modelId === 'string' && config.modelId.trim()
+      ? config.modelId.trim()
+      : undefined;
+  const modeId =
+    typeof config.modeId === 'string' && config.modeId.trim()
+      ? config.modeId.trim()
+      : undefined;
+  const rawOptions =
+    config.configOptionValues &&
+    typeof config.configOptionValues === 'object' &&
+    !Array.isArray(config.configOptionValues)
+      ? (config.configOptionValues as Record<string, unknown>)
+      : {};
+  const cleanOptions: Record<string, string | boolean> = {};
+  for (const [key, value] of Object.entries(rawOptions)) {
+    if (
+      key.length > 0 &&
+      key.length <= 128 &&
+      !QUEUED_SENSITIVE_KEY.test(key) &&
+      (typeof value === 'boolean' ||
+        (typeof value === 'string' && value.length > 0 && value.length <= 512))
+    ) {
+      cleanOptions[key] = value;
+    }
+  }
+  const effort = [cleanOptions.reasoning_effort, cleanOptions.effort].find(
+    (value): value is string => typeof value === 'string' && value.length > 0,
+  );
+  const configOptionValues = Object.fromEntries(
+    Object.entries(cleanOptions).filter(
+      ([key]) => key !== 'effort' && key !== 'reasoning_effort',
+    ),
+  );
+  let agentRoleId: string | null | undefined;
+  if (typeof config.agentRoleId === 'string' && config.agentRoleId.trim()) {
+    agentRoleId = config.agentRoleId.trim();
+  } else if (config.agentRoleId === null) {
+    agentRoleId = null;
+  }
+  const snapshot =
+    config.agentRoleSnapshot &&
+    typeof config.agentRoleSnapshot === 'object' &&
+    !Array.isArray(config.agentRoleSnapshot)
+      ? (config.agentRoleSnapshot as Record<string, unknown>)
+      : undefined;
+  const agentRoleName =
+    typeof snapshot?.name === 'string' && snapshot.name.trim()
+      ? snapshot.name.trim()
+      : undefined;
+  const resolvedModelId =
+    modelId ??
+    (typeof cleanOptions.model === 'string' && cleanOptions.model.trim()
+      ? cleanOptions.model.trim()
+      : undefined);
+  if (
+    !resolvedModelId &&
+    !modeId &&
+    !effort &&
+    Object.keys(configOptionValues).length === 0 &&
+    agentRoleId === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(resolvedModelId ? { modelId: resolvedModelId } : {}),
+    ...(modeId ? { modeId } : {}),
+    ...(effort ? { effort } : {}),
+    ...(Object.keys(configOptionValues).length ? { configOptionValues } : {}),
+    ...(agentRoleId !== undefined ? { agentRoleId } : {}),
+    ...(agentRoleName ? { agentRoleName } : {}),
+  };
+}
+
+function summarizeQueuedItem(item: Record<string, any>): QueuedMessageSummary {
+  const cid = String(item.$cid);
+  const id =
+    typeof item.userTurnId === 'string' && item.userTurnId.trim()
+      ? item.userTurnId.trim()
+      : cid;
+  const config =
+    item.acpSessionConfig && typeof item.acpSessionConfig === 'object'
+      ? (item.acpSessionConfig as Record<string, any>)
+      : undefined;
+  const rawBlocks: any[] = Array.isArray(config?.inputBlocks)
+    ? config.inputBlocks
+    : [];
+  const textBlocks = rawBlocks.filter(
+    (block) =>
+      block &&
+      typeof block === 'object' &&
+      block.type === 'text' &&
+      typeof block.text === 'string',
+  );
+  let rawText = '';
+  let textSpans: unknown;
+  if (textBlocks.length === 1) {
+    rawText = textBlocks[0].text;
+    textSpans = textBlocks[0].spans;
+  } else if (textBlocks.length > 1) {
+    rawText = textBlocks
+      .map((block) => block.text.trim())
+      .filter(Boolean)
+      .join('\n\n');
+  } else if (typeof config?.prompt === 'string' && config.prompt.trim()) {
+    rawText = config.prompt;
+  } else if (!config && typeof item.task === 'string') {
+    rawText = item.task;
+  }
+  const split = splitMessageQuotes(rawText, textSpans);
+  const presented = presentMessageText(rawText, textSpans);
+  const task =
+    typeof item.task === 'string' && item.task.trim()
+      ? item.task.trim()
+      : presented.text.trim();
+  const nonText = rawBlocks.filter(
+    (block) => block && typeof block === 'object' && block.type !== 'text',
+  );
+  const attachments: QueuedAttachmentSummary[] = nonText.map(
+    (block, index): QueuedAttachmentSummary => {
+      const type = block.type;
+      const summary: QueuedAttachmentSummary = {
+        editId: `kept:${index}`,
+        type:
+          type === 'image' ||
+          type === 'file' ||
+          type === 'comment_reference' ||
+          type === 'visual_annotation_reference' ||
+          type === 'local_attachment'
+            ? type
+            : 'file',
+      };
+      if (typeof block.fileName === 'string' && block.fileName)
+        summary.fileName = block.fileName;
+      if (typeof block.imageId === 'string' && block.imageId)
+        summary.imageId = block.imageId;
+      if (typeof block.fileId === 'string' && block.fileId)
+        summary.fileId = block.fileId;
+      if (typeof block.mimeType === 'string' && block.mimeType)
+        summary.mimeType = block.mimeType;
+      if (typeof block.sizeBytes === 'number')
+        summary.sizeBytes = block.sizeBytes;
+      if (typeof block.width === 'number') summary.width = block.width;
+      if (typeof block.height === 'number') summary.height = block.height;
+      if (typeof block.storageSessionId === 'string' && block.storageSessionId)
+        summary.storageSessionId = block.storageSessionId;
+      if (typeof block.path === 'string' && block.path)
+        summary.path = block.path;
+      if (typeof block.lineNumber === 'number')
+        summary.lineNumber = block.lineNumber;
+      return summary;
+    },
+  );
+  const steering = config?._lodySteerMode === 'interrupt';
+  const isEditing = item.isEditing === true;
+  const runConfig = summarizeQueuedRunConfig(config);
+  return {
+    cid,
+    id,
+    task,
+    displayText: presented.text || task,
+    editText: split.text,
+    ...(split.quotes.length
+      ? {
+          quotes: split.quotes.map((quote) => ({
+            id: quote.id,
+            text: quote.text,
+            ...(quote.comment ? { comment: quote.comment } : {}),
+          })),
+        }
+      : {}),
+    attachments,
+    ...(typeof item.userId === 'string' && item.userId
+      ? { userId: item.userId }
+      : {}),
+    ...(typeof item.userName === 'string' && item.userName
+      ? { userName: item.userName }
+      : {}),
+    ...(typeof item.timestamp === 'string' && item.timestamp
+      ? { timestamp: item.timestamp }
+      : {}),
+    ...(item.paused === true ? { paused: true } : {}),
+    ...(isEditing ? { isEditing: true } : {}),
+    ...(typeof item.editingStartedAt === 'number' &&
+    Number.isFinite(item.editingStartedAt)
+      ? { editingStartedAt: item.editingStartedAt }
+      : {}),
+    ...(steering ? { steering: true } : {}),
+    canSteer: !steering && !isEditing,
+    ...(runConfig ? { runConfig } : {}),
   };
 }
 

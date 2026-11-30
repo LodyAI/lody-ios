@@ -259,11 +259,14 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
     let group = UIStackView()
     group.axis = .vertical
     group.spacing = 8
+    // `apple.logo` is the iOS 18 symbol name; earlier systems use `applelogo`.
+    let appleConfiguration = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+    let appleMark = UIImage(systemName: "apple.logo", withConfiguration: appleConfiguration)
+      ?? UIImage(systemName: "applelogo", withConfiguration: appleConfiguration)
     let marks: [(NativeLastLoginMethod, NativeLoginMethod, String, String, UIImage?)] = [
       (.github, .github, String(localized: "auth.login.github", bundle: .lody), "auth.native.github", UIImage(named: "lody-login-github")),
       (.google, .google, String(localized: "auth.login.google", bundle: .lody), "auth.native.google", UIImage(named: "lody-login-google")),
-      (.apple, .apple, String(localized: "auth.login.apple", bundle: .lody), "auth-apple",
-       UIImage(systemName: "apple.logo", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium))),
+      (.apple, .apple, String(localized: "auth.login.apple", bundle: .lody), "auth-apple", appleMark),
       (.discord, .discord, String(localized: "auth.login.discord", bundle: .lody), "auth.native.discord", UIImage(named: "lody-login-discord")),
     ]
     for (kind, method, label, identifier, image) in marks {
@@ -465,7 +468,7 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
       .underlineStyle: NSUnderlineStyle.single.rawValue,
       .underlineColor: LoginPalette.secondaryLabel,
     ]
-    let chinese = Bundle.lody.preferredLocalizations.first?.hasPrefix("zh") == true
+    let prefix = Self.legalPathPrefix(for: Bundle.lody.preferredLocalizations.first)
     let terms = String(localized: "auth.login.terms", bundle: .lody)
     let privacy = String(localized: "auth.login.privacy", bundle: .lody)
     let text = String.localizedStringWithFormat(String(localized: "auth.login.legal", bundle: .lody), terms, privacy)
@@ -474,7 +477,7 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
     let attributed = NSMutableAttributedString(string: text, attributes: [
       .font: LoginType.legal, .foregroundColor: LoginPalette.tertiaryLabel, .paragraphStyle: paragraph,
     ])
-    for (word, path) in [(terms, chinese ? "/zh/terms" : "/terms"), (privacy, chinese ? "/zh/privacy" : "/privacy")] {
+    for (word, path) in [(terms, "\(prefix)/terms"), (privacy, "\(prefix)/privacy")] {
       let range = (text as NSString).range(of: word)
       if range.location != NSNotFound, let url = URL(string: "https://lody.ai" + path) {
         attributed.addAttribute(.link, value: url, range: range)
@@ -482,6 +485,23 @@ class OnboardingController: UIViewController, UITextFieldDelegate {
     }
     legal.attributedText = attributed
     legal.accessibilityIdentifier = "auth-legal"
+  }
+
+  static func legalPathPrefix(for localization: String?) -> String {
+    guard let tag = localization?.replacingOccurrences(of: "_", with: "-").lowercased(), !tag.isEmpty else {
+      return ""
+    }
+    if tag.hasPrefix("zh") {
+      let traditional = tag.contains("-hant") || tag.contains("-tw") || tag.contains("-hk") || tag.contains("-mo")
+      return traditional ? "/zh-hant" : "/zh"
+    }
+    let primary = tag.split(separator: "-").first.map(String.init) ?? ""
+    switch primary {
+    case "ja", "ko", "es", "fr", "ru":
+      return "/\(primary)"
+    default:
+      return ""
+    }
   }
 
   private func configure(_ field: UITextField, placeholder: String, identifier: String, content: UITextContentType) {

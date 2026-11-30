@@ -11,14 +11,19 @@ import {
   startAcceptedInputs,
   stopSessions,
   resumeAcceptedInputs,
+  resumeSessions,
 } from '../session';
-import type { RuntimeContext } from './context.ts';
+import { scopedWorkspaceGrant, type RuntimeContext } from './context.ts';
+import {
+  setWorkspaceSocketGrant,
+  streamsWebSocketEnabled,
+} from '../live-read.ts';
+import type { HistoryTokenIntent } from '../../contract/sharing.ts';
 import { sessionActionMeta } from '../fork-session';
 
 import {
-  machineSupportsSessionHistoryProtocol,
   machineSupportsSessionHistoryIncremental,
-  machineSupportsSessionHistoryWatch,
+  machineSupportsSessionHistorySubscription,
   machineSupportsSessionHistoryPatches,
   machineSupportsSessionHistoryInspection,
   machineSupportsSessionInputAcceptance,
@@ -68,15 +73,20 @@ export function registerLifecycle(ctx: RuntimeContext) {
             protocolCapabilities?: Record<string, unknown>;
           }
         | undefined;
-      if (!machineSupportsSessionHistoryProtocol(capabilityCarrier))
-        throw new Error('roost_history_unsupported');
       return {
         backend: 'roost' as const,
+        cloud: {
+          metadata: () =>
+            isCurrent() ? getDocMeta(`session-${id}`)?.meta : undefined,
+          observe: (wake: () => void) => ctx.observeMeta(wake),
+        },
         accountId: user,
         machineId: meta.machineId as string,
         incremental:
           machineSupportsSessionHistoryIncremental(capabilityCarrier),
-        watch: machineSupportsSessionHistoryWatch(capabilityCarrier),
+        live: machineSupportsSessionHistorySubscription(capabilityCarrier),
+        getHistoryProof: (intent: HistoryTokenIntent) =>
+          ctx.broker('historyToken', { intent }),
         acceptsInput: machineSupportsSessionInputAcceptance(capabilityCarrier),
         dispatchesInput: machineSupportsSessionInputDispatch(capabilityCarrier),
         isArchived: meta.isArchived === true,
@@ -120,7 +130,7 @@ export function registerLifecycle(ctx: RuntimeContext) {
   let scopeStartVersion = 0;
   channel.handle(
     'start',
-    async ({ workspaceId, userId, active, knownRepos }) => {
+    async ({ workspaceId, userId, active, knownRepos, workspaceReadOnly }) => {
       const version = ++scopeStartVersion;
       if (workspaceId !== state.workspace || userId !== state.userId) {
         forgetSettings();
@@ -128,10 +138,22 @@ export function registerLifecycle(ctx: RuntimeContext) {
         await ctx.disposeProviderOperations?.();
       }
       if (version !== scopeStartVersion) return {};
-      if (workspaceId !== state.workspace || userId !== state.userId)
+      const scopeChanged =
+        workspaceId !== state.workspace || userId !== state.userId;
+      if (scopeChanged) {
         stopSessions();
+        ctx.closeTodayPages?.();
+        state.workspaceReplica = undefined;
+        state.pinSections = { sections: [], loaded: false };
+      }
       state.workspace = workspaceId;
       state.userId = userId;
+      if (scopeChanged && streamsWebSocketEnabled)
+        setWorkspaceSocketGrant(
+          workspaceId,
+          scopedWorkspaceGrant(ctx, workspaceId, userId),
+        );
+      state.workspaceReadOnly = workspaceReadOnly === true;
       startAcceptedInputs({
         accountId: userId,
         workspaceId,
@@ -154,15 +176,27 @@ export function registerLifecycle(ctx: RuntimeContext) {
       state.knownProjects = Object.entries(knownRepos ?? {}).map(
         ([id, repoFullName]) => ({ id, repoFullName }),
       );
+      ctx.setForeground?.(active);
       ctx.watch('meta');
+      if (scopeChanged) ctx.refreshWorkspace();
+      refreshClock();
       if (active) ctx.startPresence();
       return {};
     },
   );
+  // Foreground: recalibrate and recompute time-derived Status view tiers.
+  const refreshClock = () =>
+    void ctx.syncClock?.().then((accepted) => {
+      if (accepted) ctx.publish();
+    });
   channel.handle('setActive', ({ active }) => {
     if (!state.workspace) return {};
+    ctx.setForeground?.(active);
     if (active) {
+      refreshClock();
+      ctx.publish();
       ctx.startPresence();
+      resumeSessions();
       traceSessionResume();
       resumeAcceptedInputs();
     } else ctx.stopPresence();
@@ -172,7 +206,7 @@ export function registerLifecycle(ctx: RuntimeContext) {
     traceStalledReads();
     return {};
   });
-  channel.handle('openSession', async ({ sessionId }) => {
+  channel.handle('openSession', async ({ sessionId, historyStart }) => {
     const result = openSession(
       sessionId,
       state.workspace,
@@ -181,6 +215,7 @@ export function registerLifecycle(ctx: RuntimeContext) {
       markDispatch,
       true,
       resolveTarget(sessionId),
+      historyStart,
     );
     ctx.publishSubscriptions();
     await result;
@@ -200,41 +235,45 @@ export function registerLifecycle(ctx: RuntimeContext) {
     ctx.publishSubscriptions();
     return {};
   });
-  channel.handle('restoreSessions', ({ ids, current, reserved }) => {
-    const { workspace } = state;
-    for (const id of ids) {
-      if (id === current || reserved.includes(id)) continue;
-      void openSession(
-        id,
-        workspace,
-        getGrant,
-        emitSession,
-        markDispatch,
-        false,
-        resolveTarget(id),
-      );
-    }
-    for (const id of reserved)
-      void ensureSession(
-        id,
-        workspace,
-        getGrant,
-        emitSession,
-        markDispatch,
-        resolveTarget(id),
-      ).catch(() => {});
-    if (current)
-      void openSession(
-        current,
-        workspace,
-        getGrant,
-        emitSession,
-        markDispatch,
-        true,
-        resolveTarget(current),
-      );
-    else closeSession();
-    ctx.publishSubscriptions();
-    return {};
-  });
+  channel.handle(
+    'restoreSessions',
+    ({ ids, current, reserved, historyStart }) => {
+      const { workspace } = state;
+      for (const id of ids) {
+        if (id === current || reserved.includes(id)) continue;
+        void openSession(
+          id,
+          workspace,
+          getGrant,
+          emitSession,
+          markDispatch,
+          false,
+          resolveTarget(id),
+        );
+      }
+      for (const id of reserved)
+        void ensureSession(
+          id,
+          workspace,
+          getGrant,
+          emitSession,
+          markDispatch,
+          resolveTarget(id),
+        ).catch(() => {});
+      if (current)
+        void openSession(
+          current,
+          workspace,
+          getGrant,
+          emitSession,
+          markDispatch,
+          true,
+          resolveTarget(current),
+          historyStart,
+        );
+      else closeSession();
+      ctx.publishSubscriptions();
+      return {};
+    },
+  );
 }

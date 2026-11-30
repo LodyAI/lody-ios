@@ -52,7 +52,7 @@ class LodyFormController: UIViewController {
     })
     item.accessibilityLabel = label
     if prominent {
-      item.style = .prominent
+      item.style = .lodyProminent
       item.tintColor = .lodyAccent
     }
     return item
@@ -124,6 +124,15 @@ final class LodyFormGroup: UIStackView {
       button.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
     }
     return view
+  }
+
+  /// Hides an arranged row together with the hairline drawn after it.
+  static func setRow(_ view: UIView, hidden: Bool) {
+    if view.isHidden != hidden { view.isHidden = hidden }
+    guard let group = view.superview as? UIStackView, let index = group.arrangedSubviews.firstIndex(of: view),
+          index + 1 < group.arrangedSubviews.count else { return }
+    let line = group.arrangedSubviews[index + 1]
+    if line.isHidden != hidden { line.isHidden = hidden }
   }
 
   static func hairline() -> UIView {

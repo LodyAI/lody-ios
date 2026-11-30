@@ -81,9 +81,10 @@ enum SessionRows {
     row.actions = trailingActions(session)
     // Archived chats only offer unarchive on the swipe; pinning waits until they return.
     row.leadingActions = session.archived ? [] : [pin(session.pinned)]
-    row.menuActions = session.archived
+    let menu: [LodyListAction] = session.archived
       ? [archive(true), share(), delete()]
-      : [rename(), pin(session.pinned), archive(false), share(), delete()]
+      : [rename(), pin(session.pinned), addToToday(), archive(false), share(), delete()]
+    row.menuActions = menu
     row.preview = "session"
     row.branch = session.branchName ?? ""
     row.prStatus = session.pullRequests.last?.status ?? ""
@@ -165,7 +166,10 @@ enum SessionRows {
         item.parentId = group.session.id
         item.lastChild = index == group.children.count - 1
         // A child almost always shares its opener's project: show it only when it differs.
-        if item.place == parent.place { item.place = "" }
+        if item.place == parent.place && item.placeIsChat == parent.placeIsChat {
+          item.place = ""
+          item.placeIsChat = false
+        }
         return item
       }
     }
@@ -259,6 +263,7 @@ enum SessionRows {
   }
 
   private static func rename() -> LodyListAction { action("rename", "session.action.rename", "pencil") }
+  private static func addToToday() -> LodyListAction { action("addToToday", "today.action.addToToday", "calendar.badge.plus") }
   private static func share() -> LodyListAction { action("share", "session.action.share", "square.and.arrow.up") }
 
   private static func delete() -> LodyListAction {

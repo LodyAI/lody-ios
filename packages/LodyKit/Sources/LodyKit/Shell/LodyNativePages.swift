@@ -111,6 +111,7 @@ enum LodyNativePages {
     },
     "item-detail-preview": { params in ItemDetailPreviewController(scenario: params["scenario"] as! String) },
     "message-share": { params in MessageShareController(contentJSON: params["contentJSON"] as? String ?? "") },
+    "chat-share-image": { _ in ChatShareImagePreviewFixture.makeController() },
     "notification-settings": { _ in NotificationSettingsController() },
     "notification-preview": { _ in NotificationPreviewController() },
     "onboarding": { _ in OnboardingController() },
@@ -121,6 +122,8 @@ enum LodyNativePages {
     "file-diff-preview": { _ in FileDiffPreviewController() },
     "workspace-changes-preview": { _ in WorkspaceChangesPreviewController() },
     "file-content-preview": { _ in FileContentPreviewController() },
+    "today-preview": { params in TodayPreviewController.make(scenario: params["scenario"] as? String ?? "live") },
+    "today-e2ee-preview": { _ in TodayPreviewController.make(scenario: "e2ee") },
   ]
 
   private static func picker(_ params: [String: Any]) -> UIViewController {

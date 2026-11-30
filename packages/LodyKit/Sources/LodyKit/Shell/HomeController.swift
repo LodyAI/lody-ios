@@ -51,7 +51,20 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   }
   private var wide: Bool { layout.sideBySide }
   private var interactivelyResizing: Bool {
-    viewIfLoaded?.window?.windowScene?.effectiveGeometry.isInteractivelyResizing == true
+    guard #available(iOS 26.0, *) else { return false }
+    return viewIfLoaded?.window?.windowScene?.effectiveGeometry.isInteractivelyResizing == true
+  }
+  /// The inspector column is iOS 26 only; earlier systems open panels as pages or sheets, as on iPhone.
+  private var splitColumns: [(UIViewController, UISplitViewController.Column)] {
+    guard #available(iOS 26.0, *) else { return [(primary, .primary), (secondary, .secondary)] }
+    return [(primary, .primary), (secondary, .secondary), (inspector, .inspector)]
+  }
+  private func setInspectorColumn(_ controller: UIViewController?) {
+    if #available(iOS 26.0, *) { split.setViewController(controller, for: .inspector) }
+  }
+  private func showInspector(_ visible: Bool) {
+    guard #available(iOS 26.0, *) else { return }
+    if visible { split.show(.inspector) } else { split.hide(.inspector) }
   }
 
   func geometryChanged(in scene: UIWindowScene) {
@@ -80,17 +93,17 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     split.showsSecondaryOnlyButton = true
     split.displayModeButtonVisibility = .never
     split.preferredPrimaryColumnWidth = 320
-    split.preferredInspectorColumnWidthFraction = 0.45
-    split.maximumInspectorColumnWidth = .greatestFiniteMagnitude
+    if #available(iOS 26.0, *) {
+      split.preferredInspectorColumnWidthFraction = 0.45
+      split.maximumInspectorColumnWidth = .greatestFiniteMagnitude
+    }
     primary.setViewControllers([tabPage(.chats)], animated: false)
     secondary.setViewControllers([placeholder()], animated: false)
     primary.view.accessibilityIdentifier = "ipad-panel"
     secondary.view.accessibilityIdentifier = "ipad-detail"
     inspector.view.accessibilityIdentifier = "ipad-inspector"
-    for (controller, column) in zip([primary, secondary, inspector], [UISplitViewController.Column.primary, .secondary, .inspector]) {
-      LodyShell.shared.configureNavigation(controller)
-      split.setViewController(controller, for: column)
-    }
+    for controller in [primary, secondary, inspector] { LodyShell.shared.configureNavigation(controller) }
+    for (controller, column) in splitColumns { split.setViewController(controller, for: column) }
     configureTabs()
     adopt(split)
     addChild(parking); parking.view.isHidden = true; view.addSubview(parking.view); parking.didMove(toParent: self)
@@ -118,7 +131,13 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     // A size transition can finish while the resize handle is still held. Keep
     // container ownership stable until the scene reports the end of the gesture.
     guard !interactivelyResizing, !updatingTabContainer, !updatingLayout else { return }
-    primary.traitOverrides.horizontalSizeClass = traitCollection.horizontalSizeClass
+    if #available(iOS 17.0, *) {
+      primary.traitOverrides.horizontalSizeClass = traitCollection.horizontalSizeClass
+    } else {
+      split.setOverrideTraitCollection(
+        UITraitCollection(horizontalSizeClass: traitCollection.horizontalSizeClass),
+        forChild: primary)
+    }
     (folded ? foldHost?.controller : split)?.view.frame = view.bounds
     view.accessibilityIdentifier = traitCollection.horizontalSizeClass == .regular ? "ipad-home" : "home"
     // Tabs exist only on compact width; a wide layout keeps Chats in the list column and shows
@@ -128,18 +147,20 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     layoutColumns()
   }
   private func scopeChanged() {
-    tabsHost.canCreate = source.state.workspace?.resolvedMode == .plaintext
-    let next = source.state.key
-    guard next != scope else {
-      if let session, !source.state.loading, source.state.catalog.session(session.sessionId) == nil { clearSession() }
+    let next = source.state
+    guard next.key != scope else {
+      if let session, !next.loading, !session.retainsSession(in: next) { clearSession() }
       return
     }
-    scope = next
+    scope = next.key
     reset()
   }
   func reset() {
     for navigation in Set(tabNavigations.values).union([primary]) { navigation.popToRootViewController(animated: false) }
-    if compactTabsInstalled { compactNavigation.popToRootViewController(animated: false) }
+    if compactTabsInstalled {
+      compactNavigation.popToRootViewController(animated: false)
+      compactNavigation.view.layoutIfNeeded()
+    }
     let keepsSchedules = schedulesInDetail
     clearSession()
     if keepsSchedules { showSchedulesInDetail() }
@@ -177,6 +198,26 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     layoutColumns()
     if !folded, !panelOpen { split.show(.secondary) }
   }
+  /// Opens a local draft Tab (Web draftTabs): no remote write until the first message is sent.
+  func openDraftTab(_ draft: SessionItem, choice: ModelChoice? = nil) {
+    if listInPopover {
+      dismissBookList { [weak self] in self?.openDraftTab(draft, choice: choice) }
+      return
+    }
+    if compactTabsInstalled, session != nil {
+      reset()
+    } else {
+      leaveSchedulesDetail()
+      closePanel()
+    }
+    let next = SessionController(sessionId: draft.id, choice: choice, source: source, draftTab: draft)
+    session = next
+    secondary.setViewControllers([page(next, title: "")], animated: false)
+    updateBookSidebar()
+    markListSelection()
+    layoutColumns()
+    if !folded, !panelOpen { split.show(.secondary) }
+  }
   /// Only a list shown beside its conversation (iPad and unfolded iPhone Duo split) marks the open row.
   /// Compact Home pushes the conversation over the list, so returning must not leave a highlighted row.
   private func markListSelection() {
@@ -193,6 +234,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     return false
   }
   func showPanel(_ content: UIViewController, title: String, from: UIViewController, push: Bool, detents: [Double], onClose: (() -> Void)? = nil) -> Bool {
+    guard #available(iOS 26.0, *) else { return false }
     guard contains(from) || from.navigationController === inspector, session != nil else { return false }
     if layout == .compact, !push, !panelOpen { return false }
     let next = page(content, title: title)
@@ -226,14 +268,14 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     inspector.setViewControllers([], animated: false)
   }
   func splitViewController(_ svc: UISplitViewController, topColumnForCollapsingToProposedTopColumn proposed: UISplitViewController.Column) -> UISplitViewController.Column {
-    if panelOpen { return .inspector }
+    if #available(iOS 26.0, *), panelOpen { return .inspector }
     return session == nil ? .primary : .secondary
   }
   func splitViewController(_ svc: UISplitViewController, willChangeTo displayMode: UISplitViewController.DisplayMode) {
     updateBookSidebar(sidebarShown: displayMode != .secondaryOnly)
   }
   func splitViewController(_ svc: UISplitViewController, didHide column: UISplitViewController.Column) {
-    guard column == .inspector, layout == .compact, svc.isCollapsed, panelOpen,
+    guard #available(iOS 26.0, *), column == .inspector, layout == .compact, svc.isCollapsed, panelOpen,
           !inspectorInSheet, !adaptingInspector, !updatingLayout, !updatingTabContainer, !svc.isShowing(.inspector) else { return }
     panelOpen = false
     clearInspector()
@@ -246,7 +288,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     inspectorSheet = nil
     panelOpen = false
     clearInspector()
-    split.setViewController(inspector, for: .inspector)
+    setInspectorColumn(inspector)
     invalidateLayout()
   }
   func popoverPresentationControllerDidDismissPopover(_ popoverPresentationController: UIPopoverPresentationController) {
@@ -256,11 +298,11 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     let controller = UIViewController()
     controller.view.backgroundColor = .lodyBackground
     controller.view.accessibilityIdentifier = "ipad-detail-placeholder"
-    var configuration = UIContentUnavailableConfiguration.empty()
+    var configuration = LodyEmptyConfiguration()
     configuration.image = UIImage(systemName: "bubble.left.and.bubble.right")
     configuration.text = String(localized: "ipad.detail.title", bundle: .lody)
     configuration.secondaryText = String(localized: "ipad.detail.message", bundle: .lody)
-    controller.contentUnavailableConfiguration = configuration
+    controller.lodyContentUnavailable = configuration
     return controller
   }
   private func configureTabs() {
@@ -458,21 +500,21 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     }
     split.preferredSplitBehavior = wide ? .tile : .overlay
     if panelOpen, mode == .tall {
-      split.hide(.inspector)
+      showInspector(false)
       split.hide(.primary)
       if !inspectorInSheet {
-        split.setViewController(nil, for: .inspector)
+        setInspectorColumn(nil)
         if let modal = LodyShell.shared.presentNavigation(inspector, detents: detailDetents) {
           inspectorSheet = modal
           modal.presentationController?.delegate = self
-        } else { split.setViewController(inspector, for: .inspector) }
+        } else { setInspectorColumn(inspector) }
       }
     } else if panelOpen {
-      split.show(.inspector)
+      showInspector(true)
       if wide { split.hide(.primary) }
     }
     else {
-      split.hide(.inspector)
+      showInspector(false)
       if wide { split.show(.primary) }
       else if !split.isCollapsed { split.hide(.primary) }
     }
@@ -581,7 +623,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
       self.inspectorSheet = nil
       self.adaptingInspector = false
       if !self.panelOpen { self.clearInspector() }
-      self.split.setViewController(self.inspector, for: .inspector)
+      self.setInspectorColumn(self.inspector)
       self.invalidateLayout()
     }
     if modal.presentingViewController == nil { reattach() }
@@ -632,11 +674,11 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     guard value != folded, let foldHost else { return }
     release(folded ? foldHost.controller : split)
     if value {
-      for column in [UISplitViewController.Column.primary, .secondary, .inspector] { split.setViewController(nil, for: column) }
+      for (_, column) in splitColumns { split.setViewController(nil, for: column) }
     } else {
       foldHost.show(leading: nil, trailing: nil); foldPanes = []
       for column in [primary, secondary, inspector] where column.parent === parking { release(column) }
-      for (controller, column) in zip([primary, secondary, inspector], [UISplitViewController.Column.primary, .secondary, .inspector]) where controller !== inspector || !inspectorInSheet {
+      for (controller, column) in splitColumns where controller !== inspector || !inspectorInSheet {
         split.setViewController(controller, for: column)
       }
     }

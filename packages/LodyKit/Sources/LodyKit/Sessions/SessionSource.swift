@@ -20,26 +20,37 @@ enum SessionWrite: Sendable {
   case tabClosed(Bool)
   case pin(Bool)
   case read(Double)
+  case unread
   case rename(String)
   /// The owner `SessionMeta.userId` (web Change owner); sharing stays a separate action.
   case owner(String)
+  /// The user's unlink record for one linked PR URL (web `unlinkSessionPullRequestFromUi`).
+  case unlinkPullRequest(String)
   case delete([String])
 }
 
 typealias SessionWriteService = @MainActor (_ workspaceId: String, _ sessionId: String, _ write: SessionWrite) async throws -> Void
+/// Returns the rows written; 0 means the runtime's planner refused the command or it changed nothing.
+typealias StatusViewService = @MainActor (_ workspaceId: String, _ command: StatusViewCommand, _ scope: HomeScope) async throws -> Int
 
 @MainActor
 final class SessionSource {
   let changes: [Notification.Name]
   let write: SessionWriteService
+  /// Status view and pin section writes, planned by the shared runtime against its replica.
+  let statusCommand: StatusViewService
   private let read: @MainActor () -> SessionListState
   private let rawSession: @MainActor (String) -> String?
 
   init(
     changes: [Notification.Name], read: @escaping @MainActor () -> SessionListState,
-    raw: @escaping @MainActor (String) -> String? = { _ in nil }, write: @escaping SessionWriteService
+    raw: @escaping @MainActor (String) -> String? = { _ in nil }, write: @escaping SessionWriteService,
+    statusCommand: @escaping StatusViewService = { _, _, _ in
+      throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+    }
   ) {
     self.changes = changes
+    self.statusCommand = statusCommand
     self.read = read
     rawSession = raw
     self.write = write
@@ -54,12 +65,17 @@ final class SessionSource {
     read: { SessionCatalogPreview.state ?? SessionPublished.state() },
     raw: { id in SessionCatalogPreview.state == nil ? SessionPublished.raw(id) : SessionCatalogPreview.raw(id) },
     write: { workspaceId, sessionId, write in
+      if StatusViewPreview.matches(workspaceId), case .archive(let archived) = write {
+        StatusViewPreview.archive(sessionId, archived: archived)
+        return
+      }
       if NativeHomeFixture.active, case .delete(let ids) = write {
         try await NativeHomeFixture.request("deleteSessions", ["sessionId": sessionId, "sessionIds": ids])
         return
       }
       try await SessionActions.cloud(workspaceId, sessionId, write)
-    }
+    },
+    statusCommand: { workspaceId, command, scope in try await StatusViewRuntime.command(workspaceId, command, scope: scope) }
   )
 
   // A persisted local watermark clears unread emphasis.
@@ -100,6 +116,27 @@ final class SessionSource {
           } else {
             LodyToastOverlay.shared.show(message: String(localized: "catalog.toast.localSaveFailed", bundle: .lody), kind: .error)
           }
+        }
+      }
+    }
+  }
+
+  static func clearViewed(userId: String, workspaceId: String, sessionId: String) {
+    guard !userId.isEmpty, !workspaceId.isEmpty,
+      let data = try? JSONSerialization.data(withJSONObject: [userId, workspaceId], options: .withoutEscapingSlashes)
+    else { return }
+    let key = "session-views:\(String(decoding: data, as: UTF8.self))"
+    let generation = LocalStore.shared.generation
+    LocalStore.queue.async {
+      let raw = (try? LocalStore.shared.read(key)) ?? nil
+      var views = raw.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
+      guard views.removeValue(forKey: sessionId) != nil else { return }
+      if let json = try? JSONSerialization.data(withJSONObject: views) {
+        _ = try? LocalStore.shared.write(key, String(decoding: json, as: UTF8.self), generation: generation)
+      }
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          NotificationCenter.default.post(name: .lodySessionViewsDidChange, object: nil)
         }
       }
     }
@@ -160,7 +197,7 @@ enum SessionPublished {
       cache = (key, base)
     }
     state.catalog = base
-    state.catalog.sessions += (published.pendingSessions ?? []).compactMap(\.value)
+    state.catalog.sessions += (published.pendingSessions ?? []).compactMap(\.value).map(SessionItem.markedPending)
     return state
   }
 
@@ -180,7 +217,8 @@ enum SessionCatalogPreview {
   static var state: SessionListState? {
     guard var state = base else { return nil }
     let pending = pendingSessions()
-    state.catalog.sessions += try! JSONDecoder().decode([SessionItem].self, from: JSONEncoder().encode(pending))
+    state.catalog.sessions += try! JSONDecoder().decode([SessionItem].self, from: JSONEncoder().encode(pending)).map(SessionItem.markedPending)
+    if StatusViewPreview.matches(state.workspaceId) { StatusViewPreview.project(into: &state.catalog) }
     return state
   }
   private static func pendingSessions() -> [OutboxValue] {

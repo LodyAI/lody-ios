@@ -1,4 +1,5 @@
 import { z } from 'zod/v4';
+import { ScheduleRule as ScheduleRuleRef } from './schedules.ts';
 
 const workspaceId = z.string().min(1);
 const sessionId = z.string().min(1);
@@ -48,6 +49,8 @@ export const CreateSessionParams = z
     preferRoost: z.boolean().optional(),
     title: z.string(),
     branch: z.string().optional(),
+    /** Local projects: start in a new git worktree (web `project.useWorktree`). */
+    useWorktree: z.boolean().optional(),
     /** Provenance only (web): the Role this session starts as, frozen at its revision. */
     agentRoleId: z.string().min(1).optional(),
     agentRoleRevision: z.number().int().positive().optional(),
@@ -56,6 +59,8 @@ export const CreateSessionParams = z
      * group fresh and writes its `projectRun` snapshot. `projectId` is then omitted.
      */
     projectGroupId: z.string().uuid().optional(),
+    /** Root conversation of a shared-directory Tab; the runtime copies its directory context from meta. */
+    parentSessionId: z.string().min(1).optional(),
     billingEntitlement: BillingEntitlement.nullable(),
   })
   .meta({ id: 'CreateSessionParams' });
@@ -69,6 +74,7 @@ export const CreatedSession = z
     archived: z.boolean(),
     pinned: z.boolean(),
     projectId: z.string(),
+    parentSessionId: z.string().optional(),
     createdAt: z.string(),
     cliType: z.string().optional(),
     agentType: z.string().optional(),
@@ -102,6 +108,10 @@ export const SetTabClosedParams = z
   .object({ workspaceId, sessionId, closed: z.boolean() })
   .meta({ id: 'SetTabClosedParams' });
 
+export const UnlinkPullRequestParams = z
+  .object({ workspaceId, sessionId, url: z.string() })
+  .meta({ id: 'UnlinkPullRequestParams' });
+
 export const PinSessionParams = z
   .object({ workspaceId, sessionId, pinned: z.boolean() })
   .meta({ id: 'PinSessionParams' });
@@ -109,6 +119,10 @@ export const PinSessionParams = z
 export const MarkSessionReadParams = z
   .object({ workspaceId, sessionId, lastReadAt: z.number() })
   .meta({ id: 'MarkSessionReadParams' });
+
+export const MarkSessionUnreadParams = z
+  .object({ workspaceId, sessionId })
+  .meta({ id: 'MarkSessionUnreadParams' });
 
 export const RenameSessionParams = z
   .object({ workspaceId, sessionId, title: z.string() })
@@ -153,6 +167,52 @@ export const ConversationMarkdownResult = z
   ])
   .meta({ id: 'ConversationMarkdownResult' });
 
+export const ConversationShareReference = z
+  .object({
+    start: z.number().int().nonnegative(),
+    end: z.number().int().positive(),
+    kind: z.string(),
+    label: z.string(),
+    target: z.string().optional(),
+    mark: z.string().optional(),
+    quote: z.string().optional(),
+  })
+  .meta({ id: 'ConversationShareReference' });
+
+export const ConversationShareMessage = z
+  .object({
+    id: z.string().min(1),
+    role: z.enum(['user', 'assistant']),
+    text: z.string(),
+    references: z.array(ConversationShareReference).optional(),
+    estimatedTokens: z.number().nonnegative(),
+    modelName: z.string().optional(),
+    userTurnId: z.string().optional(),
+  })
+  .meta({ id: 'ConversationShareMessage' });
+
+export const ConversationShareMessagesParams = z
+  .object({
+    workspaceId,
+    sessionId,
+  })
+  .meta({ id: 'ConversationShareMessagesParams' });
+
+export const ConversationShareMessagesResult = z
+  .discriminatedUnion('state', [
+    z.object({ state: z.literal('empty') }),
+    z.object({
+      state: z.literal('ready'),
+      title: z.string().optional(),
+      createdAt: z.string().optional(),
+      cliType: z.string().optional(),
+      agentType: z.string().optional(),
+      agentName: z.string().optional(),
+      messages: z.array(ConversationShareMessage),
+    }),
+  ])
+  .meta({ id: 'ConversationShareMessagesResult' });
+
 export const CheckTurnQuotaParams = z
   .object({ sessionId, billingEntitlement: BillingEntitlement.nullable() })
   .meta({ id: 'CheckTurnQuotaParams' });
@@ -169,9 +229,27 @@ export const ForgetPendingInputParams = z
   .meta({ id: 'ForgetPendingInputParams' });
 
 export const RetryPendingInputResult = z
-  .object({ state: z.enum(['pending', 'accepted', 'settled']) })
+  .object({
+    state: z.enum([
+      'pending',
+      'accepted',
+      'queued',
+      'settled',
+      'not_saved',
+      'terminal',
+    ]),
+  })
   .meta({ id: 'RetryPendingInputResult' });
 export type RetryPendingInputResult = z.infer<typeof RetryPendingInputResult>;
+
+/** A composer quote card: a read-only snapshot and the comment on it (web message quotes). */
+export const MessageQuoteInput = z
+  .object({
+    id: z.string(),
+    text: z.string(),
+    comment: z.string().optional(),
+  })
+  .meta({ id: 'MessageQuoteInput' });
 
 export const SendTurnParams = z
   .object({
@@ -184,6 +262,8 @@ export const SendTurnParams = z
     userId: z.string().optional(),
     text: z.string(),
     attachmentBlocks: blocks.optional(),
+    /** Quote cards; the runtime appends them after the rewritten text. */
+    quotes: z.array(MessageQuoteInput).optional(),
     cliType: z.string().optional(),
     agentType: z.string().optional(),
     resume: z.string().optional(),
@@ -200,6 +280,11 @@ export const SendTurnParams = z
      * explicit None that ends the conversation's Role; omitted inherits it.
      */
     agentRoleId: ClearableString.optional(),
+    /**
+     * Explicit per-turn MCP server selection; `[]` disables all MCP servers.
+     * Omitted uses the session's persisted selection or project/workspace defaults.
+     */
+    mcpServerIds: z.array(z.string().min(1).max(256)).max(256).optional(),
     billingEntitlement: BillingEntitlement.nullable(),
   })
   .meta({ id: 'SendTurnParams' });
@@ -223,7 +308,11 @@ export const SendTurnResult = z
       awaitingGuide: z.boolean().optional(),
     }),
     z.object({ state: z.literal('queued'), id: z.string() }),
-    z.object({ state: z.literal('accepted'), id: z.string() }),
+    z.object({
+      state: z.literal('accepted'),
+      id: z.string(),
+      rpcAccepted: z.boolean().optional(),
+    }),
   ])
   .meta({ id: 'SendTurnResult' });
 
@@ -245,6 +334,7 @@ export const EditSessionParams = z
       text: z.string().optional(),
       retainedIds: z.array(z.string()).optional(),
       attachmentBlocks: blocks.optional(),
+      quotes: z.array(MessageQuoteInput).optional(),
     }),
   ])
   .meta({ id: 'EditSessionParams' });
@@ -286,6 +376,8 @@ export const EditSessionResult = z
       state: z.literal('ready'),
       id: z.string(),
       text: z.string(),
+      /** The message's quotes, restored as cards; `text` is the main text before them. */
+      quotes: z.array(MessageQuoteInput).optional(),
       attachments: z.array(EditAttachment),
     }),
     z.object({ state: z.literal('accepted'), id: z.string() }),
@@ -316,6 +408,64 @@ export const ControlTurnResult = z
   ])
   .meta({ id: 'ControlTurnResult' });
 
+export const ManageMessageQueueParams = z
+  .discriminatedUnion('action', [
+    z.object({
+      action: z.literal('remove'),
+      sessionId,
+      itemId: z.string().min(1),
+    }),
+    z.object({
+      action: z.literal('reorder'),
+      sessionId,
+      orderedIds: z.array(z.string().min(1)).min(1),
+    }),
+    z.object({
+      action: z.literal('lock'),
+      sessionId,
+      itemId: z.string().min(1),
+    }),
+    z.object({
+      action: z.literal('unlock'),
+      sessionId,
+      itemId: z.string().min(1),
+    }),
+    z.object({
+      action: z.literal('save'),
+      sessionId,
+      itemId: z.string().min(1),
+      userId: z.string().min(1),
+      userName: z.string().optional(),
+      text: z.string(),
+      quotes: z.array(MessageQuoteInput).optional(),
+      retainedIds: z.array(z.string()).optional(),
+      attachmentBlocks: blocks.optional(),
+      configChanged: z.boolean().optional(),
+      modelId: ClearableString.optional(),
+      modeId: z.string().optional(),
+      reasoningEffort: ClearableString.optional(),
+      reasoningEffortConfigId: z.string().optional(),
+      configOptionValues: z.record(z.string(), z.unknown()).optional(),
+      agentRoleId: ClearableString.optional(),
+    }),
+    z.object({
+      action: z.literal('send'),
+      sessionId,
+      machineId: z.string().min(1),
+      itemId: z.string().min(1),
+      userId: z.string().min(1),
+      userName: z.string().optional(),
+    }),
+  ])
+  .meta({ id: 'ManageMessageQueueParams' });
+
+export const ManageMessageQueueResult = z
+  .object({
+    state: z.enum(['ok', 'gone', 'rejected', 'unknown']),
+    reason: z.string().optional(),
+  })
+  .meta({ id: 'ManageMessageQueueResult' });
+
 export const RespondPermissionParams = z
   .object({
     sessionId,
@@ -333,7 +483,8 @@ export const RespondPermissionResult = z
 
 /**
  * Accept or dismiss an Agent's proposal notice (`agent_role_proposal` saves the
- * Role, `schedule_proposal` creates the schedule) and record the outcome in history.
+ * Role, `schedule_proposal` creates the schedule, `schedule_edit_proposal` applies
+ * the change) and record the outcome in history.
  */
 export const DecideProposalParams = z
   .object({
@@ -347,10 +498,53 @@ export const DecideProposalParams = z
 
 export const DecideProposalResult = z
   .object({
-    outcome: z.enum(['saved', 'created', 'dismissed']),
+    outcome: z.enum(['saved', 'created', 'applied', 'dismissed']),
     scheduleId: z.string().optional(),
   })
   .meta({ id: 'DecideProposalResult' });
+
+/** Read what an undecided `schedule_edit_proposal` would change in the live schedule. */
+export const InspectProposalParams = z
+  .object({
+    workspaceId,
+    sessionId,
+    entryId: z.string().min(1),
+    itemId: z.string().min(1),
+  })
+  .meta({ id: 'InspectProposalParams' });
+
+export const PromptDiffLine = z
+  .object({
+    kind: z.enum(['same', 'add', 'del', 'gap']),
+    text: z.string(),
+  })
+  .meta({ id: 'PromptDiffLine' });
+
+/**
+ * Web `ScheduleEditProposalNotice` reasons, in its order: `unavailable` (deleted or
+ * a scheduled message), `stale` (edited since the proposal), then the save rule
+ * (`not_owner`, `machine_unsupported`, `target_unavailable`). Only `ready` applies.
+ */
+export const InspectProposalResult = z
+  .object({
+    state: z.enum([
+      'ready',
+      'unavailable',
+      'stale',
+      'not_owner',
+      'machine_unsupported',
+      'target_unavailable',
+    ]),
+    /** The owner may dismiss even when Apply is refused. */
+    isOwner: z.boolean(),
+    currentTitle: z.string().optional(),
+    currentRule: ScheduleRuleRef.optional(),
+    /** The execution machine's zone a proposed wall-clock rule is read in. */
+    timeZone: z.string(),
+    /** Web `diffPromptLines` of a proposed prompt; absent when it cannot be compared. */
+    promptDiff: z.array(PromptDiffLine).optional(),
+  })
+  .meta({ id: 'InspectProposalResult' });
 
 export type BillingEntitlement = z.infer<typeof BillingEntitlement>;
 export type CreateSessionResult = z.input<typeof CreateSessionResult>;
@@ -358,6 +552,7 @@ export type CheckTurnQuotaResult = z.input<typeof CheckTurnQuotaResult>;
 export type SendTurnResult = z.input<typeof SendTurnResult>;
 export type EditSessionResult = z.input<typeof EditSessionResult>;
 export type ControlTurnResult = z.input<typeof ControlTurnResult>;
+export type ManageMessageQueueResult = z.input<typeof ManageMessageQueueResult>;
 
 export const ForkSessionParams = z
   .object({

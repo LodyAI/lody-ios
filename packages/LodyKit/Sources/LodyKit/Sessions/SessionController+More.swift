@@ -6,6 +6,7 @@ import UIKit
 struct SessionCopyService {
   var workspacePath: (_ workspaceId: String, _ sessionId: String) async throws -> String?
   var markdown: (_ params: RuntimeContract.ConversationMarkdownParams) async throws -> RuntimeContract.ConversationMarkdownResult
+  var shareMessages: @MainActor (_ params: RuntimeContract.ConversationShareMessagesParams) async throws -> RuntimeContract.ConversationShareMessagesResult = { _ in .empty(.init()) }
 
   static var live: SessionCopyService {
     SessionCopyService(
@@ -16,6 +17,9 @@ struct SessionCopyService {
       },
       markdown: { params in
         try await scoped(params.workspaceId).perform(RuntimeContract.Calls.ConversationMarkdown.self, params)
+      },
+      shareMessages: { params in
+        try await scoped(params.workspaceId).perform(RuntimeContract.Calls.ConversationShareMessages.self, params)
       }
     )
   }
@@ -29,15 +33,17 @@ struct SessionCopyService {
 }
 
 /// The conversation More menu's session actions, as web `SessionHeaderMenu`: Rename,
-/// Change owner (multi-member workspaces) and the Copy submenu (base branch when it
-/// differs from the current one, path, Markdown, URL, deeplink).
+/// Change owner (multi-member workspaces), the Copy submenu (base branch when it differs from the
+/// current one, path, Markdown, URL, deeplink), the Share submenu (Share conversation and, in
+/// open plaintext conversations, Share as image), and the Conversation status submenu (Later /
+/// Settle / Move to Focus) placed above Archive.
 extension SessionController {
   /// Web share origin for app session URLs (`VITE_SITE_URL`, official Lody Cloud).
   static let appShareOrigin = "https://lody.ai"
 
-  func sessionMenuItems(_ session: SessionItem) -> [UIMenuElement] {
+  func sessionMenuItems(_ session: SessionItem, canManage: Bool) -> [UIMenuElement] {
     var items: [UIMenuElement] = []
-    if !session.archived {
+    if canManage, !session.archived {
       items.append(UIAction(title: text("session.action.rename"), image: UIImage(systemName: "pencil")) { [weak self] _ in
         self?.perform("rename")
       })
@@ -45,6 +51,89 @@ extension SessionController {
     }
     items.append(copyMenu(session))
     return items
+  }
+
+  func remotePreviewMenu(_ session: SessionItem) -> UIMenu? {
+    let state = source.state
+    guard !session.archived, !session.isTabClosed,
+          WorkspaceModePins.shared.mode(state.workspaceId) == .plaintext else { return nil }
+    let previewLabel = feed?.state.preview?.label
+    let iosDimmed = SessionRemotePreview.isIosSimulatorDimmed(
+      machineSimulator: deviceAvailability(.ios, state.catalog, session)
+    )
+    let iosSymbol = UIImage(systemName: "iphone")
+    let iosImage = iosDimmed ? iosSymbol?.withTintColor(.tertiaryLabel, renderingMode: .alwaysOriginal) : iosSymbol
+    let children: [UIMenuElement] = [
+      UIAction(
+        title: text("session.remotePreview.browser"),
+        subtitle: previewLabel,
+        image: UIImage(systemName: "safari")
+      ) { [weak self] _ in
+        self?.handleRemotePreviewMenu(.browser)
+      },
+      UIAction(
+        title: text("simulator.menu"),
+        image: iosImage
+      ) { [weak self] _ in
+        self?.handleRemotePreviewMenu(.iosSimulator)
+      },
+      UIAction(
+        title: text("emulator.menu"),
+        image: UIImage(systemName: DevicePlatform.androidSymbol)
+      ) { [weak self] _ in
+        self?.handleRemotePreviewMenu(.androidEmulator)
+      },
+    ]
+    return UIMenu(
+      title: text("session.remotePreview.title"),
+      image: UIImage(systemName: "play.rectangle"),
+      children: children
+    )
+  }
+
+  /// Groups conversation link sharing and Share as image under one Share submenu,
+  /// matching the Copy submenu structure.
+  func shareMenu(_ session: SessionItem) -> UIMenu {
+    let state = source.state
+    let shareConversation = UIAction(
+      title: text("session.share.conversation"),
+      image: UIImage(systemName: "link")
+    ) { [weak self] _ in
+      self?.perform("share")
+    }
+    shareConversation.accessibilityIdentifier = "session.more.shareConversation"
+    var items: [UIMenuElement] = [shareConversation]
+    if !session.archived, !session.isTabClosed,
+       WorkspaceModePins.shared.mode(state.workspaceId) == .plaintext {
+      let shareImage = UIAction(
+        title: text("session.action.shareImage"),
+        image: UIImage(systemName: "photo")
+      ) { [weak self] _ in
+        self?.beginShareAsImage()
+      }
+      shareImage.accessibilityIdentifier = "session.more.shareImage"
+      items.append(shareImage)
+    }
+    return UIMenu(
+      title: text("session.action.share"),
+      image: UIImage(systemName: "square.and.arrow.up"),
+      children: items
+    )
+  }
+
+  /// The row's tier actions (Later / Settle / Move to Focus) grouped under one Conversation status
+  /// submenu, placed directly above Archive in the More menu.
+  /// A Tab never lists; its status is its conversation's, so the menu acts on that root.
+  func statusMenu(_ session: SessionItem) -> UIMenu? {
+    let root = DirectoryTabs.root(session, all: source.state.catalog.sessions)
+    guard !session.archived, let row = statusActions.row(root) else { return nil }
+    let status = statusActions.tierItems(row, from: self)
+    guard !status.isEmpty else { return nil }
+    return UIMenu(
+      title: text("session.status.title"),
+      image: UIImage(systemName: "circle.dashed"),
+      children: status
+    )
   }
 
   /// Every workspace member with the current owner checked; a departed owner checks nobody.
@@ -192,6 +281,101 @@ extension SessionController {
     }
     if trimmed.isEmpty { return text("session.copy.markdownCopied") }
     return String(format: text("session.copy.markdownTrimmed"), ListFormatter.localizedString(byJoining: trimmed))
+  }
+
+  func beginShareAsImage() {
+    guard !isDraftTab, !shareImageLoading else { return }
+    let state = source.state
+    let accountId = state.userId
+    let workspaceId = state.workspaceId
+    let currentSessionId = sessionId
+    let visit = navigationVisit
+    do {
+      try WorkspaceModePins.shared.requirePlaintext(workspaceId)
+    } catch {
+      LodyToastOverlay.shared.show(message: text("chat.shareImage.loadFailed"), kind: .error)
+      return
+    }
+    shareImageLoading = true
+    Task { [weak self] in
+      guard let self else { return }
+      defer { self.shareImageLoading = false }
+      do {
+        let result = try await self.copyService.shareMessages(
+          .init(workspaceId: workspaceId, sessionId: currentSessionId)
+        )
+        guard self.source.state.userId == accountId,
+              self.source.state.workspaceId == workspaceId,
+              self.sessionId == currentSessionId,
+              self.navigationVisit == visit,
+              WorkspaceModePins.shared.mode(workspaceId) == .plaintext else {
+          return
+        }
+        switch result {
+        case .empty:
+          LodyToastOverlay.shared.show(message: self.text("chat.shareImage.empty"), kind: .neutral)
+        case .ready(let ready):
+          let selection = ChatShareSelectionSession(
+            userId: accountId,
+            workspaceId: workspaceId,
+            sessionId: currentSessionId,
+            payload: ready
+          )
+          if !self.chat.beginShareSelection(selection) {
+            LodyToastOverlay.shared.show(message: self.text("chat.shareImage.empty"), kind: .neutral)
+          }
+        }
+      } catch {
+        guard self.source.state.userId == accountId,
+              self.source.state.workspaceId == workspaceId,
+              self.sessionId == currentSessionId,
+              self.navigationVisit == visit else {
+          return
+        }
+        LodyToastOverlay.shared.show(message: self.text("chat.shareImage.loadFailed"), kind: .error)
+      }
+    }
+  }
+
+  func presentShareImagePreview(
+    selection: ChatShareSelectionSession,
+    orderedMessages: [RuntimeContract.ConversationShareMessage]
+  ) {
+    guard !orderedMessages.isEmpty else { return }
+    let state = source.state
+    guard state.userId == selection.userId,
+          state.workspaceId == selection.workspaceId,
+          sessionId == selection.sessionId,
+          WorkspaceModePins.shared.mode(selection.workspaceId) == .plaintext else {
+      chat.endShareSelection()
+      return
+    }
+    let styleSource = view.window?.traitCollection ?? traitCollection
+    let initialTheme: ChatShareTheme = styleSource.userInterfaceStyle == .dark ? .dark : .light
+    let sheet = ChatShareImageController(
+      payload: selection.payload,
+      selectedMessages: orderedMessages,
+      repository: chat.mentionRepository,
+      initialTheme: initialTheme,
+      isScopeValid: { [weak self] in
+        guard let self else { return false }
+        let current = self.source.state
+        return current.userId == selection.userId
+          && current.workspaceId == selection.workspaceId
+          && self.sessionId == selection.sessionId
+          && WorkspaceModePins.shared.mode(selection.workspaceId) == .plaintext
+      },
+      onCompleteShare: { [weak self] in
+        self?.chat.endShareSelection()
+      }
+    )
+    shareImageSheet = sheet
+    LodyShell.shared.presentNative(
+      sheet,
+      title: text("chat.shareImage.title"),
+      detents: [1],
+      grabber: true
+    )
   }
 
   private static func copy(_ value: String, toast key: String) {

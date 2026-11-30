@@ -64,10 +64,12 @@ struct LodyListRow {
   var trailingSymbol: String = ""
   var trailingSymbolLabel: String = ""
   var valueSymbol: String = ""
-  /// Chat list second line (`ChatListView`): project name, whether it is a GitHub repository,
-  /// branch, and the latest pull request state (open / merged / closed / draft).
+  /// Chat list second line (`ChatListView`): project name (or localized "Chat" for project-less
+  /// conversations), whether it is a GitHub repository or plain chat, branch, and the latest pull
+  /// request state (open / merged / closed / draft).
   var place: String = ""
   var placeIsRepo: Bool = false
+  var placeIsChat: Bool = false
   var repository: String = ""
   var branch: String = ""
   var prStatus: String = ""
@@ -90,6 +92,10 @@ struct LodyListVisualItem {
   var tone: String = ""
   var cost: Double? = nil
   var axisLabel: String = ""
+  /// The quota (bucket or model) a usage window belongs to.
+  var group: String = ""
+  /// A compact window name for inline quota lines ("5h", "7d").
+  var shortLabel: String = ""
 }
 
 struct LodyListVisual {
@@ -130,6 +136,11 @@ struct LodyListSection {
   var rows: [LodyListRow] = []
   var visual: LodyListVisual? = nil
   var gap: LodyListGap = .section
+  /// Chats list: keep the labelled section while it has no rows (an empty pin section or Focus
+  /// stays visible and a drop target).
+  var keepsEmpty: Bool = false
+  /// Chats list: the label's ⋯ menu (pin section management), emitted as `sectionAction`.
+  var headerMenu: [LodyListAction] = []
 }
 
 enum LodyListGap {

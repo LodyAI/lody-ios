@@ -41,7 +41,57 @@ export function registerProjects(ctx: RuntimeContext) {
     }
     return controller.signal;
   }
-  channel.handle('creationOptions', (args) => {
+  async function waitCatchUp(modes: readonly string[]) {
+    const pending = modes.flatMap((mode) => {
+      const waiting =
+        mode === 'meta'
+          ? state.unhealthy.has('meta') || !state.metaReplica
+          : state.unhealthy.has(mode) || !state.machineReplicas.has(mode);
+      const wait = waiting ? state.catchingUp?.get(mode) : undefined;
+      return wait ? [wait] : [];
+    });
+    if (!pending.length) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.all(pending),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 3000);
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+  }
+  channel.handle('creationOptions', async (args) => {
+    if (args.workspaceId === state.workspace) {
+      await waitCatchUp(['meta']);
+      if (
+        args.workspaceId === state.workspace &&
+        state.metaReplica &&
+        !state.unhealthy.has('meta')
+      ) {
+        const localMachineId =
+          args.projectId &&
+          !args.projectId.startsWith('github:') &&
+          !args.projectId.startsWith('group:') &&
+          args.projectId.includes(':local:')
+            ? args.projectId.slice(0, args.projectId.indexOf(':local:'))
+            : undefined;
+        let machineModes: string[];
+        if (localMachineId) {
+          machineModes = [localMachineId];
+        } else if (!args.includeOffline && state.presence.state === 'live') {
+          machineModes = [...state.presence.onlineMachineIds];
+        } else {
+          const modes = new Set<string>([
+            ...state.machineReplicas.keys(),
+            ...(state.catalogs.get('meta')?.machineIds ?? []),
+            ...(state.catchingUp?.keys() ?? []),
+          ]);
+          modes.delete('meta');
+          machineModes = [...modes];
+        }
+        await waitCatchUp(machineModes);
+      }
+    }
     if (
       args.workspaceId !== state.workspace ||
       !state.metaReplica ||

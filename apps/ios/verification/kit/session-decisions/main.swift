@@ -154,3 +154,36 @@ let facts = SessionTranscriptFacts(entries: [
 precondition(facts.editableUserId == "u2" && facts.editEligibility.hasPrefix("u2:handled:a1:true"))
 precondition(facts.answered == ["u1"], "only entries followed by a reply are answered")
 print("PASS: edit eligibility follows the latest delivered user turn and its preceding reply")
+
+let antigravity = Capability(
+  machineId: "m1", agentConfigId: "a1", cliType: "builtin", agentType: "antigravity",
+  models: [CapabilityChoice(id: "gemini", name: "Gemini")],
+  modes: [CapabilityChoice(id: "auto", name: "Auto")],
+  reasoningEfforts: ["gemini": ["low", "high", "xhigh"]],
+  reasoningEffortConfigId: "thought_level",
+  configOptions: [
+    ConfigOption(
+      id: "thought_level", name: "Thinking", category: "thought_level", type: "select",
+      currentValue: .string("high"),
+      options: [CapabilityChoice(id: "low", name: "Low"), CapabilityChoice(id: "high", name: "High"), CapabilityChoice(id: "xhigh", name: "Extra")]
+    ),
+  ]
+)
+let sessionItem = SessionItem(id: "s1", agentConfigId: "a1", machineId: "m1", cliType: "builtin", agentType: "antigravity")
+let snapshotPayload = SessionDecision.turnPayload(
+  id: "turn-1", sessionId: "s1", session: sessionItem, userId: "u1",
+  text: SessionDecision.errorContinuation,
+  choice: ModelChoice(modelId: "gemini", modeId: "auto", configOptionValues: ["thought_level": .string("xhigh")]),
+  capability: antigravity
+)
+precondition(snapshotPayload["modelId"] as? String == "gemini", "decision turn keeps modelId")
+precondition(snapshotPayload["reasoningEffortConfigId"] as? String == "thought_level", "decision turn carries reasoningEffortConfigId")
+precondition(snapshotPayload["reasoningEffort"] as? String == "xhigh", "decision turn resolves custom thought_level instead of sending NSNull")
+let clearedPayload = SessionDecision.turnPayload(
+  id: "turn-2", sessionId: "s1", session: sessionItem, userId: "u1",
+  text: SessionDecision.errorContinuation,
+  choice: ModelChoice(modelId: "gemini", modeId: "auto"),
+  capability: antigravity
+)
+precondition(clearedPayload["reasoningEffort"] is NSNull, "decision turn still sends NSNull when no effort is chosen")
+print("PASS: decision turns resolve custom thought_level effort without clearing it")

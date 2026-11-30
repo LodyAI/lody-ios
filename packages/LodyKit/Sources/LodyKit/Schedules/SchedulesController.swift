@@ -47,6 +47,9 @@ final class SchedulesController: UIViewController, UICollectionViewDelegate {
   private var version = 0
   private var observers: [NSObjectProtocol] = []
   private var clock: Timer?
+  /// A schedule to open in its editor once the first live list names it (a proposal card's Open).
+  var opening: String?
+  private weak var activeNewSchedulePage: LodyPageController?
 
   init(source: SessionSource = .live, service: ScheduleService = .live) {
     self.source = source
@@ -228,6 +231,13 @@ final class SchedulesController: UIViewController, UICollectionViewDelegate {
       self.loading = false
       self.refresh.endRefreshing()
       self.render()
+      if let opening = self.opening {
+        self.opening = nil
+        if let item = self.items[opening] { self.open(item) }
+        else if value != nil {
+          LodyToastOverlay.shared.show(message: String(localized: "native.chat.proposal.edit.unavailable", bundle: .lody), kind: .neutral)
+        }
+      }
     }
   }
 
@@ -300,57 +310,73 @@ final class SchedulesController: UIViewController, UICollectionViewDelegate {
     data.apply(snapshot, animatingDifferences: view.window != nil && !UIAccessibility.isReduceMotionEnabled) { [weak self] in
       self?.updateBackdrop()
     }
-    setNeedsUpdateContentUnavailableConfiguration()
+    refreshEmptyState()
   }
 
+  private func refreshEmptyState() {
+    if #available(iOS 17.0, *) {
+      setNeedsUpdateContentUnavailableConfiguration()
+    } else {
+      lodyContentUnavailable = emptyState()
+    }
+  }
+
+  @available(iOS 17.0, *)
   override func updateContentUnavailableConfiguration(using state: UIContentUnavailableConfigurationState) {
+    contentUnavailableConfiguration = emptyState()?.system()
+  }
+
+  private func emptyState() -> LodyEmptyConfiguration? {
     let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
     let empty = (data?.snapshot().numberOfItems ?? 0) == 0
-    var configuration: UIContentUnavailableConfiguration?
-    if !source.state.workspaceId.isEmpty, empty {
-      if result == nil, loading {
-        configuration = .loading()
-        configuration?.text = ScheduleFormat.text("loading")
-      } else if result == nil, let failure {
-        var error = UIContentUnavailableConfiguration.empty()
-        error.image = UIImage(systemName: "exclamationmark.triangle")
-        error.text = failure
-        var retry = UIButton.Configuration.bordered()
-        retry.title = ScheduleFormat.text("retry")
-        error.button = retry
-        error.buttonProperties.primaryAction = UIAction { [weak self] _ in self?.reload() }
-        configuration = error
-      } else if !ScheduleFinishedVisibility.shown, result?.items.contains(where: { $0.state.group == .ended }) == true,
-                term.isEmpty || result?.items.contains(where: { $0.title.localizedCaseInsensitiveContains(term) }) == true {
-        // Everything left (or matching) has finished and is hidden by the view menu.
-        var none = UIContentUnavailableConfiguration.empty()
-        none.image = LodyIcon.clock.uiImage
-        none.text = ScheduleFormat.text("finishedHidden")
-        var show = UIButton.Configuration.bordered()
-        show.title = ScheduleFormat.text("view.showFinished")
-        none.button = show
-        none.buttonProperties.primaryAction = UIAction { [weak self] _ in self?.setFinishedShown(true) }
-        configuration = none
-      } else if !term.isEmpty {
-        var none = UIContentUnavailableConfiguration.search()
-        none.text = ScheduleFormat.text("noMatches")
-        configuration = none
-      } else if result != nil {
-        var none = UIContentUnavailableConfiguration.empty()
-        none.image = LodyIcon.clock.uiImage
-        none.text = ScheduleFormat.text("empty")
-        none.secondaryText = ScheduleFormat.text("emptyHelp")
-        var create = UIButton.Configuration.filled()
-        create.title = ScheduleFormat.text("new")
-        create.baseBackgroundColor = .lodyInk
-        create.baseForegroundColor = .lodyGround
-        create.cornerStyle = .capsule
-        none.button = create
-        none.buttonProperties.primaryAction = UIAction { [weak self] _ in self?.newSchedule() }
-        configuration = none
-      }
+    guard !source.state.workspaceId.isEmpty, empty else { return nil }
+    if result == nil, loading {
+      var configuration = LodyEmptyConfiguration()
+      configuration.loading = true
+      configuration.text = ScheduleFormat.text("loading")
+      return configuration
     }
-    contentUnavailableConfiguration = configuration
+    if result == nil, let failure {
+      var error = LodyEmptyConfiguration()
+      error.image = UIImage(systemName: "exclamationmark.triangle")
+      error.text = failure
+      error.button = .bordered()
+      error.button.title = ScheduleFormat.text("retry")
+      error.buttonAction = { [weak self] in self?.reload() }
+      return error
+    }
+    if !ScheduleFinishedVisibility.shown, result?.items.contains(where: { $0.state.group == .ended }) == true,
+       term.isEmpty || result?.items.contains(where: { $0.title.localizedCaseInsensitiveContains(term) }) == true {
+      // Everything left (or matching) has finished and is hidden by the view menu.
+      var none = LodyEmptyConfiguration()
+      none.image = LodyIcon.clock.uiImage
+      none.text = ScheduleFormat.text("finishedHidden")
+      none.button = .bordered()
+      none.button.title = ScheduleFormat.text("view.showFinished")
+      none.buttonAction = { [weak self] in self?.setFinishedShown(true) }
+      return none
+    }
+    if !term.isEmpty {
+      var none = LodyEmptyConfiguration()
+      none.image = UIImage(systemName: "magnifyingglass")
+      none.text = ScheduleFormat.text("noMatches")
+      return none
+    }
+    if result != nil {
+      var none = LodyEmptyConfiguration()
+      none.image = LodyIcon.clock.uiImage
+      none.text = ScheduleFormat.text("empty")
+      none.secondaryText = ScheduleFormat.text("emptyHelp")
+      var create = UIButton.Configuration.filled()
+      create.title = ScheduleFormat.text("new")
+      create.baseBackgroundColor = .lodyInk
+      create.baseForegroundColor = .lodyGround
+      create.cornerStyle = .capsule
+      none.button = create
+      none.buttonAction = { [weak self] in self?.newSchedule() }
+      return none
+    }
+    return nil
   }
 
   private func configure(_ cell: UICollectionViewListCell, _ item: ScheduleItem) {
@@ -398,11 +424,24 @@ final class SchedulesController: UIViewController, UICollectionViewDelegate {
   /// list, or in a sheet over it when Schedules fills the regular-width detail column.
   func newSchedule() {
     let state = source.state
-    guard state.workspace != nil, !state.workspaceId.isEmpty else {
+    guard let workspace = state.workspace, !state.userId.isEmpty else {
       LodyToastOverlay.shared.show(message: String(localized: "tabs.toast.signInFirst", bundle: .lody), kind: .neutral)
       return
     }
-    open(nil)
+    switch workspace.resolvedMode {
+    case .plaintext:
+      if let existing = activeNewSchedulePage, !existing.closed,
+         !existing.isBeingDismissed, existing.navigationController?.isBeingDismissed != true,
+         !existing.isMovingFromParent {
+        return
+      }
+      open(nil)
+    case .e2ee:
+      LodyToastOverlay.shared.show(message: String(localized: "workspace.e2ee.unsupported", bundle: .lody), kind: .error)
+    case .unknown:
+      if source === SessionSource.live { Task { await AuthSession.shared.refreshWorkspaceModes() } }
+      LodyToastOverlay.shared.show(message: String(localized: "workspace.mode.unknown", bundle: .lody), kind: .neutral)
+    }
   }
 
   private func open(_ item: ScheduleItem?) {
@@ -420,7 +459,8 @@ final class SchedulesController: UIViewController, UICollectionViewDelegate {
     let title = item?.title ?? ScheduleFormat.text("new")
     guard inDetailColumn else {
       editor.openChat = { [weak self] item in self?.openChat(item) }
-      LodyShell.shared.pushNative(editor, title: title, from: self)
+      let page = LodyShell.shared.pushNative(editor, title: title, from: self)
+      if item == nil { activeNewSchedulePage = page }
       return
     }
     // The chat replaces Schedules in the detail column, so the sheet closes first.
@@ -429,7 +469,8 @@ final class SchedulesController: UIViewController, UICollectionViewDelegate {
       self?.openChat(item)
     }
     let height = min(860, (view.window?.bounds.height ?? 900) - 80)
-    LodyShell.shared.presentNative(editor, title: title, size: CGSize(width: 720, height: height))
+    let page = LodyShell.shared.presentNative(editor, title: title, size: CGSize(width: 720, height: height))
+    if item == nil { activeNewSchedulePage = page }
   }
 
   /// Owner-only commands; resume and run also need a computer whose CLI runs schedules.
@@ -475,8 +516,12 @@ final class SchedulesController: UIViewController, UICollectionViewDelegate {
     return symbols[action] ?? "circle"
   }
 
-  /// Delete always confirms; everything else runs at once.
+  /// Delete always confirms; manual run checks any bound chat first; pause/resume run at once.
   private func request(_ action: ScheduleAction, _ item: ScheduleItem) {
+    if action == .run {
+      requestRun(item)
+      return
+    }
     guard action == .delete else { return perform(action, item) }
     let alert = UIAlertController(
       title: String(format: ScheduleFormat.text("deleteTitle"), item.title),
@@ -487,6 +532,34 @@ final class SchedulesController: UIViewController, UICollectionViewDelegate {
       self?.perform(.delete, item)
     })
     present(alert, animated: true)
+  }
+
+  private func requestRun(_ item: ScheduleItem) {
+    guard ScheduleRunPrecheck.boundSessionId(for: item) != nil else {
+      perform(.run, item)
+      return
+    }
+    let workspaceId = source.state.workspaceId
+    guard !workspaceId.isEmpty, actions(item).contains(.run), cache.pending.insert(item.scheduleId).inserted else { return }
+    let owner = cache
+    let catalog = source.state.catalog
+    Task { [weak self, service] in
+      let decision = await ScheduleRunPrecheck.evaluate(
+        item: item, workspaceId: workspaceId, catalog: catalog, service: service
+      )
+      guard let self, self.cache === owner, owner.valid, self.source.state.workspaceId == workspaceId else { return }
+      self.cache.pending.remove(item.scheduleId)
+      switch decision {
+      case .runImmediately:
+        self.perform(.run, item)
+      case .confirmBusy, .confirmUnknown:
+        guard self.presentedViewController == nil,
+              let alert = ScheduleRunPrecheck.confirmationAlert(item: item, decision: decision, detail: false, onConfirm: { [weak self] in
+                self?.perform(.run, item)
+              }) else { return }
+        self.present(alert, animated: true)
+      }
+    }
   }
 
   private func perform(_ action: ScheduleAction, _ item: ScheduleItem) {

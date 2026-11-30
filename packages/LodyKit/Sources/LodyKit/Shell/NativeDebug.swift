@@ -12,10 +12,14 @@ enum NativeDebug {
     let root: UIViewController
     if _isDebugAssertConfiguration(), let review = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--ui-review-cards=") }) {
       root = SessionPreviewController(scenario: "cards-" + String(review.dropFirst("--ui-review-cards=".count)))
+    } else if LodyUIVerify.status {
+      root = HomeController()
     } else if LodyUIVerify.has("--ui-review-list") {
       root = ChatListPreviewController()
     } else if LodyUIVerify.has("--ui-review-mentions") {
       root = SessionPreviewController(scenario: "mentions")
+    } else if LodyUIVerify.has("--ui-review-queue") {
+      root = SessionPreviewController(scenario: "queue")
     } else if LodyUIVerify.has("--ui-review-usage") || LodyUIVerify.has("--ui-review-usage-popup") {
       root = SessionPreviewController(scenario: LodyUIVerify.has("--ui-review-usage-popup") ? "usage-popup" : "usage")
     } else if let review = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--ui-review-bar=") }) {
@@ -37,8 +41,20 @@ enum NativeDebug {
       LodyShell.shared.pushRootNative(NativeDebugController(), title: "Debug")
       return
     }
+    if scenario == "status-catalog-repeat" || scenario == "status-catalog-readback" {
+      StatusViewPreview.publishCatalog(readBackMove: scenario == "status-catalog-readback")
+      return
+    }
+    if scenario == "status-role-viewer" {
+      WorkspaceMembers.learnFixtureViewer()
+      return
+    }
     if scenario.hasPrefix("schedule-fixture-") {
       ScheduleFixture.shared.control(String(scenario.dropFirst("schedule-fixture-".count)))
+      return
+    }
+    if scenario.hasPrefix("home-fixture-state-") {
+      NativeHomeFixture.setVerificationState(String(scenario.dropFirst("home-fixture-state-".count)))
       return
     }
     if scenario.hasPrefix("toast-") {
@@ -101,6 +117,10 @@ enum NativeDebug {
       fields["headerPreview"] = scenario == "send-header-preview"
       fields["queuedMessageBehavior"] = scenario.hasSuffix("guide") ? "guide" : "queue"
     }
+    if scenario == "send-run-config-late" {
+      id = "send-preview"
+      fields["lateOptions"] = true
+    }
     let aliases = ["pull-request-preview": "pull-request-native-preview", "permission-native-waiting": "permission-native-preview",
       "diagnostics-settings-preview": "settings",
       "preferences-preview": "preferences", "queued-message-behavior-preview": "preferences",
@@ -110,13 +130,23 @@ enum NativeDebug {
     if scenario == "item-detail-preview" { fields["scenario"] = "paging" }
     if scenario == "project-preview-empty" || scenario == "project-preview-offline" { fields["projectId"] = "preview-empty" }
     if scenario == "project-preview-offline" { fields["offline"] = true }
-    if ["create-parity", "create-recovery", "create-scope", "model-memory", "project-picker-preview"].contains(scenario) {
+    if scenario == "preferences-preview" || scenario == "queued-message-behavior-preview" {
+      var sharing = true
+      content = PreferencesController { enabled in
+        if let enabled { sharing = enabled }
+        return sharing
+      }
+    } else if ["create-parity", "create-recovery", "create-run-config-offline", "create-scope", "model-memory", "project-picker-preview"].contains(scenario) {
       content = CreateSessionPreviewController(scenario: scenario == "project-picker-preview" ? "create-parity" : scenario)
     } else {
       guard let page = LodyNativePages.make(id, params: SessionController.json(fields)) else {
         preconditionFailure("Missing native verification scene: \(scenario)")
       }
       content = page
+    }
+    if scenario == "today-preview" || scenario == "today-e2ee-preview" {
+      LodyShell.shared.pushRootNative(content, title: String(localized: "today.title", bundle: .lody))
+      return
     }
     if scenario.hasPrefix("session-preview-bar-") || scenario.hasPrefix("session-preview-usage") || scenario.hasPrefix("session-preview-cards-") {
       LodyShell.shared.pushRootNative(content, title: "")
@@ -161,6 +191,8 @@ final class NativeDebugController: UIViewController {
       ("queued-message-behavior-preview", String(localized: "debug.native.queued.message.behavior.verification", bundle: .lody), "arrow.uturn.forward"),
       ("model-memory", "Model memory verification", "brain"),
       ("create-parity", "Create parity verification", "square.on.square"),
+      ("today-preview", "Today outline notes", "note.text"),
+      ("today-e2ee-preview", "Today encrypted lock", "lock.shield"),
     ]),
     ("chat", String(localized: "debug.native.chat.and.input", bundle: .lody), [
       ("item-detail-preview", "Item details", "doc.text.magnifyingglass"),
@@ -276,11 +308,18 @@ enum NativeHomeFixture {
   private static var selected = "ui-home"
   private static var rejectedDelete = false
   private static var syncPreview = false
+  private static var connectedPreview = true
+  private static var extraWorkspaces: [[String: Any]] = []
 
   static func prepare() throws {
     let url = Bundle.main.url(forResource: "DebugHome", withExtension: "json")!
     let fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
     catalog = fixture["catalog"] as! [String: Any]
+    if LodyUIVerify.status {
+      StatusViewPreview.reset()
+      HomeGrouping.store(.status)
+      HomeScope.store(.mine)
+    }
     if LodyUIVerify.has("--ui-verify-session-tabs"), var sessions = catalog["sessions"] as? [[String: Any]],
        var tab = sessions.first(where: { $0["id"] as? String == "ui-design" }) {
       HomeScope.store(.team)
@@ -323,6 +362,8 @@ enum NativeHomeFixture {
     }
     selected = "ui-home"; rejectedDelete = false
     syncPreview = LodyUIVerify.has("--ui-verify-home-syncing")
+    connectedPreview = true
+    extraWorkspaces = []
     if LodyUIVerify.has("--ui-verify-home-sync-cycle") {
       Task {
         try? await Task.sleep(for: .seconds(3))
@@ -332,9 +373,10 @@ enum NativeHomeFixture {
       }
     }
     UserDefaults.standard.removeObject(forKey: "inboxProjectSort")
-    // Every offline Home run starts expanded, even after a failed interaction check.
+    // Reset offline Home to its default folds, even after a failed interaction check.
     UserDefaults.standard.removeObject(forKey: "homeFoldedOpeners")
     UserDefaults.standard.removeObject(forKey: "homeCollapsedGroups")
+    UserDefaults.standard.removeObject(forKey: "homeExpandedGroups")
     if LodyUIVerify.has("--ui-verify-tab-unread"), var sessions = catalog["sessions"] as? [[String: Any]],
        var unread = sessions.first(where: { $0["id"] as? String == "ui-design" }) {
       unread["id"] = "ui-unread-tab"
@@ -418,12 +460,44 @@ enum NativeHomeFixture {
     return result
   }
 
+  static func setVerificationState(_ mode: String) {
+    guard LodyUIVerify.enabled, active else { return }
+    switch mode {
+    case "syncing":
+      extraWorkspaces = []
+      selected = "ui-home"
+      syncPreview = true
+      connectedPreview = false
+      presence = ["state": "live", "onlineMachineIds": []]
+    case "unknown":
+      extraWorkspaces = [["id": "ui-unknown-mode", "name": "Unconfirmed Workspace"]]
+      selected = "ui-unknown-mode"
+      syncPreview = true
+      connectedPreview = false
+      presence = ["state": "unknown", "onlineMachineIds": []]
+    case "e2ee":
+      extraWorkspaces = [["id": "ui-e2ee-mode", "name": "Encrypted Workspace", "contentMode": "e2ee"]]
+      selected = "ui-e2ee-mode"
+      syncPreview = false
+      connectedPreview = false
+      presence = ["state": "unknown", "onlineMachineIds": []]
+    default:
+      extraWorkspaces = []
+      selected = "ui-home"
+      syncPreview = false
+      connectedPreview = true
+      presence = ["state": "live", "onlineMachineIds": ["ui", "mini"]]
+    }
+    publish()
+  }
+
   private static func publish() {
     let catalogs = ["ui-home": catalog, "ui-states": statesCatalog]
     let empty: [String: Any] = ["projects": [], "sessions": [], "machineIds": []]
-    let payload: [String: Any] = ["account": ["user": ["id": "ui-home", "name": "UI Preview", "email": "preview@example.test"], "workspaces": workspaces],
+    let payload: [String: Any] = ["account": ["user": ["id": "ui-home", "name": "UI Preview", "email": "preview@example.test"], "workspaces": workspaces + extraWorkspaces],
       "workspaceId": selected, "catalog": catalogs[selected] ?? empty,
       "loading": syncPreview,
+      "connected": connectedPreview,
       "presence": ["workspaceId": selected, "presence": presence]]
     let json = String(decoding: try! JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
     SettingsPreview.set(json)

@@ -48,14 +48,18 @@ The application UI and native state run in Swift and UIKit. LodyKit owns navigat
 ## Agent settings
 
 Settings → Agent follows the Web mobile provider page: select a machine in a native
-sheet, then manage that machine’s providers and setup requests. Forms support
-provider names and instructions, custom commands and arguments, preset credentials
-and endpoints, write-only environment patches, Codex authentication profiles,
-runtime paths, and capability-driven title options. Save and test persists changes
-before probing a persisted agent; newly queued setups continue through setup status
-and authentication. Managed-runtime status/install and Pi extension discovery are
-also available while creating a supported provider. Saved providers expose a separate usage refresh;
-quota and pace displays remain sourced from the catalog usage projection.
+sheet, then manage that machine’s providers and setup requests. A provider with
+subscription quotas shows a compact line under its name (the two tightest windows, then
+`+N`); tapping it opens a usage sheet with every window, the shared/offline note and
+Refresh usage. The editor is a header card (quota line, operation status), then Basics
+(type, name), Command (custom only), Account (sign-in, preset key, endpoint and mode,
+Codex authentication), Conversation defaults (system prompt, capability-driven title
+options), Environment variables and Delete. Values are rows that open sheets or menus;
+sheets edit the draft and Save persists it. More holds Refresh capabilities, Save and
+test, and Delete. Save and test persists changes before probing a persisted agent;
+newly queued setups continue through setup status and authentication. Runtime paths,
+managed-runtime status/install, descriptions and Pi extension discovery are not
+edited on mobile and are omitted from saves, so their stored values stay unchanged.
 
 ACP sign-in supports method selection, browser authorization, user codes, consent,
 and typed input requests through the public machine RPC. Pending setups awaiting
@@ -70,7 +74,7 @@ show their specific unavailable capability.
 
 `agents-settings`, `agents-presets`, `agents-pi`, and `agents-auth-methods` are
 independent offline UI verification cases for provider CRUD and failure recovery,
-preset/secret preservation, Pi runtime patches, and method-selection flow identity
+preset/secret preservation, untouched Pi runtime settings, and method-selection flow identity
 plus consent-before-browser behavior. They use production controllers with synthetic
 service boundaries and perform no external sign-in.
 
@@ -114,6 +118,10 @@ or Memory pages; dark canvases use fixed soft backgrounds. Process status labels
 as their duration, without a leading loading icon. The final visible command group
 shimmers while its turn runs, even after its tools complete or record a duration,
 and when hidden thinking calls follow it.
+
+If a reference cannot be resolved, tap **Retry** below the message. The app
+resolves the original references again and keeps the attachments and quote cards.
+
 User bubbles collapse to six measured lines. Agent footer icons align with the
 message edge: Copy, Info and Fork, 32 pt apart, followed by time 12 pt after
 the last glyph. The whole opened-chats count row toggles
@@ -131,8 +139,20 @@ Agent Role and schedule proposals (`lody_agent_role_create` / `_update`,
 `proposal` projection: the proposed fields (Before/After for an update, the rule in
 `ScheduleFormat` words), then Dismiss and Save / Create through `decideProposal`.
 Only the requesting member decides a Role proposal; a decided proposal is a receipt,
-and a created schedule opens Schedules. Failures stay on the card for an explicit
-retry. See the [decision](../../../.agents/notes/implemented/feature/2026-11-11-mobile-proposal-cards.md). Files the Agent shares (`lody_upload_files`) use `ChatFileCardCell` and open
+and Open on a created or updated schedule opens that schedule's editor (over the
+Schedules list, once the live list names it). A schedule edit proposal
+(`schedule_edit_proposal`) reads its live schedule through `inspectProposal` and shows
+current and proposed values with the prompt's line diff; Apply is enabled only while
+the schedule is the revision the Agent read and the viewer owns it, and Open sits
+beside it. An edit card reads its schedule again whenever the conversation returns to
+the screen (native has no schedule subscription). Failures stay on the card for an explicit
+retry. Web's other system rows render too: agent warnings use `ChatErrorCell` in
+neutral ink with Details, an `acp_auth_required` failure offers Sign in (the same
+machine flow as Settings › Agents, for the session's computer and Agent config, when
+web's `supportsAuthenticationWhenRequired` gate passes and the computer is online), a
+fork origin opens its source conversation, resumed
+history is a quiet line, and a worktree script opens its commands and output; unknown
+notices are hidden. See the [decision](../../../.agents/notes/implemented/feature/2026-11-11-mobile-proposal-cards.md). Files the Agent shares (`lody_upload_files`) use `ChatFileCardCell` and open
 like attachments.
 The related-conversations icon above the composer opens a live native tree, with
 each conversation and its contained Tabs sharing one horizontally scrolling row.
@@ -148,12 +168,16 @@ precise openers never fall back to provenance-only root IDs. Archived and side-p
 sessions are excluded; closed Tabs appear only when current. The tree does not
 change archive ownership or read additional transcripts.
 
-The workspace switcher is `Chrome/WorkspaceSwitcherPanel`, a popover anchored to
-the capsule that never adapts into a sheet. A `UIMenu` wraps long titles onto
+The workspace switcher is `Chrome/WorkspaceSwitcherPanel`, an arrowless floating
+Liquid Glass menu panel anchored to the capsule that never adapts into a sheet
+(so all four corners keep the same radius without UIKit's popover arrow clamping).
+A `UIMenu` wraps long titles onto
 several lines and offers no fade, so the panel draws its own menu-style rows:
-leading checkmark, circular avatar, and the name on one line that fades out at the
-trailing edge (`LodyFadingLabel`, mirrored for right-to-left) instead of wrapping or
-showing an ellipsis. Rows keep full names and the selected trait for VoiceOver; up
+circular avatar leading directly inside a concentric selection pill (using
+`fillSelected` and a semibold title for the active workspace, without a
+checkmark gutter), and the name on one line that fades out at the trailing edge
+(`LodyFadingLabel`, mirrored for right-to-left) instead of wrapping or showing
+an ellipsis. Rows keep full names and the selected trait for VoiceOver; up
 to eight rows show before the list scrolls, and the width stays between 200 and
 260 pt within the window. Selecting the current workspace is a no-op; catalog
 changes refresh the open panel. The account email heads the panel, projected
@@ -350,6 +374,7 @@ packages/lexical-swift/              # Native editor
 ### Prerequisites
 
 - **macOS**: Sequoia or later — GitHub iOS verification and TestFlight use the macOS 27 preview image
+- **Deployment target**: iOS 16.4; Live Activities need iOS 17, Home tabs and `UIContentUnavailable` empty states use their system APIs on iOS 17/18 and fall back below, and iOS 26 Liquid Glass, soft scroll edges, the iPad inspector column and dictation degrade on earlier systems (see [general rules](docs/rules/general.md))
 - **Xcode**: 26.5 or later with Command Line Tools — local offline Simulator baselines default to iOS 26.5; GitHub iOS jobs use the Xcode 27 preview image and iOS 27.0
 - **Node.js**: Node 22 LTS, version 22.13 or later
 - **pnpm**: `11.10.0` (`corepack enable`)

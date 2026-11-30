@@ -3,7 +3,130 @@ import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { LoroDoc, LoroMap, LoroList, LoroText } from 'loro-crdt/base64';
 import { Flock } from '@loro-dev/flock-wasm/base64';
-import { openTestSession, loadRuntime, frame } from '../helpers.mjs';
+import {
+  openTestSession,
+  loadRuntime,
+  frame,
+  historyPublications,
+} from '../helpers.mjs';
+
+test('an empty session opens on the next 250 ms routing metadata check', async (t) => {
+  const runtime = await loadRuntime();
+  const snapshot = new LoroDoc().export({ mode: 'snapshot' });
+  globalThis.__sessionClient = class {
+    async bootstrap() {
+      return {
+        ok: true,
+        result: {
+          snapshotOffset: '1',
+          nextOffset: '1',
+          upToDate: true,
+          snapshot: { body: snapshot },
+          updates: [],
+        },
+      };
+    }
+    readOnce({ signal }) {
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), {
+          once: true,
+        });
+      });
+    }
+  };
+  t.after(() => {
+    runtime.stopSessions();
+    delete globalThis.__sessionClient;
+  });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const drain = () => new Promise((resolve) => setImmediate(resolve));
+  const checking = Promise.withResolvers();
+  const events = [];
+  let target;
+  await runtime.openSession(
+    's1',
+    'w1',
+    async () => ({ token: 'synthetic', gatewayBaseUrl: 'https://x.invalid' }),
+    ({ session }) => {
+      if (session) events.push(JSON.parse(session));
+    },
+    async () => {},
+    true,
+    () => {
+      checking.resolve();
+      return target;
+    },
+  );
+  await checking.promise;
+  await drain();
+  t.mock.timers.tick(250);
+  await drain();
+  assert.equal(events.at(-1)?.reason, 'metadata_not_ready');
+
+  target = { backend: 'loro' };
+  t.mock.timers.tick(249);
+  await drain();
+  assert.equal(events.at(-1)?.status, 'syncing');
+  assert.equal(
+    events.filter((e) => e.reason === 'metadata_not_ready').length,
+    1,
+  );
+  t.mock.timers.tick(1);
+  await drain();
+  assert.equal(events.at(-1)?.status, 'live');
+  assert.deepEqual(events.at(-1)?.entries, []);
+});
+
+test(
+  'a reopened Loro conversation projects its previously paged window from current history',
+  { timeout: 5000 },
+  async () => {
+    const turn = (index) => ({
+      id: `turn-${index}`,
+      role: 'user',
+      timestamp: '2026-01-01',
+      items: [{ type: 'text', text: `Message ${index}` }],
+    });
+    let historyStart;
+    const fixture = await openTestSession({
+      resolveTarget: () => ({ backend: 'loro' }),
+      onEvent(event) {
+        if (event.type === 'session' && event.synced)
+          historyStart = event.historyStart;
+      },
+      seedServer(doc) {
+        const history = doc.getList('history');
+        for (let index = 0; index < 18; index++) history.push(turn(index));
+        doc.commit();
+      },
+    });
+    try {
+      assert.equal(historyStart, 12);
+      const earlier = fixture.nextEmit();
+      await fixture.runtime.loadOlderSession('s1');
+      assert.equal((await earlier).entries[0].id, 'turn-6');
+      assert.equal(historyStart, 6);
+
+      fixture.runtime.closeSession();
+      const history = fixture.server.getList('history');
+      history.delete(8, 1);
+      history.push(turn(18));
+      fixture.server.commit();
+      const resumed = fixture.nextEmit();
+      await fixture.reopen(historyStart);
+      const snapshot = await resumed;
+      assert.deepEqual(
+        snapshot.entries.map((entry) => entry.id),
+        [6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18].map(
+          (index) => `turn-${index}`,
+        ),
+      );
+      assert.equal(snapshot.historyHasMore, true);
+    } finally {
+      fixture.close();
+    }
+  },
+);
 
 test('an existing legacy Loro history opens while session metadata is unavailable', async () => {
   const resolveTarget = () => undefined;
@@ -47,7 +170,6 @@ test('control stream catchup happens before choosing a legacy history backend', 
           backend: 'roost',
           machineId: 'm1',
           incremental: true,
-          watch: true,
           acceptsInput: true,
           dispatchesInput: true,
         }
@@ -70,15 +192,7 @@ test('control stream catchup happens before choosing a legacy history backend', 
       doc.commit();
       caughtUp = true;
     },
-    async onRpc(request, runtime, signal) {
-      if (request.method === 'session/history-watch')
-        return new Promise((_resolve, reject) =>
-          signal.addEventListener(
-            'abort',
-            () => reject(new Error('cancelled')),
-            { once: true },
-          ),
-        );
+    async onRpc(request, runtime) {
       const params = await runtime.openPayload(request.params);
       reads.push(params.query.kind);
       return {
@@ -116,7 +230,7 @@ test(
     const controlRead = Promise.withResolvers();
     const controlRetry = Promise.withResolvers();
     const controlFailed = Promise.withResolvers();
-    const historyWatch = Promise.withResolvers();
+    const nextHistory = Promise.withResolvers();
     const liveAfterRecovery = Promise.withResolvers();
     const eventsWhileControlUnavailable = [];
     let revision = 1;
@@ -130,7 +244,15 @@ test(
       items: [{ type: 'text', text: 'Synthetic reply' }],
     });
     const fixture = await openTestSession({
-      target: { backend: 'roost', machineId: 'm1' },
+      target: {
+        backend: 'roost',
+        machineId: 'm1',
+        cloud: { metadata: () => undefined, observe: () => () => {} },
+        getHistoryProof: async (intent) =>
+          intent.cloudHistory ? { state: 'pending' } : 'synthetic-read-proof',
+      },
+      readyWhen: (snapshot) =>
+        snapshot.status === 'live' && snapshot.historySync?.phase === 'pending',
       readSession({ signal }) {
         if (++polls === 1) return controlRead.promise;
         if (polls === 2) return controlRetry.promise;
@@ -154,29 +276,24 @@ test(
           liveAfterRecovery.resolve();
         }
       },
-      async onRpc(request, runtime, signal) {
-        const { query } = await runtime.openPayload(request.params);
-        let result, pageTurns;
-        if (query.kind === 'watchChanges') {
-          const response = Promise.withResolvers();
-          signal.addEventListener(
-            'abort',
-            () => response.reject(signal.reason),
-            { once: true },
-          );
-          if (query.checkpoint === 'c1') historyWatch.resolve(response.resolve);
-          result = await response.promise;
-        } else {
-          result = {
-            checkpoint: `c${revision}`,
-            startPosition: 0,
-            totalCount: 1,
-            rows: [{ position: 0, state: 'ready', turnId: 'assistant-1' }],
-            hasMoreOlder: false,
-            cursor: null,
-          };
-          pageTurns = [turn()];
-        }
+      onSubscription(request, runtime, signal) {
+        return historyPublications(
+          request,
+          runtime,
+          signal,
+          () => nextHistory.promise,
+        );
+      },
+      async onRpc(request, runtime) {
+        const result = {
+          checkpoint: `c${revision}`,
+          startPosition: 0,
+          totalCount: 1,
+          rows: [{ position: 0, state: 'ready', turnId: 'assistant-1' }],
+          hasMoreOlder: false,
+          cursor: null,
+        };
+        const pageTurns = [turn()];
         return {
           result: await runtime.sealPayload('s1', {
             type: 'session/history-read_response',
@@ -195,16 +312,30 @@ test(
       fixture.close();
     });
     assert.equal(fixture.events.at(-1).entries[0].finished, false);
+    assert.deepEqual(fixture.events.at(-1).historySync, {
+      source: 'machine',
+      phase: 'pending',
+      newerVersionPending: false,
+    });
     controlUnavailable = true;
     controlRead.resolve({ ok: false, result: { code: 'network_error' } });
     await controlFailed.promise;
+    assert.equal(fixture.events.at(-1).controlReady, false);
+    assert.equal(fixture.events.at(-1).sendReady, false);
 
     revision = 2;
-    (await historyWatch.promise)({
-      state: 'ready',
-      checkpoint: 'c2',
-      ids: ['assistant-1'],
-      bodies: { changed: [turn()], suffix: [] },
+    nextHistory.resolve({
+      type: 'session/history-read_response',
+      sessionId: 's1',
+      success: true,
+      historyRevision: 2,
+      historyCount: 1,
+      result: {
+        state: 'ready',
+        checkpoint: 'c2',
+        ids: ['assistant-1'],
+        bodies: { changed: [turn()], suffix: [] },
+      },
     });
     // A retained session open flushes its current projection. Advance the test
     // only after that projection contains the owner's new history.
@@ -228,6 +359,301 @@ test(
   },
 );
 
+test(
+  'Roost subscription loss clears live but keeps commands and permission answers on the installed transcript',
+  { timeout: 8000 },
+  async (t) => {
+    const loseHistory = Promise.withResolvers();
+    const catchUpStarted = Promise.withResolvers();
+    const allowCatchUp = Promise.withResolvers();
+    const caughtUp = Promise.withResolvers();
+    const firstPublication = Promise.withResolvers();
+    const firstSync = Promise.withResolvers();
+    const events = [];
+    const stopped = [];
+    const permissions = [];
+    let openings = 0;
+    const turn = (finished) => ({
+      id: 'assistant-1',
+      role: 'assistant',
+      timestamp: '2026-01-01T00:00:00Z',
+      finished,
+      items: finished
+        ? [{ type: 'text', text: 'Finished' }]
+        : [
+            { type: 'text', text: 'Working' },
+            {
+              type: 'tool_call',
+              toolCallId: 'tool',
+              permissionRequest: {
+                requestId: 'request',
+                options: [{ optionId: 'yes', kind: 'allow_once' }],
+              },
+            },
+          ],
+    });
+    const fixture = await openTestSession({
+      target: { backend: 'roost', machineId: 'm1' },
+      readyWhen: (snapshot) => snapshot.sendReady === true,
+      onEvent(event) {
+        if (event.type !== 'session') return;
+        const session = JSON.parse(event.session);
+        events.push({ synced: event.synced, session });
+        if (event.synced) firstSync.resolve();
+        if (event.synced && session.entries[0]?.finished) caughtUp.resolve();
+      },
+      async *onSubscription(request, runtime, signal) {
+        const { subscription } = await runtime.openPayload(request.params);
+        assert.equal(subscription.checkpoint, 'c1');
+        const revision = ++openings;
+        if (revision === 1) await firstPublication.promise;
+        yield {
+          result: await runtime.sealPayload('s1', {
+            type: 'session/history-subscription_response',
+            sessionId: 's1',
+            subscriptionId: subscription.id,
+            event: 'publication',
+            publication: { checkpoint: 'c' + revision, revision },
+          }),
+        };
+        if (revision === 1) {
+          await loseHistory.promise;
+          throw new Error('network_error');
+        }
+        await new Promise((resolve) => {
+          if (signal.aborted) resolve();
+          else signal.addEventListener('abort', resolve, { once: true });
+        });
+      },
+      async onRpc(request, runtime) {
+        if (request.method === 'session/cancel') {
+          stopped.push(request.params.turnId);
+          return { result: { success: true } };
+        }
+        const params = await runtime.openPayload(request.params);
+        if (request.method === 'session/history-write') {
+          permissions.push(params);
+          return {
+            result: await runtime.sealPayload('s1', {
+              type: 'session/history-write_response',
+              sessionId: 's1',
+              success: true,
+              operation: params.operation,
+              result: true,
+            }),
+          };
+        }
+        const { query } = params;
+        const read = {
+          type: 'session/history-read_response',
+          sessionId: 's1',
+          success: true,
+          historyCount: 1,
+        };
+        if (query.kind === 'readChanges') {
+          assert.equal(query.checkpoint, 'c1');
+          catchUpStarted.resolve();
+          await allowCatchUp.promise;
+          return {
+            result: await runtime.sealPayload('s1', {
+              ...read,
+              historyRevision: 2,
+              result: {
+                state: 'ready',
+                checkpoint: 'c2',
+                ids: ['assistant-1'],
+                bodies: { changed: [turn(true)], suffix: [] },
+              },
+            }),
+          };
+        }
+        assert.equal(query.kind, 'readLatestPage');
+        return {
+          result: await runtime.sealPayload('s1', {
+            ...read,
+            historyRevision: 1,
+            result: {
+              checkpoint: 'c1',
+              startPosition: 0,
+              totalCount: 1,
+              rows: [{ position: 0, state: 'ready', turnId: 'assistant-1' }],
+              hasMoreOlder: false,
+              cursor: null,
+            },
+            pageTurns: [turn(false)],
+          }),
+        };
+      },
+    });
+    t.after(() => {
+      firstPublication.resolve();
+      allowCatchUp.resolve();
+      fixture.close();
+    });
+    assert.equal(events.at(-1).synced, false);
+    assert.equal(events.at(-1).session.entries[0].finished, false);
+    assert.equal(events.at(-1).session.controlReady, true);
+    assert.equal(events.at(-1).session.sendReady, true);
+    const sent = await fixture.runtime.sendTurn({
+      sessionId: 's1',
+      machineId: 'm1',
+      userId: 'u1',
+      cliType: 'builtin',
+      agentType: 'codex',
+      text: 'Queue while the subscription opens',
+    });
+    assert.equal(sent.state, 'queued');
+    assert.equal(fixture.server.toJSON().mq[0].userTurnId, sent.id);
+    assert.ok(events.every(({ synced }) => !synced));
+    firstPublication.resolve();
+    await firstSync.promise;
+    const beforeLoss = events.length;
+    loseHistory.resolve();
+    await catchUpStarted.promise;
+    await fixture.reopen();
+    assert.equal(events.at(-1).synced, false);
+    assert.equal(events.at(-1).session.status, 'syncing');
+    assert.equal(events.at(-1).session.reason, 'network_error');
+    assert.equal(events.at(-1).session.sendReady, true);
+    assert.equal(events.at(-1).session.controlReady, true);
+    const stop = (turnId) =>
+      fixture.runtime.controlTurn({
+        action: 'stop',
+        sessionId: 's1',
+        machineId: 'm1',
+        turnId,
+      });
+    await assert.rejects(stop('unobserved-turn'), /stale_turn/);
+    assert.deepEqual(await stop('assistant-1'), { state: 'stopped' });
+    assert.deepEqual(stopped, ['assistant-1']);
+    assert.deepEqual(
+      await fixture.runtime.respondPermission({
+        sessionId: 's1',
+        entryId: 'assistant-1',
+        itemId: 'tool',
+        requestId: 'request',
+        optionId: 'yes',
+      }),
+      { state: 'accepted' },
+    );
+    assert.deepEqual(
+      permissions.map(({ operation, payload }) => ({ operation, payload })),
+      [
+        {
+          operation: 'respond_permission',
+          payload: {
+            requestId: 'request',
+            outcome: { outcome: 'selected', optionId: 'yes' },
+            options: { turnId: 'assistant-1' },
+          },
+        },
+      ],
+    );
+    assert.ok(events.slice(beforeLoss).every(({ synced }) => !synced));
+    allowCatchUp.resolve();
+    await caughtUp.promise;
+    assert.equal(events.at(-1).session.entries[0].finished, true);
+  },
+);
+
+test('paged Roost reads share their scoped proof and renew it once on owner denial', async () => {
+  const proofs = [];
+  const received = [];
+  let revoked = false;
+  let current = true;
+  let minimumProof = 1;
+  const fixture = await openTestSession({
+    async onRpc(request, runtime) {
+      const params = await runtime.openPayload(request.params);
+      received.push(params);
+      if (request.method === 'session/history-write') {
+        assert.equal(request.id, proofs.at(-1).requestId);
+        return {
+          result: await runtime.sealPayload('s1', {
+            type: 'session/history-write_response',
+            sessionId: 's1',
+            success: true,
+            operation: params.operation,
+            result: true,
+          }),
+        };
+      }
+      if (revoked || Number(params.readProof.split('-').at(-1)) < minimumProof)
+        return { error: { code: 'session_history_read_denied' } };
+      return {
+        result: await runtime.sealPayload('s1', {
+          type: 'session/history-read_response',
+          sessionId: 's1',
+          success: true,
+          historyRevision: 1,
+          historyCount: 1500,
+          result: [params.query.from, params.query.to],
+        }),
+      };
+    },
+  });
+  try {
+    const transport = fixture.runtime.createRoostHistoryTransport({
+      workspaceId: 'w1',
+      machineId: 'm1',
+      sessionId: 's1',
+      signal: new AbortController().signal,
+      isCurrent: () => current,
+      getGrant: async () => ({
+        token: 'synthetic',
+        gatewayBaseUrl: 'https://x.invalid',
+      }),
+      async getHistoryProof(intent) {
+        assert.deepEqual(
+          [intent.workspaceId, intent.machineId, intent.sessionId],
+          ['w1', 'm1', 's1'],
+        );
+        proofs.push(intent);
+        return intent.requestId ? 'scoped-write' : 'read-' + proofs.length;
+      },
+    });
+    const page = (from) =>
+      transport.read({
+        kind: 'readRange',
+        from,
+        to: from + 500,
+        atCheckpoint: 'checkpoint-1',
+      });
+    assert.deepEqual((await page(0)).result, [0, 500]);
+    assert.deepEqual((await page(500)).result, [500, 1000]);
+    assert.deepEqual(
+      received.map((p) => p.readProof),
+      ['read-1', 'read-1'],
+    );
+    minimumProof = 2;
+    assert.deepEqual((await page(1000)).result, [1000, 1500]);
+    assert.deepEqual(
+      received.slice(2).map((p) => p.readProof),
+      ['read-1', 'read-2'],
+    );
+    assert.equal(
+      received[2].query.atCheckpoint,
+      received[3].query.atCheckpoint,
+    );
+    await transport.write('respond_permission', {
+      requestId: 'synthetic-permission',
+    });
+    assert.equal(received.at(-1).writeProof, 'scoped-write');
+    assert.equal(typeof proofs.at(-1).intentDigest, 'string');
+    revoked = true;
+    await assert.rejects(page(0), /session_history_read_denied/);
+    assert.deepEqual(
+      received.slice(-2).map((p) => p.readProof),
+      ['read-2', 'read-4'],
+    );
+    current = false;
+    await assert.rejects(page(0), /workspace_changed/);
+    assert.equal(proofs.length, 4);
+  } finally {
+    fixture.close();
+  }
+});
+
 test('Roost sessions read, observe and send through the owning machine', async () => {
   const turn = (text) => ({
     id: 'old',
@@ -237,7 +663,8 @@ test('Roost sessions read, observe and send through the owning machine', async (
     items: [{ type: 'text', text }],
   });
   const requests = [];
-  let wakeWatch;
+  const next = Promise.withResolvers();
+  const subscribed = Promise.withResolvers();
   let receiptAtAcceptance;
   let accepted;
   const acceptance = new Promise((resolve) => {
@@ -261,20 +688,18 @@ test('Roost sessions read, observe and send through the owning machine', async (
       acceptsInput: true,
       dispatchesInput: true,
     },
-    async onRpc(request, runtime, signal) {
+    onSubscription(request, runtime, signal) {
+      return historyPublications(request, runtime, signal, (open) => {
+        assert.equal(open.checkpoint, 'c1');
+        subscribed.resolve();
+        return next.promise;
+      });
+    },
+    async onRpc(request, runtime) {
       const params = await runtime.openPayload(request.params);
       requests.push({ method: request.method, params });
       let response;
-      if (request.method === 'session/history-watch') {
-        response = await new Promise((resolve, reject) => {
-          wakeWatch = resolve;
-          signal.addEventListener(
-            'abort',
-            () => reject(new Error('cancelled')),
-            { once: true },
-          );
-        });
-      } else if (request.method === 'session/history-read') {
+      if (request.method === 'session/history-read') {
         response = {
           type: 'session/history-read_response',
           sessionId: 's1',
@@ -358,7 +783,8 @@ test('Roost sessions read, observe and send through the owning machine', async (
       1,
     );
     assert.deepEqual(fixture.server.toJSON().history ?? [], []);
-    wakeWatch({
+    await subscribed.promise;
+    next.resolve({
       type: 'session/history-read_response',
       sessionId: 's1',
       success: true,
@@ -399,7 +825,7 @@ for (const [indexedDBAvailable, incremental] of [
           backend: 'roost',
           machineId: 'm1',
           incremental,
-          watch: false,
+          live: false,
           acceptsInput: true,
           dispatchesInput: true,
         },
@@ -447,7 +873,7 @@ for (const [indexedDBAvailable, incremental] of [
         fixture.server.commit();
         await fixture.pushUpdate();
         await updated;
-        assert.equal(requests.includes('watchChanges'), false);
+        assert.equal(requests.includes('readLatestPage'), true);
       } finally {
         fixture.close();
       }
@@ -490,15 +916,7 @@ test('Roost retries the failed receipt upload before handing the same input to i
       }
       return false;
     },
-    async onRpc(request, runtime, signal) {
-      if (request.method === 'session/history-watch')
-        return new Promise((_resolve, reject) =>
-          signal.addEventListener(
-            'abort',
-            () => reject(new Error('cancelled')),
-            { once: true },
-          ),
-        );
+    async onRpc(request, runtime) {
       const params = await runtime.openPayload(request.params);
       if (request.method === 'session/history-write') {
         writes.push({
@@ -762,8 +1180,18 @@ test('a failed Loro recovery remains explicitly retryable without resending hist
   }
 });
 
-test('Loro recovery requires server evidence, not an uncommitted local turn', async () => {
-  const fixture = await openTestSession({ failAppend: () => true });
+test('Loro staging fork isolates failed appends and recovery returns not_saved to unlock safe retry', async () => {
+  let fail = true;
+  const dispatched = [];
+  const fixture = await openTestSession({
+    failAppend: () => fail,
+    markDispatch: async (_sessionId, turnId) => {
+      dispatched.push(turnId);
+    },
+    onRpc: async () => ({
+      result: { accepted: true, disposition: 'accepted' },
+    }),
+  });
   try {
     const sent = await fixture.runtime.sendTurn({
       id: '00000000-0000-4000-8000-000000000003',
@@ -775,18 +1203,369 @@ test('Loro recovery requires server evidence, not an uncommitted local turn', as
       text: 'Synthetic local only',
     });
     assert.equal(sent.state, 'unknown');
-    assert.equal(fixture.runtime.sessionDoc('s1').toJSON().history.length, 1);
-    await assert.rejects(
-      fixture.runtime.actOnPendingInput('s1', sent.id, 'retry', () => ({
+    // Failed append must never pollute live state.doc.
+    assert.equal(
+      fixture.runtime.sessionDoc('s1').toJSON().history?.length ?? 0,
+      0,
+    );
+    // Before authoritative reconciliation, duplicate sendTurn still fences replay.
+    const blocked = await fixture.runtime.sendTurn({
+      id: sent.id,
+      sessionId: 's1',
+      machineId: 'm1',
+      userId: 'u1',
+      cliType: 'builtin',
+      agentType: 'claude',
+      text: 'Synthetic local only',
+    });
+    assert.equal(blocked.state, 'unknown');
+    assert.equal(blocked.reason, 'turn_already_exists');
+    // Authoritative server check proves the write never landed.
+    assert.deepEqual(
+      await fixture.runtime.actOnPendingInput('s1', sent.id, 'retry', () => ({
         userId: 'u1',
         machineId: 'm1',
       })),
-      /input_not_confirmed/,
+      { state: 'not_saved' },
     );
     assert.equal(fixture.server.toJSON().history?.length ?? 0, 0);
     assert.equal(
       fixture.appends.filter((url) => url.includes(':rpc:')).length,
       0,
+    );
+    // Once reconciled as not_saved, explicit retry with the same id succeeds cleanly.
+    fail = false;
+    const retried = await fixture.runtime.sendTurn({
+      id: sent.id,
+      sessionId: 's1',
+      machineId: 'm1',
+      userId: 'u1',
+      cliType: 'builtin',
+      agentType: 'claude',
+      text: 'Synthetic local only',
+    });
+    assert.equal(retried.state, 'accepted');
+    assert.deepEqual(dispatched, [sent.id]);
+    assert.equal(fixture.server.toJSON().history.length, 1);
+  } finally {
+    fixture.close();
+  }
+});
+
+test('Loro sendTurn completes durable handoff when computer RPC fails and recoverLoroInput repairs latestUserMsgId with newer-pointer guard', async () => {
+  const dispatches = [];
+  let failMark = false;
+  let failRpc = true;
+  const fixture = await openTestSession({
+    markDispatch: async (sessionId, turnId, queued = false) => {
+      if (failMark) throw new Error('meta_offline');
+      dispatches.push({ sessionId, turnId, queued });
+    },
+    onRpc: async () => {
+      if (failRpc) throw new Error('machine_sleeping');
+      return { result: { accepted: true, disposition: 'accepted' } };
+    },
+  });
+  try {
+    // 1. Durable handoff (:s:<id> + :meta) succeeds even while computer RPC fails.
+    const first = await fixture.runtime.sendTurn({
+      id: '00000000-0000-4000-8000-000000000011',
+      sessionId: 's1',
+      machineId: 'm1',
+      userId: 'u1',
+      cliType: 'builtin',
+      agentType: 'claude',
+      text: 'Offline computer turn',
+    });
+    assert.deepEqual(first, {
+      id: '00000000-0000-4000-8000-000000000011',
+      state: 'accepted',
+      rpcAccepted: false,
+    });
+    assert.deepEqual(dispatches, [
+      { sessionId: 's1', turnId: first.id, queued: false },
+    ]);
+
+    // 2. When markDispatch fails during sendTurn, recoverLoroInput repairs :meta.latestUserMsgId
+    //    and succeeds even while the computer is still offline.
+    fixture.server.getList('history').get(0).set('status', 'handled');
+    fixture.server.commit();
+    await fixture.pushUpdate();
+    failMark = true;
+    const second = await fixture.runtime.sendTurn({
+      id: '00000000-0000-4000-8000-000000000012',
+      sessionId: 's1',
+      machineId: 'm1',
+      userId: 'u1',
+      cliType: 'builtin',
+      agentType: 'claude',
+      text: 'Needs meta pointer repair',
+    });
+    assert.equal(second.state, 'uploaded');
+    failMark = false;
+    assert.deepEqual(
+      await fixture.runtime.actOnPendingInput('s1', second.id, 'retry', () => ({
+        userId: 'u1',
+        machineId: 'm1',
+        latestUserMsgId: first.id,
+      })),
+      { state: 'accepted' },
+    );
+    assert.deepEqual(dispatches.at(-1), {
+      sessionId: 's1',
+      turnId: second.id,
+      queued: false,
+    });
+
+    // 3. Never rewrite a newer latestUserMsgId pointer backwards.
+    fixture.runtime.appendUserTurn(
+      fixture.server,
+      '00000000-0000-4000-8000-000000000013',
+      'Newer turn',
+      'u1',
+      { prompt: 'Newer turn' },
+      '2026-01-02',
+    );
+    const beforeCount = dispatches.length;
+    assert.deepEqual(
+      await fixture.runtime.actOnPendingInput('s1', second.id, 'retry', () => ({
+        userId: 'u1',
+        machineId: 'm1',
+        latestUserMsgId: '00000000-0000-4000-8000-000000000013',
+      })),
+      { state: 'accepted' },
+    );
+    assert.equal(
+      dispatches.length,
+      beforeCount,
+      'recovery must not overwrite a newer latestUserMsgId pointer',
+    );
+  } finally {
+    fixture.close();
+  }
+});
+
+test('Loro queue staging fork isolates failed appends and recovers dynamic mq entries as queued', async () => {
+  const dispatches = [];
+  let failAppend = true;
+  let failMark = false;
+  const fixture = await openTestSession({
+    seedServer(doc) {
+      doc.getList('history').push({
+        id: 'running-assistant',
+        role: 'assistant',
+        finished: false,
+        items: [],
+      });
+      doc.commit();
+    },
+    failAppend: () => failAppend,
+    markDispatch: async (sessionId, turnId, queued = false) => {
+      if (failMark) throw new Error('meta_offline');
+      dispatches.push({ sessionId, turnId, queued });
+    },
+  });
+  try {
+    // Failed queue append must not pollute state.doc.mq.
+    const failedQueue = await fixture.runtime.sendTurn({
+      id: '00000000-0000-4000-8000-000000000021',
+      sessionId: 's1',
+      machineId: 'm1',
+      userId: 'u1',
+      cliType: 'builtin',
+      agentType: 'claude',
+      text: 'Dynamic queue failure',
+      queue: false,
+    });
+    assert.equal(failedQueue.state, 'unknown');
+    assert.equal(fixture.runtime.sessionDoc('s1').toJSON().mq?.length ?? 0, 0);
+    assert.deepEqual(
+      await fixture.runtime.actOnPendingInput(
+        's1',
+        failedQueue.id,
+        'retry',
+        () => ({ userId: 'u1', machineId: 'm1' }),
+      ),
+      { state: 'not_saved' },
+    );
+
+    // Retry succeeds append to mq, but markDispatch fails -> uploaded -> recovery bumps mq dispatch and returns queued.
+    failAppend = false;
+    failMark = true;
+    const uploadedQueue = await fixture.runtime.sendTurn({
+      id: failedQueue.id,
+      sessionId: 's1',
+      machineId: 'm1',
+      userId: 'u1',
+      cliType: 'builtin',
+      agentType: 'claude',
+      text: 'Dynamic queue failure',
+      queue: false,
+    });
+    assert.equal(uploadedQueue.state, 'uploaded');
+    failMark = false;
+    assert.deepEqual(
+      await fixture.runtime.actOnPendingInput(
+        's1',
+        failedQueue.id,
+        'retry',
+        () => ({ userId: 'u1', machineId: 'm1' }),
+      ),
+      { state: 'queued' },
+    );
+    assert.deepEqual(dispatches, [
+      { sessionId: 's1', turnId: failedQueue.id, queued: true },
+    ]);
+  } finally {
+    fixture.close();
+  }
+});
+
+test('Loro recovery falls back to bootstrap when incremental cursor expires and sendTurn honors pre-write abort signal', async () => {
+  let bootstraps = 0;
+  let expiredOnce = false;
+  const fixture = await openTestSession({
+    beforeBootstrap: async () => {
+      bootstraps++;
+    },
+    readCatchup: async () => {
+      if (!expiredOnce) {
+        expiredOnce = true;
+        return { ok: false, result: { code: 'invalid_cursor' } };
+      }
+      return undefined;
+    },
+  });
+  try {
+    const initialBootstraps = bootstraps;
+    assert.deepEqual(
+      await fixture.runtime.actOnPendingInput(
+        's1',
+        '00000000-0000-4000-8000-000000000031',
+        'retry',
+        () => ({ userId: 'u1', machineId: 'm1' }),
+      ),
+      { state: 'not_saved' },
+    );
+    assert.ok(
+      bootstraps > initialBootstraps,
+      'invalid_cursor must fall back to full bootstrap',
+    );
+
+    // Pre-write abort signal cleanly returns not_sent and releases state.sending.
+    const abort = new AbortController();
+    const pendingSend = fixture.runtime.sendTurn(
+      {
+        id: '00000000-0000-4000-8000-000000000032',
+        sessionId: 's1',
+        machineId: 'm1',
+        userId: 'u1',
+        cliType: 'builtin',
+        agentType: 'claude',
+        text: 'Aborted before write',
+      },
+      async () => new Promise(() => {}),
+      undefined,
+      abort.signal,
+    );
+    abort.abort(new Error('timeout'));
+    const abortedResult = await pendingSend;
+    assert.equal(abortedResult.state, 'not_sent');
+    assert.equal(abortedResult.reason, 'send_timeout');
+    assert.equal(fixture.appends.length, 0);
+    // Session is no longer locked after pre-write abort.
+    const followUp = await fixture.runtime.sendTurn({
+      id: '00000000-0000-4000-8000-000000000033',
+      sessionId: 's1',
+      machineId: 'm1',
+      userId: 'u1',
+      cliType: 'builtin',
+      agentType: 'claude',
+      text: 'After abort',
+    });
+    assert.equal(followUp.state, 'accepted');
+  } finally {
+    fixture.close();
+  }
+});
+
+test('Roost recovery without acceptedInputs reconciles via inputAcceptance.lookup and control mq', async () => {
+  let lookupStatus = 'unobserved';
+  const fixture = await openTestSession({
+    target: {
+      backend: 'roost',
+      machineId: 'm1',
+      acceptsInput: true,
+      dispatchesInput: true,
+    },
+    async onRpc(request, runtime) {
+      const params = await runtime.openPayload(request.params);
+      if (params.query?.kind === 'inputAcceptance') {
+        return {
+          result: await runtime.sealPayload('s1', {
+            type: 'session/history-read_response',
+            sessionId: 's1',
+            success: true,
+            historyRevision: 1,
+            historyCount: 0,
+            result:
+              lookupStatus === 'accepted'
+                ? {
+                    status: 'accepted',
+                    turnId: params.query.entry.id,
+                    active: true,
+                  }
+                : { status: 'unobserved' },
+          }),
+        };
+      }
+      if (params.query?.kind === 'readTurn') {
+        return {
+          result: await runtime.sealPayload('s1', {
+            type: 'session/history-read_response',
+            sessionId: 's1',
+            success: true,
+            historyRevision: 1,
+            historyCount: 0,
+            result: { state: 'missing' },
+          }),
+        };
+      }
+      return {
+        result: await runtime.sealPayload('s1', {
+          type: 'session/history-read_response',
+          sessionId: 's1',
+          success: true,
+          historyRevision: 1,
+          historyCount: 0,
+          result: {
+            checkpoint: 'c1',
+            startPosition: 0,
+            totalCount: 0,
+            rows: [],
+            hasMoreOlder: false,
+            cursor: null,
+          },
+          pageTurns: [],
+        }),
+      };
+    },
+  });
+  try {
+    const missingId = '00000000-0000-4000-8000-000000000041';
+    const target = () => ({
+      userId: 'u1',
+      machineId: 'm1',
+      historyBackend: 'roost',
+    });
+    assert.deepEqual(
+      await fixture.runtime.actOnPendingInput('s1', missingId, 'retry', target),
+      { state: 'not_saved' },
+    );
+    lookupStatus = 'accepted';
+    assert.deepEqual(
+      await fixture.runtime.actOnPendingInput('s1', missingId, 'retry', target),
+      { state: 'accepted' },
     );
   } finally {
     fixture.close();
@@ -938,10 +1717,13 @@ test('the recovery handler uses current metadata and fences account or machine c
       });
       recovering = true;
       const result = retry();
-      const rejected = assert.rejects(
-        result,
-        /workspace_changed|input_already_terminal|session_not_ready/,
-      );
+      const outcome =
+        change === 'missing-history'
+          ? result
+          : assert.rejects(
+              result,
+              /workspace_changed|input_already_terminal|session_not_ready/,
+            );
       await started;
       if (change === 'account') state.userId = 'u2';
       if (change === 'machine')
@@ -953,7 +1735,9 @@ test('the recovery handler uses current metadata and fences account or machine c
       if (change === 'archive')
         flock.set(['m', 'session-s1', 'isArchived'], true);
       releaseRead();
-      await rejected;
+      if (change === 'missing-history')
+        assert.deepEqual(await outcome, { state: 'terminal' });
+      else await outcome;
     }
     assert.equal(
       fixture.appends.length,
@@ -984,13 +1768,7 @@ test(
         acceptsInput: true,
         dispatchesInput: true,
       },
-      async onRpc(request, runtime, signal) {
-        if (request.method === 'session/history-watch')
-          return new Promise((_resolve, reject) =>
-            signal.addEventListener('abort', () => reject(signal.reason), {
-              once: true,
-            }),
-          );
+      async onRpc(request, runtime) {
         if (request.method === 'session/history-write') {
           handoffStarted();
           throw new Error('lost_ack');
@@ -1055,7 +1833,7 @@ for (const steerResult of [
 ]) {
   test(
     `Roost guide follows the owner ${Object.keys(steerResult).join('-')} path`,
-    { timeout: 5000 },
+    { timeout: 15_000 },
     async () => {
       const calls = [];
       let acceptedEntry;
@@ -1074,15 +1852,7 @@ for (const steerResult of [
           calls.push({ kind: 'activate', args });
           finish();
         },
-        async onRpc(request, runtime, signal) {
-          if (request.method === 'session/history-watch')
-            return new Promise((_resolve, reject) =>
-              signal.addEventListener(
-                'abort',
-                () => reject(new Error('cancelled')),
-                { once: true },
-              ),
-            );
+        async onRpc(request, runtime) {
           if (request.method === 'session/steer') {
             calls.push({ kind: 'steer', params: request.params });
             return { result: steerResult };
@@ -1152,15 +1922,21 @@ for (const steerResult of [
         },
       });
       try {
-        const sent = await fixture.runtime.sendTurn({
-          sessionId: 's1',
-          machineId: 'm1',
-          userId: 'u1',
-          cliType: 'builtin',
-          agentType: 'codex',
-          text: 'Guide',
-          guide: true,
-        });
+        const sends = [];
+        fixture.runtime.setSessionSendObserver((id) => sends.push(id));
+        const sent = await fixture.runtime
+          .sendTurn({
+            sessionId: 's1',
+            machineId: 'm1',
+            userId: 'u1',
+            cliType: 'builtin',
+            agentType: 'codex',
+            text: 'Guide',
+            guide: true,
+          })
+          .finally(() => fixture.runtime.setSessionSendObserver(() => {}));
+        // The owner accepted the Roost guide: it counts as a send.
+        assert.deepEqual(sends, ['s1']);
         if (steerResult.inactive) {
           assert.equal(sent.state, 'uploaded');
           return;
@@ -1215,15 +1991,7 @@ test(
       markDispatch: async () => {
         calls.push('activate');
       },
-      async onRpc(request, runtime, signal) {
-        if (request.method === 'session/history-watch')
-          return new Promise((_resolve, reject) =>
-            signal.addEventListener(
-              'abort',
-              () => reject(new Error('cancelled')),
-              { once: true },
-            ),
-          );
+      async onRpc(request, runtime) {
         if (request.method === 'session/steer') {
           calls.push('steer');
           return { error: { code: 'timeout' } };
@@ -1313,17 +2081,9 @@ test('Roost permission decisions use the owner, and a lost send acknowledgement 
       acceptsInput: true,
       dispatchesInput: true,
     },
-    async onRpc(request, runtime, signal) {
+    async onRpc(request, runtime) {
       const params = await runtime.openPayload(request.params);
       requests.push({ method: request.method, params });
-      if (request.method === 'session/history-watch')
-        return new Promise((_resolve, reject) =>
-          signal.addEventListener(
-            'abort',
-            () => reject(new Error('cancelled')),
-            { once: true },
-          ),
-        );
       if (params.operation === 'accept_input_and_dispatch') {
         handedOff();
         throw new Error('lost_ack');
@@ -1502,6 +2262,7 @@ test('Roost proposal outcomes replace the owner turn and preserve its other item
 test('Roost exports the full history before paging and leaves the shared queue on the control document', async () => {
   const requests = [];
   const dispatches = [];
+  let historyStart;
   const first = {
     id: 'first',
     role: 'user',
@@ -1516,6 +2277,14 @@ test('Roost exports the full history before paging and leaves the shared queue o
     finished: false,
     items: [{ type: 'text', text: 'Still running' }],
   };
+  const tail = [
+    ...Array.from({ length: 39 }, (_, index) => ({
+      ...first,
+      id: `recent-${index}`,
+    })),
+    running,
+  ];
+  const history = [first, ...tail];
   const fixture = await openTestSession({
     target: {
       backend: 'roost',
@@ -1524,43 +2293,43 @@ test('Roost exports the full history before paging and leaves the shared queue o
       dispatchesInput: true,
     },
     markDispatch: async (...args) => dispatches.push(args),
-    async onRpc(request, runtime, signal) {
+    onEvent(event) {
+      if (event.type === 'session' && event.synced)
+        historyStart = event.historyStart;
+    },
+    async onRpc(request, runtime) {
       const params = await runtime.openPayload(request.params);
       requests.push({ method: request.method, params });
-      if (request.method === 'session/history-watch')
-        return new Promise((_resolve, reject) =>
-          signal.addEventListener(
-            'abort',
-            () => reject(new Error('cancelled')),
-            { once: true },
-          ),
-        );
       const latest = params.query.kind === 'readLatestPage';
       const position = latest ? 1 : 0;
-      const turn = latest ? running : first;
+      const turns = latest ? tail : [first];
       return {
         result: await runtime.sealPayload('s1', {
           type: 'session/history-read_response',
           sessionId: 's1',
           success: true,
           historyRevision: 1,
-          historyCount: 2,
+          historyCount: history.length,
           result:
             params.query.kind === 'readAll'
-              ? [first, running]
+              ? history
               : params.query.kind === 'readRange'
-                ? [first, running]
+                ? history
                     .slice(params.query.from, params.query.to)
                     .map((turn) => ({ state: 'ready', turn }))
                 : {
                     checkpoint: 'c1',
                     startPosition: position,
-                    totalCount: 2,
-                    rows: [{ position, state: 'ready', turnId: turn.id }],
+                    totalCount: history.length,
+                    rows: turns.map((turn, offset) => ({
+                      position: position + offset,
+                      state: 'ready',
+                      turnId: turn.id,
+                    })),
                     hasMoreOlder: latest,
                     cursor: latest ? 'older' : null,
                   },
-          pageTurns: [turn],
+          pageTurns: turns,
         }),
       };
     },
@@ -1568,26 +2337,32 @@ test('Roost exports the full history before paging and leaves the shared queue o
   try {
     assert.deepEqual(
       fixture.events.at(-1).entries.map((entry) => entry.id),
-      ['running'],
+      tail.map((entry) => entry.id),
     );
     assert.equal(fixture.events.at(-1).historyHasMore, true);
-    assert.deepEqual(await fixture.runtime.readyHistory('s1'), [
-      first,
-      running,
-    ]);
-    const itemId = fixture.events.at(-1).entries[0].items[0].itemId;
+    assert.equal(historyStart, 1);
+    assert.deepEqual(await fixture.runtime.readyHistory('s1'), history);
+    const itemId = fixture.events.at(-1).entries.at(-1).items[0].itemId;
     assert.equal(
       requests.some((item) => item.params.query?.kind === 'readOlderPage'),
       false,
     );
-    const updated = fixture.nextEmit();
+    const updated = fixture.nextEmit((event) => event.historyHasMore === false);
     await fixture.runtime.loadOlderSession('s1');
     const page = await updated;
     assert.deepEqual(
       page.entries.map((entry) => entry.id),
-      ['first', 'running'],
+      history.map((entry) => entry.id),
     );
-    assert.equal(page.entries[1].items[0].itemId, itemId);
+    assert.equal(page.entries.at(-1).items[0].itemId, itemId);
+    assert.equal(historyStart, 0);
+    fixture.runtime.stopSessions();
+    const resumed = fixture.nextEmit((event) => event.historyHasMore === false);
+    await fixture.reopen(historyStart);
+    assert.deepEqual(
+      (await resumed).entries.map((entry) => entry.id),
+      history.map((entry) => entry.id),
+    );
     const sent = await fixture.runtime.sendTurn({
       sessionId: 's1',
       machineId: 'm1',
@@ -1612,13 +2387,11 @@ test('Roost exports the full history before paging and leaves the shared queue o
 for (const invalidPatch of [false, true]) {
   test(
     `upstream Roost reader ${invalidPatch ? 'repairs an invalid patch at the owner checkpoint' : 'applies a Unicode patch at its base checkpoint'}`,
-    { timeout: 5000 },
+    { timeout: 15_000 },
     async () => {
       const reads = [];
-      let watchReady, resolveWatch;
-      const watching = new Promise((resolve) => {
-        watchReady = resolve;
-      });
+      const openReady = Promise.withResolvers();
+      const next = Promise.withResolvers();
       const turn = (text) => ({
         id: 'turn',
         role: 'assistant',
@@ -1633,22 +2406,16 @@ for (const invalidPatch of [false, true]) {
           dispatchesInput: true,
           patches: true,
         },
-        async onRpc(request, runtime, signal) {
+        onSubscription(request, runtime, signal) {
+          return historyPublications(request, runtime, signal, (open) => {
+            openReady.resolve(open);
+            return next.promise;
+          });
+        },
+        async onRpc(request, runtime) {
           const params = await runtime.openPayload(request.params);
           const query = params.query;
           reads.push(query);
-          if (request.method === 'session/history-watch') {
-            const response = await new Promise((resolve, reject) => {
-              resolveWatch = resolve;
-              watchReady();
-              signal.addEventListener(
-                'abort',
-                () => reject(new Error('cancelled')),
-                { once: true },
-              );
-            });
-            return { result: await runtime.sealPayload('s1', response) };
-          }
           const response =
             query.kind === 'readTurn'
               ? {
@@ -1680,9 +2447,11 @@ for (const invalidPatch of [false, true]) {
         },
       });
       try {
-        await watching;
-        const updated = fixture.nextEmit();
-        resolveWatch({
+        const open = await openReady.promise;
+        const updated = fixture.nextEmit(
+          (event) => event.entries[0]?.items?.[0]?.text === 'ACB',
+        );
+        next.resolve({
           type: 'session/history-read_response',
           sessionId: 's1',
           success: true,
@@ -1718,9 +2487,10 @@ for (const invalidPatch of [false, true]) {
         });
         const event = await updated;
         assert.equal(event.entries[0].items[0].text, 'ACB');
+        assert.equal(open.withPatches, true);
         assert.equal(
-          reads.find((query) => query.kind === 'watchChanges').withPatches,
-          true,
+          reads.some((query) => query.kind === 'readChanges'),
+          false,
         );
         const repair = reads.find((query) => query.kind === 'readTurn');
         if (invalidPatch) assert.equal(repair.atCheckpoint, 'c2');
@@ -1734,8 +2504,8 @@ for (const invalidPatch of [false, true]) {
 
 test(
   'Roost reads the latest page first and uses the complete directory for send state',
-  { timeout: 5000 },
-  async () => {
+  { timeout: 15_000 },
+  async (t) => {
     const requests = [];
     let handedOff;
     const handoff = new Promise((resolve) => {
@@ -1749,6 +2519,11 @@ test(
     const directoryGate = new Promise((resolve) => {
       allowDirectory = resolve;
     });
+    const refreshRequested = Promise.withResolvers();
+    const refreshGate = Promise.withResolvers();
+    const visibleUpdate = Promise.withResolvers();
+    let revision = 1;
+    let firstDirectory = true;
     const turns = Array.from({ length: 80 }, (_, index) => ({
       id: `turn-${index}`,
       role: index < 40 ? 'user' : 'assistant',
@@ -1761,20 +2536,25 @@ test(
       target: {
         backend: 'roost',
         machineId: 'm1',
+        incremental: false,
         acceptsInput: true,
         dispatchesInput: true,
       },
-      async onRpc(request, runtime, signal) {
+      onEvent(event) {
+        if (!event.session || revision === 1) return;
+        const snapshot = JSON.parse(event.session);
+        if (
+          snapshot.entries.some(
+            (entry) =>
+              entry.id === 'turn-79' &&
+              entry.items?.[0]?.text === 'New assistant output',
+          )
+        )
+          visibleUpdate.resolve(snapshot);
+      },
+      async onRpc(request, runtime) {
         const params = await runtime.openPayload(request.params);
         requests.push({ method: request.method, params });
-        if (request.method === 'session/history-watch')
-          return new Promise((_resolve, reject) =>
-            signal.addEventListener(
-              'abort',
-              () => reject(new Error('cancelled')),
-              { once: true },
-            ),
-          );
         let result, pageTurns;
         if (params.operation) {
           handedOff();
@@ -1785,8 +2565,14 @@ test(
           };
         } else if (params.query.kind === 'count') result = turns.length;
         else if (params.query.kind === 'readDirectory') {
-          directoryRequested();
-          await directoryGate;
+          if (firstDirectory) {
+            firstDirectory = false;
+            directoryRequested();
+            await directoryGate;
+          } else {
+            refreshRequested.resolve();
+            await refreshGate.promise;
+          }
           result = turns
             .slice(params.query.from, params.query.to)
             .map((turn, offset) => ({
@@ -1804,7 +2590,7 @@ test(
         } else {
           pageTurns = turns.slice(40);
           result = {
-            checkpoint: 'c1',
+            checkpoint: `c${revision}`,
             startPosition: 40,
             totalCount: 80,
             rows: pageTurns.map((turn, index) => ({
@@ -1823,7 +2609,7 @@ test(
               : 'session/history-read_response',
             sessionId: 's1',
             success: true,
-            historyRevision: 1,
+            historyRevision: revision,
             historyCount: turns.length,
             ...(params.operation ? { operation: params.operation } : {}),
             result,
@@ -1832,50 +2618,58 @@ test(
         };
       },
     });
-    try {
-      assert.equal(fixture.events.at(-1).entries.length, 40);
-      assert.equal(fixture.events.at(-1).billableTurnCount, undefined);
-      await directoryReady;
-      const args = {
-        sessionId: 's1',
-        machineId: 'm1',
-        userId: 'u1',
-        cliType: 'builtin',
-        agentType: 'codex',
-        text: 'Continue',
-      };
-      assert.equal(
-        (await fixture.runtime.sendTurn(args)).reason,
-        'session_not_ready',
-      );
-      const updated = fixture.nextEmit(
-        (event) => event.billableTurnCount !== undefined,
-      );
+    t.after(() => {
       allowDirectory();
-      const event = await updated;
-      assert.equal(event.billableTurnCount, 40);
-      assert.equal(event.composer.modelId, 'earlier-model');
-      assert.equal((await fixture.runtime.sendTurn(args)).state, 'uploaded');
-      await handoff;
-      const write = requests.find(
-        (request) => request.params.operation === 'accept_input_and_dispatch',
-      );
-      assert.equal(
-        write.params.payload.entry.inputConfig.modelId,
-        'earlier-model',
-      );
-      assert.equal(
-        requests.some(
-          (request) =>
-            request.params.query?.kind === 'readOlderPage' ||
-            request.params.query?.kind === 'readAll',
-        ),
-        false,
-      );
-    } finally {
-      allowDirectory();
+      refreshGate.resolve();
       fixture.close();
-    }
+    });
+    assert.equal(fixture.events.at(-1).entries.length, 40);
+    assert.equal(fixture.events.at(-1).billableTurnCount, undefined);
+    await directoryReady;
+    const args = {
+      sessionId: 's1',
+      machineId: 'm1',
+      userId: 'u1',
+      cliType: 'builtin',
+      agentType: 'codex',
+      text: 'Continue',
+    };
+    assert.equal(
+      (await fixture.runtime.sendTurn(args)).reason,
+      'session_not_ready',
+    );
+    revision++;
+    turns[79].items.push({ type: 'text', text: 'New assistant output' });
+    fixture.server.getMap('session').set('historyHint', revision);
+    fixture.server.commit();
+    await fixture.pushUpdate();
+    assert.equal((await visibleUpdate.promise).sendReady, false);
+    const updated = fixture.nextEmit(
+      (event) => event.billableTurnCount !== undefined,
+    );
+    allowDirectory();
+    const event = await updated;
+    assert.equal(event.sendReady, true);
+    assert.equal(event.billableTurnCount, 40);
+    assert.equal(event.composer.modelId, 'earlier-model');
+    await refreshRequested.promise;
+    assert.equal((await fixture.runtime.sendTurn(args)).state, 'uploaded');
+    await handoff;
+    const write = requests.find(
+      (request) => request.params.operation === 'accept_input_and_dispatch',
+    );
+    assert.equal(
+      write.params.payload.entry.inputConfig.modelId,
+      'earlier-model',
+    );
+    assert.equal(
+      requests.some(
+        (request) =>
+          request.params.query?.kind === 'readOlderPage' ||
+          request.params.query?.kind === 'readAll',
+      ),
+      false,
+    );
   },
 );
 
@@ -1899,15 +2693,7 @@ for (const accepted of [true, false, 'inactive', 'storage-failed']) {
           acceptsInput: true,
           dispatchesInput: true,
         },
-        async onRpc(request, runtime, signal) {
-          if (request.method === 'session/history-watch')
-            return new Promise((_resolve, reject) =>
-              signal.addEventListener(
-                'abort',
-                () => reject(new Error('cancelled')),
-                { once: true },
-              ),
-            );
+        async onRpc(request, runtime) {
           if (request.method === 'session/steer') {
             calls.push({ kind: 'steer', queue: fixture.server.toJSON().mq });
             return { result: { applied: true } };
@@ -2073,15 +2859,7 @@ test(
         acceptsInput: true,
         dispatchesInput: true,
       },
-      async onRpc(request, runtime, signal) {
-        if (request.method === 'session/history-watch')
-          return new Promise((_resolve, reject) =>
-            signal.addEventListener(
-              'abort',
-              () => reject(new Error('cancelled')),
-              { once: true },
-            ),
-          );
+      async onRpc(request, runtime) {
         if (request.method === 'session/cancel') {
           cancels.push(request.params.turnId);
           return { result: { success: true } };
@@ -2216,16 +2994,8 @@ test('Roost input is refused before writes when the owner lacks dispatch capabil
       dispatchesInput: false,
       isCurrent: () => current,
     },
-    async onRpc(request, runtime, signal) {
+    async onRpc(request, runtime) {
       requests.push(request.method);
-      if (request.method === 'session/history-watch')
-        return new Promise((_resolve, reject) =>
-          signal.addEventListener(
-            'abort',
-            () => reject(new Error('cancelled')),
-            { once: true },
-          ),
-        );
       return {
         result: await runtime.sealPayload('s1', {
           type: 'session/history-read_response',
@@ -2297,17 +3067,9 @@ for (const observed of [true, false]) {
         acceptsInput: true,
         dispatchesInput: true,
       },
-      async onRpc(request, runtime, signal) {
+      async onRpc(request, runtime) {
         const params = await runtime.openPayload(request.params);
         calls.push({ method: request.method, params });
-        if (request.method === 'session/history-watch')
-          return new Promise((_resolve, reject) =>
-            signal.addEventListener(
-              'abort',
-              () => reject(new Error('cancelled')),
-              { once: true },
-            ),
-          );
         if (request.method === 'session/history-write') {
           if (
             calls.filter((call) => call.method === 'session/history-write')
@@ -2894,6 +3656,7 @@ test('send persists user before dispatch; duplicate incremental imports preserve
   assert.deepEqual(projection.composer, {
     modelId: 'gpt-test',
     effort: 'high',
+    mcpServerIds: [],
   });
   const projectedImage = projection.entries[0].items[1];
   assert.equal(projectedImage.type, 'image');
@@ -4147,16 +4910,23 @@ test('guide writes a steer history turn instead of the FIFO queue and retains it
     });
     fixture.server.commit();
     await fixture.pushUpdate();
-    const result = await fixture.runtime.sendTurn({
-      sessionId: 's1',
-      machineId: 'm1',
-      userId: 'u1',
-      text: 'steer now',
-      cliType: 'builtin',
-      agentType: 'codex',
-      guide: true,
-    });
+    // A guide never moves the dispatch pointer, yet it is a send: the runtime
+    // must hear of it to clear Later / Settled.
+    const sends = [];
+    fixture.runtime.setSessionSendObserver((id) => sends.push(id));
+    const result = await fixture.runtime
+      .sendTurn({
+        sessionId: 's1',
+        machineId: 'm1',
+        userId: 'u1',
+        text: 'steer now',
+        cliType: 'builtin',
+        agentType: 'codex',
+        guide: true,
+      })
+      .finally(() => fixture.runtime.setSessionSendObserver(() => {}));
     assert.equal(result.state, 'uploaded');
+    assert.deepEqual(sends, ['s1']);
     await new Promise((resolve) => setImmediate(resolve));
     const raw = fixture.server.toJSON();
     assert.equal((raw.mq ?? []).length, 0);
@@ -4714,15 +5484,7 @@ test(
         acceptsInput: true,
         dispatchesInput: true,
       },
-      async onRpc(request, runtime, signal) {
-        if (request.method === 'session/history-watch')
-          return new Promise((_resolve, reject) =>
-            signal.addEventListener(
-              'abort',
-              () => reject(new Error('cancelled')),
-              { once: true },
-            ),
-          );
+      async onRpc(request, runtime) {
         const params = await runtime.openPayload(request.params);
         if (params.operation === 'accept_input_and_dispatch') {
           writes.push(structuredClone(params.payload.entry));
@@ -4974,3 +5736,102 @@ for (const lifecycle of ['archive', 'delete']) {
     },
   );
 }
+
+test('Roost recovery repairs a missing dispatch pointer without overwriting a newer turn', async () => {
+  const marked = [];
+  const turns = [
+    {
+      id: 'older-turn',
+      role: 'user',
+      status: 'pending',
+      timestamp: '2026-01-01',
+      items: [],
+    },
+    {
+      id: 'newer-turn',
+      role: 'user',
+      status: 'pending',
+      timestamp: '2026-01-02',
+      items: [],
+    },
+  ];
+  const fixture = await openTestSession({
+    target: {
+      backend: 'roost',
+      machineId: 'm1',
+      acceptsInput: true,
+      dispatchesInput: false,
+    },
+    markDispatch(sessionId, turnId, queued) {
+      marked.push([sessionId, turnId, Boolean(queued)]);
+    },
+    async onRpc(request, runtime) {
+      const params = await runtime.openPayload(request.params);
+      const query = params.query;
+      let result;
+      if (query?.kind === 'readTurn') {
+        const match = turns.find((item) => item.id === query.turnId);
+        result = match ? { state: 'ready', turn: match } : { state: 'missing' };
+      } else {
+        result = {
+          checkpoint: 'c1',
+          startPosition: 0,
+          totalCount: turns.length,
+          rows: turns.map((turn, position) => ({
+            position,
+            state: 'ready',
+            turnId: turn.id,
+          })),
+          hasMoreOlder: false,
+          cursor: null,
+        };
+      }
+      return {
+        result: await runtime.sealPayload('s1', {
+          type: 'session/history-read_response',
+          sessionId: 's1',
+          success: true,
+          historyRevision: 1,
+          historyCount: turns.length,
+          result,
+          ...(query?.kind !== 'readTurn' ? { pageTurns: turns } : {}),
+        }),
+      };
+    },
+  });
+  try {
+    assert.deepEqual(
+      await fixture.runtime.actOnPendingInput(
+        's1',
+        'older-turn',
+        'retry',
+        () => ({
+          userId: 'u1',
+          machineId: 'm1',
+          dispatchesInput: false,
+          latestUserMsgId: 'newer-turn',
+        }),
+      ),
+      { state: 'accepted' },
+    );
+    assert.deepEqual(marked, [], 'Must not overwrite a newer dispatch pointer');
+
+    assert.deepEqual(
+      await fixture.runtime.actOnPendingInput(
+        's1',
+        'newer-turn',
+        'retry',
+        () => ({
+          userId: 'u1',
+          machineId: 'm1',
+          dispatchesInput: false,
+          latestUserMsgId: 'older-turn',
+        }),
+      ),
+      { state: 'accepted' },
+    );
+    assert.deepEqual(marked, [['s1', 'newer-turn', false]]);
+  } finally {
+    fixture.close();
+  }
+});

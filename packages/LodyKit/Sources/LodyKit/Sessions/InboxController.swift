@@ -6,12 +6,63 @@ final class InboxController: UIViewController {
   let source: SessionSource
   private let chrome = InboxChrome()
   private lazy var actions = SessionActions(source: source)
+  private lazy var status = StatusViewActions(source: source)
   private var query = ""
-  /// The status view's quiet group shows everything; not persisted, so it opens folded.
-  private var idleExpanded = false
-  private var search: (key: String, catalog: SessionCatalog, hits: InboxSearchHits)?
-  private var requested: (key: String, catalog: SessionCatalog)?
+  /// Settled shows every conversation; not persisted, so it opens folded.
+  private var settledExpanded = false
+  /// A dropped row's order, held until the catalog reads the move back.
+  /// Dropped orders, oldest first, each held until the catalog reads its move back.
+  private var holds: [(key: String, generation: Int, value: StatusViewHold)] = []
+  private var holdGeneration = 0
+  /// The layout the list shows (hold applied); drag, drop and accessibility moves resolve against it.
+  private var shownLayout: StatusViewLayout?
+  /// Re-renders Later countdowns each minute while any are listed.
+  private var countdownTimer: Timer?
+  private struct SearchKey: Equatable {
+    var userId: String
+    var workspaceId: String
+    var archived: Bool
+    var term: String
+  }
+
+  private struct SearchInput: Equatable {
+    struct Project: Equatable {
+      var id: String
+      var name: String
+      var rootPath: String
+    }
+
+    struct Session: Equatable {
+      var id: String
+      var title: String
+      var projectId: String
+      var branchName: String?
+      var archived: Bool
+      var lastMessageAt: Double?
+    }
+
+    var projects: [Project]
+    var sessions: [Session]
+
+    init(_ catalog: SessionCatalog) {
+      projects = catalog.projects.map { Project(id: $0.id, name: $0.name, rootPath: $0.rootPath) }
+      sessions = catalog.sessions.map {
+        let messageAt = $0.lastMessageAt.flatMap { $0.isFinite ? $0 : nil }
+        return Session(
+          id: $0.id, title: $0.title, projectId: $0.projectId, branchName: $0.branchName,
+          archived: $0.archived, lastMessageAt: messageAt
+        )
+      }
+    }
+  }
+
+  typealias SearchRunner = @Sendable (_ userId: String, _ workspaceId: String, _ query: String) async throws -> InboxSearchHits
+
+  private var search: (key: SearchKey, input: SearchInput, hits: InboxSearchHits)?
+  private var requested: (key: SearchKey, input: SearchInput)?
   private var searchTask: Task<Void, Never>?
+  private let searchDebounce: Duration
+  private let runSearch: SearchRunner
   private var views: [String: Double] = [:]
   private var viewsKey = ""
   private var viewsLoad = 0
@@ -24,8 +75,14 @@ final class InboxController: UIViewController {
   private var onboardingSettledKey: String?
   private var leaving = false
 
-  init(source: SessionSource = .live) {
+  init(
+    source: SessionSource = .live,
+    searchDebounce: Duration = .milliseconds(120),
+    runSearch: @escaping SearchRunner = InboxController.localSearch
+  ) {
     self.source = source
+    self.searchDebounce = searchDebounce
+    self.runSearch = runSearch
     super.init(nibName: nil, bundle: nil)
   }
 
@@ -35,6 +92,7 @@ final class InboxController: UIViewController {
   isolated deinit {
     searchTask?.cancel()
     memberTask?.cancel()
+    countdownTimer?.invalidate()
     for observer in observers { NotificationCenter.default.removeObserver(observer) }
   }
 
@@ -44,6 +102,7 @@ final class InboxController: UIViewController {
     list.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     list.accessibilityIdentifier = "ipad-inbox-list"
     list.forwarded = { [weak self] name, body in self?.event(name, body) }
+    status.runMove = { [weak self] command in self?.runMove(command) }
     list.shareOnboarding = { [weak self] items, source in
       let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
       sheet.popoverPresentationController?.sourceView = source
@@ -51,7 +110,7 @@ final class InboxController: UIViewController {
     }
     view.addSubview(list)
     wireChrome()
-    observers = (source.changes + [UIApplication.didBecomeActiveNotification, .lodyHomeGroupingChanged, .lodyProjectGroupsDidChange]).map { name in
+    observers = (source.changes + [UIApplication.didBecomeActiveNotification, .lodyHomeGroupingChanged, .lodyProjectGroupsDidChange, .lodyWorkspaceRoleDidChange]).map { name in
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated {
           self?.render(onlyIfContentChanged: name == .lodyCatalogDidChange || name == .lodySessionCatalogPreviewDidChange)
@@ -62,7 +121,7 @@ final class InboxController: UIViewController {
         }
       }
     }
-    registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitHorizontalSizeClass.self]) { (self: Self, _: UITraitCollection) in self.render() }
+    lodyObserveTraitChanges([.userInterfaceStyle, .horizontalSizeClass]) { (view: InboxController, _: UITraitCollection) in view.render() }
   }
 
   override func viewWillAppear(_ animated: Bool) {
@@ -143,13 +202,10 @@ final class InboxController: UIViewController {
     if let me = AuthSession.shared.snapshot.account?.user, me.id == state.userId {
       identities[me.id] = identities[me.id] ?? WorkspaceMember(id: me.id, name: me.name, image: me.image)
     }
-    let owners: [String: WorkspaceMember] = HomeScope.stored == .team ? Dictionary(state.catalog.sessions.map { session in
-      (session.id, identities[session.userId ?? ""] ?? WorkspaceMember(id: session.userId ?? "", name: "", image: nil))
-    }, uniquingKeysWith: { _, new in new }) : [:]
-    list.setOwners(owners)
     loadViews(state)
     list.setProjectIndexEnabled(!state.userId.isEmpty && !HomeArchive.shown && term.isEmpty && HomeGrouping.stored == .project)
     guard !state.userId.isEmpty else {
+      list.setOwners([:])
       list.setSections([])
       return
     }
@@ -158,18 +214,140 @@ final class InboxController: UIViewController {
     var catalog = state.catalog.viewed(views)
     // The Archived switch narrows every view, search included, to archived chats.
     if archived { catalog.sessions = catalog.sessions.filter(\.archived) }
+    let owners: [String: WorkspaceMember] = HomeScope.stored == .team ? Dictionary(catalog.sessions.map { session in
+      (session.id, identities[session.userId ?? ""] ?? WorkspaceMember(id: session.userId ?? "", name: "", image: nil))
+    }, uniquingKeysWith: { _, new in new }) : [:]
+    list.setOwners(owners)
     list.setPinsGroupLabels(term.isEmpty)
+    let layout = statusLayout(state)
+    shownLayout = term.isEmpty && !archived ? layout : nil
+    list.setStatusHooks(shownLayout == nil ? nil : statusHooks)
+    scheduleCountdown(shownLayout)
     guard term.isEmpty else {
-      renderSearch(term, state: state, catalog: catalog)
+      renderSearch(term, state: state, catalog: catalog, archived: archived)
       return
     }
+    searchTask?.cancel()
+    searchTask = nil
+    requested = nil
     if archived {
-      list.setSections(InboxSections.archived(catalog, owner: HomeScope.stored == .mine ? state.userId : nil))
+      setSections(InboxSections.archived(catalog, owner: HomeScope.stored == .mine ? state.userId : nil), for: state)
       return
     }
     // Every size class groups by the view menu's choice (time / project / status).
     let owner = HomeScope.stored == .mine ? state.userId : nil
-    list.setSections(InboxSections.home(catalog, grouping: HomeGrouping.stored, owner: owner, idleExpanded: idleExpanded))
+    // Layout times are on the server clock, so its rows age and count down against it.
+    setSections(InboxSections.home(
+      catalog, grouping: HomeGrouping.stored, owner: owner, layout: layout, settledExpanded: settledExpanded,
+      now: layout == nil ? LodyRelativeTime.now() : StatusViewActions.now
+    ), for: state)
+  }
+
+  private func setSections(_ sections: [LodyListSection], for state: SessionListState) {
+    list.setSections(StatusViewActions.readOnly(state) ? InboxSections.readOnly(sections) : sections)
+  }
+
+  // MARK: Status view
+
+  /// The runtime layout for the current scope, with a held drop applied until it reads back.
+  private func statusLayout(_ state: SessionListState) -> StatusViewLayout? {
+    if let view = state.catalog.statusView {
+      // `nowMs` belongs with the instant the catalog arrived, not with this render.
+      StatusViewActions.clock.observe(serverNow: view.nowMs, deviceNow: view.receivedAt ?? LodyRelativeTime.now())
+    }
+    guard let published = state.catalog.statusView?.layout(team: HomeScope.stored == .team, readOnly: StatusViewActions.readOnly(state)) else {
+      holds = []
+      return nil
+    }
+    let key = state.key + HomeScope.stored.rawValue
+    holds.removeAll { $0.key != key || $0.value.released(by: published) }
+    return StatusViewHold.apply(holds.map(\.value), to: published)
+  }
+
+  /// Outside the Status grouping only the Pinned area is on screen, so only its rows reorder there.
+  private func movable(_ id: String) -> Bool {
+    guard HomeGrouping.stored != .status else { return true }
+    guard let area = shownLayout?.root(of: id)?.area, case .pinned = area else { return false }
+    return true
+  }
+
+  private lazy var statusHooks = ChatListStatusHooks(
+    menu: { [weak self] id in
+      guard let self else { return [] }
+      return self.status.menu(id, from: self, reorders: self.movable(id))
+    },
+    canDrag: { [weak self] id in
+      guard let self, self.movable(id), let row = self.shownLayout?.index[id] else { return false }
+      return row.tier == .pinned ? row.canPrefer : row.canManage || row.canPrefer
+    },
+    drop: { [weak self] id, sectionId, beforeId in
+      guard let layout = self?.shownLayout, let row = layout.index[id], let area = StatusViewArea(sectionId: sectionId) else { return nil }
+      let before = StatusViewPlanning.knownBefore(beforeId, moving: id, in: area, of: layout)
+      return StatusViewPlanning.drop(row, into: area, beforeId: before)
+    },
+    moveDirections: { [weak self] in
+      guard let self, let layout = self.shownLayout else { return [:] }
+      return StatusViewPlanning.moveDirections(in: layout).filter { self.movable($0.key) }
+    },
+    step: { [weak self] id, up in
+      guard let self, self.movable(id) else { return nil }
+      return self.shownLayout.flatMap { StatusViewPlanning.step(id, up: up, in: $0) }
+    },
+    perform: { [weak self] command in self?.runMove(command) }
+  )
+
+  /// Drops, Move to section, Move to top and accessibility moves: the list shows the new order at
+  /// once and keeps it until the catalog reads the write back (or the write fails).
+  private func runMove(_ command: StatusViewCommand) {
+    let state = source.state
+    guard let base = state.catalog.statusView?.layout(team: HomeScope.stored == .team, readOnly: StatusViewActions.readOnly(state)),
+      var value = StatusViewHold(command, base: base)
+    else {
+      status.run(command)
+      return
+    }
+    // Dropped where it already was: nothing to write, but the list must settle again.
+    guard !value.landed(in: base) else {
+      render()
+      return
+    }
+    holdGeneration += 1
+    let generation = holdGeneration
+    // A newer move of the same row replaces its older hold; other rows keep theirs.
+    let key = state.key + HomeScope.stored.rawValue
+    holds.removeAll { $0.key != key || $0.value.sessionId == value.sessionId }
+    for index in holds.indices {
+      value.concurrentMoves.insert(holds[index].value.sessionId)
+      holds[index].value.concurrentMoves.insert(value.sessionId)
+    }
+    holds.append((key, generation, value))
+    render()
+    Task { [weak self] in
+      guard let self else { return }
+      let writes = await self.status.perform(command)
+      guard let index = self.holds.firstIndex(where: { $0.generation == generation }) else { return }
+      // 0 writes: the planner refused the move or it changed nothing, so no read-back will come.
+      if let writes, writes > 0 { self.holds[index].value.acknowledged = true } else { self.holds[index].value.failed = true }
+      self.render()
+      guard (writes ?? 0) > 0 else { return }
+      // An accepted write that never moves the published row (another device won the race) must not
+      // pin the local order forever.
+      try? await Task.sleep(for: .seconds(5))
+      guard let late = self.holds.firstIndex(where: { $0.generation == generation }) else { return }
+      self.holds[late].value.failed = true
+      self.render()
+    }
+  }
+
+  private func scheduleCountdown(_ layout: StatusViewLayout?) {
+    let needed = HomeGrouping.stored == .status && !(layout?.later.isEmpty ?? true)
+    guard needed != (countdownTimer != nil) else { return }
+    countdownTimer?.invalidate()
+    countdownTimer = needed
+      ? Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+        MainActor.assumeIsolated { self?.render() }
+      }
+      : nil
   }
 
   private func wireChrome() {
@@ -179,51 +357,70 @@ final class InboxController: UIViewController {
       LodyShell.shared.openPage("settings", options: ["present": true], from: self?.parent)
     }
     chrome.openDebug = { [weak self] in LodyShell.shared.openPage("debug", from: self?.parent) }
+    chrome.openToday = { [weak self] in self?.openToday() }
     // While Schedules fills the regular-width detail column, the list's create action adds a schedule.
     chrome.newSession = { [weak self] in
       guard let self else { return }
       if self.chrome.destination == .schedules { HomeController.current?.newSchedule() } else { self.newSession() }
     }
     chrome.selectDestination = { HomeController.current?.selectTab($0) }
-    chrome.searchChanged = { [weak self] text in
-      guard let self, text != self.query else { return }
-      self.query = text
-      self.render()
+    chrome.searchChanged = { [weak self] text in self?.setQuery(text) }
+  }
+
+  func setQuery(_ text: String) {
+    guard text != query else { return }
+    query = text
+    render()
+  }
+
+  private func renderSearch(_ term: String, state: SessionListState, catalog: SessionCatalog, archived: Bool) {
+    let key = SearchKey(userId: state.userId, workspaceId: state.workspaceId, archived: archived, term: term)
+    let input = SearchInput(catalog)
+    if requested?.key != key || requested?.input != input {
+      requestSearch(term, key: key, input: input, state: state, catalog: catalog)
     }
-  }
-
-  private func renderSearch(_ term: String, state: SessionListState, catalog: SessionCatalog) {
-    let key = [state.userId, state.workspaceId, term].joined(separator: "\0")
-    if requested?.key != key || requested?.catalog != catalog { requestSearch(term, key: key, state: state, catalog: catalog) }
-    let current = search.flatMap { $0.key == key && $0.catalog == catalog ? $0 : nil }
+    // Keep the last completed hits for this query visible while a background refresh runs so live
+    // catalog ticks never wipe results to the loading placeholder.
+    let current = search.flatMap { $0.key == key ? $0 : nil }
     list.setPlaceholder(String(localized: String.LocalizationValue(current == nil ? "search.placeholder.loading" : "search.placeholder.noMatch"), bundle: .lody))
-    list.setSections(InboxSections.search(catalog, hits: current?.hits ?? InboxSearchHits(), query: term))
+    setSections(InboxSections.search(catalog, hits: current?.hits ?? InboxSearchHits(), query: term), for: state)
   }
 
-  private func requestSearch(_ term: String, key: String, state: SessionListState, catalog: SessionCatalog) {
-    requested = (key, catalog)
+  private func requestSearch(_ term: String, key: SearchKey, input: SearchInput, state: SessionListState, catalog: SessionCatalog) {
+    requested = (key, input)
     searchTask?.cancel()
     guard !state.workspaceId.isEmpty else { return }
     let (user, workspace) = (state.userId, state.workspaceId)
+    let debounce = searchDebounce
+    let runner = runSearch
     searchTask = Task { [weak self] in
-      try? await Task.sleep(for: .milliseconds(120))
+      if debounce > .zero { try? await Task.sleep(for: debounce) }
       guard !Task.isCancelled else { return }
-      let result: Result<InboxSearchHits, Error> = await withCheckedContinuation { done in
-        LocalStore.queue.async {
-          done.resume(returning: Result {
-            Self.hits(try LocalStore.shared.searchInbox(userID: user, workspaceID: workspace, query: term))
-          })
-        }
-      }
-      guard let self, !Task.isCancelled, self.requested?.key == key else { return }
+      let result: Result<InboxSearchHits, Error>
+      do { result = .success(try await runner(user, workspace, term)) }
+      catch { result = .failure(error) }
+      guard let self, !Task.isCancelled, self.requested?.key == key, self.requested?.input == input else { return }
+      let previous = self.search
+      let hits: InboxSearchHits
       switch result {
-      case .success(let hits):
-        self.search = (key, catalog, hits)
+      case .success(let value):
+        hits = value
       case .failure:
         LodyToastOverlay.shared.show(message: String(localized: "search.toast.failed", bundle: .lody), kind: .error)
-        self.search = (key, catalog, InboxSections.match(catalog, keyword: term))
+        hits = InboxSections.match(catalog, keyword: term)
       }
-      self.render()
+      self.search = (key, input, hits)
+      if previous?.key != key || previous?.hits != hits { self.render() }
+    }
+  }
+
+  private nonisolated static func localSearch(userId: String, workspaceId: String, query: String) async throws -> InboxSearchHits {
+    try await withCheckedThrowingContinuation { done in
+      LocalStore.queue.async {
+        done.resume(with: Result {
+          Self.hits(try LocalStore.shared.searchInbox(userID: userId, workspaceID: workspaceId, query: query))
+        })
+      }
     }
   }
 
@@ -231,7 +428,7 @@ final class InboxController: UIViewController {
     let sessions = (raw["sessions"] as? [[String: Any]] ?? []).compactMap { item -> (id: String, snippet: String?)? in
       guard let id = item["id"] as? String else { return nil }
       return (id, item["snippet"] as? String)
-    }
+    }.sorted { $0.id < $1.id }
     return InboxSearchHits(projectIds: raw["projectIds"] as? [String] ?? [], sessions: sessions)
   }
 
@@ -298,16 +495,21 @@ final class InboxController: UIViewController {
       }
     case "rowAction":
       guard let action = body["actionId"] as? String else { return }
+      if status.perform(action, row: id, from: self) { return }
       actions.perform(action, row: id, from: self)
+    case "sectionAction":
+      guard let action = body["actionId"] as? String else { return }
+      status.performSection(action, section: id, from: self)
     default:
       break
     }
   }
 
   private func consume(_ id: String) -> Bool {
-    // The Chats pseudo-project has no page of its own.
-    guard id == InboxSections.idleMoreId else { return InboxSections.isChatRow(id) }
-    idleExpanded.toggle()
+    // The Chats pseudo-project and the "hidden in this view" lines have no page of their own.
+    if id.hasPrefix(InboxSections.hiddenRowPrefix) { return true }
+    guard id == InboxSections.settledMoreId else { return InboxSections.isChatRow(id) }
+    settledExpanded.toggle()
     render()
     return true
   }
@@ -323,12 +525,35 @@ final class InboxController: UIViewController {
   /// Regular width: which Home destination the detail column shows (the bottom bar's selection).
   func setDestination(_ tab: HomeTab) { chrome.destination = tab }
 
-  func newSession() {
+  func openToday() {
     let state = source.state
-    guard state.workspace?.resolvedMode == .plaintext else {
+    guard !state.userId.isEmpty, !state.workspaceId.isEmpty else {
       LodyToastOverlay.shared.show(message: String(localized: "tabs.toast.signInFirst", bundle: .lody), kind: .neutral)
       return
     }
-    SessionActions.create(["workspaceId": state.workspaceId, "zoomSourceLabel": String(localized: "tabs.newSession", bundle: .lody)])
+    TodayCoordinator.shared.openStream(
+      workspaceId: state.workspaceId,
+      accountUserId: state.userId,
+      ownerUserId: state.userId,
+      anchorDate: nil,
+      from: self
+    )
+  }
+
+  func newSession() {
+    let state = source.state
+    guard let workspace = state.workspace, !state.userId.isEmpty else {
+      LodyToastOverlay.shared.show(message: String(localized: "tabs.toast.signInFirst", bundle: .lody), kind: .neutral)
+      return
+    }
+    switch workspace.resolvedMode {
+    case .plaintext:
+      SessionActions.create(["workspaceId": state.workspaceId, "zoomSourceLabel": String(localized: "tabs.newSession", bundle: .lody)])
+    case .e2ee:
+      LodyToastOverlay.shared.show(message: String(localized: "workspace.e2ee.unsupported", bundle: .lody), kind: .error)
+    case .unknown:
+      if source === SessionSource.live { Task { await AuthSession.shared.refreshWorkspaceModes() } }
+      LodyToastOverlay.shared.show(message: String(localized: "workspace.mode.unknown", bundle: .lody), kind: .neutral)
+    }
   }
 }

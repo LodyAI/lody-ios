@@ -21,7 +21,7 @@ CHAT = ROOT / 'apps/ios/verification/kit/chat'
 # Each retained scene owns its services in Swift and exercises production controllers.
 BATCHES = {
     'pages': ['onboarding', 'home', 'home-grouping-crash', 'home-settings', 'home-workspace', 'schedules', 'home-states', 'navigation', 'licenses', 'create-parity', 'model-memory', 'project-picker', 'branch-picker', 'directory', 'project', 'activity', 'notifications', 'diagnostics', 'settings-baseline', 'preferences', 'queued-message-behavior'],
-    'send': ['send', 'send-queue', 'send-guide', 'send-interrupt', 'send-rounds', 'send-scroll-guide', 'send-scroll-queue', 'send-scroll-normal', 'session-native', 'proposal-cards', 'session-simulator', 'permission-native', 'item-details', 'edit-message', 'session-share', 'agent-error', 'native-diff', 'native-workspace-changes', 'native-file-content', 'dictation'],
+    'send': ['send', 'send-queue', 'send-guide', 'send-interrupt', 'send-rounds', 'send-scroll-guide', 'send-scroll-queue', 'send-scroll-normal', 'session-native', 'proposal-cards', 'session-simulator', 'permission-native', 'item-details', 'edit-message', 'message-quote', 'session-share', 'agent-error', 'native-diff', 'native-workspace-changes', 'native-file-content', 'dictation', 'run-config-late'],
     'settings': ['agents-settings', 'agents-presets', 'agents-pi', 'agents-auth-methods', 'prompt-shortcuts', 'project-visibility', 'github-settings', 'ai-usage', 'agent-roles', 'agent-role-agent-menu'],
 }
 SUITES = {
@@ -35,15 +35,19 @@ SUITES = {
 CORE_SUITES = {name for name in SUITES if name.startswith('core')}
 PHONE_CASES = [case for batch in BATCHES.values() for case in batch]
 PAD_CASES = ['devices-pad', 'session-delete-pad', 'ipad', 'ipad-create', 'ipad-chrome', 'ipad-sidebar', 'session-search-pad', 'wide-panel', 'pad-layout']
-CASES = PHONE_CASES + PAD_CASES + ['toast', 'session-delete', 'session-search', 'devices', 'workspace-general', 'morph', 'sheet-zoom-project', 'mentions-production']
-HOME_CASES = {'home-grouping-crash', 'schedules', 'home-states', 'session-search', 'session-search-pad', 'morph', 'sheet-zoom-project', 'mentions-production', 'home', 'home-settings', 'home-workspace', 'licenses', 'navigation', 'ipad', 'ipad-create', 'ipad-chrome', 'ipad-sidebar', 'wide-panel', 'pad-layout', 'session-delete', 'session-delete-pad', 'devices', 'devices-pad', 'workspace-general'}
+STATUS_CASES = ('home-status', 'home-status-drag')
+CASES = PHONE_CASES + PAD_CASES + list(STATUS_CASES) + ['toast', 'home-create', 'session-delete', 'session-search', 'devices', 'workspace-general', 'morph', 'sheet-zoom-project', 'mentions-production', 'mentions-room', 'create-composer-resize', 'today']
+HOME_CASES = {'home-grouping-crash', 'home-create', 'schedules', 'home-states', 'session-search', 'session-search-pad', 'morph', 'sheet-zoom-project', 'mentions-production', 'mentions-room', 'home', 'home-settings', 'home-workspace', 'licenses', 'navigation', 'ipad', 'ipad-create', 'ipad-chrome', 'ipad-sidebar', 'wide-panel', 'pad-layout', 'session-delete', 'session-delete-pad', 'devices', 'devices-pad', 'workspace-general', *STATUS_CASES}
 PREVIEW = {
     'toast': 'session-preview-live',
+    'message-quote': 'session-preview-quote',
+    'run-config-late': 'send-run-config-late',
     'role-mention-chat': 'mention-chat',
     'role-mention-sheet': 'mention-sheet',
     'agent-roles': 'agent-roles-preview',
     'agent-role-agent-menu': 'agent-roles-preview',
-    'session-native': 'session-preview-live',
+    'session-native': ('session-preview-offline' if os.environ.get('LODY_VERIFY_SESSION_RECONNECT_ONLY') == '1'
+                       else 'session-preview-live'),
     'dictation': 'session-preview-live',
     'proposal-cards': 'session-preview-cards-role-create',
     'session-simulator': 'session-preview-simulator',
@@ -116,6 +120,7 @@ PREVIEW = {
     'queued-message-behavior': 'queued-message-behavior-preview',
     'model-memory': 'model-memory',
     'create-parity': 'create-parity',
+    'create-composer-resize': 'create-parity',
     'smooth-scroll': 'scroll-preview',
     'duration': 'permission-preview',
     'process-counts': 'chat-preview',
@@ -154,9 +159,12 @@ PREVIEW = {
     'composer-fullscreen': 'composer-success',
     'inbox': 'inbox-preview',
     'onboarding': 'onboarding-preview',
+    'today': 'today-preview',
 }
 READY = {
     'toast': 'session-preview-probe',
+    'message-quote': 'quote-comment',
+    'run-config-late': 'send-status',
     'role-mention-sheet': 'create-session-input',
     'session-native': 'session-preview-probe',
     'proposal-cards': 'session-preview-probe',
@@ -226,6 +234,7 @@ READY = {
     'queued-message-behavior': 'queued-message-behavior',
     'model-memory': 'create-session-input',
     'create-parity': 'create-session-input',
+    'create-composer-resize': 'create-session-input',
     'send': 'send-status',
     'send-handoff': 'create-session-input',
     'send-handoff-delayed': 'create-session-input',
@@ -258,6 +267,7 @@ READY = {
     'composer-fullscreen': 'session-input',
     'inbox': 'inbox-wait',
     'onboarding': 'auth.native.github',
+    'today': 'today-row-text-n-1',
 }
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument(
@@ -440,11 +450,15 @@ try:
                         launch.append('--ui-verify-home')
                     if case == 'home-grouping-crash':
                         launch.append('--ui-verify-sticky-groups')
+                    if case in STATUS_CASES:
+                        launch.append('--ui-review-status')
+                    if case == 'home-status':
+                        launch.extend(('--ui-review-status-hold', '--ui-review-status-undo'))
                     if case == 'navigation':
                         launch.append('--ui-verify-session-tabs')
                     if case in {'session-search', 'session-search-pad'}:
                         launch.append('--ui-verify-search')
-                    if case in {'morph', 'sheet-zoom-project', 'mentions-production', 'home', 'home-settings', 'home-workspace', 'ipad', 'ipad-create', 'ipad-chrome', 'ipad-sidebar'}:
+                    if case in {'morph', 'sheet-zoom-project', 'mentions-production', 'mentions-room', 'home', 'home-create', 'home-settings', 'home-workspace', 'ipad', 'ipad-create', 'ipad-chrome', 'ipad-sidebar'}:
                         launch.append('--ui-verify-mentions')
                     if mode[2] or (case.startswith('attachment-camera-') and args.camera_access == 'fixture'):
                         sim('privacy', args.udid, 'reset', 'photos', 'ai.lody.mobile')
@@ -524,9 +538,9 @@ try:
                     ui.element('preview-image:attachment:ui-verify-image')
                 if case != 'agent-role-agent-menu':
                     ui.capture('before')
-                script = Path(__file__).with_name(f'{case}.py') if case in ['toast', 'workspace-changes', 'simulator-preview', 'item-details', 'message-details', 'message-share', 'pull-request', 'project-picker', 'branch-picker', 'notifications', 'user-mentions', 'file-preview', 'html-preview', 'chat-performance', 'chat-stream-performance', 'settings', 'preferences', 'queued-message-behavior', 'send', 'send-handoff', 'send-rounds', 'send-queue', 'steer', 'send-guide', 'send-interrupt', 'smooth-scroll', 'composer', 'composer-glass', 'composer-video', 'markdown', 'mermaid', 'duration', 'process-counts', 'process-failed', 'agent-error', 'proposed-plan', 'changes', 'inline-diff', 'background', 'inbox', 'home', 'home-settings', 'schedules', 'home-workspace', 'home-states', 'ipad', 'licenses', 'navigation', 'model-memory', 'onboarding', 'context-menu', 'chat-chrome', 'title-rename', 'composer-rich', 'composer-fullscreen'] else CHAT / ('composer.py' if case.startswith('composer-') else f'{case}.py')
-                if case == 'home-grouping-crash':
-                    script = Path(__file__).with_name('home-grouping-crash.py')
+                script = Path(__file__).with_name(f'{case}.py') if case in ['toast', 'message-quote', 'workspace-changes', 'simulator-preview', 'item-details', 'message-details', 'message-share', 'pull-request', 'project-picker', 'branch-picker', 'notifications', 'user-mentions', 'file-preview', 'html-preview', 'chat-performance', 'chat-stream-performance', 'settings', 'preferences', 'queued-message-behavior', 'send', 'send-handoff', 'send-rounds', 'send-queue', 'steer', 'send-guide', 'send-interrupt', 'smooth-scroll', 'composer', 'composer-glass', 'composer-video', 'markdown', 'mermaid', 'duration', 'process-counts', 'process-failed', 'agent-error', 'proposed-plan', 'changes', 'inline-diff', 'background', 'inbox', 'home', 'home-settings', 'schedules', 'home-workspace', 'home-states', 'ipad', 'licenses', 'navigation', 'model-memory', 'onboarding', 'context-menu', 'chat-chrome', 'title-rename', 'composer-rich', 'composer-fullscreen'] else CHAT / ('composer.py' if case.startswith('composer-') else f'{case}.py')
+                if case == 'home-grouping-crash' or case in STATUS_CASES:
+                    script = Path(__file__).with_name(f'{case}.py')
                 if case.startswith('send-scroll-'):
                     script = Path(__file__).with_name('send-scroll.py')
                 if case in {'devices', 'devices-pad'}:
@@ -539,7 +553,7 @@ try:
                     script = Path(__file__).with_name(f'{case}.py')
                 if case == 'file-selection':
                     script = Path(__file__).with_name('file-selection.py')
-                if case in {'home-settings', 'home-workspace', 'ipad-create', 'morph', 'sheet-zoom-project', 'native-collection', 'ipad-chrome', 'ipad-sidebar', 'wide-panel', 'pad-layout', 'composer-relay', 'outbox', 'navigation-toolbar', 'scroll-edge', 'scroll-edge-pages', 'scroll-edge-diff', 'reply-haptics', 'free-turn-notice', 'create-parity', 'dictation'}:
+                if case in {'home-create', 'home-settings', 'home-workspace', 'ipad-create', 'morph', 'sheet-zoom-project', 'native-collection', 'ipad-chrome', 'ipad-sidebar', 'wide-panel', 'pad-layout', 'composer-relay', 'outbox', 'navigation-toolbar', 'scroll-edge', 'scroll-edge-pages', 'scroll-edge-diff', 'reply-haptics', 'free-turn-notice', 'create-parity', 'create-composer-resize', 'dictation', 'today'}:
                     script = Path(__file__).with_name(f'{case}.py')
                 if case in ['session-tree', 'session-tree-pad']:
                     script = Path(__file__).with_name('session-tree.py')
@@ -569,12 +583,12 @@ try:
                     script = Path(__file__).with_name('paste-plain.py')
                 if case in ['rich-paste-sheet', 'rich-paste-chat']:
                     script = Path(__file__).with_name('rich-paste.py')
-                if case == 'composer-rest-draft':
+                if case in ('composer-rest-draft', 'run-config-late'):
                     script = Path(__file__).with_name(f'{case}.py')
                 if case == 'composer-glass-chat':
                     script = Path(__file__).with_name('composer-glass.py')
-                if case == 'mentions-production':
-                    script = Path(__file__).with_name('mentions-production.py')
+                if case in ('mentions-production', 'mentions-room'):
+                    script = Path(__file__).with_name(case + '.py')
                 if case in ['role-mention-chat', 'role-mention-sheet']:
                     script = Path(__file__).with_name('role-mentions.py')
                 if case in ['mention-chat', 'mention-sheet']:
@@ -666,16 +680,22 @@ try:
                     # toggles eats the rest of a 300s budget.
                     check_timeout = 480
                 elif case == 'navigation':
-                    # Three cold relaunches plus catalog links; 360s still dies on a cold CI AXe session.
-                    check_timeout = 480
+                    # Cold relaunches, catalog links, interactive pop and conversation tabs on CI.
+                    check_timeout = 600
                 elif case == 'home':
                     # Create, Debug, Settings and workspace editing share this case; ~540s alone on the native inbox.
                     check_timeout = 600
                 elif case in ('session-search', 'mentions-production'):
                     # Long search and mention-kind loops reach ~290s alone.
                     check_timeout = 420
-                elif case in ('session-native', 'proposal-cards'):
-                    # Shared-feed actions or seven proposal scenes with captures and navigation.
+                elif case == 'session-native':
+                    # Shared-feed actions and AX captures can reach the old 600s budget before owner and reconnect checks.
+                    check_timeout = 720
+                elif case == 'create-parity':
+                    # Inline run configuration and project-picker captures take about 150s locally.
+                    check_timeout = 300
+                elif case == 'proposal-cards':
+                    # Seven proposal scenes with captures and navigation.
                     check_timeout = 420
                 elif case == 'ipad':
                     # Sidebar, both orientations, keyboard and two native creation flows.

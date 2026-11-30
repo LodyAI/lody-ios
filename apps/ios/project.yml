@@ -19,11 +19,17 @@ options:
         ]
   bundleIdPrefix: ai.lody
   deploymentTarget:
-    iOS: '26.0'
+    iOS: '16.4'
   developmentLanguage: en
   knownRegions:
     - en
     - zh-Hans
+    - zh-Hant
+    - ja
+    - ko
+    - es
+    - fr
+    - ru
   fileTypes:
     icon:
       file: true
@@ -72,6 +78,16 @@ targets:
           - Info.plist
           - Lody.entitlements
           - '**/*.md'
+      - path: ../../packages/LodyKit/Sources/LodyKit
+        group: Shared Extension Sources
+        createIntermediateGroups: false
+        includes:
+          - Notifications/LodyConversationLiveActivityAttributes.swift
+          - Auth/AuthKeychain.swift
+          - Cloud/BackendEnvironment.swift
+      - Extensions/LiveActivity/LodyLiveActivityPermissionResponseIntent.swift
+      - Extensions/LiveActivity/LiveActivity.xcstrings
+      - Extensions/LiveActivity/LodyLiveActivityLocalization.swift
       - path: .generated/Resources
       - Resources/AgentIcons.xcassets
       - path: scripts
@@ -116,6 +132,37 @@ targets:
       - package: LodyKit
       - target: LodyShare
       - target: LodyNotificationService
+      - target: LodyLiveActivityWidget
+  LodyLiveActivityWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Extensions/LiveActivity
+      - path: ../../packages/LodyKit/Sources/LodyKit
+        group: Shared Extension Sources
+        createIntermediateGroups: false
+        includes:
+          - Notifications/LodyConversationLiveActivityAttributes.swift
+          - Auth/AuthKeychain.swift
+          - Cloud/BackendEnvironment.swift
+    info:
+      path: '.generated/LodyLiveActivityWidget/Info.plist'
+      properties:
+        CFBundleDisplayName: Lody
+        CFBundleShortVersionString: '$(MARKETING_VERSION)'
+        CFBundleVersion: '$(CURRENT_PROJECT_VERSION)'
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.lody.mobile.LodyLiveActivityWidget
+        APPLICATION_EXTENSION_API_ONLY: 'YES'
+        SKIP_INSTALL: 'YES'
+        SWIFT_VERSION: '5.0'
+        TARGETED_DEVICE_FAMILY: '1,2'
+    dependencies:
+      - package: OneSignal
+        product: OneSignalFramework
   LodyShare:
     type: app-extension
     platform: iOS
@@ -132,7 +179,11 @@ targets:
           - UIFont+Dynamic.swift
           - LodyUIVerify.swift
           - Chrome/LodyScrollEdges.swift
+          - Chrome/LodyGlass.swift
           - Chrome/LodyEdgeFade.swift
+          - Chrome/LodyEmptyState.swift
+          - Chrome/LodyTraitChanges.swift
+          - Chrome/LodyAnimate.swift
           - List/LodyGroupedList.swift
           - List/LodyListModels.swift
           - List/LodyPagedList.swift
@@ -160,7 +211,10 @@ targets:
           - Chat/ChatAttachmentSheet.swift
           - Chat/ChatCameraCapture.swift
           - Chat/ChatAttachmentCamera.swift
+          - Chat/LodyCameraRotation.swift
           - Chat/ChatComposerView.swift
+          - Chat/ChatQueueSheet.swift
+          - Sessions/QueuedMessageModels.swift
           - Chat/ChatComposerDictation.swift
           - Chat/ChatReferenceNode.swift
           - Chat/ChatComposerModelPanel.swift
@@ -175,6 +229,8 @@ targets:
           - Chat/ChatThrowCurve.swift
           - Chat/ChatNumericText.swift
           - Chat/ChatPendingSend.swift
+          - Chat/ChatMessageQuote.swift
+          - Chat/ChatMcpSelection.swift
           - Toast/LodyToastOverlay.swift
           - Toast/LodyToastPillView.swift
           - Toast/LodySessionBannerView.swift
