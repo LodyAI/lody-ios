@@ -20,6 +20,14 @@ def stack(expected):
     ui.wait(matches, f'Expected native {"session" if wants_session else "home"} above one shell root')
 
 
+def identified(items, identifier):
+    return next(i for i in items if i.get('AXUniqueId') == identifier)
+
+
+def tap(identifier):
+    ui.axe('tap', '--id', identifier, '--tap-style', 'simulator', '--post-delay', '.3')
+
+
 def swipe_back():
     # Explicit touch moves reach UIKit's interactive pop on iOS 27.
     ui.axe('drag', '--start-x', '2', '--start-y', '450', '--end-x', '365',
@@ -46,8 +54,8 @@ def session(title):
     def matches(items):
         has_input = any(i.get('AXUniqueId') == 'session-input' for i in items)
         has_title = any(i.get('AXUniqueId') == 'chat-navigation-title' and title in (i.get('AXLabel') or '') for i in items)
-        return has_input and has_title
-    ui.wait(matches, f'Missing session titled {title} above Home')
+        return items if has_input and has_title else None
+    return ui.wait(matches, f'Missing session titled {title} above Home')
 
 
 embedded = bool(os.environ.get('LODY_UI_NATIVE'))
@@ -55,17 +63,22 @@ _root_swiped = False
 
 
 def home(name):
-    stack(['index'])
     label = catalog.workspace_switch('我的超长工作区名称不能折行')
-    button = ui.wait(lambda items: next((i for i in items if i.get('AXLabel') == label and i.get('type') == 'Button'), None), 'Workspace button disappeared')
-    frame = button['frame']
+    def workspace(items):
+        return next((i['frame'] for i in items if i.get('AXLabel') == label and i.get('type') == 'Button'), None)
+    def home_visible(items):
+        if workspace(items) and not any(i.get('AXUniqueId') == 'session-input' for i in items):
+            return items
+    items = ui.wait(home_visible, 'Workspace button disappeared or Home is still covered by a conversation')
+    frame = workspace(items)
     assert frame['width'] > 200 and frame['height'] >= 44, frame
-    settings = next(i['frame'] for i in ui.state() if i.get('AXLabel') == catalog.text('inbox.settings.section.view') and i.get('type') == 'Button')
+    settings = next(i['frame'] for i in items if i.get('AXLabel') == catalog.text('inbox.settings.section.view') and i.get('type') == 'Button')
     assert frame['x'] + frame['width'] <= settings['x'], 'Workspace overlaps navigation actions'
     time.sleep(.5)
-    settled = next(i['frame'] for i in ui.state() if i.get('AXLabel') == label and i.get('type') == 'Button')
+    items = ui.state()
+    settled = workspace(items)
     assert all(abs(frame[key] - settled[key]) < 1 for key in ('x', 'y', 'width', 'height')), 'Workspace button moved after settling'
-    assert not any(i.get('AXUniqueId') == 'BackButton' for i in ui.state()), 'Home has a back button'
+    assert not any(i.get('AXUniqueId') == 'BackButton' for i in items), 'Home has a back button'
     global _root_swiped
     if not embedded or not _root_swiped:
         swipe_back()
@@ -94,26 +107,26 @@ session('首页交互设计')
 open_url('ui-home/sessions/ui-chat')
 session('纯对话草稿')
 ui.capture('relinked-open-session')
-ui.axe('tap', '--id', 'BackButton', '--post-delay', '1')
+tap('BackButton')
 stack(['index'])
 # Exercise the production row push, then cancel an edge pop before completing
 # it. The recording also covers toolbar retirement during the push itself.
 # Separate HID down/up events can become a long press on a busy CI Simulator.
 ui.axe('tap', '--label', '首页交互设计', '--tap-style', 'simulator', '--post-delay', '.6')
-session('首页交互设计')
+items = session('首页交互设计')
 search_label = catalog.text('search.field.placeholder')
 
 
-def no_home_search():
-    assert not any((i.get('AXValue') == search_label or (i.get('AXLabel') == search_label and i.get('type') == 'Button')) for i in ui.state()), 'Home search leaked over the session'
+def no_home_search(items):
+    assert not any((i.get('AXValue') == search_label or (i.get('AXLabel') == search_label and i.get('type') == 'Button')) for i in items), 'Home search leaked over the session'
 
 
-no_home_search()
+no_home_search(items)
 ui.capture('toolbar-pushed')
 
-def conversation_header_geometry():
-    back = ui.element('BackButton')['frame']
-    title = ui.element('chat-navigation-title')['frame']
+def conversation_header_geometry(items):
+    back = identified(items, 'BackButton')['frame']
+    title = identified(items, 'chat-navigation-title')['frame']
     assert back['width'] >= 44 and back['height'] >= 44, back
     return (title['x'] - back['x'], title['y'] - back['y'], title['width'], back['width'])
 
@@ -153,22 +166,22 @@ def held_pop():
         assert max(row[column] for row in samples) - min(row[column] for row in samples) < 1, ('Header moved relative to page', column)
     assert max(row[2] for row in samples) - min(row[2] for row in samples) > 20, 'Back remained screen-owned'
 
-header_before_cancel = conversation_header_geometry()
+header_before_cancel = conversation_header_geometry(items)
 held_pop()
-session('首页交互设计')
-no_home_search()
+items = session('首页交互设计')
+no_home_search(items)
 ui.capture('toolbar-pop-cancelled')
-header_after_cancel = conversation_header_geometry()
+header_after_cancel = conversation_header_geometry(items)
 assert all(abs(before - after) < 1 for before, after in zip(header_before_cancel, header_after_cancel)), (
     'Cancelled pop changed relative back/title geometry', header_before_cancel, header_after_cancel)
 # A second cancellation must not accumulate offsets.
 ui.axe('drag', '--start-x', '2', '--start-y', '450', '--end-x', '65',
        '--end-y', '450', '--duration', '1', '--post-delay', '.6')
-session('首页交互设计')
-assert all(abs(before - after) < 1 for before, after in zip(header_before_cancel, conversation_header_geometry()))
+items = session('首页交互设计')
+assert all(abs(before - after) < 1 for before, after in zip(header_before_cancel, conversation_header_geometry(items)))
 
 # A deeper native file page must keep its own bar and return to the page-owned header.
-open_url('debug?verifyCase=home-file-preview')
+ui.open_case('home-file-preview')
 file_row = 'diff-preview:changes:docs/superpowers/.diff-check.md'
 ui.element(file_row)
 ui.axe('tap', '--id', file_row, '--post-delay', '.6')
@@ -181,8 +194,8 @@ ui.element(file_row)
 ui.axe('drag', '--start-x', '200', '--start-y', '100', '--end-x', '200',
        '--end-y', '820', '--duration', '.5', '--post-delay', '1')
 ui.wait(lambda items: not any(i.get('AXUniqueId') == file_row for i in items), 'Detail sheet did not dismiss')
-session('首页交互设计')
-assert all(abs(before - after) < 1 for before, after in zip(header_before_cancel, conversation_header_geometry()))
+items = session('首页交互设计')
+assert all(abs(before - after) < 1 for before, after in zip(header_before_cancel, conversation_header_geometry(items)))
 ui.capture('detail-returned')
 
 # The header dot announces unseen output in other Tabs. Working status belongs
@@ -195,19 +208,17 @@ history_tab = ui.element('tab:ui-history-tab')
 ui.element('tab:ui-unread-tab')
 ui.capture('tab-panel-working-and-unread')
 ui.tap_frame(history_tab['frame'], post_delay='.3')
-session('Waiting for tab history')
-tabs = ui.element('chat-directory-tabs')
+tabs = identified(session('Waiting for tab history'), 'chat-directory-tabs')
 assert tabs.get('AXValue') == unread
 ui.capture('tab-background-unread')
 ui.tap_frame(tabs['frame'], post_delay='.3')
 ui.tap_frame(ui.element('tab:ui-unread-tab')['frame'], post_delay='.3')
-session('Unread tab output')
-tabs = ui.element('chat-directory-tabs')
+tabs = identified(session('Unread tab output'), 'chat-directory-tabs')
 assert not tabs.get('AXValue'), 'The selected Tab must not light the header dot'
 ui.tap_frame(tabs['frame'], post_delay='.3')
 ui.tap_frame(ui.element('tab:ui-design')['frame'], post_delay='.3')
-session('首页交互设计')
-assert not ui.element('chat-directory-tabs').get('AXValue'), 'Local viewing must clear the dot while the other Tab is still working'
+tabs = identified(session('首页交互设计'), 'chat-directory-tabs')
+assert not tabs.get('AXValue'), 'Local viewing must clear the dot while the other Tab is still working'
 ui.capture('tab-working-without-unread-dot')
 
 swipe_back()
@@ -228,13 +239,13 @@ session('首页交互设计')
 open_url('ui-home/sessions/ui-chat')
 session('纯对话草稿')
 ui.capture('relinked-session')
-ui.axe('tap', '--id', 'BackButton', '--post-delay', '1')
+tap('BackButton')
 home('relinked-return')
 
 print('PASS: warm, cold, toolbar and relinked session links return to one Home.')
 
 # Exercise the real page-owned header over a long transcript without fixture controls.
-open_url('debug?verifyCase=send-header-preview')
+ui.open_case('send-header-preview')
 ui.element('session-input')
 ui.wait(lambda items: any('The first check is an ordinary new turn' in (i.get('AXLabel') or '') for i in items), 'Header fixture transcript did not load')
 assert 'Studio MacBook Pro' in ui.element('chat-navigation-title').get('AXLabel', ''), 'Missing machine subtitle'

@@ -14,15 +14,15 @@ ui.element('home-tab-today')
 assert not any(i.get('AXUniqueId') == 'home-today-button' for i in ui.state()), 'Today button must not appear in top bar'
 assert not any(i.get('AXUniqueId') == 'OverflowBarButtonItem' for i in ui.state()), 'Home navigation bar overflowed'
 
-ui.axe('tap', '--id', 'home-tab-today')
+ui.axe('tap', '--id', 'home-tab-today', '--tap-style', 'simulator')
 ui.element('today-stream-page')
-ui.axe('tap', '--id', 'home-tab-settings')
+ui.axe('tap', '--id', 'home-tab-settings', '--tap-style', 'simulator')
 ui.element('account')
 subprocess.run(['xcrun', 'simctl', 'openurl', ui.udid, 'lody:///debug'], check=True, timeout=30)
 ui.element('permission-native-preview')
 assert not any(i.get('AXUniqueId') == 'account' for i in ui.state())
 ui.capture('debug')
-ui.axe('tap', '--id', 'BackButton', '--post-delay', '1')
+ui.axe('tap', '--id', 'BackButton', '--tap-style', 'simulator', '--post-delay', '1')
 ui.element('account')
 assert not any(i.get('AXUniqueId') == 'permission-native-preview' for i in ui.state())
 
@@ -35,12 +35,12 @@ assert preferences['AXLabel'] == catalog.text('settings.preferences.title'), pre
 assert general['AXLabel'] == catalog.text('settings.workspace.general'), general
 assert abs(preferences['frame']['height'] - agent['frame']['height']) < 1, (preferences, agent)
 assert abs(general['frame']['height'] - agent['frame']['height']) < 1, (general, agent)
-ui.axe('tap', '--id', 'preferences')
+ui.axe('tap', '--id', 'preferences', '--tap-style', 'simulator')
 ui.element('app-icon')
 ui.capture('preferences')
-ui.axe('tap', '--label', catalog.text('common.back'))
+ui.axe('tap', '--label', catalog.text('common.back'), '--tap-style', 'simulator')
 ui.element('account')
-ui.axe('tap', '--id', 'home-tab-chats')
+ui.axe('tap', '--id', 'home-tab-chats', '--tap-style', 'simulator')
 home_ready()
 ui.element('home-tab-today')
 assert not any(i.get('AXUniqueId') == 'OverflowBarButtonItem' for i in ui.state()), 'Home navigation bar overflowed'

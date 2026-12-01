@@ -30,8 +30,6 @@ struct WorkspaceInvitation: Equatable, Sendable {
   let role: String
   let status: String
   let expiresAt: Date?
-
-  @MainActor var link: String { "\(SessionController.appShareOrigin)/invite/\(id)" }
 }
 
 struct WorkspaceTeam: Equatable, Sendable {

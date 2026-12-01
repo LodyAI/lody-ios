@@ -93,6 +93,7 @@ class UI:
         deadline = time.monotonic() + (90 if recover else timeout)
         last = None
         while True:
+            started = time.monotonic()
             try:
                 bound = 30 if not self._axe_ready else timeout
                 output = subprocess.check_output(['axe', *args, '--udid', self.udid], text=True, stderr=subprocess.STDOUT, timeout=bound)
@@ -108,6 +109,10 @@ class UI:
                 if isinstance(error, subprocess.TimeoutExpired):
                     restart_accessibility(self.udid)
                 time.sleep(2)
+            finally:
+                elapsed = time.monotonic() - started
+                if elapsed >= 5:
+                    print(f'AXe {args[0]}: {elapsed:.1f}s', flush=True)
 
     def tap_switch(self, node):
         # Target the thumb inside sheet-scaled switches, and always release it.
@@ -333,5 +338,6 @@ class UI:
                     raise
 
     def capture(self, name):
+        print(f'Capture: {name}', flush=True)
         self.screenshot(name)
         (self.output / f'{name}.json').write_text(self.axe('describe-ui'))
