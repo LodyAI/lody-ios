@@ -71,8 +71,10 @@ final class SessionTitleTransitionTests: XCTestCase {
     let row = LodyListRow(id: "sess-1", title: "Title flight row", value: "2m")
     list.setSections([LodyListSection(id: "focus", header: "Focus", rows: [row])])
     window.layoutIfNeeded()
-    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-    window.layoutIfNeeded()
+    XCTAssertTrue(Self.waitUntil {
+      window.layoutIfNeeded()
+      return list.visibleTitleAnchor(for: "sess-1") != nil
+    }, "Timed out waiting for ChatListView row title anchor")
 
     let anchor = list.visibleTitleAnchor(for: "sess-1")
     XCTAssertNotNil(anchor)
@@ -127,8 +129,6 @@ final class SessionTitleTransitionTests: XCTestCase {
     let home = HomeController(source: source)
     LodyShell.shared.start(in: window, content: home)
     window.layoutIfNeeded()
-    RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-    window.layoutIfNeeded()
 
     var events: [(kind: String, from: CGRect, to: CGRect)] = []
     SessionTitleTransition.onFlightStarted = { kind, from, to in
@@ -143,7 +143,12 @@ final class SessionTitleTransitionTests: XCTestCase {
       XCTFail("Missing ChatListView in compact Home")
       return
     }
-    guard let rowPath = chatList.collection.indexPathsForVisibleItems.first(where: { path in
+    XCTAssertTrue(Self.waitUntil {
+      window.layoutIfNeeded()
+      return chatList.visibleTitleAnchor(for: session.id) != nil && !chatList.collection.indexPathsForVisibleItems.isEmpty
+    }, "Timed out waiting for visible session row in compact Home")
+
+    guard let rowPath = chatList.collection.indexPathsForVisibleItems.first(where: { _ in
       chatList.visibleTitleAnchor(for: session.id) != nil
     }) else {
       XCTFail("Expected visible row anchor for session")
@@ -151,7 +156,15 @@ final class SessionTitleTransitionTests: XCTestCase {
     }
 
     chatList.collectionView(chatList.collection, didSelectItemAt: rowPath)
-    RunLoop.main.run(until: Date().addingTimeInterval(0.75))
+
+    // Wait for the push flight AND for UIKit's navigation transition coordinator + completion cleanup to settle before popping.
+    let rootController = window.rootViewController ?? home
+    XCTAssertTrue(Self.waitUntil {
+      events.contains(where: { $0.kind == "push" })
+        && Self.hasNoActiveTransition(in: rootController)
+        && chatList.visibleTitleAnchor(for: session.id)?.isHidden == false
+        && Self.backButton(in: window) != nil
+    }, "Expected push title flight and settled conversation BackButton; got \(events)")
 
     let pushEvent = events.first { $0.kind == "push" }
     XCTAssertNotNil(pushEvent, "Expected push title flight to fire on compact Home row tap; got \(events)")
@@ -161,13 +174,17 @@ final class SessionTitleTransitionTests: XCTestCase {
       XCTAssertGreaterThan(pushEvent.to.minX, pushEvent.from.minX)
     }
 
-    // Pop back to Home via the conversation's Back button.
-    guard let backButton = Self.descendants(window).compactMap({ $0 as? UIButton }).first(where: { $0.accessibilityIdentifier == "BackButton" }) else {
+    guard let backButton = Self.backButton(in: window) else {
       XCTFail("Missing conversation BackButton after push")
       return
     }
     backButton.sendActions(for: .touchUpInside)
-    RunLoop.main.run(until: Date().addingTimeInterval(0.75))
+
+    XCTAssertTrue(Self.waitUntil {
+      events.contains(where: { $0.kind == "pop" })
+        && Self.hasNoActiveTransition(in: rootController)
+        && chatList.visibleTitleAnchor(for: session.id)?.isHidden == false
+    }, "Expected pop title flight to fire and restore anchor on return to Home; got \(events)")
 
     let popEvent = events.first { $0.kind == "pop" }
     XCTAssertNotNil(popEvent, "Expected pop title flight to fire on return to Home; got \(events)")
@@ -175,6 +192,26 @@ final class SessionTitleTransitionTests: XCTestCase {
       // Returning to list moves the title downward from header back to its row.
       XCTAssertLessThan(popEvent.from.minY, popEvent.to.minY)
       XCTAssertLessThan(popEvent.to.minX, popEvent.from.minX)
+    }
+  }
+
+  private static func waitUntil(timeout: TimeInterval = 10, _ condition: () -> Bool) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while !condition() {
+      if Date() >= deadline { return false }
+      RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+    return true
+  }
+
+  private static func hasNoActiveTransition(in controller: UIViewController) -> Bool {
+    if controller.transitionCoordinator != nil { return false }
+    return controller.children.allSatisfy(hasNoActiveTransition(in:))
+  }
+
+  private static func backButton(in window: UIWindow) -> UIButton? {
+    descendants(window).compactMap { $0 as? UIButton }.first {
+      $0.accessibilityIdentifier == "BackButton" && !$0.isHidden && $0.window != nil
     }
   }
 
