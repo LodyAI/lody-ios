@@ -170,18 +170,12 @@ final class ChatNavigationTitleButton: UIButton {
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-  var isTitleHiddenForTransition = false {
-    didSet { updateTitleAppearance() }
-  }
-
   override var isHighlighted: Bool {
-    didSet { updateTitleAppearance() }
-  }
-
-  private func updateTitleAppearance() {
-    let alpha: CGFloat = isHighlighted ? 0.4 : 1
-    titleHost.alpha = isTitleHiddenForTransition ? 0 : alpha
-    captionLabel.alpha = alpha
+    didSet {
+      let alpha: CGFloat = isHighlighted ? 0.4 : 1
+      titleHost.alpha = alpha
+      captionLabel.alpha = alpha
+    }
   }
 
   override var intrinsicContentSize: CGSize {

@@ -44,7 +44,6 @@ checks = {
     'home-create': [],
     'session-composer': [],
     'session-more-menu': [],
-    'session-title-transition': [],
     'permission-question': [],
     'today': [],
     'lexical-swift': [],
@@ -214,7 +213,7 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
         return lexical_dir
 
     for name, files in checks.items():
-        if name in ['chat-message-author', 'chat-snapshot-reentrancy', 'markdown-links', 'home-create', 'session-composer', 'session-more-menu', 'session-title-transition', 'permission-question', 'today']:
+        if name in ['chat-message-author', 'chat-snapshot-reentrancy', 'markdown-links', 'home-create', 'session-composer', 'session-more-menu', 'permission-question', 'today']:
             suite = {
                 'chat-message-author': 'ChatMessageAuthorTests',
                 'chat-snapshot-reentrancy': 'ChatSnapshotReentrancyTests',
@@ -222,7 +221,6 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
                 'home-create': 'HomeCreateButtonTests',
                 'session-composer': 'SessionComposerModelTests',
                 'session-more-menu': 'SessionMoreMenuTests',
-                'session-title-transition': 'SessionTitleTransitionTests',
                 'permission-question': 'PermissionQuestionViewTests',
                 'today': 'TodayTests',
             }[name]

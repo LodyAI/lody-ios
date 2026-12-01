@@ -41,8 +41,6 @@ final class SessionListView: UIView {
 
   /// The visible scroll view: the first-run guide while it stands in for the empty list.
   var scrollView: UIScrollView { onboarding?.scrollView ?? list.collection }
-  /// The active chat list when not replaced by the first-run onboarding guide.
-  var visibleChatList: ChatListView? { list.isHidden ? nil : list }
   /// Replaces the empty Chats list with the first-run guide; returns whether the scroll view changed.
   @discardableResult
   func setOnboarding(_ shown: Bool) -> Bool {
