@@ -286,7 +286,7 @@ final class TodayStore {
     await commandOutcome(date: date, command: command)?.page
   }
 
-  private func commandOutcome(date: String, command: RuntimeContract.TodayCommand) async -> (changed: Bool, page: TodayPageModel, otherPage: TodayPageModel?)? {
+  private func commandOutcome(date: String, command: RuntimeContract.TodayCommand, notifyFocus: Bool = true) async -> (changed: Bool, page: TodayPageModel, otherPage: TodayPageModel?)? {
     guard isPlaintext else { return nil }
     if !openDates.contains(date) {
       await ensureLoaded(dates: [date])
@@ -299,12 +299,12 @@ final class TodayStore {
         linkedDates = [date, other.date]
         applyPageUpdate(result.page, notifyFocus: false)
         applyPageUpdate(other, notifyFocus: false)
-        if let focus = (other.focusIntent ?? result.page.focusIntent) {
+        if notifyFocus, let focus = other.focusIntent ?? result.page.focusIntent {
           let destination = other.focusIntent == nil ? date : other.date
           onFocusIntent?(destination, focus)
         }
       } else {
-        applyPageUpdate(result.page, notifyFocus: true)
+        applyPageUpdate(result.page, notifyFocus: notifyFocus)
       }
       return result
     } catch {
@@ -312,8 +312,8 @@ final class TodayStore {
     }
   }
 
-  func moveAcross(date: String, targetDate: String, ids: [String], parentId: String? = nil, index: Int? = nil, within: String? = nil, sourceRows: [TodayNodeRow]? = nil) async -> Bool {
-    guard date != targetDate, movingDates.isEmpty else { return false }
+  func moveAcross(date: String, targetDate: String, ids: [String], parentId: String? = nil, index: Int? = nil, within: String? = nil, sourceRows: [TodayNodeRow]? = nil) async -> TodayPageModel? {
+    guard date != targetDate, movingDates.isEmpty else { return nil }
     let owner = ownerUserId
     let selected = Set(ids)
     let rows = sourceRows ?? pages[date]?.visible ?? []
@@ -327,13 +327,13 @@ final class TodayStore {
       }
       return true
     }.map(\.id)
-    guard !roots.isEmpty else { return false }
+    guard !roots.isEmpty else { return nil }
     movingDates = [date, targetDate]
     defer { if owner == ownerUserId { movingDates.removeAll() } }
     await ensureLoaded(dates: [targetDate])
-    guard owner == ownerUserId, openDates.contains(date), openDates.contains(targetDate) else { return false }
-    let outcome = await commandOutcome(date: date, command: .moveAcross(.init(ids: roots, targetDate: targetDate, parentId: parentId, index: index, within: within)))
-    return outcome?.otherPage != nil
+    guard owner == ownerUserId, openDates.contains(date), openDates.contains(targetDate) else { return nil }
+    let outcome = await commandOutcome(date: date, command: .moveAcross(.init(ids: roots, targetDate: targetDate, parentId: parentId, index: index, within: within)), notifyFocus: false)
+    return outcome?.otherPage
   }
 
   func getSubtree(date: String, rootId: String) async -> TodaySubtreeModel? {

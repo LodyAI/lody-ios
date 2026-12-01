@@ -114,10 +114,10 @@ final class TodayOutlineDragController: NSObject, UIGestureRecognizerDelegate {
       } else {
         let card = floatingCard
         floatingCard = nil
-        let start = startPointInContainer
+        let center = card.map { cardCenter(at: startPointInContainer, size: $0.bounds.size, in: containerView) }
         cleanupDrag()
         UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.15) {
-          card?.center = CGPoint(x: start.x, y: start.y - 28)
+          if let center { card?.center = center }
           card?.alpha = 0
         } completion: { _ in card?.removeFromSuperview() }
       }
@@ -154,10 +154,13 @@ final class TodayOutlineDragController: NSObject, UIGestureRecognizerDelegate {
     card.layer.borderWidth = 1 / UIScreen.main.scale
     card.layer.borderColor = TodayPalette.separator.resolvedColor(with: container.traitCollection).cgColor
     card.isUserInteractionEnabled = false
+    card.isAccessibilityElement = true
+    card.accessibilityIdentifier = "today-drag-card"
 
     let label = UILabel()
     let rawTitle = descriptor.row.text.replacingOccurrences(of: "\u{FFFC}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
     label.text = rawTitle.isEmpty ? String(localized: "today.node.untitled", bundle: .lody) : rawTitle
+    card.accessibilityLabel = label.text
     nodeTitle = label.text
     dragTitle = label
     label.font = .dynamic(of: 15, weight: .medium)
@@ -196,7 +199,7 @@ final class TodayOutlineDragController: NSObject, UIGestureRecognizerDelegate {
       stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
     ])
 
-    let cardWidth = min(260, container.bounds.width - 48)
+    let cardWidth = min(260, container.safeAreaLayoutGuide.layoutFrame.width - 24)
     card.frame = CGRect(x: 0, y: 0, width: cardWidth, height: 42)
     container.addSubview(card)
     floatingCard = card
@@ -214,9 +217,15 @@ final class TodayOutlineDragController: NSObject, UIGestureRecognizerDelegate {
   /// Offsets floating card upward ~28pt so the user's finger doesn't occlude left indent guides (spec 6.2A).
   private func updateFloatingCard(at point: CGPoint) {
     guard let floatingCard, let containerView else { return }
-    let halfW = floatingCard.bounds.width * 0.5
-    let clampedX = min(max(point.x, halfW + 12), containerView.bounds.width - halfW - 12)
-    floatingCard.center = CGPoint(x: clampedX, y: point.y - 28)
+    floatingCard.center = cardCenter(at: point, size: floatingCard.bounds.size, in: containerView)
+  }
+
+  private func cardCenter(at point: CGPoint, size: CGSize, in container: UIView) -> CGPoint {
+    let viewport = container.safeAreaLayoutGuide.layoutFrame.insetBy(dx: 12, dy: 8)
+    return CGPoint(
+      x: min(max(point.x, viewport.minX + size.width / 2), viewport.maxX - size.width / 2),
+      y: min(max(point.y - 28, viewport.minY + size.height / 2), viewport.maxY - size.height / 2)
+    )
   }
 
   private func updateDropTarget(

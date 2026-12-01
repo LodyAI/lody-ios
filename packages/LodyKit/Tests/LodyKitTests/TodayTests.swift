@@ -15,6 +15,32 @@ final class TodayTests: XCTestCase {
     super.tearDown()
   }
 
+  func testAllNineBatchActionsFitIn360Points() {
+    let host = UIView(frame: CGRect(x: 0, y: 0, width: 360, height: 200))
+    let bar = TodayBatchBar()
+    bar.translatesAutoresizingMaskIntoConstraints = false
+    host.addSubview(bar)
+    NSLayoutConstraint.activate([
+      bar.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+      bar.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+      bar.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+    ])
+    bar.update(selectedCount: 1, canMoveToToday: true)
+    host.layoutIfNeeded()
+
+    func buttons(in view: UIView) -> [UIButton] {
+      if let button = view as? UIButton { return button.isHidden ? [] : [button] }
+      return view.subviews.flatMap { buttons(in: $0) }
+    }
+    let actions = buttons(in: bar).filter { $0.accessibilityIdentifier != "today-batch-done" }
+    XCTAssertEqual(actions.count, 9)
+    for action in actions {
+      XCTAssertGreaterThanOrEqual(action.bounds.width, 44)
+      XCTAssertGreaterThanOrEqual(action.bounds.height, 44)
+      XCTAssertTrue(bar.bounds.contains(action.convert(action.bounds, to: bar)))
+    }
+  }
+
   func testSettingsSectionsOmitExperimentalTodayToggleEvenWithLegacyDisabledPreferences() {
     UserDefaults.standard.set(false, forKey: "experimentalFeaturesEnabled")
     UserDefaults.standard.set(false, forKey: "todayExperimentEnabled")

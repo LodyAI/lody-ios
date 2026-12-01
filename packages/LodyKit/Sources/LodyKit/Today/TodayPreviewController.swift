@@ -9,7 +9,7 @@ enum TodayPreviewController {
     let today = TodayDateHelper.localToday()
     let yesterday = TodayDateHelper.offset(today, days: -1) ?? "2026-11-28"
     let mode: WorkspaceContentMode = scenario == "e2ee" ? .e2ee : .plaintext
-    let mockEngine = TodayPreviewEngine(today: today, yesterday: yesterday, mode: mode)
+    let mockEngine = TodayPreviewEngine(today: today, yesterday: yesterday, mode: mode, compactMoveFixture: scenario == "move")
     let mockSource = Self.makePreviewSessionSource()
     let store = TodayStore(
       workspaceId: "preview-ws",
@@ -68,7 +68,7 @@ private final class TodayPreviewEngine {
   private var redoStack: [String: [[Node]]] = [:]
   private var revision = 1
 
-  init(today: String, yesterday: String, mode: WorkspaceContentMode) {
+  init(today: String, yesterday: String, mode: WorkspaceContentMode, compactMoveFixture: Bool) {
     self.today = today
     self.yesterday = yesterday
     self.mode = mode
@@ -90,6 +90,9 @@ private final class TodayPreviewEngine {
       Node(id: "n-9", parentId: nil, text: "Archived meeting notes", mentions: [], collapsed: true, todo: nil),
       Node(id: "n-10", parentId: "n-9", text: "Hidden regular child", mentions: [], collapsed: false, todo: nil),
     ]
+    if compactMoveFixture {
+      pages[today] = pages[today]?.filter { $0.id == "n-1" || $0.id == "n-9" }
+    }
     pages[yesterday] = [
       Node(id: "y-1", parentId: nil, text: "Wrapped up \u{FFFC}", mentions: [TodayMentionRef(start: 11, kind: "session", id: "sess-settled")], collapsed: false, todo: .done),
       Node(id: "y-2", parentId: nil, text: "Outline next steps", mentions: [], collapsed: false, todo: nil),

@@ -74,6 +74,9 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
+    let bottom = batchBar.isHidden ? 120 : max(120, batchBar.bounds.height - view.safeAreaInsets.bottom)
+    if collectionView.contentInset.bottom != bottom { collectionView.contentInset.bottom = bottom }
+
     LodyScrollEdges.bind(collectionView, to: self)
     if abs(collectionView.bounds.width - lastMeasuredWidth) > 0.5 {
       lastMeasuredWidth = collectionView.bounds.width
@@ -303,7 +306,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
         if date == targetDate {
           _ = await self.store.runCommand(date: date, command: .moveTo(.init(ids: ids, parentId: parentId, index: index)))
         } else {
-          await self.moveAcross(date: date, targetDate: targetDate, ids: ids, parentId: parentId, index: index)
+          await self.moveAcross(date: date, targetDate: targetDate, ids: ids, source: .drag, parentId: parentId, index: index)
         }
       }
     }
@@ -708,11 +711,16 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
       guard let row = rowModel(date: date, nodeId: nodeId) else { return }
       beginEditing(date: date, row: row, caretOffset: offset, toEnd: toEnd)
     case .blockSelect(let nodeIds):
-      if !store.streamDates.contains(date) { store.jumpToDate(date) }
-      enterBatchSelection(date: date, nodeIds: nodeIds)
-      if let id = nodeIds.first, let index = dataSource.indexPath(for: .node(date: date, nodeId: id)) {
-        collectionView.scrollToItem(at: index, at: .centeredVertically, animated: true)
-      }
+      guard !selectedNodeIds.isEmpty else { return }
+      selectMovedBlocks(date: date, nodeIds: nodeIds)
+    }
+  }
+
+  func selectMovedBlocks(date: String, nodeIds: [String]) {
+    if !store.streamDates.contains(date) { store.jumpToDate(date) }
+    enterBatchSelection(date: date, nodeIds: nodeIds)
+    if let id = nodeIds.first, let index = dataSource.indexPath(for: .node(date: date, nodeId: id)) {
+      collectionView.scrollToItem(at: index, at: .centeredVertically, animated: true)
     }
   }
 
@@ -950,7 +958,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     case .moveDown:
       Task { _ = await store.runCommand(date: date, command: .moveDown(.init(ids: ids))) }
     case .moveToToday:
-      Task { await moveAcross(date: date, targetDate: store.localToday, ids: ids) }
+      Task { await moveAcross(date: date, targetDate: store.localToday, ids: ids, source: .batchBar) }
     case .convertToTask:
       guard ids.count == 1, let row = rowModel(date: date, nodeId: ids[0]) else { return }
       exitBatchSelection()
@@ -971,9 +979,23 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     }
   }
 
-  private func moveAcross(date: String, targetDate: String, ids: [String], parentId: String? = nil, index: Int? = nil) async {
-    if !(await store.moveAcross(date: date, targetDate: targetDate, ids: ids, parentId: parentId, index: index)) {
+  private enum MoveSource { case drag, nodeSheet, batchBar }
+
+  private func moveAcross(date: String, targetDate: String, ids: [String], source: MoveSource, parentId: String? = nil, index: Int? = nil) async {
+    guard let destination = await store.moveAcross(date: date, targetDate: targetDate, ids: ids, parentId: parentId, index: index) else {
       LodyToastOverlay.shared.show(message: String(localized: "today.drag.crossDayDenied", bundle: .lody), kind: .warning)
+      return
+    }
+    switch source {
+    case .drag:
+      exitBatchSelection()
+    case .nodeSheet:
+      exitBatchSelection()
+      LodyToastOverlay.shared.show(message: String(localized: "today.toast.movedToToday", bundle: .lody), kind: .neutral)
+    case .batchBar:
+      if !selectedNodeIds.isEmpty, case .blockSelect(let nodeIds)? = destination.focusIntent {
+        selectMovedBlocks(date: destination.date, nodeIds: nodeIds)
+      }
     }
   }
 
@@ -992,7 +1014,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     if date != store.localToday {
       sheet.addAction(UIAlertAction(title: String(localized: "today.action.moveToToday", bundle: .lody), style: .default) { [weak self] _ in
         guard let self else { return }
-        Task { await self.moveAcross(date: date, targetDate: self.store.localToday, ids: [row.id]) }
+        Task { await self.moveAcross(date: date, targetDate: self.store.localToday, ids: [row.id], source: .nodeSheet) }
       })
     }
     sheet.addAction(UIAlertAction(title: String(localized: "today.action.multiSelect", bundle: .lody), style: .default) { [weak self] _ in

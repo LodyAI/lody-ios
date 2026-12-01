@@ -124,6 +124,7 @@ enum LodyNativePages {
     "workspace-changes-preview": { _ in WorkspaceChangesPreviewController() },
     "file-content-preview": { _ in FileContentPreviewController() },
     "today-preview": { params in TodayPreviewController.make(scenario: params["scenario"] as? String ?? "live") },
+    "today-move-preview": { _ in TodayPreviewController.make(scenario: "move") },
     "today-e2ee-preview": { _ in TodayPreviewController.make(scenario: "e2ee") },
   ]
 

@@ -70,6 +70,9 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
+    let bottom = batchBar.isHidden ? 120 : max(120, batchBar.bounds.height - view.safeAreaInsets.bottom)
+    if collectionView.contentInset.bottom != bottom { collectionView.contentInset.bottom = bottom }
+
     LodyScrollEdges.bind(collectionView, to: self)
     if abs(collectionView.bounds.width - lastMeasuredWidth) > 0.5 {
       lastMeasuredWidth = collectionView.bounds.width
@@ -673,6 +676,7 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
         beginEditingRow(row: row, caretOffset: offset, toEnd: toEnd)
       }
     case .blockSelect(let ids):
+      guard !selectedNodeIds.isEmpty else { return }
       activeEditor.resignFocus()
       selectedNodeIds = ids
       batchBar.update(selectedCount: ids.count, canMoveToToday: date != store.localToday)
@@ -816,7 +820,7 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
     case .moveDown:
       Task { _ = await store.runCommand(date: date, command: .moveDown(.init(ids: ids))); refreshSubtree() }
     case .moveToToday:
-      moveToToday(ids: ids)
+      moveToToday(ids: ids, retainSelection: true)
     case .convertToTask:
       guard ids.count == 1, let row = visibleRows().first(where: { $0.id == ids[0] }) else { return }
       selectedNodeIds = []
@@ -842,14 +846,24 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
     }
   }
 
-  private func moveToToday(ids: [String]) {
+  private func moveToToday(ids: [String], retainSelection: Bool = false) {
     Task { @MainActor [weak self] in
       guard let self else { return }
-      if await store.moveAcross(date: date, targetDate: store.localToday, ids: ids, within: rootNodeId, sourceRows: visibleRows()) {
+      if let destination = await store.moveAcross(date: date, targetDate: store.localToday, ids: ids, within: rootNodeId, sourceRows: visibleRows()) {
+        if !retainSelection {
+          handleBatchAction(.done)
+          refreshSubtree()
+          LodyToastOverlay.shared.show(message: String(localized: "today.toast.movedToToday", bundle: .lody), kind: .neutral)
+          return
+        }
         guard let navigationController,
               let streamHost = navigationController.viewControllers.last(where: {
                 $0.children.contains { $0 is TodayStreamController }
               }) else { return }
+        if let stream = streamHost.children.compactMap({ $0 as? TodayStreamController }).first,
+           !selectedNodeIds.isEmpty, case .blockSelect(let ids)? = destination.focusIntent {
+          stream.selectMovedBlocks(date: destination.date, nodeIds: ids)
+        }
         navigationController.popToViewController(streamHost, animated: true)
       } else {
         LodyToastOverlay.shared.show(message: String(localized: "today.drag.crossDayDenied", bundle: .lody), kind: .warning)

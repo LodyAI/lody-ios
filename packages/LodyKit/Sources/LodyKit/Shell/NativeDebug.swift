@@ -144,7 +144,7 @@ enum NativeDebug {
       }
       content = page
     }
-    if scenario == "today-preview" || scenario == "today-e2ee-preview" {
+    if ["today-preview", "today-move-preview", "today-e2ee-preview"].contains(scenario) {
       LodyShell.shared.pushRootNative(content, title: String(localized: "today.title", bundle: .lody))
       return
     }

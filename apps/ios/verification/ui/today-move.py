@@ -1,5 +1,6 @@
 """Cross-day drag and Move to today through the native outline."""
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from driver import UI
 
 ui = UI(*sys.argv[1:])
@@ -41,7 +42,13 @@ ui.axe('tap', *center(menu_action('Select')))
 ui.axe('tap', *center(ui.element('today-row-text-y-2')))
 ui.wait(lambda items: any(n.get('AXLabel') == '2 selected' for n in items), 'Two earlier rows were not selected')
 today_batch = ui.element('today-batch-move-to-today')
-ui.capture('earlier-batch-bar')
+bar = ui.element('today-batch-bar')['frame']
+actions = ('move-to-today', 'todo', 'indent', 'outdent', 'up', 'down', 'convert', 'copy', 'delete')
+for action in actions:
+    frame = ui.element(f'today-batch-{action}')['frame']
+    assert frame['x'] >= bar['x'] and frame['x'] + frame['width'] <= bar['x'] + bar['width']
+    assert frame['width'] >= 44 and frame['height'] >= 44
+ui.capture('narrow-batch-bar')
 ui.axe('tap', *center(today_batch))
 moved = ui.element('today-row-text-y-1')
 ui.element('today-batch-bar')
@@ -53,10 +60,30 @@ ui.axe('tap', *center(ui.element('today-batch-done')))
 ui.wait(lambda items: not has_id(items, 'today-batch-bar'), 'Batch mode did not end')
 source = ui.element('today-row-text-y-3')['frame']
 target = ui.element('today-row-text-y-1')['frame']
-ui.axe('drag', '--start-x', '30', '--start-y', str(source['y'] + source['height'] / 2),
-       '--end-x', '16', '--end-y', str(target['y'] + 2), '--hold', '.65', '--duration', '.85')
-ui.element('today-batch-bar')
-assert ui.element('today-row-text-y-3')['frame']['y'] < ui.element('today-row-text-y-1')['frame']['y']
+viewport = ui.element('today-stream-page')['frame']
+edge = str(viewport['x'] + viewport['width'] - 10)
+with ThreadPoolExecutor(max_workers=1) as executor:
+    drag = executor.submit(ui.axe, 'drag', '--start-x', edge, '--start-y', str(source['y'] + source['height'] / 2),
+                           '--end-x', edge, '--end-y', str(target['y'] + 2), '--hold', '.65', '--duration', '2.6')
+    card = ui.element('today-drag-card')['frame']
+    assert card['x'] >= viewport['x'] and card['x'] + card['width'] <= viewport['x'] + viewport['width']
+    ui.capture('right-edge-cross-day-drag')
+    drag.result()
+ui.wait(lambda items: not any((node.get('AXLabel') or '') == 'Yesterday' for node in items),
+        'The last earlier note should move to today')
+assert not has_id(ui.state(), 'today-batch-bar')
 ui.capture('cross-day-drag-result')
 
-
+ui.open_case('today-move-preview')
+ui.element('today-row-text-n-1')
+ui.axe('tap', *center(ui.element('today-nav-calendar')))
+ui.axe('tap', *center(ui.element('today-cal-yesterday')))
+ui.element('today-back-to-today')
+open_node_menu('today-row-text-y-1')
+ui.axe('tap', *center(menu_action('Move to today')))
+ui.wait(lambda items: any(node.get('AXLabel') == 'Moved to today' for node in items),
+        'Moving from the sheet should show a confirmation')
+state = ui.state()
+assert has_id(state, 'today-back-to-today')
+assert not has_id(state, 'today-batch-bar') and not has_id(state, 'today-row-text-y-1')
+ui.capture('node-sheet-move-toast')

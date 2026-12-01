@@ -161,7 +161,7 @@ PREVIEW = {
     'inbox': 'inbox-preview',
     'onboarding': 'onboarding-preview',
     'today': 'today-preview',
-    'today-move': 'today-preview',
+    'today-move': 'today-move-preview',
 }
 READY = {
     'toast': 'session-preview-probe',
