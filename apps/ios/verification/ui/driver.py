@@ -42,6 +42,12 @@ def launch_covered(items, app_pid):
 
 def allow_custom_scheme(ui):
     """SpringBoard's first-use scheme alert blocks describe-ui; tap Open without reading the tree."""
+    def tap_open_point():
+        # The coordinate tap skips the accessibility query, but cold CoreSimulator
+        # input can still take longer than the short label probe on hosted Macs.
+        ui.axe('tap', '-x', '280', '-y', '450', '--tap-style', 'simulator',
+               '--post-delay', '1', timeout=30, recover=False)
+
     ui.invalidate_axe()
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
@@ -50,12 +56,12 @@ def allow_custom_scheme(ui):
                 ui.axe('tap', '--label', label, '--post-delay', '1', timeout=3, recover=False)
                 return
             except subprocess.TimeoutExpired:
-                ui.axe('tap', '-x', '280', '-y', '450', '--post-delay', '1', timeout=3, recover=False)
+                tap_open_point()
                 return
             except (subprocess.CalledProcessError, RuntimeError) as error:
                 message = getattr(error, 'output', None) or str(error)
                 if 'no accessibility element matched' not in message.casefold():
-                    ui.axe('tap', '-x', '280', '-y', '450', '--post-delay', '1', timeout=3, recover=False)
+                    tap_open_point()
                     return
         time.sleep(0.4)
 

@@ -454,15 +454,20 @@ class SchemePermissionTest(unittest.TestCase):
             calls = []
 
             def axe(*args, **kwargs):
-                calls.append(args)
+                calls.append((args, kwargs))
                 if args and args[0] == 'tap' and '--label' in args:
                     raise subprocess.TimeoutExpired('axe', 3)
                 return 'ok'
 
             with patch.object(ui, 'axe', axe), patch('driver.time.sleep'):
                 allow_custom_scheme(ui)
-            self.assertEqual(calls[0][calls[0].index('--label') + 1], 'Open')
-            self.assertEqual(calls[-1][:5], ('tap', '-x', '280', '-y', '450'))
+            label_tap, label_options = calls[0]
+            self.assertEqual(label_tap[label_tap.index('--label') + 1], 'Open')
+            self.assertEqual(label_options['timeout'], 3)
+            coordinate_tap, coordinate_options = calls[-1]
+            self.assertEqual(coordinate_tap[:5], ('tap', '-x', '280', '-y', '450'))
+            self.assertEqual(coordinate_tap[5:7], ('--tap-style', 'simulator'))
+            self.assertEqual(coordinate_options, {'timeout': 30, 'recover': False})
             self.assertFalse(ui._axe_ready)
 
     def test_allow_custom_scheme_skips_coordinates_when_open_is_absent(self):
