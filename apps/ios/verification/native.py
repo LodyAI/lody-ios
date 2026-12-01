@@ -32,7 +32,6 @@ LODY_KIT_SUITES = {
     'home-create': 'HomeCreateButtonTests',
     'session-composer': 'SessionComposerModelTests',
     'session-more-menu': 'SessionMoreMenuTests',
-    'session-title-transition': 'SessionTitleTransitionTests',
     'permission-question': 'PermissionQuestionViewTests',
     'today': 'TodayTests',
 }
@@ -151,6 +150,7 @@ for files in checks.values():
         files.append('Chat/ChatMcpSelection.swift')
     if 'Chat/ChatComposerView.swift' in files:
         files.append('Chat/ChatActionBar.swift')
+        files.extend(['Chat/ChatQueueSheet.swift', 'Sessions/QueuedMessageModels.swift'])
         files.extend(['Projects/RepositoryIcon.swift', 'List/LodyListPhoto.swift', 'List/PhotoDiskCache.swift'])
         files.append('Chat/ChatShortcutInsertion.swift')
     if 'Sessions/SessionEnvelope.swift' in files and 'Sessions/QueuedMessageModels.swift' not in files:

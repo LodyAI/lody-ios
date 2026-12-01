@@ -247,7 +247,6 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   override func viewIsAppearing(_ animated: Bool) {
     super.viewIsAppearing(animated)
     updatePageBack()
-    SessionTitleTransition.beginPushIfNeeded(for: self)
     browsingVisible = true
     NotificationCenter.default.post(name: LodyScrollEdges.ownerChanged, object: self)
     let slug = source.state.workspace?.slug ?? ""

@@ -34,7 +34,6 @@ final class LodyPageController: UIViewController {
   var isTransferringNavigation = false
   private var headerHidden: Bool?
   private let content: UIViewController
-  var hostedContent: UIViewController { content }
   var ownsHeader: Bool { content is LodyPageOwnedHeader }
   var allowsPageSwipeBack: Bool { (content as? LodyPageOwnedHeader)?.allowsPageSwipeBack ?? true }
 

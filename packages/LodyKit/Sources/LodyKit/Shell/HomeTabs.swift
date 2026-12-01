@@ -206,6 +206,5 @@ final class HomeCompactNavigation: UINavigationController, UINavigationControlle
   func navigationController(_ navigationController: UINavigationController, willShow viewController: UIViewController, animated: Bool) {
     let page = (viewController as? UINavigationController)?.topViewController ?? viewController
     setNavigationBarHidden(viewController is HomeTabsController || (page as? LodyPageController)?.ownsHeader == true, animated: animated)
-    SessionTitleTransition.willShow(viewController, in: navigationController, animated: animated)
   }
 }
