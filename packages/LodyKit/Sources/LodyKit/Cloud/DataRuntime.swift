@@ -111,11 +111,47 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     if let owner, self.owner != owner { return }
     workspace = nil; sessionId = nil; sessionHistoryStart = nil; retainedSessions = []; reservedSessions = []; userId = ""; billing.clear(); disposeView(); publish("stopped", reason: "unsubscribe")
   }
+  private static let pendingStorageClearKey = "lody.runtime.pendingIndexedDBClear"
+
   static func clearPersistentStorage() async {
-    await WKWebsiteDataStore.default().removeData(
-      ofTypes: [WKWebsiteDataTypeIndexedDBDatabases],
-      modifiedSince: .distantPast
-    )
+    UserDefaults.standard.set(true, forKey: pendingStorageClearKey)
+    let completed = await removeIndexedDBData(timeoutSeconds: 5)
+    if !completed {
+      DiagnosticsStore.shared.record("runtime", "indexeddb_clear_timeout")
+    }
+  }
+
+  private static func removeIndexedDBData(timeoutSeconds: TimeInterval) async -> Bool {
+    await withCheckedContinuation { continuation in
+      @MainActor final class Gate {
+        private var continuation: CheckedContinuation<Bool, Never>?
+        var timer: Task<Void, Never>?
+        init(_ continuation: CheckedContinuation<Bool, Never>) {
+          self.continuation = continuation
+        }
+        func finish(_ value: Bool) {
+          guard let continuation else { return }
+          self.continuation = nil
+          timer?.cancel()
+          timer = nil
+          continuation.resume(returning: value)
+        }
+      }
+      let gate = Gate(continuation)
+      gate.timer = Task { @MainActor in
+        try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+        gate.finish(false)
+      }
+      WKWebsiteDataStore.default().removeData(
+        ofTypes: [WKWebsiteDataTypeIndexedDBDatabases],
+        modifiedSince: .distantPast
+      ) {
+        Task { @MainActor in
+          UserDefaults.standard.removeObject(forKey: pendingStorageClearKey)
+          gate.finish(true)
+        }
+      }
+    }
   }
   func status() -> [String: any Sendable] {
     var value: [String: any Sendable] = ["owner": owner, "generation": generation, "state": phase, "reason": reason, "acknowledgements": acknowledgements, "lastStartReason": lastStartReason]

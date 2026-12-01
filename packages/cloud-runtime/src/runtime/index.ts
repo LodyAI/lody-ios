@@ -163,12 +163,13 @@ const state: RuntimeState = {
   pinSections: { sections: [], loaded: false },
 };
 const { machineReplicas, catalogs, unhealthy } = state;
+const WORKSPACE_REPO_STORAGE_COOLDOWN_MS = 60_000;
 let workspaceRepo: WorkspaceRepoSession | undefined;
 let workspaceRepoPending:
   | { key: string; gen: number; promise: Promise<WorkspaceRepoSession> }
   | undefined;
 let workspaceRepoGen = 0;
-let workspaceRepoStorageUnavailable = false;
+let workspaceRepoCooldownUntil = 0;
 
 function currentWorkspaceRepo(): WorkspaceRepoSession | undefined {
   if (
@@ -183,7 +184,11 @@ function currentWorkspaceRepo(): WorkspaceRepoSession | undefined {
 }
 
 function canUseWorkspaceRepo(): boolean {
-  return !workspaceRepoStorageUnavailable && isWorkspaceRepoAvailable();
+  return Date.now() >= workspaceRepoCooldownUntil && isWorkspaceRepoAvailable();
+}
+
+function enterWorkspaceRepoCooldown() {
+  workspaceRepoCooldownUntil = Date.now() + WORKSPACE_REPO_STORAGE_COOLDOWN_MS;
 }
 
 setSettingsWorkspaceRepo(currentWorkspaceRepo);
@@ -202,7 +207,7 @@ setSessionWorkspaceRepo(async (workspaceId, signal) => {
       : undefined;
   } catch (error) {
     if (isWorkspaceRepoStorageError(error)) {
-      workspaceRepoStorageUnavailable = true;
+      enterWorkspaceRepoCooldown();
     }
     return undefined;
   }
@@ -210,6 +215,7 @@ setSessionWorkspaceRepo(async (workspaceId, signal) => {
 
 async function resetWorkspaceRepo() {
   workspaceRepoGen += 1;
+  workspaceRepoCooldownUntil = 0;
   const existing = workspaceRepo;
   workspaceRepo = undefined;
   workspaceRepoPending = undefined;
@@ -864,6 +870,13 @@ function watch(mode: string) {
           let syncedOnce = false;
           let wasDown = false;
           let pendingApply = false;
+          let rejectTerminalLoss: ((error: Error) => void) | undefined;
+          let terminalLossError: Error | undefined;
+          const terminalLoss = new Promise<never>((_resolve, reject) => {
+            rejectTerminalLoss = reject;
+          });
+          // Avoid unhandled rejections if a terminal status arrives before we await terminalLoss.
+          terminalLoss.catch(() => {});
           const applyCurrent = () => {
             if (signal.aborted) return;
             if (workspaceStream) {
@@ -901,7 +914,18 @@ function watch(mode: string) {
               markUnhealthy();
               endCatchUp();
               channel.emit('creationOptionsChanged', {});
-              if (status === 'error') reportError('network_or_auth');
+              if (status === 'error') {
+                reportError('network_or_auth');
+                grant = undefined;
+              }
+              if (
+                syncedOnce &&
+                (status === 'error' || status === 'disconnected')
+              ) {
+                const err = new Error(`repo_room_${status}`);
+                terminalLossError ??= err;
+                rejectTerminalLoss?.(err);
+              }
             }
           });
           const waited = await subscription.waitFor({
@@ -917,20 +941,22 @@ function watch(mode: string) {
           syncedOnce = true;
           applyCurrent();
           failures = 0;
+          if (terminalLossError) throw terminalLossError;
           unsubFlock = flock.subscribe(() => {
             if (!signal.aborted && syncedOnce) scheduleApply();
           });
-          await new Promise<void>((resolve) => {
+          const aborted = new Promise<void>((resolve) => {
             if (signal.aborted) resolve();
             else
               signal.addEventListener('abort', () => resolve(), { once: true });
           });
+          await Promise.race([aborted, terminalLoss]);
           return;
         } catch (error) {
           releaseBootstrap();
           if (signal.aborted) return;
           if (isWorkspaceRepoStorageError(error)) {
-            workspaceRepoStorageUnavailable = true;
+            enterWorkspaceRepoCooldown();
             degradedToHttp = true;
             channel.emit('diagnostic', {
               stage: 'repo_storage_fallback',

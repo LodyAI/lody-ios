@@ -223,7 +223,19 @@ let active: SessionState | undefined;
 // Working sessions use visit order; idle visits never enter the background LRU.
 const sessions = new Map<string, SessionState>();
 const reserved = new Set<string>();
-const pendingUnloads = new Map<string, Promise<void>>();
+const pendingUnloads = new WeakMap<
+  WorkspaceRepoSession,
+  Map<string, Promise<void>>
+>();
+
+function repoPendingUnloads(repo: WorkspaceRepoSession) {
+  let map = pendingUnloads.get(repo);
+  if (!map) {
+    map = new Map();
+    pendingUnloads.set(repo, map);
+  }
+  return map;
+}
 let acceptedInputs:
   ReturnType<typeof createWorkspaceAcceptedInputs> | undefined;
 type SessionWorkspaceRepoResolver = (
@@ -551,17 +563,31 @@ function forkStagedSessionDoc(doc: LoroDoc): LoroDoc {
 function releaseOwnedDoc(state: SessionState): void {
   if (state.docFreed) return;
   state.docFreed = true;
-  disposeProjection(state.doc);
   if (state.repo) {
+    // If a newer SessionState has already reopened the same session on the
+    // same WorkspaceRepoSession, hand ownership to it: unloading now would
+    // detach the successor's live room and swap its LoroDoc instance.
+    const current = sessions.get(state.id);
+    if (
+      current &&
+      current !== state &&
+      current.workspace === state.workspace &&
+      (!current.repo || current.repo === state.repo)
+    ) {
+      if (current.doc !== state.doc) disposeProjection(state.doc);
+      return;
+    }
+    disposeProjection(state.doc);
     // Repo owns the LoroDoc instance: never call doc.free(); unload via repo
     // so persisted state flushes cleanly and cached room state drops without UAF.
-    const key = `${state.workspace}:${state.id}`;
+    const unloads = repoPendingUnloads(state.repo);
     const unload = state.repo.unloadSessionDoc(state.id);
-    pendingUnloads.set(key, unload);
+    unloads.set(state.id, unload);
     void unload.finally(() => {
-      if (pendingUnloads.get(key) === unload) pendingUnloads.delete(key);
+      if (unloads.get(state.id) === unload) unloads.delete(state.id);
     });
   } else {
+    disposeProjection(state.doc);
     state.doc.free();
   }
 }
@@ -2112,17 +2138,15 @@ export async function openSession(
         }
         if (sessions.get(id) !== state || controller.signal.aborted) return;
       }
-      if (repoSession) {
-        const unloadKey = `${workspace}:${id}`;
-        const pendingUnload = pendingUnloads.get(unloadKey);
-        if (pendingUnload) {
-          await raceWithAbort(controller.signal, pendingUnload);
-          if (sessions.get(id) !== state || controller.signal.aborted) return;
-        }
+      let repoRoomLost: Promise<never> | undefined;
+      let repoRoomLostError: Error | undefined;
+      const attachRepoRoom = async (stage: 'bootstrap' | 'poll') => {
         await retrySessionRead(
           controller.signal,
           () =>
-            readAttempt(state, 'bootstrap', async () => {
+            readAttempt(state, stage, async () => {
+              unsubRepoDoc?.();
+              unsubRepoDoc = undefined;
               unsubRepoStatus?.();
               unsubRepoStatus = undefined;
               repoSubscription?.unsubscribe();
@@ -2154,6 +2178,12 @@ export async function openSession(
               );
               controller.signal.throwIfAborted();
               let initialSynced = false;
+              let rejectLost: ((error: Error) => void) | undefined;
+              repoRoomLostError = undefined;
+              repoRoomLost = new Promise<never>((_resolve, reject) => {
+                rejectLost = reject;
+              });
+              repoRoomLost.catch(() => {});
               unsubRepoStatus = repoSubscription.onStatusChange((status) => {
                 if (controller.signal.aborted || sessions.get(id) !== state)
                   return;
@@ -2171,6 +2201,19 @@ export async function openSession(
                   state.streamReady = false;
                   state.ready = false;
                   event('syncing', status);
+                  if (
+                    initialSynced &&
+                    (status === 'error' || status === 'disconnected')
+                  ) {
+                    if (status === 'error') {
+                      (
+                        state.getGrant as { invalidate?: () => void }
+                      ).invalidate?.();
+                    }
+                    const err = new Error(`repo_room_${status}`);
+                    repoRoomLostError ??= err;
+                    rejectLost?.(err);
+                  }
                 }
               });
               const waited = await repoSubscription.waitFor({
@@ -2212,6 +2255,15 @@ export async function openSession(
           state.roostReader?.wake();
           if (state.streamReady) event(state.ready ? 'live' : 'syncing');
         });
+      };
+      if (repoSession) {
+        const pendingUnload = pendingUnloads.get(repoSession)?.get(id);
+        if (pendingUnload) {
+          await raceWithAbort(controller.signal, pendingUnload);
+          if (sessions.get(id) !== state || controller.signal.aborted) return;
+        }
+        await attachRepoRoom('bootstrap');
+        if (sessions.get(id) !== state || controller.signal.aborted) return;
       } else {
         const data = await retrySessionRead(
           controller.signal,
@@ -2522,16 +2574,32 @@ export async function openSession(
         })();
       }
       if (repoSession) {
-        state.streamReady = true;
-        updateReadiness();
-        event(state.ready ? 'live' : 'syncing');
-        await new Promise<void>((resolve) => {
+        const aborted = new Promise<void>((resolve) => {
           if (controller.signal.aborted) resolve();
           else
             controller.signal.addEventListener('abort', () => resolve(), {
               once: true,
             });
         });
+        while (!controller.signal.aborted && sessions.get(id) === state) {
+          if (!repoRoomLostError) {
+            state.streamReady = true;
+            updateReadiness();
+            event(state.ready ? 'live' : 'syncing');
+            try {
+              await (repoRoomLost
+                ? Promise.race([aborted, repoRoomLost])
+                : aborted);
+              return;
+            } catch {
+              if (controller.signal.aborted || sessions.get(id) !== state)
+                return;
+            }
+          }
+          // Live room transitioned to terminal error/disconnected; tear down and
+          // re-join through retrySessionRead so recovery does not stall forever.
+          await attachRepoRoom('poll');
+        }
         return;
       }
       let pages = 0;

@@ -1018,3 +1018,211 @@ test('openWorkspaceRepo throws WorkspaceRepoStorageError when IndexedDB open han
     (error) => mod.isWorkspaceRepoStorageError(error),
   );
 });
+
+test('ResilientRemoteCursorStore recovers primary persistence after transient failures and cooldown', async () => {
+  const mod = await loadWorkspaceRepoModules();
+  let wedged = true;
+  const persisted = new Map();
+  const store = mod.createResilientRemoteCursorStore({
+    dbName: 'recover-test',
+    timeoutMs: 25,
+    cooldownMs: 40,
+    maxConsecutiveFailures: 2,
+    locks: undefined,
+    createPrimaryStore: () => ({
+      load: async (url) => {
+        if (wedged) return new Promise(() => {});
+        return persisted.get(url) ?? null;
+      },
+      save: async (cursor) => {
+        if (wedged) return new Promise(() => {});
+        persisted.set(cursor.streamUrl, cursor);
+      },
+      delete: async (url) => {
+        if (wedged) return new Promise(() => {});
+        persisted.delete(url);
+      },
+    }),
+  });
+  const url = 'https://example.invalid/ds/lody/w1:s:s-recover';
+  const c1 = {
+    streamUrl: url,
+    nextOffset: padOffset(10),
+    serverLowerBoundVersion: {},
+  };
+  const c2 = {
+    streamUrl: url,
+    nextOffset: padOffset(20),
+    serverLowerBoundVersion: {},
+  };
+
+  // Two consecutive timeouts fail open to memory and enter cooldown.
+  assert.equal(await store.load(url), null);
+  await store.save(c1);
+  assert.equal(persisted.size, 0);
+  // During cooldown, fallback still serves c1 immediately without hanging.
+  assert.deepEqual(await store.load(url), c1);
+
+  // Fault clears + cooldown expires -> next save persists to primary again.
+  wedged = false;
+  await new Promise((r) => setTimeout(r, 55));
+  await store.save(c2);
+  assert.deepEqual(persisted.get(url), c2);
+  assert.deepEqual(await store.load(url), c2);
+});
+
+test(
+  'same-tick close + reopen on LoroRepo does not unload successor doc, and terminal room error auto-recovers',
+  { timeout: 15_000 },
+  async (t) => {
+    const mod = await loadWorkspaceRepoModules();
+    t.after(() => {
+      mod.stopSessions();
+      mod.setSessionWorkspaceRepo(undefined);
+    });
+
+    const doc = new LoroDoc();
+    const u1 = doc.getList('history').pushContainer(new LoroMap());
+    u1.set('id', 'u-1');
+    u1.set('role', 'user');
+    u1.set('content', 'hi');
+    doc.commit();
+
+    let joinCount = 0;
+    let unloadCount = 0;
+    let statusCb;
+    let unsubCount = 0;
+
+    const fakeRepo = {
+      accountId: 'u1',
+      workspaceId: 'w1',
+      gatewayBaseUrl: 'http://127.0.0.1:1',
+      destroyed: () => false,
+      async joinSessionDoc() {
+        joinCount += 1;
+        return {
+          doc,
+          subscription: {
+            onStatusChange(cb) {
+              statusCb = cb;
+              cb('joined');
+              return () => {
+                if (statusCb === cb) statusCb = undefined;
+              };
+            },
+            async waitFor() {
+              return { status: 'complete' };
+            },
+            unsubscribe() {
+              unsubCount += 1;
+            },
+          },
+        };
+      },
+      async unloadSessionDoc() {
+        unloadCount += 1;
+      },
+      async persistSessionDoc() {},
+    };
+
+    const getGrant = async () => ({
+      token: 'tok-1',
+      gatewayBaseUrl: 'http://127.0.0.1:1',
+      expiresIn: 3600,
+    });
+    mod.setSessionWorkspaceRepo(() => fakeRepo);
+
+    const events = [];
+    await mod.openSession(
+      's-reopen',
+      'w1',
+      getGrant,
+      (ev) => events.push(ev),
+      async () => {},
+    );
+    const waitLive = async () => {
+      const deadline = Date.now() + 4_000;
+      while (
+        Date.now() < deadline &&
+        !events.some((e) => e.type === 'session' && e.synced === true)
+      ) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      assert.ok(events.some((e) => e.type === 'session' && e.synced === true));
+    };
+    await waitLive();
+    assert.equal(joinCount, 1);
+
+    // 1. Same-tick close + reopen: delayed cleanup from old SessionState must
+    // NOT call unloadSessionDoc while successor owns the same repo/session.
+    events.length = 0;
+    mod.closeSession();
+    await mod.openSession(
+      's-reopen',
+      'w1',
+      getGrant,
+      (ev) => events.push(ev),
+      async () => {},
+    );
+    await waitLive();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(
+      unloadCount,
+      0,
+      'Old SessionState cleanup must not unload a reopened successor on the same repo',
+    );
+    assert.equal(joinCount, 2);
+
+    // 2. Terminal 'error' after initial sync triggers automatic teardown + rejoin.
+    events.length = 0;
+    const prevUnsubs = unsubCount;
+    statusCb?.('error');
+    await waitLive();
+    assert.ok(
+      joinCount >= 3,
+      `Expected automatic rejoin after terminal room error, joinCount=${joinCount}`,
+    );
+    assert.ok(
+      unsubCount > prevUnsubs,
+      'Expected old subscription to be unsubscribed',
+    );
+
+    // 3. Hanging unload on old repo instance must NOT block reopen on a new repo instance.
+    let resolveHungUnload;
+    const hungRepo = {
+      ...fakeRepo,
+      unloadSessionDoc() {
+        return new Promise((resolve) => {
+          resolveHungUnload = resolve;
+        });
+      },
+    };
+    mod.stopSessions();
+    mod.setSessionWorkspaceRepo(() => hungRepo);
+    events.length = 0;
+    await mod.openSession(
+      's-isolated',
+      'w1',
+      getGrant,
+      (ev) => events.push(ev),
+      async () => {},
+    );
+    await waitLive();
+    mod.closeSession();
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Switch to a fresh repo instance for the same workspace/session id.
+    const freshRepo = { ...fakeRepo };
+    mod.setSessionWorkspaceRepo(() => freshRepo);
+    events.length = 0;
+    await mod.openSession(
+      's-isolated',
+      'w1',
+      getGrant,
+      (ev) => events.push(ev),
+      async () => {},
+    );
+    await waitLive();
+    resolveHungUnload?.();
+  },
+);

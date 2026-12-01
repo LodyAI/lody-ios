@@ -34,7 +34,9 @@ import {
 declare const LODY_MOBILE_STORAGE_SUFFIX: string;
 
 const LORO_STREAMS_BUCKET_ID = 'lody';
-const DEFAULT_REMOTE_CURSOR_STORE_TIMEOUT_MS = 2_000;
+const DEFAULT_REMOTE_CURSOR_STORE_TIMEOUT_MS = 4_000;
+const DEFAULT_REMOTE_CURSOR_COOLDOWN_MS = 30_000;
+const DEFAULT_REMOTE_CURSOR_MAX_FAILURES = 3;
 const WORKSPACE_REPO_OPEN_TIMEOUT_MS = 8_000;
 const WORKSPACE_REPO_DESTROY_TIMEOUT_MS = 5_000;
 const MIN_CATCHUP_BYTES = 1024 * 1024;
@@ -168,6 +170,8 @@ export type ResilientRemoteCursorStoreOptions<
 > = {
   dbName: string;
   timeoutMs?: number;
+  cooldownMs?: number;
+  maxConsecutiveFailures?: number;
   indexedDb?: IDBFactory;
   locks?: Pick<LockManager, 'request'>;
   createPrimaryStore?: (
@@ -178,8 +182,9 @@ export type ResilientRemoteCursorStoreOptions<
 
 /**
  * Resilient IndexedDB-backed RemoteCursorStore modeled on LodyAI/Lody:
- * bounds every IDB call with a timeout and fails open to an in-memory store
- * so a wedged IndexedDB never blocks sync.
+ * bounds every IDB call with a timeout, fails open to an in-memory store so
+ * a slow/wedged IndexedDB never blocks sync, and uses a bounded cooldown after
+ * consecutive failures so cursor persistence recovers once storage clears.
  */
 export class ResilientRemoteCursorStore<
   TVersion extends JsonObject = JsonObject,
@@ -188,13 +193,21 @@ export class ResilientRemoteCursorStore<
   private readonly fallback: RemoteCursorStore<TVersion>;
   private readonly dbName: string;
   private readonly timeoutMs: number;
+  private readonly cooldownMs: number;
+  private readonly maxConsecutiveFailures: number;
   private readonly locks: Pick<LockManager, 'request'> | undefined;
-  private degraded = false;
+  private consecutiveFailures = 0;
+  private cooldownUntil = 0;
 
   constructor(options: ResilientRemoteCursorStoreOptions<TVersion>) {
     this.dbName = options.dbName;
     this.timeoutMs =
       options.timeoutMs ?? DEFAULT_REMOTE_CURSOR_STORE_TIMEOUT_MS;
+    this.cooldownMs = options.cooldownMs ?? DEFAULT_REMOTE_CURSOR_COOLDOWN_MS;
+    this.maxConsecutiveFailures = Math.max(
+      1,
+      options.maxConsecutiveFailures ?? DEFAULT_REMOTE_CURSOR_MAX_FAILURES,
+    );
     this.locks = options.locks ?? globalThis.navigator?.locks;
     this.primary =
       options.createPrimaryStore?.({
@@ -210,12 +223,28 @@ export class ResilientRemoteCursorStore<
       new InMemoryRemoteCursorStore<TVersion>();
   }
 
+  private isCoolingDown(): boolean {
+    return Date.now() < this.cooldownUntil;
+  }
+
+  private recordPrimarySuccess(): void {
+    this.consecutiveFailures = 0;
+    this.cooldownUntil = 0;
+  }
+
+  private recordPrimaryFailure(): void {
+    this.consecutiveFailures += 1;
+    if (this.consecutiveFailures >= this.maxConsecutiveFailures) {
+      this.cooldownUntil = Date.now() + this.cooldownMs;
+    }
+  }
+
   private async withWriter<T>(
     streamUrl: string,
     operation: () => Promise<T>,
     fallbackOp: () => Promise<T>,
   ): Promise<T> {
-    if (!this.locks) return operation();
+    if (!this.locks || this.isCoolingDown()) return operation();
     const budget =
       this.timeoutMs > 0
         ? this.timeoutMs
@@ -231,13 +260,13 @@ export class ResilientRemoteCursorStore<
         operation,
       );
     } catch {
-      this.degraded = true;
+      this.recordPrimaryFailure();
       return await fallbackOp();
     }
   }
 
   async load(streamUrl: string): Promise<RemoteCursor<TVersion> | null> {
-    if (this.degraded) return await this.fallback.load(streamUrl);
+    if (this.isCoolingDown()) return await this.fallback.load(streamUrl);
     return await this.runPrimary(
       'load',
       () => this.primary.load(streamUrl),
@@ -250,13 +279,16 @@ export class ResilientRemoteCursorStore<
     return this.withWriter(
       cursor.streamUrl,
       async () => {
-        if (this.degraded) {
+        if (this.isCoolingDown()) {
           await saveFallback();
           return;
         }
         await this.runPrimary(
           'save',
-          () => this.primary.save(cursor),
+          async () => {
+            await this.primary.save(cursor);
+            await saveFallback();
+          },
           saveFallback,
         );
       },
@@ -271,7 +303,7 @@ export class ResilientRemoteCursorStore<
     return this.withWriter(
       streamUrl,
       async () => {
-        if (this.degraded) {
+        if (this.isCoolingDown()) {
           await deleteFallback();
           return;
         }
@@ -279,6 +311,7 @@ export class ResilientRemoteCursorStore<
           'delete',
           async () => {
             await this.primary.delete?.(streamUrl);
+            await deleteFallback();
           },
           deleteFallback,
         );
@@ -293,7 +326,7 @@ export class ResilientRemoteCursorStore<
     fallbackOp: () => Promise<T>,
   ): Promise<T> {
     try {
-      return await withTimeout(
+      const value = await withTimeout(
         Promise.resolve().then(primaryOp),
         this.timeoutMs,
         () =>
@@ -303,8 +336,10 @@ export class ResilientRemoteCursorStore<
             this.timeoutMs,
           ),
       );
+      this.recordPrimarySuccess();
+      return value;
     } catch {
-      this.degraded = true;
+      this.recordPrimaryFailure();
       return await fallbackOp();
     }
   }
@@ -739,18 +774,28 @@ export async function openWorkspaceRepo(options: {
     incompleteRecoveryStore = createWorkspaceIncompleteRecoveryStore(
       names.repoDbName,
     );
-    repo = await withTimeout(
-      LoroRepo.create({
-        storageAdapter: repoStorage,
-        metaDebounceCommitMs: 0,
-        metaPersistDebounceMs: 0,
-      }),
-      openTimeoutMs,
-      () =>
-        new WorkspaceRepoStorageError(
-          `Timed out opening LoroRepo storage (${names.repoDbName}, ${openTimeoutMs}ms)`,
-        ),
-    );
+    const createPromise = LoroRepo.create({
+      storageAdapter: repoStorage,
+      metaDebounceCommitMs: 0,
+      metaPersistDebounceMs: 0,
+    });
+    try {
+      repo = await withTimeout(
+        createPromise,
+        openTimeoutMs,
+        () =>
+          new WorkspaceRepoStorageError(
+            `Timed out opening LoroRepo storage (${names.repoDbName}, ${openTimeoutMs}ms)`,
+          ),
+      );
+    } catch (openError) {
+      // Ensure a late-resolving LoroRepo.create never leaks an open IDB handle.
+      void createPromise.then(
+        (lateRepo) => lateRepo.destroy().catch(() => {}),
+        () => {},
+      );
+      throw openError;
+    }
   } catch (error) {
     if (error instanceof WorkspaceRepoStorageError) throw error;
     throw new WorkspaceRepoStorageError(
@@ -893,7 +938,11 @@ export async function openWorkspaceRepo(options: {
     },
     async unloadSessionDoc(sessionId) {
       if (isDestroyed || repo.destroyed) return;
-      await repo.unloadDoc(`session-${sessionId}`).catch(() => {});
+      await withTimeout(
+        repo.unloadDoc(`session-${sessionId}`).catch(() => {}),
+        WORKSPACE_REPO_DESTROY_TIMEOUT_MS,
+        () => new Error('unload_timeout'),
+      ).catch(() => {});
     },
     async persistMeta() {
       if (!isDestroyed && !repo.destroyed) await repo.persistMetaNow();
