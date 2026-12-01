@@ -25,7 +25,11 @@ import {
   openWorkspaceRepo,
   type WorkspaceRepoSession,
 } from './workspace-repo.ts';
-import { stageFlockAppend, streamErrorFromResult } from './flock-stage.ts';
+import {
+  lastStagedBeforeVersion,
+  stageFlockAppend,
+  streamErrorFromResult,
+} from './flock-stage.ts';
 import { machineRpc } from './machine-rpc';
 import { retrySessionRead } from './session-read';
 import { providerRows } from './provider-settings';
@@ -217,6 +221,10 @@ setSessionWorkspaceRepo(async (workspaceId, signal) => {
 async function resetWorkspaceRepo() {
   workspaceRepoGen += 1;
   workspaceRepoCooldownUntil = 0;
+  lastCreationOptionsSignature = '';
+  lastMetaProjectedFlock = undefined;
+  lastMetaProjectedVersion = '';
+  machineCatalogVersions.clear();
   const existing = workspaceRepo;
   workspaceRepo = undefined;
   workspaceRepoPending = undefined;
@@ -418,7 +426,7 @@ async function touchOnSend(sessionId: string) {
     ?.persistMeta()
     .catch(() => {});
   if (state.metaReplica === meta) {
-    catalogs.set('meta', projectRows(meta.flock.scan(), 'meta'));
+    projectMeta(meta.flock);
     publish();
   }
 }
@@ -463,7 +471,7 @@ async function markDispatch(sessionId: string, turnId: string, queued = false) {
     ?.persistMeta()
     .catch(() => {});
   if (state.metaReplica?.flock === flock) {
-    catalogs.set('meta', projectRows(flock.scan(), 'meta'));
+    projectMeta(flock);
     publish();
   }
 }
@@ -548,9 +556,59 @@ setSessionUsageReader((sessionId, modelId) => {
 const acquireCatalogBootstrap = catalogBootstrapSlots(2);
 let revision = 0;
 let lastPublished = '';
+let lastCreationOptionsSignature = '';
+let lastMetaProjectedFlock: Flock | undefined;
+let lastMetaProjectedVersion = '';
+const machineCatalogVersions = new Map<string, number>();
 let publishTimer: ReturnType<typeof setTimeout> | undefined;
 let statusTimer: ReturnType<typeof setTimeout> | undefined;
 let foreground = false;
+
+function flockVersionKey(flock: Flock): string | undefined {
+  if (typeof flock.version !== 'function') return undefined;
+  return JSON.stringify(flock.version());
+}
+
+function projectMeta(flock: Flock): boolean {
+  const version = flockVersionKey(flock);
+  if (
+    version !== undefined &&
+    flock === lastMetaProjectedFlock &&
+    version === lastMetaProjectedVersion &&
+    catalogs.has('meta')
+  ) {
+    return false;
+  }
+  catalogs.set('meta', projectRows(flock.scan({ includeRaw: false }), 'meta'));
+  lastMetaProjectedFlock = flock;
+  lastMetaProjectedVersion = version ?? '';
+  return true;
+}
+
+function patchMetaSession(
+  flock: Flock,
+  sessionId: string,
+  patch: Partial<import('../models/catalog.ts').Session>,
+): boolean {
+  const current = catalogs.get('meta');
+  if (!current || state.metaReplica?.flock !== flock) return false;
+  const index = current.sessions.findIndex((s) => s.id === sessionId);
+  if (index < 0) return false;
+  const nextSessions = [...current.sessions];
+  nextSessions[index] = { ...nextSessions[index]!, ...patch };
+  catalogs.set('meta', { ...current, sessions: nextSessions });
+  const before = lastStagedBeforeVersion(flock);
+  const after = flockVersionKey(flock);
+  if (
+    before !== undefined &&
+    after !== undefined &&
+    flock === lastMetaProjectedFlock &&
+    before === lastMetaProjectedVersion
+  ) {
+    lastMetaProjectedVersion = after;
+  }
+  return true;
+}
 /**
  * Republishes when the Status view changes by time alone (wake-up, auto-settle).
  * Only in the foreground: becoming active republishes anyway.
@@ -612,13 +670,28 @@ function publishNow() {
       watchers.delete(id);
       catalogs.delete(id);
       machineReplicas.delete(id);
+      machineCatalogVersions.delete(id);
       unhealthy.delete(id);
     }
   for (const machine of meta.machineIds)
     if (!watchers.has(machine)) watch(machine);
   if (!watchers.has(WORKSPACE_STREAM)) watch(WORKSPACE_STREAM);
   refreshSessionUsage();
-  channel.emit('creationOptionsChanged', {});
+  const nextCreationOptionsSignature = JSON.stringify({
+    workspace: state.workspace,
+    metaUnhealthy: unhealthy.has('meta'),
+    machineIds: meta.machineIds,
+    machineNames: meta.machineNames,
+    unhealthy: [...unhealthy].sort(),
+    machines: meta.machineIds.map((id) => [
+      id,
+      machineCatalogVersions.get(id) ?? 0,
+    ]),
+  });
+  if (nextCreationOptionsSignature !== lastCreationOptionsSignature) {
+    lastCreationOptionsSignature = nextCreationOptionsSignature;
+    channel.emit('creationOptionsChanged', {});
+  }
   if (unhealthy.has('meta')) return;
   const projects = new Map(meta.projects.map((p) => [p.id, p]));
   for (const id of meta.machineIds)
@@ -792,12 +865,11 @@ function watch(mode: string) {
       publish();
     };
     const publishCatalogFlock = (flock: Flock, client: StreamsClient) => {
-      const rows = flock.scan();
-      catalogs.set(mode, projectRows(rows, mode));
       if (mode === 'meta') {
         const first = !state.metaReplica;
         const replaced = state.metaReplica?.flock !== flock;
         const wasUnhealthy = unhealthy.has(mode);
+        const changed = projectMeta(flock);
         // Keep the replica's identity across polls: in-flight calls
         // compare it to detect a reconnect, not a routine update.
         if (replaced) state.metaReplica = { flock, client };
@@ -805,12 +877,17 @@ function watch(mode: string) {
         endCatchUp();
         if (first || replaced || wasUnhealthy || failures > 0)
           resumeAcceptedInputs();
+        if (!changed && !first && !replaced && !wasUnhealthy) return;
       } else {
+        const rows = flock.scan({ includeRaw: false });
+        catalogs.set(mode, projectRows(rows, mode));
         machineReplicas.set(mode, flock);
+        machineCatalogVersions.set(
+          mode,
+          (machineCatalogVersions.get(mode) ?? 0) + 1,
+        );
         unhealthy.delete(mode);
         endCatchUp();
-      }
-      if (mode !== 'meta') {
         const nextSignature = JSON.stringify(
           providerRows(flock, mode, false, rows),
         );
@@ -833,10 +910,17 @@ function watch(mode: string) {
         let unsubFlock: (() => void) | undefined;
         let unsubStatus: (() => void) | undefined;
         let errorGraceTimer: ReturnType<typeof setTimeout> | undefined;
+        let applyTimer: ReturnType<typeof setTimeout> | undefined;
         const clearErrorGrace = () => {
           if (errorGraceTimer !== undefined) {
             clearTimeout(errorGraceTimer);
             errorGraceTimer = undefined;
+          }
+        };
+        const clearApplyTimer = () => {
+          if (applyTimer !== undefined) {
+            clearTimeout(applyTimer);
+            applyTimer = undefined;
           }
         };
         let releaseBootstrap = () => {};
@@ -897,6 +981,14 @@ function watch(mode: string) {
           const scheduleApply = () => {
             if (pendingApply || signal.aborted) return;
             pendingApply = true;
+            if (mode === 'meta') {
+              applyTimer = setTimeout(() => {
+                applyTimer = undefined;
+                pendingApply = false;
+                if (!signal.aborted && syncedOnce) applyCurrent();
+              }, 100);
+              return;
+            }
             queueMicrotask(() => {
               pendingApply = false;
               if (!signal.aborted && syncedOnce) applyCurrent();
@@ -1062,6 +1154,7 @@ function watch(mode: string) {
           }
         } finally {
           clearErrorGrace();
+          clearApplyTimer();
           unsubFlock?.();
           unsubStatus?.();
           subscription?.unsubscribe();
@@ -1358,6 +1451,12 @@ const ctx: RuntimeContext = {
   getGrant,
   broker,
   publish,
+  projectMeta(flock) {
+    projectMeta(flock);
+  },
+  patchMetaSession(flock, sessionId, patch) {
+    return patchMetaSession(flock, sessionId, patch);
+  },
   publishSubscriptions,
   emitSession,
   markDispatch,

@@ -91,7 +91,7 @@ export function providerRows(
   flock: Flock,
   machineId: string,
   readOnly: boolean,
-  rows: ReturnType<Flock['scan']> = flock.scan(),
+  rows: ReturnType<Flock['scanValues']> = flock.scan({ includeRaw: false }),
 ): { providers: Item[]; setups: Setup[] } {
   const providers: Item[] = [],
     setups: Setup[] = [];

@@ -29,7 +29,10 @@ export function registerProjects(ctx: RuntimeContext) {
         signal,
       ),
     () => state.workspace,
-    () => ctx.publish(),
+    () => {
+      channel.emit('creationOptionsChanged', {});
+      ctx.publish();
+    },
   );
   const browsers = new Map<string, AbortController>();
   let registering = false;

@@ -181,7 +181,7 @@ export function roleSnapshot(
 ): AgentRoleSnapshot {
   const agents: RoleAgent[] = creationOptions(undefined, meta, machines).agents;
   const roles: AgentRoleItem[] = [];
-  for (const row of flock.scan()) {
+  for (const row of flock.scan({ prefix: ['agentRole'], includeRaw: false })) {
     if (row.key.length !== 2 || row.key[0] !== 'agentRole') continue;
     const role = readRole(row.value, row.key[1]);
     if (!role || !readableRole(role, userId)) continue;

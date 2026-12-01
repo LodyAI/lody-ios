@@ -43,6 +43,14 @@ export type RuntimeContext = {
   getGrant: GrantProvider;
   broker: (operation: string, args: object) => Promise<unknown>;
   publish: () => void;
+  /** Re-projects `meta` after a local mutation and dedupes any pending Flock subscriber scan. */
+  projectMeta?: (flock: Flock) => void;
+  /** Patches a single session in the cached `meta` catalog without a full Flock scan when no concurrent update landed. */
+  patchMetaSession?: (
+    flock: Flock,
+    sessionId: string,
+    patch: Partial<Catalog['sessions'][number]>,
+  ) => boolean;
   publishSubscriptions: () => void;
   emitSession: (event: SessionRuntimeEvent) => void;
   markDispatch: (

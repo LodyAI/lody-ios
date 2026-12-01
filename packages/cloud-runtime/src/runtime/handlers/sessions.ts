@@ -66,7 +66,14 @@ export function registerSessions(
   }
   function republish(replica: MetaReplica) {
     if (state.metaReplica !== replica) return;
-    state.catalogs.set('meta', projectRows(replica.flock.scan(), 'meta'));
+    if (ctx.projectMeta) {
+      ctx.projectMeta(replica.flock);
+    } else {
+      state.catalogs.set(
+        'meta',
+        projectRows(replica.flock.scan({ includeRaw: false }), 'meta'),
+      );
+    }
     ctx.publish();
   }
   const forkAttempts = new Map<string, 'created' | 'rejected' | 'unknown'>();
@@ -391,8 +398,18 @@ export function registerSessions(
   });
   channel.handle('markSessionRead', async (args) => {
     const replica = metaWrite(args);
-    await markSessionRead(args, replica);
-    republish(replica);
+    if (await markSessionRead(args, replica)) {
+      if (
+        state.metaReplica === replica &&
+        ctx.patchMetaSession?.(replica.flock, args.sessionId, {
+          lastReadAt: args.lastReadAt,
+        })
+      ) {
+        ctx.publish();
+      } else {
+        republish(replica);
+      }
+    }
     return {};
   });
   channel.handle('markSessionUnread', async (args) => {

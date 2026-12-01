@@ -4,6 +4,12 @@ import { encodeFrame } from '../frames.ts';
 
 const stagingPeers = new WeakMap<Flock, string>();
 const writeQueues = new WeakMap<Flock, Promise<void>>();
+const stageBeforeVersions = new WeakMap<Flock, string>();
+
+/** Serialized version of `flock` captured synchronously right before its last staged import. */
+export function lastStagedBeforeVersion(flock: Flock): string | undefined {
+  return stageBeforeVersions.get(flock);
+}
 
 /**
  * Returns one stable staging peer ID per live Flock instance, guaranteed
@@ -77,6 +83,11 @@ export function stageFlockAppend(
       },
     });
     if (!result.ok) throw streamErrorFromResult(result.result);
+    if (typeof flock.version === 'function') {
+      stageBeforeVersions.set(flock, JSON.stringify(flock.version()));
+    } else {
+      stageBeforeVersions.delete(flock);
+    }
     flock.importJson(update);
     return update;
   });

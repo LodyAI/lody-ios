@@ -172,16 +172,17 @@ export async function pinSession(
 export async function markSessionRead(
   args: { sessionId: string; lastReadAt: number },
   meta: { flock: Flock; client: StreamsClient },
-) {
+): Promise<boolean> {
   if (typeof args.sessionId !== 'string' || !Number.isFinite(args.lastReadAt))
     throw new Error('invalid_session');
   const room = `session-${args.sessionId}`;
   if (!sessionPresent(meta.flock, room)) throw new Error('session_not_found');
   const current = meta.flock.get(['m', room, 'lastReadAt']);
-  if (typeof current === 'number' && current >= args.lastReadAt) return;
+  if (typeof current === 'number' && current >= args.lastReadAt) return false;
   await stageFlockAppend(meta.flock, meta.client, (staged) => {
     staged.set(['m', room, 'lastReadAt'], args.lastReadAt);
   });
+  return true;
 }
 
 export async function markSessionUnread(
