@@ -285,6 +285,14 @@ final class LodyShell {
 private final class ShellNavigationDelegate: NSObject, UINavigationControllerDelegate {
   func navigationController(
     _ navigationController: UINavigationController,
+    willShow viewController: UIViewController,
+    animated: Bool
+  ) {
+    SessionTitleTransition.willShow(viewController, in: navigationController, animated: animated)
+  }
+
+  func navigationController(
+    _ navigationController: UINavigationController,
     didShow viewController: UIViewController,
     animated: Bool
   ) {

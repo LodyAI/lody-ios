@@ -125,6 +125,8 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   private var menuPress: Item?
   private let rowMenuButton = UIButton(type: .system)
   private lazy var rowMenuPress = ChatRowMenuPress(target: self, action: #selector(finishRowMenuPress(_:)))
+  /// Per-row title anchors used to fly the tapped title into the conversation header on compact navigation.
+  private var titleAnchors: [String: ChatRowTitleAnchor] = [:]
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -353,6 +355,8 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       && changed.isEmpty && actionsChanged.isEmpty && headersChanged.isEmpty
       && titles == nextTitles && titleRepositories == nextRepositories && moveDirections == nextMoveDirections
     entries = next
+    let activeRows = Set(next.keys.map(\.row))
+    titleAnchors = titleAnchors.filter { activeRows.contains($0.key) || $0.value.isHidden }
     moveDirections = nextMoveDirections
     titles = nextTitles
     titleRepositories = nextRepositories
@@ -482,12 +486,56 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     placeholder.isHidden = hasRows || placeholderText.isEmpty
   }
 
+  private func titleAnchor(for rowId: String) -> ChatRowTitleAnchor {
+    if let existing = titleAnchors[rowId] { return existing }
+    let created = ChatRowTitleAnchor()
+    titleAnchors[rowId] = created
+    return created
+  }
+
+  func visibleTitleAnchor(for sessionId: String) -> ChatRowTitleAnchor? {
+    guard let anchor = titleAnchors[sessionId], isAnchorVisible(anchor) else { return nil }
+    return anchor
+  }
+
+  func isAnchorVisible(_ anchor: ChatRowTitleAnchor) -> Bool {
+    guard let anchorView = anchor.view, anchorView.isDescendant(of: collection) else {
+      return false
+    }
+    let rect = anchorView.convert(anchorView.bounds, to: collection)
+    guard rect.width > 1, rect.height > 1 else { return false }
+    let viewport = collection.bounds.inset(by: collection.adjustedContentInset)
+    return viewport.contains(CGPoint(x: rect.midX, y: rect.midY))
+  }
+
+  private static func rowTitleStyle(for row: LodyListRow, muted: Bool) -> ChatRowTitleStyle {
+    let nested = !row.parentId.isEmpty
+    let textStyle: LodyTextStyle
+    if nested {
+      textStyle = .callout
+    } else if row.unread {
+      textStyle = .bodyEmphasis
+    } else {
+      textStyle = .body
+    }
+    return ChatRowTitleStyle(textStyle: textStyle, boldOverride: nested && row.unread, muted: muted)
+  }
+
   // MARK: Cells
 
   private func configure(_ cell: UICollectionViewListCell, _ item: Item) {
     guard let entry = entries[item] else { return }
     let muted = archivedStyle
     let current = entry.kind == .session && entry.row.id == selectedRowId
+    let anchor: ChatRowTitleAnchor?
+    if entry.kind == .session {
+      let rowAnchor = titleAnchor(for: entry.row.id)
+      rowAnchor.title = entry.row.title
+      rowAnchor.style = Self.rowTitleStyle(for: entry.row, muted: muted)
+      anchor = rowAnchor
+    } else {
+      anchor = nil
+    }
     let emit: (String) -> Void = { [weak self] action in
       self?.forwarded?("rowAction", ["id": entry.row.id, "actionId": action])
     }
@@ -504,6 +552,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
         ChatRowContent(
           row: entry.row, details: details, owner: owners[entry.row.id], muted: muted,
           expanded: entry.canToggle ? entry.expanded : nil,
+          titleAnchor: anchor ?? ChatRowTitleAnchor(),
           onOpen: { [weak self] in self?.openSelecting(item, id: entry.row.id) },
           onToggle: { [weak self] in self?.toggleOpener(entry.row.id) },
           collapseFamily: entry.firstChild ? { [weak self] in self?.toggleOpener(entry.row.parentId) } : nil,
@@ -549,14 +598,41 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     if entry.kind == .header, entry.canToggle, let expanded = entry.expanded {
       forwarded?("rowPress", ["id": entry.row.id, "expanded": !expanded])
     } else {
+      if entry.kind == .session {
+        armTitleTransition(sessionId: entry.row.id)
+      }
       forwarded?("rowPress", ["id": entry.row.id])
     }
   }
 
   private func openSelecting(_ item: Item, id: String) {
     if let path = dataSource.indexPath(for: item) { collection.selectItem(at: path, animated: false, scrollPosition: []) }
+    armTitleTransition(sessionId: id)
     forwarded?("rowPress", ["id": id])
   }
+
+  private func armTitleTransition(sessionId: String) {
+    guard !UIAccessibility.isReduceMotionEnabled else {
+      Self.armedTitleTransition = nil
+      return
+    }
+    let anchor = titleAnchor(for: sessionId)
+    guard !anchor.title.isEmpty else {
+      Self.armedTitleTransition = nil
+      return
+    }
+    Self.armedTitleTransition = ChatRowTitleArmedSource(
+      sessionId: sessionId,
+      title: anchor.title,
+      style: anchor.style,
+      anchor: anchor,
+      listView: self,
+      armedAt: CACurrentMediaTime()
+    )
+  }
+
+  /// Most recently tapped conversation row, consumed by `SessionTitleTransition` on compact push.
+  static var armedTitleTransition: ChatRowTitleArmedSource?
 
   private func swipe(_ path: IndexPath, leading: Bool) -> UISwipeActionsConfiguration? {
     guard let item = dataSource.itemIdentifier(for: path), let entry = entries[item], entry.kind == .session else { return nil }
@@ -1019,6 +1095,7 @@ private struct ChatRowContent: View {
   /// line below the row stands for the family; once expanded that line gives way to the children,
   /// the first of which carries the collapse chevron. Parent and child status marks stay trailing.
   var expanded: Bool?
+  let titleAnchor: ChatRowTitleAnchor
   let onOpen: () -> Void
   var onToggle: () -> Void = {}
   /// Set on an expanded family's first child: its leading chevron folds the family.
@@ -1134,12 +1211,13 @@ private struct ChatRowContent: View {
       if nested, gutter { Color.clear.frame(width: Self.childLevel, height: 1) }
       VStack(alignment: .leading, spacing: LodySpacing.xxs) {
         HStack(alignment: .center, spacing: LodySpacing.sm) {
-          Text(row.title)
-            .lodyTextStyle(nested ? .callout : row.unread ? .bodyEmphasis : .body)
-            .fontWeight(nested && row.unread ? .semibold : nil)
-            .foregroundStyle(muted ? LodyColor.textTertiary : LodyColor.textPrimary)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
+          ChatRowTitleText(
+            title: row.title,
+            nested: nested,
+            unread: row.unread,
+            muted: muted,
+            anchor: titleAnchor
+          )
           // The text inside sets the stack's baseline, so the PR mark centres on the age.
           if let attention {
             AttentionGlyph(attention: attention).frame(width: LodyIconSize.md, height: LodyIconSize.md)
@@ -1248,6 +1326,91 @@ private struct ChatRowContent: View {
       pullRequest?.glyph
     }
     .frame(maxWidth: .infinity)
+  }
+}
+
+/// Visual typography state of a conversation row title at the moment a navigation transition begins.
+struct ChatRowTitleStyle: Equatable {
+  var textStyle: LodyTextStyle
+  var boldOverride: Bool
+  var muted: Bool
+
+  var uiFont: UIFont {
+    let base = textStyle.uiFont
+    guard boldOverride else { return base }
+    let descriptor = base.fontDescriptor.addingAttributes([
+      .traits: [UIFontDescriptor.TraitKey.weight: UIFont.Weight.semibold],
+    ])
+    return UIFont(descriptor: descriptor, size: base.pointSize)
+  }
+
+  var uiColor: UIColor {
+    muted ? LodyUIColor.textTertiary : LodyUIColor.textPrimary
+  }
+}
+
+/// Per-row title geometry and visibility handle shared between a `ChatListView` cell and the
+/// navigation transition coordinator. Mutating `isHidden` invalidates only that single row's title.
+@MainActor
+final class ChatRowTitleAnchor: ObservableObject {
+  @Published var isHidden = false
+  weak var view: UIView?
+  var title = ""
+  var style = ChatRowTitleStyle(textStyle: .body, boldOverride: false, muted: false)
+}
+
+@MainActor
+struct ChatRowTitleArmedSource {
+  let sessionId: String
+  let title: String
+  let style: ChatRowTitleStyle
+  weak var anchor: ChatRowTitleAnchor?
+  weak var listView: ChatListView?
+  let armedAt: CFTimeInterval
+}
+
+/// Invisible UIKit view placed directly behind a row's SwiftUI `Text` so transition geometry is
+/// measured from real UIKit coordinates across Dynamic Type, nesting, two-line rows and RTL.
+struct ChatRowTitleProbeView: UIViewRepresentable {
+  let anchor: ChatRowTitleAnchor
+
+  func makeUIView(context: Context) -> UIView {
+    let view = UIView()
+    view.backgroundColor = .clear
+    view.isUserInteractionEnabled = false
+    view.isAccessibilityElement = false
+    view.accessibilityElementsHidden = true
+    anchor.view = view
+    return view
+  }
+
+  func updateUIView(_ uiView: UIView, context: Context) {
+    anchor.view = uiView
+  }
+}
+
+private struct ChatRowTitleText: View {
+  let title: String
+  let nested: Bool
+  let unread: Bool
+  let muted: Bool
+  @ObservedObject var anchor: ChatRowTitleAnchor
+
+  private var textStyle: LodyTextStyle {
+    if nested { return .callout }
+    if unread { return .bodyEmphasis }
+    return .body
+  }
+
+  var body: some View {
+    Text(title)
+      .lodyTextStyle(textStyle)
+      .fontWeight(nested && unread ? .semibold : nil)
+      .foregroundStyle(muted ? LodyColor.textTertiary : LodyColor.textPrimary)
+      .lineLimit(1)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .opacity(anchor.isHidden ? 0 : 1)
+      .background(ChatRowTitleProbeView(anchor: anchor))
   }
 }
 
