@@ -61,7 +61,7 @@ export function streamsWebSocket(
     socketAuth = {
       auth: async ({ reason }) => {
         if (!isCurrent()) throw new Error('workspace_changed');
-        if (reason === 'reauth') invalidate();
+        if (reason === 'reauth' || reason === 'renew') invalidate();
         const { token } = await grant();
         if (!isCurrent()) throw new Error('workspace_changed');
         last = token;

@@ -349,19 +349,28 @@ test('disabled WebSocket keeps every caught-up read on HTTP long-poll', async ()
   assert.equal(peer.sockets.length, 0);
 });
 
-test('a refused WebSocket token invalidates the cached workspace grant', async () => {
-  const refused = [];
+test('proactive WebSocket renewal and refused tokens invalidate the cached workspace grant', async () => {
+  const invalidated = [];
   let issued = 0;
-  const getGrant = Object.assign(async () => ({ token: `grant-${++issued}` }), {
-    invalidate: (token) => refused.push(token),
-  });
+  let cached;
+  const getGrant = Object.assign(
+    async () => (cached ??= { token: `grant-${++issued}` }),
+    {
+      invalidate: (token) => {
+        invalidated.push(token);
+        if (!token || cached?.token === token) cached = undefined;
+      },
+    },
+  );
   const options = streamsWebSocket(getGrant, GATEWAY, 'w1', true);
   assert.equal(options.authPoolKey, 'lody-mobile:w1:0');
   assert.equal(await options.auth({ reason: 'connect' }), 'grant-1');
+  assert.equal(await options.auth({ reason: 'connect' }), 'grant-1');
+  assert.deepEqual(invalidated, []);
   assert.equal(await options.auth({ reason: 'renew' }), 'grant-2');
-  assert.deepEqual(refused, []);
+  assert.deepEqual(invalidated, ['grant-1']);
   assert.equal(await options.auth({ reason: 'reauth' }), 'grant-3');
-  assert.deepEqual(refused, ['grant-2']);
+  assert.deepEqual(invalidated, ['grant-1', 'grant-2']);
 });
 
 test('the workspace grant survives a short-lived RPC and is fenced when the account scope changes', async () => {
@@ -387,6 +396,8 @@ test('the workspace grant survives a short-lived RPC and is fenced when the acco
   const other = streamsWebSocket(getGrant, GATEWAY, 'w1');
   assert.equal(other.authPoolKey, rpc.authPoolKey);
   assert.equal(await rpc.auth({ reason: 'renew' }), 'workspace-grant');
+  assert.deepEqual(refused, ['workspace-grant']);
+  refused.length = 0;
   // The first lease can be gone by the time a remaining lease sees the refusal.
   other.onEvent({ type: 'closed', closeCode: 4100, local: false });
   assert.deepEqual(refused, ['workspace-grant']);
