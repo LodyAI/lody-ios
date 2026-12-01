@@ -686,16 +686,6 @@ final class SessionComposerModel {
     return payload
   }
 
-  struct DescribedQueuedRunConfig: Equatable {
-    var agentLabel: String?
-    var roleName: String?
-    var modelLabel: String?
-    var reasoningLabel: String?
-    var modeLabel: String?
-    var planOn = false
-    var fastOn = false
-  }
-
   func describeQueuedRunConfig(_ runConfig: QueuedMessageRunConfig?) -> DescribedQueuedRunConfig {
     let frozenChoice = Self.modelChoice(from: runConfig, fallback: active)
     let modelId = CreateLogic.resolvedModelId(capability, frozenChoice) ?? runConfig?.modelId
