@@ -38,6 +38,7 @@ checks = {
     'html-preview': ['LodyLocalization.swift', 'HTMLPreview/HTMLPreviewResource.swift', 'HTMLPreview/HTMLPreviewText.swift', 'HTMLPreview/LodyHTMLPreviewView.swift', 'HTMLPreview/HTMLPreviewScripts.swift', 'Cloud/ContentStore.swift', 'LodyAppearanceView.swift', 'Chrome/LodyScrollEdges.swift', 'LodyTint.swift'],
     'simulator-transport': ['LodyLocalization.swift', 'SimulatorStream/SimulatorDeviceView.swift', 'SimulatorStream/SimulatorRemote.swift', 'SimulatorStream/SimulatorRTCFrame.swift', 'SimulatorStream/SimulatorRTC.swift', 'SimulatorStream/SimulatorTransport.swift'],
     'chat-kit': [],
+    'chat-message-author': [],
     'chat-snapshot-reentrancy': [],
     'markdown-links': [],
     'home-create': [],
@@ -212,8 +213,9 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
         return lexical_dir
 
     for name, files in checks.items():
-        if name in ['chat-snapshot-reentrancy', 'markdown-links', 'home-create', 'session-composer', 'session-more-menu', 'permission-question', 'today']:
+        if name in ['chat-message-author', 'chat-snapshot-reentrancy', 'markdown-links', 'home-create', 'session-composer', 'session-more-menu', 'permission-question', 'today']:
             suite = {
+                'chat-message-author': 'ChatMessageAuthorTests',
                 'chat-snapshot-reentrancy': 'ChatSnapshotReentrancyTests',
                 'markdown-links': 'MarkdownLinkTests',
                 'home-create': 'HomeCreateButtonTests',

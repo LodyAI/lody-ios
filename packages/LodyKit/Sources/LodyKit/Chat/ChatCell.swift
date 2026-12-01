@@ -215,6 +215,14 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
   var onInteraction: (() -> Void)?
   var canEdit: (() -> Bool)?
   var onEdit: (() -> Void)?
+  var onInspectAuthor: ((ChatMessageAuthor, UIView) -> Void)? {
+    get { author.onInspectAuthor }
+    set { author.onInspectAuthor = newValue }
+  }
+  var onOpenSourceSession: ((String) -> Void)? {
+    get { author.onOpenSourceSession }
+    set { author.onOpenSourceSession = newValue }
+  }
   func updateEditAccessibility() {
     var actions = label.linkActions
     if let row, row.kind == "user" {
@@ -222,6 +230,27 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
         UIPasteboard.general.setMessageMarkdown(row.text)
         return true
       })
+      if let agentAuthor = row.agentAuthor {
+        let viewSenderTitle = ChatAuthorHeader.formatLocalizedField(
+          String(localized: "native.chat.messageAuthor.details", bundle: .lody),
+          key: "native.chat.messageAuthor.details",
+          fallbackPrefix: "View sender",
+          value: agentAuthor.displayName
+        )
+        actions.append(UIAccessibilityCustomAction(name: viewSenderTitle) { [weak self] _ in
+          self?.author.inspectAuthor() == true
+        })
+        if row.authorSourceNavigable {
+          let rawOpenSource = String(localized: "native.chat.messageAuthor.source", bundle: .lody)
+          let openSourceBase = rawOpenSource == "native.chat.messageAuthor.source" ? "Open source conversation" : rawOpenSource
+          let openSourceTitle = row.authorSourceTitle.isEmpty
+            ? openSourceBase
+            : openSourceBase + ": " + row.authorSourceTitle
+          actions.append(UIAccessibilityCustomAction(name: openSourceTitle) { [weak self] _ in
+            self?.author.openSourceSession() == true
+          })
+        }
+      }
     }
     if canEdit?() == true {
       actions.append(UIAccessibilityCustomAction(name: String(localized: "native.chat.editAction", bundle: .lody)) { [weak self] _ in
@@ -332,6 +361,8 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     processTree.path = nil
     processChevron.transform = .identity
     label.onLink = nil
+    author.onInspectAuthor = nil
+    author.onOpenSourceSession = nil
     accessibilityCustomActions = nil
   }
 

@@ -116111,6 +116111,123 @@
           }
         }
       }
+    },
+    "native.chat.messageAuthor.details": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "View sender: %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "查看发送者：%@" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "檢視傳送者：%@" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "送信者を表示：%@" } },
+        "ko": { "stringUnit": { "state": "translated", "value": "발신자 보기: %@" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Ver remitente: %@" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Voir l’expéditeur : %@" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Показать отправителя: %@" } }
+      }
+    },
+    "native.chat.messageAuthor.model": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Model: %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "模型：%@" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "模型：%@" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "モデル：%@" } },
+        "ko": { "stringUnit": { "state": "translated", "value": "모델: %@" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Modelo: %@" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Modèle : %@" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Модель: %@" } }
+      }
+    },
+    "native.chat.messageAuthor.configuredModel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Configured model: %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配置模型：%@" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "設定的模型：%@" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "設定モデル：%@" } },
+        "ko": { "stringUnit": { "state": "translated", "value": "설정된 모델: %@" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Modelo configurado: %@" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Modèle configuré : %@" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Настроенная модель: %@" } }
+      }
+    },
+    "native.chat.messageAuthor.reasoning": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Reasoning: %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "推理强度：%@" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "推理強度：%@" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "推論：%@" } },
+        "ko": { "stringUnit": { "state": "translated", "value": "추론: %@" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Razonamiento: %@" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Raisonnement : %@" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Рассуждения: %@" } }
+      }
+    },
+    "native.chat.messageAuthor.fast": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Fast mode: %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "快速模式：%@" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "快速模式：%@" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "高速モード：%@" } },
+        "ko": { "stringUnit": { "state": "translated", "value": "빠른 모드: %@" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Modo rápido: %@" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Mode rapide : %@" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Быстрый режим: %@" } }
+      }
+    },
+    "native.chat.messageAuthor.plan": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Plan mode: %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "规划模式：%@" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "規劃模式：%@" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "プランモード：%@" } },
+        "ko": { "stringUnit": { "state": "translated", "value": "계획 모드: %@" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Modo de plan: %@" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Mode plan : %@" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Режим планирования: %@" } }
+      }
+    },
+    "native.chat.messageAuthor.source": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Open source conversation" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开来源会话" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "開啟來源對話" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "元の会話を開く" } },
+        "ko": { "stringUnit": { "state": "translated", "value": "원본 대화 열기" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Abrir conversación de origen" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Ouvrir la conversation source" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Открыть исходную переписку" } }
+      }
+    },
+    "native.chat.messageAuthor.on": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "On" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "开启" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "開啟" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "オン" } },
+        "ko": { "stringUnit": { "state": "translated", "value": "켜짐" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Activado" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Activé" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Вкл." } }
+      }
+    },
+    "native.chat.messageAuthor.off": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Off" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "关闭" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "關閉" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "オフ" } },
+        "ko": { "stringUnit": { "state": "translated", "value": "꺼짐" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Desactivado" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Désactivé" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Выкл." } }
+      }
     }
   },
   "version": "1.0"

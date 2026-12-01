@@ -10,6 +10,10 @@ import {
   type SessionUsage,
   projectSessionUsage,
 } from '../protocol/session-usage.ts';
+import {
+  readAgentMessageAuthor,
+  type AgentMessageAuthorSummary,
+} from '../protocol/message-author.ts';
 import { presentMessageText } from '../protocol/message-references.ts';
 import { splitMessageQuotes } from '../protocol/message-quotes.ts';
 import {
@@ -163,6 +167,7 @@ export type EntrySummary = TurnMetadata & {
   finished: boolean;
   userTurnId?: string;
   userId?: string;
+  author?: AgentMessageAuthorSummary;
   executionId?: string;
   executionFinished?: boolean;
   steerCount?: number;
@@ -700,6 +705,7 @@ function summarizeEntry(
         : undefined,
   };
   const metadata = readTurnMetadata(entry);
+  const author = readAgentMessageAuthor(entry?.author);
   const value = {
     ...metadata,
     id,
@@ -707,7 +713,7 @@ function summarizeEntry(
       projection,
       `entry/${id}`,
       summarizedItems.map((i) => `${i.itemId}:${i.rev}`).join(',') +
-        `|${entry?.status}|${entry?.finished}|${JSON.stringify(fileDiffs)}|${JSON.stringify(modelInfo)}|${JSON.stringify(metadata)}`,
+        `|${entry?.status}|${entry?.finished}|${JSON.stringify(fileDiffs)}|${JSON.stringify(modelInfo)}|${JSON.stringify(metadata)}|${JSON.stringify(author)}`,
     ),
     role: String(entry?.role ?? 'assistant'),
     status: entry?.status ?? (entry?.read ? 'seen' : 'pending'),
@@ -720,6 +726,7 @@ function summarizeEntry(
     userTurnId: entry?.userTurnId,
     // Who sent a user turn, for its avatar and name.
     userId: typeof entry?.userId === 'string' ? entry.userId : undefined,
+    ...(author ? { author } : {}),
     items: summarizedItems,
     ...(fileDiffs.length ? { fileDiffs } : {}),
   };
@@ -1141,6 +1148,11 @@ function summarizeLoroEntry(
     tokenUsage,
     inputConfig: shallowInput,
   });
+  const rawAuthor = container.get('author');
+  const author =
+    rawAuthor === undefined
+      ? undefined
+      : readAgentMessageAuthor(readContainerValue(rawAuthor));
 
   const value: EntrySummary & { userTurnId?: string } = {
     ...metadata,
@@ -1149,7 +1161,7 @@ function summarizeLoroEntry(
       projection,
       `entry/${id}`,
       summarizedItems.map((i) => `${i.itemId}:${i.rev}`).join(',') +
-        `|${rawStatus}|${finished}|${JSON.stringify(fileDiffs)}|${JSON.stringify(modelInfo)}|${JSON.stringify(metadata)}`,
+        `|${rawStatus}|${finished}|${JSON.stringify(fileDiffs)}|${JSON.stringify(modelInfo)}|${JSON.stringify(metadata)}|${JSON.stringify(author)}`,
     ),
     role,
     status,
@@ -1161,6 +1173,7 @@ function summarizeLoroEntry(
     modelInfo: modelInfo.name || modelInfo.modelId ? modelInfo : undefined,
     userTurnId,
     userId,
+    ...(author ? { author } : {}),
     items: summarizedItems,
     ...(fileDiffs.length ? { fileDiffs } : {}),
   };

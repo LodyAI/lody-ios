@@ -9,6 +9,59 @@ struct ChatFileDiff: Decodable, Equatable {
   let status: String?
 }
 
+struct ChatMessageAuthor: Decodable, Equatable {
+  struct Role: Decodable, Equatable {
+    let id: String
+    let revision: Int
+    let name: String
+    let emoji: String
+  }
+  struct Model: Decodable, Equatable {
+    let id: String
+    let name: String?
+    let displayName: String?
+    let source: String
+  }
+  let kind: String
+  let sessionId: String
+  let turnId: String
+  var agentConfigId: String? = nil
+  var cliType: String? = nil
+  var agentType: String? = nil
+  var brandId: String? = nil
+  let name: String
+  var role: Role? = nil
+  var model: Model? = nil
+  var reasoningEffort: String? = nil
+  var fastMode: Bool? = nil
+  var planMode: Bool? = nil
+
+  var displayName: String {
+    if let roleName = role?.name.trimmingCharacters(in: .whitespacesAndNewlines), !roleName.isEmpty {
+      return roleName
+    }
+    return name
+  }
+
+  var resolvedEmoji: String? {
+    guard let role else { return nil }
+    let trimmed = role.emoji.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return "\u{1FABC}" }
+    return trimmed
+  }
+
+  var resolvedModelDisplayName: String? {
+    guard let model else { return nil }
+    if let displayName = model.displayName?.trimmingCharacters(in: .whitespacesAndNewlines), !displayName.isEmpty {
+      return displayName
+    }
+    if let rawName = model.name?.trimmingCharacters(in: .whitespacesAndNewlines), !rawName.isEmpty, rawName != model.id {
+      return rawName
+    }
+    return model.id
+  }
+}
+
 struct ChatEntry: Decodable {
   struct ModelInfo: Decodable {
     let modelId: String?
@@ -39,6 +92,8 @@ struct ChatEntry: Decodable {
   var userTurnId: String? = nil
   /// A user turn's sender, for its avatar and name.
   var userId: String? = nil
+  /// Frozen sender snapshot when an Agent or Role sent this user turn.
+  var author: ChatMessageAuthor? = nil
   var executionId: String? = nil
   var executionFinished: Bool? = nil
   var steerCount: Int? = nil
@@ -343,6 +398,9 @@ struct ChatRow: Equatable {
   var authorName = ""
   var authorTime = ""
   var readState = ""
+  var agentAuthor: ChatMessageAuthor? = nil
+  var authorSourceNavigable = false
+  var authorSourceTitle = ""
 }
 
 /// Formatting shared by user-turn headers and local sends.
@@ -663,7 +721,13 @@ struct ChatTranscript {
         // The turn's first row (its attachments, else its bubble) carries its sender, time and
         // read state (web's header), so attachments read as part of the message.
         if !result.isEmpty {
-          result[0].author = entry.userId ?? ChatAuthors.unknownSender
+          if let agentAuthor = entry.author, agentAuthor.kind == "agent" {
+            result[0].agentAuthor = agentAuthor
+            result[0].author = "agent:" + agentAuthor.sessionId + ":" + agentAuthor.turnId
+            result[0].authorName = agentAuthor.displayName
+          } else {
+            result[0].author = entry.userId ?? ChatAuthors.unknownSender
+          }
           result[0].authorTime = ChatAuthors.time(entry.timestamp)
           result[0].readState = entry.inputState == nil || entry.inputState == "confirmed" ? ChatAuthors.readState(entry.status) : "sending"
         }

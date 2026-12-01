@@ -1,4 +1,5 @@
 import type { OperationPresentation } from '../runtime/operation-presentation.ts';
+import type { AgentMessageAuthorSummary } from '../protocol/message-author.ts';
 import { type SessionUsage } from '../protocol/session-usage.ts';
 import { type TurnMetadata } from '../protocol/turnMetadata.ts';
 export type SystemNoticeMeta = {
@@ -89,6 +90,7 @@ export type EntrySummary = TurnMetadata & {
   canSteer?: boolean;
   userTurnId?: string;
   userId?: string;
+  author?: AgentMessageAuthorSummary;
   executionId?: string;
   executionFinished?: boolean;
   steerCount?: number;

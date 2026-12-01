@@ -399,6 +399,21 @@ extension LodyChatView {
     deliveryExits = deliveryExits.filter { id, _ in projected.contains { $0.id == id } }
     let signedInUser = AuthSession.shared.snapshot.account?.user
     for index in projected.indices where !projected[index].author.isEmpty {
+      if let agentAuthor = projected[index].agentAuthor {
+        projected[index].authorName = agentAuthor.displayName
+        projected[index].authorImage = ""
+        if !agentAuthor.sessionId.isEmpty,
+           agentAuthor.sessionId != operationCurrentID,
+           let rawTitle = operationTitles[agentAuthor.sessionId]
+        {
+          projected[index].authorSourceNavigable = true
+          projected[index].authorSourceTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+          projected[index].authorSourceNavigable = false
+          projected[index].authorSourceTitle = ""
+        }
+        continue
+      }
       let author = projected[index].author
       let memberID = author == ChatAuthors.unknownSender ? signedInUser?.id : author
       if let memberID, let member = members[memberID] {

@@ -491,6 +491,10 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         let cell = collection.dequeueReusableCell(withReuseIdentifier: "attachments", for: index) as! ChatMessageAttachmentsCell
         cell.canEdit = { [weak self] in self?.editableMessageID == row.entryID }
         cell.onEdit = { [weak self] in self?.onEditMessage(["entryId": row.entryID]) }
+        cell.onInspectAuthor = { [weak self] author, sourceView in
+          self?.presentAuthorDetails(author, canOpenSource: row.authorSourceNavigable, from: sourceView)
+        }
+        cell.onOpenSourceSession = { [weak self] sessionId in self?.onOperationOpen(sessionId) }
         cell.configure(row, workspace: self.imageWorkspace, session: self.imageSession, expanded: self.expandedAttachments.contains(row.entryID))
         cell.onToggle = { [weak self] in self?.toggleExpansion(row) }
         cell.onPreview = { [weak self] attachment, image in
@@ -541,6 +545,10 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
       cell.onInteraction = { [weak self] in self?.pauseTracking() }
       cell.canEdit = { [weak self] in self?.editableMessageID == row.entryID && row.kind == "user" }
       cell.onEdit = { [weak self] in self?.onEditMessage(["entryId": row.entryID]) }
+      cell.onInspectAuthor = { [weak self] author, sourceView in
+        self?.presentAuthorDetails(author, canOpenSource: row.authorSourceNavigable, from: sourceView)
+      }
+      cell.onOpenSourceSession = { [weak self] sessionId in self?.onOperationOpen(sessionId) }
       cell.label.onLink = row.kind == "user" ? { [weak self] in self?.openUserMessageLink($0) } : nil
       cell.onToggle = { [weak self] in self?.toggleExpansion(row) }
       cell.onActivate = { [weak self] in
@@ -748,6 +756,34 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
       machineState: navigationMachineState, tabSymbol: directoryTabSymbol
     )
     attachTitle()
+  }
+
+  private func nearestHostController() -> UIViewController? {
+    if let scrollOwner { return scrollOwner.parent ?? scrollOwner }
+    var responder = next
+    while let current = responder {
+      if let controller = current as? UIViewController {
+        return controller.parent ?? controller
+      }
+      responder = current.next
+    }
+    return nil
+  }
+
+  func presentAuthorDetails(_ author: ChatMessageAuthor, canOpenSource: Bool, from sourceView: UIView) {
+    guard shareSelection == nil,
+          sourceView.window != nil,
+          let host = nearestHostController(),
+          host.presentedViewController == nil else { return }
+    pauseTracking()
+    let panel = ChatMessageAuthorPopoverController(author: author, canOpenSource: canOpenSource) { [weak self] target in
+      self?.onOperationOpen(target)
+    }
+    panel.popoverPresentationController?.delegate = panel
+    panel.popoverPresentationController?.permittedArrowDirections = [.up, .down]
+    panel.popoverPresentationController?.sourceView = sourceView
+    panel.popoverPresentationController?.sourceRect = sourceView.bounds
+    host.present(panel, animated: true)
   }
 
   private func bindScrollOwnerIfNeeded() {
