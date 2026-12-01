@@ -65,7 +65,9 @@ jobs:
           echo "UI_UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$udid" -b
       - name: Native behavior checks
-        run: pnpm verify:native --udid "$UI_UDID"
+        run: |
+          host_core_products="$(swift build --package-path packages/lody-core --show-bin-path)"
+          pnpm verify:native --udid "$UI_UDID" --host-core-products "$host_core_products"
       - name: Capture failed Simulator screen
         if: failure() && env.UI_UDID != ''
         run: |

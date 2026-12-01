@@ -14,11 +14,19 @@ checks_root = root / 'apps/ios/verification/kit'
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--case', help='Run one named native check, such as attachments or chat')
 parser.add_argument(
+    '--host-core-products', type=Path,
+    help='Reuse the macOS LodyCore products from a completed SwiftPM build of this checkout',
+)
+parser.add_argument(
     '--udid',
     default=os.environ.get('LODY_VERIFY_UDID') or None,
     help='Existing Simulator; omit to lease a clean Lody Verify Simulator',
 )
 args = parser.parse_args()
+if args.host_core_products:
+    args.host_core_products = args.host_core_products.resolve()
+    if not (args.host_core_products / 'LodyCore.swiftmodule').exists() or not (args.host_core_products / 'libLodyCore.a').is_file():
+        parser.error('--host-core-products must contain LodyCore.swiftmodule and libLodyCore.a')
 if args.udid is None:
     command = [sys.executable, __file__, *sys.argv[1:]]
     raise SystemExit(run_with_simulator(SimulatorPool(), 'Native', command))
@@ -307,6 +315,8 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
             command += ['-I', str(directory), '-L', str(directory), '-lLodyDesignSystem']
         if any('import LodyCore' in source.read_text() for source in package_sources):
             directory = Path(output) / ('lody-core-ios' if simulator else 'lody-core-host')
+            if not simulator and args.host_core_products:
+                directory = args.host_core_products
             if not directory.exists():
                 directory.mkdir()
                 sources = sorted((root / 'packages/lody-core/Sources/LodyCore').rglob('*.swift'))
