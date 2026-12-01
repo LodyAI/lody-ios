@@ -316,6 +316,16 @@ class CaptureTest(unittest.TestCase):
                 ui.capture('failure')
             self.assertTrue((Path(directory) / 'failure.png').exists())
 
+    def test_capture_reuses_the_snapshot_already_checked_by_the_case(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ui = UI('UDID', directory)
+            raw = '[{"AXUniqueId":"alert"}]'
+            with patch.object(ui, 'axe', return_value=raw) as axe, patch.object(ui, 'screenshot'):
+                self.assertEqual(ui.state()[0]['AXUniqueId'], 'alert')
+                ui.capture('alert', snapshot=ui.ax_snapshot)
+            axe.assert_called_once()
+            self.assertEqual((Path(directory) / 'alert.json').read_text(), raw)
+
     def test_state_retries_until_axe_session_is_ready(self):
         with tempfile.TemporaryDirectory() as directory:
             ui = UI('UDID', directory)
@@ -430,6 +440,13 @@ class CatalogTest(unittest.TestCase):
 
 
 class SchemePermissionTest(unittest.TestCase):
+    def test_scheme_prompt_can_limit_a_cold_axe_command(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ui = UI('UDID', directory)
+            with patch('driver.subprocess.check_output', return_value='ok') as command:
+                ui.axe('tap', '--label', 'Open', timeout=3, recover=False)
+            self.assertEqual(command.call_args.kwargs['timeout'], 3)
+
     def test_allow_custom_scheme_taps_open_then_falls_back_to_coordinates(self):
         from driver import allow_custom_scheme
         with tempfile.TemporaryDirectory() as directory:

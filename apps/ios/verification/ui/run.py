@@ -716,6 +716,7 @@ try:
                 with (output / 'check.log').open('w') as log:
                     env = {**os.environ, 'LODY_UI_LANGUAGE': args.language}
                     env['LODY_UI_NATIVE'] = '1'
+                    env['LODY_UI_SCHEME_ALLOWED'] = '1'
                     subprocess.run(command, check=True, timeout=check_timeout, stdout=log, stderr=subprocess.STDOUT, env=env)
                 result['checkSeconds'] = round(time.monotonic() - check_started, 2)
                 ui.capture('after')

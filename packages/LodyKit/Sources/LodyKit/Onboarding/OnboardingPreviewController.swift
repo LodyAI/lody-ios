@@ -2,9 +2,16 @@ import UIKit
 
 @MainActor
 final class OnboardingPreviewController: OnboardingController {
+  private let fixture: OnboardingFixture
+
   init() {
     let fixture = OnboardingFixture()
+    self.fixture = fixture
     super.init(service: fixture.service())
+  }
+
+  func cancelFixtureLogin() {
+    fixture.cancelPendingLogin()
   }
 
   @available(*, unavailable)
@@ -31,11 +38,17 @@ private final class OnboardingFixture {
     let transitions: [Phase: Phase] = [.idle: .waiting, .waiting: .waiting, .error: .signedIn, .signedIn: .signedIn]
     let next = transitions[phase] ?? phase
     move(next)
-    guard next == .waiting else { return }
+    // Verification holds this observable state until the runner delivers the
+    // scripted provider cancellation. The manual Debug preview advances itself.
+    guard next == .waiting, !LodyUIVerify.enabled else { return }
     Task { [self] in
       try? await Task.sleep(for: .seconds(1.5))
-      if phase == .waiting { move(.error) }
+      cancelPendingLogin()
     }
+  }
+
+  func cancelPendingLogin() {
+    if phase == .waiting { move(.error) }
   }
 
   private var state: OnboardingState {

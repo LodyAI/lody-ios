@@ -44,9 +44,8 @@ provider_ids = providers + ('auth-email-entry',)
 resting = {i['AXUniqueId']: i['frame'] for i in ui.state() if i.get('AXUniqueId') in provider_ids}
 assert resting.keys() == set(provider_ids), ('Missing provider controls', resting)
 ui.axe('tap', '--id', 'auth.native.google')
-ui.wait(lambda items: any(item.get('AXUniqueId') == 'auth.native.google' and item.get('AXLabel') == catalog.text('auth.login.loading') for item in items), 'Provider did not show its waiting title')
-ui.capture('waiting')
-waiting = ui.state()
+waiting = ui.wait(lambda items: items if any(item.get('AXUniqueId') == 'auth.native.google' and item.get('AXLabel') == catalog.text('auth.login.loading') for item in items) else None, 'Provider did not show its waiting title')
+ui.capture('waiting', snapshot=ui.ax_snapshot)
 assert not any(item.get('AXUniqueId') == 'auth-cancel' for item in waiting), 'Provider sign-in shows its own cancel; the page adds none'
 waiting_frames = {i['AXUniqueId']: i['frame'] for i in waiting if i.get('AXUniqueId') in resting}
 assert waiting_frames.keys() == resting.keys(), ('Missing provider controls while waiting', waiting_frames)
@@ -55,6 +54,7 @@ shifted = {identifier: frame for identifier, frame in waiting_frames.items()
            if any(not math.isclose(frame[key], value, rel_tol=0, abs_tol=1e-6)
                   for key, value in resting[identifier].items())}
 assert not shifted, ('Provider panel moved while waiting', shifted, resting)
+ui.open_case('onboarding-preview-cancel')
 ui.wait(lambda items: any(item.get('AXLabel') == catalog.text('auth.error.cancelledSignIn') for item in items), 'Missing cancellation error')
 ui.capture('error')
 ui.axe('tap', '--id', 'auth.native.google')

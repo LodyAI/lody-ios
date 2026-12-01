@@ -65,6 +65,7 @@ class UI:
         self.udid, self.output = udid, Path(output)
         self.output.mkdir(parents=True, exist_ok=True)
         self._axe_ready = False
+        self.ax_snapshot = None
 
     def open_case(self, preview):
         """Enter an offline Debug action without depending on the menu's scroll position."""
@@ -95,7 +96,7 @@ class UI:
         while True:
             started = time.monotonic()
             try:
-                bound = 30 if not self._axe_ready else timeout
+                bound = 30 if recover and not self._axe_ready else timeout
                 output = subprocess.check_output(['axe', *args, '--udid', self.udid], text=True, stderr=subprocess.STDOUT, timeout=bound)
                 if output.startswith('Error:'):
                     raise RuntimeError(output.strip())
@@ -279,7 +280,10 @@ class UI:
                 for child in node:
                     yield from walk(child)
         def describe():
-            return list(walk(json.loads(self.axe('describe-ui', timeout=30 if not self._axe_ready else 20))))
+            raw = self.axe('describe-ui', timeout=30 if not self._axe_ready else 20)
+            items = list(walk(json.loads(raw)))
+            self.ax_snapshot = raw
+            return items
         if self._axe_ready:
             try:
                 return describe()
@@ -337,7 +341,7 @@ class UI:
                 if attempt:
                     raise
 
-    def capture(self, name):
+    def capture(self, name, *, snapshot=None):
         print(f'Capture: {name}', flush=True)
         self.screenshot(name)
-        (self.output / f'{name}.json').write_text(self.axe('describe-ui'))
+        (self.output / f'{name}.json').write_text(snapshot if snapshot is not None else self.axe('describe-ui'))

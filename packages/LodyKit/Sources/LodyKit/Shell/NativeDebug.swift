@@ -57,6 +57,12 @@ enum NativeDebug {
       NativeHomeFixture.setVerificationState(String(scenario.dropFirst("home-fixture-state-".count)))
       return
     }
+    if scenario == "onboarding-preview-cancel" {
+      guard LodyUIVerify.enabled, let nav = LodyShell.shared.presenter as? UINavigationController,
+            let preview = nav.topViewController?.children.first as? OnboardingPreviewController else { return }
+      preview.cancelFixtureLogin()
+      return
+    }
     if scenario.hasPrefix("toast-") {
       guard LodyUIVerify.enabled, let presenter = LodyShell.shared.presenter else { return }
       LodyToastOverlay.shared.dismiss()

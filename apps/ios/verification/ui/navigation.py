@@ -34,7 +34,7 @@ def swipe_back():
            '--end-y', '450', '--duration', '.5', '--post-delay', '1')
 
 
-_scheme_allowed = False
+_scheme_allowed = os.environ.get('LODY_UI_SCHEME_ALLOWED') == '1'
 
 
 def open_url(path):
@@ -106,7 +106,7 @@ open_url('ui-home/sessions/ui-design')
 session('首页交互设计')
 open_url('ui-home/sessions/ui-chat')
 session('纯对话草稿')
-ui.capture('relinked-open-session')
+ui.capture('relinked-open-session', snapshot=ui.ax_snapshot)
 tap('BackButton')
 stack(['index'])
 # Exercise the production row push, then cancel an edge pop before completing
@@ -122,7 +122,7 @@ def no_home_search(items):
 
 
 no_home_search(items)
-ui.capture('toolbar-pushed')
+ui.capture('toolbar-pushed', snapshot=ui.ax_snapshot)
 
 def conversation_header_geometry(items):
     back = identified(items, 'BackButton')['frame']
@@ -170,7 +170,7 @@ header_before_cancel = conversation_header_geometry(items)
 held_pop()
 items = session('首页交互设计')
 no_home_search(items)
-ui.capture('toolbar-pop-cancelled')
+ui.capture('toolbar-pop-cancelled', snapshot=ui.ax_snapshot)
 header_after_cancel = conversation_header_geometry(items)
 assert all(abs(before - after) < 1 for before, after in zip(header_before_cancel, header_after_cancel)), (
     'Cancelled pop changed relative back/title geometry', header_before_cancel, header_after_cancel)
@@ -187,7 +187,7 @@ ui.element(file_row)
 ui.axe('tap', '--id', file_row, '--post-delay', '.6')
 ui.element('diff-toolbar-stats')
 ui.element('BackButton')
-ui.capture('native-detail')
+ui.capture('native-detail', snapshot=ui.ax_snapshot)
 swipe_back()
 ui.element(file_row)
 # Portrait detail roots are native sheets; dismiss the sheet, not its root stack.
@@ -196,7 +196,7 @@ ui.axe('drag', '--start-x', '200', '--start-y', '100', '--end-x', '200',
 ui.wait(lambda items: not any(i.get('AXUniqueId') == file_row for i in items), 'Detail sheet did not dismiss')
 items = session('首页交互设计')
 assert all(abs(before - after) < 1 for before, after in zip(header_before_cancel, conversation_header_geometry(items)))
-ui.capture('detail-returned')
+ui.capture('detail-returned', snapshot=ui.ax_snapshot)
 
 # The header dot announces unseen output in other Tabs. Working status belongs
 # to each row in the expanded panel, even after all background output is viewed.
@@ -206,11 +206,11 @@ assert tabs.get('AXValue') == unread
 ui.tap_frame(tabs['frame'], post_delay='.3')
 history_tab = ui.element('tab:ui-history-tab')
 ui.element('tab:ui-unread-tab')
-ui.capture('tab-panel-working-and-unread')
+ui.capture('tab-panel-working-and-unread', snapshot=ui.ax_snapshot)
 ui.tap_frame(history_tab['frame'], post_delay='.3')
 tabs = identified(session('Waiting for tab history'), 'chat-directory-tabs')
 assert tabs.get('AXValue') == unread
-ui.capture('tab-background-unread')
+ui.capture('tab-background-unread', snapshot=ui.ax_snapshot)
 ui.tap_frame(tabs['frame'], post_delay='.3')
 ui.tap_frame(ui.element('tab:ui-unread-tab')['frame'], post_delay='.3')
 tabs = identified(session('Unread tab output'), 'chat-directory-tabs')
@@ -219,7 +219,7 @@ ui.tap_frame(tabs['frame'], post_delay='.3')
 ui.tap_frame(ui.element('tab:ui-design')['frame'], post_delay='.3')
 tabs = identified(session('首页交互设计'), 'chat-directory-tabs')
 assert not tabs.get('AXValue'), 'Local viewing must clear the dot while the other Tab is still working'
-ui.capture('tab-working-without-unread-dot')
+ui.capture('tab-working-without-unread-dot', snapshot=ui.ax_snapshot)
 
 swipe_back()
 home('toolbar-returned')
@@ -238,7 +238,7 @@ open_url('ui-home/sessions/ui-design')
 session('首页交互设计')
 open_url('ui-home/sessions/ui-chat')
 session('纯对话草稿')
-ui.capture('relinked-session')
+ui.capture('relinked-session', snapshot=ui.ax_snapshot)
 tap('BackButton')
 home('relinked-return')
 
@@ -253,11 +253,11 @@ header = ui.element('chat-navigation-title')['frame']
 transcript = ui.element('chat-transcript')['frame']
 assert transcript['y'] < header['y'] + header['height'], 'Transcript no longer underlaps the header'
 assert not any(i.get('AXUniqueId') == 'send-connect' for i in ui.state()), 'Debug controls obscure the header'
-ui.capture('transparent-header-resting')
+ui.capture('transparent-header-resting', snapshot=ui.ax_snapshot)
 ui.axe('drag', '--start-x', '200', '--start-y', '320', '--end-x', '200',
        '--end-y', '570', '--duration', '1', '--post-delay', '1')
 ui.element('chat-scroll-to-bottom')
 after = ui.element('chat-navigation-title')['frame']
 assert all(abs(header[key] - after[key]) < 1 for key in ('x', 'y', 'width', 'height')), 'Scrolling moved the header'
-ui.capture('transparent-header-underlap')
+ui.capture('transparent-header-underlap', snapshot=ui.ax_snapshot)
 print('PASS: transparent header stays fixed over scrolled content; inspect the native soft edge visually.')
