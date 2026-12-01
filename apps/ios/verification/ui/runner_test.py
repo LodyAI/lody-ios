@@ -465,7 +465,7 @@ class SchemePermissionTest(unittest.TestCase):
             self.assertEqual(label_tap[label_tap.index('--label') + 1], 'Open')
             self.assertEqual(label_options['timeout'], 3)
             coordinate_tap, coordinate_options = calls[-1]
-            self.assertEqual(coordinate_tap[:5], ('tap', '-x', '280', '-y', '450'))
+            self.assertEqual(coordinate_tap[:5], ('tap', '-x', '280', '-y', '474'))
             self.assertEqual(coordinate_tap[5:7], ('--tap-style', 'simulator'))
             self.assertEqual(coordinate_options, {'timeout': 30, 'recover': False})
             self.assertFalse(ui._axe_ready)

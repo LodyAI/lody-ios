@@ -45,7 +45,7 @@ def allow_custom_scheme(ui):
     def tap_open_point():
         # The coordinate tap skips the accessibility query, but cold CoreSimulator
         # input can still take longer than the short label probe on hosted Macs.
-        ui.axe('tap', '-x', '280', '-y', '450', '--tap-style', 'simulator',
+        ui.axe('tap', '-x', '280', '-y', '474', '--tap-style', 'simulator',
                '--post-delay', '1', timeout=30, recover=False)
 
     ui.invalidate_axe()
