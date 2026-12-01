@@ -1,4 +1,4 @@
-import { Flock, type Value } from '@loro-dev/flock-wasm/base64';
+import type { Flock, Value } from '@loro-dev/flock-wasm/base64';
 import { projectRows } from '../protocol/catalog.ts';
 import { planPullRequestUnlink } from '../protocol/pull-request.ts';
 import {
@@ -6,7 +6,7 @@ import {
   sessionDeletionBlocked,
 } from '../models/sessionDeletion.ts';
 import type { StreamsClient } from '@loro-dev/streams-client';
-import { encodeFrame } from '../frames';
+import { stageFlockAppend } from './flock-stage.ts';
 import { clientFor } from './session';
 
 type Grant = () => Promise<{ token: string; gatewayBaseUrl: string }>;
@@ -80,16 +80,6 @@ function lifecycleSessionIds(flock: Flock, sessionId: string) {
   return result;
 }
 
-async function appendJson(client: StreamsClient, update: unknown) {
-  const result = await client.append({
-    part: {
-      contentType: 'application/octet-stream',
-      body: encodeFrame(new TextEncoder().encode(JSON.stringify(update))),
-    },
-  });
-  if (!result.ok) throw new Error(result.result.code);
-}
-
 export async function deleteSession(
   args: { sessionId: string; sessionIds: string[] },
   meta: { flock: Flock; client: StreamsClient },
@@ -127,31 +117,11 @@ export async function deleteSession(
   }
 
   // Stage separately: a failed append must not hide sessions in the live replica.
-  const staged = new Flock(`lody-ios-delete-${crypto.randomUUID()}`);
-  staged.importFile(meta.flock.exportFile());
-  const version = staged.version();
-  for (const session of targets)
-    staged.set(['e', `session-${session.id}`], false);
-  staged.commit();
-  const update = staged.exportJson(version);
-  await appendJson(meta.client, update);
-  meta.flock.importJson(update);
+  await stageFlockAppend(meta.flock, meta.client, (staged) => {
+    for (const session of targets)
+      staged.set(['e', `session-${session.id}`], false);
+  });
   return targets.map((session) => session.id);
-}
-
-async function stageFlockAppend(
-  flock: Flock,
-  client: StreamsClient,
-  mutate: (staged: Flock) => void,
-) {
-  const staged = new Flock(`lody-ios-${crypto.randomUUID()}`);
-  staged.importFile(flock.exportFile());
-  const version = staged.version();
-  mutate(staged);
-  staged.commit();
-  const update = staged.exportJson(version);
-  await appendJson(client, update);
-  flock.importJson(update);
 }
 
 export async function renameSession(
@@ -327,14 +297,9 @@ export async function unlinkPullRequest(
     now(),
   );
   if (!plan) throw new Error('pull_request_unlink_unavailable');
-  const staged = new Flock(`lody-pr-link-${crypto.randomUUID()}`);
-  staged.importFile(meta.flock.exportFile());
-  const version = staged.version();
-  staged.set(['m', room, plan.field], plan.value);
-  staged.commit();
-  const update = staged.exportJson(version);
-  await appendJson(meta.client, update);
-  meta.flock.importJson(update);
+  await stageFlockAppend(meta.flock, meta.client, (staged) => {
+    staged.set(['m', room, plan.field], plan.value);
+  });
 }
 
 /** Tab visibility is independent of archive, worktree and agent lifecycle. */
@@ -346,12 +311,7 @@ export async function setTabClosed(
     throw new Error('invalid_session');
   const room = `session-${args.sessionId}`;
   if (!sessionPresent(meta.flock, room)) throw new Error('session_not_found');
-  const staged = new Flock(`lody-tab-${crypto.randomUUID()}`);
-  staged.importFile(meta.flock.exportFile());
-  const version = staged.version();
-  staged.set(['m', room, 'isTabClosed'], args.closed);
-  staged.commit();
-  const update = staged.exportJson(version);
-  await appendJson(meta.client, update);
-  meta.flock.importJson(update);
+  await stageFlockAppend(meta.flock, meta.client, (staged) => {
+    staged.set(['m', room, 'isTabClosed'], args.closed);
+  });
 }

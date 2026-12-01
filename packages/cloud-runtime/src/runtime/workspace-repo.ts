@@ -26,12 +26,17 @@ import {
 } from 'loro-repo/transport/streams';
 import { z } from 'zod';
 import type { Grant } from '../contract/methods.ts';
-import { streamsWebSocketEnabled } from './live-read.ts';
+import {
+  streamsWebSocketEnabled,
+  workspaceSocketPoolKey,
+} from './live-read.ts';
 
 declare const LODY_MOBILE_STORAGE_SUFFIX: string;
 
 const LORO_STREAMS_BUCKET_ID = 'lody';
 const DEFAULT_REMOTE_CURSOR_STORE_TIMEOUT_MS = 2_000;
+const WORKSPACE_REPO_OPEN_TIMEOUT_MS = 8_000;
+const WORKSPACE_REPO_DESTROY_TIMEOUT_MS = 5_000;
 const MIN_CATCHUP_BYTES = 1024 * 1024;
 const SNAPSHOT_COST_FACTOR = 2n;
 const PROBE_TIMEOUT_MS = 1_500;
@@ -208,21 +213,27 @@ export class ResilientRemoteCursorStore<
   private async withWriter<T>(
     streamUrl: string,
     operation: () => Promise<T>,
+    fallbackOp: () => Promise<T>,
   ): Promise<T> {
     if (!this.locks) return operation();
     const budget =
       this.timeoutMs > 0
         ? this.timeoutMs
         : DEFAULT_REMOTE_CURSOR_STORE_TIMEOUT_MS;
-    return await this.locks.request(
-      JSON.stringify([
-        'lody-mobile:remote-cursor-write',
-        this.dbName,
-        streamUrl,
-      ]),
-      { signal: AbortSignal.timeout(budget) },
-      operation,
-    );
+    try {
+      return await this.locks.request(
+        JSON.stringify([
+          'lody-mobile:remote-cursor-write',
+          this.dbName,
+          streamUrl,
+        ]),
+        { signal: AbortSignal.timeout(budget) },
+        operation,
+      );
+    } catch {
+      this.degraded = true;
+      return await fallbackOp();
+    }
   }
 
   async load(streamUrl: string): Promise<RemoteCursor<TVersion> | null> {
@@ -235,35 +246,45 @@ export class ResilientRemoteCursorStore<
   }
 
   save(cursor: RemoteCursor<TVersion>): Promise<void> {
-    return this.withWriter(cursor.streamUrl, async () => {
-      if (this.degraded) {
-        await this.fallback.save(cursor);
-        return;
-      }
-      await this.runPrimary(
-        'save',
-        () => this.primary.save(cursor),
-        () => this.fallback.save(cursor),
-      );
-    });
+    const saveFallback = () => this.fallback.save(cursor);
+    return this.withWriter(
+      cursor.streamUrl,
+      async () => {
+        if (this.degraded) {
+          await saveFallback();
+          return;
+        }
+        await this.runPrimary(
+          'save',
+          () => this.primary.save(cursor),
+          saveFallback,
+        );
+      },
+      saveFallback,
+    );
   }
 
   delete(streamUrl: string): Promise<void> {
-    return this.withWriter(streamUrl, async () => {
-      if (this.degraded) {
-        await this.fallback.delete?.(streamUrl);
-        return;
-      }
-      await this.runPrimary(
-        'delete',
-        async () => {
-          await this.primary.delete?.(streamUrl);
-        },
-        async () => {
-          await this.fallback.delete?.(streamUrl);
-        },
-      );
-    });
+    const deleteFallback = async () => {
+      await this.fallback.delete?.(streamUrl);
+    };
+    return this.withWriter(
+      streamUrl,
+      async () => {
+        if (this.degraded) {
+          await deleteFallback();
+          return;
+        }
+        await this.runPrimary(
+          'delete',
+          async () => {
+            await this.primary.delete?.(streamUrl);
+          },
+          deleteFallback,
+        );
+      },
+      deleteFallback,
+    );
   }
 
   private async runPrimary<T>(
@@ -625,6 +646,28 @@ function wrapAdapterPersistence(
   return adapter;
 }
 
+export class WorkspaceRepoStorageError extends Error {
+  constructor(message: string, cause?: unknown) {
+    super(message, cause !== undefined ? { cause } : undefined);
+    this.name = 'WorkspaceRepoStorageError';
+  }
+}
+
+export function isWorkspaceRepoStorageError(error: unknown): boolean {
+  if (error instanceof WorkspaceRepoStorageError) return true;
+  if (!error || typeof error !== 'object') return false;
+  const record = error as { name?: unknown; cause?: unknown };
+  if (
+    record.name === 'WorkspaceRepoStorageError' ||
+    record.name === 'QuotaExceededError' ||
+    record.name === 'InvalidStateError' ||
+    record.name === 'UnknownError'
+  ) {
+    return true;
+  }
+  return record.cause ? isWorkspaceRepoStorageError(record.cause) : false;
+}
+
 export type WorkspaceRepoSession = {
   readonly accountId: string;
   readonly workspaceId: string;
@@ -634,6 +677,9 @@ export type WorkspaceRepoSession = {
   readonly remoteCursorStore: ResilientRemoteCursorStore;
   readonly destroyed: () => boolean;
   joinMeta: () => Promise<{ flock: Flock; subscription: RepoRoomSubscription }>;
+  syncMetaOnce: (
+    signal?: AbortSignal,
+  ) => Promise<{ flock: Flock; result: TransportSyncResult }>;
   joinFlock: (
     streamId: string,
   ) => Promise<{ flock: Flock; subscription: RepoRoomSubscription }>;
@@ -644,6 +690,7 @@ export type WorkspaceRepoSession = {
   joinSessionDoc: (
     sessionId: string,
   ) => Promise<{ doc: LoroDoc; subscription: RepoRoomSubscription }>;
+  unloadSessionDoc: (sessionId: string) => Promise<void>;
   persistMeta: () => Promise<void>;
   persistFlock: (streamId: string, flock: Flock) => Promise<void>;
   persistSessionDoc: (sessionId: string, doc: LoroDoc) => Promise<void>;
@@ -651,15 +698,13 @@ export type WorkspaceRepoSession = {
   destroy: () => Promise<void>;
 };
 
-let generationCounter = 0;
-
 /**
  * Creates a workspace-scoped LoroRepo + StreamsTransportAdapter modeled on LodyAI/Lody:
  * - Meta and named Flock docs (`:meta`, `:wf:workspace`, `:mf:*`, `:sr`, `:shortcut-index`)
  *   persist in IndexedDBStorageAdaptor with atomic replica-bound checkpoints.
  * - LoroDoc sessions (`:s:<id>`) persist in IndexedDBStorageAdaptor with
  *   ResilientRemoteCursorStore checkpoints.
- * - All live rooms share one pooled loro-ds-v1 WebSocket per workspace when enabled.
+ * - All live rooms and explicit-ACK clients share one pooled loro-ds-v1 WebSocket per workspace.
  */
 export async function openWorkspaceRepo(options: {
   accountId: string;
@@ -668,6 +713,7 @@ export async function openWorkspaceRepo(options: {
   webSocketEnabled?: boolean;
   storageSuffix?: string;
   authPoolKey?: string;
+  openTimeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<WorkspaceRepoSession> {
   const { accountId, workspaceId, getGrant, signal } = options;
@@ -681,20 +727,43 @@ export async function openWorkspaceRepo(options: {
     workspaceId,
     options.storageSuffix,
   );
-  const repoStorage = createWorkspaceRepoStorage(names.repoDbName);
-  const remoteCursorStore = createResilientRemoteCursorStore({
-    dbName: names.remoteCursorDbName,
-  });
-  const incompleteRecoveryStore = createWorkspaceIncompleteRecoveryStore(
-    names.repoDbName,
-  );
-  const repo = await LoroRepo.create({
-    storageAdapter: repoStorage,
-    metaDebounceCommitMs: 0,
-    metaPersistDebounceMs: 0,
-  });
+  const openTimeoutMs = options.openTimeoutMs ?? WORKSPACE_REPO_OPEN_TIMEOUT_MS;
+  let repo: LoroRepo;
+  let remoteCursorStore: ResilientRemoteCursorStore;
+  let incompleteRecoveryStore: IncompleteRecoveryStore;
+  try {
+    const repoStorage = createWorkspaceRepoStorage(names.repoDbName);
+    remoteCursorStore = createResilientRemoteCursorStore({
+      dbName: names.remoteCursorDbName,
+    });
+    incompleteRecoveryStore = createWorkspaceIncompleteRecoveryStore(
+      names.repoDbName,
+    );
+    repo = await withTimeout(
+      LoroRepo.create({
+        storageAdapter: repoStorage,
+        metaDebounceCommitMs: 0,
+        metaPersistDebounceMs: 0,
+      }),
+      openTimeoutMs,
+      () =>
+        new WorkspaceRepoStorageError(
+          `Timed out opening LoroRepo storage (${names.repoDbName}, ${openTimeoutMs}ms)`,
+        ),
+    );
+  } catch (error) {
+    if (error instanceof WorkspaceRepoStorageError) throw error;
+    throw new WorkspaceRepoStorageError(
+      'Failed to open LoroRepo IndexedDB storage',
+      error,
+    );
+  }
   if (signal?.aborted) {
-    await repo.destroy().catch(() => {});
+    await withTimeout(
+      repo.destroy().catch(() => {}),
+      WORKSPACE_REPO_DESTROY_TIMEOUT_MS,
+      () => new Error('destroy_timeout'),
+    ).catch(() => {});
     signal.throwIfAborted();
   }
 
@@ -710,8 +779,7 @@ export async function openWorkspaceRepo(options: {
 
   const wsEnabled = options.webSocketEnabled ?? streamsWebSocketEnabled;
   const poolKey =
-    options.authPoolKey ??
-    `lody-mobile-repo:${workspaceId}:${++generationCounter}`;
+    options.authPoolKey ?? workspaceSocketPoolKey(workspaceId, accountId);
   const incompleteRecoveryScope = {};
   const shardUrls = getLoroStreamsShardUrls(
     gatewayBaseUrl,
@@ -743,10 +811,21 @@ export async function openWorkspaceRepo(options: {
                 url: gatewayBaseUrl,
                 authPoolKey: poolKey,
                 auth: async ({ reason }) => {
-                  if (reason === 'reauth' || reason === 'renew') {
-                    getGrant.invalidate?.(lastToken);
+                  const previous = lastToken;
+                  if (reason === 'reauth') {
+                    getGrant.invalidate?.(previous);
                   }
-                  const next = await getGrant();
+                  let next = await getGrant();
+                  // Match LodyAI/Lody createLoroStreamsWebSocketAuth: on `renew`,
+                  // only force-refresh if the grant returned the same expiring token.
+                  if (
+                    reason === 'renew' &&
+                    previous !== undefined &&
+                    next.token === previous
+                  ) {
+                    getGrant.invalidate?.(previous);
+                    next = await getGrant();
+                  }
                   lastToken = next.token;
                   return next.token;
                 },
@@ -766,7 +845,11 @@ export async function openWorkspaceRepo(options: {
 
   await repo.addTransport('cloud', transport);
   if (signal?.aborted) {
-    await repo.destroy().catch(() => {});
+    await withTimeout(
+      repo.destroy().catch(() => {}),
+      WORKSPACE_REPO_DESTROY_TIMEOUT_MS,
+      () => new Error('destroy_timeout'),
+    ).catch(() => {});
     signal.throwIfAborted();
   }
 
@@ -785,6 +868,11 @@ export async function openWorkspaceRepo(options: {
       const subscription = await repo.joinMetaRoom();
       return { flock, subscription };
     },
+    async syncMetaOnce(syncSignal) {
+      const flock = repo.getMeta();
+      const result = await transport.syncMeta(flock, { signal: syncSignal });
+      return { flock: flock as unknown as Flock, result };
+    },
     async joinFlock(streamId) {
       const handle = await repo.openFlockDoc(streamId);
       const subscription = await repo.joinFlockDocRoom(streamId);
@@ -802,6 +890,10 @@ export async function openWorkspaceRepo(options: {
       const handle = await repo.openPersistedDoc(docId);
       const subscription = await repo.joinDocRoom(docId);
       return { doc: handle.doc as unknown as LoroDoc, subscription };
+    },
+    async unloadSessionDoc(sessionId) {
+      if (isDestroyed || repo.destroyed) return;
+      await repo.unloadDoc(`session-${sessionId}`).catch(() => {});
     },
     async persistMeta() {
       if (!isDestroyed && !repo.destroyed) await repo.persistMetaNow();
@@ -832,7 +924,11 @@ export async function openWorkspaceRepo(options: {
     async destroy() {
       if (isDestroyed) return;
       isDestroyed = true;
-      await repo.destroy().catch(() => {});
+      await withTimeout(
+        repo.destroy().catch(() => {}),
+        WORKSPACE_REPO_DESTROY_TIMEOUT_MS,
+        () => new Error('destroy_timeout'),
+      ).catch(() => {});
     },
   };
 }
@@ -850,14 +946,14 @@ export function isStreamNotFoundError(error: unknown): boolean {
   if (
     record.status === 404 ||
     record.streamsCode === 'not_found' ||
-    record.streamsCode === 'stream_not_found'
-  )
+    record.streamsCode === 'stream_not_found' ||
+    record.code === 'not_found' ||
+    record.code === 'stream_not_found'
+  ) {
     return true;
-  if (record.code === 'not_found' || record.code === 'stream_not_found')
-    return true;
+  }
   if (record.cause && isStreamNotFoundError(record.cause)) return true;
   return (
-    typeof record.message === 'string' &&
-    /\b404\b|not_found|stream not found/i.test(record.message)
+    record.message === 'not_found' || record.message === 'stream_not_found'
   );
 }

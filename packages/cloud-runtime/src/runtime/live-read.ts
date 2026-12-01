@@ -21,16 +21,34 @@ type SocketAuth = Pick<StreamsClientWebSocketOptions, 'auth' | 'onEvent'>;
 let workspaceSocket:
   | {
       workspace: string;
+      accountId: string;
       grant: GrantSource;
       generation: number;
       authByGateway: Map<string, SocketAuth>;
     }
   | undefined;
 
+/** Stable single WebSocket pool key shared by LoroRepo and explicit-ACK StreamsClients. */
+export function workspaceSocketPoolKey(
+  workspace: string,
+  _accountId?: string,
+): string {
+  const gen =
+    workspaceSocket && workspaceSocket.workspace === workspace
+      ? workspaceSocket.generation
+      : 0;
+  return `lody-mobile:${workspace}:${gen}`;
+}
+
 /** The SDK retains the first auth callback until the last pooled lease closes. */
-export function setWorkspaceSocketGrant(workspace: string, grant: GrantSource) {
+export function setWorkspaceSocketGrant(
+  workspace: string,
+  grant: GrantSource,
+  accountId = '',
+) {
   workspaceSocket = {
     workspace,
+    accountId,
     grant,
     generation: (workspaceSocket?.generation ?? 0) + 1,
     authByGateway: new Map(),
@@ -54,9 +72,10 @@ export function streamsWebSocket(
   if (!socketAuth) {
     let last: string | undefined;
     const isCurrent = () => !scope || scope === workspaceSocket;
-    const invalidate = () => {
-      if (last !== undefined && isCurrent()) grant.invalidate?.(last);
-      last = undefined;
+    const invalidate = (failedToken?: string) => {
+      const target = failedToken ?? last;
+      if (target !== undefined && isCurrent()) grant.invalidate?.(target);
+      if (target === last) last = undefined;
     };
     socketAuth = {
       auth: async ({ reason }) => {
@@ -82,7 +101,7 @@ export function streamsWebSocket(
   return {
     enabled: true,
     url: gatewayBaseUrl,
-    authPoolKey: `lody-mobile:${workspace}:${scope?.generation ?? 0}`,
+    authPoolKey: workspaceSocketPoolKey(workspace, scope?.accountId),
     ...socketAuth,
   };
 }

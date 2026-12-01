@@ -137,6 +137,7 @@ export function registerLifecycle(ctx: RuntimeContext) {
         forgetSettings();
         forgetShortcuts();
         await ctx.disposeProviderOperations?.();
+        await ctx.resetWorkspaceRepo?.();
       }
       if (version !== scopeStartVersion) return {};
       const scopeChanged =
@@ -144,7 +145,6 @@ export function registerLifecycle(ctx: RuntimeContext) {
       if (scopeChanged) {
         stopSessions();
         ctx.closeTodayPages?.();
-        await ctx.resetWorkspaceRepo?.();
         state.workspaceReplica = undefined;
         state.pinSections = { sections: [], loaded: false };
       }
@@ -154,6 +154,7 @@ export function registerLifecycle(ctx: RuntimeContext) {
         setWorkspaceSocketGrant(
           workspaceId,
           scopedWorkspaceGrant(ctx, workspaceId, userId),
+          userId,
         );
       state.workspaceReadOnly = workspaceReadOnly === true;
       startAcceptedInputs({

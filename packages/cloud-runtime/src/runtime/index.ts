@@ -21,9 +21,11 @@ import { setSettingsWorkspaceRepo } from './settings';
 import {
   isStreamNotFoundError,
   isWorkspaceRepoAvailable,
+  isWorkspaceRepoStorageError,
   openWorkspaceRepo,
   type WorkspaceRepoSession,
 } from './workspace-repo.ts';
+import { stageFlockAppend, streamErrorFromResult } from './flock-stage.ts';
 import { machineRpc } from './machine-rpc';
 import { retrySessionRead } from './session-read';
 import { providerRows } from './provider-settings';
@@ -163,7 +165,10 @@ const state: RuntimeState = {
 const { machineReplicas, catalogs, unhealthy } = state;
 let workspaceRepo: WorkspaceRepoSession | undefined;
 let workspaceRepoPending:
-  { key: string; promise: Promise<WorkspaceRepoSession> } | undefined;
+  | { key: string; gen: number; promise: Promise<WorkspaceRepoSession> }
+  | undefined;
+let workspaceRepoGen = 0;
+let workspaceRepoStorageUnavailable = false;
 
 function currentWorkspaceRepo(): WorkspaceRepoSession | undefined {
   if (
@@ -177,10 +182,34 @@ function currentWorkspaceRepo(): WorkspaceRepoSession | undefined {
   return undefined;
 }
 
+function canUseWorkspaceRepo(): boolean {
+  return !workspaceRepoStorageUnavailable && isWorkspaceRepoAvailable();
+}
+
 setSettingsWorkspaceRepo(currentWorkspaceRepo);
-setSessionWorkspaceRepo(currentWorkspaceRepo);
+setSessionWorkspaceRepo(async (workspaceId, signal) => {
+  if (!canUseWorkspaceRepo() || state.workspace !== workspaceId) {
+    return undefined;
+  }
+  const existing = currentWorkspaceRepo();
+  if (existing) return existing;
+  try {
+    const repo = await ensureWorkspaceRepo(
+      AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+    );
+    return repo.workspaceId === workspaceId && !repo.destroyed()
+      ? repo
+      : undefined;
+  } catch (error) {
+    if (isWorkspaceRepoStorageError(error)) {
+      workspaceRepoStorageUnavailable = true;
+    }
+    return undefined;
+  }
+});
 
 async function resetWorkspaceRepo() {
+  workspaceRepoGen += 1;
   const existing = workspaceRepo;
   workspaceRepo = undefined;
   workspaceRepoPending = undefined;
@@ -191,24 +220,40 @@ function reconnectWorkspaceRepo() {
   void currentWorkspaceRepo()?.reconnect();
 }
 
-function raceSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+function raceSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  onLateResolve?: (value: T) => void,
+): Promise<T> {
   if (signal.aborted) {
-    void promise.catch(() => {});
+    if (onLateResolve) {
+      void promise.then(onLateResolve, () => {});
+    } else {
+      void promise.catch(() => {});
+    }
     return Promise.reject(new Error('cancelled'));
   }
   return new Promise<T>((resolve, reject) => {
+    let settled = false;
     const onAbort = () => {
-      void promise.catch(() => {});
+      settled = true;
       reject(new Error('cancelled'));
     };
     signal.addEventListener('abort', onAbort, { once: true });
     promise.then(
       (value) => {
         signal.removeEventListener('abort', onAbort);
+        if (settled) {
+          onLateResolve?.(value);
+          return;
+        }
+        settled = true;
         resolve(value);
       },
       (error) => {
         signal.removeEventListener('abort', onAbort);
+        if (settled) return;
+        settled = true;
         reject(error);
       },
     );
@@ -223,24 +268,46 @@ async function ensureWorkspaceRepo(
   const accountId = state.userId;
   const workspaceId = state.workspace;
   const key = `${accountId}:${workspaceId}`;
-  if (!workspaceRepoPending || workspaceRepoPending.key !== key) {
+  const gen = workspaceRepoGen;
+  if (
+    !workspaceRepoPending ||
+    workspaceRepoPending.key !== key ||
+    workspaceRepoPending.gen !== gen
+  ) {
     const stale = workspaceRepo;
     workspaceRepo = undefined;
+    const scopedGrant: typeof getGrant = Object.assign(
+      async () => {
+        if (
+          workspaceRepoGen !== gen ||
+          state.workspace !== workspaceId ||
+          state.userId !== accountId
+        ) {
+          throw new Error('workspace_changed');
+        }
+        return getGrant();
+      },
+      { invalidate: getGrant.invalidate },
+    );
     const promise = (async () => {
       if (stale) await stale.destroy();
       const created = await openWorkspaceRepo({
         accountId,
         workspaceId,
-        getGrant,
+        getGrant: scopedGrant,
       });
-      if (state.workspace !== workspaceId || state.userId !== accountId) {
+      if (
+        workspaceRepoGen !== gen ||
+        state.workspace !== workspaceId ||
+        state.userId !== accountId
+      ) {
         await created.destroy();
         throw new Error('workspace_changed');
       }
       workspaceRepo = created;
       return created;
     })();
-    workspaceRepoPending = { key, promise };
+    workspaceRepoPending = { key, gen, promise };
     void promise.finally(() => {
       if (workspaceRepoPending?.promise === promise) {
         workspaceRepoPending = undefined;
@@ -263,18 +330,7 @@ function retryAfterOf(error: unknown): number {
   return record.cause ? retryAfterOf(record.cause) : 0;
 }
 
-function streamErrorFrom(
-  result: { code: string; retryAfterMs?: number },
-  fallbackMessage?: string,
-): Error {
-  const error = new Error(fallbackMessage ?? result.code) as Error & {
-    retryAfterMs?: number;
-  };
-  if (typeof result.retryAfterMs === 'number' && result.retryAfterMs > 0) {
-    error.retryAfterMs = result.retryAfterMs;
-  }
-  return error;
-}
+const streamErrorFrom = streamErrorFromResult;
 
 let stopPresence: (() => void) | undefined;
 function startPresence() {
@@ -351,7 +407,9 @@ async function touchOnSend(sessionId: string) {
   await applyStatusViewWrites(writes, meta, undefined, (replica) =>
     discardReplica(replica, meta.flock),
   );
-  void currentWorkspaceRepo()?.persistMeta();
+  void currentWorkspaceRepo()
+    ?.persistMeta()
+    .catch(() => {});
   if (state.metaReplica === meta) {
     catalogs.set('meta', projectRows(meta.flock.scan(), 'meta'));
     publish();
@@ -369,45 +427,34 @@ setSessionSendObserver((sessionId) => {
 async function markDispatch(sessionId: string, turnId: string, queued = false) {
   if (!state.metaReplica) throw new Error('metadata_not_ready');
   const { flock, client } = state.metaReplica;
-  const staged = new Flock(`lody-ios-${crypto.randomUUID()}`);
-  staged.importFile(flock.exportFile());
-  const version = staged.version();
-  // A sent message brings a Later or Settled conversation back (`touchOnSend`),
-  // in the same append as the dispatch pointer.
-  for (const write of touchWrites(sessionId))
-    if (write.type === 'session') setSessionPatch(staged, write);
-  if (queued) {
-    const key = ['m', `session-${sessionId}`, 'messageQueueUpdatedAt'];
-    const previous = staged.get(key);
-    staged.set(
-      key,
-      Math.max(
-        Date.now(),
-        typeof previous === 'number' && Number.isFinite(previous)
-          ? previous + 1
-          : 0,
-      ),
-    );
-  } else {
-    staged.set(['m', `session-${sessionId}`, 'latestUserMsgId'], turnId);
-    staged.set(
-      ['m', `session-${sessionId}`, 'lastMissingHistoryUserMsgId'],
-      undefined,
-    );
-  }
-  staged.commit();
-  const update = staged.exportJson(version);
-  const result = await client.append({
-    part: {
-      contentType: 'application/octet-stream',
-      body: encodeFrame(new TextEncoder().encode(JSON.stringify(update))),
-    },
+  await stageFlockAppend(flock, client, (staged) => {
+    // A sent message brings a Later or Settled conversation back (`touchOnSend`),
+    // in the same append as the dispatch pointer.
+    for (const write of touchWrites(sessionId))
+      if (write.type === 'session') setSessionPatch(staged, write);
+    if (queued) {
+      const key = ['m', `session-${sessionId}`, 'messageQueueUpdatedAt'];
+      const previous = staged.get(key);
+      staged.set(
+        key,
+        Math.max(
+          Date.now(),
+          typeof previous === 'number' && Number.isFinite(previous)
+            ? previous + 1
+            : 0,
+        ),
+      );
+    } else {
+      staged.set(['m', `session-${sessionId}`, 'latestUserMsgId'], turnId);
+      staged.set(
+        ['m', `session-${sessionId}`, 'lastMissingHistoryUserMsgId'],
+        undefined,
+      );
+    }
   });
-  if (!result.ok) throw streamErrorFrom(result.result);
-  // Import as `import_json` only after server ACK: a failed append never
-  // dirties the live replica and StreamsCrdt never double-uploads.
-  flock.importJson(update);
-  void currentWorkspaceRepo()?.persistMeta();
+  void currentWorkspaceRepo()
+    ?.persistMeta()
+    .catch(() => {});
   if (state.metaReplica?.flock === flock) {
     catalogs.set('meta', projectRows(flock.scan(), 'meta'));
     publish();
@@ -768,8 +815,9 @@ function watch(mode: string) {
       publish();
     };
 
-    if (isWorkspaceRepoAvailable()) {
-      while (!signal.aborted) {
+    if (canUseWorkspaceRepo()) {
+      let degradedToHttp = false;
+      while (!signal.aborted && !degradedToHttp) {
         let subscription:
           | Awaited<
               ReturnType<WorkspaceRepoSession['joinMeta']>
@@ -777,9 +825,12 @@ function watch(mode: string) {
           | undefined;
         let unsubFlock: (() => void) | undefined;
         let unsubStatus: (() => void) | undefined;
+        let releaseBootstrap = () => {};
         try {
           const repoSession = await ensureWorkspaceRepo(signal);
           if (signal.aborted) return;
+          if (mode !== 'meta' && !workspaceStream)
+            releaseBootstrap = await acquireCatalogBootstrap(signal);
           const stream = streamNameFor();
           const client = new StreamsClient({
             url: `${repoSession.gatewayBaseUrl}/ds/lody/${encodeURIComponent(stream)}`,
@@ -797,10 +848,13 @@ function watch(mode: string) {
             },
           });
           channel.emit('diagnostic', { stage: 'repo_join', stream: mode });
-          const joined =
+          const joinPromise =
             mode === 'meta'
-              ? await raceSignal(repoSession.joinMeta(), signal)
-              : await raceSignal(repoSession.joinFlock(stream), signal);
+              ? repoSession.joinMeta()
+              : repoSession.joinFlock(stream);
+          const joined = await raceSignal(joinPromise, signal, (late) =>
+            late.subscription.unsubscribe(),
+          );
           const { flock } = joined;
           subscription = joined.subscription;
           if (signal.aborted) {
@@ -809,6 +863,7 @@ function watch(mode: string) {
           }
           let syncedOnce = false;
           let wasDown = false;
+          let pendingApply = false;
           const applyCurrent = () => {
             if (signal.aborted) return;
             if (workspaceStream) {
@@ -817,6 +872,14 @@ function watch(mode: string) {
             } else {
               publishCatalogFlock(flock, client);
             }
+          };
+          const scheduleApply = () => {
+            if (pendingApply || signal.aborted) return;
+            pendingApply = true;
+            queueMicrotask(() => {
+              pendingApply = false;
+              if (!signal.aborted && syncedOnce) applyCurrent();
+            });
           };
           unsubStatus = subscription.onStatusChange((status) => {
             if (signal.aborted) return;
@@ -832,6 +895,9 @@ function watch(mode: string) {
               status === 'error'
             ) {
               wasDown = true;
+              if (workspaceStream && state.workspaceReplica) {
+                state.workspaceReplica.synced = false;
+              }
               markUnhealthy();
               endCatchUp();
               channel.emit('creationOptionsChanged', {});
@@ -842,6 +908,7 @@ function watch(mode: string) {
             phase: 'caught-up',
             signal,
           });
+          releaseBootstrap();
           if (signal.aborted || waited.status === 'aborted') return;
           if (waited.status !== 'complete') {
             throw waited.error ?? new Error(`repo_sync_${waited.status}`);
@@ -851,7 +918,7 @@ function watch(mode: string) {
           applyCurrent();
           failures = 0;
           unsubFlock = flock.subscribe(() => {
-            if (!signal.aborted && syncedOnce) applyCurrent();
+            if (!signal.aborted && syncedOnce) scheduleApply();
           });
           await new Promise<void>((resolve) => {
             if (signal.aborted) resolve();
@@ -860,7 +927,17 @@ function watch(mode: string) {
           });
           return;
         } catch (error) {
+          releaseBootstrap();
           if (signal.aborted) return;
+          if (isWorkspaceRepoStorageError(error)) {
+            workspaceRepoStorageUnavailable = true;
+            degradedToHttp = true;
+            channel.emit('diagnostic', {
+              stage: 'repo_storage_fallback',
+              stream: mode,
+            });
+            break;
+          }
           if (isStreamNotFoundError(error) && workspaceStream) {
             const authorization = await getGrant().catch(() => undefined);
             if (signal.aborted) return;
@@ -937,10 +1014,11 @@ function watch(mode: string) {
           unsubFlock?.();
           unsubStatus?.();
           subscription?.unsubscribe();
+          releaseBootstrap();
           endCatchUp();
         }
       }
-      return;
+      if (!degradedToHttp) return;
     }
 
     while (!signal.aborted) {

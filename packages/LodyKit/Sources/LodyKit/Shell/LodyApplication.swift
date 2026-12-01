@@ -40,6 +40,9 @@ public final class LodyApplication {
       SessionPreviewCache.shared.clearAll()
       self?.runtime.stop()
     }
+    AuthSession.shared.clearRuntimeStorage = {
+      await DataRuntime.clearPersistentStorage()
+    }
     OutboxSession.shared.presenter = { LodyShell.shared.presenter }
     OutboxSession.shared.attach(runtime)
     CatalogSession.shared.attach(runtime)

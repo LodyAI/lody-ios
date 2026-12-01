@@ -5835,3 +5835,360 @@ test('Roost recovery repairs a missing dispatch pointer without overwriting a ne
     fixture.close();
   }
 });
+
+test('windowed Loro projection reads full-history metadata and streams without full history.toJSON()', async () => {
+  const { projectSession } = await loadProject();
+  const doc = new LoroDoc();
+  const history = doc.getList('history');
+  for (let turn = 0; turn < 30; turn++) {
+    const user = history.pushContainer(new LoroMap());
+    user.set('id', `u-${turn}`);
+    user.set('role', 'user');
+    user.set('status', 'handled');
+    user.set('finished', true);
+    user.set('timestamp', '2026-01-01T00:00:00Z');
+    const uItems = user.setContainer('items', new LoroList());
+    const uText = uItems.pushContainer(new LoroMap());
+    uText.set('type', 'text');
+    uText.setContainer('text', new LoroText()).insert(0, `prompt ${turn}`);
+    const inputConfig = user.setContainer('inputConfig', new LoroMap());
+    inputConfig.set('modeId', 'code');
+    inputConfig.set('modelId', turn === 29 ? 'gpt-5' : 'gpt-4');
+    if (turn === 0) {
+      inputConfig.set('agentRoleId', 'role-pinned');
+      inputConfig.set('mcpServerIds', ['docs']);
+    }
+
+    const assistant = history.pushContainer(new LoroMap());
+    assistant.set('id', `a-${turn}`);
+    assistant.set('role', 'assistant');
+    assistant.set('userTurnId', `u-${turn}`);
+    assistant.set('finished', turn < 29);
+    const aItems = assistant.setContainer('items', new LoroList());
+    if (turn === 1) {
+      const compact = aItems.pushContainer(new LoroMap());
+      compact.set('type', 'tool_call');
+      compact.set('toolCallId', 'compact-old');
+      compact.set('activityKind', 'context_compaction');
+      compact.set('status', 'completed');
+    }
+    const tool = aItems.pushContainer(new LoroMap());
+    tool.set('type', 'tool_call');
+    tool.set('toolCallId', `tc-${turn}`);
+    tool.set('kind', 'read');
+    tool.set('status', 'completed');
+    tool.set('title', `Read file ${turn}`);
+    const prose = aItems.pushContainer(new LoroMap());
+    prose.set('type', 'text');
+    prose.setContainer('text', new LoroText()).insert(0, `reply ${turn}`);
+  }
+  doc.commit();
+
+  const origDocToJSON = doc.toJSON;
+  const origListToJSON = history.toJSON;
+  doc.toJSON = () => {
+    throw new Error('unexpected full doc.toJSON() during projection');
+  };
+  history.toJSON = () => {
+    throw new Error('unexpected full history.toJSON() during projection');
+  };
+  try {
+    const first = projectSession(
+      doc,
+      'live',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      54,
+    );
+    assert.equal(first.entries.length, 6);
+    assert.equal(first.entries[0].id, 'u-27');
+    assert.equal(first.billableTurnCount, 30);
+    assert.equal(first.composer?.modelId, 'gpt-5');
+    assert.equal(first.composer?.agentRoleId, 'role-pinned');
+    assert.deepEqual(first.composer?.mcpServerIds, ['docs']);
+    assert.equal(first.usage?.isContextCompacting, false);
+
+    // Stream delta into the last assistant turn; untouched entries and tools stay cached.
+    const lastItems = history.get(59).get('items');
+    const lastProse = lastItems.get(1).get('text');
+    lastProse.insert(lastProse.length, ' streaming chunk');
+    doc.commit();
+
+    const second = projectSession(
+      doc,
+      'live',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      54,
+    );
+    assert.strictEqual(second.entries[0], first.entries[0]);
+    assert.strictEqual(second.entries[4], first.entries[4]);
+    assert.strictEqual(second.entries[5].items[0], first.entries[5].items[0]);
+    assert.equal(second.entries[5].items[1].text, 'reply 29 streaming chunk');
+    assert.ok(second.entries[5].rev > first.entries[5].rev);
+
+    // Live context compaction on the streaming turn flips isContextCompacting.
+    const liveCompact = lastItems.pushContainer(new LoroMap());
+    liveCompact.set('type', 'tool_call');
+    liveCompact.set('toolCallId', 'compact-live');
+    liveCompact.set('activityKind', 'context_compaction');
+    liveCompact.set('status', 'in_progress');
+    doc.commit();
+
+    const third = projectSession(
+      doc,
+      'live',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      54,
+    );
+    assert.equal(third.usage?.isContextCompacting, true);
+  } finally {
+    doc.toJSON = origDocToJSON;
+    history.toJSON = origListToJSON;
+    doc.free();
+  }
+});
+
+test('Loro sendTurn uses local metadata and shallow staging without full history.toJSON()', async () => {
+  const fixture = await openTestSession({
+    resolveTarget: () => ({ backend: 'loro' }),
+    seedServer(doc) {
+      const history = doc.getList('history');
+      for (let i = 0; i < 12; i++) {
+        const user = history.pushContainer(new LoroMap());
+        user.set('id', `u-${i}`);
+        user.set('role', 'user');
+        user.set('status', 'handled');
+        user.set('finished', true);
+        user.set('timestamp', '2026-01-01T00:00:00Z');
+        const input = user.setContainer('inputConfig', new LoroMap());
+        input.set('modeId', 'code');
+        input.set('modelId', 'claude-sonnet');
+        input.set('mcpServerIds', ['docs']);
+        const assistant = history.pushContainer(new LoroMap());
+        assistant.set('id', `a-${i}`);
+        assistant.set('role', 'assistant');
+        assistant.set('userTurnId', `u-${i}`);
+        assistant.set('finished', true);
+        const items = assistant.setContainer('items', new LoroList());
+        const text = items
+          .pushContainer(new LoroMap())
+          .setContainer('text', new LoroText());
+        for (let k = 0; k < 20; k++) {
+          text.insert(text.length, `chunk-${k} `);
+          doc.commit();
+        }
+      }
+    },
+  });
+  try {
+    const liveDoc = fixture.runtime.sessionDoc('s1');
+    const liveHistory = liveDoc.getList('history');
+    const origDocToJSON = liveDoc.toJSON;
+    const origHistoryToJSON = liveHistory.toJSON;
+    liveDoc.toJSON = () => {
+      throw new Error('unexpected doc.toJSON() during sendTurn');
+    };
+    liveHistory.toJSON = () => {
+      throw new Error('unexpected history.toJSON() during sendTurn');
+    };
+    try {
+      const result = await fixture.runtime.sendTurn({
+        sessionId: 's1',
+        machineId: 'm1',
+        userId: 'u1',
+        cliType: 'builtin',
+        agentType: 'claude',
+        text: 'follow up on long session',
+      });
+      assert.equal(result.state, 'accepted');
+      assert.equal(fixture.server.getList('history').length, 25);
+      const persisted = fixture.server.getList('history').get(24).toJSON();
+      assert.equal(persisted.id, result.id);
+      assert.equal(persisted.inputConfig.modelId, 'claude-sonnet');
+      assert.deepEqual(persisted.inputConfig.mcpServerIds, ['docs']);
+    } finally {
+      liveDoc.toJSON = origDocToJSON;
+      liveHistory.toJSON = origHistoryToJSON;
+    }
+  } finally {
+    fixture.close();
+  }
+});
+
+test('importUpdatesYielding yields between frames so pings run and honors abort', async () => {
+  const runtime = await loadRuntime();
+  const source = new LoroDoc();
+  const frames = [];
+  for (let i = 0; i < 6; i++) {
+    const before = source.version();
+    source.getList('history').push({ id: `t-${i}`, role: 'user', items: [] });
+    source.commit();
+    frames.push(frame(source.export({ mode: 'update', from: before })));
+  }
+  const combined = new Uint8Array(
+    frames.reduce((sum, chunk) => sum + chunk.length, 0),
+  );
+  let offset = 0;
+  for (const chunk of frames) {
+    combined.set(chunk, offset);
+    offset += chunk.length;
+  }
+
+  const target = new LoroDoc();
+  const controller = new AbortController();
+  let pingRanDuringImport = false;
+  setTimeout(() => {
+    pingRanDuringImport = target.getList('history').length < 6;
+  }, 0);
+  await runtime.importUpdatesYielding(target, combined, controller.signal, 0);
+  assert.equal(pingRanDuringImport, true);
+  assert.equal(target.getList('history').length, 6);
+  target.free();
+
+  const abortedTarget = new LoroDoc();
+  const abortController = new AbortController();
+  setTimeout(() => abortController.abort(new Error('cancelled')), 0);
+  await assert.rejects(
+    runtime.importUpdatesYielding(
+      abortedTarget,
+      combined,
+      abortController.signal,
+      0,
+    ),
+    /cancelled/,
+  );
+  assert.ok(abortedTarget.getList('history').length < 6);
+  abortedTarget.free();
+  source.free();
+});
+
+test('stopSessions during an in-flight send defers LoroDoc.free() until the send exits', async () => {
+  const expandGate = Promise.withResolvers();
+  const fixture = await openTestSession({
+    resolveTarget: () => ({ backend: 'loro' }),
+  });
+  try {
+    const pendingSend = fixture.runtime.sendTurn(
+      {
+        sessionId: 's1',
+        machineId: 'm1',
+        userId: 'u1',
+        cliType: 'builtin',
+        agentType: 'claude',
+        text: 'hello',
+      },
+      async (text) => {
+        await expandGate.promise;
+        return text;
+      },
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    fixture.runtime.stopSessions();
+    expandGate.resolve();
+    const result = await pendingSend;
+    assert.equal(result.state, 'not_sent');
+  } finally {
+    fixture.close();
+  }
+});
+
+test('stopSessions during an in-flight guide steer holds LoroDoc until steer settles', async () => {
+  for (const mode of ['promotion-failed', 'applied']) {
+    const steerGate = Promise.withResolvers();
+    const backgroundWorkDone = Promise.withResolvers();
+    const fixture = await openTestSession({
+      resolveTarget: () => ({ backend: 'loro' }),
+      seedServer(doc) {
+        doc.getList('history').push({
+          id: 'running',
+          role: 'assistant',
+          finished: false,
+          items: [],
+        });
+        doc.commit();
+      },
+      readSession({ signal }) {
+        return new Promise((_, reject) => {
+          if (signal.aborted) reject(signal.reason);
+          else
+            signal.addEventListener('abort', () => reject(signal.reason), {
+              once: true,
+            });
+        });
+      },
+      onEvent(event) {
+        if (event.type === 'sessionCache' && event.backgroundWork)
+          backgroundWorkDone.resolve(event.backgroundWork);
+      },
+      onRpc(request) {
+        if (request.method === 'session/steer') return steerGate.promise;
+        return { result: { accepted: true } };
+      },
+    });
+    try {
+      const liveDoc = fixture.runtime.sessionDoc('s1');
+      let docFreed = false;
+      const origFree = liveDoc.free.bind(liveDoc);
+      liveDoc.free = () => {
+        docFreed = true;
+        return origFree();
+      };
+
+      const sent = await fixture.runtime.sendTurn({
+        sessionId: 's1',
+        machineId: 'm1',
+        userId: 'u1',
+        cliType: 'builtin',
+        agentType: 'codex',
+        text: `guide during stop (${mode})`,
+        guide: true,
+        backgroundTaskId: `bg-${mode}`,
+      });
+      assert.equal(sent.state, 'uploaded');
+      assert.equal(sent.awaitingGuide, true);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      fixture.runtime.stopSessions();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(
+        docFreed,
+        false,
+        `LoroDoc should remain held while steer (${mode}) is in flight`,
+      );
+
+      if (mode === 'promotion-failed') {
+        steerGate.resolve({
+          result: { applied: false, disposition: 'promotion-failed' },
+        });
+      } else {
+        steerGate.resolve({ result: { applied: true } });
+      }
+
+      const work = await backgroundWorkDone.promise;
+      assert.equal(work.id, `bg-${mode}`);
+      assert.equal(work.state, mode === 'applied' ? 'completed' : 'failed');
+      assert.equal(docFreed, true);
+
+      const persisted = fixture.server
+        .toJSON()
+        .history.find((entry) => entry.id === sent.id);
+      assert.equal(
+        persisted?.status,
+        mode === 'applied' ? 'processing' : 'pending',
+      );
+    } finally {
+      fixture.close();
+    }
+  }
+});

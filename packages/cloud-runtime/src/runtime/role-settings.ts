@@ -251,7 +251,7 @@ export async function roleSettings(
   let missing = false;
   try {
     replica = await openSettings(stream, grant, signal, {
-      cached: request.action === 'list',
+      cached: true,
     });
     if (request.action === 'list' && synced?.missing)
       options?.onStreamDiscovered?.();

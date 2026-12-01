@@ -42,6 +42,7 @@ final class AuthSession {
   var api = AuthAPI()
   var presenter: (() -> UIViewController?)?
   var stopRuntime: (() -> Void)?
+  var clearRuntimeStorage: (() async -> Void)?
 
   private var account: AuthAccount?
   private var credential: String?
@@ -278,6 +279,7 @@ final class AuthSession {
     // Stop producers before clearing their queued writes, including background Sessions.
     stopRuntime?()
     ShareStore.clear()
+    await clearRuntimeStorage?()
     try await Self.onStore { try $0.clear() }
   }
 

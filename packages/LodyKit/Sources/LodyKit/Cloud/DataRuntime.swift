@@ -111,6 +111,12 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     if let owner, self.owner != owner { return }
     workspace = nil; sessionId = nil; sessionHistoryStart = nil; retainedSessions = []; reservedSessions = []; userId = ""; billing.clear(); disposeView(); publish("stopped", reason: "unsubscribe")
   }
+  static func clearPersistentStorage() async {
+    await WKWebsiteDataStore.default().removeData(
+      ofTypes: [WKWebsiteDataTypeIndexedDBDatabases],
+      modifiedSince: .distantPast
+    )
+  }
   func status() -> [String: any Sendable] {
     var value: [String: any Sendable] = ["owner": owner, "generation": generation, "state": phase, "reason": reason, "acknowledgements": acknowledgements, "lastStartReason": lastStartReason]
     if backgroundProbe {

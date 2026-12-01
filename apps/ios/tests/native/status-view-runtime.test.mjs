@@ -187,7 +187,7 @@ async function runtimeFixture({
             { filter: /.*/, namespace: 'workspace-repo-stub' },
             () => ({
               contents:
-                'export const isWorkspaceRepoAvailable = () => false; export const isStreamNotFoundError = () => false; export const openWorkspaceRepo = async () => { throw new Error("stub"); };',
+                'export const isWorkspaceRepoAvailable = () => false; export const isStreamNotFoundError = () => false; export const isWorkspaceRepoStorageError = () => false; export const openWorkspaceRepo = async () => { throw new Error("stub"); };',
             }),
           );
           build.onResolve({ filter: /^@loro-dev\/flock-wasm$/ }, () =>

@@ -29,8 +29,7 @@ function isStreamNotFoundError(error: unknown): boolean {
     return true;
   if (record.cause && isStreamNotFoundError(record.cause)) return true;
   return (
-    typeof record.message === 'string' &&
-    /\b404\b|not_found|stream not found/i.test(record.message)
+    record.message === 'not_found' || record.message === 'stream_not_found'
   );
 }
 
@@ -54,11 +53,51 @@ type Cached = {
   cursor: string | undefined;
   snapshotBytes: number;
 };
+type InFlightCached = {
+  promise: Promise<{
+    flock: Flock;
+    client: Awaited<ReturnType<typeof clientFor>>;
+  }>;
+  controller: AbortController;
+  waiters: number;
+};
 const replicas = new Map<string, Cached>();
-const inFlightCached = new Map<
-  string,
-  Promise<{ flock: Flock; client: Awaited<ReturnType<typeof clientFor>> }>
->();
+const inFlightCached = new Map<string, InFlightCached>();
+
+function awaitWithSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  onAbort?: () => void,
+): Promise<T> {
+  if (signal.aborted) {
+    onAbort?.();
+    return Promise.reject(signal.reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const abort = () => {
+      if (settled) return;
+      settled = true;
+      onAbort?.();
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', abort);
+        resolve(value);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', abort);
+        reject(error);
+      },
+    );
+  });
+}
 let workspaceRepoGetter: (() => WorkspaceRepoSession | undefined) | undefined;
 
 export function setSettingsWorkspaceRepo(
@@ -220,21 +259,44 @@ export async function openSettings(
   signal: AbortSignal,
   options: { cached?: boolean } = {},
 ) {
-  if (options.cached) {
-    const existing = inFlightCached.get(stream);
-    if (existing) {
-      const shared = await existing;
-      signal.throwIfAborted();
-      return { flock: copy(shared.flock), client: shared.client };
-    }
+  signal.throwIfAborted();
+  if (!options.cached) {
+    return openSettingsUncachedOrCached(stream, grant, signal, options);
   }
-  const run = openSettingsUncachedOrCached(stream, grant, signal, options);
-  if (!options.cached) return run;
-  const tracked = run.finally(() => {
-    if (inFlightCached.get(stream) === tracked) inFlightCached.delete(stream);
-  });
-  inFlightCached.set(stream, tracked);
-  const resolved = await tracked;
+  let entry = inFlightCached.get(stream);
+  if (!entry) {
+    const controller = new AbortController();
+    let shared!: InFlightCached;
+    const promise = openSettingsUncachedOrCached(
+      stream,
+      grant,
+      controller.signal,
+      options,
+    ).finally(() => {
+      if (inFlightCached.get(stream) === shared) inFlightCached.delete(stream);
+    });
+    // Prevent unhandled rejection when all callers abort before the shared fetch settles.
+    promise.catch(() => {});
+    shared = {
+      controller,
+      waiters: 0,
+      promise,
+    };
+    inFlightCached.set(stream, shared);
+    entry = shared;
+  }
+  entry.waiters += 1;
+  let released = false;
+  const releaseWaiter = () => {
+    if (released) return;
+    released = true;
+    entry.waiters -= 1;
+    if (entry.waiters <= 0) {
+      entry.controller.abort();
+      if (inFlightCached.get(stream) === entry) inFlightCached.delete(stream);
+    }
+  };
+  const resolved = await awaitWithSignal(entry.promise, signal, releaseWaiter);
   signal.throwIfAborted();
   return { flock: copy(resolved.flock), client: resolved.client };
 }
@@ -274,21 +336,25 @@ async function openSettingsUncachedOrCached(
     options.cached &&
     repoSession &&
     !repoSession.destroyed() &&
-    stream.startsWith(`${repoSession.workspaceId}:`) &&
-    stream !== `${repoSession.workspaceId}:meta`
+    stream.startsWith(`${repoSession.workspaceId}:`)
   ) {
-    const { flock, result } = await repoSession.syncFlockOnce(stream, signal);
+    const synced =
+      stream === `${repoSession.workspaceId}:meta`
+        ? await repoSession.syncMetaOnce(signal)
+        : await repoSession.syncFlockOnce(stream, signal);
     signal.throwIfAborted();
-    if (result.ok) {
-      return { flock: copy(flock), client };
+    if (synced.result.ok) {
+      return { flock: copy(synced.flock), client };
     }
-    if (isStreamNotFoundError(result.error)) {
+    if (isStreamNotFoundError(synced.result.error)) {
       throw new Error('not_found');
     }
     const code =
-      (result.error as { streamsCode?: string; code?: string } | undefined)
-        ?.streamsCode ??
-      (result.error as { code?: string } | undefined)?.code ??
+      (
+        synced.result.error as
+          { streamsCode?: string; code?: string } | undefined
+      )?.streamsCode ??
+      (synced.result.error as { code?: string } | undefined)?.code ??
       'sync_failed';
     throw new Error(code);
   }
@@ -309,8 +375,13 @@ async function openSettingsUncachedOrCached(
       }
       replicas.delete(stream);
     } catch (error) {
+      if (
+        signal.aborted ||
+        (error instanceof Error && error.message === 'rate_limited')
+      ) {
+        throw error;
+      }
       replicas.delete(stream);
-      if (signal.aborted) throw error;
     }
   }
   let data!: NonNullable<typeof preparedBootstrap>;
@@ -489,7 +560,9 @@ export async function remoteSettings(
     throw new Error('invalid_setting');
   const { workspaceId, kind, edit } = request;
   const writing = !!edit;
-  const meta = await openSettings(`${workspaceId}:meta`, grant, signal);
+  const meta = await openSettings(`${workspaceId}:meta`, grant, signal, {
+    cached: true,
+  });
   const machines = settingsRows('machine', meta.flock);
   const owned = (id: string) => {
     const room = `machine-${id}`;
@@ -528,7 +601,7 @@ export async function remoteSettings(
       replica =
         kind === 'machine' && meta
           ? meta
-          : await openSettings(stream, grant, signal);
+          : await openSettings(stream, grant, signal, { cached: true });
     } catch (error) {
       if (
         !writing &&

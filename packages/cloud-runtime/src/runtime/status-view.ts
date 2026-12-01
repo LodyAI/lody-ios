@@ -1,4 +1,4 @@
-import { Flock } from '@loro-dev/flock-wasm/base64';
+import type { Flock } from '@loro-dev/flock-wasm/base64';
 import type { StreamsClient } from '@loro-dev/streams-client';
 import type { Catalog, Session } from '../models/catalog.ts';
 import type {
@@ -10,7 +10,7 @@ import {
   comparePinSections,
   normalizePinSection,
 } from '../protocol/lody-shared/pinned-sections.ts';
-import { encodeFrame } from '../frames.ts';
+import { stageFlockAppend } from './flock-stage.ts';
 import {
   buildSnoozePresets,
   buildStatusViewLayout,
@@ -311,37 +311,16 @@ export function setSessionPatch(
   }
 }
 
-async function stageFlockAppend(
-  replica: Replica,
-  mutate: (staged: Flock) => void,
-) {
-  const staged = new Flock(`lody-ios-${crypto.randomUUID()}`);
-  staged.importFile(replica.flock.exportFile());
-  const version = staged.version();
-  mutate(staged);
-  staged.commit();
-  const update = staged.exportJson(version);
-  const result = await replica.client.append({
-    part: {
-      contentType: 'application/octet-stream',
-      body: encodeFrame(new TextEncoder().encode(JSON.stringify(update))),
-    },
-  });
-  if (!result.ok) throw new Error(result.result.code);
-  // Import as `import_json` only after the server accepts the append so failed
-  // writes never dirty the live replica and StreamsCrdt never double-uploads.
-  replica.flock.importJson(update);
-}
-
 /** A replica that has a local commit the server never accepted. */
 export type StatusViewDirtyReplica = 'meta' | 'workspace';
 
 /**
  * Applies planned writes: session patches to the meta Flock (`null` deletes a
  * field, as loro-repo does), sections to the workspace Flock, each staged on a
- * temporary Flock, appended once, and imported into the live replica only after
- * server confirmation. A workspace stream that does not exist yet (`missing`)
- * is created first, as Agent Role saves do.
+ * temporary Flock with a stable per-replica staging peer, appended once, and
+ * imported into the live replica only after server confirmation. A workspace
+ * stream that does not exist yet (`missing`) is created first, as Agent Role
+ * saves do.
  */
 export async function applyStatusViewWrites(
   writes: readonly StatusViewWrite[],
@@ -361,7 +340,7 @@ export async function applyStatusViewWrites(
       if (!created.ok) throw new Error(created.result.code);
       workspace.missing = false;
     }
-    await stageFlockAppend(workspace, (staged) => {
+    await stageFlockAppend(workspace.flock, workspace.client, (staged) => {
       for (const write of sectionWrites) {
         if (write.type === 'deleteSection')
           staged.delete(['pinSection', write.sectionId]);
@@ -374,7 +353,7 @@ export async function applyStatusViewWrites(
     });
   }
   if (sessionWrites.length) {
-    await stageFlockAppend(meta, (staged) => {
+    await stageFlockAppend(meta.flock, meta.client, (staged) => {
       for (const write of sessionWrites) setSessionPatch(staged, write);
     });
   }

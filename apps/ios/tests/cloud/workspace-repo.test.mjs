@@ -29,10 +29,20 @@ async function loadWorkspaceRepoModules() {
     stdin: {
       contents: `
         export * from './packages/cloud-runtime/src/runtime/workspace-repo.ts';
+        export { stageFlockAppend } from './packages/cloud-runtime/src/runtime/flock-stage.ts';
         export { openSettings, forgetSettings, setSettingsWorkspaceRepo } from './packages/cloud-runtime/src/runtime/settings.ts';
         export { sessionMcpSelection } from './packages/cloud-runtime/src/runtime/mcp.ts';
         export { resolveTurnRole, workspaceRoleMentions } from './packages/cloud-runtime/src/runtime/agent-roles.ts';
         export { readWorkspaceProjects } from './packages/cloud-runtime/src/runtime/project-groups.ts';
+        export {
+          openSession,
+          closeSession,
+          stopSessions,
+          setSessionWorkspaceRepo,
+          actOnPendingInput,
+          respondPermission,
+          controlTurn,
+        } from './packages/cloud-runtime/src/runtime/session.ts';
       `,
       resolveDir: root,
       loader: 'ts',
@@ -162,24 +172,46 @@ async function startSyntheticStreamsServer(streams) {
       cursor = nextCursor;
     }
 
-    if (chunks.length === 0 && (live === 'long-poll' || live === 'sse')) {
-      if (live === 'sse') {
-        res.writeHead(200, {
-          'Content-Type': 'text/event-stream',
-          'Stream-Next-Offset': tailOffset,
-          'Stream-Up-To-Date': 'true',
-        });
-        res.write(': ok\n\n');
+    if (live === 'sse') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Stream-SSE-Data-Encoding': 'base64',
+        'Stream-Next-Offset': tailOffset,
+        'Stream-Up-To-Date': 'true',
+      });
+      if (chunks.length > 0) {
+        const b64 = Buffer.concat(chunks.map((c) => Buffer.from(c))).toString(
+          'base64',
+        );
+        res.write(`event: data\ndata: ${b64}\n\n`);
       }
+      res.write(
+        `event: control\ndata: ${JSON.stringify({ streamNextOffset: tailOffset, upToDate: true })}\n\n`,
+      );
+      const timer = setTimeout(() => {
+        pendingPolls.delete(cancel);
+        if (!res.writableEnded) res.end();
+      }, 250);
+      const cancel = () => {
+        clearTimeout(timer);
+        if (!res.writableEnded) res.end();
+      };
+      pendingPolls.add(cancel);
+      req.on('close', () => {
+        pendingPolls.delete(cancel);
+        clearTimeout(timer);
+      });
+      return;
+    }
+
+    if (chunks.length === 0 && live === 'long-poll') {
       const timer = setTimeout(() => {
         pendingPolls.delete(cancel);
         if (!res.writableEnded) {
-          if (live !== 'sse') {
-            res.writeHead(204, {
-              'Stream-Next-Offset': tailOffset,
-              'Stream-Up-To-Date': 'true',
-            });
-          }
+          res.writeHead(204, {
+            'Stream-Next-Offset': tailOffset,
+            'Stream-Up-To-Date': 'true',
+          });
           res.end();
         }
       }, 250);
@@ -403,7 +435,8 @@ test(
       `Expected 0 /bootstrap calls on warm restart, got: ${JSON.stringify(warmBootstraps)}`,
     );
 
-    // One-shot cached openSettings via LoroRepo also issues 0 /bootstrap calls.
+    // One-shot cached openSettings via LoroRepo also issues 0 /bootstrap calls
+    // for both :wf:workspace and :meta.
     mod.setSettingsWorkspaceRepo(() => secondRepo);
     t.after(() => mod.setSettingsWorkspaceRepo(undefined));
     const settingsRead = await mod.openSettings(
@@ -413,6 +446,16 @@ test(
       { cached: true },
     );
     assert.equal(settingsRead.flock.get(['pinSection', 'sec2'])?.name, 'Later');
+    const metaRead = await mod.openSettings(
+      'w1:meta',
+      getGrant,
+      AbortSignal.timeout(5_000),
+      { cached: true },
+    );
+    assert.equal(
+      metaRead.flock.get(['m', 'session-s1', 'title']),
+      'Initial Title',
+    );
     assert.deepEqual(
       server.requests.filter((r) => r.kind === 'bootstrap'),
       [],
@@ -661,4 +704,317 @@ test('getLoroStreamsShardUrls validates shardHostSuffix and builds per-traffic p
     'https://api-a.streams.example.test',
     'https://api-b.streams.example.test',
   ]);
+});
+
+test('stageFlockAppend reuses one stable staging peer and isolates failed appends', async () => {
+  const mod = await loadWorkspaceRepoModules();
+  const live = new Flock('live-peer');
+  const appended = [];
+  let shouldFail = false;
+  const client = {
+    async append(req) {
+      if (shouldFail) {
+        return {
+          ok: false,
+          result: { code: 'rate_limited', retryAfterMs: 5000 },
+        };
+      }
+      appended.push(req.part.body);
+      return { ok: true, result: { nextOffset: padOffset(appended.length) } };
+    },
+  };
+
+  for (let i = 0; i < 5; i++) {
+    await mod.stageFlockAppend(live, client, (staged) => {
+      staged.set(['item', `k${i}`], i);
+    });
+  }
+  const versionPeers = Object.keys(live.version());
+  assert.equal(
+    versionPeers.length,
+    1,
+    `Expected exactly 1 staging peer across 5 writes, got: ${JSON.stringify(versionPeers)}`,
+  );
+  assert.notEqual(versionPeers[0], 'live-peer');
+  assert.equal(live.get(['item', 'k4']), 4);
+
+  // Failed append leaves live Flock completely untouched.
+  shouldFail = true;
+  await assert.rejects(
+    mod.stageFlockAppend(live, client, (staged) => {
+      staged.set(['item', 'failed'], true);
+    }),
+    /rate_limited/,
+  );
+  assert.equal(live.get(['item', 'failed']), undefined);
+});
+
+test('openSettings decouples concurrent caller aborts and preserves cache on catchUp rate_limited', async (t) => {
+  const mod = await loadWorkspaceRepoModules();
+  const wsFlock = new Flock('seed-abort');
+  wsFlock.set(['k'], 'v1');
+  wsFlock.commit();
+
+  const streams = new Map([
+    [
+      'w-abort:wf:workspace',
+      { frames: [encodeFlockUpdateFrame(wsFlock.exportJson())] },
+    ],
+  ]);
+  const server = await startSyntheticStreamsServer(streams);
+  t.after(() => server.close());
+
+  let releaseFirstGrant;
+  let grantCalls = 0;
+  const slowGrant = async () => {
+    grantCalls += 1;
+    if (grantCalls === 1) {
+      await new Promise((resolve) => {
+        releaseFirstGrant = resolve;
+      });
+    }
+    return { token: 'tok', gatewayBaseUrl: server.baseUrl, expiresIn: 3600 };
+  };
+
+  // Start two concurrent cached reads; abort caller 1 before grant finishes.
+  const c1 = new AbortController();
+  const c2 = new AbortController();
+  const p1 = mod.openSettings('w-abort:wf:workspace', slowGrant, c1.signal, {
+    cached: true,
+  });
+  const p2 = mod.openSettings('w-abort:wf:workspace', slowGrant, c2.signal, {
+    cached: true,
+  });
+  c1.abort(new Error('caller1_aborted'));
+  await assert.rejects(p1, /caller1_aborted/);
+  releaseFirstGrant();
+  const r2 = await p2;
+  assert.equal(r2.flock.get(['k']), 'v1');
+  assert.equal(
+    server.requests.filter(
+      (r) => r.streamId === 'w-abort:wf:workspace' && r.kind === 'bootstrap',
+    ).length,
+    1,
+  );
+
+  // Now simulate 429 on catchUp: cached replica must be preserved and ZERO extra /bootstrap issued.
+  server.requests.length = 0;
+  streams.get('w-abort:wf:workspace').rateLimit = true;
+  streams.get('w-abort:wf:workspace').retryAfterSeconds = 60;
+  await assert.rejects(
+    mod.openSettings(
+      'w-abort:wf:workspace',
+      slowGrant,
+      AbortSignal.timeout(5_000),
+      { cached: true },
+    ),
+    /rate_limited/,
+  );
+  assert.deepEqual(
+    server.requests.filter((r) => r.kind === 'bootstrap'),
+    [],
+  );
+
+  // Once 429 clears, the preserved cached replica catches up incrementally with 0 /bootstrap.
+  streams.get('w-abort:wf:workspace').rateLimit = false;
+  server.requests.length = 0;
+  const r3 = await mod.openSettings(
+    'w-abort:wf:workspace',
+    slowGrant,
+    AbortSignal.timeout(5_000),
+    { cached: true },
+  );
+  assert.equal(r3.flock.get(['k']), 'v1');
+  assert.deepEqual(
+    server.requests.filter((r) => r.kind === 'bootstrap'),
+    [],
+  );
+});
+
+test(
+  'LoroRepo session survives in-place recovery sync without disconnecting and unloads cleanly across reopen',
+  { timeout: 30_000 },
+  async (t) => {
+    const prevIdb = globalThis.indexedDB;
+    const prevRange = globalThis.IDBKeyRange;
+    const idb = new IDBFactory();
+    globalThis.indexedDB = idb;
+    globalThis.IDBKeyRange = IDBKeyRange;
+    t.after(() => {
+      mod?.stopSessions();
+      mod?.setSessionWorkspaceRepo(undefined);
+      globalThis.indexedDB = prevIdb;
+      globalThis.IDBKeyRange = prevRange;
+    });
+
+    const mod = await loadWorkspaceRepoModules();
+
+    const doc = new LoroDoc();
+    const turn1 = doc.getList('history').pushContainer(new LoroMap());
+    turn1.set('id', 'u-1');
+    turn1.set('role', 'user');
+    turn1.set('userId', 'u1');
+    turn1.set('status', 'handled');
+    turn1.set('content', 'hello');
+    doc.commit();
+
+    const streams = new Map([
+      ['w1:s:s1', { frames: [encodeFrame(doc.export({ mode: 'update' }))] }],
+    ]);
+    const server = await startSyntheticStreamsServer(streams);
+    t.after(() => server.close());
+
+    const getGrant = async () => ({
+      token: 'tok-1',
+      gatewayBaseUrl: server.baseUrl,
+      expiresIn: 3600,
+    });
+    const repo = await mod.openWorkspaceRepo({
+      accountId: 'u1',
+      workspaceId: 'w1',
+      getGrant,
+      webSocketEnabled: false,
+      storageSuffix: `session-lifecycle-${crypto.randomUUID()}`,
+    });
+    t.after(() => repo.destroy());
+
+    // 1. Direct LoroRepo syncDoc in-place keeps live room joined & receives next update.
+    const joined = await repo.joinSessionDoc('s1');
+    const statuses = [];
+    const unsubStatus = joined.subscription.onStatusChange((s) =>
+      statuses.push(s),
+    );
+    const caughtUp = await joined.subscription.waitFor({
+      phase: 'caught-up',
+      timeoutMs: 10_000,
+    });
+    assert.equal(caughtUp.status, 'complete');
+
+    const v1 = doc.version();
+    const turn2 = doc.getList('history').pushContainer(new LoroMap());
+    turn2.set('id', 'a-1');
+    turn2.set('role', 'assistant');
+    turn2.set('content', 'reply');
+    doc.commit();
+    streams
+      .get('w1:s:s1')
+      .frames.push(encodeFrame(doc.export({ mode: 'update', from: v1 })));
+
+    const syncRes = await repo.transport.syncDoc('session-s1', joined.doc);
+    assert.equal(syncRes.ok, true);
+    assert.equal(
+      statuses.includes('disconnected'),
+      false,
+      `In-place syncDoc must not disconnect live subscription: ${JSON.stringify(statuses)}`,
+    );
+    assert.deepEqual(
+      joined.doc
+        .getList('history')
+        .toJSON()
+        .map((e) => e.id),
+      ['u-1', 'a-1'],
+    );
+    unsubStatus();
+    joined.subscription.unsubscribe();
+    await repo.unloadSessionDoc('s1');
+
+    // 2. openSession -> closeSession (unloads via repo.unloadDoc, no UAF) -> reopen with 0 /bootstrap.
+    server.requests.length = 0;
+    mod.setSessionWorkspaceRepo(() => repo);
+    const events = [];
+    await mod.openSession(
+      's1',
+      'w1',
+      getGrant,
+      (ev) => events.push(ev),
+      async () => {},
+    );
+    const deadline = Date.now() + 5_000;
+    while (
+      Date.now() < deadline &&
+      !events.some((e) => e.type === 'session' && e.synced === true)
+    ) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(
+      events.some((e) => e.type === 'session' && e.synced === true),
+      'Expected session to reach live via LoroRepo',
+    );
+    assert.deepEqual(
+      server.requests.filter((r) => r.kind === 'bootstrap'),
+      [],
+      'Expected 0 /bootstrap after warm unload + reopen',
+    );
+
+    // 3. actOnPendingInput (recoverLoroInput) syncs in-place without triggering /bootstrap or breaking session.
+    const rec = await mod.actOnPendingInput('s1', 'u-1', 'retry', () => ({
+      userId: 'u1',
+      machineId: 'm1',
+      latestUserMsgId: 'u-1',
+      dispatchesInput: true,
+    }));
+    assert.equal(rec.state, 'settled');
+    assert.deepEqual(
+      server.requests.filter((r) => r.kind === 'bootstrap'),
+      [],
+    );
+
+    // 4. Close (unloads doc) and immediately reopen cleanly (no UAF, 0 /bootstrap).
+    mod.closeSession();
+    events.length = 0;
+    await mod.openSession(
+      's1',
+      'w1',
+      getGrant,
+      (ev) => events.push(ev),
+      async () => {},
+    );
+    const deadline2 = Date.now() + 5_000;
+    while (
+      Date.now() < deadline2 &&
+      !events.some((e) => e.type === 'session' && e.synced === true)
+    ) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(
+      events.some((e) => e.type === 'session' && e.synced === true),
+      'Expected reopened session to reach live without UAF',
+    );
+    assert.deepEqual(
+      server.requests.filter((r) => r.kind === 'bootstrap'),
+      [],
+    );
+  },
+);
+
+test('openWorkspaceRepo throws WorkspaceRepoStorageError when IndexedDB open hangs past timeout', async (t) => {
+  const prevIdb = globalThis.indexedDB;
+  const prevRange = globalThis.IDBKeyRange;
+  globalThis.indexedDB = {
+    open() {
+      return {};
+    },
+  };
+  globalThis.IDBKeyRange = IDBKeyRange;
+  t.after(() => {
+    globalThis.indexedDB = prevIdb;
+    globalThis.IDBKeyRange = prevRange;
+  });
+
+  const mod = await loadWorkspaceRepoModules();
+  await assert.rejects(
+    mod.openWorkspaceRepo({
+      accountId: 'u1',
+      workspaceId: 'w1',
+      getGrant: async () => ({
+        token: 'tok',
+        gatewayBaseUrl: 'http://127.0.0.1:1',
+        expiresIn: 3600,
+      }),
+      webSocketEnabled: false,
+      openTimeoutMs: 40,
+      storageSuffix: `hung-${crypto.randomUUID()}`,
+    }),
+    (error) => mod.isWorkspaceRepoStorageError(error),
+  );
 });

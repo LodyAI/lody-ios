@@ -1,8 +1,9 @@
 import { LoroDoc, type VersionVector } from 'loro-crdt';
 import { StreamsClient } from '@loro-dev/streams-client';
 import { decompress } from 'fzstd';
-import { Flock } from '@loro-dev/flock-wasm/base64';
+import type { Flock } from '@loro-dev/flock-wasm/base64';
 import { decodeFrames, encodeFrame } from '../frames.ts';
+import { stageFlockAppend } from './flock-stage.ts';
 import {
   createTailReader,
   streamsWebSocket,
@@ -526,24 +527,15 @@ export function createTodayManager(env: TodayManagerEnv) {
       }
       page.registerInFlight = true;
       try {
-        const staged = new Flock(`lody-ios-${crypto.randomUUID()}`);
-        staged.importFile(currentMeta.flock.exportFile());
-        const version = staged.version();
-        staged.set(['e', page.docId], true);
-        staged.set(['m', page.docId, 'userId'], page.userId);
-        staged.set(['m', page.docId, 'date'], page.date);
-        staged.commit();
-        const update = staged.exportJson(version);
-        const result = await currentMeta.client.append({
-          part: {
-            contentType: 'application/octet-stream',
-            body: encodeFrame(new TextEncoder().encode(JSON.stringify(update))),
+        await stageFlockAppend(
+          currentMeta.flock,
+          currentMeta.client,
+          (staged) => {
+            staged.set(['e', page.docId], true);
+            staged.set(['m', page.docId, 'userId'], page.userId);
+            staged.set(['m', page.docId, 'date'], page.date);
           },
-        });
-        if (!result.ok) {
-          throw new Error(result.result.code);
-        }
-        currentMeta.flock.importJson(update);
+        );
         page.registeredInMeta = true;
         page.registerFailures = 0;
         const dates = listRegisteredTodayDates(currentMeta.flock, page.userId);
