@@ -17,7 +17,7 @@ enum LodyAgentIcon {
     "devin", "dimcode", "factory-droid", "fast-agent", "gemini", "github-copilot-cli", "glm-acp-agent", "glm",
     "goose", "grok", "harn", "junie", "kilo", "kimchi", "kimi", "mimo", "minimax-code", "minimax", "minion-code",
     "mistral-vibe", "nova", "openai", "opencode-v2", "opencode", "pi-acp", "poolside", "qoder", "qwen-code",
-    "reasonix", "sigit", "stakpak",
+    "reasonix", "sigit", "sorbet", "stakpak",
   ]
   /// Agent types whose mark has another name (web `AgentIcon`'s special cases).
   private static let agentAliases: [String: String] = [
@@ -58,6 +58,7 @@ enum LodyAgentIcon {
     "antigravity-acp": "Antigravity",
     "auggie": "Auggie",
     "autohand": "Autohand",
+    "bub": "Bub",
     "claude": "Claude Code",
     "claude-code": "Claude Code",
     "claude-p": "Claude Code",
@@ -69,6 +70,7 @@ enum LodyAgentIcon {
     "deepagents": "DeepAgents",
     "deepseek": "DeepSeek",
     "devin": "Devin",
+    "dimcode": "Dimcode",
     "factory-droid": "Factory Droid",
     "fast-agent": "Fast Agent",
     "gemini": "Gemini",
@@ -94,6 +96,7 @@ enum LodyAgentIcon {
     "poolside": "Poolside",
     "qoder": "Qoder",
     "qwen-code": "Qwen Code",
+    "sorbet": "Lody Agent",
     "stakpak": "Stakpak",
   ]
 
@@ -136,6 +139,14 @@ enum LodyAgentIcon {
       return "antigravity"
     case "kimi-code":
       return "kimi"
+    case "grok-build":
+      return "grok"
+    case "pi-acp":
+      return "pi"
+    case "minimax-code":
+      return "minimax"
+    case "glm-acp-agent":
+      return "glm"
     case let value:
       return value
     }
