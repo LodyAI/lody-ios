@@ -279,9 +279,8 @@ final class ChatQueueView: CKGlassSurface {
 
     if !drafts.isEmpty {
       panelHeight = ChatQueuedDraft.panelHeight(drafts, expanded: expanded)
-    } else {
-      panelHeight = 0
     }
+    // onHidden releases the height once the glass finishes leaving.
     setVisible(!drafts.isEmpty)
   }
 
