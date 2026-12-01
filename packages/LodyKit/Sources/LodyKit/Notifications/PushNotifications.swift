@@ -143,11 +143,8 @@ final class PushNotifications: NSObject, OSNotificationClickListener, OSNotifica
   ) {
     let attributes = activity.attributes
     guard attributes.activityId == "lody-conversations:v5:\(attributes.workspaceId):\(userId)" else { return }
-    if let token = activity.pushToken {
-      OneSignal.LiveActivities.enter(attributes.activityId, withToken: token.map { String(format: "%02x", $0) }.joined())
-    }
-    guard oneSignalActivityTasks[activity.id] == nil else { return }
-    let lease: ActivityBackgroundLease? = holdInitialLease && activity.pushToken == nil
+    // OneSignal queues the upload asynchronously, so keep the initial lease after enter returns.
+    let lease: ActivityBackgroundLease? = holdInitialLease
       ? ActivityBackgroundLease(name: "Sync Live Activity token")
       : nil
     let leaseTimeout: Task<Void, Never>? = lease.map { activeLease in
@@ -156,6 +153,10 @@ final class PushNotifications: NSObject, OSNotificationClickListener, OSNotifica
         activeLease.end()
       }
     }
+    if let token = activity.pushToken {
+      OneSignal.LiveActivities.enter(attributes.activityId, withToken: token.map { String(format: "%02x", $0) }.joined())
+    }
+    guard oneSignalActivityTasks[activity.id] == nil else { return }
     oneSignalActivityTasks[activity.id] = Task { [weak self] in
       defer {
         leaseTimeout?.cancel()
@@ -165,8 +166,6 @@ final class PushNotifications: NSObject, OSNotificationClickListener, OSNotifica
         guard !Task.isCancelled, let self, self.identityEpoch == currentEpoch,
               self.registration.provider == .oneSignal, self.registration.authorized else { return }
         OneSignal.LiveActivities.enter(attributes.activityId, withToken: token.map { String(format: "%02x", $0) }.joined())
-        leaseTimeout?.cancel()
-        lease?.end()
       }
       if !Task.isCancelled { self?.oneSignalActivityTasks.removeValue(forKey: activity.id) }
     }
