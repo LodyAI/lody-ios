@@ -684,9 +684,9 @@ test('buildDataRuntime enables Streams WebSocket by default and honors explicit 
   delete process.env.LODY_LORO_STREAMS_WS_ENABLED;
   try {
     await buildDataRuntime(dir, {
-      CONVEX_URL: 'https://convex.lody.ai',
-      CONVEX_SITE_URL: 'https://backend.lody.ai',
-      CF_WORKER_URL: 'https://api.lody.ai',
+      CONVEX_URL: 'https://convex.invalid',
+      CONVEX_SITE_URL: 'https://backend.invalid',
+      CF_WORKER_URL: 'https://api.invalid',
       STORAGE_SUFFIX: '',
       LORO_STREAMS_WS_ENABLED: '0',
     });
