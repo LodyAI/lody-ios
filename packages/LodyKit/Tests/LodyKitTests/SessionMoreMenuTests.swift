@@ -488,7 +488,15 @@ final class SessionMoreMenuTests: XCTestCase {
     // Unfolded Duo portrait (669 x 951, safeArea.top = 82, top-right status occlusion):
     // side rail falls back to canonical header order AND pageHeader lifts into 0..82 beside the status indicator.
     window.frame = CGRect(x: 0, y: 0, width: 669, height: 951)
-    controller.additionalSafeAreaInsets = UIEdgeInsets(top: 82, left: 0, bottom: 34, right: 0)
+    window.layoutIfNeeded()
+    let duoBaseTop = window.safeAreaInsets.top
+    let duoBaseBottom = window.safeAreaInsets.bottom
+    controller.additionalSafeAreaInsets = UIEdgeInsets(
+      top: max(0, 82 - duoBaseTop),
+      left: 0,
+      bottom: max(0, 34 - duoBaseBottom),
+      right: 0
+    )
     controller.sideRailEnvironment = {
       LodyVerticalBarRail.Environment(
         systemHasVerticalBar: false,
@@ -529,9 +537,17 @@ final class SessionMoreMenuTests: XCTestCase {
     XCTAssertLessThanOrEqual(portraitCardFrame.maxX, 467, "Tabs card must align under the lifted header rather than the status bar")
     portraitOverlay.removeFromSuperview()
 
-    // Ordinary iPhone fallback (safeArea.top = 59, no vertical bar) restores pageHeader below safeArea.top.
+    // Ordinary iPhone fallback (safeArea.top >= 59, no vertical bar) restores pageHeader below safeArea.top.
     window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
-    controller.additionalSafeAreaInsets = UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
+    window.layoutIfNeeded()
+    let fallbackBaseTop = window.safeAreaInsets.top
+    let fallbackBaseBottom = window.safeAreaInsets.bottom
+    controller.additionalSafeAreaInsets = UIEdgeInsets(
+      top: max(0, 59 - fallbackBaseTop),
+      left: 0,
+      bottom: max(0, 34 - fallbackBaseBottom),
+      right: 0
+    )
     controller.sideRailEnvironment = {
       LodyVerticalBarRail.Environment(systemHasVerticalBar: false, occlusions: [])
     }
@@ -541,6 +557,7 @@ final class SessionMoreMenuTests: XCTestCase {
 
     XCTAssertFalse(controller.chat.pageHeaderSitsInTopSafeArea)
     XCTAssertEqual(controller.chat.pageHeaderHeight, 56)
-    XCTAssertEqual(header.frame.minY, 59, accuracy: 0.5)
+    XCTAssertGreaterThanOrEqual(controller.view.safeAreaInsets.top, 59)
+    XCTAssertEqual(header.frame.minY, controller.view.safeAreaInsets.top, accuracy: 0.5)
   }
 }
