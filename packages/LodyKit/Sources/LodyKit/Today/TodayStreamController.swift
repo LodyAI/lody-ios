@@ -35,6 +35,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
   private var pendingMentionRange: NSRange?
   private var selectedDateForBatch: String?
   private var selectedNodeIds: [String] = []
+  private var draggingDate: String?
   private var dragHighlight: (date: String, depth: Int?)?
   private var heightCache: [String: CGFloat] = [:]
   private var lastMeasuredWidth: CGFloat = 0
@@ -280,21 +281,30 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     dragController.onOpenNodeMenu = { [weak self] descriptor, sourceView in
       self?.presentNodeMenu(date: descriptor.date, row: descriptor.row, sourceView: sourceView)
     }
-    dragController.onDragStateChanged = { [weak self] date, depth in
+    dragController.onDragStateChanged = { [weak self] sourceDate, targetDate, depth in
       guard let self else { return }
-      if let date {
-        self.store.pinDate(date, pinned: true)
-        self.dragHighlight = (date, depth)
-      } else {
-        if let prev = self.dragHighlight?.date { self.store.pinDate(prev, pinned: false) }
-        self.dragHighlight = nil
+      if self.draggingDate != sourceDate {
+        if let previous = self.draggingDate, previous != self.selectedDateForBatch {
+          self.store.pinDate(previous, pinned: false)
+        }
+        if let sourceDate { self.store.pinDate(sourceDate, pinned: true) }
+        self.draggingDate = sourceDate
       }
+      if let targetDate { self.dragHighlight = (targetDate, depth) }
+      else { self.dragHighlight = nil }
       self.reconfigureVisibleRows()
     }
-    dragController.onCommitMove = { [weak self] date, ids, parentId, index in
+    dragController.onHoverFoldedParent = { [weak self] date, id in
+      Task { _ = await self?.store.runCommand(date: date, command: .setCollapsed(.init(nodeId: id, collapsed: false))) }
+    }
+    dragController.onCommitMove = { [weak self] date, targetDate, ids, parentId, index in
       guard let self else { return }
       Task { @MainActor in
-        _ = await self.store.runCommand(date: date, command: .moveTo(.init(ids: ids, parentId: parentId, index: index)))
+        if date == targetDate {
+          _ = await self.store.runCommand(date: date, command: .moveTo(.init(ids: ids, parentId: parentId, index: index)))
+        } else {
+          await self.moveAcross(date: date, targetDate: targetDate, ids: ids, parentId: parentId, index: index)
+        }
       }
     }
   }
@@ -565,8 +575,8 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     }
 
     // Spec 5A: Edit mode replaces trailing nav items with [Undo] [Redo] [Done].
-    if let target = editingTarget {
-      let page = store.pages[target.date]
+    if let historyDate = editingTarget?.date ?? selectedDateForBatch {
+      let page = store.pages[historyDate]
       let done = UIBarButtonItem(
         title: String(localized: "common.done", bundle: .lody),
         style: .plain,
@@ -601,7 +611,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
       undo.isEnabled = page?.canUndo ?? false
       undo.accessibilityIdentifier = "today-nav-undo"
       undo.accessibilityLabel = String(localized: "today.action.undo", bundle: .lody)
-      navItem.rightBarButtonItems = [done, redo, undo]
+      navItem.rightBarButtonItems = editingTarget == nil ? [redo, undo] : [done, redo, undo]
       return
     }
 
@@ -621,6 +631,12 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
 
   private func buildMoreMenu() -> UIMenu {
     var actions: [UIMenuElement] = []
+    if store.pages[store.anchorDate]?.canUndo == true {
+      actions.append(UIAction(title: String(localized: "today.action.undo", bundle: .lody), image: UIImage(systemName: "arrow.uturn.backward")) { [weak self] _ in self?.performUndo() })
+    }
+    if store.pages[store.anchorDate]?.canRedo == true {
+      actions.append(UIAction(title: String(localized: "today.action.redo", bundle: .lody), image: UIImage(systemName: "arrow.uturn.forward")) { [weak self] _ in self?.performRedo() })
+    }
     let members = store.orderedMembers()
     if members.count > 1 {
       actions.append(UIAction(
@@ -692,7 +708,11 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
       guard let row = rowModel(date: date, nodeId: nodeId) else { return }
       beginEditing(date: date, row: row, caretOffset: offset, toEnd: toEnd)
     case .blockSelect(let nodeIds):
+      if !store.streamDates.contains(date) { store.jumpToDate(date) }
       enterBatchSelection(date: date, nodeIds: nodeIds)
+      if let id = nodeIds.first, let index = dataSource.indexPath(for: .node(date: date, nodeId: id)) {
+        collectionView.scrollToItem(at: index, at: .centeredVertically, animated: true)
+      }
     }
   }
 
@@ -836,7 +856,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
   @objc private func tapDoneEditing() { activeEditor.resignFocus() }
 
   private func performUndo() {
-    guard let date = editingTarget?.date ?? store.streamDates.first else { return }
+    guard let date = editingTarget?.date ?? selectedDateForBatch ?? store.streamDates.first else { return }
     activeEditor.flushPendingEditNow()
     Task { @MainActor [weak self] in
       _ = await self?.store.runCommand(date: date, command: .undo(.init()))
@@ -844,7 +864,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
   }
 
   private func performRedo() {
-    guard let date = editingTarget?.date ?? store.streamDates.first else { return }
+    guard let date = editingTarget?.date ?? selectedDateForBatch ?? store.streamDates.first else { return }
     activeEditor.flushPendingEditNow()
     Task { @MainActor [weak self] in
       _ = await self?.store.runCommand(date: date, command: .redo(.init()))
@@ -862,8 +882,9 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     selectedDateForBatch = date
     selectedNodeIds = nodeIds
     store.pinDate(date, pinned: true)
-    batchBar.update(selectedCount: selectedNodeIds.count)
+    batchBar.update(selectedCount: selectedNodeIds.count, canMoveToToday: date != store.localToday)
     backToTodayButton.isHidden = true
+    updateNavigationItems()
     reconfigureVisibleRows()
   }
 
@@ -880,7 +901,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     if selectedNodeIds.isEmpty {
       exitBatchSelection()
     } else {
-      batchBar.update(selectedCount: selectedNodeIds.count)
+      batchBar.update(selectedCount: selectedNodeIds.count, canMoveToToday: date != store.localToday)
       reconfigureVisibleRows()
     }
   }
@@ -893,6 +914,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     selectedNodeIds = []
     batchBar.update(selectedCount: 0)
     backToTodayButton.isHidden = store.isAnchoredAtToday || editingTarget != nil
+    updateNavigationItems()
     reconfigureVisibleRows()
   }
 
@@ -927,6 +949,8 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
       Task { _ = await store.runCommand(date: date, command: .moveUp(.init(ids: ids))) }
     case .moveDown:
       Task { _ = await store.runCommand(date: date, command: .moveDown(.init(ids: ids))) }
+    case .moveToToday:
+      Task { await moveAcross(date: date, targetDate: store.localToday, ids: ids) }
     case .convertToTask:
       guard ids.count == 1, let row = rowModel(date: date, nodeId: ids[0]) else { return }
       exitBatchSelection()
@@ -947,6 +971,12 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     }
   }
 
+  private func moveAcross(date: String, targetDate: String, ids: [String], parentId: String? = nil, index: Int? = nil) async {
+    if !(await store.moveAcross(date: date, targetDate: targetDate, ids: ids, parentId: parentId, index: index)) {
+      LodyToastOverlay.shared.show(message: String(localized: "today.drag.crossDayDenied", bundle: .lody), kind: .warning)
+    }
+  }
+
   private func presentNodeMenu(date: String, row: TodayNodeRow, sourceView: UIView) {
     let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
     sheet.addAction(UIAlertAction(title: String(localized: "today.action.focusNode", bundle: .lody), style: .default) { [weak self] _ in
@@ -959,6 +989,12 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     sheet.addAction(UIAlertAction(title: String(localized: "today.action.convertToTask", bundle: .lody), style: .default) { [weak self] _ in
       self?.presentConvertToTask(date: date, row: row)
     })
+    if date != store.localToday {
+      sheet.addAction(UIAlertAction(title: String(localized: "today.action.moveToToday", bundle: .lody), style: .default) { [weak self] _ in
+        guard let self else { return }
+        Task { await self.moveAcross(date: date, targetDate: self.store.localToday, ids: [row.id]) }
+      })
+    }
     sheet.addAction(UIAlertAction(title: String(localized: "today.action.multiSelect", bundle: .lody), style: .default) { [weak self] _ in
       self?.enterBatchSelection(date: date, nodeIds: [row.id])
     })

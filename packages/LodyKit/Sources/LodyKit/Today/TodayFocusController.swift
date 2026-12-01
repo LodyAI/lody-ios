@@ -227,11 +227,11 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
     dragController.onOpenNodeMenu = { [weak self] descriptor, sourceView in
       self?.presentNodeMenu(row: descriptor.row, sourceView: sourceView)
     }
-    dragController.onDragStateChanged = { [weak self] _, depth in
+    dragController.onDragStateChanged = { [weak self] _, _, depth in
       self?.dragHighlightDepth = depth
       self?.collectionView.reloadData()
     }
-    dragController.onCommitMove = { [weak self] _, ids, parentId, index in
+    dragController.onCommitMove = { [weak self] _, _, ids, parentId, index in
       guard let self else { return }
       // Inside a zoomed subtree, depth 0 drops attach to `rootNodeId`.
       let resolvedParent = parentId ?? self.rootNodeId
@@ -675,7 +675,7 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
     case .blockSelect(let ids):
       activeEditor.resignFocus()
       selectedNodeIds = ids
-      batchBar.update(selectedCount: ids.count)
+      batchBar.update(selectedCount: ids.count, canMoveToToday: date != store.localToday)
       collectionView.reloadData()
     }
   }
@@ -760,7 +760,7 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
       guard let id = editingNodeId, !editingHeroTitle else { return }
       activeEditor.resignFocus()
       selectedNodeIds = [id]
-      batchBar.update(selectedCount: 1)
+      batchBar.update(selectedCount: 1, canMoveToToday: date != store.localToday)
       collectionView.reloadData()
     case .nodeMenu:
       guard let id = editingNodeId, !editingHeroTitle, let row = visibleRows().first(where: { $0.id == id }) else { return }
@@ -793,7 +793,7 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
   private func toggleBatchSelection(nodeId: String) {
     if let idx = selectedNodeIds.firstIndex(of: nodeId) { selectedNodeIds.remove(at: idx) }
     else { selectedNodeIds.append(nodeId) }
-    batchBar.update(selectedCount: selectedNodeIds.count)
+    batchBar.update(selectedCount: selectedNodeIds.count, canMoveToToday: date != store.localToday)
     collectionView.reloadData()
   }
 
@@ -815,6 +815,8 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
       Task { _ = await store.runCommand(date: date, command: .moveUp(.init(ids: ids))); refreshSubtree() }
     case .moveDown:
       Task { _ = await store.runCommand(date: date, command: .moveDown(.init(ids: ids))); refreshSubtree() }
+    case .moveToToday:
+      moveToToday(ids: ids)
     case .convertToTask:
       guard ids.count == 1, let row = visibleRows().first(where: { $0.id == ids[0] }) else { return }
       selectedNodeIds = []
@@ -840,6 +842,21 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
     }
   }
 
+  private func moveToToday(ids: [String]) {
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      if await store.moveAcross(date: date, targetDate: store.localToday, ids: ids, within: rootNodeId, sourceRows: visibleRows()) {
+        guard let navigationController,
+              let streamHost = navigationController.viewControllers.last(where: {
+                $0.children.contains { $0 is TodayStreamController }
+              }) else { return }
+        navigationController.popToViewController(streamHost, animated: true)
+      } else {
+        LodyToastOverlay.shared.show(message: String(localized: "today.drag.crossDayDenied", bundle: .lody), kind: .warning)
+      }
+    }
+  }
+
   private func presentNodeMenu(row: TodayNodeRow, sourceView: UIView) {
     let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
     sheet.addAction(UIAlertAction(title: String(localized: "today.action.focusNode", bundle: .lody), style: .default) { [weak self] _ in
@@ -855,11 +872,16 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
     sheet.addAction(UIAlertAction(title: String(localized: "today.action.convertToTask", bundle: .lody), style: .default) { [weak self] _ in
       self?.presentConvertToTask(row: row)
     })
+    if date != store.localToday, row.id != rootNodeId {
+      sheet.addAction(UIAlertAction(title: String(localized: "today.action.moveToToday", bundle: .lody), style: .default) { [weak self] _ in
+        self?.moveToToday(ids: [row.id])
+      })
+    }
     sheet.addAction(UIAlertAction(title: String(localized: "today.action.multiSelect", bundle: .lody), style: .default) { [weak self] _ in
       guard let self else { return }
       self.activeEditor.resignFocus()
       self.selectedNodeIds = [row.id]
-      self.batchBar.update(selectedCount: 1)
+      self.batchBar.update(selectedCount: 1, canMoveToToday: self.date != self.store.localToday)
       self.collectionView.reloadData()
     })
     sheet.addAction(UIAlertAction(title: String(localized: "today.action.delete", bundle: .lody), style: .destructive) { [weak self] _ in

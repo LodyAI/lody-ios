@@ -133,7 +133,7 @@ test('TodayManager edits, folds, undoes, extracts with ancestors, and registers 
     assert.equal(initial.isEmpty, true);
     assert.equal(metaAppends.length, 0);
 
-    const inserted = manager.runCommand({
+    const inserted = await manager.runCommand({
       workspaceId: 'ws-1',
       userId: 'u-1',
       date: '2026-11-29',
@@ -152,7 +152,7 @@ test('TodayManager edits, folds, undoes, extracts with ancestors, and registers 
     assert.equal(datesEvents.length, 1);
 
     // Split into child + indent + cycle todo
-    const split = manager.runCommand({
+    const split = await manager.runCommand({
       workspaceId: 'ws-1',
       userId: 'u-1',
       date: '2026-11-29',
@@ -164,7 +164,7 @@ test('TodayManager edits, folds, undoes, extracts with ancestors, and registers 
       },
     });
     const childId = split.page.visible[1].id;
-    manager.runCommand({
+    await manager.runCommand({
       workspaceId: 'ws-1',
       userId: 'u-1',
       date: '2026-11-29',
@@ -176,7 +176,7 @@ test('TodayManager edits, folds, undoes, extracts with ancestors, and registers 
         caretOffset: 10,
       },
     });
-    manager.runCommand({
+    await manager.runCommand({
       workspaceId: 'ws-1',
       userId: 'u-1',
       date: '2026-11-29',
@@ -184,7 +184,7 @@ test('TodayManager edits, folds, undoes, extracts with ancestors, and registers 
     });
 
     // Fold parent and verify descendantCount + subtree view still shows children
-    const folded = manager.runCommand({
+    const folded = await manager.runCommand({
       workspaceId: 'ws-1',
       userId: 'u-1',
       date: '2026-11-29',
@@ -220,7 +220,7 @@ test('TodayManager edits, folds, undoes, extracts with ancestors, and registers 
     );
 
     // Convert child to session mention in place
-    const converted = manager.runCommand({
+    const converted = await manager.runCommand({
       workspaceId: 'ws-1',
       userId: 'u-1',
       date: '2026-11-29',
@@ -246,7 +246,7 @@ test('TodayManager edits, folds, undoes, extracts with ancestors, and registers 
     ]);
 
     // Undo restores previous text
-    const undone = manager.runCommand({
+    const undone = await manager.runCommand({
       workspaceId: 'ws-1',
       userId: 'u-1',
       date: '2026-11-29',
@@ -260,6 +260,84 @@ test('TodayManager edits, folds, undoes, extracts with ancestors, and registers 
       rootId: parentId,
     });
     assert.equal(restoredSubtree.visible[0].text, 'Child task');
+  } finally {
+    manager.closeAll();
+  }
+});
+
+test('Today cross-day move keeps subtree data and joins history until another edit', async () => {
+  const manager = createTodayManager({
+    getWorkspace: () => 'ws-1',
+    getMetaReplica: () => undefined,
+    isMetaHealthy: () => false,
+    getGrant: async () => {
+      throw Error('offline');
+    },
+    observeMeta: () => () => {},
+    emitPageUpdated: () => {},
+    emitDatesChanged: () => {},
+  });
+  const scope = { workspaceId: 'ws-1', userId: 'other-member' };
+  const source = '2026-11-29';
+  const target = '2026-11-30';
+  const run = (date, command) =>
+    manager.runCommand({ ...scope, date, command });
+  try {
+    manager.openPage({ ...scope, date: source });
+    manager.openPage({ ...scope, date: target });
+    const { page: inserted } = await run(source, {
+      type: 'insertFirst',
+      text: 'Parent',
+    });
+    const id = inserted.visible[0].id;
+    await run(source, { type: 'insertFirst', parentId: id, text: 'Child' });
+    await run(source, { type: 'setTodo', ids: [id], state: 'done' });
+    await run(source, { type: 'setCollapsed', nodeId: id, collapsed: true });
+    await run(target, {
+      type: 'insertMentionNode',
+      parentId: null,
+      index: 0,
+      kind: 'session',
+      id: 'existing',
+    });
+
+    const moved = await run(source, {
+      type: 'moveAcross',
+      ids: [id],
+      targetDate: target,
+    });
+    assert.equal(moved.changed, true);
+    assert.deepEqual(moved.page.visible, []);
+    const [existing, parent] = moved.otherPage.visible;
+    assert.equal(existing.mentions[0].id, 'existing');
+    assert.equal(parent.text, 'Parent');
+    assert.equal(parent.todo, 'done');
+    assert.equal(parent.collapsed, true);
+    assert.equal(parent.descendantCount, 1);
+    assert.deepEqual(moved.otherPage.focusIntent, {
+      kind: 'blockSelect',
+      nodeIds: [parent.id],
+    });
+
+    const undone = await run(target, { type: 'undo' });
+    assert.deepEqual(
+      undone.page.visible.map((r) => r.id),
+      [existing.id],
+    );
+    assert.equal(undone.otherPage.visible[0].id, id);
+    const redone = await run(source, { type: 'redo' });
+    assert.deepEqual(redone.page.visible, []);
+    assert.equal(redone.otherPage.visible[1].text, 'Parent');
+
+    await run(target, { type: 'insertFirst', text: 'Later edit' });
+    const unlinked = await run(source, { type: 'undo' });
+    assert.equal(unlinked.otherPage, undefined);
+    assert.equal(unlinked.page.visible[0].id, id);
+    assert.ok(
+      manager
+        .openPage({ ...scope, date: target })
+        .visible.some((row) => row.text === 'Parent'),
+    );
   } finally {
     manager.closeAll();
   }

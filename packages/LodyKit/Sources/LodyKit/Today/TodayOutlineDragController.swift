@@ -1,7 +1,7 @@
 import LodyDesignSystem
 import UIKit
 
-/// Browse-mode long-press disambiguation & same-day drag-to-reorder controller (locked spec 6.2A).
+/// Browse-mode long-press disambiguation & drag-to-reorder controller (locked spec 6.2A).
 /// Hold ~300ms + haptic -> release within 8pt opens Node Menu; move > 8pt enters drag reorder.
 @MainActor
 final class TodayOutlineDragController: NSObject, UIGestureRecognizerDelegate {
@@ -36,10 +36,12 @@ final class TodayOutlineDragController: NSObject, UIGestureRecognizerDelegate {
   private var activeDescriptor: DragRowDescriptor?
   private var startPointInContainer: CGPoint = .zero
   private var dragging = false
-  private var crossedDay = false
+  private weak var dragTitle: UILabel?
+  private var nodeTitle: String?
   private var floatingCard: UIView?
   private var insertionLine: UIView?
   private var currentPlan: DropPlan?
+  private var expandHover: Task<Void, Never>?
 
   var isEditingActive: () -> Bool = { false }
   var descriptorAt: (IndexPath) -> DragRowDescriptor? = { _ in nil }
@@ -49,8 +51,9 @@ final class TodayOutlineDragController: NSObject, UIGestureRecognizerDelegate {
   var selectedBlockIds: () -> [String] = { [] }
 
   var onOpenNodeMenu: ((_ descriptor: DragRowDescriptor, _ sourceView: UIView) -> Void)?
-  var onDragStateChanged: ((_ draggingDate: String?, _ highlightedDepth: Int?) -> Void)?
-  var onCommitMove: ((_ date: String, _ ids: [String], _ parentId: String?, _ index: Int) -> Void)?
+  var onDragStateChanged: ((_ sourceDate: String?, _ targetDate: String?, _ highlightedDepth: Int?) -> Void)?
+  var onHoverFoldedParent: ((_ date: String, _ nodeId: String) -> Void)?
+  var onCommitMove: ((_ sourceDate: String, _ targetDate: String, _ ids: [String], _ parentId: String?, _ index: Int) -> Void)?
 
   func attach(to collectionView: UICollectionView, container: UIView) {
     self.collectionView = collectionView
@@ -78,7 +81,6 @@ final class TodayOutlineDragController: NSObject, UIGestureRecognizerDelegate {
       activeDescriptor = descriptor
       startPointInContainer = locationInContainer
       dragging = false
-      crossedDay = false
       currentPlan = nil
       liftHaptic.impactOccurred()
 
@@ -90,7 +92,7 @@ final class TodayOutlineDragController: NSObject, UIGestureRecognizerDelegate {
         guard hypot(dx, dy) > 8 else { return }
         dragging = true
         beginDragVisual(descriptor: descriptor, at: locationInContainer, in: containerView)
-        onDragStateChanged?(descriptor.date, nil)
+        onDragStateChanged?(descriptor.date, descriptor.date, nil)
       }
       updateFloatingCard(at: locationInContainer)
       updateDropTarget(descriptor: descriptor, atCollectionPoint: locationInCollection, containerPoint: locationInContainer)
@@ -103,14 +105,21 @@ final class TodayOutlineDragController: NSObject, UIGestureRecognizerDelegate {
         onOpenNodeMenu?(descriptor, sourceCell)
         return
       }
+      updateDropTarget(descriptor: descriptor, atCollectionPoint: locationInCollection, containerPoint: locationInContainer)
       let plan = currentPlan
-      let didCrossDay = crossedDay
       let movingIds = movingNodeIds(for: descriptor)
-      cleanupDrag()
-      if didCrossDay {
-        LodyToastOverlay.shared.show(message: String(localized: "today.drag.crossDayDenied", bundle: .lody), kind: .warning)
-      } else if let plan {
-        onCommitMove?(plan.date, movingIds, plan.parentId, plan.index)
+      if let plan {
+        onCommitMove?(descriptor.date, plan.date, movingIds, plan.parentId, plan.index)
+        cleanupDrag()
+      } else {
+        let card = floatingCard
+        floatingCard = nil
+        let start = startPointInContainer
+        cleanupDrag()
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.15) {
+          card?.center = CGPoint(x: start.x, y: start.y - 28)
+          card?.alpha = 0
+        } completion: { _ in card?.removeFromSuperview() }
       }
 
     case .cancelled, .failed:
@@ -149,6 +158,8 @@ final class TodayOutlineDragController: NSObject, UIGestureRecognizerDelegate {
     let label = UILabel()
     let rawTitle = descriptor.row.text.replacingOccurrences(of: "\u{FFFC}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
     label.text = rawTitle.isEmpty ? String(localized: "today.node.untitled", bundle: .lody) : rawTitle
+    nodeTitle = label.text
+    dragTitle = label
     label.font = .dynamic(of: 15, weight: .medium)
     label.textColor = TodayPalette.label
     label.numberOfLines = 1
@@ -214,19 +225,18 @@ final class TodayOutlineDragController: NSObject, UIGestureRecognizerDelegate {
     containerPoint: CGPoint
   ) {
     guard let collectionView else { return }
-    if let hoveredDate = dateAtPoint(point), hoveredDate != descriptor.date {
-      crossedDay = true
+    let inViewport = collectionView.bounds.inset(by: collectionView.adjustedContentInset).contains(point)
+    guard inViewport, let hoveredDate = dateAtPoint(point) else {
+      dragTitle?.text = String(localized: "today.drag.crossDayDenied", bundle: .lody)
       insertionLine?.isHidden = true
-      if currentPlan != nil {
-        currentPlan = nil
-        onDragStateChanged?(descriptor.date, nil)
-      }
+      currentPlan = nil
+      expandHover?.cancel()
+      onDragStateChanged?(descriptor.date, nil, nil)
       return
     }
-    crossedDay = false
-
-    let rows = visibleRowsForDate(descriptor.date)
-    let movingSet = Set(movingNodeIds(for: descriptor))
+    dragTitle?.text = nodeTitle
+    let rows = visibleRowsForDate(hoveredDate)
+    let movingSet = hoveredDate == descriptor.date ? Set(movingNodeIds(for: descriptor)) : []
     // Filter out moving rows and their visible descendants.
     var candidateRows: [TodayNodeRow] = []
     var skippingDepth: Int?
@@ -242,7 +252,7 @@ final class TodayOutlineDragController: NSObject, UIGestureRecognizerDelegate {
       candidateRows.append(row)
     }
 
-    guard !candidateRows.isEmpty else {
+    guard !candidateRows.isEmpty || hoveredDate != descriptor.date else {
       insertionLine?.isHidden = true
       currentPlan = nil
       return
@@ -250,9 +260,9 @@ final class TodayOutlineDragController: NSObject, UIGestureRecognizerDelegate {
 
     // Find insertion slot between visible candidate rows.
     var insertBeforeIdx = candidateRows.count
-    var lineY: CGFloat = 0
+    var lineY = point.y
     for (idx, row) in candidateRows.enumerated() {
-      guard let frame = frameForRow(descriptor.date, row.id) else { continue }
+      guard let frame = frameForRow(hoveredDate, row.id) else { continue }
       if point.y < frame.midY {
         insertBeforeIdx = idx
         lineY = frame.minY
@@ -294,7 +304,7 @@ final class TodayOutlineDragController: NSObject, UIGestureRecognizerDelegate {
 
     let highlightedParentDepth: Int? = targetDepth > 0 ? targetDepth - 1 : nil
     let nextPlan = DropPlan(
-      date: descriptor.date,
+      date: hoveredDate,
       parentId: parentId,
       index: siblingIndex,
       visualDepth: targetDepth,
@@ -302,10 +312,20 @@ final class TodayOutlineDragController: NSObject, UIGestureRecognizerDelegate {
       highlightedParentDepth: highlightedParentDepth
     )
 
+    if nextPlan.date != currentPlan?.date || nextPlan.parentId != currentPlan?.parentId {
+      expandHover?.cancel()
+      if let parentId, rows.contains(where: { $0.id == parentId && $0.collapsed }) {
+        expandHover = Task { @MainActor [weak self] in
+          do { try await Task.sleep(for: .milliseconds(500)) }
+          catch { return }
+          self?.onHoverFoldedParent?(hoveredDate, parentId)
+        }
+      }
+    }
     if nextPlan != currentPlan {
       tickHaptic.impactOccurred()
       currentPlan = nextPlan
-      onDragStateChanged?(descriptor.date, highlightedParentDepth)
+      onDragStateChanged?(descriptor.date, hoveredDate, highlightedParentDepth)
     }
 
     let indentX = TodayIndentMetrics.horizontalPadding + TodayIndentMetrics.indent(forDepth: targetDepth)
@@ -319,17 +339,18 @@ final class TodayOutlineDragController: NSObject, UIGestureRecognizerDelegate {
   }
 
   private func cleanupDrag() {
+    expandHover?.cancel()
+    expandHover = nil
     let wasDragging = dragging
     activeDescriptor = nil
     dragging = false
-    crossedDay = false
     currentPlan = nil
     floatingCard?.removeFromSuperview()
     floatingCard = nil
     insertionLine?.removeFromSuperview()
     insertionLine = nil
     if wasDragging {
-      onDragStateChanged?(nil, nil)
+      onDragStateChanged?(nil, nil, nil)
     }
   }
 }

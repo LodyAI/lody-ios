@@ -10036,6 +10036,37 @@ extension RuntimeContract {
     }
   }
 
+  public struct TodayCommandMoveAcross: Codable, Sendable, Equatable {
+    public var ids: [String]
+    public var targetDate: String
+    public var parentId: String?
+    public var index: Int?
+    public var within: String?
+    public init(ids: [String], targetDate: String, parentId: String? = nil, index: Int? = nil, within: String? = nil) {
+      self.ids = ids
+      self.targetDate = targetDate
+      self.parentId = parentId
+      self.index = index
+      self.within = within
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.ids = try c.decode([String].self, forKey: Key("ids"))
+      self.targetDate = try c.decode(String.self, forKey: Key("targetDate"))
+      self.parentId = try c.decodeIfPresent(String.self, forKey: Key("parentId"))
+      self.index = try c.decodeIfPresent(Int.self, forKey: Key("index"))
+      self.within = try c.decodeIfPresent(String.self, forKey: Key("within"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.ids, forKey: Key("ids"))
+      try c.encode(self.targetDate, forKey: Key("targetDate"))
+      try c.encodeIfPresent(self.parentId, forKey: Key("parentId"))
+      try c.encodeIfPresent(self.index, forKey: Key("index"))
+      try c.encodeIfPresent(self.within, forKey: Key("within"))
+    }
+  }
+
   public struct TodayCommandCycleTodo: Codable, Sendable, Equatable {
     public var ids: [String]
     public init(ids: [String]) {
@@ -10292,6 +10323,7 @@ extension RuntimeContract {
     case moveUp(TodayCommandMoveUp)
     case moveDown(TodayCommandMoveDown)
     case moveTo(TodayCommandMoveTo)
+    case moveAcross(TodayCommandMoveAcross)
     case cycleTodo(TodayCommandCycleTodo)
     case setTodo(TodayCommandSetTodo)
     case setCollapsed(TodayCommandSetCollapsed)
@@ -10319,6 +10351,7 @@ extension RuntimeContract {
       case "moveUp": self = .moveUp(try TodayCommandMoveUp(from: decoder))
       case "moveDown": self = .moveDown(try TodayCommandMoveDown(from: decoder))
       case "moveTo": self = .moveTo(try TodayCommandMoveTo(from: decoder))
+      case "moveAcross": self = .moveAcross(try TodayCommandMoveAcross(from: decoder))
       case "cycleTodo": self = .cycleTodo(try TodayCommandCycleTodo(from: decoder))
       case "setTodo": self = .setTodo(try TodayCommandSetTodo(from: decoder))
       case "setCollapsed": self = .setCollapsed(try TodayCommandSetCollapsed(from: decoder))
@@ -10371,6 +10404,9 @@ extension RuntimeContract {
         try value.encode(to: encoder)
       case .moveTo(let value):
         try c.encode("moveTo", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .moveAcross(let value):
+        try c.encode("moveAcross", forKey: Key("type"))
         try value.encode(to: encoder)
       case .cycleTodo(let value):
         try c.encode("cycleTodo", forKey: Key("type"))
@@ -10439,19 +10475,23 @@ extension RuntimeContract {
   public struct TodayCommandResult: Codable, Sendable, Equatable {
     public var changed: Bool
     public var page: TodayPageSnapshotPayload
-    public init(changed: Bool, page: TodayPageSnapshotPayload) {
+    public var otherPage: TodayPageSnapshotPayload?
+    public init(changed: Bool, page: TodayPageSnapshotPayload, otherPage: TodayPageSnapshotPayload? = nil) {
       self.changed = changed
       self.page = page
+      self.otherPage = otherPage
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.changed = try c.decode(Bool.self, forKey: Key("changed"))
       self.page = try c.decode(TodayPageSnapshotPayload.self, forKey: Key("page"))
+      self.otherPage = try c.decodeIfPresent(TodayPageSnapshotPayload.self, forKey: Key("otherPage"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.changed, forKey: Key("changed"))
       try c.encode(self.page, forKey: Key("page"))
+      try c.encodeIfPresent(self.otherPage, forKey: Key("otherPage"))
     }
   }
 

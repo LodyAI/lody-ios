@@ -220,6 +220,14 @@ export const TodayCommand = z
       index: z.number().int().nonnegative(),
     }),
     z.object({
+      type: z.literal('moveAcross'),
+      ids: z.array(nodeId),
+      targetDate: todayDate,
+      parentId: nodeId.optional(),
+      index: z.number().int().nonnegative().optional(),
+      within: nodeId.optional(),
+    }),
+    z.object({
       type: z.literal('cycleTodo'),
       ids: z.array(nodeId),
     }),
@@ -298,6 +306,7 @@ export const TodayCommandResult = z
   .object({
     changed: z.boolean(),
     page: TodayPageSnapshotPayload,
+    otherPage: TodayPageSnapshotPayload.optional(),
   })
   .meta({ id: 'TodayCommandResult' });
 

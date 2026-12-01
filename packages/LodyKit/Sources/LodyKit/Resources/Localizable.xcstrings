@@ -110916,6 +110916,59 @@
         }
       }
     },
+    "today.action.moveToToday": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move to today"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移到今天"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移到今天"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今日に移動"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "오늘로 이동"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mover a hoy"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Déplacer à aujourd’hui"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Переместить на сегодня"
+          }
+        }
+      }
+    },
     "today.action.multiSelect": {
       "extractionState": "manual",
       "localizations": {
@@ -113195,6 +113248,59 @@
         }
       }
     },
+    "today.batch.moveToToday": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Today"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "到今天"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "到今天"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今日"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "오늘"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hoy"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aujourd’hui"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сегодня"
+          }
+        }
+      }
+    },
     "today.batch.selectedCount": {
       "extractionState": "manual",
       "localizations": {
@@ -113254,49 +113360,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cannot move to another day"
+            "value": "Can’t drop here"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "不能移动到其他日期"
+            "value": "不能放在这里"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "無法移動到其他日期"
+            "value": "不能放在這裡"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "別の日には移動できません"
+            "value": "ここにはドロップできません"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "다른 날짜로 이동할 수 없습니다"
+            "value": "여기에 놓을 수 없습니다"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No se puede mover a otro día"
+            "value": "No se puede soltar aquí"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Impossible de déplacer vers un autre jour"
+            "value": "Impossible de déposer ici"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Нельзя переместить на другой день"
+            "value": "Сюда нельзя перетащить"
           }
         }
       }

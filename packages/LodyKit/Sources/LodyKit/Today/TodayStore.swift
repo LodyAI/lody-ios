@@ -116,6 +116,8 @@ final class TodayStore {
   var onFocusIntent: ((String, TodayFocusTarget) -> Void)?
   var onDayRollover: ((String) -> Void)?
 
+  private var linkedDates: Set<String> = []
+  private var movingDates: Set<String> = []
   private var openDates: Set<String> = []
   private var loadingDates: Set<String> = []
   private var observers: [NSObjectProtocol] = []
@@ -169,6 +171,8 @@ final class TodayStore {
     for date in openDates {
       service.closePage(workspaceId, ownerUserId, date)
     }
+    linkedDates.removeAll()
+    movingDates.removeAll()
     openDates.removeAll()
     loadingDates.removeAll()
   }
@@ -183,6 +187,8 @@ final class TodayStore {
     for date in openDates {
       service.closePage(workspaceId, ownerUserId, date)
     }
+    linkedDates.removeAll()
+    movingDates.removeAll()
     openDates.removeAll()
     loadingDates.removeAll()
     pages.removeAll()
@@ -269,7 +275,7 @@ final class TodayStore {
       let keepStart = max(0, minIdx - 4)
       let keepEnd = min(streamDates.count - 1, maxIdx + 6)
       let keepSet = Set((keepStart...keepEnd).map { streamDates[$0] })
-      for date in openDates where date != anchorDate && !keepSet.contains(date) && !pinnedDates.contains(date) {
+      for date in openDates where date != anchorDate && !keepSet.contains(date) && !pinnedDates.contains(date) && !linkedDates.contains(date) && !movingDates.contains(date) {
         service.closePage(workspaceId, ownerUserId, date)
         openDates.remove(date)
       }
@@ -277,17 +283,57 @@ final class TodayStore {
   }
 
   func runCommand(date: String, command: RuntimeContract.TodayCommand) async -> TodayPageModel? {
+    await commandOutcome(date: date, command: command)?.page
+  }
+
+  private func commandOutcome(date: String, command: RuntimeContract.TodayCommand) async -> (changed: Bool, page: TodayPageModel, otherPage: TodayPageModel?)? {
     guard isPlaintext else { return nil }
     if !openDates.contains(date) {
       await ensureLoaded(dates: [date])
     }
+    let owner = ownerUserId
     do {
-      let result = try await service.runCommand(workspaceId, ownerUserId, date, command)
-      applyPageUpdate(result.page, notifyFocus: true)
-      return result.page
+      let result = try await service.runCommand(workspaceId, owner, date, command)
+      guard owner == ownerUserId, openDates.contains(date) else { return nil }
+      if let other = result.otherPage {
+        linkedDates = [date, other.date]
+        applyPageUpdate(result.page, notifyFocus: false)
+        applyPageUpdate(other, notifyFocus: false)
+        if let focus = (other.focusIntent ?? result.page.focusIntent) {
+          let destination = other.focusIntent == nil ? date : other.date
+          onFocusIntent?(destination, focus)
+        }
+      } else {
+        applyPageUpdate(result.page, notifyFocus: true)
+      }
+      return result
     } catch {
       return nil
     }
+  }
+
+  func moveAcross(date: String, targetDate: String, ids: [String], parentId: String? = nil, index: Int? = nil, within: String? = nil, sourceRows: [TodayNodeRow]? = nil) async -> Bool {
+    guard date != targetDate, movingDates.isEmpty else { return false }
+    let owner = ownerUserId
+    let selected = Set(ids)
+    let rows = sourceRows ?? pages[date]?.visible ?? []
+    let parents = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+    let roots = rows.filter { row in
+      guard row.id != within, selected.contains(row.id) else { return false }
+      var parent = row.parentId
+      while let id = parent {
+        if selected.contains(id), id != within { return false }
+        parent = parents[id]?.parentId
+      }
+      return true
+    }.map(\.id)
+    guard !roots.isEmpty else { return false }
+    movingDates = [date, targetDate]
+    defer { if owner == ownerUserId { movingDates.removeAll() } }
+    await ensureLoaded(dates: [targetDate])
+    guard owner == ownerUserId, openDates.contains(date), openDates.contains(targetDate) else { return false }
+    let outcome = await commandOutcome(date: date, command: .moveAcross(.init(ids: roots, targetDate: targetDate, parentId: parentId, index: index, within: within)))
+    return outcome?.otherPage != nil
   }
 
   func getSubtree(date: String, rootId: String) async -> TodaySubtreeModel? {

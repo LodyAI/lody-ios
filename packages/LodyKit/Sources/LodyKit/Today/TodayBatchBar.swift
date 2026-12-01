@@ -11,6 +11,7 @@ final class TodayBatchBar: UIView {
     case moveUp
     case moveDown
     case convertToTask
+    case moveToToday
     case copy
     case delete
     case done
@@ -24,6 +25,7 @@ final class TodayBatchBar: UIView {
   private let actionsScroll = UIScrollView()
   private let actionsStack = UIStackView()
   private var convertButton: UIButton?
+  private var moveTodayButton: UIButton?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -63,6 +65,7 @@ final class TodayBatchBar: UIView {
     actionsScroll.addSubview(actionsStack)
 
     let items: [(String, String, String, Bool, Action)] = [
+      ("calendar", "today.batch.moveToToday", "today-batch-move-to-today", false, .moveToToday),
       ("checkmark.square", "today.toolbar.todo", "today-batch-todo", false, .cycleTodo),
       ("increase.indent", "today.toolbar.indent", "today-batch-indent", false, .indent),
       ("decrease.indent", "today.toolbar.outdent", "today-batch-outdent", false, .outdent),
@@ -74,6 +77,13 @@ final class TodayBatchBar: UIView {
     ]
     for (symbol, key, id, destructive, action) in items {
       let btn = makeActionButton(symbol: symbol, titleKey: key, id: id, destructive: destructive, action: action)
+      if action == .moveToToday {
+        var config = btn.configuration
+        config?.image = LodyIcon.calendarArrowUp.uiImage
+        btn.configuration = config
+        moveTodayButton = btn
+        btn.isHidden = true
+      }
       if action == .convertToTask { convertButton = btn }
       actionsStack.addArrangedSubview(btn)
     }
@@ -105,8 +115,9 @@ final class TodayBatchBar: UIView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
 
-  func update(selectedCount: Int) {
+  func update(selectedCount: Int, canMoveToToday: Bool = false) {
     isHidden = selectedCount == 0
+    moveTodayButton?.isHidden = !canMoveToToday
     countLabel.text = String.localizedStringWithFormat(
       String(localized: "today.batch.selectedCount", bundle: .lody),
       selectedCount

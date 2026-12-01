@@ -23,6 +23,8 @@ import type {
 import {
   configureTodayTextStyles,
   createTodayPageUndo,
+  createTodayLinkedHistory,
+  moveTodayNodesBetweenPages,
   insertTodayRich,
   openTodayOutline,
   parseTodayPasteText,
@@ -356,6 +358,9 @@ type OpenTodayPage = {
   undo: TodayPageUndo;
   controller: AbortController;
   syncState: TodaySyncState;
+  initialSync: Promise<void>;
+  resolveInitialSync: () => void;
+  hasCachedSnapshot: boolean;
   streamExists: boolean;
   registeredInMeta: boolean;
   lastUploadedVersion: VersionVector;
@@ -392,6 +397,7 @@ const delay = (ms: number, signal: AbortSignal) =>
 
 export function createTodayManager(env: TodayManagerEnv) {
   const pages = new Map<string, OpenTodayPage>();
+  const linked = createTodayLinkedHistory<OpenTodayPage>();
   const watchedUsers = new Map<string, string>(); // userId -> last dates signature
   let stopMetaWatch: (() => void) | undefined;
 
@@ -466,6 +472,7 @@ export function createTodayManager(env: TodayManagerEnv) {
 
   const emitPage = (page: OpenTodayPage, includeSnapshotBytes: boolean) => {
     if (page.controller.signal.aborted) return;
+    if (page.syncState !== 'syncing') page.resolveInitialSync();
     page.revision += 1;
     env.emitPageUpdated(buildSnapshotPayload(page, includeSnapshotBytes));
   };
@@ -753,11 +760,13 @@ export function createTodayManager(env: TodayManagerEnv) {
 
     const doc = new LoroDoc();
     configureTodayTextStyles(doc);
+    let hasCachedSnapshot = false;
     if (args.cachedSnapshotBase64) {
       try {
         const bytes = base64ToBytes(args.cachedSnapshotBase64);
         if (bytes.length > 0 && bytes.length <= MAX_TODAY_DOC_BYTES) {
           doc.import(bytes);
+          hasCachedSnapshot = true;
         }
       } catch {
         // Ignore corrupt local cache; server bootstrap will recover.
@@ -774,6 +783,10 @@ export function createTodayManager(env: TodayManagerEnv) {
     const registeredInMeta = meta
       ? isTodayDocRegistered(meta.flock, args.userId, parsedDate)
       : false;
+    let resolveInitialSync: () => void = () => {};
+    const initialSync = new Promise<void>((resolve) => {
+      resolveInitialSync = resolve;
+    });
     const page: OpenTodayPage = {
       key,
       workspaceId: args.workspaceId,
@@ -786,6 +799,9 @@ export function createTodayManager(env: TodayManagerEnv) {
       undo,
       controller: new AbortController(),
       syncState: 'syncing',
+      initialSync,
+      resolveInitialSync,
+      hasCachedSnapshot,
       streamExists: false,
       registeredInMeta,
       lastUploadedVersion: doc.version(),
@@ -839,12 +855,14 @@ export function createTodayManager(env: TodayManagerEnv) {
     const page = pages.get(key);
     if (!page) return;
     pages.delete(key);
+    if (linked.partner(page)) linked.clear();
     disposePage(page);
     stopMetaWatchIfIdle();
   }
 
   function disposePage(page: OpenTodayPage) {
     page.controller.abort();
+    page.resolveInitialSync();
     clearTimeout(page.uploadRetryTimer);
     clearTimeout(page.registerRetryTimer);
     page.unsubscribeDoc();
@@ -856,6 +874,7 @@ export function createTodayManager(env: TodayManagerEnv) {
   }
 
   function closeAll() {
+    linked.clear();
     for (const page of pages.values()) disposePage(page);
     pages.clear();
     watchedUsers.clear();
@@ -955,12 +974,16 @@ export function createTodayManager(env: TodayManagerEnv) {
     };
   }
 
-  function runCommand(args: {
+  async function runCommand(args: {
     workspaceId: string;
     userId: string;
     date: string;
     command: TodayCommand;
-  }): { changed: boolean; page: TodayPageSnapshotPayload } {
+  }): Promise<{
+    changed: boolean;
+    page: TodayPageSnapshotPayload;
+    otherPage?: TodayPageSnapshotPayload;
+  }> {
     if (args.workspaceId !== env.getWorkspace())
       throw new Error('workspace_changed');
     const page = pages.get(pageKey(args.workspaceId, args.userId, args.date));
@@ -969,6 +992,7 @@ export function createTodayManager(env: TodayManagerEnv) {
     const cmd = args.command;
     let changed = false;
     let intent: FocusIntent = null;
+    let otherPage: OpenTodayPage | undefined;
 
     switch (cmd.type) {
       case 'setSelection':
@@ -1085,6 +1109,61 @@ export function createTodayManager(env: TodayManagerEnv) {
         );
         break;
 
+      case 'moveAcross': {
+        const target = pages.get(
+          pageKey(args.workspaceId, args.userId, cmd.targetDate),
+        );
+        if (!target || target === page || cmd.ids.includes(cmd.within ?? ''))
+          break;
+        if (cmd.index === undefined && target.syncState === 'syncing') {
+          const readiness = new AbortController();
+          try {
+            await Promise.race([
+              target.initialSync,
+              delay(12_000, readiness.signal),
+            ]);
+          } finally {
+            readiness.abort();
+          }
+          if (target.syncState === 'syncing') break;
+        }
+        if (
+          page.controller.signal.aborted ||
+          target.controller.signal.aborted ||
+          args.workspaceId !== env.getWorkspace()
+        )
+          break;
+        if (
+          cmd.index === undefined &&
+          target.syncState === 'offline' &&
+          !target.hasCachedSnapshot &&
+          target.outline.getSnapshot().isEmpty
+        )
+          break;
+
+        const ids = cmd.ids as TodayNodeId[];
+        const parentId = (cmd.parentId ?? null) as TodayNodeId | null;
+        undo.setSelection({ blockSelect: ids });
+        const moved = moveTodayNodesBetweenPages(
+          page,
+          ids,
+          target,
+          {
+            parentId,
+            index: cmd.index ?? target.outline.childIds(parentId).length,
+          },
+          { within: cmd.within as TodayNodeId | undefined, expandParent: true },
+        );
+        if (moved.length > 0) {
+          linked.record(page, target);
+          target.undo.setSelection({ blockSelect: moved });
+          target.lastFocusIntent = { kind: 'blockSelect', nodeIds: moved };
+          otherPage = target;
+          changed = true;
+        }
+        break;
+      }
+
       case 'cycleTodo':
         changed = undo.structural(() =>
           outline.cycleTodo(cmd.ids as TodayNodeId[]),
@@ -1179,18 +1258,32 @@ export function createTodayManager(env: TodayManagerEnv) {
       }
 
       case 'undo':
-        changed = undo.undo();
+      case 'redo': {
+        const partner = linked.partner(page);
+        const focused = linked.step(page, cmd.type);
+        if (focused && partner) {
+          const unfocused = focused === page ? partner : page;
+          unfocused.lastFocusIntent = undefined;
+          otherPage = partner;
+          changed = true;
+        } else {
+          changed = cmd.type === 'undo' ? undo.undo() : undo.redo();
+        }
         break;
-
-      case 'redo':
-        changed = undo.redo();
-        break;
+      }
     }
 
     if (intent) {
       page.lastFocusIntent = mapFocusIntent(intent);
     }
-    return { changed, page: buildSnapshotPayload(page, changed) };
+    if (page.controller.signal.aborted) throw new Error('today_page_not_open');
+    return {
+      changed,
+      page: buildSnapshotPayload(page, changed),
+      ...(otherPage
+        ? { otherPage: buildSnapshotPayload(otherPage, true) }
+        : {}),
+    };
   }
 
   function extract(args: {

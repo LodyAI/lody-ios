@@ -440,7 +440,7 @@ struct TodayService {
   var closePage: @MainActor (_ workspaceId: String, _ userId: String, _ date: String) -> Void
   var closeAll: @MainActor () -> Void
   var getSubtree: @MainActor (_ workspaceId: String, _ userId: String, _ date: String, _ rootId: String) async throws -> TodaySubtreeModel
-  var runCommand: @MainActor (_ workspaceId: String, _ userId: String, _ date: String, _ command: RuntimeContract.TodayCommand) async throws -> (changed: Bool, page: TodayPageModel)
+  var runCommand: @MainActor (_ workspaceId: String, _ userId: String, _ date: String, _ command: RuntimeContract.TodayCommand) async throws -> (changed: Bool, page: TodayPageModel, otherPage: TodayPageModel?)
   var extract: @MainActor (_ workspaceId: String, _ userId: String, _ date: String, _ ids: [String], _ includeAncestors: Bool) async throws -> TodayExtractOutput
   var appendSession: @MainActor (_ workspaceId: String, _ userId: String, _ date: String, _ sessionId: String, _ cachedSnapshotBase64: String?) async throws -> (nodeId: String, snapshotBase64: String?)
   var readLocalSnapshot: @MainActor (_ accountUserId: String, _ workspaceId: String, _ ownerUserId: String, _ date: String) async -> String?
@@ -479,7 +479,7 @@ struct TodayService {
         throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
       }
       let result = try await runtime.todayCommand(userId: userId, date: date, command: command)
-      return (result.changed, TodayPageModel(result.page))
+      return (result.changed, TodayPageModel(result.page), result.otherPage.map(TodayPageModel.init))
     },
     extract: { workspaceId, userId, date, ids, includeAncestors in
       guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
