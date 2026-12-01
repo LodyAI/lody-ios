@@ -164,6 +164,7 @@ const state: RuntimeState = {
 };
 const { machineReplicas, catalogs, unhealthy } = state;
 const WORKSPACE_REPO_STORAGE_COOLDOWN_MS = 60_000;
+const REPO_ERROR_GRACE_MS = 3_000;
 let workspaceRepo: WorkspaceRepoSession | undefined;
 let workspaceRepoPending:
   | { key: string; gen: number; promise: Promise<WorkspaceRepoSession> }
@@ -831,6 +832,13 @@ function watch(mode: string) {
           | undefined;
         let unsubFlock: (() => void) | undefined;
         let unsubStatus: (() => void) | undefined;
+        let errorGraceTimer: ReturnType<typeof setTimeout> | undefined;
+        const clearErrorGrace = () => {
+          if (errorGraceTimer !== undefined) {
+            clearTimeout(errorGraceTimer);
+            errorGraceTimer = undefined;
+          }
+        };
         let releaseBootstrap = () => {};
         try {
           const repoSession = await ensureWorkspaceRepo(signal);
@@ -897,16 +905,14 @@ function watch(mode: string) {
           unsubStatus = subscription.onStatusChange((status) => {
             if (signal.aborted) return;
             if (status === 'joined') {
+              clearErrorGrace();
               if (syncedOnce && wasDown) {
                 wasDown = false;
                 applyCurrent();
                 if (mode === 'meta') resumeAcceptedInputs();
               }
-            } else if (
-              status === 'reconnecting' ||
-              status === 'disconnected' ||
-              status === 'error'
-            ) {
+            } else if (status === 'reconnecting' || status === 'disconnected') {
+              clearErrorGrace();
               wasDown = true;
               if (workspaceStream && state.workspaceReplica) {
                 state.workspaceReplica.synced = false;
@@ -914,17 +920,35 @@ function watch(mode: string) {
               markUnhealthy();
               endCatchUp();
               channel.emit('creationOptionsChanged', {});
-              if (status === 'error') {
-                reportError('network_or_auth');
-                grant = undefined;
-              }
-              if (
-                syncedOnce &&
-                (status === 'error' || status === 'disconnected')
-              ) {
-                const err = new Error(`repo_room_${status}`);
+              if (syncedOnce && status === 'disconnected') {
+                const err = new Error('repo_room_disconnected');
                 terminalLossError ??= err;
                 rejectTerminalLoss?.(err);
+              }
+            } else if (status === 'error') {
+              // StreamsCrdt emits non-terminal 'error' during transient cursor
+              // persistence degradation while reads keep running and self-heal
+              // back to 'joined'. Allow a short grace window before tearing down
+              // the live room or reporting workspace offline.
+              if (errorGraceTimer === undefined) {
+                errorGraceTimer = setTimeout(() => {
+                  errorGraceTimer = undefined;
+                  if (signal.aborted) return;
+                  wasDown = true;
+                  if (workspaceStream && state.workspaceReplica) {
+                    state.workspaceReplica.synced = false;
+                  }
+                  markUnhealthy();
+                  endCatchUp();
+                  channel.emit('creationOptionsChanged', {});
+                  reportError('network_or_auth');
+                  grant = undefined;
+                  if (syncedOnce) {
+                    const err = new Error('repo_room_error');
+                    terminalLossError ??= err;
+                    rejectTerminalLoss?.(err);
+                  }
+                }, REPO_ERROR_GRACE_MS);
               }
             }
           });
@@ -1037,6 +1061,7 @@ function watch(mode: string) {
             return;
           }
         } finally {
+          clearErrorGrace();
           unsubFlock?.();
           unsubStatus?.();
           subscription?.unsubscribe();

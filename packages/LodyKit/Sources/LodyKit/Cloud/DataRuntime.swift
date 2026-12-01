@@ -7,6 +7,7 @@ import UIKit
 @MainActor
 final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
   static weak var current: DataRuntime?
+  weak var hostWindow: UIWindow?
   var webView: WKWebView?
   var sessionId: String?
   private var sessionHistoryStart: Int?
@@ -87,6 +88,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       if health.startupExpired(at: now) { publish("failed", reason: "restart_limit"); return }
       build(reason: "foreground")
     } else {
+      if let view = webView { attachToHostWindow(view) }
       dispatch(RuntimeContract.Calls.SetActive.self, .init(active: true))
       if handshakeDeferred, let view = webView {
         handshakeDeferred = false
@@ -188,6 +190,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     // A signature drift silently drops the optional policy witness, and with it the navigation guard.
     assert(responds(to: #selector(webView(_:decidePolicyFor:decisionHandler:) as (WKWebView, WKNavigationAction, @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) -> Void)))
     webView = view
+    attachToHostWindow(view)
     publish("starting", reason: reason)
     timer = Timer(timeInterval: 2, repeats: true) { [weak self] timer in
       guard self != nil else { timer.invalidate(); return }
@@ -218,6 +221,27 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     old?.configuration.userContentController.removeScriptMessageHandler(forName: "dataRuntime")
     old?.navigationDelegate = nil
     old?.stopLoading()
+    old?.removeFromSuperview()
+  }
+  /// Keeps the runtime WebView attached to the foreground window hierarchy so iOS WebKit
+  /// does not aggressively suspend WebContent / NetworkStorageManager (which aborts active
+  /// IndexedDB transactions and stalls pooled Streams WebSockets).
+  private func attachToHostWindow(_ view: WKWebView) {
+    guard view.superview == nil else { return }
+    let window = hostWindow ?? activeForegroundWindow()
+    guard let window else { return }
+    view.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+    view.alpha = 0.01
+    view.isUserInteractionEnabled = false
+    view.isAccessibilityElement = false
+    view.accessibilityElementsHidden = true
+    window.insertSubview(view, at: 0)
+  }
+  private func activeForegroundWindow() -> UIWindow? {
+    let windows = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .flatMap(\.windows)
+    return windows.first(where: \.isKeyWindow) ?? windows.first
   }
   func recover(_ reason: String) {
     guard workspace != nil else { return }

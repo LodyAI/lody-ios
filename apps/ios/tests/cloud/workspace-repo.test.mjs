@@ -1141,7 +1141,7 @@ test(
       async () => {},
     );
     const waitLive = async () => {
-      const deadline = Date.now() + 4_000;
+      const deadline = Date.now() + 6_000;
       while (
         Date.now() < deadline &&
         !events.some((e) => e.type === 'session' && e.synced === true)
@@ -1173,10 +1173,34 @@ test(
     );
     assert.equal(joinCount, 2);
 
-    // 2. Terminal 'error' after initial sync triggers automatic teardown + rejoin.
+    // 2a. Transient 'error' that self-heals to 'joined' within the grace window
+    // (e.g. StreamsCrdt enterPersistenceDegraded) must NOT tear down the live room.
+    events.length = 0;
+    const prevUnsubsBeforeTransient = unsubCount;
+    statusCb?.('error');
+    await new Promise((r) => setTimeout(r, 50));
+    statusCb?.('joined');
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(
+      joinCount,
+      2,
+      'Transient error recovering to joined must not tear down and rejoin the live room',
+    );
+    assert.equal(
+      unsubCount,
+      prevUnsubsBeforeTransient,
+      'Transient error recovering to joined must keep the existing subscription',
+    );
+
+    // 2b. Sustained terminal 'error' after initial sync triggers automatic teardown + rejoin
+    // once the transient error grace window expires.
     events.length = 0;
     const prevUnsubs = unsubCount;
     statusCb?.('error');
+    const rejoinDeadline = Date.now() + 6_000;
+    while (Date.now() < rejoinDeadline && joinCount < 3) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
     await waitLive();
     assert.ok(
       joinCount >= 3,

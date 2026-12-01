@@ -2067,6 +2067,13 @@ export async function openSession(
     | undefined;
   let unsubRepoDoc: (() => void) | undefined;
   let unsubRepoStatus: (() => void) | undefined;
+  let repoErrorGraceTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearRepoErrorGrace = () => {
+    if (repoErrorGraceTimer !== undefined) {
+      clearTimeout(repoErrorGraceTimer);
+      repoErrorGraceTimer = undefined;
+    }
+  };
   let repoSession: WorkspaceRepoSession | undefined;
   const releaseSessionDoc = holdDoc(state);
   void (async () => {
@@ -2145,6 +2152,7 @@ export async function openSession(
           controller.signal,
           () =>
             readAttempt(state, stage, async () => {
+              clearRepoErrorGrace();
               unsubRepoDoc?.();
               unsubRepoDoc = undefined;
               unsubRepoStatus?.();
@@ -2188,6 +2196,7 @@ export async function openSession(
                 if (controller.signal.aborted || sessions.get(id) !== state)
                   return;
                 if (status === 'joined') {
+                  clearRepoErrorGrace();
                   if (initialSynced) {
                     state.streamReady = true;
                     updateReadiness();
@@ -2195,24 +2204,40 @@ export async function openSession(
                   }
                 } else if (
                   status === 'reconnecting' ||
-                  status === 'disconnected' ||
-                  status === 'error'
+                  status === 'disconnected'
                 ) {
+                  clearRepoErrorGrace();
                   state.streamReady = false;
                   state.ready = false;
                   event('syncing', status);
-                  if (
-                    initialSynced &&
-                    (status === 'error' || status === 'disconnected')
-                  ) {
-                    if (status === 'error') {
-                      (
-                        state.getGrant as { invalidate?: () => void }
-                      ).invalidate?.();
-                    }
-                    const err = new Error(`repo_room_${status}`);
+                  if (initialSynced && status === 'disconnected') {
+                    const err = new Error('repo_room_disconnected');
                     repoRoomLostError ??= err;
                     rejectLost?.(err);
+                  }
+                } else if (status === 'error') {
+                  // Allow non-terminal persistence degradation to self-heal
+                  // back to 'joined' before tearing down the live session room.
+                  if (repoErrorGraceTimer === undefined) {
+                    repoErrorGraceTimer = setTimeout(() => {
+                      repoErrorGraceTimer = undefined;
+                      if (
+                        controller.signal.aborted ||
+                        sessions.get(id) !== state
+                      )
+                        return;
+                      state.streamReady = false;
+                      state.ready = false;
+                      event('syncing', 'error');
+                      if (initialSynced) {
+                        (
+                          state.getGrant as { invalidate?: () => void }
+                        ).invalidate?.();
+                        const err = new Error('repo_room_error');
+                        repoRoomLostError ??= err;
+                        rejectLost?.(err);
+                      }
+                    }, 2_500);
                   }
                 }
               });
@@ -2675,6 +2700,7 @@ export async function openSession(
       state.ready = false;
       event('offline', failed.message);
     } finally {
+      clearRepoErrorGrace();
       unsubRepoDoc?.();
       unsubRepoStatus?.();
       repoSubscription?.unsubscribe();
