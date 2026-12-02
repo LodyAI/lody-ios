@@ -83,6 +83,10 @@ class UI:
         """Forget the XCTest session after terminate/relaunch so the next describe retries."""
         self._axe_ready = False
 
+    @staticmethod
+    def find(items, identifier):
+        return next((item for item in items if item.get('AXUniqueId') == identifier), None)
+
     def axe(self, *args, timeout=20, recover=True):
         if args and args[0] == 'type':
             args = ('batch', '--type-submission', 'composite', '--step', shlex.join(args))
@@ -97,6 +101,9 @@ class UI:
             args = (*args, '--step', 'sleep .2')
         if args and args[0] == 'tap' and '--post-delay' not in args:
             args = (*args, '--post-delay', '.2')
+        operation = args[0]
+        if operation == 'tap':
+            operation += ' (point)' if '-x' in args else ' (selector)'
         deadline = time.monotonic() + (90 if recover else timeout)
         last = None
         while True:
@@ -119,7 +126,7 @@ class UI:
             finally:
                 elapsed = time.monotonic() - started
                 if elapsed >= 5:
-                    print(f'AXe {args[0]}: {elapsed:.1f}s', flush=True)
+                    print(f'AXe {operation}: {elapsed:.1f}s', flush=True)
 
     def tap_switch(self, node):
         # Target the thumb inside sheet-scaled switches, and always release it.
@@ -133,10 +140,10 @@ class UI:
         finally:
             self.axe('touch', *point, '--up')
 
-    def tap_frame(self, frame, post_delay='.2'):
+    def tap_frame(self, frame, post_delay='.2', *, style='physical'):
         x = frame['x'] + frame['width'] / 2
         y = frame['y'] + frame['height'] / 2
-        self.axe('tap', '-x', str(x), '-y', str(y), '--post-delay', post_delay)
+        self.axe('tap', '-x', str(x), '-y', str(y), '--tap-style', style, '--post-delay', post_delay)
 
     def restore_software_keyboard(self):
         """Undo AXe composite typing's simulated hardware-keyboard attachment.
@@ -328,8 +335,15 @@ class UI:
         raise AssertionError(message)
 
     def element(self, identifier, timeout=30):
-        return self.wait(lambda items: next((i for i in items if i.get('AXUniqueId') == identifier), None),
+        return self.wait(lambda items: self.find(items, identifier),
                          f'Missing {identifier}', timeout)
+
+    def elements(self, *identifiers):
+        """Wait for related controls in one accessibility snapshot."""
+        def match(items):
+            nodes = tuple(self.find(items, identifier) for identifier in identifiers)
+            return nodes if all(nodes) else None
+        return self.wait(match, f'Missing elements: {", ".join(identifiers)}')
 
     def screenshot(self, name):
         """Framebuffer capture that does not depend on AXe remaining responsive."""

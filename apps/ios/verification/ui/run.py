@@ -675,9 +675,9 @@ try:
                     # Held/cancelled/committed zoom gestures plus hide, stop and reopen flows.
                     check_timeout = 420
                 elif case == 'send':
-                    # Product path can finish, then AXe restore during pending
-                    # toggles eats the rest of a 300s budget.
-                    check_timeout = 480
+                    # Hosted AXe latency replay reached pending delivery recovery
+                    # at 480s. Budget for the final causal reply and draft checks.
+                    check_timeout = 600
                 elif case == 'navigation':
                     # Cold relaunches, catalog links, interactive pop and conversation tabs on CI.
                     check_timeout = 600
@@ -688,8 +688,9 @@ try:
                     # Long search and mention-kind loops reach ~290s alone.
                     check_timeout = 420
                 elif case == 'session-native':
-                    # Shared-feed actions and AX captures can reach the old 600s budget before owner and reconnect checks.
-                    check_timeout = 720
+                    # Replaying the hosted delays through the PR draft round trip
+                    # and then through the remaining checks took about 19 minutes.
+                    check_timeout = 1260
                 elif case == 'create-parity':
                     # Inline run configuration and project-picker captures take about 150s locally.
                     check_timeout = 300

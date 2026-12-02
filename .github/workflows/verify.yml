@@ -139,7 +139,9 @@ jobs:
     name: Offline iOS UI (${{ matrix.suite }})
     needs: build
     runs-on: xcode-27
-    timeout-minutes: 30
+    # Core-send spent eight minutes before its first hosted case. Allow for
+    # that setup, 36 minutes of case caps, relaunches and evidence collection.
+    timeout-minutes: ${{ matrix.suite == 'core-send' && 48 || 30 }}
     strategy:
       fail-fast: false
       matrix:
