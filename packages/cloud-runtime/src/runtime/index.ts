@@ -25,6 +25,8 @@ import {
   isWorkspaceRepoAvailable,
   isWorkspaceRepoStorageError,
   openWorkspaceRepo,
+  workspaceRepoErrorCode,
+  WorkspaceRepoStorageError,
   type WorkspaceRepoSession,
 } from './workspace-repo.ts';
 import {
@@ -158,6 +160,7 @@ const state: RuntimeState = {
   workspace: '',
   userId: '',
   workspaceReadOnly: false,
+  nativeRepoStorage: false,
   metaReplica: undefined,
   presence: unknownPresence,
   knownProjects: [],
@@ -191,7 +194,10 @@ function currentWorkspaceRepo(): WorkspaceRepoSession | undefined {
 }
 
 function canUseWorkspaceRepo(): boolean {
-  return Date.now() >= workspaceRepoCooldownUntil && isWorkspaceRepoAvailable();
+  return (
+    Date.now() >= workspaceRepoCooldownUntil &&
+    isWorkspaceRepoAvailable(state.nativeRepoStorage)
+  );
 }
 
 function enterWorkspaceRepoCooldown() {
@@ -308,11 +314,30 @@ async function ensureWorkspaceRepo(
     );
     const promise = (async () => {
       if (stale) await stale.destroy();
-      const created = await openWorkspaceRepo({
-        accountId,
-        workspaceId,
-        getGrant: scopedGrant,
-      });
+      const useNativeStorage = state.nativeRepoStorage;
+      let created: WorkspaceRepoSession;
+      try {
+        created = await openWorkspaceRepo({
+          accountId,
+          workspaceId,
+          getGrant: scopedGrant,
+          ...(useNativeStorage
+            ? {
+                nativeStorage: (params) =>
+                  channel.request('repoStorage', params),
+              }
+            : {}),
+        });
+      } catch (error) {
+        if (isWorkspaceRepoStorageError(error)) {
+          channel.emit('diagnostic', {
+            stage: 'repo_open_failed',
+            stream: 'repo',
+            code: workspaceRepoErrorCode(error),
+          });
+        }
+        throw error;
+      }
       if (
         workspaceRepoGen !== gen ||
         state.workspace !== workspaceId ||
@@ -322,6 +347,11 @@ async function ensureWorkspaceRepo(
         throw new Error('workspace_changed');
       }
       workspaceRepo = created;
+      channel.emit('diagnostic', {
+        stage: 'repo_storage_backend',
+        stream: 'repo',
+        code: created.storageBackend,
+      });
       return created;
     })();
     workspaceRepoPending = { key, gen, promise };
@@ -1106,6 +1136,19 @@ function watch(mode: string) {
           }
         };
         let releaseBootstrap = () => {};
+        const cleanupRoom = () => {
+          clearErrorGrace();
+          clearApplyTimer();
+          unsubFlock?.();
+          unsubFlock = undefined;
+          unsubStatus?.();
+          unsubStatus = undefined;
+          subscription?.unsubscribe();
+          subscription = undefined;
+          releaseBootstrap();
+          releaseBootstrap = () => {};
+          endCatchUp();
+        };
         try {
           const repoSession = await ensureWorkspaceRepo(signal);
           if (signal.aborted) return;
@@ -1117,6 +1160,7 @@ function watch(mode: string) {
                 state.presence.onlineMachineIds.includes(mode),
             );
           const stream = streamNameFor();
+          const roomKey = mode === 'meta' ? 'meta' : `flock:${stream}`;
           const client = new StreamsClient({
             url: `${repoSession.gatewayBaseUrl}/ds/lody/${encodeURIComponent(stream)}`,
             auth: async () => (await getGrant()).token,
@@ -1185,8 +1229,14 @@ function watch(mode: string) {
             if (signal.aborted) return;
             if (status === 'joined') {
               clearErrorGrace();
+              repoSession.clearRoomFailure?.(roomKey);
               if (syncedOnce && wasDown) {
                 wasDown = false;
+                failures = 0;
+                channel.emit('diagnostic', {
+                  stage: 'repo_room_recovered',
+                  stream: mode,
+                });
                 applyCurrent();
                 if (mode === 'meta') resumeAcceptedInputs();
               }
@@ -1200,6 +1250,12 @@ function watch(mode: string) {
               endCatchUp();
               channel.emit('creationOptionsChanged', {});
               if (syncedOnce && status === 'disconnected') {
+                const failure = repoSession.getRoomFailure?.(roomKey);
+                channel.emit('diagnostic', {
+                  stage: 'repo_room_disconnected',
+                  stream: mode,
+                  ...(failure ? { code: failure.code } : {}),
+                });
                 const err = new Error('repo_room_disconnected');
                 terminalLossError ??= err;
                 rejectTerminalLoss?.(err);
@@ -1208,11 +1264,33 @@ function watch(mode: string) {
               // StreamsCrdt emits non-terminal 'error' during transient cursor
               // persistence degradation while reads keep running and self-heal
               // back to 'joined'. Allow a short grace window before tearing down
-              // the live room or reporting workspace offline.
+              // the live room, and distinguish local persistence failures from
+              // network/auth failures so local storage issues degrade cleanly
+              // without flashing "offline / reconnecting".
+              const initialFailure = repoSession.getRoomFailure?.(roomKey);
+              channel.emit('diagnostic', {
+                stage:
+                  initialFailure?.kind === 'storage'
+                    ? 'repo_room_persistence_error'
+                    : 'repo_room_error',
+                stream: mode,
+                ...(initialFailure ? { code: initialFailure.code } : {}),
+              });
               if (errorGraceTimer === undefined) {
                 errorGraceTimer = setTimeout(() => {
                   errorGraceTimer = undefined;
                   if (signal.aborted) return;
+                  const failure = repoSession.getRoomFailure?.(roomKey);
+                  if (failure?.kind === 'storage') {
+                    const storageErr = new WorkspaceRepoStorageError(
+                      'repo_room_persistence_error',
+                      failure.error,
+                      failure.code,
+                    );
+                    terminalLossError ??= storageErr;
+                    rejectTerminalLoss?.(storageErr);
+                    return;
+                  }
                   wasDown = true;
                   if (workspaceStream && state.workspaceReplica) {
                     state.workspaceReplica.synced = false;
@@ -1223,7 +1301,10 @@ function watch(mode: string) {
                   reportError('network_or_auth');
                   grant = undefined;
                   if (syncedOnce) {
-                    const err = new Error('repo_room_error');
+                    const err =
+                      failure?.error instanceof Error
+                        ? failure.error
+                        : new Error('repo_room_error');
                     terminalLossError ??= err;
                     rejectTerminalLoss?.(err);
                   }
@@ -1236,14 +1317,29 @@ function watch(mode: string) {
             signal,
           });
           releaseBootstrap();
+          releaseBootstrap = () => {};
           if (signal.aborted || waited.status === 'aborted') return;
           if (waited.status !== 'complete') {
+            const failure = repoSession.getRoomFailure?.(roomKey);
+            if (failure?.kind === 'storage') {
+              throw new WorkspaceRepoStorageError(
+                `repo_sync_${waited.status}`,
+                failure.error,
+                failure.code,
+              );
+            }
             throw waited.error ?? new Error(`repo_sync_${waited.status}`);
           }
           channel.emit('diagnostic', { stage: 'repo_synced', stream: mode });
           syncedOnce = true;
           applyCurrent();
-          failures = 0;
+          if (
+            subscription.status === 'joined' &&
+            errorGraceTimer === undefined &&
+            !terminalLossError
+          ) {
+            failures = 0;
+          }
           if (terminalLossError) throw terminalLossError;
           unsubFlock = flock.subscribe((batch) => {
             if (signal.aborted) return;
@@ -1258,7 +1354,7 @@ function watch(mode: string) {
           await Promise.race([aborted, terminalLoss]);
           return;
         } catch (error) {
-          releaseBootstrap();
+          cleanupRoom();
           if (signal.aborted) return;
           if (isWorkspaceRepoStorageError(error)) {
             enterWorkspaceRepoCooldown();
@@ -1266,6 +1362,7 @@ function watch(mode: string) {
             channel.emit('diagnostic', {
               stage: 'repo_storage_fallback',
               stream: mode,
+              code: workspaceRepoErrorCode(error),
             });
             break;
           }
@@ -1342,13 +1439,7 @@ function watch(mode: string) {
             return;
           }
         } finally {
-          clearErrorGrace();
-          clearApplyTimer();
-          unsubFlock?.();
-          unsubStatus?.();
-          subscription?.unsubscribe();
-          releaseBootstrap();
-          endCatchUp();
+          cleanupRoom();
         }
       }
       if (!degradedToHttp) return;

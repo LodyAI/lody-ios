@@ -57,6 +57,10 @@ import {
   type WorkspaceFlockReplica,
 } from './agent-roles';
 import type { WorkspaceRepoSession } from './workspace-repo.ts';
+import {
+  isWorkspaceRepoStorageError,
+  WorkspaceRepoStorageError,
+} from './workspace-repo-errors.ts';
 import { record, roleRunConfigApplied } from '../protocol/agent-roles';
 import type {
   CheckTurnQuotaResult,
@@ -2222,11 +2226,13 @@ export async function openSession(
                 rejectLost = reject;
               });
               repoRoomLost.catch(() => {});
+              const docRoomKey = `doc:session-${id}`;
               unsubRepoStatus = repoSubscription.onStatusChange((status) => {
                 if (controller.signal.aborted || sessions.get(id) !== state)
                   return;
                 if (status === 'joined') {
                   clearRepoErrorGrace();
+                  repoSession?.clearRoomFailure?.(docRoomKey);
                   if (initialSynced) {
                     state.streamReady = true;
                     updateReadiness();
@@ -2256,6 +2262,17 @@ export async function openSession(
                         sessions.get(id) !== state
                       )
                         return;
+                      const failure = repoSession?.getRoomFailure?.(docRoomKey);
+                      if (failure?.kind === 'storage') {
+                        const storageErr = new WorkspaceRepoStorageError(
+                          'repo_room_persistence_error',
+                          failure.error,
+                          failure.code,
+                        );
+                        repoRoomLostError ??= storageErr;
+                        rejectLost?.(storageErr);
+                        return;
+                      }
                       state.streamReady = false;
                       state.ready = false;
                       event('syncing', 'error');
@@ -2263,7 +2280,10 @@ export async function openSession(
                         (
                           state.getGrant as { invalidate?: () => void }
                         ).invalidate?.();
-                        const err = new Error('repo_room_error');
+                        const err =
+                          failure?.error instanceof Error
+                            ? failure.error
+                            : new Error('repo_room_error');
                         repoRoomLostError ??= err;
                         rejectLost?.(err);
                       }
@@ -2283,6 +2303,14 @@ export async function openSession(
                 throw new Error('cancelled');
               }
               if (waited.status !== 'complete') {
+                const failure = repoSession?.getRoomFailure?.(docRoomKey);
+                if (failure?.kind === 'storage') {
+                  throw new WorkspaceRepoStorageError(
+                    `repo_sync_${waited.status}`,
+                    failure.error,
+                    failure.code,
+                  );
+                }
                 const rawErr = waited.error as
                   | {
                       streamsCode?: string;
@@ -2636,8 +2664,10 @@ export async function openSession(
               once: true,
             });
         });
+        let degradedToStreams = false;
         while (!controller.signal.aborted && sessions.get(id) === state) {
-          if (!repoRoomLostError) {
+          let lostError = repoRoomLostError;
+          if (!lostError) {
             state.streamReady = true;
             updateReadiness();
             event(state.ready ? 'live' : 'syncing');
@@ -2646,16 +2676,73 @@ export async function openSession(
                 ? Promise.race([aborted, repoRoomLost])
                 : aborted);
               return;
-            } catch {
+            } catch (error) {
               if (controller.signal.aborted || sessions.get(id) !== state)
                 return;
+              lostError =
+                error instanceof Error ? error : new Error('repo_room_error');
             }
+          }
+          if (isWorkspaceRepoStorageError(lostError)) {
+            clearRepoErrorGrace();
+            unsubRepoDoc?.();
+            unsubRepoDoc = undefined;
+            unsubRepoStatus?.();
+            unsubRepoStatus = undefined;
+            repoSubscription?.unsubscribe();
+            repoSubscription = undefined;
+            const snapshot = state.doc.export({ mode: 'snapshot' });
+            const standaloneDoc = LoroDoc.fromSnapshot(snapshot);
+            const oldRepo = repoSession;
+            state.doc = standaloneDoc;
+            state.repo = undefined;
+            repoSession = undefined;
+            void oldRepo.unloadSessionDoc(id);
+            const bootstrapData = await retrySessionRead(
+              controller.signal,
+              () =>
+                readAttempt(state, 'bootstrap', async () => {
+                  state.client = await clientFor(`${workspace}:s:${id}`, () =>
+                    sessionGrant(state),
+                  );
+                  controller.signal.throwIfAborted();
+                  const initial = await state.client.bootstrap({
+                    signal: controller.signal,
+                  });
+                  if (!initial.ok) throw streamErrorFrom(initial.result);
+                  return initial.result;
+                }),
+              retryStream,
+            );
+            if (sessions.get(id) !== state || controller.signal.aborted) return;
+            slice.reset();
+            if (
+              bootstrapData.snapshotOffset !== '-1' &&
+              bootstrapData.snapshot
+            ) {
+              const pending = consumeSyncOrYield(
+                bootstrapData.snapshot.body,
+                true,
+              );
+              if (pending) await pending;
+            }
+            for (const part of bootstrapData.updates) {
+              if (sessions.get(id) !== state || controller.signal.aborted)
+                return;
+              const pending = consumeSyncOrYield(part.body);
+              if (pending) await pending;
+            }
+            offset = bootstrapData.nextOffset;
+            cursor = bootstrapData.cursor;
+            upToDate = bootstrapData.upToDate;
+            degradedToStreams = true;
+            break;
           }
           // Live room transitioned to terminal error/disconnected; tear down and
           // re-join through retrySessionRead so recovery does not stall forever.
           await attachRepoRoom('poll');
         }
-        return;
+        if (!degradedToStreams) return;
       }
       let pages = 0;
       let changed = true;

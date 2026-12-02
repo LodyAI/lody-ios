@@ -19,6 +19,60 @@ extension DataRuntime {
       fetchGrant()
     case .githubMentions(let params): githubMentions(id, params)
     case .shareRequest(let params): shareRequest(id, params)
+    case .repoStorage(let params): repoStorage(id, params)
+    }
+  }
+  private func repoStorage(_ id: String, _ params: RuntimeContract.RepoStorageParams) {
+    typealias Call = RuntimeContract.HostCalls.RepoStorage
+    guard let channel else { return }
+    let scope = Self.repoStorageScope(params)
+    guard let workspace, scope.workspaceId == workspace, scope.accountId == userId else {
+      channel.fail(id: id, method: Call.method, code: "workspace_changed")
+      return
+    }
+    RepoSqliteStore.queue.async { [weak self] in
+      let outcome: Result<RuntimeContract.RepoStorageResult, RepoSqliteError>
+      do {
+        outcome = .success(try RepoSqliteStore.shared.execute(params))
+      } catch let error as RepoSqliteError {
+        DiagnosticsStore.shared.record("runtime", "repo_storage_error", fields: [
+          "syncCode": error.code, "code": String(error.sqliteCode),
+        ])
+        outcome = .failure(error)
+      } catch {
+        DiagnosticsStore.shared.record("runtime", "repo_storage_error", fields: ["syncCode": "sqlite_error"])
+        outcome = .failure(RepoSqliteError(code: "sqlite_error", sqliteCode: 1, retryable: false))
+      }
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.channel === channel else { return }
+        switch outcome {
+        case .success(let result):
+          channel.reply(Call.self, id: id, result)
+        case .failure(let error):
+          channel.fail(id: id, method: Call.method, code: error.code, retryable: error.retryable)
+        }
+      }
+    }
+  }
+  private static func repoStorageScope(_ params: RuntimeContract.RepoStorageParams) -> (accountId: String, workspaceId: String) {
+    switch params {
+    case .loadDoc(let p): return (p.accountId, p.workspaceId)
+    case .saveDocSnapshot(let p): return (p.accountId, p.workspaceId)
+    case .deleteDoc(let p): return (p.accountId, p.workspaceId)
+    case .captureReplica(let p): return (p.accountId, p.workspaceId)
+    case .compactFlock(let p): return (p.accountId, p.workspaceId)
+    case .deleteFlockDoc(let p): return (p.accountId, p.workspaceId)
+    case .writeCheckpoint(let p): return (p.accountId, p.workspaceId)
+    case .saveMany(let p): return (p.accountId, p.workspaceId)
+    case .docCursorIndexLoad(let p): return (p.accountId, p.workspaceId)
+    case .docCursorIndexAdd(let p): return (p.accountId, p.workspaceId)
+    case .docCursorIndexDelete(let p): return (p.accountId, p.workspaceId)
+    case .loadCursor(let p): return (p.accountId, p.workspaceId)
+    case .saveCursor(let p): return (p.accountId, p.workspaceId)
+    case .deleteCursor(let p): return (p.accountId, p.workspaceId)
+    case .loadRecovery(let p): return (p.accountId, p.workspaceId)
+    case .saveRecovery(let p): return (p.accountId, p.workspaceId)
+    case .deleteRecovery(let p): return (p.accountId, p.workspaceId)
     }
   }
   private func githubMentions(_ id: String, _ params: RuntimeContract.GitHubMentionsParams) {

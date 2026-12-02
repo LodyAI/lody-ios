@@ -41,6 +41,7 @@ LODY_KIT_SUITES = {
     'session-composer': 'SessionComposerModelTests',
     'session-more-menu': 'SessionMoreMenuTests',
     'permission-question': 'PermissionQuestionViewTests',
+    'repo-store': 'RepoSqliteStoreTests',
     'today': 'TodayTests',
 }
 checks = {

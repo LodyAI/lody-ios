@@ -19,6 +19,8 @@ export type RuntimeState = {
   userId: string;
   /** From `start`: the member cannot write the workspace (viewer). */
   workspaceReadOnly: boolean;
+  /** From `start`: the host provides native SQLite-backed LoroRepo storage. */
+  nativeRepoStorage: boolean;
   metaReplica: MetaReplica | undefined;
   presence: MachinePresence;
   getLiveSessionPresence?: (

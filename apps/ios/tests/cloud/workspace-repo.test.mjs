@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import http from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
@@ -29,6 +31,7 @@ async function loadWorkspaceRepoModules() {
     stdin: {
       contents: `
         export * from './packages/cloud-runtime/src/runtime/workspace-repo.ts';
+        export * from './packages/cloud-runtime/src/runtime/native-sqlite-repo-store.ts';
         export { stageFlockAppend } from './packages/cloud-runtime/src/runtime/flock-stage.ts';
         export { openSettings, forgetSettings, setSettingsWorkspaceRepo } from './packages/cloud-runtime/src/runtime/settings.ts';
         export { sessionMcpSelection } from './packages/cloud-runtime/src/runtime/mcp.ts';
@@ -1250,3 +1253,704 @@ test(
     resolveHungUnload?.();
   },
 );
+
+/** In-memory SQLite host mirroring Swift RepoSqliteStore schema, triggers, and RPC contract. */
+function createSqliteRepoHost() {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`
+    CREATE TABLE docs (
+      scope TEXT NOT NULL,
+      doc_id TEXT NOT NULL,
+      snapshot BLOB NOT NULL,
+      updated_at INTEGER NOT NULL,
+      snapshot_digest TEXT NOT NULL,
+      PRIMARY KEY (scope, doc_id)
+    );
+    CREATE TABLE doc_updates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope TEXT NOT NULL,
+      doc_id TEXT NOT NULL,
+      update_data BLOB NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE flock_docs (
+      scope TEXT NOT NULL,
+      flock_doc_id TEXT NOT NULL,
+      snapshot BLOB NOT NULL,
+      updated_at INTEGER NOT NULL,
+      snapshot_digest TEXT NOT NULL,
+      PRIMARY KEY (scope, flock_doc_id)
+    );
+    CREATE TABLE flock_doc_updates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope TEXT NOT NULL,
+      flock_doc_id TEXT NOT NULL,
+      update_data BLOB NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE meta_snapshot (
+      scope TEXT PRIMARY KEY,
+      snapshot BLOB NOT NULL,
+      updated_at INTEGER NOT NULL,
+      snapshot_digest TEXT NOT NULL
+    );
+    CREATE TABLE meta_updates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope TEXT NOT NULL,
+      update_data BLOB NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE doc_cursor_urls (
+      scope TEXT NOT NULL,
+      doc_id TEXT NOT NULL,
+      stream_url TEXT NOT NULL,
+      PRIMARY KEY (scope, doc_id, stream_url)
+    );
+    CREATE TABLE remote_cursors (
+      scope TEXT NOT NULL,
+      stream_url TEXT NOT NULL,
+      cursor_json TEXT NOT NULL,
+      updated_at_ms INTEGER NOT NULL,
+      PRIMARY KEY (scope, stream_url)
+    );
+    CREATE TABLE replica_checkpoints (
+      scope TEXT NOT NULL,
+      resource_key TEXT NOT NULL,
+      generation TEXT NOT NULL,
+      cursors_json TEXT NOT NULL,
+      updated_at_ms INTEGER NOT NULL,
+      PRIMARY KEY (scope, resource_key)
+    );
+    CREATE TABLE incomplete_recovery (
+      scope TEXT NOT NULL,
+      stream_url TEXT NOT NULL,
+      record_json TEXT NOT NULL,
+      updated_at_ms INTEGER NOT NULL,
+      PRIMARY KEY (scope, stream_url)
+    );
+    CREATE TRIGGER flock_docs_invalidate_checkpoint
+    AFTER DELETE ON flock_docs
+    BEGIN
+      DELETE FROM replica_checkpoints
+      WHERE scope = OLD.scope AND resource_key = 'flock:' || OLD.flock_doc_id;
+    END;
+    CREATE TRIGGER meta_snapshot_invalidate_checkpoint
+    AFTER DELETE ON meta_snapshot
+    BEGIN
+      DELETE FROM replica_checkpoints
+      WHERE scope = OLD.scope AND resource_key = 'meta';
+    END;
+  `);
+  const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+  const scopeOf = (p) => `${p.accountId}\x1f${p.workspaceId}`;
+  const keyOf = (id) => (id ? `flock:${id}` : 'meta');
+  const b64 = (buf) => Buffer.from(buf).toString('base64');
+  const fromB64 = (str) => Buffer.from(str, 'base64');
+  let failWritesWith = null;
+
+  const callHost = async (params) => {
+    const scope = scopeOf(params);
+    const now = Date.now();
+    switch (params.operation) {
+      case 'loadDoc': {
+        const row = db
+          .prepare(
+            'SELECT snapshot, snapshot_digest FROM docs WHERE scope = ? AND doc_id = ?',
+          )
+          .get(scope, params.docId);
+        const updates = db
+          .prepare(
+            'SELECT id, update_data FROM doc_updates WHERE scope = ? AND doc_id = ? ORDER BY id',
+          )
+          .all(scope, params.docId)
+          .map((r) => ({ id: Number(r.id), data: b64(r.update_data) }));
+        return {
+          ...(row
+            ? {
+                snapshot: b64(row.snapshot),
+                snapshotDigest: row.snapshot_digest,
+              }
+            : {}),
+          updates,
+        };
+      }
+      case 'saveDocSnapshot': {
+        if (failWritesWith) throw failWritesWith;
+        const buf = fromB64(params.snapshot);
+        const digest = sha(buf);
+        db.prepare(
+          `INSERT INTO docs (scope, doc_id, snapshot, updated_at, snapshot_digest)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(scope, doc_id) DO UPDATE SET
+             snapshot = excluded.snapshot, updated_at = excluded.updated_at, snapshot_digest = excluded.snapshot_digest`,
+        ).run(scope, params.docId, buf, now, digest);
+        if (params.deleteUpdatesUpTo > 0) {
+          db.prepare(
+            'DELETE FROM doc_updates WHERE scope = ? AND doc_id = ? AND id <= ?',
+          ).run(scope, params.docId, params.deleteUpdatesUpTo);
+        }
+        return { snapshotDigest: digest };
+      }
+      case 'deleteDoc': {
+        if (failWritesWith) throw failWritesWith;
+        db.prepare('DELETE FROM docs WHERE scope = ? AND doc_id = ?').run(
+          scope,
+          params.docId,
+        );
+        db.prepare(
+          'DELETE FROM doc_updates WHERE scope = ? AND doc_id = ?',
+        ).run(scope, params.docId);
+        db.prepare(
+          'DELETE FROM doc_cursor_urls WHERE scope = ? AND doc_id = ?',
+        ).run(scope, params.docId);
+        return {};
+      }
+      case 'captureReplica': {
+        const resourceKey = keyOf(params.flockDocId);
+        let checkpoint;
+        if (params.createCheckpoint) {
+          let row = db
+            .prepare(
+              'SELECT generation, cursors_json FROM replica_checkpoints WHERE scope = ? AND resource_key = ?',
+            )
+            .get(scope, resourceKey);
+          if (!row) {
+            const gen = crypto.randomUUID();
+            db.prepare(
+              'INSERT INTO replica_checkpoints (scope, resource_key, generation, cursors_json, updated_at_ms) VALUES (?, ?, ?, ?, ?)',
+            ).run(scope, resourceKey, gen, '[]', now);
+            row = { generation: gen, cursors_json: '[]' };
+          }
+          checkpoint = {
+            generation: row.generation,
+            cursorsJson: row.cursors_json,
+          };
+        }
+        const snap = params.flockDocId
+          ? db
+              .prepare(
+                'SELECT snapshot, snapshot_digest FROM flock_docs WHERE scope = ? AND flock_doc_id = ?',
+              )
+              .get(scope, params.flockDocId)
+          : db
+              .prepare(
+                'SELECT snapshot, snapshot_digest FROM meta_snapshot WHERE scope = ?',
+              )
+              .get(scope);
+        const updates = (
+          params.flockDocId
+            ? db
+                .prepare(
+                  'SELECT id, update_data FROM flock_doc_updates WHERE scope = ? AND flock_doc_id = ? ORDER BY id',
+                )
+                .all(scope, params.flockDocId)
+            : db
+                .prepare(
+                  'SELECT id, update_data FROM meta_updates WHERE scope = ? ORDER BY id',
+                )
+                .all(scope)
+        ).map((r) => ({ id: Number(r.id), data: b64(r.update_data) }));
+        return {
+          ...(snap
+            ? {
+                snapshot: b64(snap.snapshot),
+                snapshotDigest: snap.snapshot_digest,
+              }
+            : {}),
+          updates,
+          ...(checkpoint ? { checkpoint } : {}),
+        };
+      }
+      case 'compactFlock': {
+        if (failWritesWith) throw failWritesWith;
+        const buf = fromB64(params.snapshot);
+        const digest = sha(buf);
+        if (params.flockDocId) {
+          const cur = db
+            .prepare(
+              'SELECT snapshot_digest FROM flock_docs WHERE scope = ? AND flock_doc_id = ?',
+            )
+            .get(scope, params.flockDocId);
+          if (params.hadSnapshot) {
+            if (!cur || cur.snapshot_digest !== params.expectedDigest)
+              return { applied: false };
+          } else if (cur) {
+            return { applied: false };
+          }
+          db.prepare(
+            `INSERT INTO flock_docs (scope, flock_doc_id, snapshot, updated_at, snapshot_digest)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(scope, flock_doc_id) DO UPDATE SET
+               snapshot = excluded.snapshot, updated_at = excluded.updated_at, snapshot_digest = excluded.snapshot_digest`,
+          ).run(scope, params.flockDocId, buf, now, digest);
+          if (params.maxUpdateId > 0) {
+            db.prepare(
+              'DELETE FROM flock_doc_updates WHERE scope = ? AND flock_doc_id = ? AND id <= ?',
+            ).run(scope, params.flockDocId, params.maxUpdateId);
+          }
+          return { snapshotDigest: digest, applied: true };
+        }
+        const cur = db
+          .prepare('SELECT snapshot_digest FROM meta_snapshot WHERE scope = ?')
+          .get(scope);
+        if (params.hadSnapshot) {
+          if (!cur || cur.snapshot_digest !== params.expectedDigest)
+            return { applied: false };
+        } else if (cur) {
+          return { applied: false };
+        }
+        db.prepare(
+          `INSERT INTO meta_snapshot (scope, snapshot, updated_at, snapshot_digest)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(scope) DO UPDATE SET
+             snapshot = excluded.snapshot, updated_at = excluded.updated_at, snapshot_digest = excluded.snapshot_digest`,
+        ).run(scope, buf, now, digest);
+        if (params.maxUpdateId > 0) {
+          db.prepare(
+            'DELETE FROM meta_updates WHERE scope = ? AND id <= ?',
+          ).run(scope, params.maxUpdateId);
+        }
+        return { snapshotDigest: digest, applied: true };
+      }
+      case 'deleteFlockDoc': {
+        if (failWritesWith) throw failWritesWith;
+        db.prepare(
+          'DELETE FROM flock_docs WHERE scope = ? AND flock_doc_id = ?',
+        ).run(scope, params.flockDocId);
+        db.prepare(
+          'DELETE FROM flock_doc_updates WHERE scope = ? AND flock_doc_id = ?',
+        ).run(scope, params.flockDocId);
+        db.prepare(
+          'DELETE FROM replica_checkpoints WHERE scope = ? AND resource_key = ?',
+        ).run(scope, keyOf(params.flockDocId));
+        return {};
+      }
+      case 'writeCheckpoint': {
+        if (failWritesWith) throw failWritesWith;
+        const resourceKey = keyOf(params.flockDocId);
+        const row = db
+          .prepare(
+            'SELECT generation, cursors_json FROM replica_checkpoints WHERE scope = ? AND resource_key = ?',
+          )
+          .get(scope, resourceKey);
+        if (!row || row.generation !== params.generation) {
+          const err = new Error('stale_checkpoint');
+          err.code = 'stale_checkpoint';
+          throw err;
+        }
+        const list = JSON.parse(row.cursors_json).filter(
+          (c) => c.streamUrl !== params.streamUrl,
+        );
+        if (params.cursorJson) list.push(JSON.parse(params.cursorJson));
+        db.prepare(
+          'UPDATE replica_checkpoints SET cursors_json = ?, updated_at_ms = ? WHERE scope = ? AND resource_key = ?',
+        ).run(JSON.stringify(list), now, scope, resourceKey);
+        return {};
+      }
+      case 'saveMany': {
+        if (failWritesWith) throw failWritesWith;
+        const digests = {};
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          for (const item of params.payloads) {
+            const buf = fromB64(item.data);
+            if (item.type === 'doc-snapshot') {
+              const digest = sha(buf);
+              db.prepare(
+                `INSERT INTO docs (scope, doc_id, snapshot, updated_at, snapshot_digest)
+                 VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT(scope, doc_id) DO UPDATE SET
+                   snapshot = excluded.snapshot, updated_at = excluded.updated_at, snapshot_digest = excluded.snapshot_digest`,
+              ).run(scope, item.docId, buf, now, digest);
+              digests[`doc:${item.docId}`] = digest;
+            } else if (item.type === 'doc-update') {
+              db.prepare(
+                'INSERT INTO doc_updates (scope, doc_id, update_data, created_at) VALUES (?, ?, ?, ?)',
+              ).run(scope, item.docId, buf, now);
+            } else if (item.type === 'flock-doc-snapshot') {
+              const exists = db
+                .prepare(
+                  'SELECT 1 FROM flock_docs WHERE scope = ? AND flock_doc_id = ?',
+                )
+                .get(scope, item.flockDocId);
+              if (exists) {
+                db.prepare(
+                  'INSERT INTO flock_doc_updates (scope, flock_doc_id, update_data, created_at) VALUES (?, ?, ?, ?)',
+                ).run(scope, item.flockDocId, buf, now);
+              } else {
+                db.prepare(
+                  'INSERT INTO flock_docs (scope, flock_doc_id, snapshot, updated_at, snapshot_digest) VALUES (?, ?, ?, ?, ?)',
+                ).run(scope, item.flockDocId, buf, now, sha(buf));
+              }
+            } else if (item.type === 'flock-doc-update') {
+              db.prepare(
+                'INSERT INTO flock_doc_updates (scope, flock_doc_id, update_data, created_at) VALUES (?, ?, ?, ?)',
+              ).run(scope, item.flockDocId, buf, now);
+            } else if (item.type === 'meta-snapshot') {
+              const digest = sha(buf);
+              const cur = db
+                .prepare(
+                  'SELECT snapshot_digest FROM meta_snapshot WHERE scope = ?',
+                )
+                .get(scope);
+              if (
+                !cur ||
+                (item.expectedDigest &&
+                  item.expectedDigest === cur.snapshot_digest)
+              ) {
+                db.prepare(
+                  `INSERT INTO meta_snapshot (scope, snapshot, updated_at, snapshot_digest)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT(scope) DO UPDATE SET
+                     snapshot = excluded.snapshot, updated_at = excluded.updated_at, snapshot_digest = excluded.snapshot_digest`,
+                ).run(scope, buf, now, digest);
+                digests.meta = digest;
+              } else {
+                db.prepare(
+                  'INSERT INTO meta_updates (scope, update_data, created_at) VALUES (?, ?, ?)',
+                ).run(scope, buf, now);
+              }
+            } else if (item.type === 'meta-update') {
+              db.prepare(
+                'INSERT INTO meta_updates (scope, update_data, created_at) VALUES (?, ?, ?)',
+              ).run(scope, buf, now);
+            }
+          }
+          db.exec('COMMIT');
+        } catch (err) {
+          db.exec('ROLLBACK');
+          throw err;
+        }
+        return Object.keys(digests).length > 0 ? { digests } : {};
+      }
+      case 'docCursorIndexLoad':
+        return {
+          urls: db
+            .prepare(
+              'SELECT stream_url FROM doc_cursor_urls WHERE scope = ? AND doc_id = ? ORDER BY stream_url',
+            )
+            .all(scope, params.docId)
+            .map((r) => r.stream_url),
+        };
+      case 'docCursorIndexAdd':
+        if (failWritesWith) throw failWritesWith;
+        db.prepare(
+          'INSERT OR IGNORE INTO doc_cursor_urls (scope, doc_id, stream_url) VALUES (?, ?, ?)',
+        ).run(scope, params.docId, params.streamUrl);
+        return {};
+      case 'docCursorIndexDelete':
+        if (failWritesWith) throw failWritesWith;
+        db.prepare(
+          'DELETE FROM doc_cursor_urls WHERE scope = ? AND doc_id = ?',
+        ).run(scope, params.docId);
+        return {};
+      case 'loadCursor': {
+        const row = db
+          .prepare(
+            'SELECT cursor_json FROM remote_cursors WHERE scope = ? AND stream_url = ?',
+          )
+          .get(scope, params.streamUrl);
+        return row ? { cursorJson: row.cursor_json } : {};
+      }
+      case 'saveCursor':
+        if (failWritesWith) throw failWritesWith;
+        db.prepare(
+          `INSERT INTO remote_cursors (scope, stream_url, cursor_json, updated_at_ms)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(scope, stream_url) DO UPDATE SET
+             cursor_json = excluded.cursor_json, updated_at_ms = excluded.updated_at_ms`,
+        ).run(scope, params.streamUrl, params.cursorJson, now);
+        return {};
+      case 'deleteCursor':
+        if (failWritesWith) throw failWritesWith;
+        db.prepare(
+          'DELETE FROM remote_cursors WHERE scope = ? AND stream_url = ?',
+        ).run(scope, params.streamUrl);
+        return {};
+      case 'loadRecovery': {
+        const row = db
+          .prepare(
+            'SELECT record_json FROM incomplete_recovery WHERE scope = ? AND stream_url = ?',
+          )
+          .get(scope, params.streamUrl);
+        return row ? { recordJson: row.record_json } : {};
+      }
+      case 'saveRecovery':
+        if (failWritesWith) throw failWritesWith;
+        db.prepare(
+          `INSERT INTO incomplete_recovery (scope, stream_url, record_json, updated_at_ms)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(scope, stream_url) DO UPDATE SET
+             record_json = excluded.record_json, updated_at_ms = excluded.updated_at_ms`,
+        ).run(scope, params.streamUrl, params.recordJson, now);
+        return {};
+      case 'deleteRecovery':
+        if (failWritesWith) throw failWritesWith;
+        db.prepare(
+          'DELETE FROM incomplete_recovery WHERE scope = ? AND stream_url = ?',
+        ).run(scope, params.streamUrl);
+        return {};
+      default:
+        throw new Error(`Unsupported operation: ${params.operation}`);
+    }
+  };
+
+  return {
+    db,
+    callHost,
+    setWriteFailure(err) {
+      failWritesWith = err;
+    },
+    close() {
+      db.close();
+    },
+  };
+}
+
+test('NativeSqliteRepoStore persists meta, workspace Flock, and session doc across restarts with zero /bootstrap on warm reopen', async (t) => {
+  const prevIdb = globalThis.indexedDB;
+  // Prove native SQLite works even when IndexedDB is completely absent.
+  delete globalThis.indexedDB;
+  const host = createSqliteRepoHost();
+  t.after(() => {
+    host.close();
+    if (prevIdb === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = prevIdb;
+  });
+
+  const metaSeed = new Flock('seed-meta');
+  metaSeed.put(['e', 'session-s1'], true);
+  metaSeed.put(['m', 'session-s1'], {
+    title: 'SQLite Persisted Session',
+    machineId: 'm1',
+    updatedAt: 1000,
+  });
+
+  const wsSeed = new Flock('seed-ws');
+  wsSeed.put(['agentRole', 'r1'], {
+    id: 'r1',
+    name: 'Reviewer',
+    description: 'SQLite role',
+    archived: false,
+  });
+
+  const docSeed = new LoroDoc();
+  const h = docSeed.getList('history').pushContainer(new LoroMap());
+  h.set('id', 'u-1');
+  h.set('role', 'user');
+  h.set('content', 'hello sqlite');
+  docSeed.commit();
+
+  const streams = new Map([
+    [
+      'w1:meta',
+      {
+        frames: [encodeFlockUpdateFrame(metaSeed.exportJson())],
+      },
+    ],
+    [
+      'w1:wf:workspace',
+      {
+        frames: [encodeFlockUpdateFrame(wsSeed.exportJson())],
+      },
+    ],
+    [
+      'w1:s:s1',
+      {
+        frames: [encodeFrame(docSeed.export({ mode: 'snapshot' }))],
+      },
+    ],
+  ]);
+
+  const server = await startSyntheticStreamsServer(streams);
+  t.after(async () => server.close());
+
+  const mod = await loadWorkspaceRepoModules();
+  assert.equal(mod.isWorkspaceRepoAvailable(false), false);
+  assert.equal(mod.isWorkspaceRepoAvailable(true), true);
+
+  const getGrant = async () => ({
+    token: 'tok-sqlite',
+    gatewayBaseUrl: server.baseUrl,
+    expiresIn: 3600,
+  });
+
+  // Cold open on native SQLite.
+  const cold = await mod.openWorkspaceRepo({
+    accountId: 'acc-1',
+    workspaceId: 'w1',
+    getGrant,
+    nativeStorage: host.callHost,
+    webSocketEnabled: false,
+  });
+  assert.equal(cold.storageBackend, 'native_sqlite');
+
+  const metaJoin1 = await cold.joinMeta();
+  const metaWait1 = await metaJoin1.subscription.waitFor({
+    phase: 'caught-up',
+  });
+  assert.equal(metaWait1.status, 'complete');
+  assert.equal(
+    metaJoin1.flock.get(['m', 'session-s1'])?.title,
+    'SQLite Persisted Session',
+  );
+
+  const wsJoin1 = await cold.joinFlock('w1:wf:workspace');
+  const wsWait1 = await wsJoin1.subscription.waitFor({ phase: 'caught-up' });
+  assert.equal(wsWait1.status, 'complete');
+  assert.equal(wsJoin1.flock.get(['agentRole', 'r1'])?.name, 'Reviewer');
+
+  const docJoin1 = await cold.joinSessionDoc('s1');
+  const docWait1 = await docJoin1.subscription.waitFor({ phase: 'caught-up' });
+  assert.equal(docWait1.status, 'complete');
+  assert.equal(
+    docJoin1.doc.getList('history').toJSON()[0]?.content,
+    'hello sqlite',
+  );
+
+  metaJoin1.subscription.unsubscribe();
+  wsJoin1.subscription.unsubscribe();
+  docJoin1.subscription.unsubscribe();
+  await cold.destroy();
+
+  // Warm reopen: append one incremental meta update and verify ZERO /bootstrap requests.
+  const metaDelta = new Flock('seed-meta-2');
+  metaDelta.put(['m', 'session-s1'], {
+    title: 'SQLite Updated Title',
+    machineId: 'm1',
+    updatedAt: 2000,
+  });
+  streams
+    .get('w1:meta')
+    .frames.push(encodeFlockUpdateFrame(metaDelta.exportJson()));
+  server.requests.length = 0;
+
+  const warm = await mod.openWorkspaceRepo({
+    accountId: 'acc-1',
+    workspaceId: 'w1',
+    getGrant,
+    nativeStorage: host.callHost,
+    webSocketEnabled: false,
+  });
+
+  const metaJoin2 = await warm.joinMeta();
+  const metaWait2 = await metaJoin2.subscription.waitFor({
+    phase: 'caught-up',
+  });
+  assert.equal(metaWait2.status, 'complete');
+  assert.equal(
+    metaJoin2.flock.get(['m', 'session-s1'])?.title,
+    'SQLite Updated Title',
+  );
+
+  const wsJoin2 = await warm.joinFlock('w1:wf:workspace');
+  const wsWait2 = await wsJoin2.subscription.waitFor({ phase: 'caught-up' });
+  assert.equal(wsWait2.status, 'complete');
+  assert.equal(wsJoin2.flock.get(['agentRole', 'r1'])?.name, 'Reviewer');
+
+  const docJoin2 = await warm.joinSessionDoc('s1');
+  const docWait2 = await docJoin2.subscription.waitFor({ phase: 'caught-up' });
+  assert.equal(docWait2.status, 'complete');
+  assert.equal(
+    docJoin2.doc.getList('history').toJSON()[0]?.content,
+    'hello sqlite',
+  );
+
+  const bootstraps = server.requests.filter((r) => r.kind === 'bootstrap');
+  assert.equal(
+    bootstraps.length,
+    0,
+    `Warm SQLite reopen must not call /bootstrap, got ${JSON.stringify(bootstraps)}`,
+  );
+
+  metaJoin2.subscription.unsubscribe();
+  wsJoin2.subscription.unsubscribe();
+  docJoin2.subscription.unsubscribe();
+  await warm.destroy();
+});
+
+test('NativeSqliteRepoStore classifies write failures as storage errors and records roomFailure kind=storage', async (t) => {
+  const prevError = console.error;
+  console.error = () => {};
+  const host = createSqliteRepoHost();
+  t.after(() => {
+    console.error = prevError;
+    host.close();
+  });
+
+  const metaSeed = new Flock('seed-meta');
+  metaSeed.put(['e', 'session-s1'], true);
+  metaSeed.put(['m', 'session-s1'], {
+    title: 'Initial',
+    machineId: 'm1',
+    updatedAt: 1,
+  });
+  const streams = new Map([
+    ['w1:meta', { frames: [encodeFlockUpdateFrame(metaSeed.exportJson())] }],
+  ]);
+  const server = await startSyntheticStreamsServer(streams);
+  t.after(async () => server.close());
+
+  const mod = await loadWorkspaceRepoModules();
+
+  // Verify base64 roundtrip on >32KB payload (multi-chunk).
+  const large = new Uint8Array(40_000);
+  for (let i = 0; i < large.length; i += 1) large[i] = i & 0xff;
+  assert.deepEqual(mod.base64ToBytes(mod.bytesToBase64(large)), large);
+
+  // Verify stale checkpoint rejection and deleteFlockDoc checkpoint invalidation.
+  const store = new mod.NativeSqliteRepoStore({
+    accountId: 'acc-1',
+    workspaceId: 'w1',
+    callHost: host.callHost,
+  });
+  const loaded = await store.storage.loadFlockDocReplica('w1:wf:workspace');
+  await loaded.checkpointStore.save({
+    streamUrl: 'https://example.test/ds/lody/w1%3Awf%3Aworkspace',
+    nextOffset: padOffset(10),
+    serverLowerBoundVersion: {},
+    updatedAtMs: 100,
+  });
+  await store.storage.deleteFlockDoc('w1:wf:workspace');
+  await assert.rejects(
+    loaded.checkpointStore.save({
+      streamUrl: 'https://example.test/ds/lody/w1%3Awf%3Aworkspace',
+      nextOffset: padOffset(20),
+      serverLowerBoundVersion: {},
+      updatedAtMs: 200,
+    }),
+    /deleted Flock replica/,
+  );
+
+  // Verify persistence failure on live room marks roomFailure as kind === 'storage'
+  // (NOT a network/auth transport failure).
+  const repo = await mod.openWorkspaceRepo({
+    accountId: 'acc-1',
+    workspaceId: 'w1',
+    getGrant: async () => ({
+      token: 'tok-fail',
+      gatewayBaseUrl: server.baseUrl,
+      expiresIn: 3600,
+    }),
+    nativeStorage: host.callHost,
+    webSocketEnabled: false,
+  });
+
+  const diskFull = new Error('sqlite_full');
+  diskFull.code = 'sqlite_full';
+  host.setWriteFailure(diskFull);
+
+  const joined = await repo.joinMeta();
+  const waited = await joined.subscription.waitFor({ phase: 'caught-up' });
+  assert.ok(
+    waited.status === 'complete' || waited.status === 'error',
+    `Unexpected waitFor status: ${waited.status}`,
+  );
+  const failure = repo.getRoomFailure('meta');
+  assert.equal(failure?.kind, 'storage');
+  assert.equal(failure?.code, 'sqlite_full');
+  assert.equal(mod.isWorkspaceRepoStorageError(failure?.error), true);
+  joined.subscription.unsubscribe();
+  host.setWriteFailure(null);
+  await repo.destroy();
+});

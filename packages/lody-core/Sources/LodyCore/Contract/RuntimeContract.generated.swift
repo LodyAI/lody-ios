@@ -3148,19 +3148,23 @@ extension RuntimeContract {
   public struct DiagnosticEvent: Codable, Sendable, Equatable {
     public var stage: String
     public var stream: String
-    public init(stage: String, stream: String) {
+    public var code: String?
+    public init(stage: String, stream: String, code: String? = nil) {
       self.stage = stage
       self.stream = stream
+      self.code = code
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.stage = try c.decode(String.self, forKey: Key("stage"))
       self.stream = try c.decode(String.self, forKey: Key("stream"))
+      self.code = try c.decodeIfPresent(String.self, forKey: Key("code"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.stage, forKey: Key("stage"))
       try c.encode(self.stream, forKey: Key("stream"))
+      try c.encodeIfPresent(self.code, forKey: Key("code"))
     }
   }
 
@@ -7070,6 +7074,793 @@ extension RuntimeContract {
     }
   }
 
+  public struct RepoStorageCheckpoint: Codable, Sendable, Equatable {
+    public var generation: String
+    public var cursorsJson: String
+    public init(generation: String, cursorsJson: String) {
+      self.generation = generation
+      self.cursorsJson = cursorsJson
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.generation = try c.decode(String.self, forKey: Key("generation"))
+      self.cursorsJson = try c.decode(String.self, forKey: Key("cursorsJson"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.generation, forKey: Key("generation"))
+      try c.encode(self.cursorsJson, forKey: Key("cursorsJson"))
+    }
+  }
+
+  public struct RepoStorageParamsLoadDoc: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var accountId: String
+    public var docId: String
+    public init(workspaceId: String, accountId: String, docId: String) {
+      self.workspaceId = workspaceId
+      self.accountId = accountId
+      self.docId = docId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.docId = try c.decode(String.self, forKey: Key("docId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encode(self.docId, forKey: Key("docId"))
+    }
+  }
+
+  public struct RepoStorageParamsSaveDocSnapshot: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var accountId: String
+    public var docId: String
+    public var snapshot: String
+    public var deleteUpdatesUpTo: Int?
+    public init(workspaceId: String, accountId: String, docId: String, snapshot: String, deleteUpdatesUpTo: Int? = nil) {
+      self.workspaceId = workspaceId
+      self.accountId = accountId
+      self.docId = docId
+      self.snapshot = snapshot
+      self.deleteUpdatesUpTo = deleteUpdatesUpTo
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.docId = try c.decode(String.self, forKey: Key("docId"))
+      self.snapshot = try c.decode(String.self, forKey: Key("snapshot"))
+      self.deleteUpdatesUpTo = try c.decodeIfPresent(Int.self, forKey: Key("deleteUpdatesUpTo"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encode(self.docId, forKey: Key("docId"))
+      try c.encode(self.snapshot, forKey: Key("snapshot"))
+      try c.encodeIfPresent(self.deleteUpdatesUpTo, forKey: Key("deleteUpdatesUpTo"))
+    }
+  }
+
+  public struct RepoStorageParamsDeleteDoc: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var accountId: String
+    public var docId: String
+    public init(workspaceId: String, accountId: String, docId: String) {
+      self.workspaceId = workspaceId
+      self.accountId = accountId
+      self.docId = docId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.docId = try c.decode(String.self, forKey: Key("docId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encode(self.docId, forKey: Key("docId"))
+    }
+  }
+
+  public struct RepoStorageParamsCaptureReplica: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var accountId: String
+    public var flockDocId: String?
+    public var createCheckpoint: Bool
+    public init(workspaceId: String, accountId: String, flockDocId: String? = nil, createCheckpoint: Bool) {
+      self.workspaceId = workspaceId
+      self.accountId = accountId
+      self.flockDocId = flockDocId
+      self.createCheckpoint = createCheckpoint
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.flockDocId = try c.decodeIfPresent(String.self, forKey: Key("flockDocId"))
+      self.createCheckpoint = try c.decode(Bool.self, forKey: Key("createCheckpoint"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encodeIfPresent(self.flockDocId, forKey: Key("flockDocId"))
+      try c.encode(self.createCheckpoint, forKey: Key("createCheckpoint"))
+    }
+  }
+
+  public struct RepoStorageParamsCompactFlock: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var accountId: String
+    public var flockDocId: String?
+    public var hadSnapshot: Bool
+    public var expectedDigest: String?
+    public var maxUpdateId: Int
+    public var snapshot: String
+    public init(workspaceId: String, accountId: String, flockDocId: String? = nil, hadSnapshot: Bool, expectedDigest: String? = nil, maxUpdateId: Int, snapshot: String) {
+      self.workspaceId = workspaceId
+      self.accountId = accountId
+      self.flockDocId = flockDocId
+      self.hadSnapshot = hadSnapshot
+      self.expectedDigest = expectedDigest
+      self.maxUpdateId = maxUpdateId
+      self.snapshot = snapshot
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.flockDocId = try c.decodeIfPresent(String.self, forKey: Key("flockDocId"))
+      self.hadSnapshot = try c.decode(Bool.self, forKey: Key("hadSnapshot"))
+      self.expectedDigest = try c.decodeIfPresent(String.self, forKey: Key("expectedDigest"))
+      self.maxUpdateId = try c.decode(Int.self, forKey: Key("maxUpdateId"))
+      self.snapshot = try c.decode(String.self, forKey: Key("snapshot"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encodeIfPresent(self.flockDocId, forKey: Key("flockDocId"))
+      try c.encode(self.hadSnapshot, forKey: Key("hadSnapshot"))
+      try c.encodeIfPresent(self.expectedDigest, forKey: Key("expectedDigest"))
+      try c.encode(self.maxUpdateId, forKey: Key("maxUpdateId"))
+      try c.encode(self.snapshot, forKey: Key("snapshot"))
+    }
+  }
+
+  public struct RepoStorageParamsDeleteFlockDoc: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var accountId: String
+    public var flockDocId: String
+    public init(workspaceId: String, accountId: String, flockDocId: String) {
+      self.workspaceId = workspaceId
+      self.accountId = accountId
+      self.flockDocId = flockDocId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.flockDocId = try c.decode(String.self, forKey: Key("flockDocId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encode(self.flockDocId, forKey: Key("flockDocId"))
+    }
+  }
+
+  public struct RepoStorageParamsWriteCheckpoint: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var accountId: String
+    public var flockDocId: String?
+    public var generation: String
+    public var streamUrl: String
+    public var cursorJson: String?
+    public init(workspaceId: String, accountId: String, flockDocId: String? = nil, generation: String, streamUrl: String, cursorJson: String? = nil) {
+      self.workspaceId = workspaceId
+      self.accountId = accountId
+      self.flockDocId = flockDocId
+      self.generation = generation
+      self.streamUrl = streamUrl
+      self.cursorJson = cursorJson
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.flockDocId = try c.decodeIfPresent(String.self, forKey: Key("flockDocId"))
+      self.generation = try c.decode(String.self, forKey: Key("generation"))
+      self.streamUrl = try c.decode(String.self, forKey: Key("streamUrl"))
+      self.cursorJson = try c.decodeIfPresent(String.self, forKey: Key("cursorJson"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encodeIfPresent(self.flockDocId, forKey: Key("flockDocId"))
+      try c.encode(self.generation, forKey: Key("generation"))
+      try c.encode(self.streamUrl, forKey: Key("streamUrl"))
+      try c.encodeIfPresent(self.cursorJson, forKey: Key("cursorJson"))
+    }
+  }
+
+  public struct RepoStorageParamsSaveMany: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var accountId: String
+    public var payloads: [RepoStorageWriteItem]
+    public init(workspaceId: String, accountId: String, payloads: [RepoStorageWriteItem]) {
+      self.workspaceId = workspaceId
+      self.accountId = accountId
+      self.payloads = payloads
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.payloads = try c.decode([RepoStorageWriteItem].self, forKey: Key("payloads"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encode(self.payloads, forKey: Key("payloads"))
+    }
+  }
+
+  public struct RepoStorageParamsDocCursorIndexLoad: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var accountId: String
+    public var docId: String
+    public init(workspaceId: String, accountId: String, docId: String) {
+      self.workspaceId = workspaceId
+      self.accountId = accountId
+      self.docId = docId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.docId = try c.decode(String.self, forKey: Key("docId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encode(self.docId, forKey: Key("docId"))
+    }
+  }
+
+  public struct RepoStorageParamsDocCursorIndexAdd: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var accountId: String
+    public var docId: String
+    public var streamUrl: String
+    public init(workspaceId: String, accountId: String, docId: String, streamUrl: String) {
+      self.workspaceId = workspaceId
+      self.accountId = accountId
+      self.docId = docId
+      self.streamUrl = streamUrl
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.docId = try c.decode(String.self, forKey: Key("docId"))
+      self.streamUrl = try c.decode(String.self, forKey: Key("streamUrl"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encode(self.docId, forKey: Key("docId"))
+      try c.encode(self.streamUrl, forKey: Key("streamUrl"))
+    }
+  }
+
+  public struct RepoStorageParamsDocCursorIndexDelete: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var accountId: String
+    public var docId: String
+    public init(workspaceId: String, accountId: String, docId: String) {
+      self.workspaceId = workspaceId
+      self.accountId = accountId
+      self.docId = docId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.docId = try c.decode(String.self, forKey: Key("docId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encode(self.docId, forKey: Key("docId"))
+    }
+  }
+
+  public struct RepoStorageParamsLoadCursor: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var accountId: String
+    public var streamUrl: String
+    public init(workspaceId: String, accountId: String, streamUrl: String) {
+      self.workspaceId = workspaceId
+      self.accountId = accountId
+      self.streamUrl = streamUrl
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.streamUrl = try c.decode(String.self, forKey: Key("streamUrl"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encode(self.streamUrl, forKey: Key("streamUrl"))
+    }
+  }
+
+  public struct RepoStorageParamsSaveCursor: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var accountId: String
+    public var streamUrl: String
+    public var cursorJson: String
+    public init(workspaceId: String, accountId: String, streamUrl: String, cursorJson: String) {
+      self.workspaceId = workspaceId
+      self.accountId = accountId
+      self.streamUrl = streamUrl
+      self.cursorJson = cursorJson
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.streamUrl = try c.decode(String.self, forKey: Key("streamUrl"))
+      self.cursorJson = try c.decode(String.self, forKey: Key("cursorJson"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encode(self.streamUrl, forKey: Key("streamUrl"))
+      try c.encode(self.cursorJson, forKey: Key("cursorJson"))
+    }
+  }
+
+  public struct RepoStorageParamsDeleteCursor: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var accountId: String
+    public var streamUrl: String
+    public init(workspaceId: String, accountId: String, streamUrl: String) {
+      self.workspaceId = workspaceId
+      self.accountId = accountId
+      self.streamUrl = streamUrl
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.streamUrl = try c.decode(String.self, forKey: Key("streamUrl"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encode(self.streamUrl, forKey: Key("streamUrl"))
+    }
+  }
+
+  public struct RepoStorageParamsLoadRecovery: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var accountId: String
+    public var streamUrl: String
+    public init(workspaceId: String, accountId: String, streamUrl: String) {
+      self.workspaceId = workspaceId
+      self.accountId = accountId
+      self.streamUrl = streamUrl
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.streamUrl = try c.decode(String.self, forKey: Key("streamUrl"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encode(self.streamUrl, forKey: Key("streamUrl"))
+    }
+  }
+
+  public struct RepoStorageParamsSaveRecovery: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var accountId: String
+    public var streamUrl: String
+    public var recordJson: String
+    public init(workspaceId: String, accountId: String, streamUrl: String, recordJson: String) {
+      self.workspaceId = workspaceId
+      self.accountId = accountId
+      self.streamUrl = streamUrl
+      self.recordJson = recordJson
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.streamUrl = try c.decode(String.self, forKey: Key("streamUrl"))
+      self.recordJson = try c.decode(String.self, forKey: Key("recordJson"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encode(self.streamUrl, forKey: Key("streamUrl"))
+      try c.encode(self.recordJson, forKey: Key("recordJson"))
+    }
+  }
+
+  public struct RepoStorageParamsDeleteRecovery: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var accountId: String
+    public var streamUrl: String
+    public init(workspaceId: String, accountId: String, streamUrl: String) {
+      self.workspaceId = workspaceId
+      self.accountId = accountId
+      self.streamUrl = streamUrl
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.streamUrl = try c.decode(String.self, forKey: Key("streamUrl"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encode(self.streamUrl, forKey: Key("streamUrl"))
+    }
+  }
+
+  public enum RepoStorageParams: Codable, Sendable, Equatable {
+    case loadDoc(RepoStorageParamsLoadDoc)
+    case saveDocSnapshot(RepoStorageParamsSaveDocSnapshot)
+    case deleteDoc(RepoStorageParamsDeleteDoc)
+    case captureReplica(RepoStorageParamsCaptureReplica)
+    case compactFlock(RepoStorageParamsCompactFlock)
+    case deleteFlockDoc(RepoStorageParamsDeleteFlockDoc)
+    case writeCheckpoint(RepoStorageParamsWriteCheckpoint)
+    case saveMany(RepoStorageParamsSaveMany)
+    case docCursorIndexLoad(RepoStorageParamsDocCursorIndexLoad)
+    case docCursorIndexAdd(RepoStorageParamsDocCursorIndexAdd)
+    case docCursorIndexDelete(RepoStorageParamsDocCursorIndexDelete)
+    case loadCursor(RepoStorageParamsLoadCursor)
+    case saveCursor(RepoStorageParamsSaveCursor)
+    case deleteCursor(RepoStorageParamsDeleteCursor)
+    case loadRecovery(RepoStorageParamsLoadRecovery)
+    case saveRecovery(RepoStorageParamsSaveRecovery)
+    case deleteRecovery(RepoStorageParamsDeleteRecovery)
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      let tag = try c.decode(String.self, forKey: Key("operation"))
+      switch tag {
+      case "loadDoc": self = .loadDoc(try RepoStorageParamsLoadDoc(from: decoder))
+      case "saveDocSnapshot": self = .saveDocSnapshot(try RepoStorageParamsSaveDocSnapshot(from: decoder))
+      case "deleteDoc": self = .deleteDoc(try RepoStorageParamsDeleteDoc(from: decoder))
+      case "captureReplica": self = .captureReplica(try RepoStorageParamsCaptureReplica(from: decoder))
+      case "compactFlock": self = .compactFlock(try RepoStorageParamsCompactFlock(from: decoder))
+      case "deleteFlockDoc": self = .deleteFlockDoc(try RepoStorageParamsDeleteFlockDoc(from: decoder))
+      case "writeCheckpoint": self = .writeCheckpoint(try RepoStorageParamsWriteCheckpoint(from: decoder))
+      case "saveMany": self = .saveMany(try RepoStorageParamsSaveMany(from: decoder))
+      case "docCursorIndexLoad": self = .docCursorIndexLoad(try RepoStorageParamsDocCursorIndexLoad(from: decoder))
+      case "docCursorIndexAdd": self = .docCursorIndexAdd(try RepoStorageParamsDocCursorIndexAdd(from: decoder))
+      case "docCursorIndexDelete": self = .docCursorIndexDelete(try RepoStorageParamsDocCursorIndexDelete(from: decoder))
+      case "loadCursor": self = .loadCursor(try RepoStorageParamsLoadCursor(from: decoder))
+      case "saveCursor": self = .saveCursor(try RepoStorageParamsSaveCursor(from: decoder))
+      case "deleteCursor": self = .deleteCursor(try RepoStorageParamsDeleteCursor(from: decoder))
+      case "loadRecovery": self = .loadRecovery(try RepoStorageParamsLoadRecovery(from: decoder))
+      case "saveRecovery": self = .saveRecovery(try RepoStorageParamsSaveRecovery(from: decoder))
+      case "deleteRecovery": self = .deleteRecovery(try RepoStorageParamsDeleteRecovery(from: decoder))
+      default: throw DecodingError.dataCorruptedError(forKey: Key("operation"), in: c, debugDescription: "Unknown operation \(tag)")
+      }
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      switch self {
+      case .loadDoc(let value):
+        try c.encode("loadDoc", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .saveDocSnapshot(let value):
+        try c.encode("saveDocSnapshot", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .deleteDoc(let value):
+        try c.encode("deleteDoc", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .captureReplica(let value):
+        try c.encode("captureReplica", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .compactFlock(let value):
+        try c.encode("compactFlock", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .deleteFlockDoc(let value):
+        try c.encode("deleteFlockDoc", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .writeCheckpoint(let value):
+        try c.encode("writeCheckpoint", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .saveMany(let value):
+        try c.encode("saveMany", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .docCursorIndexLoad(let value):
+        try c.encode("docCursorIndexLoad", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .docCursorIndexAdd(let value):
+        try c.encode("docCursorIndexAdd", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .docCursorIndexDelete(let value):
+        try c.encode("docCursorIndexDelete", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .loadCursor(let value):
+        try c.encode("loadCursor", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .saveCursor(let value):
+        try c.encode("saveCursor", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .deleteCursor(let value):
+        try c.encode("deleteCursor", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .loadRecovery(let value):
+        try c.encode("loadRecovery", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .saveRecovery(let value):
+        try c.encode("saveRecovery", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .deleteRecovery(let value):
+        try c.encode("deleteRecovery", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      }
+    }
+  }
+
+  public struct RepoStorageResult: Codable, Sendable, Equatable {
+    public var snapshot: String?
+    public var snapshotDigest: String?
+    public var updates: [RepoStorageUpdateRow]?
+    public var checkpoint: RepoStorageCheckpoint?
+    public var applied: Bool?
+    public var digests: [String: String]?
+    public var urls: [String]?
+    public var cursorJson: String?
+    public var recordJson: String?
+    public init(snapshot: String? = nil, snapshotDigest: String? = nil, updates: [RepoStorageUpdateRow]? = nil, checkpoint: RepoStorageCheckpoint? = nil, applied: Bool? = nil, digests: [String: String]? = nil, urls: [String]? = nil, cursorJson: String? = nil, recordJson: String? = nil) {
+      self.snapshot = snapshot
+      self.snapshotDigest = snapshotDigest
+      self.updates = updates
+      self.checkpoint = checkpoint
+      self.applied = applied
+      self.digests = digests
+      self.urls = urls
+      self.cursorJson = cursorJson
+      self.recordJson = recordJson
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.snapshot = try c.decodeIfPresent(String.self, forKey: Key("snapshot"))
+      self.snapshotDigest = try c.decodeIfPresent(String.self, forKey: Key("snapshotDigest"))
+      self.updates = try c.decodeIfPresent([RepoStorageUpdateRow].self, forKey: Key("updates"))
+      self.checkpoint = try c.decodeIfPresent(RepoStorageCheckpoint.self, forKey: Key("checkpoint"))
+      self.applied = try c.decodeIfPresent(Bool.self, forKey: Key("applied"))
+      self.digests = try c.decodeIfPresent([String: String].self, forKey: Key("digests"))
+      self.urls = try c.decodeIfPresent([String].self, forKey: Key("urls"))
+      self.cursorJson = try c.decodeIfPresent(String.self, forKey: Key("cursorJson"))
+      self.recordJson = try c.decodeIfPresent(String.self, forKey: Key("recordJson"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encodeIfPresent(self.snapshot, forKey: Key("snapshot"))
+      try c.encodeIfPresent(self.snapshotDigest, forKey: Key("snapshotDigest"))
+      try c.encodeIfPresent(self.updates, forKey: Key("updates"))
+      try c.encodeIfPresent(self.checkpoint, forKey: Key("checkpoint"))
+      try c.encodeIfPresent(self.applied, forKey: Key("applied"))
+      try c.encodeIfPresent(self.digests, forKey: Key("digests"))
+      try c.encodeIfPresent(self.urls, forKey: Key("urls"))
+      try c.encodeIfPresent(self.cursorJson, forKey: Key("cursorJson"))
+      try c.encodeIfPresent(self.recordJson, forKey: Key("recordJson"))
+    }
+  }
+
+  public struct RepoStorageUpdateRow: Codable, Sendable, Equatable {
+    public var id: Int
+    public var data: String
+    public init(id: Int, data: String) {
+      self.id = id
+      self.data = data
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.id = try c.decode(Int.self, forKey: Key("id"))
+      self.data = try c.decode(String.self, forKey: Key("data"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.id, forKey: Key("id"))
+      try c.encode(self.data, forKey: Key("data"))
+    }
+  }
+
+  public struct RepoStorageWriteItemDocSnapshot: Codable, Sendable, Equatable {
+    public var docId: String
+    public var data: String
+    public var expectedDigest: String?
+    public init(docId: String, data: String, expectedDigest: String? = nil) {
+      self.docId = docId
+      self.data = data
+      self.expectedDigest = expectedDigest
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.docId = try c.decode(String.self, forKey: Key("docId"))
+      self.data = try c.decode(String.self, forKey: Key("data"))
+      self.expectedDigest = try c.decodeIfPresent(String.self, forKey: Key("expectedDigest"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.docId, forKey: Key("docId"))
+      try c.encode(self.data, forKey: Key("data"))
+      try c.encodeIfPresent(self.expectedDigest, forKey: Key("expectedDigest"))
+    }
+  }
+
+  public struct RepoStorageWriteItemDocUpdate: Codable, Sendable, Equatable {
+    public var docId: String
+    public var data: String
+    public init(docId: String, data: String) {
+      self.docId = docId
+      self.data = data
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.docId = try c.decode(String.self, forKey: Key("docId"))
+      self.data = try c.decode(String.self, forKey: Key("data"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.docId, forKey: Key("docId"))
+      try c.encode(self.data, forKey: Key("data"))
+    }
+  }
+
+  public struct RepoStorageWriteItemFlockDocSnapshot: Codable, Sendable, Equatable {
+    public var flockDocId: String
+    public var data: String
+    public init(flockDocId: String, data: String) {
+      self.flockDocId = flockDocId
+      self.data = data
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.flockDocId = try c.decode(String.self, forKey: Key("flockDocId"))
+      self.data = try c.decode(String.self, forKey: Key("data"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.flockDocId, forKey: Key("flockDocId"))
+      try c.encode(self.data, forKey: Key("data"))
+    }
+  }
+
+  public struct RepoStorageWriteItemFlockDocUpdate: Codable, Sendable, Equatable {
+    public var flockDocId: String
+    public var data: String
+    public init(flockDocId: String, data: String) {
+      self.flockDocId = flockDocId
+      self.data = data
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.flockDocId = try c.decode(String.self, forKey: Key("flockDocId"))
+      self.data = try c.decode(String.self, forKey: Key("data"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.flockDocId, forKey: Key("flockDocId"))
+      try c.encode(self.data, forKey: Key("data"))
+    }
+  }
+
+  public struct RepoStorageWriteItemMetaSnapshot: Codable, Sendable, Equatable {
+    public var data: String
+    public var expectedDigest: String?
+    public init(data: String, expectedDigest: String? = nil) {
+      self.data = data
+      self.expectedDigest = expectedDigest
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.data = try c.decode(String.self, forKey: Key("data"))
+      self.expectedDigest = try c.decodeIfPresent(String.self, forKey: Key("expectedDigest"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.data, forKey: Key("data"))
+      try c.encodeIfPresent(self.expectedDigest, forKey: Key("expectedDigest"))
+    }
+  }
+
+  public struct RepoStorageWriteItemMetaUpdate: Codable, Sendable, Equatable {
+    public var data: String
+    public init(data: String) {
+      self.data = data
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.data = try c.decode(String.self, forKey: Key("data"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.data, forKey: Key("data"))
+    }
+  }
+
+  public enum RepoStorageWriteItem: Codable, Sendable, Equatable {
+    case docSnapshot(RepoStorageWriteItemDocSnapshot)
+    case docUpdate(RepoStorageWriteItemDocUpdate)
+    case flockDocSnapshot(RepoStorageWriteItemFlockDocSnapshot)
+    case flockDocUpdate(RepoStorageWriteItemFlockDocUpdate)
+    case metaSnapshot(RepoStorageWriteItemMetaSnapshot)
+    case metaUpdate(RepoStorageWriteItemMetaUpdate)
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      let tag = try c.decode(String.self, forKey: Key("type"))
+      switch tag {
+      case "doc-snapshot": self = .docSnapshot(try RepoStorageWriteItemDocSnapshot(from: decoder))
+      case "doc-update": self = .docUpdate(try RepoStorageWriteItemDocUpdate(from: decoder))
+      case "flock-doc-snapshot": self = .flockDocSnapshot(try RepoStorageWriteItemFlockDocSnapshot(from: decoder))
+      case "flock-doc-update": self = .flockDocUpdate(try RepoStorageWriteItemFlockDocUpdate(from: decoder))
+      case "meta-snapshot": self = .metaSnapshot(try RepoStorageWriteItemMetaSnapshot(from: decoder))
+      case "meta-update": self = .metaUpdate(try RepoStorageWriteItemMetaUpdate(from: decoder))
+      default: throw DecodingError.dataCorruptedError(forKey: Key("type"), in: c, debugDescription: "Unknown type \(tag)")
+      }
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      switch self {
+      case .docSnapshot(let value):
+        try c.encode("doc-snapshot", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .docUpdate(let value):
+        try c.encode("doc-update", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .flockDocSnapshot(let value):
+        try c.encode("flock-doc-snapshot", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .flockDocUpdate(let value):
+        try c.encode("flock-doc-update", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .metaSnapshot(let value):
+        try c.encode("meta-snapshot", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .metaUpdate(let value):
+        try c.encode("meta-update", forKey: Key("type"))
+        try value.encode(to: encoder)
+      }
+    }
+  }
+
   public struct RespondPermissionParams: Codable, Sendable, Equatable {
     public var sessionId: String
     public var entryId: String
@@ -9185,12 +9976,14 @@ extension RuntimeContract {
     public var active: Bool
     public var knownRepos: [String: String]?
     public var workspaceReadOnly: Bool?
-    public init(workspaceId: String, userId: String, active: Bool, knownRepos: [String: String]? = nil, workspaceReadOnly: Bool? = nil) {
+    public var nativeRepoStorage: Bool?
+    public init(workspaceId: String, userId: String, active: Bool, knownRepos: [String: String]? = nil, workspaceReadOnly: Bool? = nil, nativeRepoStorage: Bool? = nil) {
       self.workspaceId = workspaceId
       self.userId = userId
       self.active = active
       self.knownRepos = knownRepos
       self.workspaceReadOnly = workspaceReadOnly
+      self.nativeRepoStorage = nativeRepoStorage
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -9199,6 +9992,7 @@ extension RuntimeContract {
       self.active = try c.decode(Bool.self, forKey: Key("active"))
       self.knownRepos = try c.decodeIfPresent([String: String].self, forKey: Key("knownRepos"))
       self.workspaceReadOnly = try c.decodeIfPresent(Bool.self, forKey: Key("workspaceReadOnly"))
+      self.nativeRepoStorage = try c.decodeIfPresent(Bool.self, forKey: Key("nativeRepoStorage"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -9207,6 +10001,7 @@ extension RuntimeContract {
       try c.encode(self.active, forKey: Key("active"))
       try c.encodeIfPresent(self.knownRepos, forKey: Key("knownRepos"))
       try c.encodeIfPresent(self.workspaceReadOnly, forKey: Key("workspaceReadOnly"))
+      try c.encodeIfPresent(self.nativeRepoStorage, forKey: Key("nativeRepoStorage"))
     }
   }
 
@@ -11845,6 +12640,12 @@ extension RuntimeContract {
       public static let method = "grant"
       public static let timeout: Double = 30
     }
+    public enum RepoStorage: RuntimeHostCall {
+      public typealias Params = RuntimeContract.RepoStorageParams
+      public typealias Result = RuntimeContract.RepoStorageResult
+      public static let method = "repoStorage"
+      public static let timeout: Double = 15
+    }
     public enum ShareRequest: RuntimeHostCall {
       public typealias Params = RuntimeContract.ShareRequestParams
       public typealias Result = RuntimeContract.ShareRequestResult
@@ -11932,11 +12733,13 @@ extension RuntimeContract {
   public enum HostRequest: Sendable, Equatable {
     case githubMentions(RuntimeContract.GitHubMentionsParams)
     case grant(RuntimeContract.Empty)
+    case repoStorage(RuntimeContract.RepoStorageParams)
     case shareRequest(RuntimeContract.ShareRequestParams)
     public var method: String {
       switch self {
       case .githubMentions: "githubMentions"
       case .grant: "grant"
+      case .repoStorage: "repoStorage"
       case .shareRequest: "shareRequest"
       }
     }
@@ -11988,6 +12791,7 @@ extension RuntimeContract {
         switch method {
         case "githubMentions": message = .request(id: id, .githubMentions(try c.decode(RuntimeContract.GitHubMentionsParams.self, forKey: Key("payload"))))
         case "grant": message = .request(id: id, .grant(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
+        case "repoStorage": message = .request(id: id, .repoStorage(try c.decode(RuntimeContract.RepoStorageParams.self, forKey: Key("payload"))))
         case "shareRequest": message = .request(id: id, .shareRequest(try c.decode(RuntimeContract.ShareRequestParams.self, forKey: Key("payload"))))
         default: message = .unsupported(kind: kind, method: method, id: id)
         }

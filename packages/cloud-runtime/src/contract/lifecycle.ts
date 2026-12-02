@@ -8,6 +8,8 @@ export const StartParams = z
     knownRepos: z.record(z.string(), z.string()).optional(),
     /** The member lacks workspace write permission: no Status view writes are offered. */
     workspaceReadOnly: z.boolean().optional(),
+    /** The host provides native SQLite-backed LoroRepo storage via the `repoStorage` host call. */
+    nativeRepoStorage: z.boolean().optional(),
   })
   .meta({ id: 'StartParams' });
 

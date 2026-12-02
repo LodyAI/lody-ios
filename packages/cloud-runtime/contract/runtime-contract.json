@@ -366,6 +366,11 @@
       "timeoutMs": 35000
     },
     "grant": { "params": "Empty", "result": "Grant", "timeoutMs": 30000 },
+    "repoStorage": {
+      "params": "RepoStorageParams",
+      "result": "RepoStorageResult",
+      "timeoutMs": 15000
+    },
     "shareRequest": {
       "params": "ShareRequestParams",
       "result": "ShareRequestResult",
@@ -1871,7 +1876,8 @@
       "type": "object",
       "properties": {
         "stage": { "type": "string", "minLength": 1 },
-        "stream": { "type": "string", "minLength": 1 }
+        "stream": { "type": "string", "minLength": 1 },
+        "code": { "type": "string", "minLength": 1 }
       },
       "required": ["stage", "stream"]
     },
@@ -3583,6 +3589,341 @@
       },
       "required": ["workspaceId", "sessionId", "title"]
     },
+    "RepoStorageCheckpoint": {
+      "type": "object",
+      "properties": {
+        "generation": { "type": "string", "minLength": 1 },
+        "cursorsJson": { "type": "string" }
+      },
+      "required": ["generation", "cursorsJson"]
+    },
+    "RepoStorageParams": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "operation": { "type": "string", "const": "loadDoc" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "accountId": { "type": "string" },
+            "docId": { "type": "string", "minLength": 1 }
+          },
+          "required": ["operation", "workspaceId", "accountId", "docId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": { "type": "string", "const": "saveDocSnapshot" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "accountId": { "type": "string" },
+            "docId": { "type": "string", "minLength": 1 },
+            "snapshot": { "type": "string" },
+            "deleteUpdatesUpTo": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "operation",
+            "workspaceId",
+            "accountId",
+            "docId",
+            "snapshot"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": { "type": "string", "const": "deleteDoc" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "accountId": { "type": "string" },
+            "docId": { "type": "string", "minLength": 1 }
+          },
+          "required": ["operation", "workspaceId", "accountId", "docId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": { "type": "string", "const": "captureReplica" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "accountId": { "type": "string" },
+            "flockDocId": { "type": "string", "minLength": 1 },
+            "createCheckpoint": { "type": "boolean" }
+          },
+          "required": [
+            "operation",
+            "workspaceId",
+            "accountId",
+            "createCheckpoint"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": { "type": "string", "const": "compactFlock" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "accountId": { "type": "string" },
+            "flockDocId": { "type": "string", "minLength": 1 },
+            "hadSnapshot": { "type": "boolean" },
+            "expectedDigest": { "type": "string" },
+            "maxUpdateId": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "snapshot": { "type": "string" }
+          },
+          "required": [
+            "operation",
+            "workspaceId",
+            "accountId",
+            "hadSnapshot",
+            "maxUpdateId",
+            "snapshot"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": { "type": "string", "const": "deleteFlockDoc" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "accountId": { "type": "string" },
+            "flockDocId": { "type": "string", "minLength": 1 }
+          },
+          "required": ["operation", "workspaceId", "accountId", "flockDocId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": { "type": "string", "const": "writeCheckpoint" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "accountId": { "type": "string" },
+            "flockDocId": { "type": "string", "minLength": 1 },
+            "generation": { "type": "string", "minLength": 1 },
+            "streamUrl": { "type": "string", "minLength": 1 },
+            "cursorJson": { "type": "string" }
+          },
+          "required": [
+            "operation",
+            "workspaceId",
+            "accountId",
+            "generation",
+            "streamUrl"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": { "type": "string", "const": "saveMany" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "accountId": { "type": "string" },
+            "payloads": {
+              "type": "array",
+              "items": { "$ref": "RepoStorageWriteItem" }
+            }
+          },
+          "required": ["operation", "workspaceId", "accountId", "payloads"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": { "type": "string", "const": "docCursorIndexLoad" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "accountId": { "type": "string" },
+            "docId": { "type": "string", "minLength": 1 }
+          },
+          "required": ["operation", "workspaceId", "accountId", "docId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": { "type": "string", "const": "docCursorIndexAdd" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "accountId": { "type": "string" },
+            "docId": { "type": "string", "minLength": 1 },
+            "streamUrl": { "type": "string", "minLength": 1 }
+          },
+          "required": [
+            "operation",
+            "workspaceId",
+            "accountId",
+            "docId",
+            "streamUrl"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": { "type": "string", "const": "docCursorIndexDelete" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "accountId": { "type": "string" },
+            "docId": { "type": "string", "minLength": 1 }
+          },
+          "required": ["operation", "workspaceId", "accountId", "docId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": { "type": "string", "const": "loadCursor" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "accountId": { "type": "string" },
+            "streamUrl": { "type": "string", "minLength": 1 }
+          },
+          "required": ["operation", "workspaceId", "accountId", "streamUrl"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": { "type": "string", "const": "saveCursor" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "accountId": { "type": "string" },
+            "streamUrl": { "type": "string", "minLength": 1 },
+            "cursorJson": { "type": "string" }
+          },
+          "required": [
+            "operation",
+            "workspaceId",
+            "accountId",
+            "streamUrl",
+            "cursorJson"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": { "type": "string", "const": "deleteCursor" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "accountId": { "type": "string" },
+            "streamUrl": { "type": "string", "minLength": 1 }
+          },
+          "required": ["operation", "workspaceId", "accountId", "streamUrl"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": { "type": "string", "const": "loadRecovery" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "accountId": { "type": "string" },
+            "streamUrl": { "type": "string", "minLength": 1 }
+          },
+          "required": ["operation", "workspaceId", "accountId", "streamUrl"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": { "type": "string", "const": "saveRecovery" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "accountId": { "type": "string" },
+            "streamUrl": { "type": "string", "minLength": 1 },
+            "recordJson": { "type": "string" }
+          },
+          "required": [
+            "operation",
+            "workspaceId",
+            "accountId",
+            "streamUrl",
+            "recordJson"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": { "type": "string", "const": "deleteRecovery" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "accountId": { "type": "string" },
+            "streamUrl": { "type": "string", "minLength": 1 }
+          },
+          "required": ["operation", "workspaceId", "accountId", "streamUrl"]
+        }
+      ]
+    },
+    "RepoStorageResult": {
+      "type": "object",
+      "properties": {
+        "snapshot": { "type": "string" },
+        "snapshotDigest": { "type": "string" },
+        "updates": {
+          "type": "array",
+          "items": { "$ref": "RepoStorageUpdateRow" }
+        },
+        "checkpoint": { "$ref": "RepoStorageCheckpoint" },
+        "applied": { "type": "boolean" },
+        "digests": {
+          "type": "object",
+          "propertyNames": { "type": "string" },
+          "additionalProperties": { "type": "string" }
+        },
+        "urls": { "type": "array", "items": { "type": "string" } },
+        "cursorJson": { "type": "string" },
+        "recordJson": { "type": "string" }
+      }
+    },
+    "RepoStorageUpdateRow": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "data": { "type": "string" }
+      },
+      "required": ["id", "data"]
+    },
+    "RepoStorageWriteItem": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "doc-snapshot" },
+            "docId": { "type": "string", "minLength": 1 },
+            "data": { "type": "string" },
+            "expectedDigest": { "type": "string" }
+          },
+          "required": ["type", "docId", "data"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "doc-update" },
+            "docId": { "type": "string", "minLength": 1 },
+            "data": { "type": "string" }
+          },
+          "required": ["type", "docId", "data"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "flock-doc-snapshot" },
+            "flockDocId": { "type": "string", "minLength": 1 },
+            "data": { "type": "string" }
+          },
+          "required": ["type", "flockDocId", "data"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "flock-doc-update" },
+            "flockDocId": { "type": "string", "minLength": 1 },
+            "data": { "type": "string" }
+          },
+          "required": ["type", "flockDocId", "data"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "meta-snapshot" },
+            "data": { "type": "string" },
+            "expectedDigest": { "type": "string" }
+          },
+          "required": ["type", "data"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "meta-update" },
+            "data": { "type": "string" }
+          },
+          "required": ["type", "data"]
+        }
+      ]
+    },
     "RespondPermissionParams": {
       "type": "object",
       "properties": {
@@ -4589,7 +4930,8 @@
           "propertyNames": { "type": "string" },
           "additionalProperties": { "type": "string" }
         },
-        "workspaceReadOnly": { "type": "boolean" }
+        "workspaceReadOnly": { "type": "boolean" },
+        "nativeRepoStorage": { "type": "boolean" }
       },
       "required": ["workspaceId", "userId", "active"]
     },

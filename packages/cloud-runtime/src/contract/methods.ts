@@ -79,6 +79,7 @@ import {
   SessionTraceEvent,
 } from './session-events.ts';
 import { PromptShortcutsParams, PromptShortcutsResult } from './shortcuts.ts';
+import { RepoStorageParams, RepoStorageResult } from './repo-storage.ts';
 import {
   DiagnosticEvent,
   MachinePresence,
@@ -172,6 +173,7 @@ export type {
 } from './sessions.ts';
 export type { CreationOptions } from './projects.ts';
 export type { SessionRuntimeEvent, SessionTrace } from './session-events.ts';
+export type { RepoStorageParams, RepoStorageResult } from './repo-storage.ts';
 export type { ShareRequestParams } from './sharing.ts';
 
 export type CallSpec = {
@@ -525,6 +527,11 @@ export const hostCalls = {
     params: ShareRequestParams,
     result: ShareRequestResult,
     timeoutMs: 65_000,
+  },
+  repoStorage: {
+    params: RepoStorageParams,
+    result: RepoStorageResult,
+    timeoutMs: 15_000,
   },
 } satisfies Record<string, CallSpec>;
 
