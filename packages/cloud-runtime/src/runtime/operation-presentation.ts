@@ -27,11 +27,16 @@ export function operationPresentation(raw: any): OperationPresentation {
   const creates =
     raw.operationKind === 'session_create' ||
     raw.operationKind === 'session_create_many';
+  const chats =
+    raw.operationKind === 'session_chat' ||
+    raw.operationKind === 'session_chat_many';
   if (raw.type === 'operation_progress') {
+    if (!creates && !chats) return { cards, notices };
     for (const [index, item] of (raw.items ?? []).entries()) {
+      if (!item?.target?.sessionId) continue;
       cards.push({
         id: String(index),
-        kind: 'created',
+        kind: creates ? 'created' : 'reply',
         sessionId: item.target.sessionId,
         label: item.label,
         status: item.status,

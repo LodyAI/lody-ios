@@ -5512,6 +5512,280 @@ test('operation receipts project creation progress, replies, problems and uncert
   );
 });
 
+test('operation progress projects session_chat and session_chat_many as reply cards while keeping creation progress as created', async () => {
+  const { projectSession } = await loadProject();
+  const doc = new LoroDoc();
+  const entry = doc.getList('history').pushContainer(new LoroMap());
+  entry.set('id', 'chat-operations');
+  entry.set('role', 'system');
+  const items = entry.setContainer('items', new LoroList());
+  function add(value) {
+    const item = items.pushContainer(new LoroMap());
+    for (const [key, field] of Object.entries(value)) item.set(key, field);
+    return item;
+  }
+  const chatTarget = { sessionId: 'peer-1', userTurnId: 'turn-1' };
+  const chatProgress = add({
+    type: 'operation_progress',
+    operationId: 'op_chat',
+    operationKind: 'session_chat',
+    items: [{ target: chatTarget, label: 'Reviewer', status: 'created' }],
+  });
+  add({
+    type: 'operation_progress',
+    operationId: 'op_chat_many',
+    operationKind: 'session_chat_many',
+    items: [
+      {
+        target: { sessionId: 'peer-a', userTurnId: 'turn-a' },
+        label: 'Alpha',
+        status: 'created',
+      },
+      {
+        target: { sessionId: 'peer-b', userTurnId: 'turn-b' },
+        label: 'Beta',
+        status: 'running',
+      },
+      {
+        target: { sessionId: 'peer-c', userTurnId: 'turn-c' },
+        label: 'Gamma',
+        status: 'succeeded',
+      },
+      {
+        target: { sessionId: 'peer-d', userTurnId: 'turn-d' },
+        label: 'Delta',
+        status: 'failed',
+      },
+      {
+        target: { sessionId: 'peer-e', userTurnId: 'turn-e' },
+        label: 'Epsilon',
+        status: 'cancelled',
+      },
+    ],
+  });
+  add({
+    type: 'operation_progress',
+    operationId: 'op_create',
+    operationKind: 'session_create',
+    items: [
+      {
+        target: { sessionId: 'child-1', userTurnId: 'create-turn-1' },
+        label: 'Child 1',
+        status: 'running',
+      },
+    ],
+  });
+  add({
+    type: 'operation_progress',
+    operationId: 'op_create_many',
+    operationKind: 'session_create_many',
+    items: [
+      {
+        target: { sessionId: 'child-2', userTurnId: 'create-turn-2' },
+        label: 'Child 2',
+        status: 'created',
+      },
+      {
+        target: { sessionId: 'child-3', userTurnId: 'create-turn-3' },
+        label: 'Child 3',
+        status: 'succeeded',
+      },
+    ],
+  });
+  add({
+    type: 'operation_completion',
+    deliveryId: 'chat-receipt',
+    operationId: 'op_chat',
+    operationKind: 'session_chat',
+    progressMessageId: 'chat-progress',
+    completion: {
+      type: 'result',
+      value: {
+        items: [
+          {
+            status: 'succeeded',
+            target: chatTarget,
+            label: 'Reviewer',
+            assistantTurnId: 'ans-1',
+            output: { text: 'Looks good' },
+          },
+        ],
+      },
+    },
+  });
+  add({
+    type: 'operation_completion',
+    deliveryId: 'chat-many-receipt',
+    operationId: 'op_chat_many',
+    operationKind: 'session_chat_many',
+    progressMessageId: 'chat-many-progress',
+    completion: {
+      type: 'result',
+      value: {
+        items: [
+          {
+            status: 'succeeded',
+            target: { sessionId: 'peer-c', userTurnId: 'turn-c' },
+            label: 'Gamma',
+            assistantTurnId: 'ans-c',
+            output: { text: 'Gamma reply', truncated: true },
+          },
+        ],
+      },
+    },
+  });
+  add({
+    type: 'operation_completion',
+    deliveryId: 'create-many-receipt',
+    operationId: 'op_create_many',
+    operationKind: 'session_create_many',
+    progressMessageId: 'create-many-progress',
+    completion: {
+      type: 'result',
+      value: {
+        items: [
+          {
+            status: 'succeeded',
+            target: { sessionId: 'child-3', userTurnId: 'create-turn-3' },
+            label: 'Child 3',
+            assistantTurnId: 'ans-3',
+          },
+        ],
+      },
+    },
+  });
+  add({
+    type: 'operation_progress',
+    operationId: 'op_future',
+    operationKind: 'session_future',
+    items: [
+      {
+        target: { sessionId: 'peer-future', userTurnId: 'turn-future' },
+        label: 'Future',
+        status: 'running',
+      },
+    ],
+  });
+  add({
+    type: 'operation_progress',
+    operationId: 'op_malformed_target',
+    operationKind: 'session_chat',
+    items: [
+      { label: 'Missing target', status: 'running' },
+      {
+        target: { sessionId: 'peer-ok', userTurnId: 'turn-ok' },
+        label: 'Valid',
+        status: 'running',
+      },
+    ],
+  });
+  doc.commit();
+
+  const before = doc.toJSON();
+  const projected = projectSession(doc, 'live').entries[0].items;
+  assert.deepEqual(projected[0].operation, {
+    cards: [
+      {
+        id: '0',
+        kind: 'reply',
+        sessionId: 'peer-1',
+        label: 'Reviewer',
+        status: 'created',
+      },
+    ],
+    notices: [],
+  });
+  assert.deepEqual(projected[1].operation, {
+    cards: [
+      {
+        id: '0',
+        kind: 'reply',
+        sessionId: 'peer-a',
+        label: 'Alpha',
+        status: 'created',
+      },
+      {
+        id: '1',
+        kind: 'reply',
+        sessionId: 'peer-b',
+        label: 'Beta',
+        status: 'running',
+      },
+      {
+        id: '2',
+        kind: 'reply',
+        sessionId: 'peer-c',
+        label: 'Gamma',
+        status: 'succeeded',
+      },
+      {
+        id: '3',
+        kind: 'reply',
+        sessionId: 'peer-d',
+        label: 'Delta',
+        status: 'failed',
+      },
+      {
+        id: '4',
+        kind: 'reply',
+        sessionId: 'peer-e',
+        label: 'Epsilon',
+        status: 'cancelled',
+      },
+    ],
+    notices: [],
+  });
+  assert.equal(projected[2].operation.cards[0].kind, 'created');
+  assert.deepEqual(
+    projected[3].operation.cards.map((card) => ({
+      kind: card.kind,
+      status: card.status,
+    })),
+    [
+      { kind: 'created', status: 'created' },
+      { kind: 'created', status: 'succeeded' },
+    ],
+  );
+  // session_chat and session_chat_many completions stay visible even with progressMessageId.
+  assert.equal(projected[4].operation.cards.length, 1);
+  assert.equal(projected[4].operation.cards[0].kind, 'reply');
+  assert.equal(projected[4].operation.cards[0].reply, 'Looks good');
+  assert.equal(projected[5].operation.cards.length, 1);
+  assert.equal(projected[5].operation.cards[0].kind, 'reply');
+  assert.equal(projected[5].operation.cards[0].reply, 'Gamma reply');
+  assert.equal(projected[5].operation.cards[0].replyTruncated, true);
+  // session_create_many completions remain suppressed when owned by progress.
+  assert.deepEqual(projected[6].operation, { cards: [], notices: [] });
+  assert.deepEqual(projected[7].operation, { cards: [], notices: [] });
+  assert.deepEqual(projected[8].operation, {
+    cards: [
+      {
+        id: '1',
+        kind: 'reply',
+        sessionId: 'peer-ok',
+        label: 'Valid',
+        status: 'running',
+      },
+    ],
+    notices: [],
+  });
+  assert.deepEqual(doc.toJSON().history, before.history);
+
+  let previousRev = projected[0].rev;
+  for (const status of ['running', 'succeeded', 'failed', 'cancelled']) {
+    chatProgress.set('items', [
+      { target: chatTarget, label: 'Reviewer', status },
+    ]);
+    doc.commit();
+    const next = projectSession(doc, 'live').entries[0].items[0];
+    assert.equal(next.operation.cards[0].kind, 'reply');
+    assert.equal(next.operation.cards[0].status, status);
+    assert.equal(next.operation.cards[0].reply, undefined);
+    assert.ok(next.rev > previousRev);
+    previousRev = next.rev;
+  }
+});
+
 test(
   'Roost resumes the original durable input only on the original backend',
   { timeout: 5000 },
