@@ -33,7 +33,8 @@ export function createDirectWriteOperations(
     leader: LeaderRuntime,
     signal?: AbortSignal,
     uploadOptions?: { readonly resumeWriteBlocked?: boolean }
-  ) => Promise<boolean>
+  ) => Promise<boolean>,
+  syncLatestOnLeader: () => Promise<void>
 ) {
   const waitForUploadAck = async (
     timeoutMs?: number,
@@ -409,6 +410,12 @@ export function createDirectWriteOperations(
     core.assertNotRefused();
     const local = await core.ensureLocal();
     let visible = await local.history.readVisibleByBusinessId(turnId);
+    if (visible.length === 0) {
+      await syncLatestOnLeader();
+      core.assertNotRefused();
+      await local.history.catchUpIndex();
+      visible = await local.history.readVisibleByBusinessId(turnId);
+    }
     if (visible.length === 0) {
       await core.ensureBackwardSatisfied(local, async () => {
         visible = await local.history.readVisibleByBusinessId(turnId);

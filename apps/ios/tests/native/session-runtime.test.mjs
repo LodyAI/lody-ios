@@ -4713,3 +4713,166 @@ test('Shared Roost replica keeps active grant resolver when a second holder shar
     await producer.close();
   }
 });
+
+test('Roost recovers pending dispatch for promoted queue sends after transient :sh: outage and gates sendReady while retrying', async () => {
+  const roostServer = createMockRoostStreamsServer();
+  const producer = await createRoostFrameProducer('w1', 's1', 19);
+  roostServer.appendItems(
+    await producer.acceptTurn({
+      id: 'initial-turn',
+      role: 'user',
+      status: 'handled',
+      timestamp: '2026-11-01T00:00:01.000Z',
+      items: [{ itemId: 't1', type: 'text', text: 'Initial' }],
+    }),
+  );
+  const marked = [];
+  const dispatchSeen = Promise.withResolvers();
+  const dispatchRpcSeen = Promise.withResolvers();
+  const retryingSeen = Promise.withResolvers();
+  let sawRetrying = false;
+  const recoveredReadySeen = Promise.withResolvers();
+  const fixture = await openTestSession({
+    target: { backend: 'roost', machineId: 'm1', protocolSupported: true },
+    roostServer,
+    markDispatch(sessionId, turnId, queued) {
+      marked.push([sessionId, turnId, Boolean(queued)]);
+      if (turnId === '00000000-0000-4000-8000-000000000501' && !queued) {
+        dispatchSeen.resolve(turnId);
+      }
+    },
+    onRpc(request) {
+      if (
+        request.method === 'session/dispatch-turn' &&
+        request.params?.userTurnId === '00000000-0000-4000-8000-000000000501'
+      ) {
+        dispatchRpcSeen.resolve(request.params.userTurnId);
+      }
+      return { result: { accepted: true } };
+    },
+    onEvent(event) {
+      if (!event.session) return;
+      const snapshot = JSON.parse(event.session);
+      if (snapshot.historySync?.phase === 'retrying') {
+        sawRetrying = true;
+        retryingSeen.resolve(snapshot);
+      } else if (
+        sawRetrying &&
+        snapshot.sendReady === true &&
+        snapshot.historySync?.phase !== 'retrying'
+      ) {
+        recoveredReadySeen.resolve(snapshot);
+      }
+    },
+  });
+  try {
+    const queued = await fixture.runtime.sendTurn({
+      sessionId: 's1',
+      id: '00000000-0000-4000-8000-000000000501',
+      machineId: 'm1',
+      userId: 'u1',
+      cliType: 'builtin',
+      agentType: 'codex',
+      text: 'Promote during outage',
+      queue: true,
+    });
+    assert.equal(queued.state, 'queued');
+
+    // Take :sh: offline before promoting the queued row so waitForUploadAck immediately returns false.
+    roostServer.setRefuseStatus(503);
+    roostServer.closeSse();
+    await fixture.runtime.suspendAllMobileRoostReplicas();
+
+    const promoted = await fixture.runtime.manageMessageQueue({
+      sessionId: 's1',
+      action: 'send',
+      itemId: queued.id,
+      machineId: 'm1',
+      userId: 'u1',
+    });
+    assert.deepEqual(promoted, { state: 'ok' });
+    assert.equal(fixture.server.getMovableList('mq').length, 0);
+    assert.equal(
+      marked.some(([_, turnId, q]) => turnId === queued.id && !q),
+      false,
+    );
+
+    // Wake while :sh: is still failing with 503 -> must enter retrying and gate sendReady=false.
+    fixture.runtime.resumeSessions();
+    const retryingSnapshot = await retryingSeen.promise;
+    assert.equal(retryingSnapshot.sendReady, false);
+
+    // Recover :sh: -> sendReady must transition back to true AND pending dispatch must drain automatically.
+    roostServer.setRefuseStatus(null);
+    fixture.runtime.resumeSessions();
+    const [dispatchedId, rpcTurnId, recoveredSnapshot] = await Promise.all([
+      dispatchSeen.promise,
+      dispatchRpcSeen.promise,
+      recoveredReadySeen.promise,
+    ]);
+    assert.equal(dispatchedId, queued.id);
+    assert.equal(rpcTurnId, queued.id);
+    assert.equal(recoveredSnapshot.sendReady, true);
+  } finally {
+    await fixture.close();
+    await producer.close();
+  }
+});
+
+test('Roost RetryPendingInput performs authoritative forward sync before declaring not_saved on daemon-promoted turns', async () => {
+  const roostServer = createMockRoostStreamsServer();
+  const producer = await createRoostFrameProducer('w1', 's1', 20);
+  // Start with a brand-new session where :sh: returns 404 (so backward.reachedStart === true at join time).
+  const marked = [];
+  const fixture = await openTestSession({
+    target: { backend: 'roost', machineId: 'm1', protocolSupported: true },
+    roostServer,
+    markDispatch(sessionId, turnId, queued) {
+      marked.push([sessionId, turnId, Boolean(queued)]);
+    },
+  });
+  try {
+    // Daemon pops an mq item and writes the user turn directly to :sh: without pushing SSE to mobile.
+    const daemonPromotedId = '00000000-0000-4000-8000-000000000601';
+    roostServer.appendItems(
+      await producer.acceptTurn({
+        id: daemonPromotedId,
+        role: 'user',
+        status: 'pending',
+        timestamp: '2026-11-01T00:00:05.000Z',
+        items: [{ itemId: 'dp1', type: 'text', text: 'Promoted by daemon' }],
+      }),
+      { broadcast: false },
+    );
+
+    // Immediately reconcile (before any background probe) with empty mq on :s: -> must NOT report not_saved!
+    const reconciled = await fixture.runtime.actOnPendingInput(
+      's1',
+      daemonPromotedId,
+      'retry',
+      () => ({
+        userId: 'u1',
+        machineId: 'm1',
+        historyBackend: 'roost',
+      }),
+    );
+    assert.deepEqual(reconciled, { state: 'accepted' });
+    assert.deepEqual(marked.at(-1), ['s1', daemonPromotedId, false]);
+
+    // A genuinely absent turn on the same session still reports not_saved.
+    const absent = await fixture.runtime.actOnPendingInput(
+      's1',
+      '00000000-0000-4000-8000-000000000699',
+      'retry',
+      () => ({
+        userId: 'u1',
+        machineId: 'm1',
+        historyBackend: 'roost',
+      }),
+    );
+    assert.deepEqual(absent, { state: 'not_saved' });
+  } finally {
+    await fixture.close();
+    await producer.close();
+  }
+});

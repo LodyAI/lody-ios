@@ -883,9 +883,9 @@ export function createLeaderOperations(core: ReplicaCore) {
     return false;
   };
 
-  const probeRetryingLeader = async (): Promise<void> => {
+  const syncLatestOnLeader = async (): Promise<void> => {
     const leader = core.leaderRuntime;
-    if (!core.isLeader || !leader || core.status.phase !== 'retrying') return;
+    if (!core.isLeader || !leader) throw new RoostCloudHistoryTransportError();
     try {
       const outcome = await leader.runtime.runPromise(leader.durableStream.sync, {
         signal: AbortSignal.any([core.abort.signal, core.syncAbort.signal]),
@@ -938,6 +938,12 @@ export function createLeaderOperations(core: ReplicaCore) {
     }
   };
 
+  const probeRetryingLeader = async (): Promise<void> => {
+    const leader = core.leaderRuntime;
+    if (!core.isLeader || !leader || core.status.phase !== 'retrying') return;
+    await syncLatestOnLeader();
+  };
+
   return {
     teardownLeaderRuntime,
     mapHealthToSyncState,
@@ -949,6 +955,7 @@ export function createLeaderOperations(core: ReplicaCore) {
     awaitUploadedOnLeader,
     startLeaderRuntime,
     probeRetryingLeader,
+    syncLatestOnLeader,
     getActiveTeardown: () => activeTeardown,
     getBackwardOpSerial: () => backwardOpSerial,
   };

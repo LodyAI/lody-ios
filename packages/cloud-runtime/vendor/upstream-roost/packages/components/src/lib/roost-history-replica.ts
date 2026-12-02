@@ -1136,7 +1136,11 @@ export function createRoostHistoryReplica(
     },
   };
 
-  const directWrites = createDirectWriteOperations(core, leaderOps.awaitUploadedOnLeader);
+  const directWrites = createDirectWriteOperations(
+    core,
+    leaderOps.awaitUploadedOnLeader,
+    leaderOps.syncLatestOnLeader
+  );
 
   const suspendSync = async (): Promise<void> => {
     if (abort.signal.aborted) return;

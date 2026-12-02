@@ -136,6 +136,7 @@ export function createMockRoostStreamsServer() {
   let totalBytes = 0;
   let streamExists = false;
   let refuseStatus = null;
+  let postStatus = null;
   let readOnlyPosts = false;
   let quotaPosts = false;
   let postGate = null;
@@ -145,7 +146,7 @@ export function createMockRoostStreamsServer() {
   const sseHandles = new Set();
   let forwardReadCount = 0;
 
-  const appendItems = (items) => {
+  const appendItems = (items, { broadcast = true } = {}) => {
     streamExists = true;
     const body = encodeRoostStreamItems(items);
     const startOffset = totalBytes;
@@ -156,18 +157,18 @@ export function createMockRoostStreamsServer() {
       endOffset: totalBytes,
       body,
     });
-    const nextOffset = streamOffset(totalBytes);
-    for (const handle of sseHandles) handle.push(body, nextOffset);
+    if (broadcast) {
+      const nextOffset = streamOffset(totalBytes);
+      for (const handle of sseHandles) handle.push(body, nextOffset);
+    }
   };
 
   const fetchImpl = async (input, init) => {
-    const url = new URL(
-      typeof input === 'string'
-        ? input
-        : input instanceof URL
-          ? input.href
-          : input.url,
-    );
+    let rawUrl;
+    if (typeof input === 'string') rawUrl = input;
+    else if (input instanceof URL) rawUrl = input.href;
+    else rawUrl = input.url;
+    const url = new URL(rawUrl);
     const method = (
       init?.method ?? (input instanceof Request ? input.method : 'GET')
     ).toUpperCase();
@@ -205,6 +206,11 @@ export function createMockRoostStreamsServer() {
       });
     }
     if (method === 'POST') {
+      if (postStatus !== null) {
+        return new Response(JSON.stringify({ error: 'post_failed' }), {
+          status: postStatus,
+        });
+      }
       if (readOnlyPosts) {
         return new Response(JSON.stringify({ code: 'space_read_only' }), {
           status: 403,
@@ -348,6 +354,9 @@ export function createMockRoostStreamsServer() {
     },
     setRefuseStatus(status) {
       refuseStatus = status;
+    },
+    setPostStatus(status) {
+      postStatus = status;
     },
     setReadOnlyPosts(enabled) {
       readOnlyPosts = enabled;

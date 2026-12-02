@@ -45,7 +45,7 @@ authenticated with the workspace Streams grant, carries:
 
 - caught-up catalog watchers (`:meta`, machine streams, the workspace stream) and
   Loro session reads;
-- Machine RPC replies, including the Roost history subscription;
+- Machine RPC replies and Roost session-history (`:sh:`) streams;
 - machine presence: a read-only ephemeral JOIN of `:meta` `presence` on the grant
   gateway, even when HTTP presence would use the shard host. Stopping it disposes
   the room, which releases its socket lease;

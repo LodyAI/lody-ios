@@ -116,6 +116,19 @@ export type PendingInputRecoveryTarget = {
   missingHistory?: boolean;
   historyBackend?: 'loro' | 'roost';
 };
+type PendingRoostDispatch = {
+  turnId: string;
+  waitForUploadAck: (
+    timeoutMs?: number,
+    signal?: AbortSignal,
+  ) => Promise<boolean>;
+  dispatchRpc?: {
+    machineId: string;
+    userId: string;
+    timestamp: string;
+    inputConfig: Record<string, unknown>;
+  };
+};
 type SessionState = {
   id: string;
   workspace: string;
@@ -185,6 +198,9 @@ type SessionState = {
   inFlightNotices?: Map<string, Promise<void>>;
   roostUnsentPermissions?: Map<string, Record<string, unknown>>;
   roostUnsentNotices?: Map<string, Record<string, unknown>>;
+  pendingRoostDispatches?: Map<string, PendingRoostDispatch>;
+  drainingRoostDispatches?: boolean;
+  drainRoostDispatchesAgain?: boolean;
   /** WorkspaceRepoSession owning `doc` when opened via LoroRepo (never call `doc.free()` directly). */
   repo?: WorkspaceRepoSession;
   getGrant: () => Promise<Grant>;
@@ -301,6 +317,114 @@ function currentRoostTarget(state: SessionState) {
   return state.target?.backend === 'roost' ? state.target : undefined;
 }
 
+function enqueuePendingRoostDispatch(
+  state: SessionState,
+  pending: PendingRoostDispatch,
+) {
+  state.pendingRoostDispatches ??= new Map();
+  state.pendingRoostDispatches.set(pending.turnId, pending);
+  void drainPendingRoostDispatches(state);
+}
+
+async function drainPendingRoostDispatches(state: SessionState) {
+  if (!state.pendingRoostDispatches?.size) return;
+  if (state.drainingRoostDispatches) {
+    state.drainRoostDispatchesAgain = true;
+    return;
+  }
+  state.drainingRoostDispatches = true;
+  try {
+    do {
+      state.drainRoostDispatchesAgain = false;
+      if (
+        state.controller.signal.aborted ||
+        sessions.get(state.id) !== state ||
+        !targetIsCurrent(state)
+      ) {
+        return;
+      }
+      const sync = state.historySync;
+      if (sync?.phase === 'refused') {
+        state.pendingRoostDispatches?.clear();
+        return;
+      }
+      if (sync?.phase === 'retrying' || sync?.writeBlocked) {
+        return;
+      }
+      const snapshot = [...(state.pendingRoostDispatches?.values() ?? [])];
+      for (const pending of snapshot) {
+        if (
+          state.controller.signal.aborted ||
+          sessions.get(state.id) !== state ||
+          !targetIsCurrent(state)
+        ) {
+          return;
+        }
+        if (!state.pendingRoostDispatches?.has(pending.turnId)) continue;
+        let acked = false;
+        try {
+          acked = await pending.waitForUploadAck(
+            undefined,
+            state.controller.signal,
+          );
+        } catch (error) {
+          if (
+            error instanceof RoostCloudHistoryRequestError &&
+            state.historySync?.phase === 'refused'
+          ) {
+            state.pendingRoostDispatches?.clear();
+          }
+          break;
+        }
+        if (
+          !acked ||
+          state.controller.signal.aborted ||
+          sessions.get(state.id) !== state ||
+          !targetIsCurrent(state)
+        ) {
+          break;
+        }
+        if (!state.pendingRoostDispatches?.has(pending.turnId)) continue;
+        const latest = currentRoostTarget(state)?.latestUserMsgId;
+        if (!(await isNewerRoostPointer(state, latest, pending.turnId))) {
+          try {
+            await state.markDispatch(state.id, pending.turnId);
+          } catch {
+            break;
+          }
+          if (pending.dispatchRpc) {
+            const rpc = pending.dispatchRpc;
+            void machineRpc(
+              state.workspace,
+              rpc.machineId,
+              'session/dispatch-turn',
+              {
+                sessionId: state.id,
+                userTurnId: pending.turnId,
+                userId: rpc.userId,
+                timestamp: rpc.timestamp,
+                inputConfig: rpc.inputConfig,
+              },
+              () => sessionGrant(state),
+              AbortSignal.any([
+                state.controller.signal,
+                AbortSignal.timeout(DISPATCH_RPC_TIMEOUT_MS),
+              ]),
+            ).catch(() => {});
+          }
+        }
+        state.pendingRoostDispatches?.delete(pending.turnId);
+        state.uncertainIds.delete(pending.turnId);
+      }
+    } while (
+      state.drainRoostDispatchesAgain &&
+      (state.pendingRoostDispatches?.size ?? 0) > 0
+    );
+  } finally {
+    state.drainingRoostDispatches = false;
+  }
+}
+
 async function persistRoostControlReceipt(
   state: SessionState,
   turnId: string,
@@ -374,7 +498,12 @@ async function isNewerRoostPointer(
 
 export function resumeSessions() {
   wakeSessionReads();
-  for (const state of sessions.values()) state.roostReader?.wake();
+  for (const state of sessions.values()) {
+    state.roostReader?.wake();
+    if (state.pendingRoostDispatches?.size) {
+      void drainPendingRoostDispatches(state);
+    }
+  }
 }
 export const retainedSessionIds = () => [...sessions.keys()];
 export const reservedSessionIds = () => [...reserved];
@@ -400,7 +529,10 @@ const sessionControlsReady = (state: SessionState) =>
     : state.ready);
 const sessionSendReady = (state: SessionState) =>
   sessionControlsReady(state) &&
-  (state.target?.backend !== 'roost' || state.roostMetadata !== undefined);
+  (state.target?.backend !== 'roost' ||
+    (state.roostMetadata !== undefined &&
+      state.historySync?.phase !== 'retrying' &&
+      state.historySync?.phase !== 'refused'));
 const sessionGrant = async (state: SessionState) => {
   if (!targetIsCurrent(state)) throw new Error('workspace_changed');
   const grant = await state.getGrant();
@@ -836,15 +968,6 @@ async function recoverRoostInput(
   };
   check();
   if (!state.roostReader) throw new Error('session_not_ready');
-  const lookup = await raceWithAbort(
-    signal,
-    state.roostReader.lookupUserTurnById(inputId),
-  );
-  const currentAfterRead = check();
-  if (currentAfterRead.missingHistory) {
-    state.uncertainIds.delete(inputId);
-    return { state: 'terminal' };
-  }
   const repairRoostDispatchPointer = async (
     current: PendingInputRecoveryTarget,
   ) => {
@@ -854,10 +977,14 @@ async function recoverRoostInput(
       check();
     }
   };
-  if (lookup.status === 'pending_upload') {
-    return { state: 'pending' };
-  }
-  if (lookup.status === 'confirmed') {
+  const classifyLookup = async (
+    lookup: Awaited<ReturnType<typeof state.roostReader.lookupUserTurnById>>,
+    current: PendingInputRecoveryTarget,
+  ): Promise<RetryPendingInputResult | undefined> => {
+    if (lookup.status === 'pending_upload') {
+      return { state: 'pending' };
+    }
+    if (lookup.status !== 'confirmed') return undefined;
     const turn = lookup.turn as Record<string, any>;
     const knownHistory = (state.roostWindow?.turns ??
       state.roostMetadata ??
@@ -868,15 +995,29 @@ async function recoverRoostInput(
         (item) => item.role === 'assistant' && item.userTurnId === inputId,
       )
     ) {
+      state.pendingRoostDispatches?.delete(inputId);
       state.uncertainIds.delete(inputId);
       return { state: 'settled' };
     }
     if (['pending', 'seen'].includes(turn.status)) {
-      await repairRoostDispatchPointer(currentAfterRead);
+      await repairRoostDispatchPointer(current);
     }
+    state.pendingRoostDispatches?.delete(inputId);
     state.uncertainIds.delete(inputId);
     return { state: 'accepted' };
+  };
+  const initialLookup = await raceWithAbort(
+    signal,
+    state.roostReader.lookupUserTurnById(inputId),
+  );
+  const currentAfterRead = check();
+  if (currentAfterRead.missingHistory) {
+    state.pendingRoostDispatches?.delete(inputId);
+    state.uncertainIds.delete(inputId);
+    return { state: 'terminal' };
   }
+  const initialOutcome = await classifyLookup(initialLookup, currentAfterRead);
+  if (initialOutcome) return initialOutcome;
   // Check control stream mq for queued Roost sends before declaring not_saved.
   const releaseDoc = holdDoc(state);
   try {
@@ -886,6 +1027,7 @@ async function recoverRoostInput(
     try {
       const currentAfterSync = check();
       if (currentAfterSync.missingHistory) {
+        state.pendingRoostDispatches?.delete(inputId);
         state.uncertainIds.delete(inputId);
         return { state: 'terminal' };
       }
@@ -901,17 +1043,32 @@ async function recoverRoostInput(
           throw new Error('input_owner_changed');
         mergeConfirmedRemote(state, remote);
         await state.markDispatch(state.id, inputId, true);
+        state.pendingRoostDispatches?.delete(inputId);
         state.uncertainIds.delete(inputId);
         return { state: 'queued' };
       }
-      state.uncertainIds.delete(inputId);
-      return { state: 'not_saved' };
     } finally {
       remote.free();
     }
   } finally {
     releaseDoc();
   }
+  // Re-check Roost :sh: after seeing mq empty to close any concurrent daemon mq -> :sh: promotion race.
+  const finalLookup = await raceWithAbort(
+    signal,
+    state.roostReader.lookupUserTurnById(inputId),
+  );
+  const currentAfterFinal = check();
+  if (currentAfterFinal.missingHistory) {
+    state.pendingRoostDispatches?.delete(inputId);
+    state.uncertainIds.delete(inputId);
+    return { state: 'terminal' };
+  }
+  const finalOutcome = await classifyLookup(finalLookup, currentAfterFinal);
+  if (finalOutcome) return finalOutcome;
+  state.pendingRoostDispatches?.delete(inputId);
+  state.uncertainIds.delete(inputId);
+  return { state: 'not_saved' };
 }
 
 /** Reconcile an explicit user request; never replay the original history write. */
@@ -1555,6 +1712,7 @@ function evict(state: SessionState) {
     state.backgroundWork = undefined;
   }
   clearTimeout(state.pending);
+  state.pendingRoostDispatches?.clear();
   state.controller.abort();
   sessions.delete(state.id);
   retireDoc(state);
@@ -1604,6 +1762,7 @@ export function stopSessions() {
   for (const state of sessions.values()) {
     settleControls(state, new Error('session_not_ready'));
     clearTimeout(state.pending);
+    state.pendingRoostDispatches?.clear();
     state.controller.abort();
     retireDoc(state);
   }
@@ -2203,6 +2362,7 @@ export async function openSession(
             if (next.phase === 'refused') {
               state.historyReadable = false;
               state.ready = false;
+              state.pendingRoostDispatches?.clear();
               event(
                 'offline',
                 next.httpStatus === 401 || next.httpStatus === 403
@@ -2214,6 +2374,13 @@ export async function openSession(
             if (next.phase === 'retrying') {
               retrying(new Error('history_sync_retrying'));
               return;
+            }
+            if (
+              !next.writeBlocked &&
+              (next.phase === 'ready' || next.phase === 'syncing') &&
+              state.pendingRoostDispatches?.size
+            ) {
+              void drainPendingRoostDispatches(state);
             }
             event(
               state.ready ? 'live' : 'syncing',
@@ -2994,22 +3161,10 @@ export async function sendTurn(
         }
         if (!acked) {
           state.uncertainIds.add(id);
-          void accepted
-            .waitForUploadAck(undefined, state.controller.signal)
-            .then(async (laterAcked) => {
-              if (
-                !laterAcked ||
-                sessions.get(state.id) !== state ||
-                !targetIsCurrent(state)
-              )
-                return;
-              state.uncertainIds.delete(id);
-              const latest = currentRoostTarget(state)?.latestUserMsgId;
-              if (!(await isNewerRoostPointer(state, latest, id))) {
-                await state.markDispatch(state.id, id);
-              }
-            })
-            .catch(() => {});
+          enqueuePendingRoostDispatch(state, {
+            turnId: id,
+            waitForUploadAck: accepted.waitForUploadAck,
+          });
           return { id, state: 'uploaded' };
         }
         state.uncertainIds.delete(id);
@@ -5215,21 +5370,16 @@ export async function manageMessageQueue(
         acked = false;
       }
       if (!acked) {
-        void accepted
-          .waitForUploadAck(undefined, state.controller.signal)
-          .then(async (laterAcked) => {
-            if (
-              !laterAcked ||
-              sessions.get(state.id) !== state ||
-              !targetIsCurrent(state)
-            )
-              return;
-            const latest = currentRoostTarget(state)?.latestUserMsgId;
-            if (!(await isNewerRoostPointer(state, latest, userTurnId))) {
-              await state.markDispatch(state.id, userTurnId);
-            }
-          })
-          .catch(() => {});
+        enqueuePendingRoostDispatch(state, {
+          turnId: userTurnId,
+          waitForUploadAck: accepted.waitForUploadAck,
+          dispatchRpc: {
+            machineId: args.machineId,
+            userId: promotedUserId,
+            timestamp: promotedTimestamp,
+            inputConfig,
+          },
+        });
         return { state: 'ok' };
       }
       const latest = currentRoostTarget(state)?.latestUserMsgId;
