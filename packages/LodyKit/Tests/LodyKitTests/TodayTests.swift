@@ -38,6 +38,22 @@ final class TodayTests: XCTestCase {
       XCTAssertGreaterThanOrEqual(action.bounds.width, 44)
       XCTAssertGreaterThanOrEqual(action.bounds.height, 44)
       XCTAssertTrue(bar.bounds.contains(action.convert(action.bounds, to: bar)))
+      action.layoutIfNeeded()
+      let content = action.subviews.compactMap { $0 as? UIStackView }.first
+      guard let title = content?.arrangedSubviews.last as? UILabel, let text = title.text,
+            let icon = content?.arrangedSubviews.first as? UIImageView else {
+        XCTFail("Missing visible icon or title for \(action.accessibilityIdentifier ?? "")")
+        continue
+      }
+      XCTAssertFalse(text.isEmpty)
+      XCTAssertFalse(title.isHidden)
+      XCTAssertEqual(title.numberOfLines, 1)
+      XCTAssertTrue(title.adjustsFontSizeToFitWidth)
+      let readableFont = title.font.withSize(10)
+      let readableWidth = (text as NSString).size(withAttributes: [.font: readableFont]).width
+      XCTAssertGreaterThanOrEqual(title.bounds.width + 0.5, readableWidth, text)
+      XCTAssertTrue(action.bounds.contains(title.convert(title.bounds, to: action)), text)
+      XCTAssertLessThanOrEqual(icon.convert(icon.bounds, to: action).maxY, title.convert(title.bounds, to: action).minY, text)
     }
   }
 

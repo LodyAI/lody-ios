@@ -82,9 +82,6 @@ final class TodayBatchBar: UIView {
       let (symbol, key, id, destructive, action) = item
       let btn = makeActionButton(symbol: symbol, titleKey: key, id: id, destructive: destructive, action: action)
       if action == .moveToToday {
-        var config = btn.configuration
-        config?.image = LodyIcon.calendarArrowUp.uiImage
-        btn.configuration = config
         moveTodayButton = btn
         btn.isHidden = true
       }
@@ -137,16 +134,46 @@ final class TodayBatchBar: UIView {
     destructive: Bool,
     action: Action
   ) -> UIButton {
+    let foreground = destructive ? UIColor.systemRed : TodayPalette.label
     var config = UIButton.Configuration.filled()
-    config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium))
     config.cornerStyle = .medium
     config.baseBackgroundColor = destructive ? UIColor.systemRed.withAlphaComponent(0.14) : TodayPalette.cardFill
-    config.baseForegroundColor = destructive ? .systemRed : TodayPalette.label
+    config.baseForegroundColor = foreground
     config.contentInsets = .zero
     let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in self?.onAction?(action) })
+
+    let image = action == .moveToToday
+      ? LodyIcon.calendarArrowUp.uiImage
+      : UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium))
+    let icon = UIImageView(image: image?.withRenderingMode(.alwaysTemplate))
+    icon.tintColor = foreground
+    icon.contentMode = .scaleAspectFit
+
+    let title = UILabel()
+    title.text = String(localized: String.LocalizationValue(titleKey), bundle: .lody)
+    title.font = .systemFont(ofSize: 11, weight: .semibold)
+    title.textAlignment = .center
+    title.textColor = foreground
+    title.adjustsFontSizeToFitWidth = true
+    title.minimumScaleFactor = 0.85
+
+    let content = UIStackView(arrangedSubviews: [icon, title])
+    content.axis = .vertical
+    content.alignment = .fill
+    content.spacing = 2
+    content.isUserInteractionEnabled = false
+    content.accessibilityElementsHidden = true
+    content.translatesAutoresizingMaskIntoConstraints = false
+    button.addSubview(content)
+    NSLayoutConstraint.activate([
+      content.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 2),
+      content.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -2),
+      content.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+      icon.heightAnchor.constraint(equalToConstant: 18),
+      button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+    ])
     button.accessibilityIdentifier = id
-    button.accessibilityLabel = String(localized: String.LocalizationValue(titleKey), bundle: .lody)
-    button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+    button.accessibilityLabel = title.text
     return button
   }
 }
