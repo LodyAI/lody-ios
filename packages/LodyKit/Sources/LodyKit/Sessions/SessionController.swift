@@ -413,7 +413,12 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       return
     }
     chat.setTabClosed(false)
-    chat.setQueuedItems(state.queuedMessages)
+    chat.setQueuedItems(
+      state.queuedMessages,
+      transcriptEntryIDs: state.transcript.entryIds,
+      authoritative: state.status == "live" || state.controlReady || !state.queuedMessages.isEmpty
+    )
+    reconcileOptimisticQueueRemovals(with: state.queuedMessages)
     reconcileQueueEdit(ready: state.status == "live" || state.controlReady, items: state.queuedMessages)
     renderComposer(session, state)
     if !isDraftTab { renderPermission() }

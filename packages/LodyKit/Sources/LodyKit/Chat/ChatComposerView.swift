@@ -702,6 +702,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   }
   private var actionBarHeight: NSLayoutConstraint!
   private var queuedDrafts: [ChatQueuedDraft] = []
+  private var suppressedQueueHandoffIDs = Set<String>()
   var retiringQueueHeight: CGFloat { queuedDrafts.isEmpty ? queueView.panelHeight + queueGap.constant : 0 }
   private var state = ChatComposerState()
   private var composerOptions = ChatComposerOptions()
@@ -1687,7 +1688,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     composerOptions = value
     if markChanged { updateComposer() } else { updateComposerOptions() }
   }
-  func setQueue(_ drafts: [ChatQueuedDraft]) {
+  func setQueue(_ drafts: [ChatQueuedDraft], suppressedHandoffIDs: Set<String> = []) {
+    suppressedQueueHandoffIDs.formUnion(suppressedHandoffIDs)
     guard queuedDrafts != drafts else { return }
     queuedDrafts = drafts
     if let edit = queueEdit,
@@ -1885,6 +1887,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     // The one-line composer keeps Send in place (dimmed until there is something to send).
     send.isHidden = false
     let canMutate = state.editable && !sending && state.controlling != true && (state.canMutateQueue ?? (state.canSend || state.canStop == true))
+    let suppressedHandoff = suppressedQueueHandoffIDs
+    suppressedQueueHandoffIDs.removeAll()
     queueView.render(
       queuedDrafts,
       canMutate: canMutate,
@@ -1892,7 +1896,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       canSteerNow: state.canStop == true && !sending && state.controlling != true,
       steeringID: state.steerID ?? "",
       firstOnly: state.steerInterrupts == true,
-      editingCid: queueEdit?.cid
+      editingCid: queueEdit?.cid,
+      suppressedHandoffIDs: suppressedHandoff
     )
     queueHeight.constant = queueView.panelHeight
     // The action bar stays while typing; expanded editing gives its row to the editor.

@@ -73,11 +73,35 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var onQueueEditSave: ([String: Any]) -> Void = { _ in }
   var onQueueEditCancel: (String) -> Void = { _ in }
   var queuedItems: [QueuedMessageItem] = []
+  var hasAuthoritativeQueue = false
+  var suppressedQueueKeys = Set<String>()
 
-  func setQueuedItems(_ items: [QueuedMessageItem]) {
-    guard queuedItems != items else { return }
+  func setQueuedItems(
+    _ items: [QueuedMessageItem],
+    transcriptEntryIDs: Set<String>? = nil,
+    authoritative: Bool = false
+  ) {
+    let wasAuthoritative = hasAuthoritativeQueue
+    if authoritative || !items.isEmpty {
+      hasAuthoritativeQueue = true
+    }
+    guard queuedItems != items || hasAuthoritativeQueue != wasAuthoritative else { return }
+    var suppressed = suppressedQueueKeys
+    if let transcriptEntryIDs {
+      let nextIDs = Set(items.map(\.id))
+      for removed in queuedItems where !nextIDs.contains(removed.id) && !transcriptEntryIDs.contains(removed.id) {
+        suppressed.insert(removed.id)
+        suppressed.insert(removed.cid)
+      }
+    }
     queuedItems = items
-    applyRows()
+    updateComposerQueue(suppressedHandoffIDs: suppressed)
+  }
+
+  func setSuppressedQueueKeys(_ keys: Set<String>) {
+    guard suppressedQueueKeys != keys else { return }
+    suppressedQueueKeys = keys
+    updateComposerQueue(suppressedHandoffIDs: keys)
   }
   var onErrorRetry: ([String: Any]) -> Void = { _ in }
   var onPlanDecision: ([String: Any]) -> Void = { _ in }
