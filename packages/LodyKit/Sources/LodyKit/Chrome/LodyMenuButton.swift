@@ -57,6 +57,16 @@ final class LodyMenuButton: UIView {
   /// The part that changes when the name shows or hides; cross-fade this, never the whole capsule.
   var nameView: UIView { button }
 
+  /// Lays the name button out again for its current configuration once a collapse or expand has finished.
+  /// On device, the capsule expanded after a reconnect kept the collapsed button layout (no name, shifted
+  /// content) until a touch updated the button.
+  func settle() {
+    button.setNeedsUpdateConfiguration()
+    button.setNeedsLayout()
+    setNeedsLayout()
+    layoutIfNeeded()
+  }
+
   override func didMoveToWindow() {
     super.didMoveToWindow()
     apply()

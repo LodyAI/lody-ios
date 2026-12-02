@@ -1,5 +1,8 @@
 """Verify Home bottom new-chat button stays enabled across syncing/offline, unknown, e2ee and live states."""
+import subprocess
 import sys
+import time
+from pathlib import Path
 from driver import UI
 import catalog
 
@@ -43,10 +46,19 @@ def no_status(items):
     return not any(i.get('AXUniqueId') == 'home-sync-status' for i in items)
 
 
+def capsule_difference(baseline, shot, frame, screen):
+    """Mean RGB difference of the capsule between two screenshots (0 = identical)."""
+    rect = [frame['x'] / screen['width'], frame['y'] / screen['height'], frame['width'] / screen['width'], frame['height'] / screen['height']]
+    helper = Path(__file__).with_name('image-region-diff.swift')
+    return float(subprocess.check_output(['xcrun', 'swift', str(helper), str(baseline), str(shot), *map(str, rect)], text=True, timeout=60))
+
+
 # 0. Connection changes collapse the capsule to its logo and back without moving its leading edge (the avatar).
 ui.open_case('home-fixture-state-live')
 ui.wait(no_status, 'Connection status stayed while live')
 live_capsule = workspace_capsule(lambda frame: frame['width'] > 60, 'The live capsule lost its name')
+screen = ui.state()[0]['frame']
+live_shot = ui.screenshot('home-capsule-live')
 ui.open_case('home-fixture-state-syncing')
 ui.element('home-sync-status')
 synced_capsule = workspace_capsule(lambda frame: frame['width'] <= 60, 'The capsule did not collapse to its logo while syncing')
@@ -56,6 +68,14 @@ ui.open_case('home-fixture-state-live')
 ui.wait(no_status, 'Connection status stayed after recovering')
 recovered_capsule = workspace_capsule(lambda frame: abs(frame['width'] - live_capsule['width']) < 0.5, 'The capsule did not restore its name')
 assert abs(recovered_capsule['x'] - live_capsule['x']) < 0.5, ('The capsule slid while expanding', live_capsule, recovered_capsule)
+# The expanded capsule must draw its name again by itself: on device it kept the collapsed layout (no name,
+# shifted avatar) until a tap. Allow the cross-fade to finish, then require the live rendering back.
+deadline, difference = time.monotonic() + 8, None
+while time.monotonic() < deadline:
+    difference = capsule_difference(live_shot, ui.screenshot('home-capsule-recovered'), live_capsule, screen)
+    if difference < 0.02:
+        break
+assert difference is not None and difference < 0.02, ('The recovered capsule does not match its live rendering without a tap', difference)
 ui.capture('home-capsule-recovered')
 
 # 1. Syncing + offline + no online machines (plaintext workspace): button stays enabled and opens CreateSession.

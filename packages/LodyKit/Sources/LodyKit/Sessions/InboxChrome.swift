@@ -338,9 +338,14 @@ final class InboxChrome {
       let fadeDuration = collapsed ? LodyMotion.base : LodyMotion.slower
       let layoutDuration = collapsed ? LodyMotion.slow : LodyMotion.slower
       UIView.transition(with: workspace.nameView, duration: fadeDuration, options: [.transitionCrossDissolve, .allowAnimatedContent, .beginFromCurrentState]) {
-        UIView.animate(withDuration: layoutDuration, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState], animations: changes)
+        UIView.animate(
+          withDuration: layoutDuration, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState], animations: changes
+        ) { _ in self.workspace.settle() }
       }
-    } else { changes() }
+    } else {
+      changes()
+      workspace.settle()
+    }
   }
 
   /// The Archived switch: on, the list shows only archived chats on a darker, greyer page.
