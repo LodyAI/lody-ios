@@ -365,11 +365,17 @@ private final class InboxBarSlot: UIView {
   private var height: NSLayoutConstraint!
   var size = CGSize(width: 44, height: 44) {
     didSet {
+      guard size != oldValue else { return }
       width.constant = size.width
       height.constant = size.height
+      // With only the constraint changed, the iOS 26 bar kept the item's glass at the named width after the
+      // name collapsed to the logo; report the size intrinsically too so the bar measures the item again.
+      invalidateIntrinsicContentSize()
       setNeedsLayout()
     }
   }
+
+  override var intrinsicContentSize: CGSize { size }
 
   init(_ content: UIView) {
     self.content = content
