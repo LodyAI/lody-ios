@@ -119,14 +119,13 @@ export function machineFor(
   sessionId: string,
   path: string,
 ): FileContext & { localProjectId?: string } {
-  if (!state.metaReplica || state.unhealthy.size)
+  if (!state.metaReplica || state.unhealthy.has('meta'))
     throw new Error('metadata_not_ready');
   if (typeof path !== 'string' || path.length > 32768 || path.includes('\0'))
     throw new Error('invalid_path');
   const sessions = state.catalogs.get('meta')?.sessions;
   const session = sessions?.find((item) => item.id === sessionId);
-  if (!session || !state.machineReplicas.has(session.machineId))
-    throw new Error('machine_unavailable');
+  if (!session || !session.machineId) throw new Error('machine_unavailable');
   const localPrefix = `${session.machineId}:local:`;
   // File roots belong to the owner: a child Tab reads its parent's Project group.
   const owner = session.parentSessionId
