@@ -201,6 +201,8 @@ type SessionState = {
   pendingRoostDispatches?: Map<string, PendingRoostDispatch>;
   drainingRoostDispatches?: boolean;
   drainRoostDispatchesAgain?: boolean;
+  roostDispatchRetryTimer?: ReturnType<typeof setTimeout>;
+  reconcilingRoostUnsent?: boolean;
   /** WorkspaceRepoSession owning `doc` when opened via LoroRepo (never call `doc.free()` directly). */
   repo?: WorkspaceRepoSession;
   getGrant: () => Promise<Grant>;
@@ -317,6 +319,33 @@ function currentRoostTarget(state: SessionState) {
   return state.target?.backend === 'roost' ? state.target : undefined;
 }
 
+function clearPendingRoostDispatches(state: SessionState) {
+  if (state.roostDispatchRetryTimer !== undefined) {
+    clearTimeout(state.roostDispatchRetryTimer);
+    state.roostDispatchRetryTimer = undefined;
+  }
+  state.pendingRoostDispatches?.clear();
+}
+
+function scheduleRoostDispatchRetry(state: SessionState) {
+  if (
+    state.roostDispatchRetryTimer !== undefined ||
+    state.controller.signal.aborted ||
+    !state.pendingRoostDispatches?.size
+  )
+    return;
+  state.roostDispatchRetryTimer = setTimeout(() => {
+    state.roostDispatchRetryTimer = undefined;
+    if (
+      !state.controller.signal.aborted &&
+      sessions.get(state.id) === state &&
+      state.pendingRoostDispatches?.size
+    ) {
+      void drainPendingRoostDispatches(state);
+    }
+  }, 2_000);
+}
+
 function enqueuePendingRoostDispatch(
   state: SessionState,
   pending: PendingRoostDispatch,
@@ -326,8 +355,62 @@ function enqueuePendingRoostDispatch(
   void drainPendingRoostDispatches(state);
 }
 
+async function reconcileRoostUnsentWrites(state: SessionState) {
+  if (
+    state.reconcilingRoostUnsent ||
+    state.controller.signal.aborted ||
+    sessions.get(state.id) !== state ||
+    !targetIsCurrent(state) ||
+    !state.roostReader
+  ) {
+    return;
+  }
+  if (!(state.roostUnsentPermissions?.size || state.roostUnsentNotices?.size)) {
+    return;
+  }
+  state.reconcilingRoostUnsent = true;
+  try {
+    const acked = await state.roostReader
+      .waitForUploadAck(undefined, state.controller.signal)
+      .catch(() => false);
+    if (
+      !acked ||
+      state.controller.signal.aborted ||
+      sessions.get(state.id) !== state ||
+      !targetIsCurrent(state)
+    ) {
+      return;
+    }
+    let cleared = false;
+    if (state.roostUnsentPermissions?.size) {
+      for (const key of [...state.roostUnsentPermissions.keys()]) {
+        if (state.inFlightPermissions?.has(key)) continue;
+        state.roostUnsentPermissions.delete(key);
+        cleared = true;
+      }
+    }
+    if (state.roostUnsentNotices?.size) {
+      for (const noticeKey of [...state.roostUnsentNotices.keys()]) {
+        const entryId = noticeKey.slice(0, noticeKey.indexOf('/'));
+        if (entryId && state.inFlightNotices?.has(`roost:${entryId}`)) continue;
+        state.roostUnsentNotices.delete(noticeKey);
+        cleared = true;
+      }
+    }
+    if (cleared) {
+      scheduleEmit(state, state.ready ? 'live' : state.status);
+    }
+  } finally {
+    state.reconcilingRoostUnsent = false;
+  }
+}
+
 async function drainPendingRoostDispatches(state: SessionState) {
   if (!state.pendingRoostDispatches?.size) return;
+  if (state.roostDispatchRetryTimer !== undefined) {
+    clearTimeout(state.roostDispatchRetryTimer);
+    state.roostDispatchRetryTimer = undefined;
+  }
   if (state.drainingRoostDispatches) {
     state.drainRoostDispatchesAgain = true;
     return;
@@ -345,7 +428,7 @@ async function drainPendingRoostDispatches(state: SessionState) {
       }
       const sync = state.historySync;
       if (sync?.phase === 'refused') {
-        state.pendingRoostDispatches?.clear();
+        clearPendingRoostDispatches(state);
         return;
       }
       if (sync?.phase === 'retrying' || sync?.writeBlocked) {
@@ -372,7 +455,7 @@ async function drainPendingRoostDispatches(state: SessionState) {
             error instanceof RoostCloudHistoryRequestError &&
             state.historySync?.phase === 'refused'
           ) {
-            state.pendingRoostDispatches?.clear();
+            clearPendingRoostDispatches(state);
           }
           break;
         }
@@ -390,6 +473,7 @@ async function drainPendingRoostDispatches(state: SessionState) {
           try {
             await state.markDispatch(state.id, pending.turnId);
           } catch {
+            scheduleRoostDispatchRetry(state);
             break;
           }
           if (pending.dispatchRpc) {
@@ -422,6 +506,13 @@ async function drainPendingRoostDispatches(state: SessionState) {
     );
   } finally {
     state.drainingRoostDispatches = false;
+    if (
+      state !== active &&
+      sessions.get(state.id) === state &&
+      !state.pendingRoostDispatches?.size
+    ) {
+      trimSessions();
+    }
   }
 }
 
@@ -1457,7 +1548,10 @@ function signalOf(state: SessionState, status: string) {
   const syncSignal = historySync
     ? `${historySync.phase}:${Number(Boolean(historySync.writeBlocked))}:${historySync.httpStatus ?? ''}`
     : '';
-  return `${status}|${awaiting}|${finished}|${sessionControlsReady(state)}|${sessionSendReady(state)}|${live}|${syncSignal}`;
+  const roostUnsentCount =
+    (state.roostUnsentPermissions?.size ?? 0) +
+    (state.roostUnsentNotices?.size ?? 0);
+  return `${status}|${awaiting}|${finished}|${sessionControlsReady(state)}|${sessionSendReady(state)}|${live}|${syncSignal}|${roostUnsentCount}`;
 }
 function backgroundStatus(
   state: SessionState,
@@ -1553,14 +1647,25 @@ function flush(state: SessionState) {
   const loro = state.target?.backend !== 'roost';
   const history = state.doc.getList('history');
   let start = loro ? loroWindowStart(state, history) : 0;
+  const pendingOutcomes = new Map<string, Record<string, unknown>>(
+    [...state.unsent].map(([key, pending]) => [key, pending.outcome]),
+  );
+  if (state.roostUnsentPermissions) {
+    for (const [key, outcome] of state.roostUnsentPermissions) {
+      pendingOutcomes.set(key, outcome);
+    }
+  }
+  if (state.roostUnsentNotices) {
+    for (const [key, patch] of state.roostUnsentNotices) {
+      pendingOutcomes.set(key, patch);
+    }
+  }
   const project = () =>
     projectSession(
       state.doc,
       state.status,
       state.reason,
-      new Map(
-        [...state.unsent].map(([key, pending]) => [key, pending.outcome]),
-      ),
+      pendingOutcomes,
       state.steerReceipts,
       state.roostWindow?.turns,
       state.roostMetadata,
@@ -1712,7 +1817,7 @@ function evict(state: SessionState) {
     state.backgroundWork = undefined;
   }
   clearTimeout(state.pending);
-  state.pendingRoostDispatches?.clear();
+  clearPendingRoostDispatches(state);
   state.controller.abort();
   sessions.delete(state.id);
   retireDoc(state);
@@ -1722,7 +1827,12 @@ function trimSessions() {
   const notify = (active ?? sessions.values().next().value)?.emit;
   const background: SessionState[] = [];
   for (const state of sessions.values()) {
-    if (state === active || reserved.has(state.id)) continue;
+    if (
+      state === active ||
+      reserved.has(state.id) ||
+      state.pendingRoostDispatches?.size
+    )
+      continue;
     if (state.working === false) evict(state);
     else if (state.working === true) background.push(state);
   }
@@ -1736,7 +1846,12 @@ function trimSessions() {
     });
 }
 export function closeSession() {
-  if (active?.working === undefined && active && !reserved.has(active.id))
+  if (
+    active?.working === undefined &&
+    active &&
+    !reserved.has(active.id) &&
+    !active.pendingRoostDispatches?.size
+  )
     evict(active);
   active = undefined;
   trimSessions();
@@ -1752,6 +1867,23 @@ export function releaseDeletedSessions(ids: string[]) {
 export function releaseReserve(id: string) {
   if (!reserved.delete(id)) return;
   const state = sessions.get(id);
+  if (
+    state &&
+    state !== active &&
+    state.working === undefined &&
+    !state.pendingRoostDispatches?.size
+  ) {
+    evict(state);
+    const afterEvict = sessions.size;
+    trimSessions();
+    if (sessions.size === afterEvict)
+      state.emit({
+        type: 'sessionSubscriptions',
+        ids: retainedSessionIds(),
+        reserved: reservedSessionIds(),
+      });
+    return;
+  }
   if (state) {
     sessions.delete(id);
     sessions.set(id, state);
@@ -1762,7 +1894,7 @@ export function stopSessions() {
   for (const state of sessions.values()) {
     settleControls(state, new Error('session_not_ready'));
     clearTimeout(state.pending);
-    state.pendingRoostDispatches?.clear();
+    clearPendingRoostDispatches(state);
     state.controller.abort();
     retireDoc(state);
   }
@@ -1907,7 +2039,8 @@ export async function openSession(
     active &&
     active !== existing &&
     active.working === undefined &&
-    !reserved.has(active.id)
+    !reserved.has(active.id) &&
+    !active.pendingRoostDispatches?.size
   )
     evict(active);
   if (existing && existing.status !== 'offline') {
@@ -2362,7 +2495,7 @@ export async function openSession(
             if (next.phase === 'refused') {
               state.historyReadable = false;
               state.ready = false;
-              state.pendingRoostDispatches?.clear();
+              clearPendingRoostDispatches(state);
               event(
                 'offline',
                 next.httpStatus === 401 || next.httpStatus === 403
@@ -2381,6 +2514,14 @@ export async function openSession(
               state.pendingRoostDispatches?.size
             ) {
               void drainPendingRoostDispatches(state);
+            }
+            if (
+              !next.writeBlocked &&
+              next.phase === 'ready' &&
+              (state.roostUnsentPermissions?.size ||
+                state.roostUnsentNotices?.size)
+            ) {
+              void reconcileRoostUnsentWrites(state);
             }
             event(
               state.ready ? 'live' : 'syncing',
@@ -4355,22 +4496,31 @@ export async function respondPermission(args: {
         state.roostUnsentPermissions ??= new Map();
         const alreadyWritten = state.roostUnsentPermissions.has(key);
         if (!alreadyWritten) {
-          const accepted = await reader.respondPermission(
-            args.requestId,
-            outcome,
-            { turnId: args.entryId },
-          );
-          if (!accepted) return { state: 'stale' as const };
           state.roostUnsentPermissions.set(key, outcome);
+          let accepted = false;
+          try {
+            accepted = await reader.respondPermission(args.requestId, outcome, {
+              turnId: args.entryId,
+            });
+          } catch (error) {
+            state.roostUnsentPermissions.delete(key);
+            throw error;
+          }
+          if (!accepted) {
+            state.roostUnsentPermissions.delete(key);
+            return { state: 'stale' as const };
+          }
         } else {
           reader.wake();
         }
         const uploaded = await reader.waitForUploadAck(
           15_000,
           state.controller.signal,
+          { resumeWriteBlocked: true },
         );
         if (!uploaded) throw new Error('upload_failed');
         state.roostUnsentPermissions.delete(key);
+        scheduleEmit(state, state.ready ? 'live' : state.status);
         return { state: 'accepted' as const };
       } catch (error) {
         if (error instanceof RoostCloudHistoryRequestError) {
@@ -4495,7 +4645,13 @@ export async function noticeAt(args: NoticeTarget) {
     throw new Error('session_not_ready');
   if (state.target?.backend === 'roost') {
     const notice = await readRoostNotice(state, args);
-    return notice && { name: notice.name, meta: notice.item.meta };
+    if (!notice) return undefined;
+    const noticeKey = `${args.entryId}/${args.itemId}/notice`;
+    if (state.roostUnsentNotices?.has(noticeKey) && record(notice.item.meta)) {
+      const { outcome: _outcome, ...meta } = notice.item.meta;
+      return { name: notice.name, meta };
+    }
+    return { name: notice.name, meta: notice.item.meta };
   }
   const item = locateItem(args.entryId, args.itemId);
   if (!item) return undefined;
@@ -4545,9 +4701,11 @@ export async function writeNoticeMeta(
           const acked = await notice.reader.waitForUploadAck(
             15_000,
             state.controller.signal,
+            { resumeWriteBlocked: true },
           );
           if (!acked) throw new Error('proposal_write_unknown');
           state.roostUnsentNotices.delete(noticeKey);
+          scheduleEmit(state, state.ready ? 'live' : state.status);
           return;
         }
         const items = [...notice.items];
@@ -4567,6 +4725,7 @@ export async function writeNoticeMeta(
             noticeStateSuffix(args.itemId, args.patch),
           );
           state.roostUnsentNotices.delete(noticeKey);
+          scheduleEmit(state, state.ready ? 'live' : state.status);
         } catch (error) {
           if (
             error instanceof Error &&
@@ -5369,22 +5528,32 @@ export async function manageMessageQueue(
         }
         acked = false;
       }
+      const dispatchRpc = {
+        machineId: args.machineId,
+        userId: promotedUserId,
+        timestamp: promotedTimestamp,
+        inputConfig,
+      };
       if (!acked) {
         enqueuePendingRoostDispatch(state, {
           turnId: userTurnId,
           waitForUploadAck: accepted.waitForUploadAck,
-          dispatchRpc: {
-            machineId: args.machineId,
-            userId: promotedUserId,
-            timestamp: promotedTimestamp,
-            inputConfig,
-          },
+          dispatchRpc,
         });
         return { state: 'ok' };
       }
       const latest = currentRoostTarget(state)?.latestUserMsgId;
       if (!(await isNewerRoostPointer(state, latest, userTurnId))) {
-        await state.markDispatch(state.id, userTurnId).catch(() => {});
+        try {
+          await state.markDispatch(state.id, userTurnId);
+        } catch {
+          enqueuePendingRoostDispatch(state, {
+            turnId: userTurnId,
+            waitForUploadAck: accepted.waitForUploadAck,
+            dispatchRpc,
+          });
+          return { state: 'ok' };
+        }
         void machineRpc(
           state.workspace,
           args.machineId,

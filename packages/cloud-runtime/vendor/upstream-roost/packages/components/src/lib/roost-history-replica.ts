@@ -129,7 +129,11 @@ export type RoostHistoryReplica = {
     options?: { readonly turnId?: string }
   ): Promise<boolean>;
   writeNoticeState(turnId: string, nextEntry: SessionEntry, suffix: string): Promise<void>;
-  waitForUploadAck(timeoutMs?: number, signal?: AbortSignal): Promise<boolean>;
+  waitForUploadAck(
+    timeoutMs?: number,
+    signal?: AbortSignal,
+    uploadOptions?: { readonly resumeWriteBlocked?: boolean }
+  ): Promise<boolean>;
   suspendSync(): Promise<void>;
   refresh(): void;
   dispose(): void;

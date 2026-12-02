@@ -4876,3 +4876,336 @@ test('Roost RetryPendingInput performs authoritative forward sync before declari
     await producer.close();
   }
 });
+
+test('Roost masks unconfirmed permission replies and proposal notices in projection and noticeAt, and allows retry after writeBlocked lifts', async () => {
+  const roostServer = createMockRoostStreamsServer();
+  const producer = await createRoostFrameProducer('w1', 's1', 21);
+  roostServer.appendItems(
+    await producer.acceptTurn({
+      id: 'assistant-mask',
+      role: 'assistant',
+      timestamp: '2026-11-01T00:00:01.000Z',
+      finished: false,
+      items: [
+        {
+          itemId: 'tool-mask',
+          type: 'tool_call',
+          toolCallId: 'tool-mask',
+          title: 'Run command',
+          status: 'pending',
+          permissionRequest: {
+            requestId: 'perm-mask',
+            toolCallId: 'tool-mask',
+            title: 'Allow command?',
+            options: [
+              { optionId: 'allow_once', name: 'Allow', kind: 'allow_once' },
+            ],
+          },
+        },
+        {
+          itemId: 'notice-mask',
+          type: 'system_notice',
+          name: 'agent_role_proposal',
+          meta: {
+            roleId: 'r-mask',
+            requesterUserId: 'u1',
+            command: {
+              action: 'create',
+              requestId: 'req-mask',
+              machineId: 'm1',
+              agentConfigId: 'cfg-1',
+              name: 'Reviewer',
+            },
+          },
+        },
+      ],
+    }),
+  );
+  const fixture = await openTestSession({
+    target: { backend: 'roost', machineId: 'm1', protocolSupported: true },
+    roostServer,
+  });
+  try {
+    // 1. Permission reply fails while read-only (403 space_read_only):
+    // local IndexedDB has the written outcome, yet live projection MUST stay pending!
+    roostServer.setReadOnlyPosts(true);
+    await assert.rejects(
+      fixture.runtime.respondPermission({
+        sessionId: 's1',
+        entryId: 'assistant-mask',
+        itemId: 'tool-mask',
+        requestId: 'perm-mask',
+        optionId: 'allow_once',
+      }),
+      /upload_failed/,
+    );
+    const localAfterPermFail = await fixture.runtime.readyHistory('s1');
+    assert.equal(
+      localAfterPermFail[0]?.items?.[0]?.permissionRequest?.outcome?.optionId,
+      'allow_once',
+      'local Roost CRDT already holds the unconfirmed permission outcome',
+    );
+    const maskedPermItem = fixture.events
+      .at(-1)
+      ?.entries?.find((e) => e.id === 'assistant-mask')
+      ?.items?.find((i) => i.itemId === 'tool-mask');
+    assert.equal(maskedPermItem?.permission?.pending, true);
+
+    // Clear read-only -> retry must succeed with resumeWriteBlocked and unmask pending to false.
+    roostServer.setReadOnlyPosts(false);
+    const permUnmasked = fixture.nextEmit(
+      (snapshot) =>
+        snapshot.entries
+          .find((e) => e.id === 'assistant-mask')
+          ?.items?.find((i) => i.itemId === 'tool-mask')?.permission
+          ?.pending === false,
+    );
+    const permRetry = await fixture.runtime.respondPermission({
+      sessionId: 's1',
+      entryId: 'assistant-mask',
+      itemId: 'tool-mask',
+      requestId: 'perm-mask',
+      optionId: 'allow_once',
+    });
+    assert.deepEqual(permRetry, { state: 'accepted' });
+    const confirmedPermSnapshot = await permUnmasked;
+    const confirmedPermItem = confirmedPermSnapshot.entries
+      .find((e) => e.id === 'assistant-mask')
+      ?.items?.find((i) => i.itemId === 'tool-mask');
+    assert.equal(confirmedPermItem?.permission?.pending, false);
+    assert.equal(confirmedPermItem?.permission?.chosenOptionId, 'allow_once');
+
+    // 2. Proposal decision fails while read-only: BOTH projection and noticeAt must keep outcome unset!
+    const noticeItemId = 'idx:assistant-mask:1';
+    roostServer.setReadOnlyPosts(true);
+    await assert.rejects(
+      fixture.runtime.writeNoticeMeta({
+        sessionId: 's1',
+        entryId: 'assistant-mask',
+        itemId: noticeItemId,
+        name: 'agent_role_proposal',
+        patch: { outcome: 'dismissed' },
+      }),
+      /proposal_write_unknown|403|refused|read_only/i,
+    );
+    const localAfterNoticeFail = await fixture.runtime.readyHistory('s1');
+    assert.equal(
+      localAfterNoticeFail[0]?.items?.[1]?.meta?.outcome,
+      'dismissed',
+      'local Roost CRDT already holds the unconfirmed proposal outcome',
+    );
+    const maskedNotice = await fixture.runtime.noticeAt({
+      sessionId: 's1',
+      entryId: 'assistant-mask',
+      itemId: noticeItemId,
+    });
+    assert.equal(maskedNotice?.meta?.outcome, undefined);
+    const maskedNoticeItem = fixture.events
+      .at(-1)
+      ?.entries?.find((e) => e.id === 'assistant-mask')
+      ?.items?.find((i) => i.itemId === noticeItemId);
+    assert.ok(maskedNoticeItem?.proposal);
+    assert.equal(maskedNoticeItem?.proposal?.outcome, undefined);
+
+    // Clear read-only -> retry must succeed and reveal outcome in both noticeAt and projection.
+    roostServer.setReadOnlyPosts(false);
+    const noticeUnmasked = fixture.nextEmit(
+      (snapshot) =>
+        snapshot.entries
+          .find((e) => e.id === 'assistant-mask')
+          ?.items?.find((i) => i.itemId === noticeItemId)?.proposal?.outcome ===
+        'dismissed',
+    );
+    await fixture.runtime.writeNoticeMeta({
+      sessionId: 's1',
+      entryId: 'assistant-mask',
+      itemId: noticeItemId,
+      name: 'agent_role_proposal',
+      patch: { outcome: 'dismissed' },
+    });
+    const confirmedNotice = await fixture.runtime.noticeAt({
+      sessionId: 's1',
+      entryId: 'assistant-mask',
+      itemId: noticeItemId,
+    });
+    assert.equal(confirmedNotice?.meta?.outcome, 'dismissed');
+    const confirmedNoticeSnapshot = await noticeUnmasked;
+    const confirmedNoticeItem = confirmedNoticeSnapshot.entries
+      .find((e) => e.id === 'assistant-mask')
+      ?.items?.find((i) => i.itemId === noticeItemId);
+    assert.equal(confirmedNoticeItem?.proposal?.outcome, 'dismissed');
+  } finally {
+    await fixture.close();
+    await producer.close();
+  }
+});
+
+test('Roost manageMessageQueue(send) retries markDispatch via pendingRoostDispatches when :meta fails transiently', async () => {
+  const roostServer = createMockRoostStreamsServer();
+  const producer = await createRoostFrameProducer('w1', 's1', 22);
+  roostServer.appendItems(
+    await producer.acceptTurn({
+      id: 'base-turn',
+      role: 'user',
+      status: 'handled',
+      timestamp: '2026-11-01T00:00:01.000Z',
+      items: [{ itemId: 'b1', type: 'text', text: 'Base' }],
+    }),
+  );
+  let failNextDispatch = true;
+  let dispatchAttempts = 0;
+  const dispatchRecovered = Promise.withResolvers();
+  const dispatchRpcRecovered = Promise.withResolvers();
+  const promotedTurnId = '00000000-0000-4000-8000-000000000701';
+  const fixture = await openTestSession({
+    target: { backend: 'roost', machineId: 'm1', protocolSupported: true },
+    roostServer,
+    async markDispatch(_sessionId, turnId, queued) {
+      if (turnId === promotedTurnId && !queued) {
+        dispatchAttempts += 1;
+        if (failNextDispatch) {
+          failNextDispatch = false;
+          throw new Error('meta_temporarily_unavailable');
+        }
+        dispatchRecovered.resolve(turnId);
+      }
+    },
+    onRpc(request) {
+      if (
+        request.method === 'session/dispatch-turn' &&
+        request.params?.userTurnId === promotedTurnId
+      ) {
+        dispatchRpcRecovered.resolve(promotedTurnId);
+      }
+      return { result: { accepted: true } };
+    },
+  });
+  try {
+    const queued = await fixture.runtime.sendTurn({
+      sessionId: 's1',
+      id: promotedTurnId,
+      machineId: 'm1',
+      userId: 'u1',
+      cliType: 'builtin',
+      agentType: 'codex',
+      text: 'Promote with transient meta failure',
+      queue: true,
+    });
+    assert.equal(queued.state, 'queued');
+
+    const result = await fixture.runtime.manageMessageQueue({
+      sessionId: 's1',
+      action: 'send',
+      itemId: promotedTurnId,
+      machineId: 'm1',
+      userId: 'u1',
+    });
+    assert.deepEqual(result, { state: 'ok' });
+
+    // Closing the active session must retain it while pendingRoostDispatches is non-empty!
+    fixture.runtime.closeSession();
+    assert.equal(fixture.runtime.retainedSessionIds().includes('s1'), true);
+
+    fixture.runtime.resumeSessions();
+    const [recoveredId, rpcId] = await Promise.all([
+      dispatchRecovered.promise,
+      dispatchRpcRecovered.promise,
+    ]);
+    assert.equal(recoveredId, promotedTurnId);
+    assert.equal(rpcId, promotedTurnId);
+    assert.ok(dispatchAttempts >= 2);
+  } finally {
+    await fixture.close();
+    await producer.close();
+  }
+});
+
+test(
+  'releaseReserve evicts non-active unready sessions after ensureSession timeout or terminal failure',
+  { timeout: 5000 },
+  async (t) => {
+    const signals = new Map();
+    const bootstrapStarted = new Map();
+    globalThis.__sessionClient = class {
+      constructor({ url }) {
+        this.id = decodeURIComponent(url).split(':s:')[1];
+      }
+      bootstrap({ signal }) {
+        signals.set(this.id, signal);
+        bootstrapStarted.get(this.id)?.resolve();
+        if (this.id === 'failed') {
+          return Promise.resolve({
+            ok: true,
+            result: {
+              snapshotOffset: '-1',
+              nextOffset: '0',
+              upToDate: false,
+              updates: [],
+            },
+          });
+        }
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('aborted')), {
+            once: true,
+          });
+        });
+      }
+      readOnce() {
+        if (this.id === 'failed') {
+          return Promise.resolve({
+            ok: true,
+            result: { nextOffset: '0', upToDate: false },
+          });
+        }
+        return new Promise(() => {});
+      }
+    };
+    const runtime = await loadRuntime();
+    const events = [];
+    const grant = async () => ({
+      token: 'synthetic',
+      gatewayBaseUrl: 'https://x.invalid',
+    });
+    t.after(() => {
+      runtime.stopSessions();
+      delete globalThis.__sessionClient;
+    });
+
+    // 1. Stalled ensureSession (caller timed out before state.ready): releaseReserve must evict and abort.
+    const stalledStart = Promise.withResolvers();
+    bootstrapStarted.set('stalled', stalledStart);
+    const pendingEnsure = runtime.ensureSession(
+      'stalled',
+      'w1',
+      grant,
+      (event) => events.push(event),
+      async () => {},
+    );
+    await stalledStart.promise;
+    assert.deepEqual(runtime.retainedSessionIds(), ['stalled']);
+    assert.equal(signals.get('stalled').aborted, false);
+    runtime.releaseReserve('stalled');
+    await assert.rejects(pendingEnsure, /session_not_ready/);
+    assert.equal(signals.get('stalled').aborted, true);
+    assert.deepEqual(runtime.retainedSessionIds(), []);
+    assert.deepEqual(
+      events.findLast((e) => e.type === 'sessionSubscriptions'),
+      { type: 'sessionSubscriptions', ids: [], reserved: [] },
+    );
+
+    // 2. Terminal failure before state.ready: releaseReserve must evict the dead session.
+    await assert.rejects(
+      runtime.ensureSession(
+        'failed',
+        'w1',
+        grant,
+        (event) => events.push(event),
+        async () => {},
+      ),
+      /stalled_cursor/,
+    );
+    assert.deepEqual(runtime.retainedSessionIds(), ['failed']);
+    runtime.releaseReserve('failed');
+    assert.deepEqual(runtime.retainedSessionIds(), []);
+  },
+);

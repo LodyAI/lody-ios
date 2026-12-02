@@ -478,8 +478,12 @@ export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
     ) {
       return replica.writeNoticeState(turnId, nextEntry, suffix);
     },
-    waitForUploadAck(timeoutMs?: number, signal?: AbortSignal) {
-      return replica.waitForUploadAck(timeoutMs, signal);
+    waitForUploadAck(
+      timeoutMs?: number,
+      signal?: AbortSignal,
+      uploadOptions?: { readonly resumeWriteBlocked?: boolean },
+    ) {
+      return replica.waitForUploadAck(timeoutMs, signal, uploadOptions);
     },
     dispose: cleanup,
   };

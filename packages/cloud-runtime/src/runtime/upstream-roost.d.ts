@@ -120,7 +120,11 @@ export type RoostHistoryReplica = {
     nextEntry: Record<string, unknown>,
     suffix: string,
   ): Promise<void>;
-  waitForUploadAck(timeoutMs?: number, signal?: AbortSignal): Promise<boolean>;
+  waitForUploadAck(
+    timeoutMs?: number,
+    signal?: AbortSignal,
+    uploadOptions?: { readonly resumeWriteBlocked?: boolean },
+  ): Promise<boolean>;
   suspendSync(): Promise<void>;
   refresh(): void;
   dispose(): void;
