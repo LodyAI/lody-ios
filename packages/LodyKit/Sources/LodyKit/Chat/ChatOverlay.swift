@@ -5,6 +5,7 @@ final class ChatOverlay: UIView {
   enum Slot: Equatable {
     case idle
     case connecting
+    case progress(String)
     case paused
   }
 
@@ -12,10 +13,11 @@ final class ChatOverlay: UIView {
   static let visualSize: CGFloat = 30
   static let tasksProcessStartID = "__tasks__"
 
-  static func slot(connection: String) -> Slot {
+  static func slot(connection: String, liveStatus: String? = nil) -> Slot {
     switch connection {
     case "paused": .paused
-    case "connecting": .connecting
+    case "connecting":
+      if let liveStatus, !liveStatus.isEmpty { .progress(liveStatus) } else { .connecting }
     default: .idle
     }
   }
@@ -170,6 +172,7 @@ private extension ChatOverlay.Slot {
     switch self {
     case .paused: String(localized: "native.chat.connection.paused", bundle: .lody)
     case .connecting: String(localized: "native.chat.connection.connecting", bundle: .lody)
+    case .progress(let text): text
     case .idle: ""
     }
   }

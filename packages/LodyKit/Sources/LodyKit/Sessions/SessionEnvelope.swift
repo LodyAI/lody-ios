@@ -5,6 +5,114 @@ struct SessionBrowserPreview: Equatable, Sendable {
   var active: Bool
 }
 
+struct SessionLiveStatus: Equatable, Sendable {
+  var type: String
+  var stage: String?
+  var detail: String?
+  var phase: String?
+  var activity: String?
+
+  static func parse(_ raw: Any?) -> SessionLiveStatus? {
+    guard let dict = raw as? [String: Any],
+          let type = dict["type"] as? String, !type.isEmpty else { return nil }
+    let stage = (dict["stage"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    let detail = (dict["detail"] as? String).flatMap {
+      let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+      return trimmed.isEmpty ? nil : trimmed
+    }
+    let phase = (dict["phase"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    let activity = (dict["activity"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    return SessionLiveStatus(type: type, stage: stage, detail: detail, phase: phase, activity: activity)
+  }
+}
+
+enum SessionLiveStatusLabel {
+  private static let projectPrepPrefix = "lody-project-prep:"
+
+  static func text(for status: SessionLiveStatus?) -> String? {
+    guard let status else { return nil }
+    switch status.type {
+    case "initializing":
+      switch status.stage {
+      case "git-clone":
+        if let prep = projectPrepText(status.detail) { return prep }
+        switch status.detail {
+        case "Preparing worktree":
+          return String(localized: "native.chat.liveStatus.preparingWorktree", bundle: .lody)
+        case "Running worktree setup":
+          return String(localized: "native.chat.liveStatus.worktreeSetup", bundle: .lody)
+        default:
+          return String(localized: "native.chat.liveStatus.cloningRepo", bundle: .lody)
+        }
+      case "managed-runtime":
+        if let detail = status.detail, !detail.isEmpty { return detail }
+        return String(localized: "native.chat.liveStatus.preparingRuntime", bundle: .lody)
+      case "resuming":
+        if status.detail == "Resolving agent runtime" {
+          return String(localized: "native.chat.liveStatus.preparingRuntime", bundle: .lody)
+        }
+        return String(localized: "native.chat.liveStatus.resuming", bundle: .lody)
+      case "acp":
+        switch status.detail {
+        case "Resolving agent runtime":
+          return String(localized: "native.chat.liveStatus.preparingRuntime", bundle: .lody)
+        case "Negotiating ACP capabilities":
+          return String(localized: "native.chat.liveStatus.connectingAgent", bundle: .lody)
+        case "Creating ACP session":
+          return String(localized: "native.chat.liveStatus.creatingAgentSession", bundle: .lody)
+        default:
+          return String(localized: "native.chat.liveStatus.startingAgent", bundle: .lody)
+        }
+      default:
+        if status.detail == "Resolving Git identity" {
+          return String(localized: "native.chat.liveStatus.gitIdentity", bundle: .lody)
+        }
+        return String(localized: "native.chat.liveStatus.initializing", bundle: .lody)
+      }
+    case "running":
+      if status.phase == "finalizing" {
+        return String(localized: "native.chat.liveStatus.finalizing", bundle: .lody)
+      }
+      if status.activity == "image_generation" {
+        return String(localized: "native.chat.liveStatus.generatingImage", bundle: .lody)
+      }
+      return nil
+    default:
+      return nil
+    }
+  }
+
+  private static func projectPrepText(_ detail: String?) -> String? {
+    guard let detail, detail.hasPrefix(projectPrepPrefix) else { return nil }
+    let payload = String(detail.dropFirst(projectPrepPrefix.count))
+    guard let data = payload.data(using: .utf8),
+          let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let step = dict["step"] as? String else { return nil }
+    switch step {
+    case "resolve":
+      return String(localized: "native.chat.liveStatus.projectPrep.resolve", bundle: .lody)
+    case "member":
+      let done = (dict["done"] as? NSNumber)?.intValue ?? 0
+      let total = (dict["total"] as? NSNumber)?.intValue ?? 0
+      let path = dict["path"] as? String ?? ""
+      return String.localizedStringWithFormat(
+        String(localized: "native.chat.liveStatus.projectPrep.member", bundle: .lody),
+        done, total, path
+      )
+    case "submodules":
+      return String(localized: "native.chat.liveStatus.projectPrep.submodules", bundle: .lody)
+    case "setup":
+      let path = dict["path"] as? String ?? ""
+      return String.localizedStringWithFormat(
+        String(localized: "native.chat.liveStatus.projectPrep.setup", bundle: .lody),
+        path
+      )
+    default:
+      return nil
+    }
+  }
+}
+
 struct QueuedMessageItem: Equatable, Sendable {
   var cid: String
   var id: String
@@ -70,6 +178,7 @@ struct SessionEnvelope: Sendable {
   var version: Int?
   var revision: Int?
   var status = ""
+  var liveStatus: SessionLiveStatus?
   var overflow = false
   var sendReady: Bool?
   var controlReady: Bool?
@@ -88,7 +197,8 @@ struct SessionEnvelope: Sendable {
     guard let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return nil }
     var envelope = SessionEnvelope(
       version: (object["v"] as? NSNumber)?.intValue, revision: (object["revision"] as? NSNumber)?.intValue,
-      status: object["status"] as? String ?? "", overflow: object["overflow"] as? Bool == true
+      status: object["status"] as? String ?? "", liveStatus: SessionLiveStatus.parse(object["liveStatus"]),
+      overflow: object["overflow"] as? Bool == true
     )
     envelope.sendReady = object["sendReady"] as? Bool
     envelope.controlReady = object["controlReady"] as? Bool

@@ -15,7 +15,7 @@ export async function loadSchedules({ proposals = false } = {}) {
       contents: `
         export * from './src/runtime/schedules.ts';
         export { draftInput, registerSchedules, ruleOf, scheduleMachine, triggerOf } from './src/runtime/handlers/schedules.ts';
-        export { activeSessionStatuses } from './src/runtime/machine-presence.ts';
+        export { activeSessionStatuses, activeLiveSessionStatuses } from './src/runtime/machine-presence.ts';
         export * from './src/runtime/session-live-status.ts';
         export * from './src/protocol/schedules.ts';
         export * from './src/protocol/proposals.ts';

@@ -182,6 +182,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var composerRetired = false
   let edgeFade = LodyEdgeFade()
   let overlay = ChatOverlay()
+  var liveStatusLabel: String?
   var shareSelection: ChatShareSelectionSession?
   let shareSelectionToolbar = ChatSelectionToolbar()
   var onPreviewShareImage: ((ChatShareSelectionSession, [RuntimeContract.ConversationShareMessage]) -> Void)?
@@ -911,6 +912,17 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     }
     if needsApply {
       needsApply = false
+      applyRows()
+    }
+  }
+
+  func setLiveStatusLabel(_ label: String?) {
+    let normalized = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let next = (normalized?.isEmpty == false) ? normalized : nil
+    guard liveStatusLabel != next else { return }
+    liveStatusLabel = next
+    applyOverlay()
+    if !transcript.entries.isEmpty || pendingSend != nil {
       applyRows()
     }
   }

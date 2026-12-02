@@ -1,4 +1,8 @@
 import type { SessionUsage } from '../protocol/session-usage.ts';
+import {
+  parseLiveSessionStatus,
+  type LiveSessionStatus,
+} from '../models/session.ts';
 import type { MessageReference } from '../protocol/message-references.ts';
 import {
   appendMessageQuotes,
@@ -181,6 +185,7 @@ type SessionState = {
   firstQueuedAt: number;
   lastSignal: string;
   lastUsage?: string;
+  lastLiveStatus?: string;
   unsent: Map<
     string,
     {
@@ -1541,7 +1546,8 @@ function signalOf(state: SessionState, status: string) {
       finished++;
   }
   const awaiting = state.doc.getMap('session').get('awaitingUserSince') != null;
-  return `${status}|${awaiting}|${finished}|${sessionControlsReady(state)}|${sessionSendReady(state)}`;
+  const live = JSON.stringify(resolveLiveStatus(state) ?? null);
+  return `${status}|${awaiting}|${finished}|${sessionControlsReady(state)}|${sessionSendReady(state)}|${live}`;
 }
 function backgroundStatus(
   state: SessionState,
@@ -1590,6 +1596,26 @@ let readUsage: (
   quota: null,
   quotaEligible: false,
 });
+let readLiveStatus: (
+  sessionId: string,
+  fallback?: LiveSessionStatus,
+) => LiveSessionStatus | undefined = (_sessionId, fallback) =>
+  fallback?.type === 'initializing' ? fallback : undefined;
+export function setSessionLiveStatusReader(read: typeof readLiveStatus) {
+  readLiveStatus = read;
+}
+function resolveLiveStatus(state: SessionState): LiveSessionStatus | undefined {
+  const durable = parseLiveSessionStatus(
+    state.doc.getMap('session').get('status'),
+  );
+  return readLiveStatus(state.id, durable);
+}
+export function refreshSessionLiveStatus() {
+  for (const state of sessions.values()) {
+    const serialized = JSON.stringify(resolveLiveStatus(state) ?? null);
+    if (serialized !== state.lastLiveStatus) flush(state);
+  }
+}
 export function setSessionUsageReader(read: typeof readUsage) {
   readUsage = read;
 }
@@ -1649,8 +1675,12 @@ function flush(state: SessionState) {
   // The composer comes from the whole history, so every window shares this catalog usage.
   const quota = readUsage(state.id, snapshot.composer?.modelId);
   state.lastUsage = JSON.stringify(quota);
+  const liveStatus = resolveLiveStatus(state);
+  state.lastLiveStatus = JSON.stringify(liveStatus ?? null);
   const finish = (next: typeof snapshot) => {
     if (next.usage) next.usage = { ...next.usage, ...quota };
+    if (liveStatus) next.liveStatus = liveStatus;
+    else delete next.liveStatus;
     if (loro) next.historyHasMore = start > 0 && !state.historyClipped;
     return next;
   };

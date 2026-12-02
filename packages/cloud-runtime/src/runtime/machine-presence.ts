@@ -6,6 +6,10 @@ import {
 import { streamsWebSocket, streamsWebSocketEnabled } from './live-read.ts';
 import type { MachinePresence } from '../models/machines.ts';
 import type { CreationOptions } from '../models/send.ts';
+import {
+  parseLiveSessionStatus,
+  type LiveSessionStatus,
+} from '../models/session.ts';
 
 // Official Lody presence protocol: durable machine metadata is not liveness.
 export const machinePresenceTTL = 90_000;
@@ -14,6 +18,11 @@ export type SessionPresenceDetail = 'running' | 'initializing' | 'waiting';
 export type SessionPresenceReader = (
   sessionId: string,
 ) => SessionPresenceDetail | undefined;
+export type LiveSessionStatusReader = (
+  sessionId: string,
+) => LiveSessionStatus | undefined;
+
+export { parseLiveSessionStatus };
 
 export function availableCreationOptions(
   options: CreationOptions,
@@ -62,23 +71,19 @@ export function onlineMachines(
 }
 
 function sessionPresenceDetail(
-  status: unknown,
-): SessionPresenceDetail | undefined {
-  if (!status || typeof status !== 'object') return undefined;
-  const type = (status as Record<string, unknown>).type;
-  if (type === 'running') return 'running';
-  if (type === 'initializing') return 'initializing';
-  if (type === 'requestPermission') return 'waiting';
-  return undefined;
+  status: LiveSessionStatus,
+): SessionPresenceDetail {
+  if (status.type === 'requestPermission') return 'waiting';
+  return status.type;
 }
 
-export function activeSessionStatuses(
+export function activeLiveSessionStatuses(
   states: Record<string, unknown>,
   now: number,
-): Map<string, SessionPresenceDetail> {
+): Map<string, LiveSessionStatus> {
   const latest = new Map<
     string,
-    { detail: SessionPresenceDetail; updatedAt: number }
+    { status: LiveSessionStatus; updatedAt: number }
   >();
   for (const value of Object.values(states)) {
     if (!value || typeof value !== 'object') continue;
@@ -92,14 +97,25 @@ export function activeSessionStatuses(
     )
       continue;
     if (now - state.updatedAt >= machinePresenceTTL) continue;
-    const detail = sessionPresenceDetail(state.status);
-    if (!detail) continue;
+    const status = parseLiveSessionStatus(state.status);
+    if (!status) continue;
     const prev = latest.get(state.sessionId);
     if (!prev || state.updatedAt >= prev.updatedAt)
-      latest.set(state.sessionId, { detail, updatedAt: state.updatedAt });
+      latest.set(state.sessionId, { status, updatedAt: state.updatedAt });
   }
+  const result = new Map<string, LiveSessionStatus>();
+  for (const [sessionId, entry] of latest) result.set(sessionId, entry.status);
+  return result;
+}
+
+export function activeSessionStatuses(
+  states: Record<string, unknown>,
+  now: number,
+): Map<string, SessionPresenceDetail> {
   const result = new Map<string, SessionPresenceDetail>();
-  for (const [sessionId, entry] of latest) result.set(sessionId, entry.detail);
+  for (const [sessionId, status] of activeLiveSessionStatuses(states, now)) {
+    result.set(sessionId, sessionPresenceDetail(status));
+  }
   return result;
 }
 
@@ -124,6 +140,7 @@ export function watchMachinePresence(
   getGrant: () => Promise<Grant>,
   publish: (value: MachinePresence) => void,
   onSessionReader?: (reader: SessionPresenceReader | undefined) => void,
+  onLiveSessionStatuses?: (reader: LiveSessionStatusReader | undefined) => void,
 ) {
   let stopped = false;
   let generation = 0;
@@ -131,14 +148,33 @@ export function watchMachinePresence(
   let retry: ReturnType<typeof setTimeout> | undefined;
   let retryAttempt = 0;
   let last = '';
+  let lastSessionStatuses = '';
+  let hasLiveReader = false;
   const emit = (value: MachinePresence) => {
     const next = JSON.stringify(value);
     if (last === next) return;
     last = next;
     publish(value);
   };
+  const emitSessionStatuses = (
+    statuses: Map<string, LiveSessionStatus>,
+    reader: LiveSessionStatusReader,
+  ) => {
+    const next = JSON.stringify(
+      [...statuses.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    );
+    if (hasLiveReader && lastSessionStatuses === next) return;
+    hasLiveReader = true;
+    lastSessionStatuses = next;
+    onLiveSessionStatuses?.(reader);
+  };
   const unknown = () => {
     onSessionReader?.(undefined);
+    if (hasLiveReader) {
+      hasLiveReader = false;
+      lastSessionStatuses = '';
+      onLiveSessionStatuses?.(undefined);
+    }
     emit({ state: 'unknown', onlineMachineIds: [] });
   };
   const start = async () => {
@@ -172,12 +208,25 @@ export function watchMachinePresence(
           sessionId,
         );
       };
+      const readLiveSessionStatus: LiveSessionStatusReader = (sessionId) => {
+        if (stopped || version !== generation || !joined) return undefined;
+        return activeLiveSessionStatuses(store.getAllStates(), Date.now()).get(
+          sessionId,
+        );
+      };
       const emitSnapshot = () => {
-        if (!stopped && version === generation && joined)
+        if (!stopped && version === generation && joined) {
+          const allStates = store.getAllStates();
+          const now = Date.now();
           emit({
             state: 'live',
-            onlineMachineIds: onlineMachines(store.getAllStates(), Date.now()),
+            onlineMachineIds: onlineMachines(allStates, now),
           });
+          emitSessionStatuses(
+            activeLiveSessionStatuses(allStates, now),
+            readLiveSessionStatus,
+          );
+        }
       };
       const detach = store.subscribe(emitSnapshot);
       const tick = setInterval(() => {

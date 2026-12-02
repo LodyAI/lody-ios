@@ -11,6 +11,7 @@ const {
   scheduleDefinitionFingerprint,
   scheduleOwnSessionId,
   activeSessionStatuses,
+  activeLiveSessionStatuses,
   inspectBoundSessionLiveStatus,
   hasPendingUserTurnActivation,
   hasFreshPendingUserTurnActivation,
@@ -468,6 +469,64 @@ test('activeSessionStatuses projects fresh session presence and ignores stale or
   assert.equal(result.get('sess-wait'), 'waiting');
   assert.equal(result.get('sess-init'), 'initializing');
   assert.equal(result.has('sess-stale'), false);
+});
+
+test('activeLiveSessionStatuses preserves initializing stages, detail, and running phases', () => {
+  const now = 2_000_000;
+  const result = activeLiveSessionStatuses(
+    {
+      s1: {
+        kind: 'session',
+        sessionId: 'sess-clone',
+        status: {
+          type: 'initializing',
+          stage: 'git-clone',
+          detail: 'Cloning repository',
+        },
+        updatedAt: now - 500,
+      },
+      s2: {
+        kind: 'session',
+        sessionId: 'sess-resume',
+        status: {
+          type: 'initializing',
+          stage: 'resuming',
+          detail: 'Resuming agent session',
+        },
+        updatedAt: now - 400,
+      },
+      s3: {
+        kind: 'session',
+        sessionId: 'sess-final',
+        status: { type: 'running', phase: 'finalizing' },
+        updatedAt: now - 300,
+      },
+      s4: {
+        kind: 'session',
+        sessionId: 'sess-invalid-stage',
+        status: { type: 'initializing', stage: 'unknown-stage', detail: '  ' },
+        updatedAt: now - 200,
+      },
+    },
+    now,
+  );
+  assert.deepEqual(result.get('sess-clone'), {
+    type: 'initializing',
+    stage: 'git-clone',
+    detail: 'Cloning repository',
+  });
+  assert.deepEqual(result.get('sess-resume'), {
+    type: 'initializing',
+    stage: 'resuming',
+    detail: 'Resuming agent session',
+  });
+  assert.deepEqual(result.get('sess-final'), {
+    type: 'running',
+    phase: 'finalizing',
+  });
+  assert.deepEqual(result.get('sess-invalid-stage'), {
+    type: 'initializing',
+  });
 });
 
 test('inspectBoundSessionLiveStatus handles busy, idle, race, offline and RPC failure deterministically', async () => {

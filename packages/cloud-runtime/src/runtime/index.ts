@@ -12,9 +12,11 @@ import {
   resumeAcceptedInputs,
   retainedSessionIds,
   setSessionTraceSink,
+  setSessionLiveStatusReader,
   setSessionUsageReader,
   setSessionSendObserver,
   setSessionWorkspaceRepo,
+  refreshSessionLiveStatus,
   refreshSessionUsage,
 } from './session';
 import { setSettingsWorkspaceRepo } from './settings';
@@ -359,6 +361,16 @@ function startPresence() {
     },
     (reader) => {
       state.getLiveSessionPresence = reader;
+    },
+    (liveReader) => {
+      setSessionLiveStatusReader((sessionId, fallback) =>
+        state.presence.state === 'live'
+          ? liveReader?.(sessionId)
+          : fallback?.type === 'initializing'
+            ? fallback
+            : undefined,
+      );
+      refreshSessionLiveStatus();
     },
   );
 }

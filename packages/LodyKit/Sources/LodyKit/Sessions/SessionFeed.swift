@@ -20,6 +20,7 @@ struct SessionRuntimeEvent: Sendable {
 
 struct SessionFeedState: Equatable, Sendable {
   var status = "syncing"
+  var liveStatus: SessionLiveStatus?
   var revision = -1
   var overflow = false
   var sendReady = false
@@ -197,7 +198,7 @@ final class SessionFeed {
       received = true
       awaitingSnapshot = !live
       state = SessionFeedState(
-        status: envelope.status, revision: revision, sendReady: sendReady, controlReady: controlReady,
+        status: envelope.status, liveStatus: envelope.liveStatus, revision: revision, sendReady: sendReady, controlReady: controlReady,
         entriesJSON: envelope.entriesJSON, queuedMessages: envelope.queuedMessages,
         billableTurnCount: envelope.billableTurnCount, historyHasMore: envelope.historyHasMore,
         historyLoading: envelope.historyLoading, composerJSON: envelope.composerJSON,
@@ -209,6 +210,7 @@ final class SessionFeed {
       state.isLiveUpdate = false
       awaitingSnapshot = true
       state.status = envelope.status
+      state.liveStatus = envelope.liveStatus
       state.sendReady = false
       state.controlReady = false
     }

@@ -41,6 +41,7 @@ import {
   samePermissionOutcome,
 } from '../protocol/permissionQuestions.ts';
 import type {
+  LiveSessionStatus,
   QuestionMeta,
   QueuedAttachmentSummary,
   QueuedMessageSummary,
@@ -185,6 +186,7 @@ export type Envelope = {
   v: 1;
   status: string;
   reason?: string;
+  liveStatus?: LiveSessionStatus;
   revision: number;
   sendReady?: boolean;
   controlReady?: boolean;

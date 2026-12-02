@@ -218,7 +218,7 @@ extension LodyChatView {
       overlay.slot = .idle
       return
     }
-    overlay.slot = ChatOverlay.slot(connection: composer.connection)
+    overlay.slot = ChatOverlay.slot(connection: composer.connection, liveStatus: liveStatusLabel)
   }
 
   func updateComposerQueue(suppressedHandoffIDs: Set<String> = []) {
@@ -362,6 +362,25 @@ extension LodyChatView {
         } else {
           projected.append(row)
         }
+      }
+    }
+    if processEntryID.isEmpty, let liveStatusLabel, !liveStatusLabel.isEmpty {
+      if let index = projected.lastIndex(where: { $0.kind == "duration" && $0.running }) {
+        if projected[index].detail.isEmpty {
+          projected[index].detail = liveStatusLabel
+        }
+      } else if let pendingSend,
+                let index = projected.lastIndex(where: { $0.id == pendingSend.id + ":delivery" && $0.kind == "delivery" }),
+                pendingSend.failed != true, pendingSend.phase != "unknown" {
+        projected[index].text = liveStatusLabel
+      } else if !projected.isEmpty {
+        projected.append(ChatRow(
+          id: "__live_status__:duration",
+          entryID: "__live_status__",
+          kind: "duration",
+          text: liveStatusLabel,
+          running: true
+        ))
       }
     }
     for index in projected.indices where projected[index].kind == "attachments" {

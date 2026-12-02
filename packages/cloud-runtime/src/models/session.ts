@@ -153,10 +153,63 @@ export type QueuedMessageSummary = {
   runConfig?: QueuedRunConfigSummary;
 };
 
+export type LiveSessionStatus = {
+  type: 'initializing' | 'running' | 'requestPermission';
+  stage?: 'git-clone' | 'managed-runtime' | 'acp' | 'resuming';
+  detail?: string;
+  phase?: 'finalizing';
+  activity?: 'image_generation';
+};
+
+const LIVE_STATUS_STAGES = new Set<NonNullable<LiveSessionStatus['stage']>>([
+  'git-clone',
+  'managed-runtime',
+  'acp',
+  'resuming',
+]);
+const LIVE_STATUS_DETAIL_MAX_LENGTH = 512;
+
+export function parseLiveSessionStatus(
+  status: unknown,
+): LiveSessionStatus | undefined {
+  if (!status || typeof status !== 'object') return undefined;
+  const record = status as Record<string, unknown>;
+  if (record.type === 'requestPermission') {
+    return { type: 'requestPermission' };
+  }
+  if (record.type === 'running') {
+    const result: LiveSessionStatus = { type: 'running' };
+    if (record.phase === 'finalizing') result.phase = 'finalizing';
+    if (record.activity === 'image_generation')
+      result.activity = 'image_generation';
+    return result;
+  }
+  if (record.type === 'initializing') {
+    const result: LiveSessionStatus = { type: 'initializing' };
+    if (
+      typeof record.stage === 'string' &&
+      LIVE_STATUS_STAGES.has(
+        record.stage as NonNullable<LiveSessionStatus['stage']>,
+      )
+    ) {
+      result.stage = record.stage as NonNullable<LiveSessionStatus['stage']>;
+    }
+    if (typeof record.detail === 'string') {
+      const trimmed = record.detail.trim();
+      if (trimmed) {
+        result.detail = trimmed.slice(0, LIVE_STATUS_DETAIL_MAX_LENGTH);
+      }
+    }
+    return result;
+  }
+  return undefined;
+}
+
 export type Envelope = {
   v: 1;
   status: string;
   reason?: string;
+  liveStatus?: LiveSessionStatus;
   revision: number;
   billableTurnCount?: number;
   usage?: SessionUsage;

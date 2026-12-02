@@ -126,4 +126,67 @@ final class ChatSnapshotReentrancyTests: XCTestCase {
     """
     return try JSONDecoder().decode([ChatEntry].self, from: Data(json.utf8))
   }
+
+  func testLiveStatusEnvelopeParsingAndLabelsCoverIntermediateStages() async throws {
+    let envelope = SessionEnvelope.prepare("""
+    {"v":1,"status":"live","revision":4,"liveStatus":{"type":"initializing","stage":"resuming","detail":"Resuming agent session"},"entries":[]}
+    """)
+    XCTAssertEqual(
+      envelope?.liveStatus,
+      SessionLiveStatus(type: "initializing", stage: "resuming", detail: "Resuming agent session")
+    )
+    XCTAssertEqual(
+      SessionLiveStatusLabel.text(for: envelope?.liveStatus),
+      String(localized: "native.chat.liveStatus.resuming", bundle: .lody)
+    )
+    XCTAssertEqual(
+      SessionLiveStatusLabel.text(for: SessionLiveStatus(type: "initializing", stage: "acp", detail: "Starting agent process")),
+      String(localized: "native.chat.liveStatus.startingAgent", bundle: .lody)
+    )
+    XCTAssertEqual(
+      SessionLiveStatusLabel.text(for: SessionLiveStatus(type: "initializing", stage: "git-clone", detail: "Cloning repository")),
+      String(localized: "native.chat.liveStatus.cloningRepo", bundle: .lody)
+    )
+    XCTAssertEqual(
+      SessionLiveStatusLabel.text(for: SessionLiveStatus(type: "initializing", stage: "git-clone", detail: "Preparing worktree")),
+      String(localized: "native.chat.liveStatus.preparingWorktree", bundle: .lody)
+    )
+    XCTAssertEqual(
+      SessionLiveStatusLabel.text(for: SessionLiveStatus(
+        type: "initializing",
+        stage: "git-clone",
+        detail: #"lody-project-prep:{"step":"member","done":1,"total":3,"path":"apps/web"}"#
+      )),
+      String.localizedStringWithFormat(
+        String(localized: "native.chat.liveStatus.projectPrep.member", bundle: .lody),
+        1, 3, "apps/web"
+      )
+    )
+    XCTAssertEqual(
+      SessionLiveStatusLabel.text(for: SessionLiveStatus(type: "initializing", stage: "managed-runtime", detail: "Downloading Codex runtime 42%")),
+      "Downloading Codex runtime 42%"
+    )
+    XCTAssertEqual(
+      SessionLiveStatusLabel.text(for: SessionLiveStatus(type: "running", phase: "finalizing")),
+      String(localized: "native.chat.liveStatus.finalizing", bundle: .lody)
+    )
+    XCTAssertNil(SessionLiveStatusLabel.text(for: SessionLiveStatus(type: "running")))
+    XCTAssertEqual(ChatOverlay.slot(connection: "connecting"), .connecting)
+    XCTAssertEqual(ChatOverlay.slot(connection: "connecting", liveStatus: "Resuming session…"), .progress("Resuming session…"))
+
+    let view = LodyChatView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    view.collection.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "test")
+    let source = InlineCompletionDataSource(collectionView: view.collection) { collection, index, _ in
+      collection.dequeueReusableCell(withReuseIdentifier: "test", for: index)
+    }
+    let cleared = expectation(description: "live status row cleared")
+    source.onSecondCompletion = { cleared.fulfill() }
+    view.dataSource = source
+    view.transcript.entries = try entries("continue please")
+    view.setLiveStatusLabel("Starting agent process…")
+    XCTAssertEqual(view.rows["__live_status__:duration"]?.text, "Starting agent process…")
+    view.setLiveStatusLabel(nil)
+    await fulfillment(of: [cleared], timeout: 5)
+    XCTAssertNil(view.rows["__live_status__:duration"])
+  }
 }

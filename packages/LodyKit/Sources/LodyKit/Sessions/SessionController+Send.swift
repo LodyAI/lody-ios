@@ -365,6 +365,7 @@ extension SessionController {
     composer["usage"] = sessionUsage(session, feed: feed)
     adjustComposer(&composer)
     apply("composer", Self.json(composer), chat.setComposerState)
+    chat.setLiveStatusLabel(draft ? nil : SessionLiveStatusLabel.text(for: feed.liveStatus))
     apply("options", composerModel.optionsJSON, chat.setComposerOptions)
     chat.composer.mcpState = composerModel.mcpState(disabled: session.archived || deleting || locked || sender?.sending == true)
     if let sheet = runConfigSheet {
