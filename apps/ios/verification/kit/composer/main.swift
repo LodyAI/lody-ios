@@ -1698,3 +1698,26 @@ do {
   pageWindow.isHidden = true
   print("Hosted creation composer: auto-grows to context ceiling, scrolls internally, and grabber covers context to header")
 }
+
+// Attachment menu places Photos above Camera above Files.
+do {
+  var selected: [ChatAttachmentMenu.Action] = []
+  let menu = ChatAttachmentMenu.content(mcp: nil) { selected.append($0) }
+  menu.frame = CGRect(x: 0, y: 0, width: 280, height: 220)
+  menu.setNeedsLayout()
+  menu.layoutIfNeeded()
+  let buttons = descendants(menu).compactMap { $0 as? UIButton }.filter {
+    ($0.accessibilityIdentifier ?? "").hasPrefix("attachment-menu-") && !$0.isHidden
+  }
+  let identifiers = buttons.compactMap(\.accessibilityIdentifier)
+  precondition(
+    identifiers == ["attachment-menu-recentPhotos", "attachment-menu-takePhoto", "attachment-menu-files"],
+    "Expected Photos before Camera before Files, got \(identifiers)"
+  )
+  let frames = buttons.map { $0.convert($0.bounds, to: menu) }
+  precondition(
+    frames[0].minY < frames[1].minY && frames[1].minY < frames[2].minY,
+    "Expected menu rows to lay out top-to-bottom as Photos, Camera, Files; got \(frames.map(\.minY))"
+  )
+  print("Composer: attachment menu orders Photos before Camera before Files")
+}

@@ -8,11 +8,11 @@ import UIKit
   }
 
   enum Action: String, CaseIterable {
-    case takePhoto, recentPhotos, files, mcp
+    case recentPhotos, takePhoto, files, mcp
     var image: String {
       switch self {
-      case .takePhoto: return "camera"
       case .recentPhotos: return "photo"
+      case .takePhoto: return "camera"
       case .files: return "paperclip"
       case .mcp: return "powerplug"
       }
@@ -48,7 +48,7 @@ final class ChatAttachmentMenuView: UIView {
       stack.trailingAnchor.constraint(equalTo: trailingAnchor),
     ])
 
-    let attachmentActions: [ChatAttachmentMenu.Action] = [.takePhoto, .recentPhotos, .files]
+    let attachmentActions: [ChatAttachmentMenu.Action] = [.recentPhotos, .takePhoto, .files]
     for action in attachmentActions {
       let title = String(localized: String.LocalizationValue("native.chat.composer." + action.rawValue), bundle: .lody)
       stack.addArrangedSubview(makeRow(

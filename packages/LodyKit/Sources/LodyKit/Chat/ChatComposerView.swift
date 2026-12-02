@@ -906,10 +906,10 @@ final class ChatComposerView: UIView, UITextViewDelegate {
 #if LODY_SHARE_EXTENSION
     attach.showsMenuAsPrimaryAction = true
     attach.menu = UIMenu(children: [
+      UIAction(title: String(localized: "native.chat.composer.recentPhotos", bundle: .lody), image: UIImage(systemName: "photo")) { [weak self] _ in self?.presentRecentPhotos() },
       UIAction(title: String(localized: "native.chat.composer.takePhoto", bundle: .lody), image: UIImage(systemName: "camera")) { [weak self] _ in
         self?.presentAttachmentCamera()
       },
-      UIAction(title: String(localized: "native.chat.composer.recentPhotos", bundle: .lody), image: UIImage(systemName: "photo")) { [weak self] _ in self?.presentRecentPhotos() },
       UIAction(title: String(localized: "native.chat.composer.photoLibrary", bundle: .lody), image: UIImage(systemName: "photo.on.rectangle.angled")) { [weak self] _ in
         guard let self, let controller = self.presenter() else { return }
         self.libraryPicker.present(from: controller)
