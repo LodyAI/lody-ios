@@ -211,6 +211,19 @@ export function registerLifecycle(ctx: RuntimeContext) {
     traceStalledReads();
     return {};
   });
+  ctx.warmSession = (sessionId: string) => {
+    if (!state.workspace) return;
+    void openSession(
+      sessionId,
+      state.workspace,
+      getGrant,
+      emitSession,
+      markDispatch,
+      false,
+      resolveTarget(sessionId),
+    );
+    ctx.publishSubscriptions();
+  };
   channel.handle('openSession', async ({ sessionId, historyStart }) => {
     const result = openSession(
       sessionId,

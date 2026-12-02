@@ -353,12 +353,21 @@ final class HomeCreateButtonTests: XCTestCase {
     XCTAssertNotNil(placeholderLabel, "Initial search before first result should show loading placeholder")
     XCTAssertEqual(placeholderLabel?.isHidden, false)
 
-    await box.complete(call: 1, hits: InboxSearchHits(sessions: [(archivedOne.id, nil)]))
-    await Task.yield()
-    await Task.yield()
-    window.layoutIfNeeded()
-
     let collection = try XCTUnwrap(inbox.list.scrollView as? UICollectionView)
+    // Completing the search continuation only makes the main-actor render runnable.
+    // Wait for the collection to apply it before inspecting its rows.
+    func waitForRows(_ count: Int) async throws -> Bool {
+      let clock = ContinuousClock()
+      let deadline = clock.now + .seconds(5)
+      repeat {
+        window.layoutIfNeeded()
+        if collection.numberOfSections > 0, collection.numberOfItems(inSection: 0) == count { return true }
+        try await Task.sleep(for: .milliseconds(10))
+      } while clock.now < deadline
+      return false
+    }
+    await box.complete(call: 1, hits: InboxSearchHits(sessions: [(archivedOne.id, nil)]))
+    guard try await waitForRows(1) else { return XCTFail("Initial archived hit did not render") }
     XCTAssertEqual(collection.numberOfSections, 1)
     XCTAssertEqual(collection.numberOfItems(inSection: 0), 1)
     XCTAssertEqual(placeholderLabel?.isHidden, true)
@@ -400,9 +409,7 @@ final class HomeCreateButtonTests: XCTestCase {
     XCTAssertEqual(placeholderLabel?.isHidden, true, "Refreshing an existing query must not flash loading placeholder")
 
     await box.complete(call: 2, hits: InboxSearchHits(sessions: [(archivedOne.id, nil), (archivedTwo.id, nil)]))
-    await Task.yield()
-    await Task.yield()
-    window.layoutIfNeeded()
+    guard try await waitForRows(2) else { return XCTFail("Refreshed archived hits did not render") }
     XCTAssertEqual(collection.numberOfItems(inSection: 0), 2, "Refreshed search should append the new archived hit")
     XCTAssertEqual(placeholderLabel?.isHidden, true)
   }

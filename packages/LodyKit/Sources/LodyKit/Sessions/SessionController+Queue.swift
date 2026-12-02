@@ -4,10 +4,32 @@ import UIKit
 
 @MainActor
 final class SessionQueueEditState {
+  struct OptimisticRemoval {
+    let cid: String
+    let id: String
+    var confirmed: Bool
+  }
+
   var editingItem: ChatQueuedDraft?
   var leaseTask: Task<Void, Never>?
   var busy = false
   var lastLockedAt: Date = .distantPast
+  var optimisticRemovals: [String: OptimisticRemoval] = [:]
+  var pendingRemovalQueue: [ChatQueuedDraft] = []
+  var removalWorker: Task<Void, Never>?
+
+  var suppressedKeys: Set<String> {
+    var keys = Set<String>()
+    for entry in optimisticRemovals.values {
+      keys.insert(entry.cid)
+      keys.insert(entry.id)
+    }
+    return keys
+  }
+
+  func isRemoved(cid: String, id: String) -> Bool {
+    optimisticRemovals[cid] != nil || optimisticRemovals.values.contains { $0.id == id }
+  }
 }
 
 extension SessionController {
@@ -16,7 +38,15 @@ extension SessionController {
   func handleQueueAction(_ action: ChatQueueAction) {
     switch action {
     case .steer(let draft):
-      controlTurn("steer", messageId: draft.id)
+      if queueEditState.removalWorker != nil {
+        Task { @MainActor [weak self] in
+          guard let self else { return }
+          await self.waitForPendingQueueRemovals()
+          self.controlTurn("steer", messageId: draft.id)
+        }
+      } else {
+        controlTurn("steer", messageId: draft.id)
+      }
     case .send(let draft):
       sendQueuedItemNow(draft)
     case .edit(let draft):
@@ -38,8 +68,31 @@ extension SessionController {
 
   private enum QueueMoveDirection { case top, up, down }
 
-  private func currentQueuedItems() -> [QueuedMessageItem] {
+  private func authoritativeQueuedItems() -> [QueuedMessageItem] {
     feed?.state.queuedMessages ?? []
+  }
+
+  private func currentQueuedItems() -> [QueuedMessageItem] {
+    authoritativeQueuedItems().filter { !queueEditState.isRemoved(cid: $0.cid, id: $0.id) }
+  }
+
+  private func waitForPendingQueueRemovals() async {
+    while let worker = queueEditState.removalWorker {
+      await worker.value
+    }
+  }
+
+  func reconcileOptimisticQueueRemovals(with items: [QueuedMessageItem]) {
+    guard !queueEditState.optimisticRemovals.isEmpty else { return }
+    let presentCIDs = Set(items.map(\.cid))
+    let presentIDs = Set(items.map(\.id))
+    let before = queueEditState.optimisticRemovals.count
+    queueEditState.optimisticRemovals = queueEditState.optimisticRemovals.filter { _, entry in
+      !entry.confirmed || presentCIDs.contains(entry.cid) || presentIDs.contains(entry.id)
+    }
+    if queueEditState.optimisticRemovals.count != before {
+      chat.setSuppressedQueueKeys(queueEditState.suppressedKeys)
+    }
   }
 
   private func presentQueueDetails(_ draft: ChatQueuedDraft) {
@@ -96,6 +149,7 @@ extension SessionController {
         self.queueEditState.busy = false
         self.renderComposer()
       }
+      await self.waitForPendingQueueRemovals()
       do {
         let raw = try await self.environment.manageQueue(payload)
         let state = Self.queueResultState(raw)
@@ -113,31 +167,51 @@ extension SessionController {
     if let editing = queueEditState.editingItem, editing.cid == draft.cid || editing.id == draft.id {
       return
     }
-    queueEditState.busy = true
-    renderComposer()
-    let payload = Self.json([
-      "action": "remove",
-      "sessionId": sessionId,
-      "itemId": draft.cid,
-    ])
-    Task { @MainActor [weak self] in
-      guard let self else { return }
-      defer {
-        self.queueEditState.busy = false
-        self.renderComposer()
-      }
-      do {
-        let raw = try await self.environment.manageQueue(payload)
-        let state = Self.queueResultState(raw)
-        if state == "ok" || state == "gone" {
-          self.sender?.discardMatching(draft.id)
-        } else {
-          LodyToastOverlay.shared.show(message: String(localized: "native.chat.queue.removeFailed", bundle: .lody), kind: .error)
+    guard !queueEditState.isRemoved(cid: draft.cid, id: draft.id) else { return }
+    ChatSendHandoff.cancel(id: draft.id)
+    queueEditState.optimisticRemovals[draft.cid] = .init(cid: draft.cid, id: draft.id, confirmed: false)
+    queueEditState.pendingRemovalQueue.append(draft)
+    chat.setSuppressedQueueKeys(queueEditState.suppressedKeys)
+    startQueueRemovalWorkerIfNeeded()
+  }
+
+  private func startQueueRemovalWorkerIfNeeded() {
+    guard queueEditState.removalWorker == nil else { return }
+    queueEditState.removalWorker = Task { @MainActor [weak self] in
+      defer { self?.queueEditState.removalWorker = nil }
+      while let self, !self.queueEditState.pendingRemovalQueue.isEmpty {
+        let draft = self.queueEditState.pendingRemovalQueue.removeFirst()
+        let payload = Self.json([
+          "action": "remove",
+          "sessionId": self.sessionId,
+          "itemId": draft.cid,
+        ])
+        do {
+          let raw = try await self.environment.manageQueue(payload)
+          let state = Self.queueResultState(raw)
+          if state == "ok" || state == "gone" {
+            self.sender?.discardMatching(draft.id)
+            let stillInFeed = self.authoritativeQueuedItems().contains { $0.cid == draft.cid || $0.id == draft.id }
+            if stillInFeed {
+              self.queueEditState.optimisticRemovals[draft.cid]?.confirmed = true
+            } else {
+              self.queueEditState.optimisticRemovals.removeValue(forKey: draft.cid)
+              self.chat.setSuppressedQueueKeys(self.queueEditState.suppressedKeys)
+            }
+          } else {
+            self.rollbackOptimisticQueueRemoval(draft)
+          }
+        } catch {
+          self.rollbackOptimisticQueueRemoval(draft)
         }
-      } catch {
-        LodyToastOverlay.shared.show(message: String(localized: "native.chat.queue.removeFailed", bundle: .lody), kind: .error)
       }
     }
+  }
+
+  private func rollbackOptimisticQueueRemoval(_ draft: ChatQueuedDraft) {
+    queueEditState.optimisticRemovals.removeValue(forKey: draft.cid)
+    chat.setSuppressedQueueKeys(queueEditState.suppressedKeys)
+    LodyToastOverlay.shared.show(message: String(localized: "native.chat.queue.removeFailed", bundle: .lody), kind: .error)
   }
 
   private func sendQueuedItemNow(_ draft: ChatQueuedDraft) {
@@ -160,6 +234,7 @@ extension SessionController {
         self.queueEditState.busy = false
         self.renderComposer()
       }
+      await self.waitForPendingQueueRemovals()
       do {
         let raw = try await self.environment.manageQueue(payload)
         let state = Self.queueResultState(raw)
@@ -194,6 +269,7 @@ extension SessionController {
         self.queueEditState.busy = false
         self.renderComposer()
       }
+      await self.waitForPendingQueueRemovals()
       do {
         let raw = try await self.environment.manageQueue(payload)
         let state = Self.queueResultState(raw)
@@ -227,7 +303,9 @@ extension SessionController {
       "itemId": cid,
     ])
     Task { @MainActor [weak self] in
-      _ = try? await self?.environment.manageQueue(payload)
+      guard let self else { return }
+      await self.waitForPendingQueueRemovals()
+      _ = try? await self.environment.manageQueue(payload)
     }
   }
 
@@ -294,6 +372,7 @@ extension SessionController {
         self.chat.composer.setQueueEditSaving(false)
         self.renderComposer()
       }
+      await self.waitForPendingQueueRemovals()
       do {
         let raw = try await self.environment.manageQueue(payload)
         let state = Self.queueResultState(raw)
@@ -362,7 +441,7 @@ extension SessionController {
               self.queueEditState.editingItem?.cid == cid,
               self.isQueueEditVisible,
               UIApplication.shared.applicationState != .background else { return }
-        if !self.queueEditState.busy {
+        if !self.queueEditState.busy && self.queueEditState.removalWorker == nil {
           let payload = Self.json([
             "action": "lock",
             "sessionId": self.sessionId,

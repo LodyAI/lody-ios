@@ -221,21 +221,7 @@ extension LodyChatView {
     overlay.slot = ChatOverlay.slot(connection: composer.connection)
   }
 
-  func applyRows() {
-    if let pendingSend, LodyComposerView.relays[pendingSend.id] != nil { return }
-    applyOverlay()
-    guard !applying else { needsApply = true; return }
-    catchingUpEntries.formUnion(snapshotEntries)
-    snapshotEntries.removeAll()
-    applying = true
-    let commitStart = CACurrentMediaTime()
-    let previousOffset = collection.contentOffset.y
-    let previousHistoryStart = historyStartID
-    if composerHasAcknowledgedSend, let pendingSend,
-       transcript.entries.contains(where: { $0.id == pendingSend.id && !$0.isQueued }),
-       pendingSend.rows(entries: transcript.entries).isEmpty {
-      self.pendingSend = nil
-    }
+  func updateComposerQueue(suppressedHandoffIDs: Set<String> = []) {
     let unconfirmedQueuedID: String?
     if let pendingSend,
        pendingSend.failed == true || (["unknown", "uploaded"].contains(pendingSend.phase ?? "") && pendingSend.guide != true) {
@@ -244,7 +230,7 @@ extension LodyChatView {
       unconfirmedQueuedID = nil
     }
     var queue: [ChatQueuedDraft]
-    if !queuedItems.isEmpty {
+    if hasAuthoritativeQueue || !queuedItems.isEmpty {
       queue = queuedItems.map { item in
         ChatQueuedDraft(
           cid: item.cid,
@@ -291,7 +277,28 @@ extension LodyChatView {
         isPendingLocal: true
       ))
     }
-    composer.setQueue(queue)
+    if !suppressedQueueKeys.isEmpty {
+      queue.removeAll { suppressedQueueKeys.contains($0.cid) || suppressedQueueKeys.contains($0.id) }
+    }
+    composer.setQueue(queue, suppressedHandoffIDs: suppressedHandoffIDs.union(suppressedQueueKeys))
+  }
+
+  func applyRows() {
+    if let pendingSend, LodyComposerView.relays[pendingSend.id] != nil { return }
+    applyOverlay()
+    guard !applying else { needsApply = true; return }
+    catchingUpEntries.formUnion(snapshotEntries)
+    snapshotEntries.removeAll()
+    applying = true
+    let commitStart = CACurrentMediaTime()
+    let previousOffset = collection.contentOffset.y
+    let previousHistoryStart = historyStartID
+    if composerHasAcknowledgedSend, let pendingSend,
+       transcript.entries.contains(where: { $0.id == pendingSend.id && !$0.isQueued }),
+       pendingSend.rows(entries: transcript.entries).isEmpty {
+      self.pendingSend = nil
+    }
+    updateComposerQueue()
     let now = Date().timeIntervalSince1970 * 1000
     transcript.expandedWork = expandedWork
     transcript.expandedThoughts = expandedThoughts

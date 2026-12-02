@@ -64,6 +64,9 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
   /// the page dismisses does not write it back as the next new-chat draft.
   private var draftSubmitted = false
   var onCreated: (@MainActor ([String: Any]) async throws -> Void)?
+  /// The form and its composer, for a page built on this one (Today's Convert to Task).
+  var form: CreateSessionController { controller }
+  var composer: ChatComposerView { input.composer }
 
   init(params: CreateSessionHostParams, service: CreateSessionService = .live) {
     self.params = params
@@ -103,6 +106,9 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     wire()
     if service.persistShare {
       DataRuntime.current?.recoverIfRestartLimitReached()
+      if DataRuntime.current?.workspace == params.workspaceId {
+        DataRuntime.current?.billing.warm(workspace: params.workspaceId, user: params.userId)
+      }
       optionsObservers.add(NotificationCenter.default.addObserver(forName: .lodyDataRuntimeEvent, object: nil, queue: .main) { [weak self] note in
         let optionsChanged = note.userInfo?["creationOptionsChanged"] as? Bool == true
         let live = note.userInfo?["state"] as? String == "live"

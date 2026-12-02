@@ -228,7 +228,8 @@ final class ChatQueueView: CKGlassSurface {
     canSteerNow: Bool,
     steeringID: String,
     firstOnly: Bool,
-    editingCid: String?
+    editingCid: String?,
+    suppressedHandoffIDs: Set<String> = []
   ) {
     let countText = String.localizedStringWithFormat(
       String(localized: "native.chat.queue.count", bundle: .lody),
@@ -241,7 +242,8 @@ final class ChatQueueView: CKGlassSurface {
     let renderKey = "\(canMutate)|\(running)|\(canSteerNow)|\(steeringID)|\(firstOnly)|\(editingCid ?? "")"
     if rendered != drafts || lastKey != renderKey {
       for draft in rendered where !drafts.contains(where: { $0.id == draft.id }) {
-        guard let row = rows[draft.id], !draft.text.isEmpty else { continue }
+        guard !suppressedHandoffIDs.contains(draft.id), !suppressedHandoffIDs.contains(draft.cid),
+              let row = rows[draft.id], !draft.text.isEmpty else { continue }
         ChatSendHandoff.begin(id: draft.id, source: row, straight: true)
       }
       rendered = drafts
@@ -279,9 +281,8 @@ final class ChatQueueView: CKGlassSurface {
 
     if !drafts.isEmpty {
       panelHeight = ChatQueuedDraft.panelHeight(drafts, expanded: expanded)
-    } else {
-      panelHeight = 0
     }
+    // onHidden releases the height once the glass finishes leaving.
     setVisible(!drafts.isEmpty)
   }
 
@@ -755,14 +756,14 @@ final class ChatQueueEditBannerView: UIView {
 final class ChatQueueDetailsController: UIViewController {
   private let draft: ChatQueuedDraft
   private let senderName: String?
-  private let runConfig: SessionComposerModel.DescribedQueuedRunConfig
+  private let runConfig: DescribedQueuedRunConfig
   private let editDisabled: Bool
   private let onEdit: () -> Void
 
   init(
     draft: ChatQueuedDraft,
     senderName: String?,
-    runConfig: SessionComposerModel.DescribedQueuedRunConfig,
+    runConfig: DescribedQueuedRunConfig,
     editDisabled: Bool,
     onEdit: @escaping () -> Void
   ) {

@@ -237,6 +237,10 @@ extension SessionController {
 
   func renderComposer() {
     guard isViewLoaded, let session = activeSession else { return }
+    if !isDraftTab, sender?.record?.creation == nil {
+      if let feed, !feed.watching { feed.start() }
+      if mentions == nil { renderMentions(source.state, session) }
+    }
     renderComposer(session, feed?.state ?? SessionFeedState())
   }
 

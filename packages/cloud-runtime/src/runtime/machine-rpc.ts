@@ -25,13 +25,18 @@ function rpcStreamError({ code }: StreamError): Error {
     : new Error(code);
 }
 
+export type PreparedRpcReply = {
+  replyTo: string;
+  response: Awaited<ReturnType<typeof clientFor>>;
+};
+
 async function prepareReply(
   workspaceId: string,
   machineId: string,
   grant: Grant,
   signal: AbortSignal,
   timeoutMs: number,
-) {
+): Promise<PreparedRpcReply> {
   const replyTo = `${workspaceId}:rpc:res:${machineId}:${crypto.randomUUID()}`;
   const response = await clientFor(replyTo, grant);
   signal.throwIfAborted();
@@ -42,6 +47,22 @@ async function prepareReply(
   if (!created.ok) throw rpcStreamError(created.result);
   signal.throwIfAborted();
   return { replyTo, response };
+}
+
+export function prepareRpcReply(
+  workspaceId: string,
+  machineId: string,
+  getGrant: Grant,
+  signal: AbortSignal,
+  timeoutMs = 30000,
+): Promise<PreparedRpcReply> {
+  return prepareReply(
+    workspaceId,
+    machineId,
+    scopedGrant(getGrant, signal),
+    signal,
+    timeoutMs,
+  );
 }
 
 function scopedGrant(getGrant: Grant, signal: AbortSignal): Grant {
@@ -126,15 +147,12 @@ export async function machineRpc(
   onProgress?: (progress: Record<string, unknown>) => void,
   timeoutMs = 30000,
   id: string = crypto.randomUUID(),
+  preparedReply?: Promise<PreparedRpcReply>,
 ): Promise<RpcReply> {
   const grant = scopedGrant(getGrant, signal);
-  const { replyTo, response } = await prepareReply(
-    workspaceId,
-    machineId,
-    grant,
-    signal,
-    timeoutMs,
-  );
+  const { replyTo, response } = await (preparedReply ??
+    prepareReply(workspaceId, machineId, grant, signal, timeoutMs));
+  signal.throwIfAborted();
   await appendRequest({
     workspaceId,
     machineId,

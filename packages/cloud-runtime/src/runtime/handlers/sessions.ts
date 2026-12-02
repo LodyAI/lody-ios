@@ -39,6 +39,7 @@ import {
   respondPermission,
   sendTurn,
 } from '../session';
+import { wakeSessionReads } from '../session-read';
 import {
   scopedWorkspaceGrant,
   type MetaReplica,
@@ -64,9 +65,11 @@ export function registerSessions(
       throw new Error('metadata_not_ready');
     return state.metaReplica;
   }
-  function republish(replica: MetaReplica) {
+  function republish(replica: MetaReplica, rooms?: readonly string[]) {
     if (state.metaReplica !== replica) return;
-    if (ctx.projectMeta) {
+    if (rooms?.length && ctx.projectMetaRooms) {
+      ctx.projectMetaRooms(replica.flock, rooms);
+    } else if (ctx.projectMeta) {
       ctx.projectMeta(replica.flock);
     } else {
       state.catalogs.set(
@@ -185,9 +188,21 @@ export function registerSessions(
           value[row.key[2]] = row.value;
       return value;
     });
-    const session = projectRows(replica.flock.scan(), 'meta').sessions.find(
-      (s) => s.id === owner.id,
-    );
+    const ownerRoom = `session-${owner.id}`;
+    const session =
+      state.catalogs.get('meta')?.sessions.find((s) => s.id === owner.id) ??
+      (replica.flock.get(['e', ownerRoom]) === true
+        ? projectRows(
+            [
+              { key: ['e', ownerRoom], value: true },
+              ...replica.flock.scan({
+                prefix: ['m', ownerRoom],
+                includeRaw: false,
+              }),
+            ],
+            'meta',
+          ).sessions.find((s) => s.id === owner.id)
+        : undefined);
     if (!session) return undefined;
     return {
       owner,
@@ -247,8 +262,14 @@ export function registerSessions(
         options,
         replica,
         getGrant,
+        undefined,
+        undefined,
+        () => ctx.warmSession?.(args.sessionId),
       );
-      if (result.state === 'created') republish(replica);
+      if (result.state === 'created') {
+        republish(replica, [`session-${args.sessionId}`]);
+        wakeSessionReads();
+      }
       return result;
     } catch (error) {
       return {
@@ -332,8 +353,12 @@ export function registerSessions(
         getGrant,
         group,
         order?.type === 'session' ? order.patch.orderKey : undefined,
+        () => ctx.warmSession?.(args.sessionId),
       );
-      if (result.state === 'created') republish(replica);
+      if (result.state === 'created') {
+        republish(replica, [`session-${args.sessionId}`]);
+        wakeSessionReads();
+      }
       return result;
     } catch (error) {
       if (error instanceof Error && error.message === 'session_already_exists')

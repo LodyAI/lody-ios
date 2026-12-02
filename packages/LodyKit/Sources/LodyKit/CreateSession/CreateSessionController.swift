@@ -37,6 +37,12 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   private(set) var sending = false
   /// Pushed full screen: lead with a back button instead of the sheet's close button.
   var pushed = false
+  /// A host's own name for the page (Today's Convert to Task) in place of New session.
+  var headerTitle: String?
+  /// Where the page was opened from, shown under the title.
+  var headerSubtitle: String?
+  /// A row pinned under the navigation bar, above the computer and project lines.
+  var topAccessory: UIView?
   private var restoreToken = 0
 
   let composer: ChatComposerView
@@ -82,10 +88,14 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    title = String(localized: "create.title", bundle: .lody)
+    let pageTitle = headerTitle ?? String(localized: "create.title", bundle: .lody)
+    title = pageTitle
+    if let headerSubtitle {
+      if #available(iOS 26.0, *) { navigationItem.subtitle = headerSubtitle } else { navigationItem.prompt = headerSubtitle }
+    }
     navigationItem.backButtonDisplayMode = .minimal
     let close = UIButton(type: .close)
-    close.accessibilityLabel = String.localizedStringWithFormat(String(localized: "accessibility.closeSheet", bundle: .lody), String(describing: String(localized: "create.title", bundle: .lody)))
+    close.accessibilityLabel = String.localizedStringWithFormat(String(localized: "accessibility.closeSheet", bundle: .lody), pageTitle)
     close.addAction(UIAction { [weak self] _ in self?.onCancel?() }, for: .primaryActionTriggered)
     close.frame = CGRect(x: 0, y: 0, width: 30, height: 30)
     if pushed {
@@ -164,11 +174,22 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       // rides up with inline typing; dragging the grabber lets the composer glide directly over it.
       context.view.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
       context.view.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-      context.view.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
       signedOutLabel.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
       signedOutLabel.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: LodyLayout.screenPaddingX * 2),
       signedOutLabel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -LodyLayout.screenPaddingX * 2),
     ])
+    if let topAccessory {
+      topAccessory.translatesAutoresizingMaskIntoConstraints = false
+      view.addSubview(topAccessory)
+      NSLayoutConstraint.activate([
+        topAccessory.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+        topAccessory.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: LodyLayout.screenPaddingX),
+        topAccessory.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -LodyLayout.screenPaddingX),
+        context.view.topAnchor.constraint(equalTo: topAccessory.bottomAnchor),
+      ])
+    } else {
+      context.view.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor).isActive = true
+    }
     NSLayoutConstraint.activate(composingConstraints)
     composer.fullScreenContainer = view
     composer.allowsFullScreen = true
@@ -233,7 +254,9 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     if panelState.open != nil {
       composer.inlineTopReservedHeight = nil
     } else if collapsedContextHeight > 0 {
-      composer.inlineTopReservedHeight = collapsedContextHeight
+      // Inline typing stops below the accessory row as well as the collapsed context lines.
+      let accessory = topAccessory?.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).height ?? 0
+      composer.inlineTopReservedHeight = collapsedContextHeight + accessory
     } else {
       composer.inlineTopReservedHeight = nil
     }
@@ -254,6 +277,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     let signedOut = form.signedOut
     signedOutLabel.isHidden = !signedOut
     context.view.isHidden = signedOut
+    topAccessory?.isHidden = signedOut
     if !signedOut {
       let panel = CreateSessionContext.panel(form)
       if panelState.panel != panel { panelState.panel = panel }

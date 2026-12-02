@@ -70,10 +70,11 @@ final class InboxController: UIViewController {
   private var memberScope = ""
   private var memberTask: Task<Void, Never>?
   private var observers: [NSObjectProtocol] = []
-  private var renderedInput: (userId: String, workspaceId: String, catalog: SessionCatalog)?
+  private var renderedInput: (userId: String, workspaceId: String, catalogRevision: Int?, pendingEmpty: Bool, catalog: SessionCatalog)?
   /// Account/workspace whose catalog has loaded empty once; later resyncs or reconnects keep the guide.
   private var onboardingSettledKey: String?
   private var leaving = false
+  private var needsRender = false
 
   init(
     source: SessionSource = .live,
@@ -127,6 +128,10 @@ final class InboxController: UIViewController {
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     leaving = false
+    if needsRender {
+      needsRender = false
+      render()
+    }
     list.deselectOnReturn(animated: animated, coordinator: transitionCoordinator)
   }
 
@@ -153,6 +158,11 @@ final class InboxController: UIViewController {
 
   func render(onlyIfContentChanged: Bool = false) {
     guard isViewLoaded else { return }
+    if leaving {
+      needsRender = true
+      return
+    }
+    needsRender = false
     let state = source.state
     let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
     if source === SessionSource.live {
@@ -181,9 +191,12 @@ final class InboxController: UIViewController {
     // Presence and connection updates still refresh chrome, but cannot change rows.
     // Explicit renders bypass this guard for search results, identities and watermarks.
     if onlyIfContentChanged, let renderedInput,
-      renderedInput.userId == state.userId, renderedInput.workspaceId == state.workspaceId,
-      renderedInput.catalog == state.catalog { return }
-    renderedInput = (state.userId, state.workspaceId, state.catalog)
+      renderedInput.userId == state.userId, renderedInput.workspaceId == state.workspaceId {
+      let sameRevision = state.catalogRevision != nil && renderedInput.catalogRevision == state.catalogRevision
+        && renderedInput.pendingEmpty && state.pendingSessionIds.isEmpty
+      if sameRevision || renderedInput.catalog == state.catalog { return }
+    }
+    renderedInput = (state.userId, state.workspaceId, state.catalogRevision, state.pendingSessionIds.isEmpty, state.catalog)
     if memberScope != state.key {
       memberTask?.cancel()
       memberScope = state.key
