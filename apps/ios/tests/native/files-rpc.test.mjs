@@ -8,7 +8,7 @@ import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 const bundle = await build({
   stdin: {
     contents:
-      "export * from './files'; export * from './machine-rpc'; export * from './mentions'; export * from './roost-history'; export * from './upstream-roost-history'; export * from './handlers/sharing'; export { createAcceptedSessionInputs, createSessionInputStorage, buildPendingUserHistoryEntry } from './upstream-roost.js';",
+      "export * from './files'; export * from './machine-rpc'; export * from './mentions'; export * from './roost-history'; export * from './upstream-roost-history'; export * from './handlers/content'; export * from './handlers/context'; export * from './handlers/sharing'; export { createAcceptedSessionInputs, createSessionInputStorage, buildPendingUserHistoryEntry } from './upstream-roost.js';",
     resolveDir: new URL(
       '../../../../packages/cloud-runtime/src/runtime/',
       import.meta.url,
@@ -1453,3 +1453,133 @@ for (const deliveryStarted of [false, true]) {
     }
   });
 }
+
+test('readFile handler succeeds when unrelated machines are unhealthy or target machineReplicas is absent', async () => {
+  const calls = machine(async (method, params) => {
+    assert.equal(method, 'file/preview');
+    return {
+      result: {
+        status: 'ok',
+        v: 3,
+        path: params.path,
+        kind: 'text',
+        content: { encoding: 'utf8-plain', text: '# ok\n', rawBytes: 5 },
+        sizeBytes: 5,
+      },
+    };
+  });
+  const makeContext = ({
+    metaReplica = { flock: { get: () => undefined, scan: () => [] } },
+    unhealthy = new Set(),
+    machineReplicas = new Map(),
+    sessions = [
+      {
+        id: 's1',
+        machineId: 'm-target',
+        projectId: 'm-target:local:proj-1',
+      },
+    ],
+  } = {}) => {
+    const handlers = new Map();
+    const runtimeCtx = {
+      state: {
+        workspace: 'w',
+        userId: 'u1',
+        workspaceReadOnly: false,
+        metaReplica,
+        presence: {},
+        knownProjects: [],
+        machineReplicas,
+        catalogs: new Map([
+          ['meta', { projects: [], sessions, machineIds: ['m-target'] }],
+        ]),
+        unhealthy,
+        workspaceReplica: undefined,
+        pinSections: { sections: [], loaded: false },
+      },
+      channel: { handle: (name, fn) => handlers.set(name, fn), emit() {} },
+      getGrant: ctx().getGrant,
+    };
+    runtime.registerContent(runtimeCtx);
+    return { runtimeCtx, handlers };
+  };
+
+  // (a) An unrelated offline/reconnecting machine in state.unhealthy does not break readFile.
+  {
+    const { handlers } = makeContext({
+      unhealthy: new Set(['m-unrelated']),
+      machineReplicas: new Map([['m-target', {}]]),
+    });
+    const result = await handlers.get('readFile')({
+      sessionId: 's1',
+      path: 'README.md',
+    });
+    assert.deepEqual(result, {
+      status: 'ok',
+      path: 'README.md',
+      kind: 'text',
+      text: '# ok\n',
+      bytes: 5,
+    });
+  }
+
+  // (b) A session whose machine has no entry in state.machineReplicas (e.g. :mf not ready or not_found) still calls readFile.
+  {
+    const { handlers } = makeContext({
+      unhealthy: new Set(['m-target', 'm-other']),
+      machineReplicas: new Map(),
+    });
+    const result = await handlers.get('readFile')({
+      sessionId: 's1',
+      path: 'docs/guide.md',
+    });
+    assert.deepEqual(result, {
+      status: 'ok',
+      path: 'docs/guide.md',
+      kind: 'text',
+      text: '# ok\n',
+      bytes: 5,
+    });
+  }
+
+  assert.equal(calls.length, 2);
+
+  // (c) meta unhealthy, missing metaReplica, unknown session, missing machineId, or invalid path still fail properly.
+  {
+    const { runtimeCtx } = makeContext({ unhealthy: new Set(['meta']) });
+    assert.throws(
+      () => runtime.machineFor(runtimeCtx, 's1', 'README.md'),
+      /metadata_not_ready/,
+    );
+  }
+  {
+    const { runtimeCtx } = makeContext({ metaReplica: null });
+    assert.throws(
+      () => runtime.machineFor(runtimeCtx, 's1', 'README.md'),
+      /metadata_not_ready/,
+    );
+  }
+  {
+    const { runtimeCtx } = makeContext();
+    assert.throws(
+      () => runtime.machineFor(runtimeCtx, 'unknown-session', 'README.md'),
+      /machine_unavailable/,
+    );
+  }
+  {
+    const { runtimeCtx } = makeContext({
+      sessions: [{ id: 's-no-machine', machineId: '', projectId: 'p' }],
+    });
+    assert.throws(
+      () => runtime.machineFor(runtimeCtx, 's-no-machine', 'README.md'),
+      /machine_unavailable/,
+    );
+  }
+  {
+    const { runtimeCtx } = makeContext();
+    assert.throws(
+      () => runtime.machineFor(runtimeCtx, 's1', 'bad\0path.md'),
+      /invalid_path/,
+    );
+  }
+});
