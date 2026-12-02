@@ -300,7 +300,7 @@ type Replica = { flock: Flock; client: StreamsClient };
 
 /** Stages one planned session patch on the meta Flock; `null` deletes a field. */
 export function setSessionPatch(
-  flock: Flock,
+  flock: Pick<Flock, 'set' | 'delete'>,
   write: Extract<StatusViewWrite, { type: 'session' }>,
 ) {
   for (const [field, value] of Object.entries(write.patch)) {

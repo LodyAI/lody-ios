@@ -215,6 +215,7 @@ extension SessionController {
       chat.composer.setMentionItems("null")
       return
     }
+    if !isDraftTab, sender?.record?.creation != nil { return }
     let mentionSessionId = isDraftTab ? (session.parentSessionId ?? sessionId) : sessionId
     let source = MentionSource(
       workspaceId: state.workspaceId, sessionId: mentionSessionId, cliType: session.cliType, agentType: session.agentType

@@ -1098,6 +1098,67 @@ for (const failure of ['lost_append_response', 'metadata_handoff_failed']) {
   });
 }
 
+test('sendTurn overlaps RPC reply stream preparation with markDispatch', async () => {
+  let releaseMarkDispatch;
+  let markDispatchEntered;
+  const markEntered = new Promise((resolve) => {
+    markDispatchEntered = resolve;
+  });
+  const markGate = new Promise((resolve) => {
+    releaseMarkDispatch = resolve;
+  });
+  let replyStreamCreated = false;
+  let replyStreamReady;
+  const replyReady = new Promise((resolve) => {
+    replyStreamReady = resolve;
+  });
+  const fixture = await openTestSession({
+    async markDispatch() {
+      markDispatchEntered();
+      await markGate;
+    },
+    onRpc: async (request) => {
+      assert.equal(request.method, 'session/dispatch-turn');
+      return { result: { accepted: true } };
+    },
+  });
+  const origCreate = globalThis.__sessionClient.prototype.create;
+  globalThis.__sessionClient.prototype.create = async function (...args) {
+    if (this.url.includes(':rpc:res:')) {
+      replyStreamCreated = true;
+      replyStreamReady();
+    }
+    return origCreate.apply(this, args);
+  };
+  try {
+    const pendingSend = fixture.runtime.sendTurn({
+      id: '00000000-0000-4000-8000-000000000099',
+      sessionId: 's1',
+      machineId: 'm1',
+      userId: 'u1',
+      cliType: 'builtin',
+      agentType: 'claude',
+      text: 'Overlap dispatch reply PUT',
+    });
+    await markEntered;
+    await replyReady;
+    assert.equal(
+      replyStreamCreated,
+      true,
+      'RPC reply stream create must start while markDispatch is still in flight',
+    );
+    releaseMarkDispatch();
+    const sent = await pendingSend;
+    assert.deepEqual(sent, {
+      id: '00000000-0000-4000-8000-000000000099',
+      state: 'accepted',
+    });
+  } finally {
+    globalThis.__sessionClient.prototype.create = origCreate;
+    fixture.close();
+  }
+});
+
 test('Loro recovery imports catch-up before deciding that an input needs dispatch', async () => {
   let recovering = false;
   const fixture = await openTestSession({

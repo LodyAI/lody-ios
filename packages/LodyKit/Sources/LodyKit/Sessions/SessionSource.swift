@@ -9,6 +9,8 @@ struct SessionListState: Equatable, Sendable {
   var presence = SettingsMachinePresence.unknown
   var workspaces: [AuthWorkspace] = []
   var catalog = SessionCatalog()
+  var catalogRevision: Int?
+  var pendingSessionIds: [String] = []
 
   var workspace: AuthWorkspace? { workspaces.first { $0.id == workspaceId } }
 
@@ -155,6 +157,11 @@ final class SessionSource {
 enum SessionPublished {
   private static var cache: (key: String, catalog: SessionCatalog)?
 
+  @MainActor
+  static func seed(userId: String, workspaceId: String, revision: Int, catalog: SessionCatalog) {
+    cache = ("\(userId):\(workspaceId):\(revision)", catalog)
+  }
+
   static func state() -> SessionListState {
     struct Auth: Decodable {
       var account: AuthAccount?
@@ -197,7 +204,10 @@ enum SessionPublished {
       cache = (key, base)
     }
     state.catalog = base
-    state.catalog.sessions += (published.pendingSessions ?? []).compactMap(\.value).map(SessionItem.markedPending)
+    state.catalogRevision = published.catalogRevision
+    let pending = (published.pendingSessions ?? []).compactMap(\.value).map(SessionItem.markedPending)
+    state.pendingSessionIds = pending.map(\.id)
+    state.catalog.sessions += pending
     return state
   }
 

@@ -22,6 +22,8 @@ final class LocalStore: @unchecked Sendable {
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     do {
       guard sqlite3_open(url.path, &db) == SQLITE_OK else { throw failure() }
+      // WAL + NORMAL avoids full rollback-journal fsyncs stalling serial store writes (e.g. outbox behind catalog).
+      _ = sqlite3_exec(db, "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;", nil, nil, nil)
       try execute("CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
       try execute("CREATE TABLE IF NOT EXISTS session_prose (user_id TEXT NOT NULL, workspace_id TEXT NOT NULL, session_id TEXT NOT NULL, entry_id TEXT NOT NULL, item_id TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY (user_id, workspace_id, session_id, entry_id, item_id))")
       try execute("CREATE TABLE IF NOT EXISTS today_docs (user_id TEXT NOT NULL, workspace_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, date TEXT NOT NULL, snapshot BLOB NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY (user_id, workspace_id, owner_user_id, date))")

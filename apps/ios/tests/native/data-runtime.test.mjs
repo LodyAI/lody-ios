@@ -1325,3 +1325,58 @@ test('share uploads release their hold on the caller signal once every task sett
   assert.equal(attached.size, 0);
   assert.equal(editor.signal.aborted, false);
 });
+
+test('catalogBootstrapSlots prioritizes online machines without exceeding the concurrency limit', async () => {
+  const { catalogBootstrapSlots } =
+    await import('../../../../packages/cloud-runtime/src/runtime/catalog-sync.ts');
+  const slots = catalogBootstrapSlots(2);
+  const started = [];
+  let active = 0;
+  let peak = 0;
+  const gates = new Map();
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  };
+  const run = async (name, priority) => {
+    const gate = deferred();
+    gates.set(name, gate);
+    const release = await slots(new AbortController().signal, () => priority);
+    try {
+      started.push(name);
+      active += 1;
+      peak = Math.max(peak, active);
+      await gate.promise;
+      active -= 1;
+    } finally {
+      release();
+    }
+  };
+
+  // Fill both slots with offline machines, then queue two offline and one online machine.
+  const tasks = [
+    run('off-1', false),
+    run('off-2', false),
+    run('off-3', false),
+    run('off-4', false),
+    run('on-1', true),
+  ];
+  const drain = () => new Promise((r) => setImmediate(r));
+  await drain();
+  assert.deepEqual(started, ['off-1', 'off-2']);
+
+  // Releasing one slot must wake the online machine before queued offline ones.
+  gates.get('off-1').resolve();
+  await drain();
+  assert.deepEqual(started, ['off-1', 'off-2', 'on-1']);
+
+  gates.get('off-2').resolve();
+  gates.get('on-1').resolve();
+  gates.get('off-3').resolve();
+  gates.get('off-4').resolve();
+  await Promise.all(tasks);
+  assert.equal(peak, 2);
+});

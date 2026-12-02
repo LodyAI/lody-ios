@@ -471,7 +471,7 @@ async function markDispatch(sessionId: string, turnId: string, queued = false) {
     ?.persistMeta()
     .catch(() => {});
   if (state.metaReplica?.flock === flock) {
-    projectMeta(flock);
+    projectMetaRooms(flock, [`session-${sessionId}`]);
     publish();
   }
 }
@@ -559,6 +559,11 @@ let lastPublished = '';
 let lastCreationOptionsSignature = '';
 let lastMetaProjectedFlock: Flock | undefined;
 let lastMetaProjectedVersion = '';
+let metaDirty: {
+  flock: Flock | undefined;
+  full: boolean;
+  rooms: Set<string>;
+} = { flock: undefined, full: true, rooms: new Set() };
 const machineCatalogVersions = new Map<string, number>();
 let publishTimer: ReturnType<typeof setTimeout> | undefined;
 let statusTimer: ReturnType<typeof setTimeout> | undefined;
@@ -569,6 +574,68 @@ function flockVersionKey(flock: Flock): string | undefined {
   return JSON.stringify(flock.version());
 }
 
+function recordMetaBatch(
+  flock: Flock,
+  batch?: { events?: readonly { key: unknown[] }[] },
+) {
+  if (metaDirty.flock !== flock) {
+    metaDirty = { flock, full: true, rooms: new Set() };
+    return;
+  }
+  if (!batch || !Array.isArray(batch.events)) {
+    metaDirty.full = true;
+    return;
+  }
+  for (const ev of batch.events) {
+    const key = ev?.key;
+    if (!Array.isArray(key) || key.length < 2) continue;
+    const prefix = key[0];
+    const room = key[1];
+    if ((prefix !== 'e' && prefix !== 'm') || typeof room !== 'string')
+      continue;
+    if (room.startsWith('session-') && !room.startsWith('session-comment-')) {
+      metaDirty.rooms.add(room);
+    } else if (room.startsWith('machine-')) {
+      metaDirty.full = true;
+    }
+  }
+}
+
+function mergeMetaProjects(
+  existing: Project[],
+  incoming: Project[],
+): Project[] {
+  if (!incoming.length) return existing;
+  const unique = new Map(existing.map((p) => [p.id, p]));
+  let changed = false;
+  for (const p of incoming) {
+    const first = unique.get(p.id);
+    if (!first) {
+      unique.set(p.id, p);
+      changed = true;
+      continue;
+    }
+    const repositories = [
+      ...new Set([...(first.repositories ?? []), ...(p.repositories ?? [])]),
+    ];
+    const nextRepo =
+      !first.repoFullName && p.repoFullName
+        ? p.repoFullName
+        : first.repoFullName;
+    const sameRepos =
+      repositories.length === (first.repositories?.length ?? 0) &&
+      repositories.every((r, i) => r === first.repositories?.[i]);
+    if (nextRepo === first.repoFullName && sameRepos) continue;
+    unique.set(p.id, {
+      ...first,
+      ...(nextRepo ? { repoFullName: nextRepo } : {}),
+      ...(repositories.length ? { repositories } : {}),
+    });
+    changed = true;
+  }
+  return changed ? [...unique.values()] : existing;
+}
+
 function projectMeta(flock: Flock): boolean {
   const version = flockVersionKey(flock);
   if (
@@ -577,12 +644,98 @@ function projectMeta(flock: Flock): boolean {
     version === lastMetaProjectedVersion &&
     catalogs.has('meta')
   ) {
+    metaDirty = { flock, full: false, rooms: new Set() };
     return false;
   }
   catalogs.set('meta', projectRows(flock.scan({ includeRaw: false }), 'meta'));
   lastMetaProjectedFlock = flock;
   lastMetaProjectedVersion = version ?? '';
+  metaDirty = { flock, full: false, rooms: new Set() };
   return true;
+}
+
+function projectMetaRooms(
+  flock: Flock,
+  extraRooms: readonly string[] = [],
+): boolean {
+  const version = flockVersionKey(flock);
+  if (
+    version !== undefined &&
+    flock === lastMetaProjectedFlock &&
+    version === lastMetaProjectedVersion &&
+    catalogs.has('meta')
+  ) {
+    metaDirty = { flock, full: false, rooms: new Set() };
+    return false;
+  }
+  const current = catalogs.get('meta');
+  if (
+    !current ||
+    flock !== lastMetaProjectedFlock ||
+    metaDirty.flock !== flock ||
+    metaDirty.full
+  ) {
+    return projectMeta(flock);
+  }
+  const rooms = new Set<string>(metaDirty.rooms);
+  for (const room of extraRooms) {
+    if (room.startsWith('session-') && !room.startsWith('session-comment-'))
+      rooms.add(room);
+  }
+  metaDirty.rooms.clear();
+  if (!rooms.size) {
+    lastMetaProjectedVersion = version ?? '';
+    return false;
+  }
+  const nextSessions = [...current.sessions];
+  const indexById =
+    rooms.size > 2
+      ? new Map(nextSessions.map((s, i) => [s.id, i] as const))
+      : undefined;
+  const addedProjects: Project[] = [];
+  let changed = false;
+  for (const room of rooms) {
+    const id = room.slice(8);
+    const active = flock.get(['e', room]) === true;
+    const existingIndex = indexById
+      ? (indexById.get(id) ?? -1)
+      : nextSessions.findIndex((s) => s.id === id);
+    if (!active) {
+      if (existingIndex >= 0) return projectMeta(flock);
+      continue;
+    }
+    const rows = flock.scan({ prefix: ['m', room], includeRaw: false });
+    const projected = projectRows(
+      [{ key: ['e', room], value: true }, ...rows],
+      'meta',
+    );
+    const nextSession = projected.sessions[0];
+    if (!nextSession) {
+      if (existingIndex >= 0) return projectMeta(flock);
+      continue;
+    }
+    if (existingIndex >= 0) {
+      if (nextSessions[existingIndex]!.projectId !== nextSession.projectId)
+        return projectMeta(flock);
+      nextSessions[existingIndex] = nextSession;
+    } else {
+      if (indexById) indexById.set(nextSession.id, nextSessions.length);
+      nextSessions.push(nextSession);
+    }
+    if (projected.projects.length) addedProjects.push(...projected.projects);
+    changed = true;
+  }
+  const nextProjects = mergeMetaProjects(current.projects, addedProjects);
+  if (changed || nextProjects !== current.projects) {
+    catalogs.set('meta', {
+      ...current,
+      sessions: nextSessions,
+      projects: nextProjects,
+    });
+  }
+  lastMetaProjectedFlock = flock;
+  lastMetaProjectedVersion = version ?? '';
+  return changed || nextProjects !== current.projects;
 }
 
 function patchMetaSession(
@@ -673,7 +826,17 @@ function publishNow() {
       machineCatalogVersions.delete(id);
       unhealthy.delete(id);
     }
-  for (const machine of meta.machineIds)
+  const onlineSet =
+    state.presence.state === 'live'
+      ? new Set(state.presence.onlineMachineIds)
+      : undefined;
+  const orderedMachines = onlineSet
+    ? [
+        ...meta.machineIds.filter((id) => onlineSet.has(id)),
+        ...meta.machineIds.filter((id) => !onlineSet.has(id)),
+      ]
+    : meta.machineIds;
+  for (const machine of orderedMachines)
     if (!watchers.has(machine)) watch(machine);
   if (!watchers.has(WORKSPACE_STREAM)) watch(WORKSPACE_STREAM);
   refreshSessionUsage();
@@ -864,12 +1027,19 @@ function watch(mode: string) {
       }
       publish();
     };
-    const publishCatalogFlock = (flock: Flock, client: StreamsClient) => {
+    const publishCatalogFlock = (
+      flock: Flock,
+      client: StreamsClient,
+      incremental = false,
+    ) => {
       if (mode === 'meta') {
         const first = !state.metaReplica;
         const replaced = state.metaReplica?.flock !== flock;
         const wasUnhealthy = unhealthy.has(mode);
-        const changed = projectMeta(flock);
+        const changed =
+          !incremental || first || replaced || wasUnhealthy
+            ? projectMeta(flock)
+            : projectMetaRooms(flock);
         // Keep the replica's identity across polls: in-flight calls
         // compare it to detect a reconnect, not a routine update.
         if (replaced) state.metaReplica = { flock, client };
@@ -928,7 +1098,12 @@ function watch(mode: string) {
           const repoSession = await ensureWorkspaceRepo(signal);
           if (signal.aborted) return;
           if (mode !== 'meta' && !workspaceStream)
-            releaseBootstrap = await acquireCatalogBootstrap(signal);
+            releaseBootstrap = await acquireCatalogBootstrap(
+              signal,
+              () =>
+                state.presence.state === 'live' &&
+                state.presence.onlineMachineIds.includes(mode),
+            );
           const stream = streamNameFor();
           const client = new StreamsClient({
             url: `${repoSession.gatewayBaseUrl}/ds/lody/${encodeURIComponent(stream)}`,
@@ -969,13 +1144,13 @@ function watch(mode: string) {
           });
           // Avoid unhandled rejections if a terminal status arrives before we await terminalLoss.
           terminalLoss.catch(() => {});
-          const applyCurrent = () => {
+          const applyCurrent = (incremental = false) => {
             if (signal.aborted) return;
             if (workspaceStream) {
               if (stream !== `${state.workspace}:wf:workspace`) return;
               publishWorkspaceFlock(flock, client);
             } else {
-              publishCatalogFlock(flock, client);
+              publishCatalogFlock(flock, client, incremental);
             }
           };
           const scheduleApply = () => {
@@ -985,13 +1160,13 @@ function watch(mode: string) {
               applyTimer = setTimeout(() => {
                 applyTimer = undefined;
                 pendingApply = false;
-                if (!signal.aborted && syncedOnce) applyCurrent();
+                if (!signal.aborted && syncedOnce) applyCurrent(true);
               }, 100);
               return;
             }
             queueMicrotask(() => {
               pendingApply = false;
-              if (!signal.aborted && syncedOnce) applyCurrent();
+              if (!signal.aborted && syncedOnce) applyCurrent(true);
             });
           };
           unsubStatus = subscription.onStatusChange((status) => {
@@ -1058,8 +1233,10 @@ function watch(mode: string) {
           applyCurrent();
           failures = 0;
           if (terminalLossError) throw terminalLossError;
-          unsubFlock = flock.subscribe(() => {
-            if (!signal.aborted && syncedOnce) scheduleApply();
+          unsubFlock = flock.subscribe((batch) => {
+            if (signal.aborted) return;
+            if (mode === 'meta') recordMetaBatch(flock, batch);
+            if (syncedOnce) scheduleApply();
           });
           const aborted = new Promise<void>((resolve) => {
             if (signal.aborted) resolve();
@@ -1201,7 +1378,12 @@ function watch(mode: string) {
             )
           : undefined);
         if (mode !== 'meta' && !workspaceStream)
-          releaseBootstrap = await acquireCatalogBootstrap(signal);
+          releaseBootstrap = await acquireCatalogBootstrap(
+            signal,
+            () =>
+              state.presence.state === 'live' &&
+              state.presence.onlineMachineIds.includes(mode),
+          );
         const checkpoint = catalogImportCheckpoint(signal, () => {
           if (caughtUp) startCatchUp();
         });
@@ -1453,6 +1635,9 @@ const ctx: RuntimeContext = {
   publish,
   projectMeta(flock) {
     projectMeta(flock);
+  },
+  projectMetaRooms(flock, rooms) {
+    projectMetaRooms(flock, rooms);
   },
   patchMetaSession(flock, sessionId, patch) {
     return patchMetaSession(flock, sessionId, patch);

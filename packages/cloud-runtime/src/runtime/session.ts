@@ -26,7 +26,7 @@ import {
 } from './loro-history.ts';
 import { resolveSessionComposerState } from '../protocol/session-composer.ts';
 import type { SteerReceipt } from './execution';
-import { machineRpc, type RpcReply } from './machine-rpc';
+import { machineRpc, prepareRpcReply, type RpcReply } from './machine-rpc';
 import type { HistoryProofBroker, RoostWindow } from './roost-history';
 import {
   createUpstreamRoostHistory,
@@ -3360,8 +3360,24 @@ export async function sendTurn(
     state.backgroundWork = args.backgroundTaskId
       ? { id: args.backgroundTaskId, turnId: id }
       : undefined;
-    await state.markDispatch(state.id, id);
-    if (sessions.get(state.id) !== state) throw new Error('runtime_replaced');
+    // Overlap RPC reply-stream creation with markDispatch so the extra PUT does not sit on the critical path.
+    const prepareCancel = new AbortController();
+    const prepareSignal = AbortSignal.any([sendSignal, prepareCancel.signal]);
+    const preparedReply = prepareRpcReply(
+      state.workspace,
+      args.machineId,
+      () => sessionGrant(state),
+      prepareSignal,
+      DISPATCH_RPC_TIMEOUT_MS,
+    );
+    preparedReply.catch(() => {});
+    try {
+      await state.markDispatch(state.id, id);
+      if (sessions.get(state.id) !== state) throw new Error('runtime_replaced');
+    } catch (error) {
+      prepareCancel.abort();
+      throw error;
+    }
     scheduleEmit(state, 'live');
     // Both :s:<id> and :meta.latestUserMsgId are durable. Accelerate via Machine RPC
     // best-effort; offline/sleeping computers or transient RPC errors never block send.
@@ -3387,11 +3403,14 @@ export async function sendTurn(
           rpcSignal,
           undefined,
           DISPATCH_RPC_TIMEOUT_MS,
+          undefined,
+          preparedReply,
         ),
       );
       const rpcResult = reply.result as { accepted?: boolean } | undefined;
       if (rpcResult?.accepted) return { id, state: 'accepted' };
     } catch {
+      prepareCancel.abort();
       // Durable dispatch pointer already landed; fall through as accepted without RPC ACK.
     }
     return { id, state: 'accepted', rpcAccepted: false };
@@ -5249,7 +5268,25 @@ export async function manageMessageQueue(
     if (outcome === 'gone') return { state: 'gone' };
     if (outcome === 'failed')
       return { state: 'unknown', reason: 'upload_failed' };
-    await state.markDispatch(state.id, userTurnId);
+    const prepareCancel = new AbortController();
+    const prepareSignal = AbortSignal.any([
+      state.controller.signal,
+      prepareCancel.signal,
+    ]);
+    const preparedReply = prepareRpcReply(
+      state.workspace,
+      args.machineId,
+      () => sessionGrant(state),
+      prepareSignal,
+      DISPATCH_RPC_TIMEOUT_MS,
+    );
+    preparedReply.catch(() => {});
+    try {
+      await state.markDispatch(state.id, userTurnId);
+    } catch (error) {
+      prepareCancel.abort();
+      throw error;
+    }
     scheduleEmit(state, 'live');
     try {
       const rpcSignal = AbortSignal.any([
@@ -5273,9 +5310,12 @@ export async function manageMessageQueue(
           rpcSignal,
           undefined,
           DISPATCH_RPC_TIMEOUT_MS,
+          undefined,
+          preparedReply,
         ),
       );
     } catch {
+      prepareCancel.abort();
       // Durable dispatch pointer already landed.
     }
     return { state: 'ok' };

@@ -123,6 +123,58 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   var pendingOwner: (sessionId: String, userId: String)?
   /// Read receipts already sent from this page, by session, so each render does not resend them.
   private var sentReadReceipts: [String: Double] = [:]
+  private struct OperationMapsCacheKey: Equatable {
+    let scope: String
+    let revision: Int
+    let pendingIds: [String]
+  }
+  private struct OperationMaps {
+    let titles: [String: String]
+    let agentTypes: [String: String]
+    let cliTypes: [String: String]
+    let roots: [String: String]
+    let opened: Set<String>
+
+    static func build(sessions: [SessionItem]) -> OperationMaps {
+      let count = sessions.count
+      var indexed: [String: SessionItem] = [:]
+      indexed.reserveCapacity(count)
+      var agentTypes: [String: String] = [:]
+      agentTypes.reserveCapacity(count)
+      var cliTypes: [String: String] = [:]
+      cliTypes.reserveCapacity(count)
+      var opened: Set<String> = []
+      for session in sessions {
+        if indexed[session.id] == nil {
+          indexed[session.id] = session
+          agentTypes[session.id] = session.agentType
+          cliTypes[session.id] = session.cliType
+        }
+        if session.parentSessionId == nil && session.openedBySessionId != nil {
+          opened.insert(session.id)
+        }
+      }
+      var titles: [String: String] = [:]
+      titles.reserveCapacity(count)
+      var roots: [String: String] = [:]
+      roots.reserveCapacity(count)
+      for (id, session) in indexed {
+        guard !session.archived, session.childSessionPlacement != "side-panel" else { continue }
+        if let parent = session.parentSessionId {
+          guard let root = indexed[parent], !root.archived, root.parentSessionId == nil,
+            root.childSessionPlacement != "side-panel" else { continue }
+          titles[id] = session.title
+          roots[id] = parent
+        } else {
+          titles[id] = session.title
+          roots[id] = id
+        }
+      }
+      return OperationMaps(titles: titles, agentTypes: agentTypes, cliTypes: cliTypes, roots: roots, opened: opened)
+    }
+  }
+  private static var sharedOperationMaps: (key: OperationMapsCacheKey, maps: OperationMaps)?
+  private var appliedOperationMapsKey: OperationMapsCacheKey?
 
   init(sessionId: String, findQuery: String = "", choice: ModelChoice? = nil, source: SessionSource = .live,
        feed: SessionFeedService = .live, environment: SessionSendEnvironment = .live, permission: PermissionService = .live,
@@ -367,19 +419,29 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     }
     chat.setTitleMenu("[]")
     chat.mentionRepository = session.projectId.hasPrefix("github:") ? String(session.projectId.dropFirst(7)) : ""
-    let operationTitles = SessionRelations.titles(sessions: state.catalog.sessions)
-    let operationAgentTypes = Dictionary(state.catalog.sessions.map { ($0.id, $0.agentType) }, uniquingKeysWith: { first, _ in first })
-    let operationCLITypes = Dictionary(state.catalog.sessions.map { ($0.id, $0.cliType) }, uniquingKeysWith: { first, _ in first })
-    let operationRoots = Dictionary(state.catalog.sessions.filter { operationTitles[$0.id] != nil }.map { ($0.id, $0.parentSessionId ?? $0.id) }, uniquingKeysWith: { first, _ in first })
-    let operationOpened = Set(state.catalog.sessions.filter { $0.parentSessionId == nil && $0.openedBySessionId != nil }.map(\.id))
-    if chat.operationCurrentID != sessionId || chat.operationTitles != operationTitles || chat.operationAgentTypes != operationAgentTypes || chat.operationCLITypes != operationCLITypes || chat.operationRoots != operationRoots || chat.operationOpened != operationOpened {
-      chat.operationCurrentID = sessionId
-      chat.operationRoots = operationRoots
-      chat.operationOpened = operationOpened
-      chat.operationAgentTypes = operationAgentTypes
-      chat.operationCLITypes = operationCLITypes
-      chat.operationTitles = operationTitles
-      chat.applyRows()
+    let cacheKey = state.catalogRevision.map {
+      OperationMapsCacheKey(scope: state.key, revision: $0, pendingIds: state.pendingSessionIds)
+    }
+    if let cacheKey, appliedOperationMapsKey == cacheKey, chat.operationCurrentID == sessionId {
+      // Catalog sessions have not changed since this page applied the operation maps.
+    } else {
+      let maps: OperationMaps
+      if let cacheKey, let cached = Self.sharedOperationMaps, cached.key == cacheKey {
+        maps = cached.maps
+      } else {
+        maps = OperationMaps.build(sessions: state.catalog.sessions)
+        if let cacheKey { Self.sharedOperationMaps = (cacheKey, maps) }
+      }
+      appliedOperationMapsKey = cacheKey
+      if chat.operationCurrentID != sessionId || chat.operationTitles != maps.titles || chat.operationAgentTypes != maps.agentTypes || chat.operationCLITypes != maps.cliTypes || chat.operationRoots != maps.roots || chat.operationOpened != maps.opened {
+        chat.operationCurrentID = sessionId
+        chat.operationRoots = maps.roots
+        chat.operationOpened = maps.opened
+        chat.operationAgentTypes = maps.agentTypes
+        chat.operationCLITypes = maps.cliTypes
+        chat.operationTitles = maps.titles
+        chat.applyRows()
+      }
     }
     renderMentions(state, session)
     renderFeed(session)
@@ -387,15 +449,21 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   }
 
   private func startFeed(_ state: SessionListState) {
-    guard feed == nil, !state.userId.isEmpty, !state.workspaceId.isEmpty else { return }
-    let feed = SessionFeed(sessionId: sessionId, userId: state.userId, workspaceId: state.workspaceId, service: feedService)
-    feed.changed = { [weak self] in
-      guard let self, let session = self.source.state.catalog.session(self.sessionId) else { return }
-      self.renderFeed(session)
-    }
-    self.feed = feed
+    guard !state.userId.isEmpty, !state.workspaceId.isEmpty else { return }
     startSender(state)
-    feed.start()
+    if feed == nil {
+      let feed = SessionFeed(sessionId: sessionId, userId: state.userId, workspaceId: state.workspaceId, service: feedService)
+      feed.changed = { [weak self] in
+        guard let self, let session = self.source.state.catalog.session(self.sessionId) else { return }
+        self.renderFeed(session)
+      }
+      self.feed = feed
+    }
+    // Defer remote stream watch until `createSession` finishes so opening a newly submitted chat
+    // does not hit 404 and enter exponential backoff before the stream exists.
+    if sender?.record?.creation == nil, let feed, !feed.watching {
+      feed.start()
+    }
   }
 
   private func renderFeed(_ session: SessionItem) {

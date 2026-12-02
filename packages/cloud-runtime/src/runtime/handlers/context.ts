@@ -45,6 +45,8 @@ export type RuntimeContext = {
   publish: () => void;
   /** Re-projects `meta` after a local mutation and dedupes any pending Flock subscriber scan. */
   projectMeta?: (flock: Flock) => void;
+  /** Incrementally re-projects specific `session-*` rooms in `meta`, falling back to full scan if needed. */
+  projectMetaRooms?: (flock: Flock, rooms: readonly string[]) => void;
   /** Patches a single session in the cached `meta` catalog without a full Flock scan when no concurrent update landed. */
   patchMetaSession?: (
     flock: Flock,
@@ -83,6 +85,8 @@ export type RuntimeContext = {
   stopPresence: () => void;
   disposeProviderOperations?: () => Promise<{ unconfirmedFlowIds: string[] }>;
   closeTodayPages?: () => void;
+  /** Starts syncing a newly created session stream while its metadata write completes. */
+  warmSession?: (sessionId: string) => void;
 };
 
 export function scopedWorkspaceGrant(

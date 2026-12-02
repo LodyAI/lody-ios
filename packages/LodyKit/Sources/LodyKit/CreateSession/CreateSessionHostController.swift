@@ -106,6 +106,9 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     wire()
     if service.persistShare {
       DataRuntime.current?.recoverIfRestartLimitReached()
+      if DataRuntime.current?.workspace == params.workspaceId {
+        DataRuntime.current?.billing.warm(workspace: params.workspaceId, user: params.userId)
+      }
       optionsObservers.add(NotificationCenter.default.addObserver(forName: .lodyDataRuntimeEvent, object: nil, queue: .main) { [weak self] note in
         let optionsChanged = note.userInfo?["creationOptionsChanged"] as? Bool == true
         let live = note.userInfo?["state"] as? String == "live"

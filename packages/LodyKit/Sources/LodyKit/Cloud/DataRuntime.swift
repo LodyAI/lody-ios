@@ -107,7 +107,10 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     self.workspace = workspace; self.owner = owner; health = RuntimeHealth()
     backgrounded = UIApplication.shared.applicationState == .background
     if backgrounded { publish("background", reason: "paused") }
-    else { build(reason: "subscribe") }
+    else {
+      billing.warm(workspace: workspace, user: userId)
+      build(reason: "subscribe")
+    }
   }
   func stop(owner: String? = nil) {
     if let owner, self.owner != owner { return }

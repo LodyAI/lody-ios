@@ -24,6 +24,11 @@ import {
   workspaceSessionCount,
   type BillingEntitlement,
 } from './billing';
+import {
+  nextStagingTimestamp,
+  recordStagedBeforeVersion,
+  stagingPeerFor,
+} from './flock-stage.ts';
 
 export type CreateSessionArgs = {
   workspaceId: string;
@@ -515,6 +520,8 @@ export async function createSession(
   group?: WorkspaceProject,
   /** Status view `newSessionOrder`: the top of Focus. Tabs never take one. */
   orderKey?: string,
+  /** Invoked once the empty session stream exists so session sync can overlap with meta append. */
+  onStreamCreated?: () => void,
 ): Promise<CreateSessionResult> {
   const agent = options.agents.find(
     (a) => a.id === args.agentConfigId && a.machineId === args.machineId,
@@ -549,11 +556,19 @@ export async function createSession(
     replica.flock.get(['e', room]) !== undefined
   )
     throw new Error('session_already_exists');
-  const reason = quotaReason(
-    'session',
-    args.billingEntitlement,
-    workspaceSessionCount(replica.flock.scan()),
-  );
+  const needsSessionCount =
+    !args.billingEntitlement?.checkoutPending &&
+    args.billingEntitlement?.effectivePlanTier === 'free';
+  const sessionCount = needsSessionCount
+    ? workspaceSessionCount(
+        replica.flock.scan({
+          start: { kind: 'inclusive', key: ['e', 'session-'] },
+          end: { kind: 'exclusive', key: ['e', 'session.'] },
+          includeRaw: false,
+        }),
+      )
+    : null;
+  const reason = quotaReason('session', args.billingEntitlement, sessionCount);
   if (reason) return { state: 'rejected', reason } as const;
   let project: Record<string, string | boolean> | undefined;
   // A Project group runs on its local members' machine, needs the machine's multi-repo
@@ -661,9 +676,11 @@ export async function createSession(
     contentType: 'application/octet-stream',
   });
   if (!created.ok) throw new Error(created.result.code);
-  const write = new Flock(`lody-ios-create-${crypto.randomUUID()}`);
-  write.set(['e', room], true);
-  write.set(['m', room], meta);
+  onStreamCreated?.();
+  const now = nextStagingTimestamp(replica.flock);
+  const write = new Flock(stagingPeerFor(replica.flock));
+  write.set(['e', room], true, now);
+  write.set(['m', room], meta, now);
   write.commit();
   const update = write.exportJson();
   attempted.add(args.sessionId);
@@ -675,6 +692,7 @@ export async function createSession(
       },
     });
     if (!result.ok) throw new Error(result.result.code);
+    recordStagedBeforeVersion(replica.flock);
     replica.flock.importJson(update);
     return { state: 'created', session };
   } catch {
@@ -699,7 +717,7 @@ export function machineMeta(
 ): Record<string, unknown> {
   const fields: Record<string, unknown> = {};
   const id = `machine-${machineId}`;
-  for (const row of flock.scan()) {
+  for (const row of flock.scan({ prefix: ['m', id], includeRaw: false })) {
     if (row.key[0] !== 'm' || row.key[1] !== id) continue;
     if (row.key.length === 2 && row.value && typeof row.value === 'object')
       Object.assign(fields, row.value);
