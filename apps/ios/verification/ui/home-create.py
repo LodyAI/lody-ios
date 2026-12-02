@@ -32,6 +32,32 @@ def close_create_page():
     ui.element('home-new-session')
 
 
+def workspace_capsule(predicate, message):
+    return ui.wait(
+        lambda items: next((i['frame'] for i in items if i.get('AXUniqueId') == 'workspace-menu' and predicate(i['frame'])), None),
+        message,
+    )
+
+
+def no_status(items):
+    return not any(i.get('AXUniqueId') == 'home-sync-status' for i in items)
+
+
+# 0. Connection changes collapse the capsule to its logo and back without moving its leading edge (the avatar).
+ui.open_case('home-fixture-state-live')
+ui.wait(no_status, 'Connection status stayed while live')
+live_capsule = workspace_capsule(lambda frame: frame['width'] > 60, 'The live capsule lost its name')
+ui.open_case('home-fixture-state-syncing')
+ui.element('home-sync-status')
+synced_capsule = workspace_capsule(lambda frame: frame['width'] <= 60, 'The capsule did not collapse to its logo while syncing')
+assert abs(synced_capsule['x'] - live_capsule['x']) < 0.5, ('The capsule slid while collapsing', live_capsule, synced_capsule)
+ui.capture('home-capsule-syncing')
+ui.open_case('home-fixture-state-live')
+ui.wait(no_status, 'Connection status stayed after recovering')
+recovered_capsule = workspace_capsule(lambda frame: abs(frame['width'] - live_capsule['width']) < 0.5, 'The capsule did not restore its name')
+assert abs(recovered_capsule['x'] - live_capsule['x']) < 0.5, ('The capsule slid while expanding', live_capsule, recovered_capsule)
+ui.capture('home-capsule-recovered')
+
 # 1. Syncing + offline + no online machines (plaintext workspace): button stays enabled and opens CreateSession.
 ui.open_case('home-fixture-state-syncing')
 ui.element('home-sync-status')
@@ -76,4 +102,4 @@ ui.element('create-session-input')
 ui.capture('create-opened-live')
 close_create_page()
 
-print('PASS: Home create button stays enabled across syncing/offline, unknown, e2ee and live states, opens standard CreateSession when admitted, and enforces workspace boundaries.')
+print('PASS: the workspace capsule keeps its leading edge across connection changes; Home create button stays enabled across syncing/offline, unknown, e2ee and live states, opens standard CreateSession when admitted, and enforces workspace boundaries.')

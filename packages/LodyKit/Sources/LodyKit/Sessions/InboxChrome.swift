@@ -337,7 +337,7 @@ final class InboxChrome {
     if animate {
       let fadeDuration = collapsed ? LodyMotion.base : LodyMotion.slower
       let layoutDuration = collapsed ? LodyMotion.slow : LodyMotion.slower
-      UIView.transition(with: workspace, duration: fadeDuration, options: [.transitionCrossDissolve, .allowAnimatedContent, .beginFromCurrentState]) {
+      UIView.transition(with: workspace.nameView, duration: fadeDuration, options: [.transitionCrossDissolve, .allowAnimatedContent, .beginFromCurrentState]) {
         UIView.animate(withDuration: layoutDuration, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState], animations: changes)
       }
     } else { changes() }
@@ -357,6 +357,8 @@ final class InboxChrome {
 }
 
 // UIKit sizes bar custom views to the bar's height; the control keeps its 44 pt target and overflows the slot.
+// The control is pinned to the slot's leading edge, never centred: while the bar resizes the slot (the name
+// collapsing to the logo) or gives it less width than asked, centring pushed the avatar past the leading edge.
 private final class InboxBarSlot: UIView {
   private let content: UIView
   private var width: NSLayoutConstraint!
@@ -384,7 +386,7 @@ private final class InboxBarSlot: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    content.bounds = CGRect(origin: .zero, size: size)
-    content.center = CGPoint(x: bounds.midX, y: bounds.midY)
+    let x = effectiveUserInterfaceLayoutDirection == .rightToLeft ? bounds.maxX - size.width : bounds.minX
+    content.frame = CGRect(x: x, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
   }
 }

@@ -4,9 +4,19 @@ import UIKit
 enum LodyMenuButtonStyle {
   static let avatarSide: CGFloat = 32
   static let imagePadding: CGFloat = 8
-  static let leadingInset: CGFloat = 2
   static let trailingInset: CGFloat = 10
   static let height: CGFloat = 44
+  /// The avatar is concentric with the capsule's leading end cap, at the same place with or without the name,
+  /// so collapsing to the logo never moves it and the end cap never cuts it.
+  static let avatarInset: CGFloat = (height - avatarSide) / 2
+  /// Keeps the avatar's room in the button when the avatar itself is drawn by a separate view.
+  static let avatarSpace = UIGraphicsImageRenderer(size: CGSize(width: avatarSide, height: avatarSide))
+    .image { _ in }.withRenderingMode(.alwaysOriginal)
+
+  static func avatarFrame(in bounds: CGRect, rightToLeft: Bool) -> CGRect {
+    let x = rightToLeft ? bounds.maxX - avatarInset - avatarSide : bounds.minX + avatarInset
+    return CGRect(x: x, y: bounds.midY - avatarSide / 2, width: avatarSide, height: avatarSide)
+  }
 
   static func apply(_ value: UIButton.Configuration, to button: UIButton) {
     var configuration = value
@@ -21,8 +31,9 @@ enum LodyMenuButtonStyle {
   static func apply(label: String, avatar: UIImage, showsLabel: Bool = true, to button: UIButton) {
     var configuration = UIButton.Configuration.plain()
     configuration.image = avatar
+    button.contentHorizontalAlignment = .leading
     if !showsLabel {
-      let inset = (height - avatarSide) / 2
+      let inset = avatarInset
       configuration.contentInsets = NSDirectionalEdgeInsets(top: inset, leading: inset, bottom: inset, trailing: inset)
       apply(configuration, to: button)
       return
@@ -31,7 +42,7 @@ enum LodyMenuButtonStyle {
     configuration.titleAlignment = .leading
     configuration.titlePadding = 1
     configuration.contentInsets = NSDirectionalEdgeInsets(
-      top: 2, leading: leadingInset, bottom: 2, trailing: trailingInset
+      top: 2, leading: avatarInset, bottom: 2, trailing: trailingInset
     )
     let name = LodyDesign.font(.headline, size: 17, weight: .semibold)
     let title = NSMutableAttributedString(string: label, attributes: [.font: name, .foregroundColor: UIColor.lodyInk])

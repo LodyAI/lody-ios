@@ -672,6 +672,35 @@ capsule.setItems([
 assert(capsuleButton.menu == nil && !capsuleButton.showsMenuAsPrimaryAction, "The capsule presents the switcher panel")
 assert(capsuleButton.accessibilityIdentifier == "workspace-menu", "The capsule's identifier is on its control")
 
+// The avatar keeps one place, concentric with the capsule's leading end cap, with or without the name and at
+// any width the bar gives the capsule while it resizes, so connection changes never slide or cut it.
+var capsuleWidth: CGFloat = 0
+capsule.sized = { capsuleWidth = $0 }
+capsule.setAvatar(LodyMenuAvatar(text: "W"))
+capsule.setLabel("Innei")
+let capsuleAvatar = capsule.subviews.compactMap { $0 as? UIImageView }.first!
+@MainActor func layoutCapsule(width: CGFloat) -> CGRect {
+  capsule.frame = CGRect(x: 0, y: 0, width: width, height: LodyMenuButtonStyle.height)
+  capsule.layoutIfNeeded()
+  return capsuleAvatar.frame
+}
+let namedWidth = capsuleWidth
+let inset = (LodyMenuButtonStyle.height - LodyMenuButtonStyle.avatarSide) / 2
+let restingAvatar = layoutCapsule(width: namedWidth)
+assert(restingAvatar == CGRect(x: inset, y: inset, width: LodyMenuButtonStyle.avatarSide, height: LodyMenuButtonStyle.avatarSide),
+       "The avatar is concentric with the capsule's leading end cap")
+assert(capsuleAvatar.image != nil && capsuleButton.configuration?.image?.pngData() != capsuleAvatar.image?.pngData(),
+       "The avatar is drawn outside the button whose name cross-fades")
+capsule.setLabelHidden(true)
+assert(abs(capsuleWidth - LodyMenuButtonStyle.height) < 0.5, "Without its name the capsule is a 44 pt circle")
+assert(layoutCapsule(width: capsuleWidth) == restingAvatar, "Hiding the name never moves the avatar")
+assert(layoutCapsule(width: namedWidth) == restingAvatar, "A capsule wider than its content keeps the avatar leading")
+capsule.setLabelHidden(false)
+assert(abs(capsuleWidth - namedWidth) < 0.5, "Showing the name restores the capsule width")
+assert(layoutCapsule(width: LodyMenuButtonStyle.height) == restingAvatar, "A capsule squeezed by the bar keeps the avatar leading")
+assert(layoutCapsule(width: namedWidth) == restingAvatar, "Showing the name never moves the avatar")
+print("PASS: the workspace avatar stays concentric and still while the capsule collapses, expands or is resized")
+
 func switcherViews<T: UIView>(_ root: UIView, _ type: T.Type) -> [T] {
   root.subviews.flatMap { child -> [T] in (child as? T).map { [$0] } ?? switcherViews(child, type) }
 }
