@@ -54,7 +54,6 @@ final class OutboxDispatcher {
   static let maxSessionReserves = 8
   static let maxReconcileAttempts = 3
   static let reconcileBackoffMs = [1_000, 2_000]
-  static let maxForegroundPendingWaits = 2
   private static let occupying: Set<String> = ["creating", "sending", "unknown", "uploaded"]
   private static let settled: Set<String> = ["accepted", "queued", "failed"]
   static let busy: Set<String> = ["running", "initializing", "processing", "in_progress", "queued", "requestPermission", "waiting"]
@@ -73,7 +72,6 @@ final class OutboxDispatcher {
   private var holding = Set<String>()
   private var reconcileAttempts: [String: (sendId: String, count: Int, waiting: Bool)] = [:]
   private var reconcileTasks: [String: Task<Void, Never>] = [:]
-  private var pendingInputWaits: [String: (sendId: String, count: Int)] = [:]
   private var wasReadyForReconcile = false
 
   init(services: OutboxServices, inflight: OutboxInflight, foreground: String? = nil, text: @escaping (String) -> String) {
@@ -107,7 +105,6 @@ final class OutboxDispatcher {
       for task in reconcileTasks.values { task.cancel() }
       reconcileTasks.removeAll()
       reconcileAttempts.removeAll()
-      pendingInputWaits.removeAll()
       wasReadyForReconcile = false
     } else {
       let nowReady = foreground == nil ? inputs.connected : (inputs.context.live && !inputs.context.overflow)
@@ -272,6 +269,10 @@ final class OutboxDispatcher {
           }
         } else {
           self.reconcileAttempts[id]?.waiting = false
+          if let current = store.snapshot.records.first(where: { $0.sessionId == id }),
+             current.sendId == sendId, current.phase == "waiting" {
+            store.put(current.with(phase: "unknown"))
+          }
         }
       }
       if self.foreground != nil {
@@ -396,22 +397,6 @@ final class OutboxDispatcher {
       let state = result["state"]?.string ?? ""
       if state == "not_sent" {
         let reason = result["reason"]?.string
-        // An earlier Roost input still awaits its owner and nothing was written. Keep the send
-        // pending and continue with the same identity, as Web does, up to a bounded foreground cap.
-        if reason == "previous_input_pending" {
-          if plan != nil {
-            let count = (pendingInputWaits[id]?.sendId == record.sendId ? (pendingInputWaits[id]?.count ?? 0) : 0) + 1
-            pendingInputWaits[id] = (sendId: record.sendId, count: count)
-            if count > Self.maxForegroundPendingWaits {
-              pendingInputWaits.removeValue(forKey: id)
-              await fail(record, store: store, reason: quotaError(reason, fallback: "send.error.notSent"))
-              return
-            }
-          }
-          try await store.put(record.with(phase: "waiting")).value
-          return
-        }
-        pendingInputWaits.removeValue(forKey: id)
         if plan == nil && (reason == "session_not_ready" || reason == "metadata_not_ready") {
           try await store.put(record.with(phase: "waiting")).value
           return
@@ -419,7 +404,6 @@ final class OutboxDispatcher {
         await fail(record, store: store, reason: quotaError(reason, fallback: "send.error.notSent"))
         return
       }
-      pendingInputWaits.removeValue(forKey: id)
       var next = record.with(phase: ["accepted", "uploaded", "queued"].contains(state) ? state : "unknown")
       if state == "accepted", result["rpcAccepted"] == .bool(false) {
         next.send["rpcAccepted"] = .bool(false)
@@ -446,9 +430,10 @@ final class OutboxDispatcher {
     let keys = [
       "session_not_ready": "native.runtime.sessionNotSyncedRetry",
       "metadata_not_ready": "native.runtime.sessionNotSyncedRetry",
-      "previous_input_pending": "native.runtime.sessionNotSyncedRetry",
       "invalid_params": "send.error.notSent",
-      "input_storage_unavailable": "send.error.draftSaveFailed",
+      "roost_input_unsupported": "send.error.notSent",
+      "workspace_read_only": "send.error.notSent",
+      "storage_quota_exceeded": "send.error.notSent",
       "shortcut_unavailable": "send.error.shortcut",
       "mcp_catalog_unavailable": "send.error.mcpCatalog",
       "mcp_connection_missing": "send.error.mcpConnection",

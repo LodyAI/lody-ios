@@ -23,8 +23,8 @@ export {projectSession} from './packages/cloud-runtime/src/runtime/project.ts';`
           namespace: 'test',
         }));
         b.onLoad({ filter: /.*/, namespace: 'test' }, () => ({
-          contents:
-            'export class StreamsClient { constructor(args) { return new globalThis.__mcpClient(args); } }',
+          contents: `export * from ${JSON.stringify(import.meta.resolve('@loro-dev/streams-client').replace(/^file:\/\//, ''))}; export class StreamsClient { constructor(args) { return new globalThis.__mcpClient(args); } }`,
+          resolveDir: '/',
         }));
       },
     },

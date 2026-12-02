@@ -12,12 +12,6 @@ for status in ["seen", "processing", "handled", "failed", "canceled", "completed
   assert(row?.readState == (delivered ? "seen" : "sent"), "Incorrect user read state for \(status): \(row?.readState ?? "missing")")
 }
 assert(ChatAuthors.readState("queued") == "queued")
-let pendingJSON = #"[{"id":"local","role":"user","finished":true,"status":"pending","inputState":"unknown","items":[{"itemId":"text","type":"text","text":"Hi"}]}]"#
-let pending = ChatTranscript(entries: try JSONDecoder().decode([ChatEntry].self, from: Data(pendingJSON.utf8))).rows()
-assert(pending.first(where: { $0.kind == "user" })?.readState == "sending")
-assert(pending.contains { $0.kind == "delivery" && $0.actionable && $0.attention })
-assert(pending.first?.kind == "user" && pending.last?.kind == "delivery",
-  "An unconfirmed persisted send keeps its delivery action below the user bubble")
 let durableAccepted = ChatPendingSend(id: "durable-1", text: "Hi", attachments: [], status: "Waiting", phase: "accepted", rpcAccepted: false)
 let durableRows = durableAccepted.rows(entries: [])
 assert(!durableRows.contains { $0.kind == "duration" },
@@ -42,12 +36,16 @@ assert(reconcilingDelivery?.text == "Confirming",
   "Active reconciliation shows the confirming status")
 assert(restingDelivery?.text != "Confirming" && (restingDelivery?.text.contains("·") == true),
   "Resting unconfirmed send shows an explicit check-and-continue action label instead of looking like an active spinner")
-let roostUnknownEntries = try JSONDecoder().decode([ChatEntry].self, from: Data(
-  #"[{"id":"roost-1","role":"user","finished":true,"status":"pending","inputState":"unknown","items":[{"itemId":"text","type":"text","text":"Hi"}]}]"#.utf8
+let roostDirectEntries = try JSONDecoder().decode([ChatEntry].self, from: Data(
+  #"[{"id":"roost-1","role":"user","finished":true,"status":"pending","items":[{"itemId":"text","type":"text","text":"Hi"}]}]"#.utf8
 ))
-let roostTranscriptRows = ChatTranscript(entries: roostUnknownEntries).rows()
-let roostPendingRows = ChatPendingSend(id: "roost-1", text: "Hi", attachments: [], status: "Waiting", phase: "uploaded").rows(entries: roostUnknownEntries)
+let roostTranscriptRows = ChatTranscript(entries: roostDirectEntries).rows()
+let roostPendingRows = ChatPendingSend(id: "roost-1", text: "Hi", attachments: [], status: "Waiting", phase: "uploaded").rows(entries: roostDirectEntries)
+assert(!roostPendingRows.contains { $0.kind == "user" },
+  "Direct Roost user entry already in transcript suppresses duplicate pending bubble")
+assert(roostPendingRows.contains { $0.kind == "delivery" && $0.actionable && !$0.attention },
+  "Uploaded Roost outbox record keeps an actionable delivery status row")
 let combinedIDs = (roostTranscriptRows + roostPendingRows).map(\.id)
 assert(Set(combinedIDs).count == combinedIDs.count,
-  "Pending Roost unknown entry and uploaded Outbox record must not emit duplicate :delivery row IDs")
+  "Direct Roost entry and uploaded Outbox record must not emit duplicate row IDs")
 print("User message delivery projection passed")

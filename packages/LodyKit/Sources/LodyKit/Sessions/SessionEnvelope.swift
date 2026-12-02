@@ -222,12 +222,7 @@ struct SessionEnvelope: Sendable {
       return envelope
     }
     envelope.transcript = SessionTranscriptFacts(entries: entries, queuedIds: queuedIds)
-    let ids = Set(entries.compactMap { $0["id"] as? String })
-    let pending = (object["pendingRoostInputs"] as? [[String: Any]] ?? []).filter {
-      guard let id = $0["id"] as? String else { return false }
-      return !ids.contains(id)
-    }
-    let augmented = (entries + pending).map { entry in entry.merging(["fileDiffs": changedFiles(entry)]) { _, new in new } }
+    let augmented = entries.map { entry in entry.merging(["fileDiffs": changedFiles(entry)]) { _, new in new } }
     if let data = try? JSONSerialization.data(withJSONObject: augmented) {
       envelope.entriesJSON = String(decoding: data, as: UTF8.self)
     }

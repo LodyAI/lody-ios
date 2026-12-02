@@ -5498,19 +5498,23 @@ extension RuntimeContract {
   public struct OpenSessionParams: Codable, Sendable, Equatable {
     public var sessionId: String
     public var historyStart: Int?
-    public init(sessionId: String, historyStart: Int? = nil) {
+    public var historyAnchorId: String?
+    public init(sessionId: String, historyStart: Int? = nil, historyAnchorId: String? = nil) {
       self.sessionId = sessionId
       self.historyStart = historyStart
+      self.historyAnchorId = historyAnchorId
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
       self.historyStart = try c.decodeIfPresent(Int.self, forKey: Key("historyStart"))
+      self.historyAnchorId = try c.decodeIfPresent(String.self, forKey: Key("historyAnchorId"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.sessionId, forKey: Key("sessionId"))
       try c.encodeIfPresent(self.historyStart, forKey: Key("historyStart"))
+      try c.encodeIfPresent(self.historyAnchorId, forKey: Key("historyAnchorId"))
     }
   }
 
@@ -7131,11 +7135,13 @@ extension RuntimeContract {
     public var current: String?
     public var reserved: [String]
     public var historyStart: Int?
-    public init(ids: [String], current: String?, reserved: [String], historyStart: Int? = nil) {
+    public var historyAnchorId: String?
+    public init(ids: [String], current: String?, reserved: [String], historyStart: Int? = nil, historyAnchorId: String? = nil) {
       self.ids = ids
       self.current = current
       self.reserved = reserved
       self.historyStart = historyStart
+      self.historyAnchorId = historyAnchorId
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -7143,6 +7149,7 @@ extension RuntimeContract {
       self.current = try c.decode(String?.self, forKey: Key("current"))
       self.reserved = try c.decode([String].self, forKey: Key("reserved"))
       self.historyStart = try c.decodeIfPresent(Int.self, forKey: Key("historyStart"))
+      self.historyAnchorId = try c.decodeIfPresent(String.self, forKey: Key("historyAnchorId"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -7150,6 +7157,7 @@ extension RuntimeContract {
       try c.encode(self.current, forKey: Key("current"))
       try c.encode(self.reserved, forKey: Key("reserved"))
       try c.encodeIfPresent(self.historyStart, forKey: Key("historyStart"))
+      try c.encodeIfPresent(self.historyAnchorId, forKey: Key("historyAnchorId"))
     }
   }
 
@@ -7954,12 +7962,14 @@ extension RuntimeContract {
     public var session: String
     public var synced: Bool
     public var historyStart: Int?
+    public var historyAnchorId: String?
     public var backgroundWork: SessionBackgroundWork?
-    public init(sessionId: String, session: String, synced: Bool, historyStart: Int? = nil, backgroundWork: SessionBackgroundWork? = nil) {
+    public init(sessionId: String, session: String, synced: Bool, historyStart: Int? = nil, historyAnchorId: String? = nil, backgroundWork: SessionBackgroundWork? = nil) {
       self.sessionId = sessionId
       self.session = session
       self.synced = synced
       self.historyStart = historyStart
+      self.historyAnchorId = historyAnchorId
       self.backgroundWork = backgroundWork
     }
     public init(from decoder: any Decoder) throws {
@@ -7968,6 +7978,7 @@ extension RuntimeContract {
       self.session = try c.decode(String.self, forKey: Key("session"))
       self.synced = try c.decode(Bool.self, forKey: Key("synced"))
       self.historyStart = try c.decodeIfPresent(Int.self, forKey: Key("historyStart"))
+      self.historyAnchorId = try c.decodeIfPresent(String.self, forKey: Key("historyAnchorId"))
       self.backgroundWork = try c.decodeIfPresent(SessionBackgroundWork.self, forKey: Key("backgroundWork"))
     }
     public func encode(to encoder: any Encoder) throws {
@@ -7976,6 +7987,7 @@ extension RuntimeContract {
       try c.encode(self.session, forKey: Key("session"))
       try c.encode(self.synced, forKey: Key("synced"))
       try c.encodeIfPresent(self.historyStart, forKey: Key("historyStart"))
+      try c.encodeIfPresent(self.historyAnchorId, forKey: Key("historyAnchorId"))
       try c.encodeIfPresent(self.backgroundWork, forKey: Key("backgroundWork"))
     }
   }
@@ -8932,75 +8944,6 @@ extension RuntimeContract {
     }
   }
 
-  public struct ShareRequestParamsHistoryTokenArgsIntent: Codable, Sendable, Equatable {
-    public var workspaceId: String
-    public var machineId: String
-    public var sessionId: String
-    public var cloudHistory: Bool?
-    public var requestId: String?
-    public var intentDigest: String?
-    public init(workspaceId: String, machineId: String, sessionId: String, cloudHistory: Bool? = nil, requestId: String? = nil, intentDigest: String? = nil) {
-      self.workspaceId = workspaceId
-      self.machineId = machineId
-      self.sessionId = sessionId
-      self.cloudHistory = cloudHistory
-      self.requestId = requestId
-      self.intentDigest = intentDigest
-    }
-    public init(from decoder: any Decoder) throws {
-      let c = try decoder.container(keyedBy: Key.self)
-      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
-      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
-      self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
-      self.cloudHistory = try c.decodeIfPresent(Bool.self, forKey: Key("cloudHistory"))
-      self.requestId = try c.decodeIfPresent(String.self, forKey: Key("requestId"))
-      self.intentDigest = try c.decodeIfPresent(String.self, forKey: Key("intentDigest"))
-    }
-    public func encode(to encoder: any Encoder) throws {
-      var c = encoder.container(keyedBy: Key.self)
-      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
-      try c.encode(self.machineId, forKey: Key("machineId"))
-      try c.encode(self.sessionId, forKey: Key("sessionId"))
-      try c.encodeIfPresent(self.cloudHistory, forKey: Key("cloudHistory"))
-      try c.encodeIfPresent(self.requestId, forKey: Key("requestId"))
-      try c.encodeIfPresent(self.intentDigest, forKey: Key("intentDigest"))
-    }
-  }
-
-  public struct ShareRequestParamsHistoryTokenArgs: Codable, Sendable, Equatable {
-    public var intent: ShareRequestParamsHistoryTokenArgsIntent
-    public init(intent: ShareRequestParamsHistoryTokenArgsIntent) {
-      self.intent = intent
-    }
-    public init(from decoder: any Decoder) throws {
-      let c = try decoder.container(keyedBy: Key.self)
-      self.intent = try c.decode(ShareRequestParamsHistoryTokenArgsIntent.self, forKey: Key("intent"))
-    }
-    public func encode(to encoder: any Encoder) throws {
-      var c = encoder.container(keyedBy: Key.self)
-      try c.encode(self.intent, forKey: Key("intent"))
-    }
-  }
-
-  public struct ShareRequestParamsHistoryToken: Codable, Sendable, Equatable {
-    public var workspaceId: String
-    public var args: ShareRequestParamsHistoryTokenArgs
-    public init(workspaceId: String, args: ShareRequestParamsHistoryTokenArgs) {
-      self.workspaceId = workspaceId
-      self.args = args
-    }
-    public init(from decoder: any Decoder) throws {
-      let c = try decoder.container(keyedBy: Key.self)
-      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
-      self.args = try c.decode(ShareRequestParamsHistoryTokenArgs.self, forKey: Key("args"))
-    }
-    public func encode(to encoder: any Encoder) throws {
-      var c = encoder.container(keyedBy: Key.self)
-      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
-      try c.encode(self.args, forKey: Key("args"))
-    }
-  }
-
   public struct ShareRequestParamsPreviewTokenArgsIntent: Codable, Sendable, Equatable {
     public var workspaceId: String
     public var machineId: String
@@ -9075,7 +9018,6 @@ extension RuntimeContract {
     case saveSecret(ShareRequestParamsSaveSecret)
     case readSecret(ShareRequestParamsReadSecret)
     case image(ShareRequestParamsImage)
-    case historyToken(ShareRequestParamsHistoryToken)
     case previewToken(ShareRequestParamsPreviewToken)
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -9085,7 +9027,6 @@ extension RuntimeContract {
       case "saveSecret": self = .saveSecret(try ShareRequestParamsSaveSecret(from: decoder))
       case "readSecret": self = .readSecret(try ShareRequestParamsReadSecret(from: decoder))
       case "image": self = .image(try ShareRequestParamsImage(from: decoder))
-      case "historyToken": self = .historyToken(try ShareRequestParamsHistoryToken(from: decoder))
       case "previewToken": self = .previewToken(try ShareRequestParamsPreviewToken(from: decoder))
       default: throw DecodingError.dataCorruptedError(forKey: Key("operation"), in: c, debugDescription: "Unknown operation \(tag)")
       }
@@ -9104,9 +9045,6 @@ extension RuntimeContract {
         try value.encode(to: encoder)
       case .image(let value):
         try c.encode("image", forKey: Key("operation"))
-        try value.encode(to: encoder)
-      case .historyToken(let value):
-        try c.encode("historyToken", forKey: Key("operation"))
         try value.encode(to: encoder)
       case .previewToken(let value):
         try c.encode("previewToken", forKey: Key("operation"))

@@ -27,7 +27,6 @@ import { expandMentions } from '../mention-expansion';
 import { expandShortcuts, shortcutAccess } from '../prompt-shortcuts';
 import {
   checkTurnQuota,
-  cancelRoostInputs,
   controlTurn,
   manageMessageQueue,
   actOnPendingInput,
@@ -368,38 +367,16 @@ export function registerSessions(
       creating = false;
     }
   });
-  function cancelLifecycleInputs(workspaceId: string, replica: MetaReplica) {
-    const userId = state.userId;
-    return async (ids: string[]) => {
-      await cancelRoostInputs(ids);
-      if (
-        state.workspace !== workspaceId ||
-        state.userId !== userId ||
-        state.metaReplica !== replica
-      )
-        throw new Error('workspace_changed');
-    };
-  }
   channel.handle('deleteSession', async (args) => {
     const replica = metaWrite(args, true);
-    const sessionIds = await deleteSession(
-      args,
-      replica,
-      cancelLifecycleInputs(args.workspaceId, replica),
-    );
+    const sessionIds = await deleteSession(args, replica);
     if (state.metaReplica === replica) releaseDeletedSessions(sessionIds);
     republish(replica);
     return { sessionIds };
   });
   channel.handle('archiveSession', async (args) => {
     const replica = metaWrite(args);
-    await archiveSession(
-      args,
-      replica,
-      state.machineReplicas,
-      getGrant,
-      cancelLifecycleInputs(args.workspaceId, replica),
-    );
+    await archiveSession(args, replica, state.machineReplicas, getGrant);
     republish(replica);
     return {};
   });
