@@ -281,9 +281,8 @@ final class ChatQueueView: CKGlassSurface {
 
     if !drafts.isEmpty {
       panelHeight = ChatQueuedDraft.panelHeight(drafts, expanded: expanded)
-    } else {
-      panelHeight = 0
     }
+    // onHidden releases the height once the glass finishes leaving.
     setVisible(!drafts.isEmpty)
   }
 
@@ -757,14 +756,14 @@ final class ChatQueueEditBannerView: UIView {
 final class ChatQueueDetailsController: UIViewController {
   private let draft: ChatQueuedDraft
   private let senderName: String?
-  private let runConfig: SessionComposerModel.DescribedQueuedRunConfig
+  private let runConfig: DescribedQueuedRunConfig
   private let editDisabled: Bool
   private let onEdit: () -> Void
 
   init(
     draft: ChatQueuedDraft,
     senderName: String?,
-    runConfig: SessionComposerModel.DescribedQueuedRunConfig,
+    runConfig: DescribedQueuedRunConfig,
     editDisabled: Bool,
     onEdit: @escaping () -> Void
   ) {

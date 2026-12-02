@@ -235,7 +235,7 @@ final class WorkspaceMembersController: UIViewController {
     guard let team else { return }
     if rowId.hasPrefix("invitation:"), let invitation = team.invitations.first(where: { "invitation:\($0.id)" == rowId }) {
       if actionId == "copy" {
-        UIPasteboard.general.string = invitation.link
+        UIPasteboard.general.string = "\(SessionController.appShareOrigin)/invite/\(invitation.id)"
         LodyToastOverlay.shared.show(message: WorkspaceMembersSections.text("linkCopied"), kind: .neutral)
       } else if actionId == "withdraw" {
         write("withdrawFailed") { [service] in try await service.cancelInvitation(invitation.id) }

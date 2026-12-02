@@ -30,6 +30,16 @@ struct QueuedMessageQuote: Codable, Equatable, Sendable {
   var comment: String?
 }
 
+struct DescribedQueuedRunConfig: Equatable {
+  var agentLabel: String?
+  var roleName: String?
+  var modelLabel: String?
+  var reasoningLabel: String?
+  var modeLabel: String?
+  var planOn = false
+  var fastOn = false
+}
+
 struct QueuedMessageRunConfig: Equatable, Sendable {
   var modelId: String?
   var modeId: String?

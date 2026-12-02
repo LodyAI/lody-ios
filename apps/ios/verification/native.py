@@ -14,17 +14,35 @@ checks_root = root / 'apps/ios/verification/kit'
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--case', help='Run one named native check, such as attachments or chat')
 parser.add_argument(
+    '--host-core-products', type=Path,
+    help='Reuse the macOS LodyCore products from a completed SwiftPM build of this checkout',
+)
+parser.add_argument(
     '--udid',
     default=os.environ.get('LODY_VERIFY_UDID') or None,
     help='Existing Simulator; omit to lease a clean Lody Verify Simulator',
 )
 args = parser.parse_args()
+if args.host_core_products:
+    args.host_core_products = args.host_core_products.resolve()
+    if not (args.host_core_products / 'LodyCore.swiftmodule').exists() or not (args.host_core_products / 'libLodyCore.a').is_file():
+        parser.error('--host-core-products must contain LodyCore.swiftmodule and libLodyCore.a')
 if args.udid is None:
     command = [sys.executable, __file__, *sys.argv[1:]]
     raise SystemExit(run_with_simulator(SimulatorPool(), 'Native', command))
 sdk = subprocess.check_output(['xcrun', '--sdk', 'iphonesimulator', '--show-sdk-path'], text=True).strip()
 # The conversation composer's production graph, shared by both composer checks.
 COMPOSER = ['Chrome/LodyGlass.swift', 'Chrome/LodyScrollEdges.swift', 'Chrome/LodyEdgeFade.swift', 'LodyLocalization.swift', 'UIFont+Dynamic.swift', 'Chat/ChatAttachments.swift', 'Chat/ChatRecentPhotosView.swift', 'Chat/ChatMcpSelection.swift', 'Chat/ChatMcpSelectionView.swift', 'Chat/ChatAttachmentMenu.swift', 'Chat/ChatCameraCapture.swift', 'Chat/ChatAttachmentOverlayCameraView.swift', 'Chat/ChatCameraPage.swift', 'Chat/ChatComposerSurfaceLayout.swift', 'Chat/ChatComposerLiquidGlassSurfaceLayout.swift', 'Chat/ChatComposerAttachmentStack.swift', 'Chat/ChatComposerGrabber.swift', 'Chat/ChatMentionPanel.swift', 'Chat/ChatComposerModelPanel.swift', 'Chat/ChatComposerView.swift', 'Chat/ChatComposerDictation.swift', 'Chat/ChatImageGallery.swift', 'Chat/ChatSessionUsage.swift', 'Chat/ChatUsagePanel.swift', 'Chat/ChatReferenceNode.swift', 'Chat/LodyAgentIcon.swift', 'Chat/ChatTranscript.swift', 'Chat/ChatSendHandoff.swift', 'Chat/ChatNumericText.swift', 'Chat/ChatThrowCurve.swift', 'LodyTint.swift', 'Toast/LodyToastOverlay.swift', 'Toast/LodyToastPillView.swift', 'Toast/LodySessionBannerView.swift', 'Auth/AuthAPI.swift', 'Sessions/ChatListView.swift', 'Cloud/GitHubMentions.swift', 'Sessions/InboxProjectIndex.swift', 'List/LodyListModels.swift', 'Chrome/LodyPinnedLabelBackdrop.swift', 'Sessions/SessionCatalog.swift', 'Sessions/HomeGrouping.swift', 'Sessions/ChatListCollectionView.swift', 'Sessions/InboxSections.swift', 'Sessions/SessionRows.swift', 'Auth/AuthKeychain.swift', 'Settings/LodyListState.swift', 'Chat/ChatMessageQuote.swift', 'Chrome/LodyTraitChanges.swift', 'Chrome/LodyEmptyState.swift', 'Chat/LodyCameraRotation.swift', 'Chrome/LodyAnimate.swift']
+LODY_KIT_SUITES = {
+    'chat-message-author': 'ChatMessageAuthorTests',
+    'chat-snapshot-reentrancy': 'ChatSnapshotReentrancyTests',
+    'markdown-links': 'MarkdownLinkTests',
+    'home-create': 'HomeCreateButtonTests',
+    'session-composer': 'SessionComposerModelTests',
+    'session-more-menu': 'SessionMoreMenuTests',
+    'permission-question': 'PermissionQuestionViewTests',
+    'today': 'TodayTests',
+}
 checks = {
     'session-subscriptions': ['Cloud/SessionSubscriptions.swift'],
     'home-layout': ['Chrome/LodyHomeLayout.swift'],
@@ -38,14 +56,7 @@ checks = {
     'html-preview': ['LodyLocalization.swift', 'HTMLPreview/HTMLPreviewResource.swift', 'HTMLPreview/HTMLPreviewText.swift', 'HTMLPreview/LodyHTMLPreviewView.swift', 'HTMLPreview/HTMLPreviewScripts.swift', 'Cloud/ContentStore.swift', 'LodyAppearanceView.swift', 'Chrome/LodyScrollEdges.swift', 'LodyTint.swift'],
     'simulator-transport': ['LodyLocalization.swift', 'SimulatorStream/SimulatorDeviceView.swift', 'SimulatorStream/SimulatorRemote.swift', 'SimulatorStream/SimulatorRTCFrame.swift', 'SimulatorStream/SimulatorRTC.swift', 'SimulatorStream/SimulatorTransport.swift'],
     'chat-kit': [],
-    'chat-message-author': [],
-    'chat-snapshot-reentrancy': [],
-    'markdown-links': [],
-    'home-create': [],
-    'session-composer': [],
-    'session-more-menu': [],
-    'permission-question': [],
-    'today': [],
+    **dict.fromkeys(LODY_KIT_SUITES),
     'lexical-swift': [],
     'scroll-edges': ['Chrome/LodyScrollEdges.swift', 'LodyTint.swift', 'Chrome/LodyEdgeFade.swift'],
     'glass-transition': [],
@@ -135,6 +146,8 @@ if args.case:
         parser.error(f'Unknown check {args.case}; choose from {", ".join(checks)}')
     checks = {args.case: checks[args.case]}
 for files in checks.values():
+    if files is None:
+        continue
     if 'Sessions/SessionCatalog.swift' in files:
         files.append('Sessions/StatusView.swift')
     if files and 'LodyLocalization.swift' not in files:
@@ -145,6 +158,7 @@ for files in checks.values():
         files.append('Chat/ChatMcpSelection.swift')
     if 'Chat/ChatComposerView.swift' in files:
         files.append('Chat/ChatActionBar.swift')
+        files.extend(['Chat/ChatQueueSheet.swift', 'Sessions/QueuedMessageModels.swift'])
         files.extend(['Projects/RepositoryIcon.swift', 'List/LodyListPhoto.swift', 'List/PhotoDiskCache.swift'])
         files.append('Chat/ChatShortcutInsertion.swift')
     if 'Sessions/SessionEnvelope.swift' in files and 'Sessions/QueuedMessageModels.swift' not in files:
@@ -165,6 +179,8 @@ for files in checks.values():
     if 'Auth/AuthAPI.swift' in files or 'Cloud/LocalStore.swift' in files:
         if 'Auth/WorkspaceModePins.swift' not in files:
             files.append('Auth/WorkspaceModePins.swift')
+    if 'Auth/AuthAPI.swift' in files:
+        files.append('Workspace/WorkspaceTeam.swift')
     if 'Cloud/BackendEnvironment.swift' not in files:
         files.append('Cloud/BackendEnvironment.swift')
 if 'markdown-repair' in checks:
@@ -212,23 +228,18 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
                 '-o', str(lexical_dir / f'lib{module}.a')], check=True, timeout=600)
         return lexical_dir
 
+    kit_cases = [name for name in checks if name in LODY_KIT_SUITES]
     for name, files in checks.items():
-        if name in ['chat-message-author', 'chat-snapshot-reentrancy', 'markdown-links', 'home-create', 'session-composer', 'session-more-menu', 'permission-question', 'today']:
-            suite = {
-                'chat-message-author': 'ChatMessageAuthorTests',
-                'chat-snapshot-reentrancy': 'ChatSnapshotReentrancyTests',
-                'markdown-links': 'MarkdownLinkTests',
-                'home-create': 'HomeCreateButtonTests',
-                'session-composer': 'SessionComposerModelTests',
-                'session-more-menu': 'SessionMoreMenuTests',
-                'permission-question': 'PermissionQuestionViewTests',
-                'today': 'TodayTests',
-            }[name]
+        if name in LODY_KIT_SUITES:
+            if name != kit_cases[0]:
+                continue
+            print(f'Native LodyKit suites: {", ".join(kit_cases)}', flush=True)
             subprocess.run(['xcodebuild', 'test', '-scheme', 'LodyKit', '-destination', f'id={args.udid}',
                 '-derivedDataPath', str(root / '.artifacts/native-lody-kit'), '-collect-test-diagnostics', 'never',
-                f'-only-testing:LodyKitTests/{suite}'],
+                *(f'-only-testing:LodyKitTests/{LODY_KIT_SUITES[case]}' for case in kit_cases)],
                 cwd=kit, check=True, timeout=1800)
             continue
+        print(f'Native case: {name}', flush=True)
         if name == 'lexical-swift':
             subprocess.run(['xcodebuild', 'test', '-scheme', 'Lexical-Package', '-destination', f'id={args.udid}',
                 '-derivedDataPath', str(root / '.artifacts/native-lexical-swift'), '-collect-test-diagnostics', 'never'],
@@ -304,6 +315,8 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
             command += ['-I', str(directory), '-L', str(directory), '-lLodyDesignSystem']
         if any('import LodyCore' in source.read_text() for source in package_sources):
             directory = Path(output) / ('lody-core-ios' if simulator else 'lody-core-host')
+            if not simulator and args.host_core_products:
+                directory = args.host_core_products
             if not directory.exists():
                 directory.mkdir()
                 sources = sorted((root / 'packages/lody-core/Sources/LodyCore').rglob('*.swift'))
@@ -323,7 +336,7 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
                 '-target', f'{arch}-apple-ios16.4-simulator', '-emit-module', '-emit-library', '-static',
                 '-module-name', 'LodyRuntime', '-emit-module-path', str(runtime / 'LodyRuntime.swiftmodule'),
                 str(root / 'packages/lody-core/Sources/LodyRuntime/RuntimeDocument.swift'),
-                '-o', str(runtime / 'libLodyRuntime.a')], check=True, timeout=120)
+                '-o', str(runtime / 'libLodyRuntime.a')], check=True, timeout=240)
             command += ['-I', str(runtime), '-L', str(runtime), '-lLodyRuntime']
         if any('import ChatKit' in source.read_text() for source in package_sources):
             modules = chat_modules(simulator)
