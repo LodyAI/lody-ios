@@ -298,6 +298,7 @@ final class TodayConvertTaskController: CreateSessionHostController {
     plainPrompt: String,
     promptWithAncestors: String?,
     hostParams: CreateSessionHostParams,
+    service: CreateSessionService = .live,
     onCreatedSession: @escaping @MainActor (String) async throws -> Void
   ) {
     self.plainPrompt = plainPrompt
@@ -307,7 +308,10 @@ final class TodayConvertTaskController: CreateSessionHostController {
     params.initialText = seededPrompt
     params.relay = false
     params.pushed = false
-    super.init(params: params)
+    // Convert to Task stays on Today rather than transitioning into LodyChatView,
+    // so there is no chat bubble to adopt a UIWindow send-handoff snapshot.
+    params.sendHandoff = false
+    super.init(params: params, service: service)
     let pageTitle = String(localized: "today.action.convertToTask", bundle: .lody)
     title = pageTitle
     form.headerTitle = pageTitle

@@ -1,3 +1,4 @@
+import LodyCore
 import XCTest
 @testable import LodyKit
 
@@ -494,5 +495,56 @@ final class TodayTests: XCTestCase {
     assertRGBA(TodayPalette.toolbarChipFill, traits: dark, hex: 0x7CC4E8, alpha: 0.16)
     assertRGBA(TodayPalette.cardFill, traits: light, hex: 0x1C1C1C, alpha: 0.05)
     assertRGBA(TodayPalette.cardFill, traits: dark, hex: 0xFFFFFF, alpha: 0.07)
+  }
+
+  func testConvertToTaskDisablesSendHandoffAndLeavesNoWindowSnapshot() async {
+    let prompt = "- [ ] Fix blurry share image"
+    let sendId = "today-convert-handoff-\(UUID().uuidString)"
+    defer { ChatSendHandoff.cancel(id: sendId) }
+
+    var params = CreateSessionHostParams()
+    params.userId = "u-1"
+    params.workspaceId = "ws-plain"
+
+    let service = CreateSessionService(
+      options: { _, _ in CreationOptions(sessionId: "s-1", agents: [], capabilities: []) },
+      repositories: { _ in [] },
+      branches: { _, _, _ in CreateBranches(names: []) },
+      readPrefs: { _ in nil },
+      writePrefs: { _, _ in },
+      put: { _, _, _ in Task {} },
+      persistShare: false,
+      workspaceMode: { _ in .plaintext }
+    )
+
+    let controller = TodayConvertTaskController(
+      breadcrumbText: "Today \u{203A} 2026-12-02",
+      plainPrompt: prompt,
+      promptWithAncestors: nil,
+      hostParams: params,
+      service: service
+    ) { _ in }
+
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    window.rootViewController = controller
+    window.makeKeyAndVisible()
+    controller.loadViewIfNeeded()
+
+    for _ in 0..<200 {
+      window.layoutIfNeeded()
+      if controller.composer.window === window, !controller.composer.draftText.isEmpty { break }
+      await Task.yield()
+    }
+
+    XCTAssertFalse(controller.composer.sendHandoff)
+    XCTAssertTrue(controller.composer.window === window, "Expected Convert to Task composer to mount in window")
+    XCTAssertEqual(controller.composer.draftText, prompt)
+
+    let subviewsBeforeSend = window.subviews.count
+    controller.composer.commitSend(["id": sendId])
+
+    XCTAssertFalse(ChatSendHandoff.isInFlight(id: sendId))
+    XCTAssertEqual(window.subviews.count, subviewsBeforeSend)
+    XCTAssertEqual(controller.composer.draftText, prompt)
   }
 }
