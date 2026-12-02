@@ -278,24 +278,20 @@ private final class TodayMemberSheetController: UITableViewController {
   }
 }
 
-// MARK: - Convert to Task modal (reuses CreateSessionHostController with breadcrumb + include-parent toggle)
+// MARK: - Convert to Task page (the new-session page, renamed, with an include-parent row)
 
+/// The new-session page under Today's name: one navigation bar reading "Convert to Task" over
+/// the note's breadcrumb, an include-parent switch above the computer and project lines, and
+/// the node's text seeded into the composer.
 @MainActor
-final class TodayConvertTaskController: UIViewController {
-  private let breadcrumbText: String
+final class TodayConvertTaskController: CreateSessionHostController {
   private let plainPrompt: String
   private let promptWithAncestors: String?
-  private let hostParams: CreateSessionHostParams
-  private let onCreatedSession: @MainActor (String) async throws -> Void
-
-  private let headerContainer = UIView()
-  private let breadcrumbLabel = UILabel()
-  private let includeParentRow = UIStackView()
   private let includeParentSwitch = UISwitch()
-  private let embedContainer = UIView()
-  private var embeddedHost: CreateSessionHostController?
-  private var includeParent = true
-  private var userEditedPrompt = false
+  /// The text last put into the composer; the switch rewrites the prompt only while it is unedited.
+  private var seededPrompt: String
+  /// The seed as the editor reads it back, which may normalise the Markdown it was given.
+  private var seededReadback: String?
 
   init(
     breadcrumbText: String,
@@ -304,14 +300,23 @@ final class TodayConvertTaskController: UIViewController {
     hostParams: CreateSessionHostParams,
     onCreatedSession: @escaping @MainActor (String) async throws -> Void
   ) {
-    self.breadcrumbText = breadcrumbText
     self.plainPrompt = plainPrompt
     self.promptWithAncestors = promptWithAncestors
-    self.hostParams = hostParams
-    self.onCreatedSession = onCreatedSession
-    self.includeParent = promptWithAncestors != nil
-    super.init(nibName: nil, bundle: nil)
-    title = String(localized: "today.action.convertToTask", bundle: .lody)
+    seededPrompt = promptWithAncestors ?? plainPrompt
+    var params = hostParams
+    params.initialText = seededPrompt
+    params.relay = false
+    params.pushed = false
+    super.init(params: params)
+    let pageTitle = String(localized: "today.action.convertToTask", bundle: .lody)
+    title = pageTitle
+    form.headerTitle = pageTitle
+    form.headerSubtitle = breadcrumbText
+    if promptWithAncestors != nil { form.topAccessory = makeIncludeParentRow() }
+    onCreated = { created in
+      guard let session = created["session"] as? [String: Any], let id = session["id"] as? String else { return }
+      try await onCreatedSession(id)
+    }
   }
 
   @available(*, unavailable)
@@ -319,107 +324,49 @@ final class TodayConvertTaskController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TodayPalette.background
     view.accessibilityIdentifier = "today-convert-task-sheet"
-
-    headerContainer.backgroundColor = TodayPalette.elevatedSurface
-    headerContainer.translatesAutoresizingMaskIntoConstraints = false
-    view.addSubview(headerContainer)
-
-    breadcrumbLabel.text = breadcrumbText
-    breadcrumbLabel.font = .dynamic(of: 12, weight: .medium)
-    breadcrumbLabel.textColor = TodayPalette.secondaryLabel
-    breadcrumbLabel.lineBreakMode = .byTruncatingMiddle
-    breadcrumbLabel.translatesAutoresizingMaskIntoConstraints = false
-
-    let headerStack = UIStackView(arrangedSubviews: [breadcrumbLabel])
-    headerStack.axis = .vertical
-    headerStack.spacing = 8
-    headerStack.translatesAutoresizingMaskIntoConstraints = false
-    headerContainer.addSubview(headerStack)
-
-    if promptWithAncestors != nil {
-      let toggleLabel = UILabel()
-      toggleLabel.text = String(localized: "today.convert.includeParents", bundle: .lody)
-      toggleLabel.font = .dynamic(of: 14)
-      toggleLabel.textColor = TodayPalette.label
-
-      includeParentSwitch.isOn = includeParent
-      includeParentSwitch.onTintColor = TodayPalette.accent
-      includeParentSwitch.accessibilityIdentifier = "today-convert-include-parents"
-      includeParentSwitch.addAction(UIAction { [weak self] _ in
-        guard let self, !self.userEditedPrompt else { return }
-        self.includeParent = self.includeParentSwitch.isOn
-        self.mountCreateHost(initialPrompt: self.currentPrompt)
-      }, for: .valueChanged)
-
-      includeParentRow.axis = .horizontal
-      includeParentRow.alignment = .center
-      includeParentRow.addArrangedSubview(toggleLabel)
-      includeParentRow.addArrangedSubview(UIView())
-      includeParentRow.addArrangedSubview(includeParentSwitch)
-      headerStack.addArrangedSubview(includeParentRow)
-    }
-
-    let separator = UIView()
-    separator.backgroundColor = TodayPalette.separator
-    separator.translatesAutoresizingMaskIntoConstraints = false
-    headerContainer.addSubview(separator)
-
-    embedContainer.translatesAutoresizingMaskIntoConstraints = false
-    view.addSubview(embedContainer)
-
-    NSLayoutConstraint.activate([
-      headerContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-      headerContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      headerContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-
-      headerStack.topAnchor.constraint(equalTo: headerContainer.topAnchor, constant: 10),
-      headerStack.bottomAnchor.constraint(equalTo: headerContainer.bottomAnchor, constant: -10),
-      headerStack.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor, constant: 16),
-      headerStack.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor, constant: -16),
-
-      separator.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor),
-      separator.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor),
-      separator.bottomAnchor.constraint(equalTo: headerContainer.bottomAnchor),
-      separator.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale),
-
-      embedContainer.topAnchor.constraint(equalTo: headerContainer.bottomAnchor),
-      embedContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      embedContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      embedContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-    ])
-
-    mountCreateHost(initialPrompt: currentPrompt)
   }
 
-  private var currentPrompt: String {
-    if includeParent, let promptWithAncestors {
-      return promptWithAncestors
-    }
-    return plainPrompt
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    if seededReadback == nil, !composer.draftText.isEmpty { seededReadback = composer.draftText }
   }
 
-  private func mountCreateHost(initialPrompt: String) {
-    if let existing = embeddedHost {
-      existing.willMove(toParent: nil)
-      existing.view.removeFromSuperview()
-      existing.removeFromParent()
+  private func makeIncludeParentRow() -> UIView {
+    let label = UILabel()
+    label.text = String(localized: "today.convert.includeParents", bundle: .lody)
+    label.font = LodyTextStyle.subhead.uiFont
+    label.adjustsFontForContentSizeCategory = true
+    label.textColor = LodyUIColor.textSecondary
+    label.numberOfLines = 0
+    label.isAccessibilityElement = false
+
+    includeParentSwitch.isOn = true
+    includeParentSwitch.accessibilityLabel = label.text
+    includeParentSwitch.accessibilityIdentifier = "today-convert-include-parents"
+    includeParentSwitch.setContentHuggingPriority(.required, for: .horizontal)
+    includeParentSwitch.setContentCompressionResistancePriority(.required, for: .horizontal)
+    includeParentSwitch.addAction(UIAction { [weak self] _ in self?.includeParentChanged() }, for: .valueChanged)
+
+    let row = UIStackView(arrangedSubviews: [label, includeParentSwitch])
+    row.axis = .horizontal
+    row.alignment = .center
+    row.spacing = LodySpacing.sm
+    row.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+    return row
+  }
+
+  private func includeParentChanged() {
+    guard let promptWithAncestors else { return }
+    let current = composer.draftText
+    guard current == seededPrompt || current == seededReadback else {
+      // The user's own words win: keep them and leave the switch where it was.
+      includeParentSwitch.setOn(!includeParentSwitch.isOn, animated: true)
+      LodyToastOverlay.shared.show(message: String(localized: "today.convert.promptEdited", bundle: .lody), kind: .neutral)
+      return
     }
-    var params = hostParams
-    params.initialText = initialPrompt
-    params.relay = false
-    params.pushed = false
-    let host = CreateSessionHostController(params: params)
-    host.onCreated = { [weak self] created in
-      guard let self, let session = created["session"] as? [String: Any], let id = session["id"] as? String else { return }
-      try await self.onCreatedSession(id)
-    }
-    addChild(host)
-    host.view.frame = embedContainer.bounds
-    host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    embedContainer.addSubview(host.view)
-    host.didMove(toParent: self)
-    embeddedHost = host
+    seededPrompt = includeParentSwitch.isOn ? promptWithAncestors : plainPrompt
+    composer.replaceSeededDraft(seededPrompt)
+    seededReadback = composer.draftText
   }
 }

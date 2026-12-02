@@ -1084,7 +1084,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
           self?.openConversation(sessionId: sessionId)
         }
       }
-      LodyShell.shared.presentNative(sheet, title: String(localized: "today.action.convertToTask", bundle: .lody), detents: [0.85, 1], grabber: true)
+      LodyShell.shared.presentNative(sheet, title: String(localized: "today.action.convertToTask", bundle: .lody), detents: [0.85, 1], grabber: true, headerShown: false)
     }
   }
 

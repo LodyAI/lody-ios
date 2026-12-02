@@ -1101,6 +1101,13 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     input.text = text
     updateComposer()
   }
+  /// The editor's plain text, so a host can tell whether its seeded draft is still unedited.
+  var draftText: String { input.text }
+  /// Swaps a seeded draft the user has not edited (Today's include-parent switch).
+  func replaceSeededDraft(_ text: String) {
+    input.text = text
+    updateComposer()
+  }
   private var lastAppendedDraftID = ""
   func appendDraft(_ json: String) {
     guard let data = json.data(using: .utf8), let value = try? JSONSerialization.jsonObject(with: data) as? [String: String],
