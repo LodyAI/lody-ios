@@ -284,8 +284,9 @@ header = header_node['frame']
 transcript = transcript_node['frame']
 assert transcript['y'] < header['y'] + header['height'], 'Transcript no longer underlaps the header'
 assert not find_id(resting_items, 'send-connect'), 'Debug controls obscure the header'
-ui.axe('drag', '--start-x', '200', '--start-y', '320', '--end-x', '200',
-       '--end-y', '570', '--duration', '1', '--post-delay', '1')
+# Scroll quickly from the margin so a busy CI Simulator cannot turn a slow drag over prose into text selection.
+ui.axe('drag', '--start-x', '390', '--start-y', '320', '--end-x', '390',
+       '--end-y', '620', '--duration', '.3', '--post-delay', '1')
 ui.element('chat-scroll-to-bottom')
 underlap_items = ui.capture('transparent-header-underlap')
 after_node = find_id(underlap_items, 'chat-navigation-title')
