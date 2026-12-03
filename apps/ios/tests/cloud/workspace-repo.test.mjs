@@ -1954,3 +1954,53 @@ test('NativeSqliteRepoStore classifies write failures as storage errors and reco
   host.setWriteFailure(null);
   await repo.destroy();
 });
+
+test('openWorkspaceRepo does not misclassify auth failures (failureKind=local, source=auth) as storage errors', async (t) => {
+  const prevError = console.error;
+  console.error = () => {};
+  const host = createSqliteRepoHost();
+  t.after(() => {
+    console.error = prevError;
+    host.close();
+  });
+
+  const streams = new Map([['w1:meta', { frames: [] }]]);
+  const server = await startSyntheticStreamsServer(streams);
+  t.after(async () => server.close());
+
+  const mod = await loadWorkspaceRepoModules();
+
+  let grantCalls = 0;
+  const repo = await mod.openWorkspaceRepo({
+    accountId: 'acc-auth',
+    workspaceId: 'w1',
+    getGrant: async () => {
+      grantCalls += 1;
+      if (grantCalls === 1) {
+        return {
+          token: 'tok-initial',
+          gatewayBaseUrl: server.baseUrl,
+          expiresIn: 3600,
+        };
+      }
+      throw new Error('grant_failed');
+    },
+    nativeStorage: host.callHost,
+    webSocketEnabled: false,
+  });
+  t.after(() => repo.destroy());
+
+  const joined = await repo.joinMeta();
+  const deadline = Date.now() + 3_000;
+  while (Date.now() < deadline && !repo.getRoomFailure('meta')) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  const failure = repo.getRoomFailure('meta');
+  assert.ok(failure, 'Expected auth failure to be recorded on meta room');
+  assert.equal(
+    failure.kind,
+    'transport',
+    `Auth failure must be classified as transport, not storage (got ${JSON.stringify(failure)})`,
+  );
+  joined.subscription.unsubscribe();
+});

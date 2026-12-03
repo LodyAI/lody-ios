@@ -1249,14 +1249,21 @@ function watch(mode: string) {
               markUnhealthy();
               endCatchUp();
               channel.emit('creationOptionsChanged', {});
-              if (syncedOnce && status === 'disconnected') {
+              if (status === 'disconnected') {
                 const failure = repoSession.getRoomFailure?.(roomKey);
                 channel.emit('diagnostic', {
                   stage: 'repo_room_disconnected',
                   stream: mode,
                   ...(failure ? { code: failure.code } : {}),
                 });
-                const err = new Error('repo_room_disconnected');
+                const err =
+                  failure?.kind === 'storage'
+                    ? new WorkspaceRepoStorageError(
+                        'repo_room_disconnected',
+                        failure.error,
+                        failure.code,
+                      )
+                    : new Error('repo_room_disconnected');
                 terminalLossError ??= err;
                 rejectTerminalLoss?.(err);
               }
@@ -1300,22 +1307,23 @@ function watch(mode: string) {
                   channel.emit('creationOptionsChanged', {});
                   reportError('network_or_auth');
                   grant = undefined;
-                  if (syncedOnce) {
-                    const err =
-                      failure?.error instanceof Error
-                        ? failure.error
-                        : new Error('repo_room_error');
-                    terminalLossError ??= err;
-                    rejectTerminalLoss?.(err);
-                  }
+                  const err =
+                    failure?.error instanceof Error
+                      ? failure.error
+                      : new Error('repo_room_error');
+                  terminalLossError ??= err;
+                  rejectTerminalLoss?.(err);
                 }, REPO_ERROR_GRACE_MS);
               }
             }
           });
-          const waited = await subscription.waitFor({
-            phase: 'caught-up',
-            signal,
-          });
+          const waited = await Promise.race([
+            subscription.waitFor({
+              phase: 'caught-up',
+              signal,
+            }),
+            terminalLoss,
+          ]);
           releaseBootstrap();
           releaseBootstrap = () => {};
           if (signal.aborted || waited.status === 'aborted') return;

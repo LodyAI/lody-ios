@@ -939,10 +939,11 @@ export async function openWorkspaceRepo(options: {
           const err = event.error as {
             failureKind?: unknown;
             context?: { source?: unknown };
+            streamsContext?: { source?: unknown };
           };
-          const source = err.context?.source;
+          const source = err.streamsContext?.source ?? err.context?.source;
           const isStorage =
-            err.failureKind === 'local' ||
+            err.failureKind === 'local-storage' ||
             source === 'cursor_store' ||
             source === 'durability_hook' ||
             isWorkspaceRepoStorageError(event.error);
