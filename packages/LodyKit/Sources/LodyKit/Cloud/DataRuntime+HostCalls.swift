@@ -16,7 +16,8 @@ extension DataRuntime {
           return
         }
       }
-      fetchGrant()
+      StreamsGrantKeychain.clear()
+      fetchGrant(allowCached: false)
     case .githubMentions(let params): githubMentions(id, params)
     case .shareRequest(let params): shareRequest(id, params)
     case .repoStorage(let params): repoStorage(id, params)
@@ -114,14 +115,34 @@ extension DataRuntime {
       else { channel.fail(id: id, method: Call.method, code: "share_request_failed") }
     }
   }
-  func fetchGrant() {
+  func fetchGrant(allowCached: Bool = false) {
     guard grantTask == nil else { return }
     guard let workspace, WorkspaceModePins.shared.mode(workspace) == .plaintext, let view = webView else { deliverGrant(nil); return }
+    let user = userId
     do {
-      guard let token = try AuthKeychain.read() else { throw NSError(domain: "MissingAuth", code: 1) }
+      guard let authToken = try AuthKeychain.read() else { throw NSError(domain: "MissingAuth", code: 1) }
+      if allowCached,
+         let cached = StreamsGrantKeychain.read(workspaceId: workspace, userId: user, authToken: authToken)
+      {
+        let grant = RuntimeContract.Grant(
+          token: cached.token,
+          gatewayBaseUrl: cached.gatewayBaseUrl,
+          expiresIn: cached.expiresIn,
+          shardHostSuffix: cached.shardHostSuffix
+        )
+        if let url = URL(string: grant.gatewayBaseUrl), url.port == nil, let host = url.host, !host.isEmpty {
+          self.streamsOrigin = (workspace, "https://\(host.lowercased())")
+        }
+        if self.grantWaiters.isEmpty {
+          self.prefetchedGrant = (grant, .now)
+        } else {
+          self.deliverGrant(grant)
+        }
+        return
+      }
       var request = URLRequest(url: URL(string: "\(BackendEnvironment.site)/api/loro-streams/token")!, timeoutInterval: 15)
       request.httpMethod = "POST"
-      request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+      request.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       request.httpBody = try JSONSerialization.data(withJSONObject: ["workspaceId": workspace])
       let requestedAt = ContinuousClock.now
@@ -136,9 +157,21 @@ extension DataRuntime {
              let address = value["gatewayBaseUrl"] as? String,
              let url = URL(string: address), url.scheme == "https", url.user == nil, url.password == nil,
              let expiry = value["expiresIn"] as? Double, expiry > 0 {
-            grant = .init(token: token, gatewayBaseUrl: address, expiresIn: expiry, shardHostSuffix: value["shardHostSuffix"] as? String)
+            let nextGrant = RuntimeContract.Grant(
+              token: token,
+              gatewayBaseUrl: address,
+              expiresIn: expiry,
+              shardHostSuffix: value["shardHostSuffix"] as? String
+            )
+            grant = nextGrant
             if url.port == nil, let host = url.host, !host.isEmpty {
               self.streamsOrigin = (workspace, "https://\(host.lowercased())")
+            }
+            if (try? AuthKeychain.read()) == authToken, self.userId == user, self.workspace == workspace {
+              StreamsGrantKeychain.save(
+                .init(token: token, gatewayBaseUrl: address, expiresIn: expiry, shardHostSuffix: nextGrant.shardHostSuffix),
+                workspaceId: workspace, userId: user, authToken: authToken
+              )
             }
           }
           if self.grantWaiters.isEmpty, let grant {

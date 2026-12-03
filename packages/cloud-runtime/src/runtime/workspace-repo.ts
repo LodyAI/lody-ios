@@ -799,10 +799,11 @@ export async function openWorkspaceRepo(options: {
 }): Promise<WorkspaceRepoSession> {
   const { accountId, workspaceId, getGrant, signal } = options;
   signal?.throwIfAborted();
-  const initialGrant = await getGrant();
-  signal?.throwIfAborted();
+  // Overlap initial grant acquisition with local LoroRepo storage hydration so
+  // SQLite/WASM startup never waits behind the Streams token network RTT.
+  const grantPromise = Promise.resolve().then(() => getGrant());
+  grantPromise.catch(() => {});
 
-  const gatewayBaseUrl = initialGrant.gatewayBaseUrl.replace(/\/+$/g, '');
   const names = workspaceRepoDbNames(
     accountId,
     workspaceId,
@@ -884,14 +885,29 @@ export async function openWorkspaceRepo(options: {
       error,
     );
   }
-  if (signal?.aborted) {
+  const destroyOpenedRepo = async () => {
     await withTimeout(
       repo.destroy().catch(() => {}),
       WORKSPACE_REPO_DESTROY_TIMEOUT_MS,
       () => new Error('destroy_timeout'),
     ).catch(() => {});
+  };
+  if (signal?.aborted) {
+    await destroyOpenedRepo();
     signal.throwIfAborted();
   }
+  let initialGrant: Grant;
+  try {
+    initialGrant = await grantPromise;
+  } catch (error) {
+    await destroyOpenedRepo();
+    throw error;
+  }
+  if (signal?.aborted) {
+    await destroyOpenedRepo();
+    signal.throwIfAborted();
+  }
+  const gatewayBaseUrl = initialGrant.gatewayBaseUrl.replace(/\/+$/g, '');
 
   let lastToken: string | undefined = initialGrant.token;
   const auth: StreamsAuthProvider = async (context) => {

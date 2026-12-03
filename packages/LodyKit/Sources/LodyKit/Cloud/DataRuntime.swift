@@ -119,6 +119,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private static let pendingStorageClearKey = "lody.runtime.pendingIndexedDBClear"
 
   static func clearPersistentStorage() async {
+    StreamsGrantKeychain.clear()
     await withCheckedContinuation { continuation in
       RepoSqliteStore.queue.async {
         RepoSqliteStore.shared.clearAll()
@@ -211,8 +212,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       return
     }
     do {
+      fetchGrant(allowCached: true)
       try RuntimeDocument.load(in: view, bundle: Bundle.main)
-      fetchGrant()
     } catch { disposeView(); publish("failed", reason: "missing_resource") }
   }
   private func disposeView() {
