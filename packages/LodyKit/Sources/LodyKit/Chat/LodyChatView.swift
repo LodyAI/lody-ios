@@ -995,6 +995,8 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
       onFilePress(["path": target.path, "line": target.line ?? 0])
     } else if let pr = ChatPullRequestLink(href), onPullRequestLink(pr) {
       return
+    } else if case .session = AppLink.parse(href), let url = URL(string: href) {
+      LodyApplication.shared.open(url)
     } else if let url = ChatWebLink.openableURL(href) {
       UIApplication.shared.open(url)
     }
