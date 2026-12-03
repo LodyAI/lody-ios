@@ -135,6 +135,7 @@
     "payload": {
       "sessionId": "session-1",
       "synced": true,
+      "historyAnchorId": "turn-1",
       "backgroundWork": {
         "id": "task-1",
         "state": "receiving"

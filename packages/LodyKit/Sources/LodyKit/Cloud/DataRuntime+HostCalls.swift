@@ -98,15 +98,14 @@ extension DataRuntime {
     guard let channel, shareTasks[id] == nil else { return }
     guard let workspace, let body = try? RuntimeJSON.object(params), body["workspaceId"] as? String == workspace,
           let operation = body["operation"] as? String, let args = body["args"] as? [String: Any],
-          operation != "historyToken" || WorkspaceModePins.shared.mode(workspace) == .plaintext,
+          WorkspaceModePins.shared.mode(workspace) == .plaintext,
           shareTasks.count < 4 else {
       channel.fail(id: id, method: Call.method, code: "share_request_failed"); return
     }
     let user = userId
-    let gateway = streamsOrigin?.workspace == workspace ? streamsOrigin?.origin : nil
     shareTasks[id] = Task { [weak self] in
       var value: RuntimeContract.JSONValue?
-      if let result = try? await SessionSharing.run(operation, args: args, workspace: workspace, userId: user, gatewayOrigin: gateway) {
+      if let result = try? await SessionSharing.run(operation, args: args, workspace: workspace, userId: user) {
         value = try? RuntimeJSON.decode(RuntimeContract.JSONValue.self, from: result)
       }
       guard !Task.isCancelled, let self, self.channel === channel else { return }
@@ -130,9 +129,6 @@ extension DataRuntime {
           expiresIn: cached.expiresIn,
           shardHostSuffix: cached.shardHostSuffix
         )
-        if let url = URL(string: grant.gatewayBaseUrl), url.port == nil, let host = url.host, !host.isEmpty {
-          self.streamsOrigin = (workspace, "https://\(host.lowercased())")
-        }
         if self.grantWaiters.isEmpty {
           self.prefetchedGrant = (grant, .now)
         } else {
@@ -164,9 +160,6 @@ extension DataRuntime {
               shardHostSuffix: value["shardHostSuffix"] as? String
             )
             grant = nextGrant
-            if url.port == nil, let host = url.host, !host.isEmpty {
-              self.streamsOrigin = (workspace, "https://\(host.lowercased())")
-            }
             if (try? AuthKeychain.read()) == authToken, self.userId == user, self.workspace == workspace {
               StreamsGrantKeychain.save(
                 .init(token: token, gatewayBaseUrl: address, expiresIn: expiry, shardHostSuffix: nextGrant.shardHostSuffix),

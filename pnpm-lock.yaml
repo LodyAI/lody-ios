@@ -8,6 +8,7 @@ overrides:
   happy-dom: 21.0.4
   '@loro-dev/streams-crdt>@loro-dev/flock-wasm': ^0.5.0
   '@loro-dev/streams-crdt>@loro-dev/streams-client': 0.17.1
+  '@loro-dev/roost>@loro-dev/streams-client': 0.17.1
   loro-repo>@loro-dev/flock-wasm: ^0.5.0
   loro-repo>@loro-dev/streams-crdt: 0.26.2
 
@@ -86,8 +87,8 @@ importers:
         specifier: 0.5.0
         version: 0.5.0
       '@loro-dev/roost':
-        specifier: 0.3.2
-        version: 0.3.2(effect@4.0.2)
+        specifier: 0.4.0
+        version: 0.4.0(effect@4.0.2)
       '@loro-dev/streams-client':
         specifier: 0.17.1
         version: 0.17.1(effect@4.0.2)
@@ -469,17 +470,8 @@ packages:
     resolution: {integrity: sha512-gfjAXSd/OewCCH1wVnOhmFdXD40p0ZPGHfGW/tIxBvqO+qcvtdH37QTYWi4PQdKXMHHH7jfGXX4Oitguf+0pkg==}
     engines: {node: '>=18'}
 
-  '@loro-dev/roost@0.3.2':
-    resolution: {integrity: sha512-uRFPkyiu0b/eyj/3gehTSqjY1RY5jivB0QUBa02Zu9VE2xivVBlNJ0QvilzuSwygtgHwW68G/lw3wQNklBNcog==}
-
-  '@loro-dev/streams-client@0.16.0':
-    resolution: {integrity: sha512-+NWjig5iZ0FamC6dtdVwHUy0cr1VZZVvj6xWR98yCKjrBNk5mL1Q/SgzJo1FKhpwpDy0LkdLVXUwshg6H8ZsAA==}
-    engines: {node: '>=18'}
-    peerDependencies:
-      effect: 4.0.2
-    peerDependenciesMeta:
-      effect:
-        optional: true
+  '@loro-dev/roost@0.4.0':
+    resolution: {integrity: sha512-ZbUuUKMw1CKKN80fTX+10aiAqnWBYz48LC2qd2WvMt+6sNi+DJn0VNQZrIucJWKWhcL5lWw+u4xjrPU1rqQMyA==}
 
   '@loro-dev/streams-client@0.17.1':
     resolution: {integrity: sha512-uZqEDwm54pbW5uQiYOf3V21vVP2Bc36tAPG4WpKbo+XWQ0+KkCtNS0SVdLsOEvzxeRlieVVMIKaebiCLFueupQ==}
@@ -1282,17 +1274,13 @@ snapshots:
 
   '@loro-dev/flock-wasm@0.5.0': {}
 
-  '@loro-dev/roost@0.3.2(effect@4.0.2)':
+  '@loro-dev/roost@0.4.0(effect@4.0.2)':
     dependencies:
-      '@loro-dev/streams-client': 0.16.0(effect@4.0.2)
+      '@loro-dev/streams-client': 0.17.1(effect@4.0.2)
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
     transitivePeerDependencies:
       - effect
-
-  '@loro-dev/streams-client@0.16.0(effect@4.0.2)':
-    optionalDependencies:
-      effect: 4.0.2
 
   '@loro-dev/streams-client@0.17.1(effect@4.0.2)':
     optionalDependencies:

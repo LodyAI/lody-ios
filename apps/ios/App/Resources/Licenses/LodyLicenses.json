@@ -28,19 +28,12 @@
     },
     {
       "name": "@loro-dev/roost",
-      "version": "0.3.2",
+      "version": "0.4.0",
       "license": "MIT",
       "text": 4
     },
     {
-      "name": "@loro-dev/streams-client@0.16.0",
-      "version": "0.16.0",
-      "license": "MIT",
-      "url": "https://github.com/loro-dev/loro-streams",
-      "text": 4
-    },
-    {
-      "name": "@loro-dev/streams-client@0.17.1",
+      "name": "@loro-dev/streams-client",
       "version": "0.17.1",
       "license": "MIT",
       "url": "https://github.com/loro-dev/loro-streams",

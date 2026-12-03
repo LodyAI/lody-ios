@@ -9,7 +9,7 @@ import { keepRepos, projectRows } from '../protocol/catalog.ts';
 import { mergeAgentQuotas } from '../protocol/agent-usage.ts';
 import {
   reservedSessionIds,
-  resumeAcceptedInputs,
+  resumeSessions,
   retainedSessionIds,
   setSessionTraceSink,
   setSessionLiveStatusReader,
@@ -1087,8 +1087,7 @@ function watch(mode: string) {
         if (replaced) state.metaReplica = { flock, client };
         unhealthy.delete(mode);
         endCatchUp();
-        if (first || replaced || wasUnhealthy || failures > 0)
-          resumeAcceptedInputs();
+        if (first || replaced || wasUnhealthy || failures > 0) resumeSessions();
         if (!changed && !first && !replaced && !wasUnhealthy) return;
       } else {
         const rows = flock.scan({ includeRaw: false });
@@ -1238,7 +1237,7 @@ function watch(mode: string) {
                   stream: mode,
                 });
                 applyCurrent();
-                if (mode === 'meta') resumeAcceptedInputs();
+                if (mode === 'meta') resumeSessions();
               }
             } else if (status === 'reconnecting' || status === 'disconnected') {
               clearErrorGrace();

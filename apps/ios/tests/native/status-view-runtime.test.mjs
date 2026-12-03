@@ -207,7 +207,7 @@ async function runtimeFixture({
           build.onLoad({ filter: /.*/, namespace: 'status-test' }, (args) => ({
             contents:
               args.path === 'client'
-                ? 'export const StreamsClient = globalThis.__statusClient;'
+                ? `export * from ${JSON.stringify(import.meta.resolve('@loro-dev/streams-client').replace(/^file:\/\//, ''))}; export const StreamsClient = globalThis.__statusClient;`
                 : `export const EphemeralStoreAdaptor = store => store;
                    export class EphemeralStreamCrdt {
                      async join({ onStatusChange }) {
@@ -216,6 +216,7 @@ async function runtimeFixture({
                      }
                      async close() {}
                    }`,
+            resolveDir: '/',
           }));
         },
       },

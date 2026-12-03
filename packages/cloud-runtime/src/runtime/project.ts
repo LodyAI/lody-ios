@@ -195,8 +195,6 @@ export type Envelope = {
   historyHasMore?: boolean;
   historyLoading?: boolean;
   historySync?: RoostHistorySyncState;
-  /** Locally persisted owner inputs whose delivery is still being reconciled. */
-  pendingRoostInputs?: readonly Record<string, unknown>[];
   awaitingUserSince?: number;
   preview?: { label: string; active: boolean };
   composer?: {
@@ -1188,16 +1186,6 @@ function summarizeLoroEntry(
   return value;
 }
 
-/** Use the ordinary transcript projection for locally pending upstream inputs. */
-export function projectPendingInputs(
-  doc: LoroDoc,
-  entries: readonly unknown[],
-) {
-  return entries.map((entry, index) =>
-    summarizeEntry(projectionFor(doc), undefined, entry, index),
-  );
-}
-
 export function projectSession(
   doc: LoroDoc,
   status: string,
@@ -1211,7 +1199,6 @@ export function projectSession(
    * billing, execution and the composer; only the transcript is windowed.
    */
   historyStart = 0,
-  pendingInputs?: readonly Record<string, unknown>[],
 ): Envelope {
   const history = historyOverride
     ? undefined
@@ -1345,7 +1332,6 @@ export function projectSession(
     history: rawForMetadata,
     historyMetadata,
     messageQueue: queued,
-    pendingInputs,
     acpRuntimeConfig: doc.getMap('acpRuntimeConfig').toJSON(),
   });
   const activeQueued = queued.filter((item) => {

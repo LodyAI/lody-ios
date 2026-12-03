@@ -176,8 +176,8 @@ test('create a project session, open its empty history and dispatch the first tu
             namespace: 'test',
           }));
           b.onLoad({ filter: /.*/, namespace: 'test' }, () => ({
-            contents:
-              'export const StreamsClient = globalThis.__creationClient',
+            contents: `export * from ${JSON.stringify(import.meta.resolve('@loro-dev/streams-client').replace(/^file:\/\//, ''))}; export const StreamsClient = globalThis.__creationClient;`,
+            resolveDir: '/',
           }));
         },
       },
@@ -503,8 +503,8 @@ test('chat and fresh GitHub repositories can use workspace machines while local 
             namespace: 'test',
           }));
           b.onLoad({ filter: /.*/, namespace: 'test' }, () => ({
-            contents:
-              'export const StreamsClient = globalThis.__creationClient',
+            contents: `export * from ${JSON.stringify(import.meta.resolve('@loro-dev/streams-client').replace(/^file:\/\//, ''))}; export const StreamsClient = globalThis.__creationClient;`,
+            resolveDir: '/',
           }));
         },
       },
@@ -718,8 +718,8 @@ test('new sessions persist the upstream Roost preference only for compatible mac
             namespace: 'fixture',
           }));
           builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
-            contents:
-              'export class StreamsClient { async create() { return {ok:true,result:{}} } }',
+            contents: `export * from ${JSON.stringify(import.meta.resolve('@loro-dev/streams-client').replace(/^file:\/\//, ''))}; export class StreamsClient { async create() { return {ok:true,result:{}} } }`,
+            resolveDir: '/',
           }));
         },
       },
@@ -851,8 +851,8 @@ test('createSession avoids unfiltered meta scans and fires onStreamCreated befor
             namespace: 'fixture',
           }));
           builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
-            contents:
-              'export class StreamsClient { async create() { return {ok:true,result:{}} } }',
+            contents: `export * from ${JSON.stringify(import.meta.resolve('@loro-dev/streams-client').replace(/^file:\/\//, ''))}; export class StreamsClient { async create() { return {ok:true,result:{}} } }`,
+            resolveDir: '/',
           }));
         },
       },

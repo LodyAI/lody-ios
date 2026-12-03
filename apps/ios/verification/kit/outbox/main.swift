@@ -242,15 +242,7 @@ func record(_ id: String, phase: String = "waiting", sendId: String? = nil, extr
     await settle()
     precondition(network.sent.isEmpty && network.reconciled.count == 1 && store.snapshot.records.isEmpty && network.released == ["bg1"])
 
-    // 6. Foreground previous_input_pending is bounded and fails retryably instead of spinning forever.
-    network = Network()
-    network.send = { _ in #"{"state":"not_sent","reason":"previous_input_pending"}"# }
-    (dispatcher, store, _) = await harness([record("s1", sendId: "wedged-behind")], network, inputs: page(), foreground: "s1")
-    await settle()
-    precondition(network.sent.count == OutboxDispatcher.maxForegroundPendingWaits + 1, "Expected bounded waits, got \(network.sent.count)")
-    precondition(phases(store) == ["failed"] && network.alerts.count == 1, "Exhausted foreground previous_input_pending fails retryably")
-
-    // 7. Deleting a queued row discards its matching Outbox record.
+    // 6. Deleting a queued row discards its matching Outbox record.
     let senderDisk = Disk(), senderNet = Network()
     let senderStore = OutboxStore(key: "queue-discard", generation: 0, persistence: senderDisk.persistence, awaitingConfirmation: "unknown")
     try await senderStore.put(record("s1", phase: "queued", sendId: "q-del", extra: ["queue": .bool(true)])).value
@@ -591,12 +583,6 @@ func record(_ id: String, phase: String = "waiting", sendId: String? = nil, extr
     (dispatcher, store, _) = await harness([record("s1")], network)
     precondition(phases(store) == ["unknown"] && network.alerts.isEmpty, "an unreadable ACK is ambiguous, not failed")
     print("PASS: session_not_ready waits again, definite rejections fail with an alert, ambiguous replies become unknown")
-
-    network = Network()
-    network.send = { _ in #"{"state":"not_sent","reason":"previous_input_pending"}"# }
-    (dispatcher, store, _) = await harness([record("s1")], network)
-    precondition(network.sent.count == 1 && phases(store) == ["waiting"] && network.alerts.isEmpty)
-    print("PASS: a background send behind an unconfirmed Roost input stays waiting without an alert")
     _ = dispatcher
   }
 
@@ -640,15 +626,6 @@ func record(_ id: String, phase: String = "waiting", sendId: String? = nil, extr
     await settle()
     precondition(network.sent.count == 2 && network.sent[1]["id"] == network.sent[0]["id"])
     print("PASS: page failures keep the draft, unknown results never replay, and an explicit retry reuses the identity")
-
-    network = Network()
-    var behind = [#"{"state":"not_sent","reason":"previous_input_pending"}"#, #"{"state":"queued"}"#]
-    network.send = { _ in behind.removeFirst() }
-    (dispatcher, store, _) = await harness([record("s1")], network, inputs: page(), foreground: "s1")
-    await settle()
-    precondition(network.sent.count == 2 && network.sent[1]["id"] == network.sent[0]["id"])
-    precondition(phases(store) == ["queued"] && network.alerts.isEmpty)
-    print("PASS: a page send behind an unconfirmed Roost input keeps waiting and continues with the same identity")
 
     network = Network()
     network.create = { _ in #"{"state":"created","session":{"id":"s1","machineId":"m1"}}"# }

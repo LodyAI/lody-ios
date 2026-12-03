@@ -705,7 +705,7 @@ private final class SessionPreviewFixture {
         ],
       ],
     ]
-    if reportsHistorySync { object["historySync"] = ["source": "machine", "phase": "pending"] }
+    if reportsHistorySync { object["historySync"] = ["source": "streams", "phase": "syncing"] }
     if tools {
       var entries = object["entries"] as! [[String: Any]]
       entries[1]["items"] = [

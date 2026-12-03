@@ -98,8 +98,6 @@ struct ChatEntry: Decodable {
   var executionFinished: Bool? = nil
   var steerCount: Int? = nil
   var delivery: String? = nil
-  var inputState: String? = nil
-  var inputRetryable: Bool? = nil
   var holdOpen: Bool? = nil
   var canSteer: Bool? = nil
   var isRunning: Bool { role == "assistant" && !finished }
@@ -729,15 +727,7 @@ struct ChatTranscript {
             result[0].author = entry.userId ?? ChatAuthors.unknownSender
           }
           result[0].authorTime = ChatAuthors.time(entry.timestamp)
-          result[0].readState = entry.inputState == nil || entry.inputState == "confirmed" ? ChatAuthors.readState(entry.status) : "sending"
-        }
-        if entry.inputState == "unknown" {
-          let label = String(localized: "send.status.unknown", bundle: .lody) + " · " + String(localized: "send.forget.hint", bundle: .lody)
-          result.append(ChatRow(id: entry.id + ":delivery", entryID: entry.id, kind: "delivery", text: label, actionable: true, attention: true))
-        }
-        if entry.inputRetryable == true {
-          result.append(ChatRow(id: entry.id + ":retryPending", entryID: entry.id, kind: "delivery",
-            text: String(localized: "native.chat.error.retry", bundle: .lody), actionable: true, attention: true))
+          result[0].readState = ChatAuthors.readState(entry.status)
         }
         if let delivery = entry.delivery, delivery != "accepted" {
           let key = "native.chat.message.guide." + delivery
@@ -1321,7 +1311,7 @@ extension ChatPendingSend {
       return entry.role == "assistant" && (entry.userTurnId ?? precedingUserID) == id
     }
     let hasDelivery = entries.contains {
-      $0.id == id && ($0.delivery != nil || $0.inputState == "unknown" || $0.inputRetryable == true)
+      $0.id == id && $0.delivery != nil
     }
     let acknowledged = phase == "accepted" && rpcAccepted != false
     if !hasReply && !acknowledged && !hasDelivery {

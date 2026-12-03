@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildDataRuntime } from '../../../../packages/cloud-runtime/scripts/build.mjs';
 import test from 'node:test';
 import { build } from 'esbuild';
@@ -203,8 +204,8 @@ test('persistent runtime applies live increments to the existing replica and adv
             namespace: 'test',
           }));
           build.onLoad({ filter: /.*/, namespace: 'test' }, () => ({
-            contents:
-              'export const StreamsClient = globalThis.__runtimeTestClient;',
+            contents: `export * from ${JSON.stringify(fileURLToPath(import.meta.resolve('@loro-dev/streams-client')))}; export const StreamsClient = globalThis.__runtimeTestClient;`,
+            resolveDir: '/',
           }));
         },
       },
@@ -501,7 +502,8 @@ async function providerHandlerFixture(t) {
         export {createChannel} from './packages/cloud-runtime/src/runtime/channel.ts';
         export {registerSettings} from './packages/cloud-runtime/src/runtime/handlers/settings.ts';
         export {registerLifecycle} from './packages/cloud-runtime/src/runtime/handlers/lifecycle.ts';
-        export {stopAcceptedInputs, stopSessions} from './packages/cloud-runtime/src/runtime/session.ts';
+        export {stopSessions} from './packages/cloud-runtime/src/runtime/session.ts';
+        export {suspendAllMobileRoostReplicas} from './packages/cloud-runtime/src/runtime/upstream-roost-history.ts';
       `,
       resolveDir: new URL('../../../../', import.meta.url).pathname,
       loader: 'ts',
@@ -556,8 +558,8 @@ async function providerHandlerFixture(t) {
     createChannel,
     registerSettings,
     registerLifecycle,
-    stopAcceptedInputs,
     stopSessions,
+    suspendAllMobileRoostReplicas,
   } = await import(
     `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`
   );
@@ -657,7 +659,7 @@ async function providerHandlerFixture(t) {
   };
   t.after(async () => {
     stopSessions();
-    await stopAcceptedInputs();
+    await suspendAllMobileRoostReplicas();
     delete globalThis.__providerBoundaryFactory;
   });
   registerSettings(ctx);
@@ -1116,8 +1118,9 @@ test('catalog sync combines and cancels signals on a WebKit without AbortSignal.
           build.onLoad({ filter: /.*/, namespace: 'abort-any' }, (args) => ({
             contents:
               args.path === 'client'
-                ? 'export const StreamsClient = globalThis.__anyClient;'
+                ? `export * from ${JSON.stringify(fileURLToPath(import.meta.resolve('@loro-dev/streams-client')))}; export const StreamsClient = globalThis.__anyClient;`
                 : 'export const EphemeralStoreAdaptor = s => s; export class EphemeralStreamCrdt { async join() { return { ok: true, value: { unsubscribe() {} } }; } async close() {} }',
+            resolveDir: '/',
           }));
         },
       },
