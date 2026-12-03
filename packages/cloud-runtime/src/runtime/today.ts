@@ -53,14 +53,17 @@ import type { GrantProvider, MetaReplica } from './handlers/context.ts';
 const MAX_BACKOFF_MS = 5 * 60 * 1000;
 const BASE_BACKOFF_MS = 2_000;
 const MAX_TODAY_DOC_BYTES = 8 * 1024 * 1024;
+const IMPORT_SLICE_MS = 12;
+const META_WATCH_COALESCE_MS = 200;
+const MAX_CONCURRENT_BOOTSTRAPS = 2;
 
 export function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const chunk = 0x8000;
+  const parts: string[] = [];
+  const chunk = 0x4000;
   for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + chunk)));
   }
-  return btoa(binary);
+  return btoa(parts.join(''));
 }
 
 export function base64ToBytes(b64: string): Uint8Array {
@@ -344,6 +347,7 @@ export type TodayManagerEnv = {
     dates: string[];
   }) => void;
   emitDiagnostic?: (stage: string, stream: string) => void;
+  createClient?: (streamId: string, gatewayBaseUrl: string) => StreamsClient;
 };
 
 type OpenTodayPage = {
@@ -365,6 +369,9 @@ type OpenTodayPage = {
   registeredInMeta: boolean;
   lastUploadedVersion: VersionVector;
   revision: number;
+  importing: boolean;
+  importDirty: boolean;
+  inCommand: boolean;
   uploadQueue: Promise<void>;
   uploadRetryTimer?: ReturnType<typeof setTimeout>;
   uploadFailures: number;
@@ -395,46 +402,101 @@ const delay = (ms: number, signal: AbortSignal) =>
     signal.addEventListener('abort', abort, { once: true });
   });
 
+const yieldMacrotask = (signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new Error('cancelled'));
+      return;
+    }
+    const abort = () => {
+      clearTimeout(timer);
+      reject(new Error('cancelled'));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve();
+    }, 0);
+    signal.addEventListener('abort', abort, { once: true });
+  });
+
 export function createTodayManager(env: TodayManagerEnv) {
   const pages = new Map<string, OpenTodayPage>();
   const linked = createTodayLinkedHistory<OpenTodayPage>();
   const watchedUsers = new Map<string, string>(); // userId -> last dates signature
   let stopMetaWatch: (() => void) | undefined;
+  let metaWatchTimer: ReturnType<typeof setTimeout> | undefined;
+  let activeBootstraps = 0;
+  const bootstrapWaiters: Array<() => void> = [];
+
+  const acquireBootstrapSlot = (signal: AbortSignal): Promise<() => void> => {
+    if (signal.aborted) return Promise.reject(new Error('cancelled'));
+    const release = () => {
+      activeBootstraps = Math.max(0, activeBootstraps - 1);
+      const next = bootstrapWaiters.shift();
+      if (next) next();
+    };
+    if (activeBootstraps < MAX_CONCURRENT_BOOTSTRAPS) {
+      activeBootstraps += 1;
+      return Promise.resolve(release);
+    }
+    return new Promise<() => void>((resolve, reject) => {
+      const admit = () => {
+        signal.removeEventListener('abort', abort);
+        activeBootstraps += 1;
+        resolve(release);
+      };
+      const abort = () => {
+        const idx = bootstrapWaiters.indexOf(admit);
+        if (idx >= 0) bootstrapWaiters.splice(idx, 1);
+        reject(new Error('cancelled'));
+      };
+      signal.addEventListener('abort', abort, { once: true });
+      bootstrapWaiters.push(admit);
+    });
+  };
 
   const pageKey = (workspaceId: string, userId: string, date: string) =>
     `${workspaceId}\0${userId}\0${date}`;
 
+  const flushMetaWatch = () => {
+    metaWatchTimer = undefined;
+    const workspaceId = env.getWorkspace();
+    const meta = env.getMetaReplica();
+    if (!workspaceId || !meta) return;
+    for (const [userId, lastSig] of watchedUsers) {
+      const dates = listRegisteredTodayDates(meta.flock, userId);
+      const sig = dates.join(',');
+      if (sig !== lastSig) {
+        watchedUsers.set(userId, sig);
+        env.emitDatesChanged({ workspaceId, userId, dates });
+      }
+    }
+    for (const page of pages.values()) {
+      if (page.workspaceId !== workspaceId) continue;
+      if (
+        !page.registeredInMeta &&
+        isTodayDocRegistered(meta.flock, page.userId, page.date)
+      ) {
+        page.registeredInMeta = true;
+        clearTimeout(page.registerRetryTimer);
+        page.registerRetryTimer = undefined;
+        page.registerFailures = 0;
+      }
+    }
+  };
+
   const ensureMetaWatch = () => {
     if (stopMetaWatch) return;
     stopMetaWatch = env.observeMeta(() => {
-      const workspaceId = env.getWorkspace();
-      const meta = env.getMetaReplica();
-      if (!workspaceId || !meta) return;
-      for (const [userId, lastSig] of watchedUsers) {
-        const dates = listRegisteredTodayDates(meta.flock, userId);
-        const sig = dates.join(',');
-        if (sig !== lastSig) {
-          watchedUsers.set(userId, sig);
-          env.emitDatesChanged({ workspaceId, userId, dates });
-        }
-      }
-      for (const page of pages.values()) {
-        if (page.workspaceId !== workspaceId) continue;
-        if (
-          !page.registeredInMeta &&
-          isTodayDocRegistered(meta.flock, page.userId, page.date)
-        ) {
-          page.registeredInMeta = true;
-          clearTimeout(page.registerRetryTimer);
-          page.registerRetryTimer = undefined;
-          page.registerFailures = 0;
-        }
-      }
+      if (metaWatchTimer !== undefined) return;
+      metaWatchTimer = setTimeout(flushMetaWatch, META_WATCH_COALESCE_MS);
     });
   };
 
   const stopMetaWatchIfIdle = () => {
     if (pages.size === 0 && watchedUsers.size === 0) {
+      clearTimeout(metaWatchTimer);
+      metaWatchTimer = undefined;
       stopMetaWatch?.();
       stopMetaWatch = undefined;
     }
@@ -480,21 +542,23 @@ export function createTodayManager(env: TodayManagerEnv) {
   async function ensureClient(page: OpenTodayPage): Promise<StreamsClient> {
     if (page.client) return page.client;
     const authorization = await env.getGrant();
-    const client = new StreamsClient({
-      url: `${authorization.gatewayBaseUrl.replace(/\/$/, '')}/ds/lody/${encodeURIComponent(page.streamId)}`,
-      auth: async () => (await env.getGrant()).token,
-      ...streamsWebSocketFor(
-        env.getGrant,
-        authorization.gatewayBaseUrl,
-        page.streamId,
-      ),
-      retry: { maxAttempts: 1 },
-      timeout: {
-        connectTimeoutMs: 15_000,
-        uploadTimeoutMs: 15_000,
-        pollTimeoutMs: 35_000,
-      },
-    });
+    const client = env.createClient
+      ? env.createClient(page.streamId, authorization.gatewayBaseUrl)
+      : new StreamsClient({
+          url: `${authorization.gatewayBaseUrl.replace(/\/$/, '')}/ds/lody/${encodeURIComponent(page.streamId)}`,
+          auth: async () => (await env.getGrant()).token,
+          ...streamsWebSocketFor(
+            env.getGrant,
+            authorization.gatewayBaseUrl,
+            page.streamId,
+          ),
+          retry: { maxAttempts: 1 },
+          timeout: {
+            connectTimeoutMs: 15_000,
+            uploadTimeoutMs: 15_000,
+            pollTimeoutMs: 35_000,
+          },
+        });
     page.client = client;
     return client;
   }
@@ -619,12 +683,61 @@ export function createTodayManager(env: TodayManagerEnv) {
 
   function startSyncLoop(page: OpenTodayPage) {
     const { signal } = page.controller;
+    const importBodies = async (
+      bodies: Array<{ bytes: Uint8Array; isSnapshot: boolean }>,
+    ) => {
+      page.importing = true;
+      page.importDirty = false;
+      let sliceStart = performance.now();
+      let importedAny = false;
+      try {
+        for (const entry of bodies) {
+          if (signal.aborted) return;
+          if (!entry.bytes.length) continue;
+          if (entry.isSnapshot) {
+            if (
+              importedAny &&
+              performance.now() - sliceStart >= IMPORT_SLICE_MS
+            ) {
+              await yieldMacrotask(signal);
+              sliceStart = performance.now();
+            }
+            const raw =
+              entry.bytes[0] === 0x28 &&
+              entry.bytes[1] === 0xb5 &&
+              entry.bytes[2] === 0x2f &&
+              entry.bytes[3] === 0xfd
+                ? decompress(entry.bytes)
+                : entry.bytes;
+            page.doc.import(raw);
+            importedAny = true;
+          } else {
+            for (const frame of decodeFrames(entry.bytes)) {
+              if (signal.aborted) return;
+              if (!frame.length) continue;
+              if (
+                importedAny &&
+                performance.now() - sliceStart >= IMPORT_SLICE_MS
+              ) {
+                await yieldMacrotask(signal);
+                sliceStart = performance.now();
+              }
+              page.doc.import(frame);
+              importedAny = true;
+            }
+          }
+        }
+      } finally {
+        page.importing = false;
+      }
+    };
+
     void (async () => {
       let failures = 0;
       while (!signal.aborted) {
         let tail: ReturnType<typeof createTailReader> | undefined;
         try {
-          if (page.syncState !== 'live') {
+          if (page.syncState !== 'live' && page.syncState !== 'syncing') {
             page.syncState = 'syncing';
             emitPage(page, false);
           }
@@ -641,45 +754,48 @@ export function createTodayManager(env: TodayManagerEnv) {
                 ),
               )
             : undefined);
-          const initial = await client.bootstrap({ signal });
+          let initial: Awaited<ReturnType<StreamsClient['bootstrap']>>;
+          const releaseBootstrap = await acquireBootstrapSlot(signal);
+          try {
+            initial = await client.bootstrap({ signal });
+            if (signal.aborted) return;
+            if (!initial.ok) {
+              if (initial.result.code === 'not_found') {
+                page.streamExists = false;
+                const wasLive = page.syncState === 'live';
+                page.syncState = 'live';
+                failures = 0;
+                if (!wasLive) {
+                  emitPage(page, false);
+                } else {
+                  page.resolveInitialSync();
+                }
+              } else {
+                throw new Error(initial.result.code);
+              }
+            } else {
+              page.streamExists = true;
+              const data = initial.result;
+              const bodies: Array<{ bytes: Uint8Array; isSnapshot: boolean }> =
+                [];
+              if (data.snapshotOffset !== '-1' && data.snapshot) {
+                bodies.push({ bytes: data.snapshot.body, isSnapshot: true });
+              }
+              for (const part of data.updates) {
+                bodies.push({ bytes: part.body, isSnapshot: false });
+              }
+              await importBodies(bodies);
+            }
+          } finally {
+            releaseBootstrap();
+          }
           if (signal.aborted) return;
           if (!initial.ok) {
-            if (initial.result.code === 'not_found') {
-              page.streamExists = false;
-              page.syncState = 'live';
-              failures = 0;
-              emitPage(page, false);
-              // Wait before checking again if another peer created this page.
-              await delay(15_000, signal);
-              continue;
-            }
-            throw new Error(initial.result.code);
+            // Wait before checking again if another peer created this page.
+            await delay(15_000, signal);
+            continue;
           }
-          page.streamExists = true;
           const data = initial.result;
-          const importBody = (bytes: Uint8Array, isSnapshot: boolean) => {
-            if (!bytes.length) return;
-            if (isSnapshot) {
-              const raw =
-                bytes[0] === 0x28 &&
-                bytes[1] === 0xb5 &&
-                bytes[2] === 0x2f &&
-                bytes[3] === 0xfd
-                  ? decompress(bytes)
-                  : bytes;
-              page.doc.import(raw);
-            } else {
-              for (const frame of decodeFrames(bytes)) {
-                if (frame.length) page.doc.import(frame);
-              }
-            }
-          };
-          if (data.snapshotOffset !== '-1' && data.snapshot) {
-            importBody(data.snapshot.body, true);
-          }
-          for (const part of data.updates) {
-            importBody(part.body, false);
-          }
           let offset = data.nextOffset;
           let cursor = data.cursor;
           let upToDate = data.upToDate;
@@ -690,7 +806,11 @@ export function createTodayManager(env: TodayManagerEnv) {
             if (!page.outline.getSnapshot().isEmpty) {
               scheduleRegistration(page, true);
             }
+            page.importDirty = false;
             emitPage(page, true);
+          } else if (page.importDirty) {
+            page.importDirty = false;
+            emitPage(page, false);
           }
           while (!signal.aborted) {
             const read = { offset, cursor, signal };
@@ -705,17 +825,27 @@ export function createTodayManager(env: TodayManagerEnv) {
             if (!response.ok) throw new Error(response.result.code);
             const next = response.result;
             if (next.payload?.body.length) {
-              importBody(next.payload.body, false);
+              await importBodies([
+                { bytes: next.payload.body, isSnapshot: false },
+              ]);
+              if (signal.aborted) return;
             }
             offset = next.nextOffset;
             cursor = next.cursor;
             upToDate = next.upToDate;
-            if (upToDate) {
-              if (page.syncState !== 'live') {
-                page.syncState = 'live';
-                emitPage(page, true);
+            const becameLive = upToDate && page.syncState !== 'live';
+            if (becameLive) {
+              page.syncState = 'live';
+              if (!page.outline.getSnapshot().isEmpty) {
+                scheduleRegistration(page, true);
               }
+            }
+            if (upToDate) {
               failures = 0;
+            }
+            if (becameLive || page.importDirty) {
+              page.importDirty = false;
+              emitPage(page, upToDate);
             }
             if (next.closed) throw new Error('stream_closed');
             if (!next.payload?.body.length && upToDate) {
@@ -724,8 +854,10 @@ export function createTodayManager(env: TodayManagerEnv) {
           }
         } catch {
           if (signal.aborted) return;
-          page.syncState = 'offline';
-          emitPage(page, false);
+          if (page.syncState !== 'offline') {
+            page.syncState = 'offline';
+            emitPage(page, false);
+          }
           const waitMs = Math.min(
             MAX_BACKOFF_MS,
             BASE_BACKOFF_MS * 2 ** Math.min(failures++, 8),
@@ -806,6 +938,9 @@ export function createTodayManager(env: TodayManagerEnv) {
       registeredInMeta,
       lastUploadedVersion: doc.version(),
       revision: 0,
+      importing: false,
+      importDirty: false,
+      inCommand: false,
       uploadQueue: Promise.resolve(),
       uploadFailures: 0,
       registerFailures: 0,
@@ -824,9 +959,15 @@ export function createTodayManager(env: TodayManagerEnv) {
           scheduleRegistration(page, true);
         }
       }
+      if (page.importing) {
+        page.importDirty = true;
+        return;
+      }
+      if (page.inCommand) return;
       emitPage(page, true);
     });
     page.unsubscribeView = outline.onViewChange(() => {
+      if (page.inCommand) return;
       emitPage(page, false);
     });
 
@@ -878,6 +1019,8 @@ export function createTodayManager(env: TodayManagerEnv) {
     for (const page of pages.values()) disposePage(page);
     pages.clear();
     watchedUsers.clear();
+    clearTimeout(metaWatchTimer);
+    metaWatchTimer = undefined;
     stopMetaWatch?.();
     stopMetaWatch = undefined;
   }
@@ -974,6 +1117,18 @@ export function createTodayManager(env: TodayManagerEnv) {
     };
   }
 
+  const withCommandSuppressed = <T>(
+    suppressed: OpenTodayPage[],
+    fn: () => T,
+  ): T => {
+    for (const p of suppressed) p.inCommand = true;
+    try {
+      return fn();
+    } finally {
+      for (const p of suppressed) p.inCommand = false;
+    }
+  };
+
   async function runCommand(args: {
     workspaceId: string;
     userId: string;
@@ -994,127 +1149,11 @@ export function createTodayManager(env: TodayManagerEnv) {
     let intent: FocusIntent = null;
     let otherPage: OpenTodayPage | undefined;
 
-    switch (cmd.type) {
-      case 'setSelection':
-        if (cmd.blockSelect) {
-          undo.setSelection({
-            blockSelect: cmd.blockSelect as TodayNodeId[],
-          });
-        } else if (cmd.nodeId) {
-          undo.setSelection({
-            nodeId: cmd.nodeId as TodayNodeId,
-            anchor: cmd.anchor ?? 0,
-            focus: cmd.focus ?? cmd.anchor ?? 0,
-          });
-        } else {
-          undo.setSelection(null);
-        }
-        return { changed: false, page: buildSnapshotPayload(page, false) };
-
-      case 'editText': {
-        if (cmd.caretOffset !== undefined) {
-          undo.setSelection({
-            nodeId: cmd.nodeId as TodayNodeId,
-            anchor: cmd.caretOffset,
-            focus: cmd.caretOffset,
-          });
-        }
-        changed = applyMinimalRichTextEdit(
-          undo,
-          outline,
-          cmd.nodeId as TodayNodeId,
-          { text: cmd.text, mentions: cmd.mentions },
-        );
-        break;
-      }
-
-      case 'insertFirst':
-        intent = undo.structural(() =>
-          outline.insertFirst(
-            cmd.text,
-            cmd.parentId as TodayNodeId | undefined,
-          ),
-        );
-        changed = intent !== null;
-        break;
-
-      case 'split':
-        intent = undo.structural(() =>
-          outline.split(cmd.nodeId as TodayNodeId, cmd.offset, {
-            intoChildren: cmd.intoChildren,
-          }),
-        );
-        changed = intent !== null;
-        break;
-
-      case 'enterOnEmpty':
-        intent = undo.structural(() =>
-          outline.enterOnEmpty(cmd.nodeId as TodayNodeId, {
-            within: cmd.within as TodayNodeId | undefined,
-          }),
-        );
-        changed = intent !== null;
-        break;
-
-      case 'mergeWithPrevious':
-        intent = undo.structural(() =>
-          outline.mergeWithPrevious(cmd.nodeId as TodayNodeId, {
-            within: cmd.within as TodayNodeId | undefined,
-          }),
-        );
-        changed = intent !== null;
-        break;
-
-      case 'mergeWithNext':
-        intent = undo.structural(() =>
-          outline.mergeWithNext(cmd.nodeId as TodayNodeId, {
-            within: cmd.within as TodayNodeId | undefined,
-          }),
-        );
-        changed = intent !== null;
-        break;
-
-      case 'indent':
-        changed = undo.structural(() =>
-          outline.indent(cmd.ids as TodayNodeId[]),
-        );
-        break;
-
-      case 'outdent':
-        changed = undo.structural(() =>
-          outline.outdent(cmd.ids as TodayNodeId[], {
-            within: cmd.within as TodayNodeId | undefined,
-          }),
-        );
-        break;
-
-      case 'moveUp':
-        changed = undo.structural(() =>
-          outline.moveUp(cmd.ids as TodayNodeId[]),
-        );
-        break;
-
-      case 'moveDown':
-        changed = undo.structural(() =>
-          outline.moveDown(cmd.ids as TodayNodeId[]),
-        );
-        break;
-
-      case 'moveTo':
-        changed = undo.structural(() =>
-          outline.moveTo(cmd.ids as TodayNodeId[], {
-            parentId: cmd.parentId as TodayNodeId | null,
-            index: cmd.index,
-          }),
-        );
-        break;
-
-      case 'moveAcross': {
-        const target = pages.get(
-          pageKey(args.workspaceId, args.userId, cmd.targetDate),
-        );
-        if (!target || target === page || cmd.ids.includes(cmd.within ?? ''))
-          break;
+    if (cmd.type === 'moveAcross') {
+      const target = pages.get(
+        pageKey(args.workspaceId, args.userId, cmd.targetDate),
+      );
+      if (target && target !== page && !cmd.ids.includes(cmd.within ?? '')) {
         if (cmd.index === undefined && target.syncState === 'syncing') {
           const readiness = new AbortController();
           try {
@@ -1125,158 +1164,285 @@ export function createTodayManager(env: TodayManagerEnv) {
           } finally {
             readiness.abort();
           }
-          if (target.syncState === 'syncing') break;
         }
-        if (
-          page.controller.signal.aborted ||
-          target.controller.signal.aborted ||
-          args.workspaceId !== env.getWorkspace()
-        )
-          break;
-        if (
-          cmd.index === undefined &&
-          target.syncState === 'offline' &&
-          !target.hasCachedSnapshot &&
-          target.outline.getSnapshot().isEmpty
-        )
-          break;
-
-        const ids = cmd.ids as TodayNodeId[];
-        const parentId = (cmd.parentId ?? null) as TodayNodeId | null;
-        undo.setSelection({ blockSelect: ids });
-        const moved = moveTodayNodesBetweenPages(
-          page,
-          ids,
-          target,
-          {
-            parentId,
-            index: cmd.index ?? target.outline.childIds(parentId).length,
-          },
-          { within: cmd.within as TodayNodeId | undefined, expandParent: true },
-        );
-        if (moved.length > 0) {
-          linked.record(page, target);
-          target.undo.setSelection({ blockSelect: moved });
-          target.lastFocusIntent = { kind: 'blockSelect', nodeIds: moved };
-          otherPage = target;
-          changed = true;
+        const targetReady =
+          !(cmd.index === undefined && target.syncState === 'syncing') &&
+          !page.controller.signal.aborted &&
+          !target.controller.signal.aborted &&
+          args.workspaceId === env.getWorkspace() &&
+          !(
+            cmd.index === undefined &&
+            target.syncState === 'offline' &&
+            !target.hasCachedSnapshot &&
+            target.outline.getSnapshot().isEmpty
+          );
+        if (targetReady) {
+          const ids = cmd.ids as TodayNodeId[];
+          const parentId = (cmd.parentId ?? null) as TodayNodeId | null;
+          withCommandSuppressed([page, target], () => {
+            undo.setSelection({ blockSelect: ids });
+            const moved = moveTodayNodesBetweenPages(
+              page,
+              ids,
+              target,
+              {
+                parentId,
+                index: cmd.index ?? target.outline.childIds(parentId).length,
+              },
+              {
+                within: cmd.within as TodayNodeId | undefined,
+                expandParent: true,
+              },
+            );
+            if (moved.length > 0) {
+              linked.record(page, target);
+              target.undo.setSelection({ blockSelect: moved });
+              target.lastFocusIntent = { kind: 'blockSelect', nodeIds: moved };
+              otherPage = target;
+              changed = true;
+            }
+          });
         }
-        break;
       }
-
-      case 'cycleTodo':
-        changed = undo.structural(() =>
-          outline.cycleTodo(cmd.ids as TodayNodeId[]),
-        );
-        break;
-
-      case 'setTodo':
-        changed = undo.structural(() =>
-          outline.setTodo(
-            cmd.ids as TodayNodeId[],
-            cmd.state === 'none' ? undefined : cmd.state,
-          ),
-        );
-        break;
-
-      case 'setCollapsed':
-        outline.setCollapsed(cmd.nodeId as TodayNodeId, cmd.collapsed);
-        changed = true;
-        break;
-
-      case 'deleteNodes':
-        intent = undo.structural(() =>
-          outline.deleteNodes(cmd.ids as TodayNodeId[], {
-            within: cmd.within as TodayNodeId | undefined,
-          }),
-        );
-        changed = true;
-        break;
-
-      case 'insertMention':
-        intent = undo.structural(() =>
-          outline.insertMention(
-            cmd.nodeId as TodayNodeId,
-            cmd.offset,
-            cmd.deleteCount,
-            { kind: cmd.kind, id: cmd.id },
-          ),
-        );
-        changed = intent !== null;
-        break;
-
-      case 'insertMentionNode':
-        intent = undo.structural(() =>
-          outline.insertMentionNode(
-            {
-              parentId: cmd.parentId as TodayNodeId | null,
-              index: cmd.index,
-            },
-            { kind: cmd.kind, id: cmd.id },
-          ),
-        );
-        changed = intent !== null;
-        break;
-
-      case 'convertToMention':
-        changed = undo.structural(() =>
-          outline.convertToMention(
-            cmd.nodeId as TodayNodeId,
-            { kind: cmd.kind, id: cmd.id },
-            { text: cmd.expectedText, mentions: cmd.expectedMentions },
-          ),
-        );
-        break;
-
-      case 'pasteText': {
-        const position = buildPastePosition(
-          cmd.positionKind,
-          cmd.nodeId,
-          cmd.offset,
-        );
-        const parsed = parseTodayPasteText(cmd.text);
-        const hydrated = hydrateSessionLinksInFragments(
-          parsed,
-          args.workspaceId,
-        );
-        intent = undo.structural(() => outline.paste(position, hydrated));
-        changed = intent !== null;
-        break;
+    } else if (cmd.type === 'setSelection') {
+      if (cmd.blockSelect) {
+        undo.setSelection({
+          blockSelect: cmd.blockSelect as TodayNodeId[],
+        });
+      } else if (cmd.nodeId) {
+        undo.setSelection({
+          nodeId: cmd.nodeId as TodayNodeId,
+          anchor: cmd.anchor ?? 0,
+          focus: cmd.focus ?? cmd.anchor ?? 0,
+        });
+      } else {
+        undo.setSelection(null);
       }
+      return { changed: false, page: buildSnapshotPayload(page, false) };
+    } else {
+      const partner =
+        cmd.type === 'undo' || cmd.type === 'redo'
+          ? linked.partner(page)
+          : undefined;
+      const suppressed = partner ? [page, partner] : [page];
+      withCommandSuppressed(suppressed, () => {
+        switch (cmd.type) {
+          case 'editText': {
+            if (cmd.caretOffset !== undefined) {
+              undo.setSelection({
+                nodeId: cmd.nodeId as TodayNodeId,
+                anchor: cmd.caretOffset,
+                focus: cmd.caretOffset,
+              });
+            }
+            changed = applyMinimalRichTextEdit(
+              undo,
+              outline,
+              cmd.nodeId as TodayNodeId,
+              { text: cmd.text, mentions: cmd.mentions },
+            );
+            break;
+          }
 
-      case 'pasteFragments': {
-        const position = buildPastePosition(
-          cmd.positionKind,
-          cmd.nodeId,
-          cmd.offset,
-        );
-        const parsed = JSON.parse(cmd.fragmentsJson) as TodayFragment[];
-        if (!Array.isArray(parsed)) throw new Error('invalid_fragments');
-        intent = undo.structural(() => outline.paste(position, parsed));
-        changed = intent !== null;
-        break;
-      }
+          case 'insertFirst':
+            intent = undo.structural(() =>
+              outline.insertFirst(
+                cmd.text,
+                cmd.parentId as TodayNodeId | undefined,
+              ),
+            );
+            changed = intent !== null;
+            break;
 
-      case 'undo':
-      case 'redo': {
-        const partner = linked.partner(page);
-        const focused = linked.step(page, cmd.type);
-        if (focused && partner) {
-          const unfocused = focused === page ? partner : page;
-          unfocused.lastFocusIntent = undefined;
-          otherPage = partner;
-          changed = true;
-        } else {
-          changed = cmd.type === 'undo' ? undo.undo() : undo.redo();
+          case 'split':
+            intent = undo.structural(() =>
+              outline.split(cmd.nodeId as TodayNodeId, cmd.offset, {
+                intoChildren: cmd.intoChildren,
+              }),
+            );
+            changed = intent !== null;
+            break;
+
+          case 'enterOnEmpty':
+            intent = undo.structural(() =>
+              outline.enterOnEmpty(cmd.nodeId as TodayNodeId, {
+                within: cmd.within as TodayNodeId | undefined,
+              }),
+            );
+            changed = intent !== null;
+            break;
+
+          case 'mergeWithPrevious':
+            intent = undo.structural(() =>
+              outline.mergeWithPrevious(cmd.nodeId as TodayNodeId, {
+                within: cmd.within as TodayNodeId | undefined,
+              }),
+            );
+            changed = intent !== null;
+            break;
+
+          case 'mergeWithNext':
+            intent = undo.structural(() =>
+              outline.mergeWithNext(cmd.nodeId as TodayNodeId, {
+                within: cmd.within as TodayNodeId | undefined,
+              }),
+            );
+            changed = intent !== null;
+            break;
+
+          case 'indent':
+            changed = undo.structural(() =>
+              outline.indent(cmd.ids as TodayNodeId[]),
+            );
+            break;
+
+          case 'outdent':
+            changed = undo.structural(() =>
+              outline.outdent(cmd.ids as TodayNodeId[], {
+                within: cmd.within as TodayNodeId | undefined,
+              }),
+            );
+            break;
+
+          case 'moveUp':
+            changed = undo.structural(() =>
+              outline.moveUp(cmd.ids as TodayNodeId[]),
+            );
+            break;
+
+          case 'moveDown':
+            changed = undo.structural(() =>
+              outline.moveDown(cmd.ids as TodayNodeId[]),
+            );
+            break;
+
+          case 'moveTo':
+            changed = undo.structural(() =>
+              outline.moveTo(cmd.ids as TodayNodeId[], {
+                parentId: cmd.parentId as TodayNodeId | null,
+                index: cmd.index,
+              }),
+            );
+            break;
+
+          case 'cycleTodo':
+            changed = undo.structural(() =>
+              outline.cycleTodo(cmd.ids as TodayNodeId[]),
+            );
+            break;
+
+          case 'setTodo':
+            changed = undo.structural(() =>
+              outline.setTodo(
+                cmd.ids as TodayNodeId[],
+                cmd.state === 'none' ? undefined : cmd.state,
+              ),
+            );
+            break;
+
+          case 'setCollapsed':
+            outline.setCollapsed(cmd.nodeId as TodayNodeId, cmd.collapsed);
+            changed = true;
+            break;
+
+          case 'deleteNodes':
+            intent = undo.structural(() =>
+              outline.deleteNodes(cmd.ids as TodayNodeId[], {
+                within: cmd.within as TodayNodeId | undefined,
+              }),
+            );
+            changed = true;
+            break;
+
+          case 'insertMention':
+            intent = undo.structural(() =>
+              outline.insertMention(
+                cmd.nodeId as TodayNodeId,
+                cmd.offset,
+                cmd.deleteCount,
+                { kind: cmd.kind, id: cmd.id },
+              ),
+            );
+            changed = intent !== null;
+            break;
+
+          case 'insertMentionNode':
+            intent = undo.structural(() =>
+              outline.insertMentionNode(
+                {
+                  parentId: cmd.parentId as TodayNodeId | null,
+                  index: cmd.index,
+                },
+                { kind: cmd.kind, id: cmd.id },
+              ),
+            );
+            changed = intent !== null;
+            break;
+
+          case 'convertToMention':
+            changed = undo.structural(() =>
+              outline.convertToMention(
+                cmd.nodeId as TodayNodeId,
+                { kind: cmd.kind, id: cmd.id },
+                { text: cmd.expectedText, mentions: cmd.expectedMentions },
+              ),
+            );
+            break;
+
+          case 'pasteText': {
+            const position = buildPastePosition(
+              cmd.positionKind,
+              cmd.nodeId,
+              cmd.offset,
+            );
+            const parsed = parseTodayPasteText(cmd.text);
+            const hydrated = hydrateSessionLinksInFragments(
+              parsed,
+              args.workspaceId,
+            );
+            intent = undo.structural(() => outline.paste(position, hydrated));
+            changed = intent !== null;
+            break;
+          }
+
+          case 'pasteFragments': {
+            const position = buildPastePosition(
+              cmd.positionKind,
+              cmd.nodeId,
+              cmd.offset,
+            );
+            const parsed = JSON.parse(cmd.fragmentsJson) as TodayFragment[];
+            if (!Array.isArray(parsed)) throw new Error('invalid_fragments');
+            intent = undo.structural(() => outline.paste(position, parsed));
+            changed = intent !== null;
+            break;
+          }
+
+          case 'undo':
+          case 'redo': {
+            const focused = linked.step(page, cmd.type);
+            if (focused && partner) {
+              const unfocused = focused === page ? partner : page;
+              unfocused.lastFocusIntent = undefined;
+              otherPage = partner;
+              changed = true;
+            } else {
+              changed = cmd.type === 'undo' ? undo.undo() : undo.redo();
+            }
+            break;
+          }
         }
-        break;
-      }
+      });
     }
 
     if (intent) {
       page.lastFocusIntent = mapFocusIntent(intent);
     }
     if (page.controller.signal.aborted) throw new Error('today_page_not_open');
+    if (changed) {
+      page.revision += 1;
+      if (otherPage) otherPage.revision += 1;
+    }
     return {
       changed,
       page: buildSnapshotPayload(page, changed),

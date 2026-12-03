@@ -185,6 +185,7 @@ final class TodayRowCell: UICollectionViewCell {
     date: String,
     row: TodayNodeRow,
     source: SessionSource,
+    sessionSnapshot: TodaySessionSnapshot? = nil,
     memberName: (String) -> String?,
     isEditing: Bool,
     isBlockSelected: Bool,
@@ -235,6 +236,7 @@ final class TodayRowCell: UICollectionViewCell {
       let rendered = TodayRowRenderer.render(
         for: row,
         source: source,
+        sessionSnapshot: sessionSnapshot,
         memberName: memberName,
         maxCapsuleWidth: textWidth,
         traits: traitCollection
@@ -260,6 +262,7 @@ final class TodayRowCell: UICollectionViewCell {
     row: TodayNodeRow,
     cellWidth: CGFloat,
     source: SessionSource,
+    sessionSnapshot: TodaySessionSnapshot? = nil,
     memberName: (String) -> String?,
     traits: UITraitCollection
   ) -> CGFloat {
@@ -270,9 +273,11 @@ final class TodayRowCell: UICollectionViewCell {
     let attributed = TodayRowRenderer.attributedText(
       for: row,
       source: source,
+      sessionSnapshot: sessionSnapshot,
       memberName: memberName,
       maxCapsuleWidth: width,
-      traits: traits
+      traits: traits,
+      includeImages: false
     )
     let bounds = attributed.boundingRect(
       with: CGSize(width: width, height: .greatestFiniteMagnitude),
@@ -334,14 +339,23 @@ final class TodayRowCell: UICollectionViewCell {
     todoButton.accessibilityLabel = String(localized: todo == .done ? "today.todo.done" : "today.todo.open", bundle: .lody)
   }
 
+  private static let iconCache: NSCache<NSString, UIImage> = {
+    let cache = NSCache<NSString, UIImage>()
+    cache.countLimit = 32
+    return cache
+  }()
+
   /// Web-matched 18x18pt rounded checkbox (`cornerRadius: 5`):
   /// unchecked = `1.5pt` `tertiaryLabel` stroke; checked = soft `checkboxDoneFill` + thin `secondaryLabel` checkmark.
   private func makeCheckboxImage(done: Bool) -> UIImage {
+    let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
+    let key = "cb:\(done ? 1 : 0):\(Int(scale)):\(traitCollection.userInterfaceStyle.rawValue)" as NSString
+    if let cached = Self.iconCache.object(forKey: key) { return cached }
     let side = TodayIndentMetrics.todoVisualSize
     let size = CGSize(width: side, height: side)
     let format = UIGraphicsImageRendererFormat()
-    format.scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
-    return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+    format.scale = scale
+    let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
       traitCollection.performAsCurrent {
         if done {
           let rect = CGRect(x: 0.5, y: 0.5, width: side - 1, height: side - 1)
@@ -367,15 +381,20 @@ final class TodayRowCell: UICollectionViewCell {
         }
       }
     }.withRenderingMode(.alwaysOriginal)
+    Self.iconCache.setObject(image, forKey: key)
+    return image
   }
 
   /// Linear disclosure chevron (`chevron.right` / `chevron.down`) centered inside a `14x14pt` box so the 1px vertical guide bisects it at `r + 7`.
   private func makeChevronImage(collapsed: Bool) -> UIImage {
+    let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
+    let key = "ch:\(collapsed ? 1 : 0):\(Int(scale)):\(traitCollection.userInterfaceStyle.rawValue)" as NSString
+    if let cached = Self.iconCache.object(forKey: key) { return cached }
     let box = TodayIndentMetrics.treeVisualSize
     let size = CGSize(width: box, height: box)
     let format = UIGraphicsImageRendererFormat()
-    format.scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
-    return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+    format.scale = scale
+    let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
       traitCollection.performAsCurrent {
         let name = collapsed ? "chevron.right" : "chevron.down"
         let config = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
@@ -386,22 +405,29 @@ final class TodayRowCell: UICollectionViewCell {
         }
       }
     }.withRenderingMode(.alwaysOriginal)
+    Self.iconCache.setObject(image, forKey: key)
+    return image
   }
 
   /// `6x6pt` filled bullet centered inside a `14x14pt` box (`r + 4 .. r + 10`, center at `r + 7`).
   private func makeBulletImage() -> UIImage {
+    let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
+    let key = "bu:\(Int(scale)):\(traitCollection.userInterfaceStyle.rawValue)" as NSString
+    if let cached = Self.iconCache.object(forKey: key) { return cached }
     let box = TodayIndentMetrics.treeVisualSize
     let dot = TodayIndentMetrics.treeBulletSize
     let size = CGSize(width: box, height: box)
     let format = UIGraphicsImageRendererFormat()
-    format.scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
-    return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+    format.scale = scale
+    let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
       traitCollection.performAsCurrent {
         TodayPalette.secondaryLabel.setFill()
         let inset = (box - dot) * 0.5
         UIBezierPath(ovalIn: CGRect(x: inset, y: inset, width: dot, height: dot)).fill()
       }
     }.withRenderingMode(.alwaysOriginal)
+    Self.iconCache.setObject(image, forKey: key)
+    return image
   }
 }
 
@@ -434,7 +460,9 @@ final class TodayBrowseTextView: UITextView {
     renderedText = rendered
     attributedText = rendered.attributed
     setNeedsLayout()
-    refreshMentionBackdrop()
+    if bounds.width > 0 {
+      refreshMentionBackdrop()
+    }
   }
 
   override func layoutSubviews() {
@@ -443,10 +471,15 @@ final class TodayBrowseTextView: UITextView {
     if mentionBackdrop.superview === self, subviews.first !== mentionBackdrop {
       sendSubviewToBack(mentionBackdrop)
     }
-    refreshMentionBackdrop()
+    if bounds.width > 0 {
+      refreshMentionBackdrop()
+    }
   }
 
   private func refreshMentionBackdrop() {
+    if renderedText.spans.isEmpty, mentionBackdrop.segments.isEmpty {
+      return
+    }
     mentionBackdrop.update(for: self, spans: renderedText.spans)
   }
 

@@ -390,12 +390,36 @@ struct TodayResolvedSession: Equatable, Sendable {
   let statusRow: StatusViewRow?
 }
 
+/// Pre-indexed snapshot of `SessionSource.state` built once per catalog refresh so row measurement and
+/// cell configuration resolve `@Session` mentions in O(1) without re-decoding published JSON per mention.
 @MainActor
-enum TodaySessionStatusResolver {
-  static func resolve(sessionId: String, source: SessionSource) -> TodayResolvedSession {
-    let state = source.state
-    let catalog = state.catalog
-    guard let session = catalog.session(sessionId) else {
+final class TodaySessionSnapshot {
+  let sessionsById: [String: SessionItem]
+  let teamIndex: [String: StatusViewRow]
+  let mineIndex: [String: StatusViewRow]
+  let revision: Int?
+  let workspaceId: String
+
+  init(state: SessionListState) {
+    self.revision = state.catalogRevision
+    self.workspaceId = state.workspaceId
+    var byId: [String: SessionItem] = [:]
+    byId.reserveCapacity(state.catalog.sessions.count)
+    for session in state.catalog.sessions where byId[session.id] == nil {
+      byId[session.id] = session
+    }
+    self.sessionsById = byId
+    let readOnly = StatusViewActions.readOnly(state)
+    self.teamIndex = state.catalog.statusView?.layout(team: true, readOnly: readOnly).index ?? [:]
+    self.mineIndex = state.catalog.statusView?.layout(team: false, readOnly: readOnly).index ?? [:]
+  }
+
+  convenience init(source: SessionSource) {
+    self.init(state: source.state)
+  }
+
+  func resolve(sessionId: String, now: Double = StatusViewActions.now) -> TodayResolvedSession {
+    guard let session = sessionsById[sessionId] else {
       return TodayResolvedSession(
         id: sessionId,
         title: String(localized: "today.mention.sessionMissing", bundle: .lody),
@@ -405,11 +429,8 @@ enum TodaySessionStatusResolver {
         statusRow: nil
       )
     }
-    let readOnly = StatusViewActions.readOnly(state)
-    let layoutRow = catalog.statusView?.row(sessionId, team: true, readOnly: readOnly)
-      ?? catalog.statusView?.row(sessionId, team: false, readOnly: readOnly)
+    let layoutRow = teamIndex[sessionId] ?? mineIndex[sessionId]
     let sessionState = SessionState(session)
-    let now = StatusViewActions.now
     let unread = layoutRow?.unread ?? SessionRows.needsEmphasis(session)
 
     if sessionState == .attention {
@@ -429,6 +450,17 @@ enum TodaySessionStatusResolver {
       return TodayResolvedSession(id: session.id, title: session.title, status: .unread, isAccessible: true, isUnread: true, statusRow: layoutRow)
     }
     return TodayResolvedSession(id: session.id, title: session.title, status: .idle, isAccessible: true, isUnread: false, statusRow: layoutRow)
+  }
+}
+
+@MainActor
+enum TodaySessionStatusResolver {
+  static func resolve(sessionId: String, source: SessionSource) -> TodayResolvedSession {
+    TodaySessionSnapshot(source: source).resolve(sessionId: sessionId)
+  }
+
+  static func resolve(sessionId: String, snapshot: TodaySessionSnapshot, now: Double = StatusViewActions.now) -> TodayResolvedSession {
+    snapshot.resolve(sessionId: sessionId, now: now)
   }
 }
 
@@ -511,9 +543,9 @@ struct TodayService {
       }
     },
     writeLocalSnapshot: { base64, accountUserId, workspaceId, ownerUserId, date, generation in
-      guard WorkspaceModePins.shared.mode(workspaceId) == .plaintext,
-            let data = Data(base64Encoded: base64) else { return }
+      guard WorkspaceModePins.shared.mode(workspaceId) == .plaintext, !base64.isEmpty else { return }
       LocalStore.queue.async {
+        guard let data = Data(base64Encoded: base64) else { return }
         try? LocalStore.shared.writeTodaySnapshot(
           data, accountUserId: accountUserId, workspaceId: workspaceId, ownerUserId: ownerUserId, date: date, generation: generation
         )

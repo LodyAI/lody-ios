@@ -93,9 +93,28 @@ final class TodayCoordinator {
   }
 }
 
-/// Manages Today pages, lazy loading/release, local snapshot caching, member switching, and live runtime updates.
+/// Manages Today pages, paginated lazy loading/release, local snapshot caching, member switching, and live runtime updates.
 @MainActor
 final class TodayStore {
+  struct Change: Equatable {
+    var changedDates: Set<String> = []
+    var structureChanged = false
+    var sessionsChanged = false
+
+    static let structure = Change(structureChanged: true)
+    static let sessions = Change(sessionsChanged: true)
+
+    mutating func merge(_ other: Change) {
+      changedDates.formUnion(other.changedDates)
+      structureChanged = structureChanged || other.structureChanged
+      sessionsChanged = sessionsChanged || other.sessionsChanged
+    }
+
+    var isEmpty: Bool {
+      changedDates.isEmpty && !structureChanged && !sessionsChanged
+    }
+  }
+
   let workspaceId: String
   let accountUserId: String
   let source: SessionSource
@@ -111,22 +130,37 @@ final class TodayStore {
   private(set) var members: [String: WorkspaceMember] = [:]
   private(set) var isPlaintext: Bool
   private(set) var pinnedDates: Set<String> = []
+  private(set) var sessionSnapshot: TodaySessionSnapshot
+  private(set) var sessionSnapshotVersion: Int = 0
 
-  var onChange: (() -> Void)?
+  var onChange: ((Change) -> Void)?
   var onFocusIntent: ((String, TodayFocusTarget) -> Void)?
   var onDayRollover: ((String) -> Void)?
 
+  private var rowsByDate: [String: [String: TodayNodeRow]] = [:]
+  private var allCandidateDates: [String] = []
+  private var streamLimit: Int
   private var linkedDates: Set<String> = []
   private var movingDates: Set<String> = []
   private var openDates: Set<String> = []
-  private var loadingDates: Set<String> = []
+  private var failedDates: Set<String> = []
+  private var pendingLoadDates: [String] = []
+  private var inFlightLoads: [String: Task<Void, Never>] = [:]
+  private var loadGeneration: Int = 0
   private var observers: [NSObjectProtocol] = []
   private var membersTask: Task<Void, Never>?
-  private var initialLoadCount = 5
-  private let maxRetainedPages = 12
+
+  private let initialStreamLimit = 3
+  private let streamPageStep = 3
+  private let maxRetainedPages = 8
+  private let maxConcurrentLoads = 2
 
   var isViewingOtherMember: Bool { ownerUserId != accountUserId }
   var isAnchoredAtToday: Bool { anchorDate == localToday }
+  var hasMoreDates: Bool { streamDates.count < allCandidateDates.count }
+  var hasUnsettledStreamDates: Bool {
+    streamDates.contains { !openDates.contains($0) && !failedDates.contains($0) }
+  }
 
   init(
     workspaceId: String,
@@ -145,20 +179,28 @@ final class TodayStore {
     self.service = service
     self.storeGeneration = LocalStore.shared.generation
     self.isPlaintext = service.workspaceMode(workspaceId) == .plaintext
+    self.streamLimit = initialStreamLimit
+    self.sessionSnapshot = TodaySessionSnapshot(source: source)
     installObservers()
   }
 
   isolated deinit {
     membersTask?.cancel()
+    for task in inFlightLoads.values { task.cancel() }
     observers.forEach(NotificationCenter.default.removeObserver)
+  }
+
+  func row(date: String, nodeId: String) -> TodayNodeRow? {
+    rowsByDate[date]?[nodeId]
   }
 
   func start() {
     isPlaintext = service.workspaceMode(workspaceId) == .plaintext
     guard isPlaintext else {
-      onChange?()
+      onChange?(.structure)
       return
     }
+    failedDates.removeAll()
     loadMembers()
     rebuildStreamDates()
     Task { @MainActor [weak self] in
@@ -167,14 +209,18 @@ final class TodayStore {
   }
 
   func dispose() {
+    loadGeneration += 1
     membersTask?.cancel()
+    for task in inFlightLoads.values { task.cancel() }
+    inFlightLoads.removeAll()
+    pendingLoadDates.removeAll()
     for date in openDates {
       service.closePage(workspaceId, ownerUserId, date)
     }
     linkedDates.removeAll()
     movingDates.removeAll()
     openDates.removeAll()
-    loadingDates.removeAll()
+    failedDates.removeAll()
   }
 
   func pinDate(_ date: String, pinned: Bool) {
@@ -184,20 +230,26 @@ final class TodayStore {
 
   func switchOwner(to nextOwnerUserId: String) {
     guard nextOwnerUserId != ownerUserId else { return }
+    loadGeneration += 1
+    for task in inFlightLoads.values { task.cancel() }
+    inFlightLoads.removeAll()
+    pendingLoadDates.removeAll()
     for date in openDates {
       service.closePage(workspaceId, ownerUserId, date)
     }
     linkedDates.removeAll()
     movingDates.removeAll()
     openDates.removeAll()
-    loadingDates.removeAll()
+    failedDates.removeAll()
     pages.removeAll()
+    rowsByDate.removeAll()
     registeredDates.removeAll()
     ownerUserId = nextOwnerUserId
     anchorDate = TodayDateHelper.localToday()
     localToday = anchorDate
+    streamLimit = initialStreamLimit
     rebuildStreamDates()
-    onChange?()
+    onChange?(.structure)
     Task { @MainActor [weak self] in
       await self?.refreshDatesAndOpenInitial()
     }
@@ -206,11 +258,19 @@ final class TodayStore {
   func jumpToDate(_ date: String) {
     guard AppLink.validTodayDate(date) != nil else { return }
     anchorDate = date
+    streamLimit = initialStreamLimit
+    failedDates.removeAll()
+    pendingLoadDates.removeAll()
     rebuildStreamDates()
-    onChange?()
-    Task { @MainActor [weak self] in
-      await self?.ensureLoaded(dates: Array(self?.streamDates.prefix(3) ?? []))
+    let activeSet = Set(streamDates)
+    for open in openDates where !activeSet.contains(open) && !pinnedDates.contains(open) && !linkedDates.contains(open) && !movingDates.contains(open) {
+      service.closePage(workspaceId, ownerUserId, open)
+      openDates.remove(open)
+      pages.removeValue(forKey: open)
+      rowsByDate.removeValue(forKey: open)
     }
+    onChange?(.structure)
+    enqueueLoads(Array(streamDates.prefix(initialStreamLimit)), prioritize: true)
   }
 
   func backToToday() {
@@ -250,34 +310,68 @@ final class TodayStore {
   }
 
   func ensureDateLoaded(_ date: String) {
-    guard isPlaintext, !openDates.contains(date), !loadingDates.contains(date) else { return }
-    Task { @MainActor [weak self] in
-      await self?.ensureLoaded(dates: [date])
-    }
+    guard isPlaintext, !openDates.contains(date) else { return }
+    failedDates.remove(date)
+    enqueueLoads([date], prioritize: true)
   }
 
-  /// Lazily loads nearby dates around the visible date and releases distant dates (never releasing pinned dates).
+  /// Lazily extends the paginated stream, loads nearby dates with bounded concurrency,
+  /// and releases distant runtime docs (never releasing pinned/linked/moving dates).
   func updateVisibleWindow(visibleDates: Set<String>) {
     guard isPlaintext, !visibleDates.isEmpty else { return }
     let indices = visibleDates.compactMap { streamDates.firstIndex(of: $0) }
     guard let minIdx = indices.min(), let maxIdx = indices.max() else { return }
-    let loadStart = max(0, minIdx - 1)
-    let loadEnd = min(streamDates.count - 1, maxIdx + 3)
-    if loadStart <= loadEnd {
-      let toLoad = (loadStart...loadEnd).map { streamDates[$0] }.filter { !openDates.contains($0) && !loadingDates.contains($0) }
-      if !toLoad.isEmpty {
-        Task { @MainActor [weak self] in
-          await self?.ensureLoaded(dates: toLoad)
-        }
+
+    // Only extend the stream once currently materialized dates have settled, preventing empty-header collapse
+    // from pulling dozens of days onto screen during initial load.
+    if hasMoreDates, !hasUnsettledStreamDates, maxIdx >= max(0, streamDates.count - 2) {
+      let previousCount = streamDates.count
+      streamLimit = min(allCandidateDates.count, streamLimit + streamPageStep)
+      rebuildStreamDates()
+      if streamDates.count > previousCount {
+        let newlyRevealed = Array(streamDates[previousCount..<streamDates.count])
+        onChange?(.structure)
+        enqueueLoads(newlyRevealed)
       }
     }
+
+    let loadStart = max(0, minIdx - 1)
+    let loadEnd = min(streamDates.count - 1, maxIdx + 1)
+    if loadStart <= loadEnd {
+      let toLoad = (loadStart...loadEnd).map { streamDates[$0] }.filter {
+        !openDates.contains($0) && !failedDates.contains($0)
+      }
+      if !toLoad.isEmpty {
+        enqueueLoads(toLoad)
+      }
+    }
+
+    let keepStart = max(0, minIdx - 2)
+    let keepEnd = min(streamDates.count - 1, maxIdx + 2)
+    let keepSet = Set((keepStart...keepEnd).map { streamDates[$0] })
+
     if openDates.count > maxRetainedPages {
-      let keepStart = max(0, minIdx - 4)
-      let keepEnd = min(streamDates.count - 1, maxIdx + 6)
-      let keepSet = Set((keepStart...keepEnd).map { streamDates[$0] })
+      pendingLoadDates.removeAll { !keepSet.contains($0) && $0 != anchorDate && !pinnedDates.contains($0) }
       for date in openDates where date != anchorDate && !keepSet.contains(date) && !pinnedDates.contains(date) && !linkedDates.contains(date) && !movingDates.contains(date) {
         service.closePage(workspaceId, ownerUserId, date)
         openDates.remove(date)
+      }
+    }
+
+    if pages.count > maxRetainedPages {
+      var evictedBelowViewport = false
+      for date in Array(pages.keys) where date != anchorDate && !openDates.contains(date) && !keepSet.contains(date) && !pinnedDates.contains(date) && !linkedDates.contains(date) && !movingDates.contains(date) {
+        let index = streamDates.firstIndex(of: date)
+        if index == nil || index! > keepEnd {
+          pages.removeValue(forKey: date)
+          rowsByDate.removeValue(forKey: date)
+          evictedBelowViewport = true
+        }
+      }
+      if evictedBelowViewport {
+        streamLimit = max(initialStreamLimit, keepEnd + 1)
+        rebuildStreamDates()
+        onChange?(.structure)
       }
     }
   }
@@ -289,7 +383,7 @@ final class TodayStore {
   private func commandOutcome(date: String, command: RuntimeContract.TodayCommand, notifyFocus: Bool = true) async -> (changed: Bool, page: TodayPageModel, otherPage: TodayPageModel?)? {
     guard isPlaintext else { return nil }
     if !openDates.contains(date) {
-      await ensureLoaded(dates: [date])
+      await ensureLoadedNow(dates: [date])
     }
     let owner = ownerUserId
     do {
@@ -330,7 +424,7 @@ final class TodayStore {
     guard !roots.isEmpty else { return nil }
     movingDates = [date, targetDate]
     defer { if owner == ownerUserId { movingDates.removeAll() } }
-    await ensureLoaded(dates: [targetDate])
+    await ensureLoadedNow(dates: [targetDate])
     guard owner == ownerUserId, openDates.contains(date), openDates.contains(targetDate) else { return nil }
     let outcome = await commandOutcome(date: date, command: .moveAcross(.init(ids: roots, targetDate: targetDate, parentId: parentId, index: index, within: within)), notifyFocus: false)
     return outcome?.otherPage
@@ -339,7 +433,7 @@ final class TodayStore {
   func getSubtree(date: String, rootId: String) async -> TodaySubtreeModel? {
     guard isPlaintext else { return nil }
     if !openDates.contains(date) {
-      await ensureLoaded(dates: [date])
+      await ensureLoadedNow(dates: [date])
     }
     return try? await service.getSubtree(workspaceId, ownerUserId, date, rootId)
   }
@@ -347,65 +441,163 @@ final class TodayStore {
   func extract(date: String, ids: [String], includeAncestors: Bool = false) async -> TodayExtractOutput? {
     guard isPlaintext else { return nil }
     if !openDates.contains(date) {
-      await ensureLoaded(dates: [date])
+      await ensureLoadedNow(dates: [date])
     }
     return try? await service.extract(workspaceId, ownerUserId, date, ids, includeAncestors)
   }
 
   private func refreshDatesAndOpenInitial() async {
     let targetOwner = ownerUserId
+    let generation = loadGeneration
     let localDates = await service.listLocalDates(accountUserId, workspaceId, targetOwner)
     let remoteDates = (try? await service.listDates(workspaceId, targetOwner)) ?? []
-    guard ownerUserId == targetOwner else { return }
+    guard ownerUserId == targetOwner, loadGeneration == generation else { return }
     registeredDates = Set(localDates).union(remoteDates)
     rebuildStreamDates()
-    onChange?()
-    await ensureLoaded(dates: Array(streamDates.prefix(initialLoadCount)))
+    onChange?(.structure)
+    enqueueLoads(Array(streamDates.prefix(initialStreamLimit)), prioritize: true)
   }
 
-  private func ensureLoaded(dates: [String]) async {
-    let targetOwner = ownerUserId
+  private func enqueueLoads(_ dates: [String], prioritize: Bool = false) {
+    guard isPlaintext else { return }
+    var additions: [String] = []
     for date in dates {
-      guard ownerUserId == targetOwner else { return }
-      guard !openDates.contains(date), !loadingDates.contains(date) else { continue }
-      loadingDates.insert(date)
-      let cached = await service.readLocalSnapshot(accountUserId, workspaceId, targetOwner, date)
+      guard !openDates.contains(date), inFlightLoads[date] == nil else { continue }
+      if let existingIdx = pendingLoadDates.firstIndex(of: date) {
+        if prioritize {
+          pendingLoadDates.remove(at: existingIdx)
+          additions.append(date)
+        }
+        continue
+      }
+      if !additions.contains(date) {
+        additions.append(date)
+      }
+    }
+    if prioritize {
+      pendingLoadDates.insert(contentsOf: additions, at: 0)
+    } else {
+      pendingLoadDates.append(contentsOf: additions)
+    }
+    drainLoadQueue()
+  }
+
+  private func drainLoadQueue() {
+    guard isPlaintext else { return }
+    while inFlightLoads.count < maxConcurrentLoads, !pendingLoadDates.isEmpty {
+      let date = pendingLoadDates.removeFirst()
+      guard !openDates.contains(date), inFlightLoads[date] == nil else { continue }
+      startLoadTask(for: date)
+    }
+  }
+
+  @discardableResult
+  private func startLoadTask(for date: String) -> Task<Void, Never> {
+    if let existing = inFlightLoads[date] {
+      return existing
+    }
+    let targetOwner = ownerUserId
+    let generation = loadGeneration
+    let task = Task { @MainActor [weak self] in
+      guard let self else { return }
+      let cached = await self.service.readLocalSnapshot(self.accountUserId, self.workspaceId, targetOwner, date)
+      guard !Task.isCancelled, self.ownerUserId == targetOwner, self.loadGeneration == generation else {
+        if self.loadGeneration == generation {
+          self.inFlightLoads.removeValue(forKey: date)
+          self.drainLoadQueue()
+        }
+        return
+      }
       do {
-        let model = try await service.openPage(workspaceId, targetOwner, date, cached)
-        loadingDates.remove(date)
-        guard ownerUserId == targetOwner else {
-          service.closePage(workspaceId, targetOwner, date)
+        let model = try await self.service.openPage(self.workspaceId, targetOwner, date, cached)
+        if self.loadGeneration == generation {
+          self.inFlightLoads.removeValue(forKey: date)
+        }
+        guard !Task.isCancelled, self.ownerUserId == targetOwner, self.loadGeneration == generation else {
+          self.service.closePage(self.workspaceId, targetOwner, date)
           return
         }
-        openDates.insert(date)
-        applyPageUpdate(model, notifyFocus: false)
+        self.failedDates.remove(date)
+        self.openDates.insert(date)
+        self.applyPageUpdate(model, notifyFocus: false)
       } catch {
-        loadingDates.remove(date)
+        if self.loadGeneration == generation {
+          self.inFlightLoads.removeValue(forKey: date)
+          self.failedDates.insert(date)
+        }
       }
+      if self.loadGeneration == generation {
+        self.drainLoadQueue()
+      }
+    }
+    inFlightLoads[date] = task
+    return task
+  }
+
+  private func ensureLoadedNow(dates: [String]) async {
+    let targetOwner = ownerUserId
+    let generation = loadGeneration
+    for date in dates {
+      guard ownerUserId == targetOwner, loadGeneration == generation else { return }
+      if openDates.contains(date) { continue }
+      failedDates.remove(date)
+      pendingLoadDates.removeAll { $0 == date }
+      let task = startLoadTask(for: date)
+      await task.value
     }
   }
 
   private func applyPageUpdate(_ page: TodayPageModel, notifyFocus: Bool) {
     guard page.workspaceId == workspaceId, page.userId == ownerUserId else { return }
-    let previousEmpty = pages[page.date]?.isEmpty
-    pages[page.date] = page
-    if !page.isEmpty {
-      registeredDates.insert(page.date)
-    }
     if let snapshot = page.snapshotBase64, !snapshot.isEmpty {
       service.writeLocalSnapshot(snapshot, accountUserId, workspaceId, ownerUserId, page.date, storeGeneration)
     }
-    if previousEmpty != page.isEmpty {
-      rebuildStreamDates()
+
+    // Never retain multi-MB snapshotBase64 strings in Swift memory after scheduling SQLite persistence.
+    var stored = page
+    stored.snapshotBase64 = nil
+    stored.focusIntent = nil
+
+    let previous = pages[page.date]
+    let contentChanged = previous == nil
+      || previous?.visible != stored.visible
+      || previous?.isEmpty != stored.isEmpty
+      || previous?.canUndo != stored.canUndo
+      || previous?.canRedo != stored.canRedo
+      || previous?.syncState != stored.syncState
+
+    pages[page.date] = stored
+    if previous == nil || previous?.visible != stored.visible {
+      var index: [String: TodayNodeRow] = [:]
+      index.reserveCapacity(stored.visible.count)
+      for row in stored.visible {
+        index[row.id] = row
+      }
+      rowsByDate[page.date] = index
     }
-    onChange?()
+
+    var structureChanged = false
+    if !stored.isEmpty, registeredDates.insert(page.date).inserted {
+      structureChanged = true
+    }
+    if previous?.isEmpty != stored.isEmpty || previous?.syncState != stored.syncState {
+      let oldStream = streamDates
+      rebuildStreamDates()
+      if oldStream != streamDates {
+        structureChanged = true
+      }
+    }
+
+    if contentChanged || structureChanged {
+      onChange?(Change(changedDates: [page.date], structureChanged: structureChanged))
+    }
     if notifyFocus, let intent = page.focusIntent {
       onFocusIntent?(page.date, intent)
     }
   }
 
-  /// Builds the vertical date stream: anchorDate on top, followed by earlier non-empty registered dates.
-  /// Future dates never enter the automatic stream unless explicitly jumped to as anchorDate.
+  /// Builds the vertical date stream: anchorDate on top, followed by earlier non-empty registered dates
+  /// paginated up to `streamLimit` so initial open never floods the collection view with empty headers.
   private func rebuildStreamDates() {
     var result: [String] = [anchorDate]
     let candidates = registeredDates
@@ -418,7 +610,8 @@ final class TodayStore {
       }
       result.append(date)
     }
-    streamDates = result
+    allCandidateDates = result
+    streamDates = Array(result.prefix(max(initialStreamLimit, streamLimit)))
   }
 
   private func loadMembers() {
@@ -428,8 +621,10 @@ final class TodayStore {
       guard let self else { return }
       await WorkspaceMembers.load(userId: self.accountUserId, workspaceId: self.workspaceId) { [weak self] loaded in
         guard let self else { return }
-        self.members = loaded
-        self.onChange?()
+        if self.members != loaded {
+          self.members = loaded
+          self.onChange?(Change(structureChanged: true, sessionsChanged: true))
+        }
       }
     }
   }
@@ -445,9 +640,15 @@ final class TodayStore {
       guard let payload = note.object as? RuntimeContract.TodayDatesChangedEvent else { return }
       MainActor.assumeIsolated {
         guard let self, payload.workspaceId == self.workspaceId, payload.userId == self.ownerUserId else { return }
+        let before = self.registeredDates
         self.registeredDates.formUnion(payload.dates)
+        guard self.registeredDates != before else { return }
+        self.failedDates.removeAll()
+        let oldStream = self.streamDates
         self.rebuildStreamDates()
-        self.onChange?()
+        if oldStream != self.streamDates {
+          self.onChange?(.structure)
+        }
       }
     })
     observers.append(NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
@@ -460,7 +661,7 @@ final class TodayStore {
         if wasAtToday {
           self.anchorDate = nextToday
           self.rebuildStreamDates()
-          self.onChange?()
+          self.onChange?(.structure)
           self.onDayRollover?(nextToday)
           self.ensureDateLoaded(nextToday)
         }
@@ -472,12 +673,18 @@ final class TodayStore {
         guard let self, observedWorkspaceId == self.workspaceId else { return }
         self.isPlaintext = false
         self.dispose()
-        self.onChange?()
+        self.onChange?(.structure)
       }
     })
     for name in source.changes {
       observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-        MainActor.assumeIsolated { self?.onChange?() }
+        MainActor.assumeIsolated {
+          guard let self else { return }
+          self.sessionSnapshot = TodaySessionSnapshot(source: self.source)
+          self.sessionSnapshotVersion += 1
+          self.failedDates.removeAll()
+          self.onChange?(.sessions)
+        }
       })
     }
   }

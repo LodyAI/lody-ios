@@ -2,6 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { Flock } from '@loro-dev/flock-wasm/base64';
+import { LoroDoc } from 'loro-crdt';
+import { encodeFrame } from '../../../../packages/cloud-runtime/src/frames.ts';
+import {
+  configureTodayTextStyles,
+  openTodayOutline,
+} from '../../../../packages/cloud-runtime/src/protocol/lody-shared/today-outline.ts';
 import {
   buildTodayLink,
   getLoroTodayStreamId,
@@ -338,6 +344,137 @@ test('Today cross-day move keeps subtree data and joins history until another ed
         .openPage({ ...scope, date: target })
         .visible.some((row) => row.text === 'Parent'),
     );
+  } finally {
+    manager.closeAll();
+  }
+});
+
+test('Today bootstrap coalesces hundreds of update frames into one snapshot emit and bounds concurrency', async () => {
+  const sourceDoc = new LoroDoc();
+  configureTodayTextStyles(sourceDoc);
+  const outline = openTodayOutline(sourceDoc);
+  const frameChunks = [];
+  let lastVersion = sourceDoc.version();
+  for (let i = 0; i < 120; i += 1) {
+    outline.insertFirst(`Line ${i}`);
+    const delta = sourceDoc.export({ mode: 'update', from: lastVersion });
+    lastVersion = sourceDoc.version();
+    frameChunks.push(encodeFrame(delta));
+  }
+  outline.dispose();
+  sourceDoc.free();
+
+  const totalLen = frameChunks.reduce((sum, buf) => sum + buf.length, 0);
+  const combinedUpdates = new Uint8Array(totalLen);
+  let cursor = 0;
+  for (const chunk of frameChunks) {
+    combinedUpdates.set(chunk, cursor);
+    cursor += chunk.length;
+  }
+
+  let activeBootstraps = 0;
+  let maxConcurrentBootstraps = 0;
+  const pageUpdates = [];
+  const manager = createTodayManager({
+    getWorkspace: () => 'ws-1',
+    getMetaReplica: () => undefined,
+    isMetaHealthy: () => false,
+    getGrant: async () => ({
+      token: 'tok',
+      gatewayBaseUrl: 'https://streams.lody.test',
+      expiresIn: 300,
+    }),
+    resolveSessionTitle: () => undefined,
+    discardMetaReplica: () => {},
+    observeMeta: () => () => {},
+    emitPageUpdated: (payload) => pageUpdates.push(payload),
+    emitDatesChanged: () => {},
+    createClient: (streamId) => ({
+      async bootstrap({ signal }) {
+        activeBootstraps += 1;
+        maxConcurrentBootstraps = Math.max(
+          maxConcurrentBootstraps,
+          activeBootstraps,
+        );
+        await new Promise((r) => setTimeout(r, 15));
+        activeBootstraps -= 1;
+        if (signal?.aborted) throw new Error('cancelled');
+        if (streamId.endsWith(':2026-11-29')) {
+          return {
+            ok: true,
+            result: {
+              snapshotOffset: '-1',
+              snapshot: null,
+              updates: [{ body: combinedUpdates }],
+              nextOffset: '120',
+              cursor: 'c-120',
+              upToDate: true,
+            },
+          };
+        }
+        return { ok: false, result: { code: 'not_found' } };
+      },
+      async readOnce({ signal }) {
+        await new Promise((_, reject) => {
+          signal?.addEventListener(
+            'abort',
+            () => reject(new Error('cancelled')),
+            {
+              once: true,
+            },
+          );
+        });
+      },
+      async create() {
+        return { ok: true, result: {} };
+      },
+      async append() {
+        return { ok: true, result: {} };
+      },
+    }),
+  });
+
+  try {
+    const dates = [
+      '2026-11-29',
+      '2026-11-28',
+      '2026-11-27',
+      '2026-11-26',
+      '2026-11-25',
+    ];
+    for (const date of dates) {
+      manager.openPage({ workspaceId: 'ws-1', userId: 'u-1', date });
+    }
+    const deadline = Date.now() + 2000;
+    while (
+      Date.now() < deadline &&
+      !pageUpdates.some(
+        (p) => p.date === '2026-11-29' && p.syncState === 'live',
+      )
+    ) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const heavyDayUpdates = pageUpdates.filter((p) => p.date === '2026-11-29');
+    assert.equal(heavyDayUpdates.length, 1);
+    assert.equal(heavyDayUpdates[0].visible.length, 120);
+    assert.equal(heavyDayUpdates[0].syncState, 'live');
+    assert.ok(heavyDayUpdates[0].snapshotBase64);
+    assert.ok(
+      maxConcurrentBootstraps <= 2,
+      `expected <= 2 concurrent bootstraps, got ${maxConcurrentBootstraps}`,
+    );
+
+    const beforeEditEmits = pageUpdates.length;
+    const edited = await manager.runCommand({
+      workspaceId: 'ws-1',
+      userId: 'u-1',
+      date: '2026-11-29',
+      command: { type: 'insertFirst', text: 'Local edit' },
+    });
+    assert.equal(edited.changed, true);
+    assert.equal(edited.page.visible.length, 121);
+    assert.ok(edited.page.snapshotBase64);
+    assert.equal(pageUpdates.length, beforeEditEmits);
   } finally {
     manager.closeAll();
   }

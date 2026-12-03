@@ -92,45 +92,59 @@ enum TodayRowRenderer {
   static let mentionUTF16: unichar = 0xFFFC
   static let wordJoiner = "\u{2060}"
 
+  private static let attachmentImageCache: NSCache<NSString, UIImage> = {
+    let cache = NSCache<NSString, UIImage>()
+    cache.countLimit = 128
+    return cache
+  }()
+
   static func render(
     for row: TodayNodeRow,
     source: SessionSource,
+    sessionSnapshot: TodaySessionSnapshot? = nil,
     memberName: (String) -> String?,
     maxCapsuleWidth: CGFloat,
     font: UIFont = .dynamic(of: 16),
     selectedMentionOffset: Int? = nil,
-    traits: UITraitCollection = .current
+    traits: UITraitCollection = .current,
+    includeImages: Bool = true
   ) -> TodayRenderedText {
     render(
       text: row.text,
       mentions: row.mentions,
       isDone: row.todo == .done,
       source: source,
+      sessionSnapshot: sessionSnapshot,
       memberName: memberName,
       maxCapsuleWidth: maxCapsuleWidth,
       font: font,
       selectedMentionOffset: selectedMentionOffset,
-      traits: traits
+      traits: traits,
+      includeImages: includeImages
     )
   }
 
   static func attributedText(
     for row: TodayNodeRow,
     source: SessionSource,
+    sessionSnapshot: TodaySessionSnapshot? = nil,
     memberName: (String) -> String?,
     maxCapsuleWidth: CGFloat,
     font: UIFont = .dynamic(of: 16),
     selectedMentionOffset: Int? = nil,
-    traits: UITraitCollection = .current
+    traits: UITraitCollection = .current,
+    includeImages: Bool = true
   ) -> NSAttributedString {
     render(
       for: row,
       source: source,
+      sessionSnapshot: sessionSnapshot,
       memberName: memberName,
       maxCapsuleWidth: maxCapsuleWidth,
       font: font,
       selectedMentionOffset: selectedMentionOffset,
-      traits: traits
+      traits: traits,
+      includeImages: includeImages
     ).attributed
   }
 
@@ -139,11 +153,13 @@ enum TodayRowRenderer {
     mentions: [TodayMentionRef],
     isDone: Bool,
     source: SessionSource,
+    sessionSnapshot: TodaySessionSnapshot? = nil,
     memberName: (String) -> String?,
     maxCapsuleWidth _: CGFloat,
     font: UIFont = .dynamic(of: 16),
     selectedMentionOffset: Int? = nil,
-    traits: UITraitCollection = .current
+    traits: UITraitCollection = .current,
+    includeImages: Bool = true
   ) -> TodayRenderedText {
     let result = NSMutableAttributedString()
     var spans: [TodayMentionSpan] = []
@@ -163,7 +179,16 @@ enum TodayRowRenderer {
       baseAttrs[.strikethroughColor] = TodayPalette.tertiaryLabel
     }
 
+    if mentions.isEmpty, !text.contains(mentionScalar) {
+      if !text.isEmpty {
+        result.append(NSAttributedString(string: text, attributes: baseAttrs))
+      }
+      return TodayRenderedText(attributed: result, spans: [])
+    }
+
     let mentionsByOffset = Dictionary(mentions.map { ($0.start, $0) }, uniquingKeysWith: { first, _ in first })
+    var lazySnapshot = sessionSnapshot
+    let now = StatusViewActions.now
     let nsText = text as NSString
     let length = nsText.length
     var runStart = 0
@@ -191,15 +216,20 @@ enum TodayRowRenderer {
         let mention = mentionsByOffset[index]
         let selected = selectedMentionOffset == index
         let displayStart = result.length
+        if mention?.kind == "session", lazySnapshot == nil {
+          lazySnapshot = TodaySessionSnapshot(source: source)
+        }
         let token = buildFlowingMention(
           mention: mention,
           modelOffset: index,
-          source: source,
+          sessionSnapshot: lazySnapshot,
+          now: now,
           memberName: memberName,
           font: font,
           paragraph: paragraph,
           selected: selected,
-          traits: traits
+          traits: traits,
+          includeImages: includeImages
         )
         result.append(token)
         let displayRange = NSRange(location: displayStart, length: token.length)
@@ -220,23 +250,38 @@ enum TodayRowRenderer {
   private static func buildFlowingMention(
     mention: TodayMentionRef?,
     modelOffset: Int,
-    source: SessionSource,
+    sessionSnapshot: TodaySessionSnapshot?,
+    now: Double,
     memberName: (String) -> String?,
     font: UIFont,
     paragraph: NSParagraphStyle,
     selected: Bool,
-    traits: UITraitCollection
+    traits: UITraitCollection,
+    includeImages: Bool
   ) -> NSAttributedString {
     let kind = mention?.kind ?? ""
     if kind == "session", let id = mention?.id {
-      let resolved = TodaySessionStatusResolver.resolve(sessionId: id, source: source)
+      let resolved: TodayResolvedSession
+      if let sessionSnapshot {
+        resolved = sessionSnapshot.resolve(sessionId: id, now: now)
+      } else {
+        resolved = TodayResolvedSession(
+          id: id,
+          title: String(localized: "today.mention.sessionMissing", bundle: .lody),
+          status: .missing,
+          isAccessible: false,
+          isUnread: false,
+          statusRow: nil
+        )
+      }
       return buildSessionFlowingToken(
         resolved: resolved,
         modelOffset: modelOffset,
         font: font,
         paragraph: paragraph,
         selected: selected,
-        traits: traits
+        traits: traits,
+        includeImages: includeImages
       )
     }
     if kind == "member", let id = mention?.id {
@@ -248,7 +293,8 @@ enum TodayRowRenderer {
         font: font,
         paragraph: paragraph,
         selected: selected,
-        traits: traits
+        traits: traits,
+        includeImages: includeImages
       )
     }
     let placeholder = String(localized: "today.mention.unsupported", bundle: .lody)
@@ -275,7 +321,8 @@ enum TodayRowRenderer {
     font: UIFont,
     paragraph: NSParagraphStyle,
     selected: Bool,
-    traits: UITraitCollection
+    traits: UITraitCollection,
+    includeImages: Bool
   ) -> NSAttributedString {
     let titleColor: UIColor
     let fillColor: UIColor
@@ -310,7 +357,12 @@ enum TodayRowRenderer {
       sharedAttrs[.todayMentionStrokeColor] = strokeColor
     }
 
-    let prefixAttachment = renderSessionPrefixAttachment(resolved: resolved, font: font, traits: traits)
+    let prefixAttachment = renderSessionPrefixAttachment(
+      resolved: resolved,
+      font: font,
+      traits: traits,
+      includeImage: includeImages
+    )
     let out = NSMutableAttributedString(attachment: prefixAttachment)
     out.addAttributes(sharedAttrs, range: NSRange(location: 0, length: out.length))
 
@@ -334,7 +386,8 @@ enum TodayRowRenderer {
     font: UIFont,
     paragraph: NSParagraphStyle,
     selected: Bool,
-    traits: UITraitCollection
+    traits: UITraitCollection,
+    includeImages: Bool
   ) -> NSAttributedString {
     let fillColor: UIColor = selected ? TodayPalette.mentionSelectedFill : TodayPalette.mentionFill
     var sharedAttrs: [NSAttributedString.Key: Any] = [
@@ -349,18 +402,36 @@ enum TodayRowRenderer {
     if selected {
       sharedAttrs[.todayMentionStrokeColor] = TodayPalette.mentionSelectedStroke
     }
-    let avatarAttachment = renderMemberAvatarAttachment(name: name, font: font, traits: traits)
+    let avatarAttachment = renderMemberAvatarAttachment(
+      name: name,
+      font: font,
+      traits: traits,
+      includeImage: includeImages
+    )
     let out = NSMutableAttributedString(attachment: avatarAttachment)
     out.addAttributes(sharedAttrs, range: NSRange(location: 0, length: out.length))
     out.append(NSAttributedString(string: wordJoiner + "@\(name)", attributes: sharedAttrs))
     return out
   }
 
+  private static func statusCacheKey(_ status: TodaySessionStatusKind) -> String {
+    switch status {
+    case .waiting: return "waiting"
+    case .running: return "running"
+    case .later(let countdown): return "later:\(countdown)"
+    case .settledOrArchived: return "settled"
+    case .unread: return "unread"
+    case .idle: return "idle"
+    case .missing: return "missing"
+    }
+  }
+
   /// Compact inline status icon (+ optional Later countdown) precisely baseline-aligned to `font.capHeight`.
   private static func renderSessionPrefixAttachment(
     resolved: TodayResolvedSession,
     font: UIFont,
-    traits: UITraitCollection
+    traits: UITraitCollection,
+    includeImage: Bool
   ) -> NSTextAttachment {
     let iconSize = max(12, min(18, round(font.capHeight * 1.05)))
     let countdownFont = UIFont.monospacedDigitSystemFont(ofSize: max(11, round(font.pointSize * 0.78)), weight: .medium)
@@ -381,25 +452,34 @@ enum TodayRowRenderer {
     let width = ceil(leadingPad + iconSize + countdownGap + countdownSize.width + trailingGap)
     let height = ceil(max(iconSize, countdownSize.height))
 
-    let format = UIGraphicsImageRendererFormat()
-    format.scale = traits.displayScale > 0 ? traits.displayScale : UIScreen.main.scale
-    let image = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { ctx in
-      traits.performAsCurrent {
-        let iconRect = CGRect(x: leadingPad, y: (height - iconSize) * 0.5, width: iconSize, height: iconSize)
-        drawSessionStatusIcon(resolved.status, in: iconRect, cgContext: ctx.cgContext)
-        if let countdownText {
-          let cRect = CGRect(
-            x: leadingPad + iconSize + countdownGap,
-            y: (height - countdownSize.height) * 0.5,
-            width: ceil(countdownSize.width),
-            height: ceil(countdownSize.height)
-          )
-          (countdownText as NSString).draw(in: cRect, withAttributes: [.font: countdownFont, .foregroundColor: TodayPalette.accent])
+    let attachment = NSTextAttachment()
+    if includeImage {
+      let scale = traits.displayScale > 0 ? traits.displayScale : UIScreen.main.scale
+      let cacheKey = "s:\(statusCacheKey(resolved.status)):\(Int(width))x\(Int(height)):\(Int(round(font.pointSize * 10))):\(Int(scale)):\(traits.userInterfaceStyle.rawValue)" as NSString
+      if let cached = attachmentImageCache.object(forKey: cacheKey) {
+        attachment.image = cached
+      } else {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        let image = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { ctx in
+          traits.performAsCurrent {
+            let iconRect = CGRect(x: leadingPad, y: (height - iconSize) * 0.5, width: iconSize, height: iconSize)
+            drawSessionStatusIcon(resolved.status, in: iconRect, cgContext: ctx.cgContext)
+            if let countdownText {
+              let cRect = CGRect(
+                x: leadingPad + iconSize + countdownGap,
+                y: (height - countdownSize.height) * 0.5,
+                width: ceil(countdownSize.width),
+                height: ceil(countdownSize.height)
+              )
+              (countdownText as NSString).draw(in: cRect, withAttributes: [.font: countdownFont, .foregroundColor: TodayPalette.accent])
+            }
+          }
         }
+        attachmentImageCache.setObject(image, forKey: cacheKey)
+        attachment.image = image
       }
     }
-    let attachment = NSTextAttachment()
-    attachment.image = image
     // Center the prefix optically on the font's capHeight for crisp alignment with adjacent letters and row bullet.
     let yOffset = (font.capHeight - height) * 0.5
     attachment.bounds = CGRect(x: 0, y: yOffset, width: width, height: height)
@@ -409,30 +489,40 @@ enum TodayRowRenderer {
   private static func renderMemberAvatarAttachment(
     name: String,
     font: UIFont,
-    traits: UITraitCollection
+    traits: UITraitCollection,
+    includeImage: Bool
   ) -> NSTextAttachment {
     let avatarSize = max(14, min(20, round(font.capHeight * 1.15)))
     let trailingGap: CGFloat = 4
     let width = ceil(avatarSize + trailingGap)
     let height = avatarSize
-    let format = UIGraphicsImageRendererFormat()
-    format.scale = traits.displayScale > 0 ? traits.displayScale : UIScreen.main.scale
-    let image = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { _ in
-      traits.performAsCurrent {
-        let avatarRect = CGRect(x: 0, y: 0, width: avatarSize, height: avatarSize)
-        TodayPalette.memberAvatarFill.setFill()
-        UIBezierPath(ovalIn: avatarRect).fill()
-        let initial = String(name.trimmingCharacters(in: .whitespaces).prefix(1)).uppercased()
-        let initFont = UIFont.systemFont(ofSize: max(9, round(avatarSize * 0.62)), weight: .bold)
-        let initSize = (initial as NSString).size(withAttributes: [.font: initFont])
-        (initial as NSString).draw(
-          at: CGPoint(x: avatarRect.midX - initSize.width * 0.5, y: avatarRect.midY - initSize.height * 0.5),
-          withAttributes: [.font: initFont, .foregroundColor: TodayPalette.accent]
-        )
+    let attachment = NSTextAttachment()
+    if includeImage {
+      let initial = String(name.trimmingCharacters(in: .whitespaces).prefix(1)).uppercased()
+      let scale = traits.displayScale > 0 ? traits.displayScale : UIScreen.main.scale
+      let cacheKey = "m:\(initial):\(Int(avatarSize)):\(Int(scale)):\(traits.userInterfaceStyle.rawValue)" as NSString
+      if let cached = attachmentImageCache.object(forKey: cacheKey) {
+        attachment.image = cached
+      } else {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        let image = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { _ in
+          traits.performAsCurrent {
+            let avatarRect = CGRect(x: 0, y: 0, width: avatarSize, height: avatarSize)
+            TodayPalette.memberAvatarFill.setFill()
+            UIBezierPath(ovalIn: avatarRect).fill()
+            let initFont = UIFont.systemFont(ofSize: max(9, round(avatarSize * 0.62)), weight: .bold)
+            let initSize = (initial as NSString).size(withAttributes: [.font: initFont])
+            (initial as NSString).draw(
+              at: CGPoint(x: avatarRect.midX - initSize.width * 0.5, y: avatarRect.midY - initSize.height * 0.5),
+              withAttributes: [.font: initFont, .foregroundColor: TodayPalette.accent]
+            )
+          }
+        }
+        attachmentImageCache.setObject(image, forKey: cacheKey)
+        attachment.image = image
       }
     }
-    let attachment = NSTextAttachment()
-    attachment.image = image
     attachment.bounds = CGRect(x: 0, y: (font.capHeight - height) * 0.5, width: width, height: height)
     return attachment
   }

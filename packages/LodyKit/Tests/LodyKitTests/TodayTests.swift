@@ -495,4 +495,173 @@ final class TodayTests: XCTestCase {
     assertRGBA(TodayPalette.cardFill, traits: light, hex: 0x1C1C1C, alpha: 0.05)
     assertRGBA(TodayPalette.cardFill, traits: dark, hex: 0xFFFFFF, alpha: 0.07)
   }
+
+  func testTodayStorePaginatesInitialStreamCapsConcurrencyStripsSnapshotAndEvicts() async throws {
+    let allDates = (1...15).reversed().map { String(format: "2026-11-%02d", $0) }
+    var activeOpens = 0
+    var maxConcurrentOpens = 0
+    var openedDates: [String] = []
+    var closedDates: [String] = []
+    var persistedSnapshots: [String] = []
+
+    let service = TodayService(
+      listDates: { _, _ in allDates },
+      openPage: { ws, user, date, _ in
+        activeOpens += 1
+        maxConcurrentOpens = max(maxConcurrentOpens, activeOpens)
+        openedDates.append(date)
+        try? await Task.sleep(for: .milliseconds(15))
+        activeOpens -= 1
+        return TodayPageModel(
+          workspaceId: ws,
+          userId: user,
+          date: date,
+          visible: [
+            TodayNodeRow(
+              id: "row-\(date)",
+              parentId: nil,
+              depth: 0,
+              text: "Notes for \(date)",
+              mentions: [],
+              collapsed: false,
+              hasChildren: false,
+              descendantCount: 0,
+              todo: nil
+            ),
+          ],
+          isEmpty: false,
+          canUndo: false,
+          canRedo: false,
+          syncState: .live,
+          revision: 1,
+          snapshotBase64: "AAAA"
+        )
+      },
+      closePage: { _, _, date in closedDates.append(date) },
+      closeAll: {},
+      getSubtree: { _, _, _, _ in fatalError("unused") },
+      runCommand: { _, _, _, _ in fatalError("unused") },
+      extract: { _, _, _, _, _ in fatalError("unused") },
+      appendSession: { _, _, _, _, _ in fatalError("unused") },
+      readLocalSnapshot: { _, _, _, _ in nil },
+      writeLocalSnapshot: { base64, _, _, _, date, _ in persistedSnapshots.append("\(date):\(base64)") },
+      listLocalDates: { _, _, _ in [] },
+      workspaceMode: { _ in .plaintext }
+    )
+
+    let state = SessionListState(userId: "u-1", workspaceId: "ws-1")
+    let source = SessionSource(changes: [], read: { state }, write: { _, _, _ in })
+    let store = TodayStore(
+      workspaceId: "ws-1",
+      accountUserId: "u-1",
+      ownerUserId: "u-1",
+      anchorDate: allDates[0],
+      source: source,
+      service: service
+    )
+    defer { store.dispose() }
+
+    store.start()
+    for _ in 0..<40 where store.pages.count < 3 {
+      try await Task.sleep(for: .milliseconds(15))
+    }
+
+    // Initial open paginates to 3 dates instead of dumping all 15 empty headers on screen.
+    XCTAssertEqual(store.streamDates, Array(allDates.prefix(3)))
+    XCTAssertTrue(store.hasMoreDates)
+    XCTAssertEqual(openedDates.count, 3)
+    XCTAssertLessThanOrEqual(maxConcurrentOpens, 2)
+
+    // Snapshot base64 is persisted to LocalStore and immediately stripped from in-memory pages.
+    XCTAssertEqual(persistedSnapshots.count, 3)
+    for date in store.streamDates {
+      XCTAssertNil(store.pages[date]?.snapshotBase64)
+      XCTAssertEqual(store.row(date: date, nodeId: "row-\(date)")?.text, "Notes for \(date)")
+    }
+
+    // Repeated visible-window updates before scrolling further stay bounded and extend lazily by page step.
+    for step in 0..<4 {
+      let tail = store.streamDates.last!
+      store.updateVisibleWindow(visibleDates: [tail])
+      let expectedCount = min(allDates.count, 3 + (step + 1) * 3)
+      for _ in 0..<60 where store.pages.count < expectedCount && closedDates.isEmpty {
+        try await Task.sleep(for: .milliseconds(15))
+      }
+      if step == 0 {
+        XCTAssertEqual(store.streamDates.count, 6)
+      }
+    }
+
+    // Scrolling back near the top after opening > 8 pages closes distant runtime docs and prunes pages below viewport.
+    store.updateVisibleWindow(visibleDates: [allDates[0], allDates[1]])
+    XCTAssertFalse(closedDates.isEmpty)
+    for closed in closedDates {
+      if let idx = allDates.firstIndex(of: closed), idx > 3 {
+        XCTAssertNil(store.pages[closed], "Closed page \(closed) below viewport should be evicted from memory")
+      }
+    }
+  }
+
+  func testTodaySessionSnapshotAvoidsRepeatedSourceReadsAndMatchesMeasuredHeight() {
+    let sessions = (0..<25).map { idx in
+      SessionItem(id: "s-\(idx)", title: "Session title number \(idx) with enough words to wrap", status: "running", archived: false)
+    }
+    let state = SessionListState(
+      userId: "u-1",
+      accountEmail: "u@lody.ai",
+      workspaceId: "ws-1",
+      loading: false,
+      connected: true,
+      catalog: SessionCatalog(sessions: sessions)
+    )
+    var readCount = 0
+    let source = SessionSource(changes: [], read: {
+      readCount += 1
+      return state
+    }, write: { _, _, _ in })
+
+    let snapshot = TodaySessionSnapshot(source: source)
+    XCTAssertEqual(readCount, 1)
+
+    let traits = UITraitCollection(displayScale: 3)
+    for idx in 0..<25 {
+      let row = TodayNodeRow(
+        id: "n-\(idx)",
+        parentId: nil,
+        depth: 0,
+        text: "Review \u{FFFC} before shipping",
+        mentions: [TodayMentionRef(start: 7, kind: "session", id: "s-\(idx)")],
+        collapsed: false,
+        hasChildren: false,
+        descendantCount: 0,
+        todo: nil
+      )
+      let measured = TodayRowCell.measureHeight(
+        row: row,
+        cellWidth: 390,
+        source: source,
+        sessionSnapshot: snapshot,
+        memberName: { _ in nil },
+        traits: traits
+      )
+      let renderedWithImages = TodayRowRenderer.attributedText(
+        for: row,
+        source: source,
+        sessionSnapshot: snapshot,
+        memberName: { _ in nil },
+        maxCapsuleWidth: 338,
+        traits: traits,
+        includeImages: true
+      )
+      let width = TodayRowCell.textWidth(forCellWidth: 390, depth: 0, hasTodo: false)
+      let expected = max(
+        TodayIndentMetrics.singleLineRowHeight,
+        ceil(renderedWithImages.boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).height) + 16
+      )
+      XCTAssertEqual(measured, expected)
+    }
+
+    // Measuring and rendering 25 session-mention rows read `source.state` only once.
+    XCTAssertEqual(readCount, 1)
+  }
 }

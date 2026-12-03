@@ -472,7 +472,9 @@ private final class TodayTextKit2TextView: UITextView {
     renderedText = rendered
     attributedText = rendered.attributed
     setNeedsLayout()
-    mentionBackdrop.update(for: self, spans: renderedText.spans)
+    if bounds.width > 0, (!renderedText.spans.isEmpty || !mentionBackdrop.segments.isEmpty) {
+      mentionBackdrop.update(for: self, spans: renderedText.spans)
+    }
   }
 
   override func layoutSubviews() {
@@ -481,7 +483,9 @@ private final class TodayTextKit2TextView: UITextView {
     if mentionBackdrop.superview === self, subviews.first !== mentionBackdrop {
       sendSubviewToBack(mentionBackdrop)
     }
-    mentionBackdrop.update(for: self, spans: renderedText.spans)
+    if bounds.width > 0, (!renderedText.spans.isEmpty || !mentionBackdrop.segments.isEmpty) {
+      mentionBackdrop.update(for: self, spans: renderedText.spans)
+    }
   }
 
   override func deleteBackward() {

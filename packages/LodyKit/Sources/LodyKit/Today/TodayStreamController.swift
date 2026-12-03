@@ -31,14 +31,25 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
   private var dataSource: UICollectionViewDiffableDataSource<String, Item>!
   private var lockOverlay: UIView?
 
+  private struct HeightCacheEntry {
+    let text: String
+    let mentions: [TodayMentionRef]
+    let depth: Int
+    let hasTodo: Bool
+    let sessionVersion: Int
+    let height: CGFloat
+  }
+
   private var editingTarget: (date: String, nodeId: String)?
   private var pendingMentionRange: NSRange?
   private var selectedDateForBatch: String?
   private var selectedNodeIds: [String] = []
   private var draggingDate: String?
   private var dragHighlight: (date: String, depth: Int?)?
-  private var heightCache: [String: CGFloat] = [:]
+  private var heightCache: [String: HeightCacheEntry] = [:]
   private var lastMeasuredWidth: CGFloat = 0
+  private var isViewVisible = false
+  private var pendingChange = TodayStore.Change()
 
   init(store: TodayStore) {
     self.store = store
@@ -67,7 +78,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
 
     lodyObserveTraitChanges([.userInterfaceStyle, .preferredContentSizeCategory]) { (vc: TodayStreamController, _: UITraitCollection) in
       vc.heightCache.removeAll()
-      vc.applySnapshot(animating: false)
+      vc.applySnapshot(animating: false, changedDates: nil)
     }
     store.start()
   }
@@ -87,7 +98,13 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    isViewVisible = true
     updateNavigationItems()
+    if !pendingChange.isEmpty {
+      let change = pendingChange
+      pendingChange = TodayStore.Change()
+      handleStoreChange(change)
+    }
   }
 
   override func viewWillDisappear(_ animated: Bool) {
@@ -96,6 +113,11 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
       activeEditor.flushPendingEditNow()
       activeEditor.resignFocus()
     }
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    isViewVisible = false
   }
 
   override func didMove(toParent parent: UIViewController?) {
@@ -208,6 +230,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
           date: date,
           row: row,
           source: self.store.source,
+          sessionSnapshot: self.store.sessionSnapshot,
           memberName: { self.store.memberName(for: $0) },
           isEditing: isEditing,
           isBlockSelected: isSelected,
@@ -449,8 +472,8 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
   }
 
   private func wireStore() {
-    store.onChange = { [weak self] in
-      self?.render()
+    store.onChange = { [weak self] change in
+      self?.handleStoreChange(change)
     }
     store.onFocusIntent = { [weak self] date, intent in
       self?.applyFocusIntent(date: date, intent: intent)
@@ -458,13 +481,45 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     store.onDayRollover = { [weak self] _ in
       guard let self else { return }
       // Spec: cross-midnight prepends new Today at top without jumping current scroll position.
-      self.render()
+      self.handleStoreChange(.structure)
     }
   }
 
   // MARK: - Rendering
 
-  private func render() {
+  private func handleStoreChange(_ change: TodayStore.Change) {
+    guard isViewLoaded else { return }
+    updateLockState()
+    guard store.isPlaintext else { return }
+
+    // Defer expensive layout/diffing while the Today tab is off-screen (e.g. Chats tab is active).
+    guard isViewVisible || view.window != nil else {
+      pendingChange.merge(change)
+      return
+    }
+
+    if change.sessionsChanged, !change.structureChanged, change.changedDates.isEmpty {
+      updateNavigationItems()
+      reconfigureVisibleRows(onlyWithMentions: true)
+      if hasLoadedMentionRows() {
+        collectionView.collectionViewLayout.invalidateLayout()
+      }
+      return
+    }
+
+    render(change: change)
+  }
+
+  private func hasLoadedMentionRows() -> Bool {
+    for date in store.streamDates {
+      if store.pages[date]?.visible.contains(where: { !$0.mentions.isEmpty }) == true {
+        return true
+      }
+    }
+    return false
+  }
+
+  private func render(change: TodayStore.Change = .structure) {
     guard isViewLoaded else { return }
     updateLockState()
     guard store.isPlaintext else { return }
@@ -480,7 +535,8 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
 
     backToTodayButton.isHidden = store.isAnchoredAtToday || editingTarget != nil || !selectedNodeIds.isEmpty
     updateNavigationItems()
-    applySnapshot(animating: false)
+    let targetDates: Set<String>? = change.structureChanged || change.sessionsChanged ? nil : change.changedDates
+    applySnapshot(animating: false, changedDates: targetDates)
   }
 
   private func updateLockState() {
@@ -511,7 +567,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     lockOverlay = stateView
   }
 
-  private func applySnapshot(animating: Bool) {
+  private func applySnapshot(animating: Bool, changedDates: Set<String>?) {
     var snapshot = NSDiffableDataSourceSnapshot<String, Item>()
     for date in store.streamDates {
       snapshot.appendSections([date])
@@ -523,17 +579,28 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
       }
       snapshot.appendItems(items, toSection: date)
     }
-    heightCache.removeAll()
+    if heightCache.count > 1024 {
+      let activeDates = Set(store.streamDates)
+      heightCache = heightCache.filter { key, _ in
+        guard let sep = key.firstIndex(of: ":") else { return false }
+        return activeDates.contains(String(key[..<sep]))
+      }
+    }
     dataSource.apply(snapshot, animatingDifferences: animating) { [weak self] in
-      self?.reconfigureVisibleRows()
+      guard let self else { return }
+      self.reconfigureVisibleRows(onlyDates: changedDates)
+      self.syncVisibleWindow()
     }
   }
 
-  private func reconfigureVisibleRows() {
+  private func reconfigureVisibleRows(onlyDates: Set<String>? = nil, onlyWithMentions: Bool = false) {
+    let sessionSnapshot = store.sessionSnapshot
     for cell in collectionView.visibleCells {
       guard let indexPath = collectionView.indexPath(for: cell),
             let item = dataSource.itemIdentifier(for: indexPath) else { continue }
       if let headerCell = cell as? TodayDayHeaderCell, case .dayHeader(let date) = item {
+        if onlyWithMentions { continue }
+        if let onlyDates, !onlyDates.contains(date) { continue }
         let syncState = store.pages[date]?.syncState ?? .idle
         headerCell.configure(date: date, syncState: syncState)
         continue
@@ -541,6 +608,8 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
       guard let rowCell = cell as? TodayRowCell,
             case .node(let date, let nodeId) = item,
             let row = rowModel(date: date, nodeId: nodeId) else { continue }
+      if let onlyDates, !onlyDates.contains(date) { continue }
+      if onlyWithMentions, row.mentions.isEmpty { continue }
       let isEditing = editingTarget?.date == date && editingTarget?.nodeId == nodeId
       let isSelected = selectedDateForBatch == date && isNodeOrAncestorSelected(date: date, row: row)
       let highlightDepth = dragHighlight?.date == date ? dragHighlight?.depth : nil
@@ -548,6 +617,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
         date: date,
         row: row,
         source: store.source,
+        sessionSnapshot: sessionSnapshot,
         memberName: { self.store.memberName(for: $0) },
         isEditing: isEditing,
         isBlockSelected: isSelected,
@@ -929,11 +999,10 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
   private func isNodeOrAncestorSelected(date: String, row: TodayNodeRow) -> Bool {
     guard !selectedNodeIds.isEmpty else { return false }
     if selectedNodeIds.contains(row.id) { return true }
-    let byId = Dictionary((store.pages[date]?.visible ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     var parentId = row.parentId
     while let pid = parentId {
       if selectedNodeIds.contains(pid) { return true }
-      parentId = byId[pid]?.parentId
+      parentId = store.row(date: date, nodeId: pid)?.parentId
     }
     return false
   }
@@ -1149,7 +1218,17 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
   // MARK: - Helpers & CollectionView Layout
 
   private func rowModel(date: String, nodeId: String) -> TodayNodeRow? {
-    store.pages[date]?.visible.first { $0.id == nodeId }
+    store.row(date: date, nodeId: nodeId)
+  }
+
+  private func syncVisibleWindow() {
+    let visibleDates = Set(collectionView.indexPathsForVisibleItems.compactMap { path -> String? in
+      guard let item = dataSource.itemIdentifier(for: path) else { return nil }
+      switch item {
+      case .dayHeader(let d), .node(let d, _), .appendArea(let d): return d
+      }
+    })
+    store.updateVisibleWindow(visibleDates: visibleDates)
   }
 
   func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
@@ -1165,41 +1244,51 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     case .node(let date, let nodeId):
       let cacheKey = "\(date):\(nodeId)"
       if editingTarget?.date == date && editingTarget?.nodeId == nodeId {
+        let row = rowModel(date: date, nodeId: nodeId)
         let textWidth = TodayRowCell.textWidth(
           forCellWidth: width,
-          depth: rowModel(date: date, nodeId: nodeId)?.depth ?? 0,
-          hasTodo: rowModel(date: date, nodeId: nodeId)?.todo != nil
+          depth: row?.depth ?? 0,
+          hasTodo: row?.todo != nil
         )
         return CGSize(
           width: width,
           height: max(TodayIndentMetrics.singleLineRowHeight, activeEditor.measuredHeight(forWidth: textWidth) + TodayIndentMetrics.rowVerticalPadding * 2)
         )
       }
-      if let cached = heightCache[cacheKey] {
-        return CGSize(width: width, height: cached)
-      }
       guard let row = rowModel(date: date, nodeId: nodeId) else {
         return CGSize(width: width, height: TodayIndentMetrics.singleLineRowHeight)
+      }
+      let hasTodo = row.todo != nil
+      let sessionVersion = row.mentions.isEmpty ? 0 : store.sessionSnapshotVersion
+      if let cached = heightCache[cacheKey],
+         cached.text == row.text,
+         cached.mentions == row.mentions,
+         cached.depth == row.depth,
+         cached.hasTodo == hasTodo,
+         cached.sessionVersion == sessionVersion {
+        return CGSize(width: width, height: cached.height)
       }
       let measured = TodayRowCell.measureHeight(
         row: row,
         cellWidth: width,
         source: store.source,
+        sessionSnapshot: store.sessionSnapshot,
         memberName: { self.store.memberName(for: $0) },
         traits: traitCollection
       )
-      heightCache[cacheKey] = measured
+      heightCache[cacheKey] = HeightCacheEntry(
+        text: row.text,
+        mentions: row.mentions,
+        depth: row.depth,
+        hasTodo: hasTodo,
+        sessionVersion: sessionVersion,
+        height: measured
+      )
       return CGSize(width: width, height: measured)
     }
   }
 
   func scrollViewDidScroll(_ scrollView: UIScrollView) {
-    let visibleDates = Set(collectionView.indexPathsForVisibleItems.compactMap { path -> String? in
-      guard let item = dataSource.itemIdentifier(for: path) else { return nil }
-      switch item {
-      case .dayHeader(let d), .node(let d, _), .appendArea(let d): return d
-      }
-    })
-    store.updateVisibleWindow(visibleDates: visibleDates)
+    syncVisibleWindow()
   }
 }

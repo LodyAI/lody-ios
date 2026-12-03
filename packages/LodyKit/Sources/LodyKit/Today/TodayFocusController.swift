@@ -31,14 +31,25 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
   private var dataSource: UICollectionViewDiffableDataSource<Int, Item>!
   private var deletedOverlay: UIView?
 
+  private struct HeightCacheEntry {
+    let text: String
+    let mentions: [TodayMentionRef]
+    let depth: Int
+    let hasTodo: Bool
+    let sessionVersion: Int
+    let height: CGFloat
+  }
+
   private var subtree: TodaySubtreeModel?
+  private var rowsById: [String: TodayNodeRow] = [:]
   private var editingNodeId: String?
   private var editingHeroTitle = false
   private var pendingMentionRange: NSRange?
   private var selectedNodeIds: [String] = []
   private var dragHighlightDepth: Int?
-  private var heightCache: [String: CGFloat] = [:]
+  private var heightCache: [String: HeightCacheEntry] = [:]
   private var lastMeasuredWidth: CGFloat = 0
+  private var hasAppearedOnce = false
   private var observers: [NSObjectProtocol] = []
 
   init(store: TodayStore, date: String, rootNodeId: String?) {
@@ -84,6 +95,10 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     updateNavigationItems()
+    if hasAppearedOnce {
+      refreshSubtree()
+    }
+    hasAppearedOnce = true
   }
 
   // MARK: - Setup
@@ -134,6 +149,7 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
           cell.configureNode(
             row: root,
             source: self.store.source,
+            sessionSnapshot: self.store.sessionSnapshot,
             memberName: { self.store.memberName(for: $0) },
             isEditing: isEditing,
             availableWidth: cv.bounds.width,
@@ -153,13 +169,14 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
 
       case .node(let nodeId):
         let cell = cv.dequeueReusableCell(withReuseIdentifier: TodayRowCell.reuseId, for: indexPath) as! TodayRowCell
-        guard let row = self.visibleRows().first(where: { $0.id == nodeId }) else { return cell }
+        guard let row = self.rowModel(nodeId) else { return cell }
         let isEditing = !self.editingHeroTitle && self.editingNodeId == nodeId
         let isSelected = self.selectedNodeIds.contains(nodeId)
         cell.configure(
           date: self.date,
           row: row,
           source: self.store.source,
+          sessionSnapshot: self.store.sessionSnapshot,
           memberName: { self.store.memberName(for: $0) },
           isEditing: isEditing,
           isBlockSelected: isSelected,
@@ -169,15 +186,15 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
           activeEditor: isEditing ? self.activeEditor : nil
         )
         cell.onTapLeading = { [weak self] in
-          guard let self, let current = self.visibleRows().first(where: { $0.id == nodeId }) else { return }
+          guard let self, let current = self.rowModel(nodeId) else { return }
           self.handleLeadingTap(row: current)
         }
         cell.onTapTodo = { [weak self] in
-          guard let self, let current = self.visibleRows().first(where: { $0.id == nodeId }) else { return }
+          guard let self, let current = self.rowModel(nodeId) else { return }
           self.handleTodoTap(row: current)
         }
         cell.onTapBrowseText = { [weak self] offset in
-          guard let self, let current = self.visibleRows().first(where: { $0.id == nodeId }) else { return }
+          guard let self, let current = self.rowModel(nodeId) else { return }
           if !self.selectedNodeIds.isEmpty {
             self.toggleBatchSelection(nodeId: nodeId)
           } else {
@@ -413,16 +430,22 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
     snapshot.appendSections([0])
     var items: [Item] = [.breadcrumbs, .heroTitle]
     let rows = visibleRows()
+    var nextIndex: [String: TodayNodeRow] = [:]
+    nextIndex.reserveCapacity(rows.count)
+    for row in rows {
+      nextIndex[row.id] = row
+    }
+    rowsById = nextIndex
     items.append(contentsOf: rows.map { .node($0.id) })
     items.append(.addChild)
     snapshot.appendItems(items, toSection: 0)
-    heightCache.removeAll()
     dataSource.apply(snapshot, animatingDifferences: false) { [weak self] in
       self?.reconfigureVisibleCells()
     }
   }
 
   private func reconfigureVisibleCells() {
+    let sessionSnapshot = store.sessionSnapshot
     for cell in collectionView.visibleCells {
       guard let indexPath = collectionView.indexPath(for: cell),
             let item = dataSource.itemIdentifier(for: indexPath) else { continue }
@@ -437,6 +460,7 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
           heroCell.configureNode(
             row: root,
             source: store.source,
+            sessionSnapshot: sessionSnapshot,
             memberName: { self.store.memberName(for: $0) },
             isEditing: isEditing,
             availableWidth: collectionView.bounds.width,
@@ -444,12 +468,13 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
           )
         }
       case .node(let nodeId):
-        if let rowCell = cell as? TodayRowCell, let row = visibleRows().first(where: { $0.id == nodeId }) {
+        if let rowCell = cell as? TodayRowCell, let row = rowModel(nodeId) {
           let isEditing = !editingHeroTitle && editingNodeId == nodeId
           rowCell.configure(
             date: date,
             row: row,
             source: store.source,
+            sessionSnapshot: sessionSnapshot,
             memberName: { self.store.memberName(for: $0) },
             isEditing: isEditing,
             isBlockSelected: selectedNodeIds.contains(nodeId),
@@ -493,6 +518,10 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
       return subtree?.visible ?? []
     }
     return store.pages[date]?.visible ?? []
+  }
+
+  private func rowModel(_ nodeId: String) -> TodayNodeRow? {
+    rowsById[nodeId] ?? (rootNodeId == nil ? store.row(date: date, nodeId: nodeId) : visibleRows().first(where: { $0.id == nodeId }))
   }
 
   private func updateNavigationItems() {
@@ -1014,10 +1043,12 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
         let attr = TodayRowRenderer.attributedText(
           for: root,
           source: store.source,
+          sessionSnapshot: store.sessionSnapshot,
           memberName: { self.store.memberName(for: $0) },
           maxCapsuleWidth: max(120, width - 32),
           font: .dynamic(of: 22, weight: .bold),
-          traits: traitCollection
+          traits: traitCollection,
+          includeImages: false
         )
         let h = ceil(attr.boundingRect(with: CGSize(width: width - 32, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).height)
         return CGSize(width: width, height: max(52, h + 24))
@@ -1026,19 +1057,42 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
     case .addChild:
       return CGSize(width: width, height: 52)
     case .node(let nodeId):
-      if !editingHeroTitle && editingNodeId == nodeId, let row = visibleRows().first(where: { $0.id == nodeId }) {
+      if !editingHeroTitle && editingNodeId == nodeId, let row = rowModel(nodeId) {
         let textWidth = TodayRowCell.textWidth(forCellWidth: width, depth: row.depth, hasTodo: row.todo != nil)
         return CGSize(
           width: width,
           height: max(TodayIndentMetrics.singleLineRowHeight, activeEditor.measuredHeight(forWidth: textWidth) + TodayIndentMetrics.rowVerticalPadding * 2)
         )
       }
-      if let cached = heightCache[nodeId] { return CGSize(width: width, height: cached) }
-      guard let row = visibleRows().first(where: { $0.id == nodeId }) else {
+      guard let row = rowModel(nodeId) else {
         return CGSize(width: width, height: TodayIndentMetrics.singleLineRowHeight)
       }
-      let h = TodayRowCell.measureHeight(row: row, cellWidth: width, source: store.source, memberName: { self.store.memberName(for: $0) }, traits: traitCollection)
-      heightCache[nodeId] = h
+      let hasTodo = row.todo != nil
+      let sessionVersion = row.mentions.isEmpty ? 0 : store.sessionSnapshotVersion
+      if let cached = heightCache[nodeId],
+         cached.text == row.text,
+         cached.mentions == row.mentions,
+         cached.depth == row.depth,
+         cached.hasTodo == hasTodo,
+         cached.sessionVersion == sessionVersion {
+        return CGSize(width: width, height: cached.height)
+      }
+      let h = TodayRowCell.measureHeight(
+        row: row,
+        cellWidth: width,
+        source: store.source,
+        sessionSnapshot: store.sessionSnapshot,
+        memberName: { self.store.memberName(for: $0) },
+        traits: traitCollection
+      )
+      heightCache[nodeId] = HeightCacheEntry(
+        text: row.text,
+        mentions: row.mentions,
+        depth: row.depth,
+        hasTodo: hasTodo,
+        sessionVersion: sessionVersion,
+        height: h
+      )
       return CGSize(width: width, height: h)
     }
   }
@@ -1217,6 +1271,7 @@ private final class TodayHeroTitleCell: UICollectionViewCell {
   func configureNode(
     row: TodayNodeRow,
     source: SessionSource,
+    sessionSnapshot: TodaySessionSnapshot? = nil,
     memberName: (String) -> String?,
     isEditing: Bool,
     availableWidth: CGFloat,
@@ -1246,6 +1301,7 @@ private final class TodayHeroTitleCell: UICollectionViewCell {
       let rendered = TodayRowRenderer.render(
         for: row,
         source: source,
+        sessionSnapshot: sessionSnapshot,
         memberName: memberName,
         maxCapsuleWidth: max(120, availableWidth - 32),
         font: .dynamic(of: 22, weight: .bold),
