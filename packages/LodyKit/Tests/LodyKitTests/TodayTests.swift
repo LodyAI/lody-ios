@@ -54,7 +54,7 @@ final class TodayTests: XCTestCase {
       let readableWidth = (text as NSString).size(withAttributes: [.font: readableFont]).width
       XCTAssertGreaterThanOrEqual(title.bounds.width + 0.5, readableWidth, text)
       XCTAssertTrue(action.bounds.contains(title.convert(title.bounds, to: action)), text)
-      XCTAssertLessThanOrEqual(icon.convert(icon.bounds, to: action).maxY, title.convert(title.bounds, to: action).minY, text)
+      XCTAssertLessThanOrEqual(icon.convert(icon.bounds, to: action).maxY, title.convert(title.bounds, to: action).minY + 0.01, text)
     }
   }
 

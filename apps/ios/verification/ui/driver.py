@@ -121,10 +121,13 @@ class UI:
         finally:
             self.axe('touch', *point, '--up')
 
-    def tap_frame(self, frame, post_delay='.2'):
+    def tap_frame(self, frame, post_delay='.2', tap_style=None):
         x = frame['x'] + frame['width'] / 2
         y = frame['y'] + frame['height'] / 2
-        self.axe('tap', '-x', str(x), '-y', str(y), '--post-delay', post_delay)
+        args = ['tap', '-x', str(x), '-y', str(y), '--post-delay', post_delay]
+        if tap_style is not None:
+            args += ['--tap-style', tap_style]
+        self.axe(*args)
 
     def restore_software_keyboard(self):
         """Undo AXe composite typing's simulated hardware-keyboard attachment.
@@ -264,17 +267,19 @@ class UI:
                 provider.stdout.close()
                 provider.stderr.close()
 
+    @staticmethod
+    def _walk(node):
+        if isinstance(node, dict):
+            yield node
+            for child in node.get('children', []):
+                yield from UI._walk(child)
+        elif isinstance(node, list):
+            for child in node:
+                yield from UI._walk(child)
+
     def state(self):
-        def walk(node):
-            if isinstance(node, dict):
-                yield node
-                for child in node.get('children', []):
-                    yield from walk(child)
-            elif isinstance(node, list):
-                for child in node:
-                    yield from walk(child)
         def describe():
-            return list(walk(json.loads(self.axe('describe-ui', timeout=30 if not self._axe_ready else 20))))
+            return list(self._walk(json.loads(self.axe('describe-ui', timeout=30))))
         if self._axe_ready:
             try:
                 return describe()
@@ -334,4 +339,6 @@ class UI:
 
     def capture(self, name):
         self.screenshot(name)
-        (self.output / f'{name}.json').write_text(self.axe('describe-ui'))
+        raw = self.axe('describe-ui', timeout=30)
+        (self.output / f'{name}.json').write_text(raw)
+        return list(self._walk(json.loads(raw)))

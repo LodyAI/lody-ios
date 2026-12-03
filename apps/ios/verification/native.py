@@ -350,7 +350,7 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
         command += [str(kit / 'Sources/LodyKit' / file) for file in files]
         command += [str(main), '-o', binary]
         # Xcode 27 CI compiles the larger chat/composer graphs much slower than a local Mac.
-        subprocess.run(command, check=True, timeout=240)
+        subprocess.run(command, check=True, timeout=480)
         # A cold CI Simulator draws its first text far slower than a warm local one.
         if name == 'simulator-transport':
             subprocess.run(['codesign', '--force', '--sign', '-', binary], check=True)
