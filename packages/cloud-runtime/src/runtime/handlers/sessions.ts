@@ -1,6 +1,7 @@
 import { referenceSpans } from '../../protocol/message-references.ts';
 import type { MentionItem } from '../../models/mentions.ts';
 import { forkableTurn, forkOnce, sessionActionMeta } from '../fork-session';
+import { runGenerateSessionTitle } from '../generate-session-title';
 import { machineRpc } from '../machine-rpc';
 import type { Value } from '@loro-dev/flock-wasm/base64';
 import { tabOwner } from '../directory-tab';
@@ -79,6 +80,18 @@ export function registerSessions(
     ctx.publish();
   }
   const forkAttempts = new Map<string, 'created' | 'rejected' | 'unknown'>();
+  const titleGenerations = new Map<
+    string,
+    { workspaceId: string; controller: AbortController }
+  >();
+  const abortForeignTitleGenerations = (activeWorkspaceId: string) => {
+    for (const [key, entry] of titleGenerations) {
+      if (entry.workspaceId !== activeWorkspaceId) {
+        titleGenerations.delete(key);
+        entry.controller.abort('cancelled');
+      }
+    }
+  };
   channel.handle('forgetPendingInput', async ({ sessionId, inputId }) => {
     if (!state.workspace || !state.userId) throw new Error('workspace_changed');
     await actOnPendingInput(sessionId, inputId, 'forget');
@@ -425,6 +438,67 @@ export function registerSessions(
     await renameSession(args, replica);
     republish(replica);
     return {};
+  });
+  channel.handle('generateSessionTitle', async (args) => {
+    if (args.action === 'cancel') {
+      const active = titleGenerations.get(args.requestId);
+      if (active) {
+        titleGenerations.delete(args.requestId);
+        active.controller.abort('cancelled');
+      }
+      return { state: 'failed' as const, code: 'cancelled' as const };
+    }
+    abortForeignTitleGenerations(args.workspaceId);
+    const replica = metaWrite(args);
+    const meta = metaOf(replica.flock, `session-${args.sessionId}`);
+    if (!meta) {
+      return { state: 'failed' as const, code: 'session_not_found' as const };
+    }
+    const machineId = text(meta.machineId) || undefined;
+    const capabilities = machineId
+      ? (machineMeta(replica.flock, machineId).protocolCapabilities as
+          Record<string, unknown> | undefined)
+      : undefined;
+    const workspaceId = args.workspaceId;
+    const userId = state.userId;
+    const controller = new AbortController();
+    const requestKey = args.requestId;
+    if (requestKey) {
+      titleGenerations.get(requestKey)?.controller.abort('cancelled');
+      titleGenerations.set(requestKey, { workspaceId, controller });
+    }
+    try {
+      const outcome = await runGenerateSessionTitle({
+        sessionId: args.sessionId,
+        machineId,
+        archived: meta.isArchived === true,
+        requestedByUserId: userId,
+        capabilities,
+        signal: controller.signal,
+        callRpc: (targetMachineId, params, signal, timeoutMs) =>
+          machineRpc(
+            workspaceId,
+            targetMachineId,
+            'session/generate-title',
+            params,
+            scopedWorkspaceGrant(ctx, workspaceId, userId),
+            signal,
+            undefined,
+            timeoutMs,
+          ),
+      });
+      if (state.workspace !== workspaceId) {
+        return { state: 'failed' as const, code: 'cancelled' as const };
+      }
+      return outcome;
+    } finally {
+      if (
+        requestKey &&
+        titleGenerations.get(requestKey)?.controller === controller
+      ) {
+        titleGenerations.delete(requestKey);
+      }
+    }
   });
   channel.handle('setSessionOwner', async (args) => {
     const replica = metaWrite(args);

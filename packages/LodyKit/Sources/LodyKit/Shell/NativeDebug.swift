@@ -93,6 +93,43 @@ enum NativeDebug {
       LodyShell.shared.presenter?.present(alert, animated: true)
       return
     }
+    if scenario == "rename-session-preview" || scenario == "rename-session-offline-preview" {
+      guard let presenter = LodyShell.shared.presenter else { return }
+      let offline = scenario == "rename-session-offline-preview"
+      let session = SessionItem(
+        id: "preview-rename",
+        title: "Refactor title regeneration flow",
+        archived: false,
+        machineId: "preview-mac"
+      )
+      let presence = SettingsMachinePresence(
+        state: "live",
+        onlineMachineIds: offline ? [] : ["preview-mac"]
+      )
+      let catalog = SessionCatalog(
+        sessions: [session],
+        machineIds: ["preview-mac"],
+        machineNames: ["preview-mac": "MacBook Pro"],
+        machineCapabilities: ["preview-mac": ["sessionTitleRegeneration": 1]]
+      )
+      let state = SessionListState(
+        userId: "preview-user",
+        workspaceId: "preview-workspace",
+        presence: presence,
+        catalog: catalog
+      )
+      let source = SessionSource(changes: [], read: { state }, write: { _, _, _ in })
+      let sheet = RenameSessionSheetController(
+        session: session,
+        workspaceId: state.workspaceId,
+        source: source,
+        generateTitle: { _ in .ready(.init(title: "AI title regeneration across all clients")) },
+        cancelGenerate: { _ in },
+        onSave: { _ in }
+      )
+      presenter.present(sheet, animated: false)
+      return
+    }
     if scenario == "home-file-preview" {
       guard let home = HomeController.current,
             let content = LodyNativePages.make("file-diff-preview", params: "{}") else {

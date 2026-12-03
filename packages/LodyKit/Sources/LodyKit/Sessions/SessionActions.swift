@@ -111,18 +111,23 @@ final class SessionActions {
   }
 
   private func promptRename(_ session: SessionItem, workspace: String, from controller: UIViewController) {
-    let title = String(localized: "session.action.rename", bundle: .lody)
-    let alert = UIAlertController(title: title, message: nil, preferredStyle: .alert)
-    alert.addTextField { $0.text = session.title }
-    alert.addAction(UIAlertAction(title: String(localized: "common.cancel", bundle: .lody), style: .cancel))
-    alert.addAction(UIAlertAction(title: title, style: .default) { [weak self, weak alert] _ in
-      let next = String((alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
-      guard !next.isEmpty else { return }
-      self?.write(workspace, session.id, .rename(next)) { failed in
-        if failed { Self.toast("renameFailed", kind: .error) }
+    let sheet = RenameSessionSheetController(
+      session: session,
+      workspaceId: workspace,
+      source: source,
+      generateTitle: { requestId in
+        try await Self.generateTitle(workspace, session.id, requestId: requestId)
+      },
+      cancelGenerate: { requestId in
+        await Self.cancelGenerateTitle(workspace, session.id, requestId: requestId)
+      },
+      onSave: { [weak self] next in
+        self?.write(workspace, session.id, .rename(next)) { failed in
+          if failed { Self.toast("renameFailed", kind: .error) }
+        }
       }
-    })
-    controller.present(alert, animated: true)
+    )
+    controller.present(sheet, animated: true)
   }
 
   private func confirmDeletion(_ session: SessionItem, in state: SessionListState, from controller: UIViewController) {
@@ -165,6 +170,22 @@ final class SessionActions {
 
   private static func json(_ object: [String: Any]) -> String {
     (try? JSONSerialization.data(withJSONObject: object)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+  }
+
+  static func generateTitle(_ workspaceId: String, _ sessionId: String, requestId: String) async throws -> RuntimeContract.GenerateSessionTitleResult {
+    guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
+      throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+    }
+    return try await runtime.workspaceCall(RuntimeContract.Calls.GenerateSessionTitle.self) { workspace, _ in
+      .generate(.init(workspaceId: workspace, sessionId: sessionId, requestId: requestId))
+    }
+  }
+
+  static func cancelGenerateTitle(_ workspaceId: String, _ sessionId: String, requestId: String) async {
+    guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else { return }
+    _ = try? await runtime.workspaceCall(RuntimeContract.Calls.GenerateSessionTitle.self, timeout: 5) { workspace, _ in
+      .cancel(.init(workspaceId: workspace, sessionId: sessionId, requestId: requestId))
+    }
   }
 
   static func cloud(_ workspaceId: String, _ sessionId: String, _ write: SessionWrite) async throws {

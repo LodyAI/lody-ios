@@ -116,6 +116,11 @@
       "result": "ForkSessionResult",
       "timeoutMs": 130000
     },
+    "generateSessionTitle": {
+      "params": "GenerateSessionTitleParams",
+      "result": "GenerateSessionTitleResult",
+      "timeoutMs": 70000
+    },
     "hello": {
       "params": "HelloParams",
       "result": "HelloResult",
@@ -2168,6 +2173,66 @@
         }
       },
       "required": ["state"]
+    },
+    "GenerateSessionTitleErrorCode": {
+      "type": "string",
+      "enum": [
+        "session_not_found",
+        "session_archived",
+        "machine_access_denied",
+        "empty_history",
+        "provider_unavailable",
+        "generation_failed",
+        "timeout",
+        "cancelled",
+        "unsupported",
+        "internal_error"
+      ]
+    },
+    "GenerateSessionTitleParams": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": { "type": "string", "const": "generate" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "sessionId": { "type": "string", "minLength": 1 },
+            "requestId": { "type": "string", "minLength": 1, "maxLength": 128 }
+          },
+          "required": ["action", "workspaceId", "sessionId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": { "type": "string", "const": "cancel" },
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "sessionId": { "type": "string", "minLength": 1 },
+            "requestId": { "type": "string", "minLength": 1, "maxLength": 128 }
+          },
+          "required": ["action", "workspaceId", "sessionId", "requestId"]
+        }
+      ]
+    },
+    "GenerateSessionTitleResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": { "type": "string", "const": "ready" },
+            "title": { "type": "string", "minLength": 1 }
+          },
+          "required": ["state", "title"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": { "type": "string", "const": "failed" },
+            "code": { "$ref": "GenerateSessionTitleErrorCode" },
+            "message": { "type": "string" }
+          },
+          "required": ["state", "code"]
+        }
+      ]
     },
     "GitHubMentionsParams": {
       "type": "object",

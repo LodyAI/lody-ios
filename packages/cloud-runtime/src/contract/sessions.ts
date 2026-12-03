@@ -128,6 +128,49 @@ export const RenameSessionParams = z
   .object({ workspaceId, sessionId, title: z.string() })
   .meta({ id: 'RenameSessionParams' });
 
+export const GenerateSessionTitleErrorCode = z
+  .enum([
+    'session_not_found',
+    'session_archived',
+    'machine_access_denied',
+    'empty_history',
+    'provider_unavailable',
+    'generation_failed',
+    'timeout',
+    'cancelled',
+    'unsupported',
+    'internal_error',
+  ])
+  .meta({ id: 'GenerateSessionTitleErrorCode' });
+
+export const GenerateSessionTitleParams = z
+  .discriminatedUnion('action', [
+    z.object({
+      action: z.literal('generate'),
+      workspaceId,
+      sessionId,
+      requestId: z.string().min(1).max(128).optional(),
+    }),
+    z.object({
+      action: z.literal('cancel'),
+      workspaceId,
+      sessionId,
+      requestId: z.string().min(1).max(128),
+    }),
+  ])
+  .meta({ id: 'GenerateSessionTitleParams' });
+
+export const GenerateSessionTitleResult = z
+  .discriminatedUnion('state', [
+    z.object({ state: z.literal('ready'), title: z.string().min(1) }),
+    z.object({
+      state: z.literal('failed'),
+      code: GenerateSessionTitleErrorCode,
+      message: z.string().optional(),
+    }),
+  ])
+  .meta({ id: 'GenerateSessionTitleResult' });
+
 export const SetSessionOwnerParams = z
   .object({ workspaceId, sessionId, userId: z.string().min(1) })
   .meta({ id: 'SetSessionOwnerParams' });

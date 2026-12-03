@@ -3,7 +3,7 @@ import Foundation
 
 extension RuntimeContract {
   public static let version = 1
-  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","ping","pinSession","probeSchema","projectGroups","promptShortcuts","readFile","releaseReserve","remoteSettings","renameSession","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","turnDiff","unlinkPullRequest","workspaceChanges"]
+  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","ping","pinSession","probeSchema","projectGroups","promptShortcuts","readFile","releaseReserve","remoteSettings","renameSession","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","turnDiff","unlinkPullRequest","workspaceChanges"]
 
   public struct AgentProviderAuthParamsStart: Codable, Sendable, Equatable {
     public var workspaceId: String
@@ -3886,6 +3886,149 @@ extension RuntimeContract {
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.state, forKey: Key("state"))
+    }
+  }
+
+  public enum GenerateSessionTitleErrorCode: String, Codable, Sendable, Equatable, CaseIterable {
+    case sessionNotFound = "session_not_found"
+    case sessionArchived = "session_archived"
+    case machineAccessDenied = "machine_access_denied"
+    case emptyHistory = "empty_history"
+    case providerUnavailable = "provider_unavailable"
+    case generationFailed = "generation_failed"
+    case timeout = "timeout"
+    case cancelled = "cancelled"
+    case unsupported = "unsupported"
+    case internalError = "internal_error"
+  }
+
+  public struct GenerateSessionTitleParamsGenerate: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var sessionId: String
+    public var requestId: String?
+    public init(workspaceId: String, sessionId: String, requestId: String? = nil) {
+      self.workspaceId = workspaceId
+      self.sessionId = sessionId
+      self.requestId = requestId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
+      self.requestId = try c.decodeIfPresent(String.self, forKey: Key("requestId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.sessionId, forKey: Key("sessionId"))
+      try c.encodeIfPresent(self.requestId, forKey: Key("requestId"))
+    }
+  }
+
+  public struct GenerateSessionTitleParamsCancel: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var sessionId: String
+    public var requestId: String
+    public init(workspaceId: String, sessionId: String, requestId: String) {
+      self.workspaceId = workspaceId
+      self.sessionId = sessionId
+      self.requestId = requestId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
+      self.requestId = try c.decode(String.self, forKey: Key("requestId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.sessionId, forKey: Key("sessionId"))
+      try c.encode(self.requestId, forKey: Key("requestId"))
+    }
+  }
+
+  public enum GenerateSessionTitleParams: Codable, Sendable, Equatable {
+    case generate(GenerateSessionTitleParamsGenerate)
+    case cancel(GenerateSessionTitleParamsCancel)
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      let tag = try c.decode(String.self, forKey: Key("action"))
+      switch tag {
+      case "generate": self = .generate(try GenerateSessionTitleParamsGenerate(from: decoder))
+      case "cancel": self = .cancel(try GenerateSessionTitleParamsCancel(from: decoder))
+      default: throw DecodingError.dataCorruptedError(forKey: Key("action"), in: c, debugDescription: "Unknown action \(tag)")
+      }
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      switch self {
+      case .generate(let value):
+        try c.encode("generate", forKey: Key("action"))
+        try value.encode(to: encoder)
+      case .cancel(let value):
+        try c.encode("cancel", forKey: Key("action"))
+        try value.encode(to: encoder)
+      }
+    }
+  }
+
+  public struct GenerateSessionTitleResultReady: Codable, Sendable, Equatable {
+    public var title: String
+    public init(title: String) {
+      self.title = title
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.title = try c.decode(String.self, forKey: Key("title"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.title, forKey: Key("title"))
+    }
+  }
+
+  public struct GenerateSessionTitleResultFailed: Codable, Sendable, Equatable {
+    public var code: GenerateSessionTitleErrorCode
+    public var message: String?
+    public init(code: GenerateSessionTitleErrorCode, message: String? = nil) {
+      self.code = code
+      self.message = message
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.code = try c.decode(GenerateSessionTitleErrorCode.self, forKey: Key("code"))
+      self.message = try c.decodeIfPresent(String.self, forKey: Key("message"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.code, forKey: Key("code"))
+      try c.encodeIfPresent(self.message, forKey: Key("message"))
+    }
+  }
+
+  public enum GenerateSessionTitleResult: Codable, Sendable, Equatable {
+    case ready(GenerateSessionTitleResultReady)
+    case failed(GenerateSessionTitleResultFailed)
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      let tag = try c.decode(String.self, forKey: Key("state"))
+      switch tag {
+      case "ready": self = .ready(try GenerateSessionTitleResultReady(from: decoder))
+      case "failed": self = .failed(try GenerateSessionTitleResultFailed(from: decoder))
+      default: throw DecodingError.dataCorruptedError(forKey: Key("state"), in: c, debugDescription: "Unknown state \(tag)")
+      }
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      switch self {
+      case .ready(let value):
+        try c.encode("ready", forKey: Key("state"))
+        try value.encode(to: encoder)
+      case .failed(let value):
+        try c.encode("failed", forKey: Key("state"))
+        try value.encode(to: encoder)
+      }
     }
   }
 
@@ -12063,6 +12206,16 @@ extension RuntimeContract {
         return nil
       }
     }
+    public enum GenerateSessionTitle: RuntimeCall {
+      public typealias Params = RuntimeContract.GenerateSessionTitleParams
+      public typealias Result = RuntimeContract.GenerateSessionTitleResult
+      public static let method = "generateSessionTitle"
+      public static let timeout: Double = 70
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .generateSessionTitle(let result) = value { return result }
+        return nil
+      }
+    }
     public enum Hello: RuntimeCall {
       public typealias Params = RuntimeContract.HelloParams
       public typealias Result = RuntimeContract.HelloResult
@@ -12616,6 +12769,7 @@ extension RuntimeContract {
     case fileDiff(RuntimeContract.DiffResult)
     case forgetPendingInput(RuntimeContract.Empty)
     case forkSession(RuntimeContract.ForkSessionResult)
+    case generateSessionTitle(RuntimeContract.GenerateSessionTitleResult)
     case hello(RuntimeContract.HelloResult)
     case inspectProposal(RuntimeContract.InspectProposalResult)
     case iosSimulatorControl(RuntimeContract.IosSimulatorControlResult)
@@ -12758,6 +12912,7 @@ extension RuntimeContract {
         case "fileDiff": message = .result(id: id, .fileDiff(try c.decode(RuntimeContract.DiffResult.self, forKey: Key("payload"))))
         case "forgetPendingInput": message = .result(id: id, .forgetPendingInput(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "forkSession": message = .result(id: id, .forkSession(try c.decode(RuntimeContract.ForkSessionResult.self, forKey: Key("payload"))))
+        case "generateSessionTitle": message = .result(id: id, .generateSessionTitle(try c.decode(RuntimeContract.GenerateSessionTitleResult.self, forKey: Key("payload"))))
         case "hello": message = .result(id: id, .hello(try c.decode(RuntimeContract.HelloResult.self, forKey: Key("payload"))))
         case "inspectProposal": message = .result(id: id, .inspectProposal(try c.decode(RuntimeContract.InspectProposalResult.self, forKey: Key("payload"))))
         case "iosSimulatorControl": message = .result(id: id, .iosSimulatorControl(try c.decode(RuntimeContract.IosSimulatorControlResult.self, forKey: Key("payload"))))

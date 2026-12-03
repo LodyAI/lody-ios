@@ -116910,326 +116910,1856 @@
     "native.chat.messageAuthor.details": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "View sender: %@" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "查看发送者：%@" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "檢視傳送者：%@" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "送信者を表示：%@" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "발신자 보기: %@" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Ver remitente: %@" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Voir l’expéditeur : %@" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Показать отправителя: %@" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View sender: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看发送者：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "檢視傳送者：%@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "送信者を表示：%@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "발신자 보기: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ver remitente: %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voir l’expéditeur : %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать отправителя: %@"
+          }
+        }
       }
     },
     "native.chat.messageAuthor.model": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Model: %@" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "模型：%@" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "模型：%@" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "モデル：%@" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "모델: %@" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Modelo: %@" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Modèle : %@" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Модель: %@" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型：%@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モデル：%@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모델: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modelo: %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modèle : %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Модель: %@"
+          }
+        }
       }
     },
     "native.chat.messageAuthor.configuredModel": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Configured model: %@" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配置模型：%@" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "設定的模型：%@" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "設定モデル：%@" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "설정된 모델: %@" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Modelo configurado: %@" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Modèle configuré : %@" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Настроенная модель: %@" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configured model: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置模型：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定的模型：%@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定モデル：%@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "설정된 모델: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modelo configurado: %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modèle configuré : %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Настроенная модель: %@"
+          }
+        }
       }
     },
     "native.chat.messageAuthor.reasoning": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Reasoning: %@" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "推理强度：%@" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "推理強度：%@" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "推論：%@" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "추론: %@" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Razonamiento: %@" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Raisonnement : %@" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Рассуждения: %@" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reasoning: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推理强度：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推理強度：%@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推論：%@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "추론: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Razonamiento: %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Raisonnement : %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Рассуждения: %@"
+          }
+        }
       }
     },
     "native.chat.messageAuthor.fast": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Fast mode: %@" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "快速模式：%@" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "快速模式：%@" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "高速モード：%@" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "빠른 모드: %@" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Modo rápido: %@" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Mode rapide : %@" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Быстрый режим: %@" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fast mode: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速模式：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速模式：%@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高速モード：%@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "빠른 모드: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modo rápido: %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mode rapide : %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Быстрый режим: %@"
+          }
+        }
       }
     },
     "native.chat.messageAuthor.plan": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Plan mode: %@" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "规划模式：%@" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "規劃模式：%@" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "プランモード：%@" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "계획 모드: %@" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Modo de plan: %@" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Mode plan : %@" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Режим планирования: %@" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plan mode: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "规划模式：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "規劃模式：%@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プランモード：%@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "계획 모드: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modo de plan: %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mode plan : %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Режим планирования: %@"
+          }
+        }
       }
     },
     "native.chat.messageAuthor.source": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Open source conversation" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开来源会话" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "開啟來源對話" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "元の会話を開く" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "원본 대화 열기" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Abrir conversación de origen" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Ouvrir la conversation source" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Открыть исходную переписку" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open source conversation"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开来源会话"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟來源對話"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "元の会話を開く"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원본 대화 열기"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir conversación de origen"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvrir la conversation source"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть исходную переписку"
+          }
+        }
       }
     },
     "native.chat.messageAuthor.on": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "On" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "开启" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "開啟" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "オン" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "켜짐" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Activado" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Activé" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Вкл." } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オン"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "켜짐"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activé"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вкл."
+          }
+        }
       }
     },
     "native.chat.messageAuthor.off": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Off" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "关闭" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "關閉" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "オフ" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "꺼짐" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Desactivado" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Désactivé" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Выкл." } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "關閉"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "꺼짐"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desactivado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Désactivé"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выкл."
+          }
+        }
       }
     },
     "native.chat.liveStatus.cloningRepo": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Cloning repository…" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在克隆仓库…" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在複製儲存庫…" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "リポジトリをクローン中…" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "저장소 복제 중…" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Clonando repositorio…" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Clonage du dépôt…" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Клонирование репозитория…" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cloning repository…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在克隆仓库…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在複製儲存庫…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リポジトリをクローン中…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장소 복제 중…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clonando repositorio…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clonage du dépôt…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Клонирование репозитория…"
+          }
+        }
       }
     },
     "native.chat.liveStatus.preparingWorktree": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Preparing worktree…" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在准备工作树…" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在準備工作樹…" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "ワークツリーを準備中…" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "워크트리 준비 중…" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Preparando worktree…" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Préparation du worktree…" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Подготовка worktree…" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing worktree…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在准备工作树…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在準備工作樹…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ワークツリーを準備中…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "워크트리 준비 중…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparando worktree…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Préparation du worktree…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подготовка worktree…"
+          }
+        }
       }
     },
     "native.chat.liveStatus.worktreeSetup": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Running worktree setup…" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在运行工作树初始化脚本…" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在執行工作樹初始化腳本…" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "ワークツリーのセットアップを実行中…" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "워크트리 설정 스크립트 실행 중…" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Ejecutando configuración del worktree…" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Exécution de la configuration du worktree…" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Выполнение настройки worktree…" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running worktree setup…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在运行工作树初始化脚本…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在執行工作樹初始化腳本…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ワークツリーのセットアップを実行中…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "워크트리 설정 스크립트 실행 중…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ejecutando configuración del worktree…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exécution de la configuration du worktree…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выполнение настройки worktree…"
+          }
+        }
       }
     },
     "native.chat.liveStatus.projectPrep.resolve": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Finding group repositories…" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在查找项目组仓库…" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在尋找專案組儲存庫…" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "グループのリポジトリを検索中…" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "그룹 저장소 찾는 중…" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Buscando repositorios del grupo…" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Recherche des dépôts du groupe…" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Поиск репозиториев группы…" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finding group repositories…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在查找项目组仓库…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在尋找專案組儲存庫…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "グループのリポジトリを検索中…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "그룹 저장소 찾는 중…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buscando repositorios del grupo…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recherche des dépôts du groupe…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поиск репозиториев группы…"
+          }
+        }
       }
     },
     "native.chat.liveStatus.projectPrep.member": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Preparing repositories %1$d/%2$d · %3$@" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在准备仓库 %1$d/%2$d · %3$@" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在準備儲存庫 %1$d/%2$d · %3$@" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "リポジトリを準備中 %1$d/%2$d · %3$@" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "저장소 준비 중 %1$d/%2$d · %3$@" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Preparando repositorios %1$d/%2$d · %3$@" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Préparation des dépôts %1$d/%2$d · %3$@" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Подготовка репозиториев %1$d/%2$d · %3$@" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing repositories %1$d/%2$d · %3$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在准备仓库 %1$d/%2$d · %3$@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在準備儲存庫 %1$d/%2$d · %3$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リポジトリを準備中 %1$d/%2$d · %3$@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장소 준비 중 %1$d/%2$d · %3$@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparando repositorios %1$d/%2$d · %3$@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Préparation des dépôts %1$d/%2$d · %3$@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подготовка репозиториев %1$d/%2$d · %3$@"
+          }
+        }
       }
     },
     "native.chat.liveStatus.projectPrep.submodules": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Checking out submodules…" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在检出子模块…" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在簽出子模組…" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "サブモジュールをチェックアウト中…" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "서브모듈 체크아웃 중…" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Obteniendo submódulos…" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Extraction des sous-modules…" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Загрузка подмодулей…" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking out submodules…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检出子模块…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在簽出子模組…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サブモジュールをチェックアウト中…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "서브모듈 체크아웃 중…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Obteniendo submódulos…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extraction des sous-modules…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загрузка подмодулей…"
+          }
+        }
       }
     },
     "native.chat.liveStatus.projectPrep.setup": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Running setup for %1$@…" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在运行 %1$@ 的初始化脚本…" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在執行 %1$@ 的初始化腳本…" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "%1$@ のセットアップを実行中…" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "%1$@ 설정 실행 중…" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Ejecutando configuración para %1$@…" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Configuration de %1$@…" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Настройка %1$@…" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running setup for %1$@…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在运行 %1$@ 的初始化脚本…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在執行 %1$@ 的初始化腳本…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ のセットアップを実行中…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 설정 실행 중…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ejecutando configuración para %1$@…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configuration de %1$@…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Настройка %1$@…"
+          }
+        }
       }
     },
     "native.chat.liveStatus.preparingRuntime": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Preparing agent runtime…" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在准备 Agent 运行时…" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在準備 Agent 執行環境…" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "エージェントランタイムを準備中…" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "에이전트 런타임 준비 중…" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Preparando entorno del agente…" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Préparation du runtime de l’agent…" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Подготовка среды агента…" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing agent runtime…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在准备 Agent 运行时…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在準備 Agent 執行環境…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エージェントランタイムを準備中…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "에이전트 런타임 준비 중…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparando entorno del agente…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Préparation du runtime de l’agent…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подготовка среды агента…"
+          }
+        }
       }
     },
     "native.chat.liveStatus.resuming": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Resuming session…" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在恢复会话…" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在恢復對話…" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "セッションを再開中…" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "세션 재개 중…" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Reanudando sesión…" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Reprise de la session…" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Возобновление сессии…" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resuming session…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在恢复会话…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在恢復對話…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "セッションを再開中…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "세션 재개 중…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reanudando sesión…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reprise de la session…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Возобновление сессии…"
+          }
+        }
       }
     },
     "native.chat.liveStatus.startingAgent": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Starting agent process…" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在启动 Agent 进程…" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在啟動 Agent 行程…" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "エージェントプロセスを起動中…" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "에이전트 프로세스 시작 중…" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Iniciando proceso del agente…" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Démarrage du processus agent…" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Запуск процесса агента…" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Starting agent process…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在启动 Agent 进程…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在啟動 Agent 行程…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エージェントプロセスを起動中…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "에이전트 프로세스 시작 중…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Iniciando proceso del agente…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Démarrage du processus agent…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запуск процесса агента…"
+          }
+        }
       }
     },
     "native.chat.liveStatus.connectingAgent": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Connecting to agent…" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在连接 Agent 进程…" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在連線 Agent 行程…" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "エージェントに接続中…" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "에이전트에 연결 중…" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Conectando con el agente…" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Connexion à l’agent…" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Подключение к агенту…" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connecting to agent…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在连接 Agent 进程…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在連線 Agent 行程…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エージェントに接続中…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "에이전트에 연결 중…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectando con el agente…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connexion à l’agent…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подключение к агенту…"
+          }
+        }
       }
     },
     "native.chat.liveStatus.creatingAgentSession": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Creating agent session…" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在创建 Agent 会话…" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在建立 Agent 對話…" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "エージェントセッションを作成中…" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "에이전트 세션 생성 중…" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Creando sesión del agente…" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Création de la session agent…" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Создание сессии агента…" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Creating agent session…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在创建 Agent 会话…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在建立 Agent 對話…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エージェントセッションを作成中…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "에이전트 세션 생성 중…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Creando sesión del agente…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Création de la session agent…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Создание сессии агента…"
+          }
+        }
       }
     },
     "native.chat.liveStatus.gitIdentity": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Resolving Git identity…" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在准备 Git 身份…" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在準備 Git 身分…" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "Git ID を確認中…" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "Git 신원 확인 중…" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Resolviendo identidad de Git…" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Résolution de l’identité Git…" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Определение профиля Git…" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resolving Git identity…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在准备 Git 身份…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在準備 Git 身分…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Git ID を確認中…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Git 신원 확인 중…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resolviendo identidad de Git…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Résolution de l’identité Git…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Определение профиля Git…"
+          }
+        }
       }
     },
     "native.chat.liveStatus.initializing": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Initializing session…" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在初始化会话…" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在初始化對話…" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "セッションを初期化中…" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "세션 초기화 중…" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Inicializando sesión…" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Initialisation de la session…" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Инициализация сессии…" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Initializing session…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在初始化会话…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在初始化對話…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "セッションを初期化中…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "세션 초기화 중…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inicializando sesión…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Initialisation de la session…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Инициализация сессии…"
+          }
+        }
       }
     },
     "native.chat.liveStatus.finalizing": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Finalizing…" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在整理回复…" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在整理回覆…" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "仕上げ中…" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "마무리 중…" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Finalizando…" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Finalisation…" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Завершение…" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finalizing…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在整理回复…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在整理回覆…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仕上げ中…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "마무리 중…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finalizando…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finalisation…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Завершение…"
+          }
+        }
       }
     },
     "native.chat.liveStatus.generatingImage": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Generating image…" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在生成图片…" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在生成圖片…" } },
-        "ja": { "stringUnit": { "state": "translated", "value": "画像を生成中…" } },
-        "ko": { "stringUnit": { "state": "translated", "value": "이미지 생성 중…" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Generando imagen…" } },
-        "fr": { "stringUnit": { "state": "translated", "value": "Génération de l’image…" } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Генерация изображения…" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generating image…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在生成图片…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在生成圖片…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像を生成中…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이미지 생성 중…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generando imagen…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Génération de l’image…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Генерация изображения…"
+          }
+        }
+      }
+    },
+    "session.rename.placeholder": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversation title"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话标题"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "對話標題"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会話のタイトル"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "대화 제목"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Título de la conversación"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Titre de la conversation"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Название диалога"
+          }
+        }
+      }
+    },
+    "session.rename.aiGenerate": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generate title with AI"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用 AI 重新生成标题"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用 AI 重新產生標題"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI でタイトルを再生成"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI로 제목 다시 생성"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generar título con IA"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Générer un titre avec l’IA"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сгенерировать название с ИИ"
+          }
+        }
+      }
+    },
+    "session.rename.aiGenerating": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generating title…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在生成标题…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在產生標題…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タイトルを生成中…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "제목 생성 중…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generando título…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Génération du titre…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Генерация названия…"
+          }
+        }
+      }
+    },
+    "session.rename.aiOffline": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Computer is offline"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标电脑已离线"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目標電腦已離線"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コンピューターがオフラインです"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "컴퓨터가 오프라인입니다"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El ordenador está sin conexión"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’ordinateur est hors ligne"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Компьютер не в сети"
+          }
+        }
+      }
+    },
+    "session.rename.aiUnsupported": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Lody on this computer to regenerate titles with AI"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新此电脑上的 Lody 以使用 AI 重新生成标题"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請更新此電腦上的 Lody 以使用 AI 重新產生標題"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI でタイトルを再生成するにはこのコンピューターの Lody を更新してください"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI로 제목을 다시 생성하려면 이 컴퓨터의 Lody를 업데이트하세요"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actualiza Lody en este ordenador para regenerar títulos con IA"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mettez à jour Lody sur cet ordinateur pour régénérer les titres avec l’IA"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обновите Lody на этом компьютере, чтобы перегенерировать названия с ИИ"
+          }
+        }
+      }
+    },
+    "session.rename.aiArchived": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archived conversations cannot regenerate titles"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已归档的对话无法重新生成标题"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已封存的對話無法重新產生標題"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アーカイブ済みの会話ではタイトルを再生成できません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보관된 대화는 제목을 다시 생성할 수 없습니다"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las conversaciones archivadas no pueden regenerar títulos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les conversations archivées ne peuvent pas régénérer de titre"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Для архивных диалогов нельзя перегенерировать название"
+          }
+        }
+      }
+    },
+    "session.rename.aiEmptyHistory": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not enough conversation history to generate a title"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前对话历史不足，无法生成标题"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前對話歷史不足，無法產生標題"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タイトルを生成するための会話履歴が不足しています"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "제목을 생성할 대화 기록이 충분하지 않습니다"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay suficiente historial de conversación para generar un título"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Historique de conversation insuffisant pour générer un titre"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Недостаточно истории диалога для генерации названия"
+          }
+        }
+      }
+    },
+    "session.rename.aiFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to generate title"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 生成标题失败"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 產生標題失敗"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タイトルの生成に失敗しました"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "제목 생성에 실패했습니다"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo generar el título"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Échec de la génération du titre"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось сгенерировать название"
+          }
+        }
+      }
+    },
+    "session.rename.aiTimeout": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Title generation timed out"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成标题超时"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "產生標題逾時"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タイトルの生成がタイムアウトしました"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "제목 생성 시간이 초과되었습니다"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se agotó el tiempo para generar el título"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Délai dépassé lors de la génération du titre"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Превышено время ожидания генерации названия"
+          }
+        }
+      }
+    },
+    "session.rename.aiUnavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI title generation is unavailable for this conversation"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前对话暂不可用 AI 生成标题"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前對話暫不可用 AI 產生標題"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この会話では AI タイトル生成を利用できません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 대화에서는 AI 제목 생성을 사용할 수 없습니다"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La generación de títulos con IA no está disponible para esta conversación"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La génération de titre par IA n’est pas disponible pour cette conversation"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Генерация названия с ИИ недоступна для этого диалога"
+          }
+        }
       }
     }
   },

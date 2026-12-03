@@ -144,6 +144,8 @@ import {
   MarkSessionUnreadParams,
   PinSessionParams,
   RenameSessionParams,
+  GenerateSessionTitleParams,
+  GenerateSessionTitleResult,
   SetSessionOwnerParams,
   SessionWorkspacePathParams,
   SessionWorkspacePathResult,
@@ -393,6 +395,11 @@ export const runtimeCalls = {
     params: RenameSessionParams,
     result: Empty,
     timeoutMs: 45_000,
+  },
+  generateSessionTitle: {
+    params: GenerateSessionTitleParams,
+    result: GenerateSessionTitleResult,
+    timeoutMs: 70_000,
   },
   setSessionOwner: {
     params: SetSessionOwnerParams,
