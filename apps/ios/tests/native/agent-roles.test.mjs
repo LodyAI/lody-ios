@@ -26,8 +26,8 @@ export {registerSettings} from './packages/cloud-runtime/src/runtime/handlers/se
           namespace: 'test',
         }));
         b.onLoad({ filter: /.*/, namespace: 'test' }, () => ({
-          contents:
-            'export class StreamsClient { constructor(args) { return new globalThis.__roleClient(args); } }',
+          contents: `export * from ${JSON.stringify(import.meta.resolve('@loro-dev/streams-client').replace(/^file:\/\//, ''))}; export class StreamsClient { constructor(args) { return new globalThis.__roleClient(args); } }`,
+          resolveDir: '/',
         }));
       },
     },

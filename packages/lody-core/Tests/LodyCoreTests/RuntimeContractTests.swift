@@ -94,7 +94,7 @@ final class RuntimeContractTests: XCTestCase {
       .event(.syncError(.init(reason: .networkOrAuth, stream: "meta"))),
       .event(.sessionSubscriptions(.init(ids: ["session-1", "session-2"], reserved: ["session-2"]))),
       .event(.session(.init(sessionId: "session-1", session: #"{"v":1,"history":[]}"#, synced: true,
-        backgroundWork: .init(id: "task-1", state: .receiving)))),
+        historyAnchorId: "turn-1", backgroundWork: .init(id: "task-1", state: .receiving)))),
       .event(.sessionCache(.init(sessionId: "session-2", session: #"{"v":1,"history":[]}"#, synced: false))),
       .event(.sessionCache(.init(sessionId: "session-2", backgroundWork: .init(id: "task-2", state: .failed)))),
       .event(.diagnostic(.init(stage: "bootstrap_ok", stream: "meta"))),
@@ -283,10 +283,10 @@ final class RuntimeContractTests: XCTestCase {
       try await roundTrip(call, try JSONDecoder().decode(C.Params.self, from: JSONSerialization.data(withJSONObject: payload)))
     }
     try await roundTrip(Contract.Calls.Start.self, .init(workspaceId: "workspace-1", userId: "user-1", active: true))
-    try await roundTrip(Contract.Calls.RestoreSessions.self, .init(ids: ["session-1", "session-2"], current: "session-1", reserved: ["session-2"]))
+    try await roundTrip(Contract.Calls.RestoreSessions.self, .init(ids: ["session-1", "session-2"], current: "session-1", reserved: ["session-2"], historyAnchorId: "turn-1"))
     try await roundTrip(Contract.Calls.RestoreSessions.self, .init(ids: [], current: nil, reserved: []))
     try await roundTrip(Contract.Calls.SetActive.self, .init(active: false))
-    try await roundTrip(Contract.Calls.OpenSession.self, .init(sessionId: "session-1"))
+    try await roundTrip(Contract.Calls.OpenSession.self, .init(sessionId: "session-1", historyAnchorId: "turn-1"))
     try await roundTrip(Contract.Calls.CloseSession.self, .init())
     try await roundTrip(Contract.Calls.ReleaseReserve.self, .init(sessionId: "session-2"))
     try await roundTrip(Contract.Calls.Ping.self, .init())

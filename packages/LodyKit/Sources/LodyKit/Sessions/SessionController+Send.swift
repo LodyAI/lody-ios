@@ -91,7 +91,6 @@ extension SessionController {
     chat.onRetrySend = { [weak self] body in
       if body["pendingActions"] as? Bool == true { self?.presentPendingActions(body["id"] as? String) }
       else if body["forget"] as? Bool == true { self?.confirmForgetPendingInput(body["id"] as? String) }
-      else if body["retryPending"] as? Bool == true, let id = body["id"] as? String { self?.retryPendingInput(id) }
       else if let id = body["id"] as? String { self?.sender?.retry(id) }
     }
     chat.onComposerOptionChange = { [weak self] body in self?.composerModel.change(body) }

@@ -11,6 +11,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   var webView: WKWebView?
   var sessionId: String?
   private var sessionHistoryStart: Int?
+  private var sessionHistoryAnchorId: String?
   private(set) var sessionSnapshot: (generation: Int, json: String)?
   private var retainedSessions: [String] = []
   private var sessionWatchers = SessionSubscriptions()
@@ -26,8 +27,6 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   var attachmentAttempts: [String: UUID] = [:]
   var grantTask: URLSessionDataTask?
   var prefetchedGrant: (value: RuntimeContract.Grant, requestedAt: ContinuousClock.Instant)?
-  /// The Streams gateway origin of the latest workspace grant; Roost history grants must name it.
-  var streamsOrigin: (workspace: String, origin: String)?
   var grantWaiters: [String] = []
   var channel: RuntimeChannel?
   var contractReady = false
@@ -101,7 +100,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     guard WorkspaceModePins.shared.mode(workspace) == .plaintext else { stop(); return }
     disposeView()
     if self.workspace != workspace || self.userId != userId {
-      sessionId = nil; sessionHistoryStart = nil; sessionSnapshot = nil; retainedSessions = []; reservedSessions = []; billing.clear()
+      sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; sessionSnapshot = nil; retainedSessions = []; reservedSessions = []; billing.clear()
     }
     self.userId = userId; cacheErrorShown = false
     self.workspace = workspace; self.owner = owner; health = RuntimeHealth()
@@ -114,7 +113,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
   func stop(owner: String? = nil) {
     if let owner, self.owner != owner { return }
-    workspace = nil; sessionId = nil; sessionHistoryStart = nil; retainedSessions = []; reservedSessions = []; userId = ""; billing.clear(); disposeView(); publish("stopped", reason: "unsubscribe")
+    workspace = nil; sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; retainedSessions = []; reservedSessions = []; userId = ""; billing.clear(); disposeView(); publish("stopped", reason: "unsubscribe")
   }
   private static let pendingStorageClearKey = "lody.runtime.pendingIndexedDBClear"
 
@@ -148,7 +147,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         gate.finish(false)
       }
       WKWebsiteDataStore.default().removeData(
-        ofTypes: [WKWebsiteDataTypeIndexedDBDatabases],
+        ofTypes: [WKWebsiteDataTypeIndexedDBDatabases, WKWebsiteDataTypeLocalStorage],
         modifiedSince: .distantPast
       ) {
         Task { @MainActor in
@@ -289,7 +288,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     default: break
     }
   }
-  private func receiveSession(_ id: String, session: String?, synced: Bool?, work: (id: String, state: String)?, active: Bool, historyStart: Int? = nil) {
+  private func receiveSession(_ id: String, session: String?, synced: Bool?, work: (id: String, state: String)?, active: Bool, historyStart: Int? = nil, historyAnchorId: String? = nil) {
     if let work { SessionBackgroundTasks.shared.update(id: work.id, state: work.state, owner: owner) }
     guard let session else { return }
     let fits = session.utf8.count <= 12 * 1024 * 1024
@@ -309,6 +308,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     }
     guard active, id == sessionId else { return }
     if fits, synced == true || historyStart != nil { sessionHistoryStart = historyStart }
+    if fits, synced == true || historyAnchorId != nil { sessionHistoryAnchorId = historyAnchorId }
     if !fits, overflowReported != id {
       overflowReported = id
       DiagnosticsStore.shared.record("session-sync", "session_overflow", fields: [
@@ -333,9 +333,9 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     openSession(id)
   }
   func openSession(_ id: String) {
-    if sessionId != id { sessionHistoryStart = nil; sessionSnapshot = nil; overflowReported = nil }
+    if sessionId != id { sessionHistoryStart = nil; sessionHistoryAnchorId = nil; sessionSnapshot = nil; overflowReported = nil }
     sessionId = id
-    dispatch(RuntimeContract.Calls.OpenSession.self, .init(sessionId: id, historyStart: sessionHistoryStart))
+    dispatch(RuntimeContract.Calls.OpenSession.self, .init(sessionId: id, historyStart: sessionHistoryStart, historyAnchorId: sessionHistoryAnchorId))
   }
   func loadOlderSession(_ id: String) {
     dispatch(RuntimeContract.Calls.LoadOlderSession.self, .init(sessionId: id))
@@ -354,6 +354,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     guard sessionId == id else { return }
     sessionId = nil
     sessionHistoryStart = nil
+    sessionHistoryAnchorId = nil
     sessionSnapshot = nil
     dispatch(RuntimeContract.Calls.CloseSession.self, .init())
     emitStatus()
@@ -410,7 +411,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       let current = self.sessionId.flatMap { $0.isEmpty ? nil : $0 }
       self.dispatch(RuntimeContract.Calls.RestoreSessions.self, .init(
         ids: self.retainedSessions, current: current, reserved: self.reservedSessions,
-        historyStart: self.sessionHistoryStart))
+        historyStart: self.sessionHistoryStart, historyAnchorId: self.sessionHistoryAnchorId))
     }
   }
   private func handle(_ event: RuntimeContract.Event) {
@@ -449,7 +450,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       reservedSessions = value.reserved
     case .session(let value):
       receiveSession(value.sessionId, session: value.session, synced: value.synced,
-        work: value.backgroundWork.map { ($0.id, $0.state.rawValue) }, active: true, historyStart: value.historyStart)
+        work: value.backgroundWork.map { ($0.id, $0.state.rawValue) }, active: true,
+        historyStart: value.historyStart, historyAnchorId: value.historyAnchorId)
     case .sessionCache(let value):
       receiveSession(value.sessionId, session: value.session, synced: value.synced,
         work: value.backgroundWork.map { ($0.id, $0.state.rawValue) }, active: false)

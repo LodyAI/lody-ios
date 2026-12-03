@@ -8,33 +8,24 @@ import {
   releaseReserve,
   traceSessionResume,
   traceStalledReads,
-  startAcceptedInputs,
   stopSessions,
-  resumeAcceptedInputs,
   resumeSessions,
 } from '../session';
+import { suspendAllMobileRoostReplicas } from '../upstream-roost-history';
 import { scopedWorkspaceGrant, type RuntimeContext } from './context.ts';
 import {
   resumeTailReaders,
   setWorkspaceSocketGrant,
   streamsWebSocketEnabled,
 } from '../live-read.ts';
-import type { HistoryTokenIntent } from '../../contract/sharing.ts';
 import { sessionActionMeta } from '../fork-session';
-
-import {
-  machineSupportsSessionHistoryIncremental,
-  machineSupportsSessionHistorySubscription,
-  machineSupportsSessionHistoryPatches,
-  machineSupportsSessionHistoryInspection,
-  machineSupportsSessionInputAcceptance,
-  machineSupportsSessionInputDispatch,
-  type SendMetadata,
-} from '../upstream-roost.js';
+import { machineSupportsSessionHistoryProtocol } from '../upstream-roost.js';
 
 export function registerLifecycle(ctx: RuntimeContext) {
   const { channel, state, getGrant, emitSession, markDispatch } = ctx;
-  const getDocMeta = (roomId: string): SendMetadata | undefined => {
+  const getDocMeta = (
+    roomId: string,
+  ): { exists: boolean; meta?: Record<string, unknown> } | undefined => {
     const replica = state.metaReplica;
     if (!replica || state.unhealthy.has('meta')) return undefined;
     const exists = replica.flock.get(['e', roomId]);
@@ -76,28 +67,16 @@ export function registerLifecycle(ctx: RuntimeContext) {
         | undefined;
       return {
         backend: 'roost' as const,
-        cloud: {
-          metadata: () =>
-            isCurrent() ? getDocMeta(`session-${id}`)?.meta : undefined,
-          observe: (wake: () => void) => ctx.observeMeta(wake),
-        },
         accountId: user,
         machineId: meta.machineId as string,
-        incremental:
-          machineSupportsSessionHistoryIncremental(capabilityCarrier),
-        live: machineSupportsSessionHistorySubscription(capabilityCarrier),
-        getHistoryProof: (intent: HistoryTokenIntent) =>
-          ctx.broker('historyToken', { intent }),
-        acceptsInput: machineSupportsSessionInputAcceptance(capabilityCarrier),
-        dispatchesInput: machineSupportsSessionInputDispatch(capabilityCarrier),
+        protocolSupported:
+          machine === undefined ||
+          machineSupportsSessionHistoryProtocol(capabilityCarrier),
         isArchived: meta.isArchived === true,
         latestUserMsgId:
           typeof meta.latestUserMsgId === 'string'
             ? meta.latestUserMsgId
             : undefined,
-        patches: machineSupportsSessionHistoryPatches(capabilityCarrier),
-        coherentInspection:
-          machineSupportsSessionHistoryInspection(capabilityCarrier),
         isCurrent,
       };
     };
@@ -136,6 +115,7 @@ export function registerLifecycle(ctx: RuntimeContext) {
       if (workspaceId !== state.workspace || userId !== state.userId) {
         forgetSettings();
         forgetShortcuts();
+        await suspendAllMobileRoostReplicas();
         await ctx.disposeProviderOperations?.();
         await ctx.resetWorkspaceRepo?.();
       }
@@ -157,25 +137,6 @@ export function registerLifecycle(ctx: RuntimeContext) {
           userId,
         );
       state.workspaceReadOnly = workspaceReadOnly === true;
-      startAcceptedInputs({
-        accountId: userId,
-        workspaceId,
-        getGrant,
-        emit: emitSession,
-        markDispatch,
-        async getDocMeta(roomId) {
-          if (state.workspace !== workspaceId || state.userId !== userId)
-            throw new Error('workspace_changed');
-          if (!state.metaReplica || state.unhealthy.has('meta'))
-            throw new Error('metadata_not_ready');
-          return getDocMeta(roomId);
-        },
-        resolveTarget: (id) => {
-          if (state.workspace !== workspaceId || state.userId !== userId)
-            throw new Error('workspace_changed');
-          return resolveTarget(id);
-        },
-      });
       state.knownProjects = Object.entries(knownRepos ?? {}).map(
         ([id, repoFullName]) => ({ id, repoFullName }),
       );
@@ -203,7 +164,6 @@ export function registerLifecycle(ctx: RuntimeContext) {
       resumeTailReaders();
       resumeSessions();
       traceSessionResume();
-      resumeAcceptedInputs();
     } else ctx.stopPresence();
     return {};
   });
@@ -224,21 +184,25 @@ export function registerLifecycle(ctx: RuntimeContext) {
     );
     ctx.publishSubscriptions();
   };
-  channel.handle('openSession', async ({ sessionId, historyStart }) => {
-    const result = openSession(
-      sessionId,
-      state.workspace,
-      getGrant,
-      emitSession,
-      markDispatch,
-      true,
-      resolveTarget(sessionId),
-      historyStart,
-    );
-    ctx.publishSubscriptions();
-    await result;
-    return {};
-  });
+  channel.handle(
+    'openSession',
+    async ({ sessionId, historyStart, historyAnchorId }) => {
+      const result = openSession(
+        sessionId,
+        state.workspace,
+        getGrant,
+        emitSession,
+        markDispatch,
+        true,
+        resolveTarget(sessionId),
+        historyStart,
+        historyAnchorId,
+      );
+      ctx.publishSubscriptions();
+      await result;
+      return {};
+    },
+  );
   channel.handle('loadOlderSession', async ({ sessionId }) => {
     await loadOlderSession(sessionId);
     return {};
@@ -255,7 +219,7 @@ export function registerLifecycle(ctx: RuntimeContext) {
   });
   channel.handle(
     'restoreSessions',
-    ({ ids, current, reserved, historyStart }) => {
+    ({ ids, current, reserved, historyStart, historyAnchorId }) => {
       const { workspace } = state;
       for (const id of ids) {
         if (id === current || reserved.includes(id)) continue;
@@ -288,6 +252,7 @@ export function registerLifecycle(ctx: RuntimeContext) {
           true,
           resolveTarget(current),
           historyStart,
+          historyAnchorId,
         );
       else closeSession();
       ctx.publishSubscriptions();

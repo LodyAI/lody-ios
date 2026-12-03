@@ -17,6 +17,7 @@ export const RestoreSessionsParams = z
     current: z.string().min(1).nullable(),
     reserved: z.array(z.string().min(1)),
     historyStart: z.number().int().nonnegative().optional(),
+    historyAnchorId: z.string().min(1).optional(),
   })
   .meta({ id: 'RestoreSessionsParams' });
 
@@ -28,6 +29,7 @@ export const OpenSessionParams = z
   .object({
     sessionId: z.string().min(1),
     historyStart: z.number().int().nonnegative().optional(),
+    historyAnchorId: z.string().min(1).optional(),
   })
   .meta({ id: 'OpenSessionParams' });
 

@@ -132,7 +132,8 @@
     "payload": {
       "ids": ["session-1", "session-2"],
       "current": "session-1",
-      "reserved": ["session-2"]
+      "reserved": ["session-2"],
+      "historyAnchorId": "turn-1"
     }
   },
   {
@@ -164,7 +165,8 @@
     "id": "req-open",
     "method": "openSession",
     "payload": {
-      "sessionId": "session-1"
+      "sessionId": "session-1",
+      "historyAnchorId": "turn-1"
     }
   },
   {

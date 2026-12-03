@@ -94,7 +94,8 @@ export async function loadSchedules({ proposals = false } = {}) {
             `,
           }));
           b.onLoad({ filter: /^mock$/, namespace: 'test' }, () => ({
-            contents: `export class StreamsClient {
+            contents: `export * from ${JSON.stringify(import.meta.resolve('@loro-dev/streams-client').replace(/^file:\/\//, ''))};
+            export class StreamsClient {
               constructor({ url }) {
                 this.id = decodeURIComponent(url.split('/ds/lody/')[1]);
               }
@@ -120,6 +121,7 @@ export async function loadSchedules({ proposals = false } = {}) {
                 return { ok: true, result: {} };
               }
             }`,
+            resolveDir: '/',
           }));
         },
       },
