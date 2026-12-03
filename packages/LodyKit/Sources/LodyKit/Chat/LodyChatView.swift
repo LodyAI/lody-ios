@@ -241,6 +241,8 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var lastRenderTime = 0.0
   var renderTailLength = 0
   var rows: [String: ChatRow] = [:]
+  /// Outgoing rows kept readable while UIKit commits or animates a snapshot transition.
+  var retiringRows: [String: ChatRow] = [:]
   var pendingEntries: (json: String, animate: Bool)?
   var pendingSnapshotEntries: Set<String> = []
   var snapshotEntries: Set<String> = []
@@ -361,6 +363,23 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     }
   }
 
+  static func cellKind(for row: ChatRow) -> String {
+    if row.kind == "chat_failed" || row.kind == "agent_warning" { return "error" }
+    if row.kind == "proposal" { return "proposal" }
+    if row.kind == "file", row.file != nil { return "file-card" }
+    if row.kind.hasPrefix("operation") { return "operation" }
+    if row.subagent != nil { return "subagent" }
+    if row.kind == "meta" { return "meta" }
+    if row.kind == "changesHeader" { return "changesHeader" }
+    if row.kind == "tasksHeader" { return "tasksHeader" }
+    if row.kind == "attachments" { return "attachments" }
+    if row.kind == "imageStack" { return "image-stack" }
+    if row.image != nil { return "image" }
+    if row.kind == "proposed_plan" { return "proposed-plan" }
+    if row.kind == "text" || row.kind == "thought" { return "markdown" }
+    return "message"
+  }
+
   /// The output card's tasks row: a live spinner or the stack glyph, the count, and the newest
   /// running task's latest step; it opens the task sheet (`TasksController`).
   private let taskHeaderRegistration = UICollectionView.CellRegistration<ChatFileCell, ChatRow> { cell, _, row in
@@ -437,8 +456,11 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     collection.register(ChatMessageActionsCell.self, forCellWithReuseIdentifier: "meta")
     collection.register(ChatPlanCell.self, forCellWithReuseIdentifier: "proposed-plan")
     collection.register(ChatMarkdownCell.self, forCellWithReuseIdentifier: "markdown")
+    collection.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "fallback")
     dataSource = UICollectionViewDiffableDataSource<String, String>(collectionView: collection) { [weak self] collection, index, id in
-      guard let self, let row = self.rows[id] else { return nil }
+      guard let self, let row = self.rows[id] ?? self.retiringRows[id] else {
+        return collection.dequeueReusableCell(withReuseIdentifier: "fallback", for: index)
+      }
       let builtCell: UICollectionViewCell = {
       if row.kind == "chat_failed" || row.kind == "agent_warning" {
         let cell = collection.dequeueReusableCell(withReuseIdentifier: "error", for: index) as! ChatErrorCell

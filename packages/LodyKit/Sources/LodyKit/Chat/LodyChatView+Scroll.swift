@@ -487,7 +487,7 @@ extension LodyChatView {
 
   func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
     let width = transcriptItemWidth
-    guard let id = dataSource.itemIdentifier(for: indexPath), let row = rows[id] else { return CGSize(width: width, height: 0) }
+    guard let id = dataSource.itemIdentifier(for: indexPath), let row = rows[id] ?? retiringRows[id] else { return CGSize(width: width, height: 0) }
     if let height = rowHeights[id], height.width == width {
       return CGSize(width: width, height: height.current)
     }
@@ -546,7 +546,16 @@ extension LodyChatView {
     let workspace = value["workspaceId"] ?? "", session = value["sessionId"] ?? ""
     guard workspace != imageWorkspace || session != imageSession else { return }
     imageWorkspace = workspace; imageSession = session
-    collection.reloadData()
+    guard dataSource != nil else { return }
+    guard !applying else { needsTextRefresh = true; return }
+    let snapshot = dataSource.snapshot()
+    guard !snapshot.itemIdentifiers.isEmpty else { return }
+    applying = true
+    dataSource.applySnapshotUsingReloadData(snapshot)
+    applying = false
+    if needsApply || needsTextRefresh {
+      DispatchQueue.main.async { [weak self] in self?.drainChatUpdates() }
+    }
   }
 
   func presenter() -> UIViewController? {

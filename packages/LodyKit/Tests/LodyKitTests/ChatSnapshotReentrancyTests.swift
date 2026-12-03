@@ -189,4 +189,146 @@ final class ChatSnapshotReentrancyTests: XCTestCase {
     await fulfillment(of: [cleared], timeout: 5)
     XCTAssertNil(view.rows["__live_status__:duration"])
   }
+
+  func testCellProviderNeverReturnsNilWhenRowIsMissingOrRetiring() async throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let view = LodyChatView(frame: window.bounds)
+    window.addSubview(view)
+    window.makeKeyAndVisible()
+    await waitForApplyToSettle(view)
+    view.transcript.entries = try runningTurnEntries(finished: false, endedAt: nil)
+    view.applyRows()
+    await waitForApplyToSettle(view)
+    view.layoutIfNeeded()
+    view.collection.layoutIfNeeded()
+
+    let existingPath = try XCTUnwrap(view.dataSource.indexPath(for: "a1:t1"))
+    let outgoingRow = try XCTUnwrap(view.rows["a1:t1"])
+
+    // Simulate UIKit querying an outgoing row after `rows` dropped it while `retiringRows` still holds it.
+    view.retiringRows = ["a1:t1": outgoingRow]
+    view.rows.removeValue(forKey: "a1:t1")
+    let retiringCell = view.dataSource.collectionView(view.collection, cellForItemAt: existingPath)
+    XCTAssertTrue(retiringCell is ChatMarkdownCell)
+
+    // Even when a row is absent from both `rows` and `retiringRows`, cellProvider must return a valid fallback cell.
+    view.retiringRows.removeAll()
+    let fallbackCell = view.dataSource.collectionView(view.collection, cellForItemAt: existingPath)
+    XCTAssertEqual(fallbackCell.reuseIdentifier, "fallback")
+  }
+
+  func testUserRowGainingAttachmentsReloadsInsteadOfReconfiguringAcrossCellRegistrations() async throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let view = LodyChatView(frame: window.bounds)
+    window.addSubview(view)
+    window.makeKeyAndVisible()
+    await waitForApplyToSettle(view)
+
+    let textOnlyJSON = """
+    [{"id":"u1","role":"user","status":"completed","finished":true,
+      "items":[{"itemId":"t1","type":"text","text":"hello"}]}]
+    """
+    view.transcript.entries = try JSONDecoder().decode([ChatEntry].self, from: Data(textOnlyJSON.utf8))
+    view.applyRows()
+    await waitForApplyToSettle(view)
+    view.collection.layoutIfNeeded()
+    let initialPath = try XCTUnwrap(view.dataSource.indexPath(for: "u1:user"))
+    XCTAssertTrue(view.collection.cellForItem(at: initialPath) is ChatCell)
+
+    // The same row ID (`u1:user`) switches from `"user"` (`ChatCell`) to `"attachments"` (`ChatMessageAttachmentsCell`).
+    let withImageJSON = """
+    [{"id":"u1","role":"user","status":"completed","finished":true,
+      "items":[
+        {"itemId":"img1","type":"image","image":{"id":"i1","fileName":"photo.png","width":100,"height":100}},
+        {"itemId":"t1","type":"text","text":"hello"}
+      ]}]
+    """
+    view.transcript.entries = try JSONDecoder().decode([ChatEntry].self, from: Data(withImageJSON.utf8))
+    view.applyRows()
+    await waitForApplyToSettle(view)
+    view.collection.layoutIfNeeded()
+    let updatedPath = try XCTUnwrap(view.dataSource.indexPath(for: "u1:user"))
+    XCTAssertTrue(view.collection.cellForItem(at: updatedPath) is ChatMessageAttachmentsCell)
+    XCTAssertNotNil(view.dataSource.indexPath(for: "u1:user-text"))
+  }
+
+  func testBulkSyncAndLiveFoldCompletionSurviveSectionChangeAndAttachmentContextUpdate() async throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let view = LodyChatView(frame: window.bounds)
+    window.addSubview(view)
+    window.makeKeyAndVisible()
+    await waitForApplyToSettle(view)
+
+    // Initial cached frame: running assistant turn with a duration row in section `u1:duration`.
+    view.transcript.entries = try runningTurnEntries(finished: false, endedAt: nil)
+    view.applyRows()
+    await waitForApplyToSettle(view)
+    XCTAssertEqual(view.dataSource.snapshot().sectionIdentifier(containingItem: "a1:t1"), "u1:duration")
+
+    // Attachment context updates must refresh through diffable data source without breaking subsequent applies.
+    view.setAttachmentContext(#"{"workspaceId":"ws-1","sessionId":"s-1"}"#)
+
+    // Initial non-animated bulk sync completes the turn without `endedAt`, removing `u1:duration`
+    // and moving `a1:t1` from section `u1:duration` to section `a1`.
+    view.snapshotEntries = ["u1", "a1"]
+    view.transcript.entries = try runningTurnEntries(finished: true, endedAt: nil)
+    view.applyRows()
+    await waitForApplyToSettle(view)
+    XCTAssertTrue(view.retiringRows.isEmpty)
+    XCTAssertEqual(view.dataSource.snapshot().sectionIdentifier(containingItem: "a1:t1"), "a1")
+    XCTAssertNil(view.dataSource.indexPath(for: "u1:duration"))
+
+    // Live animated fold completion (`catchingUpEntries` empty, `folding == true`) with section move.
+    view.transcript.entries = try runningTurnEntries(finished: false, endedAt: nil)
+    view.applyRows()
+    await waitForApplyToSettle(view)
+    XCTAssertEqual(view.dataSource.snapshot().sectionIdentifier(containingItem: "a1:t1"), "u1:duration")
+
+    view.transcript.entries = try runningTurnEntries(finished: true, endedAt: nil)
+    view.applyRows()
+    await waitForApplyToSettle(view)
+    XCTAssertTrue(view.retiringRows.isEmpty)
+    XCTAssertEqual(view.dataSource.snapshot().sectionIdentifier(containingItem: "a1:t1"), "a1")
+    XCTAssertNil(view.dataSource.indexPath(for: "u1:duration"))
+
+    // Live animated fold completion with `endedAt` keeps section `u1:duration` and absorbs `a1:process`.
+    view.transcript.entries = try runningTurnEntries(finished: false, endedAt: nil)
+    view.applyRows()
+    await waitForApplyToSettle(view)
+    view.transcript.entries = try runningTurnEntries(finished: true, endedAt: 1700000005000)
+    view.applyRows()
+    await waitForApplyToSettle(view)
+    XCTAssertTrue(view.retiringRows.isEmpty)
+    XCTAssertEqual(view.dataSource.snapshot().sectionIdentifier(containingItem: "a1:t1"), "u1:duration")
+    XCTAssertNil(view.dataSource.indexPath(for: "a1:process"))
+  }
+
+  private func runningTurnEntries(finished: Bool, endedAt: Double?) throws -> [ChatEntry] {
+    let ended = endedAt.map { ",\"endedAt\":\($0)" } ?? ""
+    let json = """
+    [
+      {"id":"u1","role":"user","status":"completed","finished":true,"startedAt":1700000000000,
+       "items":[{"itemId":"ut1","type":"text","text":"help"}]},
+      {"id":"a1","role":"assistant","status":"\(finished ? "completed" : "running")","finished":\(finished),"userTurnId":"u1","startedAt":1700000001000\(ended),
+       "items":[
+         {"itemId":"tool1","type":"tool_call","kind":"read","title":"Read file","status":"completed"},
+         {"itemId":"t1","type":"text","text":"Done."}
+       ]}
+    ]
+    """
+    return try JSONDecoder().decode([ChatEntry].self, from: Data(json.utf8))
+  }
+
+  private func waitForApplyToSettle(_ view: LodyChatView) async {
+    let settled = expectation(description: "apply settled")
+    func check() {
+      if !view.applying && !view.needsApply && !view.needsTextRefresh {
+        settled.fulfill()
+      } else {
+        DispatchQueue.main.async(execute: check)
+      }
+    }
+    DispatchQueue.main.async(execute: check)
+    await fulfillment(of: [settled], timeout: 5)
+  }
 }

@@ -483,9 +483,11 @@ extension LodyChatView {
       else if following { anchoredUserID = delivered.id }
     }
     let completing = previousLive != nil && liveEntryID == nil
-    // A stale running reply can complete together with an entire newer history.
-    // Only fold in place when it is still the tail; bulk sync keeps the viewport anchor.
-    let folding = completing && deferredRows[previousLive ?? ""] == nil && processEntryID.isEmpty && window != nil && projected.last?.entryID == previousLive
+    // A stale running reply can complete together with an entire newer history or
+    // initial bulk sync. Only fold in place for a live completion at the tail.
+    let folding = completing && hasPositionedContent && !insertingHistory && catchingUpEntries.isEmpty
+      && deferredRows[previousLive ?? ""] == nil && processEntryID.isEmpty && window != nil
+      && projected.last?.entryID == previousLive
     let toggled = toggleAnchor.flatMap { id in projected.contains { $0.id == id } ? id : nil }
     toggleAnchor = nil
     let anchorID = toggled ?? (folding && following
@@ -521,7 +523,8 @@ extension LodyChatView {
     }
     self.liveEntryID = liveEntryID
     let previous = rows
-    if !deferredRows.isEmpty, dataSource.snapshot().itemIdentifiers == projected.map(\.id),
+    let previousSnapshot = dataSource.snapshot()
+    if !deferredRows.isEmpty, previousSnapshot.itemIdentifiers == projected.map(\.id),
        projected.allSatisfy({ previous[$0.id] == $0 }) {
       applying = false
       updateBottomButton()
@@ -532,6 +535,7 @@ extension LodyChatView {
     for (id, height) in deliveryExits where rowHeights[id] == nil {
       rowHeights[id] = (height, 0, transcriptItemWidth)
     }
+    retiringRows = previous
     rows = Dictionary(projected.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
     let settlingDelivery = hasPositionedContent && window != nil && !insertingHistory && catchingUpEntries.isEmpty
       && previous.values.contains { row in row.kind == "delivery" && rows[row.id] == nil && entryIDsToRetain.contains(row.entryID) }
@@ -559,7 +563,21 @@ extension LodyChatView {
         snapshot.appendItems(entryRows.map(\.id), toSection: id)
       }
     }
-    snapshot.reconfigureItems(projected.filter { previous[$0.id] != nil && previous[$0.id] != $0 }.map(\.id))
+    let previousIDs = Set(previousSnapshot.itemIdentifiers)
+    var toReload: [String] = []
+    var toReconfigure: [String] = []
+    for row in projected {
+      guard previousIDs.contains(row.id), let old = previous[row.id], old != row else { continue }
+      let changedCellKind = Self.cellKind(for: old) != Self.cellKind(for: row)
+      let changedSection = previousSnapshot.sectionIdentifier(containingItem: row.id) != snapshot.sectionIdentifier(containingItem: row.id)
+      if changedCellKind || changedSection {
+        toReload.append(row.id)
+      } else {
+        toReconfigure.append(row.id)
+      }
+    }
+    if !toReload.isEmpty { snapshot.reloadItems(toReload) }
+    if !toReconfigure.isEmpty { snapshot.reconfigureItems(toReconfigure) }
     empty.isHidden = !tabClosed && !projected.isEmpty
     let updateLayout = { [self] in
       // Queue/attachment removal changes the composer's intrinsic height and
@@ -586,6 +604,7 @@ extension LodyChatView {
         self.recordHistoryCommit()
         self.streamPerformanceProbe?.commit(milliseconds: (CACurrentMediaTime() - commitStart) * 1000)
         self.applying = false
+        self.retiringRows.removeAll()
         self.scrollToEditedMessage()
         self.catchingUpEntries.removeAll()
         self.store.nonAnimatedRows.removeAll()
