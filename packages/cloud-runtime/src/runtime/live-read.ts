@@ -100,6 +100,7 @@ export function streamsWebSocket(
   }
   return {
     enabled: true,
+    probe: false,
     url: gatewayBaseUrl,
     authPoolKey: workspaceSocketPoolKey(workspace, scope?.accountId),
     ...socketAuth,

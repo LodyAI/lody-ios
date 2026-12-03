@@ -608,6 +608,7 @@ function wrapAdapterPersistence(
   options: {
     persistence: StreamsReplicaPersistence;
     auth: StreamsAuthProvider | undefined;
+    probeSnapshotBeforeLoad?: boolean;
     recoverFlockCheckpointsOnTimeout?: boolean;
     onPersistenceFailure?: (roomKey: string, error: unknown) => void;
     onPersistenceSuccess?: (roomKey: string) => void;
@@ -690,7 +691,8 @@ function wrapAdapterPersistence(
           }
           if (
             forced.has(target.flock) ||
-            (covers(target.flock.version(), cursor.serverLowerBoundVersion) &&
+            (options.probeSnapshotBeforeLoad !== false &&
+              covers(target.flock.version(), cursor.serverLowerBoundVersion) &&
               (await probeSnapshotOnce(url, cursor)) &&
               covers(target.flock.version(), cursor.serverLowerBoundVersion))
           ) {
@@ -957,6 +959,7 @@ export async function openWorkspaceRepo(options: {
           ? {
               webSocket: {
                 enabled: true,
+                probe: false,
                 url: gatewayBaseUrl,
                 authPoolKey: poolKey,
                 auth: async ({ reason }) => {
@@ -988,6 +991,10 @@ export async function openWorkspaceRepo(options: {
       persistence: createRepoStreamsPersistence(repo, {
         documentRemoteCursorStore: remoteCursorStore,
       }),
+      // When WebSocket is enabled, WS v1.1 `open` already reports tail/snapshot
+      // offsets & snapshot size so streams-crdt decides bootstrap vs catchup
+      // without paying an extra serial HTTP HEAD RTT before cursor load.
+      probeSnapshotBeforeLoad: !wsEnabled,
       recoverFlockCheckpointsOnTimeout: true,
       onPersistenceFailure: (roomKey, error) => {
         recordRoomFailure(roomKey, 'storage', error);

@@ -318,6 +318,7 @@ export class NativeSqliteRepoStore {
   private readonly callHost: NativeRepoStorageCall;
   private readonly onWriteFailure?: (error: unknown) => void;
   private readonly docSnapshotDigests = new Map<string, string>();
+  private readonly compactionTimers = new Set<ReturnType<typeof setTimeout>>();
   private metaSnapshotDigest: string | undefined;
   private closed = false;
 
@@ -342,6 +343,8 @@ export class NativeSqliteRepoStore {
 
   close(): void {
     this.closed = true;
+    for (const timer of this.compactionTimers) clearTimeout(timer);
+    this.compactionTimers.clear();
     this.docSnapshotDigests.clear();
     this.metaSnapshotDigest = undefined;
   }
@@ -716,10 +719,22 @@ export class NativeSqliteRepoStore {
       result.snapshotDigest,
       result.updates ?? [],
     );
-    if (state?.needsCompaction) {
-      await this.compactLoaded(flockDocId, state).catch(() => {});
-    } else if (state && flockDocId === undefined && result.snapshotDigest) {
+    if (state && flockDocId === undefined && result.snapshotDigest) {
       this.metaSnapshotDigest = result.snapshotDigest;
+    }
+    if (state?.needsCompaction) {
+      if (flockDocId === undefined && state.hadSnapshot) {
+        // Defer multi-MB :meta compaction off the cold/warm startup critical path;
+        // compactFlock uses snapshot_digest CAS so concurrent writes stay safe.
+        const timer = setTimeout(() => {
+          this.compactionTimers.delete(timer);
+          if (this.closed) return;
+          void this.compactLoaded(undefined, state).catch(() => {});
+        }, 2_000);
+        this.compactionTimers.add(timer);
+      } else {
+        await this.compactLoaded(flockDocId, state).catch(() => {});
+      }
     }
 
     const cursors = new Map<string, RemoteCursor>(
