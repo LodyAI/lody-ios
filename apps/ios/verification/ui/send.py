@@ -49,10 +49,10 @@ def pending_action(key, items=None):
 
 def pending_actions(calls, items=None):
     remove = pending_action('send.forget.action', items)
-    ui.capture('pending-input-actions')
+    ui.capture('pending-input-actions', reuse_state=True)
     ui.tap_frame(remove['frame'])
     wait_label(f'Calls: {calls} · idle', 'Local removal did not clear the unknown input')
-    removed_items = ui.capture('pending-input-removed')
+    removed_items = ui.capture('pending-input-removed', reuse_state=True)
 
     tap_control(removed_items, 'send-toggle-pending')
     unknown_items = wait_label(f'Calls: {calls} · unknown', 'Unknown input did not reset')
@@ -67,7 +67,7 @@ def pending_actions(calls, items=None):
         ui.type_into('session-input', 'draft for the next turn')
     ui.wait(lambda current: any(i.get('AXUniqueId') == 'session-send' and i.get('enabled') for i in current),
             'A confirmed handoff must unlock the composer')
-    confirmed_items = ui.capture('delivery-confirmed-only')
+    confirmed_items = ui.capture('delivery-confirmed-only', reuse_state=True)
 
     # Reset the fixture without creating a history entry for the later causal-reply check.
     tap_control(confirmed_items, 'send-toggle-pending')
@@ -103,7 +103,7 @@ sent_items = ui.wait(
 frame = require_id(sent_items, 'chat-transcript')['frame']
 ui.axe('tap', '-x', str(frame['x'] + 40), '-y', str(frame['y'] + 20), '--post-delay', '.5')
 ui.wait(lambda items: next((i for i in items if (i.get('AXUniqueId') or '').endswith(':delivery')), None), 'Offline delivery missing')
-offline_items = ui.capture('offline')
+offline_items = ui.capture('offline', reuse_state=True)
 timer = next((i for i in offline_items if (i.get('AXUniqueId') or '').endswith(':delivery')), None)
 assert timer is not None, 'Offline delivery missing'
 assert timer['frame']['y'] >= frame['y'] - 1, 'Collapsed composer scrolled the delivery status above the transcript'
@@ -130,10 +130,10 @@ except AssertionError:
 tap_control(sending_items, 'send-fail')
 ok, alert_items = failure_alert()
 assert any(i.get('AXLabel') == catalog.text('send.error.freeTurnLimit') for i in alert_items), 'Free turn limit explanation missing'
-ui.capture('turn-limit-alert')
+ui.capture('turn-limit-alert', reuse_state=True)
 ui.tap_frame(ok['frame'], tap_style='simulator')
 ui.element(turn + ':pending')
-retained_items = ui.capture('failure-retained')
+retained_items = ui.capture('failure-retained', reuse_state=True)
 assert not require_id(retained_items, 'session-input').get('AXValue'), 'Failed text jumped back into input'
 assert require_id(retained_items, turn + ':user-text')['AXLabel'] == draft
 require_id(retained_items, turn + ':attachment:fixture-file')
@@ -143,11 +143,11 @@ ui.tap_frame(pending_button['frame'])
 retry_items = wait_label('Calls: 2 · sending', 'Explicit retry did not start')
 tap_control(retry_items, 'send-complete')
 wait_label('Calls: 2 · accepted', 'Receipt missing')
-waiting_items = ui.capture('waiting-reply')
+waiting_items = ui.capture('waiting-reply', reuse_state=True)
 assert require_id(waiting_items, turn + ':duration')['AXLabel'] != catalog.text('native.chat.transcript.status.confirming'), 'Accepted send must start working duration'
 tap_control(waiting_items, 'send-reply')
 wait_label('Calls: 2 · idle', 'Reply did not reconcile pending')
-reconciled_items = ui.capture('reconciled')
+reconciled_items = ui.capture('reconciled', reuse_state=True)
 assert require_id(reconciled_items, turn + ':user-text')['AXLabel'] == draft
 require_id(reconciled_items, turn + ':attachment:fixture-file')
 ui.tap_frame(require_id(reconciled_items, 'session-input')['frame'])
@@ -165,7 +165,7 @@ ui.wait(
     and not any(i.get('AXLabel') == catalog.text('send.alert.title') for i in items),
     'A definite failure must allow a fresh message',
 )
-preserved_items = ui.capture('new-draft-preserved')
+preserved_items = ui.capture('new-draft-preserved', reuse_state=True)
 assert (require_id(preserved_items, 'session-input').get('AXValue') or '').casefold() == 'third next draft', 'Failure overwrote new input'
 send_button = require_id(preserved_items, 'session-send')
 assert send_button['enabled'], 'A definite failure must allow a fresh message'
@@ -173,7 +173,7 @@ ui.tap_frame(send_button['frame'])
 fourth_items = wait_label('Calls: 4 · sending', 'Fresh message after failure did not start')
 tap_control(fourth_items, 'send-complete')
 wait_label('Calls: 4 · accepted', 'Fresh message was not accepted')
-after_failure_items = ui.capture('new-send-after-failure')
+after_failure_items = ui.capture('new-send-after-failure', reuse_state=True)
 
 # A completed Session can retire a published outbox row while the native clear
 # token is unchanged after view restoration. The empty pending prop owns this
@@ -182,7 +182,7 @@ tap_control(after_failure_items, 'send-toggle-pending')
 wait_label('Calls: 4 · idle', 'Accepted fixture did not retire')
 tap_control(after_failure_items, 'send-toggle-pending')
 wait_label('Calls: 4 · unknown', 'Stale pending fixture did not load')
-stale_items = ui.capture('stale-pending')
+stale_items = ui.capture('stale-pending', reuse_state=True)
 assert not require_id(stale_items, 'session-send')['enabled'], 'A pending send must lock duplicate submission'
 tap_control(stale_items, 'send-toggle-pending')
 completed_items = wait_label('Calls: 4 · idle', 'Completed fixture did not retire pending state')
@@ -192,7 +192,7 @@ input_node = require_id(completed_items, 'session-input')
 if not input_node.get('AXValue'):
     ui.tap_frame(input_node['frame'])
     ui.type_into('session-input', 'after completion')
-unlocked_items = ui.capture('completed-unlocked')
+unlocked_items = ui.capture('completed-unlocked', reuse_state=True)
 assert require_id(unlocked_items, 'session-send')['enabled'], 'Completed Session did not accept a new draft'
 tap_control(unlocked_items, 'send-toggle-pending')
 unknown_items = wait_label('Calls: 4 · unknown', 'Unknown-send fixture did not load')
@@ -201,7 +201,7 @@ tap_control(reset_items, 'send-toggle-pending')
 causal_ready = wait_label('Calls: 4 · unknown', 'Unknown-send fixture did not reset')
 ui.tap_frame(require_id(causal_ready, 'session-input')['frame'])
 ui.type_into('session-input', 'draft during confirmation')
-confirming_items = ui.capture('causal-confirming')
+confirming_items = ui.capture('causal-confirming', reuse_state=True)
 confirmation_draft = require_id(confirming_items, 'session-input').get('AXValue') or ''
 # AXe can leave Shift active on CI. Verify input separately, then compare the
 # exact pre-reply value so this check detects edits as well as a cleared draft.
@@ -210,7 +210,7 @@ assert not require_id(confirming_items, 'session-send')['enabled']
 tap_control(confirming_items, 'send-reply')
 wait_label('Calls: 4 · idle', 'A causally matching reply without its user row did not retire pending state')
 ui.wait(lambda items: any(i.get('AXUniqueId') == 'session-send' and i.get('enabled') for i in items), 'A confirmed reply left the next draft locked')
-unlocked_causal = ui.capture('causal-unlocked')
+unlocked_causal = ui.capture('causal-unlocked', reuse_state=True)
 assert require_id(unlocked_causal, 'session-input').get('AXValue') == confirmation_draft, 'Confirmation changed the next draft'
 if not os.environ.get('LODY_UI_NATIVE'):
     trace.verify(2)

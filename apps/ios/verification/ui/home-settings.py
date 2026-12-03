@@ -34,7 +34,7 @@ ui.tap_frame(find_id(today_items, 'home-tab-settings')['frame'])
 ui.element('account')
 subprocess.run(['xcrun', 'simctl', 'openurl', ui.udid, 'lody:///debug'], check=True, timeout=30)
 ui.element('permission-native-preview')
-debug_items = ui.capture('debug')
+debug_items = ui.capture('debug', reuse_state=True)
 assert not find_id(debug_items, 'account')
 # Separate HID down/up events on BackButton can cross the long-press threshold
 # on a busy CI Simulator and open the back-history menu instead of popping.
@@ -42,7 +42,7 @@ back_button = find_id(debug_items, 'BackButton')
 assert back_button, 'Missing BackButton'
 ui.tap_frame(back_button['frame'], post_delay='1', tap_style='simulator')
 ui.element('account')
-settings_items = ui.capture('settings')
+settings_items = ui.capture('settings', reuse_state=True)
 assert not find_id(settings_items, 'permission-native-preview')
 
 preferences = find_id(settings_items, 'preferences')
@@ -55,7 +55,7 @@ assert abs(preferences['frame']['height'] - agent['frame']['height']) < 1, (pref
 assert abs(general['frame']['height'] - agent['frame']['height']) < 1, (general, agent)
 ui.tap_frame(preferences['frame'])
 ui.element('app-icon')
-pref_items = ui.capture('preferences')
+pref_items = ui.capture('preferences', reuse_state=True)
 pref_back = next(
     (i for i in pref_items if i.get('AXLabel') == catalog.text('common.back') or i.get('AXUniqueId') == 'BackButton'),
     None,
@@ -68,7 +68,7 @@ settings_back = ui.wait(
 )
 ui.tap_frame(find_id(settings_back, 'home-tab-chats')['frame'])
 home_ready()
-closed_items = ui.capture('settings-closed')
+closed_items = ui.capture('settings-closed', reuse_state=True)
 assert find_id(closed_items, 'home-tab-today'), 'Missing home-tab-today'
 assert not find_id(closed_items, 'OverflowBarButtonItem'), 'Home navigation bar overflowed'
 

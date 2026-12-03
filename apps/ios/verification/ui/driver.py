@@ -14,8 +14,20 @@ def axe_session_dead(error):
     """AXe's XCTest session can die mid-run; creating or restoring it is retryable."""
     if isinstance(error, subprocess.TimeoutExpired):
         return True
-    message = str(error).casefold()
-    return 'remote automation session' in message or 'accessibility automation' in message
+    output = getattr(error, 'output', None) or ''
+    if isinstance(output, bytes):
+        output = output.decode('utf-8', errors='replace')
+    message = f'{output}\n{error}'.casefold()
+    if 'no accessibility element matched' in message:
+        return False
+    return (
+        'remote automation session' in message
+        or 'accessibility automation' in message
+        or 'timed out' in message
+        or 'testmanagerd' in message
+        or 'failed to describe' in message
+        or 'xpc' in message
+    )
 
 
 def restart_accessibility(udid):
@@ -65,9 +77,11 @@ class UI:
         self.udid, self.output = udid, Path(output)
         self.output.mkdir(parents=True, exist_ok=True)
         self._axe_ready = False
+        self._last_raw_state = None
 
     def open_case(self, preview):
         """Enter an offline Debug action without depending on the menu's scroll position."""
+        self._last_raw_state = None
         query = urlencode({'verifyCase': preview, 'request': time.monotonic_ns()})
         subprocess.run(['xcrun', 'simctl', 'openurl', self.udid, f'lody:///debug?{query}'],
                        check=True, timeout=30, capture_output=True)
@@ -75,8 +89,11 @@ class UI:
     def invalidate_axe(self):
         """Forget the XCTest session after terminate/relaunch so the next describe retries."""
         self._axe_ready = False
+        self._last_raw_state = None
 
     def axe(self, *args, timeout=20, recover=True):
+        if args and args[0] != 'describe-ui':
+            self._last_raw_state = None
         if args and args[0] == 'type':
             args = ('batch', '--type-submission', 'composite', '--step', shlex.join(args))
         # AXe's automatic style sends a simulator tapAt, which a focused Lexical input's keyboard session can swallow; fingers are down/up.
@@ -105,7 +122,7 @@ class UI:
                 if not recover or not axe_session_dead(error) or time.monotonic() >= deadline:
                     raise
                 self._axe_ready = False
-                if isinstance(error, subprocess.TimeoutExpired):
+                if isinstance(error, (subprocess.TimeoutExpired, subprocess.CalledProcessError)):
                     restart_accessibility(self.udid)
                 time.sleep(2)
 
@@ -279,7 +296,9 @@ class UI:
 
     def state(self):
         def describe():
-            return list(self._walk(json.loads(self.axe('describe-ui', timeout=30))))
+            raw = self.axe('describe-ui', timeout=30)
+            self._last_raw_state = raw
+            return list(self._walk(json.loads(raw)))
         if self._axe_ready:
             try:
                 return describe()
@@ -337,8 +356,9 @@ class UI:
                 if attempt:
                     raise
 
-    def capture(self, name):
+    def capture(self, name, reuse_state=False):
         self.screenshot(name)
-        raw = self.axe('describe-ui', timeout=30)
+        raw = self._last_raw_state if reuse_state and self._last_raw_state is not None else self.axe('describe-ui', timeout=30)
+        self._last_raw_state = raw
         (self.output / f'{name}.json').write_text(raw)
         return list(self._walk(json.loads(raw)))
