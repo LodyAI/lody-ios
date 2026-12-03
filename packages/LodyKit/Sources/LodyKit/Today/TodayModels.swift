@@ -448,7 +448,9 @@ struct TodayService {
   var listLocalDates: @MainActor (_ accountUserId: String, _ workspaceId: String, _ ownerUserId: String) async -> [String]
   var workspaceMode: @MainActor (_ workspaceId: String) -> WorkspaceContentMode
 
-  static let live = TodayService(
+  static var live: TodayService { NativeHomeFixture.active ? TodayHomeFixture.shared.service : cloud }
+
+  static let cloud = TodayService(
     listDates: { workspaceId, userId in
       guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
         throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))

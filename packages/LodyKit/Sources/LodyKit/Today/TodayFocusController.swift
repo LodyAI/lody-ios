@@ -536,7 +536,16 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
     )
     ancestorsButton.accessibilityIdentifier = "today-focus-ancestors"
     ancestorsButton.accessibilityLabel = String(localized: "today.focus.jumpToAncestor", bundle: .lody)
-    navItem.rightBarButtonItems = [ancestorsButton]
+    if HomeController.current?.isPinnedTodayNavigation(navigationController) == true {
+      let unpin = TodayPinBarButton.make(pinned: true) { [weak self] in
+        self?.activeEditor.flushPendingEditNow()
+        self?.activeEditor.resignFocus()
+        HomeController.current?.setTodayPinned(false)
+      }
+      navItem.rightBarButtonItems = [unpin, ancestorsButton]
+    } else {
+      navItem.rightBarButtonItems = [ancestorsButton]
+    }
   }
 
   // MARK: - Breadcrumbs & Ancestor Jump (spec 6.1A)
@@ -927,6 +936,12 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
   private func openConversation(sessionId: String) {
     let state = store.source.state
     guard state.catalog.session(sessionId) != nil else { return }
+    if HomeController.current?.isPinnedTodayNavigation(navigationController) == true, let home = HomeController.current {
+      activeEditor.flushPendingEditNow()
+      activeEditor.resignFocus()
+      home.openSession(sessionId)
+      return
+    }
     let sessionVC = SessionController(sessionId: sessionId, source: store.source)
     LodyShell.shared.pushNative(sessionVC, title: "", from: self)
   }
@@ -964,6 +979,9 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
           ))
         )
         self.refreshSubtree()
+        if HomeController.current?.isPinnedTodayNavigation(self.navigationController) == true {
+          HomeController.current?.openSession(sessionId)
+        }
         LodyToastOverlay.shared.show(
           message: String(localized: "today.toast.convertedToTask", bundle: .lody),
           kind: .neutral,

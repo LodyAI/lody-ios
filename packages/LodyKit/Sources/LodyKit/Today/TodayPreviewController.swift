@@ -47,6 +47,34 @@ enum TodayPreviewController {
   }
 }
 
+/// Deterministic offline Today outline fixture used by `--ui-verify-home` (such as iPad pinned
+/// Today verification), referencing the real sessions from `DebugHome.json`.
+@MainActor
+final class TodayHomeFixture {
+  static let shared = TodayHomeFixture()
+
+  private var engine: TodayPreviewEngine?
+
+  func reset() {
+    engine = nil
+  }
+
+  var service: TodayService {
+    if let engine { return engine.makeService() }
+    let today = TodayDateHelper.localToday()
+    let yesterday = TodayDateHelper.offset(today, days: -1) ?? "2026-11-28"
+    let created = TodayPreviewEngine(
+      today: today,
+      yesterday: yesterday,
+      mode: .plaintext,
+      compactMoveFixture: false,
+      sessionIds: (working: "ui-design", waiting: "ui-pinned", unread: "ui-design", settled: "ui-pinned")
+    )
+    engine = created
+    return created.makeService()
+  }
+}
+
 /// Deterministic in-memory Today outline backend for offline UI verification.
 @MainActor
 private final class TodayPreviewEngine {
@@ -68,7 +96,18 @@ private final class TodayPreviewEngine {
   private var redoStack: [String: [[Node]]] = [:]
   private var revision = 1
 
-  init(today: String, yesterday: String, mode: WorkspaceContentMode, compactMoveFixture: Bool) {
+  init(
+    today: String,
+    yesterday: String,
+    mode: WorkspaceContentMode,
+    compactMoveFixture: Bool,
+    sessionIds: (working: String, waiting: String, unread: String, settled: String) = (
+      working: "sess-working",
+      waiting: "sess-waiting",
+      unread: "sess-unread",
+      settled: "sess-settled"
+    )
+  ) {
     self.today = today
     self.yesterday = yesterday
     self.mode = mode
@@ -76,15 +115,15 @@ private final class TodayPreviewEngine {
       // Todo expanded parent (▾ + ☐)
       Node(id: "n-1", parentId: nil, text: "Ship Today notes on iOS", mentions: [], collapsed: false, todo: .todo),
       // Regular leaf (•)
-      Node(id: "n-2", parentId: "n-1", text: "Check \u{FFFC} before release", mentions: [TodayMentionRef(start: 6, kind: "session", id: "sess-working")], collapsed: false, todo: nil),
+      Node(id: "n-2", parentId: "n-1", text: "Check \u{FFFC} before release", mentions: [TodayMentionRef(start: 6, kind: "session", id: sessionIds.working)], collapsed: false, todo: nil),
       // Todo leaf (• + ☑)
-      Node(id: "n-3", parentId: "n-1", text: "Follow up on \u{FFFC}", mentions: [TodayMentionRef(start: 13, kind: "session", id: "sess-waiting")], collapsed: false, todo: .done),
+      Node(id: "n-3", parentId: "n-1", text: "Follow up on \u{FFFC}", mentions: [TodayMentionRef(start: 13, kind: "session", id: sessionIds.waiting)], collapsed: false, todo: .done),
       // Todo collapsed parent (▸ + ☐)
       Node(id: "n-4", parentId: nil, text: "Collapsed backlog items", mentions: [], collapsed: true, todo: .todo),
       Node(id: "n-5", parentId: "n-4", text: "Hidden child one", mentions: [], collapsed: false, todo: nil),
       Node(id: "n-6", parentId: "n-4", text: "Hidden child two", mentions: [], collapsed: false, todo: nil),
       // Regular expanded parent (▾)
-      Node(id: "n-7", parentId: nil, text: "Discuss \u{FFFC} in standup", mentions: [TodayMentionRef(start: 8, kind: "session", id: "sess-unread")], collapsed: false, todo: nil),
+      Node(id: "n-7", parentId: nil, text: "Discuss \u{FFFC} in standup", mentions: [TodayMentionRef(start: 8, kind: "session", id: sessionIds.unread)], collapsed: false, todo: nil),
       Node(id: "n-8", parentId: "n-7", text: "Share visual metrics with team", mentions: [], collapsed: false, todo: nil),
       // Regular collapsed parent (▸)
       Node(id: "n-9", parentId: nil, text: "Archived meeting notes", mentions: [], collapsed: true, todo: nil),
@@ -94,7 +133,7 @@ private final class TodayPreviewEngine {
       pages[today] = pages[today]?.filter { $0.id == "n-1" || $0.id == "n-9" }
     }
     pages[yesterday] = [
-      Node(id: "y-1", parentId: nil, text: "Wrapped up \u{FFFC}", mentions: [TodayMentionRef(start: 11, kind: "session", id: "sess-settled")], collapsed: false, todo: .done),
+      Node(id: "y-1", parentId: nil, text: "Wrapped up \u{FFFC}", mentions: [TodayMentionRef(start: 11, kind: "session", id: sessionIds.settled)], collapsed: false, todo: .done),
       Node(id: "y-2", parentId: nil, text: "Outline next steps", mentions: [], collapsed: false, todo: nil),
       Node(id: "y-3", parentId: nil, text: "Prepare the agenda", mentions: [], collapsed: false, todo: nil),
     ]

@@ -2,6 +2,52 @@ import LodyCore
 import LodyDesignSystem
 import UIKit
 
+/// Host-supplied pin capability and state for regular-width iPad layouts.
+struct TodayPinState {
+  let available: Bool
+  let isPinned: Bool
+  let onToggle: @MainActor () -> Void
+}
+
+/// Shared Lucide pin bar button matching Web's Today toolbar: tilted 45° in neutral ink when
+/// unpinned, upright 0° in accent ink when pinned (without UIKit's heavy selected circle fill).
+@MainActor
+enum TodayPinBarButton {
+  private static let unpinnedImage = renderIcon(rotated: true)
+  private static let pinnedImage = renderIcon(rotated: false)
+
+  static func make(pinned: Bool, action: @escaping @MainActor () -> Void) -> UIBarButtonItem {
+    let item = UIBarButtonItem(
+      image: pinned ? pinnedImage : unpinnedImage,
+      primaryAction: UIAction { _ in action() }
+    )
+    item.accessibilityIdentifier = "today-nav-pin"
+    let key = pinned ? "today.action.unpin" : "today.action.pin"
+    item.accessibilityLabel = String(localized: String.LocalizationValue(key), bundle: .lody)
+    item.accessibilityTraits = pinned ? [.button, .selected] : .button
+    if pinned { item.tintColor = TodayPalette.accent }
+    return item
+  }
+
+  private static func renderIcon(rotated: Bool) -> UIImage? {
+    guard let base = LodyIcon.pin.uiImage else {
+      return UIImage(systemName: rotated ? "pin" : "pin.fill")
+    }
+    let canvas = CGSize(width: 24, height: 24)
+    let drawSize: CGFloat = 21
+    let renderer = UIGraphicsImageRenderer(size: canvas)
+    let rendered = renderer.image { context in
+      let cg = context.cgContext
+      cg.translateBy(x: canvas.width / 2, y: canvas.height / 2)
+      if rotated {
+        cg.rotate(by: .pi / 4)
+      }
+      base.draw(in: CGRect(x: -drawSize / 2, y: -drawSize / 2, width: drawSize, height: drawSize))
+    }
+    return rendered.withRenderingMode(.alwaysTemplate)
+  }
+}
+
 /// Persistent Home tab / iPad detail-column host for Today daily notes.
 /// Tracks account, workspace, and encryption-mode changes while delegating rendering to `TodayStreamController`.
 @MainActor
@@ -9,6 +55,9 @@ final class TodayTabController: UIViewController {
   private let source: SessionSource
   private let service: TodayService
   var inDetailColumn = false
+  var pinState: TodayPinState? {
+    didSet { stream?.pinState = pinState }
+  }
 
   private var activeScope: (userId: String, workspaceId: String)?
   private var stream: TodayStreamController?
@@ -65,6 +114,13 @@ final class TodayTabController: UIViewController {
     }
   }
 
+  /// Returns to the current viewer's local today and scrolls back to the top.
+  func focusToday(animated: Bool = true) {
+    let viewer = source.state.userId
+    open(ownerUserId: viewer.isEmpty ? nil : viewer, anchorDate: TodayDateHelper.localToday())
+    stream?.scrollToTop(animated: animated)
+  }
+
   private func reconcile() {
     guard isViewLoaded else { return }
     let state = source.state
@@ -96,6 +152,7 @@ final class TodayTabController: UIViewController {
       service: service
     )
     let child = TodayStreamController(store: store)
+    child.pinState = pinState
     activeScope = (state.userId, state.workspaceId)
     stream = child
     addChild(child)

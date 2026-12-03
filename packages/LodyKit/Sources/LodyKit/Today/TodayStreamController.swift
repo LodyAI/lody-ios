@@ -12,6 +12,11 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
   }
 
   let store: TodayStore
+  var pinState: TodayPinState? {
+    didSet {
+      if isViewLoaded { updateNavigationItems() }
+    }
+  }
   private lazy var statusActions = StatusViewActions(source: store.source)
   private lazy var sessionActions = SessionActions(source: store.source)
   private let popoverPresenter = TodaySessionPopoverPresenter()
@@ -629,7 +634,21 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     calendar.accessibilityIdentifier = "today-nav-calendar"
     calendar.accessibilityLabel = String(localized: "today.calendar.title", bundle: .lody)
 
-    navItem.rightBarButtonItems = [more, calendar]
+    if let pinState, pinState.available {
+      let pin = TodayPinBarButton.make(pinned: pinState.isPinned) { [weak self] in
+        self?.exitEditAndSelection()
+        self?.pinState?.onToggle()
+      }
+      navItem.rightBarButtonItems = [more, pin, calendar]
+    } else {
+      navItem.rightBarButtonItems = [more, calendar]
+    }
+  }
+
+  func scrollToTop(animated: Bool = true) {
+    guard isViewLoaded, collectionView != nil else { return }
+    let topOffset = CGPoint(x: 0, y: -collectionView.adjustedContentInset.top)
+    collectionView.setContentOffset(topOffset, animated: animated && !UIAccessibility.isReduceMotionEnabled)
   }
 
   private func buildMoreMenu() -> UIMenu {
@@ -1054,10 +1073,20 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     }
   }
 
+  private var isHostedInPinnedColumn: Bool {
+    if pinState?.isPinned == true { return true }
+    return HomeController.current?.isPinnedTodayNavigation(navigationController) == true
+  }
+
   private func openConversation(sessionId: String) {
     let state = store.source.state
     guard state.catalog.session(sessionId) != nil else {
       LodyToastOverlay.shared.show(message: String(localized: "today.mention.sessionMissing", bundle: .lody), kind: .error)
+      return
+    }
+    if isHostedInPinnedColumn, let home = HomeController.current {
+      exitEditAndSelection()
+      home.openSession(sessionId)
       return
     }
     // Spec 6.1A: Session detail pushes onto the SAME linear navigation stack (Home -> Today -> Focus -> Session).
@@ -1134,6 +1163,9 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
             expectedMentions: expectedMentions
           ))
         )
+        if self.isHostedInPinnedColumn {
+          HomeController.current?.openSession(sessionId)
+        }
         LodyToastOverlay.shared.show(
           message: String(localized: "today.toast.convertedToTask", bundle: .lody),
           kind: .neutral,

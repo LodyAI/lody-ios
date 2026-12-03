@@ -198,10 +198,19 @@ final class PageHeaderPopGestureDelegate: NSObject, UIGestureRecognizerDelegate 
   private weak var original: UIGestureRecognizerDelegate?
   private nonisolated(unsafe) static var association: UInt8 = 0
 
+  private static func unwrapTopPage(_ top: UIViewController?) -> (page: LodyPageController?, innerDepth: Int) {
+    if let host = top as? PinnedTodaySplitController {
+      return (host.mainNavigation.topViewController as? LodyPageController, host.mainNavigation.viewControllers.count)
+    }
+    if let nav = top as? UINavigationController {
+      return (nav.topViewController as? LodyPageController, nav.viewControllers.count)
+    }
+    return (top as? LodyPageController, 1)
+  }
+
   static func install(on navigation: UINavigationController) {
-    let top = navigation.topViewController
-    let page = (top as? UINavigationController)?.topViewController ?? top
-    let pageOwned = (page as? LodyPageController)?.ownsHeader == true && navigation.viewControllers.count > 1
+    let unwrapped = unwrapTopPage(navigation.topViewController)
+    let pageOwned = unwrapped.page?.ownsHeader == true && unwrapped.innerDepth <= 1 && navigation.viewControllers.count > 1
     var gestures = [navigation.interactivePopGestureRecognizer]
     if #available(iOS 26.0, *) { gestures.append(navigation.interactiveContentPopGestureRecognizer) }
     for gesture in gestures.compactMap({ $0 }) {
@@ -223,9 +232,8 @@ final class PageHeaderPopGestureDelegate: NSObject, UIGestureRecognizerDelegate 
 
   func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
     guard let navigation else { return false }
-    let top = navigation.topViewController
-    let page = (top as? UINavigationController)?.topViewController ?? top
-    guard let page = page as? LodyPageController, page.ownsHeader else {
+    let unwrapped = Self.unwrapTopPage(navigation.topViewController)
+    guard let page = unwrapped.page, page.ownsHeader, unwrapped.innerDepth <= 1 else {
       return original?.gestureRecognizerShouldBegin?(gestureRecognizer) ?? true
     }
     guard page.allowsPageSwipeBack, navigation.viewControllers.count > 1, navigation.transitionCoordinator == nil,

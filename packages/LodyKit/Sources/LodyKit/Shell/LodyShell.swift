@@ -206,7 +206,9 @@ final class LodyShell {
   func openTodayFromExternal(ownerUserId: String, anchorDate: String) {
     guard let navigation else { preconditionFailure("Application navigation has not started") }
     let open = {
-      HomeController.current?.reset()
+      if HomeController.current?.isShowingPinnedToday != true {
+        HomeController.current?.reset()
+      }
       navigation.popToRootViewController(animated: false)
       HomeController.current?.openToday(ownerUserId: ownerUserId, anchorDate: anchorDate)
     }

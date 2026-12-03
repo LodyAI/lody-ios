@@ -8,11 +8,13 @@ final class TodayTests: XCTestCase {
     super.setUp()
     UserDefaults.standard.removeObject(forKey: "experimentalFeaturesEnabled")
     UserDefaults.standard.removeObject(forKey: "todayExperimentEnabled")
+    TodayPinnedPreferences.resetForTesting()
   }
 
   override func tearDown() {
     UserDefaults.standard.removeObject(forKey: "experimentalFeaturesEnabled")
     UserDefaults.standard.removeObject(forKey: "todayExperimentEnabled")
+    TodayPinnedPreferences.resetForTesting()
     super.tearDown()
   }
 
@@ -546,5 +548,115 @@ final class TodayTests: XCTestCase {
     XCTAssertFalse(ChatSendHandoff.isInFlight(id: sendId))
     XCTAssertEqual(window.subviews.count, subviewsBeforeSend)
     XCTAssertEqual(controller.composer.draftText, prompt)
+  }
+
+  func testPinnedTodayLayoutGeometryAndBounds() {
+    // 11" iPad landscape beside 320 pt sidebar (1194 - 320 = 874 pt).
+    let elevenInch = PinnedTodayLayout.resolve(
+      containerWidth: 874,
+      preferredWidth: PinnedTodayLayout.defaultWidth,
+      pinned: true,
+      regular: true,
+      folded: false,
+      panelOpen: false
+    )
+    XCTAssertTrue(elevenInch.showsColumn)
+    XCTAssertEqual(elevenInch.todayWidth, 360)
+    XCTAssertEqual(elevenInch.mainWidth, 514)
+
+    // 13" iPad landscape honors a wider stored column width.
+    let thirteenInch = PinnedTodayLayout.resolve(
+      containerWidth: 1046,
+      preferredWidth: 440,
+      pinned: true,
+      regular: true,
+      folded: false,
+      panelOpen: false
+    )
+    XCTAssertTrue(thirteenInch.showsColumn)
+    XCTAssertEqual(thirteenInch.todayWidth, 440)
+    XCTAssertEqual(thirteenInch.mainWidth, 606)
+
+    // Narrower regular width clamps Today so the main area keeps at least minMainWidth (340 pt).
+    let clamped = PinnedTodayLayout.resolve(
+      containerWidth: 660,
+      preferredWidth: 440,
+      pinned: true,
+      regular: true,
+      folded: false,
+      panelOpen: false
+    )
+    XCTAssertTrue(clamped.showsColumn)
+    XCTAssertEqual(clamped.todayWidth, 320)
+    XCTAssertEqual(clamped.mainWidth, 340)
+
+    // Below minimumContainerWidth (620 pt), compact, folded, or with Inspector open hides the column.
+    XCTAssertFalse(PinnedTodayLayout.resolve(containerWidth: 600, preferredWidth: 360, pinned: true, regular: true, folded: false, panelOpen: false).showsColumn)
+    XCTAssertFalse(PinnedTodayLayout.resolve(containerWidth: 874, preferredWidth: 360, pinned: true, regular: false, folded: false, panelOpen: false).showsColumn)
+    XCTAssertFalse(PinnedTodayLayout.resolve(containerWidth: 874, preferredWidth: 360, pinned: true, regular: true, folded: true, panelOpen: false).showsColumn)
+    XCTAssertFalse(PinnedTodayLayout.resolve(containerWidth: 874, preferredWidth: 360, pinned: true, regular: true, folded: false, panelOpen: true).showsColumn)
+  }
+
+  func testPinnedTodayColumnLifecycleOnRegularIPadWindow() throws {
+    let suffix = UUID().uuidString
+    let plainID = "today-pin-plain-\(suffix)"
+    try WorkspaceModePins.shared.observe(plainID, mode: .plaintext)
+
+    let workspace = AuthWorkspace(id: plainID, name: "Plain", slug: "plain", image: nil, contentMode: .plaintext)
+    let session = SessionItem(id: "sess-pad-1", title: "iPad Split Session", status: "idle")
+    let state = SessionListState(
+      userId: "u-1",
+      accountEmail: "u@lody.ai",
+      workspaceId: plainID,
+      workspaces: [workspace],
+      catalog: SessionCatalog(sessions: [session])
+    )
+    let source = SessionSource(changes: [], read: { state }, write: { _, _, _ in })
+
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1194, height: 834))
+    let home = HomeController(source: source)
+    if #available(iOS 17.0, *) {
+      home.traitOverrides.horizontalSizeClass = .regular
+    }
+    LodyShell.shared.start(in: window, content: home)
+    window.layoutIfNeeded()
+
+    // Unpinned by default.
+    XCTAssertFalse(home.isShowingPinnedToday)
+
+    // Pin Today on regular iPad width.
+    home.setTodayPinned(true)
+    window.layoutIfNeeded()
+    XCTAssertTrue(TodayPinnedPreferences.loadPinned())
+    XCTAssertTrue(home.isShowingPinnedToday)
+
+    func findView(_ id: String, in root: UIView) -> UIView? {
+      if root.accessibilityIdentifier == id { return root }
+      for child in root.subviews {
+        if let hit = findView(id, in: child) { return hit }
+      }
+      return nil
+    }
+
+    let todayView = try XCTUnwrap(findView("ipad-today-pinned", in: window))
+    let detailView = try XCTUnwrap(findView("ipad-detail", in: window))
+    let todayFrame = todayView.convert(todayView.bounds, to: window)
+    let detailFrame = detailView.convert(detailView.bounds, to: window)
+    XCTAssertGreaterThanOrEqual(todayFrame.width, PinnedTodayLayout.minTodayWidth)
+    XCTAssertLessThanOrEqual(abs(todayFrame.maxX - detailFrame.minX), 1)
+
+    // Opening a session keeps Today pinned beside it.
+    home.openSession(session.id)
+    window.layoutIfNeeded()
+    XCTAssertTrue(home.isShowingPinnedToday)
+    XCTAssertNotNil(findView("ipad-today-pinned", in: window))
+
+    // Unpinning hides the column while keeping the open session in the main column.
+    home.setTodayPinned(false)
+    window.layoutIfNeeded()
+    XCTAssertFalse(TodayPinnedPreferences.loadPinned())
+    XCTAssertFalse(home.isShowingPinnedToday)
+    let expandedDetailFrame = detailView.convert(detailView.bounds, to: window)
+    XCTAssertGreaterThan(expandedDetailFrame.width, detailFrame.width + 200)
   }
 }

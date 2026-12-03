@@ -373,6 +373,8 @@ enum NativeHomeFixture {
       }
     }
     UserDefaults.standard.removeObject(forKey: "inboxProjectSort")
+    TodayPinnedPreferences.resetForTesting()
+    TodayHomeFixture.shared.reset()
     // Reset offline Home to its default folds, even after a failed interaction check.
     UserDefaults.standard.removeObject(forKey: "homeFoldedOpeners")
     UserDefaults.standard.removeObject(forKey: "homeCollapsedGroups")
