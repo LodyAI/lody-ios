@@ -79,6 +79,7 @@ final class SessionFeed {
   private var awaitingSnapshot = true
   private var reportedStatus = ""
   private var unwatch: (@MainActor () -> Void)?
+  private var starting = false
   private var token = 0
   private static let parsing = DispatchQueue(label: "ai.lody.mobile.session-feed", qos: .userInitiated)
 
@@ -89,17 +90,20 @@ final class SessionFeed {
     self.service = service
   }
 
-  var watching: Bool { unwatch != nil }
+  var watching: Bool { unwatch != nil || starting }
   var generation: Int { cursor.generation }
 
   func start() {
-    guard unwatch == nil, !userId.isEmpty, !workspaceId.isEmpty else { return }
+    guard !watching, !userId.isEmpty, !workspaceId.isEmpty else { return }
+    starting = true
+    defer { starting = false }
     token += 1
     cursor = (-1, -1)
     received = false
     awaitingSnapshot = true
     state = SessionFeedState()
     changed?()
+    guard starting else { return }
     let token = token
     let (cached, userId, workspaceId, sessionId) = (service.cached, userId, workspaceId, sessionId)
     LocalStore.queue.async {
@@ -115,10 +119,16 @@ final class SessionFeed {
         }
       }
     }
-    unwatch = service.watch(sessionId) { [weak self] event in self?.receive(event) }
+    let stop = service.watch(sessionId) { [weak self] event in self?.receive(event) }
+    if starting {
+      unwatch = stop
+    } else {
+      stop()
+    }
   }
 
   func finish() {
+    starting = false
     token += 1
     unwatch?()
     unwatch = nil

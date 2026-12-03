@@ -37,8 +37,13 @@ def wait_clipboard(text):
 
 
 def tap_label(label, post_delay='.6'):
-    item = ui.wait(lambda items: next((i for i in items if i.get('AXLabel') == label), None), f'Missing {label}')
-    ui.tap_frame(item['frame'], post_delay=post_delay)
+    def find(items):
+        return (
+            next((i for i in items if i.get('type') == 'Button' and i.get('AXLabel') == label), None)
+            or next((i for i in items if i.get('AXLabel') == label), None)
+        )
+    item = ui.wait(find, f'Missing {label}')
+    ui.tap_frame(item['frame'], post_delay=post_delay, tap_style='simulator')
 
 
 def tap_more():
@@ -53,9 +58,10 @@ def tap_more():
         if menu_is_open(items):
             return
         more = next((item for item in items if item.get('AXUniqueId') == 'chat-more'), None) or ui.element('chat-more')
-        ui.tap_frame(more['frame'], post_delay='.6')
+        ui.tap_frame(more['frame'], post_delay='.6', tap_style='simulator')
         try:
             ui.wait(menu_is_open, 'More menu did not open', timeout=6)
+            time.sleep(.2)
             return
         except AssertionError:
             if attempt == 1:
@@ -64,26 +70,26 @@ def tap_more():
 
 def tap_back():
     back = next(item for item in reversed(ui.state()) if item.get('AXUniqueId') == 'BackButton')
-    ui.tap_frame(back['frame'], post_delay='.6')
+    ui.tap_frame(back['frame'], post_delay='.6', tap_style='simulator')
 
 
 def tap_menu_item(title):
     # Menu items with a subtitle expose "title, subtitle" as one label.
     item = ui.wait(lambda items: next((i for i in items if (i.get('AXLabel') or '').startswith(title)), None), f'Missing {title}')
-    ui.tap_frame(item['frame'], post_delay='.6')
+    ui.tap_frame(item['frame'], post_delay='.6', tap_style='simulator')
 
 
 def check_reconnect():
     wait_probe('offline', 'Offline scenario did not start')
     status = ui.element('chat-overlay-status')
     assert status.get('AXLabel') == catalog.text('native.chat.connection.paused'), 'The reconnect button should show only the connection status'
-    ui.capture('offline')
+    ui.capture('offline', reuse_state=True)
     ui.tap_frame(status['frame'], post_delay='.5')
     wait_probe('reconnect', 'Reconnect did not reach the session feed')
     wait_text('Live reply with a needle')
     ui.wait(lambda items: not any(i.get('AXUniqueId') == 'chat-overlay-status' for i in items),
             'Pending history sync should not show a floating status on a connected conversation')
-    ui.capture('reconnected')
+    ui.capture('reconnected', reuse_state=True)
 
 
 def check_archive():
@@ -91,27 +97,27 @@ def check_archive():
     tap_label(catalog.text('session.action.archive'))
     ui.wait(lambda items: not any(i.get('AXUniqueId') == 'session-preview-probe' for i in items),
             'Archived session page did not return', timeout=10)
-    assert not any(i.get('AXLabel') == catalog.text('session.toast.archived') for i in ui.state()), 'Archive success must be silent'
-    ui.capture('archive-return')
+    archive_return = ui.capture('archive-return', reuse_state=True)
+    assert not any(i.get('AXLabel') == catalog.text('session.toast.archived') for i in archive_return), 'Archive success must be silent'
 
     ui.open_case('session-preview-archive-error')
     wait_probe('live', 'Archive failure scenario did not start')
     tap_more()
-    tap_label(catalog.text('session.action.archive'), post_delay='0')
+    tap_label(catalog.text('session.action.archive'), post_delay='.2')
     # The session-info-bar native check verifies the scoped failure callback after the pop.
     ui.wait(lambda items: not any(i.get('AXUniqueId') == 'session-preview-probe' for i in items),
             'Failed archive did not return immediately')
-    ui.capture('archive-failure-return')
+    ui.capture('archive-failure-return', reuse_state=True)
 
     ui.open_case('session-preview-archived')
     wait_probe('live', 'Archived scenario did not start')
     tap_more()
     ui.wait(lambda items: any(i.get('AXLabel') == catalog.text('session.action.unarchive') for i in items), 'Archive state did not refresh the menu')
-    ui.capture('archived-menu')
+    ui.capture('archived-menu', reuse_state=True)
     tap_label(catalog.text('session.action.unarchive'))
     wait_probe('unarchive', 'Unarchive did not reach the session service')
     ui.element('chat-navigation-title')
-    ui.capture('unarchive-stays')
+    ui.capture('unarchive-stays', reuse_state=True)
 
 
 if os.environ.get("LODY_VERIFY_SESSION_ARCHIVE_ONLY") == "1":
@@ -127,47 +133,52 @@ if os.environ.get('LODY_VERIFY_SESSION_RECONNECT_ONLY') == '1':
 
 wait_probe('live', 'Live envelope was not delivered')
 wait_text('Live reply with a needle')
-assert not any('Cached reply' in spoken(i) for i in ui.state()), 'The live revision must replace the cached history'
-title = ui.element('chat-navigation-title')
+live_items = ui.capture('live', reuse_state=True)
+assert not any('Cached reply' in spoken(i) for i in live_items), 'The live revision must replace the cached history'
+title = next((i for i in live_items if i.get('AXUniqueId') == 'chat-navigation-title'), None) or ui.element('chat-navigation-title')
 assert 'Native session preview' in spoken(title), title
-ui.capture('live')
 
 ui.axe('tap', '--id', 'preview-answer:meta:details', '--post-delay', '.5')
 assert 'Native fixture model' in spoken(ui.element('model'))
-ui.capture('message-details')
+ui.capture('message-details', reuse_state=True)
 tap_label(catalog.text('common.done'))
-assert probe().split(',').count('watch') == 1, 'Opening details started another runtime subscription'
-assert 'unwatch' not in probe().split(','), 'Closing details stopped the owning session feed'
+return_items = ui.capture('details-return')
+assert probe(return_items).split(',').count('watch') == 1, 'Opening details started another runtime subscription'
+assert 'unwatch' not in probe(return_items).split(','), 'Closing details stopped the owning session feed'
 
-ui.capture('details-return')
-output_rows = [ui.element(identifier)['frame'] for identifier in (
+output_ids = (
     'preview-user:duration', 'preview-answer:reply', 'preview-answer:tasks',
     'preview-answer:changes', 'preview-answer:meta:details',
-)]
+)
+output_rows = [
+    (next((i for i in return_items if i.get('AXUniqueId') == identifier), None) or ui.element(identifier))['frame']
+    for identifier in output_ids
+]
 assert all(a['y'] + a['height'] <= b['y'] + 1 for a, b in zip(output_rows, output_rows[1:])), \
     'The folded work precedes the answer, tasks, changed files and footer in order'
-assert not any(item.get('AXUniqueId') == 'preview-answer:process' for item in ui.state()), 'Completed tools should start folded'
-ui.capture('native-turn-output')
+assert not any(item.get('AXUniqueId') == 'preview-answer:process' for item in return_items), 'Completed tools should start folded'
+ui.capture('native-turn-output', reuse_state=True)
 
 files_title = catalog.plural('native.chat.transcript.fileCount', 1)
 ui.axe('tap', '--id', 'preview-answer:changes', '--post-delay', '.5')
 wait_text('src/App.tsx')
-ui.capture('native-turn-files')
+ui.capture('native-turn-files', reuse_state=True)
 tap_label(catalog.text('accessibility.closeSheet', title=files_title))
 
 ui.axe('tap', '--id', 'preview-user:duration', '--post-delay', '.5')
 ui.axe('tap', '--id', 'preview-answer:process', '--post-delay', '.5')
 assert ui.element('preview-answer:edit')['type'] == 'Button'
-ui.capture('native-process-sheet')
+ui.capture('native-process-sheet', reuse_state=True)
 ui.axe('tap', '--id', 'preview-answer:edit')
 wait_text('Native session tool detail')
-ui.capture('native-item-details')
+ui.capture('native-item-details', reuse_state=True)
 tap_label(catalog.text('common.done'))
 ui.element('preview-answer:edit')
 ui.axe('tap', '--id', 'preview-user:duration', '--post-delay', '.5')
 ui.element('session-preview-probe')
-assert probe().split(',').count('watch') == 1, 'Tool details started another runtime subscription'
-assert 'unwatch' not in probe().split(','), 'Closing tool details stopped the owning feed'
+probe_after_tools = probe()
+assert probe_after_tools.split(',').count('watch') == 1, 'Tool details started another runtime subscription'
+assert 'unwatch' not in probe_after_tools.split(','), 'Closing tool details stopped the owning feed'
 
 
 # The task card opens a sheet whose details use the same feed.
@@ -222,7 +233,7 @@ ui.axe('drag', '--start-x', str(grabber_x), '--start-y', str(grabber_y),
 ui.wait(lambda items: not any(i.get('AXUniqueId') == 'pr-title' for i in items), 'PR sheet did not dismiss')
 draft = ui.element('session-input').get('AXValue') or ''
 assert draft.startswith(original_draft + '\n\n') and 'github.com/Innei/lody-ios/pull/31' in draft, draft
-ui.capture('native-pr-draft')
+ui.capture('native-pr-draft', reuse_state=True)
 
 ui.axe('tap', '--id', 'session-bar:context', '--post-delay', '.5')
 tap_label(catalog.text('session.title.copyBranch'))
@@ -262,7 +273,7 @@ tap_label(share_menu)
 ui.wait(lambda items: any(i.get('AXLabel') == share_conversation for i in items)
         and any(i.get('AXLabel') == share_image for i in items),
         'Share submenu must offer Share conversation and Share as image')
-ui.capture('share-submenu')
+ui.capture('share-submenu', reuse_state=True)
 tap_menu_item(share_image)
 ui.element('chat.shareSelection.toolbar')
 ui.axe('tap', '--id', 'chat.shareSelection.cancel', '--post-delay', '.5')
@@ -298,7 +309,7 @@ tap_label(catalog.text('session.action.find'))
 ui.element('chat-find-field')
 ui.axe('type', 'needle')
 ui.wait(lambda items: any(i.get('AXUniqueId') == 'chat-find-count' and (i.get('AXLabel') or i.get('AXValue')) for i in items), 'Find did not match the transcript')
-ui.capture('find')
+ui.capture('find', reuse_state=True)
 ui.axe('tap', '--id', 'chat-find-close', '--post-delay', '.5')
 
 tap_more()
@@ -314,6 +325,6 @@ check_reconnect()
 
 ui.open_case('session-preview-find')
 ui.wait(lambda items: any(i.get('AXUniqueId') == 'chat-find-field' and 'needle' in (i.get('AXValue') or '') for i in items), 'Find query did not open the find bar')
-ui.capture('find-query')
+ui.capture('find-query', reuse_state=True)
 
 print('PASS: native session page renders cached then live history, title and header actions (copy submenu, rename, change owner), find, deletion return, offline reconnect and an incoming find query.')
