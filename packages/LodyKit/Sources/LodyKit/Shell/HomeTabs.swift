@@ -97,10 +97,12 @@ final class HomeTabsController: UITabBarController, UITabBarControllerDelegate {
     if #available(iOS 18.0, *) {
       if tabs.isEmpty { installTabs(navigations) }
     } else if viewControllers == nil {
-      // Classic tab bar items carry the same titles, icons and identifiers.
+      // Classic tab bar items show only icons while keeping VoiceOver labels and identifiers.
       for (index, (destination, controller)) in navigations.enumerated() {
-        let item = UITabBarItem(title: destination.title, image: destination.icon.uiImage, tag: index)
+        let item = UITabBarItem(title: "", image: destination.icon.uiImage, tag: index)
+        item.imageInsets = UIEdgeInsets(top: 6, left: 0, bottom: -6, right: 0)
         item.accessibilityIdentifier = "home-tab-\(destination)"
+        item.accessibilityLabel = destination.title
         controller.tabBarItem = item
       }
       viewControllers = navigations.map(\.1)
@@ -117,9 +119,10 @@ final class HomeTabsController: UITabBarController, UITabBarControllerDelegate {
   @available(iOS 18.0, *)
   private func installTabs(_ navigations: [(HomeTab, UINavigationController)]) {
     var built = navigations.map { destination, controller in
-      let tab = UITab(title: destination.title, image: destination.icon.uiImage,
+      let tab = UITab(title: "", image: destination.icon.uiImage,
         identifier: "home-tab-\(destination)") { _ in controller }
       tab.accessibilityIdentifier = tab.identifier
+      tab.accessibilityLabel = destination.title
       return tab
     }
     if #available(iOS 27.0, *) {

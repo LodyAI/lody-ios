@@ -20,7 +20,24 @@ def home_ready():
     )
 
 
+def assert_bottom_tabs(items, selected_id):
+    expected = {
+        'home-tab-chats': catalog.text('home.tab.chats'),
+        'home-tab-today': catalog.text('today.title'),
+        'home-tab-schedules': catalog.text('schedules.title'),
+        'home-tab-settings': catalog.text('tabs.settings'),
+    }
+    for tab_id, label in expected.items():
+        tab = find_id(items, tab_id)
+        assert tab, f'Missing {tab_id}'
+        assert tab.get('AXLabel') == label, (tab_id, tab.get('AXLabel'), label)
+        assert (tab.get('AXValue') == 1) == (tab_id == selected_id), (tab_id, selected_id, tab)
+        children = tab.get('children') or []
+        assert not any(c.get('type') == 'StaticText' for c in children), (tab_id, children)
+
+
 items = home_ready()
+assert_bottom_tabs(items, 'home-tab-chats')
 today_tab = find_id(items, 'home-tab-today')
 assert not find_id(items, 'home-today-button'), 'Today button must not appear in top bar'
 assert not find_id(items, 'OverflowBarButtonItem'), 'Home navigation bar overflowed'
@@ -30,6 +47,7 @@ today_items = ui.wait(
     lambda items: items if find_id(items, 'today-stream-page') and find_id(items, 'home-tab-settings') else None,
     'Missing today-stream-page',
 )
+assert_bottom_tabs(today_items, 'home-tab-today')
 ui.tap_frame(find_id(today_items, 'home-tab-settings')['frame'])
 ui.element('account')
 subprocess.run(['xcrun', 'simctl', 'openurl', ui.udid, 'lody:///debug'], check=True, timeout=30)

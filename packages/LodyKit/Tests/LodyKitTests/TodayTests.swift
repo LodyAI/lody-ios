@@ -151,6 +151,53 @@ final class TodayTests: XCTestCase {
     XCTAssertLessThanOrEqual(frames.last?.maxX ?? 999, 320)
   }
 
+  func testHomeBottomBarTabsAreIconOnlyWithVoiceOverLabels() {
+    let source = SessionSource(changes: [], read: { SessionListState() }, write: { _, _, _ in })
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    let home = HomeController(source: source)
+    LodyShell.shared.start(in: window, content: home)
+    window.layoutIfNeeded()
+
+    func findTabs(in controller: UIViewController) -> HomeTabsController? {
+      if let tabs = controller as? HomeTabsController { return tabs }
+      for child in controller.children {
+        if let found = findTabs(in: child) { return found }
+      }
+      return nil
+    }
+    guard let tabsHost = findTabs(in: home) else {
+      return XCTFail("Missing HomeTabsController")
+    }
+
+    if #available(iOS 18.0, *) {
+      for destination in HomeTab.allCases {
+        let id = "home-tab-\(destination)"
+        guard let tab = tabsHost.tab(forIdentifier: id) else {
+          XCTFail("Missing UITab \(id)")
+          continue
+        }
+        XCTAssertEqual(tab.title, "", "Bottom tab \(id) must not show visible text")
+        XCTAssertNotNil(tab.image, "Bottom tab \(id) must keep its icon")
+        XCTAssertEqual(tab.accessibilityIdentifier, id)
+        XCTAssertEqual(tab.accessibilityLabel, destination.title, "Bottom tab \(id) must keep its VoiceOver label")
+      }
+      for destination in [HomeTab.today, .schedules, .settings, .chats] {
+        home.selectTab(destination)
+        XCTAssertEqual(tabsHost.selectedTab?.identifier, "home-tab-\(destination)")
+      }
+    } else {
+      let controllers = tabsHost.viewControllers ?? []
+      XCTAssertEqual(controllers.count, HomeTab.allCases.count)
+      for (index, destination) in HomeTab.allCases.enumerated() {
+        let item = controllers[index].tabBarItem
+        XCTAssertEqual(item?.title, "", "Classic tab \(destination) must not show visible text")
+        XCTAssertNotNil(item?.image, "Classic tab \(destination) must keep its icon")
+        XCTAssertEqual(item?.accessibilityIdentifier, "home-tab-\(destination)")
+        XCTAssertEqual(item?.accessibilityLabel, destination.title, "Classic tab \(destination) must keep its VoiceOver label")
+      }
+    }
+  }
+
   func testSessionRowMenuOffersAddToTodayByDefaultForActiveSessionsOnly() {
     UserDefaults.standard.set(false, forKey: "experimentalFeaturesEnabled")
     UserDefaults.standard.set(false, forKey: "todayExperimentEnabled")
