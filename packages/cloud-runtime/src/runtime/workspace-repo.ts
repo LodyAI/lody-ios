@@ -770,6 +770,14 @@ export type WorkspaceRepoSession = {
   joinSessionDoc: (
     sessionId: string,
   ) => Promise<{ doc: LoroDoc; subscription: RepoRoomSubscription }>;
+  syncSessionDocOnce: (
+    sessionId: string,
+    options?: {
+      signal?: AbortSignal;
+      timeoutMs?: number;
+      shouldUnload?: () => boolean;
+    },
+  ) => Promise<TransportSyncResult>;
   unloadSessionDoc: (sessionId: string) => Promise<void>;
   persistMeta: () => Promise<void>;
   persistFlock: (streamId: string, flock: Flock) => Promise<void>;
@@ -1034,6 +1042,56 @@ export async function openWorkspaceRepo(options: {
   }
 
   let isDestroyed = false;
+  const pendingDocUnloads = new Map<string, Promise<void>>();
+
+  const unloadSessionDoc = async (sessionId: string): Promise<void> => {
+    if (isDestroyed || repo.destroyed) return;
+    const existing = pendingDocUnloads.get(sessionId);
+    if (existing) {
+      await existing;
+      return;
+    }
+    const unloading = withTimeout(
+      repo.unloadDoc(`session-${sessionId}`).catch(() => {}),
+      WORKSPACE_REPO_DESTROY_TIMEOUT_MS,
+      () => new Error('unload_timeout'),
+    )
+      .catch(() => {})
+      .finally(() => {
+        if (pendingDocUnloads.get(sessionId) === unloading) {
+          pendingDocUnloads.delete(sessionId);
+        }
+      });
+    pendingDocUnloads.set(sessionId, unloading);
+    await unloading;
+  };
+
+  const waitForPendingUnload = async (
+    sessionId: string,
+    waitSignal?: AbortSignal,
+  ): Promise<void> => {
+    const pending = pendingDocUnloads.get(sessionId);
+    if (!pending) return;
+    if (!waitSignal) {
+      await pending;
+      return;
+    }
+    if (waitSignal.aborted) throw waitSignal.reason ?? new Error('aborted');
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => reject(waitSignal.reason ?? new Error('aborted'));
+      waitSignal.addEventListener('abort', onAbort, { once: true });
+      pending.then(
+        () => {
+          waitSignal.removeEventListener('abort', onAbort);
+          resolve();
+        },
+        (error) => {
+          waitSignal.removeEventListener('abort', onAbort);
+          reject(error);
+        },
+      );
+    });
+  };
 
   return {
     accountId,
@@ -1069,19 +1127,58 @@ export async function openWorkspaceRepo(options: {
       return { flock: handle.flock as unknown as Flock, result };
     },
     async joinSessionDoc(sessionId) {
+      await waitForPendingUnload(sessionId);
       const docId = `session-${sessionId}`;
       const handle = await repo.openPersistedDoc(docId);
       const subscription = await repo.joinDocRoom(docId);
       return { doc: handle.doc as unknown as LoroDoc, subscription };
     },
-    async unloadSessionDoc(sessionId) {
-      if (isDestroyed || repo.destroyed) return;
-      await withTimeout(
-        repo.unloadDoc(`session-${sessionId}`).catch(() => {}),
-        WORKSPACE_REPO_DESTROY_TIMEOUT_MS,
-        () => new Error('unload_timeout'),
-      ).catch(() => {});
+    async syncSessionDocOnce(sessionId, syncOptions) {
+      const syncSignal = syncOptions?.signal;
+      syncSignal?.throwIfAborted();
+      if (isDestroyed || repo.destroyed) {
+        throw new Error('workspace_repo_destroyed');
+      }
+      await waitForPendingUnload(sessionId, syncSignal);
+      syncSignal?.throwIfAborted();
+      if (isDestroyed || repo.destroyed) {
+        throw new Error('workspace_repo_destroyed');
+      }
+      const docId = `session-${sessionId}`;
+      let opened = false;
+      try {
+        const handle = await repo.openPersistedDoc(docId);
+        opened = true;
+        if (syncSignal?.aborted || isDestroyed || repo.destroyed) {
+          throw syncSignal?.reason ?? new Error('aborted');
+        }
+        const result = await transport.syncDoc(docId, handle.doc, {
+          signal: syncSignal,
+          ...(syncOptions?.timeoutMs !== undefined
+            ? { timeout: syncOptions.timeoutMs }
+            : {}),
+        });
+        if (
+          result.ok &&
+          !syncSignal?.aborted &&
+          !isDestroyed &&
+          !repo.destroyed
+        ) {
+          await repo.persistDocNow(docId, handle.doc);
+        }
+        return result;
+      } finally {
+        if (
+          opened &&
+          !isDestroyed &&
+          !repo.destroyed &&
+          syncOptions?.shouldUnload?.() !== false
+        ) {
+          await unloadSessionDoc(sessionId);
+        }
+      }
     },
+    unloadSessionDoc,
     async persistMeta() {
       if (!isDestroyed && !repo.destroyed) await repo.persistMetaNow();
     },

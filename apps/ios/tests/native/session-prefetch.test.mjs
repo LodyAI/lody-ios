@@ -1,0 +1,554 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import 'fake-indexeddb/auto';
+import { LoroDoc } from 'loro-crdt/base64';
+import {
+  createLocalStorageHighWaterStore,
+  createSessionPrefetchCoordinator,
+  isSessionUnreadForPrefetch,
+} from '../../../../packages/cloud-runtime/src/runtime/session-prefetch.ts';
+import { openWorkspaceRepo } from '../../../../packages/cloud-runtime/src/runtime/workspace-repo.ts';
+
+function createFakeScheduler() {
+  let now = 1_000;
+  let nextId = 1;
+  const timers = new Map();
+
+  const clock = { now: () => now };
+  const scheduler = {
+    setTimeout(handler, ms) {
+      const id = nextId++;
+      timers.set(id, { at: now + Math.max(0, ms), handler });
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
+  };
+
+  async function flushMicrotasks(rounds = 6) {
+    for (let i = 0; i < rounds; i += 1) {
+      await Promise.resolve();
+    }
+  }
+
+  async function advance(ms) {
+    const target = now + ms;
+    while (true) {
+      let nextEntry = null;
+      for (const [id, entry] of timers.entries()) {
+        if (entry.at <= target && (!nextEntry || entry.at < nextEntry.at)) {
+          nextEntry = { id, ...entry };
+        }
+      }
+      if (!nextEntry) break;
+      timers.delete(nextEntry.id);
+      now = nextEntry.at;
+      nextEntry.handler();
+      await flushMicrotasks();
+    }
+    now = target;
+    await flushMicrotasks();
+  }
+
+  return {
+    clock,
+    scheduler,
+    advance,
+    flushMicrotasks,
+    pendingCount: () => timers.size,
+  };
+}
+
+function createMemoryStorage() {
+  const map = new Map();
+  return {
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => {
+      map.set(key, String(value));
+    },
+    snapshot: () => Object.fromEntries(map),
+  };
+}
+
+test('unread-first priority orders unread idle ahead of unread running, pinned, and read, within the 20-session window', async () => {
+  const { clock, scheduler, advance } = createFakeScheduler();
+  const started = [];
+  const coordinator = createSessionPrefetchCoordinator({
+    canRun: () => true,
+    isSessionLive: (id) => id === 'live-unread',
+    prefetch: async (sessionId) => {
+      started.push(sessionId);
+      return 'synced';
+    },
+    policy: {
+      candidateWindow: 20,
+      initialDelayMs: 100,
+      burstDebounceMs: 50,
+      batchCooldownMs: 10,
+      prefetchTimeoutMs: 5_000,
+      failedCooldownMs: 1_000,
+    },
+    clock,
+    scheduler,
+  });
+
+  const extraRead = Array.from({ length: 22 }, (_, index) => ({
+    id: `read-${String(index).padStart(2, '0')}`,
+    lastMessageAt: 100 + index,
+    lastReadAt: 100 + index,
+    status: 'idle',
+  }));
+
+  coordinator.updateSessions([
+    ...extraRead,
+    {
+      id: 'archived-unread',
+      lastMessageAt: 999,
+      archived: true,
+      status: 'idle',
+    },
+    {
+      id: 'closed-tab-unread',
+      lastMessageAt: 998,
+      isTabClosed: true,
+      status: 'idle',
+    },
+    { id: 'empty-session', status: 'idle' },
+    { id: 'live-unread', lastMessageAt: 997, status: 'idle' },
+    {
+      id: 'read-pinned',
+      lastMessageAt: 200,
+      lastReadAt: 200,
+      pinned: true,
+      status: 'idle',
+    },
+    {
+      id: 'read-running',
+      lastMessageAt: 210,
+      lastReadAt: 210,
+      status: 'running',
+    },
+    {
+      id: 'unread-running',
+      lastMessageAt: 300,
+      lastReadAt: 100,
+      status: 'running',
+    },
+    {
+      id: 'unread-idle-older',
+      lastMessageAt: 250,
+      lastReadAt: 100,
+      status: 'idle',
+    },
+    {
+      id: 'unread-permission',
+      lastMessageAt: 280,
+      lastReadAt: 100,
+      status: 'requestPermission',
+    },
+    {
+      id: 'unread-pinned-idle',
+      lastMessageAt: 220,
+      lastReadAt: 100,
+      pinned: true,
+      status: 'idle',
+    },
+  ]);
+
+  assert.equal(
+    isSessionUnreadForPrefetch({ id: 'a', lastMessageAt: 10, lastReadAt: 5 }),
+    true,
+  );
+  assert.equal(
+    isSessionUnreadForPrefetch({ id: 'b', lastMessageAt: 10, lastReadAt: 10 }),
+    false,
+  );
+  assert.equal(isSessionUnreadForPrefetch({ id: 'c' }), false);
+
+  await advance(50);
+  assert.deepEqual(
+    started,
+    [],
+    'respects initialDelayMs before starting first prefetch',
+  );
+
+  await advance(1_000);
+  assert.deepEqual(started.slice(0, 6), [
+    'unread-pinned-idle',
+    'unread-permission',
+    'unread-idle-older',
+    'unread-running',
+    'read-pinned',
+    'read-running',
+  ]);
+  assert.equal(started.length, 19, '20-session window minus 1 live session');
+  assert.equal(started.includes('archived-unread'), false);
+  assert.equal(started.includes('closed-tab-unread'), false);
+  assert.equal(started.includes('empty-session'), false);
+  assert.equal(started.includes('live-unread'), false);
+  assert.equal(
+    started.includes('read-00'),
+    false,
+    'oldest sessions outside 20-session window stay on-demand',
+  );
+  coordinator.stop();
+});
+
+test('high-water store deduplicates covered sessions across restarts, isolates scopes, and bounds entries', async () => {
+  const storage = createMemoryStorage();
+  const storeA = createLocalStorageHighWaterStore('u1', 'ws1', {
+    storage,
+    suffix: 'test',
+    maxEntries: 3,
+  });
+  storeA.set('s1', 100);
+  storeA.set('s2', 200);
+  storeA.set('s3', 300);
+  storeA.set('s4', 400);
+
+  const reloadedA = createLocalStorageHighWaterStore('u1', 'ws1', {
+    storage,
+    suffix: 'test',
+    maxEntries: 3,
+  });
+  assert.equal(
+    reloadedA.get('s1'),
+    undefined,
+    'oldest entry evicted past maxEntries',
+  );
+  assert.equal(reloadedA.get('s2'), 200);
+  assert.equal(reloadedA.get('s3'), 300);
+  assert.equal(reloadedA.get('s4'), 400);
+
+  const storeB = createLocalStorageHighWaterStore('u1', 'ws2', {
+    storage,
+    suffix: 'test',
+    maxEntries: 3,
+  });
+  assert.equal(storeB.get('s4'), undefined, 'workspace scopes remain isolated');
+
+  const { clock, scheduler, advance } = createFakeScheduler();
+  const started = [];
+  const coordinator = createSessionPrefetchCoordinator({
+    canRun: () => true,
+    isSessionLive: () => false,
+    highWaterStore: reloadedA,
+    prefetch: async (id) => {
+      started.push(id);
+      return 'synced';
+    },
+    policy: { initialDelayMs: 10, burstDebounceMs: 10, batchCooldownMs: 10 },
+    clock,
+    scheduler,
+  });
+
+  coordinator.recordSynced('s5', 500);
+  coordinator.updateSessions([
+    { id: 's4', lastMessageAt: 400, lastReadAt: 100 },
+    { id: 's5', lastMessageAt: 500, lastReadAt: 100 },
+    { id: 's6', lastMessageAt: 600, lastReadAt: 100 },
+  ]);
+
+  await advance(100);
+  assert.deepEqual(started, ['s6']);
+
+  coordinator.updateSessions([
+    { id: 's4', lastMessageAt: 450, lastReadAt: 100 },
+    { id: 's6', lastMessageAt: 600, lastReadAt: 100 },
+  ]);
+  await advance(100);
+  assert.deepEqual(
+    started,
+    ['s6', 's4'],
+    'advancing lastMessageAt re-enqueues the session',
+  );
+  coordinator.stop();
+});
+
+test('foreground open cancels in-flight prefetch immediately and pausing yields until resumed', async () => {
+  const { clock, scheduler, advance, flushMicrotasks } = createFakeScheduler();
+  let canRun = true;
+  const live = new Set();
+  const inFlightSignals = new Map();
+  const resolvers = new Map();
+  const started = [];
+
+  const coordinator = createSessionPrefetchCoordinator({
+    canRun: () => canRun,
+    isSessionLive: (id) => live.has(id),
+    prefetch: (id, _at, signal) => {
+      started.push(id);
+      inFlightSignals.set(id, signal);
+      return new Promise((resolve) => {
+        resolvers.set(id, resolve);
+        signal.addEventListener('abort', () => resolve('skipped'), {
+          once: true,
+        });
+      });
+    },
+    policy: { initialDelayMs: 10, burstDebounceMs: 10, batchCooldownMs: 100 },
+    clock,
+    scheduler,
+  });
+
+  coordinator.updateSessions([
+    { id: 's1', lastMessageAt: 200, lastReadAt: 100 },
+    { id: 's2', lastMessageAt: 190, lastReadAt: 100 },
+  ]);
+
+  await advance(10);
+  assert.deepEqual(started, ['s1']);
+  assert.equal(coordinator.getState().inFlight, 's1');
+
+  // User taps s1: foreground opens s1 and cancels its background prefetch immediately.
+  live.add('s1');
+  coordinator.cancel('s1');
+  assert.equal(inFlightSignals.get('s1')?.aborted, true);
+  await flushMicrotasks();
+
+  // Next candidate s2 starts without waiting for batch cooldown after cancellation.
+  await advance(0);
+  assert.deepEqual(started, ['s1', 's2']);
+  assert.equal(coordinator.getState().inFlight, 's2');
+
+  // App goes to background (or foreground session starts syncing): abort in-flight prefetch.
+  canRun = false;
+  coordinator.refresh();
+  assert.equal(inFlightSignals.get('s2')?.aborted, true);
+  await flushMicrotasks();
+  assert.equal(coordinator.getState().inFlight, null);
+
+  // Resume foreground: s2 restarts and finishes.
+  canRun = true;
+  coordinator.refresh();
+  await advance(10);
+  assert.deepEqual(started, ['s1', 's2', 's2']);
+  resolvers.get('s2')('synced');
+  await flushMicrotasks();
+  assert.equal(coordinator.getState().inFlight, null);
+  assert.deepEqual(coordinator.getState().candidates, []);
+  coordinator.stop();
+});
+
+test('failure containment backs off failed sessions, times out hung runs, and avoids hot loops on not_found/skipped', async () => {
+  const { clock, scheduler, advance } = createFakeScheduler();
+  const attempts = [];
+  const outcomes = [];
+  const behavior = new Map([
+    ['s-not-found', 'not_found'],
+    ['s-skipped', 'skipped'],
+    ['s-fail', 'failed'],
+    ['s-hang', 'hang'],
+  ]);
+
+  const coordinator = createSessionPrefetchCoordinator({
+    canRun: () => true,
+    isSessionLive: () => false,
+    prefetch: (id, _at, signal) => {
+      attempts.push(id);
+      const mode = behavior.get(id) ?? 'synced';
+      if (mode === 'hang') {
+        return new Promise((resolve) => {
+          signal.addEventListener('abort', () => resolve('failed'), {
+            once: true,
+          });
+        });
+      }
+      return Promise.resolve(mode);
+    },
+    onOutcome: (id, outcome) => outcomes.push([id, outcome]),
+    policy: {
+      initialDelayMs: 10,
+      burstDebounceMs: 10,
+      batchCooldownMs: 50,
+      prefetchTimeoutMs: 500,
+      failedCooldownMs: 2_000,
+    },
+    clock,
+    scheduler,
+  });
+
+  coordinator.updateSessions([
+    { id: 's-not-found', lastMessageAt: 400, lastReadAt: 100 },
+    { id: 's-skipped', lastMessageAt: 350, lastReadAt: 100 },
+    { id: 's-fail', lastMessageAt: 300, lastReadAt: 100 },
+    { id: 's-hang', lastMessageAt: 250, lastReadAt: 100 },
+    { id: 's-ok', lastMessageAt: 200, lastReadAt: 100 },
+  ]);
+
+  // Run through all candidates including the 500ms timeout on s-hang.
+  await advance(1_200);
+  assert.deepEqual(attempts, [
+    's-not-found',
+    's-skipped',
+    's-fail',
+    's-hang',
+    's-ok',
+  ]);
+  assert.deepEqual(outcomes, [
+    ['s-not-found', 'not_found'],
+    ['s-skipped', 'skipped'],
+    ['s-fail', 'failed'],
+    ['s-hang', 'failed'],
+    ['s-ok', 'synced'],
+  ]);
+
+  // After failure cooldown elapses, failed sessions retry while not_found/skipped stay quiet.
+  behavior.set('s-fail', 'synced');
+  behavior.set('s-hang', 'synced');
+  await advance(3_000);
+  assert.deepEqual(attempts, [
+    's-not-found',
+    's-skipped',
+    's-fail',
+    's-hang',
+    's-ok',
+    's-fail',
+    's-hang',
+  ]);
+
+  // Advancing lastMessageAt on s-not-found re-enables it cleanly.
+  behavior.set('s-not-found', 'synced');
+  coordinator.updateSessions([
+    { id: 's-not-found', lastMessageAt: 450, lastReadAt: 100 },
+    { id: 's-skipped', lastMessageAt: 350, lastReadAt: 100 },
+  ]);
+  await advance(200);
+  assert.equal(attempts.at(-1), 's-not-found');
+  coordinator.stop();
+});
+
+test('WorkspaceRepoSession.syncSessionDocOnce persists synced updates, unloads memory, and respects foreground handoff', async () => {
+  const previousFetch = globalThis.fetch;
+  const sourceDoc = new LoroDoc();
+  const history = sourceDoc.getList('history');
+  history.push({ id: 'u1', role: 'user', content: 'Unread prompt' });
+  history.push({ id: 'a1', role: 'assistant', content: 'Prefetched reply' });
+  sourceDoc.commit();
+  const snapshotBytes = sourceDoc.export({ mode: 'snapshot' });
+  const remoteStreamName = 'ws-prefetch:s:s-unread';
+  let bootstrapCalls = 0;
+  let readCalls = 0;
+
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.url;
+    const method = (
+      init?.method ??
+      (typeof input === 'string' ? 'GET' : input.method) ??
+      'GET'
+    ).toUpperCase();
+    const parsed = new URL(url);
+    const tail = decodeURIComponent(
+      parsed.pathname.split('/ds/lody/')[1] ?? '',
+    );
+
+    if (tail === `${remoteStreamName}/bootstrap`) {
+      bootstrapCalls += 1;
+      const enc = new TextEncoder();
+      const head = enc.encode(
+        '--b\r\nContent-Type: application/octet-stream\r\n\r\n',
+      );
+      const foot = enc.encode('\r\n--b--\r\n');
+      const body = new Uint8Array(
+        head.byteLength + snapshotBytes.byteLength + foot.byteLength,
+      );
+      body.set(head, 0);
+      body.set(snapshotBytes, head.byteLength);
+      body.set(foot, head.byteLength + snapshotBytes.byteLength);
+      return new Response(body, {
+        status: 200,
+        headers: {
+          'Content-Type': 'multipart/mixed; boundary=b',
+          'Stream-Next-Offset': '00000000000000000001',
+          'Stream-Snapshot-Offset': '00000000000000000001',
+          'Stream-Up-To-Date': 'true',
+          'Stream-Cursor': 'c1',
+        },
+      });
+    }
+    if (tail === remoteStreamName) {
+      if (method === 'HEAD') {
+        return new Response(null, {
+          status: 200,
+          headers: {
+            'Stream-Next-Offset': '00000000000000000001',
+            'Stream-Snapshot-Offset': '00000000000000000001',
+          },
+        });
+      }
+      readCalls += 1;
+      return new Response(new Uint8Array(0), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Stream-Next-Offset': '00000000000000000001',
+          'Stream-Up-To-Date': 'true',
+          'Stream-Cursor': 'c1',
+        },
+      });
+    }
+    return new Response(null, { status: 404 });
+  };
+
+  let session;
+  try {
+    session = await openWorkspaceRepo({
+      accountId: 'acc-prefetch',
+      workspaceId: 'ws-prefetch',
+      storageSuffix: `prefetch-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      webSocketEnabled: false,
+      getGrant: async () => ({
+        token: 'tok',
+        gatewayBaseUrl: 'https://streams.example.invalid',
+        expiresIn: 3600,
+      }),
+    });
+
+    const first = await session.syncSessionDocOnce('s-unread');
+    assert.equal(first.ok, true);
+    assert.equal(
+      bootstrapCalls,
+      1,
+      'initial prefetch bootstraps the unread session doc',
+    );
+
+    // Foreground open reads the persisted doc immediately and catches up incrementally without re-bootstrapping.
+    const joined = await session.joinSessionDoc('s-unread');
+    try {
+      const entries = joined.doc.getList('history').toJSON();
+      assert.equal(entries.length, 2);
+      assert.equal(entries[0].content, 'Unread prompt');
+      assert.equal(entries[1].content, 'Prefetched reply');
+      const waited = await joined.subscription.waitFor({
+        phase: 'caught-up',
+        timeout: 5_000,
+      });
+      assert.equal(waited.status, 'complete');
+      assert.equal(
+        bootstrapCalls,
+        1,
+        'saved cursor prevents redundant re-bootstrap after prefetch unload',
+      );
+      assert.ok(readCalls >= 1);
+    } finally {
+      joined.subscription.unsubscribe();
+    }
+
+    // When shouldUnload returns false (foreground took ownership), syncSessionDocOnce keeps the doc loaded.
+    let keptLoaded = false;
+    const second = await session.syncSessionDocOnce('s-unread', {
+      shouldUnload: () => {
+        keptLoaded = true;
+        return false;
+      },
+    });
+    assert.equal(second.ok, true);
+    assert.equal(keptLoaded, true);
+    await session.unloadSessionDoc('s-unread');
+  } finally {
+    await session?.destroy();
+    globalThis.fetch = previousFetch;
+    sourceDoc.free();
+  }
+});

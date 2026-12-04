@@ -89,6 +89,12 @@ export type RuntimeContext = {
   closeTodayPages?: () => void;
   /** Starts syncing a newly created session stream while its metadata write completes. */
   warmSession?: (sessionId: string) => void;
+  /** Cancels any queued or in-flight background prefetch for a session entering foreground. */
+  cancelSessionPrefetch?: (sessionId: string) => void;
+  /** Re-evaluates background prefetch eligibility after foreground or session transitions. */
+  refreshSessionPrefetch?: () => void;
+  /** Stops and clears the workspace background prefetch coordinator on scope change. */
+  stopSessionPrefetch?: () => void;
 };
 
 export function scopedWorkspaceGrant(

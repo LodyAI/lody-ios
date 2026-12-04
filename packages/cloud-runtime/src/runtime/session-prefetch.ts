@@ -1,0 +1,570 @@
+declare const LODY_MOBILE_STORAGE_SUFFIX: string;
+
+export type PrefetchSessionSnapshot = {
+  id: string;
+  lastMessageAt?: number;
+  lastReadAt?: number;
+  status?: string;
+  archived?: boolean;
+  isTabClosed?: boolean;
+  pinned?: boolean;
+};
+
+export type SessionPrefetchOutcome =
+  'synced' | 'skipped' | 'not_found' | 'failed';
+
+export type SessionPrefetchPolicy = {
+  candidateWindow: number;
+  initialDelayMs: number;
+  burstDebounceMs: number;
+  batchCooldownMs: number;
+  prefetchTimeoutMs: number;
+  failedCooldownMs: number;
+};
+
+export const MOBILE_SESSION_PREFETCH_POLICY: SessionPrefetchPolicy = {
+  candidateWindow: 20,
+  initialDelayMs: 1_500,
+  burstDebounceMs: 500,
+  batchCooldownMs: 3_000,
+  prefetchTimeoutMs: 20_000,
+  failedCooldownMs: 60_000,
+};
+
+export type SessionPrefetchHighWaterStore = {
+  get(sessionId: string): number | undefined;
+  set(sessionId: string, lastMessageAt: number): void;
+  delete?(sessionId: string): void;
+};
+
+export type SessionPrefetchScheduler = {
+  setTimeout(handler: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+};
+
+export type SessionPrefetchCoordinatorDeps = {
+  canRun: () => boolean;
+  isSessionLive: (sessionId: string) => boolean;
+  prefetch: (
+    sessionId: string,
+    lastMessageAt: number,
+    signal: AbortSignal,
+  ) => Promise<SessionPrefetchOutcome>;
+  highWaterStore?: SessionPrefetchHighWaterStore;
+  onOutcome?: (sessionId: string, outcome: SessionPrefetchOutcome) => void;
+  policy?: Partial<SessionPrefetchPolicy>;
+  clock?: { now(): number };
+  scheduler?: SessionPrefetchScheduler;
+};
+
+export type SessionPrefetchCoordinator = {
+  updateSessions(sessions: readonly PrefetchSessionSnapshot[]): void;
+  recordSynced(sessionId: string, lastMessageAt: number | undefined): void;
+  cancel(sessionId: string): void;
+  refresh(): void;
+  stop(): void;
+  getState(): {
+    inFlight: string | null;
+    candidates: string[];
+  };
+};
+
+const HIGH_WATER_KEY_PREFIX = 'lody:session-prefetch-hwm-v1:';
+const HIGH_WATER_MAX_ENTRIES = 128;
+
+function prefetchStorageSuffix(): string {
+  return typeof LODY_MOBILE_STORAGE_SUFFIX === 'undefined'
+    ? ''
+    : LODY_MOBILE_STORAGE_SUFFIX;
+}
+
+export function sessionPrefetchHighWaterKey(
+  accountId: string,
+  workspaceId: string,
+  suffix = prefetchStorageSuffix(),
+): string {
+  return `${HIGH_WATER_KEY_PREFIX}${suffix}:${accountId}:${workspaceId}`;
+}
+
+/**
+ * Bounded timestamp-only high-water index persisted in localStorage.
+ * Fail-open: storage errors degrade to an in-memory map without affecting sync.
+ */
+export function createLocalStorageHighWaterStore(
+  accountId: string,
+  workspaceId: string,
+  options?: {
+    storage?: Pick<Storage, 'getItem' | 'setItem'> | null;
+    suffix?: string;
+    maxEntries?: number;
+  },
+): SessionPrefetchHighWaterStore {
+  const key = sessionPrefetchHighWaterKey(
+    accountId,
+    workspaceId,
+    options?.suffix,
+  );
+  const maxEntries = Math.max(1, options?.maxEntries ?? HIGH_WATER_MAX_ENTRIES);
+  let storage: Pick<Storage, 'getItem' | 'setItem'> | null | undefined;
+  if (options && 'storage' in options) {
+    storage = options.storage;
+  } else if (typeof globalThis.localStorage !== 'undefined') {
+    storage = globalThis.localStorage;
+  } else {
+    storage = null;
+  }
+  const entries = new Map<string, number>();
+
+  if (storage) {
+    try {
+      const raw = storage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [id, value] of Object.entries(parsed)) {
+            if (
+              typeof value === 'number' &&
+              Number.isFinite(value) &&
+              value > 0
+            ) {
+              entries.set(id, value);
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore corrupt or unavailable localStorage; prefetch stays functional.
+    }
+  }
+
+  const persist = () => {
+    if (!storage) return;
+    if (entries.size > maxEntries) {
+      const newest = [...entries.entries()]
+        .sort((left, right) => {
+          if (right[1] !== left[1]) return right[1] - left[1];
+          return left[0].localeCompare(right[0]);
+        })
+        .slice(0, maxEntries);
+      entries.clear();
+      for (const [id, value] of newest) {
+        entries.set(id, value);
+      }
+    }
+    try {
+      storage.setItem(key, JSON.stringify(Object.fromEntries(entries)));
+    } catch {
+      // Quota or privacy-mode write failure must never break sync.
+    }
+  };
+
+  return {
+    get(sessionId) {
+      return entries.get(sessionId);
+    },
+    set(sessionId, lastMessageAt) {
+      if (!Number.isFinite(lastMessageAt) || lastMessageAt <= 0) return;
+      const previous = entries.get(sessionId) ?? 0;
+      if (lastMessageAt <= previous) return;
+      entries.set(sessionId, lastMessageAt);
+      persist();
+    },
+    delete(sessionId) {
+      if (!entries.delete(sessionId)) return;
+      persist();
+    },
+  };
+}
+
+export function isSessionUnreadForPrefetch(
+  session: PrefetchSessionSnapshot,
+): boolean {
+  if (
+    typeof session.lastMessageAt !== 'number' ||
+    !Number.isFinite(session.lastMessageAt) ||
+    session.lastMessageAt <= 0
+  ) {
+    return false;
+  }
+  if (
+    typeof session.lastReadAt !== 'number' ||
+    !Number.isFinite(session.lastReadAt)
+  ) {
+    return true;
+  }
+  return session.lastMessageAt > session.lastReadAt;
+}
+
+function prefetchPriorityOf(session: PrefetchSessionSnapshot): number {
+  const unread = isSessionUnreadForPrefetch(session);
+  const running = session.status === 'running';
+  const pinnedBoost = session.pinned ? 50 : 0;
+  if (unread && !running) {
+    return 200 + pinnedBoost;
+  }
+  if (unread && running) {
+    return 120 + pinnedBoost;
+  }
+  if (running) {
+    return 20 + pinnedBoost;
+  }
+  return pinnedBoost;
+}
+
+export function comparePrefetchCandidates(
+  left: PrefetchSessionSnapshot,
+  right: PrefetchSessionSnapshot,
+): number {
+  const priorityDelta = prefetchPriorityOf(right) - prefetchPriorityOf(left);
+  if (priorityDelta !== 0) return priorityDelta;
+  const activityDelta = (right.lastMessageAt ?? 0) - (left.lastMessageAt ?? 0);
+  if (activityDelta !== 0) return activityDelta;
+  return left.id.localeCompare(right.id);
+}
+
+/**
+ * Serial, unread-first background session prefetch coordinator for mobile cloud-runtime.
+ *
+ * Keeps at most one one-shot catch-up in flight, yields immediately to foreground
+ * session opens and background suspension, and deduplicates already-covered activity
+ * via a timestamp-only high-water index.
+ */
+export function createSessionPrefetchCoordinator(
+  deps: SessionPrefetchCoordinatorDeps,
+): SessionPrefetchCoordinator {
+  const policy: SessionPrefetchPolicy = {
+    ...MOBILE_SESSION_PREFETCH_POLICY,
+    ...deps.policy,
+  };
+  const clock = deps.clock ?? { now: () => Date.now() };
+  const scheduler: SessionPrefetchScheduler = deps.scheduler ?? {
+    setTimeout: (handler, ms) => setTimeout(handler, ms),
+    clearTimeout: (handle) =>
+      clearTimeout(handle as ReturnType<typeof setTimeout>),
+  };
+
+  let stopped = false;
+  let seeded = false;
+  let latestSessions = new Map<string, PrefetchSessionSnapshot>();
+  const syncedThrough = new Map<string, number>();
+  const notFoundActivity = new Map<string, number>();
+  const skippedActivity = new Map<string, number>();
+  const retryAfter = new Map<string, number>();
+  let nextBatchAllowedAt = 0;
+  let drainTimer: unknown | undefined;
+  let drainTimerDueAt = 0;
+
+  let activeRun:
+    | {
+        sessionId: string;
+        lastMessageAt: number;
+        controller: AbortController;
+        timeoutHandle: unknown | undefined;
+        cancelled: boolean;
+        timedOut: boolean;
+      }
+    | undefined;
+
+  const getSyncedThrough = (sessionId: string): number | undefined => {
+    const inMemory = syncedThrough.get(sessionId);
+    let persisted: number | undefined;
+    try {
+      persisted = deps.highWaterStore?.get(sessionId);
+    } catch {
+      persisted = undefined;
+    }
+    if (inMemory === undefined) return persisted;
+    if (persisted === undefined) return inMemory;
+    return Math.max(inMemory, persisted);
+  };
+
+  const clearDrainTimer = () => {
+    if (drainTimer !== undefined) {
+      scheduler.clearTimeout(drainTimer);
+      drainTimer = undefined;
+      drainTimerDueAt = 0;
+    }
+  };
+
+  const abortActiveRun = () => {
+    if (!activeRun) return;
+    activeRun.cancelled = true;
+    if (activeRun.timeoutHandle !== undefined) {
+      scheduler.clearTimeout(activeRun.timeoutHandle);
+      activeRun.timeoutHandle = undefined;
+    }
+    activeRun.controller.abort('cancelled');
+  };
+
+  const computeWindowCandidates = (): PrefetchSessionSnapshot[] => {
+    const eligible: PrefetchSessionSnapshot[] = [];
+    for (const session of latestSessions.values()) {
+      if (session.archived || session.isTabClosed) continue;
+      if (
+        typeof session.lastMessageAt !== 'number' ||
+        !Number.isFinite(session.lastMessageAt) ||
+        session.lastMessageAt <= 0
+      ) {
+        continue;
+      }
+      eligible.push(session);
+    }
+    eligible.sort(comparePrefetchCandidates);
+    return eligible.slice(0, policy.candidateWindow);
+  };
+
+  const selectNextCandidate = (
+    now: number,
+  ): {
+    candidate?: PrefetchSessionSnapshot;
+    earliestRetryAt?: number;
+  } => {
+    const windowCandidates = computeWindowCandidates();
+    let earliestRetryAt: number | undefined;
+    for (const session of windowCandidates) {
+      const activity = session.lastMessageAt!;
+      if (deps.isSessionLive(session.id)) continue;
+      if (activeRun?.sessionId === session.id) continue;
+      const covered = getSyncedThrough(session.id);
+      if (covered !== undefined && covered >= activity) continue;
+      if (notFoundActivity.get(session.id) === activity) continue;
+      if (skippedActivity.get(session.id) === activity) continue;
+      const retryAt = retryAfter.get(session.id);
+      if (retryAt !== undefined && retryAt > now) {
+        if (earliestRetryAt === undefined || retryAt < earliestRetryAt) {
+          earliestRetryAt = retryAt;
+        }
+        continue;
+      }
+      return { candidate: session };
+    }
+    return { earliestRetryAt };
+  };
+
+  const scheduleDrain = (delayMs: number) => {
+    if (stopped || activeRun || !deps.canRun()) return;
+    const boundedDelay = Math.max(0, delayMs);
+    const dueAt = clock.now() + boundedDelay;
+    if (drainTimer !== undefined) {
+      if (drainTimerDueAt <= dueAt) return;
+      clearDrainTimer();
+    }
+    drainTimerDueAt = dueAt;
+    drainTimer = scheduler.setTimeout(() => {
+      drainTimer = undefined;
+      drainTimerDueAt = 0;
+      drain();
+    }, boundedDelay);
+  };
+
+  const drain = () => {
+    if (stopped || activeRun) return;
+    if (!deps.canRun()) {
+      clearDrainTimer();
+      return;
+    }
+    const now = clock.now();
+    if (nextBatchAllowedAt > now) {
+      scheduleDrain(nextBatchAllowedAt - now);
+      return;
+    }
+    const { candidate, earliestRetryAt } = selectNextCandidate(now);
+    if (!candidate) {
+      if (earliestRetryAt !== undefined && earliestRetryAt > now) {
+        scheduleDrain(earliestRetryAt - now);
+      }
+      return;
+    }
+
+    const sessionId = candidate.id;
+    const lastMessageAt = candidate.lastMessageAt!;
+    const controller = new AbortController();
+    const run = {
+      sessionId,
+      lastMessageAt,
+      controller,
+      timeoutHandle: undefined as unknown | undefined,
+      cancelled: false,
+      timedOut: false,
+    };
+    activeRun = run;
+
+    if (policy.prefetchTimeoutMs > 0) {
+      run.timeoutHandle = scheduler.setTimeout(() => {
+        run.timeoutHandle = undefined;
+        if (activeRun !== run || run.cancelled) return;
+        run.timedOut = true;
+        controller.abort('timeout');
+      }, policy.prefetchTimeoutMs);
+    }
+
+    void Promise.resolve()
+      .then(() => deps.prefetch(sessionId, lastMessageAt, controller.signal))
+      .catch((): SessionPrefetchOutcome => 'failed')
+      .then((rawOutcome) => {
+        if (run.timeoutHandle !== undefined) {
+          scheduler.clearTimeout(run.timeoutHandle);
+          run.timeoutHandle = undefined;
+        }
+        if (activeRun === run) {
+          activeRun = undefined;
+        }
+        if (stopped) return;
+
+        const outcome: SessionPrefetchOutcome = run.timedOut
+          ? 'failed'
+          : rawOutcome;
+
+        if (run.cancelled && !run.timedOut) {
+          if (deps.canRun()) {
+            scheduleDrain(0);
+          }
+          return;
+        }
+
+        const finishedAt = clock.now();
+        if (outcome === 'synced') {
+          const previous = getSyncedThrough(sessionId) ?? 0;
+          const next = Math.max(previous, lastMessageAt);
+          syncedThrough.set(sessionId, next);
+          notFoundActivity.delete(sessionId);
+          retryAfter.delete(sessionId);
+          try {
+            deps.highWaterStore?.set(sessionId, next);
+          } catch {
+            // High-water persistence is best-effort.
+          }
+          nextBatchAllowedAt = finishedAt + policy.batchCooldownMs;
+          deps.onOutcome?.(sessionId, outcome);
+        } else if (outcome === 'not_found') {
+          notFoundActivity.set(sessionId, lastMessageAt);
+          retryAfter.delete(sessionId);
+          nextBatchAllowedAt = finishedAt + policy.batchCooldownMs;
+          deps.onOutcome?.(sessionId, outcome);
+        } else if (outcome === 'failed') {
+          retryAfter.set(sessionId, finishedAt + policy.failedCooldownMs);
+          nextBatchAllowedAt = finishedAt + policy.batchCooldownMs;
+          deps.onOutcome?.(sessionId, outcome);
+        } else {
+          skippedActivity.set(sessionId, lastMessageAt);
+          deps.onOutcome?.(sessionId, outcome);
+        }
+
+        if (deps.canRun()) {
+          const waitMs =
+            outcome === 'skipped'
+              ? 0
+              : Math.max(0, nextBatchAllowedAt - clock.now());
+          scheduleDrain(waitMs);
+        }
+      });
+  };
+
+  return {
+    updateSessions(sessions) {
+      if (stopped) return;
+      const nextMap = new Map<string, PrefetchSessionSnapshot>();
+      for (const session of sessions) {
+        nextMap.set(session.id, session);
+        const recordedNotFound = notFoundActivity.get(session.id);
+        if (
+          recordedNotFound !== undefined &&
+          session.lastMessageAt !== undefined &&
+          session.lastMessageAt > recordedNotFound
+        ) {
+          notFoundActivity.delete(session.id);
+        }
+        const recordedSkipped = skippedActivity.get(session.id);
+        if (
+          recordedSkipped !== undefined &&
+          session.lastMessageAt !== undefined &&
+          session.lastMessageAt > recordedSkipped
+        ) {
+          skippedActivity.delete(session.id);
+        }
+      }
+      latestSessions = nextMap;
+      for (const id of [...notFoundActivity.keys()]) {
+        if (!nextMap.has(id)) notFoundActivity.delete(id);
+      }
+      for (const id of [...skippedActivity.keys()]) {
+        if (!nextMap.has(id)) skippedActivity.delete(id);
+      }
+      for (const id of [...retryAfter.keys()]) {
+        if (!nextMap.has(id)) retryAfter.delete(id);
+      }
+      if (!deps.canRun()) {
+        clearDrainTimer();
+        abortActiveRun();
+        return;
+      }
+      const delay = seeded ? policy.burstDebounceMs : policy.initialDelayMs;
+      seeded = true;
+      scheduleDrain(delay);
+    },
+    recordSynced(sessionId, lastMessageAt) {
+      if (
+        stopped ||
+        typeof lastMessageAt !== 'number' ||
+        !Number.isFinite(lastMessageAt) ||
+        lastMessageAt <= 0
+      ) {
+        return;
+      }
+      const previous = getSyncedThrough(sessionId) ?? 0;
+      const next = Math.max(previous, lastMessageAt);
+      syncedThrough.set(sessionId, next);
+      notFoundActivity.delete(sessionId);
+      skippedActivity.delete(sessionId);
+      retryAfter.delete(sessionId);
+      try {
+        deps.highWaterStore?.set(sessionId, next);
+      } catch {
+        // High-water persistence is best-effort.
+      }
+    },
+    cancel(sessionId) {
+      if (stopped) return;
+      if (activeRun?.sessionId === sessionId) {
+        abortActiveRun();
+      }
+    },
+    refresh() {
+      if (stopped) return;
+      if (!deps.canRun()) {
+        clearDrainTimer();
+        abortActiveRun();
+        return;
+      }
+      const remainingCooldown = Math.max(0, nextBatchAllowedAt - clock.now());
+      scheduleDrain(seeded ? remainingCooldown : policy.initialDelayMs);
+    },
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      clearDrainTimer();
+      abortActiveRun();
+      latestSessions.clear();
+    },
+    getState() {
+      const now = clock.now();
+      const candidates = computeWindowCandidates()
+        .filter((session) => {
+          const activity = session.lastMessageAt!;
+          if (deps.isSessionLive(session.id)) return false;
+          const covered = getSyncedThrough(session.id);
+          if (covered !== undefined && covered >= activity) return false;
+          if (notFoundActivity.get(session.id) === activity) return false;
+          if (skippedActivity.get(session.id) === activity) return false;
+          const retryAt = retryAfter.get(session.id);
+          if (retryAt !== undefined && retryAt > now) return false;
+          return true;
+        })
+        .map((session) => session.id);
+      return {
+        inFlight: activeRun?.sessionId ?? null,
+        candidates,
+      };
+    },
+  };
+}

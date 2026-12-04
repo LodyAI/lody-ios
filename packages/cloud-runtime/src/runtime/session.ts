@@ -258,6 +258,12 @@ type SessionWorkspaceRepoResolver = (
   Promise<WorkspaceRepoSession | undefined> | WorkspaceRepoSession | undefined;
 let sessionWorkspaceRepoResolver: SessionWorkspaceRepoResolver | undefined;
 
+export function isSessionTracked(sessionId: string): boolean {
+  return sessions.has(sessionId) || reserved.has(sessionId);
+}
+export function hasSyncingForegroundSession(): boolean {
+  return Boolean(active && !active.ready && active.status === 'syncing');
+}
 export function setSessionWorkspaceRepo(
   resolver: SessionWorkspaceRepoResolver | undefined,
 ) {

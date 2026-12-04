@@ -8,6 +8,8 @@ import type { Project } from '../models/catalog.ts';
 import { keepRepos, projectRows } from '../protocol/catalog.ts';
 import { mergeAgentQuotas } from '../protocol/agent-usage.ts';
 import {
+  hasSyncingForegroundSession,
+  isSessionTracked,
   reservedSessionIds,
   resumeSessions,
   retainedSessionIds,
@@ -19,6 +21,16 @@ import {
   refreshSessionLiveStatus,
   refreshSessionUsage,
 } from './session';
+import { sessionActionMeta } from './fork-session';
+import { acquireMobileRoostReplica } from './upstream-roost-history';
+import { machineSupportsSessionHistoryProtocol } from './upstream-roost.js';
+import {
+  createLocalStorageHighWaterStore,
+  createSessionPrefetchCoordinator,
+  MOBILE_SESSION_PREFETCH_POLICY,
+  type SessionPrefetchCoordinator,
+  type SessionPrefetchOutcome,
+} from './session-prefetch.ts';
 import { setSettingsWorkspaceRepo } from './settings';
 import {
   isStreamNotFoundError,
@@ -101,6 +113,18 @@ function emitSession(event: SessionRuntimeEvent) {
   if (event.type === 'session') {
     const { type, ...payload } = event;
     channel.emit(type, payload);
+    if (event.synced) {
+      const metaSession = catalogs
+        .get('meta')
+        ?.sessions.find((session) => session.id === event.sessionId);
+      if (metaSession?.lastMessageAt !== undefined) {
+        sessionPrefetch?.coordinator.recordSynced(
+          event.sessionId,
+          metaSession.lastMessageAt,
+        );
+      }
+      sessionPrefetch?.coordinator.refresh();
+    }
   } else if (event.type === 'sessionCache') {
     const { type, ...payload } = event;
     channel.emit(type, payload);
@@ -227,6 +251,7 @@ setSessionWorkspaceRepo(async (workspaceId, signal) => {
 });
 
 async function resetWorkspaceRepo() {
+  stopSessionPrefetch();
   workspaceRepoGen += 1;
   workspaceRepoCooldownUntil = 0;
   lastCreationOptionsSignature = '';
@@ -610,6 +635,9 @@ const machineCatalogVersions = new Map<string, number>();
 let publishTimer: ReturnType<typeof setTimeout> | undefined;
 let statusTimer: ReturnType<typeof setTimeout> | undefined;
 let foreground = false;
+let onCatalogSessionsPublished:
+  | ((sessions: readonly import('../models/catalog.ts').Session[]) => void)
+  | undefined;
 
 function flockVersionKey(flock: Flock): string | undefined {
   if (typeof flock.version !== 'function') return undefined;
@@ -958,6 +986,7 @@ function publishNow() {
     });
   }
   channel.emit('synced', { revision, streams: watchers.size });
+  onCatalogSessionsPublished?.(merged.sessions);
 }
 function watch(mode: string) {
   // The workspace settings stream only feeds pin sections: its health never
@@ -1737,6 +1766,172 @@ function watch(mode: string) {
     }
   })();
 }
+let sessionPrefetch:
+  { key: string; coordinator: SessionPrefetchCoordinator } | undefined;
+
+function stopSessionPrefetch() {
+  if (!sessionPrefetch) return;
+  sessionPrefetch.coordinator.stop();
+  sessionPrefetch = undefined;
+}
+
+async function prefetchSessionOnce(
+  accountId: string,
+  workspaceId: string,
+  sessionId: string,
+  signal: AbortSignal,
+): Promise<SessionPrefetchOutcome> {
+  const isCurrent = () =>
+    state.workspace === workspaceId && state.userId === accountId;
+  if (signal.aborted || !isCurrent() || isSessionTracked(sessionId)) {
+    return 'skipped';
+  }
+  const replica = state.metaReplica;
+  if (!replica || unhealthy.has('meta')) return 'skipped';
+  const room = `session-${sessionId}`;
+  const exists = replica.flock.get(['e', room]);
+  if (exists === false) return 'not_found';
+  const meta = sessionActionMeta(
+    replica.flock.get(['m', room]),
+    replica.flock.scan({ prefix: ['m', room] }),
+    exists,
+  );
+  if (!meta || meta.isArchived === true) return 'skipped';
+  if (
+    meta.historyBackend !== undefined &&
+    meta.historyBackend !== 'loro' &&
+    meta.historyBackend !== 'roost'
+  ) {
+    return 'skipped';
+  }
+
+  if (meta.historyBackend === 'roost') {
+    if (typeof indexedDB === 'undefined') return 'skipped';
+    if (typeof meta.machineId !== 'string' || !meta.machineId) {
+      return 'skipped';
+    }
+    const machineRoom = `machine-${meta.machineId}`;
+    const machine = sessionActionMeta(
+      replica.flock.get(['m', machineRoom]),
+      replica.flock.scan({ prefix: ['m', machineRoom] }),
+      replica.flock.get(['e', machineRoom]),
+    ) as { protocolCapabilities?: Record<string, unknown> } | undefined;
+    if (
+      machine !== undefined &&
+      !machineSupportsSessionHistoryProtocol(machine)
+    ) {
+      return 'skipped';
+    }
+    const repo = canUseWorkspaceRepo() ? currentWorkspaceRepo() : undefined;
+    if (repo && repo.workspaceId === workspaceId && !repo.destroyed()) {
+      await repo
+        .syncSessionDocOnce(sessionId, {
+          signal,
+          timeoutMs: MOBILE_SESSION_PREFETCH_POLICY.prefetchTimeoutMs,
+          shouldUnload: () => !isSessionTracked(sessionId),
+        })
+        .catch(() => {});
+      if (signal.aborted || !isCurrent() || isSessionTracked(sessionId)) {
+        return 'skipped';
+      }
+    }
+    const scopedGrant: typeof getGrant = Object.assign(
+      async () => {
+        if (!isCurrent()) throw new Error('workspace_changed');
+        const value = await getGrant();
+        if (!isCurrent()) throw new Error('workspace_changed');
+        return value;
+      },
+      {
+        invalidate: (failedToken?: string) => {
+          if (isCurrent()) getGrant.invalidate?.(failedToken);
+        },
+      },
+    );
+    const { replica: roostReplica, release } = acquireMobileRoostReplica({
+      accountId,
+      workspaceId,
+      sessionId,
+      getGrant: scopedGrant,
+      signal,
+      isCurrent,
+    });
+    try {
+      await raceSignal(roostReplica.prepareLatestWindow(), signal);
+      return signal.aborted ? 'skipped' : 'synced';
+    } catch (error) {
+      if (signal.aborted || !isCurrent()) return 'skipped';
+      if (isStreamNotFoundError(error)) return 'not_found';
+      return 'failed';
+    } finally {
+      release();
+    }
+  }
+
+  if (!canUseWorkspaceRepo()) return 'skipped';
+  const repo = currentWorkspaceRepo();
+  if (!repo || repo.workspaceId !== workspaceId || repo.destroyed()) {
+    return 'skipped';
+  }
+  try {
+    const result = await repo.syncSessionDocOnce(sessionId, {
+      signal,
+      timeoutMs: MOBILE_SESSION_PREFETCH_POLICY.prefetchTimeoutMs,
+      shouldUnload: () => !isSessionTracked(sessionId),
+    });
+    if (signal.aborted || !isCurrent()) return 'skipped';
+    if (result.ok) return 'synced';
+    if (isStreamNotFoundError(result.error)) return 'not_found';
+    if (isWorkspaceRepoStorageError(result.error)) {
+      enterWorkspaceRepoCooldown();
+    }
+    return 'failed';
+  } catch (error) {
+    if (signal.aborted || !isCurrent()) return 'skipped';
+    if (isStreamNotFoundError(error)) return 'not_found';
+    if (isWorkspaceRepoStorageError(error)) {
+      enterWorkspaceRepoCooldown();
+    }
+    return 'failed';
+  }
+}
+
+function ensureSessionPrefetch(): SessionPrefetchCoordinator | undefined {
+  const accountId = state.userId;
+  const workspaceId = state.workspace;
+  if (!accountId || !workspaceId) return undefined;
+  const key = `${accountId}:${workspaceId}`;
+  if (sessionPrefetch?.key === key) return sessionPrefetch.coordinator;
+  stopSessionPrefetch();
+  const coordinator = createSessionPrefetchCoordinator({
+    canRun: () =>
+      foreground &&
+      state.workspace === workspaceId &&
+      state.userId === accountId &&
+      Boolean(state.metaReplica) &&
+      !unhealthy.has('meta') &&
+      !hasSyncingForegroundSession(),
+    isSessionLive: (sessionId) => isSessionTracked(sessionId),
+    prefetch: (sessionId, _lastMessageAt, signal) =>
+      prefetchSessionOnce(accountId, workspaceId, sessionId, signal),
+    highWaterStore: createLocalStorageHighWaterStore(accountId, workspaceId),
+    onOutcome: (_sessionId, outcome) => {
+      if (outcome === 'skipped') return;
+      channel.emit('diagnostic', {
+        stage: 'session_prefetch',
+        stream: 'session',
+        code: outcome,
+      });
+    },
+  });
+  sessionPrefetch = { key, coordinator };
+  return coordinator;
+}
+
+onCatalogSessionsPublished = (sessions) => {
+  ensureSessionPrefetch()?.updateSessions(sessions);
+};
+
 const ctx: RuntimeContext = {
   channel,
   state,
@@ -1769,7 +1964,15 @@ const ctx: RuntimeContext = {
   setForeground(active) {
     foreground = active;
     if (!active) scheduleStatusRefresh(null);
+    sessionPrefetch?.coordinator.refresh();
   },
+  cancelSessionPrefetch(sessionId) {
+    sessionPrefetch?.coordinator.cancel(sessionId);
+  },
+  refreshSessionPrefetch() {
+    sessionPrefetch?.coordinator.refresh();
+  },
+  stopSessionPrefetch,
   watch,
   startPresence,
   stopPresence: () => {
