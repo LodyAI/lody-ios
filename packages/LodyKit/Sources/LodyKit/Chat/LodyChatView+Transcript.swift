@@ -88,7 +88,9 @@ extension LodyChatView {
         self.decoding = false
         switch decoded {
         case .success(let entries): self.receiveEntries(entries, animate: input.animate)
-        case .failure: self.displayError = String(localized: "native.chat.error.transcript", bundle: .lody)
+        case .failure(let error):
+          self.recordTranscriptDecodeError(error)
+          self.displayError = String(localized: "native.chat.error.transcript", bundle: .lody)
         }
         self.scheduleUpdate()
       }
@@ -499,6 +501,7 @@ extension LodyChatView {
     }
     guard Set(projected.map(\.id)).count == projected.count else {
       applying = false
+      recordDuplicateRowError(in: projected)
       displayError = String(localized: "native.chat.error.transcript", bundle: .lody)
       return
     }
@@ -578,7 +581,7 @@ extension LodyChatView {
     }
     if !toReload.isEmpty { snapshot.reloadItems(toReload) }
     if !toReconfigure.isEmpty { snapshot.reconfigureItems(toReconfigure) }
-    empty.isHidden = !tabClosed && !projected.isEmpty
+    empty.isHidden = displayError != nil || (!tabClosed && !projected.isEmpty)
     let updateLayout = { [self] in
       // Queue/attachment removal changes the composer's intrinsic height and
       // therefore the scroll inset used to calculate the flight destination.
@@ -651,6 +654,39 @@ extension LodyChatView {
         finish()
       }
     }
+  }
+
+  private func recordTranscriptDecodeError(_ error: Error) {
+    let code: String
+    if let decoding = error as? DecodingError {
+      switch decoding {
+      case .typeMismatch: code = "decode_type_mismatch"
+      case .keyNotFound: code = "decode_key_not_found"
+      case .valueNotFound: code = "decode_value_not_found"
+      case .dataCorrupted: code = "decode_data_corrupted"
+      @unknown default: code = "decode_unknown"
+      }
+    } else if (error as NSError).domain == "LodyChat" {
+      code = (error as NSError).code == 2 ? "duplicate_item_id" : "duplicate_entry_id"
+    } else {
+      code = "decode_unknown"
+    }
+    var fields = ["syncCode": code]
+    if !imageSession.isEmpty { fields["session"] = DiagnosticsStore.correlation(imageSession) }
+    DiagnosticsStore.shared.record("session-sync", "transcript_decode_failed", fields: fields)
+  }
+
+  private func recordDuplicateRowError(in projected: [ChatRow]) {
+    var seen: Set<String> = []
+    let duplicateKind = projected.first { !seen.insert($0.id).inserted }?.kind ?? "other"
+    let normalizedKind = duplicateKind
+      .lowercased()
+      .map { ($0.isASCII && ($0.isLetter || $0.isNumber)) ? String($0) : "_" }
+      .joined()
+    let syncCode = DiagnosticsStore.syncCode("duplicate_row_" + normalizedKind) ?? "duplicate_row_other"
+    var fields = ["syncCode": syncCode, "count": String(projected.count)]
+    if !imageSession.isEmpty { fields["session"] = DiagnosticsStore.correlation(imageSession) }
+    DiagnosticsStore.shared.record("session-sync", "transcript_duplicate_row", fields: fields)
   }
 
   private func updateWorkDurationTimer(rows: [ChatRow]) {

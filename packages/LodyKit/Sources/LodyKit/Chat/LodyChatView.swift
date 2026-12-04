@@ -250,7 +250,16 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var workDurationTimer: Timer?
   let preparation = DispatchQueue(label: "ai.lody.mobile.chat", qos: .userInitiated)
   var decoding = false
-  var displayError: String? { didSet { composer.displayError = displayError } }
+  var displayError: String? {
+    didSet {
+      composer.displayError = displayError
+      if displayError != nil {
+        empty.isHidden = true
+      } else if !tabClosed {
+        empty.isHidden = !rows.isEmpty
+      }
+    }
+  }
   var applying = false
   var needsApply = false
   var needsTextRefresh = false

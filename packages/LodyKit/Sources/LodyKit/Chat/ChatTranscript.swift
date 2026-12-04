@@ -611,7 +611,13 @@ struct ChatTranscript {
     }
     let ordinary = Dictionary(grouping: entryRows(now: now, turnStartedAt: turnStartedAt), by: \.entryID)
     var emitted = Set<String>()
-    return entries.flatMap { entry -> [ChatRow] in
+    var usedDurationOwners = Set<String>()
+    func recordDurationOwners(_ rows: [ChatRow]) {
+      for row in rows where row.kind == "duration" && row.id.hasSuffix(":duration") {
+        usedDurationOwners.insert(String(row.id.dropLast(":duration".count)))
+      }
+    }
+    return entries.enumerated().flatMap { entryIndex, entry -> [ChatRow] in
       if let groupID = entry.executionId, let members = groups[groupID],
          let tail = members.last(where: { $0.role == "assistant" }),
          tail.executionFinished == true, members.filter({ $0.role == "assistant" }).allSatisfy(\.finished), !executionResultIDs(tail).isEmpty {
@@ -634,9 +640,20 @@ struct ChatTranscript {
         result += ChatTranscript(entries: [tail]).entryRows(now: now).filter { ["meta", "changesHeader", "changes"].contains($0.kind) }
         return result
       }
+      // Preserve existing duration attribution for ordinary conversation rows.
+      if entry.executionId == nil && entry.holdOpen != true {
+        let rows = ChatTranscript.hangSubagents(ordinary[entry.id] ?? [])
+        recordDurationOwners(rows)
+        return rows
+      }
       var visible = entry
-      if entry.holdOpen == true || entry.executionId != nil { visible.finished = false }
-      var result = ChatTranscript(entries: [visible], expandedThoughts: expandedThoughts).entryRows(now: now, turnStartedAt: turnStartedAt)
+      visible.finished = false
+      var result = ChatTranscript(entries: [visible], expandedThoughts: expandedThoughts).entryRows(
+        now: now,
+        turnStartedAt: turnStartedAt,
+        reservedDurationOwners: usedDurationOwners,
+        entryIndexOffset: entryIndex
+      )
       if entry.finished && !visible.finished {
         result.removeAll { $0.kind == "duration" }
         for index in result.indices {
@@ -644,10 +661,7 @@ struct ChatTranscript {
           result[index].running = false
         }
       }
-      // Preserve existing duration attribution for ordinary conversation rows.
-      if entry.executionId == nil && entry.holdOpen != true {
-        return ChatTranscript.hangSubagents(ordinary[entry.id] ?? [])
-      }
+      recordDurationOwners(result)
       return ChatTranscript.hangSubagents(result)
     }
   }
@@ -684,7 +698,9 @@ struct ChatTranscript {
     processStartID: String = "",
     now: Double = Date().timeIntervalSince1970 * 1000,
     turnStartedAt: [String: Double] = [:],
-    flatItems: Bool = false
+    flatItems: Bool = false,
+    reservedDurationOwners: Set<String> = [],
+    entryIndexOffset: Int = 0
   ) -> [ChatRow] {
     var explicitRepliedIDs: Set<String> = []
     var repliedIDs: Set<String> = []
@@ -701,6 +717,7 @@ struct ChatTranscript {
         }
       }
     }
+    var usedDurationIDs = reservedDurationOwners
     return entries.enumerated().flatMap { entryIndex, source -> [ChatRow] in
       var entry = source
       // Older cached projections omitted notice names; these placeholders are not part of the conversation.
@@ -832,17 +849,35 @@ struct ChatTranscript {
       var absorbed: Int?
       if entry.role == "assistant", !processOnly {
         let turn: ChatEntry?
-        if let userTurnID = entry.userTurnId {
+        let explicitUserTurnID = entry.userTurnId.flatMap { $0.isEmpty ? nil : $0 }
+        if let userTurnID = explicitUserTurnID {
           // A reply may arrive before its input; never borrow a neighboring turn's clock.
           turn = entries.first { $0.role == "user" && $0.id == userTurnID }
+        } else if let userIndex = entries[..<entryIndex].lastIndex(where: { $0.role == "user" }),
+                  !entries[(userIndex + 1)..<entryIndex].contains(where: { $0.role == "assistant" }) {
+          // Only the first unlinked assistant entry after a user turn inherits that turn's clock;
+          // later autonomous/goal turns measure from their own entry clock and keep a unique row id.
+          turn = entries[userIndex]
         } else {
-          turn = entries[..<entryIndex].last { $0.role == "user" }
+          turn = nil
         }
-        let turnID = entry.userTurnId ?? turn?.id ?? entry.id
-        let start = turnStartedAt[turnID] ?? turn.flatMap(ChatWorkDuration.startMilliseconds)
+        let candidateTurnID = explicitUserTurnID ?? turn?.id ?? entry.id
+        let durationOwnerID: String
+        let start: Double?
+        if !usedDurationIDs.contains(candidateTurnID) {
+          durationOwnerID = candidateTurnID
+          start = turnStartedAt[candidateTurnID] ?? turn.flatMap(ChatWorkDuration.startMilliseconds)
+        } else {
+          // A second assistant entry sharing the same userTurnId keeps a unique row/section id
+          // and measures from its own clock instead of colliding with the first reply.
+          let globalIndex = entryIndex + entryIndexOffset
+          durationOwnerID = usedDurationIDs.contains(entry.id) ? "\(entry.id):\(globalIndex)" : entry.id
+          start = turnStartedAt[entry.id]
+        }
         if let duration = ChatWorkDuration.milliseconds(for: entry, now: now, startOverride: start) {
+          usedDurationIDs.insert(durationOwnerID)
           var row = ChatRow(
-            id: turnID + ":duration",
+            id: durationOwnerID + ":duration",
             entryID: entry.id,
             kind: "duration",
             text: ChatWorkDuration.title(duration, running: entry.isRunning),

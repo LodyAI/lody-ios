@@ -5347,3 +5347,169 @@ test('sendTurn emits delivered overlay immediately on fast-path RPC ACK and omit
     await offlineFixture.close();
   }
 });
+
+test('projectSession deduplicates entry IDs, toolCallIds, queued IDs, and operation cards', async () => {
+  const { projectSession } = await loadProject();
+  const doc = new LoroDoc();
+  const history = doc.getList('history');
+
+  const notice1 = history.pushContainer(new LoroMap());
+  notice1.set('id', 'system-notice-1700000000000');
+  notice1.set('role', 'system');
+  const n1Items = notice1.setContainer('items', new LoroList());
+  const n1 = n1Items.pushContainer(new LoroMap());
+  n1.set('type', 'system_notice');
+  n1.set('name', 'chat_failed');
+  n1.set('meta', { reason: 'agent_disconnected' });
+
+  const notice2 = history.pushContainer(new LoroMap());
+  notice2.set('id', 'system-notice-1700000000000');
+  notice2.set('role', 'system');
+  const n2Items = notice2.setContainer('items', new LoroList());
+  const n2 = n2Items.pushContainer(new LoroMap());
+  n2.set('type', 'system_notice');
+  n2.set('name', 'chat_failed');
+  n2.set('meta', { reason: 'acp_internal_error' });
+
+  const assistant = history.pushContainer(new LoroMap());
+  assistant.set('id', 'a1');
+  assistant.set('role', 'assistant');
+  assistant.set('timestamp', 1700000000000);
+  assistant.set('startedAt', 'bad-number');
+  const aItems = assistant.setContainer('items', new LoroList());
+  for (const title of ['first call', 'duplicate call']) {
+    const tc = aItems.pushContainer(new LoroMap());
+    tc.set('type', 'tool_call');
+    tc.set('toolCallId', 'dup-tc');
+    tc.set('kind', 'execute');
+    tc.set('title', title);
+    tc.set('status', 'completed');
+  }
+  const emptyTc = aItems.pushContainer(new LoroMap());
+  emptyTc.set('type', 'tool_call');
+  emptyTc.set('toolCallId', '');
+  emptyTc.set('kind', 'read');
+  emptyTc.set('title', 'empty id');
+  emptyTc.set('status', 'completed');
+
+  const batchEntry = history.pushContainer(new LoroMap());
+  batchEntry.set('id', 'op1');
+  batchEntry.set('role', 'system');
+  const bItems = batchEntry.setContainer('items', new LoroList());
+  const batch = bItems.pushContainer(new LoroMap());
+  batch.set('type', 'operation_completion_batch');
+  batch.set('memberCount', 2);
+  batch.set('members', [
+    {
+      type: 'operation_completion',
+      operationKind: 'session_chat',
+      completion: {
+        type: 'result',
+        value: {
+          items: [{ target: { sessionId: 'child-1' }, label: 'one' }],
+        },
+      },
+    },
+    {
+      type: 'operation_completion',
+      operationKind: 'session_chat',
+      completion: {
+        type: 'result',
+        value: {
+          items: [
+            {
+              target: { sessionId: 'child-2' },
+              label: 'two',
+              status: 'failed',
+            },
+          ],
+        },
+      },
+    },
+  ]);
+
+  const mq = doc.getMovableList('mq');
+  const qBlank = mq.pushContainer(new LoroMap());
+  qBlank.set('userTurnId', '   ');
+  qBlank.set('task', 'blank turn id');
+  const q1 = mq.pushContainer(new LoroMap());
+  q1.set('userTurnId', 'q-dup');
+  q1.set('task', 'first queued');
+  const q2 = mq.pushContainer(new LoroMap());
+  q2.set('userTurnId', 'q-dup');
+  q2.set('task', 'second queued');
+  doc.commit();
+
+  const loroEnvelope = projectSession(doc, 'live');
+  const loroIds = loroEnvelope.entries.map((entry) => entry.id);
+  assert.equal(new Set(loroIds).size, loroIds.length);
+  assert.ok(loroIds.every((id) => typeof id === 'string' && id.length > 0));
+  assert.equal(loroIds.filter((id) => id === 'q-dup').length, 1);
+
+  const projectedAssistant = loroEnvelope.entries.find((e) => e.id === 'a1');
+  assert.ok(projectedAssistant);
+  assert.equal(projectedAssistant.timestamp, undefined);
+  assert.equal(projectedAssistant.startedAt, undefined);
+  const itemIds = projectedAssistant.items.map((item) => item.itemId);
+  assert.equal(new Set(itemIds).size, itemIds.length);
+  assert.ok(itemIds.every((id) => id.length > 0));
+
+  const projectedOp = loroEnvelope.entries.find((e) => e.id === 'op1');
+  const cards = projectedOp.items[0].operation.cards;
+  assert.equal(cards.length, 2);
+  assert.equal(new Set(cards.map((c) => c.id)).size, 2);
+  assert.equal(cards[0].status, 'unknown');
+  assert.equal(cards[1].status, 'failed');
+
+  // Verify the same invariants on the Roost / historyOverride projection path.
+  const roostEnvelope = projectSession(
+    doc,
+    'live',
+    undefined,
+    undefined,
+    undefined,
+    [
+      {
+        id: 'dup-entry',
+        role: 'user',
+        status: 'handled',
+        items: [{ type: 'text', text: 'hi' }],
+      },
+      {
+        id: 'dup-entry',
+        role: 'user',
+        status: 'handled',
+        items: [{ type: 'text', text: 'hi again' }],
+      },
+      {
+        id: 'ra1',
+        role: 'assistant',
+        userTurnId: 'dup-entry',
+        timestamp: 12345,
+        endedAt: 'not-a-number',
+        items: [
+          {
+            type: 'tool_call',
+            toolCallId: 'same',
+            kind: 'execute',
+            title: 'a',
+            status: 'completed',
+          },
+          {
+            type: 'tool_call',
+            toolCallId: 'same',
+            kind: 'execute',
+            title: 'b',
+            status: 'completed',
+          },
+        ],
+      },
+    ],
+  );
+  const roostIds = roostEnvelope.entries.map((entry) => entry.id);
+  assert.equal(new Set(roostIds).size, roostIds.length);
+  const ra1 = roostEnvelope.entries.find((e) => e.id === 'ra1');
+  assert.equal(ra1.timestamp, undefined);
+  assert.equal(ra1.endedAt, undefined);
+  assert.equal(new Set(ra1.items.map((i) => i.itemId)).size, 2);
+});

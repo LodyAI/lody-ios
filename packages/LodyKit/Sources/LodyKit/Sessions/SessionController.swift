@@ -1000,6 +1000,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     chat.onReconnect = { [weak self] _ in
       guard let self else { return }
       self.connectingShown = true
+      if self.chat.displayError != nil { self.renderedEntries = nil }
       self.feed?.reconnect()
       self.renderComposer()
     }
