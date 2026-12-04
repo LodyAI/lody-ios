@@ -2776,3 +2776,106 @@ test('openWorkspaceRepo coalesced trailing flush never advances cursor ahead of 
   host.setWriteFailure(null);
   joined.subscription.unsubscribe();
 });
+
+test('wrapAdapterPersistence defers cursor-only advance while pendingPersist is queued and flushes persist before newer cursor', async () => {
+  const mod = await loadWorkspaceRepoModules();
+  const events = [];
+  let persistSeq = 0;
+  let wrapped;
+  const fakeAdapter = {
+    joinFlockDocRoom: () => ({
+      firstSyncedWithRemote: Promise.resolve(),
+    }),
+    syncFlockDoc: async () => ({ ok: true }),
+    syncMeta: async () => ({ ok: true }),
+    syncDoc: async () => ({ ok: true }),
+    close: async () => {},
+  };
+
+  const { adapter, flushRoom } = mod.wrapAdapterPersistence(
+    (persistence) => {
+      wrapped = persistence;
+      return fakeAdapter;
+    },
+    {
+      persistence: {
+        persistDoc: async (_docId, _doc) => {
+          persistSeq += 1;
+          events.push(`persist:${persistSeq}`);
+        },
+        cursorStoreFor: () => ({
+          load: async () => null,
+          save: async () => {},
+        }),
+        documentRemoteCursorStore: {
+          load: async () => null,
+          save: async (cursor) => {
+            events.push(`cursor:${cursor.nextOffset}`);
+          },
+        },
+      },
+      auth: undefined,
+      coalesceMs: 80,
+      roomKeyForDocStreamUrl: (url) => `doc:${url}`,
+      probeSnapshotBeforeLoad: false,
+    },
+  );
+
+  // 1. Leading edge flushes immediately.
+  await wrapped.persistDoc('doc-1', {});
+  await wrapped.documentRemoteCursorStore.save({
+    streamUrl: 'doc-1',
+    nextOffset: '0001',
+  });
+  assert.deepEqual(events, ['persist:1', 'cursor:0001']);
+
+  // 2. Inside coalesce window: CRDT persist + cursor1 are deferred.
+  await wrapped.persistDoc('doc-1', {});
+  await wrapped.documentRemoteCursorStore.save({
+    streamUrl: 'doc-1',
+    nextOffset: '0002',
+  });
+  assert.deepEqual(events, ['persist:1', 'cursor:0001']);
+
+  // 3. Cursor-only advance inside window (no preceding persistDoc call) MUST NOT
+  // bypass the deferred pendingPersist and advance ahead of persist:2.
+  await wrapped.documentRemoteCursorStore.save({
+    streamUrl: 'doc-1',
+    nextOffset: '0003',
+  });
+  assert.deepEqual(
+    events,
+    ['persist:1', 'cursor:0001'],
+    'Cursor-only save must remain deferred while pendingPersist is queued',
+  );
+
+  // 4. Trailing timer flush persists CRDT bytes BEFORE saving the newest cursor.
+  const deadline = Date.now() + 1_000;
+  while (Date.now() < deadline && events.length < 4) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.deepEqual(events, [
+    'persist:1',
+    'cursor:0001',
+    'persist:2',
+    'cursor:0003',
+  ]);
+
+  // 5. Immediate path during close() also drains any pendingPersist before cursor.
+  await wrapped.persistDoc('doc-1', {});
+  const closePromise = adapter.close();
+  await wrapped.documentRemoteCursorStore.save({
+    streamUrl: 'doc-1',
+    nextOffset: '0004',
+  });
+  await closePromise;
+  await flushRoom('doc:doc-1');
+  assert.deepEqual(events, [
+    'persist:1',
+    'cursor:0001',
+    'persist:2',
+    'cursor:0003',
+    'persist:3',
+    'cursor:0004',
+  ]);
+});

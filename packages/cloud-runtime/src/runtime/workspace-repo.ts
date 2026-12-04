@@ -623,7 +623,7 @@ function isStaleReplicaError(error: unknown): boolean {
   return error instanceof Error && error.name === 'StaleReplicaError';
 }
 
-function wrapAdapterPersistence(
+export function wrapAdapterPersistence(
   createAdapter: (
     persistence: StreamsReplicaPersistence,
   ) => StreamsTransportAdapter,
@@ -789,7 +789,13 @@ function wrapAdapterPersistence(
     cursor: RemoteCursor,
   ): Promise<void> => {
     const room = getRoom(roomKey);
-    if (coalesceMs > 0 && room.deferCurrentCursor && !closed) {
+    if (
+      coalesceMs > 0 &&
+      !closed &&
+      (room.deferCurrentCursor ||
+        room.pendingPersist !== undefined ||
+        room.pendingCursor !== undefined)
+    ) {
       room.deferCurrentCursor = false;
       room.pendingCursor = { store: rawStore, cursor };
       if (room.timer === undefined) {
@@ -806,19 +812,11 @@ function wrapAdapterPersistence(
       return;
     }
     room.deferCurrentCursor = false;
-    const run = room.inFlight
-      .catch(() => {})
-      .then(async () => {
-        try {
-          await trackPersistence(roomKey, () => rawStore.save(cursor));
-          room.lastFlushedAt = Date.now();
-        } catch (error) {
-          room.lastFlushedAt = 0;
-          throw error;
-        }
-      });
-    room.inFlight = run.catch(() => {});
-    await run;
+    // Flush any deferred CRDT persistence first on the immediate path so
+    // the stored cursor can never advance ahead of unflushed CRDT bytes.
+    clearRoomTimer(room);
+    room.pendingCursor = { store: rawStore, cursor };
+    await flushRoom(roomKey);
   };
 
   const deleteCoalescedCursor = async (
