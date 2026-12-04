@@ -265,6 +265,7 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
   var onActivate: (() -> Void)?
   var expanded = false
   var expandable = false
+  private var displayActive = true
   private var markReady = false
   /// The summary's text, to place its chevron right after it.
   private var shownText = NSAttributedString()
@@ -331,12 +332,32 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     numericText.isHidden = !process
     label.isHidden = process || row.kind == "duration"
     if process {
+      numericText.setDisplayActive(displayActive)
       numericText.apply(text: text, animated: sameRow, shines: row.shines)
       label.setShine(false)
     } else {
       numericText.reset()
-      label.setShine(row.shines)
+      label.setShine(displayActive && row.shines)
     }
+    setNeedsLayout()
+  }
+
+  func setDisplayActive(_ active: Bool) {
+    guard displayActive != active else { return }
+    displayActive = active
+    numericText.setDisplayActive(active)
+    if let row, row.kind != "summary" {
+      label.setShine(active && row.shines)
+    } else {
+      label.setShine(false)
+    }
+  }
+
+  func updateDuration(_ row: ChatRow) {
+    guard self.row?.id == row.id, row.kind == "duration" else { return }
+    self.row = row
+    processTitle.attributedText = Self.processTitle(row, traits: traitCollection)
+    accessibilityLabel = [row.text, row.detail].filter { !$0.isEmpty }.joined(separator: ", ")
     setNeedsLayout()
   }
   override func accessibilityActivate() -> Bool {
@@ -352,10 +373,12 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
 
   override func prepareForReuse() {
     super.prepareForReuse()
+    displayActive = true
     markReady = false
     icon.cancelMarkEffects()
     label.setShine(false)
     label.isHidden = false
+    numericText.setDisplayActive(true)
     numericText.reset()
     numericText.isHidden = true
     processTree.path = nil

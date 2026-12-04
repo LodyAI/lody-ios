@@ -9,6 +9,7 @@ final class ChatMarkdownCell: UICollectionViewCell {
   private let icon = UIImageView()
   private(set) var row: ChatRow?
   private var topInset = ChatRowPadding.content
+  private var displayActive = true
   var onLink: ((String) -> Void)?
 
   override init(frame: CGRect) {
@@ -33,6 +34,7 @@ final class ChatMarkdownCell: UICollectionViewCell {
       contentView.addSubview(markdown)
     }
     markdown.onLink = { [weak self] in self?.onLink?($0) }
+    markdown.setDisplayActive(displayActive)
     markdown.setShine(row.shines)
     icon.image = row.symbol.isEmpty ? nil : UIImage(systemName: row.symbol, withConfiguration: ChatCell.iconSymbolConfiguration(for: row))
     icon.tintColor = .secondaryLabel  // No warning orange in a conversation.
@@ -43,6 +45,12 @@ final class ChatMarkdownCell: UICollectionViewCell {
     setNeedsLayout()
   }
 
+  func setDisplayActive(_ active: Bool) {
+    guard displayActive != active else { return }
+    displayActive = active
+    markdown?.setDisplayActive(active)
+  }
+
   func clearSelection() {
     if markdown?.superview === contentView { markdown?.clearSelection() }
   }
@@ -51,6 +59,8 @@ final class ChatMarkdownCell: UICollectionViewCell {
     super.prepareForReuse()
     row = nil
     topInset = ChatRowPadding.content
+    displayActive = true
+    markdown?.setDisplayActive(true)
     markdown?.setShine(false)
     if markdown?.superview === contentView {
       markdown?.clearSelection()
@@ -135,10 +145,22 @@ final class ChatTableSelectionDelegate: TextSelectionGroupDelegate {
 // user bubbles, tools, or unloaded history. Table cells keep their own group
 // (for Copy as Markdown and horizontal drag-scroll), proxied here to add Quote.
 extension LodyChatView: TextSelectionGroupDelegate {
+  func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+    (cell as? ChatMarkdownCell)?.setDisplayActive(true)
+    if let chatCell = cell as? ChatCell {
+      if let id = dataSource.itemIdentifier(for: indexPath), let row = rows[id], row.kind == "duration", chatCell.row?.text != row.text {
+        chatCell.updateDuration(row)
+      }
+      chatCell.setDisplayActive(true)
+    }
+  }
+
   func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
     if !collectionView.visibleCells.contains(where: { $0 === cell }) {
       (cell as? ChatMarkdownCell)?.clearSelection()
       (cell as? ChatPlanCell)?.clearSelection()
+      (cell as? ChatMarkdownCell)?.setDisplayActive(false)
+      (cell as? ChatCell)?.setDisplayActive(false)
     }
   }
 

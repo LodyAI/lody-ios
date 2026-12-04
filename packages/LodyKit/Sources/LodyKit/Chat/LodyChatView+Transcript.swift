@@ -452,6 +452,13 @@ extension LodyChatView {
         projected[index].authorImage = user.image ?? ""
       }
     }
+    workDurationBaselines = Dictionary(
+      projected.compactMap { row -> (String, (projectedAt: Double, durationMs: Int))? in
+        guard row.kind == "duration", row.running, let ms = row.workDurationMs else { return nil }
+        return (row.id, (projectedAt: now, durationMs: ms))
+      },
+      uniquingKeysWith: { _, last in last }
+    )
     updateWorkDurationTimer(rows: projected)
     let entryIDsToRetain = Set(projected.map(\.entryID))
     expandedMessages.formIntersection(entryIDsToRetain)
@@ -689,8 +696,10 @@ extension LodyChatView {
     DiagnosticsStore.shared.record("session-sync", "transcript_duplicate_row", fields: fields)
   }
 
-  private func updateWorkDurationTimer(rows: [ChatRow]) {
-    let needsTimer = window != nil && ChatWorkDuration.needsTimer(rows)
+  func updateWorkDurationTimer(rows: [ChatRow]) {
+    let needsTimer = window != nil
+      && UIApplication.shared.applicationState == .active
+      && ChatWorkDuration.needsTimer(rows)
     guard needsTimer else {
       workDurationTimer?.invalidate()
       workDurationTimer = nil
@@ -698,10 +707,50 @@ extension LodyChatView {
     }
     guard workDurationTimer == nil else { return }
     let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-      MainActor.assumeIsolated { self?.applyRows() }
+      MainActor.assumeIsolated { self?.tickWorkDuration() }
     }
+    timer.tolerance = 0.1
     workDurationTimer = timer
     RunLoop.main.add(timer, forMode: .common)
+  }
+
+  @discardableResult
+  func tickWorkDuration(now: Double = Date().timeIntervalSince1970 * 1000) -> Bool {
+    guard window != nil, !applying else { return false }
+    let runningIDs = rows.values
+      .filter { $0.kind == "duration" && $0.running && $0.workDurationMs != nil }
+      .map(\.id)
+    guard !runningIDs.isEmpty else {
+      workDurationTimer?.invalidate()
+      workDurationTimer = nil
+      return false
+    }
+    var updatedAny = false
+    for id in runningIDs {
+      guard var row = rows[id] else { continue }
+      let baseline: (projectedAt: Double, durationMs: Int)
+      if let existing = workDurationBaselines[id] {
+        baseline = existing
+      } else {
+        let fallback = (projectedAt: now, durationMs: row.workDurationMs ?? 0)
+        workDurationBaselines[id] = fallback
+        baseline = fallback
+      }
+      let nextMs = max(0, baseline.durationMs + Int(max(0, now - baseline.projectedAt)))
+      let nextText = ChatWorkDuration.title(nextMs, running: true)
+      let textChanged = row.text != nextText
+      row.workDurationMs = nextMs
+      row.text = nextText
+      rows[id] = row
+      if textChanged {
+        updatedAny = true
+        if let indexPath = dataSource?.indexPath(for: id),
+           let cell = collection.cellForItem(at: indexPath) as? ChatCell {
+          cell.updateDuration(row)
+        }
+      }
+    }
+    return updatedAny
   }
 }
 

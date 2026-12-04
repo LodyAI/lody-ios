@@ -248,6 +248,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var snapshotEntries: Set<String> = []
   var preparedEntries: PreparedChatEntries?
   var workDurationTimer: Timer?
+  var workDurationBaselines: [String: (projectedAt: Double, durationMs: Int)] = [:]
   let preparation = DispatchQueue(label: "ai.lody.mobile.chat", qos: .userInitiated)
   var decoding = false
   var displayError: String? {
@@ -709,6 +710,10 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     ])
     composerBottom = composer.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor)
     composerBottom.isActive = true
+    let center = NotificationCenter.default
+    center.addObserver(self, selector: #selector(pauseWorkDurationTimerForBackground), name: UIApplication.willResignActiveNotification, object: nil)
+    center.addObserver(self, selector: #selector(pauseWorkDurationTimerForBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
+    center.addObserver(self, selector: #selector(resumeWorkDurationTimerIfNeeded), name: UIApplication.didBecomeActiveNotification, object: nil)
   }
 
   override func layoutSubviews() {
@@ -995,7 +1000,19 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
       attachTitle()
       if pendingEntries != nil { scheduleUpdate() }
       renderFrame()
+      updateWorkDurationTimer(rows: Array(rows.values))
     }
+  }
+
+  @objc private func pauseWorkDurationTimerForBackground() {
+    workDurationTimer?.invalidate()
+    workDurationTimer = nil
+  }
+
+  @objc private func resumeWorkDurationTimerIfNeeded() {
+    guard window != nil, UIApplication.shared.applicationState == .active else { return }
+    _ = tickWorkDuration()
+    updateWorkDurationTimer(rows: Array(rows.values))
   }
 
   @objc private func handleCollectionTap(_ tap: UITapGestureRecognizer) {
