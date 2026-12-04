@@ -9,6 +9,7 @@ final class LocalStore: @unchecked Sendable {
   private let url: URL
   private let generationLock = NSLock()
   private var currentGeneration = 0
+  private(set) var proseIndexMutationCount = 0
 
   var generation: Int { generationLock.withLock { currentGeneration } }
 
@@ -85,9 +86,52 @@ final class LocalStore: @unchecked Sendable {
     guard key.hasPrefix("session:"),
       let scope = try? JSONSerialization.jsonObject(with: Data(key.dropFirst(8).utf8)) as? [String],
       scope.count == 3, scope.allSatisfy({ !$0.isEmpty }) else { return }
-    try execute("DELETE FROM session_prose WHERE user_id = ? AND workspace_id = ? AND session_id = ?", scope)
-    for item in SessionProse.extract(value) {
-      try execute("INSERT OR REPLACE INTO session_prose VALUES (?, ?, ?, ?, ?, ?)", scope + [item.entryID, item.itemID, item.text])
+    let extracted = SessionProse.extract(value)
+    let existing = try readProseItems(scope: scope)
+    guard existing != extracted else { return }
+    let rowsToInsert: ArraySlice<SessionProse.Item>
+    if !existing.isEmpty && extracted.starts(with: existing) {
+      rowsToInsert = extracted[existing.count...]
+    } else {
+      if !existing.isEmpty {
+        try execute("DELETE FROM session_prose WHERE user_id = ? AND workspace_id = ? AND session_id = ?", scope)
+      }
+      rowsToInsert = extracted[...]
+    }
+    proseIndexMutationCount += 1
+    guard !rowsToInsert.isEmpty else { return }
+    try insertProseItems(rowsToInsert, scope: scope)
+  }
+
+  private func readProseItems(scope: [String]) throws -> [SessionProse.Item] {
+    let statement = try prepare(
+      "SELECT entry_id, item_id, text FROM session_prose WHERE user_id = ? AND workspace_id = ? AND session_id = ? ORDER BY rowid",
+      scope
+    )
+    defer { sqlite3_finalize(statement) }
+    var items: [SessionProse.Item] = []
+    while true {
+      let status = sqlite3_step(statement)
+      if status == SQLITE_DONE { break }
+      guard status == SQLITE_ROW else { throw failure() }
+      let entryID = sqlite3_column_text(statement, 0).map { String(cString: $0) } ?? ""
+      let itemID = sqlite3_column_text(statement, 1).map { String(cString: $0) } ?? ""
+      let text = sqlite3_column_text(statement, 2).map { String(cString: $0) } ?? ""
+      items.append(SessionProse.Item(entryID: entryID, itemID: itemID, text: text))
+    }
+    return items
+  }
+
+  private func insertProseItems(_ items: ArraySlice<SessionProse.Item>, scope: [String]) throws {
+    let statement = try prepare("INSERT OR REPLACE INTO session_prose VALUES (?, ?, ?, ?, ?, ?)", scope)
+    defer { sqlite3_finalize(statement) }
+    let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    for item in items {
+      sqlite3_reset(statement)
+      sqlite3_bind_text(statement, 4, item.entryID, -1, transient)
+      sqlite3_bind_text(statement, 5, item.itemID, -1, transient)
+      sqlite3_bind_text(statement, 6, item.text, -1, transient)
+      guard sqlite3_step(statement) == SQLITE_DONE else { throw failure() }
     }
   }
 
@@ -146,10 +190,10 @@ final class LocalStore: @unchecked Sendable {
     }
     return ["projectIds": projectIDs, "sessions": hits.map { ["id": $0.key, "snippet": $0.value] }]
   }
-  func writeSession(_ session: String, userId: String, workspace: String, id: String) throws {
+  func writeSession(_ session: String, userId: String, workspace: String, id: String, generation expected: Int? = nil) throws {
     let data = try JSONSerialization.data(withJSONObject: [userId, workspace, id], options: [.withoutEscapingSlashes])
     guard let suffix = String(data: data, encoding: .utf8) else { return }
-    try write("session:" + suffix, session)
+    try write("session:" + suffix, session, generation: expected)
   }
   func startup() throws -> [String: String] {
     let started = ProcessInfo.processInfo.systemUptime

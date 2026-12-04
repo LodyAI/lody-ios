@@ -36,6 +36,7 @@ COMPOSER = ['Chrome/LodyGlass.swift', 'Chrome/LodyScrollEdges.swift', 'Chrome/Lo
 LODY_KIT_SUITES = {
     'chat-message-author': 'ChatMessageAuthorTests',
     'chat-snapshot-reentrancy': 'ChatSnapshotReentrancyTests',
+    'data-runtime-cache-chrome': 'DataRuntimeCacheAndChromeTests',
     'file-read-errors': 'FileReadErrorMapperTests',
     'markdown-links': 'MarkdownLinkTests',
     'home-create': 'HomeCreateButtonTests',
