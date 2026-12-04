@@ -24,6 +24,9 @@ final class LodyMenuButton: UIView {
   var selected: ((String) -> Void)?
   var sized: ((CGFloat) -> Void)?
   private let button = UIButton(type: .system)
+  /// Drawn outside the button at a fixed place: the name's cross-fade snapshots the button while the capsule
+  /// resizes, which squeezed a captured avatar toward the leading edge.
+  private let avatarView = UIImageView()
   private var avatar = LodyMenuAvatar()
   private var photoURL: URL?
   private var photo: UIImage?
@@ -40,7 +43,28 @@ final class LodyMenuButton: UIView {
     super.init(frame: frame)
     button.changesSelectionAsPrimaryAction = false
     button.addAction(UIAction { [weak self] _ in self?.presentPanel() }, for: .primaryActionTriggered)
+    button.addAction(UIAction { [weak self] _ in self?.avatarView.alpha = 0.5 }, for: [.touchDown, .touchDragEnter])
+    button.addAction(
+      UIAction { [weak self] _ in self?.avatarView.alpha = 1 },
+      for: [.touchUpInside, .touchUpOutside, .touchDragExit, .touchCancel]
+    )
     addSubview(button)
+    avatarView.isUserInteractionEnabled = false
+    avatarView.isAccessibilityElement = false
+    addSubview(avatarView)
+  }
+
+  /// The part that changes when the name shows or hides; cross-fade this, never the whole capsule.
+  var nameView: UIView { button }
+
+  /// Lays the name button out again for its current configuration once a collapse or expand has finished.
+  /// On device, the capsule expanded after a reconnect kept the collapsed button layout (no name, shifted
+  /// content) until a touch updated the button.
+  func settle() {
+    button.setNeedsUpdateConfiguration()
+    button.setNeedsLayout()
+    setNeedsLayout()
+    layoutIfNeeded()
   }
 
   override func didMoveToWindow() {
@@ -51,6 +75,9 @@ final class LodyMenuButton: UIView {
   override func layoutSubviews() {
     super.layoutSubviews()
     button.frame = bounds
+    avatarView.frame = LodyMenuButtonStyle.avatarFrame(
+      in: bounds, rightToLeft: effectiveUserInterfaceLayoutDirection == .rightToLeft
+    )
   }
 
   /// The capsule's identifier is on the control VoiceOver and UI checks actually reach.
@@ -128,15 +155,14 @@ final class LodyMenuButton: UIView {
 
   private func apply() {
     let tint = lodyTint(avatar.color)
+    avatarView.image = LodyMenuButtonStyle.avatarImage(
+      text: avatar.text,
+      fill: tint ?? .lodyAccent,
+      foreground: tint == nil ? LodyAccent.foregroundColor : .white,
+      photo: photo
+    )
     LodyMenuButtonStyle.apply(
-      label: label,
-      avatar: LodyMenuButtonStyle.avatarImage(
-        text: avatar.text,
-        fill: tint ?? .lodyAccent,
-        foreground: tint == nil ? LodyAccent.foregroundColor : .white,
-        photo: photo
-      ),
-      showsLabel: !labelHidden, to: button
+      label: label, avatar: LodyMenuButtonStyle.avatarSpace, showsLabel: !labelHidden, to: button
     )
     sized?(LodyMenuButtonStyle.unconstrainedWidth(for: button))
   }
