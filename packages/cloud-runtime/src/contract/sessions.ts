@@ -117,7 +117,17 @@ export const PinSessionParams = z
   .meta({ id: 'PinSessionParams' });
 
 export const MarkSessionReadParams = z
-  .object({ workspaceId, sessionId, lastReadAt: z.number() })
+  .object({
+    workspaceId,
+    sessionId,
+    lastReadAt: z.number().optional(),
+    seenFailedUserMsgId: z.string().min(1).optional(),
+  })
+  .refine(
+    (value) =>
+      value.lastReadAt !== undefined || value.seenFailedUserMsgId !== undefined,
+    { message: 'markSessionRead requires lastReadAt or seenFailedUserMsgId' },
+  )
   .meta({ id: 'MarkSessionReadParams' });
 
 export const MarkSessionUnreadParams = z

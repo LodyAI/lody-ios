@@ -79,6 +79,11 @@ export type Session = {
    * conversation is failed only while it equals `lastHandledUserMsgId`.
    */
   lastFailedUserMsgId?: string;
+  /**
+   * Latest `lastFailedUserMsgId` acknowledged by a viewer in the foreground
+   * (session meta `lastSeenFailedUserMsgId`).
+   */
+  lastSeenFailedUserMsgId?: string;
   branchName?: string;
   /** Web `session.baseBranch || project.branch`: the branch the session started from. */
   baseBranch?: string;

@@ -332,6 +332,52 @@ separateOpenedChat.parentSessionId = nil
 separateOpenedChat.openedBySessionId = tabOwner.id
 precondition(tabRows([separateOpenedChat]).first?.imageTint == "")
 
+// Unseen failed main tab yields to live/waiting child tabs, and retires once viewed or closed.
+var failedOwner = SessionItem(
+  id: "failed-owner", userId: "me", projectId: "p",
+  lastHandledUserMsgId: "turn-err", lastFailedUserMsgId: "turn-err", machineId: "m"
+)
+var siblingRunning = SessionItem(
+  id: "sibling-running", status: "running", userId: "me", projectId: "p",
+  parentSessionId: failedOwner.id, machineId: "m"
+)
+var siblingWaiting = SessionItem(
+  id: "sibling-waiting", status: "requestPermission", userId: "me", projectId: "p",
+  parentSessionId: failedOwner.id, machineId: "m"
+)
+var siblingIdle = SessionItem(
+  id: "sibling-idle", status: "idle", userId: "me", projectId: "p",
+  parentSessionId: failedOwner.id, machineId: "m"
+)
+precondition(
+  SessionRows.conversationAttention([failedOwner, siblingIdle])[failedOwner.id]?.state == .failed,
+  "Unseen failed owner shows failed while idle"
+)
+precondition(
+  SessionRows.conversationAttention([failedOwner, siblingRunning])[failedOwner.id]?.state == .live,
+  "Running sibling Tab outranks an unseen failed owner Tab"
+)
+precondition(
+  SessionRows.conversationAttention([failedOwner, siblingWaiting])[failedOwner.id]?.state == .attention,
+  "Waiting sibling Tab outranks an unseen failed owner Tab"
+)
+let locallySeenCatalog = SessionCatalog(sessions: [failedOwner, siblingIdle]).viewed([:], seenFailures: [failedOwner.id: "turn-err"])
+precondition(
+  SessionRows.conversationAttention(locallySeenCatalog.sessions)[failedOwner.id]?.state == .idle,
+  "Viewing a failed Tab retires its failure mark immediately via local watermark"
+)
+failedOwner.lastSeenFailedUserMsgId = "turn-err"
+precondition(
+  SessionRows.conversationAttention([failedOwner, siblingIdle])[failedOwner.id]?.state == .idle,
+  "Synced lastSeenFailedUserMsgId retires the failed mark"
+)
+failedOwner.lastSeenFailedUserMsgId = nil
+failedOwner.isTabClosed = true
+precondition(
+  SessionRows.conversationAttention([failedOwner, siblingIdle])[failedOwner.id]?.state == .idle,
+  "Closing a failed Tab suppresses its failure mark"
+)
+
 // Hiding the repeated project label must not erase raw repository identity used by
 // the index; an opened child from another project must not supply the root logo.
 let logoCatalog = SessionCatalog(projects: [
@@ -674,22 +720,28 @@ var wokenRoot = statusCatalog.session("focus-old")!
 wokenRoot.lastReadAt = now - 20 * hour
 let wokenRow = statusLayout.index["focus-old"]!
 precondition(StatusViewRead.receipts(page: wokenRoot, root: wokenRoot, rootRow: wokenRow, now: now)
-  == [.init(sessionId: "focus-old", at: now, viewed: now - 2 * hour)], "Reading only up to lastMessageAt leaves a woken row unread")
+  == [.init(sessionId: "focus-old", at: now, viewed: now - 2 * hour, seenFailedUserMsgId: nil)], "Reading only up to lastMessageAt leaves a woken row unread")
 var wokenTab = SessionItem(id: "woken-tab", projectId: "p", parentSessionId: "focus-old", lastMessageAt: now - 40 * hour, lastReadAt: now)
 precondition(StatusViewRead.receipts(page: wokenTab, root: wokenRoot, rootRow: wokenRow, now: now)
-  == [.init(sessionId: "focus-old", at: now, viewed: now - 2 * hour)], "A Tab page clears its root's wake-up")
+  == [.init(sessionId: "focus-old", at: now, viewed: now - 2 * hour, seenFailedUserMsgId: nil)], "A Tab page clears its root's wake-up")
 var unreadRoot = wokenRoot
 unreadRoot.lastReadAt = now - 40 * hour
 precondition(StatusViewRead.receipts(page: wokenTab, root: unreadRoot, rootRow: wokenRow, now: now).isEmpty,
   "A Tab never marks its root's own unseen messages read")
 wokenTab.lastReadAt = nil
 precondition(StatusViewRead.receipts(page: wokenTab, root: unreadRoot, rootRow: wokenRow, now: now)
-  == [.init(sessionId: "woken-tab", at: now, viewed: now - 40 * hour)])
+  == [.init(sessionId: "woken-tab", at: now, viewed: now - 40 * hour, seenFailedUserMsgId: nil)])
 let unreadPage = statusCatalog.session("focus-new")!
 precondition(StatusViewRead.receipts(page: unreadPage, root: unreadPage, rootRow: statusLayout.index["focus-new"], now: now)
-  == [.init(sessionId: "focus-new", at: now, viewed: now - hour)])
+  == [.init(sessionId: "focus-new", at: now, viewed: now - hour, seenFailedUserMsgId: nil)])
 precondition(StatusViewRead.receipts(page: statusCatalog.session("pin-default")!, root: statusCatalog.session("pin-default")!,
   rootRow: statusLayout.index["pin-default"], now: now).isEmpty, "Read conversations send nothing")
+var readFailedPage = statusCatalog.session("pin-default")!
+readFailedPage.lastHandledUserMsgId = "fail-1"
+readFailedPage.lastFailedUserMsgId = "fail-1"
+precondition(StatusViewRead.receipts(page: readFailedPage, root: readFailedPage, rootRow: statusLayout.index["pin-default"], now: now)
+  == [.init(sessionId: "pin-default", at: nil, viewed: nil, seenFailedUserMsgId: "fail-1")],
+  "Opening a failed conversation whose messages are already read still acknowledges the failure")
 
 // An internal Tab's unread output keeps its conversation's dot, whatever the layout row says.
 var tabCatalog = statusCatalog

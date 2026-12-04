@@ -5368,23 +5368,27 @@ extension RuntimeContract {
   public struct MarkSessionReadParams: Codable, Sendable, Equatable {
     public var workspaceId: String
     public var sessionId: String
-    public var lastReadAt: Double
-    public init(workspaceId: String, sessionId: String, lastReadAt: Double) {
+    public var lastReadAt: Double?
+    public var seenFailedUserMsgId: String?
+    public init(workspaceId: String, sessionId: String, lastReadAt: Double? = nil, seenFailedUserMsgId: String? = nil) {
       self.workspaceId = workspaceId
       self.sessionId = sessionId
       self.lastReadAt = lastReadAt
+      self.seenFailedUserMsgId = seenFailedUserMsgId
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
       self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
-      self.lastReadAt = try c.decode(Double.self, forKey: Key("lastReadAt"))
+      self.lastReadAt = try c.decodeIfPresent(Double.self, forKey: Key("lastReadAt"))
+      self.seenFailedUserMsgId = try c.decodeIfPresent(String.self, forKey: Key("seenFailedUserMsgId"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.workspaceId, forKey: Key("workspaceId"))
       try c.encode(self.sessionId, forKey: Key("sessionId"))
-      try c.encode(self.lastReadAt, forKey: Key("lastReadAt"))
+      try c.encodeIfPresent(self.lastReadAt, forKey: Key("lastReadAt"))
+      try c.encodeIfPresent(self.seenFailedUserMsgId, forKey: Key("seenFailedUserMsgId"))
     }
   }
 

@@ -15,11 +15,12 @@
 - The Pinned area (every Home grouping) and the Status grouping's Focus / Later / Settled list the runtime layout in its order; Swift never sorts or classifies them ([Status view](../../../../../docs/rules/status-view.md)). Time and project buckets skip pinned ids. Project pages pin flagged families; archived chats and Tabs never enter Pinned.
 
 - Conversation list attention includes its non-archived internal Tabs on the same
-  machine, with failed, waiting, running, then unread priority. Side-panel sessions
-  and independently opened chats do not contribute. Closed Tabs still contribute
-  active status but not unread. Preserve Tab inputs through owner filters, keep
-  Tabs hidden as list entries, and apply the summary to row markers without
-  rewriting catalog session state.
+  machine, with waiting, running, unseen failed, then unread priority. Side-panel
+  sessions and independently opened chats do not contribute. Closed Tabs still
+  contribute active status (`waiting`/`running`), not unread or failed alerts; viewing
+  a failed Tab acknowledges `lastSeenFailedUserMsgId` and retires its failure mark.
+  Preserve Tab inputs through owner filters, keep Tabs hidden as list entries, and
+  apply the summary to row markers without rewriting catalog session state.
 
 - Conversation-list Mark Read availability respects the local viewed-message watermark, just like unread emphasis. Swipe actions require an explicit button tap, never a full-swipe commit. When a chat row’s swipe commands change, replace its cell to discard the previous swipe presentation.
 

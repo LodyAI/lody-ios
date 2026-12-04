@@ -186,11 +186,47 @@ test('mark read writes lastReadAt onto the session meta', async () => {
       },
     },
   };
-  await markSessionRead({ sessionId: 's1', lastReadAt: 250 }, replica);
+  assert.deepEqual(
+    await markSessionRead({ sessionId: 's1', lastReadAt: 250 }, replica),
+    { lastReadAt: 250 },
+  );
   assert.equal(remoteMeta.get(['m', 'session-s1', 'lastReadAt']), 250);
   assert.equal(meta.get(['m', 'session-s1', 'lastReadAt']), 250);
-  await markSessionRead({ sessionId: 's1', lastReadAt: 200 }, replica);
+  assert.equal(
+    await markSessionRead({ sessionId: 's1', lastReadAt: 200 }, replica),
+    null,
+  );
   assert.equal(meta.get(['m', 'session-s1', 'lastReadAt']), 250);
+  assert.deepEqual(
+    await markSessionRead(
+      { sessionId: 's1', seenFailedUserMsgId: 'turn-2' },
+      replica,
+    ),
+    { lastSeenFailedUserMsgId: 'turn-2' },
+  );
+  assert.equal(
+    remoteMeta.get(['m', 'session-s1', 'lastSeenFailedUserMsgId']),
+    'turn-2',
+  );
+  assert.equal(
+    await markSessionRead(
+      { sessionId: 's1', seenFailedUserMsgId: 'turn-2' },
+      replica,
+    ),
+    null,
+  );
+  assert.deepEqual(
+    await markSessionRead(
+      { sessionId: 's1', lastReadAt: 300, seenFailedUserMsgId: 'turn-3' },
+      replica,
+    ),
+    { lastReadAt: 300, lastSeenFailedUserMsgId: 'turn-3' },
+  );
+  assert.equal(remoteMeta.get(['m', 'session-s1', 'lastReadAt']), 300);
+  assert.equal(
+    remoteMeta.get(['m', 'session-s1', 'lastSeenFailedUserMsgId']),
+    'turn-3',
+  );
   await assert.rejects(
     markSessionRead({ sessionId: 'missing', lastReadAt: 1 }, replica),
     /session_not_found/,

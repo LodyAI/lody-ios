@@ -2797,9 +2797,10 @@
       "properties": {
         "workspaceId": { "type": "string", "minLength": 1 },
         "sessionId": { "type": "string", "minLength": 1 },
-        "lastReadAt": { "type": "number" }
+        "lastReadAt": { "type": "number" },
+        "seenFailedUserMsgId": { "type": "string", "minLength": 1 }
       },
-      "required": ["workspaceId", "sessionId", "lastReadAt"]
+      "required": ["workspaceId", "sessionId"]
     },
     "MarkSessionUnreadParams": {
       "type": "object",

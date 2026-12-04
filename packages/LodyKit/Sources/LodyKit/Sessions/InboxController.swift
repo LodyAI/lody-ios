@@ -64,6 +64,7 @@ final class InboxController: UIViewController {
   private let searchDebounce: Duration
   private let runSearch: SearchRunner
   private var views: [String: Double] = [:]
+  private var seenFailures: [String: String] = [:]
   private var viewsKey = ""
   private var viewsLoad = 0
   private var members: [String: WorkspaceMember] = [:]
@@ -224,7 +225,7 @@ final class InboxController: UIViewController {
     }
     let archived = HomeArchive.shown
     list.setArchivedStyle(archived)
-    var catalog = state.catalog.viewed(views)
+    var catalog = state.catalog.viewed(views, seenFailures: seenFailures)
     // The Archived switch narrows every view, search included, to archived chats.
     if archived { catalog.sessions = catalog.sessions.filter(\.archived) }
     let owners: [String: WorkspaceMember] = HomeScope.stored == .team ? Dictionary(catalog.sessions.map { session in
@@ -482,13 +483,16 @@ final class InboxController: UIViewController {
     if state.key != viewsKey {
       viewsKey = state.key
       views = [:]
+      seenFailures = [:]
     }
     viewsLoad += 1
     let load = viewsLoad
     Task { [weak self] in
       let next = await SessionSource.views(userId: state.userId, workspaceId: state.workspaceId)
-      guard let self, self.viewsLoad == load, next != self.views else { return }
+      let nextFailures = await SessionSource.seenFailures(userId: state.userId, workspaceId: state.workspaceId)
+      guard let self, self.viewsLoad == load, next != self.views || nextFailures != self.seenFailures else { return }
       self.views = next
+      self.seenFailures = nextFailures
       self.render()
     }
   }

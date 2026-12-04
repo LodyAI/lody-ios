@@ -21,7 +21,7 @@ enum SessionWrite: Sendable {
   case archive(Bool)
   case tabClosed(Bool)
   case pin(Bool)
-  case read(Double)
+  case read(Double?, seenFailedUserMsgId: String? = nil)
   case unread
   case rename(String)
   /// The owner `SessionMeta.userId` (web Change owner); sharing stays a separate action.
@@ -91,6 +91,49 @@ final class SessionSource {
     }
     guard let raw, let object = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else { return [:] }
     return object.compactMapValues { ($0 as? NSNumber)?.doubleValue }.filter { $0.value.isFinite }
+  }
+
+  // A persisted local watermark clears seen failed-turn marks before the receipt syncs.
+  nonisolated static func seenFailures(userId: String, workspaceId: String) async -> [String: String] {
+    guard !userId.isEmpty, !workspaceId.isEmpty,
+      let data = try? JSONSerialization.data(withJSONObject: [userId, workspaceId], options: .withoutEscapingSlashes)
+    else { return [:] }
+    let key = "session-seen-failures:\(String(decoding: data, as: UTF8.self))"
+    let raw: String? = await withCheckedContinuation { done in
+      LocalStore.queue.async { done.resume(returning: try? LocalStore.shared.read(key)) }
+    }
+    guard let raw, let object = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else { return [:] }
+    return object.compactMapValues { value in
+      guard let text = value as? String, !text.isEmpty else { return nil }
+      return text
+    }
+  }
+
+  static func markFailureSeen(userId: String, workspaceId: String, sessionId: String, turnId: String) {
+    guard !turnId.isEmpty, !userId.isEmpty, !workspaceId.isEmpty,
+      let data = try? JSONSerialization.data(withJSONObject: [userId, workspaceId], options: .withoutEscapingSlashes)
+    else { return }
+    let key = "session-seen-failures:\(String(decoding: data, as: UTF8.self))"
+    let generation = LocalStore.shared.generation
+    LocalStore.queue.async {
+      let raw = (try? LocalStore.shared.read(key)) ?? nil
+      var seen = raw.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
+      guard (seen[sessionId] as? String) != turnId else { return }
+      seen[sessionId] = turnId
+      let saved: Bool
+      if let json = try? JSONSerialization.data(withJSONObject: seen) {
+        saved = (try? LocalStore.shared.write(key, String(decoding: json, as: UTF8.self), generation: generation)) != nil
+      } else {
+        saved = false
+      }
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          if saved {
+            NotificationCenter.default.post(name: .lodySessionViewsDidChange, object: nil)
+          }
+        }
+      }
+    }
   }
 
   // The watermark is the message time, not the device clock, so later messages regain emphasis.

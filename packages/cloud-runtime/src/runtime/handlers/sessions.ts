@@ -413,12 +413,11 @@ export function registerSessions(
   });
   channel.handle('markSessionRead', async (args) => {
     const replica = metaWrite(args);
-    if (await markSessionRead(args, replica)) {
+    const patch = await markSessionRead(args, replica);
+    if (patch) {
       if (
         state.metaReplica === replica &&
-        ctx.patchMetaSession?.(replica.flock, args.sessionId, {
-          lastReadAt: args.lastReadAt,
-        })
+        ctx.patchMetaSession?.(replica.flock, args.sessionId, patch)
       ) {
         ctx.publish();
       } else {
