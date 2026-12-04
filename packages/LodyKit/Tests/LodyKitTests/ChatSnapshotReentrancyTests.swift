@@ -303,6 +303,141 @@ final class ChatSnapshotReentrancyTests: XCTestCase {
     XCTAssertNil(view.dataSource.indexPath(for: "a1:process"))
   }
 
+  func testUnreadEntryAnchorsLastNonQueuedUserTurnAtTopAndRetargetsOnFirstLiveSync() async throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let view = LodyChatView(frame: window.bounds)
+    window.addSubview(view)
+    window.makeKeyAndVisible()
+    view.layoutIfNeeded()
+    await waitForApplyToSettle(view)
+
+    let longReply = (1...40).map { "Paragraph \($0): detailed agent output for scrolling verification." }.joined(separator: "\n\n")
+    let cachedEntries = try multiTurnEntries(turns: [
+      ("u1", "First question", "First answer\n\n" + longReply),
+      ("u2", "Second question", "Second answer\n\n" + longReply),
+    ], trailingQueuedUser: ("u-queued", "Queued follow-up"))
+
+    view.anchorUnreadLastUser = true
+    view.entriesSynchronized = false
+    view.transcript.entries = cachedEntries
+    view.applyRows()
+    await waitForApplyToSettle(view)
+
+    XCTAssertFalse(view.followsBottom)
+    XCTAssertTrue(view.trackingPausedByGesture)
+    XCTAssertEqual(view.unreadAnchoredEntryID, "u2")
+    let u2Path = try XCTUnwrap(view.dataSource.indexPath(for: "u2:user"))
+    let u2Frame = try XCTUnwrap(view.collection.layoutAttributesForItem(at: u2Path)?.frame)
+    let expectedU2Y = min(
+      view.bottomOffset,
+      max(-view.collection.adjustedContentInset.top, u2Frame.minY - view.collection.adjustedContentInset.top - ChatReadingColumn.sectionTop)
+    )
+    XCTAssertEqual(view.collection.contentOffset.y, expectedU2Y, accuracy: 2.0)
+    XCTAssertLessThan(view.collection.contentOffset.y, view.bottomOffset - 100)
+
+    // First live sync brings a newer unread turn (`u3`): re-anchor once while the reader has not interacted.
+    let liveEntries = try multiTurnEntries(turns: [
+      ("u1", "First question", "First answer\n\n" + longReply),
+      ("u2", "Second question", "Second answer\n\n" + longReply),
+      ("u3", "Latest unread question", "Latest unread answer\n\n" + longReply),
+    ], trailingQueuedUser: nil)
+    view.entriesSynchronized = true
+    view.transcript.entries = liveEntries
+    view.applyRows()
+    await waitForApplyToSettle(view)
+
+    XCTAssertFalse(view.followsBottom)
+    XCTAssertFalse(view.anchorUnreadLastUser)
+    let u3Path = try XCTUnwrap(view.dataSource.indexPath(for: "u3:user"))
+    let u3Frame = try XCTUnwrap(view.collection.layoutAttributesForItem(at: u3Path)?.frame)
+    let expectedU3Y = min(
+      view.bottomOffset,
+      max(-view.collection.adjustedContentInset.top, u3Frame.minY - view.collection.adjustedContentInset.top - ChatReadingColumn.sectionTop)
+    )
+    XCTAssertEqual(view.collection.contentOffset.y, expectedU3Y, accuracy: 2.0)
+  }
+
+  func testUnreadEntryDoesNotHijackAfterUserInteractionBeforeLiveSync() async throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let view = LodyChatView(frame: window.bounds)
+    window.addSubview(view)
+    window.makeKeyAndVisible()
+    view.layoutIfNeeded()
+    await waitForApplyToSettle(view)
+
+    let longReply = (1...35).map { "Line \($0) of long assistant output." }.joined(separator: "\n\n")
+    let cachedEntries = try multiTurnEntries(turns: [
+      ("u1", "First question", longReply),
+      ("u2", "Second question", longReply),
+    ], trailingQueuedUser: nil)
+
+    view.anchorUnreadLastUser = true
+    view.entriesSynchronized = false
+    view.transcript.entries = cachedEntries
+    view.applyRows()
+    await waitForApplyToSettle(view)
+
+    // User drags away before live sync finishes.
+    view.pauseTracking()
+    let readerOffset = max(-view.collection.adjustedContentInset.top, view.collection.contentOffset.y - 250)
+    view.collection.setContentOffset(CGPoint(x: 0, y: readerOffset), animated: false)
+
+    let liveEntries = try multiTurnEntries(turns: [
+      ("u1", "First question", longReply),
+      ("u2", "Second question", longReply),
+      ("u3", "Newer question", longReply),
+    ], trailingQueuedUser: nil)
+    view.entriesSynchronized = true
+    view.transcript.entries = liveEntries
+    view.applyRows()
+    await waitForApplyToSettle(view)
+
+    XCTAssertEqual(view.collection.contentOffset.y, readerOffset, accuracy: 2.0)
+  }
+
+  private func multiTurnEntries(
+    turns: [(id: String, prompt: String, reply: String)],
+    trailingQueuedUser: (id: String, prompt: String)?
+  ) throws -> [ChatEntry] {
+    var raw: [[String: Any]] = []
+    var ts: Double = 1700000000000
+    for turn in turns {
+      raw.append([
+        "id": turn.id,
+        "role": "user",
+        "status": "completed",
+        "finished": true,
+        "startedAt": ts,
+        "items": [["itemId": "\(turn.id)-t", "type": "text", "text": turn.prompt]],
+      ])
+      ts += 1000
+      raw.append([
+        "id": "a-\(turn.id)",
+        "role": "assistant",
+        "status": "completed",
+        "finished": true,
+        "userTurnId": turn.id,
+        "startedAt": ts,
+        "endedAt": ts + 1000,
+        "items": [["itemId": "a-\(turn.id)-t", "type": "text", "text": turn.reply]],
+      ])
+      ts += 2000
+    }
+    if let queued = trailingQueuedUser {
+      raw.append([
+        "id": queued.id,
+        "role": "user",
+        "status": "queued",
+        "sendStatus": "queued",
+        "finished": false,
+        "startedAt": ts,
+        "items": [["itemId": "\(queued.id)-t", "type": "text", "text": queued.prompt]],
+      ])
+    }
+    let data = try JSONSerialization.data(withJSONObject: raw)
+    return try JSONDecoder().decode([ChatEntry].self, from: data)
+  }
+
   private func runningTurnEntries(finished: Bool, endedAt: Double?) throws -> [ChatEntry] {
     let ended = endedAt.map { ",\"endedAt\":\($0)" } ?? ""
     let json = """

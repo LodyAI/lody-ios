@@ -60,9 +60,9 @@ extension LodyChatView {
     applyRows()
   }
 
-  func setEntries(_ json: String, animate: Bool = true) {
+  func setEntries(_ json: String, animate: Bool = true, synced: Bool = true) {
     if historyLoadStarted == 0 { historyLoadStarted = CACurrentMediaTime() }
-    pendingEntries = (json, animate && (pendingEntries?.animate ?? true))
+    pendingEntries = (json, animate && (pendingEntries?.animate ?? true), synced)
   }
 
   func scheduleUpdate() {
@@ -73,12 +73,12 @@ extension LodyChatView {
     if let prepared = preparedEntries {
       preparedEntries = nil
       if prepared.json == json {
-        receiveEntries(prepared.entries, animate: false)
+        receiveEntries(prepared.entries, animate: false, synced: input.synced)
         return
       }
       // Live props can overtake mounting. Keep the prepared first frame while
       // decoding that newer snapshot, just as an already-visible chat would.
-      if !hasPositionedContent { receiveEntries(prepared.entries, animate: false) }
+      if !hasPositionedContent { receiveEntries(prepared.entries, animate: false, synced: false) }
     }
     decoding = true
     preparation.async { [weak self] in
@@ -87,7 +87,7 @@ extension LodyChatView {
         guard let self else { return }
         self.decoding = false
         switch decoded {
-        case .success(let entries): self.receiveEntries(entries, animate: input.animate)
+        case .success(let entries): self.receiveEntries(entries, animate: input.animate, synced: input.synced)
         case .failure: self.displayError = String(localized: "native.chat.error.transcript", bundle: .lody)
         }
         self.scheduleUpdate()
@@ -95,7 +95,8 @@ extension LodyChatView {
     }
   }
 
-  private func receiveEntries(_ received: [ChatEntry], animate: Bool) {
+  private func receiveEntries(_ received: [ChatEntry], animate: Bool, synced: Bool) {
+    entriesSynchronized = synced
     if !animate { pendingSnapshotEntries.formUnion(received.map(\.id)) }
     // Web shows reasoning only for builtin DSH; other providers' thoughts and `think` steps
     // never reach the transcript.
@@ -467,6 +468,18 @@ extension LodyChatView {
       updateHistoryHeader()
       return
     }
+    let unreadAnchorTarget: (entryID: String, rowID: String)?
+    if processEntryID.isEmpty, anchorUnreadLastUser, !projected.isEmpty,
+       let lastUserEntryID = transcript.entries.last(where: { $0.role == "user" && !$0.isQueued })?.id,
+       (!hasPositionedContent || (entriesSynchronized && lastUserEntryID != unreadAnchoredEntryID)),
+       let targetRow = projected.first(where: { $0.entryID == lastUserEntryID }) {
+      unreadAnchorTarget = (lastUserEntryID, targetRow.id)
+      followsBottom = false
+      trackingPausedByGesture = true
+      anchoredUserID = nil
+    } else {
+      unreadAnchorTarget = nil
+    }
     let liveEntryID = transcript.entries.last { $0.isRunning && (processEntryID.isEmpty || $0.id == processEntryID) }?.id
     let previousLive = self.liveEntryID
     let starting = previousLive == nil && liveEntryID != nil
@@ -586,11 +599,19 @@ extension LodyChatView {
       self.collection.collectionViewLayout.invalidateLayout()
       self.collection.layoutIfNeeded()
       self.updateBottomInset()
-      if !folding || !self.followsBottom { self.restoreAnchor(anchor) }
-      if !self.followsBottom, let (id, offset) = anchor, let index = self.dataSource.indexPath(for: id), let frame = self.collection.layoutAttributesForItem(at: index)?.frame {
-        self.historyAnchorError = max(self.historyAnchorError, abs(frame.minY - self.collection.contentOffset.y - offset))
+      if let target = unreadAnchorTarget {
+        self.positionUnreadAnchor(entryID: target.entryID, rowID: target.rowID)
+      } else {
+        if self.anchorUnreadLastUser, self.entriesSynchronized, !projected.isEmpty {
+          self.anchorUnreadLastUser = false
+          self.unreadAnchoredEntryID = nil
+        }
+        if !folding || !self.followsBottom { self.restoreAnchor(anchor) }
+        if !self.followsBottom, let (id, offset) = anchor, let index = self.dataSource.indexPath(for: id), let frame = self.collection.layoutAttributesForItem(at: index)?.frame {
+          self.historyAnchorError = max(self.historyAnchorError, abs(frame.minY - self.collection.contentOffset.y - offset))
+        }
+        if self.followsBottom { self.scrollToBottom() }
       }
-      if self.followsBottom { self.scrollToBottom() }
       if !projected.isEmpty { self.hasPositionedContent = true }
       if !self.rowHeights.isEmpty { self.startMotion() }
       self.updateBottomButton()

@@ -123,6 +123,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   var pendingOwner: (sessionId: String, userId: String)?
   /// Read receipts already sent from this page, by session, so each render does not resend them.
   private var sentReadReceipts: [String: Double] = [:]
+  /// Latched once before `markViewed()` clears unread state so unread openings anchor to the last user bubble.
+  private var capturedEntryUnread = false
   private struct OperationMapsCacheKey: Equatable {
     let scope: String
     let revision: Int
@@ -384,6 +386,13 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       loadTabViews()
     }
     if !draft {
+      if !capturedEntryUnread {
+        capturedEntryUnread = true
+        let rowUnread = !session.isTabClosed && !session.archived && statusActions.row(sessionId)?.unread == true
+        if findQuery.isEmpty, SessionRows.needsEmphasis(session) || rowUnread {
+          chat.anchorUnreadLastUser = true
+        }
+      }
       markViewed()
       prepareSimulator(state, session)
       startFeed(state)
@@ -491,7 +500,9 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     renderComposer(session, state)
     if !isDraftTab { renderPermission() }
     chat.setEmptyText(String(localized: String.LocalizationValue(isDraftTab || state.status == "live" ? "chat.empty.prompt" : "chat.empty.loading"), bundle: .lody))
+    let feedLive = state.status == "live"
     guard state.entriesJSON != renderedEntries else {
+      if feedLive { chat.markEntriesSynchronized() }
       if pagingChanged { chat.scheduleUpdate() }
       return
     }
@@ -499,7 +510,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     processPage?.update(state.entriesJSON, animate: state.isLiveUpdate)
     tasksPage?.update(state.entriesJSON)
     updateDetails(state.entriesJSON)
-    chat.setEntries(state.entriesJSON, animate: state.isLiveUpdate)
+    chat.setEntries(state.entriesJSON, animate: state.isLiveUpdate, synced: feedLive)
     chat.scheduleUpdate()
   }
 

@@ -243,7 +243,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var rows: [String: ChatRow] = [:]
   /// Outgoing rows kept readable while UIKit commits or animates a snapshot transition.
   var retiringRows: [String: ChatRow] = [:]
-  var pendingEntries: (json: String, animate: Bool)?
+  var pendingEntries: (json: String, animate: Bool, synced: Bool)?
   var pendingSnapshotEntries: Set<String> = []
   var snapshotEntries: Set<String> = []
   var preparedEntries: PreparedChatEntries?
@@ -270,6 +270,14 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var historyWidth: CGFloat = 0
   var followsBottom = true
   var trackingPausedByGesture = false
+  /// One-shot unread entry anchor: positions the last non-queued user turn at the top of the viewport.
+  var anchorUnreadLastUser = false
+  /// Entry ID already anchored from a cached snapshot while waiting for the first live sync.
+  var unreadAnchoredEntryID: String?
+  /// Entry ID whose unread top alignment is deferred until the collection has real bounds/insets.
+  var pendingUnreadLayoutEntryID: String?
+  /// Whether the latest transcript entries came from a live-synchronized feed snapshot.
+  var entriesSynchronized = true
   var liveEntryID: String?
   let turnFeedback = UINotificationFeedbackGenerator()
   let replyHaptics = ChatReplyHaptics()
@@ -625,6 +633,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         self.setPendingSend(pending)
       }
       if payload["queue"] as? Bool != true {
+        self.cancelUnreadEntryAnchor()
         self.awaitingUserAnchor = payload["guide"] as? Bool != true
         self.trackingPausedByGesture = false
         self.followsBottom = true
@@ -660,6 +669,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     overlay.onReconnect = { [weak self] in self?.onReconnect([:]) }
     overlay.onScrollToBottom = { [weak self] in
       guard let self else { return }
+      self.cancelUnreadEntryAnchor()
       self.scrollingToTop = false
       self.collection.setContentOffset(self.collection.contentOffset, animated: false)
       self.trackingPausedByGesture = false
@@ -721,6 +731,11 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     if abs(laidOutHeight - collection.bounds.height) > 0.5 {
       laidOutHeight = collection.bounds.height
       if followsBottom { scrollToBottom() }
+    }
+    if let entryID = pendingUnreadLayoutEntryID,
+       collection.bounds.width > 0,
+       collection.bounds.height > 0 {
+      reapplyUnreadEntryLayout(entryID: entryID)
     }
   }
 
@@ -1098,6 +1113,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     pendingSend = value
     if changed { composerHasAcknowledgedSend = false }
     if changed && value.queue != true {
+      cancelUnreadEntryAnchor()
       handoffID = value.id
       anchoredUserID = value.guide == true ? nil : value.id + ":user"
       followsBottom = true

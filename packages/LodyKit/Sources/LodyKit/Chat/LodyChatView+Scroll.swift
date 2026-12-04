@@ -67,6 +67,7 @@ extension LodyChatView {
       // Open or close the turn's folded work in place; the row stays put while rows animate below.
       if !expandedWork.insert(row.entryID).inserted { expandedWork.remove(row.entryID) }
       UISelectionFeedbackGenerator().selectionChanged()
+      cancelUnreadEntryAnchor()
       toggleAnchor = row.id
       // Opening work is reading, not following the tail.
       followsBottom = false
@@ -76,6 +77,7 @@ extension LodyChatView {
     if row.kind == "summary", row.processStartID == "__thought__" {
       if !expandedThoughts.insert(row.id).inserted { expandedThoughts.remove(row.id) }
       UISelectionFeedbackGenerator().selectionChanged()
+      cancelUnreadEntryAnchor()
       toggleAnchor = row.id
       followsBottom = false
       applyRows()
@@ -245,7 +247,68 @@ extension LodyChatView {
     pauseTracking()
   }
 
+  func cancelUnreadEntryAnchor() {
+    anchorUnreadLastUser = false
+    unreadAnchoredEntryID = nil
+    pendingUnreadLayoutEntryID = nil
+  }
+
+  func markEntriesSynchronized() {
+    entriesSynchronized = true
+    if hasPositionedContent {
+      anchorUnreadLastUser = false
+      unreadAnchoredEntryID = nil
+    }
+  }
+
+  func positionUnreadAnchor(entryID: String, rowID: String) {
+    followsBottom = false
+    trackingPausedByGesture = true
+    anchoredUserID = nil
+    unreadAnchoredEntryID = entryID
+    if entriesSynchronized {
+      anchorUnreadLastUser = false
+    }
+    guard collection.bounds.width > 0, collection.bounds.height > 0,
+          let index = dataSource.indexPath(for: rowID),
+          let frame = collection.layoutAttributesForItem(at: index)?.frame else {
+      pendingUnreadLayoutEntryID = entryID
+      return
+    }
+    let minOffset = -collection.adjustedContentInset.top
+    let desired = frame.minY - collection.adjustedContentInset.top - ChatReadingColumn.sectionTop
+    let targetY = min(bottomOffset, max(minOffset, desired))
+    collection.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+    pendingUnreadLayoutEntryID = window == nil ? entryID : nil
+  }
+
+  func reapplyUnreadEntryLayout(entryID: String) {
+    guard !applying, !followsBottom else {
+      pendingUnreadLayoutEntryID = nil
+      return
+    }
+    let identifiers = dataSource.snapshot().itemIdentifiers
+    guard let rowID = identifiers.first(where: { rows[$0]?.entryID == entryID }) else {
+      pendingUnreadLayoutEntryID = nil
+      return
+    }
+    collection.collectionViewLayout.invalidateLayout()
+    collection.layoutIfNeeded()
+    _ = updateBottomInset()
+    guard let index = dataSource.indexPath(for: rowID),
+          let frame = collection.layoutAttributesForItem(at: index)?.frame else { return }
+    let minOffset = -collection.adjustedContentInset.top
+    let desired = frame.minY - collection.adjustedContentInset.top - ChatReadingColumn.sectionTop
+    let targetY = min(bottomOffset, max(minOffset, desired))
+    collection.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+    updateBottomButton()
+    if window != nil {
+      pendingUnreadLayoutEntryID = nil
+    }
+  }
+
   func pauseTracking() {
+    cancelUnreadEntryAnchor()
     if let handoffID { ChatSendHandoff.cancelWaitingAttachments(id: handoffID) }
     followsBottom = false
     trackingPausedByGesture = true
@@ -311,6 +374,7 @@ extension LodyChatView {
 
   func resumeTrackingAtBottom() {
     guard bottomOffset - collection.contentOffset.y <= 1 else { return }
+    cancelUnreadEntryAnchor()
     trackingPausedByGesture = false
     followsBottom = true
     scrollToBottom()
