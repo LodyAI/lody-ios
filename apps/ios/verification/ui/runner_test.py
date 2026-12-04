@@ -249,7 +249,7 @@ class CaseSelectionTest(unittest.TestCase):
         self.assertIn("ui.screenshot('failure')", source)
         self.assertIn("elif case == 'navigation':", source)
         self.assertIn("elif case == 'send':", source)
-        self.assertIn('check_timeout = 480', source)
+        self.assertIn('check_timeout = 720', source)
         self.assertIn('accessibility automation', Path(__file__).with_name('driver.py').read_text())
         self.assertIn("env['LODY_UI_NATIVE'] = '1'", source)
         self.assertIn('except subprocess.TimeoutExpired as error:', source)

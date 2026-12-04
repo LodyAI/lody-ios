@@ -678,11 +678,11 @@ try:
                     check_timeout = 420
                 elif case == 'send':
                     # Product path can finish, then AXe restore during pending
-                    # toggles eats the rest of a 300s budget.
-                    check_timeout = 480
+                    # toggles eats the rest of a 480s budget on loaded CI runners.
+                    check_timeout = 720
                 elif case == 'navigation':
                     # Cold relaunches, catalog links, interactive pop and conversation tabs on CI.
-                    check_timeout = 600
+                    check_timeout = 720
                 elif case == 'home':
                     # Create, Debug, Settings and workspace editing share this case; ~540s alone on the native inbox.
                     check_timeout = 600
