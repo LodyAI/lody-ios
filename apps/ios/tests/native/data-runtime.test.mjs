@@ -431,7 +431,7 @@ test('persistent runtime applies live increments to the existing replica and adv
     outcomes[method] = reply.payload ?? reply.error;
   }
   assert.deepEqual(outcomes, {
-    createSession: { state: 'rejected' },
+    createSession: { state: 'rejected', reason: 'connection_switched' },
     deleteSession: { code: 'metadata_not_ready', retryable: false },
     pinSession: { code: 'metadata_not_ready', retryable: false },
     checkTurnQuota: { state: 'allowed' },

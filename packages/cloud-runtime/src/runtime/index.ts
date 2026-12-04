@@ -1245,8 +1245,12 @@ function watch(mode: string) {
               if (workspaceStream && state.workspaceReplica) {
                 state.workspaceReplica.synced = false;
               }
-              markUnhealthy();
-              endCatchUp();
+              if (status === 'reconnecting') {
+                startCatchUp();
+              } else {
+                markUnhealthy();
+                endCatchUp();
+              }
               channel.emit('creationOptionsChanged', {});
               if (status === 'disconnected') {
                 const failure = repoSession.getRoomFailure?.(roomKey);
@@ -1267,6 +1271,7 @@ function watch(mode: string) {
                 rejectTerminalLoss?.(err);
               }
             } else if (status === 'error') {
+              if (wasDown) endCatchUp();
               // StreamsCrdt emits non-terminal 'error' during transient cursor
               // persistence degradation while reads keep running and self-heal
               // back to 'joined'. Allow a short grace window before tearing down

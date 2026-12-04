@@ -2817,6 +2817,15 @@ extension RuntimeContract {
     }
   }
 
+  public enum CreateSessionRejectReason: String, Codable, Sendable, Equatable, CaseIterable {
+    case workspacePaymentRequired = "workspace_payment_required"
+    case freeSessionLimitReached = "free_session_limit_reached"
+    case freeSessionTurnLimitReached = "free_session_turn_limit_reached"
+    case metadataNotReady = "metadata_not_ready"
+    case machineNotReady = "machine_not_ready"
+    case connectionSwitched = "connection_switched"
+  }
+
   public struct CreateSessionResultCreated: Codable, Sendable, Equatable {
     public var session: CreatedSession
     public init(session: CreatedSession) {
@@ -2848,13 +2857,13 @@ extension RuntimeContract {
   }
 
   public struct CreateSessionResultRejected: Codable, Sendable, Equatable {
-    public var reason: QuotaReason?
-    public init(reason: QuotaReason? = nil) {
+    public var reason: CreateSessionRejectReason?
+    public init(reason: CreateSessionRejectReason? = nil) {
       self.reason = reason
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
-      self.reason = try c.decodeIfPresent(QuotaReason.self, forKey: Key("reason"))
+      self.reason = try c.decodeIfPresent(CreateSessionRejectReason.self, forKey: Key("reason"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)

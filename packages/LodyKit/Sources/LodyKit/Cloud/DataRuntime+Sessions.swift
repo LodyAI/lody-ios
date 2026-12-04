@@ -16,14 +16,21 @@ extension DataRuntime {
     dispatch(RuntimeContract.Calls.ReleaseReserve.self, .init(sessionId: id))
   }
   func createSession(_ payload: String, sink: ReplySink) {
-    guard let workspace else { fail(sink, "not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody)); return }
+    guard let workspace else {
+      sink.resolve(#"{"state":"rejected","reason":"metadata_not_ready"}"#); return
+    }
     let user = userId, generation = self.generation
     Task { @MainActor in
       let entitlement = await billing.entitlement(workspace: workspace, user: user)
       guard self.generation == generation, self.workspace == workspace, self.userId == user else {
-        sink.resolve(#"{"state":"rejected"}"#); return
+        sink.resolve(#"{"state":"rejected","reason":"connection_switched"}"#); return
       }
-      guard self.inWorkspace(payload, sink: sink) else { return }
+      guard Self.scope(payload)?["workspaceId"] as? String == workspace else {
+        sink.resolve(#"{"state":"rejected","reason":"connection_switched"}"#); return
+      }
+      guard self.health.ready, self.contractReady, self.channel != nil else {
+        sink.resolve(#"{"state":"rejected","reason":"metadata_not_ready"}"#); return
+      }
       self.callJSON(RuntimeContract.Calls.CreateSession.self, payload: payload,
         inject: ["billingEntitlement": entitlement ?? NSNull(), "preferRoost": LodyPreferences.roostHistoryEnabled], sink: sink)
     }

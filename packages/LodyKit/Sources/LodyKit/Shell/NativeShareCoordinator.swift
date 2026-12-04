@@ -4,6 +4,7 @@ import UIKit
 @MainActor
 final class NativeShareCoordinator {
   var workspaceMode: (String) -> WorkspaceContentMode = { WorkspaceModePins.shared.mode($0) }
+  var prepareDelivery: ((_ workspaceId: String, _ userId: String) -> Void)?
   private var drain: Task<Void, Never>?
   private var form: LodyPageController?
   private var prefetch: Task<Void, Never>?
@@ -143,6 +144,7 @@ final class NativeShareCoordinator {
     }
     var available = adopted.draft != nil
     if let draft = adopted.draft {
+      prepareDelivery?(draft.workspaceId, draft.userId)
       do {
         let target = draft.projectId?.hasPrefix(CreateSessionSelection.groupPrefix) == true ? nil : draft.projectId
         let options = try await CreateSessionService.live.options(draft.workspaceId, target)

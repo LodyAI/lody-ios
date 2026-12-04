@@ -525,6 +525,38 @@ func record(_ id: String, phase: String = "waiting", sendId: String? = nil, extr
     precondition(network.created.count == 1 && network.ensured == ["s1"] && phases(store) == ["accepted"])
     print("PASS: quota rejection keeps the draft with its alert; an unknown creation resumes only once the session exists")
 
+    // Transient readiness rejections retry automatically with bounded backoff without showing an error alert.
+    network = Network()
+    var transientAttempts = 0
+    network.create = { payload in
+      transientAttempts += 1
+      if transientAttempts == 1 { return #"{"state":"rejected","reason":"machine_not_ready"}"# }
+      if transientAttempts == 2 { return #"{"state":"rejected","reason":"connection_switched"}"# }
+      return #"{"state":"created","session":"# + payload + "}"
+    }
+    (dispatcher, store, _) = await harness([record("s1", extra: ["creation": .string(#"{"id":"s1","title":"shared"}"#)])], network)
+    try await waitUntil { phases(store) == ["accepted"] }
+    precondition(network.created.count == 3 && network.sleeps == [500, 1_500] && network.alerts.isEmpty && network.ensured == ["s1"])
+    precondition(store.snapshot.records[0].send["creation"] == nil)
+
+    // Persistent transient readiness rejections exhaust the bounded budget and fail with a sync-retry message.
+    network = Network()
+    network.create = { _ in #"{"state":"rejected","reason":"metadata_not_ready"}"# }
+    (dispatcher, store, _) = await harness([record("s1", extra: ["creation": .string(#"{"id":"s1","title":"shared"}"#)])], network)
+    try await waitUntil { phases(store) == ["failed"] }
+    precondition(network.created.count == 1 + OutboxDispatcher.maxCreationRetries && network.sleeps == OutboxDispatcher.creationRetryBackoffMs)
+    precondition(store.snapshot.records[0].send["reason"] == .string("native.runtime.sessionNotSyncedRetry"))
+    precondition(store.snapshot.records[0].send["creation"] == .string(#"{"id":"s1","title":"shared"}"#))
+    precondition(network.alerts.map(\.0) == ["send.alert.title"] && network.alerts[0].1 == "native.runtime.sessionNotSyncedRetry")
+
+    // A permanent reason-less rejection fails immediately without automatic retries.
+    network = Network()
+    network.create = { _ in #"{"state":"rejected"}"# }
+    (dispatcher, store, _) = await harness([record("s1", extra: ["creation": .string(#"{"id":"s1","title":"shared"}"#)])], network)
+    precondition(network.created.count == 1 && network.sleeps.isEmpty && phases(store) == ["failed"])
+    precondition(store.snapshot.records[0].send["reason"] == .string("send.error.sessionNotCreated"))
+    print("PASS: transient createSession readiness rejections retry with bounded backoff; permanent rejections fail immediately")
+
     network = Network()
     let ack = Gate()
     network.send = { _ in try await ack.wait(); return #"{"state":"accepted"}"# }
