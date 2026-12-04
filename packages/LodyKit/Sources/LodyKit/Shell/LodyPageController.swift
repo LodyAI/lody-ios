@@ -11,6 +11,11 @@ extension LodyPageOwnedHeader {
   var allowsPageSwipeBack: Bool { true }
 }
 
+/// Container that hosts a primary `UINavigationController` alongside sibling split chrome.
+@MainActor protocol LodyNestedNavigationHost: AnyObject {
+  var hostedNavigation: UINavigationController { get }
+}
+
 struct ShellPageSpec {
   var title: String
   var style: String
@@ -199,13 +204,20 @@ final class PageHeaderPopGestureDelegate: NSObject, UIGestureRecognizerDelegate 
   private nonisolated(unsafe) static var association: UInt8 = 0
 
   private static func unwrapTopPage(_ top: UIViewController?) -> (page: LodyPageController?, innerDepth: Int) {
-    if let host = top as? PinnedTodaySplitController {
-      return (host.mainNavigation.topViewController as? LodyPageController, host.mainNavigation.viewControllers.count)
+    var current = top
+    var innerDepth = 1
+    while let candidate = current {
+      if let host = candidate as? LodyNestedNavigationHost {
+        innerDepth = max(innerDepth, host.hostedNavigation.viewControllers.count)
+        current = host.hostedNavigation.topViewController
+      } else if let nav = candidate as? UINavigationController {
+        innerDepth = max(innerDepth, nav.viewControllers.count)
+        current = nav.topViewController
+      } else {
+        return (candidate as? LodyPageController, innerDepth)
+      }
     }
-    if let nav = top as? UINavigationController {
-      return (nav.topViewController as? LodyPageController, nav.viewControllers.count)
-    }
-    return (top as? LodyPageController, 1)
+    return (nil, innerDepth)
   }
 
   static func install(on navigation: UINavigationController) {

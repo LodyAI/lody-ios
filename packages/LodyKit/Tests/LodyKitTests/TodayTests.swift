@@ -814,11 +814,18 @@ final class TodayTests: XCTestCase {
     XCTAssertGreaterThanOrEqual(todayFrame.width, PinnedTodayLayout.minTodayWidth)
     XCTAssertLessThanOrEqual(abs(todayFrame.maxX - detailFrame.minX), 1)
 
-    // Opening a session keeps Today pinned beside it.
+    // Opening a session keeps Today pinned beside it and never shows an extra wrapper navigation bar.
     home.openSession(session.id)
     window.layoutIfNeeded()
     XCTAssertTrue(home.isShowingPinnedToday)
     XCTAssertNotNil(findView("ipad-today-pinned", in: window))
+    let detailHeader = try XCTUnwrap(findView("chat-page-header", in: window))
+    let detailHeaderFrame = detailHeader.convert(detailHeader.bounds, to: window)
+    XCTAssertLessThanOrEqual(
+      abs(detailHeaderFrame.minY - window.safeAreaInsets.top),
+      1,
+      "Regular iPad session header must not be pushed down by a wrapper navigation bar"
+    )
 
     // Unpinning hides the column while keeping the open session in the main column.
     home.setTodayPinned(false)
@@ -827,5 +834,115 @@ final class TodayTests: XCTestCase {
     XCTAssertFalse(home.isShowingPinnedToday)
     let expandedDetailFrame = detailView.convert(detailView.bounds, to: window)
     XCTAssertGreaterThan(expandedDetailFrame.width, detailFrame.width + 200)
+  }
+
+  func testCompactSessionDoesNotShowDuplicateNavigationBarAbovePageHeader() throws {
+    let suffix = UUID().uuidString
+    let plainID = "compact-nav-plain-\(suffix)"
+    try WorkspaceModePins.shared.observe(plainID, mode: .plaintext)
+
+    let workspace = AuthWorkspace(id: plainID, name: "Plain", slug: "plain", image: nil, contentMode: .plaintext)
+    let session = SessionItem(id: "sess-compact-1", title: "Compact Session", status: "idle")
+    let state = SessionListState(
+      userId: "u-1",
+      accountEmail: "u@lody.ai",
+      workspaceId: plainID,
+      workspaces: [workspace],
+      catalog: SessionCatalog(sessions: [session])
+    )
+    let source = SessionSource(changes: [], read: { state }, write: { _, _, _ in })
+
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    let home = HomeController(source: source)
+    if #available(iOS 17.0, *) {
+      home.traitOverrides.horizontalSizeClass = .compact
+    }
+    LodyShell.shared.start(in: window, content: home)
+    window.layoutIfNeeded()
+
+    UIView.performWithoutAnimation {
+      home.openSession(session.id)
+      window.layoutIfNeeded()
+    }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    window.layoutIfNeeded()
+
+    func allControllers(from root: UIViewController) -> [UIViewController] {
+      [root] + root.children.flatMap(allControllers)
+    }
+
+    func findView(_ id: String, in root: UIView) -> UIView? {
+      if root.accessibilityIdentifier == id { return root }
+      for child in root.subviews {
+        if let hit = findView(id, in: child) { return hit }
+      }
+      return nil
+    }
+
+    let navControllers = allControllers(from: home).compactMap { $0 as? UINavigationController }
+    let visibleNavBars = navControllers.filter { nav in
+      nav.view.window != nil && !nav.isNavigationBarHidden && !nav.navigationBar.isHidden
+    }
+    let debugDesc = visibleNavBars.map { nav in
+      "\(type(of: nav))(hidden=\(nav.isNavigationBarHidden), vcs=\(nav.viewControllers.map { "\(type(of: $0))" }), barFrame=\(nav.navigationBar.convert(nav.navigationBar.bounds, to: window)))"
+    }.joined(separator: "; ")
+
+    let pageHeader = try XCTUnwrap(findView("chat-page-header", in: window))
+    let headerFrame = pageHeader.convert(pageHeader.bounds, to: window)
+    let sessionVC = try XCTUnwrap(allControllers(from: home).compactMap { $0 as? SessionController }.first)
+    let compactNav = try XCTUnwrap(navControllers.compactMap { $0 as? HomeCompactNavigation }.first)
+    let detailColumn = try XCTUnwrap(navControllers.compactMap { $0 as? PinnedTodayColumnNavigation }.first)
+    let secondaryNav = try XCTUnwrap(sessionVC.navigationController)
+
+    XCTAssertTrue(
+      compactNav.isNavigationBarHidden,
+      "HomeCompactNavigation bar must stay hidden for SessionController; visibleNavBars=\(debugDesc)"
+    )
+    XCTAssertTrue(detailColumn.isNavigationBarHidden, "PinnedTodayColumnNavigation bar must always stay hidden")
+    XCTAssertTrue(
+      visibleNavBars.isEmpty,
+      "No UINavigationBar should be visible above SessionController's page-owned header: \(debugDesc)"
+    )
+    XCTAssertLessThanOrEqual(
+      abs(headerFrame.minY - window.safeAreaInsets.top),
+      1,
+      "SessionController pageHeader was pushed down (y=\(headerFrame.minY) vs safeTop=\(window.safeAreaInsets.top)); visibleNavBars=\(debugDesc)"
+    )
+    XCTAssertTrue(
+      compactNav.interactivePopGestureRecognizer?.delegate is PageHeaderPopGestureDelegate,
+      "Compact swipe-back delegate must stay installed for SessionController"
+    )
+
+    // Pushing a nested page inside the session stack must show only secondary's navigation bar
+    // and hand edge-swipe back to secondary until popped back to SessionController.
+    let childContent = UIViewController()
+    let childPage = LodyPageController(
+      spec: .init(title: "Details", style: "push", animation: "none", dismissible: true, headerShown: true, headerVariant: "transparent"),
+      inSheet: false,
+      content: childContent
+    )
+    UIView.performWithoutAnimation {
+      secondaryNav.pushViewController(childPage, animated: false)
+      window.layoutIfNeeded()
+    }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    window.layoutIfNeeded()
+
+    XCTAssertTrue(compactNav.isNavigationBarHidden)
+    XCTAssertTrue(detailColumn.isNavigationBarHidden)
+    XCTAssertFalse(secondaryNav.isNavigationBarHidden)
+    XCTAssertFalse(compactNav.interactivePopGestureRecognizer?.delegate is PageHeaderPopGestureDelegate)
+
+    UIView.performWithoutAnimation {
+      secondaryNav.popViewController(animated: false)
+      window.layoutIfNeeded()
+    }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    window.layoutIfNeeded()
+
+    XCTAssertTrue(compactNav.isNavigationBarHidden)
+    XCTAssertTrue(detailColumn.isNavigationBarHidden)
+    XCTAssertTrue(secondaryNav.isNavigationBarHidden)
+    XCTAssertTrue(compactNav.interactivePopGestureRecognizer?.delegate is PageHeaderPopGestureDelegate)
   }
 }

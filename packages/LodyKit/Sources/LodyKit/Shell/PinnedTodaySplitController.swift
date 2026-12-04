@@ -88,13 +88,49 @@ enum PinnedTodayLayout {
   }
 }
 
+/// Explicit `UINavigationController` wrapper for `PinnedTodaySplitController` in
+/// `UISplitViewController(.doubleColumn)`. Providing a `UINavigationController` directly for
+/// `.secondary` prevents UIKit from synthesizing an unowned wrapper navigation controller whose
+/// visible bar pushes down `SessionController`'s page-owned header and adds a duplicate Back button
+/// on compact widths.
+@MainActor
+final class PinnedTodayColumnNavigation: UINavigationController {
+  let host: PinnedTodaySplitController
+
+  init(host: PinnedTodaySplitController) {
+    self.host = host
+    super.init(rootViewController: host)
+    super.setNavigationBarHidden(true, animated: false)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError() }
+
+  override var childForStatusBarStyle: UIViewController? { host }
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    super.setNavigationBarHidden(true, animated: false)
+  }
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    super.setNavigationBarHidden(true, animated: false)
+  }
+
+  override func setNavigationBarHidden(_ hidden: Bool, animated: Bool) {
+    super.setNavigationBarHidden(true, animated: false)
+  }
+}
+
 /// Secondary split host that keeps `mainNavigation` (Session / Schedules / placeholder) mounted at
 /// all times and places a resizable `todayNavigation` column to its left when Today is pinned on
 /// regular-width iPad layouts (`Chats | Today | Main`).
 @MainActor
-final class PinnedTodaySplitController: UIViewController, UIPointerInteractionDelegate {
+final class PinnedTodaySplitController: UIViewController, LodyNestedNavigationHost, UIPointerInteractionDelegate {
   let mainNavigation: UINavigationController
   let todayNavigation: UINavigationController
+  var hostedNavigation: UINavigationController { mainNavigation }
 
   var onColumnVisibilityChanged: ((Bool) -> Void)?
 

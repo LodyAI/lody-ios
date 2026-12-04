@@ -11,6 +11,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   private let compactChats = UINavigationController()
   private let secondary = UINavigationController()
   private lazy var detailHost = PinnedTodaySplitController(mainNavigation: secondary)
+  private lazy var detailColumn = PinnedTodayColumnNavigation(host: detailHost)
   private let inspector = UINavigationController()
   private let inbox: InboxController
   /// iPhone tabs: each root page is built on first use and kept, so lists keep their scroll and state.
@@ -59,8 +60,8 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   }
   /// The inspector column is iOS 26 only; earlier systems open panels as pages or sheets, as on iPhone.
   private var splitColumns: [(UIViewController, UISplitViewController.Column)] {
-    guard #available(iOS 26.0, *) else { return [(primary, .primary), (detailHost, .secondary)] }
-    return [(primary, .primary), (detailHost, .secondary), (inspector, .inspector)]
+    guard #available(iOS 26.0, *) else { return [(primary, .primary), (detailColumn, .secondary)] }
+    return [(primary, .primary), (detailColumn, .secondary), (inspector, .inspector)]
   }
   var isShowingPinnedToday: Bool { detailHost.isShowingTodayColumn }
   func isPinnedTodayNavigation(_ navigation: UINavigationController?) -> Bool {
@@ -389,7 +390,9 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   private func moveChatPages(from source: UINavigationController, to destination: UINavigationController) {
     // During collapse UIKit may already have appended its detail columns to the
     // primary stack. Those remain split-owned, not pages of the Chats tab.
-    let pages = source.viewControllers.filter { $0 !== detailHost && $0 !== secondary && $0 !== inspector }
+    let pages = source.viewControllers.filter {
+      $0 !== detailColumn && $0 !== detailHost && $0 !== secondary && $0 !== inspector
+    }
     let hosted = pages.compactMap { $0 as? LodyPageController }
     hosted.forEach { $0.isTransferringNavigation = true }
     source.setViewControllers([], animated: false)
@@ -827,7 +830,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
 
   private func visiblePaneFrames() -> [(UIView, CGRect)] {
     guard view.window != nil, !UIAccessibility.isReduceMotionEnabled else { return [] }
-    return [primary, detailHost, inspector].compactMap { controller in
+    return [primary, detailColumn, inspector].compactMap { controller in
       guard controller.view.window != nil, !controller.view.isHidden else { return nil }
       let frame = controller.view.convert(controller.view.bounds, to: view)
       return frame.intersects(view.bounds) ? (controller.view, frame) : nil
@@ -856,7 +859,7 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
       for (_, column) in splitColumns { split.setViewController(nil, for: column) }
     } else {
       foldHost.show(leading: nil, trailing: nil); foldPanes = []
-      for column in [primary, detailHost, inspector] where column.parent === parking { release(column) }
+      for column in [primary, detailColumn, inspector] where column.parent === parking { release(column) }
       for (controller, column) in splitColumns where controller !== inspector || !inspectorInSheet {
         split.setViewController(controller, for: column)
       }
@@ -866,10 +869,10 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
   }
   private func placeFoldPanes() {
     guard let foldHost else { return }
-    let panes: [UIViewController] = panelOpen ? [detailHost, inspector] : [primary, detailHost]
+    let panes: [UIViewController] = panelOpen ? [detailColumn, inspector] : [primary, detailColumn]
     guard panes != foldPanes else { return }
     foldHost.show(leading: nil, trailing: nil)
-    for column in [primary, detailHost, inspector] where !panes.contains(column) {
+    for column in [primary, detailColumn, inspector] where !panes.contains(column) {
       park(column)
     }
     for pane in panes where pane.parent === parking { release(pane) }

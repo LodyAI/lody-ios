@@ -132,15 +132,14 @@ pushed_items = ui.capture('toolbar-pushed', reuse_state=True)
 no_home_search(pushed_items)
 
 def conversation_header_geometry(items=None):
-    if items is None:
-        back = ui.element('BackButton')['frame']
-        title = ui.element('chat-navigation-title')['frame']
-    else:
-        back_node = find_id(items, 'BackButton')
-        title_node = find_id(items, 'chat-navigation-title')
-        assert back_node and title_node, (back_node, title_node)
-        back = back_node['frame']
-        title = title_node['frame']
+    current = ui.state() if items is None else items
+    back_nodes = [i for i in current if i.get('AXUniqueId') == 'BackButton']
+    assert len(back_nodes) == 1, f'Expected one conversation BackButton, found {back_nodes}'
+    back_node = back_nodes[0]
+    title_node = find_id(current, 'chat-navigation-title')
+    assert title_node, 'Missing chat-navigation-title'
+    back = back_node['frame']
+    title = title_node['frame']
     assert back['width'] >= 44 and back['height'] >= 44, back
     return (title['x'] - back['x'], title['y'] - back['y'], title['width'], back['width'])
 

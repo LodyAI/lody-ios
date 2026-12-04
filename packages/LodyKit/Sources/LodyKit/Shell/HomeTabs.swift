@@ -204,17 +204,21 @@ final class HomeCompactNavigation: UINavigationController, UINavigationControlle
   }
 
   func navigationController(_ navigationController: UINavigationController, willShow viewController: UIViewController, animated: Bool) {
-    let inner: UIViewController?
-    if let host = viewController as? PinnedTodaySplitController {
-      inner = host.mainNavigation.topViewController
-    } else if let nav = viewController as? UINavigationController {
-      inner = nav.topViewController
-    } else {
-      inner = viewController
+    var current: UIViewController? = viewController
+    var hostsNestedNavigation = false
+    while let candidate = current {
+      if let host = candidate as? LodyNestedNavigationHost {
+        hostsNestedNavigation = true
+        current = host.hostedNavigation.topViewController
+      } else if let nav = candidate as? UINavigationController {
+        current = nav.topViewController
+      } else {
+        break
+      }
     }
     let hideBar = viewController is HomeTabsController
-      || viewController is PinnedTodaySplitController
-      || (inner as? LodyPageController)?.ownsHeader == true
+      || hostsNestedNavigation
+      || (current as? LodyPageController)?.ownsHeader == true
     setNavigationBarHidden(hideBar, animated: animated)
   }
 }
