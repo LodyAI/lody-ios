@@ -77,10 +77,10 @@ function sessionPresenceDetail(
   return status.type;
 }
 
-export function activeLiveSessionStatuses(
+function activeLiveSessionEntries(
   states: Record<string, unknown>,
   now: number,
-): Map<string, LiveSessionStatus> {
+): Map<string, { status: LiveSessionStatus; expiresAt: number }> {
   const latest = new Map<
     string,
     { status: LiveSessionStatus; updatedAt: number }
@@ -103,8 +103,27 @@ export function activeLiveSessionStatuses(
     if (!prev || state.updatedAt >= prev.updatedAt)
       latest.set(state.sessionId, { status, updatedAt: state.updatedAt });
   }
+  const result = new Map<
+    string,
+    { status: LiveSessionStatus; expiresAt: number }
+  >();
+  for (const [sessionId, entry] of latest) {
+    result.set(sessionId, {
+      status: entry.status,
+      expiresAt: entry.updatedAt + machinePresenceTTL,
+    });
+  }
+  return result;
+}
+
+export function activeLiveSessionStatuses(
+  states: Record<string, unknown>,
+  now: number,
+): Map<string, LiveSessionStatus> {
   const result = new Map<string, LiveSessionStatus>();
-  for (const [sessionId, entry] of latest) result.set(sessionId, entry.status);
+  for (const [sessionId, entry] of activeLiveSessionEntries(states, now)) {
+    result.set(sessionId, entry.status);
+  }
   return result;
 }
 
@@ -202,31 +221,39 @@ export function watchMachinePresence(
       });
       let joined = false;
       let disconnectedAt = Date.now();
-      const readSessionStatus: SessionPresenceReader = (sessionId) => {
-        if (stopped || version !== generation || !joined) return undefined;
-        return activeSessionStatuses(store.getAllStates(), Date.now()).get(
-          sessionId,
-        );
-      };
+      let cachedLiveEntries = new Map<
+        string,
+        { status: LiveSessionStatus; expiresAt: number }
+      >();
       const readLiveSessionStatus: LiveSessionStatusReader = (sessionId) => {
         if (stopped || version !== generation || !joined) return undefined;
-        return activeLiveSessionStatuses(store.getAllStates(), Date.now()).get(
-          sessionId,
-        );
+        const entry = cachedLiveEntries.get(sessionId);
+        if (!entry) return undefined;
+        if (Date.now() >= entry.expiresAt) {
+          cachedLiveEntries.delete(sessionId);
+          return undefined;
+        }
+        return entry.status;
+      };
+      const readSessionStatus: SessionPresenceReader = (sessionId) => {
+        const status = readLiveSessionStatus(sessionId);
+        return status ? sessionPresenceDetail(status) : undefined;
       };
       const emitSnapshot = () => {
-        if (!stopped && version === generation && joined) {
-          const allStates = store.getAllStates();
-          const now = Date.now();
-          emit({
-            state: 'live',
-            onlineMachineIds: onlineMachines(allStates, now),
-          });
-          emitSessionStatuses(
-            activeLiveSessionStatuses(allStates, now),
-            readLiveSessionStatus,
-          );
+        if (stopped || version !== generation || !joined) return;
+        const allStates = store.getAllStates();
+        const now = Date.now();
+        const nextEntries = activeLiveSessionEntries(allStates, now);
+        cachedLiveEntries = nextEntries;
+        const nextStatuses = new Map<string, LiveSessionStatus>();
+        for (const [sessionId, entry] of nextEntries) {
+          nextStatuses.set(sessionId, entry.status);
         }
+        emit({
+          state: 'live',
+          onlineMachineIds: onlineMachines(allStates, now),
+        });
+        emitSessionStatuses(nextStatuses, readLiveSessionStatus);
       };
       const detach = store.subscribe(emitSnapshot);
       const tick = setInterval(() => {
@@ -236,6 +263,7 @@ export function watchMachinePresence(
       close = () => {
         clearInterval(tick);
         detach();
+        cachedLiveEntries.clear();
         onSessionReader?.(undefined);
         // Close transport before destroying its WASM store. Only dispose
         // releases the pooled WebSocket lease; `close` alone keeps it open.
@@ -253,6 +281,7 @@ export function watchMachinePresence(
             onSessionReader?.(readSessionStatus);
             emitSnapshot();
           } else {
+            cachedLiveEntries.clear();
             unknown();
             if (status === 'error' || status === 'disconnected') reconnect();
           }

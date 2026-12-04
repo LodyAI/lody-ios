@@ -12,7 +12,7 @@ export function registerToday(ctx: RuntimeContext) {
       state.catalogs.get('meta')?.sessions.find((s) => s.id === sessionId)
         ?.title,
     discardMetaReplica: (flock) => ctx.discardReplica('meta', flock),
-    observeMeta: (wake) => ctx.observeMeta(wake),
+    observeMeta: (wake, filter) => ctx.observeMeta(wake, filter),
     emitPageUpdated: (payload) => channel.emit('todayPageUpdated', payload),
     emitDatesChanged: (payload) => channel.emit('todayDatesChanged', payload),
     emitDiagnostic: (stage, stream) =>

@@ -39,6 +39,10 @@ export type RuntimeState = {
   pinSections: { sections: PinSection[]; loaded: boolean };
 };
 
+export type MetaObserverBatch = {
+  readonly events?: readonly { readonly key: readonly unknown[] }[];
+};
+
 export type RuntimeContext = {
   channel: RuntimeChannel;
   state: RuntimeState;
@@ -75,7 +79,10 @@ export type RuntimeContext = {
     flock: Flock,
   ) => void;
   /** Observes the current meta replica, following it across reconnects. */
-  observeMeta: (wake: () => void) => () => void;
+  observeMeta: (
+    wake: (batch?: MetaObserverBatch) => void,
+    filter?: (batch: MetaObserverBatch) => boolean,
+  ) => () => void;
   /** Restarts the live workspace settings read, keeping the current replica. */
   refreshWorkspace: () => void;
   /** Reinitializes the workspace LoroRepo when account or workspace changes. */

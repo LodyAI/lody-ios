@@ -43,12 +43,17 @@ import {
 import {
   getLoroTodayStreamId,
   getTodayDocId,
+  getTodayDocIdPrefix,
   parseTodayDate,
   parseTodayDocId,
   TODAY_DOC_PREFIX,
   type TodayDate,
 } from '../protocol/lody-shared/today-types.ts';
-import type { GrantProvider, MetaReplica } from './handlers/context.ts';
+import type {
+  GrantProvider,
+  MetaObserverBatch,
+  MetaReplica,
+} from './handlers/context.ts';
 
 const MAX_BACKOFF_MS = 5 * 60 * 1000;
 const BASE_BACKOFF_MS = 2_000;
@@ -73,23 +78,59 @@ export function base64ToBytes(b64: string): Uint8Array {
   return bytes;
 }
 
+export function metaBatchTouchesToday(batch?: MetaObserverBatch): boolean {
+  if (!batch || !Array.isArray(batch.events)) return true;
+  for (const ev of batch.events) {
+    const key = ev?.key;
+    if (!Array.isArray(key) || key.length < 2) continue;
+    const prefix = key[0];
+    const docId = key[1];
+    if (
+      (prefix === 'e' || prefix === 'm') &&
+      typeof docId === 'string' &&
+      docId.startsWith(TODAY_DOC_PREFIX)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function listRegisteredTodayDates(
   flock: Flock,
   userId: string,
 ): string[] {
+  if (!userId) return [];
+  const startPrefix = getTodayDocIdPrefix(userId);
+  const endPrefix = `${startPrefix.slice(0, -1)}.`;
+  const deleted = new Set<string>();
   const dates = new Set<string>();
-  const scan = (rows: { key: unknown[]; value?: unknown }[]) => {
-    for (const row of rows) {
-      const docId = row.key[1];
-      if (typeof docId !== 'string' || !docId.startsWith(TODAY_DOC_PREFIX))
-        continue;
-      if (flock.get(['e', docId]) === false) continue;
-      const parsed = parseTodayDocId(docId);
-      if (parsed && parsed.userId === userId) dates.add(parsed.date);
-    }
+  const add = (docId: unknown) => {
+    if (typeof docId !== 'string' || !docId.startsWith(startPrefix)) return;
+    if (deleted.has(docId)) return;
+    const parsed = parseTodayDocId(docId);
+    if (parsed && parsed.userId === userId) dates.add(parsed.date);
   };
-  scan(flock.scan({ prefix: ['m'] }));
-  scan(flock.scan({ prefix: ['e'] }));
+  for (const row of flock.scan({
+    start: { kind: 'inclusive', key: ['e', startPrefix] },
+    end: { kind: 'exclusive', key: ['e', endPrefix] },
+    includeRaw: false,
+  })) {
+    const docId = row.key[1];
+    if (typeof docId !== 'string') continue;
+    if (row.key.length === 2 && row.value === false) {
+      deleted.add(docId);
+      continue;
+    }
+    if (row.value !== undefined) add(docId);
+  }
+  for (const row of flock.scan({
+    start: { kind: 'inclusive', key: ['m', startPrefix] },
+    end: { kind: 'exclusive', key: ['m', endPrefix] },
+    includeRaw: false,
+  })) {
+    if (row.value !== undefined) add(row.key[1]);
+  }
   return [...dates].sort((a, b) => b.localeCompare(a));
 }
 
@@ -103,7 +144,7 @@ export function isTodayDocRegistered(
   if (flock.get(['e', docId]) === true) return true;
   if (flock.get(['m', docId]) !== undefined) return true;
   return flock
-    .scan({ prefix: ['m', docId] })
+    .scan({ prefix: ['m', docId], includeRaw: false })
     .some((row) => row.value !== undefined);
 }
 
@@ -339,7 +380,10 @@ export type TodayManagerEnv = {
   getGrant: GrantProvider;
   resolveSessionTitle: (sessionId: string) => string | undefined;
   discardMetaReplica: (flock: Flock) => void;
-  observeMeta: (wake: () => void) => () => void;
+  observeMeta: (
+    wake: (batch?: MetaObserverBatch) => void,
+    filter?: (batch: MetaObserverBatch) => boolean,
+  ) => () => void;
   emitPageUpdated: (payload: TodayPageSnapshotPayload) => void;
   emitDatesChanged: (payload: {
     workspaceId: string;
@@ -487,10 +531,11 @@ export function createTodayManager(env: TodayManagerEnv) {
 
   const ensureMetaWatch = () => {
     if (stopMetaWatch) return;
-    stopMetaWatch = env.observeMeta(() => {
+    stopMetaWatch = env.observeMeta((batch) => {
+      if (batch && !metaBatchTouchesToday(batch)) return;
       if (metaWatchTimer !== undefined) return;
       metaWatchTimer = setTimeout(flushMetaWatch, META_WATCH_COALESCE_MS);
-    });
+    }, metaBatchTouchesToday);
   };
 
   const stopMetaWatchIfIdle = () => {
