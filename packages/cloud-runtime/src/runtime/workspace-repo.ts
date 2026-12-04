@@ -57,6 +57,10 @@ const DEFAULT_REMOTE_CURSOR_COOLDOWN_MS = 30_000;
 const DEFAULT_REMOTE_CURSOR_MAX_FAILURES = 3;
 const WORKSPACE_REPO_OPEN_TIMEOUT_MS = 8_000;
 const WORKSPACE_REPO_DESTROY_TIMEOUT_MS = 5_000;
+const DEFAULT_META_DEBOUNCE_COMMIT_MS = 30;
+const DEFAULT_META_PERSIST_DEBOUNCE_MS = 2_000;
+const DEFAULT_DOC_PERSIST_DEBOUNCE_MS = 1_500;
+const DEFAULT_CURSOR_PERSIST_COALESCE_MS = 1_500;
 const MIN_CATCHUP_BYTES = 1024 * 1024;
 const SNAPSHOT_COST_FACTOR = 2n;
 const PROBE_TIMEOUT_MS = 1_500;
@@ -601,6 +605,24 @@ async function snapshotIsCheaper(
   }
 }
 
+type PendingCursorSave = {
+  store: RemoteCursorStore<JsonObject>;
+  cursor: RemoteCursor;
+};
+
+type CoalescedRoomState = {
+  lastFlushedAt: number;
+  deferCurrentCursor: boolean;
+  pendingPersist?: () => Promise<void>;
+  pendingCursor?: PendingCursorSave;
+  timer?: ReturnType<typeof setTimeout>;
+  inFlight: Promise<void>;
+};
+
+function isStaleReplicaError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'StaleReplicaError';
+}
+
 function wrapAdapterPersistence(
   createAdapter: (
     persistence: StreamsReplicaPersistence,
@@ -608,17 +630,49 @@ function wrapAdapterPersistence(
   options: {
     persistence: StreamsReplicaPersistence;
     auth: StreamsAuthProvider | undefined;
+    coalesceMs?: number;
+    roomKeyForDocStreamUrl: (streamUrl: string) => string;
     probeSnapshotBeforeLoad?: boolean;
     recoverFlockCheckpointsOnTimeout?: boolean;
     onPersistenceFailure?: (roomKey: string, error: unknown) => void;
     onPersistenceSuccess?: (roomKey: string) => void;
   },
-): StreamsTransportAdapter {
+): {
+  adapter: StreamsTransportAdapter;
+  flushRoom: (roomKey: string) => Promise<void>;
+  flushAllRooms: () => Promise<void>;
+} {
   const { persistence } = options;
+  const coalesceMs = Math.max(
+    0,
+    options.coalesceMs ?? DEFAULT_CURSOR_PERSIST_COALESCE_MS,
+  );
   const forced = new WeakSet<object>();
   const recovered = new WeakSet<object>();
   const probedUrls = new Set<string>();
   const inFlightProbes = new Map<string, Promise<boolean>>();
+  const rooms = new Map<string, CoalescedRoomState>();
+  let closed = false;
+
+  const getRoom = (roomKey: string): CoalescedRoomState => {
+    let room = rooms.get(roomKey);
+    if (!room) {
+      room = {
+        lastFlushedAt: 0,
+        deferCurrentCursor: false,
+        inFlight: Promise.resolve(),
+      };
+      rooms.set(roomKey, room);
+    }
+    return room;
+  };
+
+  const clearRoomTimer = (room: CoalescedRoomState) => {
+    if (room.timer !== undefined) {
+      clearTimeout(room.timer);
+      room.timer = undefined;
+    }
+  };
 
   const trackPersistence = async <T>(
     roomKey: string,
@@ -629,8 +683,160 @@ function wrapAdapterPersistence(
       options.onPersistenceSuccess?.(roomKey);
       return value;
     } catch (error) {
-      options.onPersistenceFailure?.(roomKey, error);
+      if (!isStaleReplicaError(error)) {
+        options.onPersistenceFailure?.(roomKey, error);
+      }
       throw error;
+    }
+  };
+
+  const flushRoom = (roomKey: string): Promise<void> => {
+    const room = rooms.get(roomKey);
+    if (!room) return Promise.resolve();
+    clearRoomTimer(room);
+    const task = room.inFlight
+      .catch(() => {})
+      .then(async () => {
+        while (room.pendingPersist || room.pendingCursor) {
+          const persist = room.pendingPersist;
+          const cursorSave = room.pendingCursor;
+          room.pendingPersist = undefined;
+          room.pendingCursor = undefined;
+          if (persist) {
+            try {
+              await trackPersistence(roomKey, persist);
+            } catch (error) {
+              // Never advance cursor ahead of persisted CRDT bytes.
+              room.lastFlushedAt = 0;
+              if (isStaleReplicaError(error)) return;
+              throw error;
+            }
+          }
+          if (cursorSave) {
+            try {
+              await trackPersistence(roomKey, () =>
+                cursorSave.store.save(cursorSave.cursor),
+              );
+              room.lastFlushedAt = Date.now();
+            } catch (error) {
+              room.lastFlushedAt = 0;
+              if (isStaleReplicaError(error)) return;
+              throw error;
+            }
+          }
+        }
+      });
+    room.inFlight = task.catch(() => {});
+    return task;
+  };
+
+  const flushAllRooms = async (): Promise<void> => {
+    const keys = [...rooms.keys()];
+    await Promise.allSettled(keys.map((key) => flushRoom(key)));
+  };
+
+  const coalescedPersist = async (
+    roomKey: string,
+    rawPersist: () => Promise<void>,
+  ): Promise<void> => {
+    const room = getRoom(roomKey);
+    if (coalesceMs <= 0) {
+      room.deferCurrentCursor = false;
+      const run = room.inFlight
+        .catch(() => {})
+        .then(() => trackPersistence(roomKey, rawPersist));
+      room.inFlight = run.catch(() => {});
+      await run;
+      return;
+    }
+    const now = Date.now();
+    const shouldFlushNow =
+      closed ||
+      room.lastFlushedAt === 0 ||
+      now - room.lastFlushedAt >= coalesceMs;
+    if (shouldFlushNow) {
+      clearRoomTimer(room);
+      room.pendingPersist = rawPersist;
+      room.deferCurrentCursor = false;
+      const run = room.inFlight
+        .catch(() => {})
+        .then(async () => {
+          const pendingPersist = room.pendingPersist;
+          // Any older deferred cursor will be superseded by the save immediately
+          // following this beforeRemoteCursorSave call.
+          room.pendingCursor = undefined;
+          room.pendingPersist = undefined;
+          if (pendingPersist) {
+            try {
+              await trackPersistence(roomKey, pendingPersist);
+            } catch (error) {
+              room.lastFlushedAt = 0;
+              throw error;
+            }
+          }
+        });
+      room.inFlight = run.catch(() => {});
+      await run;
+      return;
+    }
+    room.pendingPersist = rawPersist;
+    room.deferCurrentCursor = true;
+  };
+
+  const saveCoalescedCursor = async (
+    roomKey: string,
+    rawStore: RemoteCursorStore<JsonObject>,
+    cursor: RemoteCursor,
+  ): Promise<void> => {
+    const room = getRoom(roomKey);
+    if (coalesceMs > 0 && room.deferCurrentCursor && !closed) {
+      room.deferCurrentCursor = false;
+      room.pendingCursor = { store: rawStore, cursor };
+      if (room.timer === undefined) {
+        const remaining = Math.max(
+          1,
+          room.lastFlushedAt + coalesceMs - Date.now(),
+        );
+        room.timer = setTimeout(() => {
+          room.timer = undefined;
+          void flushRoom(roomKey).catch(() => {});
+        }, remaining);
+        (room.timer as { unref?: () => void }).unref?.();
+      }
+      return;
+    }
+    room.deferCurrentCursor = false;
+    const run = room.inFlight
+      .catch(() => {})
+      .then(async () => {
+        try {
+          await trackPersistence(roomKey, () => rawStore.save(cursor));
+          room.lastFlushedAt = Date.now();
+        } catch (error) {
+          room.lastFlushedAt = 0;
+          throw error;
+        }
+      });
+    room.inFlight = run.catch(() => {});
+    await run;
+  };
+
+  const deleteCoalescedCursor = async (
+    roomKey: string,
+    rawStore: RemoteCursorStore<JsonObject>,
+    streamUrl: string,
+  ): Promise<void> => {
+    const room = rooms.get(roomKey);
+    if (room) {
+      clearRoomTimer(room);
+      room.pendingPersist = undefined;
+      room.pendingCursor = undefined;
+      room.deferCurrentCursor = false;
+      room.lastFlushedAt = 0;
+      await room.inFlight.catch(() => {});
+    }
+    if (rawStore.delete) {
+      await trackPersistence(roomKey, () => rawStore.delete!(streamUrl));
     }
   };
 
@@ -654,18 +860,42 @@ function wrapAdapterPersistence(
     return probe;
   };
 
+  const rawDocCursorStore = persistence.documentRemoteCursorStore;
+  const wrappedDocCursorStore: RemoteCursorStore<JsonObject> = {
+    async load(url) {
+      const roomKey = options.roomKeyForDocStreamUrl(url);
+      await flushRoom(roomKey).catch(() => {});
+      return await trackPersistence(roomKey, () => rawDocCursorStore.load(url));
+    },
+    save: (cursor) =>
+      saveCoalescedCursor(
+        options.roomKeyForDocStreamUrl(cursor.streamUrl),
+        rawDocCursorStore,
+        cursor,
+      ),
+    delete: rawDocCursorStore.delete
+      ? (url) =>
+          deleteCoalescedCursor(
+            options.roomKeyForDocStreamUrl(url),
+            rawDocCursorStore,
+            url,
+          )
+      : undefined,
+  };
+
   const adapter = createAdapter({
     ...persistence,
+    documentRemoteCursorStore: wrappedDocCursorStore,
     ...(persistence.persistMeta
       ? {
           persistMeta: (flock) =>
-            trackPersistence('meta', () => persistence.persistMeta!(flock)),
+            coalescedPersist('meta', () => persistence.persistMeta!(flock)),
         }
       : {}),
     ...(persistence.persistDoc
       ? {
           persistDoc: (docId, doc) =>
-            trackPersistence(`doc:${docId}`, () =>
+            coalescedPersist(`doc:${docId}`, () =>
               persistence.persistDoc!(docId, doc),
             ),
         }
@@ -673,7 +903,7 @@ function wrapAdapterPersistence(
     ...(persistence.persistFlockDoc
       ? {
           persistFlockDoc: (flockDocId, flock) =>
-            trackPersistence(`flock:${flockDocId}`, () =>
+            coalescedPersist(`flock:${flockDocId}`, () =>
               persistence.persistFlockDoc!(flockDocId, flock),
             ),
         }
@@ -684,6 +914,7 @@ function wrapAdapterPersistence(
         target.kind === 'meta' ? 'meta' : `flock:${target.flockDocId}`;
       return {
         async load(url) {
+          await flushRoom(roomKey).catch(() => {});
           const cursor = await trackPersistence(roomKey, () => store.load(url));
           if (!cursor) {
             forced.delete(target.flock);
@@ -696,17 +927,15 @@ function wrapAdapterPersistence(
               (await probeSnapshotOnce(url, cursor)) &&
               covers(target.flock.version(), cursor.serverLowerBoundVersion))
           ) {
-            await trackPersistence(roomKey, async () => {
-              await store.delete?.(url);
-            });
+            await deleteCoalescedCursor(roomKey, store, url);
             forced.delete(target.flock);
             return null;
           }
           return cursor;
         },
-        save: (cursor) => trackPersistence(roomKey, () => store.save(cursor)),
+        save: (cursor) => saveCoalescedCursor(roomKey, store, cursor),
         delete: store.delete
-          ? (url) => trackPersistence(roomKey, () => store.delete!(url))
+          ? (url) => deleteCoalescedCursor(roomKey, store, url)
           : undefined,
       };
     },
@@ -736,13 +965,39 @@ function wrapAdapterPersistence(
   };
   const sync = adapter.syncFlockDoc.bind(adapter);
   adapter.syncFlockDoc = async (id, flock, params) => {
-    const result = await sync(id, flock, params);
-    if (!result.ok && result.error?.streamsCode === 'initial_sync_timeout') {
-      requestBootstrap(flock);
+    try {
+      const result = await sync(id, flock, params);
+      if (!result.ok && result.error?.streamsCode === 'initial_sync_timeout') {
+        requestBootstrap(flock);
+      }
+      return result;
+    } finally {
+      await flushRoom(`flock:${id}`).catch(() => {});
     }
-    return result;
   };
-  return adapter;
+  const syncMeta = adapter.syncMeta.bind(adapter);
+  adapter.syncMeta = async (flock, params) => {
+    try {
+      return await syncMeta(flock, params);
+    } finally {
+      await flushRoom('meta').catch(() => {});
+    }
+  };
+  const syncDoc = adapter.syncDoc.bind(adapter);
+  adapter.syncDoc = async (docId, doc, params) => {
+    try {
+      return await syncDoc(docId, doc, params);
+    } finally {
+      await flushRoom(`doc:${docId}`).catch(() => {});
+    }
+  };
+  const rawClose = adapter.close.bind(adapter);
+  adapter.close = async () => {
+    closed = true;
+    await flushAllRooms().catch(() => {});
+    return await rawClose();
+  };
+  return { adapter, flushRoom, flushAllRooms };
 }
 
 export type WorkspaceRepoSession = {
@@ -795,6 +1050,10 @@ export async function openWorkspaceRepo(options: {
   storageSuffix?: string;
   authPoolKey?: string;
   openTimeoutMs?: number;
+  metaDebounceCommitMs?: number;
+  metaPersistDebounceMs?: number;
+  docPersistDebounceMs?: number;
+  cursorPersistCoalesceMs?: number;
   signal?: AbortSignal;
 }): Promise<WorkspaceRepoSession> {
   const { accountId, workspaceId, getGrant, signal } = options;
@@ -856,8 +1115,12 @@ export async function openWorkspaceRepo(options: {
     }
     const createPromise = LoroRepo.create({
       storageAdapter: repoStorage,
-      metaDebounceCommitMs: 0,
-      metaPersistDebounceMs: 0,
+      metaDebounceCommitMs:
+        options.metaDebounceCommitMs ?? DEFAULT_META_DEBOUNCE_COMMIT_MS,
+      metaPersistDebounceMs:
+        options.metaPersistDebounceMs ?? DEFAULT_META_PERSIST_DEBOUNCE_MS,
+      docPersistDebounceMs:
+        options.docPersistDebounceMs ?? DEFAULT_DOC_PERSIST_DEBOUNCE_MS,
     });
     try {
       repo = await withTimeout(
@@ -928,7 +1191,29 @@ export async function openWorkspaceRepo(options: {
     initialGrant.shardHostSuffix,
   );
 
-  const transport = wrapAdapterPersistence(
+  const docStreamBasePrefix = `${gatewayBaseUrl}/ds/${encodeURIComponent(LORO_STREAMS_BUCKET_ID)}/`;
+  const sessionStreamPrefix = `${workspaceId}:s:`;
+  const roomKeyForDocStreamUrl = (streamUrl: string): string => {
+    const encoded = streamUrl.startsWith(docStreamBasePrefix)
+      ? streamUrl.slice(docStreamBasePrefix.length)
+      : streamUrl.slice(streamUrl.lastIndexOf('/') + 1);
+    let streamId: string;
+    try {
+      streamId = decodeURIComponent(encoded);
+    } catch {
+      streamId = encoded;
+    }
+    const docId = streamId.startsWith(sessionStreamPrefix)
+      ? `session-${streamId.slice(sessionStreamPrefix.length)}`
+      : streamId;
+    return `doc:${docId}`;
+  };
+
+  const {
+    adapter: transport,
+    flushRoom,
+    flushAllRooms,
+  } = wrapAdapterPersistence(
     (persistence) =>
       new StreamsTransportAdapter({
         bucketId: LORO_STREAMS_BUCKET_ID,
@@ -1004,6 +1289,8 @@ export async function openWorkspaceRepo(options: {
       }),
     {
       auth,
+      coalesceMs: options.cursorPersistCoalesceMs,
+      roomKeyForDocStreamUrl,
       persistence: createRepoStreamsPersistence(repo, {
         documentRemoteCursorStore: remoteCursorStore,
       }),
@@ -1077,6 +1364,11 @@ export async function openWorkspaceRepo(options: {
     async unloadSessionDoc(sessionId) {
       if (isDestroyed || repo.destroyed) return;
       await withTimeout(
+        flushRoom(`doc:session-${sessionId}`).catch(() => {}),
+        WORKSPACE_REPO_DESTROY_TIMEOUT_MS,
+        () => new Error('unload_flush_timeout'),
+      ).catch(() => {});
+      await withTimeout(
         repo.unloadDoc(`session-${sessionId}`).catch(() => {}),
         WORKSPACE_REPO_DESTROY_TIMEOUT_MS,
         () => new Error('unload_timeout'),
@@ -1111,6 +1403,11 @@ export async function openWorkspaceRepo(options: {
     async destroy() {
       if (isDestroyed) return;
       isDestroyed = true;
+      await withTimeout(
+        flushAllRooms().catch(() => {}),
+        WORKSPACE_REPO_DESTROY_TIMEOUT_MS,
+        () => new Error('destroy_flush_timeout'),
+      ).catch(() => {});
       await withTimeout(
         repo.destroy().catch(() => {}),
         WORKSPACE_REPO_DESTROY_TIMEOUT_MS,

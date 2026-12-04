@@ -590,6 +590,7 @@ final class RepoSqliteStore: @unchecked Sendable {
               "INSERT INTO flock_doc_updates (scope, flock_doc_id, update_data, created_at) VALUES (?, ?, ?, ?)",
               [.text(scope), .text(item.flockDocId), .blob(data), .int64(now)]
             )
+            digests["flockMaxUpdateId:\(item.flockDocId)"] = String(lastInsertRowId())
           } else {
             let digest = Self.sha256Hex(data)
             try run(
@@ -603,6 +604,7 @@ final class RepoSqliteStore: @unchecked Sendable {
               """,
               [.text(scope), .text(item.flockDocId), .blob(data), .int64(now), .text(digest)]
             )
+            digests["flock:\(item.flockDocId)"] = digest
           }
 
         case .flockDocUpdate(let item):
@@ -611,6 +613,7 @@ final class RepoSqliteStore: @unchecked Sendable {
             "INSERT INTO flock_doc_updates (scope, flock_doc_id, update_data, created_at) VALUES (?, ?, ?, ?)",
             [.text(scope), .text(item.flockDocId), .blob(data), .int64(now)]
           )
+          digests["flockMaxUpdateId:\(item.flockDocId)"] = String(lastInsertRowId())
 
         case .metaSnapshot(let item):
           let data = try decodeBase64(item.data)
@@ -637,6 +640,7 @@ final class RepoSqliteStore: @unchecked Sendable {
               "INSERT INTO meta_updates (scope, update_data, created_at) VALUES (?, ?, ?)",
               [.text(scope), .blob(data), .int64(now)]
             )
+            digests["metaMaxUpdateId"] = String(lastInsertRowId())
           }
 
         case .metaUpdate(let item):
@@ -645,6 +649,7 @@ final class RepoSqliteStore: @unchecked Sendable {
             "INSERT INTO meta_updates (scope, update_data, created_at) VALUES (?, ?, ?)",
             [.text(scope), .blob(data), .int64(now)]
           )
+          digests["metaMaxUpdateId"] = String(lastInsertRowId())
         }
       }
     }
@@ -789,6 +794,11 @@ final class RepoSqliteStore: @unchecked Sendable {
       }
     }
     return stmt
+  }
+
+  private func lastInsertRowId() -> Int64 {
+    guard let db else { return 0 }
+    return sqlite3_last_insert_rowid(db)
   }
 
   private func run(_ sql: String, _ values: [BindValue] = []) throws {

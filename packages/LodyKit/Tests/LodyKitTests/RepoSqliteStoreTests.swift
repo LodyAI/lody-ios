@@ -195,4 +195,65 @@ final class RepoSqliteStoreTests: XCTestCase {
     let cap = try store.execute(.captureReplica(.init(workspaceId: "w1", accountId: "a1", createCheckpoint: false)))
     XCTAssertEqual(cap.updates, [])
   }
+
+  func testSaveManyReturnsUpdateIdsAndFlockDigestsAndPreservesConcurrentUpdates() throws {
+    let (store, dir) = makeTempStore()
+    defer { store.close(); try? FileManager.default.removeItem(at: dir) }
+
+    let flockSnap = Data("FLK2initial".utf8)
+    let flockUpd1 = Data("{\"u\":1}".utf8)
+    let metaUpd1 = Data("{\"m\":1}".utf8)
+    let save1 = try store.execute(.saveMany(.init(
+      workspaceId: "w1",
+      accountId: "a1",
+      payloads: [
+        .flockDocSnapshot(.init(flockDocId: "w1:wf:workspace", data: flockSnap.base64EncodedString())),
+        .flockDocUpdate(.init(flockDocId: "w1:wf:workspace", data: flockUpd1.base64EncodedString())),
+        .metaUpdate(.init(data: metaUpd1.base64EncodedString())),
+      ]
+    )))
+    let flockDigest = try XCTUnwrap(save1.digests?["flock:w1:wf:workspace"])
+    let flockMaxId1 = try XCTUnwrap(save1.digests?["flockMaxUpdateId:w1:wf:workspace"].flatMap(Int.init))
+    let metaMaxId1 = try XCTUnwrap(save1.digests?["metaMaxUpdateId"].flatMap(Int.init))
+
+    // Simulate a concurrent update arriving after export captured maxId1.
+    let flockUpd2 = Data("{\"u\":2}".utf8)
+    let metaUpd2 = Data("{\"m\":2}".utf8)
+    _ = try store.execute(.saveMany(.init(
+      workspaceId: "w1",
+      accountId: "a1",
+      payloads: [
+        .flockDocUpdate(.init(flockDocId: "w1:wf:workspace", data: flockUpd2.base64EncodedString())),
+        .metaUpdate(.init(data: metaUpd2.base64EncodedString())),
+      ]
+    )))
+
+    let compactFlock = try store.execute(.compactFlock(.init(
+      workspaceId: "w1",
+      accountId: "a1",
+      flockDocId: "w1:wf:workspace",
+      hadSnapshot: true,
+      expectedDigest: flockDigest,
+      maxUpdateId: flockMaxId1,
+      snapshot: Data("FLK2compacted".utf8).base64EncodedString()
+    )))
+    XCTAssertEqual(compactFlock.applied, true)
+
+    let compactMeta = try store.execute(.compactFlock(.init(
+      workspaceId: "w1",
+      accountId: "a1",
+      hadSnapshot: false,
+      maxUpdateId: metaMaxId1,
+      snapshot: Data("FLK2meta".utf8).base64EncodedString()
+    )))
+    XCTAssertEqual(compactMeta.applied, true)
+
+    let capFlock = try store.execute(.captureReplica(.init(workspaceId: "w1", accountId: "a1", flockDocId: "w1:wf:workspace", createCheckpoint: false)))
+    XCTAssertEqual(capFlock.updates?.count, 1)
+    XCTAssertEqual(capFlock.updates?.first?.data, flockUpd2.base64EncodedString())
+
+    let capMeta = try store.execute(.captureReplica(.init(workspaceId: "w1", accountId: "a1", createCheckpoint: false)))
+    XCTAssertEqual(capMeta.updates?.count, 1)
+    XCTAssertEqual(capMeta.updates?.first?.data, metaUpd2.base64EncodedString())
+  }
 }
