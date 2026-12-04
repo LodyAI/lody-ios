@@ -98,6 +98,7 @@ struct ChatEntry: Decodable {
   var executionFinished: Bool? = nil
   var steerCount: Int? = nil
   var delivery: String? = nil
+  var delivered: Bool? = nil
   var holdOpen: Bool? = nil
   var canSteer: Bool? = nil
   var isRunning: Bool { role == "assistant" && !finished }
@@ -414,12 +415,15 @@ enum ChatAuthors {
     return date.formatted(.dateTime.month(.defaultDigits).day().hour().minute())
   }
 
-  static func readState(_ status: String) -> String {
+  static func readState(_ status: String, delivered: Bool = false) -> String {
+    if delivered && status != "queued" && status != "delivery_unknown" {
+      return "seen"
+    }
     switch status {
     // Execution outcomes acknowledge receipt even if the run failed or was canceled.
-    case "seen", "processing", "handled", "failed", "canceled", "completed", "done": "seen"
-    case "queued": "queued"
-    default: "sent"
+    case "seen", "processing", "handled", "failed", "canceled", "completed", "done": return "seen"
+    case "queued": return "queued"
+    default: return "sent"
     }
   }
 }
@@ -682,7 +686,22 @@ struct ChatTranscript {
     turnStartedAt: [String: Double] = [:],
     flatItems: Bool = false
   ) -> [ChatRow] {
-    entries.enumerated().flatMap { entryIndex, source -> [ChatRow] in
+    var explicitRepliedIDs: Set<String> = []
+    var repliedIDs: Set<String> = []
+    var precedingUserID: String?
+    for item in entries {
+      if item.role == "user" {
+        precedingUserID = item.id
+      } else if item.role == "assistant" {
+        if let target = item.userTurnId, !target.isEmpty {
+          explicitRepliedIDs.insert(target)
+          repliedIDs.insert(target)
+        } else if let precedingUserID {
+          repliedIDs.insert(precedingUserID)
+        }
+      }
+    }
+    return entries.enumerated().flatMap { entryIndex, source -> [ChatRow] in
       var entry = source
       // Older cached projections omitted notice names; these placeholders are not part of the conversation.
       entry.items.removeAll { $0.hidesFromTranscript || ($0.type == "system_notice" && $0.name == nil) }
@@ -727,7 +746,11 @@ struct ChatTranscript {
             result[0].author = entry.userId ?? ChatAuthors.unknownSender
           }
           result[0].authorTime = ChatAuthors.time(entry.timestamp)
-          result[0].readState = ChatAuthors.readState(entry.status)
+          let delivered = entry.delivered == true
+            || entry.delivery == "accepted"
+            || (entry.status == "pending" && repliedIDs.contains(entry.id))
+            || (entry.status == "pending_apply" && explicitRepliedIDs.contains(entry.id))
+          result[0].readState = ChatAuthors.readState(entry.status, delivered: delivered)
         }
         if let delivery = entry.delivery, delivery != "accepted" {
           let key = "native.chat.message.guide." + delivery
@@ -1297,7 +1320,15 @@ extension ChatPendingSend {
       if !result.isEmpty {
         result[0].author = ChatAuthors.unknownSender
         result[0].authorTime = ChatAuthors.time(Date().ISO8601Format())
-        result[0].readState = "sending"
+        if phase == "queued" {
+          result[0].readState = "queued"
+        } else if phase == "accepted" && rpcAccepted != false {
+          result[0].readState = "seen"
+        } else if phase == "accepted" {
+          result[0].readState = "sent"
+        } else {
+          result[0].readState = "sending"
+        }
       }
     }
     if failed == true {

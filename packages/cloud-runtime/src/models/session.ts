@@ -86,6 +86,7 @@ export type EntrySummary = TurnMetadata & {
   rev: number;
   role: string;
   status: string;
+  delivered?: boolean;
   finished: boolean;
   canSteer?: boolean;
   userTurnId?: string;

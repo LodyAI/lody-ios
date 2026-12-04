@@ -165,6 +165,7 @@ export type EntrySummary = TurnMetadata & {
   rev: number;
   role: string;
   status: string;
+  delivered?: boolean;
   finished: boolean;
   userTurnId?: string;
   userId?: string;
@@ -1199,6 +1200,11 @@ export function projectSession(
    * billing, execution and the composer; only the transcript is windowed.
    */
   historyStart = 0,
+  /**
+   * Transient client-side RPC fast-path / steer delivery overlay (web
+   * `rpcDeliveredTurnsAtom`). Never mutates durable CRDT `status`.
+   */
+  rpcDeliveredTurns?: ReadonlySet<string>,
 ): Envelope {
   const history = historyOverride
     ? undefined
@@ -1306,6 +1312,26 @@ export function projectSession(
           ...(entry.role === 'user' ? (replies.get(entry.id) ?? []) : []),
         ],
   );
+  const explicitRepliedUserIds = new Set<string>(replies.keys());
+  for (const entry of rawForMetadata) {
+    if (
+      entry?.role === 'assistant' &&
+      typeof entry.userTurnId === 'string' &&
+      entry.userTurnId
+    ) {
+      explicitRepliedUserIds.add(entry.userTurnId);
+    }
+  }
+  const repliedUserIds = new Set<string>(explicitRepliedUserIds);
+  let precedingUserId: string | undefined;
+  for (const entry of ordered) {
+    if (entry.role === 'user') {
+      precedingUserId = entry.id;
+    } else if (entry.role === 'assistant') {
+      const target = entry.userTurnId || precedingUserId;
+      if (target) repliedUserIds.add(target);
+    }
+  }
 
   const mqList = doc.getMovableList('mq');
   const rawMq = mqList.toJSON() as any[];
@@ -1388,7 +1414,23 @@ export function projectSession(
     entries: [
       ...ordered.map((entry) => {
         const exec = execution.get(entry.id);
-        return exec ? { ...entry, ...exec } : entry;
+        let delivered = false;
+        if (entry.role === 'user') {
+          if (entry.status === 'pending') {
+            delivered =
+              rpcDeliveredTurns?.has(entry.id) === true ||
+              repliedUserIds.has(entry.id);
+          } else if (entry.status === 'pending_apply') {
+            delivered =
+              rpcDeliveredTurns?.has(entry.id) === true ||
+              exec?.delivery === 'accepted' ||
+              explicitRepliedUserIds.has(entry.id);
+          }
+        }
+        if (exec && delivered) return { ...entry, ...exec, delivered: true };
+        if (exec) return { ...entry, ...exec };
+        if (delivered) return { ...entry, delivered: true };
+        return entry;
       }),
       ...activeQueued
         .filter((item) => typeof item.userTurnId === 'string')

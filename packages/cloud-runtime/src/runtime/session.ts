@@ -109,6 +109,7 @@ type ResolveSessionTarget = (() => SessionTarget | undefined) & {
   legacyFallbackAllowed?: () => boolean;
 };
 export const MAX_BACKGROUND_SESSION_SYNCS = 3;
+const RPC_DELIVERED_TURN_LIMIT = 200;
 const ROOST_DISPATCH_UPLOAD_ACK_TIMEOUT_MS = 5_000;
 const DISPATCH_RPC_TIMEOUT_MS = 8_000;
 const RECOVER_SYNC_TIMEOUT_MS = 40_000;
@@ -177,6 +178,9 @@ type SessionState = {
     promise: Promise<RetryPendingInputResult>;
   };
   steerReceipts?: Map<string, SteerReceipt>;
+  /** Bounded set of turn IDs ACKed by machine RPC before durable CRDT status syncs back. */
+  rpcDeliveredTurns?: Set<string>;
+  rpcDeliveredSeq?: number;
   backgroundWork?: { id: string; turnId: string; guide?: boolean };
   status: string;
   reason?: string;
@@ -264,6 +268,21 @@ function persistSessionDocIfManaged(state: SessionState) {
   if (state.repo && !state.repo.destroyed()) {
     void state.repo.persistSessionDoc(state.id, state.doc).catch(() => {});
   }
+}
+
+function markRpcDelivered(state: SessionState, turnId: string) {
+  if (!turnId) return;
+  if (sessions.get(state.id) !== state || !targetIsCurrent(state)) return;
+  state.rpcDeliveredTurns ??= new Set();
+  if (state.rpcDeliveredTurns.has(turnId)) return;
+  state.rpcDeliveredTurns.add(turnId);
+  while (state.rpcDeliveredTurns.size > RPC_DELIVERED_TURN_LIMIT) {
+    const oldest = state.rpcDeliveredTurns.values().next().value;
+    if (oldest === undefined) break;
+    state.rpcDeliveredTurns.delete(oldest);
+  }
+  state.rpcDeliveredSeq = (state.rpcDeliveredSeq ?? 0) + 1;
+  scheduleEmit(state, state.status);
 }
 
 function isDeterministicNonExecutionCode(code: string): boolean {
@@ -498,7 +517,15 @@ async function drainPendingRoostDispatches(state: SessionState) {
                 state.controller.signal,
                 AbortSignal.timeout(DISPATCH_RPC_TIMEOUT_MS),
               ]),
-            ).catch(() => {});
+            )
+              .then((reply) => {
+                const rpcResult = reply.result as
+                  { accepted?: boolean } | undefined;
+                if (rpcResult?.accepted) {
+                  markRpcDelivered(state, pending.turnId);
+                }
+              })
+              .catch(() => {});
           }
         }
         state.pendingRoostDispatches?.delete(pending.turnId);
@@ -1330,6 +1357,7 @@ async function recoverLoroInput(
         const result = reply.result as
           { accepted?: boolean; disposition?: string } | undefined;
         if (result?.accepted) {
+          markRpcDelivered(state, inputId);
           state.uncertainIds.delete(inputId);
           return {
             state:
@@ -1555,7 +1583,8 @@ function signalOf(state: SessionState, status: string) {
   const roostUnsentCount =
     (state.roostUnsentPermissions?.size ?? 0) +
     (state.roostUnsentNotices?.size ?? 0);
-  return `${status}|${awaiting}|${finished}|${sessionControlsReady(state)}|${sessionSendReady(state)}|${live}|${syncSignal}|${roostUnsentCount}`;
+  const rpcDeliveredSeq = state.rpcDeliveredSeq ?? 0;
+  return `${status}|${awaiting}|${finished}|${sessionControlsReady(state)}|${sessionSendReady(state)}|${live}|${syncSignal}|${roostUnsentCount}|${rpcDeliveredSeq}`;
 }
 function backgroundStatus(
   state: SessionState,
@@ -1674,6 +1703,7 @@ function flush(state: SessionState) {
       state.roostWindow?.turns,
       state.roostMetadata,
       start,
+      state.rpcDeliveredTurns,
     );
   state.historyClipped = false;
   let snapshot = project();
@@ -3487,7 +3517,10 @@ export async function sendTurn(
             ),
           );
           const rpcResult = reply.result as { accepted?: boolean } | undefined;
-          if (rpcResult?.accepted) return { id, state: 'accepted' };
+          if (rpcResult?.accepted) {
+            markRpcDelivered(state, id);
+            return { id, state: 'accepted' };
+          }
         } catch {
           prepareCancel.abort();
         }
@@ -3667,7 +3700,10 @@ export async function sendTurn(
         ),
       );
       const rpcResult = reply.result as { accepted?: boolean } | undefined;
-      if (rpcResult?.accepted) return { id, state: 'accepted' };
+      if (rpcResult?.accepted) {
+        markRpcDelivered(state, id);
+        return { id, state: 'accepted' };
+      }
     } catch {
       prepareCancel.abort();
       // Durable dispatch pointer already landed; fall through as accepted without RPC ACK.
@@ -4132,7 +4168,7 @@ async function promoteUndeliveredSteer(
   persistSessionDocIfManaged(state);
   scheduleEmit(state, state.status);
   await state.markDispatch(state.id, String(params.userTurnId)).catch(() => {});
-  await machineRpc(
+  const reply = await machineRpc(
     state.workspace,
     machineId,
     'session/dispatch-turn',
@@ -4145,7 +4181,11 @@ async function promoteUndeliveredSteer(
     },
     () => sessionGrant(state),
     AbortSignal.any([state.controller.signal, AbortSignal.timeout(15000)]),
-  ).catch(() => {});
+  ).catch(() => null);
+  const rpcResult = reply?.result as { accepted?: boolean } | undefined;
+  if (rpcResult?.accepted) {
+    markRpcDelivered(state, String(params.userTurnId));
+  }
 }
 
 async function steerTurn(
@@ -4202,6 +4242,7 @@ async function steerTurn(
       return { state: 'not_applied', reason: result?.disposition ?? 'unknown' };
     }
     record('accepted');
+    markRpcDelivered(state, String(params.userTurnId));
     if (state.target?.backend === 'roost') {
       return { state: 'applied' };
     }
@@ -4393,6 +4434,7 @@ export async function editSession(
     const result = response.result as
       { success?: boolean; error?: { message?: string } } | undefined;
     if (result?.success === true) {
+      markRpcDelivered(state, args.id);
       if (args.backgroundTaskId)
         state.backgroundWork = { id: args.backgroundTaskId, turnId: args.id };
       sendObserver(state.id);
@@ -5695,7 +5737,15 @@ export async function manageMessageQueue(
             state.controller.signal,
             AbortSignal.timeout(DISPATCH_RPC_TIMEOUT_MS),
           ]),
-        ).catch(() => {});
+        )
+          .then((reply) => {
+            const rpcResult = reply.result as
+              { accepted?: boolean } | undefined;
+            if (rpcResult?.accepted) {
+              markRpcDelivered(state, userTurnId);
+            }
+          })
+          .catch(() => {});
       }
       return { state: 'ok' };
     }
@@ -5750,7 +5800,7 @@ export async function manageMessageQueue(
         state.controller.signal,
         AbortSignal.timeout(DISPATCH_RPC_TIMEOUT_MS),
       ]);
-      await raceWithAbort(
+      const reply = await raceWithAbort(
         rpcSignal,
         machineRpc(
           state.workspace,
@@ -5771,6 +5821,10 @@ export async function manageMessageQueue(
           preparedReply,
         ),
       );
+      const rpcResult = reply.result as { accepted?: boolean } | undefined;
+      if (rpcResult?.accepted) {
+        markRpcDelivered(state, userTurnId);
+      }
     } catch {
       prepareCancel.abort();
       // Durable dispatch pointer already landed.

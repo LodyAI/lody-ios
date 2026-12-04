@@ -5209,3 +5209,141 @@ test(
     assert.deepEqual(runtime.retainedSessionIds(), []);
   },
 );
+
+test('projectSession overlays delivered for RPC-acked turns, accepted steers, and replied pending turns without mutating status', async () => {
+  const { projectSession } = await loadProject();
+  const doc = new LoroDoc();
+  try {
+    const history = doc.getList('history');
+    const appendUser = (id, status) => {
+      const entry = history.pushContainer(new LoroMap());
+      entry.set('id', id);
+      entry.set('role', 'user');
+      entry.set('status', status);
+      entry.set('finished', true);
+      const items = entry.setContainer('items', new LoroList());
+      const item = items.pushContainer(new LoroMap());
+      item.set('type', 'text');
+      item.set('text', id);
+    };
+    const appendAssistant = (id, userTurnId) => {
+      const entry = history.pushContainer(new LoroMap());
+      entry.set('id', id);
+      entry.set('role', 'assistant');
+      if (userTurnId) entry.set('userTurnId', userTurnId);
+      entry.set('finished', false);
+      const items = entry.setContainer('items', new LoroList());
+      const item = items.pushContainer(new LoroMap());
+      item.set('type', 'text');
+      item.set('text', 'reply');
+    };
+
+    appendUser('u-replied', 'pending');
+    appendAssistant('a-replied', 'u-replied');
+    appendUser('u-rpc', 'pending');
+    appendUser('u-offline', 'pending');
+    appendUser('u-steer-accepted', 'pending_apply');
+    appendUser('u-steer-unknown', 'delivery_unknown');
+    doc.commit();
+
+    const steerReceipts = new Map([
+      ['u-steer-accepted', { targetId: 'a-replied', state: 'accepted' }],
+    ]);
+    const projected = projectSession(
+      doc,
+      'live',
+      undefined,
+      undefined,
+      steerReceipts,
+      undefined,
+      undefined,
+      0,
+      new Set(['u-rpc', 'u-steer-unknown']),
+    );
+    const byId = new Map(projected.entries.map((entry) => [entry.id, entry]));
+
+    assert.equal(byId.get('u-replied')?.status, 'pending');
+    assert.equal(byId.get('u-replied')?.delivered, true);
+
+    assert.equal(byId.get('u-rpc')?.status, 'pending');
+    assert.equal(byId.get('u-rpc')?.delivered, true);
+
+    assert.equal(byId.get('u-offline')?.status, 'pending');
+    assert.equal(byId.get('u-offline')?.delivered, undefined);
+
+    assert.equal(byId.get('u-steer-accepted')?.status, 'pending_apply');
+    assert.equal(byId.get('u-steer-accepted')?.delivery, 'accepted');
+    assert.equal(byId.get('u-steer-accepted')?.delivered, true);
+
+    assert.equal(byId.get('u-steer-unknown')?.status, 'delivery_unknown');
+    assert.equal(byId.get('u-steer-unknown')?.delivered, undefined);
+  } finally {
+    doc.free();
+  }
+});
+
+test('sendTurn emits delivered overlay immediately on fast-path RPC ACK and omits it when RPC fails', async () => {
+  const onlineFixture = await openTestSession({
+    resolveTarget: () => ({ backend: 'loro' }),
+    onRpc: async (request) => {
+      if (request.method === 'session/dispatch-turn') {
+        return { result: { accepted: true } };
+      }
+      return { result: {} };
+    },
+  });
+  try {
+    const firstId = '00000000-0000-4000-8000-000000000701';
+    const first = await onlineFixture.runtime.sendTurn({
+      sessionId: 's1',
+      id: firstId,
+      machineId: 'm1',
+      userId: 'u1',
+      cliType: 'builtin',
+      agentType: 'claude',
+      text: 'Fast path acked',
+    });
+    assert.deepEqual(first, { id: firstId, state: 'accepted' });
+    const latestAfterAck = onlineFixture.events.at(-1);
+    const ackedEntry = latestAfterAck.entries.find((e) => e.id === firstId);
+    assert.equal(ackedEntry?.status, 'pending');
+    assert.equal(ackedEntry?.delivered, true);
+  } finally {
+    await onlineFixture.close();
+  }
+
+  const offlineFixture = await openTestSession({
+    resolveTarget: () => ({ backend: 'loro' }),
+    onRpc: async (request) => {
+      if (request.method === 'session/dispatch-turn') {
+        return { error: { message: 'offline' } };
+      }
+      return { result: {} };
+    },
+  });
+  try {
+    const secondId = '00000000-0000-4000-8000-000000000702';
+    const second = await offlineFixture.runtime.sendTurn({
+      sessionId: 's1',
+      id: secondId,
+      machineId: 'm1',
+      userId: 'u1',
+      cliType: 'builtin',
+      agentType: 'claude',
+      text: 'Offline handoff',
+    });
+    assert.deepEqual(second, {
+      id: secondId,
+      state: 'accepted',
+      rpcAccepted: false,
+    });
+    const latestAfterOffline = offlineFixture.events.at(-1);
+    const offlineEntry = latestAfterOffline.entries.find(
+      (e) => e.id === secondId,
+    );
+    assert.equal(offlineEntry?.status, 'pending');
+    assert.equal(offlineEntry?.delivered, undefined);
+  } finally {
+    await offlineFixture.close();
+  }
+});

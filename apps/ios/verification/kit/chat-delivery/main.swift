@@ -12,8 +12,32 @@ for status in ["seen", "processing", "handled", "failed", "canceled", "completed
   assert(row?.readState == (delivered ? "seen" : "sent"), "Incorrect user read state for \(status): \(row?.readState ?? "missing")")
 }
 assert(ChatAuthors.readState("queued") == "queued")
+let overlayDeliveredEntries = try JSONDecoder().decode([ChatEntry].self, from: Data("""
+[
+  {"id":"u-rpc","role":"user","finished":true,"status":"pending","delivered":true,"items":[{"itemId":"t1","type":"text","text":"RPC acked"}]},
+  {"id":"u-replied","role":"user","finished":true,"status":"pending","items":[{"itemId":"t2","type":"text","text":"Replied"}]},
+  {"id":"a-replied","role":"assistant","userTurnId":"u-replied","finished":false,"status":"streaming","items":[{"itemId":"t3","type":"text","text":"Working"}]},
+  {"id":"u-steer","role":"user","finished":true,"status":"pending_apply","delivery":"accepted","items":[{"itemId":"t4","type":"text","text":"Steered"}]},
+  {"id":"u-unknown","role":"user","finished":true,"status":"delivery_unknown","delivered":true,"items":[{"itemId":"t5","type":"text","text":"Unknown"}]}
+]
+""".utf8))
+let overlayRows = ChatTranscript(entries: overlayDeliveredEntries).rows()
+assert(overlayRows.first { $0.entryID == "u-rpc" && $0.kind == "user" }?.readState == "seen",
+  "RPC delivered overlay on pending user turn must show seen")
+assert(overlayRows.first { $0.entryID == "u-replied" && $0.kind == "user" }?.readState == "seen",
+  "Pending user turn with an assistant reply must show seen")
+assert(overlayRows.first { $0.entryID == "u-steer" && $0.kind == "user" }?.readState == "seen",
+  "Accepted steer turn must show seen even while status is pending_apply")
+assert(overlayRows.first { $0.entryID == "u-unknown" && $0.kind == "user" }?.readState == "sent",
+  "delivery_unknown must never show seen")
+let rpcAcceptedPending = ChatPendingSend(id: "rpc-1", text: "Hi", attachments: [], status: "Waiting", phase: "accepted")
+let rpcAcceptedRows = rpcAcceptedPending.rows(entries: [])
+assert(rpcAcceptedRows.first { $0.kind == "user" }?.readState == "seen",
+  "Optimistic user bubble with phase accepted and RPC ACK must show seen")
 let durableAccepted = ChatPendingSend(id: "durable-1", text: "Hi", attachments: [], status: "Waiting", phase: "accepted", rpcAccepted: false)
 let durableRows = durableAccepted.rows(entries: [])
+assert(durableRows.first { $0.kind == "user" }?.readState == "sent",
+  "Optimistic user bubble with durable handoff and rpcAccepted == false must show sent")
 assert(!durableRows.contains { $0.kind == "duration" },
   "Durable handoff without RPC ACK must not infer an active running duration timer")
 assert(durableRows.contains { $0.kind == "delivery" && !$0.actionable && !$0.attention },
