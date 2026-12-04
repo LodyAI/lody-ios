@@ -109,6 +109,14 @@ type SharedReplicaEntry = {
 const sharedReplicas = new Map<string, SharedReplicaEntry>();
 const replicaEntries = new WeakMap<RoostHistoryReplica, SharedReplicaEntry>();
 
+function wakeSharedReplicaEntry(entry: SharedReplicaEntry): void {
+  entry.suspended = false;
+  for (const resolve of [...entry.resumeWaiters]) {
+    entry.resumeWaiters.delete(resolve);
+    resolve();
+  }
+}
+
 function attachSharedHolder(
   key: string,
   entry: SharedReplicaEntry,
@@ -208,6 +216,7 @@ export function acquireMobileRoostReplica(options: MobileRoostReplicaOptions): {
       if (existing.replica.syncStatus().phase === 'refused') {
         sharedReplicas.delete(key);
       } else {
+        if (existing.suspended) wakeSharedReplicaEntry(existing);
         return attachSharedHolder(key, existing, holder);
       }
     }
@@ -624,13 +633,7 @@ export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
     replica,
     syncStatus: () => replica.syncStatus(),
     wake() {
-      if (sharedEntry) {
-        sharedEntry.suspended = false;
-        for (const resolve of [...sharedEntry.resumeWaiters]) {
-          sharedEntry.resumeWaiters.delete(resolve);
-          resolve();
-        }
-      }
+      if (sharedEntry) wakeSharedReplicaEntry(sharedEntry);
       if (!disposed) replica.refresh();
     },
     reload() {
@@ -679,6 +682,7 @@ export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
     },
     latest: readLatestWindow,
     async refreshWindow(currentWindow?: RoostWindow): Promise<RoostWindow> {
+      await waitWhileSuspended();
       if (
         !currentWindow ||
         windowChanges.needsStructure ||
@@ -694,7 +698,6 @@ export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
       if (!changedIds.every((id) => indexById.has(id))) {
         return readLatestWindow();
       }
-      await waitWhileSuspended();
       const started = generation;
       windowChanges.ids.clear();
       try {
