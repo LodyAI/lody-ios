@@ -13,13 +13,18 @@ class FileContentController: UIViewController {
   private let notice = LodyEmptyStateView()
   private let summary = FileIssuesSummary()
   private let content = UIView()
+  private enum LoadedFile {
+    case ready(handle: String, text: String)
+    case failed(stage: FileReadFailureStage, code: String, message: String, rawCode: String?)
+  }
+
+  private let loader = AutoRefreshLoader(policy: .transientRead)
   private var body: UIView?
   private var handle: String?
   private var text: String?
   private var error = ""
   private var issues: [[String: String]] = []
   private var source: Bool
-  private var load: Task<Void, Never>?
   private var opening = false
   private var probeWrite: Task<Void, Never>?
 
@@ -40,7 +45,6 @@ class FileContentController: UIViewController {
   required init?(coder: NSCoder) { fatalError() }
 
   isolated deinit {
-    load?.cancel()
     probeWrite?.cancel()
   }
 
@@ -78,49 +82,82 @@ class FileContentController: UIViewController {
   }
 
   private func reload() {
-    load?.cancel()
-    handle = nil
-    text = nil
-    error = ""
-    issues = []
-    render()
-    load = Task { [weak self, sessionId, path, html, service] in
-      do {
-        let read = try await service.read(sessionId, path)
-        guard !Task.isCancelled, let self else { return }
-        switch read {
-        case .failed(let code):
-          let classified = FileReadErrorMapper.classify(code: code)
-          FileReadErrorMapper.recordFailure(sessionId: sessionId, stage: .contentResponse, code: classified.code)
-          if html { self.issues = [["reference": path, "path": path, "kind": "document", "code": code]] }
-          self.error = FileReadErrorMapper.message(for: classified)
-        case .ok(let handle):
-          guard let stored = ContentStore.shared.get(handle) else {
-            FileReadErrorMapper.recordFailure(sessionId: sessionId, stage: .contentStore, code: "content_expired")
-            self.error = String(localized: "native.file.error.stale", bundle: .lody)
-            break
+    let sessionId = sessionId
+    let path = path
+    let service = service
+    loader.load(
+      run: { () async throws -> AutoRefreshOutcome<LoadedFile> in
+        do {
+          let read = try await service.read(sessionId, path)
+          switch read {
+          case .failed(let code):
+            let classified = FileReadErrorMapper.classify(code: code)
+            let failure = LoadedFile.failed(
+              stage: .contentResponse,
+              code: classified.code,
+              message: FileReadErrorMapper.message(for: classified),
+              rawCode: code
+            )
+            return classified.isRetryable ? .retryable(failure) : .terminal(failure)
+          case .ok(let handle):
+            guard let stored = ContentStore.shared.get(handle) else {
+              let failure = LoadedFile.failed(
+                stage: .contentStore,
+                code: "content_expired",
+                message: String(localized: "native.file.error.stale", bundle: .lody),
+                rawCode: nil
+              )
+              return .retryable(failure)
+            }
+            guard let contents = String(data: stored.data, encoding: .utf8) else {
+              let classified = FileReadErrorMapper.classify(code: "decode_error")
+              let failure = LoadedFile.failed(
+                stage: .contentDecode,
+                code: classified.code,
+                message: FileReadErrorMapper.message(for: classified),
+                rawCode: nil
+              )
+              return .terminal(failure)
+            }
+            return .complete(.ready(handle: handle, text: contents))
           }
-          guard let contents = String(data: stored.data, encoding: .utf8) else {
-            let classified = FileReadErrorMapper.classify(code: "decode_error")
-            FileReadErrorMapper.recordFailure(sessionId: sessionId, stage: .contentDecode, code: classified.code)
-            self.error = FileReadErrorMapper.message(for: classified)
-            break
-          }
+        } catch is CancellationError {
+          throw CancellationError()
+        } catch {
+          let classified = FileReadErrorMapper.classify(error: error)
+          let failure = LoadedFile.failed(
+            stage: .contentRpc,
+            code: classified.code,
+            message: FileReadErrorMapper.message(for: classified),
+            rawCode: HTMLPreviewText.readError(error)
+          )
+          return classified.isRetryable ? .retryable(failure) : .terminal(failure)
+        }
+      },
+      onLoading: { [weak self] in
+        guard let self else { return }
+        self.handle = nil
+        self.text = nil
+        self.error = ""
+        self.issues = []
+        self.render()
+      },
+      onComplete: { [weak self] result, _ in
+        guard let self, case .success(let loaded) = result else { return }
+        switch loaded {
+        case .ready(let handle, let text):
           self.handle = handle
-          self.text = contents
+          self.text = text
+        case .failed(let stage, let code, let message, let rawCode):
+          FileReadErrorMapper.recordFailure(sessionId: self.sessionId, stage: stage, code: code)
+          if self.html, let rawCode {
+            self.issues = [["reference": self.path, "path": self.path, "kind": "document", "code": rawCode]]
+          }
+          self.error = message
         }
         self.render()
-      } catch is CancellationError {
-        return
-      } catch {
-        guard !Task.isCancelled, let self else { return }
-        let classified = FileReadErrorMapper.classify(error: error)
-        FileReadErrorMapper.recordFailure(sessionId: sessionId, stage: .contentRpc, code: classified.code)
-        self.error = FileReadErrorMapper.message(for: classified)
-        if html { self.issues = [["reference": path, "path": path, "kind": "document", "code": HTMLPreviewText.readError(error)]] }
-        self.render()
       }
-    }
+    )
   }
 
   private func render() {
@@ -131,9 +168,6 @@ class FileContentController: UIViewController {
     if !error.isEmpty {
       var configuration = LodyEmptyConfiguration()
       configuration.text = error
-      configuration.button = .gray()
-      configuration.button.title = String(localized: "common.retry", bundle: .lody)
-      configuration.buttonAction = { [weak self] in self?.reload() }
       if html, !issues.isEmpty {
         configuration.secondaryButton = .plain()
         configuration.secondaryButton.title = String(localized: "html.issues.title", bundle: .lody)

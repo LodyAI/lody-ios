@@ -97,7 +97,6 @@ class ItemDetailController: UIViewController {
         let message = ItemDetailBlockView.text(String(localized: "detail.error.load", bundle: .lody) + "\n" + error, color: .systemRed, monospaced: false)
         message.accessibilityIdentifier = "item-detail-error-" + id
         stack.addArrangedSubview(message)
-        stack.addArrangedSubview(button("common.retry", id: "item-detail-retry-" + id) { [weak self] in self?.store.retry(id) })
       }
     }
   }

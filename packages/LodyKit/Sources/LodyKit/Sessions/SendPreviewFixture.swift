@@ -77,7 +77,7 @@ final class SendPreviewFixture {
         self?.receive = receive
         return { [weak self] in self?.receive = nil }
       },
-      reconnect: { [weak self] _ in self?.connect() },
+      reconnect: { [weak self] _, _ in self?.connect() },
       cached: { [envelope = envelope()] _, _, _ in envelope }
     )
   }

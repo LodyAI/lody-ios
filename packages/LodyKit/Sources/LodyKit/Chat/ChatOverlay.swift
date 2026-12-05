@@ -6,7 +6,6 @@ final class ChatOverlay: UIView {
     case idle
     case connecting
     case progress(String)
-    case paused
   }
 
   static let controlSize: CGFloat = 44
@@ -15,8 +14,7 @@ final class ChatOverlay: UIView {
 
   static func slot(connection: String, liveStatus: String? = nil) -> Slot {
     switch connection {
-    case "paused": .paused
-    case "connecting":
+    case "connecting", "paused":
       if let liveStatus, !liveStatus.isEmpty { .progress(liveStatus) } else { .connecting }
     default: .idle
     }
@@ -41,10 +39,9 @@ final class ChatOverlay: UIView {
       apply()
     }
   }
-  var onReconnect: (() -> Void)?
   var onScrollToBottom: (() -> Void)?
 
-  private let statusSurface = CKGlassSurface(interactive: true)
+  private let statusSurface = CKGlassSurface(interactive: false)
   private let scrollHost = UIView()
   private let scrollSurface = CKGlassSurface(interactive: true)
   private let statusButton = UIButton(type: .system)
@@ -82,12 +79,10 @@ final class ChatOverlay: UIView {
     }
     statusButton.configuration = statusConfiguration
     statusButton.accessibilityIdentifier = "chat-overlay-status"
+    statusButton.accessibilityTraits = .staticText
+    statusButton.isUserInteractionEnabled = false
     statusButton.setContentHuggingPriority(.required, for: .horizontal)
     statusSurface.setContentHuggingPriority(.required, for: .horizontal)
-    statusButton.addAction(UIAction { [weak self] _ in
-      guard let self else { return }
-      if self.slot.isActionable { self.onReconnect?() }
-    }, for: .touchUpInside)
     var scrollConfiguration = UIButton.Configuration.plain()
     scrollConfiguration.contentInsets = .zero
     let scrollSymbol = UIImage.SymbolConfiguration(pointSize: 14, weight: .bold, scale: .medium)
@@ -126,18 +121,16 @@ final class ChatOverlay: UIView {
 
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     guard !isHidden, isUserInteractionEnabled, alpha > 0.01 else { return nil }
-    for button in [scrollButton, statusButton] {
-      let visible = button === scrollButton ? scrollVisible : slot.isActionable
-      guard visible else { continue }
-      let bounds = button.bounds
+    if scrollVisible {
+      let bounds = scrollButton.bounds
       let target = bounds.insetBy(
         dx: -max(0, Self.controlSize - bounds.width) / 2,
         dy: -max(0, Self.controlSize - bounds.height) / 2
       )
-      if target.contains(button.convert(point, from: self)) { return button }
+      if target.contains(scrollButton.convert(point, from: self)) { return scrollButton }
     }
     let hit = super.hitTest(point, with: event)
-    if hit === self || (!slot.isActionable && hit?.isDescendant(of: statusSurface) == true) { return nil }
+    if hit === self || hit?.isDescendant(of: statusSurface) == true { return nil }
     return hit
   }
 
@@ -151,8 +144,6 @@ final class ChatOverlay: UIView {
       statusButton.configuration = configuration
       statusButton.accessibilityLabel = slot.title
     }
-    statusButton.accessibilityTraits = slot.isActionable ? .button : .staticText
-    statusButton.isUserInteractionEnabled = slot.isActionable
     let shouldAnimate = (animated ?? (window != nil && !UIAccessibility.isReduceMotionEnabled))
       && UIView.areAnimationsEnabled
     if active { isHidden = false }
@@ -164,13 +155,8 @@ final class ChatOverlay: UIView {
 }
 
 private extension ChatOverlay.Slot {
-  var isActionable: Bool {
-    self == .paused
-  }
-
   var title: String {
     switch self {
-    case .paused: String(localized: "native.chat.connection.paused", bundle: .lody)
     case .connecting: String(localized: "native.chat.connection.connecting", bundle: .lody)
     case .progress(let text): text
     case .idle: ""

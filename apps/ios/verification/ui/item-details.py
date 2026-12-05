@@ -11,9 +11,6 @@ def tap(id):
 def has(text):
     ui.wait(lambda items: any(text in (i.get('AXLabel') or '') or text in str(i.get('AXValue') or '') for i in items), text)
 
-ui.element('item-detail-error-item')
-ui.capture('initial-failure')
-tap('item-detail-retry-item')
 has('Revision 1 output')
 # Expand the sheet so both data and controls remain visible.
 grabber = next(i['frame'] for i in ui.state() if i.get('AXLabel') == 'Sheet Grabber')
@@ -28,10 +25,7 @@ has('raw input')
 ui.capture('raw-input')
 tap('item-detail-raw-item:input')
 tap('item-detail-more-item')
-ui.element('item-detail-retry-item')
 has('Revision 1 output')
-ui.capture('pagination-failure-retains-content')
-tap('item-detail-retry-item')
 has('Second page output')
 assert not any(i.get('AXUniqueId') == 'item-detail-more-item' for i in ui.state())
 ui.capture('appended-page')

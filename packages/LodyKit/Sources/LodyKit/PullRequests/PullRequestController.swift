@@ -41,8 +41,7 @@ class PullRequestController: UIViewController {
     let data = store.data
     var sections: [LodyListSection] = []
     if data == nil || store.error != nil {
-      sections.append(section("load-state", [row("pr-retry", store.error.map(PullRequestStore.errorText) ?? text("loading"),
-        subtitle: store.error == nil ? "" : text("retry"), action: store.error != nil)], footer: data == nil ? "" : text("stale")))
+      sections.append(section("load-state", [row("pr-retry", store.error.map(PullRequestStore.errorText) ?? text("loading"))], footer: data == nil ? "" : text("stale")))
     }
     switch page {
     case .overview:
@@ -228,7 +227,6 @@ class PullRequestController: UIViewController {
   }
 
   private func press(_ id: String) {
-    if id == "pr-retry" { store.refresh(); return }
     guard let data = store.data else { return }
     if id == "pr-checks" { push(.checks, title: text("checks")) }
     if let check = data.checks.first(where: { "pr-check-\($0.id)" == id }) { push(.check(check, data.headSha), title: check.name) }

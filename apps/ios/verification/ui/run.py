@@ -189,7 +189,7 @@ READY = {
     'machine-settings': 'list-notice-action',
     'settings-baseline': 'settings-baseline-ready',
     'mermaid': 'mermaid-preview:text',
-    'item-details': 'item-detail-retry-item',
+    'item-details': 'item-detail-scroll',
     'message-details': 'paper-reply:meta:details',
     'free-turn-notice': 'free-turn-24',
     'camera-chat': 'session-input',

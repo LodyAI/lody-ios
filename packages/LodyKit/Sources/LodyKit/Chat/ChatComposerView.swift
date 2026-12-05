@@ -33,7 +33,6 @@ private struct ChatComposerState: Decodable {
   var queuedMessageBehavior: String?
   var notice = ""
   var quotaNotice: String?
-  var reconnect = false
   var connection: String?
   var placeholder = String(localized: "native.chat.composer.placeholder", bundle: .lody)
 }
@@ -785,7 +784,6 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   var queuesSubmission: Bool {
     !guidesSubmission && (state.running == true || !queuedDrafts.isEmpty)
   }
-  var onReconnect: (() -> Void)?
   var onPreview: ((String) -> Void)?
   var onMentionBrowse: (([String: String]) -> Void)?
   private var mentionResultID = ""
@@ -974,7 +972,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     }
     notice.titleLabel?.font = .dynamic(of: 13)
     notice.titleLabel?.numberOfLines = 0
-    notice.addTarget(self, action: #selector(reconnect), for: .touchUpInside)
+    notice.addTarget(self, action: #selector(restoreFailedDraft), for: .touchUpInside)
     quotaNotice.font = .dynamic(of: 13)
     quotaNotice.textColor = .secondaryLabel
     quotaNotice.numberOfLines = 0
@@ -1938,12 +1936,12 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     actionBarHeight.constant = showsBar ? actionBar.fittingHeight(width: max(0, bounds.width - 2 * laneInset)) : 0
     queueGap.constant = showsBar && queueHeight.constant > 0 ? 8 : 0
     let noticeText = failedDraft == nil ? (displayError ?? state.notice) : String(localized: "native.chat.composer.failedDraft", bundle: .lody)
-    let canReconnect = failedDraft != nil || displayError != nil || state.reconnect
+    let canRestoreDraft = failedDraft != nil
     notice.setTitle(noticeText, for: .normal)
     notice.isHidden = noticeText.isEmpty
-    notice.setTitleColor(canReconnect ? .lodyAccent : .secondaryLabel, for: .normal)
-    notice.isUserInteractionEnabled = canReconnect
-    notice.accessibilityTraits = canReconnect ? .button : .staticText
+    notice.setTitleColor(canRestoreDraft ? .lodyAccent : .secondaryLabel, for: .normal)
+    notice.isUserInteractionEnabled = canRestoreDraft
+    notice.accessibilityTraits = canRestoreDraft ? .button : .staticText
     let noticeSize = notice.sizeThatFits(CGSize(width: max(1, bounds.width - 40), height: .greatestFiniteMagnitude))
     noticeHeight.constant = noticeText.isEmpty ? 0 : max(44, noticeSize.height + 12)
     quotaNotice.text = state.quotaNotice
@@ -2487,8 +2485,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     if dismissesKeyboardOnSend && input.isFirstResponder { input.resignFirstResponder() }
     updateComposer()
   }
-  @objc private func reconnect() {
-    guard let failed = failedDraft else { onReconnect?(); return }
+  @objc private func restoreFailedDraft() {
+    guard let failed = failedDraft else { return }
     let restored = input.text.isEmpty && sentStates[failed.id].map { input.restore(state: $0) } == true
     if !restored { input.appendParagraphs(failed.text) }
     for item in failed.attachments where !attachments.contains(where: { $0.id == item.id }) {

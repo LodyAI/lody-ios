@@ -36,7 +36,7 @@ final class AgentErrorPreviewController: SessionController {
           }
           return {}
         },
-        reconnect: { _ in }, cached: { _, _, _ in nil }
+        reconnect: { _, _ in }, cached: { _, _, _ in nil }
       ),
       environment: environment
     )

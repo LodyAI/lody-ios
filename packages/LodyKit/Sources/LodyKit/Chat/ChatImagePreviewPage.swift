@@ -4,14 +4,13 @@ final class ChatImagePreviewPage: UIView, UIScrollViewDelegate {
   let scroll = UIScrollView()
   let photo = UIImageView()
   private let spinner = UIActivityIndicatorView(style: .large)
-  private let retry = UIButton(type: .system)
+  private let failureLabel = UILabel()
+  private let remoteLoader = ChatRemoteImageLoader()
   private var item: ChatImagePreviewItem?
   private var workspace = ""
   private var session = ""
   private var safeTop: CGFloat = 0
   private var safeBottom: CGFloat = 0
-  private var task: URLSessionDataTask?
-  private var requestID = UUID()
   private var laidOutSize = CGSize.zero
 
   override init(frame: CGRect) {
@@ -31,15 +30,15 @@ final class ChatImagePreviewPage: UIView, UIScrollViewDelegate {
     scroll.addSubview(photo)
     spinner.color = .white
     addSubview(spinner)
-    retry.setTitle(String(localized: "native.chat.image.retry", bundle: .lody), for: .normal)
-    retry.tintColor = .white
-    retry.backgroundColor = UIColor(white: 0.15, alpha: 0.9)
-    retry.layer.cornerRadius = 12
-    retry.addAction(UIAction { [weak self] _ in self?.reload() }, for: .touchUpInside)
-    addSubview(retry)
+    failureLabel.text = String(localized: "native.chat.image.failed", bundle: .lody)
+    failureLabel.textColor = UIColor(white: 0.9, alpha: 1)
+    failureLabel.font = .preferredFont(forTextStyle: .subheadline)
+    failureLabel.textAlignment = .center
+    failureLabel.numberOfLines = 0
+    failureLabel.isHidden = true
+    addSubview(failureLabel)
   }
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-  deinit { task?.cancel() }
 
   func configure(
     item: ChatImagePreviewItem,
@@ -57,48 +56,59 @@ final class ChatImagePreviewPage: UIView, UIScrollViewDelegate {
     self.safeBottom = safeBottom
     photo.accessibilityLabel = item.image.fileName
     if let placeholder { photo.image = placeholder }
-    if same, photo.image != nil, task == nil { return }
+    if same, photo.image != nil { return }
     reload()
   }
 
   func reload() {
-    task?.cancel()
-    retry.isHidden = true
+    remoteLoader.cancel()
+    failureLabel.isHidden = true
     guard let item else { return }
     if let uri = item.localURI, let url = URL(string: uri), url.isFileURL {
-      requestID = UUID()
       photo.image = ChatAttachment.thumbnail(url) ?? photo.image
       spinner.stopAnimating()
-      retry.isHidden = photo.image != nil
+      failureLabel.isHidden = photo.image != nil
       layoutImage()
       return
     }
     if LodyUIVerify.enabled, ChatImageCell.isVerifyImage(item.image.id) {
-      requestID = UUID()
       photo.image = ChatImageCell.verifyBitmap()
       spinner.stopAnimating()
-      retry.isHidden = true
+      failureLabel.isHidden = true
       layoutImage()
       return
     }
+    let urls: [URL]
     if let remote = item.remoteURL {
-      fetch(remote, fallback: nil)
-      return
-    }
-    guard !workspace.isEmpty, !session.isEmpty, !item.image.id.isEmpty else {
+      urls = [remote]
+    } else if !workspace.isEmpty, !session.isEmpty, !item.image.id.isEmpty {
+      let storage = item.image.storageSessionId ?? session
+      urls = [
+        SessionAttachments.imageThumbnailURL(workspace: workspace, session: storage, imageId: item.image.id, width: 768),
+        SessionAttachments.imageDownloadURL(workspace: workspace, session: storage, imageId: item.image.id),
+      ]
+    } else {
       spinner.stopAnimating()
-      retry.isHidden = photo.image != nil
+      failureLabel.isHidden = photo.image != nil
       layoutImage()
       return
     }
-    let storage = item.image.storageSessionId ?? session
-    let thumbnail = SessionAttachments.imageThumbnailURL(
-      workspace: workspace, session: storage, imageId: item.image.id, width: 768
-    )
-    let original = SessionAttachments.imageDownloadURL(
-      workspace: workspace, session: storage, imageId: item.image.id
-    )
-    fetch(thumbnail, fallback: original)
+    remoteLoader.load(urls: urls, force: true) { [weak self] state in
+      guard let self else { return }
+      switch state {
+      case .loading:
+        self.failureLabel.isHidden = true
+        self.spinner.startAnimating()
+      case .loaded(let image):
+        self.spinner.stopAnimating()
+        self.photo.image = image
+        self.failureLabel.isHidden = true
+        self.layoutImage()
+      case .failed:
+        self.spinner.stopAnimating()
+        self.failureLabel.isHidden = self.photo.image != nil
+      }
+    }
   }
 
   /// The original image for copy / save / share: the preview shows a 768 px thumbnail first,
@@ -120,15 +130,11 @@ final class ChatImagePreviewPage: UIView, UIScrollViewDelegate {
     } else {
       url = nil
     }
-    guard let url, let token = try? AuthKeychain.read() else { completion(shown); return }
-    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-    request.setValue("image/*,*/*", forHTTPHeaderField: "Accept")
-    URLSession.shared.dataTask(with: request) { data, response, _ in
-      let valid = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
-      let image = valid ? data.flatMap(UIImage.init(data:)) : nil
-      DispatchQueue.main.async { completion(image ?? shown) }
-    }.resume()
+    guard let url else { completion(shown); return }
+    Task { @MainActor in
+      let image = await ChatRemoteImageLoader.fetchImage(url: url)
+      completion(image ?? shown)
+    }
   }
 
   func resetZoom() {
@@ -140,7 +146,7 @@ final class ChatImagePreviewPage: UIView, UIScrollViewDelegate {
     super.layoutSubviews()
     scroll.frame = bounds
     spinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
-    retry.frame = CGRect(x: 24, y: bounds.midY + 36, width: bounds.width - 48, height: 44)
+    failureLabel.frame = CGRect(x: 24, y: bounds.midY + 36, width: bounds.width - 48, height: 44)
     if laidOutSize != bounds.size {
       laidOutSize = bounds.size
       layoutImage()
@@ -155,42 +161,6 @@ final class ChatImagePreviewPage: UIView, UIScrollViewDelegate {
     let scale = max(scroll.zoomScale, 0.01)
     photo.layer.cornerRadius = ChatImagePreviewGeometry.cornerRadius / scale
     photo.accessibilityValue = "\(Int(scroll.zoomScale * 100))%"
-  }
-
-  private func fetch(_ url: URL, fallback: URL?) {
-    guard let token = try? AuthKeychain.read() else {
-      spinner.stopAnimating()
-      retry.isHidden = photo.image != nil
-      return
-    }
-    let requestID = UUID()
-    self.requestID = requestID
-    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-    request.setValue("image/*,*/*", forHTTPHeaderField: "Accept")
-    spinner.startAnimating()
-    task = URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
-      let valid = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
-      let image = valid ? data.flatMap(UIImage.init(data:)) : nil
-      DispatchQueue.main.async {
-        guard let self, self.requestID == requestID else { return }
-        self.spinner.stopAnimating()
-        if let image {
-          self.task = nil
-          self.photo.image = image
-          self.retry.isHidden = true
-          self.layoutImage()
-          return
-        }
-        if let fallback {
-          self.fetch(fallback, fallback: nil)
-          return
-        }
-        self.task = nil
-        self.retry.isHidden = self.photo.image != nil
-      }
-    }
-    task?.resume()
   }
 
   private func layoutImage() {

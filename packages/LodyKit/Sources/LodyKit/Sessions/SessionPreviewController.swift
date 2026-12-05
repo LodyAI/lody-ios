@@ -21,7 +21,7 @@ final class SessionPreviewController: SessionController {
       ),
       feed: SessionFeedService(
         watch: { _, receive in fixture.watch(receive) },
-        reconnect: { _ in fixture.reconnect() },
+        reconnect: { _, _ in fixture.reconnect() },
         cached: { _, _, _ in SessionPreviewFixture.envelope(status: "syncing", revision: 0, reply: "Cached reply") }
       ),
       environment: fixture.queueEnvironment,

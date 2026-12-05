@@ -7,10 +7,10 @@ class WorkspaceChangesController: UIViewController {
   let feedback: PreviewFeedback?
   let service: FileDiffService
   private let list = LodyGroupedList(frame: .zero)
+  private let loader = AutoRefreshLoader(policy: .transientRead)
   private var result: RuntimeContract.WorkspaceChangesOk?
   private var error = ""
   private var loading = true
-  private var load: Task<Void, Never>?
 
   init(sessionId: String, feedback: PreviewFeedback? = nil, service: FileDiffService = .live) {
     self.sessionId = sessionId
@@ -22,8 +22,6 @@ class WorkspaceChangesController: UIViewController {
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
-
-  isolated deinit { load?.cancel() }
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -40,26 +38,34 @@ class WorkspaceChangesController: UIViewController {
   }
 
   private func refresh() {
-    load?.cancel()
-    loading = true
-    error = ""
-    result = nil
-    render()
-    load = Task { [weak self, sessionId, service] in
-      let next: Result<RuntimeContract.WorkspaceChanges, Error>
-      do { next = .success(try await service.changes(sessionId)) } catch { next = .failure(error) }
-      guard !Task.isCancelled, let self else { return }
-      switch next {
-      case .success(.ok(let value)):
-        self.result = value
-      case .success(.unavailable(let value)):
-        self.error = String(localized: String.LocalizationValue(value.reason == "base_unavailable" ? "diff.reason.baseUnavailable" : "workspaceChanges.error"), bundle: .lody)
-      case .failure:
-        self.error = String(localized: "workspaceChanges.error", bundle: .lody)
+    let sessionId = sessionId
+    let service = service
+    loader.load(
+      run: {
+        try await service.changes(sessionId).autoRefreshOutcome
+      },
+      onLoading: { [weak self] in
+        guard let self else { return }
+        self.loading = true
+        self.error = ""
+        self.result = nil
+        self.render()
+      },
+      onComplete: { [weak self] next, _ in
+        guard let self else { return }
+        switch next {
+        case .success(.ok(let value)):
+          self.result = value
+        case .success(.unavailable(let value)):
+          let key = value.reason == "base_unavailable" ? "diff.reason.baseUnavailable" : "workspaceChanges.error"
+          self.error = String(localized: String.LocalizationValue(key), bundle: .lody)
+        case .failure:
+          self.error = String(localized: "workspaceChanges.error", bundle: .lody)
+        }
+        self.loading = false
+        self.render()
       }
-      self.loading = false
-      self.render()
-    }
+    )
   }
 
   private func render() {
@@ -67,22 +73,11 @@ class WorkspaceChangesController: UIViewController {
     if let result {
       sections.append(Self.section(result))
     }
-    if !error.isEmpty {
-      var retry = LodyListRow()
-      retry.id = "retry"
-      retry.title = String(localized: "common.retry", bundle: .lody)
-      retry.action = true
-      var section = LodyListSection()
-      section.id = "error"
-      section.footer = error
-      section.rows = [retry]
-      sections.append(section)
-    }
     var placeholder = String(localized: "workspaceChanges.empty", bundle: .lody)
     if loading {
       placeholder = String(localized: "common.reading", bundle: .lody)
     } else if !error.isEmpty {
-      placeholder = ""
+      placeholder = error
     }
     list.setPlaceholder(placeholder)
     list.setRefreshing(loading)
@@ -140,10 +135,6 @@ class WorkspaceChangesController: UIViewController {
       refresh()
     case "rowPress":
       guard let id = body["id"] as? String else { return }
-      if id == "retry" {
-        refresh()
-        return
-      }
       guard let file = result?.files.first(where: { "file:\($0.path)" == id }) else { return }
       openDiff(file.path)
     default:

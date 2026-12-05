@@ -81,11 +81,9 @@ def tap_menu_item(title):
 
 def check_reconnect():
     wait_probe('offline', 'Offline scenario did not start')
-    status = ui.element('chat-overlay-status')
-    assert status.get('AXLabel') == catalog.text('native.chat.connection.paused'), 'The reconnect button should show only the connection status'
     ui.capture('offline', reuse_state=True)
-    ui.tap_frame(status['frame'], post_delay='.5')
-    wait_probe('reconnect', 'Reconnect did not reach the session feed')
+    # Disconnected conversations auto-reconnect with exponential backoff without requiring a tap.
+    wait_probe('reconnect', 'Auto-reconnect did not reach the session feed')
     wait_text('Live reply with a needle')
     ui.wait(lambda items: not any(i.get('AXUniqueId') == 'chat-overlay-status' for i in items),
             'Pending history sync should not show a floating status on a connected conversation')

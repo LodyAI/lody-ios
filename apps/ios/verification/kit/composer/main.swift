@@ -1278,7 +1278,7 @@ materialWindow.addSubview(orderComposer)
 orderComposer.onHeightChange = { orderComposer.frame.size.height = $0 }
 let orderState: [String: Any] = [
   "editable": true, "canSend": true, "sending": false, "running": true, "canStop": true,
-  "notice": "Machine disconnected. Tap to reconnect.", "reconnect": true, "placeholder": "Task",
+  "notice": "Sync stopped because the history is too large.", "placeholder": "Task",
   "actionBar": ["primary": ["label": "Commit & Push", "more": [], "moreLabel": "More actions"]],
 ]
 orderComposer.setComposerState(String(decoding: try! JSONSerialization.data(withJSONObject: orderState), as: UTF8.self))
@@ -1287,7 +1287,7 @@ orderComposer.layoutIfNeeded()
 RunLoop.main.run(until: Date().addingTimeInterval(0.4))
 orderComposer.layoutIfNeeded()
 @MainActor func orderFrame(_ view: UIView) -> CGRect { view.convert(view.bounds, to: orderComposer) }
-let orderNotice = descendants(orderComposer).compactMap { $0 as? UIButton }.first { $0.title(for: .normal) == "Machine disconnected. Tap to reconnect." }!
+let orderNotice = descendants(orderComposer).compactMap { $0 as? UIButton }.first { $0.title(for: .normal) == "Sync stopped because the history is too large." }!
 let orderChips = descendants(orderComposer).compactMap { $0 as? ChatActionBarView }.first!
 let orderQueue = descendants(orderComposer).first { $0.accessibilityIdentifier == "session-queue" }!
 let orderInput = descendants(orderComposer).compactMap { $0 as? UITextView }.first!
@@ -1407,7 +1407,7 @@ retryComposer.setComposerState(ready)
 typeInto(retryInput, "second")
 retryComposer.restoreDraft(token: 1)
 precondition(retryInput.text == "second", "A failed send must not overwrite text typed after it")
-retryComposer.perform(NSSelectorFromString("reconnect"))
+retryComposer.perform(NSSelectorFromString("restoreFailedDraft"))
 tapSend(on: retryComposer)
 precondition(retrySent.last?.contains("**bold** first") == true, "Retrying a failed send must keep its Markdown, got \(retrySent)")
 print("Rich composer: retried failed send keeps its Markdown")

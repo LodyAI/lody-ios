@@ -5,11 +5,9 @@ import UIKit
 class FileDiffController: UIViewController {
   private enum Body {
     case loading
-    case notice(String, action: Action?)
+    case notice(String, allowsPreview: Bool)
     case document(old: String, new: String)
   }
-
-  private enum Action { case retry, preview }
 
   private static let reasons = [
     "not_changed": "diff.reason.notChanged",
@@ -27,10 +25,10 @@ class FileDiffController: UIViewController {
   private let notice = LodyEmptyStateView()
   private let spinner = UIActivityIndicatorView(style: .medium)
   private let renderProbe = UIView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+  private let loader = AutoRefreshLoader(policy: .transientRead)
   private var body = Body.loading
   private var result: RuntimeContract.DiffResultOk?
   private var style = DiffDocumentStyle.unified
-  private var load: Task<Void, Never>?
   private var readyAt: CFTimeInterval = 0
 
   init(request: FileDiffRequest, feedback: PreviewFeedback? = nil, service: FileDiffService = .live, files: FileContentService = .live) {
@@ -44,8 +42,6 @@ class FileDiffController: UIViewController {
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
-
-  isolated deinit { load?.cancel() }
 
   private var html: Bool { HTMLPreviewText.isHTML(request.path) }
   private var sides: (old: String, new: String)? {
@@ -101,34 +97,43 @@ class FileDiffController: UIViewController {
   }
 
   private func reload() {
-    load?.cancel()
-    result = nil
-    renderProbe.isHidden = true
-    show(.loading)
-    load = Task { [weak self, request, service] in
-      do {
-        let value = try await service.diff(request)
-        guard !Task.isCancelled else { return }
-        self?.loaded(value)
-      } catch {
-        guard !Task.isCancelled else { return }
-        let archived = String(describing: error).contains("permission_denied")
-        self?.show(.notice(String(localized: String.LocalizationValue(archived ? "files.error.archived" : "diff.error.offline"), bundle: .lody), action: .retry))
+    let request = request
+    let service = service
+    loader.load(
+      run: {
+        try await service.diff(request).autoRefreshOutcome
+      },
+      onLoading: { [weak self] in
+        guard let self else { return }
+        self.result = nil
+        self.renderProbe.isHidden = true
+        self.show(.loading)
+      },
+      onComplete: { [weak self] result, _ in
+        guard let self else { return }
+        switch result {
+        case .success(let value):
+          self.loaded(value)
+        case .failure(let error):
+          let archived = AutoRefreshClassifier.containsToken("permission_denied", in: "\(error.localizedDescription) \(String(describing: error))".lowercased())
+          let key = archived ? "files.error.archived" : "diff.error.offline"
+          self.show(.notice(String(localized: String.LocalizationValue(key), bundle: .lody), allowsPreview: false))
+        }
       }
-    }
+    )
   }
 
   private func loaded(_ value: RuntimeContract.DiffResult) {
     switch value {
     case .unavailable(let unavailable):
       let text = Self.reasons[unavailable.reason].map { String(localized: String.LocalizationValue($0), bundle: .lody) } ?? unavailable.message ?? String(localized: "diff.error.fetch", bundle: .lody)
-      show(.notice(text, action: unavailable.reason == "unsupported_binary" ? .preview : nil))
+      show(.notice(text, allowsPreview: unavailable.reason == "unsupported_binary"))
     case .ok(let ok):
       result = ok
       if ok.new.kind == .binary || ok.old.kind == .binary {
-        show(.notice(String(localized: "diff.reason.unsupportedBinary", bundle: .lody), action: .preview))
+        show(.notice(String(localized: "diff.reason.unsupportedBinary", bundle: .lody), allowsPreview: true))
       } else if ok.new.kind == .tooLarge || ok.old.kind == .tooLarge {
-        show(.notice(String(localized: "diff.error.tooLarge", bundle: .lody), action: nil))
+        show(.notice(String(localized: "diff.error.tooLarge", bundle: .lody), allowsPreview: false))
       } else {
         readyAt = CACurrentMediaTime()
         show(.document(old: ok.old.text ?? "", new: ok.new.text ?? ""))
@@ -144,14 +149,12 @@ class FileDiffController: UIViewController {
     switch next {
     case .loading:
       spinner.startAnimating()
-    case .notice(let text, let action):
+    case .notice(let text, let allowsPreview):
       var configuration = LodyEmptyConfiguration()
       configuration.secondaryText = text
-      if let action {
-        configuration.button.title = String(localized: String.LocalizationValue(action == .retry ? "common.retry" : "diff.action.previewFile"), bundle: .lody)
-        configuration.buttonAction = { [weak self] in
-          if action == .retry { self?.reload() } else { self?.preview() }
-        }
+      if allowsPreview {
+        configuration.button.title = String(localized: "diff.action.previewFile", bundle: .lody)
+        configuration.buttonAction = { [weak self] in self?.preview() }
       }
       notice.configuration = configuration
       notice.isHidden = false

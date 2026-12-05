@@ -10,13 +10,10 @@ final class ChatImageCell: UICollectionViewCell {
   }
   private let spinner = UIActivityIndicatorView(style: .medium)
   private let failure = UILabel()
+  private let remoteLoader = ChatRemoteImageLoader()
   private var image: ChatImage?
-  private var workspace = ""
-  private var session = ""
+  private var localURL: URL?
   private var handoffEntryID: String?
-  private var requestURL: URL?
-  private var requestID = UUID()
-  private var task: URLSessionDataTask?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -46,85 +43,73 @@ final class ChatImageCell: UICollectionViewCell {
     let maximum = min(240, width * 0.84)
     return ratio >= 1 ? CGSize(width: maximum, height: maximum / ratio) : CGSize(width: maximum * ratio, height: maximum)
   }
+
   func configure(_ row: ChatRow, workspace: String, session: String) {
     guard let image = row.image else { return }
-    let hadLocalImage = requestURL?.isFileURL == true && handoffEntryID == row.entryID
+    let hadLocalImage = localURL != nil && handoffEntryID == row.entryID
     self.image = image
-    self.workspace = workspace
-    self.session = session
     if row.localImageURI != nil { handoffEntryID = row.entryID }
     else if !hadLocalImage { handoffEntryID = nil }
     accessibilityIdentifier = row.id
     accessibilityLabel = String.localizedStringWithFormat(String(localized: "native.chat.image.label", bundle: .lody), String(describing: image.fileName))
     setNeedsLayout()
     if let uri = row.localImageURI, let url = URL(string: uri), url.isFileURL {
-      if requestURL == url, photo.image != nil { return }
-      task?.cancel(); task = nil; requestURL = url; requestID = UUID()
+      remoteLoader.cancel()
+      if localURL == url, photo.image != nil { return }
+      localURL = url
       photo.image = ChatAttachment.thumbnail(url)
-      spinner.stopAnimating(); failure.isHidden = photo.image != nil
+      spinner.stopAnimating()
+      failure.isHidden = photo.image != nil
       return
     }
     if LodyUIVerify.enabled, Self.isVerifyImage(image.id) {
-      task?.cancel(); task = nil; requestURL = nil; requestID = UUID()
+      remoteLoader.cancel()
+      localURL = nil
       photo.image = Self.verifyBitmap()
-      spinner.stopAnimating(); failure.isHidden = true
+      spinner.stopAnimating()
+      failure.isHidden = true
       return
     }
     guard !workspace.isEmpty, !session.isEmpty, !image.id.isEmpty else {
-      task?.cancel(); task = nil; requestURL = nil; requestID = UUID()
-      photo.image = nil; spinner.stopAnimating(); failure.isHidden = false
+      remoteLoader.cancel()
+      localURL = nil
+      photo.image = nil
+      spinner.stopAnimating()
+      failure.isHidden = false
       return
     }
+    localURL = nil
     let storage = image.storageSessionId ?? session
-    let thumbnail = SessionAttachments.imageThumbnailURL(
-      workspace: workspace, session: storage, imageId: image.id, width: 768
-    )
-    let original = SessionAttachments.imageDownloadURL(
-      workspace: workspace, session: storage, imageId: image.id
-    )
-    if requestURL == thumbnail && (task != nil || photo.image != nil) { return }
-    if requestURL == original && (task != nil || photo.image != nil) { return }
-    let requestID = UUID(); self.requestID = requestID
-    task?.cancel(); requestURL = thumbnail
-    if !hadLocalImage { photo.image = nil }
-    failure.isHidden = true
-    guard let token = try? AuthKeychain.read() else { failure.isHidden = false; return }
-    fetch(thumbnail, fallback: original, requestID: requestID, token: token)
-  }
-
-  private func fetch(_ url: URL, fallback: URL?, requestID: UUID, token: String) {
-    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-    request.setValue("image/*,*/*", forHTTPHeaderField: "Accept")
-    spinner.startAnimating()
-    task = URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
-      let valid = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
-      let decoded = valid ? data.flatMap(UIImage.init(data:)) : nil
-      DispatchQueue.main.async {
-        guard let self, self.requestID == requestID else { return }
-        if let decoded {
-          self.task = nil
-          self.spinner.stopAnimating()
-          self.photo.image = decoded
-          self.failure.isHidden = true
-          return
-        }
-        if let fallback {
-          self.requestURL = fallback
-          self.fetch(fallback, fallback: nil, requestID: requestID, token: token)
-          return
-        }
-        self.task = nil
+    let urls = [
+      SessionAttachments.imageThumbnailURL(workspace: workspace, session: storage, imageId: image.id, width: 768),
+      SessionAttachments.imageDownloadURL(workspace: workspace, session: storage, imageId: image.id),
+    ]
+    remoteLoader.load(urls: urls) { [weak self] state in
+      guard let self else { return }
+      switch state {
+      case .loading:
+        if !hadLocalImage { self.photo.image = nil }
+        self.failure.isHidden = true
+        self.spinner.startAnimating()
+      case .loaded(let decoded):
+        self.spinner.stopAnimating()
+        self.photo.image = decoded
+        self.failure.isHidden = true
+      case .failed:
         self.spinner.stopAnimating()
         self.failure.isHidden = self.photo.image != nil
       }
     }
-    task?.resume()
   }
+
   override func prepareForReuse() {
     super.prepareForReuse()
-    task?.cancel(); task = nil; requestURL = nil; requestID = UUID()
-    photo.image = nil; spinner.stopAnimating(); failure.isHidden = true
+    remoteLoader.cancel()
+    localURL = nil
+    handoffEntryID = nil
+    photo.image = nil
+    spinner.stopAnimating()
+    failure.isHidden = true
   }
 
   var zoomSource: UIView { photo }

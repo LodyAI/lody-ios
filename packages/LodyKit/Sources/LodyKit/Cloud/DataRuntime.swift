@@ -455,9 +455,10 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     health = RuntimeHealth()
     build(reason: "create_retry")
   }
-  func reconnectSession(_ id: String) {
+  func reconnectSession(_ id: String, recoverRestartLimit: Bool = false) {
+    guard workspace != nil, phase != "stopped", reason != "protocol_mismatch" else { return }
     if restartLimitReached {
-      guard !backgrounded, sessionId == id else { return }
+      guard recoverRestartLimit, !backgrounded, sessionId == id else { return }
       health = RuntimeHealth()
       build(reason: "manual_retry")
       return
@@ -614,10 +615,4 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { if self.webView === webView { recover("process_terminated") } }
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { if self.webView === webView { recover("navigation_failed") } }
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { if self.webView === webView { recover("navigation_failed") } }
-}
-
-final class NotificationObservers {
-  private var tokens: [NSObjectProtocol] = []
-  func add(_ token: NSObjectProtocol) { tokens.append(token) }
-  deinit { for token in tokens { NotificationCenter.default.removeObserver(token) } }
 }

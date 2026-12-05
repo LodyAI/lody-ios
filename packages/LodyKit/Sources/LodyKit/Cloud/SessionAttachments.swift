@@ -33,6 +33,13 @@ final class AttachmentDownloadBatch {
 
 /// Upload bytes in native code; only the server's attachment references enter Streams.
 enum SessionAttachments {
+  struct DownloadError: LocalizedError, AutoRefreshClassifiableError, Equatable, Sendable {
+    let message: String
+    let isAutoRefreshRetryable: Bool
+
+    var errorDescription: String? { message }
+  }
+
   typealias ProgressHandler = @Sendable (_ attachmentID: String, _ phase: String, _ percent: Int?) -> Void
   static func error(_ message: String) -> NSError {
     NSError(domain: "SessionAttachments", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
@@ -195,13 +202,15 @@ enum SessionAttachments {
   /// Download to disk so a video never becomes a base64 or in-memory file body.
   static func download(workspace: String, session: String, fileId: String, fileName: String, sizeBytes: Int?, directory: URL, image: Bool = false) async throws -> URL {
     guard !workspace.isEmpty, !session.isEmpty, !fileId.isEmpty else {
-      throw error(String(localized: "native.attachment.error.invalid", bundle: .lody))
+      throw DownloadError(message: String(localized: "native.attachment.error.invalid", bundle: .lody), isAutoRefreshRetryable: false)
     }
     let limit = 100 * 1024 * 1024
     if let sizeBytes, sizeBytes <= 0 || sizeBytes > limit {
-      throw error(String(localized: "native.attachment.error.tooLarge", bundle: .lody))
+      throw DownloadError(message: String(localized: "native.attachment.error.tooLarge", bundle: .lody), isAutoRefreshRetryable: false)
     }
-    guard let token = try AuthKeychain.read() else { throw error(String(localized: "native.attachment.error.signIn", bundle: .lody)) }
+    guard let token = try AuthKeychain.read() else {
+      throw DownloadError(message: String(localized: "native.attachment.error.signIn", bundle: .lody), isAutoRefreshRetryable: true)
+    }
     let path = [workspace, session, fileId].map(segment)
     let kind = image ? "session-images" : "session-files"
     var request = URLRequest(url: URL(string: "\(BackendEnvironment.worker)/api/workspaces/\(path[0])/\(kind)/\(path[1])/\(path[2])")!, timeoutInterval: 120)
@@ -210,18 +219,26 @@ enum SessionAttachments {
     defer { try? FileManager.default.removeItem(at: temporary) }
     try Task.checkCancellation()
     guard let response = response as? HTTPURLResponse else {
-      throw error(String(localized: "native.attachment.error.download", bundle: .lody))
+      throw DownloadError(message: String(localized: "native.attachment.error.download", bundle: .lody), isAutoRefreshRetryable: true)
     }
     if response.statusCode == 404 || response.statusCode == 410 {
-      throw error(String(localized: "native.attachment.error.unavailable", bundle: .lody))
+      throw DownloadError(message: String(localized: "native.attachment.error.unavailable", bundle: .lody), isAutoRefreshRetryable: false)
     }
     if response.statusCode == 401 || response.statusCode == 403 {
-      throw error(String(localized: "native.attachment.error.permissionDenied", bundle: .lody))
+      throw DownloadError(message: String(localized: "native.attachment.error.permissionDenied", bundle: .lody), isAutoRefreshRetryable: false)
     }
-    guard response.statusCode == 200 else { throw error(String(localized: "native.attachment.error.download", bundle: .lody)) }
+    guard response.statusCode == 200 else {
+      throw DownloadError(
+        message: String(localized: "native.attachment.error.download", bundle: .lody),
+        isAutoRefreshRetryable: AutoRefreshClassifier.isRetryableHTTPStatus(response.statusCode)
+      )
+    }
     let count = try temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
     guard count > 0, count <= limit, sizeBytes == nil || sizeBytes == count else {
-      throw error(String(localized: "native.attachment.error.download", bundle: .lody))
+      throw DownloadError(
+        message: String(localized: "native.attachment.error.download", bundle: .lody),
+        isAutoRefreshRetryable: count <= limit
+      )
     }
     let name = (fileName.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
     let safeName = name.isEmpty || name == "." || name == ".." ? "file" : name

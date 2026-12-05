@@ -67,3 +67,44 @@ enum FilePathText {
     path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
   }
 }
+
+private enum DiffRetryPolicy {
+  static let terminalReasons: Set<String> = [
+    "not_changed",
+    "base_unavailable",
+    "unsupported_binary",
+    "not_a_git_worktree",
+    "no_commits",
+    "not_tracked",
+    "permission_denied",
+    "not_found",
+    "too_large",
+  ]
+
+  static func isRetryable(reason: String) -> Bool {
+    let normalized = reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return !terminalReasons.contains(normalized)
+  }
+}
+
+extension RuntimeContract.DiffResult {
+  var autoRefreshOutcome: AutoRefreshOutcome<Self> {
+    switch self {
+    case .ok:
+      return .complete(self)
+    case .unavailable(let unavailable):
+      return DiffRetryPolicy.isRetryable(reason: unavailable.reason) ? .retryable(self) : .terminal(self)
+    }
+  }
+}
+
+extension RuntimeContract.WorkspaceChanges {
+  var autoRefreshOutcome: AutoRefreshOutcome<Self> {
+    switch self {
+    case .ok:
+      return .complete(self)
+    case .unavailable(let unavailable):
+      return DiffRetryPolicy.isRetryable(reason: unavailable.reason) ? .retryable(self) : .terminal(self)
+    }
+  }
+}

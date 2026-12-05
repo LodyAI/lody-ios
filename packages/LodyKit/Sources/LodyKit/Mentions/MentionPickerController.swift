@@ -36,10 +36,18 @@ final class MentionPickerController: UIViewController {
       child.autoresizingMask = [.flexibleWidth, .flexibleHeight]
       view.addSubview(child)
     }
-    status.forwarded = { [weak self] name, _ in
-      if name == "rowPress" { self?.reload(refresh: true) }
+    store?.watch(self) { [weak self] in
+      guard let self, let store = self.store else { return }
+      if let updated = store.catalog(self.category) {
+        self.catalog = updated
+        self.failed = false
+        self.loading = false
+      } else if store.isRetrying(self.category) {
+        self.loading = true
+        self.failed = false
+      }
+      self.render()
     }
-    picker.onRetry = { [weak self] in self?.reload(refresh: true) }
     picker.onQueryReset = { [weak self] in self?.resetQuery() }
     picker.onPick = { [weak self] path in self?.pick(path) }
     search.configure(LodyNavigationSearch.Config(
@@ -74,6 +82,12 @@ final class MentionPickerController: UIViewController {
         catalog = value
       } catch {
         guard generation == id else { return }
+        if store.isRetrying(category) {
+          loading = true
+          failed = false
+          render()
+          return
+        }
         failed = true
       }
       loading = false
@@ -82,20 +96,21 @@ final class MentionPickerController: UIViewController {
   }
 
   private func render() {
-    let blocked = loading || failed
+    let retrying = store?.isRetrying(category) == true
+    let blocked = loading || (failed && !retrying)
     status.isHidden = !blocked
     picker.isHidden = blocked
     if blocked {
-      status.setPlaceholder(String(localized: String.LocalizationValue(loading ? "common.reading" : "mentions.error"), bundle: .lody))
-      status.setSections(failed && !loading ? [
-        .group("error", footer: String(localized: "mentions.error", bundle: .lody), [.item("retry", String(localized: "common.retry", bundle: .lody), action: true)]),
-      ] : [])
+      let showLoading = loading || retrying
+      status.setPlaceholder(String(localized: String.LocalizationValue(showLoading ? "common.reading" : "mentions.error"), bundle: .lody))
+      status.setSections([])
       return
     }
     let items = (catalog?.items ?? []).map {
       ChatMentionItem(path: $0.path, name: $0.name, kind: $0.kind.rawValue, subtitle: $0.subtitle, insertText: $0.insertText, emoji: $0.emoji)
     }
-    picker.configure(category: category, items: items, query: query, notice: MentionCatalogStore.notice(catalog))
+    let notice = retrying ? "" : MentionCatalogStore.notice(catalog)
+    picker.configure(category: category, items: items, query: query, notice: notice)
   }
 
   private func resetQuery() {

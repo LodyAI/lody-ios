@@ -56,7 +56,7 @@ host.layoutIfNeeded()
 }
 
 precondition(ChatOverlay.slot(connection: "connecting") == .connecting)
-precondition(ChatOverlay.slot(connection: "paused") == .paused)
+precondition(ChatOverlay.slot(connection: "paused") == .connecting)
 precondition(ChatOverlay.slot(connection: "") == .idle)
 
 show(.connecting, scroll: false)
@@ -71,10 +71,8 @@ precondition(abs(frame(connecting).height - lineHeight - 12) < 1,
   "Status height \(frame(connecting).height) follows line \(lineHeight) with six-point vertical padding")
 precondition(abs(frame(connecting).maxY + 8 - composer.frame.minY) < 0.6, "Overlay shares the current scroll-button baseline")
 
-var reconnected = false
-overlay.onReconnect = { reconnected = true }
-connecting.sendActions(for: .touchUpInside)
-precondition(!reconnected, "Connecting must not invoke reconnect")
+let statusCenter = overlay.convert(CGPoint(x: frame(connecting).midX, y: frame(connecting).midY), from: host)
+precondition(overlay.hitTest(statusCenter, with: nil) == nil, "Passive status pill must pass touches through to the transcript")
 
 show(.connecting, scroll: true)
 let statusBoth = frame(statusControl())
@@ -128,17 +126,7 @@ overlay.onScrollToBottom = { scrolled = true }
 scrollControl().sendActions(for: .touchUpInside)
 precondition(scrolled, "Scroll action reaches the transcript owner")
 
-show(.paused, scroll: true)
-let paused = statusControl()
-precondition(paused.accessibilityLabel == String(localized: "native.chat.connection.paused", bundle: .lody))
-precondition(paused.accessibilityTraits.contains(.button))
-let pausedEdge = overlay.convert(CGPoint(x: frame(paused).midX, y: frame(paused).midY + 21), from: host)
-precondition(overlay.hitTest(pausedEdge, with: nil) === paused,
-  "Compact reconnect glass retains a 44-point touch target")
-paused.sendActions(for: .touchUpInside)
-precondition(reconnected, "Paused overlay must reconnect")
-
-show(.paused, scroll: false)
+show(.connecting, scroll: false)
 precondition(!shown(scrollControl()))
 precondition(abs(frame(statusControl()).midX - 195) < 1, "Dropping scroll returns status to center")
 

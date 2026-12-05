@@ -1,5 +1,8 @@
 import LodyCore
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 typealias MentionCatalog = RuntimeContract.MentionCatalog
 typealias MentionItem = RuntimeContract.MentionCatalogItemsItem
@@ -48,23 +51,56 @@ final class MentionCatalogStore {
   /// Load order: Agent Roles and the commands carrying prompt shortcuts first, as they list first.
   static let categories = ["role", "cmd", "file", "skill", "session", "issue", "pr"]
 
+  private struct Watcher { weak var owner: AnyObject?; let changed: () -> Void }
+
   let source: MentionSource
   /// The signed-in account; empty disables the workspace cache (a standalone picker page).
   let userId: String
   var changed: (() -> Void)?
   private let service: MentionService
+  private let runtimeWorkspace: @MainActor () -> String?
+  private let retries: KeyedAutoRefresh<String>
+  private let observers = NotificationObservers()
   private var catalogs: [String: MentionCatalog] = [:]
   private var pending: [String: Task<MentionCatalog, Error>] = [:]
   private var failed: Set<String> = []
+  private var watchers: [Watcher] = []
   /// Agent Roles and prompt shortcuts are workspace-wide, not tied to this composer's computer
   /// or agent, so the last accepted lists show at once while this composer reads its own.
   private var cached: [String: MentionCatalog] = [:]
 
-  init(source: MentionSource, userId: String = "", service: MentionService = .live) {
+  init(
+    source: MentionSource,
+    userId: String = "",
+    service: MentionService = .live,
+    retrySleep: @escaping AutoRefreshSleep = AutoRefresh.defaultSleep,
+    runtimeWorkspace: @escaping @MainActor () -> String? = { DataRuntime.current?.workspace }
+  ) {
     self.source = source
     self.userId = userId
     self.service = service
+    self.runtimeWorkspace = runtimeWorkspace
+    self.retries = KeyedAutoRefresh(policy: .transientRead, sleep: retrySleep)
     for kind in MentionWorkspaceCache.kinds { cached[kind] = MentionWorkspaceCache.memory(kind, userId: userId, workspaceId: source.workspaceId) }
+    installRecoveryObservers()
+  }
+
+  isolated deinit {
+    for task in pending.values { task.cancel() }
+  }
+
+  func watch(_ owner: AnyObject, changed: @escaping () -> Void) {
+    watchers.append(Watcher(owner: owner, changed: changed))
+  }
+
+  private func publish() {
+    changed?()
+    watchers.removeAll { $0.owner == nil }
+    for watcher in watchers { watcher.changed() }
+  }
+
+  func isRetrying(_ category: String) -> Bool {
+    pending[category] != nil || retries.isScheduled(for: category)
   }
 
   func catalog(_ category: String) -> MentionCatalog? { shown(category) }
@@ -76,23 +112,79 @@ final class MentionCatalogStore {
 
   func load(_ category: String, refresh: Bool = false) async throws -> MentionCatalog {
     if !refresh, let task = pending[category] { return try await task.value }
+    retries.cancel(for: category, resetAttempts: false)
     let task = Task { try await service.load(source, category) }
     pending[category] = task
     do {
       let value = try await task.value
       guard pending[category] == task else { return value }
+      pending[category] = nil
       failed.remove(category)
       catalogs[category] = value
       remember(category, value)
-      changed?()
+      if value.incomplete {
+        scheduleAutoRetry(for: category)
+      } else {
+        retries.clear(for: category)
+      }
+      publish()
       return value
     } catch {
       guard pending[category] == task else { throw error }
       pending[category] = nil
       failed.insert(category)
-      changed?()
+      if AutoRefreshClassifier.isRetryable(error) {
+        scheduleAutoRetry(for: category)
+      } else {
+        retries.clear(for: category)
+      }
+      publish()
       throw error
     }
+  }
+
+  private func scheduleAutoRetry(for category: String) {
+    retries.schedule(for: category) { [weak self] in
+      guard let self else { return }
+      Task { _ = try? await self.load(category, refresh: true) }
+    }
+  }
+
+  private func rearmIncompleteCategories() {
+    retries.rearmRetryable(
+      keys: Self.categories,
+      isActive: { self.pending[$0] != nil }
+    ) { [weak self] category in
+      guard let self else { return }
+      Task { _ = try? await self.load(category, refresh: true) }
+    }
+  }
+
+  private func installRecoveryObservers() {
+    let workspaceId = source.workspaceId
+    let expectedScope = "\(userId):\(workspaceId)"
+    observers.add(NotificationCenter.default.addObserver(forName: .lodyDataRuntimeEvent, object: nil, queue: .main) { [weak self] note in
+      let live = note.userInfo?["state"] as? String == "live"
+      let optionsChanged = note.userInfo?["creationOptionsChanged"] as? Bool == true
+      guard live || optionsChanged else { return }
+      MainActor.assumeIsolated {
+        guard let self, self.runtimeWorkspace() == workspaceId else { return }
+        self.rearmIncompleteCategories()
+      }
+    })
+    observers.add(NotificationCenter.default.addObserver(forName: .lodyRolesChanged, object: nil, queue: .main) { [weak self] note in
+      guard note.userInfo?["scopeKey"] as? String == expectedScope else { return }
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        self.retries.clear(for: "role")
+        Task { _ = try? await self.load("role", refresh: true) }
+      }
+    })
+    #if canImport(UIKit)
+    observers.observe(UIApplication.didBecomeActiveNotification) { [weak self] in
+      self?.rearmIncompleteCategories()
+    }
+    #endif
   }
 
   static func isShortcut(_ item: MentionItem) -> Bool {
@@ -143,7 +235,7 @@ final class MentionCatalogStore {
         guard let value = await MentionWorkspaceCache.read(kind, userId: userId, workspaceId: workspaceId),
               let self, self.cached[kind] == nil else { continue }
         self.cached[kind] = value
-        self.changed?()
+        self.publish()
       }
     }
   }
@@ -159,8 +251,10 @@ final class MentionCatalogStore {
       default: return failed.contains(category) || shown(category)?.items.isEmpty == false
       }
     }.map { category in
-      [
-        "path": category, "kind": "category", "subtitle": Self.notice(shown(category == "shortcut" ? "cmd" : category)),
+      let sourceCategory = category == "shortcut" ? "cmd" : category
+      let subtitle = isRetrying(sourceCategory) ? "" : Self.notice(shown(sourceCategory))
+      return [
+        "path": category, "kind": "category", "subtitle": subtitle,
         "name": String(localized: String.LocalizationValue("native.chat.mention." + (ChatMentionItem.labels[category] ?? category)), bundle: .lody),
       ]
     }

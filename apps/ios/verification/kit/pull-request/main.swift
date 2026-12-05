@@ -25,7 +25,7 @@ enum GitHubPullRequests { static func run(_ payload: String) async throws -> Str
   @MainActor static func settle() async { for _ in 0..<40 { await Task.yield() } }
   @MainActor static func main() async {
     let io = Harness(), scope = SettingsActor()
-    let store = PullRequestStore(repository: "a/b", number: 1, scope: scope, service: io.service)
+    let store = PullRequestStore(repository: "a/b", number: 1, scope: scope, service: io.service, retrySleep: { _ in })
     store.refresh(); store.refresh(); await settle()
     precondition(io.reads.count == 1, "Concurrent refresh must coalesce")
     io.reads[0].resume(returning: io.snapshot); await settle()
@@ -33,14 +33,24 @@ enum GitHubPullRequests { static func run(_ payload: String) async throws -> Str
     store.refresh(); await settle()
     io.reads[1].resume(throwing: PullRequestStore.failure("forbidden")); await settle()
     precondition(store.data?.title == "Title" && store.error == "forbidden", "Failed refresh retains stale data with error")
+    store.refresh(); await settle()
+    precondition(io.reads.count == 3)
+    io.reads[2].resume(throwing: PullRequestStore.failure("authorization_required")); await settle()
+    precondition(io.reads.count == 3 && store.error == "authorization_required" && !store.loading,
+                 "authorization_required must fail immediately on attempt 1 without retrying")
     let accepted = try! await store.comment("hello")
     precondition(accepted && io.writes == 1)
     await settle()
-    io.reads[2].resume(throwing: PullRequestStore.failure("unavailable")); await settle()
+    // Transient read failure triggers bounded exponential backoff without replaying the accepted write.
+    for index in 3..<(3 + AutoRefreshPolicy.transientRead.delays.count + 1) {
+      precondition(io.reads.count == index + 1, "Expected read attempt \(index)")
+      io.reads[index].resume(throwing: PullRequestStore.failure("unavailable"))
+      await settle()
+    }
     precondition(io.writes == 1 && store.error == "unavailable", "Read failure cannot replay an accepted write")
     store.refresh(); await settle()
     scope.key = "other:workspace"; scope.changed?()
-    io.reads[3].resume(returning: io.snapshot); await settle()
+    io.reads.last!.resume(returning: io.snapshot); await settle()
     precondition(store.data == nil && store.error == "unauthorized" && !store.loading, "Late data cannot cross account scope")
     do { _ = try await store.comment("blocked"); preconditionFailure("Scope changed write accepted") } catch {}
     precondition(io.writes == 1)

@@ -355,7 +355,6 @@ extension SessionController {
       "notice": feed.overflow ? String(localized: "chat.notice.syncStopped", bundle: .lody) : "",
       "quotaNotice": locked ? "" : quotaNotice(feed.billableTurnCount, live: live),
       "quotaLocked": locked,
-      "reconnect": feed.overflow,
       "connection": draft ? "" : connection(feed),
       "placeholder": placeholder(session, locked: locked),
     ]
@@ -409,6 +408,26 @@ extension SessionController {
     set(value)
   }
 
+  func scheduleDisplayErrorResync() {
+    guard isQueueEditVisible, chat.displayError != nil, !isDraftTab else { return }
+    displayErrorScheduler.schedule { [weak self] in
+      guard let self, self.isQueueEditVisible, self.chat.displayError != nil else { return }
+      self.renderedEntries = nil
+      self.feed?.reconnect()
+      self.renderComposer()
+    }
+  }
+
+  func rearmDisplayErrorIfNeeded() {
+    guard isQueueEditVisible, !isDraftTab, chat.displayError != nil else { return }
+    displayErrorScheduler.rearm { [weak self] in
+      guard let self, self.isQueueEditVisible else { return }
+      self.renderedEntries = nil
+      self.feed?.reconnect()
+      self.renderComposer()
+    }
+  }
+
   private func connection(_ feed: SessionFeedState) -> String {
     if feed.overflow || feed.status == "live" {
       connectingTask?.cancel()
@@ -419,8 +438,8 @@ extension SessionController {
     if ["offline", "failed", "stopped"].contains(feed.status) {
       connectingTask?.cancel()
       connectingTask = nil
-      connectingShown = false
-      return "paused"
+      connectingShown = true
+      return "connecting"
     }
     if connectingShown { return "connecting" }
     if connectingTask == nil {

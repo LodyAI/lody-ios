@@ -30,7 +30,7 @@ final class SessionMoreMenuTests: XCTestCase {
     return SessionController(
       sessionId: session.id,
       source: source,
-      feed: SessionFeedService(watch: { _, _ in {} }, reconnect: { _ in }, cached: { _, _, _ in nil }),
+      feed: SessionFeedService(watch: { _, _ in {} }, reconnect: { _, _ in }, cached: { _, _, _ in nil }),
       previewCache: SessionPreviewCache(observeMemoryWarning: false)
     )
   }
@@ -157,7 +157,7 @@ final class SessionMoreMenuTests: XCTestCase {
     let controller = SessionController(
       sessionId: session.id,
       source: source,
-      feed: SessionFeedService(watch: { _, _ in {} }, reconnect: { _ in }, cached: { _, _, _ in nil }),
+      feed: SessionFeedService(watch: { _, _ in {} }, reconnect: { _, _ in }, cached: { _, _, _ in nil }),
       previewCache: SessionPreviewCache(observeMemoryWarning: false)
     )
 
@@ -191,7 +191,7 @@ final class SessionMoreMenuTests: XCTestCase {
     let archivedController = SessionController(
       sessionId: archived.id,
       source: SessionSource(changes: [], read: { archivedState }, write: { _, _, _ in }),
-      feed: SessionFeedService(watch: { _, _ in {} }, reconnect: { _ in }, cached: { _, _, _ in nil }),
+      feed: SessionFeedService(watch: { _, _ in {} }, reconnect: { _, _ in }, cached: { _, _, _ in nil }),
       previewCache: SessionPreviewCache(observeMemoryWarning: false)
     )
     XCTAssertNil(archivedController.moreMenuElements().first { $0.title == remoteTitle })
@@ -214,7 +214,7 @@ final class SessionMoreMenuTests: XCTestCase {
     let controller = SessionController(
       sessionId: session.id,
       source: SessionSource(changes: [], read: { state }, write: { _, _, _ in }),
-      feed: SessionFeedService(watch: { _, _ in {} }, reconnect: { _ in }, cached: { _, _, _ in nil }),
+      feed: SessionFeedService(watch: { _, _ in {} }, reconnect: { _, _ in }, cached: { _, _, _ in nil }),
       previewCache: SessionPreviewCache(observeMemoryWarning: false)
     )
 
@@ -245,7 +245,7 @@ final class SessionMoreMenuTests: XCTestCase {
       let restrictedController = SessionController(
         sessionId: restricted.id,
         source: SessionSource(changes: [], read: { restrictedState }, write: { _, _, _ in }),
-        feed: SessionFeedService(watch: { _, _ in {} }, reconnect: { _ in }, cached: { _, _, _ in nil }),
+        feed: SessionFeedService(watch: { _, _ in {} }, reconnect: { _, _ in }, cached: { _, _, _ in nil }),
         previewCache: SessionPreviewCache(observeMemoryWarning: false)
       )
       let restrictedShare = try XCTUnwrap(restrictedController.moreMenuElements().first { $0.title == shareTitle } as? UIMenu)

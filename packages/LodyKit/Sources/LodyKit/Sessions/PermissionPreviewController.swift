@@ -13,7 +13,7 @@ final class PermissionPreviewController: SessionController {
       sessionId: "permission-preview",
       source: SessionSource(changes: [], read: { fixture.state }, write: { _, _, _ in }),
       feed: SessionFeedService(
-        watch: { _, receive in fixture.watch(receive) }, reconnect: { _ in }, cached: { _, _, _ in nil }
+        watch: { _, receive in fixture.watch(receive) }, reconnect: { _, _ in }, cached: { _, _, _ in nil }
       ),
       environment: Self.environment, permission: fixture.service
     )

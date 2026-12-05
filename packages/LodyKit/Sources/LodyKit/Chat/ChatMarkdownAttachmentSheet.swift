@@ -7,8 +7,8 @@ final class ChatMarkdownAttachmentSheet: UIViewController {
   private let session: String
   private let localURL: URL?
   private let directory = ContentPreview.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+  private let loader = AutoRefreshLoader(policy: .transientRead)
   private var url: URL?
-  private var download: Task<Void, Never>?
   private var document: LodyMarkdownDocumentView?
   private lazy var save = UIBarButtonItem(
     image: UIImage(systemName: "arrow.down.circle"),
@@ -64,38 +64,67 @@ final class ChatMarkdownAttachmentSheet: UIViewController {
   }
 
   private func load() {
-    download?.cancel()
-    setActions(enabled: false)
-    var loading = LodyEmptyConfiguration()
-    loading.loading = true
-    loading.text = String(localized: "native.attachment.preview.loading", bundle: .lody)
-    loading.backgroundColor = .lodyBackground
-    lodyContentUnavailable = loading
-    download = Task { [weak self, file, workspace, session, directory, localURL] in
-      do {
-        let url: URL
+    let file = file
+    let workspace = workspace
+    let session = session
+    let directory = directory
+    let localURL = localURL
+    loader.load(
+      run: { () async throws -> AutoRefreshOutcome<(url: URL, data: Data)> in
+        let resolvedURL: URL
         if let localURL {
-          url = localURL
+          resolvedURL = localURL
         } else {
           guard file.transport == nil || file.transport == "r2" else {
-            throw SessionAttachments.error(String(localized: "native.attachment.error.pending", bundle: .lody))
+            throw SessionAttachments.DownloadError(
+              message: String(localized: "native.attachment.error.pending", bundle: .lody),
+              isAutoRefreshRetryable: false
+            )
           }
-          url = try await SessionAttachments.download(workspace: workspace, session: session, fileId: file.id,
-            fileName: file.fileName, sizeBytes: file.sizeBytes, directory: directory)
+          try? FileManager.default.removeItem(at: directory)
+          resolvedURL = try await SessionAttachments.download(
+            workspace: workspace,
+            session: session,
+            fileId: file.id,
+            fileName: file.fileName,
+            sizeBytes: file.sizeBytes,
+            directory: directory
+          )
         }
-        let data = try Data(contentsOf: url)
-        guard String(data: data, encoding: .utf8) != nil else {
-          throw SessionAttachments.error(String(localized: "native.attachment.error.download", bundle: .lody))
+        do {
+          let data = try Data(contentsOf: resolvedURL)
+          guard String(data: data, encoding: .utf8) != nil else {
+            throw SessionAttachments.DownloadError(
+              message: String(localized: "native.attachment.error.download", bundle: .lody),
+              isAutoRefreshRetryable: false
+            )
+          }
+          return .complete((url: resolvedURL, data: data))
+        } catch {
+          if localURL == nil { try? FileManager.default.removeItem(at: directory) }
+          throw error
         }
-        try Task.checkCancellation()
-        guard let self else { try? FileManager.default.removeItem(at: directory); return }
-        self.show(url: url, data: data)
-      } catch {
-        try? FileManager.default.removeItem(at: directory)
-        guard !Task.isCancelled, let self else { return }
-        self.fail(error.localizedDescription)
+      },
+      onLoading: { [weak self] in
+        guard let self else { return }
+        self.setActions(enabled: false)
+        var loading = LodyEmptyConfiguration()
+        loading.loading = true
+        loading.text = String(localized: "native.attachment.preview.loading", bundle: .lody)
+        loading.backgroundColor = .lodyBackground
+        self.lodyContentUnavailable = loading
+      },
+      onComplete: { [weak self] result, _ in
+        guard let self else { return }
+        switch result {
+        case .success(let loaded):
+          self.show(url: loaded.url, data: loaded.data)
+        case .failure(let error):
+          if self.localURL == nil { try? FileManager.default.removeItem(at: self.directory) }
+          self.fail(error.localizedDescription)
+        }
       }
-    }
+    )
   }
 
   private func show(url: URL, data: Data) {
@@ -123,10 +152,6 @@ final class ChatMarkdownAttachmentSheet: UIViewController {
     failed.image = UIImage(systemName: "doc.badge.ellipsis")
     failed.text = file.fileName
     failed.secondaryText = message
-    if localURL != nil || file.transport != "local" {
-      failed.button.title = String(localized: "native.attachment.preview.retry", bundle: .lody)
-      failed.buttonAction = { [weak self] in self?.load() }
-    }
     lodyContentUnavailable = failed
   }
 
@@ -149,7 +174,6 @@ final class ChatMarkdownAttachmentSheet: UIViewController {
   }
 
   deinit {
-    download?.cancel()
     try? FileManager.default.removeItem(at: directory)
   }
 }

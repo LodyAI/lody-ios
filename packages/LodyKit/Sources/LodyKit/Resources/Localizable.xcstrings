@@ -29426,49 +29426,49 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "对话暂时无法显示 · 点此重新同步"
+            "value": "对话暂时无法显示，正在重新同步…"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The conversation cannot be shown · Tap to resync"
+            "value": "Unable to show conversation, resyncing…"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "暫時無法顯示對話 · 點一下重新同步"
+            "value": "對話暫時無法顯示，正在重新同步…"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "会話を表示できません · タップして再同期"
+            "value": "会話を表示できません。再同期中…"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "대화를 표시할 수 없습니다 · 탭하여 다시 동기화"
+            "value": "대화를 표시할 수 없습니다. 다시 동기화 중…"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No se puede mostrar la conversación · Toca para resincronizar"
+            "value": "No se puede mostrar la conversación, resincronizando…"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Impossible d’afficher la conversation · Touchez pour resynchroniser"
+            "value": "Impossible d’afficher la conversation, resynchronisation…"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Не удалось показать переписку · Нажмите для синхронизации"
+            "value": "Не удаётся отобразить разговор, повторная синхронизация…"
           }
         }
       }
@@ -29946,59 +29946,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Подключение"
-          }
-        }
-      }
-    },
-    "native.chat.connection.paused": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "连接已暂停，点击重新同步"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connection paused, tap to resync"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "連線已暫停，點一下重新同步"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "接続が一時停止しました。タップして再同期"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "연결이 일시 중지됨, 탭하여 다시 동기화"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Conexión en pausa, toca para resincronizar"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connexion en pause, touchez pour resynchroniser"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Соединение приостановлено, нажмите для синхронизации"
           }
         }
       }
@@ -38619,49 +38566,49 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法从这台电脑读取引用，请检查连接后重试。"
+            "value": "暂时无法从这台电脑读取引用。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Could not load references from this computer. Check the connection and retry."
+            "value": "Could not load references from this computer."
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "無法從此電腦載入引用項目，請檢查連線後重試。"
+            "value": "暫時無法從這台電腦讀取參照。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このコンピューターから参照を読み込めませんでした。接続を確認して再試行してください。"
+            "value": "このコンピューターから参照を読み込めませんでした。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 컴퓨터에서 참조를 불러올 수 없습니다. 연결을 확인하고 다시 시도하세요."
+            "value": "이 컴퓨터에서 참조를 불러오지 못했습니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No se pudieron cargar las referencias de este equipo. Comprueba la conexión e inténtalo de nuevo."
+            "value": "No se pudieron cargar las referencias desde esta computadora."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Impossible de charger les références depuis cet ordinateur. Vérifiez la connexion et réessayez."
+            "value": "Impossible de charger les références depuis cet ordinateur."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Не удалось загрузить ссылки с этого компьютера. Проверьте подключение и повторите попытку."
+            "value": "Не удалось загрузить ссылки с этого компьютера."
           }
         }
       }
@@ -38672,49 +38619,49 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "部分引用未能加载，点按重试。"
+            "value": "部分引用未能加载。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Some references could not be loaded. Tap to retry."
+            "value": "Some references could not be loaded."
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "部分引用項目無法載入，點一下重試。"
+            "value": "部分參照未能載入。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "一部の参照を読み込めませんでした。タップして再試行してください。"
+            "value": "一部の参照を読み込めませんでした。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "일부 참조를 불러올 수 없습니다. 탭하여 다시 시도하세요."
+            "value": "일부 참조를 불러오지 못했습니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No se pudieron cargar algunas referencias. Toca para reintentar."
+            "value": "No se pudieron cargar algunas referencias."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Certaines références n’ont pas pu être chargées. Touchez pour réessayer."
+            "value": "Certaines références n’ont pas pu être chargées."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Не удалось загрузить часть ссылок. Нажмите, чтобы повторить."
+            "value": "Не удалось загрузить некоторые ссылки."
           }
         }
       }

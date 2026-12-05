@@ -26,10 +26,17 @@ final class FileReadErrorMapperTests: XCTestCase {
     let generic = FileReadErrorMapper.message(forCode: "unrecognized_code")
     XCTAssertNotEqual(generic, FileReadErrorMapper.fallbackKey)
 
+    let retryablePreviewCodes: Set<String> = [
+      "machine_offline",
+      "workspace_root_unavailable",
+      "transient_io",
+    ]
+
     for (code, expectedKey) in expected {
       let classified = FileReadErrorMapper.classify(code: code)
       XCTAssertEqual(classified.code, code, "Code should be preserved for \(code)")
       XCTAssertEqual(classified.localizationKey, expectedKey, "Wrong key for \(code)")
+      XCTAssertEqual(classified.isRetryable, retryablePreviewCodes.contains(code), "Wrong retryability for \(code)")
 
       let localized = FileReadErrorMapper.message(for: classified)
       XCTAssertFalse(localized.isEmpty, "Empty message for \(code)")
@@ -37,24 +44,31 @@ final class FileReadErrorMapperTests: XCTestCase {
       XCTAssertNotEqual(localized, generic, "Code \(code) fell back to generic read error")
     }
 
+    for (code, expectedKey) in FileReadErrorMapper.transportErrorKeys {
+      let classified = FileReadErrorMapper.classify(code: code)
+      XCTAssertEqual(classified.code, code, "Transport code should be preserved for \(code)")
+      XCTAssertEqual(classified.localizationKey, expectedKey, "Wrong transport key for \(code)")
+      XCTAssertTrue(classified.isRetryable, "Transport code \(code) must be retryable")
+    }
+
     // Trimming and case normalization on explicit error codes.
     XCTAssertEqual(
       FileReadErrorMapper.classify(code: "  MACHINE_OFFLINE \n"),
-      .init(code: "machine_offline", localizationKey: "native.file.error.offline")
+      .init(code: "machine_offline", localizationKey: "native.file.error.offline", isRetryable: true)
     )
 
     // Unknown and empty codes fall back to the generic read error while keeping safe diagnostic codes.
     XCTAssertEqual(
       FileReadErrorMapper.classify(code: "future_error_code"),
-      .init(code: "future_error_code", localizationKey: "native.file.error.read")
+      .init(code: "future_error_code", localizationKey: "native.file.error.read", isRetryable: true)
     )
     XCTAssertEqual(
       FileReadErrorMapper.classify(code: "/Users/secret/path.md"),
-      .init(code: "unknown", localizationKey: "native.file.error.read")
+      .init(code: "unknown", localizationKey: "native.file.error.read", isRetryable: true)
     )
     XCTAssertEqual(
       FileReadErrorMapper.classify(code: ""),
-      .init(code: "unknown", localizationKey: "native.file.error.read")
+      .init(code: "unknown", localizationKey: "native.file.error.read", isRetryable: true)
     )
   }
 
@@ -95,11 +109,20 @@ final class FileReadErrorMapperTests: XCTestCase {
       XCTAssertEqual(classified.localizationKey, "native.file.error.notReady", description)
     }
 
+    let retryablePreviewCodes: Set<String> = [
+      "machine_offline",
+      "workspace_root_unavailable",
+      "transient_io",
+    ]
     for (code, expectedKey) in FileReadErrorMapper.previewErrorKeys {
       let classified = FileReadErrorMapper.classify(error: makeError("command_failed: \(code)"))
       XCTAssertEqual(classified.code, code, "Embedded preview code \(code)")
       XCTAssertEqual(classified.localizationKey, expectedKey, "Embedded preview key \(code)")
+      XCTAssertEqual(classified.isRetryable, retryablePreviewCodes.contains(code), "Embedded preview retryability \(code)")
     }
+
+    let authError = NSError(domain: NSURLErrorDomain, code: NSURLErrorUserAuthenticationRequired)
+    XCTAssertFalse(FileReadErrorMapper.classify(error: authError).isRetryable)
 
     // Unrelated RPC rejections and unknown errors map to generic read failure without mislabeling.
     let unknownCases = [

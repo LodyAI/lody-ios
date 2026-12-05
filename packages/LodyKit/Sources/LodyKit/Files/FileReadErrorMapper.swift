@@ -15,6 +15,7 @@ enum FileReadErrorMapper {
   struct Classification: Equatable, Sendable {
     let code: String
     let localizationKey: String
+    let isRetryable: Bool
   }
 
   /// All `FilePreviewV3ErrorCode` values returned by the machine's `file/preview` v3 RPC.
@@ -31,6 +32,19 @@ enum FileReadErrorMapper {
     "invalid_path": "native.file.error.invalidPath",
     "unsupported_protocol": "native.file.error.unsupportedProtocol",
     "transient_io": "native.file.error.transientIo",
+  ]
+
+  /// Preview error codes that represent terminal domain failures and must not auto-retry.
+  static let nonRetryablePreviewCodes: Set<String> = [
+    "too_large",
+    "file_not_found",
+    "permission_denied",
+    "path_not_allowed",
+    "decode_error",
+    "session_not_found",
+    "not_a_file",
+    "invalid_path",
+    "unsupported_protocol",
   ]
 
   /// Runtime and transport error codes that can surface when invoking `file/preview`.
@@ -76,25 +90,37 @@ enum FileReadErrorMapper {
   static func classify(code rawCode: String) -> Classification {
     let normalized = rawCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     if let key = previewErrorKeys[normalized] {
-      return Classification(code: normalized, localizationKey: key)
+      return Classification(
+        code: normalized,
+        localizationKey: key,
+        isRetryable: !nonRetryablePreviewCodes.contains(normalized)
+      )
     }
     if let key = transportErrorKeys[normalized] {
-      return Classification(code: normalized, localizationKey: key)
+      return Classification(code: normalized, localizationKey: key, isRetryable: true)
     }
     let diagnosticCode = DiagnosticsStore.syncCode(normalized) ?? "unknown"
-    return Classification(code: diagnosticCode, localizationKey: fallbackKey)
+    return Classification(code: diagnosticCode, localizationKey: fallbackKey, isRetryable: true)
   }
 
   static func classify(error: Error) -> Classification {
     let nsError = error as NSError
     if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorTimedOut {
-      return Classification(code: "timeout", localizationKey: "native.file.error.timeout")
+      return Classification(code: "timeout", localizationKey: "native.file.error.timeout", isRetryable: true)
     }
     let haystack = "\(error.localizedDescription) \(String(describing: error))".lowercased()
-    for matcher in orderedErrorMatchers where containsToken(matcher.token, in: haystack) {
-      return Classification(code: matcher.code, localizationKey: matcher.key)
+    for matcher in orderedErrorMatchers where AutoRefreshClassifier.containsToken(matcher.token, in: haystack) {
+      return Classification(
+        code: matcher.code,
+        localizationKey: matcher.key,
+        isRetryable: !nonRetryablePreviewCodes.contains(matcher.code)
+      )
     }
-    return Classification(code: "unknown", localizationKey: fallbackKey)
+    return Classification(
+      code: "unknown",
+      localizationKey: fallbackKey,
+      isRetryable: AutoRefreshClassifier.isRetryable(error)
+    )
   }
 
   static func message(for classification: Classification, bundle: Bundle = .lody) -> String {
@@ -124,32 +150,5 @@ enum FileReadErrorMapper {
       fields["session"] = DiagnosticsStore.correlation(sessionId)
     }
     store.record("file-preview", "read_failed", fields: fields)
-  }
-
-  private static func isIdentifierByte(_ byte: UInt8) -> Bool {
-    (97...122).contains(byte) || (48...57).contains(byte) || byte == 95
-  }
-
-  private static func containsToken(_ token: String, in text: String) -> Bool {
-    let textBytes = Array(text.utf8)
-    let tokenBytes = Array(token.utf8)
-    guard !tokenBytes.isEmpty, textBytes.count >= tokenBytes.count else { return false }
-    let limit = textBytes.count - tokenBytes.count
-    var index = 0
-    while index <= limit {
-      var matched = true
-      for offset in 0..<tokenBytes.count where textBytes[index + offset] != tokenBytes[offset] {
-        matched = false
-        break
-      }
-      if matched {
-        let beforeOk = index == 0 || !isIdentifierByte(textBytes[index - 1])
-        let afterIndex = index + tokenBytes.count
-        let afterOk = afterIndex == textBytes.count || !isIdentifierByte(textBytes[afterIndex])
-        if beforeOk && afterOk { return true }
-      }
-      index += 1
-    }
-    return false
   }
 }

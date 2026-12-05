@@ -50,11 +50,16 @@ enum FilePreview {
 
 @MainActor
 final class FileQuickLookController: QLPreviewController, QLPreviewControllerDataSource, @MainActor QLPreviewControllerDelegate {
+  private enum LoadedPreview {
+    case ready(URL)
+    case failed(stage: FileReadFailureStage, code: String, message: String)
+  }
+
   private let sessionId: String
   private let path: String
   private let runtime: DataRuntime
+  private let loader = AutoRefreshLoader(policy: .transientRead)
   private var onClose: (() -> Void)?
-  private var loadTask: Task<Void, Never>?
   private var previewURL: URL?
   private let directory = ContentPreview.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
   private let spinner = UIActivityIndicatorView(style: .medium)
@@ -112,62 +117,85 @@ final class FileQuickLookController: QLPreviewController, QLPreviewControllerDat
   }
 
   private func load() {
-    loadTask?.cancel()
-    var loading = LodyEmptyConfiguration()
-    loading.loading = true
-    loading.text = String(localized: "native.file.reading", bundle: .lody)
-    loading.backgroundColor = .lodyBackground
-    lodyContentUnavailable = loading
-    spinner.startAnimating()
     let sessionId = sessionId
     let path = path
     let runtime = runtime
-    loadTask = Task { [weak self] in
-      do {
-        let json = try await FilePreview.read(sessionId: sessionId, path: path, runtime: runtime)
-        try Task.checkCancellation()
+    let directory = directory
+    loader.load(
+      run: { () async throws -> AutoRefreshOutcome<LoadedPreview> in
+        do {
+          let json = try await FilePreview.read(sessionId: sessionId, path: path, runtime: runtime)
+          guard let data = json.data(using: .utf8),
+                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return .terminal(.failed(
+              stage: .quickLookParse,
+              code: "invalid_json",
+              message: FileReadErrorMapper.message(forCode: "invalid_json")
+            ))
+          }
+          if object["status"] as? String != "ok" {
+            let code = object["code"] as? String ?? ""
+            let classified = FileReadErrorMapper.classify(code: code)
+            let failure = LoadedPreview.failed(
+              stage: .quickLookResponse,
+              code: classified.code,
+              message: FileReadErrorMapper.message(for: classified)
+            )
+            return classified.isRetryable ? .retryable(failure) : .terminal(failure)
+          }
+          guard let handle = object["handle"] as? String else {
+            return .terminal(.failed(
+              stage: .quickLookParse,
+              code: "missing_handle",
+              message: FileReadErrorMapper.message(forCode: "missing_handle")
+            ))
+          }
+          do {
+            try? FileManager.default.removeItem(at: directory)
+            let prepared = try ContentPreview.prepare(handle: handle, directory: directory)
+            return .complete(.ready(prepared))
+          } catch {
+            return .retryable(.failed(
+              stage: .quickLookPrepare,
+              code: "content_expired",
+              message: String(localized: "native.file.error.stale", bundle: .lody)
+            ))
+          }
+        } catch is CancellationError {
+          throw CancellationError()
+        } catch {
+          let classified = FileReadErrorMapper.classify(error: error)
+          let failure = LoadedPreview.failed(
+            stage: .quickLookRpc,
+            code: classified.code,
+            message: FileReadErrorMapper.message(for: classified)
+          )
+          return classified.isRetryable ? .retryable(failure) : .terminal(failure)
+        }
+      },
+      onLoading: { [weak self] in
         guard let self else { return }
-        self.show(json)
-      } catch is CancellationError {
-        return
-      } catch {
-        guard !Task.isCancelled, let self else { return }
-        let classified = FileReadErrorMapper.classify(error: error)
-        FileReadErrorMapper.recordFailure(sessionId: sessionId, stage: .quickLookRpc, code: classified.code)
-        self.fail(FileReadErrorMapper.message(for: classified))
+        var loading = LodyEmptyConfiguration()
+        loading.loading = true
+        loading.text = String(localized: "native.file.reading", bundle: .lody)
+        loading.backgroundColor = .lodyBackground
+        self.lodyContentUnavailable = loading
+        self.spinner.startAnimating()
+      },
+      onComplete: { [weak self] result, _ in
+        guard let self, case .success(let loaded) = result else { return }
+        switch loaded {
+        case .ready(let url):
+          self.previewURL = url
+          self.spinner.stopAnimating()
+          self.lodyContentUnavailable = nil
+          self.reloadData()
+        case .failed(let stage, let code, let message):
+          FileReadErrorMapper.recordFailure(sessionId: self.sessionId, stage: stage, code: code)
+          self.fail(message)
+        }
       }
-    }
-  }
-
-  private func show(_ json: String) {
-    guard let data = json.data(using: .utf8),
-      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-      FileReadErrorMapper.recordFailure(sessionId: sessionId, stage: .quickLookParse, code: "invalid_json")
-      fail(FileReadErrorMapper.message(forCode: "invalid_json"))
-      return
-    }
-    if object["status"] as? String != "ok" {
-      let code = object["code"] as? String ?? ""
-      let classified = FileReadErrorMapper.classify(code: code)
-      FileReadErrorMapper.recordFailure(sessionId: sessionId, stage: .quickLookResponse, code: classified.code)
-      fail(FileReadErrorMapper.message(for: classified))
-      return
-    }
-    guard let handle = object["handle"] as? String else {
-      FileReadErrorMapper.recordFailure(sessionId: sessionId, stage: .quickLookParse, code: "missing_handle")
-      fail(FileReadErrorMapper.message(forCode: "missing_handle"))
-      return
-    }
-    do {
-      previewURL = try ContentPreview.prepare(handle: handle, directory: directory)
-    } catch {
-      FileReadErrorMapper.recordFailure(sessionId: sessionId, stage: .quickLookPrepare, code: "content_expired")
-      fail(String(localized: "native.file.error.stale", bundle: .lody))
-      return
-    }
-    spinner.stopAnimating()
-    lodyContentUnavailable = nil
-    reloadData()
+    )
   }
 
   private func fail(_ message: String) {
@@ -176,8 +204,6 @@ final class FileQuickLookController: QLPreviewController, QLPreviewControllerDat
     failed.image = UIImage(systemName: "doc.badge.ellipsis")
     failed.text = (path as NSString).lastPathComponent
     failed.secondaryText = message
-    failed.button.title = String(localized: "native.file.retry", bundle: .lody)
-    failed.buttonAction = { [weak self] in self?.load() }
     spinner.stopAnimating()
     lodyContentUnavailable = failed
   }
@@ -187,7 +213,7 @@ final class FileQuickLookController: QLPreviewController, QLPreviewControllerDat
   }
 
   private func finish() {
-    loadTask?.cancel()
+    loader.cancel()
     try? FileManager.default.removeItem(at: directory)
     let close = onClose
     onClose = nil
@@ -202,7 +228,6 @@ final class FileQuickLookController: QLPreviewController, QLPreviewControllerDat
   }
 
   deinit {
-    loadTask?.cancel()
     try? FileManager.default.removeItem(at: directory)
   }
 

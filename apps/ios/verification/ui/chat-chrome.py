@@ -50,14 +50,14 @@ ui.capture('connecting-and-scroll')
 ui.axe('tap', '--label', 'Fixtures')
 overlay('Paused Overlay')
 paused = ui.element('chat-overlay-status')
-assert paused.get('AXLabel') == catalog.text('native.chat.connection.paused')
+assert paused.get('AXLabel') == catalog.text('native.chat.connection.connecting')
 ui.element('chat-scroll-to-bottom')
 ui.capture('paused-and-scroll')
 
 ui.axe('tap', '-x', str(center_x(scroll['frame']) + 21), '-y', str(mid_y(scroll['frame'])), '--post-delay', '1.2')
 paused = ui.element('chat-overlay-status')
 assert 'chat-scroll-to-bottom' not in ui.axe('describe-ui'), 'Returning to the tail must drop scroll-to-bottom'
-assert abs(center_x(paused['frame']) - chrome_center()) <= 1, 'Paused alone did not return to center'
+assert abs(center_x(paused['frame']) - chrome_center()) <= 1, 'Connecting alone did not return to center'
 ui.capture('paused')
 
 ui.axe('tap', '--label', 'Fixtures')

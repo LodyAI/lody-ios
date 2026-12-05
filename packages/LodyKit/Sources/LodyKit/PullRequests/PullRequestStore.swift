@@ -96,13 +96,19 @@ struct PullRequestService {
 @MainActor
 final class PullRequestStore {
   private struct Watcher { weak var owner: AnyObject?; let changed: () -> Void }
+  private struct ReadError: LocalizedError, AutoRefreshClassifiableError {
+    let message: String
+    let isAutoRefreshRetryable: Bool
+    var errorDescription: String? { message }
+  }
+
   let repository: String
   let number: Int
   let service: PullRequestService
   let scope: SettingsActor
   private let scopeKey: String
   private var watchers: [Watcher] = []
-  private var task: Task<Void, Never>?
+  private let loader: AutoRefreshLoader
   private(set) var data: PullRequestSnapshot?
   private(set) var error: String?
   private(set) var loading = false
@@ -112,20 +118,28 @@ final class PullRequestStore {
   var valid: Bool { scope.valid && scope.key == scopeKey }
   var url: URL { URL(string: "https://github.com/\(repository)/pull/\(number)")! }
 
-  init(repository: String, number: Int, scope: SettingsActor, service: PullRequestService) {
+  init(
+    repository: String,
+    number: Int,
+    scope: SettingsActor,
+    service: PullRequestService,
+    retrySleep: @escaping AutoRefreshSleep = AutoRefresh.defaultSleep
+  ) {
     self.repository = repository
     self.number = number
     self.scope = scope
     scopeKey = scope.key
     self.service = service
+    self.loader = AutoRefreshLoader(policy: .transientRead, sleep: retrySleep)
     scope.watch(self) { [weak self] in
       guard let self, !valid else { return }
-      task?.cancel(); task = nil; data = nil; error = "unauthorized"; loading = false
+      loader.cancel()
+      data = nil
+      error = "unauthorized"
+      loading = false
       publish()
     }
   }
-
-  isolated deinit { task?.cancel() }
 
   func watch(_ owner: AnyObject, changed: @escaping () -> Void) {
     watchers.append(Watcher(owner: owner, changed: changed))
@@ -138,19 +152,40 @@ final class PullRequestStore {
 
   func refresh() {
     guard valid, !loading else { return }
-    loading = true; error = nil; publish()
-    task = Task { [weak self, service] in
-      do {
-        let snapshot = try await service.read()
-        guard !Task.isCancelled, let self, valid else { return }
-        data = snapshot
-      } catch {
-        guard !Task.isCancelled, let self, valid else { return }
-        self.error = error.localizedDescription
+    let service = service
+    loader.load(
+      canStart: { [weak self] in self?.valid == true },
+      run: {
+        do {
+          return .complete(try await service.read())
+        } catch is CancellationError {
+          throw CancellationError()
+        } catch {
+          let message = error.localizedDescription
+          let classified = Self.classifyError(message)
+          let retryable = classified.isRetryable && AutoRefreshClassifier.isRetryable(error)
+          throw ReadError(message: message, isAutoRefreshRetryable: retryable)
+        }
+      },
+      onLoading: { [weak self] in
+        guard let self else { return }
+        self.loading = true
+        self.error = nil
+        self.publish()
+      },
+      onComplete: { [weak self] result, _ in
+        guard let self, self.valid else { return }
+        switch result {
+        case .success(let snapshot):
+          self.data = snapshot
+          self.error = nil
+        case .failure(let failure):
+          self.error = failure.localizedDescription
+        }
+        self.loading = false
+        self.publish()
       }
-      guard let self else { return }
-      loading = false; task = nil; publish()
-    }
+    )
   }
 
   func comment(_ body: String) async throws -> Bool {
@@ -160,10 +195,7 @@ final class PullRequestStore {
     let accepted = try await service.comment(body)
     guard valid else { throw Self.failure("unauthorized") }
     if accepted {
-      // Finish the write independently; a failed refresh must never invite replay.
-      if let task {
-        Task { [weak self] in await task.value; self?.refresh() }
-      } else { refresh() }
+      schedulePostWriteRefresh()
     }
     return accepted
   }
@@ -186,22 +218,46 @@ final class PullRequestStore {
     defer { writing = nil; publish() }
     try await run()
     guard valid else { throw Self.failure("unauthorized") }
+    schedulePostWriteRefresh()
+  }
+
+  private func schedulePostWriteRefresh() {
     // Finish the write independently; a failed refresh must never invite replay.
-    if let task {
-      Task { [weak self] in await task.value; self?.refresh() }
-    } else { refresh() }
+    if loader.isLoading {
+      Task { [weak self] in
+        await self?.loader.waitUntilIdle()
+        self?.refresh()
+      }
+    } else {
+      refresh()
+    }
   }
 
   static func failure(_ code: String) -> NSError {
     NSError(domain: "LodyKit.PullRequest", code: 1, userInfo: [NSLocalizedDescriptionKey: code])
   }
 
-  static func errorText(_ code: String) -> String {
-    for (match, key) in [("comment_unknown", "commentUnknown"), ("unauthorized", "authorization"),
-                         ("authorization_required", "authorization"), ("forbidden", "forbidden"),
-                         ("not_found", "notFound"), ("rate_limited", "rateLimit")] where code.contains(match) {
-      return String(localized: String.LocalizationValue("pr.error." + key), bundle: .lody)
+  static func classifyError(_ code: String) -> (localizationKey: String, isRetryable: Bool) {
+    let lower = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let nonRetryable: [(match: String, key: String)] = [
+      ("comment_unknown", "pr.error.commentUnknown"),
+      ("authorization_required", "pr.error.authorization"),
+      ("unauthorized", "pr.error.authorization"),
+      ("forbidden", "pr.error.forbidden"),
+      ("not_found", "pr.error.notFound"),
+      ("not found", "pr.error.notFound"),
+      ("rate_limited", "pr.error.rateLimit"),
+      ("rate_limit", "pr.error.rateLimit"),
+      ("rate limit", "pr.error.rateLimit"),
+    ]
+    for entry in nonRetryable where lower.contains(entry.match) {
+      return (entry.key, false)
     }
-    return String(localized: "pr.error.unavailable", bundle: .lody)
+    return ("pr.error.unavailable", true)
+  }
+
+  static func errorText(_ code: String) -> String {
+    let key = classifyError(code).localizationKey
+    return String(localized: String.LocalizationValue(key), bundle: .lody)
   }
 }

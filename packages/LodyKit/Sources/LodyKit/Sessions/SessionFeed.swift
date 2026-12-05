@@ -3,17 +3,21 @@ import Foundation
 struct SessionRuntimeEvent: Sendable {
   var generation = -1
   var state = ""
+  var reason = ""
   var sessionId: String?
   var session: String?
 
-  init(generation: Int = -1, state: String = "", sessionId: String? = nil, session: String? = nil) {
-    (self.generation, self.state, self.sessionId, self.session) = (generation, state, sessionId, session)
+  init(generation: Int = -1, state: String = "", reason: String = "", sessionId: String? = nil, session: String? = nil) {
+    (self.generation, self.state, self.reason, self.sessionId, self.session) = (generation, state, reason, sessionId, session)
   }
 
   init(_ info: [AnyHashable: Any]) {
     self.init(
-      generation: (info["generation"] as? NSNumber)?.intValue ?? -1, state: info["state"] as? String ?? "",
-      sessionId: info["sessionId"] as? String, session: info["session"] as? String
+      generation: (info["generation"] as? NSNumber)?.intValue ?? -1,
+      state: info["state"] as? String ?? "",
+      reason: info["reason"] as? String ?? "",
+      sessionId: info["sessionId"] as? String,
+      session: info["session"] as? String
     )
   }
 }
@@ -41,7 +45,7 @@ struct SessionFeedState: Equatable, Sendable {
 @MainActor
 struct SessionFeedService {
   var watch: @MainActor (_ sessionId: String, _ receive: @escaping @MainActor (SessionRuntimeEvent) -> Void) -> @MainActor () -> Void
-  var reconnect: @MainActor (_ sessionId: String) -> Void
+  var reconnect: @MainActor (_ sessionId: String, _ recoverRestartLimit: Bool) -> Void
   var cached: @Sendable (_ userId: String, _ workspaceId: String, _ sessionId: String) -> String?
 
   static let live = SessionFeedService(
@@ -57,7 +61,7 @@ struct SessionFeedService {
         runtime?.unwatchSession(sessionId)
       }
     },
-    reconnect: { DataRuntime.current?.reconnectSession($0) },
+    reconnect: { DataRuntime.current?.reconnectSession($0, recoverRestartLimit: $1) },
     cached: { userId, workspaceId, sessionId in
       guard let data = try? JSONSerialization.data(withJSONObject: [userId, workspaceId, sessionId], options: .withoutEscapingSlashes)
       else { return nil }
@@ -74,6 +78,9 @@ final class SessionFeed {
   private let sessionId: String
   private let userId: String
   private let workspaceId: String
+  private let reconnectScheduler: AutoRefreshScheduler
+  private var autoReconnectActive = false
+  private var lastStatusReason = ""
   private var cursor = (generation: -1, revision: -1)
   private var received = false
   private var awaitingSnapshot = true
@@ -83,15 +90,47 @@ final class SessionFeed {
   private var token = 0
   private static let parsing = DispatchQueue(label: "ai.lody.mobile.session-feed", qos: .userInitiated)
 
-  init(sessionId: String, userId: String, workspaceId: String, service: SessionFeedService = .live) {
+  init(
+    sessionId: String,
+    userId: String,
+    workspaceId: String,
+    service: SessionFeedService = .live,
+    retrySleep: @escaping AutoRefreshSleep = AutoRefresh.defaultSleep
+  ) {
     self.sessionId = sessionId
     self.userId = userId
     self.workspaceId = workspaceId
     self.service = service
+    self.reconnectScheduler = AutoRefreshScheduler(policy: .connection, sleep: retrySleep)
   }
 
   var watching: Bool { unwatch != nil || starting }
   var generation: Int { cursor.generation }
+
+  /// Automatic backoff reconnects run on `offline` and retryable `failed` states,
+  /// never bypassing watchdog fencing (`restart_limit`, `protocol_mismatch`), `overflow`, or `stopped`.
+  private var canScheduleAutoReconnect: Bool {
+    guard unwatch != nil, autoReconnectActive, !state.overflow else { return false }
+    if state.status == "offline" { return true }
+    if state.status == "failed" {
+      return lastStatusReason != "restart_limit" && lastStatusReason != "protocol_mismatch"
+    }
+    return false
+  }
+
+  /// Foreground resume or conversation revisit triggers one bounded recovery attempt when disconnected,
+  /// including a single recovery from `restart_limit`, while fencing `overflow`, `protocol_mismatch`, and `unsubscribe`.
+  private var canRecoverOnForeground: Bool {
+    guard unwatch != nil, !state.overflow else { return false }
+    if state.status == "offline" { return true }
+    if state.status == "failed" {
+      return lastStatusReason != "protocol_mismatch"
+    }
+    if state.status == "stopped" {
+      return lastStatusReason != "unsubscribe"
+    }
+    return false
+  }
 
   func start() {
     guard !watching, !userId.isEmpty, !workspaceId.isEmpty else { return }
@@ -101,6 +140,8 @@ final class SessionFeed {
     cursor = (-1, -1)
     received = false
     awaitingSnapshot = true
+    lastStatusReason = ""
+    reconnectScheduler.reset()
     state = SessionFeedState()
     changed?()
     guard starting else { return }
@@ -130,17 +171,46 @@ final class SessionFeed {
   func finish() {
     starting = false
     token += 1
+    reconnectScheduler.reset()
     unwatch?()
     unwatch = nil
   }
 
-  func reconnect() {
+  func setAutoReconnectActive(_ active: Bool) {
+    autoReconnectActive = active
+    if !active {
+      reconnectScheduler.cancel()
+      return
+    }
+    guard canRecoverOnForeground else { return }
+    reconnectScheduler.rearm { [weak self] in
+      self?.reconnect(recoverRestartLimit: true)
+    }
+  }
+
+  func reconnect(recoverRestartLimit: Bool = false) {
     guard unwatch != nil else { return }
     awaitingSnapshot = true
     state.sendReady = false
     state.controlReady = false
     changed?()
-    service.reconnect(sessionId)
+    service.reconnect(sessionId, recoverRestartLimit)
+    syncAutoReconnect()
+  }
+
+  private func syncAutoReconnect() {
+    if state.overflow || state.status == "live" {
+      reconnectScheduler.reset()
+      return
+    }
+    guard canScheduleAutoReconnect else {
+      reconnectScheduler.cancel()
+      return
+    }
+    reconnectScheduler.schedule { [weak self] in
+      guard let self, self.canScheduleAutoReconnect else { return }
+      self.reconnect(recoverRestartLimit: false)
+    }
   }
 
   private func receive(_ event: SessionRuntimeEvent) {
@@ -148,6 +218,7 @@ final class SessionFeed {
     let generation = event.generation
     let session = event.sessionId == sessionId ? event.session : nil
     let phase = event.state
+    let reason = event.reason
     // Parsing runs off the main thread; status-only events take the same queue to keep arrival order.
     Self.parsing.async {
       let envelope = session.map(SessionEnvelope.prepare)
@@ -155,14 +226,18 @@ final class SessionFeed {
         MainActor.assumeIsolated { [weak self] in
           guard let self, self.token == token else { return }
           if let envelope {
+            self.lastStatusReason = reason
             self.apply(envelope, generation: generation)
-          } else if ["starting", "background", "failed", "stopped"].contains(phase) {
+            self.syncAutoReconnect()
+          } else if ["starting", "background", "offline", "failed", "stopped"].contains(phase) {
+            self.lastStatusReason = reason
             self.state.status = phase
             self.state.sendReady = false
             self.state.controlReady = false
             self.state.isLiveUpdate = false
             self.awaitingSnapshot = true
             self.changed?()
+            self.syncAutoReconnect()
           }
           self.reportStatus()
         }
@@ -207,6 +282,7 @@ final class SessionFeed {
     if live || controlReady {
       received = true
       awaitingSnapshot = !live
+      if live { lastStatusReason = "" }
       state = SessionFeedState(
         status: envelope.status, liveStatus: envelope.liveStatus, revision: revision, sendReady: sendReady, controlReady: controlReady,
         entriesJSON: envelope.entriesJSON, queuedMessages: envelope.queuedMessages,

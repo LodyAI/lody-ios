@@ -132,7 +132,6 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   /// Opens a GitHub PR link in the native PR page; false leaves it to the browser.
   var onPullRequestLink: (ChatPullRequestLink) -> Bool = { _ in false }
   var onTurnChangesPress: ([String: Any]) -> Void = { _ in }
-  var onReconnect: ([String: Any]) -> Void = { _ in }
   var onRetrySend: ([String: Any]) -> Void = { _ in }
   var onTitlePress: ([String: Any]) -> Void = { _ in }
   var onPreview: ([String: Any]) -> Void = { _ in }
@@ -251,6 +250,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var workDurationBaselines: [String: (projectedAt: Double, durationMs: Int)] = [:]
   let preparation = DispatchQueue(label: "ai.lody.mobile.chat", qos: .userInitiated)
   var decoding = false
+  var onDisplayError: ((String?) -> Void)?
   var displayError: String? {
     didSet {
       composer.displayError = displayError
@@ -258,6 +258,9 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         empty.isHidden = true
       } else if !tabClosed {
         empty.isHidden = !rows.isEmpty
+      }
+      if oldValue != displayError {
+        onDisplayError?(displayError)
       }
     }
   }
@@ -655,7 +658,6 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     composer.onQueueAction = { [weak self] in self?.onQueueAction($0) }
     composer.onQueueEditSave = { [weak self] in self?.onQueueEditSave($0) }
     composer.onQueueEditCancel = { [weak self] in self?.onQueueEditCancel($0) }
-    composer.onReconnect = { [weak self] in self?.onReconnect([:]) }
     composer.onPreview = { [weak self] in self?.onPreview(["action": $0]) }
     addSubview(simulatorPreview)
     simulatorPreview.onAction = { [weak self] in self?.onPreview(["action": $0]) }
@@ -676,7 +678,6 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     shareSelectionToolbar.onToggleSelectAll = { [weak self] in self?.toggleShareSelectAll() }
     shareSelectionToolbar.onPreview = { [weak self] in self?.previewSelectedShareMessages() }
     addSubview(shareSelectionToolbar)
-    overlay.onReconnect = { [weak self] in self?.onReconnect([:]) }
     overlay.onScrollToBottom = { [weak self] in
       guard let self else { return }
       self.cancelUnreadEntryAnchor()
@@ -1253,7 +1254,6 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     incoming.onQueueAction = old.onQueueAction
     incoming.onQueueEditSave = old.onQueueEditSave
     incoming.onQueueEditCancel = old.onQueueEditCancel
-    incoming.onReconnect = old.onReconnect
     incoming.onPreview = old.onPreview
     incoming.onMentionBrowse = old.onMentionBrowse
     incoming.onComposerOptionChange = old.onComposerOptionChange

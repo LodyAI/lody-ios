@@ -80,6 +80,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   var pendingRoleRefresh = false
   var connectingShown = false
   var connectingTask: Task<Void, Never>?
+  let displayErrorScheduler = AutoRefreshScheduler(policy: .transientRead)
   /// The open run-config sheet, refreshed when the computer's options arrive.
   weak var runConfigSheet: CreateRunConfigSheetController?
   private let initialChoice: ModelChoice?
@@ -115,7 +116,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   var isQueueEditVisible: Bool { browsingVisible }
   let queueEditState = SessionQueueEditState()
   var navigationVisit = UUID()
-  private var renderedEntries: String?
+  var renderedEntries: String?
   private var memberScope = ""
   private var memberTask: Task<Void, Never>?
   var copyService = SessionCopyService.live
@@ -229,6 +230,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     githubSettle?.cancel()
     optionsRefresh?.cancel()
     connectingTask?.cancel()
+    displayErrorScheduler.cancel()
     browserCheckTask?.cancel()
     queueEditState.leaseTask?.cancel()
     feed?.finish()
@@ -283,6 +285,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
           if viewsChanged { self?.loadTabViews() }
           if backgrounded {
             self?.stopQueueEditLeaseRenewal()
+            self?.feed?.setAutoReconnectActive(false)
+            self?.displayErrorScheduler.cancel()
             return
           }
           self?.render()
@@ -290,6 +294,10 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
             self?.markViewed()
             self?.chat.rereadProposals()
             self?.updateQueueEditLeaseRenewal()
+            if let self, self.isQueueEditVisible {
+              self.feed?.setAutoReconnectActive(!self.isDraftTab)
+              self.rearmDisplayErrorIfNeeded()
+            }
           }
         }
       }
@@ -310,6 +318,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     markViewed()
     // Returning from the schedule editor (Open) or another page may have changed an edit proposal's schedule.
     chat.rereadProposals()
+    feed?.setAutoReconnectActive(!isDraftTab)
+    rearmDisplayErrorIfNeeded()
   }
 
   override func viewDidAppear(_ animated: Bool) {
@@ -331,6 +341,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     #endif
     browsingVisible = false
     stopQueueEditLeaseRenewal()
+    feed?.setAutoReconnectActive(false)
+    displayErrorScheduler.cancel()
     navigationVisit = UUID()
     PushNotifications.shared.visibleRoute = ""
     if SettingsPage.leaving(self) {
@@ -476,6 +488,9 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     // does not hit 404 and enter exponential backoff before the stream exists.
     if sender?.record?.creation == nil, let feed, !feed.watching {
       feed.start()
+      if browsingVisible && !isDraftTab {
+        feed.setAutoReconnectActive(true)
+      }
     }
   }
 
@@ -1013,12 +1028,13 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   }
 
   private func wireEvents() {
-    chat.onReconnect = { [weak self] _ in
+    chat.onDisplayError = { [weak self] error in
       guard let self else { return }
-      self.connectingShown = true
-      if self.chat.displayError != nil { self.renderedEntries = nil }
-      self.feed?.reconnect()
-      self.renderComposer()
+      if error == nil {
+        self.displayErrorScheduler.reset()
+      } else {
+        self.scheduleDisplayErrorResync()
+      }
     }
     chat.onLoadEarlierHistory = { [weak self] in
       guard let self else { return }

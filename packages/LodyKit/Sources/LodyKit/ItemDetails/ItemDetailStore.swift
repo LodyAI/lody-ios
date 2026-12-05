@@ -1,5 +1,8 @@
 import Foundation
 import LodyCore
+#if canImport(UIKit)
+import UIKit
+#endif
 
 @MainActor
 struct ItemDetailService {
@@ -24,49 +27,87 @@ final class ItemDetailStore {
   private let sessionId: String
   private let entryId: String
   private let service: ItemDetailService
+  private let retries: KeyedAutoRefresh<String>
   private var generation: Int
   private var revision = -1
   private var expected: [String: Int] = [:]
   private var waiting = false
   private var tasks: [String: Task<Void, Never>] = [:]
+  private var observers: NotificationObservers?
   private var unobserve: (() -> Void)?
 
-  init(sessionId: String, entryId: String, itemIds: [String], generation: Int, service: ItemDetailService) {
+  init(
+    sessionId: String,
+    entryId: String,
+    itemIds: [String],
+    generation: Int,
+    service: ItemDetailService,
+    retrySleep: @escaping AutoRefreshSleep = AutoRefresh.defaultSleep
+  ) {
     precondition(!itemIds.isEmpty && Set(itemIds).count == itemIds.count)
     self.sessionId = sessionId
     self.entryId = entryId
     self.itemIds = itemIds
     self.generation = generation
     self.service = service
+    self.retries = KeyedAutoRefresh(policy: .transientRead, sleep: retrySleep)
+  }
+
+  isolated deinit {
+    unobserve?()
+    unobserve = nil
+    observers = nil
+    for task in tasks.values { task.cancel() }
+    tasks.removeAll()
+    retries.resetAll()
   }
 
   func start() {
     guard unobserve == nil else { return }
     unobserve = service.observe { [weak self] generation, json in self?.receive(generation: generation, json: json) }
+    #if canImport(UIKit)
+    let observers = NotificationObservers()
+    observers.observe(UIApplication.didBecomeActiveNotification) { [weak self] in
+      guard let self else { return }
+      self.retries.rearmRetryable(
+        keys: self.itemIds,
+        isActive: { self.tasks[$0] != nil }
+      ) { [weak self] id in
+        self?.retry(id)
+      }
+    }
+    self.observers = observers
+    #endif
     for id in itemIds { load(id) }
   }
 
   func finish() {
     unobserve?()
     unobserve = nil
+    observers = nil
     invalidate()
   }
 
   private func invalidate() {
     for task in tasks.values { task.cancel() }
     tasks.removeAll()
+    retries.resetAll()
     items.removeAll()
   }
 
-  func retry(_ id: String) { load(id, cursor: items[id]?.cursor) }
+  func retry(_ id: String) {
+    retries.clear(for: id)
+    load(id, cursor: items[id]?.cursor, resetRetry: true)
+  }
 
   func loadMore(_ id: String) {
     guard let detail = items[id]?.detail, detail.truncated else { return }
-    load(id, cursor: detail.nextCursor)
+    load(id, cursor: detail.nextCursor, resetRetry: true)
   }
 
-  private func load(_ id: String, cursor: String? = nil) {
+  private func load(_ id: String, cursor: String? = nil, resetRetry: Bool = true) {
     tasks[id]?.cancel()
+    retries.cancel(for: id, resetAttempts: resetRetry)
     let token = UUID()
     var item = items[id] ?? Item()
     item.loading = true
@@ -96,15 +137,27 @@ final class ItemDetailStore {
           page.rawInput = page.rawInput ?? previous.rawInput
           page.rawOutput = page.rawOutput ?? previous.rawOutput
         }
+        retries.clear(for: id)
         items[id]?.detail = page
         items[id]?.loading = false
         tasks[id] = nil
         changed?()
       } catch {
         guard let self, items[id]?.request == token else { return }
+        tasks[id] = nil
+        if AutoRefreshClassifier.isRetryable(error) {
+          let scheduled = retries.schedule(for: id) { [weak self] in
+            self?.load(id, cursor: cursor, resetRetry: false)
+          }
+          if scheduled {
+            changed?()
+            return
+          }
+        } else {
+          retries.clear(for: id)
+        }
         items[id]?.error = error.localizedDescription
         items[id]?.loading = false
-        tasks[id] = nil
         changed?()
       }
     }
@@ -159,9 +212,10 @@ final class ItemDetailStore {
     }
   }
 
-  private struct DetailError: LocalizedError {
+  private struct DetailError: LocalizedError, AutoRefreshClassifiableError {
     var message: String
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }
+    var isAutoRefreshRetryable: Bool { false }
   }
 }
