@@ -244,6 +244,7 @@ export function projectRows(
       awaitingUserSince: stamp(value.awaitingUserSince),
       lastHandledUserMsgId: text(value.lastHandledUserMsgId) || undefined,
       lastFailedUserMsgId: text(value.lastFailedUserMsgId) || undefined,
+      lastSeenFailedUserMsgId: text(value.lastSeenFailedUserMsgId) || undefined,
       branchName: text(value.branchName) || undefined,
       baseBranch:
         text(value.baseBranch).trim() ||

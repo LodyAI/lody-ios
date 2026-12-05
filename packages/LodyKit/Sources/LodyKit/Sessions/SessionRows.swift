@@ -18,11 +18,19 @@ enum SessionState: String, Sendable {
       return
     }
     let state = Self.statuses[session.status] ?? .idle
-    if state != .live, session.latestTurnFailed {
+    if state == .attention || state == .live {
+      self = state
+      return
+    }
+    if session.awaitingUserSince != nil {
+      self = .attention
+      return
+    }
+    if session.latestTurnFailed {
       self = .failed
       return
     }
-    self = session.awaitingUserSince != nil && state != .live ? .attention : state
+    self = state
   }
 
   var tint: String { Self.tints[self] ?? "" }
@@ -104,7 +112,7 @@ enum SessionRows {
     }
   }
 
-  /// Display-only summary. Closed Tabs suppress unread, but may still have running work.
+  /// Display-only summary. Closed Tabs suppress unread and failure alerts, but may still have running work.
   static func conversationAttention(_ sessions: [SessionItem]) -> [String: ListAttention] {
     let indexed = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     return conversationAttention(sessions, indexed: indexed)
@@ -112,7 +120,7 @@ enum SessionRows {
 
   static func conversationAttention(_ sessions: [SessionItem], indexed: [String: SessionItem]) -> [String: ListAttention] {
     var result = Dictionary(sessions.filter { !isTab($0) }.map { ($0.id, ListAttention($0)) }, uniquingKeysWith: { first, _ in first })
-    let priority: [SessionState] = [.failed, .attention, .live]
+    let priority: [SessionState] = [.attention, .live, .failed]
     for tab in sessions where isTab(tab) && !tab.archived && tab.childSessionPlacement != "side-panel" {
       let id = DirectoryTabs.root(tab, indexed: indexed)
       guard let owner = indexed[id], !isTab(owner), !owner.archived, owner.machineId == tab.machineId,
@@ -152,7 +160,7 @@ enum SessionRows {
       var parent = displayRow(group.session)
       guard !group.children.isEmpty else { return [parent] }
       let members = group.children
-      let urgent = [SessionState.attention, .failed, .live].lazy.compactMap { state in
+      let urgent = [SessionState.attention, .live, .failed].lazy.compactMap { state in
         members.first { (attention[$0.id]?.state ?? SessionState($0)) == state }
       }.first
       let status = displayRow(urgent ?? group.children[0])

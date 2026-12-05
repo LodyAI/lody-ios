@@ -18,6 +18,7 @@ import {
 import {
   createTodayManager,
   listRegisteredTodayDates,
+  metaBatchTouchesToday,
   parseSessionLinksInRichText,
   serializeFragmentsToMarkdown,
 } from '../../../../packages/cloud-runtime/src/runtime/today.ts';
@@ -511,4 +512,134 @@ test('markSessionUnread sets lastReadAt before lastMessageAt', async () => {
   );
   assert.equal(appended, 1);
   assert.equal(flock.get(['m', 'session-s1', 'lastReadAt']), 4999);
+});
+
+test('listRegisteredTodayDates uses bounded range scan with includeRaw false and ignores non-today entries', () => {
+  const flock = new Flock('today-bounded-scan');
+  for (let i = 0; i < 200; i += 1) {
+    flock.set(['e', `session-s-${i}`], true);
+    flock.set(['m', `session-s-${i}`, 'title'], `Session ${i}`);
+  }
+  flock.set(['e', 'machine-m1'], true);
+  flock.set(['m', 'machine-m1', 'name'], 'Mac');
+  flock.set(['e', 'today-local%3Aalice-2026-11-27'], true);
+  flock.set(['m', 'today-local%3Aalice-2026-11-29', 'userId'], 'local:alice');
+  flock.set(['e', 'today-local%3Aalice-2026-11-28'], false);
+  flock.set(['m', 'today-local%3Aalice-2026-11-28', 'userId'], 'local:alice');
+  flock.set(['e', 'today-bob-2026-11-30'], true);
+
+  const scanCalls = [];
+  const originalScan = flock.scan.bind(flock);
+  flock.scan = (options) => {
+    const rows = originalScan(options);
+    scanCalls.push({ options, rowCount: rows.length });
+    return rows;
+  };
+
+  assert.deepEqual(listRegisteredTodayDates(flock, 'local:alice'), [
+    '2026-11-29',
+    '2026-11-27',
+  ]);
+  assert.equal(scanCalls.length, 2);
+  for (const call of scanCalls) {
+    assert.equal(call.options.includeRaw, false);
+    assert.equal(call.options.prefix, undefined);
+    assert.equal(call.options.start.kind, 'inclusive');
+    assert.equal(call.options.end.kind, 'exclusive');
+    assert.equal(call.options.start.key[1], 'today-local%3Aalice-');
+    assert.equal(call.options.end.key[1], 'today-local%3Aalice.');
+    assert.ok(call.rowCount <= 3, `unexpected scan rowCount ${call.rowCount}`);
+  }
+  assert.deepEqual(listRegisteredTodayDates(flock, ''), []);
+});
+
+test('session and machine :meta updates do not trigger Today meta scans or datesChanged events', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const metaFlock = new Flock('meta');
+  metaFlock.set(['e', 'today-u-1-2026-11-29'], true);
+  metaFlock.set(['m', 'today-u-1-2026-11-29', 'userId'], 'u-1');
+  metaFlock.commit();
+
+  const metaReplica = {
+    flock: metaFlock,
+    client: {
+      async append() {
+        return { ok: true };
+      },
+    },
+  };
+  const datesEvents = [];
+  let wakeCalls = 0;
+  const manager = createTodayManager({
+    getWorkspace: () => 'ws-1',
+    getMetaReplica: () => metaReplica,
+    isMetaHealthy: () => true,
+    getGrant: async () => {
+      throw new Error('offline_in_test');
+    },
+    resolveSessionTitle: () => undefined,
+    discardMetaReplica: () => {},
+    observeMeta: (wake, filter) =>
+      metaFlock.subscribe((batch) => {
+        if (!filter || filter(batch)) {
+          wakeCalls += 1;
+          wake(batch);
+        }
+      }),
+    emitPageUpdated: () => {},
+    emitDatesChanged: (payload) => datesEvents.push(payload),
+  });
+
+  try {
+    const listed = manager.listDates({ workspaceId: 'ws-1', userId: 'u-1' });
+    assert.deepEqual(listed.dates, ['2026-11-29']);
+
+    let scanCalls = 0;
+    const originalScan = metaFlock.scan.bind(metaFlock);
+    metaFlock.scan = (options) => {
+      scanCalls += 1;
+      return originalScan(options);
+    };
+
+    for (let i = 0; i < 10; i += 1) {
+      metaFlock.set(['e', `session-s-${i}`], true);
+      metaFlock.set(['m', `session-s-${i}`, 'title'], `Turn ${i}`);
+      metaFlock.set(['m', 'machine-m1', 'name'], `Mac ${i}`);
+      metaFlock.commit();
+    }
+    t.mock.timers.tick(500);
+    assert.equal(wakeCalls, 0);
+    assert.equal(scanCalls, 0);
+    assert.equal(datesEvents.length, 0);
+
+    assert.equal(
+      metaBatchTouchesToday({
+        events: [{ key: ['m', 'session-s-1', 'title'] }],
+      }),
+      false,
+    );
+    assert.equal(
+      metaBatchTouchesToday({
+        events: [{ key: ['e', 'today-u-1-2026-12-01'] }],
+      }),
+      true,
+    );
+
+    metaFlock.set(['e', 'today-u-1-2026-12-01'], true);
+    metaFlock.set(['m', 'today-u-1-2026-12-01', 'userId'], 'u-1');
+    metaFlock.commit();
+    t.mock.timers.tick(250);
+
+    assert.equal(wakeCalls >= 1, true);
+    assert.ok(scanCalls >= 1);
+    assert.deepEqual(datesEvents, [
+      {
+        workspaceId: 'ws-1',
+        userId: 'u-1',
+        dates: ['2026-12-01', '2026-11-29'],
+      },
+    ]);
+  } finally {
+    manager.closeAll();
+  }
 });

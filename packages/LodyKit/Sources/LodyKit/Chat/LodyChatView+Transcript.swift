@@ -88,7 +88,9 @@ extension LodyChatView {
         self.decoding = false
         switch decoded {
         case .success(let entries): self.receiveEntries(entries, animate: input.animate, synced: input.synced)
-        case .failure: self.displayError = String(localized: "native.chat.error.transcript", bundle: .lody)
+        case .failure(let error):
+          self.recordTranscriptDecodeError(error)
+          self.displayError = String(localized: "native.chat.error.transcript", bundle: .lody)
         }
         self.scheduleUpdate()
       }
@@ -451,6 +453,13 @@ extension LodyChatView {
         projected[index].authorImage = user.image ?? ""
       }
     }
+    workDurationBaselines = Dictionary(
+      projected.compactMap { row -> (String, (projectedAt: Double, durationMs: Int))? in
+        guard row.kind == "duration", row.running, let ms = row.workDurationMs else { return nil }
+        return (row.id, (projectedAt: now, durationMs: ms))
+      },
+      uniquingKeysWith: { _, last in last }
+    )
     updateWorkDurationTimer(rows: projected)
     let entryIDsToRetain = Set(projected.map(\.entryID))
     expandedMessages.formIntersection(entryIDsToRetain)
@@ -512,6 +521,7 @@ extension LodyChatView {
     }
     guard Set(projected.map(\.id)).count == projected.count else {
       applying = false
+      recordDuplicateRowError(in: projected)
       displayError = String(localized: "native.chat.error.transcript", bundle: .lody)
       return
     }
@@ -591,7 +601,7 @@ extension LodyChatView {
     }
     if !toReload.isEmpty { snapshot.reloadItems(toReload) }
     if !toReconfigure.isEmpty { snapshot.reconfigureItems(toReconfigure) }
-    empty.isHidden = !tabClosed && !projected.isEmpty
+    empty.isHidden = displayError != nil || (!tabClosed && !projected.isEmpty)
     let updateLayout = { [self] in
       // Queue/attachment removal changes the composer's intrinsic height and
       // therefore the scroll inset used to calculate the flight destination.
@@ -674,8 +684,43 @@ extension LodyChatView {
     }
   }
 
-  private func updateWorkDurationTimer(rows: [ChatRow]) {
-    let needsTimer = window != nil && ChatWorkDuration.needsTimer(rows)
+  private func recordTranscriptDecodeError(_ error: Error) {
+    let code: String
+    if let decoding = error as? DecodingError {
+      switch decoding {
+      case .typeMismatch: code = "decode_type_mismatch"
+      case .keyNotFound: code = "decode_key_not_found"
+      case .valueNotFound: code = "decode_value_not_found"
+      case .dataCorrupted: code = "decode_data_corrupted"
+      @unknown default: code = "decode_unknown"
+      }
+    } else if (error as NSError).domain == "LodyChat" {
+      code = (error as NSError).code == 2 ? "duplicate_item_id" : "duplicate_entry_id"
+    } else {
+      code = "decode_unknown"
+    }
+    var fields = ["syncCode": code]
+    if !imageSession.isEmpty { fields["session"] = DiagnosticsStore.correlation(imageSession) }
+    DiagnosticsStore.shared.record("session-sync", "transcript_decode_failed", fields: fields)
+  }
+
+  private func recordDuplicateRowError(in projected: [ChatRow]) {
+    var seen: Set<String> = []
+    let duplicateKind = projected.first { !seen.insert($0.id).inserted }?.kind ?? "other"
+    let normalizedKind = duplicateKind
+      .lowercased()
+      .map { ($0.isASCII && ($0.isLetter || $0.isNumber)) ? String($0) : "_" }
+      .joined()
+    let syncCode = DiagnosticsStore.syncCode("duplicate_row_" + normalizedKind) ?? "duplicate_row_other"
+    var fields = ["syncCode": syncCode, "count": String(projected.count)]
+    if !imageSession.isEmpty { fields["session"] = DiagnosticsStore.correlation(imageSession) }
+    DiagnosticsStore.shared.record("session-sync", "transcript_duplicate_row", fields: fields)
+  }
+
+  func updateWorkDurationTimer(rows: [ChatRow]) {
+    let needsTimer = window != nil
+      && UIApplication.shared.applicationState == .active
+      && ChatWorkDuration.needsTimer(rows)
     guard needsTimer else {
       workDurationTimer?.invalidate()
       workDurationTimer = nil
@@ -683,10 +728,50 @@ extension LodyChatView {
     }
     guard workDurationTimer == nil else { return }
     let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-      MainActor.assumeIsolated { self?.applyRows() }
+      MainActor.assumeIsolated { self?.tickWorkDuration() }
     }
+    timer.tolerance = 0.1
     workDurationTimer = timer
     RunLoop.main.add(timer, forMode: .common)
+  }
+
+  @discardableResult
+  func tickWorkDuration(now: Double = Date().timeIntervalSince1970 * 1000) -> Bool {
+    guard window != nil, !applying else { return false }
+    let runningIDs = rows.values
+      .filter { $0.kind == "duration" && $0.running && $0.workDurationMs != nil }
+      .map(\.id)
+    guard !runningIDs.isEmpty else {
+      workDurationTimer?.invalidate()
+      workDurationTimer = nil
+      return false
+    }
+    var updatedAny = false
+    for id in runningIDs {
+      guard var row = rows[id] else { continue }
+      let baseline: (projectedAt: Double, durationMs: Int)
+      if let existing = workDurationBaselines[id] {
+        baseline = existing
+      } else {
+        let fallback = (projectedAt: now, durationMs: row.workDurationMs ?? 0)
+        workDurationBaselines[id] = fallback
+        baseline = fallback
+      }
+      let nextMs = max(0, baseline.durationMs + Int(max(0, now - baseline.projectedAt)))
+      let nextText = ChatWorkDuration.title(nextMs, running: true)
+      let textChanged = row.text != nextText
+      row.workDurationMs = nextMs
+      row.text = nextText
+      rows[id] = row
+      if textChanged {
+        updatedAny = true
+        if let indexPath = dataSource?.indexPath(for: id),
+           let cell = collection.cellForItem(at: indexPath) as? ChatCell {
+          cell.updateDuration(row)
+        }
+      }
+    }
+    return updatedAny
   }
 }
 

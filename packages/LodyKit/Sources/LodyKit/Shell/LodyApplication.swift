@@ -57,6 +57,10 @@ public final class LodyApplication {
     }
     OutboxSession.shared.presenter = { LodyShell.shared.presenter }
     OutboxSession.shared.attach(runtime)
+    shares.prepareDelivery = { [weak self] workspaceId, userId in
+      guard let self, self.runtime.workspace == workspaceId else { return }
+      self.runtime.billing.warm(workspace: workspaceId, user: userId)
+    }
     CatalogSession.shared.attach(runtime)
     for name in [Notification.Name.lodyAuthDidChange, .lodyCatalogDidChange, UIApplication.didBecomeActiveNotification] {
       observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in

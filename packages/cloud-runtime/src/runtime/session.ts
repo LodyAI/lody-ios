@@ -41,6 +41,7 @@ import {
   parseHistoryWrite,
   RoostCloudHistoryRequestError,
   type RoostHistorySyncState,
+  type RoostTurn,
 } from './upstream-roost.js';
 import { retrySessionRead, wakeSessionReads } from './session-read';
 import {
@@ -817,6 +818,19 @@ export async function readyHistory(
 }
 function installHistory(state: SessionState, window: RoostWindow) {
   state.roostWindow = window;
+}
+
+function mergeRoostWindowIntoMetadata(
+  metadata: Record<string, unknown>[],
+  windowTurns: readonly RoostTurn[],
+): Record<string, unknown>[] | undefined {
+  if (windowTurns.length === 0) return undefined;
+  const anchorIndex = metadata.findIndex((row) => row.id === windowTurns[0].id);
+  if (anchorIndex < 0) return undefined;
+  return [
+    ...metadata.slice(0, anchorIndex),
+    ...windowTurns.map((turn) => ({ ...turn })),
+  ];
 }
 
 export function canUseLegacyHistory(doc: LoroDoc, allowed: boolean) {
@@ -2552,11 +2566,11 @@ export async function openSession(
       state.target = target;
       if (target.backend === 'roost') {
         let metadataController: AbortController | undefined;
-        let metadataRefreshPending = false;
+        let metadataRefreshPending: 'patch' | 'full' | undefined;
         const resetMetadata = () => {
           metadataController?.abort();
           metadataController = undefined;
-          metadataRefreshPending = false;
+          metadataRefreshPending = undefined;
           state.roostMetadata = undefined;
         };
         const confirmHistory = () => {
@@ -2642,7 +2656,7 @@ export async function openSession(
         if (sessions.get(id) !== state || !targetIsCurrent(state)) return;
         installHistory(state, window);
         state.historyReadable = true;
-        const refreshMetadata = () => {
+        const refreshMetadata = (mode: 'patch' | 'full' = 'full') => {
           if (!state.roostWindow?.hasMore) {
             resetMetadata();
             state.roostMetadata = (state.roostWindow?.turns ?? []).map(
@@ -2650,10 +2664,25 @@ export async function openSession(
             );
             return;
           }
+          if (mode === 'patch' && state.roostMetadata) {
+            const patched = mergeRoostWindowIntoMetadata(
+              state.roostMetadata,
+              state.roostWindow.turns,
+            );
+            if (patched) {
+              state.roostMetadata = patched;
+              return;
+            }
+          }
           // Keep the current coherent result while catching up.
           // New history requests one follow-up without cancelling the current read.
           if (metadataController) {
-            metadataRefreshPending = true;
+            const nextPending =
+              mode === 'full' && state.roostMetadata !== undefined
+                ? 'full'
+                : 'patch';
+            metadataRefreshPending =
+              metadataRefreshPending === 'full' ? 'full' : nextPending;
             return;
           }
           const request = new AbortController();
@@ -2672,7 +2701,11 @@ export async function openSession(
                 !state.roostWindow?.hasMore
               )
                 return;
-              state.roostMetadata = metadata;
+              const merged = mergeRoostWindowIntoMetadata(
+                metadata,
+                state.roostWindow.turns,
+              );
+              state.roostMetadata = merged ?? metadata;
               scheduleEmit(state, state.status);
             })
             .catch(() => {})
@@ -2680,12 +2713,16 @@ export async function openSession(
               if (metadataController !== request) return;
               metadataController = undefined;
               if (!metadataRefreshPending || signal.aborted) return;
-              metadataRefreshPending = false;
-              refreshMetadata();
+              const pendingMode = metadataRefreshPending;
+              metadataRefreshPending = undefined;
+              refreshMetadata(pendingMode);
             });
         };
-        refreshMetadata();
-        reader.metadataChanged(state.roostMetadata);
+        refreshMetadata('full');
+        reader.consumeMetadataRefresh(
+          state.roostMetadata,
+          state.roostWindow?.turns,
+        );
         confirmHistory();
         void (async () => {
           try {
@@ -2702,7 +2739,9 @@ export async function openSession(
                   queueRoostRead(state, async () => {
                     const currentAnchor = state.roostWindow?.turns[0]?.id;
                     const previousLength = state.roostWindow?.turns.length ?? 0;
-                    let retained = await reader.latest();
+                    let retained = await reader.refreshWindow(
+                      state.roostWindow,
+                    );
                     if (
                       currentAnchor &&
                       previousLength > retained.turns.length &&
@@ -2719,8 +2758,11 @@ export async function openSession(
                   }),
                 retryHistory,
               );
-              if (reader.metadataChanged(state.roostMetadata))
-                refreshMetadata();
+              const metadataMode = reader.consumeMetadataRefresh(
+                state.roostMetadata,
+                state.roostWindow?.turns,
+              );
+              if (metadataMode !== 'none') refreshMetadata(metadataMode);
               state.historyReadable = true;
               confirmHistory();
             }

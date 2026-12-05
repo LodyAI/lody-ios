@@ -108,6 +108,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     return button
   }()
   private var tabViews: [String: Double] = [:]
+  private var tabSeenFailures: [String: String] = [:]
   private var tabViewsKey = ""
   private var tabViewsLoad = 0
   private var browsingVisible = false
@@ -125,6 +126,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   private var sentReadReceipts: [String: Double] = [:]
   /// Latched once before `markViewed()` clears unread state so unread openings anchor to the last user bubble.
   private var capturedEntryUnread = false
+  private var sentSeenFailures: [String: String] = [:]
   private struct OperationMapsCacheKey: Equatable {
     let scope: String
     let revision: Int
@@ -383,6 +385,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     if tabViewsKey != state.key {
       tabViewsKey = state.key
       tabViews = [:]
+      tabSeenFailures = [:]
       loadTabViews()
     }
     if !draft {
@@ -415,6 +418,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     let viewedTabs = tabs.map { session in
       var viewed = session
       if let at = tabViews[session.id] { viewed.lastViewedMessageAt = max(viewed.lastViewedMessageAt ?? -.infinity, at) }
+      if let seen = tabSeenFailures[session.id] { viewed.localSeenFailedUserMsgId = seen }
       return viewed
     }
     tabsButton.setUnread(DirectoryTabs.hasBackgroundUnread(viewedTabs, currentId: sessionId))
@@ -528,6 +532,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     tabs.map { session in
       var viewed = session
       if let at = tabViews[session.id] { viewed.lastViewedMessageAt = max(viewed.lastViewedMessageAt ?? -.infinity, at) }
+      if let seen = tabSeenFailures[session.id] { viewed.localSeenFailedUserMsgId = seen }
       return ChatTabItem(id: session.id, title: session.title, attention: Attention(viewed), current: session.id == sessionId)
     }
   }
@@ -1011,6 +1016,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     chat.onReconnect = { [weak self] _ in
       guard let self else { return }
       self.connectingShown = true
+      if self.chat.displayError != nil { self.renderedEntries = nil }
       self.feed?.reconnect()
       self.renderComposer()
     }
@@ -1107,10 +1113,13 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     let load = tabViewsLoad
     Task { [weak self] in
       let saved = await SessionSource.views(userId: state.userId, workspaceId: state.workspaceId)
+      let savedFailures = await SessionSource.seenFailures(userId: state.userId, workspaceId: state.workspaceId)
       guard let self, self.source.state.key == state.key, self.tabViewsLoad == load else { return }
       let merged = saved.merging(self.tabViews) { max($0, $1) }
-      guard merged != self.tabViews else { return }
+      let mergedFailures = savedFailures.merging(self.tabSeenFailures) { _, current in current }
+      guard merged != self.tabViews || mergedFailures != self.tabSeenFailures else { return }
       self.tabViews = merged
+      self.tabSeenFailures = mergedFailures
       self.render()
     }
   }
@@ -1123,36 +1132,63 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       SessionTabSelection().remember(session, all: state.catalog.sessions, user: state.userId, workspace: state.workspaceId)
     }
     sendReadReceipts(state, session)
-    guard let message = session.lastMessageAt, message.isFinite, message > (tabViews[sessionId] ?? -.infinity) else { return }
-    tabViews[sessionId] = message
-    SessionSource.markViewed(userId: state.userId, workspaceId: state.workspaceId, sessionId: sessionId, at: message)
-    if let panel = ChatTabsOverlay.shown(in: (parent ?? self).view) {
+    var updated = false
+    if session.latestTurnFailed, let failed = session.lastFailedUserMsgId, tabSeenFailures[sessionId] != failed {
+      tabSeenFailures[sessionId] = failed
+      SessionSource.markFailureSeen(userId: state.userId, workspaceId: state.workspaceId, sessionId: sessionId, turnId: failed)
+      updated = true
+    }
+    if let message = session.lastMessageAt, message.isFinite, message > (tabViews[sessionId] ?? -.infinity) {
+      tabViews[sessionId] = message
+      SessionSource.markViewed(userId: state.userId, workspaceId: state.workspaceId, sessionId: sessionId, at: message)
+      updated = true
+    }
+    if updated, let panel = ChatTabsOverlay.shown(in: (parent ?? self).view) {
       panel.state.tabs = tabItems(directoryTabs)
     }
   }
 
   /// Seeing the conversation marks it read for every device (`lastReadAt`), including a woken
   /// snooze on its root conversation, which only a receipt past the wake-up time clears
-  /// (`StatusViewRead`). Each receipt is sent once per value; a failed one is retried on a later visit.
+  /// (`StatusViewRead`), and acknowledges an unseen failed latest turn (`lastSeenFailedUserMsgId`).
+  /// Each receipt is sent once per value; a failed one is retried on a later visit.
   private func sendReadReceipts(_ state: SessionListState, _ session: SessionItem) {
     let rootId = DirectoryTabs.root(session, all: state.catalog.sessions)
     guard let root = state.catalog.session(rootId) else { return }
     let receipts = StatusViewRead.receipts(
       page: session, root: root, rootRow: statusActions.row(rootId), now: StatusViewActions.now
     )
-    for receipt in receipts where (sentReadReceipts[receipt.sessionId] ?? -.infinity) < receipt.at {
-      sentReadReceipts[receipt.sessionId] = receipt.at
-      if receipt.sessionId != sessionId || receipt.viewed > (session.lastMessageAt ?? -.infinity) {
+    for receipt in receipts {
+      let needsReadAt = receipt.at.map { (sentReadReceipts[receipt.sessionId] ?? -.infinity) < $0 } ?? false
+      let needsSeenFailure = receipt.seenFailedUserMsgId.map { sentSeenFailures[receipt.sessionId] != $0 } ?? false
+      guard needsReadAt || needsSeenFailure else { continue }
+      let readAt = needsReadAt ? receipt.at : nil
+      let seenFailed = needsSeenFailure ? receipt.seenFailedUserMsgId : nil
+      if let readAt {
+        sentReadReceipts[receipt.sessionId] = readAt
+      }
+      if let seenFailed {
+        sentSeenFailures[receipt.sessionId] = seenFailed
+      }
+      if let viewed = receipt.viewed, receipt.sessionId != sessionId || viewed > (session.lastMessageAt ?? -.infinity) {
         // A wake-up can be newer than the message watermark markViewed stores for the page.
-        SessionSource.markViewed(userId: state.userId, workspaceId: state.workspaceId, sessionId: receipt.sessionId, at: receipt.viewed)
+        SessionSource.markViewed(userId: state.userId, workspaceId: state.workspaceId, sessionId: receipt.sessionId, at: viewed)
+      }
+      if let seenFailed {
+        SessionSource.markFailureSeen(userId: state.userId, workspaceId: state.workspaceId, sessionId: receipt.sessionId, turnId: seenFailed)
       }
       let workspace = state.workspaceId
       Task { [weak self, source] in
         do {
-          try await source.write(workspace, receipt.sessionId, .read(receipt.at))
+          try await source.write(workspace, receipt.sessionId, .read(readAt, seenFailedUserMsgId: seenFailed))
         } catch {
-          guard let self, self.sentReadReceipts[receipt.sessionId] == receipt.at else { return }
-          self.sentReadReceipts[receipt.sessionId] = nil
+          guard let self else { return }
+          if let readAt, self.sentReadReceipts[receipt.sessionId] == readAt {
+            self.sentReadReceipts[receipt.sessionId] = nil
+          }
+          if let seenFailed, self.sentSeenFailures[receipt.sessionId] == seenFailed {
+            self.sentSeenFailures[receipt.sessionId] = nil
+          }
         }
       }
     }

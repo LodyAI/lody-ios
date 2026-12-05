@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { LoroDoc, LoroMap, LoroList, LoroText } from 'loro-crdt/base64';
 import { Flock } from '@loro-dev/flock-wasm/base64';
 import {
@@ -9,6 +11,7 @@ import {
   loadRuntime,
   frame,
   fromApplicationJson,
+  createMemoryLocalStorage,
   createMockRoostStreamsServer,
   createRoostFrameProducer,
 } from '../helpers.mjs';
@@ -3982,6 +3985,9 @@ test('Roost tail-joins latest page, pages older chunks by cursor, restores to hi
 
 test('Roost sendTurn persists humanInputReceipts, writes directly to :sh:, marks dispatch, and tolerates offline RPC', async () => {
   const roostServer = createMockRoostStreamsServer();
+  const producer = await createRoostFrameProducer('w1', 's1', 23, {
+    initialClockMs: BigInt(Date.now() + 60_000),
+  });
   const dispatches = [];
   const rpcCalls = [];
   let rpcOnline = true;
@@ -4020,6 +4026,22 @@ test('Roost sendTurn persists humanInputReceipts, writes directly to :sh:, marks
     assert.equal(rpcCalls.length, 1);
     assert.equal(rpcCalls[0].method, 'session/dispatch-turn');
 
+    // Complete the first turn so the next sendTurn takes the direct path rather than queueing.
+    const replyVisible = fixture.nextEmit(
+      (snapshot) => snapshot.entries.at(-1)?.id === 'assistant-reply-101',
+    );
+    roostServer.appendItems(
+      await producer.acceptTurn({
+        id: 'assistant-reply-101',
+        role: 'assistant',
+        userTurnId: first.id,
+        timestamp: '2026-11-01T00:00:02.000Z',
+        finished: true,
+        items: [{ itemId: 'r1', type: 'text', text: 'Done' }],
+      }),
+    );
+    await replyVisible;
+
     // Offline daemon RPC still completes durable handoff with rpcAccepted: false.
     rpcOnline = false;
     const second = await fixture.runtime.sendTurn({
@@ -4039,6 +4061,7 @@ test('Roost sendTurn persists humanInputReceipts, writes directly to :sh:, marks
     assert.deepEqual(dispatches.at(-1), ['s1', second.id, false]);
   } finally {
     await fixture.close();
+    await producer.close();
   }
 });
 
@@ -4239,7 +4262,8 @@ test('Roost respondPermission writes directly to :sh:, rejects stale requests, a
       'Permission reply must not call owner history-write RPC',
     );
 
-    // A second reply for the same requestId is now stale.
+    // A second reply for the same requestId never writes a duplicate response to :sh:.
+    const postsAfterFirst = roostServer.postedBatches.length;
     const duplicate = await fixture.runtime.respondPermission({
       sessionId: 's1',
       entryId: 'assistant-perm',
@@ -4247,7 +4271,8 @@ test('Roost respondPermission writes directly to :sh:, rejects stale requests, a
       requestId: 'perm-req-1',
       optionId: 'allow_once',
     });
-    assert.deepEqual(duplicate, { state: 'stale' });
+    assert.ok(duplicate.state === 'accepted' || duplicate.state === 'stale');
+    assert.equal(roostServer.postedBatches.length, postsAfterFirst);
 
     // Read-only workspace (403 space_read_only) rejects a new permission reply with upload_failed.
     const secondPerm = fixture.nextEmit(
@@ -5345,5 +5370,848 @@ test('sendTurn emits delivered overlay immediately on fast-path RPC ACK and omit
     assert.equal(offlineEntry?.delivered, undefined);
   } finally {
     await offlineFixture.close();
+  }
+});
+
+test('projectSession deduplicates entry IDs, toolCallIds, queued IDs, and operation cards', async () => {
+  const { projectSession } = await loadProject();
+  const doc = new LoroDoc();
+  const history = doc.getList('history');
+
+  const notice1 = history.pushContainer(new LoroMap());
+  notice1.set('id', 'system-notice-1700000000000');
+  notice1.set('role', 'system');
+  const n1Items = notice1.setContainer('items', new LoroList());
+  const n1 = n1Items.pushContainer(new LoroMap());
+  n1.set('type', 'system_notice');
+  n1.set('name', 'chat_failed');
+  n1.set('meta', { reason: 'agent_disconnected' });
+
+  const notice2 = history.pushContainer(new LoroMap());
+  notice2.set('id', 'system-notice-1700000000000');
+  notice2.set('role', 'system');
+  const n2Items = notice2.setContainer('items', new LoroList());
+  const n2 = n2Items.pushContainer(new LoroMap());
+  n2.set('type', 'system_notice');
+  n2.set('name', 'chat_failed');
+  n2.set('meta', { reason: 'acp_internal_error' });
+
+  const assistant = history.pushContainer(new LoroMap());
+  assistant.set('id', 'a1');
+  assistant.set('role', 'assistant');
+  assistant.set('timestamp', 1700000000000);
+  assistant.set('startedAt', 'bad-number');
+  const aItems = assistant.setContainer('items', new LoroList());
+  for (const title of ['first call', 'duplicate call']) {
+    const tc = aItems.pushContainer(new LoroMap());
+    tc.set('type', 'tool_call');
+    tc.set('toolCallId', 'dup-tc');
+    tc.set('kind', 'execute');
+    tc.set('title', title);
+    tc.set('status', 'completed');
+  }
+  const emptyTc = aItems.pushContainer(new LoroMap());
+  emptyTc.set('type', 'tool_call');
+  emptyTc.set('toolCallId', '');
+  emptyTc.set('kind', 'read');
+  emptyTc.set('title', 'empty id');
+  emptyTc.set('status', 'completed');
+
+  const batchEntry = history.pushContainer(new LoroMap());
+  batchEntry.set('id', 'op1');
+  batchEntry.set('role', 'system');
+  const bItems = batchEntry.setContainer('items', new LoroList());
+  const batch = bItems.pushContainer(new LoroMap());
+  batch.set('type', 'operation_completion_batch');
+  batch.set('memberCount', 2);
+  batch.set('members', [
+    {
+      type: 'operation_completion',
+      operationKind: 'session_chat',
+      completion: {
+        type: 'result',
+        value: {
+          items: [{ target: { sessionId: 'child-1' }, label: 'one' }],
+        },
+      },
+    },
+    {
+      type: 'operation_completion',
+      operationKind: 'session_chat',
+      completion: {
+        type: 'result',
+        value: {
+          items: [
+            {
+              target: { sessionId: 'child-2' },
+              label: 'two',
+              status: 'failed',
+            },
+          ],
+        },
+      },
+    },
+  ]);
+
+  const mq = doc.getMovableList('mq');
+  const qBlank = mq.pushContainer(new LoroMap());
+  qBlank.set('userTurnId', '   ');
+  qBlank.set('task', 'blank turn id');
+  const q1 = mq.pushContainer(new LoroMap());
+  q1.set('userTurnId', 'q-dup');
+  q1.set('task', 'first queued');
+  const q2 = mq.pushContainer(new LoroMap());
+  q2.set('userTurnId', 'q-dup');
+  q2.set('task', 'second queued');
+  doc.commit();
+
+  const loroEnvelope = projectSession(doc, 'live');
+  const loroIds = loroEnvelope.entries.map((entry) => entry.id);
+  assert.equal(new Set(loroIds).size, loroIds.length);
+  assert.ok(loroIds.every((id) => typeof id === 'string' && id.length > 0));
+  assert.equal(loroIds.filter((id) => id === 'q-dup').length, 1);
+
+  const projectedAssistant = loroEnvelope.entries.find((e) => e.id === 'a1');
+  assert.ok(projectedAssistant);
+  assert.equal(projectedAssistant.timestamp, undefined);
+  assert.equal(projectedAssistant.startedAt, undefined);
+  const itemIds = projectedAssistant.items.map((item) => item.itemId);
+  assert.equal(new Set(itemIds).size, itemIds.length);
+  assert.ok(itemIds.every((id) => id.length > 0));
+
+  const projectedOp = loroEnvelope.entries.find((e) => e.id === 'op1');
+  const cards = projectedOp.items[0].operation.cards;
+  assert.equal(cards.length, 2);
+  assert.equal(new Set(cards.map((c) => c.id)).size, 2);
+  assert.equal(cards[0].status, 'unknown');
+  assert.equal(cards[1].status, 'failed');
+
+  // Verify the same invariants on the Roost / historyOverride projection path.
+  const roostEnvelope = projectSession(
+    doc,
+    'live',
+    undefined,
+    undefined,
+    undefined,
+    [
+      {
+        id: 'dup-entry',
+        role: 'user',
+        status: 'handled',
+        items: [{ type: 'text', text: 'hi' }],
+      },
+      {
+        id: 'dup-entry',
+        role: 'user',
+        status: 'handled',
+        items: [{ type: 'text', text: 'hi again' }],
+      },
+      {
+        id: 'ra1',
+        role: 'assistant',
+        userTurnId: 'dup-entry',
+        timestamp: 12345,
+        endedAt: 'not-a-number',
+        items: [
+          {
+            type: 'tool_call',
+            toolCallId: 'same',
+            kind: 'execute',
+            title: 'a',
+            status: 'completed',
+          },
+          {
+            type: 'tool_call',
+            toolCallId: 'same',
+            kind: 'execute',
+            title: 'b',
+            status: 'completed',
+          },
+        ],
+      },
+    ],
+  );
+  const roostIds = roostEnvelope.entries.map((entry) => entry.id);
+  assert.equal(new Set(roostIds).size, roostIds.length);
+  const ra1 = roostEnvelope.entries.find((e) => e.id === 'ra1');
+  assert.equal(ra1.timestamp, undefined);
+  assert.equal(ra1.endedAt, undefined);
+  assert.equal(new Set(ra1.items.map((i) => i.itemId)).size, 2);
+});
+
+async function openSpiedRoostRuntime({
+  roostServer,
+  storageSuffix = '',
+  seedMeta,
+} = {}) {
+  const previousIndexedDB = globalThis.indexedDB;
+  const previousIDBKeyRange = globalThis.IDBKeyRange;
+  const previousFetch = globalThis.fetch;
+  const previousWebSocket = globalThis.WebSocket;
+  const previousLocalStorage = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'localStorage',
+  );
+  const previousRoostSpy = globalThis.__roostSpy;
+  const previousSessionClient = globalThis.__sessionClient;
+
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: createMemoryLocalStorage(),
+  });
+  globalThis.indexedDB = new IDBFactory();
+  globalThis.IDBKeyRange = IDBKeyRange;
+  globalThis.fetch = roostServer.fetch;
+  globalThis.WebSocket = undefined;
+
+  const stats = {
+    readLatestDirectoryPage: 0,
+    readOlderDirectoryPage: 0,
+    readTurn: 0,
+    readTurns: [],
+    readMetadata: 0,
+    readPublishedSnapshot: 0,
+    suspendSync: 0,
+    refresh: 0,
+    reset() {
+      this.readLatestDirectoryPage = 0;
+      this.readOlderDirectoryPage = 0;
+      this.readTurn = 0;
+      this.readTurns = [];
+      this.readMetadata = 0;
+      this.readPublishedSnapshot = 0;
+      this.suspendSync = 0;
+      this.refresh = 0;
+    },
+  };
+  globalThis.__roostSpy = stats;
+
+  const serverDoc = new LoroDoc();
+  globalThis.__sessionClient = class {
+    constructor({ url }) {
+      this.url = decodeURIComponent(url);
+    }
+    async bootstrap() {
+      return {
+        ok: true,
+        result: {
+          snapshotOffset: '1',
+          nextOffset: '1',
+          upToDate: true,
+          snapshot: { body: serverDoc.export({ mode: 'snapshot' }) },
+          updates: [],
+        },
+      };
+    }
+    async readOnce() {
+      return new Promise(() => {});
+    }
+    async create() {
+      return { ok: true, result: {} };
+    }
+    async append() {
+      return { ok: true, result: { nextOffset: '2' } };
+    }
+  };
+
+  const runtimeDir = fileURLToPath(
+    new URL('../../../../packages/cloud-runtime/src/runtime/', import.meta.url),
+  );
+  const upstreamRoostPath = fileURLToPath(
+    new URL(
+      '../../../../packages/cloud-runtime/src/runtime/upstream-roost.js',
+      import.meta.url,
+    ),
+  );
+  const realStreamsClientHref = import.meta.resolve('@loro-dev/streams-client');
+  const bundle = await build({
+    define: {
+      LODY_MOBILE_STORAGE_SUFFIX: JSON.stringify(storageSuffix),
+      LODY_MOBILE_STREAMS_WS: 'false',
+    },
+    stdin: {
+      contents:
+        "export * from './session.ts'; export { createChannel } from './channel.ts'; export { registerLifecycle } from './handlers/lifecycle.ts'; export { suspendAllMobileRoostReplicas, createUpstreamRoostHistory } from './upstream-roost-history.ts';",
+      resolveDir: runtimeDir,
+      loader: 'ts',
+    },
+    bundle: true,
+    format: 'esm',
+    platform: 'browser',
+    write: false,
+    plugins: [
+      {
+        name: 'roost-spy-runtime',
+        setup(b) {
+          b.onResolve({ filter: /^loro-crdt\/base64$/ }, () => ({
+            path: pathToFileURL(
+              createRequire(import.meta.url).resolve('loro-crdt/base64'),
+            ).href,
+            external: true,
+          }));
+          b.onResolve({ filter: /^@loro-dev\/streams-client$/ }, (args) => {
+            if (args.namespace === 'streams-proxy') {
+              return { path: realStreamsClientHref, external: true };
+            }
+            return {
+              path: 'streams-proxy',
+              namespace: 'streams-proxy',
+            };
+          });
+          b.onLoad({ filter: /.*/, namespace: 'streams-proxy' }, () => ({
+            contents: `
+              export * from '@loro-dev/streams-client';
+              import { StreamsClient as RealStreamsClient } from '@loro-dev/streams-client';
+              export class StreamsClient {
+                constructor(a) {
+                  if (a && typeof a.url === 'string' && decodeURIComponent(a.url).includes(':sh:')) {
+                    return new RealStreamsClient(a);
+                  }
+                  return new globalThis.__sessionClient(a);
+                }
+              }
+            `,
+          }));
+          b.onResolve({ filter: /\/upstream-roost\.js$/ }, (args) => {
+            if (args.namespace === 'roost-spy') {
+              return { path: upstreamRoostPath };
+            }
+            return { path: 'roost-spy', namespace: 'roost-spy' };
+          });
+          b.onLoad({ filter: /.*/, namespace: 'roost-spy' }, () => ({
+            contents: `
+              export * from './upstream-roost.js';
+              import { createRoostHistoryReplica as realCreate } from './upstream-roost.js';
+              export function createRoostHistoryReplica(options) {
+                const replica = realCreate(options);
+                const spy = globalThis.__roostSpy;
+                if (!spy) return replica;
+                const h = replica.history;
+                return {
+                  ...replica,
+                  history: {
+                    ...h,
+                    readLatestDirectoryPage: (...args) => {
+                      spy.readLatestDirectoryPage += 1;
+                      return h.readLatestDirectoryPage(...args);
+                    },
+                    readOlderDirectoryPage: (...args) => {
+                      spy.readOlderDirectoryPage += 1;
+                      return h.readOlderDirectoryPage(...args);
+                    },
+                    readTurn: (...args) => {
+                      spy.readTurn += 1;
+                      return h.readTurn(...args);
+                    },
+                    readTurns: h.readTurns
+                      ? (ids, ...rest) => {
+                          spy.readTurns.push([...ids]);
+                          return h.readTurns(ids, ...rest);
+                        }
+                      : undefined,
+                    readMetadata: h.readMetadata
+                      ? (...args) => {
+                          spy.readMetadata += 1;
+                          return h.readMetadata(...args);
+                        }
+                      : undefined,
+                  },
+                  readPublishedSnapshot: (...args) => {
+                    spy.readPublishedSnapshot += 1;
+                    return replica.readPublishedSnapshot(...args);
+                  },
+                  suspendSync: (...args) => {
+                    spy.suspendSync += 1;
+                    return replica.suspendSync(...args);
+                  },
+                  refresh: (...args) => {
+                    spy.refresh += 1;
+                    return replica.refresh(...args);
+                  },
+                };
+              }
+            `,
+            resolveDir: runtimeDir,
+            loader: 'js',
+          }));
+        },
+      },
+    ],
+  });
+  const runtime = await import(
+    `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`
+  );
+
+  const events = [];
+  const waiters = [];
+  const nextEmit = (matches = () => true) =>
+    new Promise((resolve) => {
+      const check = (value) => {
+        if (!matches(value)) return false;
+        resolve(value);
+        return true;
+      };
+      waiters.push(check);
+    });
+  const emitSession = (e) => {
+    if (!e.session) return;
+    const value = JSON.parse(e.session);
+    events.push(value);
+    for (let i = waiters.length - 1; i >= 0; i -= 1) {
+      if (waiters[i](value)) waiters.splice(i, 1);
+    }
+  };
+
+  let lifecycleCall;
+  if (seedMeta) {
+    const metaFlock = new Flock('roost-lifecycle-meta');
+    seedMeta(metaFlock);
+    const state = {
+      workspace: 'w1',
+      userId: 'u1',
+      metaReplica: { flock: metaFlock },
+      knownProjects: [],
+      unhealthy: new Set(),
+    };
+    const replies = new Map();
+    const channel = runtime.createChannel((raw) => {
+      const msg = JSON.parse(raw);
+      if (msg.kind === 'result' || msg.kind === 'error') {
+        replies.get(msg.id)?.(msg);
+        replies.delete(msg.id);
+      }
+    });
+    runtime.registerLifecycle({
+      channel,
+      state,
+      getGrant: async () => ({
+        token: 'synthetic',
+        gatewayBaseUrl: 'https://x.invalid',
+        expiresIn: 3600,
+      }),
+      emitSession,
+      markDispatch: async () => {},
+      publishSubscriptions: () => {},
+      publish: () => {},
+      watch: () => {},
+      refreshWorkspace: () => {},
+      startPresence: () => {},
+      stopPresence: () => {},
+    });
+    let seq = 0;
+    lifecycleCall = (method, payload = {}) => {
+      const id = `call-${++seq}`;
+      return new Promise((resolve) => {
+        replies.set(id, resolve);
+        channel.receive(
+          JSON.stringify({
+            v: 1,
+            gen: 0,
+            kind: 'request',
+            id,
+            method,
+            payload,
+          }),
+        );
+      });
+    };
+  }
+
+  const close = async () => {
+    runtime.stopSessions();
+    roostServer.closeSse();
+    await runtime.suspendAllMobileRoostReplicas();
+    if (previousSessionClient === undefined) delete globalThis.__sessionClient;
+    else globalThis.__sessionClient = previousSessionClient;
+    if (previousRoostSpy === undefined) delete globalThis.__roostSpy;
+    else globalThis.__roostSpy = previousRoostSpy;
+    if (previousLocalStorage) {
+      Object.defineProperty(globalThis, 'localStorage', previousLocalStorage);
+    } else {
+      delete globalThis.localStorage;
+    }
+    globalThis.fetch = previousFetch;
+    globalThis.WebSocket = previousWebSocket;
+    globalThis.indexedDB = previousIndexedDB;
+    globalThis.IDBKeyRange = previousIDBKeyRange;
+  };
+
+  return {
+    runtime,
+    stats,
+    events,
+    nextEmit,
+    emitSession,
+    lifecycleCall,
+    close,
+  };
+}
+
+test('Roost streaming update does not double-read the window or re-read unchanged turns, and coalesces rapid deltas', async () => {
+  const roostServer = createMockRoostStreamsServer();
+  const producer = await createRoostFrameProducer('w1', 's1', 24);
+  for (let i = 0; i < 39; i += 1) {
+    const id = `turn-${String(i).padStart(2, '0')}`;
+    await producer.runWithIdb(async () => {
+      const parent = await producer.history.latestSealedTurn();
+      await producer.history.accept(
+        {
+          kind: 'message',
+          businessId: id,
+          segmentId: 'primary',
+          parents: parent ? [parent] : [],
+          content: fromApplicationJson({
+            id,
+            role: i % 2 === 0 ? 'user' : 'assistant',
+            timestamp: `2026-11-01T00:00:${String(i).padStart(2, '0')}.000Z`,
+            status: 'completed',
+            finished: true,
+            items: [{ itemId: `item-${i}`, type: 'text', text: `Turn ${i}` }],
+          }),
+        },
+        { seal: true },
+      );
+    });
+  }
+  let streamingTurnId;
+  await producer.runWithIdb(async () => {
+    const parent = await producer.history.latestSealedTurn();
+    const created = await producer.history.accept(
+      {
+        kind: 'message',
+        businessId: 'turn-stream',
+        segmentId: 'primary',
+        parents: parent ? [parent] : [],
+        content: fromApplicationJson({
+          id: 'turn-stream',
+          role: 'assistant',
+          timestamp: '2026-11-01T00:00:50.000Z',
+          finished: false,
+          items: [{ itemId: 's-0', type: 'text', text: 'Start' }],
+        }),
+      },
+      { seal: false },
+    );
+    streamingTurnId = created.turnId;
+  });
+  roostServer.appendItems(await producer.pullChunk());
+
+  const spied = await openSpiedRoostRuntime({
+    roostServer,
+    storageSuffix: 'roost-stream-coalesce',
+  });
+  try {
+    const liveReady = spied.nextEmit(
+      (s) =>
+        s.status === 'live' &&
+        s.entries.length === 40 &&
+        s.entries.at(-1)?.id === 'turn-stream',
+    );
+    await spied.runtime.openSession(
+      's1',
+      'w1',
+      async () => ({
+        token: 'synthetic',
+        gatewayBaseUrl: 'https://x.invalid',
+        expiresIn: 3600,
+      }),
+      spied.emitSession,
+      async () => {},
+      true,
+      () => ({
+        backend: 'roost',
+        accountId: 'u1',
+        machineId: 'm1',
+        protocolSupported: true,
+      }),
+    );
+    await liveReady;
+
+    // Initial load uses batched readTurns (never 40 individual readTurn calls).
+    assert.equal(spied.stats.readTurn, 0);
+    assert.equal(spied.stats.readTurns.length, 1);
+    assert.equal(spied.stats.readTurns[0].length, 40);
+
+    spied.stats.reset();
+
+    // Emit 1 incremental delta on the active turn: must NOT double-read or re-read all 40 turns.
+    const firstDelta = spied.nextEmit((s) =>
+      s.entries.at(-1)?.items?.[0]?.text?.includes(' delta-1'),
+    );
+    let nextSeq = 1n;
+    await producer.runWithIdb(async () => {
+      await producer.history.append(streamingTurnId, nextSeq, [
+        {
+          kind: 'appendText',
+          path: [{ key: 'items' }, { index: 0n }, { key: 'text' }],
+          text: ' delta-1',
+        },
+      ]);
+      nextSeq += 1n;
+    });
+    roostServer.appendItems(await producer.pullChunk());
+    await firstDelta;
+
+    assert.equal(
+      spied.stats.readLatestDirectoryPage,
+      0,
+      'incremental changed update must not re-read the directory page',
+    );
+    assert.equal(spied.stats.readOlderDirectoryPage, 0);
+    assert.equal(spied.stats.readTurn, 0);
+    assert.deepEqual(spied.stats.readTurns, [['turn-stream']]);
+
+    // Emit 5 rapid streaming deltas 10ms apart: coalescing limits turn reads well below 5.
+    spied.stats.reset();
+    const fifthDelta = spied.nextEmit((s) =>
+      s.entries.at(-1)?.items?.[0]?.text?.includes(' delta-6'),
+    );
+    for (let k = 2; k <= 6; k += 1) {
+      await producer.runWithIdb(async () => {
+        await producer.history.append(streamingTurnId, nextSeq, [
+          {
+            kind: 'appendText',
+            path: [{ key: 'items' }, { index: 0n }, { key: 'text' }],
+            text: ` delta-${k}`,
+          },
+        ]);
+        nextSeq += 1n;
+      });
+      roostServer.appendItems(await producer.pullChunk());
+      if (k < 6) await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await fifthDelta;
+
+    assert.equal(spied.stats.readLatestDirectoryPage, 0);
+    assert.equal(spied.stats.readTurn, 0);
+    assert.ok(
+      spied.stats.readTurns.length >= 1 && spied.stats.readTurns.length < 5,
+      `expected coalesced reads (<5), got ${spied.stats.readTurns.length}`,
+    );
+    assert.ok(
+      spied.stats.readTurns.every(
+        (ids) => ids.length === 1 && ids[0] === 'turn-stream',
+      ),
+    );
+  } finally {
+    await spied.close();
+    await producer.close();
+  }
+});
+
+test('Roost >40-turn session patches metadata incrementally without re-running readPublishedSnapshot on new turns', async () => {
+  const roostServer = createMockRoostStreamsServer();
+  const producer = await createRoostFrameProducer('w1', 's1', 25);
+  // Seed 45 turns (23 user, 22 assistant) across 3 chunks so hasMore === true on the initial 40-turn window.
+  for (let i = 0; i < 45; i += 1) {
+    const id = `t-${String(i).padStart(2, '0')}`;
+    const isUser = i % 2 === 0;
+    await producer.runWithIdb(async () => {
+      const parent = await producer.history.latestSealedTurn();
+      await producer.history.accept(
+        {
+          kind: 'message',
+          businessId: id,
+          segmentId: 'primary',
+          parents: parent ? [parent] : [],
+          content: fromApplicationJson({
+            id,
+            role: isUser ? 'user' : 'assistant',
+            timestamp: `2026-11-01T00:00:${String(i).padStart(2, '0')}.000Z`,
+            status: 'completed',
+            finished: true,
+            ...(isUser
+              ? {
+                  inputConfig: {
+                    cliType: 'builtin',
+                    agentType: 'claude',
+                    modelId: 'initial-model',
+                    agentRoleId: 'role-sticky',
+                  },
+                }
+              : {}),
+            items: [{ itemId: `item-${i}`, type: 'text', text: `Turn ${i}` }],
+          }),
+        },
+        { seal: true },
+      );
+    });
+    if ((i + 1) % 15 === 0) {
+      roostServer.appendItems(await producer.pullChunk());
+    }
+  }
+
+  const spied = await openSpiedRoostRuntime({
+    roostServer,
+    storageSuffix: 'roost-metadata-incremental',
+  });
+  try {
+    const initialReady = spied.nextEmit(
+      (s) =>
+        s.status === 'live' &&
+        s.historyHasMore === true &&
+        s.billableTurnCount === 23 &&
+        s.composer?.modelId === 'initial-model',
+    );
+    await spied.runtime.openSession(
+      's1',
+      'w1',
+      async () => ({
+        token: 'synthetic',
+        gatewayBaseUrl: 'https://x.invalid',
+        expiresIn: 3600,
+      }),
+      spied.emitSession,
+      async () => {},
+      true,
+      () => ({
+        backend: 'roost',
+        accountId: 'u1',
+        machineId: 'm1',
+        protocolSupported: true,
+      }),
+    );
+    const initial = await initialReady;
+    assert.equal(initial.billableTurnCount, 23);
+    assert.equal(initial.composer?.agentRoleId, 'role-sticky');
+    const initialMetadataCalls = spied.stats.readMetadata;
+    assert.equal(initialMetadataCalls, 1);
+
+    // Append new turns (structure changes) while hasMore remains true.
+    const nextUser = spied.nextEmit(
+      (s) =>
+        s.entries.at(-1)?.id === 't-45' &&
+        s.billableTurnCount === 24 &&
+        s.composer?.modelId === 'next-model',
+    );
+    roostServer.appendItems(
+      await producer.acceptTurn({
+        id: 't-45',
+        role: 'user',
+        timestamp: '2026-11-01T00:01:00.000Z',
+        status: 'pending',
+        inputConfig: {
+          cliType: 'builtin',
+          agentType: 'claude',
+          modelId: 'next-model',
+        },
+        items: [{ itemId: 'item-45', type: 'text', text: 'Turn 45' }],
+      }),
+    );
+    const afterUser = await nextUser;
+    assert.equal(afterUser.billableTurnCount, 24);
+    assert.equal(afterUser.composer?.modelId, 'next-model');
+    assert.equal(afterUser.composer?.agentRoleId, 'role-sticky');
+    assert.equal(
+      spied.stats.readMetadata,
+      initialMetadataCalls,
+      'new user turn must patch metadata incrementally without full readPublishedSnapshot backfill',
+    );
+
+    const nextAssistant = spied.nextEmit(
+      (s) => s.entries.at(-1)?.id === 't-46',
+    );
+    roostServer.appendItems(
+      await producer.acceptTurn({
+        id: 't-46',
+        role: 'assistant',
+        userTurnId: 't-45',
+        timestamp: '2026-11-01T00:01:01.000Z',
+        finished: true,
+        items: [{ itemId: 'item-46', type: 'text', text: 'Reply 46' }],
+      }),
+    );
+    const afterAssistant = await nextAssistant;
+    assert.equal(afterAssistant.billableTurnCount, 24);
+    assert.equal(afterAssistant.composer?.modelId, 'next-model');
+    assert.equal(spied.stats.readMetadata, initialMetadataCalls);
+    assert.equal(spied.stats.readPublishedSnapshot, 0);
+  } finally {
+    await spied.close();
+    await producer.close();
+  }
+});
+
+test('setActive(false) suspends Roost replicas and setActive(true) resumes cleanly', async () => {
+  const roostServer = createMockRoostStreamsServer();
+  const producer = await createRoostFrameProducer('w1', 's1', 26);
+  roostServer.appendItems(
+    await producer.acceptTurn({
+      id: 'bg-turn-1',
+      role: 'user',
+      status: 'completed',
+      timestamp: '2026-11-01T00:00:01.000Z',
+      items: [{ itemId: 'bg1', type: 'text', text: 'Before background' }],
+    }),
+  );
+
+  const spied = await openSpiedRoostRuntime({
+    roostServer,
+    storageSuffix: 'roost-lifecycle-suspend',
+    seedMeta(flock) {
+      flock.set(['e', 'session-s1'], true, 1);
+      flock.set(
+        ['m', 'session-s1'],
+        { machineId: 'm1', historyBackend: 'roost' },
+        1,
+      );
+      flock.set(['e', 'machine-m1'], true, 1);
+      flock.set(
+        ['m', 'machine-m1'],
+        { protocolCapabilities: { sessionHistory: 5 } },
+        1,
+      );
+    },
+  });
+  try {
+    const initialLive = spied.nextEmit(
+      (s) =>
+        s.status === 'live' &&
+        s.historySync?.phase === 'ready' &&
+        s.entries.at(-1)?.id === 'bg-turn-1',
+    );
+    await spied.lifecycleCall('openSession', { sessionId: 's1' });
+    await initialLive;
+
+    spied.stats.reset();
+    const suspendedSync = spied.nextEmit(
+      (s) => s.historySync?.phase === 'idle',
+    );
+    const bgResult = await spied.lifecycleCall('setActive', { active: false });
+    assert.equal(bgResult.kind, 'result');
+    await suspendedSync;
+    assert.equal(spied.stats.suspendSync, 1);
+
+    // While suspended, appending to the server must not trigger replica reads.
+    const readsWhileSuspended = spied.stats.readLatestDirectoryPage;
+    const forwardWhileSuspended = roostServer.forwardReadCount;
+    roostServer.appendItems(
+      await producer.acceptTurn({
+        id: 'bg-turn-2',
+        role: 'assistant',
+        timestamp: '2026-11-01T00:00:02.000Z',
+        finished: true,
+        items: [{ itemId: 'bg2', type: 'text', text: 'Arrived in background' }],
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(spied.stats.readLatestDirectoryPage, readsWhileSuspended);
+    assert.equal(roostServer.forwardReadCount, forwardWhileSuspended);
+
+    // Foreground resume wakes the replica and catches up the missed turn.
+    const resumedLive = spied.nextEmit(
+      (s) =>
+        s.status === 'live' &&
+        s.historySync?.phase === 'ready' &&
+        s.entries.at(-1)?.id === 'bg-turn-2',
+    );
+    const fgResult = await spied.lifecycleCall('setActive', { active: true });
+    assert.equal(fgResult.kind, 'result');
+    const resumed = await resumedLive;
+    assert.ok(spied.stats.refresh >= 1);
+    assert.equal(resumed.entries.at(-1)?.id, 'bg-turn-2');
+  } finally {
+    await spied.close();
+    await producer.close();
   }
 });

@@ -76,8 +76,15 @@ final class SessionActions {
         if failed { Self.toast(pinned ? "pinFailed" : "unpinFailed", kind: .error) }
       }
     case "read":
-      guard let message = session.lastMessageAt, (session.lastReadAt ?? -.infinity) < message else { return }
-      write(workspace, session.id, .read(max(LodyRelativeTime.now(), message))) { failed in
+      let unreadAt = session.lastMessageAt.flatMap { message in
+        (session.lastReadAt ?? -.infinity) < message ? max(LodyRelativeTime.now(), message) : nil
+      }
+      let seenFailed = session.latestTurnFailed ? session.lastFailedUserMsgId : nil
+      guard unreadAt != nil || seenFailed != nil else { return }
+      if let seenFailed {
+        SessionSource.markFailureSeen(userId: state.userId, workspaceId: workspace, sessionId: session.id, turnId: seenFailed)
+      }
+      write(workspace, session.id, .read(unreadAt, seenFailedUserMsgId: seenFailed)) { failed in
         if failed { Self.toast("readFailed", kind: .error) }
       }
     case "unread":
@@ -205,9 +212,14 @@ final class SessionActions {
       _ = try await runtime.workspaceCall(RuntimeContract.Calls.PinSession.self) { workspace, _ in
         .init(workspaceId: workspace, sessionId: sessionId, pinned: pinned)
       }
-    case .read(let at):
+    case .read(let at, let seenFailedUserMsgId):
       _ = try await runtime.workspaceCall(RuntimeContract.Calls.MarkSessionRead.self) { workspace, _ in
-        .init(workspaceId: workspace, sessionId: sessionId, lastReadAt: at)
+        .init(
+          workspaceId: workspace,
+          sessionId: sessionId,
+          lastReadAt: at,
+          seenFailedUserMsgId: seenFailedUserMsgId
+        )
       }
     case .unread:
       _ = try await runtime.workspaceCall(RuntimeContract.Calls.MarkSessionUnread.self) { workspace, _ in

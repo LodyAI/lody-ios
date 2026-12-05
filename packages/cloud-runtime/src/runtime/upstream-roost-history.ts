@@ -19,6 +19,9 @@ const ROOST_DEVICE_SEED_KEY_PREFIX = 'lody:roost-device-identity-v1:';
 const HEX_64 = /^[0-9a-f]{64}$/;
 const DEFAULT_PAGE_SIZE = 40;
 const MAX_RESTORE_ANCHOR_PAGES = 25;
+const STREAM_COALESCE_MS = 120;
+const MAX_TRACKED_CHANGED_IDS = DEFAULT_PAGE_SIZE;
+const MAX_TRACKED_METADATA_IDS = 64;
 
 export type RoostWindow = {
   cursor: string | null;
@@ -99,9 +102,20 @@ type ReplicaHolder = {
 type SharedReplicaEntry = {
   replica: RoostHistoryReplica;
   holders: Set<ReplicaHolder>;
+  suspended: boolean;
+  resumeWaiters: Set<() => void>;
 };
 
 const sharedReplicas = new Map<string, SharedReplicaEntry>();
+const replicaEntries = new WeakMap<RoostHistoryReplica, SharedReplicaEntry>();
+
+function wakeSharedReplicaEntry(entry: SharedReplicaEntry): void {
+  entry.suspended = false;
+  for (const resolve of [...entry.resumeWaiters]) {
+    entry.resumeWaiters.delete(resolve);
+    resolve();
+  }
+}
 
 function attachSharedHolder(
   key: string,
@@ -202,6 +216,7 @@ export function acquireMobileRoostReplica(options: MobileRoostReplicaOptions): {
       if (existing.replica.syncStatus().phase === 'refused') {
         sharedReplicas.delete(key);
       } else {
+        if (existing.suspended) wakeSharedReplicaEntry(existing);
         return attachSharedHolder(key, existing, holder);
       }
     }
@@ -262,8 +277,11 @@ export function acquireMobileRoostReplica(options: MobileRoostReplicaOptions): {
   const entry: SharedReplicaEntry = {
     replica,
     holders,
+    suspended: false,
+    resumeWaiters: new Set(),
   };
   sharedReplicas.set(key, entry);
+  replicaEntries.set(replica, entry);
   return attachSharedHolder(key, entry, holder);
 }
 
@@ -282,17 +300,100 @@ export async function readMobileRoostSnapshot(
 
 export async function suspendAllMobileRoostReplicas(): Promise<void> {
   await Promise.allSettled(
-    [...sharedReplicas.values()].map((entry) => entry.replica.suspendSync()),
+    [...sharedReplicas.values()].map((entry) => {
+      entry.suspended = true;
+      return entry.replica.suspendSync();
+    }),
   );
+}
+
+type RoostBatchTurnReader = {
+  readTurns?: (
+    ids: readonly string[],
+  ) => Promise<readonly { readonly state: string; readonly turn?: unknown }[]>;
+};
+
+type ChangeTracker = {
+  needsStructure: boolean;
+  ids: Set<string>;
+};
+
+function recordTrackedChange(
+  tracker: ChangeTracker,
+  change: unknown,
+  maxIds: number,
+): void {
+  if (tracker.needsStructure) return;
+  if (!change || typeof change !== 'object') {
+    tracker.needsStructure = true;
+    tracker.ids.clear();
+    return;
+  }
+  const value = change as { kind?: unknown; ids?: unknown };
+  if (
+    value.kind !== 'changed' ||
+    !Array.isArray(value.ids) ||
+    value.ids.length === 0
+  ) {
+    tracker.needsStructure = true;
+    tracker.ids.clear();
+    return;
+  }
+  for (const id of value.ids) {
+    if (typeof id !== 'string' || !id) {
+      tracker.needsStructure = true;
+      tracker.ids.clear();
+      return;
+    }
+    tracker.ids.add(id);
+    if (tracker.ids.size > maxIds) {
+      tracker.needsStructure = true;
+      tracker.ids.clear();
+      return;
+    }
+  }
+}
+
+function restoreTrackedChanges(
+  tracker: ChangeTracker,
+  prevNeedsStructure: boolean,
+  prevIds: readonly string[],
+  maxIds: number,
+): void {
+  if (prevNeedsStructure) {
+    tracker.needsStructure = true;
+    tracker.ids.clear();
+    return;
+  }
+  if (tracker.needsStructure) return;
+  for (const id of prevIds) {
+    tracker.ids.add(id);
+    if (tracker.ids.size > maxIds) {
+      tracker.needsStructure = true;
+      tracker.ids.clear();
+      return;
+    }
+  }
 }
 
 /** Observe a Roost 0.4.0 bidirectional Streams replica in the mobile transcript window format. */
 export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
   const { replica, release } = acquireMobileRoostReplica(options);
+  const sharedEntry = replicaEntries.get(replica);
   let generation = 0;
   let consumed = 0;
-  const changes: unknown[] = [];
+  const windowChanges: ChangeTracker = {
+    needsStructure: false,
+    ids: new Set(),
+  };
+  const metadataChanges: ChangeTracker = {
+    needsStructure: false,
+    ids: new Set(),
+  };
+  let lastChangeDeliveredAt = 0;
   let notify: (() => void) | undefined;
+  let cancelWait: (() => void) | undefined;
+  const resumeWaiterRefs = new Set<() => void>();
   let disposed = false;
 
   const emitSync = () => {
@@ -309,7 +410,8 @@ export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
   emitSync();
 
   const observation = replica.history.observe((change) => {
-    changes.push(change);
+    recordTrackedChange(windowChanges, change, MAX_TRACKED_CHANGED_IDS);
+    recordTrackedChange(metadataChanges, change, MAX_TRACKED_METADATA_IDS);
     generation += 1;
     notify?.();
   });
@@ -317,23 +419,70 @@ export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
   let initial: Promise<RoostDirectoryPage> | undefined =
     observation.initialPage;
 
+  const waitWhileSuspended = async (): Promise<void> => {
+    if (!sharedEntry?.suspended) return;
+    options.signal.throwIfAborted();
+    if (disposed) throw new Error('Roost history reader disposed');
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        sharedEntry.resumeWaiters.delete(onResume);
+        resumeWaiterRefs.delete(onResume);
+        reject(options.signal.reason ?? new Error('aborted'));
+      };
+      const onResume = () => {
+        options.signal.removeEventListener('abort', onAbort);
+        sharedEntry.resumeWaiters.delete(onResume);
+        resumeWaiterRefs.delete(onResume);
+        if (options.signal.aborted) {
+          reject(options.signal.reason ?? new Error('aborted'));
+          return;
+        }
+        if (disposed) {
+          reject(new Error('Roost history reader disposed'));
+          return;
+        }
+        resolve();
+      };
+      sharedEntry.resumeWaiters.add(onResume);
+      resumeWaiterRefs.add(onResume);
+      options.signal.addEventListener('abort', onAbort, { once: true });
+    });
+    options.signal.throwIfAborted();
+  };
+
+  const readTurnsByIds = async (
+    turnIds: readonly string[],
+  ): Promise<RoostTurn[]> => {
+    if (turnIds.length === 0) return [];
+    const batchReader = (replica.history as unknown as RoostBatchTurnReader)
+      .readTurns;
+    const reads = batchReader
+      ? await batchReader(turnIds)
+      : await Promise.all(turnIds.map((id) => replica.history.readTurn(id)));
+    options.signal.throwIfAborted();
+    if (reads.length !== turnIds.length) {
+      throw new Error('history_turn_unavailable');
+    }
+    return reads.map((read) => {
+      if (
+        read.state !== 'ready' ||
+        !read.turn ||
+        typeof read.turn !== 'object'
+      ) {
+        throw new Error('history_turn_unavailable');
+      }
+      return read.turn as RoostTurn;
+    });
+  };
+
   const pageWindow = async (page: RoostDirectoryPage): Promise<RoostWindow> => {
-    const turns = await Promise.all(
-      page.rows.map(async (row) => {
-        if (row.state !== 'ready' || !row.turnId) {
-          throw new Error('history_turn_unavailable');
-        }
-        const read = await replica.history.readTurn(row.turnId);
-        if (
-          read.state !== 'ready' ||
-          !read.turn ||
-          typeof read.turn !== 'object'
-        ) {
-          throw new Error('history_turn_unavailable');
-        }
-        return read.turn as RoostTurn;
-      }),
-    );
+    const turnIds = page.rows.map((row) => {
+      if (row.state !== 'ready' || !row.turnId) {
+        throw new Error('history_turn_unavailable');
+      }
+      return row.turnId;
+    });
+    const turns = await readTurnsByIds(turnIds);
     options.signal.throwIfAborted();
     return {
       cursor: page.cursor,
@@ -349,6 +498,10 @@ export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
     observation.unsubscribe();
     release();
     notify?.();
+    cancelWait?.();
+    for (const wakeWaiter of [...resumeWaiterRefs]) {
+      wakeWaiter();
+    }
   };
   if (options.signal.aborted) {
     cleanup();
@@ -373,43 +526,225 @@ export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
     };
   };
 
+  const readLatestWindow = async (): Promise<RoostWindow> => {
+    await waitWhileSuspended();
+    const pending = initial;
+    initial = undefined;
+    let page: RoostDirectoryPage;
+    let started: number;
+    let prevNeedsStructure: boolean;
+    let prevIds: string[];
+    if (pending) {
+      page = await pending;
+      // observation.initialPage includes tail-join's initial import; snapshot
+      // generation and pending changes after it resolves so its own structure
+      // notification does not trigger an immediate duplicate page read.
+      started = generation;
+      prevNeedsStructure = windowChanges.needsStructure;
+      prevIds = [...windowChanges.ids];
+      windowChanges.needsStructure = false;
+      windowChanges.ids.clear();
+    } else {
+      started = generation;
+      prevNeedsStructure = windowChanges.needsStructure;
+      prevIds = [...windowChanges.ids];
+      windowChanges.needsStructure = false;
+      windowChanges.ids.clear();
+      try {
+        page = await replica.history.readLatestDirectoryPage(DEFAULT_PAGE_SIZE);
+      } catch (error) {
+        restoreTrackedChanges(
+          windowChanges,
+          prevNeedsStructure,
+          prevIds,
+          MAX_TRACKED_CHANGED_IDS,
+        );
+        throw error;
+      }
+    }
+    try {
+      const window = await pageWindow(page);
+      consumed = started;
+      return window;
+    } catch (error) {
+      restoreTrackedChanges(
+        windowChanges,
+        prevNeedsStructure,
+        prevIds,
+        MAX_TRACKED_CHANGED_IDS,
+      );
+      throw error;
+    }
+  };
+
+  const waitForNextSignal = (): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        if (notify === onNotify) notify = undefined;
+        if (cancelWait === onNotify) cancelWait = undefined;
+        reject(options.signal.reason ?? new Error('aborted'));
+      };
+      const onNotify = () => {
+        options.signal.removeEventListener('abort', onAbort);
+        if (notify === onNotify) notify = undefined;
+        if (cancelWait === onNotify) cancelWait = undefined;
+        if (options.signal.aborted) {
+          reject(options.signal.reason ?? new Error('aborted'));
+          return;
+        }
+        if (disposed) {
+          reject(new Error('Roost history reader disposed'));
+          return;
+        }
+        resolve();
+      };
+      notify = onNotify;
+      cancelWait = onNotify;
+      options.signal.addEventListener('abort', onAbort, { once: true });
+    });
+
+  const waitCoalesceDelay = (delayMs: number): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        if (cancelWait === finish) cancelWait = undefined;
+        reject(options.signal.reason ?? new Error('aborted'));
+      };
+      const finish = () => {
+        clearTimeout(timer);
+        options.signal.removeEventListener('abort', onAbort);
+        if (cancelWait === finish) cancelWait = undefined;
+        if (options.signal.aborted) {
+          reject(options.signal.reason ?? new Error('aborted'));
+          return;
+        }
+        if (disposed) {
+          reject(new Error('Roost history reader disposed'));
+          return;
+        }
+        resolve();
+      };
+      const timer = setTimeout(finish, delayMs);
+      cancelWait = finish;
+      options.signal.addEventListener('abort', onAbort, { once: true });
+    });
+
   return {
     replica,
     syncStatus: () => replica.syncStatus(),
     wake() {
+      if (sharedEntry) wakeSharedReplicaEntry(sharedEntry);
       if (!disposed) replica.refresh();
     },
     reload() {
+      lastChangeDeliveredAt = 0;
+      windowChanges.needsStructure = true;
+      windowChanges.ids.clear();
+      metadataChanges.needsStructure = true;
+      metadataChanges.ids.clear();
       generation += 1;
       notify?.();
     },
-    metadataChanged(metadata: readonly Record<string, unknown>[] | undefined) {
-      const seen = changes.splice(0);
-      if (!metadata) return true;
+    consumeMetadataRefresh(
+      metadata: readonly Record<string, unknown>[] | undefined,
+      windowTurns?: readonly RoostTurn[],
+    ): 'none' | 'patch' | 'full' {
+      const needsStructure = metadataChanges.needsStructure;
+      const ids = [...metadataChanges.ids];
+      metadataChanges.needsStructure = false;
+      metadataChanges.ids.clear();
+      if (!metadata) return 'full';
+      const windowFirstId = windowTurns?.[0]?.id;
+      const canPatchFromWindow =
+        windowFirstId !== undefined &&
+        metadata.some((row) => row.id === windowFirstId);
+      if (needsStructure) {
+        return canPatchFromWindow ? 'patch' : 'full';
+      }
+      if (ids.length === 0) return 'none';
       const roles = new Map(metadata.map((row) => [row.id, row.role]));
-      return seen.some((change) => {
-        if (!change || typeof change !== 'object') return true;
-        const value = change as { kind?: unknown; ids?: unknown };
-        return (
-          value.kind !== 'changed' ||
-          !Array.isArray(value.ids) ||
-          value.ids.some((id) => !roles.has(id) || roles.get(id) === 'user')
-        );
-      });
+      const windowIds = new Set((windowTurns ?? []).map((turn) => turn.id));
+      let needsPatch = false;
+      for (const id of ids) {
+        if (roles.has(id) && roles.get(id) !== 'user') continue;
+        if (!windowIds.has(id)) return 'full';
+        needsPatch = true;
+      }
+      if (!needsPatch) return 'none';
+      return canPatchFromWindow ? 'patch' : 'full';
+    },
+    metadataChanged(metadata: readonly Record<string, unknown>[] | undefined) {
+      return this.consumeMetadataRefresh(metadata) !== 'none';
     },
     async metadata() {
+      await waitWhileSuspended();
       return readSessionHistoryMetadata(replica.history);
     },
-    async latest(): Promise<RoostWindow> {
+    latest: readLatestWindow,
+    async refreshWindow(currentWindow?: RoostWindow): Promise<RoostWindow> {
+      await waitWhileSuspended();
+      if (
+        !currentWindow ||
+        windowChanges.needsStructure ||
+        windowChanges.ids.size === 0
+      ) {
+        return readLatestWindow();
+      }
+      const indexById = new Map<string, number>();
+      for (let i = 0; i < currentWindow.turns.length; i += 1) {
+        indexById.set(currentWindow.turns[i].id, i);
+      }
+      const changedIds = [...windowChanges.ids];
+      if (!changedIds.every((id) => indexById.has(id))) {
+        return readLatestWindow();
+      }
       const started = generation;
-      const pending = initial;
-      initial = undefined;
-      const page = pending
-        ? await pending
-        : await replica.history.readLatestDirectoryPage(DEFAULT_PAGE_SIZE);
-      const window = await pageWindow(page);
-      consumed = started;
-      return window;
+      windowChanges.ids.clear();
+      try {
+        const batchReader = (replica.history as unknown as RoostBatchTurnReader)
+          .readTurns;
+        const reads = batchReader
+          ? await batchReader(changedIds)
+          : await Promise.all(
+              changedIds.map((id) => replica.history.readTurn(id)),
+            );
+        options.signal.throwIfAborted();
+        if (reads.length !== changedIds.length) {
+          return readLatestWindow();
+        }
+        const nextTurns = [...currentWindow.turns];
+        for (let i = 0; i < changedIds.length; i += 1) {
+          const read = reads[i];
+          if (
+            read.state !== 'ready' ||
+            !read.turn ||
+            typeof read.turn !== 'object'
+          ) {
+            // Fall back to a full page read if a turn was superseded or removed.
+            return readLatestWindow();
+          }
+          const turn = read.turn as RoostTurn;
+          const idx = indexById.get(changedIds[i]);
+          if (idx === undefined || turn.id !== changedIds[i]) {
+            return readLatestWindow();
+          }
+          nextTurns[idx] = turn;
+        }
+        consumed = started;
+        return {
+          cursor: currentWindow.cursor,
+          hasMore: currentWindow.hasMore,
+          turns: nextTurns,
+        };
+      } catch (error) {
+        restoreTrackedChanges(
+          windowChanges,
+          false,
+          changedIds,
+          MAX_TRACKED_CHANGED_IDS,
+        );
+        throw error;
+      }
     },
     older,
     async restoreToAnchor(
@@ -429,20 +764,20 @@ export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
       }
       return current;
     },
-    async waitForChange(): Promise<RoostWindow> {
-      if (consumed === generation) {
-        await new Promise<void>((resolve) => {
-          notify = resolve;
-        });
-      }
-      notify = undefined;
+    async waitForChange(): Promise<void> {
       options.signal.throwIfAborted();
-      const started = generation;
-      const window = await pageWindow(
-        await replica.history.readLatestDirectoryPage(DEFAULT_PAGE_SIZE),
-      );
-      consumed = started;
-      return window;
+      if (disposed) throw new Error('Roost history reader disposed');
+      if (consumed === generation) {
+        await waitForNextSignal();
+      }
+      const remaining =
+        lastChangeDeliveredAt > 0
+          ? STREAM_COALESCE_MS - (Date.now() - lastChangeDeliveredAt)
+          : 0;
+      if (remaining > 0) {
+        await waitCoalesceDelay(remaining);
+      }
+      lastChangeDeliveredAt = Date.now();
     },
     readTurn(turnId: string) {
       return replica.history.readTurn(turnId);

@@ -179,7 +179,10 @@ export function registerLifecycle(ctx: RuntimeContext) {
       resumeTailReaders();
       resumeSessions();
       traceSessionResume();
-    } else ctx.stopPresence();
+    } else {
+      ctx.stopPresence();
+      void suspendAllMobileRoostReplicas();
+    }
     ctx.refreshSessionPrefetch?.();
     return {};
   });

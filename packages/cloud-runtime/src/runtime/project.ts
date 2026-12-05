@@ -273,6 +273,58 @@ export function identityAt(list: LoroList, index: number) {
   return id ? `${id.peer}:${id.counter}` : `idx:${index}`;
 }
 
+function uniqueItemId(
+  seen: Set<string>,
+  candidate: string,
+  fallbackIdentity: string,
+  index: number,
+): string {
+  const base = candidate.length > 0 ? candidate : fallbackIdentity;
+  if (!seen.has(base)) {
+    seen.add(base);
+    return base;
+  }
+  const withIdentity = `${base}#${fallbackIdentity}`;
+  if (!seen.has(withIdentity)) {
+    seen.add(withIdentity);
+    return withIdentity;
+  }
+  let seq = index;
+  let next = `${base}#${seq}`;
+  while (seen.has(next)) {
+    seq += 1;
+    next = `${base}#${seq}`;
+  }
+  seen.add(next);
+  return next;
+}
+
+function deduplicateItemIds(
+  items: ItemSummary[],
+  identities: readonly string[],
+): ItemSummary[] {
+  const seen = new Set<string>();
+  let changed = false;
+  const result = items.map((item, index) => {
+    const nextId = uniqueItemId(
+      seen,
+      item.itemId,
+      identities[index] ?? `idx:${index}`,
+      index,
+    );
+    if (nextId === item.itemId) return item;
+    changed = true;
+    return { ...item, itemId: nextId };
+  });
+  return changed ? result : items;
+}
+
+function finiteNumberOrUndefined(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? value
+    : undefined;
+}
+
 /**
  * Plan text carried by a plan-approval (`switch_mode`) card — web
  * `resolvePlanExitMarkdown` (`packages/components/.../plan-surface.ts`).
@@ -321,7 +373,9 @@ function summarizeItem(
 ) {
   const type = String(raw?.type ?? 'unknown');
   const localId =
-    type === 'tool_call' && typeof raw.toolCallId === 'string'
+    type === 'tool_call' &&
+    typeof raw.toolCallId === 'string' &&
+    raw.toolCallId.length > 0
       ? raw.toolCallId
       : identity;
   const itemId = parentItemId
@@ -513,7 +567,14 @@ function summarizeItem(
         ? {
             requestId: String(raw.permissionRequest.requestId ?? ''),
             pending: outcome == null,
-            options: raw.permissionRequest.options,
+            options: Array.isArray(raw.permissionRequest.options)
+              ? raw.permissionRequest.options.filter(
+                  (option: unknown) =>
+                    Boolean(option) &&
+                    typeof option === 'object' &&
+                    !Array.isArray(option),
+                )
+              : undefined,
             kind: isQuestion
               ? ('ask_user_question' as const)
               : ('permission' as const),
@@ -592,25 +653,27 @@ function summarizeItem(
         raw.skipTranscript == null ? undefined : Boolean(raw.skipTranscript),
       group: taskGroup(raw),
       run: Array.isArray(raw.run?.items)
-        ? {
-            sessionId: String(raw.run.sessionId ?? raw.taskId ?? itemId),
-            state: String(raw.run.snapshot?.state ?? raw.status ?? 'pending'),
-            items: raw.run.items.flatMap((item: any, index: number) => {
+        ? (() => {
+            const runIdentities: string[] = [];
+            const runItems: ItemSummary[] = [];
+            for (let index = 0; index < raw.run.items.length; index += 1) {
+              const item = raw.run.items[index];
               if (
                 !['text', 'thought', 'tool_call', 'plan'].includes(item?.type)
               )
-                return [];
-              return [
-                summarizeItem(
-                  projection,
-                  item,
-                  entryId,
-                  `run:${index}`,
-                  itemId,
-                ),
-              ];
-            }),
-          }
+                continue;
+              const childIdentity = `run:${index}`;
+              runIdentities.push(childIdentity);
+              runItems.push(
+                summarizeItem(projection, item, entryId, childIdentity, itemId),
+              );
+            }
+            return {
+              sessionId: String(raw.run.sessionId ?? raw.taskId ?? itemId),
+              state: String(raw.run.snapshot?.state ?? raw.status ?? 'pending'),
+              items: deduplicateItemIds(runItems, runIdentities),
+            };
+          })()
         : undefined,
     };
     summary.rev = bump(projection, key, JSON.stringify(summary));
@@ -676,17 +739,24 @@ function summarizeEntry(
       ? ((container as any).get('items') as LoroList | undefined)
       : undefined;
   const list = Array.isArray(entry?.items) ? entry.items : [];
-  const summarizedItems: ItemSummary[] = list.map((item: any, i: number) =>
-    summarizeItem(
-      projection,
-      entry.role === 'user' && item?.type === 'text'
-        ? { ...item, ...presentMessageText(item.text ?? '', item.spans) }
-        : item,
-      id,
-      items && typeof items.getIdAt === 'function'
-        ? identityAt(items, i)
-        : fallbackItemId(i),
-    ),
+  const itemIdentities: string[] = [];
+  const summarizedItems: ItemSummary[] = deduplicateItemIds(
+    list.map((item: any, i: number) => {
+      const identity =
+        items && typeof items.getIdAt === 'function'
+          ? identityAt(items, i)
+          : fallbackItemId(i);
+      itemIdentities.push(identity);
+      return summarizeItem(
+        projection,
+        entry.role === 'user' && item?.type === 'text'
+          ? { ...item, ...presentMessageText(item.text ?? '', item.spans) }
+          : item,
+        id,
+        identity,
+      );
+    }),
+    itemIdentities,
   );
   const fileDiffs = (Array.isArray(entry?.fileDiff) ? entry.fileDiff : [])
     .filter((diff: any) => diff && typeof diff.filePath === 'string')
@@ -717,14 +787,18 @@ function summarizeEntry(
         `|${entry?.status}|${entry?.finished}|${JSON.stringify(fileDiffs)}|${JSON.stringify(modelInfo)}|${JSON.stringify(metadata)}|${JSON.stringify(author)}`,
     ),
     role: String(entry?.role ?? 'assistant'),
-    status: entry?.status ?? (entry?.read ? 'seen' : 'pending'),
+    status: String(entry?.status ?? (entry?.read ? 'seen' : 'pending')),
     finished: entry?.finished === true,
-    timestamp: entry?.timestamp,
-    startedAt: entry?.startedAt,
-    endedAt: entry?.endedAt,
-    permissionWaitMs: entry?.permissionWaitMs,
+    timestamp:
+      typeof entry?.timestamp === 'string' ? entry.timestamp : undefined,
+    startedAt: finiteNumberOrUndefined(entry?.startedAt),
+    endedAt: finiteNumberOrUndefined(entry?.endedAt),
+    permissionWaitMs: finiteNumberOrUndefined(entry?.permissionWaitMs),
     modelInfo: modelInfo.name || modelInfo.modelId ? modelInfo : undefined,
-    userTurnId: entry?.userTurnId,
+    userTurnId:
+      typeof entry?.userTurnId === 'string' && entry.userTurnId.length > 0
+        ? entry.userTurnId
+        : undefined,
     // Who sent a user turn, for its avatar and name.
     userId: typeof entry?.userId === 'string' ? entry.userId : undefined,
     ...(author ? { author } : {}),
@@ -827,6 +901,7 @@ function summarizeLoroSubagentTask(
     { sessionId: string; state: string; items: ItemSummary[] } | undefined;
   if (isLoroList(runItems)) {
     const childSummaries: ItemSummary[] = [];
+    const childIdentities: string[] = [];
     for (let childIndex = 0; childIndex < runItems.length; childIndex += 1) {
       const child = runItems.get(childIndex);
       const childType = readString(readField(child, 'type'));
@@ -836,6 +911,8 @@ function summarizeLoroSubagentTask(
       ) {
         continue;
       }
+      const childIdentity = `run:${childIndex}`;
+      childIdentities.push(childIdentity);
       childSummaries.push(
         summarizeLoroItem(
           projection,
@@ -843,7 +920,7 @@ function summarizeLoroSubagentTask(
           child,
           entryId,
           role,
-          `run:${childIndex}`,
+          childIdentity,
           undefined,
           itemId,
         ),
@@ -856,17 +933,20 @@ function summarizeLoroSubagentTask(
     projectedRun = {
       sessionId: String(runSessionId ?? rawTaskId ?? itemId),
       state: String(runSnapshotState ?? rawStatus ?? 'pending'),
-      items: childSummaries,
+      items: deduplicateItemIds(childSummaries, childIdentities),
     };
   } else if (Array.isArray(runItems)) {
     const childSummaries: ItemSummary[] = [];
+    const childIdentities: string[] = [];
     for (let childIndex = 0; childIndex < runItems.length; childIndex += 1) {
       const child = runItems[childIndex];
       if (!['text', 'thought', 'tool_call', 'plan'].includes(child?.type)) {
         continue;
       }
+      const childIdentity = `run:${childIndex}`;
+      childIdentities.push(childIdentity);
       childSummaries.push(
-        summarizeItem(projection, child, entryId, `run:${childIndex}`, itemId),
+        summarizeItem(projection, child, entryId, childIdentity, itemId),
       );
     }
     const runSessionId = readScalar(readField(run, 'sessionId'));
@@ -876,7 +956,7 @@ function summarizeLoroSubagentTask(
     projectedRun = {
       sessionId: String(runSessionId ?? rawTaskId ?? itemId),
       state: String(runSnapshotState ?? rawStatus ?? 'pending'),
-      items: childSummaries,
+      items: deduplicateItemIds(childSummaries, childIdentities),
     };
   }
 
@@ -920,8 +1000,10 @@ function summarizeLoroItem(
 ): ItemSummary {
   if (isLoroMap(rawItem)) {
     const type = readString(rawItem.get('type')) ?? 'unknown';
-    const toolCallId =
+    const rawToolCallId =
       type === 'tool_call' ? readString(rawItem.get('toolCallId')) : undefined;
+    const toolCallId =
+      rawToolCallId && rawToolCallId.length > 0 ? rawToolCallId : undefined;
     const effectiveItemId = toolCallId ?? identity;
     const mayHavePending =
       !parentItemId &&
@@ -1000,7 +1082,11 @@ function summarizeLoroItem(
 
   let effectiveItemId = identity;
   const plain = rawItem as any;
-  if (plain?.type === 'tool_call' && typeof plain.toolCallId === 'string') {
+  if (
+    plain?.type === 'tool_call' &&
+    typeof plain.toolCallId === 'string' &&
+    plain.toolCallId.length > 0
+  ) {
     effectiveItemId = plain.toolCallId;
   }
   const adjusted = parentItemId
@@ -1071,46 +1157,60 @@ function summarizeLoroEntry(
     status = 'pending';
   }
   const finished = container.get('finished') === true;
-  const timestamp = readScalar(container.get('timestamp')) as
-    string | undefined;
-  const startedAt = container.get('startedAt') as number | undefined;
-  const endedAt = container.get('endedAt') as number | undefined;
-  const permissionWaitMs = container.get('permissionWaitMs') as
-    number | undefined;
-  const userTurnId = readString(container.get('userTurnId'));
+  const rawTimestamp = readScalar(container.get('timestamp'));
+  const timestamp = typeof rawTimestamp === 'string' ? rawTimestamp : undefined;
+  const startedAt = finiteNumberOrUndefined(
+    readScalar(container.get('startedAt')),
+  );
+  const endedAt = finiteNumberOrUndefined(readScalar(container.get('endedAt')));
+  const permissionWaitMs = finiteNumberOrUndefined(
+    readScalar(container.get('permissionWaitMs')),
+  );
+  const rawUserTurnId = readString(container.get('userTurnId'));
+  const userTurnId =
+    rawUserTurnId && rawUserTurnId.length > 0 ? rawUserTurnId : undefined;
   const userId = readString(container.get('userId'));
 
   const itemsContainer = container.get('items');
-  const summarizedItems: ItemSummary[] = [];
+  const rawSummarizedItems: ItemSummary[] = [];
+  const itemIdentities: string[] = [];
   if (isLoroList(itemsContainer)) {
     for (let i = 0; i < itemsContainer.length; i += 1) {
-      summarizedItems.push(
+      const identity = identityAt(itemsContainer, i);
+      itemIdentities.push(identity);
+      rawSummarizedItems.push(
         summarizeLoroItem(
           projection,
           index,
           itemsContainer.get(i),
           id,
           role,
-          identityAt(itemsContainer, i),
+          identity,
           pendingOutcomes,
         ),
       );
     }
   } else if (Array.isArray(itemsContainer)) {
     for (let i = 0; i < itemsContainer.length; i += 1) {
-      summarizedItems.push(
+      const identity = `idx:${entryIndex}:${i}`;
+      itemIdentities.push(identity);
+      rawSummarizedItems.push(
         summarizeLoroItem(
           projection,
           index,
           itemsContainer[i],
           id,
           role,
-          `idx:${entryIndex}:${i}`,
+          identity,
           pendingOutcomes,
         ),
       );
     }
   }
+  const summarizedItems = deduplicateItemIds(
+    rawSummarizedItems,
+    itemIdentities,
+  );
 
   const rawFileDiff = container.get('fileDiff');
   let rawFileDiffArray: any[] = [];
@@ -1292,6 +1392,25 @@ export function projectSession(
       hasEntryExecutionBlocker(history!, entry.index);
   }
 
+  // Guarantee unique entry IDs so peer/legacy duplicates never duplicate
+  // causally attached replies or trip strict native transcript decoders.
+  const seenEntryIds = new Set<string>();
+  summarized = summarized.map((entry, index) => {
+    const baseId = entry.id.length > 0 ? entry.id : `idx:${index}`;
+    if (!seenEntryIds.has(baseId)) {
+      seenEntryIds.add(baseId);
+      return baseId === entry.id ? entry : { ...entry, id: baseId };
+    }
+    let seq = index;
+    let nextId = `${baseId}#${seq}`;
+    while (seenEntryIds.has(nextId)) {
+      seq += 1;
+      nextId = `${baseId}#${seq}`;
+    }
+    seenEntryIds.add(nextId);
+    return { ...entry, id: nextId };
+  });
+
   // A daemon history-sync timeout can place a concurrent reply before its input.
   // Use its explicit causal link; never sort streamed turns by arrival time.
   const userIds = new Set(
@@ -1389,6 +1508,54 @@ export function projectSession(
     steerReceipts,
     hasSegmentBlocker,
   );
+  const emittedEntryIds = new Set(ordered.map((entry) => entry.id));
+  const queuedEntries = activeQueued.flatMap((item) => {
+    const queuedId =
+      typeof item.userTurnId === 'string' ? item.userTurnId.trim() : '';
+    if (!queuedId || emittedEntryIds.has(queuedId)) return [];
+    emittedEntryIds.add(queuedId);
+    const blocks = item.acpSessionConfig?.inputBlocks ?? [
+      { type: 'text', text: item.task },
+    ];
+    const blockIdentities: string[] = [];
+    const queuedItems = deduplicateItemIds(
+      blocks.map((block: any, index: number) => {
+        const identity = `queue:${index}`;
+        blockIdentities.push(identity);
+        return summarizeItem(
+          projectionFor(doc),
+          block?.type === 'text'
+            ? {
+                ...block,
+                ...presentMessageText(block.text ?? '', block.spans),
+              }
+            : block,
+          queuedId,
+          identity,
+        );
+      }),
+      blockIdentities,
+    );
+    return [
+      {
+        id: queuedId,
+        role: 'user',
+        status:
+          item.acpSessionConfig?._lodySteerMode === 'interrupt'
+            ? 'pending_apply'
+            : 'queued',
+        ...execution.get(queuedId),
+        ...(typeof item.userId === 'string' && item.userId
+          ? { userId: item.userId }
+          : {}),
+        finished: false,
+        rev: 0,
+        timestamp:
+          typeof item.timestamp === 'string' ? item.timestamp : undefined,
+        items: queuedItems,
+      },
+    ];
+  });
   revision += 1;
   const session = doc.getMap('session').toJSON();
   return {
@@ -1432,40 +1599,7 @@ export function projectSession(
         if (delivered) return { ...entry, delivered: true };
         return entry;
       }),
-      ...activeQueued
-        .filter((item) => typeof item.userTurnId === 'string')
-        .map((item) => ({
-          id: item.userTurnId,
-          role: 'user',
-          status:
-            item.acpSessionConfig?._lodySteerMode === 'interrupt'
-              ? 'pending_apply'
-              : 'queued',
-          ...execution.get(item.userTurnId),
-          ...(typeof item.userId === 'string' && item.userId
-            ? { userId: item.userId }
-            : {}),
-          finished: false,
-          rev: 0,
-          timestamp: item.timestamp,
-          items: (
-            item.acpSessionConfig?.inputBlocks ?? [
-              { type: 'text', text: item.task },
-            ]
-          ).map((block: any, index: number) =>
-            summarizeItem(
-              projectionFor(doc),
-              block?.type === 'text'
-                ? {
-                    ...block,
-                    ...presentMessageText(block.text ?? '', block.spans),
-                  }
-                : block,
-              item.userTurnId,
-              `queue:${index}`,
-            ),
-          ),
-        })),
+      ...queuedEntries,
     ],
   };
 }

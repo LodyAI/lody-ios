@@ -20,6 +20,17 @@ export const QuotaReason = z
   ])
   .meta({ id: 'QuotaReason' });
 
+export const CreateSessionRejectReason = z
+  .enum([
+    'workspace_payment_required',
+    'free_session_limit_reached',
+    'free_session_turn_limit_reached',
+    'metadata_not_ready',
+    'machine_not_ready',
+    'connection_switched',
+  ])
+  .meta({ id: 'CreateSessionRejectReason' });
+
 // Absent keeps the session's previous value; a boxed null clears it. The host
 // folds a bare JSON null into absent, so the null travels inside the box.
 export const ClearableString = z
@@ -88,7 +99,10 @@ export const CreateSessionResult = z
       state: z.literal('unknown'),
       session: CreatedSession.optional(),
     }),
-    z.object({ state: z.literal('rejected'), reason: QuotaReason.optional() }),
+    z.object({
+      state: z.literal('rejected'),
+      reason: CreateSessionRejectReason.optional(),
+    }),
   ])
   .meta({ id: 'CreateSessionResult' });
 
@@ -117,7 +131,17 @@ export const PinSessionParams = z
   .meta({ id: 'PinSessionParams' });
 
 export const MarkSessionReadParams = z
-  .object({ workspaceId, sessionId, lastReadAt: z.number() })
+  .object({
+    workspaceId,
+    sessionId,
+    lastReadAt: z.number().optional(),
+    seenFailedUserMsgId: z.string().min(1).optional(),
+  })
+  .refine(
+    (value) =>
+      value.lastReadAt !== undefined || value.seenFailedUserMsgId !== undefined,
+    { message: 'markSessionRead requires lastReadAt or seenFailedUserMsgId' },
+  )
   .meta({ id: 'MarkSessionReadParams' });
 
 export const MarkSessionUnreadParams = z

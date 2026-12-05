@@ -395,6 +395,100 @@ final class ChatSnapshotReentrancyTests: XCTestCase {
     XCTAssertEqual(view.collection.contentOffset.y, readerOffset, accuracy: 2.0)
   }
 
+  func testMultipleAssistantEntriesAfterOneUserTurnKeepUniqueDurationRowIDs() async throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let view = LodyChatView(frame: window.bounds)
+    window.addSubview(view)
+    window.makeKeyAndVisible()
+    await waitForApplyToSettle(view)
+
+    // First assistant reply is linked to u1; second is an autonomous/goal turn with no userTurnId;
+    // third explicitly repeats userTurnId = u1. All three must get distinct duration row/section IDs.
+    let json = """
+    [
+      {"id":"u1","role":"user","status":"handled","finished":true,"startedAt":1700000000000,
+       "items":[{"itemId":"ut1","type":"text","text":"work on PR #3812"}]},
+      {"id":"a1","role":"assistant","status":"completed","finished":true,"userTurnId":"u1",
+       "startedAt":1700000001000,"endedAt":1700000005000,
+       "items":[{"itemId":"t1","type":"text","text":"First reply."}]},
+      {"id":"a2","role":"assistant","status":"running","finished":false,
+       "startedAt":1700000060000,
+       "items":[{"itemId":"t2","type":"text","text":"Goal continuation running…"}]},
+      {"id":"a3","role":"assistant","status":"completed","finished":true,"userTurnId":"u1",
+       "startedAt":1700000070000,"endedAt":1700000075000,
+       "items":[{"itemId":"t3","type":"text","text":"Second reply for u1."}]},
+      {"id":"a4","role":"assistant","status":"running","finished":false,"userTurnId":"u1","holdOpen":true,
+       "startedAt":1700000062000,
+       "items":[{"itemId":"t4","type":"text","text":"Held-open continuation for u1."}]}
+    ]
+    """
+    let decoded = try PreparedChatEntries.decode(json)
+    let now = 1700000068000.0
+    let rows = ChatTranscript(entries: decoded).rows(now: now)
+    XCTAssertEqual(Set(rows.map(\.id)).count, rows.count)
+
+    let durationRows = rows.filter { $0.kind == "duration" }
+    XCTAssertEqual(durationRows.map(\.id), ["u1:duration", "a2:duration", "a3:duration", "a4:duration"])
+    // a2, a3, and a4 must measure from their own clocks rather than inheriting u1's timestamp.
+    XCTAssertEqual(durationRows[0].workDurationMs, 5_000)
+    XCTAssertEqual(durationRows[1].workDurationMs, 8_000)
+    XCTAssertEqual(durationRows[2].workDurationMs, 5_000)
+    XCTAssertEqual(durationRows[3].workDurationMs, 6_000)
+
+    view.transcript.entries = decoded
+    view.applyRows()
+    await waitForApplyToSettle(view)
+    XCTAssertNil(view.displayError)
+    XCTAssertTrue(view.empty.isHidden)
+    XCTAssertNotNil(view.dataSource.indexPath(for: "u1:duration"))
+    XCTAssertNotNil(view.dataSource.indexPath(for: "a2:duration"))
+    XCTAssertNotNil(view.dataSource.indexPath(for: "a3:duration"))
+    XCTAssertNotNil(view.dataSource.indexPath(for: "a4:duration"))
+    XCTAssertNotNil(view.dataSource.indexPath(for: "a2:t2"))
+    XCTAssertNotNil(view.dataSource.indexPath(for: "a4:t4"))
+  }
+
+  func testTranscriptDecodeErrorHidesEmptyPromptAndRecoversOnValidSnapshot() async throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let view = LodyChatView(frame: window.bounds)
+    window.addSubview(view)
+    window.makeKeyAndVisible()
+    await waitForApplyToSettle(view)
+
+    view.setEmptyText("What would you like to do next?")
+    view.setEntries("not valid json", animate: false)
+    view.scheduleUpdate()
+    let failed = expectation(description: "decode failure surfaced")
+    func pollFailure() {
+      if view.displayError != nil { failed.fulfill() }
+      else { DispatchQueue.main.async(execute: pollFailure) }
+    }
+    DispatchQueue.main.async(execute: pollFailure)
+    await fulfillment(of: [failed], timeout: 5)
+
+    XCTAssertEqual(view.displayError, String(localized: "native.chat.error.transcript", bundle: .lody))
+    XCTAssertTrue(view.empty.isHidden, "Empty welcome prompt must stay hidden when displayError is shown")
+
+    let validJSON = """
+    [{"id":"u1","role":"user","status":"handled","finished":true,
+      "items":[{"itemId":"t1","type":"text","text":"recovered"}]}]
+    """
+    view.setEntries(validJSON, animate: false)
+    view.scheduleUpdate()
+    let recovered = expectation(description: "recovered after valid snapshot")
+    func pollRecovered() {
+      if view.displayError == nil && view.dataSource.indexPath(for: "u1:user") != nil {
+        recovered.fulfill()
+      } else {
+        DispatchQueue.main.async(execute: pollRecovered)
+      }
+    }
+    DispatchQueue.main.async(execute: pollRecovered)
+    await fulfillment(of: [recovered], timeout: 5)
+    XCTAssertNil(view.displayError)
+    XCTAssertTrue(view.empty.isHidden)
+  }
+
   private func multiTurnEntries(
     turns: [(id: String, prompt: String, reply: String)],
     trailingQueuedUser: (id: String, prompt: String)?

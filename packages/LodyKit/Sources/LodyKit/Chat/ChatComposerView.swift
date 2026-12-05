@@ -404,7 +404,9 @@ final class ChatComposerInput: TextView {
 }
 
 private final class ChatComposerProgressView: UIView {
+  private static let rotationKey = "composer.loading.rotation"
   private let arc = CAShapeLayer()
+  private var animating = false
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -415,9 +417,20 @@ private final class ChatComposerProgressView: UIView {
     arc.lineCap = .round
     arc.lineWidth = 2.25
     layer.addSublayer(arc)
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(refreshAnimation),
+      name: UIAccessibility.reduceMotionStatusDidChangeNotification,
+      object: nil
+    )
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    refreshAnimation()
+  }
 
   override func layoutSubviews() {
     super.layoutSubviews()
@@ -433,20 +446,31 @@ private final class ChatComposerProgressView: UIView {
   }
 
   func startAnimating() {
+    animating = true
     isHidden = false
-    guard layer.animation(forKey: "composer.loading.rotation") == nil else { return }
+    refreshAnimation()
+  }
+
+  func stopAnimating() {
+    animating = false
+    isHidden = true
+    refreshAnimation()
+  }
+
+  @objc private func refreshAnimation() {
+    let shouldAnimate = animating && !isHidden && window != nil && !UIAccessibility.isReduceMotionEnabled
+    guard shouldAnimate else {
+      layer.removeAnimation(forKey: Self.rotationKey)
+      return
+    }
+    guard layer.animation(forKey: Self.rotationKey) == nil else { return }
     let rotation = CABasicAnimation(keyPath: "transform.rotation.z")
     rotation.fromValue = 0
     rotation.toValue = CGFloat.pi * 2
     rotation.duration = 0.8
     rotation.repeatCount = .infinity
     rotation.timingFunction = CAMediaTimingFunction(name: .linear)
-    layer.add(rotation, forKey: "composer.loading.rotation")
-  }
-
-  func stopAnimating() {
-    isHidden = true
-    layer.removeAnimation(forKey: "composer.loading.rotation")
+    layer.add(rotation, forKey: Self.rotationKey)
   }
 }
 

@@ -6,6 +6,23 @@ import UIKit
 // The owner lives in Swift, so a wedged JS event loop cannot disable its watchdog.
 @MainActor
 final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+  private struct SessionCacheKey: Hashable {
+    let userId: String
+    let workspace: String
+    let id: String
+  }
+
+  private struct PendingSessionWrite {
+    let key: SessionCacheKey
+    let session: String
+    let generation: Int
+    let storeGeneration: Int
+    var task: Task<Void, Never>?
+  }
+
+  private static let activeWorkStates: Set<String> = ["syncing", "sent", "receiving"]
+  private static let terminalWorkStates: Set<String> = ["completed", "waiting", "failed"]
+
   static weak var current: DataRuntime?
   weak var hostWindow: UIWindow?
   var webView: WKWebView?
@@ -18,11 +35,18 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   var reservedSessions: [String] = []
   var userId = ""
   private let localStore: LocalStore
+  private let sessionCacheDebounceNanoseconds: UInt64
+  private var pendingSessionWrites: [SessionCacheKey: PendingSessionWrite] = [:]
+  private var syncedSessions: Set<SessionCacheKey> = []
+  private var activeWorkSessions: Set<SessionCacheKey> = []
+  private(set) var sessionWriteDispatchCount = 0
   let billing = WorkspaceBilling()
   private var cacheErrorShown = false
   // One diagnostic per opened session: every later projection of an oversized session repeats the same outcome.
   private var overflowReported: String?
   private var timer: Timer?
+  var isTimerArmed: Bool { timer != nil }
+  var pendingSessionWriteCount: Int { pendingSessionWrites.count }
   var attachmentTasks: [String: Task<Void, Never>] = [:]
   var attachmentAttempts: [String: UUID] = [:]
   var grantTask: URLSessionDataTask?
@@ -53,17 +77,12 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   var knownRepos: [String: String] = [:]
   private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
-  init(localStore: LocalStore) {
+  init(localStore: LocalStore, sessionCacheDebounceNanoseconds: UInt64 = 1_500_000_000) {
     self.localStore = localStore
+    self.sessionCacheDebounceNanoseconds = sessionCacheDebounceNanoseconds
     super.init()
     observers.add(NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-      MainActor.assumeIsolated {
-        guard let self, self.workspace != nil else { return }
-        self.backgrounded = true
-        self.health.suspend(at: self.now)
-        self.publishPresenceUnknown()
-        self.dispatch(RuntimeContract.Calls.SetActive.self, .init(active: false))
-      }
+      MainActor.assumeIsolated { self?.enterBackground() }
     })
     observers.add(NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
       MainActor.assumeIsolated { ContentStore.shared.clearAll() }
@@ -74,7 +93,16 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       })
     }
   }
-  private func resumeFromBackground() {
+  func enterBackground() {
+    guard workspace != nil else { return }
+    backgrounded = true
+    disarmTimer()
+    flushPendingSessionWrites()
+    health.suspend(at: now)
+    publishPresenceUnknown()
+    dispatch(RuntimeContract.Calls.SetActive.self, .init(active: false))
+  }
+  func resumeFromBackground() {
     guard workspace != nil, backgrounded else { return }
     backgrounded = false
     recordRuntime("runtime_resume", phase: phase, reason: reason, extra: [
@@ -88,6 +116,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       build(reason: "foreground")
     } else {
       if let view = webView { attachToHostWindow(view) }
+      armTimer()
       dispatch(RuntimeContract.Calls.SetActive.self, .init(active: true))
       if handshakeDeferred, let view = webView {
         handshakeDeferred = false
@@ -98,10 +127,11 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
   func start(workspace: String, owner: String, userId: String) {
     guard WorkspaceModePins.shared.mode(workspace) == .plaintext else { stop(); return }
-    disposeView()
     if self.workspace != workspace || self.userId != userId {
+      dropPendingSessionWrites()
       sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; sessionSnapshot = nil; retainedSessions = []; reservedSessions = []; billing.clear()
     }
+    disposeView()
     self.userId = userId; cacheErrorShown = false
     self.workspace = workspace; self.owner = owner; health = RuntimeHealth()
     backgrounded = UIApplication.shared.applicationState == .background
@@ -113,6 +143,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
   func stop(owner: String? = nil) {
     if let owner, self.owner != owner { return }
+    dropPendingSessionWrites()
     workspace = nil; sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; retainedSessions = []; reservedSessions = []; userId = ""; billing.clear(); disposeView(); publish("stopped", reason: "unsubscribe")
   }
   private static let pendingStorageClearKey = "lody.runtime.pendingIndexedDBClear"
@@ -201,11 +232,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     webView = view
     attachToHostWindow(view)
     publish("starting", reason: reason)
-    timer = Timer(timeInterval: 2, repeats: true) { [weak self] timer in
-      guard self != nil else { timer.invalidate(); return }
-      MainActor.assumeIsolated { self?.tick() }
-    }
-    if let timer { RunLoop.main.add(timer, forMode: .common) }
+    armTimer()
     if backgroundProbe {
       view.loadHTMLString(Self.backgroundProbeHTML, baseURL: URL(string: "https://lody.ai"))
       return
@@ -215,12 +242,26 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       try RuntimeDocument.load(in: view, bundle: Bundle.main)
     } catch { disposeView(); publish("failed", reason: "missing_resource") }
   }
+  private func armTimer() {
+    guard timer == nil, !backgrounded, webView != nil else { return }
+    let timer = Timer(timeInterval: 2, repeats: true) { [weak self] timer in
+      guard self != nil else { timer.invalidate(); return }
+      MainActor.assumeIsolated { self?.tick() }
+    }
+    self.timer = timer
+    RunLoop.main.add(timer, forMode: .common)
+  }
+  private func disarmTimer() {
+    timer?.invalidate()
+    timer = nil
+  }
   private func disposeView() {
+    flushPendingSessionWrites()
     SessionBackgroundTasks.shared.finishAll(owner: owner)
     for task in attachmentTasks.values { task.cancel() }
     attachmentTasks.removeAll()
     attachmentAttempts.removeAll()
-    timer?.invalidate(); timer = nil
+    disarmTimer()
     grantTask?.cancel(); grantTask = nil; grantWaiters.removeAll(); prefetchedGrant = nil
     channel?.close("runtime_replaced"); channel = nil; contractReady = false; handshakeDeferred = false
     githubTasks.values.forEach { $0.cancel() }; githubTasks.removeAll()
@@ -295,23 +336,38 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     default: break
     }
   }
-  private func receiveSession(_ id: String, session: String?, synced: Bool?, work: (id: String, state: String)?, active: Bool, historyStart: Int? = nil, historyAnchorId: String? = nil) {
+  func receiveSession(_ id: String, session: String?, synced: Bool?, work: (id: String, state: String)?, active: Bool, historyStart: Int? = nil, historyAnchorId: String? = nil) {
     if let work { SessionBackgroundTasks.shared.update(id: work.id, state: work.state, owner: owner) }
-    guard let session else { return }
-    let fits = session.utf8.count <= 12 * 1024 * 1024
-    if fits, synced == true, let workspace, !userId.isEmpty {
-      let generation = self.generation, userId = self.userId
-      LocalStore.queue.async { [weak self] in
-        guard let self else { return }
-        do { try self.localStore.writeSession(session, userId: userId, workspace: workspace, id: id) }
-        catch {
-          DispatchQueue.main.async { [weak self] in
-            guard let self, self.generation == generation, self.workspace != nil, !self.cacheErrorShown else { return }
-            self.cacheErrorShown = true
-            self.emitStatus(["reason": "session_cache_failed"])
-          }
-        }
+    let key: SessionCacheKey? = if let workspace, !userId.isEmpty {
+      SessionCacheKey(userId: userId, workspace: workspace, id: id)
+    } else {
+      nil
+    }
+    let workFinished: Bool
+    if let key {
+      let isActiveWork = work.map { Self.activeWorkStates.contains($0.state) } ?? false
+      let isTerminalWork = work.map { Self.terminalWorkStates.contains($0.state) } ?? false
+      let wasActiveWork = activeWorkSessions.contains(key)
+      if isActiveWork {
+        activeWorkSessions.insert(key)
+        workFinished = false
+      } else {
+        activeWorkSessions.remove(key)
+        workFinished = isTerminalWork || wasActiveWork
       }
+    } else {
+      workFinished = false
+    }
+    guard let session else {
+      if workFinished, let key { flushPendingSessionWrite(for: key) }
+      return
+    }
+    let fits = session.utf8.count <= 12 * 1024 * 1024
+    if fits, synced == true, let key {
+      let isInitialSync = syncedSessions.insert(key).inserted
+      enqueueSessionWrite(session, for: key, immediate: isInitialSync || workFinished)
+    } else if workFinished, let key {
+      flushPendingSessionWrite(for: key)
     }
     guard active, id == sessionId else { return }
     if fits, synced == true || historyStart != nil { sessionHistoryStart = historyStart }
@@ -324,6 +380,75 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     }
     let payload = fits ? session : #"{"v":1,"overflow":true}"#
     emitStatus(["sessionId": id, "session": payload])
+  }
+  private func enqueueSessionWrite(_ session: String, for key: SessionCacheKey, immediate: Bool) {
+    pendingSessionWrites[key]?.task?.cancel()
+    let pending = PendingSessionWrite(
+      key: key,
+      session: session,
+      generation: generation,
+      storeGeneration: localStore.generation,
+      task: nil
+    )
+    if immediate {
+      pendingSessionWrites.removeValue(forKey: key)
+      dispatchSessionWrite(pending)
+      return
+    }
+    var scheduled = pending
+    let delay = sessionCacheDebounceNanoseconds
+    scheduled.task = Task { @MainActor [weak self] in
+      do {
+        try await Task.sleep(nanoseconds: delay)
+      } catch {
+        return
+      }
+      guard !Task.isCancelled else { return }
+      self?.flushPendingSessionWrite(for: key)
+    }
+    pendingSessionWrites[key] = scheduled
+  }
+  private func flushPendingSessionWrite(for key: SessionCacheKey) {
+    guard var pending = pendingSessionWrites.removeValue(forKey: key) else { return }
+    pending.task?.cancel()
+    pending.task = nil
+    dispatchSessionWrite(pending)
+  }
+  func flushPendingSessionWrites() {
+    let keys = Array(pendingSessionWrites.keys)
+    for key in keys {
+      flushPendingSessionWrite(for: key)
+    }
+  }
+  private func dropPendingSessionWrites() {
+    for pending in pendingSessionWrites.values {
+      pending.task?.cancel()
+    }
+    pendingSessionWrites.removeAll()
+    syncedSessions.removeAll()
+    activeWorkSessions.removeAll()
+  }
+  private func dispatchSessionWrite(_ pending: PendingSessionWrite) {
+    guard pending.key.workspace == workspace,
+          pending.key.userId == userId,
+          pending.generation == generation,
+          !pending.key.userId.isEmpty else { return }
+    sessionWriteDispatchCount += 1
+    let generation = pending.generation
+    let storeGeneration = pending.storeGeneration
+    let key = pending.key
+    let session = pending.session
+    LocalStore.queue.async { [weak self] in
+      guard let self else { return }
+      do { try self.localStore.writeSession(session, userId: key.userId, workspace: key.workspace, id: key.id, generation: storeGeneration) }
+      catch {
+        DispatchQueue.main.async { [weak self] in
+          guard let self, self.generation == generation, self.workspace != nil, !self.cacheErrorShown else { return }
+          self.cacheErrorShown = true
+          self.emitStatus(["reason": "session_cache_failed"])
+        }
+      }
+    }
   }
   func recoverIfRestartLimitReached() {
     guard restartLimitReached, !backgrounded, workspace != nil else { return }
@@ -358,6 +483,9 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
   func closeSession(_ id: String) {
     ContentStore.shared.clear(session: id)
+    if let workspace, !userId.isEmpty {
+      flushPendingSessionWrite(for: SessionCacheKey(userId: userId, workspace: workspace, id: id))
+    }
     guard sessionId == id else { return }
     sessionId = nil
     sessionHistoryStart = nil

@@ -1,7 +1,7 @@
 import Foundation
 
 enum SessionProse {
-  struct Item {
+  struct Item: Equatable {
     let entryID: String
     let itemID: String
     let text: String
@@ -30,7 +30,8 @@ enum SessionProse {
         }
         guard let type = item["type"] as? String, ["text", "thought", "proposed_plan"].contains(type),
           type != "proposed_plan" || ["delta", "completed"].contains(item["status"] as? String ?? ""),
-          let itemID = item["itemId"] as? String, let source = item[type == "proposed_plan" ? "markdown" : "text"] as? String else { return nil }
+          let itemID = item["itemId"] as? String, let source = item[type == "proposed_plan" ? "markdown" : "text"] as? String,
+          !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let body = text(source, role: entry["role"] as? String ?? "assistant")
         guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return Item(entryID: id, itemID: itemID, text: body)

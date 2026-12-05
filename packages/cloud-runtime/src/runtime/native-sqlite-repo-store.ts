@@ -33,6 +33,8 @@ export class NativeSqliteStorageError extends Error {
 
 const BASE64_CHUNK_SIZE = 8192;
 const DIGEST_CACHE_LIMIT = 1024;
+const WARM_LOAD_COMPACTION_UPDATE_COUNT_THRESHOLD = 32;
+const WARM_LOAD_COMPACTION_UPDATE_BYTES_THRESHOLD = 64 * 1024;
 const FLOCK_FILE_MAGIC_V1 = [70, 76, 79, 75] as const;
 const FLOCK_FILE_MAGIC_V2 = [70, 76, 75, 50] as const;
 const DEFAULT_FLOCK_FILE_EXPORT_BUDGET_MS = 8;
@@ -44,6 +46,23 @@ const IMPORT_COMPLETENESS_SYMBOL = Symbol.for(
 );
 
 const textDecoder = new TextDecoder();
+
+function freeFlock(flock: Flock | undefined): void {
+  if (!flock) return;
+  const maybeFree = (flock as unknown as { free?: () => void }).free;
+  if (typeof maybeFree === 'function') {
+    maybeFree.call(flock);
+    return;
+  }
+  const inner = (
+    flock as unknown as {
+      inner?: { free?: () => void; __wbg_ptr?: number };
+    }
+  ).inner;
+  if (inner && typeof inner.free === 'function' && inner.__wbg_ptr !== 0) {
+    inner.free();
+  }
+}
 
 const incompleteRecoverySchema = z.object({
   streamUrl: z.string().url(),
@@ -182,19 +201,33 @@ function mergeFlockChunk(
   bytes: Uint8Array,
 ): { flock: Flock; format: 'file' | 'json' } {
   if (isFlockFile(bytes)) {
+    const owned = flock === undefined;
     const target = flock ?? new Flock();
-    target.importFile(bytes);
-    return { flock: target, format: 'file' };
+    try {
+      target.importFile(bytes);
+      return { flock: target, format: 'file' };
+    } catch (error) {
+      if (owned) freeFlock(target);
+      throw error;
+    }
   }
   const bundle = JSON.parse(textDecoder.decode(bytes));
+  const owned = flock === undefined;
   const target = flock ?? new Flock();
-  target.importJson(bundle);
-  return { flock: target, format: 'json' };
+  try {
+    target.importJson(bundle);
+    return { flock: target, format: 'json' };
+  } catch (error) {
+    if (owned) freeFlock(target);
+    throw error;
+  }
 }
 
 type HydratedFlockState = {
   flock: Flock;
-  needsCompaction: boolean;
+  needsWarmCompaction: boolean;
+  needsAnyCompaction: boolean;
+  needsFormatRewrite: boolean;
   hadSnapshot: boolean;
   snapshotDigest: string | undefined;
   maxUpdateId: number;
@@ -209,18 +242,21 @@ function hydrateFlockRows(
   const baseSnapshot = snapshotBase64
     ? base64ToBytes(snapshotBase64)
     : undefined;
-  const updates = updateRows.map((row) => base64ToBytes(row.data));
+  let totalUpdateBytes = 0;
+  const updates = updateRows.map((row) => {
+    const bytes = base64ToBytes(row.data);
+    totalUpdateBytes += bytes.byteLength;
+    return bytes;
+  });
   if (!baseSnapshot && updates.length === 0) return undefined;
 
   let flock: Flock | undefined;
-  let loadedJsonUpdate = false;
   let baseUpdateIndex = -1;
 
   try {
     if (baseSnapshot) {
       const merged = mergeFlockChunk(undefined, baseSnapshot);
       flock = merged.flock;
-      if (merged.format === 'json') loadedJsonUpdate = true;
     } else {
       baseUpdateIndex = updates.findIndex((bytes) => isFlockFile(bytes));
       if (baseUpdateIndex >= 0) {
@@ -232,9 +268,9 @@ function hydrateFlockRows(
       if (index === baseUpdateIndex) continue;
       const merged = mergeFlockChunk(flock, updates[index]);
       flock = merged.flock;
-      if (merged.format === 'json') loadedJsonUpdate = true;
     }
   } catch (error) {
+    freeFlock(flock);
     const label =
       flockDocId === undefined
         ? 'Failed to hydrate metadata snapshot'
@@ -245,11 +281,15 @@ function hydrateFlockRows(
   if (!flock) return undefined;
 
   const rewriteSnapshot =
-    baseSnapshot !== undefined && !isCurrentFlockSnapshotFormat(baseSnapshot);
-  const needsCompaction =
-    updates.length > 0 ||
-    rewriteSnapshot ||
-    (flockDocId === undefined && loadedJsonUpdate);
+    (baseSnapshot !== undefined &&
+      !isCurrentFlockSnapshotFormat(baseSnapshot)) ||
+    (baseUpdateIndex >= 0 &&
+      !isCurrentFlockSnapshotFormat(updates[baseUpdateIndex]));
+  const exceedsWarmThreshold =
+    updates.length >= WARM_LOAD_COMPACTION_UPDATE_COUNT_THRESHOLD ||
+    totalUpdateBytes >= WARM_LOAD_COMPACTION_UPDATE_BYTES_THRESHOLD;
+  const needsWarmCompaction = rewriteSnapshot || exceedsWarmThreshold;
+  const needsAnyCompaction = rewriteSnapshot || updates.length > 0;
 
   let maxUpdateId = 0;
   for (const row of updateRows) {
@@ -258,24 +298,31 @@ function hydrateFlockRows(
 
   return {
     flock,
-    needsCompaction,
+    needsWarmCompaction,
+    needsAnyCompaction,
+    needsFormatRewrite: rewriteSnapshot,
     hadSnapshot: snapshotBase64 !== undefined,
     snapshotDigest,
     maxUpdateId,
   };
 }
 
-async function exportFlockFileSnapshot(flock: Flock): Promise<Uint8Array> {
+async function exportFlockFileSnapshot(
+  flock: Flock,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
   const incremental = (
     flock as unknown as {
       exportFileV2Incremental?: (options: {
         budgetMs: number;
+        signal?: AbortSignal;
       }) => Promise<Uint8Array>;
     }
   ).exportFileV2Incremental;
   if (typeof incremental === 'function') {
     return await incremental.call(flock, {
       budgetMs: DEFAULT_FLOCK_FILE_EXPORT_BUDGET_MS,
+      ...(signal ? { signal } : {}),
     });
   }
   return flock.exportFile();
@@ -318,8 +365,18 @@ export class NativeSqliteRepoStore {
   private readonly callHost: NativeRepoStorageCall;
   private readonly onWriteFailure?: (error: unknown) => void;
   private readonly docSnapshotDigests = new Map<string, string>();
+  private readonly flockSnapshotDigests = new Map<string, string | null>();
+  private readonly flockMaxUpdateIds = new Map<string, number>();
+  private readonly flockUnknownUpdateId = new Set<string>();
+  private readonly flockNeedsRewrite = new Set<string>();
+  private readonly liveFlockRefs = new Map<string, WeakRef<Flock>>();
   private readonly compactionTimers = new Set<ReturnType<typeof setTimeout>>();
-  private metaSnapshotDigest: string | undefined;
+  private readonly closeController = new AbortController();
+  private liveMetaRef: WeakRef<Flock> | undefined;
+  private metaSnapshotDigest: string | null | undefined;
+  private metaMaxUpdateId: number | undefined;
+  private metaMaxUpdateIdUnknown = false;
+  private metaNeedsRewrite = false;
   private closed = false;
 
   readonly storage: StorageAdapter;
@@ -342,11 +399,22 @@ export class NativeSqliteRepoStore {
   }
 
   close(): void {
+    if (this.closed) return;
     this.closed = true;
+    this.closeController.abort();
     for (const timer of this.compactionTimers) clearTimeout(timer);
     this.compactionTimers.clear();
     this.docSnapshotDigests.clear();
+    this.flockSnapshotDigests.clear();
+    this.flockMaxUpdateIds.clear();
+    this.flockUnknownUpdateId.clear();
+    this.flockNeedsRewrite.clear();
+    this.liveFlockRefs.clear();
+    this.liveMetaRef = undefined;
     this.metaSnapshotDigest = undefined;
+    this.metaMaxUpdateId = undefined;
+    this.metaMaxUpdateIdUnknown = false;
+    this.metaNeedsRewrite = false;
   }
 
   private ensureOpen(): void {
@@ -425,10 +493,10 @@ export class NativeSqliteRepoStore {
       save: async (payload) => this.savePayloads([payload]),
       saveMany: async (payloads) => this.savePayloads(payloads),
       compactMeta: async () => {
-        await this.loadMeta();
+        await this.compactMeta();
       },
       compactFlockDoc: async (flockDocId) => {
-        await this.loadFlockDoc(flockDocId);
+        await this.compactFlockDoc(flockDocId);
       },
       loadDoc: async (docId) => this.loadDoc(docId),
       loadFlockDoc: async (flockDocId) =>
@@ -457,6 +525,11 @@ export class NativeSqliteRepoStore {
           },
           true,
         );
+        this.liveFlockRefs.delete(flockDocId);
+        this.flockSnapshotDigests.delete(flockDocId);
+        this.flockMaxUpdateIds.delete(flockDocId);
+        this.flockUnknownUpdateId.delete(flockDocId);
+        this.flockNeedsRewrite.delete(flockDocId);
       },
       loadMeta: async () =>
         (await this.loadMeta()) as unknown as Awaited<
@@ -525,7 +598,7 @@ export class NativeSqliteRepoStore {
         return {
           type: 'meta-snapshot',
           data: bytesToBase64(payload.snapshot),
-          ...(this.metaSnapshotDigest
+          ...(typeof this.metaSnapshotDigest === 'string'
             ? { expectedDigest: this.metaSnapshotDigest }
             : {}),
         };
@@ -541,8 +614,19 @@ export class NativeSqliteRepoStore {
     payloads: readonly StorageSavePayload[],
   ): Promise<void> {
     if (payloads.length === 0) return;
+    let savedMetaUpdate = false;
+    let savedMetaSnapshot = false;
+    const savedFlockUpdateIds = new Set<string>();
+    const savedFlockSnapshotIds = new Set<string>();
     const encoded: RepoStorageWriteItem[] = [];
     for (const payload of payloads) {
+      if (payload.type === 'meta-update') savedMetaUpdate = true;
+      else if (payload.type === 'meta-snapshot') savedMetaSnapshot = true;
+      else if (payload.type === 'flock-doc-update') {
+        savedFlockUpdateIds.add(payload.flockDocId);
+      } else if (payload.type === 'flock-doc-snapshot') {
+        savedFlockSnapshotIds.add(payload.flockDocId);
+      }
       encoded.push(await this.encodeWriteItem(payload));
     }
     try {
@@ -555,18 +639,63 @@ export class NativeSqliteRepoStore {
         },
         true,
       );
-      if (result.digests) {
-        for (const [key, digest] of Object.entries(result.digests)) {
-          if (key === 'meta') {
-            this.metaSnapshotDigest = digest;
-          } else if (key.startsWith('doc:')) {
-            this.cacheDocDigest(key.slice(4), digest);
+      const digests = result.digests ?? {};
+      if (typeof digests.meta === 'string') {
+        this.metaSnapshotDigest = digests.meta;
+        this.metaNeedsRewrite = false;
+      }
+      if (typeof digests.metaMaxUpdateId === 'string') {
+        const id = Number(digests.metaMaxUpdateId);
+        if (Number.isSafeInteger(id) && id >= 0) {
+          this.metaMaxUpdateId = Math.max(this.metaMaxUpdateId ?? 0, id);
+          this.metaMaxUpdateIdUnknown = false;
+        }
+      } else if (
+        savedMetaUpdate ||
+        (savedMetaSnapshot && typeof digests.meta !== 'string')
+      ) {
+        this.metaMaxUpdateIdUnknown = true;
+      }
+      for (const [key, value] of Object.entries(digests)) {
+        if (key.startsWith('doc:')) {
+          this.cacheDocDigest(key.slice(4), value);
+        } else if (key.startsWith('flock:')) {
+          const flockDocId = key.slice('flock:'.length);
+          this.flockSnapshotDigests.set(flockDocId, value);
+          this.flockNeedsRewrite.delete(flockDocId);
+        } else if (key.startsWith('flockMaxUpdateId:')) {
+          const flockDocId = key.slice('flockMaxUpdateId:'.length);
+          const id = Number(value);
+          if (Number.isSafeInteger(id) && id >= 0) {
+            this.flockMaxUpdateIds.set(
+              flockDocId,
+              Math.max(this.flockMaxUpdateIds.get(flockDocId) ?? 0, id),
+            );
+            this.flockUnknownUpdateId.delete(flockDocId);
           }
+        }
+      }
+      for (const flockDocId of savedFlockUpdateIds) {
+        if (typeof digests[`flockMaxUpdateId:${flockDocId}`] !== 'string') {
+          this.flockUnknownUpdateId.add(flockDocId);
+        }
+      }
+      for (const flockDocId of savedFlockSnapshotIds) {
+        if (
+          typeof digests[`flock:${flockDocId}`] !== 'string' &&
+          typeof digests[`flockMaxUpdateId:${flockDocId}`] !== 'string'
+        ) {
+          this.flockUnknownUpdateId.add(flockDocId);
         }
       }
     } catch (error) {
       this.docSnapshotDigests.clear();
       this.metaSnapshotDigest = undefined;
+      this.metaMaxUpdateId = undefined;
+      this.metaMaxUpdateIdUnknown = true;
+      this.flockSnapshotDigests.clear();
+      this.flockMaxUpdateIds.clear();
+      this.flockUnknownUpdateId.clear();
       throw error;
     }
   }
@@ -587,60 +716,251 @@ export class NativeSqliteRepoStore {
       ? base64ToBytes(result.snapshot)
       : undefined;
     const doc = baseBytes ? LoroDoc.fromSnapshot(baseBytes) : new LoroDoc();
-    if (updateRows.length === 0) {
+    try {
       if (result.snapshotDigest) {
         this.cacheDocDigest(docId, result.snapshotDigest);
       }
+      if (updateRows.length === 0) {
+        return doc;
+      }
+      let maxId = 0;
+      let totalUpdateBytes = 0;
+      const updateBytes: Uint8Array[] = [];
+      for (const row of updateRows) {
+        if (row.id > maxId) maxId = row.id;
+        const bytes = base64ToBytes(row.data);
+        totalUpdateBytes += bytes.byteLength;
+        updateBytes.push(bytes);
+      }
+      const complete = applyStoredDocUpdates(doc, updateBytes);
+      const shouldCompact =
+        complete &&
+        (updateRows.length >= WARM_LOAD_COMPACTION_UPDATE_COUNT_THRESHOLD ||
+          totalUpdateBytes >= WARM_LOAD_COMPACTION_UPDATE_BYTES_THRESHOLD);
+      if (!shouldCompact) return doc;
+      const consolidated = doc.export({ mode: 'snapshot' });
+      const saved = await this.invoke(
+        {
+          operation: 'saveDocSnapshot',
+          workspaceId: this.workspaceId,
+          accountId: this.accountId,
+          docId,
+          snapshot: bytesToBase64(consolidated),
+          deleteUpdatesUpTo: maxId,
+        },
+        true,
+      );
+      if (saved.snapshotDigest) {
+        this.cacheDocDigest(docId, saved.snapshotDigest);
+      }
       return doc;
+    } catch (error) {
+      doc.free();
+      throw error;
     }
-    let maxId = 0;
-    const updateBytes: Uint8Array[] = [];
-    for (const row of updateRows) {
-      if (row.id > maxId) maxId = row.id;
-      updateBytes.push(base64ToBytes(row.data));
-    }
-    const complete = applyStoredDocUpdates(doc, updateBytes);
-    if (!complete) return doc;
-    const consolidated = doc.export({ mode: 'snapshot' });
-    const saved = await this.invoke(
-      {
-        operation: 'saveDocSnapshot',
-        workspaceId: this.workspaceId,
-        accountId: this.accountId,
-        docId,
-        snapshot: bytesToBase64(consolidated),
-        deleteUpdatesUpTo: maxId,
-      },
-      true,
-    );
-    if (saved.snapshotDigest) {
-      this.cacheDocDigest(docId, saved.snapshotDigest);
-    }
-    return doc;
   }
 
-  private async compactLoaded(
+  private recordFlockTracking(
     flockDocId: string | undefined,
-    state: HydratedFlockState,
-  ): Promise<void> {
-    const consolidated = await exportFlockFileSnapshot(state.flock);
+    flock: Flock,
+    snapshotDigest: string | undefined,
+    maxUpdateId: number,
+    needsFormatRewrite: boolean,
+  ): void {
+    if (flockDocId === undefined) {
+      this.liveMetaRef = new WeakRef(flock);
+      this.metaSnapshotDigest = snapshotDigest ?? null;
+      this.metaMaxUpdateId = maxUpdateId;
+      this.metaMaxUpdateIdUnknown = false;
+      this.metaNeedsRewrite = needsFormatRewrite;
+      return;
+    }
+    this.liveFlockRefs.set(flockDocId, new WeakRef(flock));
+    this.flockSnapshotDigests.set(flockDocId, snapshotDigest ?? null);
+    this.flockMaxUpdateIds.set(flockDocId, maxUpdateId);
+    this.flockUnknownUpdateId.delete(flockDocId);
+    if (needsFormatRewrite) this.flockNeedsRewrite.add(flockDocId);
+    else this.flockNeedsRewrite.delete(flockDocId);
+  }
+
+  private markCompacted(
+    flockDocId: string | undefined,
+    newDigest: string | undefined,
+    compactedMaxUpdateId: number,
+  ): void {
+    if (!newDigest) return;
+    if (flockDocId === undefined) {
+      this.metaSnapshotDigest = newDigest;
+      this.metaNeedsRewrite = false;
+      if ((this.metaMaxUpdateId ?? 0) <= compactedMaxUpdateId) {
+        this.metaMaxUpdateId = 0;
+      }
+      return;
+    }
+    this.flockSnapshotDigests.set(flockDocId, newDigest);
+    this.flockNeedsRewrite.delete(flockDocId);
+    if ((this.flockMaxUpdateIds.get(flockDocId) ?? 0) <= compactedMaxUpdateId) {
+      this.flockMaxUpdateIds.set(flockDocId, 0);
+    }
+  }
+
+  private async compactSnapshot(
+    flockDocId: string | undefined,
+    flock: Flock,
+    hadSnapshot: boolean,
+    expectedDigest: string | undefined,
+    maxUpdateId: number,
+  ): Promise<boolean> {
+    const consolidated = await exportFlockFileSnapshot(
+      flock,
+      this.closeController.signal,
+    );
+    if (this.closed) return false;
     const result = await this.invoke(
       {
         operation: 'compactFlock',
         workspaceId: this.workspaceId,
         accountId: this.accountId,
         ...(flockDocId !== undefined ? { flockDocId } : {}),
-        hadSnapshot: state.hadSnapshot,
-        ...(state.snapshotDigest !== undefined
-          ? { expectedDigest: state.snapshotDigest }
-          : {}),
-        maxUpdateId: state.maxUpdateId,
+        hadSnapshot,
+        ...(expectedDigest !== undefined ? { expectedDigest } : {}),
+        maxUpdateId,
         snapshot: bytesToBase64(consolidated),
       },
       true,
     );
-    if (flockDocId === undefined && result.applied && result.snapshotDigest) {
-      this.metaSnapshotDigest = result.snapshotDigest;
+    if (result.applied && result.snapshotDigest) {
+      this.markCompacted(flockDocId, result.snapshotDigest, maxUpdateId);
+      return true;
+    }
+    return false;
+  }
+
+  private async compactLoaded(
+    flockDocId: string | undefined,
+    state: HydratedFlockState,
+  ): Promise<void> {
+    await this.compactSnapshot(
+      flockDocId,
+      state.flock,
+      state.hadSnapshot,
+      state.snapshotDigest,
+      state.maxUpdateId,
+    );
+  }
+
+  private async compactMeta(): Promise<void> {
+    const liveFlock = this.liveMetaRef?.deref();
+    if (
+      liveFlock &&
+      this.metaSnapshotDigest !== undefined &&
+      !this.metaMaxUpdateIdUnknown
+    ) {
+      const maxUpdateId = this.metaMaxUpdateId ?? 0;
+      const hadSnapshot = this.metaSnapshotDigest !== null;
+      const expectedDigest =
+        this.metaSnapshotDigest !== null ? this.metaSnapshotDigest : undefined;
+      if (hadSnapshot && maxUpdateId === 0 && !this.metaNeedsRewrite) {
+        return;
+      }
+      const applied = await this.compactSnapshot(
+        undefined,
+        liveFlock,
+        hadSnapshot,
+        expectedDigest,
+        maxUpdateId,
+      );
+      if (applied || this.closed) return;
+      this.metaSnapshotDigest = undefined;
+      this.metaMaxUpdateIdUnknown = true;
+    }
+    await this.compactFromStorage(undefined);
+  }
+
+  private async compactFlockDoc(flockDocId: string): Promise<void> {
+    const liveFlock = this.liveFlockRefs.get(flockDocId)?.deref();
+    const knownDigest = this.flockSnapshotDigests.get(flockDocId);
+    if (
+      liveFlock &&
+      knownDigest !== undefined &&
+      !this.flockUnknownUpdateId.has(flockDocId)
+    ) {
+      const maxUpdateId = this.flockMaxUpdateIds.get(flockDocId) ?? 0;
+      const hadSnapshot = knownDigest !== null;
+      const expectedDigest = knownDigest !== null ? knownDigest : undefined;
+      if (
+        hadSnapshot &&
+        maxUpdateId === 0 &&
+        !this.flockNeedsRewrite.has(flockDocId)
+      ) {
+        return;
+      }
+      const applied = await this.compactSnapshot(
+        flockDocId,
+        liveFlock,
+        hadSnapshot,
+        expectedDigest,
+        maxUpdateId,
+      );
+      if (applied || this.closed) return;
+      this.flockSnapshotDigests.delete(flockDocId);
+      this.flockUnknownUpdateId.add(flockDocId);
+    }
+    await this.compactFromStorage(flockDocId);
+  }
+
+  private async compactFromStorage(
+    flockDocId: string | undefined,
+  ): Promise<void> {
+    const result = await this.invoke(
+      {
+        operation: 'captureReplica',
+        workspaceId: this.workspaceId,
+        accountId: this.accountId,
+        ...(flockDocId !== undefined ? { flockDocId } : {}),
+        createCheckpoint: false,
+      },
+      false,
+    );
+    const state = hydrateFlockRows(
+      flockDocId,
+      result.snapshot,
+      result.snapshotDigest,
+      result.updates ?? [],
+    );
+    try {
+      if (!state) {
+        if (flockDocId === undefined) {
+          this.metaSnapshotDigest = null;
+          this.metaMaxUpdateId = 0;
+          this.metaMaxUpdateIdUnknown = false;
+          this.metaNeedsRewrite = false;
+        } else {
+          this.flockSnapshotDigests.set(flockDocId, null);
+          this.flockMaxUpdateIds.set(flockDocId, 0);
+          this.flockUnknownUpdateId.delete(flockDocId);
+          this.flockNeedsRewrite.delete(flockDocId);
+        }
+        return;
+      }
+      if (state.needsAnyCompaction) {
+        await this.compactLoaded(flockDocId, state);
+      } else if (flockDocId === undefined) {
+        this.metaSnapshotDigest = result.snapshotDigest ?? null;
+        this.metaMaxUpdateId = state.maxUpdateId;
+        this.metaMaxUpdateIdUnknown = false;
+        this.metaNeedsRewrite = false;
+      } else {
+        this.flockSnapshotDigests.set(
+          flockDocId,
+          result.snapshotDigest ?? null,
+        );
+        this.flockMaxUpdateIds.set(flockDocId, state.maxUpdateId);
+        this.flockUnknownUpdateId.delete(flockDocId);
+        this.flockNeedsRewrite.delete(flockDocId);
+      }
+    } finally {
+      freeFlock(state?.flock);
     }
   }
 
@@ -660,13 +980,29 @@ export class NativeSqliteRepoStore {
       result.snapshotDigest,
       result.updates ?? [],
     );
-    if (!state) return undefined;
-    if (state.needsCompaction) {
-      await this.compactLoaded(undefined, state);
-    } else if (result.snapshotDigest) {
-      this.metaSnapshotDigest = result.snapshotDigest;
+    if (!state) {
+      this.metaSnapshotDigest = null;
+      this.metaMaxUpdateId = 0;
+      this.metaMaxUpdateIdUnknown = false;
+      this.metaNeedsRewrite = false;
+      return undefined;
     }
-    return state.flock;
+    try {
+      this.recordFlockTracking(
+        undefined,
+        state.flock,
+        result.snapshotDigest,
+        state.maxUpdateId,
+        state.needsFormatRewrite,
+      );
+      if (state.needsWarmCompaction) {
+        await this.compactLoaded(undefined, state);
+      }
+      return state.flock;
+    } catch (error) {
+      freeFlock(state.flock);
+      throw error;
+    }
   }
 
   private async loadFlockDoc(flockDocId: string): Promise<Flock | undefined> {
@@ -686,11 +1022,29 @@ export class NativeSqliteRepoStore {
       result.snapshotDigest,
       result.updates ?? [],
     );
-    if (!state) return undefined;
-    if (state.needsCompaction) {
-      await this.compactLoaded(flockDocId, state);
+    if (!state) {
+      this.flockSnapshotDigests.set(flockDocId, null);
+      this.flockMaxUpdateIds.set(flockDocId, 0);
+      this.flockUnknownUpdateId.delete(flockDocId);
+      this.flockNeedsRewrite.delete(flockDocId);
+      return undefined;
     }
-    return state.flock;
+    try {
+      this.recordFlockTracking(
+        flockDocId,
+        state.flock,
+        result.snapshotDigest,
+        state.maxUpdateId,
+        state.needsFormatRewrite,
+      );
+      if (state.needsWarmCompaction) {
+        await this.compactLoaded(flockDocId, state);
+      }
+      return state.flock;
+    } catch (error) {
+      freeFlock(state.flock);
+      throw error;
+    }
   }
 
   private async loadReplica(
@@ -719,17 +1073,24 @@ export class NativeSqliteRepoStore {
       result.snapshotDigest,
       result.updates ?? [],
     );
-    if (state && flockDocId === undefined && result.snapshotDigest) {
-      this.metaSnapshotDigest = result.snapshotDigest;
-    }
-    if (state?.needsCompaction) {
+    const flock = state?.flock ?? new Flock();
+    this.recordFlockTracking(
+      flockDocId,
+      flock,
+      result.snapshotDigest,
+      state?.maxUpdateId ?? 0,
+      state?.needsFormatRewrite ?? false,
+    );
+    if (state?.needsWarmCompaction) {
       if (flockDocId === undefined && state.hadSnapshot) {
         // Defer multi-MB :meta compaction off the cold/warm startup critical path;
         // compactFlock uses snapshot_digest CAS so concurrent writes stay safe.
+        const expectedDigest = state.snapshotDigest ?? null;
         const timer = setTimeout(() => {
           this.compactionTimers.delete(timer);
           if (this.closed) return;
-          void this.compactLoaded(undefined, state).catch(() => {});
+          if (this.metaSnapshotDigest !== expectedDigest) return;
+          void this.compactMeta().catch(() => {});
         }, 2_000);
         this.compactionTimers.add(timer);
       } else {
@@ -780,8 +1141,7 @@ export class NativeSqliteRepoStore {
     };
 
     return {
-      flock: (state?.flock ??
-        new Flock()) as unknown as LoadedFlockReplica['flock'],
+      flock: flock as unknown as LoadedFlockReplica['flock'],
       checkpointStore,
     };
   }

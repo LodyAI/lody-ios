@@ -32,6 +32,7 @@ async function loadWorkspaceRepoModules() {
       contents: `
         export * from './packages/cloud-runtime/src/runtime/workspace-repo.ts';
         export * from './packages/cloud-runtime/src/runtime/native-sqlite-repo-store.ts';
+        export { Flock } from '@loro-dev/flock-wasm/base64';
         export { stageFlockAppend } from './packages/cloud-runtime/src/runtime/flock-stage.ts';
         export { openSettings, forgetSettings, setSettingsWorkspaceRepo } from './packages/cloud-runtime/src/runtime/settings.ts';
         export { sessionMcpSelection } from './packages/cloud-runtime/src/runtime/mcp.ts';
@@ -1574,18 +1575,30 @@ function createSqliteRepoHost() {
                 )
                 .get(scope, item.flockDocId);
               if (exists) {
-                db.prepare(
-                  'INSERT INTO flock_doc_updates (scope, flock_doc_id, update_data, created_at) VALUES (?, ?, ?, ?)',
-                ).run(scope, item.flockDocId, buf, now);
+                const info = db
+                  .prepare(
+                    'INSERT INTO flock_doc_updates (scope, flock_doc_id, update_data, created_at) VALUES (?, ?, ?, ?)',
+                  )
+                  .run(scope, item.flockDocId, buf, now);
+                digests[`flockMaxUpdateId:${item.flockDocId}`] = String(
+                  info.lastInsertRowid,
+                );
               } else {
+                const digest = sha(buf);
                 db.prepare(
                   'INSERT INTO flock_docs (scope, flock_doc_id, snapshot, updated_at, snapshot_digest) VALUES (?, ?, ?, ?, ?)',
-                ).run(scope, item.flockDocId, buf, now, sha(buf));
+                ).run(scope, item.flockDocId, buf, now, digest);
+                digests[`flock:${item.flockDocId}`] = digest;
               }
             } else if (item.type === 'flock-doc-update') {
-              db.prepare(
-                'INSERT INTO flock_doc_updates (scope, flock_doc_id, update_data, created_at) VALUES (?, ?, ?, ?)',
-              ).run(scope, item.flockDocId, buf, now);
+              const info = db
+                .prepare(
+                  'INSERT INTO flock_doc_updates (scope, flock_doc_id, update_data, created_at) VALUES (?, ?, ?, ?)',
+                )
+                .run(scope, item.flockDocId, buf, now);
+              digests[`flockMaxUpdateId:${item.flockDocId}`] = String(
+                info.lastInsertRowid,
+              );
             } else if (item.type === 'meta-snapshot') {
               const digest = sha(buf);
               const cur = db
@@ -1606,14 +1619,20 @@ function createSqliteRepoHost() {
                 ).run(scope, buf, now, digest);
                 digests.meta = digest;
               } else {
-                db.prepare(
-                  'INSERT INTO meta_updates (scope, update_data, created_at) VALUES (?, ?, ?)',
-                ).run(scope, buf, now);
+                const info = db
+                  .prepare(
+                    'INSERT INTO meta_updates (scope, update_data, created_at) VALUES (?, ?, ?)',
+                  )
+                  .run(scope, buf, now);
+                digests.metaMaxUpdateId = String(info.lastInsertRowid);
               }
             } else if (item.type === 'meta-update') {
-              db.prepare(
-                'INSERT INTO meta_updates (scope, update_data, created_at) VALUES (?, ?, ?)',
-              ).run(scope, buf, now);
+              const info = db
+                .prepare(
+                  'INSERT INTO meta_updates (scope, update_data, created_at) VALUES (?, ?, ?)',
+                )
+                .run(scope, buf, now);
+              digests.metaMaxUpdateId = String(info.lastInsertRowid);
             }
           }
           db.exec('COMMIT');
@@ -2003,4 +2022,860 @@ test('openWorkspaceRepo does not misclassify auth failures (failureKind=local, s
     `Auth failure must be classified as transport, not storage (got ${JSON.stringify(failure)})`,
   );
   joined.subscription.unsubscribe();
+});
+
+test('NativeSqliteRepoStore compactMeta and compactFlockDoc compact directly from live Flock without SQLite readback and preserve concurrent updates', async (t) => {
+  const host = createSqliteRepoHost();
+  t.after(() => host.close());
+
+  const operations = [];
+  let injectConcurrentDuringCompact = false;
+  const wrappedHost = async (params) => {
+    operations.push(params.operation);
+    if (params.operation === 'compactFlock' && injectConcurrentDuringCompact) {
+      injectConcurrentDuringCompact = false;
+      const concurrentFlock = new Flock('concurrent-peer');
+      concurrentFlock.set(['m', 'session-concurrent', 'title'], 'Concurrent');
+      concurrentFlock.commit();
+      await host.callHost({
+        operation: 'saveMany',
+        workspaceId: params.workspaceId,
+        accountId: params.accountId,
+        payloads: [
+          params.flockDocId
+            ? {
+                type: 'flock-doc-update',
+                flockDocId: params.flockDocId,
+                data: Buffer.from(
+                  JSON.stringify(concurrentFlock.exportJson()),
+                ).toString('base64'),
+              }
+            : {
+                type: 'meta-update',
+                data: Buffer.from(
+                  JSON.stringify(concurrentFlock.exportJson()),
+                ).toString('base64'),
+              },
+        ],
+      });
+    }
+    return host.callHost(params);
+  };
+
+  const mod = await loadWorkspaceRepoModules();
+  const store = new mod.NativeSqliteRepoStore({
+    accountId: 'acc-live',
+    workspaceId: 'w1',
+    callHost: wrappedHost,
+  });
+  t.after(() => store.close());
+
+  // Load replicas (cold start): 1 captureReplica each.
+  const metaReplica = await store.storage.loadMetaReplica();
+  const wsReplica = await store.storage.loadFlockDocReplica('w1:wf:workspace');
+
+  // Persist initial updates via saveMany.
+  const metaUpdate = new Flock('u-meta');
+  metaUpdate.set(['e', 'session-s1'], true);
+  metaUpdate.set(['m', 'session-s1', 'title'], 'Live Compact');
+  metaUpdate.commit();
+  metaReplica.flock.importJson(metaUpdate.exportJson());
+
+  const wsUpdate = new Flock('u-ws');
+  wsUpdate.set(['pinSection', 'sec1'], { id: 'sec1', name: 'Pin' });
+  wsUpdate.commit();
+  wsReplica.flock.importJson(wsUpdate.exportJson());
+
+  await store.storage.saveMany([
+    {
+      type: 'meta-update',
+      update: new TextEncoder().encode(JSON.stringify(metaUpdate.exportJson())),
+    },
+    {
+      type: 'flock-doc-update',
+      flockDocId: 'w1:wf:workspace',
+      update: new TextEncoder().encode(JSON.stringify(wsUpdate.exportJson())),
+    },
+  ]);
+
+  // Clear operation log before compacting.
+  operations.length = 0;
+
+  // Compact meta while a concurrent meta-update arrives during compactFlock.
+  injectConcurrentDuringCompact = true;
+  await store.storage.compactMeta();
+  // Compact named Flock doc directly from live Flock.
+  await store.storage.compactFlockDoc('w1:wf:workspace');
+
+  assert.equal(
+    operations.filter((op) => op === 'captureReplica').length,
+    0,
+    `Expected 0 captureReplica readbacks during live compaction, got: ${JSON.stringify(operations)}`,
+  );
+  assert.equal(operations.filter((op) => op === 'compactFlock').length, 2);
+
+  // Subsequent compactMeta with no new updates is a complete no-op (0 IPC calls).
+  operations.length = 0;
+  await store.storage.compactFlockDoc('w1:wf:workspace');
+  assert.deepEqual(operations, []);
+
+  // Verify the concurrent meta-update inserted after export was NOT deleted!
+  const remainingMetaUpdates = host.db
+    .prepare('SELECT id FROM meta_updates')
+    .all();
+  assert.equal(remainingMetaUpdates.length, 1);
+
+  // Reopen in a fresh NativeSqliteRepoStore and confirm both compacted snapshot
+  // and concurrent update hydrate cleanly.
+  const store2 = new mod.NativeSqliteRepoStore({
+    accountId: 'acc-live',
+    workspaceId: 'w1',
+    callHost: host.callHost,
+  });
+  t.after(() => store2.close());
+  const meta2 = await store2.storage.loadMetaReplica();
+  assert.equal(meta2.flock.get(['m', 'session-s1', 'title']), 'Live Compact');
+  assert.equal(
+    meta2.flock.get(['m', 'session-concurrent', 'title']),
+    'Concurrent',
+  );
+  const ws2 = await store2.storage.loadFlockDocReplica('w1:wf:workspace');
+  assert.equal(ws2.flock.get(['pinSection', 'sec1'])?.name, 'Pin');
+});
+
+test('NativeSqliteRepoStore fallback compaction frees temporary hydrated Flock and survives missing live ref', async (t) => {
+  const host = createSqliteRepoHost();
+  t.after(() => host.close());
+
+  // Seed SQLite directly (bypassing NativeSqliteRepoStore) so no live Flock is tracked.
+  const seed = new Flock('seed-fallback');
+  seed.set(['e', 'session-fb'], true);
+  seed.set(['m', 'session-fb', 'title'], 'Fallback');
+  seed.commit();
+  await host.callHost({
+    operation: 'saveMany',
+    workspaceId: 'w1',
+    accountId: 'acc-fb',
+    payloads: [
+      {
+        type: 'meta-update',
+        data: Buffer.from(JSON.stringify(seed.exportJson())).toString('base64'),
+      },
+    ],
+  });
+
+  // Track Flock instances hydrated during fallback compaction.
+  const mod = await loadWorkspaceRepoModules();
+  const hydratedFlocks = [];
+  const origImportJson = mod.Flock.prototype.importJson;
+  mod.Flock.prototype.importJson = function (...args) {
+    hydratedFlocks.push(this);
+    return origImportJson.apply(this, args);
+  };
+  const store = new mod.NativeSqliteRepoStore({
+    accountId: 'acc-fb',
+    workspaceId: 'w1',
+    callHost: host.callHost,
+  });
+  t.after(() => {
+    mod.Flock.prototype.importJson = origImportJson;
+    store.close();
+  });
+
+  // Fallback compactMeta hydrates a temporary Flock, compacts to V2, and calls .free() on it.
+  await store.storage.compactMeta();
+  const cap = await host.callHost({
+    operation: 'captureReplica',
+    workspaceId: 'w1',
+    accountId: 'acc-fb',
+    createCheckpoint: false,
+  });
+  assert.ok(cap.snapshot, 'Expected fallback compactMeta to write snapshot');
+  assert.equal(cap.updates.length, 0);
+  assert.equal(hydratedFlocks.length, 1);
+  assert.equal(
+    hydratedFlocks[0].inner.__wbg_ptr,
+    0,
+    'Expected temporary fallback Flock WASM pointer to be freed immediately',
+  );
+});
+
+test('NativeSqliteRepoStore skips warm-load compaction below threshold and compacts above threshold or for V1 snapshots', async (t) => {
+  const host = createSqliteRepoHost();
+  t.after(() => host.close());
+
+  const ops = [];
+  const trackedHost = async (params) => {
+    ops.push(params.operation);
+    return host.callHost(params);
+  };
+
+  // Seed V2 meta snapshot + 2 small updates, V2 flock snapshot + 2 updates, and LoroDoc snapshot + 2 updates.
+  const metaBase = new Flock('meta-base');
+  metaBase.set(['e', 's1'], true);
+  metaBase.commit();
+  const metaDelta = new Flock('meta-delta');
+  metaDelta.set(['m', 's1', 'title'], 'Warm Small');
+  metaDelta.commit();
+
+  const wsBase = new Flock('ws-base');
+  wsBase.set(['k1'], 'v1');
+  wsBase.commit();
+  const wsDelta = new Flock('ws-delta');
+  wsDelta.set(['k2'], 'v2');
+  wsDelta.commit();
+
+  const docBase = new LoroDoc();
+  docBase.getList('history').push('m1');
+  docBase.commit();
+  const docV1 = docBase.version();
+  docBase.getList('history').push('m2');
+  docBase.commit();
+
+  await host.callHost({
+    operation: 'saveMany',
+    workspaceId: 'w1',
+    accountId: 'acc-thresh',
+    payloads: [
+      {
+        type: 'meta-snapshot',
+        data: Buffer.from(metaBase.exportFile()).toString('base64'),
+      },
+      {
+        type: 'meta-update',
+        data: Buffer.from(JSON.stringify(metaDelta.exportJson())).toString(
+          'base64',
+        ),
+      },
+      {
+        type: 'flock-doc-snapshot',
+        flockDocId: 'w1:wf:workspace',
+        data: Buffer.from(wsBase.exportFile()).toString('base64'),
+      },
+      {
+        type: 'flock-doc-update',
+        flockDocId: 'w1:wf:workspace',
+        data: Buffer.from(JSON.stringify(wsDelta.exportJson())).toString(
+          'base64',
+        ),
+      },
+      {
+        type: 'doc-snapshot',
+        docId: 'session-s1',
+        data: Buffer.from(docBase.export({ mode: 'snapshot' })).toString(
+          'base64',
+        ),
+      },
+      {
+        type: 'doc-update',
+        docId: 'session-s1',
+        data: Buffer.from(
+          docBase.export({ mode: 'update', from: docV1 }),
+        ).toString('base64'),
+      },
+    ],
+  });
+
+  const mod = await loadWorkspaceRepoModules();
+  const store = new mod.NativeSqliteRepoStore({
+    accountId: 'acc-thresh',
+    workspaceId: 'w1',
+    callHost: trackedHost,
+  });
+  t.after(() => store.close());
+
+  const metaRep = await store.storage.loadMetaReplica();
+  const wsRep = await store.storage.loadFlockDocReplica('w1:wf:workspace');
+  const doc = await store.storage.loadDoc('session-s1');
+
+  assert.equal(metaRep.flock.get(['m', 's1', 'title']), 'Warm Small');
+  assert.equal(wsRep.flock.get(['k2']), 'v2');
+  assert.deepEqual(doc.getList('history').toJSON(), ['m1', 'm2']);
+
+  // Neither warm load nor small update count should trigger compaction.
+  assert.equal(ops.includes('compactFlock'), false);
+  assert.equal(ops.includes('saveDocSnapshot'), false);
+  doc.free();
+
+  // Now seed 35 small updates on a doc + V1 FLOK snapshot on a flock doc -> warm load DOES compact!
+  const v1Flock = new Flock('v1-flock');
+  v1Flock.set(['v1'], true);
+  v1Flock.commit();
+  const payloads = [
+    {
+      type: 'flock-doc-snapshot',
+      flockDocId: 'w1:wf:v1',
+      data: Buffer.from(v1Flock.exportFileDeprecatedV1()).toString('base64'),
+    },
+  ];
+  const dMany = new LoroDoc();
+  for (let i = 0; i < 35; i += 1) {
+    const before = dMany.version();
+    dMany.getList('items').push(i);
+    dMany.commit();
+    payloads.push({
+      type: 'doc-update',
+      docId: 'session-many',
+      data: Buffer.from(
+        dMany.export({ mode: 'update', from: before }),
+      ).toString('base64'),
+    });
+  }
+  await host.callHost({
+    operation: 'saveMany',
+    workspaceId: 'w1',
+    accountId: 'acc-thresh',
+    payloads,
+  });
+
+  ops.length = 0;
+  await store.storage.loadFlockDocReplica('w1:wf:v1');
+  const loadedMany = await store.storage.loadDoc('session-many');
+  assert.equal(loadedMany.getList('items').toJSON().length, 35);
+  assert.equal(ops.includes('compactFlock'), true);
+  assert.equal(ops.includes('saveDocSnapshot'), true);
+  loadedMany.free();
+});
+
+test('openWorkspaceRepo debounces persistence, coalesces live stream updates+cursors, and flushes cleanly on unloadSessionDoc and destroy', async (t) => {
+  const host = createSqliteRepoHost();
+  t.after(() => host.close());
+
+  const opCounts = {
+    saveMany: 0,
+    saveCursor: 0,
+    writeCheckpoint: 0,
+  };
+  const countedHost = async (params) => {
+    if (params.operation in opCounts) {
+      opCounts[params.operation] += 1;
+    }
+    return host.callHost(params);
+  };
+
+  const doc = new LoroDoc();
+  const initialEntry = doc.getList('history').pushContainer(new LoroMap());
+  initialEntry.set('id', 'u-0');
+  initialEntry.set('role', 'user');
+  doc.commit();
+
+  const metaSeed = new Flock('meta-seed');
+  metaSeed.set(['e', 'session-s1'], true);
+  metaSeed.set(['m', 'session-s1', 'title'], 'Stream Coalesce');
+  metaSeed.commit();
+
+  const liveClients = new Set();
+  const bootstrapRequests = [];
+  const streams = new Map([
+    ['w1:meta', { frames: [encodeFlockUpdateFrame(metaSeed.exportJson())] }],
+    ['w1:s:s1', { frames: [encodeFrame(doc.export({ mode: 'update' }))] }],
+  ]);
+
+  const server = http.createServer((req, res) => {
+    const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const prefix = '/ds/lody/';
+    const rest = parsed.pathname.slice(prefix.length);
+    const isBootstrap = rest.endsWith('/bootstrap');
+    const streamId = decodeURIComponent(
+      isBootstrap ? rest.slice(0, -'/bootstrap'.length) : rest,
+    );
+    if (isBootstrap) bootstrapRequests.push(streamId);
+    const entry = streams.get(streamId);
+    if (!entry) {
+      res.writeHead(404).end();
+      return;
+    }
+    const totalLen = entry.frames.reduce((acc, f) => acc + f.byteLength, 0);
+    const tailOffset = padOffset(totalLen);
+    if (req.method === 'HEAD') {
+      res.writeHead(200, {
+        'Stream-Next-Offset': tailOffset,
+        'Stream-Up-To-Date': 'true',
+      });
+      res.end();
+      return;
+    }
+    if (isBootstrap) {
+      const boundary = 'lodytest';
+      const chunks = [
+        Buffer.from(
+          `--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n\r\n`,
+        ),
+      ];
+      for (const frame of entry.frames) {
+        chunks.push(
+          Buffer.from(
+            `--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`,
+          ),
+        );
+        chunks.push(Buffer.from(frame));
+        chunks.push(Buffer.from('\r\n'));
+      }
+      chunks.push(Buffer.from(`--${boundary}--\r\n`));
+      res.writeHead(200, {
+        'Content-Type': `multipart/mixed; boundary=${boundary}`,
+        'Stream-Snapshot-Offset': '-1',
+        'Stream-Next-Offset': tailOffset,
+        'Stream-Up-To-Date': 'true',
+      });
+      res.end(Buffer.concat(chunks));
+      return;
+    }
+    const requestedOffset = Number(parsed.searchParams.get('offset') ?? '0');
+    const live = parsed.searchParams.get('live');
+    let cursor = 0;
+    const pending = [];
+    for (const frame of entry.frames) {
+      if (cursor >= requestedOffset) pending.push(frame);
+      cursor += frame.byteLength;
+    }
+    if (live === 'sse') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Stream-SSE-Data-Encoding': 'base64',
+        'Stream-Next-Offset': tailOffset,
+        'Stream-Up-To-Date': 'true',
+      });
+      if (pending.length > 0) {
+        const b64 = Buffer.concat(pending.map((c) => Buffer.from(c))).toString(
+          'base64',
+        );
+        res.write(`event: data\ndata: ${b64}\n\n`);
+      }
+      res.write(
+        `event: control\ndata: ${JSON.stringify({ streamNextOffset: tailOffset, upToDate: true })}\n\n`,
+      );
+      if (streamId === 'w1:s:s1') {
+        const client = {
+          sendFrame(frame, nextTail) {
+            if (res.writableEnded) return;
+            res.write(
+              `event: data\ndata: ${Buffer.from(frame).toString('base64')}\n\n`,
+            );
+            res.write(
+              `event: control\ndata: ${JSON.stringify({ streamNextOffset: nextTail, upToDate: true })}\n\n`,
+            );
+          },
+          close() {
+            if (!res.writableEnded) res.end();
+          },
+        };
+        liveClients.add(client);
+        req.on('close', () => liveClients.delete(client));
+      } else {
+        const timer = setTimeout(() => {
+          if (!res.writableEnded) res.end();
+        }, 250);
+        req.on('close', () => clearTimeout(timer));
+      }
+      return;
+    }
+    const payload = Buffer.concat(pending.map((c) => Buffer.from(c)));
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Stream-Next-Offset': tailOffset,
+      'Stream-Up-To-Date': 'true',
+    });
+    res.end(payload);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    for (const c of liveClients) c.close();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  const mod = await loadWorkspaceRepoModules();
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const getGrant = async () => ({
+    token: 'tok-coalesce',
+    gatewayBaseUrl: baseUrl,
+    expiresIn: 3600,
+  });
+
+  const repo = await mod.openWorkspaceRepo({
+    accountId: 'acc-coalesce',
+    workspaceId: 'w1',
+    getGrant,
+    nativeStorage: countedHost,
+    webSocketEnabled: false,
+    metaDebounceCommitMs: 50,
+    metaPersistDebounceMs: 500,
+    docPersistDebounceMs: 500,
+    cursorPersistCoalesceMs: 1_000,
+  });
+
+  const metaJoined = await repo.joinMeta();
+  const docJoined = await repo.joinSessionDoc('s1');
+  await Promise.all([
+    metaJoined.subscription.waitFor({ phase: 'caught-up', timeoutMs: 10_000 }),
+    docJoined.subscription.waitFor({ phase: 'caught-up', timeoutMs: 10_000 }),
+  ]);
+
+  // Reset counters after initial bootstrap + leading-edge persist.
+  opCounts.saveMany = 0;
+  opCounts.saveCursor = 0;
+
+  // Push 8 live SSE chunks rapidly within the 1000ms coalesce window.
+  for (let i = 1; i <= 8; i += 1) {
+    const prev = doc.version();
+    const item = doc.getList('history').pushContainer(new LoroMap());
+    item.set('id', `chunk-${i}`);
+    item.set('role', 'assistant');
+    doc.commit();
+    const frame = encodeFrame(doc.export({ mode: 'update', from: prev }));
+    const entry = streams.get('w1:s:s1');
+    entry.frames.push(frame);
+    const totalLen = entry.frames.reduce((acc, f) => acc + f.byteLength, 0);
+    const tail = padOffset(totalLen);
+    for (const client of liveClients) {
+      client.sendFrame(frame, tail);
+    }
+    await new Promise((r) => setTimeout(r, 10));
+  }
+
+  const deadline = Date.now() + 5_000;
+  while (
+    Date.now() < deadline &&
+    docJoined.doc.getList('history').toJSON().length < 9
+  ) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.equal(docJoined.doc.getList('history').toJSON().length, 9);
+
+  // Leading edge flushed at most once (or 0 if within 1s of bootstrap), NOT 8 times!
+  assert.ok(
+    opCounts.saveCursor <= 1,
+    `Expected <= 1 saveCursor during 8-chunk burst, got ${opCounts.saveCursor}`,
+  );
+  assert.ok(
+    opCounts.saveMany <= 1,
+    `Expected <= 1 saveMany during 8-chunk burst, got ${opCounts.saveMany}`,
+  );
+
+  // Unload session doc before timer expires -> must flush all 8 chunks + latest cursor!
+  docJoined.subscription.unsubscribe();
+  await repo.unloadSessionDoc('s1');
+  assert.ok(
+    opCounts.saveCursor >= 1,
+    'Expected unloadSessionDoc to flush coalesced cursor',
+  );
+
+  // Also test debounced meta persistence + flush on destroy().
+  const savesBeforeMetaBurst = opCounts.saveMany;
+  for (let i = 0; i < 5; i += 1) {
+    await repo.repo.upsertDocMeta('session-s1', { title: `Burst-${i}` });
+  }
+  assert.equal(
+    opCounts.saveMany,
+    savesBeforeMetaBurst,
+    'Expected metaPersistDebounceMs to defer immediate SQLite writes',
+  );
+
+  metaJoined.subscription.unsubscribe();
+  await repo.destroy();
+  assert.ok(
+    opCounts.saveMany > savesBeforeMetaBurst,
+    'Expected destroy() to flush debounced meta updates',
+  );
+
+  // Reopen on fresh repo and verify 0 /bootstrap and all 9 history turns + Burst-4 title!
+  bootstrapRequests.length = 0;
+  const origJoinHost = host.callHost;
+  const repo2 = await mod.openWorkspaceRepo({
+    accountId: 'acc-coalesce',
+    workspaceId: 'w1',
+    getGrant,
+    nativeStorage: origJoinHost,
+    webSocketEnabled: false,
+  });
+  t.after(() => repo2.destroy());
+
+  const meta2 = await repo2.joinMeta();
+  const doc2 = await repo2.joinSessionDoc('s1');
+  await Promise.all([
+    meta2.subscription.waitFor({ phase: 'caught-up', timeoutMs: 10_000 }),
+    doc2.subscription.waitFor({ phase: 'caught-up', timeoutMs: 10_000 }),
+  ]);
+  assert.deepEqual(
+    bootstrapRequests,
+    [],
+    `Expected 0 /bootstrap calls on warm reopen after coalesced flush, got ${JSON.stringify(bootstrapRequests)}`,
+  );
+  assert.equal(meta2.flock.get(['m', 'session-s1', 'title']), 'Burst-4');
+  assert.equal(doc2.doc.getList('history').toJSON().length, 9);
+  assert.equal(doc2.doc.getList('history').toJSON()[8]?.id, 'chunk-8');
+  meta2.subscription.unsubscribe();
+  doc2.subscription.unsubscribe();
+});
+
+test('openWorkspaceRepo coalesced trailing flush never advances cursor ahead of failed persistence', async (t) => {
+  const prevError = console.error;
+  console.error = () => {};
+  const host = createSqliteRepoHost();
+  t.after(() => {
+    console.error = prevError;
+    host.close();
+  });
+
+  const savedSessionOffsets = [];
+  const spyHost = async (params) => {
+    if (
+      params.operation === 'saveCursor' &&
+      (params.cursor?.streamUrl?.includes('w1%3As%3As1') ||
+        params.cursor?.streamUrl?.includes('w1:s:s1'))
+    ) {
+      savedSessionOffsets.push(params.cursor.nextOffset);
+    }
+    return host.callHost(params);
+  };
+
+  const doc = new LoroDoc();
+  const entry0 = doc.getList('history').pushContainer(new LoroMap());
+  entry0.set('id', 'u-0');
+  entry0.set('role', 'user');
+  doc.commit();
+
+  const liveClients = new Set();
+  const streams = new Map([
+    ['w1:meta', { frames: [] }],
+    ['w1:s:s1', { frames: [encodeFrame(doc.export({ mode: 'update' }))] }],
+  ]);
+  const server = http.createServer((req, res) => {
+    const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const rest = parsed.pathname.slice('/ds/lody/'.length);
+    const isBootstrap = rest.endsWith('/bootstrap');
+    const streamId = decodeURIComponent(
+      isBootstrap ? rest.slice(0, -'/bootstrap'.length) : rest,
+    );
+    const entry = streams.get(streamId);
+    if (!entry) {
+      res.writeHead(404).end();
+      return;
+    }
+    const totalLen = entry.frames.reduce((acc, f) => acc + f.byteLength, 0);
+    const tailOffset = padOffset(totalLen);
+    if (isBootstrap) {
+      const boundary = 'lodytest';
+      const chunks = [
+        Buffer.from(
+          `--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n\r\n`,
+        ),
+      ];
+      for (const frame of entry.frames) {
+        chunks.push(
+          Buffer.from(
+            `--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`,
+          ),
+        );
+        chunks.push(Buffer.from(frame));
+        chunks.push(Buffer.from('\r\n'));
+      }
+      chunks.push(Buffer.from(`--${boundary}--\r\n`));
+      res.writeHead(200, {
+        'Content-Type': `multipart/mixed; boundary=${boundary}`,
+        'Stream-Snapshot-Offset': '-1',
+        'Stream-Next-Offset': tailOffset,
+        'Stream-Up-To-Date': 'true',
+      });
+      res.end(Buffer.concat(chunks));
+      return;
+    }
+    if (parsed.searchParams.get('live') === 'sse' && streamId === 'w1:s:s1') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Stream-SSE-Data-Encoding': 'base64',
+        'Stream-Next-Offset': tailOffset,
+        'Stream-Up-To-Date': 'true',
+      });
+      res.write(
+        `event: control\ndata: ${JSON.stringify({ streamNextOffset: tailOffset, upToDate: true })}\n\n`,
+      );
+      const client = {
+        sendFrame(frame, nextTail) {
+          if (res.writableEnded) return;
+          res.write(
+            `event: data\ndata: ${Buffer.from(frame).toString('base64')}\n\n`,
+          );
+          res.write(
+            `event: control\ndata: ${JSON.stringify({ streamNextOffset: nextTail, upToDate: true })}\n\n`,
+          );
+        },
+        close() {
+          if (!res.writableEnded) res.end();
+        },
+      };
+      liveClients.add(client);
+      req.on('close', () => liveClients.delete(client));
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Stream-Next-Offset': tailOffset,
+      'Stream-Up-To-Date': 'true',
+    });
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    for (const c of liveClients) c.close();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  const mod = await loadWorkspaceRepoModules();
+  const repo = await mod.openWorkspaceRepo({
+    accountId: 'acc-fail-coalesce',
+    workspaceId: 'w1',
+    getGrant: async () => ({
+      token: 'tok',
+      gatewayBaseUrl: `http://127.0.0.1:${server.address().port}`,
+      expiresIn: 3600,
+    }),
+    nativeStorage: spyHost,
+    webSocketEnabled: false,
+    docPersistDebounceMs: 25,
+    cursorPersistCoalesceMs: 80,
+  });
+  t.after(() => repo.destroy());
+
+  const joined = await repo.joinSessionDoc('s1');
+  await joined.subscription.waitFor({ phase: 'caught-up', timeoutMs: 10_000 });
+  const initialCursorCount = savedSessionOffsets.length;
+
+  // Fail writes before sending a live chunk inside the coalesce window.
+  const diskFull = new Error('sqlite_full');
+  diskFull.code = 'sqlite_full';
+  host.setWriteFailure(diskFull);
+
+  const prev = doc.version();
+  const entry1 = doc.getList('history').pushContainer(new LoroMap());
+  entry1.set('id', 'u-fail');
+  entry1.set('role', 'user');
+  doc.commit();
+  const frame = encodeFrame(doc.export({ mode: 'update', from: prev }));
+  const streamEntry = streams.get('w1:s:s1');
+  streamEntry.frames.push(frame);
+  const tail = padOffset(
+    streamEntry.frames.reduce((acc, f) => acc + f.byteLength, 0),
+  );
+  for (const client of liveClients) client.sendFrame(frame, tail);
+
+  // Wait past coalesceMs (80ms) for trailing flush to attempt persist and fail.
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline && !repo.getRoomFailure('doc:session-s1')) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  const failure = repo.getRoomFailure('doc:session-s1');
+  assert.equal(failure?.kind, 'storage');
+  assert.equal(failure?.code, 'sqlite_full');
+  assert.equal(
+    savedSessionOffsets.length,
+    initialCursorCount,
+    'Cursor must NOT advance when coalesced CRDT persistence fails',
+  );
+  assert.equal(savedSessionOffsets.includes(tail), false);
+  host.setWriteFailure(null);
+  joined.subscription.unsubscribe();
+});
+
+test('wrapAdapterPersistence defers cursor-only advance while pendingPersist is queued and flushes persist before newer cursor', async () => {
+  const mod = await loadWorkspaceRepoModules();
+  const events = [];
+  let persistSeq = 0;
+  let wrapped;
+  const fakeAdapter = {
+    joinFlockDocRoom: () => ({
+      firstSyncedWithRemote: Promise.resolve(),
+    }),
+    syncFlockDoc: async () => ({ ok: true }),
+    syncMeta: async () => ({ ok: true }),
+    syncDoc: async () => ({ ok: true }),
+    close: async () => {},
+  };
+
+  const { adapter, flushRoom } = mod.wrapAdapterPersistence(
+    (persistence) => {
+      wrapped = persistence;
+      return fakeAdapter;
+    },
+    {
+      persistence: {
+        persistDoc: async (_docId, _doc) => {
+          persistSeq += 1;
+          events.push(`persist:${persistSeq}`);
+        },
+        cursorStoreFor: () => ({
+          load: async () => null,
+          save: async () => {},
+        }),
+        documentRemoteCursorStore: {
+          load: async () => null,
+          save: async (cursor) => {
+            events.push(`cursor:${cursor.nextOffset}`);
+          },
+        },
+      },
+      auth: undefined,
+      coalesceMs: 80,
+      roomKeyForDocStreamUrl: (url) => `doc:${url}`,
+      probeSnapshotBeforeLoad: false,
+    },
+  );
+
+  // 1. Leading edge flushes immediately.
+  await wrapped.persistDoc('doc-1', {});
+  await wrapped.documentRemoteCursorStore.save({
+    streamUrl: 'doc-1',
+    nextOffset: '0001',
+  });
+  assert.deepEqual(events, ['persist:1', 'cursor:0001']);
+
+  // 2. Inside coalesce window: CRDT persist + cursor1 are deferred.
+  await wrapped.persistDoc('doc-1', {});
+  await wrapped.documentRemoteCursorStore.save({
+    streamUrl: 'doc-1',
+    nextOffset: '0002',
+  });
+  assert.deepEqual(events, ['persist:1', 'cursor:0001']);
+
+  // 3. Cursor-only advance inside window (no preceding persistDoc call) MUST NOT
+  // bypass the deferred pendingPersist and advance ahead of persist:2.
+  await wrapped.documentRemoteCursorStore.save({
+    streamUrl: 'doc-1',
+    nextOffset: '0003',
+  });
+  assert.deepEqual(
+    events,
+    ['persist:1', 'cursor:0001'],
+    'Cursor-only save must remain deferred while pendingPersist is queued',
+  );
+
+  // 4. Trailing timer flush persists CRDT bytes BEFORE saving the newest cursor.
+  const deadline = Date.now() + 1_000;
+  while (Date.now() < deadline && events.length < 4) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.deepEqual(events, [
+    'persist:1',
+    'cursor:0001',
+    'persist:2',
+    'cursor:0003',
+  ]);
+
+  // 5. Immediate path during close() also drains any pendingPersist before cursor.
+  await wrapped.persistDoc('doc-1', {});
+  const closePromise = adapter.close();
+  await wrapped.documentRemoteCursorStore.save({
+    streamUrl: 'doc-1',
+    nextOffset: '0004',
+  });
+  await closePromise;
+  await flushRoom('doc:doc-1');
+  assert.deepEqual(events, [
+    'persist:1',
+    'cursor:0001',
+    'persist:2',
+    'cursor:0003',
+    'persist:3',
+    'cursor:0004',
+  ]);
 });

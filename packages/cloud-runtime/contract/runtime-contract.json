@@ -1736,6 +1736,17 @@
         "billingEntitlement"
       ]
     },
+    "CreateSessionRejectReason": {
+      "type": "string",
+      "enum": [
+        "workspace_payment_required",
+        "free_session_limit_reached",
+        "free_session_turn_limit_reached",
+        "metadata_not_ready",
+        "machine_not_ready",
+        "connection_switched"
+      ]
+    },
     "CreateSessionResult": {
       "oneOf": [
         {
@@ -1758,7 +1769,7 @@
           "type": "object",
           "properties": {
             "state": { "type": "string", "const": "rejected" },
-            "reason": { "$ref": "QuotaReason" }
+            "reason": { "$ref": "CreateSessionRejectReason" }
           },
           "required": ["state"]
         }
@@ -2797,9 +2808,10 @@
       "properties": {
         "workspaceId": { "type": "string", "minLength": 1 },
         "sessionId": { "type": "string", "minLength": 1 },
-        "lastReadAt": { "type": "number" }
+        "lastReadAt": { "type": "number" },
+        "seenFailedUserMsgId": { "type": "string", "minLength": 1 }
       },
-      "required": ["workspaceId", "sessionId", "lastReadAt"]
+      "required": ["workspaceId", "sessionId"]
     },
     "MarkSessionUnreadParams": {
       "type": "object",

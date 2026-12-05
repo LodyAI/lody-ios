@@ -54,6 +54,13 @@ final class OutboxDispatcher {
   static let maxSessionReserves = 8
   static let maxReconcileAttempts = 3
   static let reconcileBackoffMs = [1_000, 2_000]
+  static let maxCreationRetries = 3
+  static let creationRetryBackoffMs = [500, 1_500, 3_000]
+  private static let retryableCreationReasons: Set<String> = [
+    "metadata_not_ready",
+    "machine_not_ready",
+    "connection_switched",
+  ]
   private static let occupying: Set<String> = ["creating", "sending", "unknown", "uploaded"]
   private static let settled: Set<String> = ["accepted", "queued", "failed"]
   static let busy: Set<String> = ["running", "initializing", "processing", "in_progress", "queued", "requestPermission", "waiting"]
@@ -72,7 +79,10 @@ final class OutboxDispatcher {
   private var holding = Set<String>()
   private var reconcileAttempts: [String: (sendId: String, count: Int, waiting: Bool)] = [:]
   private var reconcileTasks: [String: Task<Void, Never>] = [:]
+  private var creationRetries: [String: (sendId: String, count: Int, waiting: Bool)] = [:]
+  private var creationRetryTasks: [String: Task<Void, Never>] = [:]
   private var wasReadyForReconcile = false
+  private var wasConnectedForCreation = false
 
   init(services: OutboxServices, inflight: OutboxInflight, foreground: String? = nil, text: @escaping (String) -> String) {
     self.services = services
@@ -98,6 +108,7 @@ final class OutboxDispatcher {
   isolated deinit {
     if let observer { NotificationCenter.default.removeObserver(observer) }
     for task in reconcileTasks.values { task.cancel() }
+    for task in creationRetryTasks.values { task.cancel() }
   }
 
   func update(store: OutboxStore?, inputs: Inputs) {
@@ -106,6 +117,10 @@ final class OutboxDispatcher {
       reconcileTasks.removeAll()
       reconcileAttempts.removeAll()
       wasReadyForReconcile = false
+      for task in creationRetryTasks.values { task.cancel() }
+      creationRetryTasks.removeAll()
+      creationRetries.removeAll()
+      wasConnectedForCreation = false
     } else {
       let nowReady = foreground == nil ? inputs.connected : (inputs.context.live && !inputs.context.overflow)
       if nowReady && !wasReadyForReconcile {
@@ -114,6 +129,12 @@ final class OutboxDispatcher {
         reconcileAttempts.removeAll()
       }
       wasReadyForReconcile = nowReady
+      if inputs.connected && !wasConnectedForCreation {
+        for task in creationRetryTasks.values { task.cancel() }
+        creationRetryTasks.removeAll()
+        creationRetries.removeAll()
+      }
+      wasConnectedForCreation = inputs.connected
     }
     self.store = store
     self.inputs = inputs
@@ -141,6 +162,13 @@ final class OutboxDispatcher {
       reconcileTasks.removeValue(forKey: sessionId)?.cancel()
       reconcileAttempts.removeValue(forKey: sessionId)
     }
+    for sessionId in Array(creationRetryTasks.keys) where !activeSessions.contains(sessionId) {
+      creationRetryTasks.removeValue(forKey: sessionId)?.cancel()
+      creationRetries.removeValue(forKey: sessionId)
+    }
+    for sessionId in Array(creationRetries.keys) where !activeSessions.contains(sessionId) {
+      creationRetries.removeValue(forKey: sessionId)
+    }
     if let foreground {
       if let record = records.first(where: { $0.sessionId == foreground }) { considerForeground(record, store: store) }
       return
@@ -152,8 +180,10 @@ final class OutboxDispatcher {
 
   private func consider(_ record: OutboxRecord, store: OutboxStore, slots: inout Int) {
     let id = record.sessionId, phase = record.phase
+    if record.creation == nil { clearCreationRetryState(id) }
     if Self.settled.contains(phase) {
       clearReconcileState(id)
+      clearCreationRetryState(id)
       let key = "\(id):\(record.sendId):\(phase)"
       guard released[id] != key else { return }
       released[id] = key
@@ -173,6 +203,7 @@ final class OutboxDispatcher {
       return
     }
     if record.creation != nil, latest != nil, phase == "unknown" {
+      clearCreationRetryState(id)
       store.put(record.with(phase: "waiting", dropCreation: true))
       return
     }
@@ -185,13 +216,15 @@ final class OutboxDispatcher {
       return
     }
     guard id != inputs.foregroundSessionId, phase == "waiting", !inflight.contains(id),
-          inputs.connected, slots < Self.maxSessionReserves else { return }
+          inputs.connected, slots < Self.maxSessionReserves,
+          record.creation == nil || !isWaitingCreationRetry(record) else { return }
     slots += 1
     start(record, store: store, plan: nil)
   }
 
   private func considerForeground(_ record: OutboxRecord, store: OutboxStore) {
     let id = record.sessionId, phase = record.phase, context = inputs.context
+    if record.creation == nil { clearCreationRetryState(id) }
     guard !inflight.contains(id) else { return }
     if record.creation == nil,
        context.transcript.replied.contains(record.sendId)
@@ -202,6 +235,7 @@ final class OutboxDispatcher {
       return
     }
     if record.creation != nil, context.serverCreated, phase == "unknown" {
+      clearCreationRetryState(id)
       store.put(record.with(phase: "waiting", dropCreation: true))
       return
     }
@@ -218,8 +252,23 @@ final class OutboxDispatcher {
     clearReconcileState(id)
     guard phase == "waiting", !context.overflow, !inputs.userId.isEmpty,
           record.creation != nil || !context.transcript.entryIds.contains(record.sendId),
-          record.creation == nil ? context.live : inputs.connected else { return }
+          record.creation == nil ? context.live : (inputs.connected && !isWaitingCreationRetry(record)) else { return }
     start(record, store: store, plan: context.plan(record.send))
+  }
+
+  private func clearCreationRetryState(_ sessionId: String) {
+    creationRetryTasks.removeValue(forKey: sessionId)?.cancel()
+    creationRetries.removeValue(forKey: sessionId)
+  }
+
+  private func isWaitingCreationRetry(_ record: OutboxRecord) -> Bool {
+    let id = record.sessionId
+    guard let current = creationRetries[id] else { return false }
+    if current.sendId != record.sendId {
+      clearCreationRetryState(id)
+      return false
+    }
+    return current.waiting
   }
 
   private func clearReconcileState(_ sessionId: String) {
@@ -377,13 +426,41 @@ final class OutboxDispatcher {
         switch result["state"]?.string {
         case "created":
           guard let session = result["session"]?.object else { throw OutboxError.invalidRecord }
+          clearCreationRetryState(id)
           release(id)
           var created = record.with(phase: "waiting", dropCreation: true)
           created.session = session
           try await store.put(created).value
         case "rejected":
-          await fail(record, store: store, reason: quotaError(result["reason"]?.string, fallback: "send.error.sessionNotCreated"))
+          let reason = result["reason"]?.string
+          if let reason, Self.retryableCreationReasons.contains(reason) {
+            if foreground == nil && inputs.foregroundSessionId == id {
+              clearCreationRetryState(id)
+              try await store.put(record.with(phase: "waiting")).value
+              return
+            }
+            let sendId = record.sendId
+            let attempt = (creationRetries[id]?.sendId == sendId ? (creationRetries[id]?.count ?? 0) : 0) + 1
+            if attempt <= Self.maxCreationRetries {
+              creationRetryTasks.removeValue(forKey: id)?.cancel()
+              creationRetries[id] = (sendId: sendId, count: attempt, waiting: true)
+              try await store.put(record.with(phase: "waiting")).value
+              let delayMs = Self.creationRetryBackoffMs[min(attempt - 1, Self.creationRetryBackoffMs.count - 1)]
+              creationRetryTasks[id] = Task { @MainActor [weak self] in
+                do { try await self?.services.sleep(delayMs) } catch { return }
+                guard let self, !Task.isCancelled, self.creationRetries[id]?.sendId == sendId else { return }
+                self.creationRetryTasks.removeValue(forKey: id)
+                self.creationRetries[id]?.waiting = false
+                self.trigger = nil
+                self.schedule()
+              }
+              return
+            }
+          }
+          clearCreationRetryState(id)
+          await fail(record, store: store, reason: quotaError(reason, fallback: "send.error.sessionNotCreated"))
         default:
+          clearCreationRetryState(id)
           try await store.put(record.with(phase: "unknown")).value
         }
         return
@@ -430,6 +507,8 @@ final class OutboxDispatcher {
     let keys = [
       "session_not_ready": "native.runtime.sessionNotSyncedRetry",
       "metadata_not_ready": "native.runtime.sessionNotSyncedRetry",
+      "machine_not_ready": "native.runtime.sessionNotSyncedRetry",
+      "connection_switched": "native.runtime.sessionNotSyncedRetry",
       "invalid_params": "send.error.notSent",
       "roost_input_unsupported": "send.error.notSent",
       "workspace_read_only": "send.error.notSent",

@@ -87,8 +87,11 @@ private final class ProjectFixture {
     case .pin(let pinned):
       update(id) { $0.pinned = pinned }
       record("pin:\(id):\(pinned)")
-    case .read(let at):
-      update(id) { $0.lastReadAt = at }
+    case .read(let at, let seenFailed):
+      update(id) {
+        if let at { $0.lastReadAt = at }
+        if let seenFailed { $0.lastSeenFailedUserMsgId = seenFailed }
+      }
       record("read:\(id)")
     case .unread:
       update(id) { $0.lastReadAt = 0 }

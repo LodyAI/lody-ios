@@ -170,19 +170,58 @@ export async function pinSession(
 }
 
 export async function markSessionRead(
-  args: { sessionId: string; lastReadAt: number },
+  args: {
+    sessionId: string;
+    lastReadAt?: number;
+    seenFailedUserMsgId?: string;
+  },
   meta: { flock: Flock; client: StreamsClient },
-): Promise<boolean> {
-  if (typeof args.sessionId !== 'string' || !Number.isFinite(args.lastReadAt))
+): Promise<{ lastReadAt?: number; lastSeenFailedUserMsgId?: string } | null> {
+  const hasReadAt =
+    typeof args.lastReadAt === 'number' && Number.isFinite(args.lastReadAt);
+  const seenFailedUserMsgId =
+    typeof args.seenFailedUserMsgId === 'string' &&
+    args.seenFailedUserMsgId.length > 0
+      ? args.seenFailedUserMsgId
+      : undefined;
+  if (
+    typeof args.sessionId !== 'string' ||
+    !args.sessionId ||
+    (!hasReadAt && !seenFailedUserMsgId)
+  )
     throw new Error('invalid_session');
   const room = `session-${args.sessionId}`;
   if (!sessionPresent(meta.flock, room)) throw new Error('session_not_found');
-  const current = meta.flock.get(['m', room, 'lastReadAt']);
-  if (typeof current === 'number' && current >= args.lastReadAt) return false;
+  const patch: { lastReadAt?: number; lastSeenFailedUserMsgId?: string } = {};
+  if (hasReadAt) {
+    const current = meta.flock.get(['m', room, 'lastReadAt']);
+    if (typeof current !== 'number' || current < args.lastReadAt!) {
+      patch.lastReadAt = args.lastReadAt!;
+    }
+  }
+  if (seenFailedUserMsgId) {
+    const currentSeen = meta.flock.get(['m', room, 'lastSeenFailedUserMsgId']);
+    if (currentSeen !== seenFailedUserMsgId) {
+      patch.lastSeenFailedUserMsgId = seenFailedUserMsgId;
+    }
+  }
+  if (
+    patch.lastReadAt === undefined &&
+    patch.lastSeenFailedUserMsgId === undefined
+  )
+    return null;
   await stageFlockAppend(meta.flock, meta.client, (staged) => {
-    staged.set(['m', room, 'lastReadAt'], args.lastReadAt);
+    if (patch.lastReadAt !== undefined) {
+      staged.set(['m', room, 'lastReadAt'], patch.lastReadAt);
+    }
+    if (patch.lastSeenFailedUserMsgId !== undefined) {
+      staged.set(
+        ['m', room, 'lastSeenFailedUserMsgId'],
+        patch.lastSeenFailedUserMsgId,
+      );
+    }
   });
-  return true;
+  return patch;
 }
 
 export async function markSessionUnread(
