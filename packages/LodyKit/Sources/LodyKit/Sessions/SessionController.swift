@@ -617,6 +617,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     let rootId = DirectoryTabs.root(current, all: state.catalog.sessions)
     let owner = state.catalog.session(rootId) ?? current
     guard !owner.archived else { return }
+    let seed = current.cliType.isEmpty ? owner : current
+    let initialChoice = current.cliType.isEmpty ? nil : composerModel.active
     let draft = SessionItem(
       id: UUID().uuidString.lowercased(),
       title: String(localized: "session.tabs.defaultTitle", bundle: .lody),
@@ -625,22 +627,22 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       isTabClosed: false,
       pinned: false,
       userId: state.userId.isEmpty ? owner.userId : state.userId,
-      agentConfigId: owner.agentConfigId,
+      agentConfigId: seed.agentConfigId,
       projectId: owner.projectId,
       createdAt: CreateDraftRecord.now(),
       parentSessionId: rootId,
       branchName: owner.branchName,
       baseBranch: owner.baseBranch,
       machineId: owner.machineId,
-      cliType: owner.cliType,
-      agentType: owner.agentType,
+      cliType: seed.cliType,
+      agentType: seed.agentType,
       projectRun: owner.projectRun,
       pending: true
     )
     if HomeController.current != nil {
-      LodyShell.shared.openDraftTabFromExternal(draft, choice: composerModel.active)
+      LodyShell.shared.openDraftTabFromExternal(draft, choice: initialChoice)
     } else {
-      let page = SessionController(sessionId: draft.id, choice: composerModel.active, source: source, draftTab: draft)
+      let page = SessionController(sessionId: draft.id, choice: initialChoice, source: source, draftTab: draft)
       LodyShell.shared.pushRootNative(page, title: "")
     }
   }

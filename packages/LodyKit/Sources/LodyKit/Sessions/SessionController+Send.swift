@@ -66,6 +66,7 @@ extension SessionController {
     sender.clearDraft = { [weak self] in self?.chat.clearDraft(token: $0) }
     sender.restoreDraft = { [weak self] in self?.chat.restoreDraft(token: $0) }
     composerModel.changed = { [weak self] in self?.renderComposer() }
+    composerModel.draftAgentChanged = { [weak self] agent in self?.updateDraftTabAgent(agent) }
     control.changed = { [weak self] in self?.renderComposer() }
     self.sender = sender
     environment.foreground(sessionId, true)
@@ -74,6 +75,7 @@ extension SessionController {
 
   func wireSendEvents() {
     composerModel.changed = { [weak self] in self?.renderComposer() }
+    composerModel.draftAgentChanged = { [weak self] agent in self?.updateDraftTabAgent(agent) }
     chat.onSend = { [weak self] body in
       guard let self, !SessionActions.isDeleting(self.source.state.workspaceId, self.sessionId), !self.planDecision.pending
       else { return }
@@ -234,6 +236,16 @@ extension SessionController {
     )
   }
 
+  func updateDraftTabAgent(_ agent: CreationAgent) {
+    guard isDraftTab, var draft = draftTab, draft.machineId == agent.machineId else { return }
+    draft.agentConfigId = agent.id
+    draft.cliType = agent.cliType
+    draft.agentType = agent.agentType
+    draftTab = draft
+    chat.showsThoughts = draft.cliType == "builtin" && draft.agentType == "deepseek"
+    renderMentions(source.state, draft)
+  }
+
   func renderComposer() {
     guard isViewLoaded, let session = activeSession else { return }
     if !isDraftTab, sender?.record?.creation == nil {
@@ -318,8 +330,9 @@ extension SessionController {
       turnKey: feed.composerTurnKey
     )
     let project = state.catalog.projects.first { $0.id == session.projectId }
-    // A multi-repository project's session reads workspace-wide options, as a plain chat.
-    let optionsProject = project?.id.hasPrefix(CreateSessionSelection.groupPrefix) == true ? nil : project?.id
+    // Draft Tabs and multi-repository projects read workspace-wide options, as a plain chat.
+    let workspaceWideOptions = isDraftTab || project?.id.hasPrefix(CreateSessionSelection.groupPrefix) == true
+    let optionsProject = workspaceWideOptions ? nil : project?.id
     composerModel.load(workspaceId: state.workspaceId, projectId: optionsProject, session: session, isDraftTab: isDraftTab)
     let billable = feed.sendReady ? feed.billableTurnCount : nil
     composerModel.watchTier(workspaceId: state.workspaceId, userId: state.userId, watch: (billable ?? 0) >= 25)

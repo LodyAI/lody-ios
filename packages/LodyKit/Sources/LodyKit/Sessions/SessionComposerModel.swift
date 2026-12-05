@@ -69,6 +69,8 @@ final class SessionComposerModel {
   }
 
   var changed: (() -> Void)?
+  /// Called when an unsent draft Tab switches to another Agent Config on the same computer.
+  var draftAgentChanged: ((CreationAgent) -> Void)?
   private(set) var capability: Capability?
   private(set) var tier: String?
   /// The session's provider mark; the composer's model chip leads with it (web's run-config chip).
@@ -86,6 +88,10 @@ final class SessionComposerModel {
   /// The last options read failed, or the runtime listed this conversation's computer before
   /// its capability or agent caught up; `optionsChanged` reads it again.
   private var optionsRead: OptionsRead?
+  /// The most recent load request, used to build probe/refresh requests after switching agents on a draft Tab.
+  private var lastRead: OptionsRead?
+  /// Most recent creation options snapshot, used to resolve capabilities immediately when a draft Tab switches agent.
+  private var latestOptions: CreationOptions?
   /// The conversation's agent config was probed once for a missing capability (per load key).
   private var probed = false
   private(set) var probeTask: Task<Void, Never>?
@@ -93,7 +99,7 @@ final class SessionComposerModel {
   private var configuredName: String?
   private var tierKey = ""
   private var tierTimer: Timer?
-  /// The conversation's agent: it never changes here (web locks the Agent row once a chat has history).
+  /// The conversation's agent (locked once a chat has history; switchable on an unsent draft Tab).
   private(set) var agentName: String?
   private var agentKind: (cliType: String, agentType: String) = ("", "")
   private var machineId = ""
@@ -101,6 +107,7 @@ final class SessionComposerModel {
   /// Resolved agent config id (from session metadata, or matched from options for legacy sessions).
   private(set) var matchedAgentConfigId: String?
   /// Agent configs online on the conversation's computer, from the creation options.
+  private var machineAgents: [CreationAgent] = []
   private var online: Set<String> = []
   /// Readable Roles; nil until listed, and then no Role is claimed either way.
   private var roles: [RuntimeContract.AgentRoleItem]?
@@ -223,7 +230,8 @@ final class SessionComposerModel {
   func load(workspaceId: String, projectId: String?, session: SessionItem, isDraftTab: Bool = false) {
     self.isDraftTab = isDraftTab
     self.sessionProjectId = session.projectId
-    let key = [workspaceId, projectId ?? "", session.machineId, session.agentConfigId ?? "", session.cliType, session.agentType].joined(separator: "\n")
+    if !isDraftTab && capability != nil && agentName != nil { optionsRead = nil }
+    let key = Self.loadKey(workspaceId: workspaceId, projectId: projectId, session: session)
     guard key != capabilityKey else { return }
     agentAsset = LodyAgentIcon.asset(cliType: session.cliType, agentType: session.agentType)
     agentKind = (session.cliType, session.agentType)
@@ -233,6 +241,7 @@ final class SessionComposerModel {
     capabilityKey = key
     capabilityTask?.cancel()
     optionsRead = nil
+    lastRead = nil
     probed = false
     configuredName = session.agentConfigId.flatMap { service.configName(session.machineId, $0) }
     loadRoles(workspaceId)
@@ -243,7 +252,13 @@ final class SessionComposerModel {
       capability = nil
       return
     }
-    readOptions(.init(workspaceId: workspaceId, projectId: projectId, session: session), key: key, retry: false)
+    let read = OptionsRead(workspaceId: workspaceId, projectId: projectId, session: session)
+    lastRead = read
+    readOptions(read, key: key, retry: false)
+  }
+
+  private static func loadKey(workspaceId: String, projectId: String?, session: SessionItem) -> String {
+    [workspaceId, projectId ?? "", session.machineId, session.agentConfigId ?? "", session.cliType, session.agentType].joined(separator: "\n")
   }
 
   /// The runtime reports changed creation options (a computer caught up, came online or the
@@ -287,11 +302,14 @@ final class SessionComposerModel {
         if !retry {
           self.capability = nil
           self.agentName = nil
+          self.latestOptions = nil
+          self.machineAgents = []
           self.online = []
           self.changed?()
         }
         return
       }
+      self.latestOptions = options
       let capability = CreateLogic.capability(
         in: options.capabilities, machineId: session.machineId, configId: session.agentConfigId,
         cliType: session.cliType, agentType: session.agentType)
@@ -300,11 +318,12 @@ final class SessionComposerModel {
         ?? agents.first { session.agentConfigId == nil && $0.cliType == session.cliType && $0.agentType == session.agentType }
       let agentName = matched?.name
       if let id = matched?.id { self.matchedAgentConfigId = id }
+      self.machineAgents = agents
       self.online = Set(agents.map(\.id))
       self.capability = capability ?? (retry ? self.capability : nil)
       self.agentName = agentName ?? (retry ? self.agentName : nil)
       if let configId = session.agentConfigId, let name = service.configName(session.machineId, configId) { self.configuredName = name }
-      if self.capability != nil && self.agentName != nil { self.optionsRead = nil }
+      if !self.isDraftTab && self.capability != nil && self.agentName != nil { self.optionsRead = nil }
       if self.capability == nil, !self.probed, let configId = session.agentConfigId, self.online.contains(configId) {
         self.probed = true
         self.probeTask = Task { await service.probe(read.workspaceId, read.projectId, configId) }
@@ -403,18 +422,74 @@ final class SessionComposerModel {
     return nil
   }
 
-  // MARK: Roles (web session composer)
+  // MARK: Roles & draft-tab agent switching (web session composer / draft tab)
 
   var roleItems: [CreateRoleItem] {
-    SessionRoles.items(roles: roles ?? [], machineId: machineId, agentConfigId: agentConfigId, online: online)
+    if isDraftTab {
+      return SessionRoles.machineItems(roles: roles ?? [], machineId: machineId, online: online)
+    }
+    return SessionRoles.items(roles: roles ?? [], machineId: machineId, agentConfigId: agentConfigId, online: online)
   }
 
   var activeRole: CreateRoleItem? {
-    SessionRoles.active(roleItems, picked: pickedRole, durable: durableRole, choice: active,
-                        effortId: capability?.reasoningEffortConfigId)
+    SessionRoles.active(
+      roleItems, picked: pickedRole, durable: durableRole,
+      agentConfigId: agentConfigId ?? matchedAgentConfigId,
+      choice: active, effortId: capability?.reasoningEffortConfigId)
   }
 
-  /// Picking a Role applies the values it pins; None clears only its name (web).
+  /// Switches the Agent Config on an unsent draft Tab (matching web `DraftSessionChatInterface`).
+  /// Existing conversations ignore agent changes; machine identity is never changed.
+  func selectAgent(_ id: String) {
+    guard isDraftTab, let agent = machineAgents.first(where: { $0.id == id }) else { return }
+    let currentId = agentConfigId ?? matchedAgentConfigId
+    if agent.id == currentId && agent.cliType == agentKind.cliType && agent.agentType == agentKind.agentType {
+      return
+    }
+    applyDraftAgent(agent, resetChoice: true)
+    changed?()
+  }
+
+  private func applyDraftAgent(_ agent: CreationAgent, resetChoice: Bool) {
+    agentConfigId = agent.id
+    matchedAgentConfigId = agent.id
+    agentKind = (agent.cliType, agent.agentType)
+    agentAsset = LodyAgentIcon.asset(cliType: agent.cliType, agentType: agent.agentType)
+    agentName = agent.name
+    configuredName = service.configName(machineId, agent.id)
+    capability = latestOptions.flatMap {
+      CreateLogic.capability(
+        in: $0.capabilities, machineId: machineId, configId: agent.id,
+        cliType: agent.cliType, agentType: agent.agentType)
+    }
+    if var read = lastRead {
+      read.session.agentConfigId = agent.id
+      read.session.cliType = agent.cliType
+      read.session.agentType = agent.agentType
+      lastRead = read
+      optionsRead = read
+      capabilityKey = Self.loadKey(workspaceId: read.workspaceId, projectId: read.projectId, session: read.session)
+    }
+    probed = false
+    probeTask?.cancel()
+    probeTask = nil
+    if capability == nil, online.contains(agent.id), let read = lastRead {
+      probed = true
+      let service = service
+      probeTask = Task { await service.probe(read.workspaceId, read.projectId, agent.id) }
+    }
+    if resetChoice {
+      choice = ModelChoice()
+      userEdited = false
+      hasInitialChoice = false
+      snapshotChoice = nil
+      pickedRole = nil
+    }
+    draftAgentChanged?(agent)
+  }
+
+  /// Picking a Role applies the values it pins (and moves an unsent draft Tab to that Role's
+  /// Agent Config on the same computer, matching web `DraftSessionChatInterface`); None clears only its name.
   func selectRole(_ id: String?) {
     guard let id else {
       pickedRole = .some(nil)
@@ -422,6 +497,20 @@ final class SessionComposerModel {
       return
     }
     guard let item = roleItems.first(where: { $0.role.id == id }), item.unavailable == nil else { return }
+    if isDraftTab {
+      guard let agent = machineAgents.first(where: { $0.id == item.target.agentConfigId }) else { return }
+      let currentId = agentConfigId ?? matchedAgentConfigId
+      if agent.id != currentId || agent.cliType != agentKind.cliType || agent.agentType != agentKind.agentType {
+        applyDraftAgent(agent, resetChoice: false)
+      }
+      choice = CreateSessionForm.choice(item.target.runConfig, effortId: capability?.reasoningEffortConfigId)
+      userEdited = true
+      hasInitialChoice = false
+      snapshotChoice = nil
+      pickedRole = .some(id)
+      changed?()
+      return
+    }
     choice = SessionRoles.choice(applying: item, to: active, capability: capability)
     userEdited = true
     pickedRole = .some(id)
@@ -437,7 +526,8 @@ final class SessionComposerModel {
     }
   }
 
-  /// Web's mobile run-config sheet in a conversation: Role, the locked Agent, Model, Reasoning,
+  /// Web's mobile run-config sheet in a conversation: Role, Agent (locked once a chat has history,
+  /// switchable across the computer's online agents on an unsent draft Tab), Model, Reasoning,
   /// Mode, then the Plan and Fast switches when the agent offers them.
   var runConfig: [CreatePicker] {
     let value = active
@@ -455,10 +545,20 @@ final class SessionComposerModel {
             glyph: .emoji(item.glyph), selected: item.role.id == current?.role.id, disabled: item.unavailable != nil)
         }))
     }
-    // No options: the row shows the conversation's agent and cannot be opened.
-    rows.append(CreatePicker(
-      id: "agent", glyph: Self.agentGlyph(agentKind.cliType, agentKind.agentType),
-      title: displayAgentName ?? text("create.row.selectAgent"), placeholder: displayAgentName == nil))
+    if isDraftTab && !machineAgents.isEmpty {
+      let currentAgentId = agentConfigId ?? matchedAgentConfigId
+      rows.append(CreatePicker(
+        id: "agent", glyph: Self.agentGlyph(agentKind.cliType, agentKind.agentType),
+        title: displayAgentName ?? text("create.row.selectAgent"), placeholder: displayAgentName == nil,
+        options: machineAgents.map {
+          CreateOption(id: $0.id, title: $0.name, glyph: Self.agentGlyph($0.cliType, $0.agentType), selected: $0.id == currentAgentId)
+        }))
+    } else {
+      // No options: the row shows the conversation's agent and cannot be opened.
+      rows.append(CreatePicker(
+        id: "agent", glyph: Self.agentGlyph(agentKind.cliType, agentKind.agentType),
+        title: displayAgentName ?? text("create.row.selectAgent"), placeholder: displayAgentName == nil))
+    }
     guard let capability else { return rows }
     let selectedModelId = CreateLogic.selectedModelOptionId(capability, value)
     let chosenEffort = CreateLogic.chosenEffort(capability, value)
@@ -494,6 +594,7 @@ final class SessionComposerModel {
   func pick(_ row: String, _ option: String) {
     switch row {
     case "role": selectRole(option == CreateSessionContext.roleNoneOption ? nil : option)
+    case "agent": selectAgent(option)
     case "model": change(["modelId": option, "effort": ""])
     case "effort": change(["modelId": CreateLogic.chosenModelId(capability, active) ?? "", "effort": option])
     case "permission": change(["permissionId": option])
