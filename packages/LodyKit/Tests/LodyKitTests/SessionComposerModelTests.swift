@@ -751,6 +751,143 @@ final class SessionComposerModelTests: XCTestCase {
     window.isHidden = true
   }
 
+  func testDraftTabAllowsSwitchingProviderAndCrossAgentRoleOnSameMachine() async throws {
+    let codexAgent = CreationAgent(id: "a1", name: "Codex", machineId: "m1", machineName: "Mac", cliType: "builtin", agentType: "codex")
+    let claudeAgent = CreationAgent(id: "a2", name: "Claude Code", machineId: "m1", machineName: "Mac", cliType: "builtin", agentType: "claude")
+    let unprobedAgent = CreationAgent(id: "a3", name: "Gemini", machineId: "m1", machineName: "Mac", cliType: "builtin", agentType: "gemini")
+    let otherMachineAgent = CreationAgent(id: "a4", name: "Remote Claude", machineId: "m2", machineName: "Linux", cliType: "builtin", agentType: "claude")
+
+    let codexCap = Capability(
+      machineId: "m1", agentConfigId: "a1", cliType: "builtin", agentType: "codex",
+      models: [CapabilityChoice(id: "gpt", name: "GPT")],
+      modes: [CapabilityChoice(id: "auto", name: "Auto")],
+      reasoningEfforts: ["gpt": ["low", "high"]],
+      reasoningEffortConfigId: "reasoning_effort"
+    )
+    let claudeCap = Capability(
+      machineId: "m1", agentConfigId: "a2", cliType: "builtin", agentType: "claude",
+      models: [CapabilityChoice(id: "sonnet", name: "Sonnet"), CapabilityChoice(id: "opus", name: "Opus")],
+      modes: [CapabilityChoice(id: "default", name: "Default")],
+      reasoningEfforts: ["opus": ["max"]],
+      reasoningEffortConfigId: "effort"
+    )
+    let multiProvider = CreationOptions(
+      sessionId: "draft-1",
+      agents: [codexAgent, claudeAgent, unprobedAgent, otherMachineAgent],
+      capabilities: [codexCap, claudeCap]
+    )
+
+    let claudeRole = RuntimeContract.AgentRoleItem(
+      id: "r-claude",
+      ownerUserId: "u1",
+      visibility: .private,
+      name: "Claude Reviewer",
+      description: "",
+      promptPrefix: "Review carefully.",
+      emoji: "🦉",
+      revision: 3,
+      updatedAt: 1,
+      targets: [
+        .init(
+          machineId: "m1",
+          agentConfigId: "a2",
+          runConfig: .init(modelId: "opus", modeId: "default", configOptionValues: ["effort": .string("max")]),
+          machineName: "Mac",
+          agentName: "Claude Code",
+          state: .configured
+        ),
+      ]
+    )
+    let otherMachineRole = RuntimeContract.AgentRoleItem(
+      id: "r-remote",
+      ownerUserId: "u1",
+      visibility: .private,
+      name: "Remote Role",
+      description: "",
+      promptPrefix: "Remote.",
+      emoji: "🛰️",
+      revision: 1,
+      updatedAt: 1,
+      targets: [
+        .init(machineId: "m2", agentConfigId: "a4", runConfig: nil, machineName: "Linux", agentName: "Remote Claude", state: .configured),
+      ]
+    )
+
+    let draftSession = SessionItem(
+      id: "draft-1", agentConfigId: "a1", projectId: "m1:local:p1",
+      parentSessionId: "root-1", machineId: "m1", cliType: "builtin", agentType: "codex"
+    )
+
+    let options = Options()
+    let probes = Probes()
+    options.replies = [.success(multiProvider), .success(multiProvider)]
+    let composer = SessionComposerModel(
+      choice: ModelChoice(modelId: "gpt", effort: "high", modeId: "auto"),
+      service: SessionComposerService(
+        options: { _, _ in
+          options.reads += 1
+          return try options.replies.removeFirst().get()
+        },
+        tier: { _, _ in nil },
+        roles: { _ in [claudeRole, otherMachineRole] },
+        probe: { _, _, configId in probes.configs.append(configId) }
+      )
+    )
+    var switchedAgents: [CreationAgent] = []
+    composer.draftAgentChanged = { switchedAgents.append($0) }
+
+    await settle(composer) { composer.load(workspaceId: "w1", projectId: nil, session: draftSession, isDraftTab: true) }
+    await composer.rolesTask?.value
+
+    // Draft Tab unlocks Agent switching across online agents on the same computer only.
+    let agentRow = try XCTUnwrap(composer.runConfig.first { $0.id == "agent" })
+    XCTAssertEqual(agentRow.options.map(\.id), ["a1", "a2", "a3"])
+    XCTAssertEqual(agentRow.options.first { $0.selected }?.id, "a1")
+
+    // Draft Tab offers every Role bound to the computer, even for another provider.
+    XCTAssertEqual(composer.roleItems.map(\.role.id), ["r-claude"])
+    XCTAssertNil(composer.activeRole)
+
+    // Picking a Role bound to Claude switches the draft Tab's agent and applies its pinned config.
+    composer.pick("role", "r-claude")
+    XCTAssertEqual(switchedAgents.last?.id, "a2")
+    XCTAssertEqual(composer.matchedAgentConfigId, "a2")
+    XCTAssertEqual(composer.agentName, "Claude Code")
+    XCTAssertEqual(composer.capability?.agentConfigId, "a2")
+    XCTAssertEqual(composer.activeRole?.role.id, "r-claude")
+    XCTAssertEqual(composer.active.modelId, "opus")
+    XCTAssertEqual(composer.active.modeId, "default")
+    XCTAssertEqual(composer.active.effort, "max")
+
+    // Picking None clears only the Role identity while retaining Claude and its seeded values.
+    composer.pick("role", CreateSessionContext.roleNoneOption)
+    XCTAssertNil(composer.activeRole)
+    XCTAssertEqual(composer.matchedAgentConfigId, "a2")
+    XCTAssertEqual(composer.active.modelId, "opus")
+
+    // Picking another provider manually switches agent, clears previous choices, and probes missing capability.
+    composer.pick("agent", "a3")
+    await composer.probeTask?.value
+    XCTAssertEqual(switchedAgents.last?.id, "a3")
+    XCTAssertEqual(composer.matchedAgentConfigId, "a3")
+    XCTAssertEqual(composer.agentName, "Gemini")
+    XCTAssertNil(composer.capability)
+    XCTAssertEqual(composer.active, ModelChoice())
+    XCTAssertEqual(probes.configs, ["a3"])
+
+    // Once submitted (no longer a draft Tab), the Agent row locks and Roles filter to the chosen config.
+    var submitted = draftSession
+    submitted.agentConfigId = "a2"
+    submitted.cliType = "builtin"
+    submitted.agentType = "claude"
+    composer.pick("agent", "a2")
+    composer.load(workspaceId: "w1", projectId: nil, session: submitted, isDraftTab: false)
+    let lockedAgentRow = try XCTUnwrap(composer.runConfig.first { $0.id == "agent" })
+    XCTAssertTrue(lockedAgentRow.options.isEmpty, "submitted session must lock the Agent row")
+    composer.pick("agent", "a1")
+    XCTAssertEqual(composer.matchedAgentConfigId, "a2", "locked session must ignore agent picks")
+  }
+
   private static func descendantScrollViews(in root: UIView) -> [UIScrollView] {
     var result: [UIScrollView] = []
     if let scroll = root as? UIScrollView { result.append(scroll) }

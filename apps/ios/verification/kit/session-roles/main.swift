@@ -43,6 +43,10 @@ do {
   let offline = SessionRoles.items(roles: roles, machineId: "m1", agentConfigId: "a1", online: [])
   check(offline.allSatisfy { $0.unavailable != nil }, "an offline agent disables its Roles")
   check(SessionRoles.items(roles: roles, machineId: "m1", agentConfigId: nil, online: ["a1"]).isEmpty, "no config, no Roles")
+  let machineItems = SessionRoles.machineItems(roles: roles, machineId: "m1", online: ["a1", "a2"])
+  check(machineItems.map(\.role.id) == ["b", "x", "r", "w"], "draft tab lists every Role on the computer across agents: \(machineItems.map(\.role.id))")
+  check(SessionRoles.active(machineItems, picked: "x", durable: nil, agentConfigId: "a1", choice: ModelChoice(), effortId: nil) == nil, "cross-agent Role does not activate while another agent is selected")
+  check(SessionRoles.active(machineItems, picked: "x", durable: nil, agentConfigId: "a2", choice: ModelChoice(), effortId: nil)?.role.id == "x", "cross-agent Role activates once its agent is selected")
 }
 
 // Picking a Role applies only what it pins, keeping the rest of the conversation's choice.

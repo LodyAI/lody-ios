@@ -14,20 +14,19 @@ enum SessionRoles {
     case role(String)
   }
 
-  /// Roles bound to this conversation's computer and Agent Config, sorted by name. Unavailable
-  /// ones stay listed with their reason; `online` is the agent configs online on that computer.
-  static func items(
-    roles: [RuntimeContract.AgentRoleItem], machineId: String, agentConfigId: String?, online: Set<String>
+  /// Roles bound to this conversation's computer across any Agent Config (for unsent draft Tabs,
+  /// matching web `DraftSessionChatInterface`), sorted by name.
+  static func machineItems(
+    roles: [RuntimeContract.AgentRoleItem], machineId: String, online: Set<String>
   ) -> [CreateRoleItem] {
-    guard let agentConfigId, !agentConfigId.isEmpty, !machineId.isEmpty else { return [] }
+    guard !machineId.isEmpty else { return [] }
     return roles.compactMap { role -> CreateRoleItem? in
-      guard let target = role.targets.first(where: { $0.machineId == machineId }),
-            target.agentConfigId == agentConfigId else { return nil }
+      guard let target = role.targets.first(where: { $0.machineId == machineId }) else { return nil }
       var reason: String?
       switch target.state {
       case .machineUnavailable: reason = "create.role.unavailable.machine"
       case .agentUnavailable: reason = "create.role.unavailable.agent"
-      case .configured: if !online.contains(agentConfigId) { reason = "create.role.unavailable.offline" }
+      case .configured: if !online.contains(target.agentConfigId) { reason = "create.role.unavailable.offline" }
       }
       return CreateRoleItem(role: role, target: target, unavailable: reason)
     }
@@ -37,13 +36,25 @@ enum SessionRoles {
     }
   }
 
+  /// Roles bound to this conversation's computer and Agent Config, sorted by name. Unavailable
+  /// ones stay listed with their reason; `online` is the agent configs online on that computer.
+  static func items(
+    roles: [RuntimeContract.AgentRoleItem], machineId: String, agentConfigId: String?, online: Set<String>
+  ) -> [CreateRoleItem] {
+    guard let agentConfigId, !agentConfigId.isEmpty else { return [] }
+    return machineItems(roles: roles, machineId: machineId, online: online)
+      .filter { $0.target.agentConfigId == agentConfigId }
+  }
+
   /// The Role the composer IS: the one picked here (`.some(nil)` is an explicit None), else the
   /// one the latest turn ran as, while it can run and every value it pins is what will run.
   static func active(
-    _ items: [CreateRoleItem], picked: String??, durable: String??, choice: ModelChoice, effortId: String?
+    _ items: [CreateRoleItem], picked: String??, durable: String??,
+    agentConfigId: String? = nil, choice: ModelChoice, effortId: String?
   ) -> CreateRoleItem? {
     let id: String? = picked ?? durable ?? nil
     guard let id, let item = items.first(where: { $0.role.id == id }), item.unavailable == nil else { return nil }
+    if let agentConfigId, item.target.agentConfigId != agentConfigId { return nil }
     return CreateSessionForm.applied(item.target.runConfig, to: choice, effortId: effortId) ? item : nil
   }
 
