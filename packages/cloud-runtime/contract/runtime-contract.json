@@ -1560,7 +1560,8 @@
           "propertyNames": { "type": "string" },
           "additionalProperties": { "type": "string" }
         },
-        "incompleteNotice": { "type": "string" }
+        "incompleteNotice": { "type": "string" },
+        "throughMessageId": { "type": "string", "minLength": 1 }
       },
       "required": [
         "workspaceId",
@@ -2175,13 +2176,24 @@
       },
       "required": ["workspaceId", "sourceSessionId", "sourceTurnId", "action"]
     },
+    "ForkSessionRejectReason": {
+      "type": "string",
+      "enum": [
+        "unsupported_provider",
+        "archived",
+        "read_only",
+        "turn_unavailable",
+        "not_ready"
+      ]
+    },
     "ForkSessionResult": {
       "type": "object",
       "properties": {
         "state": {
           "type": "string",
           "enum": ["ready", "created", "rejected", "unknown"]
-        }
+        },
+        "reason": { "$ref": "ForkSessionRejectReason" }
       },
       "required": ["state"]
     },

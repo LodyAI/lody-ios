@@ -215,6 +215,8 @@ export const ConversationMarkdownParams = z
     participants: z.record(z.string(), z.string()),
     /** Localized header line used only when the final assistant turn is unfinished. */
     incompleteNotice: z.string(),
+    /** Optional turn ID boundary; copies turn 0 through this turn inclusive, failing if absent. */
+    throughMessageId: z.string().min(1).optional(),
   })
   .meta({ id: 'ConversationMarkdownParams' });
 
@@ -621,6 +623,15 @@ export type EditSessionResult = z.input<typeof EditSessionResult>;
 export type ControlTurnResult = z.input<typeof ControlTurnResult>;
 export type ManageMessageQueueResult = z.input<typeof ManageMessageQueueResult>;
 
+export const ForkSessionRejectReason = z
+  .enum([
+    'unsupported_provider',
+    'archived',
+    'read_only',
+    'turn_unavailable',
+    'not_ready',
+  ])
+  .meta({ id: 'ForkSessionRejectReason' });
 export const ForkSessionParams = z
   .object({
     workspaceId,
@@ -633,5 +644,6 @@ export const ForkSessionParams = z
 export const ForkSessionResult = z
   .object({
     state: z.enum(['ready', 'created', 'rejected', 'unknown']),
+    reason: ForkSessionRejectReason.optional(),
   })
   .meta({ id: 'ForkSessionResult' });

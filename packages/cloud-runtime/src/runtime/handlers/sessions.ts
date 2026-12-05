@@ -1,12 +1,19 @@
 import { referenceSpans } from '../../protocol/message-references.ts';
 import type { MentionItem } from '../../models/mentions.ts';
-import { forkableTurn, forkOnce, sessionActionMeta } from '../fork-session';
+import {
+  forkTurnRejectReason,
+  forkOnce,
+  sessionActionMeta,
+} from '../fork-session';
 import { runGenerateSessionTitle } from '../generate-session-title';
 import { machineRpc } from '../machine-rpc';
 import type { Value } from '@loro-dev/flock-wasm/base64';
 import { tabOwner } from '../directory-tab';
 import { projectRows } from '../../protocol/catalog.ts';
-import { buildConversationMarkdown } from '../../protocol/conversation-markdown.ts';
+import {
+  buildConversationMarkdown,
+  conversationCopyRange,
+} from '../../protocol/conversation-markdown.ts';
 import { buildConversationShareMessages } from '../../protocol/conversation-share-image.ts';
 import { resolveSessionWorkspacePath } from '../../protocol/session-workspace-path.ts';
 import {
@@ -139,32 +146,66 @@ export function registerSessions(
     });
   });
   channel.handle('forkSession', async (args) => {
-    const replica = metaWrite(args, true);
-    if (!state.userId) return { state: 'rejected' };
-    const room = `session-${args.sourceSessionId}`;
-    const meta = sessionActionMeta(
-      replica.flock.get(['m', room]),
-      replica.flock.scan({ prefix: ['m', room] }),
-      replica.flock.get(['e', room]),
+    if (args.workspaceId !== state.workspace)
+      return { state: 'rejected', reason: 'not_ready' as const };
+    if (args.action === 'read') await waitCatchUp(['meta']);
+    if (
+      args.workspaceId !== state.workspace ||
+      !state.metaReplica ||
+      state.unhealthy.has('meta') ||
+      !state.userId
+    )
+      return { state: 'rejected', reason: 'not_ready' as const };
+    const initialMeta = metaOf(
+      state.metaReplica.flock,
+      `session-${args.sourceSessionId}`,
     );
+    const initialMachineId = text(initialMeta?.machineId);
+    if (args.action === 'read' && initialMachineId) {
+      await waitCatchUp([initialMachineId]);
+    }
+    if (
+      args.workspaceId !== state.workspace ||
+      !state.metaReplica ||
+      state.unhealthy.has('meta') ||
+      !state.userId
+    )
+      return { state: 'rejected', reason: 'not_ready' as const };
+    const replica = state.metaReplica;
+    const room = `session-${args.sourceSessionId}`;
+    const meta = metaOf(replica.flock, room);
+    const machineId = text(meta?.machineId);
+    const machineExists =
+      machineId.length > 0 &&
+      replica.flock.get(['e', `machine-${machineId}`]) === true;
+    const machineReady =
+      !machineId ||
+      (!state.unhealthy.has(machineId) &&
+        (state.machineReplicas.has(machineId) || !machineExists));
     const capability =
-      meta &&
-      (state.machineReplicas
-        .get(meta.machineId)
-        ?.get(['acpCapability', meta.agentConfigId]) as
-        Record<string, any> | undefined);
+      meta && machineId
+        ? (state.machineReplicas
+            .get(machineId)
+            ?.get(['acpCapability', meta.agentConfigId]) as
+            Record<string, any> | undefined)
+        : undefined;
     const history = sessionHistoryMetadata(args.sourceSessionId) as
       Record<string, any>[] | undefined;
-    if (
-      !meta ||
-      !history ||
-      !forkableTurn(history, meta, capability, args.sourceTurnId)
-    )
-      return { state: 'rejected' };
+    const reason = forkTurnRejectReason(
+      history,
+      meta,
+      capability,
+      args.sourceTurnId,
+      {
+        readOnly: state.workspaceReadOnly,
+        machineReady,
+      },
+    );
+    if (reason) return { state: 'rejected', reason };
     if (args.action === 'read') return { state: 'ready' };
     const target = args.targetSessionId;
     if (!target || target === args.sourceSessionId)
-      return { state: 'rejected' };
+      return { state: 'rejected', reason: 'turn_unavailable' as const };
     const key = `${state.workspace}:${target}`;
     const request = {
       sourceSessionId: args.sourceSessionId,
@@ -175,7 +216,7 @@ export function registerSessions(
     return forkOnce(forkAttempts, key, request, () =>
       machineRpc(
         state.workspace,
-        meta.machineId,
+        meta!.machineId,
         'session/fork',
         request,
         getGrant,
@@ -619,7 +660,8 @@ export function registerSessions(
     const { flock } = metaWrite(args);
     const meta = metaOf(flock, `session-${args.sessionId}`);
     if (!meta) throw new Error('session_not_found');
-    const history = await readyHistory(args.sessionId);
+    const fullHistory = await readyHistory(args.sessionId);
+    const history = conversationCopyRange(fullHistory, args.throughMessageId);
     if (!history.length) return { state: 'empty' as const };
     const project = (meta.project ?? {}) as Record<string, unknown>;
     // Web `conversationCopySource`: `owner/repo · branch` provenance for the header.

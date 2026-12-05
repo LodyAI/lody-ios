@@ -2421,11 +2421,13 @@ extension RuntimeContract {
     public var sessionId: String
     public var participants: [String: String]
     public var incompleteNotice: String
-    public init(workspaceId: String, sessionId: String, participants: [String: String], incompleteNotice: String) {
+    public var throughMessageId: String?
+    public init(workspaceId: String, sessionId: String, participants: [String: String], incompleteNotice: String, throughMessageId: String? = nil) {
       self.workspaceId = workspaceId
       self.sessionId = sessionId
       self.participants = participants
       self.incompleteNotice = incompleteNotice
+      self.throughMessageId = throughMessageId
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -2433,6 +2435,7 @@ extension RuntimeContract {
       self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
       self.participants = try c.decode([String: String].self, forKey: Key("participants"))
       self.incompleteNotice = try c.decode(String.self, forKey: Key("incompleteNotice"))
+      self.throughMessageId = try c.decodeIfPresent(String.self, forKey: Key("throughMessageId"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -2440,6 +2443,7 @@ extension RuntimeContract {
       try c.encode(self.sessionId, forKey: Key("sessionId"))
       try c.encode(self.participants, forKey: Key("participants"))
       try c.encode(self.incompleteNotice, forKey: Key("incompleteNotice"))
+      try c.encodeIfPresent(self.throughMessageId, forKey: Key("throughMessageId"))
     }
   }
 
@@ -3876,6 +3880,14 @@ extension RuntimeContract {
     }
   }
 
+  public enum ForkSessionRejectReason: String, Codable, Sendable, Equatable, CaseIterable {
+    case unsupportedProvider = "unsupported_provider"
+    case archived = "archived"
+    case readOnly = "read_only"
+    case turnUnavailable = "turn_unavailable"
+    case notReady = "not_ready"
+  }
+
   public enum ForkSessionResultState: String, Codable, Sendable, Equatable, CaseIterable {
     case ready = "ready"
     case created = "created"
@@ -3885,16 +3897,20 @@ extension RuntimeContract {
 
   public struct ForkSessionResult: Codable, Sendable, Equatable {
     public var state: ForkSessionResultState
-    public init(state: ForkSessionResultState) {
+    public var reason: ForkSessionRejectReason?
+    public init(state: ForkSessionResultState, reason: ForkSessionRejectReason? = nil) {
       self.state = state
+      self.reason = reason
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.state = try c.decode(ForkSessionResultState.self, forKey: Key("state"))
+      self.reason = try c.decodeIfPresent(ForkSessionRejectReason.self, forKey: Key("reason"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.state, forKey: Key("state"))
+      try c.encodeIfPresent(self.reason, forKey: Key("reason"))
     }
   }
 

@@ -1,20 +1,27 @@
 type Row = Record<string, any>;
-/** Only a durable, finished provider turn can be used as a fork boundary. */
-export function forkableTurn(
-  history: Row[],
-  meta: Row,
+export type ForkRejectReason =
+  | 'unsupported_provider'
+  | 'archived'
+  | 'read_only'
+  | 'turn_unavailable'
+  | 'not_ready';
+
+/** Classify why a turn cannot be natively forked, or `null` when eligible. */
+export function forkTurnRejectReason(
+  history: Row[] | undefined,
+  meta: Row | undefined,
   capability: Row | undefined,
   id: string,
-): boolean {
-  if (
-    meta.isArchived ||
-    !meta.machineId ||
-    !meta.agentConfigId ||
-    capability?.provenance !== 'runtime' ||
-    capability.sessionFork !== true
-  )
-    return false;
-  return history.some(
+  options?: { readOnly?: boolean; machineReady?: boolean },
+): ForkRejectReason | null {
+  if (!meta || !history) return 'not_ready';
+  if (options?.readOnly) return 'read_only';
+  if (meta.isArchived) return 'archived';
+  if (!meta.machineId || !meta.agentConfigId) return 'unsupported_provider';
+  if (options?.machineReady === false) return 'not_ready';
+  if (capability?.provenance !== 'runtime' || capability.sessionFork !== true)
+    return 'unsupported_provider';
+  const validTurn = history.some(
     (turn) =>
       turn.id === id &&
       turn.role === 'assistant' &&
@@ -22,6 +29,17 @@ export function forkableTurn(
       typeof turn.acpTurnId === 'string' &&
       turn.acpTurnId.length > 0,
   );
+  return validTurn ? null : 'turn_unavailable';
+}
+
+/** Only a durable, finished provider turn can be used as a fork boundary. */
+export function forkableTurn(
+  history: Row[],
+  meta: Row,
+  capability: Row | undefined,
+  id: string,
+): boolean {
+  return forkTurnRejectReason(history, meta, capability, id) === null;
 }
 
 type ForkState = 'created' | 'rejected' | 'unknown';

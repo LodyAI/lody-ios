@@ -1,4 +1,5 @@
 import Foundation
+import LodyCore
 import UIKit
 import XCTest
 @testable import LodyKit
@@ -559,5 +560,118 @@ final class SessionMoreMenuTests: XCTestCase {
     XCTAssertEqual(controller.chat.pageHeaderHeight, 56)
     XCTAssertGreaterThanOrEqual(controller.view.safeAreaInsets.top, 59)
     XCTAssertEqual(header.frame.minY, controller.view.safeAreaInsets.top, accuracy: 0.5)
+  }
+
+  private func findView(in root: UIView, id: String) -> UIView? {
+    if root.accessibilityIdentifier == id { return root }
+    for subview in root.subviews {
+      if let found = findView(in: subview, id: id) { return found }
+    }
+    return nil
+  }
+
+  private func isEffectivelyHidden(_ view: UIView) -> Bool {
+    var current: UIView? = view
+    while let node = current {
+      if node.isHidden { return true }
+      current = node.superview
+    }
+    return false
+  }
+
+  func testMessageForkUnsupportedProviderOffersCopyContextMarkdownFallback() async {
+    var copiedCount = 0
+    var writtenMarkdown: String?
+    let expectedMarkdown = "## Context through turn-1\n"
+    let controller = MessageForkController(
+      sessionId: "s-fork",
+      entryId: "turn-1",
+      service: MessageForkService(
+        readFork: { .init(state: .rejected, reason: .unsupportedProvider) },
+        sendFork: { _ in XCTFail("sendFork must not run for unsupported providers"); return .init(state: .rejected) },
+        copyContext: {
+          copiedCount += 1
+          return .ready(.init(
+            markdown: expectedMarkdown,
+            estimatedTokens: 120,
+            overBudget: false,
+            toolCallsCollapsed: false,
+            thinkingTruncated: false,
+            terminalTrimmed: false,
+            toolResultsTruncated: 0
+          ))
+        },
+        writeClipboard: { writtenMarkdown = $0 }
+      )
+    )
+    controller.loadViewIfNeeded()
+    await Task.yield()
+    await Task.yield()
+
+    let notice = findView(in: controller.view, id: "message-fork-notice") as? UILabel
+    let forkRow = findView(in: controller.view, id: "message-fork-new-tab")
+    let copyButton = findView(in: controller.view, id: "message-fork-copy-markdown") as? UIButton
+
+    XCTAssertEqual(notice?.text, localized("message.fork.unsupportedProvider"))
+    XCTAssertNotNil(forkRow)
+    XCTAssertTrue(isEffectivelyHidden(forkRow!))
+    XCTAssertNotNil(copyButton)
+    XCTAssertFalse(isEffectivelyHidden(copyButton!))
+    XCTAssertTrue(copyButton?.isEnabled == true)
+
+    copyButton?.sendActions(for: .touchUpInside)
+    await Task.yield()
+    await Task.yield()
+
+    XCTAssertEqual(copiedCount, 1)
+    XCTAssertEqual(writtenMarkdown, expectedMarkdown)
+  }
+
+  func testMessageForkReadyShowsBothForkAndCopyContextAndDoesNotReplayUnknownSend() async {
+    var sendCalls = 0
+    let controller = MessageForkController(
+      sessionId: "s-fork-ready",
+      entryId: "turn-2",
+      service: MessageForkService(
+        readFork: { .init(state: .ready) },
+        sendFork: { _ in
+          sendCalls += 1
+          return .init(state: .unknown)
+        },
+        copyContext: { .empty(.init()) }
+      )
+    )
+    controller.loadViewIfNeeded()
+    await Task.yield()
+    await Task.yield()
+
+    let forkRow = findView(in: controller.view, id: "message-fork-new-tab") as? UIControl
+    let copyRow = findView(in: controller.view, id: "message-fork-copy-row") as? UIControl
+    let fallbackCopy = findView(in: controller.view, id: "message-fork-copy-markdown") as? UIButton
+
+    XCTAssertNotNil(forkRow)
+    XCTAssertNotNil(copyRow)
+    XCTAssertFalse(isEffectivelyHidden(forkRow!))
+    XCTAssertFalse(isEffectivelyHidden(copyRow!))
+    XCTAssertTrue(forkRow?.isEnabled == true)
+    XCTAssertTrue(copyRow?.isEnabled == true)
+    XCTAssertTrue(isEffectivelyHidden(fallbackCopy!))
+
+    forkRow?.sendActions(for: .touchUpInside)
+    await Task.yield()
+    await Task.yield()
+
+    XCTAssertEqual(sendCalls, 1)
+    XCTAssertTrue(isEffectivelyHidden(forkRow!))
+    XCTAssertFalse(isEffectivelyHidden(fallbackCopy!))
+    XCTAssertEqual(
+      (findView(in: controller.view, id: "message-fork-notice") as? UILabel)?.text,
+      localized("message.action.unknown")
+    )
+
+    // Re-triggering cannot replay an uncertain fork.
+    forkRow?.sendActions(for: .touchUpInside)
+    await Task.yield()
+    XCTAssertEqual(sendCalls, 1)
   }
 }

@@ -72130,49 +72130,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This message cannot be used for this action. Refresh the conversation and try again."
+            "value": "This action isn’t available for this message."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "当前消息暂不支持此操作，请刷新对话后重试。"
+            "value": "当前消息暂不支持此操作。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此訊息無法執行這項操作，請重新整理對話後再試。"
+            "value": "此訊息目前無法執行這項操作。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このメッセージではこの操作を実行できません。会話を更新してからもう一度お試しください。"
+            "value": "このメッセージではこの操作を利用できません。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 메시지에는 해당 작업을 사용할 수 없습니다. 대화를 새로 고친 후 다시 시도해 주세요."
+            "value": "이 메시지에서는 이 작업을 사용할 수 없습니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No se puede usar este mensaje para esta acción. Actualiza la conversación e inténtalo de nuevo."
+            "value": "Esta acción no está disponible para este mensaje."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ce message ne peut pas être utilisé pour cette action. Actualisez la conversation et réessayez."
+            "value": "Cette action n’est pas disponible pour ce message."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Это сообщение нельзя использовать для данного действия. Обновите диалог и попробуйте ещё раз."
+            "value": "Это действие недоступно для данного сообщения."
           }
         }
       }
@@ -118758,6 +118758,430 @@
           "stringUnit": {
             "state": "translated",
             "value": "Генерация названия с ИИ недоступна для этого диалога"
+          }
+        }
+      }
+    },
+    "message.fork.newTab": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fork to new tab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分叉到新标签页"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分岔至新分頁"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しいタブにフォーク"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 탭으로 포크"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bifurcar en una nueva pestaña"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Forker dans un nouvel onglet"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ответвить в новую вкладку"
+          }
+        }
+      }
+    },
+    "message.fork.copyContext": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy context as Markdown"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制上下文为 Markdown"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "將上下文複製為 Markdown"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コンテキストを Markdown としてコピー"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "컨텍스트를 Markdown으로 복사"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar contexto como Markdown"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copier le contexte en Markdown"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Копировать контекст как Markdown"
+          }
+        }
+      }
+    },
+    "message.fork.copyContextHint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy the conversation through this message"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制截至此条的对话"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製截至此訊息為止的對話"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このメッセージまでの会話をコピー"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 메시지까지의 대화 내용 복사"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar la conversación hasta este mensaje"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copier la conversation jusqu’à ce message"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопировать диалог до этого сообщения"
+          }
+        }
+      }
+    },
+    "message.fork.unsupportedProvider": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This agent provider doesn’t support native forking. Copy the context as Markdown to continue in a new conversation."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前 Agent Provider 暂不支持原生分叉。你可以复制上下文为 Markdown，在新对话中继续。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前的 Agent Provider 暫不支援原生分岔。你可以將上下文複製為 Markdown，在新對話中繼續。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このエージェントプロバイダーはネイティブフォークに対応していません。コンテキストを Markdown としてコピーして新しい会話で続けられます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 에이전트 제공자는 기본 포크를 지원하지 않습니다. 컨텍스트를 Markdown으로 복사해 새 대화에서 이어갈 수 있습니다."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este proveedor de agente no admite la bifurcación nativa. Copia el contexto como Markdown para continuar en una nueva conversación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ce fournisseur d’agent ne prend pas en charge le fork natif. Copiez le contexte en Markdown pour continuer dans une nouvelle conversation."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этот провайдер агента не поддерживает нативное ответвление. Скопируйте контекст как Markdown, чтобы продолжить в новом диалоге."
+          }
+        }
+      }
+    },
+    "message.fork.archived": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archived conversations can’t be forked directly. Copy the context as Markdown to continue in a new conversation."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已归档的对话无法直接分叉。你可以复制上下文为 Markdown，在新对话中继续。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已封存的對話無法直接分岔。你可以將上下文複製為 Markdown，在新對話中繼續。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アーカイブ済みの会話は直接フォークできません。コンテキストを Markdown としてコピーして新しい会話で続けられます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보관된 대화는 직접 포크할 수 없습니다. 컨텍스트를 Markdown으로 복사해 새 대화에서 이어갈 수 있습니다."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las conversaciones archivadas no se pueden bifurcar directamente. Copia el contexto como Markdown para continuar en una nueva conversación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les conversations archivées ne peuvent pas être forkées directement. Copiez le contexte en Markdown pour continuer dans une nouvelle conversation."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Архивные диалоги нельзя ответвить напрямую. Скопируйте контекст как Markdown, чтобы продолжить в новом диалоге."
+          }
+        }
+      }
+    },
+    "message.fork.readOnly": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This workspace is read-only, so conversations can’t be forked here. You can still copy the context as Markdown."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前工作区为只读权限，无法分叉对话。你仍可复制上下文为 Markdown。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前的工作區為唯讀權限，無法分岔對話。你仍可將上下文複製為 Markdown。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このワークスペースは読み取り専用のためフォークできません。コンテキストを Markdown としてコピーすることはできます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 워크스페이스는 읽기 전용이라 포크할 수 없습니다. 컨텍스트를 Markdown으로 복사할 수는 있습니다."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este espacio de trabajo es de solo lectura, por lo que no se puede bifurcar aquí. Aún puedes copiar el contexto como Markdown."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cet espace de travail est en lecture seule, le fork n’est donc pas disponible ici. Vous pouvez toujours copier le contexte en Markdown."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это рабочее пространство доступно только для чтения, поэтому ответвление недоступно. Вы по-прежнему можете скопировать контекст как Markdown."
+          }
+        }
+      }
+    },
+    "message.fork.turnUnavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This reply can’t be forked directly. Copy the context as Markdown to continue in a new conversation."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前回复无法直接分叉。你可以复制上下文为 Markdown，在新对话中继续。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此回覆無法直接分岔。你可以將上下文複製為 Markdown，在新對話中繼續。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この返信からは直接フォークできません。コンテキストを Markdown としてコピーして新しい会話で続けられます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 답변에서는 직접 포크할 수 없습니다. 컨텍스트를 Markdown으로 복사해 새 대화에서 이어갈 수 있습니다."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta respuesta no se puede bifurcar directamente. Copia el contexto como Markdown para continuar en una nueva conversación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cette réponse ne peut pas être forkée directement. Copiez le contexte en Markdown pour continuer dans une nouvelle conversation."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "От этого ответа нельзя ответвить диалог напрямую. Скопируйте контекст как Markdown, чтобы продолжить в новом диалоге."
+          }
+        }
+      }
+    },
+    "message.fork.syncing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversation status is still syncing. Wait a moment to fork, or copy the context as Markdown now."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话状态仍在同步中，请稍后再试分叉，或先复制上下文为 Markdown。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "對話狀態仍在同步中，請稍後再試分岔，或先將上下文複製為 Markdown。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会話の状態を同期中です。しばらくしてからフォークするか、今すぐコンテキストを Markdown としてコピーできます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "대화 상태를 동기화하고 있습니다. 잠시 후 포크하거나 지금 컨텍스트를 Markdown으로 복사할 수 있습니다."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El estado de la conversación se está sincronizando. Espera un momento para bifurcar o copia el contexto como Markdown ahora."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’état de la conversation est en cours de synchronisation. Patientez un instant pour forker ou copiez le contexte en Markdown maintenant."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Состояние диалога ещё синхронизируется. Подождите немного для ответвления или скопируйте контекст как Markdown сейчас."
           }
         }
       }

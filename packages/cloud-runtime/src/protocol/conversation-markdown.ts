@@ -1324,3 +1324,17 @@ function normalizeSessionLinksForExport(
     return link ? link + raw.slice(uri.length) : raw;
   });
 }
+
+/** Copy exactly the selected history prefix; a missing boundary must never copy later turns. */
+export function conversationCopyRange<T extends { id?: unknown }>(
+  history: readonly T[],
+  throughMessageId?: string,
+): T[] {
+  const end =
+    throughMessageId === undefined
+      ? history.length - 1
+      : history.findIndex((entry) => entry.id === throughMessageId);
+  if (throughMessageId !== undefined && end < 0)
+    throw new Error('copy_boundary_missing');
+  return history.slice(0, end + 1);
+}
