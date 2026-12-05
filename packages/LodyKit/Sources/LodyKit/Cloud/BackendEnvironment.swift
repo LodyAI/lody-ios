@@ -7,4 +7,6 @@ enum BackendEnvironment {
   static let site = values["CONVEX_SITE_URL"] ?? "https://backend.lody.ai"
   static let worker = values["CF_WORKER_URL"] ?? "https://api.lody.ai"
   static let storageSuffix = values["STORAGE_SUFFIX"] ?? ""
+  static let postHogKey = values["POSTHOG_KEY"] ?? ""
+  static let postHogHost = values["POSTHOG_HOST"] ?? ""
 }

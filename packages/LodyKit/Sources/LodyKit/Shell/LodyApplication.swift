@@ -50,6 +50,7 @@ public final class LodyApplication {
       self?.clearPendingLinkTimeout()
       if self?.link?.user != nil { self?.link = nil }
       SessionPreviewCache.shared.clearAll()
+      MobileTelemetry.shared.reconcile(accountId: nil)
       self?.runtime.stop()
     }
     AuthSession.shared.clearRuntimeStorage = {
@@ -136,6 +137,7 @@ public final class LodyApplication {
     if auth.account == nil {
       clearPendingLinkTimeout()
       SessionPreviewCache.shared.clearAll()
+      MobileTelemetry.shared.reconcile(accountId: nil)
       shares.stop()
       guard onboarding == nil else { return }
       let regular = HomeController.current?.traitCollection.horizontalSizeClass == .regular
@@ -144,6 +146,9 @@ public final class LodyApplication {
       onboarding = page
       page.onClose = { [weak self] in self?.onboarding = nil; self?.reconcile() }
       return
+    }
+    if let account = auth.account {
+      MobileTelemetry.shared.reconcile(accountId: account.user.id)
     }
     routeNotification()
     shares.reconcile()

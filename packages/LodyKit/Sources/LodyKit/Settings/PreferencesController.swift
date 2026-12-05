@@ -50,7 +50,11 @@ final class PreferencesController: UIViewController {
     render()
     defer { savingSharing = false; render() }
     do {
-      sharing = try await usagePreference(enabled)
+      let value = try await usagePreference(enabled)
+      sharing = value
+      if let accountId = AuthSession.shared.snapshot.account?.user.id {
+        MobileTelemetry.shared.applyPreference(accountId: accountId, enabled: value)
+      }
     } catch {
       sharing = nil
       sharingFailed = true

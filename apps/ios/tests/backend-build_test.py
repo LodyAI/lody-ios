@@ -22,7 +22,9 @@ class PackagingPolicy(unittest.TestCase):
                 policy.validate(info, configuration)
 
     def test_https_can_be_packaged_in_release(self):
-        policy.validate({'LodyBackends': {'CONVEX_URL': 'https://convex.lody.ai', 'CONVEX_SITE_URL': 'https://backend.lody.ai', 'CF_WORKER_URL': 'https://api.lody.ai'}}, 'Release')
+        policy.validate({'LodyBackends': {'CONVEX_URL': 'https://convex.lody.ai', 'CONVEX_SITE_URL': 'https://backend.lody.ai', 'CF_WORKER_URL': 'https://api.lody.ai', 'POSTHOG_HOST': 'https://us.i.posthog.com'}}, 'Release')
+        with self.assertRaises(ValueError):
+            policy.validate({'LodyBackends': {'CONVEX_URL': 'https://convex.lody.ai', 'CONVEX_SITE_URL': 'https://backend.lody.ai', 'CF_WORKER_URL': 'https://api.lody.ai', 'POSTHOG_HOST': 'http://us.i.posthog.com'}}, 'Release')
 
 
 class GeneratedConfiguration(unittest.TestCase):

@@ -9,6 +9,9 @@ def validate(info, configuration):
     values = info['LodyBackends']
     if any(not values[key].startswith('https://') for key in ['CONVEX_URL', 'CONVEX_SITE_URL', 'CF_WORKER_URL']):
         raise ValueError('Backends require HTTPS in every configuration. Regenerate using public TLS origins.')
+    posthog_host = values.get('POSTHOG_HOST', '')
+    if posthog_host and not posthog_host.startswith('https://'):
+        raise ValueError('POSTHOG_HOST requires HTTPS when configured.')
 
 
 if __name__ == '__main__':
