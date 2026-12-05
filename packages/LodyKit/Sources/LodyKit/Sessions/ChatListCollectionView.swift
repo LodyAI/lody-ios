@@ -28,6 +28,7 @@ final class ChatListCollectionView: UICollectionView {
 /// target does not set the label's height.
 final class ChatSectionHeaderCell: UICollectionViewListCell {
   let menuButton = UIButton(type: .system)
+  var sectionId = ""
 
   override init(frame: CGRect) {
     super.init(frame: frame)

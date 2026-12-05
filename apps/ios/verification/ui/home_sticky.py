@@ -1,5 +1,5 @@
 """Offline --ui-verify-home --ui-verify-sticky-groups: native sticky hand-off.
-Run in English. Screenshots/video additionally verify the system material backdrop.
+Run in English. Screenshots/video additionally verify the top edge fade.
 """
 import sys
 from driver import UI
@@ -35,7 +35,7 @@ for _ in range(3):
     drag(18)
 second = label('Beta project')
 assert abs(second['y'] - first['y']) < 2, (first, second)
-# Visual regression: the departing title must blur behind the navigation area.
+# Visual regression: the departing title must fade behind the navigation area.
 ui.screenshot("handoff")
 for _ in range(5):
     drag(-100)

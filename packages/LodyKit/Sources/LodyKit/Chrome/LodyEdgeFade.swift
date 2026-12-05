@@ -9,7 +9,7 @@ final class LodyEdgeFade: UIView {
   static let bottomMask = mask(fadeHeight: 60, solidEdge: .bottom)
   static let topMask = mask(fadeHeight: 80, solidEdge: .top)
 
-  private static func mask(fadeHeight: CGFloat, solidEdge: Edge) -> UIImage {
+  static func mask(fadeHeight: CGFloat, solidEdge: Edge) -> UIImage {
     let steps = 24
     let colors = (0...steps).map { step -> CGColor in
       let progress = CGFloat(step) / CGFloat(steps)
@@ -34,14 +34,19 @@ final class LodyEdgeFade: UIView {
   }
 
   var color: UIColor = .lodyBackground { didSet { fill.backgroundColor = color } }
+  var fadeOpacity: CGFloat {
+    get { fill.alpha }
+    set { fill.alpha = newValue }
+  }
   private let fill = UIView()
   private let fillMask: UIImageView
 
-  init(edge: Edge = .bottom) {
-    fillMask = UIImageView(image: edge == .bottom ? Self.bottomMask : Self.topMask)
+  init(edge: Edge = .bottom, mask: UIImage? = nil, opacity: CGFloat = LodyEdgeFade.opacity) {
+    let defaultMask = edge == .bottom ? Self.bottomMask : Self.topMask
+    fillMask = UIImageView(image: mask ?? defaultMask)
     super.init(frame: .zero)
     isUserInteractionEnabled = false
-    fill.alpha = Self.opacity
+    fill.alpha = opacity
     fill.mask = fillMask
     fill.backgroundColor = color
     addSubview(fill)

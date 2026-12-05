@@ -43,7 +43,15 @@ precondition(maskAlpha(topMask, row: 0) > 0.98 && maskAlpha(topMask, row: topRow
   "The top fade must be solid under the bars and clear at its lower edge")
 precondition(topMask.capInsets.top == 0 && topMask.capInsets.bottom == topMask.size.height - 1,
   "Taller top fades must stretch only the solid region, keeping the gradient height fixed")
-precondition(!LodyEdgeFade(edge: .top).isUserInteractionEnabled && !LodyEdgeFade().isUserInteractionEnabled,
+let customTopMask = LodyEdgeFade.mask(fadeHeight: 24, solidEdge: .top)
+let customTopRows = customTopMask.cgImage!.height
+precondition(maskAlpha(customTopMask, row: 0) > 0.98 && maskAlpha(customTopMask, row: customTopRows - 1) < 0.02,
+  "Custom top fade masks must stay solid above the fade tail and clear at the lower edge")
+precondition(customTopMask.capInsets.top == 0 && customTopMask.capInsets.bottom == 24,
+  "Custom top fade masks must stretch only their solid top region")
+let opaqueTopFade = LodyEdgeFade(edge: .top, mask: customTopMask, opacity: 1)
+precondition(!LodyEdgeFade(edge: .top).isUserInteractionEnabled && !LodyEdgeFade().isUserInteractionEnabled
+  && !opaqueTopFade.isUserInteractionEnabled,
   "Fades must not intercept content touches")
 
 // A child controller's registration alone is not the outer sheet's contract.

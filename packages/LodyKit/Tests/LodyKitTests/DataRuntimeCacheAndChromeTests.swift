@@ -1,4 +1,5 @@
 import Foundation
+import LodyDesignSystem
 import UIKit
 import XCTest
 @testable import LodyKit
@@ -371,5 +372,81 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertFalse(chrome.isWorkspaceCollapsed)
     XCTAssertNil(host.navigationItem.titleView)
     chrome.detach()
+  }
+
+  func testChatListViewTopEdgeFadeFollowsPinnedHeadersArchiveAndSearch() {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    let host = UIViewController()
+    let nav = UINavigationController(rootViewController: host)
+    let list = ChatListView(frame: window.bounds)
+    list.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    host.view.addSubview(list)
+    window.rootViewController = nav
+    window.makeKeyAndVisible()
+    window.layoutIfNeeded()
+
+    func makeRows(prefix: String, count: Int) -> [LodyListRow] {
+      (1...count).map { index in
+        var row = LodyListRow()
+        row.id = "\(prefix)-\(index)"
+        row.title = "\(prefix) conversation \(index)"
+        return row
+      }
+    }
+
+    list.setSections([
+      LodyListSection(id: "sec-1", header: "Alpha project", rows: makeRows(prefix: "a", count: 14)),
+      LodyListSection(id: "sec-2", header: "Beta project", rows: makeRows(prefix: "b", count: 14)),
+    ])
+    list.layoutIfNeeded()
+    list.collection.layoutIfNeeded()
+
+    let topFades = list.subviews.compactMap { $0 as? LodyEdgeFade }
+    XCTAssertEqual(topFades.count, 1, "ChatListView must install a single monotonic LodyEdgeFade above its collection view")
+    XCTAssertTrue(
+      (list.subviews + list.collection.subviews).allSatisfy { !($0 is LodyPinnedLabelBackdrop) && !($0 is UIVisualEffectView) },
+      "ChatListView must not use custom blur backdrop views"
+    )
+    let topFade = topFades[0]
+    let collectionIndex = list.subviews.firstIndex { $0 === list.collection }!
+    let fadeIndex = list.subviews.firstIndex { $0 === topFade }!
+    XCTAssertGreaterThan(fadeIndex, collectionIndex, "topFade sits above collection so it tints UIKit's soft blur monotonically")
+    XCTAssertFalse(topFade.isHidden)
+    XCTAssertFalse(topFade.isUserInteractionEnabled)
+    if #available(iOS 26.0, *) {
+      XCTAssertFalse(list.collection.topEdgeEffect.isHidden, "ChatListView keeps UIKit's soft top blur, matching SessionController")
+      XCTAssertEqual(list.collection.topEdgeEffect.style, .soft)
+      XCTAssertEqual(topFade.fadeOpacity, LodyEdgeFade.opacity, accuracy: 0.001)
+    } else {
+      XCTAssertEqual(topFade.fadeOpacity, 1, accuracy: 0.001)
+    }
+    XCTAssertEqual(topFade.color, LodyUIColor.bgBase)
+    let slotHeight = list.collection.contentInset.top
+    XCTAssertGreaterThanOrEqual(slotHeight, 28, "Pinned top slot extends collection.contentInset.top so topEdgeEffect blurs behind the pinned label")
+
+    // At rest (top == 0): fade stops at adjustedContentInset.top so row 1 stays unfaded.
+    list.collection.contentOffset = CGPoint(x: 0, y: -list.collection.adjustedContentInset.top)
+    list.collection.layoutIfNeeded()
+    XCTAssertEqual(topFade.frame.maxY, list.collection.adjustedContentInset.top, accuracy: 0.5)
+
+    // Scrolled under pinned section header: monotonic fade extends by LodySpacing.xxxl below the pinned slot.
+    list.collection.contentOffset = CGPoint(x: 0, y: 180)
+    list.collection.layoutIfNeeded()
+    let expectedScrolledMaxY = list.collection.adjustedContentInset.top + LodySpacing.xxxl
+    XCTAssertEqual(topFade.frame.minY, expectedScrolledMaxY - max(100, expectedScrolledMaxY), accuracy: 0.5)
+    XCTAssertEqual(topFade.frame.maxY, expectedScrolledMaxY, accuracy: 0.5)
+
+    // Archived mode updates the fade fill color to match the archived page canvas.
+    list.archivedStyle = true
+    XCTAssertEqual(topFade.color, LodyUIColor.bgArchived)
+    list.archivedStyle = false
+    XCTAssertEqual(topFade.color, LodyUIColor.bgBase)
+
+    // Unpinned mode (search): pinned top inset clears and fade tracks only the navigation inset + tail.
+    list.pinsGroupLabels = false
+    list.collection.layoutIfNeeded()
+    XCTAssertEqual(list.collection.contentInset.top, 0, accuracy: 0.5)
+    let expectedSearchMaxY = list.collection.adjustedContentInset.top + LodySpacing.xxxl
+    XCTAssertEqual(topFade.frame.maxY, expectedSearchMaxY, accuracy: 0.5)
   }
 }

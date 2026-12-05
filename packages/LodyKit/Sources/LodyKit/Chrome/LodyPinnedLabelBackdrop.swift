@@ -1,7 +1,7 @@
 import LodyDesignSystem
 import UIKit
 
-/// The blurred backdrop behind a list's pinned group label, shared by Home Chats and Schedules.
+/// The blurred backdrop behind a list's pinned group label, used by Schedules.
 /// Its host adds it to the collection view at zPosition 1, under headers at zPosition 2.
 /// Keep a blurred base under the upper gradient: fading a single blur view mixes
 /// sharp source text back in. Only the tail below the label fades to clear.
