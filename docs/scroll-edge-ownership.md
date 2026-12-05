@@ -1,22 +1,26 @@
 # Scroll edge ownership
 
-LodyKit owns scroll edge policy. Native UIKit scroll views receive their styles
-directly, because RNSScreen's first-descendant lookup cannot reliably find them.
-RN scroll views use ScrollViewMarker with presets exported by LodyKit; navigation
-options use the same kit presets when the framework can reach its content view.
+LodyKit owns scroll edge policy through `LodyScrollEdges`. Every scroll edge is a
+`LodyEdgeFade` on every supported system: each configured scroll view carries one
+top and one bottom fade pinned to its frame, coloured from the nearest opaque
+ancestor background, and UIKit's iOS 26 scroll edge effects stay hidden.
 
-- Navigation content: soft top and bottom.
-- Native chat transcript: automatic top and bottom. The embedded composer
-  attaches with the same automatic bottom style.
-- Native grouped lists: soft top and bottom, preserving their current appearance.
-- iPad panels: navigation edges, hidden horizontal edges.
-- A floating composer on new-session sheets and Diff explicitly configures its
-  target scroll view's bottom as soft whenever it attaches.
-- UIKit still owns material rendering, keyboard geometry and edge shape.
+- Navigation content and grouped lists: top and bottom fades ending just past
+  the safe area. Binding an unconfigured scroll view applies the same default.
+- Native chat transcript: the conversation page draws both edges itself, a top
+  fade under the page header and the composer fade below.
+- Floating controls (new-session composer, iPad Inbox bar, grouped-list strip)
+  extend the matching fade past themselves through `LodyScrollEdges.shape`.
+- Content-style grouped lists, Diff, the photo grid and pinned list labels keep
+  their own fades and hide the shared one on that edge.
+- UIKit still owns keyboard geometry and bar materials.
 
 Verify a fresh native binary with offline chat and composer scenes in light/dark,
 with content under the input and the keyboard raised. A successful build or a
 style property alone does not establish visual correctness.
+
+The sections below record verification of the earlier UIKit soft-edge design and
+have not been repeated for the fades.
 
 ## Verification
 

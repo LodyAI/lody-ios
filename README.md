@@ -102,7 +102,7 @@ What that week actually looked like:
 ### Authentic Apple HIG Native Experience
 
 - **Human Interface Guidelines Compliance**: Native adoption of iOS semantic colors, automatic light and dark mode adaptation, and Dynamic Type with system fonts. `LodyTextStyle` retains semantic sizes, weights, line heights and tracking for UIKit and SwiftUI; code uses the system monospaced face. Native UI needs no bundled font registration.
-- **Native Navigation**: The UIKit shell owns navigation controllers, transparent headers, and automatic scroll edge effects. Home uses an adaptive native split with session and inspector navigation. Transient flows open as native sheets through `LodyShell.presentNative`, and system grouped rows use UIKit `UICollectionViewListCell` via `LodyGroupedList`.
+- **Native Navigation**: The UIKit shell owns navigation controllers, transparent headers, and `LodyEdgeFade` scroll edges. Home uses an adaptive native split with session and inspector navigation. Transient flows open as native sheets through `LodyShell.presentNative`, and system grouped rows use UIKit `UICollectionViewListCell` via `LodyGroupedList`.
 - **Bilingual by Default**: English and Simplified Chinese product copy lives in `packages/LodyKit/Sources/LodyKit/Resources/Localizable.xcstrings`. Swift uses `String(localized:)`, Xcode compiles the catalog, and CI checks translation coverage and format arguments. Permission prompts live in `apps/ios/App/InfoPlist.xcstrings`.
 
 ### High-Performance Native Streaming Chat
@@ -187,10 +187,8 @@ management stays in Settings.
 
 Conversation Back, title/machine, Tabs and More controls belong to the page, so
 UIKit’s interactive pop moves them with its content instead of separately animating
-the system back circle. The transparent header registers its controls with UIKit through
-`UIScrollEdgeElementContainerInteraction`, retaining the transcript’s native `.soft`
-top-edge blur. A noninteractive 55% semantic canvas tint protects the title and
-machine subtitle, fading to transparent over 32 pt below the header rather than
+the system back circle. A noninteractive `LodyEdgeFade` protects the title and machine subtitle,
+fading the canvas to transparent just below the transparent header rather than
 adding an opaque chrome material. The transcript scrolls underneath;
 content/find insets keep initial content and search below the controls. The shell hides native navigation for conversations; iPhone
 pages opened from a Home tab carry their native bar inside the page (`LodyPageStackHost`);
@@ -374,7 +372,7 @@ packages/lexical-swift/              # Native editor
 ### Prerequisites
 
 - **macOS**: Sequoia or later — GitHub iOS verification and TestFlight use the macOS 27 preview image
-- **Deployment target**: iOS 16.4; Live Activities need iOS 17, Home tabs and `UIContentUnavailable` empty states use their system APIs on iOS 17/18 and fall back below, and iOS 26 Liquid Glass, soft scroll edges, the iPad inspector column and dictation degrade on earlier systems (see [general rules](docs/rules/general.md))
+- **Deployment target**: iOS 16.4; Live Activities need iOS 17, Home tabs and `UIContentUnavailable` empty states use their system APIs on iOS 17/18 and fall back below, and iOS 26 Liquid Glass, the iPad inspector column and dictation degrade on earlier systems (see [general rules](docs/rules/general.md))
 - **Xcode**: 26.5 or later with Command Line Tools — local offline Simulator baselines default to iOS 26.5; GitHub iOS jobs use the Xcode 27 preview image and iOS 27.0
 - **Node.js**: Node 22 LTS, version 22.13 or later
 - **pnpm**: `11.10.0` (`corepack enable`)

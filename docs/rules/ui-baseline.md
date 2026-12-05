@@ -2,7 +2,7 @@
 
 Read before changing any native UI: text, colour, canvases, touch targets, grouped lists or page chrome. These rules bind every caller of the area, not only files in its directory.
 
-- Shell pages use transparent headers and soft scroll edges. Native pages bind their scroll view through `LodyScrollEdges`.
+- Shell pages use transparent headers. Every scroll edge is a `LodyEdgeFade` drawn through `LodyScrollEdges`, on every supported system; UIKit scroll edge effects stay hidden. Native pages bind their scroll view through `LodyScrollEdges`, and floating controls extend the fade with `LodyScrollEdges.shape`.
 
 - New surfaces should adopt the design system; other pages keep the system baseline until migrated. All copy goes through `Localizable.xcstrings` (en + zh-Hans).
 
@@ -16,7 +16,7 @@ Read before changing any native UI: text, colour, canvases, touch targets, group
 
 - Preserve native navigation, safe areas, VoiceOver labels, and at least 44 pt touch targets. MVP acceptance uses the default text size; keep system text behavior but do not add special layouts or remount logic for oversized accessibility text.
 
-- Reference Yohaku iOS for native UI boundaries. System grouped rows use `LodyGroupedList` / `UICollectionViewListCell` in LodyKit; navigation uses UIKit automatic scroll edges through the existing native stack. Register native collection views with UIKit directly; do not simulate native effects with decorative overlays.
+- Reference Yohaku iOS for native UI boundaries. System grouped rows use `LodyGroupedList` / `UICollectionViewListCell` in LodyKit; navigation uses the existing native stack, with scroll edges drawn by `LodyEdgeFade`. Register native collection views with UIKit directly; apart from scroll edge fades, do not simulate native effects with decorative overlays.
 
 - A choice reads as a choice without a border or fill: its value carries a small tertiary chevron right after it. Form menus use `UIButton.lodyFormPicker`, styled `⌃⌄` by `LodyFormRow(picker: true)` and, on a line of its own, by `LodyFormGroup`; run-config rows that expand in place use `chevron.down`, turned while open. A fixed value (the conversation's locked Agent) has no chevron and reads in secondary ink.
 
@@ -24,7 +24,7 @@ Read before changing any native UI: text, colour, canvases, touch targets, group
 
 - Navigating native list rows retain selection until the owning controller returns. Deselect alongside the navigation transition and restore selection when an interactive return is cancelled; ordinary action rows deselect immediately. Diffable snapshots preserve selection themselves; never reselect a captured row in snapshot completion, which can run after return-time deselection.
 
-- Conversations own headers with soft edges; other pages retain native navigation.
+- Conversations own headers with an edge fade; other pages retain native navigation.
 
 - Pages write bar items to the hosting `LodyPageController.navigationItem`. Bottom toolbars appear only while their page is top; item updates wait for the running transition. Remove observers when their owner goes away; UIKit work runs on the main actor.
 

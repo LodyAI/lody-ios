@@ -931,11 +931,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     sideRail.addInteraction(UILargeContentViewerInteraction())
     chat.titleButton.setContentHuggingPriority(.defaultLow, for: .horizontal)
     chat.titleButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    // Let UIKit shape the existing soft scroll edge around the page-owned controls.
-    LodyScrollEdges.shape(pageHeader, around: chat.collection, edge: .top)
-    let tint = SessionHeaderTint()
-    tint.isUserInteractionEnabled = false
-    tint.backgroundColor = UIColor.lodyBackground.withAlphaComponent(0.55)
+    // The transcript scrolls under the page-owned controls behind one edge fade.
+    let tint = LodyEdgeFade(edge: .top)
     tint.translatesAutoresizingMaskIntoConstraints = false
     moreMenuAnchor.backgroundColor = .clear
     moreMenuAnchor.isUserInteractionEnabled = false
@@ -954,7 +951,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       tint.topAnchor.constraint(equalTo: view.topAnchor),
       tint.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       tint.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      tint.bottomAnchor.constraint(equalTo: pageHeader.bottomAnchor, constant: 32),
+      tint.bottomAnchor.constraint(equalTo: pageHeader.bottomAnchor, constant: LodyEdgeFade.topExtent),
     ])
     chat.translatesAutoresizingMaskIntoConstraints = false
     pageHeader.translatesAutoresizingMaskIntoConstraints = false
@@ -1327,22 +1324,5 @@ private final class SessionRootView: UIView {
       return ordered
     }
     set {}
-  }
-}
-
-/// Canvas tint only: UIKit retains ownership of the underlying soft-edge blur.
-@MainActor
-private final class SessionHeaderTint: UIView {
-  private let fade = CAGradientLayer()
-
-  override func layoutSubviews() {
-    super.layoutSubviews()
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    fade.frame = bounds
-    fade.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
-    fade.locations = [0, NSNumber(value: Double(max(0, bounds.height - 32) / max(1, bounds.height))), 1]
-    layer.mask = fade
-    CATransaction.commit()
   }
 }

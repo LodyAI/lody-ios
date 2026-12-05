@@ -1,5 +1,5 @@
 """Offline --ui-verify-home --ui-verify-sticky-groups: native sticky hand-off.
-Run in English. Screenshots/video additionally verify the system material backdrop.
+Run in English. Screenshots/video additionally verify the pinned-label fade backdrop.
 """
 import sys
 from driver import UI

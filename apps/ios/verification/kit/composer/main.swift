@@ -151,22 +151,34 @@ try? FileManager.default.removeItem(at: handoffURL)
 print("Attachments: ChatKit thumbnail handoff target and reveal pass")
 
 let composer = ChatComposerView(frame: CGRect(x: 0, y: 0, width: 390, height: 64))
-// Soft scroll edges exist from iOS 26; earlier systems draw no edge effect.
-if #available(iOS 26, *) {
-  let initialScroll = UIScrollView()
-  initialScroll.bottomEdgeEffect.isHidden = true
+do {
+  let host = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 800))
+  let initialScroll = UIScrollView(frame: host.bounds)
+  let replacementScroll = UIScrollView(frame: host.bounds)
+  host.addSubview(initialScroll)
+  host.addSubview(replacementScroll)
+  host.addSubview(composer)
+  composer.frame.origin.y = 600
+  func bottomFade(_ scrollView: UIScrollView) -> LodyEdgeFade {
+    scrollView.subviews.compactMap { $0 as? LodyEdgeFade }.first { $0.edge == .bottom }!
+  }
+  func fadeTop(_ scrollView: UIScrollView) -> CGFloat {
+    host.layoutIfNeeded()
+    let fade = bottomFade(scrollView)
+    return fade.convert(fade.bounds, to: host).minY
+  }
   composer.attachScrollEdge(to: initialScroll)
-  let scrollInteraction = composer.interactions.compactMap { $0 as? UIScrollEdgeElementContainerInteraction }.first!
-  precondition(scrollInteraction.scrollView === initialScroll && scrollInteraction.edge == .bottom)
-  precondition(!initialScroll.bottomEdgeEffect.isHidden && initialScroll.bottomEdgeEffect.style == .soft,
-    "Attaching a composer must enable soft occlusion")
-  let replacementScroll = UIScrollView()
+  precondition(!bottomFade(initialScroll).isHidden, "Attaching a composer must fade the content beneath it")
+  precondition(abs(fadeTop(initialScroll) - (600 - LodyEdgeFade.overlap)) < 0.5,
+    "The fade must begin just above the floating composer")
   composer.attachScrollEdge(to: replacementScroll)
-  precondition(scrollInteraction.scrollView === replacementScroll && replacementScroll.bottomEdgeEffect.style == .soft,
+  precondition(abs(fadeTop(replacementScroll) - (600 - LodyEdgeFade.overlap)) < 0.5,
     "Moving the composer to another host must configure the new scroll view")
+  precondition(fadeTop(initialScroll) > 600, "The previous host returns to its safe-area edge")
   composer.attachScrollEdge(to: nil)
-  precondition(scrollInteraction.scrollView == nil,
-    "Detaching the composer must release its scroll target")
+  precondition(fadeTop(replacementScroll) > 600, "Detaching the composer must release its scroll target")
+  composer.removeFromSuperview()
+  composer.frame.origin = .zero
   print("Composer scroll edge: direct attachment, host replacement and detachment pass")
 }
 composer.setInputIdentifier("create-session-input")

@@ -12,16 +12,38 @@ owner.view.addSubview(secondPage.view)
 firstPage.view.addSubview(first)
 secondPage.view.addSubview(second)
 
+func fade(_ scrollView: UIScrollView, _ edge: LodyEdgeFade.Edge) -> LodyEdgeFade? {
+  scrollView.subviews.compactMap { $0 as? LodyEdgeFade }.first { $0.edge == edge }
+}
+func systemEdgesHidden(_ scrollView: UIScrollView) -> Bool {
+  guard #available(iOS 26, *) else { return true }
+  return scrollView.topEdgeEffect.isHidden && scrollView.bottomEdgeEffect.isHidden
+}
+
 LodyScrollEdges.navigation(first)
-precondition(!first.topEdgeEffect.isHidden && first.topEdgeEffect.style == .soft)
-precondition(!first.bottomEdgeEffect.isHidden && first.bottomEdgeEffect.style == .soft)
+precondition(fade(first, .top)?.isHidden == false && fade(first, .bottom)?.isHidden == false,
+  "Navigation content fades both edges")
+precondition(systemEdgesHidden(first), "LodyEdgeFade replaces the system scroll edge effect")
 LodyScrollEdges.grouped(second)
-precondition(second.topEdgeEffect.style == .soft && second.bottomEdgeEffect.style == .soft)
+precondition(fade(second, .top)?.isHidden == false && fade(second, .bottom)?.isHidden == false)
+LodyScrollEdges.navigation(first)
+precondition(first.subviews.filter { $0 is LodyEdgeFade }.count == 2, "Reconfiguring must not stack fades")
 
 let chat = UIScrollView()
 LodyScrollEdges.chat(chat)
-precondition(!chat.topEdgeEffect.isHidden && chat.topEdgeEffect.style == .soft)
-precondition(chat.bottomEdgeEffect.isHidden, "Chat replaces the system bottom edge with LodyEdgeFade")
+precondition(fade(chat, .top)?.isHidden == true && fade(chat, .bottom)?.isHidden == true,
+  "The conversation page draws the transcript's edges itself")
+precondition(systemEdgesHidden(chat))
+
+let plain = UIScrollView()
+LodyScrollEdges.bind(plain, to: UIViewController())
+precondition(fade(plain, .top)?.isHidden == false && fade(plain, .bottom)?.isHidden == false && systemEdgesHidden(plain),
+  "Binding an unconfigured scroll view gives it the default fades")
+LodyScrollEdges.bind(chat, to: UIViewController())
+precondition(fade(chat, .top)?.isHidden == true, "Binding keeps an existing edge configuration")
+LodyScrollEdges.setEdgesHidden(first, top: true)
+precondition(fade(first, .top)?.isHidden == true && fade(first, .bottom)?.isHidden == false)
+LodyScrollEdges.setEdgesHidden(first, top: false)
 
 func maskAlpha(_ mask: UIImage, row: Int) -> CGFloat {
   let cgImage = mask.cgImage!
@@ -64,4 +86,4 @@ precondition(owner.contentScrollView(for: .bottom) === second,
 LodyScrollEdges.unbind(second, from: owner)
 precondition(owner.contentScrollView(for: .top) !== second)
 precondition(owner.contentScrollView(for: .bottom) !== second)
-print("Scroll edges: chat fade, nested-page publication, replacement and guarded cleanup pass")
+print("Scroll edges: unified fades, nested-page publication, replacement and guarded cleanup pass")

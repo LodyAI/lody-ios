@@ -723,9 +723,6 @@ final class LodyGroupedList: LodyAppearanceView, UICollectionViewDelegate, UISea
     segmentContainer.addSubview(segments)
     segmentContainer.addSubview(steps)
     addSubview(segmentContainer)
-    // Registers the overlay with the scroll view so UIKit shapes the top edge
-    // effect around it. Without this the control floats with nothing behind it.
-    LodyScrollEdges.shape(segmentContainer, around: collection, edge: .top)
     appearance.view = UIView(frame: .zero)
     appearance.view.isUserInteractionEnabled = false
     appearance.onWillAppear = { [weak self] animated, coordinator in
@@ -748,6 +745,8 @@ final class LodyGroupedList: LodyAppearanceView, UICollectionViewDelegate, UISea
       segments.frame = segmentContainer.bounds.insetBy(dx: 20, dy: Self.stripInset)
       steps.frame = segments.frame
     }
+    // The top fade extends past the strip while it shows, so it never floats over bare content.
+    LodyScrollEdges.shape(segmentContainer, around: segmentContainer.isHidden ? nil : collection, edge: .top)
     placeholder.frame = bounds.inset(by: UIEdgeInsets(top: insets.top + 24, left: 32, bottom: insets.bottom + 24, right: 32))
     unavailableView?.frame = bounds.inset(by: UIEdgeInsets(top: insets.top, left: 0, bottom: insets.bottom, right: 0))
     attachScrollOwner()

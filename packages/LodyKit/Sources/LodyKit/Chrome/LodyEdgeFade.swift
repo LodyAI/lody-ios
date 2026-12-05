@@ -34,11 +34,19 @@ final class LodyEdgeFade: UIView {
   }
 
   var color: UIColor = .lodyBackground { didSet { fill.backgroundColor = color } }
+  /// Takes `color` from the nearest opaque ancestor background instead.
+  var matchesBackdrop = false { didSet { setNeedsLayout() } }
   private let fill = UIView()
   private let fillMask: UIImageView
 
-  init(edge: Edge = .bottom) {
-    fillMask = UIImageView(image: edge == .bottom ? Self.bottomMask : Self.topMask)
+  let edge: Edge
+
+  /// `fadeHeight` replaces the standard gradient length, keeping the same curve.
+  init(edge: Edge = .bottom, fadeHeight: CGFloat? = nil) {
+    self.edge = edge
+    let image = fadeHeight.map { Self.mask(fadeHeight: $0, solidEdge: edge) }
+      ?? (edge == .bottom ? Self.bottomMask : Self.topMask)
+    fillMask = UIImageView(image: image)
     super.init(frame: .zero)
     isUserInteractionEnabled = false
     fill.alpha = Self.opacity
@@ -53,5 +61,24 @@ final class LodyEdgeFade: UIView {
     super.layoutSubviews()
     fill.frame = bounds
     fillMask.frame = bounds
+    if matchesBackdrop { matchBackdrop() }
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if matchesBackdrop { matchBackdrop() }
+  }
+
+  private func matchBackdrop() {
+    var ancestor = superview
+    while let view = ancestor {
+      if let background = view.backgroundColor,
+         background.resolvedColor(with: traitCollection).cgColor.alpha > 0.99 {
+        if color != background { color = background }
+        return
+      }
+      ancestor = view.superview
+    }
+    if color != .lodyBackground { color = .lodyBackground }
   }
 }
