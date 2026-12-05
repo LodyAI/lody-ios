@@ -63,8 +63,10 @@ import UIKit
   static let quoteLines = 3
   private static let quoteCharacters = 240
 
-  /// A sent quote (a valid `message_quote` span) drawn as web's quote block: secondary ink
-  /// indented past a leading bar, clipped to a few lines unless `expandQuotes` is true.
+  /// A sent quote (a valid `message_quote` span) drawn past a leading bar, clipped to a few
+  /// lines unless `expandQuotes` is true. Linked bubble quotes hide TextKit's tight default
+  /// underline so `ChatReferenceChipsView` can draw an offset underline below the descenders;
+  /// expanded quotes (share cards) stay in `quoteColor` without a link.
   static func quoteBlock(
     _ quote: String,
     attributes: [NSAttributedString.Key: Any],
@@ -86,10 +88,13 @@ import UIKit
     paragraph.firstLineHeadIndent = 12
     paragraph.headIndent = 12
     style[.paragraphStyle] = paragraph
-    style[.foregroundColor] = quoteColor
     style[.lodyQuoteBar] = true
-    if !expandQuotes {
+    if expandQuotes {
+      style[.foregroundColor] = quoteColor
+    } else {
+      style[.foregroundColor] = UIColor.link
       style[.link] = ChatQuoteLink.prefix + quote
+      style[.underlineColor] = UIColor.clear
     }
     return NSAttributedString(string: shown, attributes: style)
   }

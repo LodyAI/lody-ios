@@ -1251,3 +1251,134 @@ precondition(sourcePopoverButton != nil)
 sourcePopoverButton?.sendActions(for: .touchUpInside)
 precondition(popoverOpenedSource == "source-session")
 print("Agent message author: Role/Config header, 44pt avatar & source link targets, fallback initial and sender popover passed")
+
+// Linked quote blocks suppress TextKit's tight default underline and draw an offset underline
+// below CJK glyphs and Latin descenders without bleeding into blank lines or collapsed controls.
+@MainActor func quoteBlueBands(in view: UIView, size: CGSize) -> (minY: CGFloat?, maxY: CGFloat?, minX: CGFloat?, maxX: CGFloat?, rows: [CGFloat]) {
+  let format = UIGraphicsImageRendererFormat()
+  format.scale = 3
+  let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+    UIColor.white.setFill()
+    ctx.fill(CGRect(origin: .zero, size: size))
+    view.layer.render(in: ctx.cgContext)
+  }
+  guard let buffer = pixelBuffer(image) else { return (nil, nil, nil, nil, []) }
+  let scale = max(1, image.scale)
+  var minY: CGFloat?
+  var maxY: CGFloat?
+  var minX: CGFloat?
+  var maxX: CGFloat?
+  var rows: [CGFloat] = []
+  for row in 0..<buffer.height {
+    var rowHasBlue = false
+    for column in 0..<buffer.width {
+      let i = (row * buffer.width + column) * 4
+      let red = Int(buffer.pixels[i])
+      let green = Int(buffer.pixels[i + 1])
+      let blue = Int(buffer.pixels[i + 2])
+      if blue > red + 40 && blue > green + 20 {
+        rowHasBlue = true
+        let x = CGFloat(column) / scale
+        let y = CGFloat(row) / scale
+        minX = min(minX ?? x, x)
+        maxX = max(maxX ?? x, x)
+        minY = min(minY ?? y, y)
+        maxY = max(maxY ?? y, y)
+      }
+    }
+    if rowHasBlue { rows.append(CGFloat(row) / scale) }
+  }
+  return (minY, maxY, minX, maxX, rows)
+}
+
+@MainActor func userQuoteAttributed(_ body: String, quote: String, expandQuotes: Bool = false) -> NSAttributedString {
+  let font = ChatCell.messageFont(for: ChatRow(id: "q:user", entryID: "q", kind: "user", text: body), compatibleWith: window.traitCollection)
+  let lineHeight: CGFloat = 25 * UIFont.dynamicScale(compatibleWith: window.traitCollection)
+  let paragraph = NSMutableParagraphStyle()
+  paragraph.minimumLineHeight = lineHeight
+  paragraph.maximumLineHeight = lineHeight
+  let base = NSAttributedString(string: body, attributes: [
+    .font: font,
+    .foregroundColor: UIColor.label,
+    .paragraphStyle: paragraph,
+    .baselineOffset: (lineHeight - font.lineHeight) / 2,
+  ])
+  let range = (body as NSString).range(of: quote)
+  let reference = ChatTextReference(start: range.location, end: NSMaxRange(range), kind: "message_quote", target: nil, quote: quote)
+  return ChatUserMentions.decorate(base, references: [reference], repository: "", traits: window.traitCollection, expandQuotes: expandQuotes)
+}
+
+let cjkQuote = "- 第 3 条：空列表提示现在和「Branch name」标题、搜索行、分支选项都对齐到同一条竖线，字号也从 16sp 改成列表的 15sp。"
+let linkedQuoteText = userQuoteAttributed(cjkQuote, quote: cjkQuote, expandQuotes: false)
+precondition(linkedQuoteText.attribute(.link, at: 0, effectiveRange: nil) as? String == ChatQuoteLink.prefix + cjkQuote)
+precondition((linkedQuoteText.attribute(.underlineColor, at: 0, effectiveRange: nil) as? UIColor) == UIColor.clear,
+  "Linked bubble quotes suppress TextKit's tight default underline")
+precondition((linkedQuoteText.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor) == UIColor.link)
+
+let quoteContent = ChatMessageContent(frame: CGRect(x: 0, y: 0, width: 306, height: 140))
+quoteContent.overrideUserInterfaceStyle = .light
+quoteContent.label.setText(linkedQuoteText)
+let quoteFitted = quoteContent.label.sizeThatFits(CGSize(width: CGFloat(280), height: CGFloat.greatestFiniteMagnitude))
+quoteContent.frame.size.height = quoteFitted.height + 20
+window.addSubview(quoteContent)
+quoteContent.setNeedsLayout()
+quoteContent.layoutIfNeeded()
+precondition(quoteContent.label.link(at: CGPoint(x: 24, y: 12)) == ChatQuoteLink.prefix + cjkQuote,
+  "Suppressing TextKit's default underline must preserve quote tap hit-testing")
+precondition(quoteContent.label.linkActions.count == 1, "Linked quote retains its VoiceOver custom action")
+
+let quoteChipsView = quoteContent.subviews.first { $0 is ChatReferenceChipsView } as! ChatReferenceChipsView
+let firstLineLabel = quoteBlueBands(in: quoteContent.label, size: CGSize(width: quoteContent.label.bounds.width, height: 25))
+let firstLineChips = quoteBlueBands(in: quoteChipsView, size: CGSize(width: quoteChipsView.bounds.width, height: quoteContent.label.frame.minY + 25))
+let glyphBottomInLabel = firstLineLabel.maxY ?? 0
+let underlineTopInLabel = (firstLineChips.minY ?? 0) - quoteContent.label.frame.minY
+let underlineBottomInLabel = (firstLineChips.maxY ?? 0) - quoteContent.label.frame.minY
+precondition(glyphBottomInLabel > 15 && underlineTopInLabel > glyphBottomInLabel + 1.5,
+  "Quote underline must clear CJK glyphs (glyphBottom=\(glyphBottomInLabel), underlineTop=\(underlineTopInLabel))")
+precondition(underlineBottomInLabel <= 25.1,
+  "Quote underline must remain inside its line box (underlineBottom=\(underlineBottomInLabel))")
+
+// Hard newlines stop each underline at the line's glyphs, and blank lines get no underline.
+let multilineQuote = "短第一行\n\n第三行后面"
+let multilineText = userQuoteAttributed(multilineQuote, quote: multilineQuote, expandQuotes: false)
+quoteContent.label.setText(multilineText)
+quoteContent.frame.size.height = quoteContent.label.sizeThatFits(CGSize(width: CGFloat(280), height: CGFloat.greatestFiniteMagnitude)).height + 20
+quoteContent.setNeedsLayout()
+quoteContent.layoutIfNeeded()
+let multilineChips = quoteBlueBands(in: quoteChipsView, size: quoteChipsView.bounds.size)
+let line1Right = quoteBlueBands(in: quoteChipsView, size: CGSize(width: quoteChipsView.bounds.width, height: quoteContent.label.frame.minY + 25)).maxX ?? 0
+precondition(line1Right < quoteContent.label.frame.minX + 120,
+  "Short quote lines stop their underline at the line's text rather than stretching across the bubble (right=\(line1Right))")
+let blankLineBlue = multilineChips.rows.filter { y in
+  let inLabel = y - quoteContent.label.frame.minY
+  return inLabel >= 26 && inLabel <= 49
+}
+precondition(blankLineBlue.isEmpty, "Blank lines inside a quote must not draw an underline")
+
+// Collapsed 6-line bubbles clip quote underlines to the visible text height above Expand.
+let longQuoteParagraph = String(repeating: "验证引用文字在折叠六行气泡中的下划线排版表现。", count: 8)
+let collapsedText = userQuoteAttributed(longQuoteParagraph, quote: longQuoteParagraph, expandQuotes: false)
+quoteContent.label.setText(collapsedText)
+quoteContent.expandable = true
+quoteContent.expanded = false
+let collapsedLimit = ChatMessageContent.collapsedHeight(label: quoteContent.label, width: 280)
+quoteContent.frame.size.height = collapsedLimit + 44
+quoteContent.setNeedsLayout()
+quoteContent.layoutIfNeeded()
+let collapsedChips = quoteBlueBands(in: quoteChipsView, size: quoteChipsView.bounds.size)
+precondition((collapsedChips.maxY ?? 0) <= quoteContent.label.frame.maxY + 1,
+  "Collapsed quote underlines must stay above the Expand disclosure (maxY=\(collapsedChips.maxY ?? 0), labelMaxY=\(quoteContent.label.frame.maxY))")
+
+// Expanded share-card quotes keep secondary ink and draw only the leading bar, never a link underline.
+let expandedShareQuote = userQuoteAttributed(cjkQuote, quote: cjkQuote, expandQuotes: true)
+precondition(expandedShareQuote.attribute(.link, at: 0, effectiveRange: nil) == nil)
+precondition(expandedShareQuote.attribute(.underlineColor, at: 0, effectiveRange: nil) == nil)
+quoteContent.expandable = false
+quoteContent.label.setText(expandedShareQuote)
+quoteContent.frame.size.height = quoteContent.label.sizeThatFits(CGSize(width: CGFloat(280), height: CGFloat.greatestFiniteMagnitude)).height + 20
+quoteContent.setNeedsLayout()
+quoteContent.layoutIfNeeded()
+let shareCardChips = quoteBlueBands(in: quoteChipsView, size: quoteChipsView.bounds.size)
+precondition(shareCardChips.rows.isEmpty, "Non-linked expanded quotes (share cards) must not draw a blue link underline")
+quoteContent.removeFromSuperview()
+print("Message quotes: offset underline clears CJK glyphs, respects hard newlines/blank lines, clips when collapsed, and stays off share cards passed")

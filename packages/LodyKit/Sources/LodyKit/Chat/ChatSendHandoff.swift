@@ -76,9 +76,12 @@ final class ChatMessageContent: UIView {
   }
 }
 
-/// Draws a rounded chip behind each line's run of a reference in a user bubble, matching
-/// `ChatReferenceNode.registerChipDrawing` in the composer.
+/// Draws rounded reference chips, quote leading bars, and offset underlines for linked quotes
+/// behind a user bubble's text, matching `ChatReferenceNode.registerChipDrawing` in the composer.
 final class ChatReferenceChipsView: UIView {
+  /// Room below the baseline before a linked quote's underline, relative to font point size,
+  /// keeping the rule clear of CJK glyphs and Latin descenders (as Android's `QuoteUnderlineOffset`).
+  private static let quoteUnderlineOffsetRatio: CGFloat = 5.2 / 17
   var quoteBarColor: UIColor = .lodyTertiary
   private var runs: [(rect: CGRect, fill: UIColor)] = []
 
@@ -101,13 +104,83 @@ final class ChatReferenceChipsView: UIView {
         next.append((rect.offsetBy(dx: label.frame.minX, dy: label.frame.minY).insetBy(dx: -3, dy: 2), fill))
       }
     }
-    // A sent quote's leading bar spans its lines (web's quote block).
+    var quoteLayout: (storage: NSTextStorage, manager: NSLayoutManager, container: NSTextContainer)?
+    func ensureQuoteLayout() -> (storage: NSTextStorage, manager: NSLayoutManager, container: NSTextContainer) {
+      if let quoteLayout { return quoteLayout }
+      let storage = NSTextStorage(attributedString: text)
+      let manager = NSLayoutManager()
+      let container = NSTextContainer(size: CGSize(width: max(1, label.bounds.width), height: .greatestFiniteMagnitude))
+      container.lineFragmentPadding = 0
+      container.lineBreakMode = .byWordWrapping
+      manager.addTextContainer(container)
+      storage.addLayoutManager(manager)
+      manager.ensureLayout(for: container)
+      let created = (storage, manager, container)
+      quoteLayout = created
+      return created
+    }
+    let displayScale = max(1, traitCollection.displayScale)
+    // A sent quote's leading bar spans its lines (web's quote block); linked quotes also draw
+    // an offset underline per visual line so it never collides with CJK glyphs or descenders.
     text.enumerateAttribute(.lodyQuoteBar, in: NSRange(location: 0, length: text.length)) { value, range, _ in
       guard value != nil, range.length > 0 else { return }
-      let lines = label.rectangles(for: range).filter { $0.height > 0 && $0.minY < visible }
-      guard let top = lines.map(\.minY).min(), let bottom = lines.map(\.maxY).max() else { return }
-      let bar = CGRect(x: label.frame.minX, y: label.frame.minY + top + 2, width: 3, height: max(0, min(bottom, visible) - top - 4))
+      let linked = (text.attribute(.link, at: range.location, effectiveRange: nil) as? String)
+        .flatMap(ChatQuoteLink.snapshot) != nil
+      guard linked else {
+        let lines = label.rectangles(for: range).filter { $0.height > 0 && $0.minY < visible }
+        guard let top = lines.map(\.minY).min(), let bottom = lines.map(\.maxY).max() else { return }
+        let bar = CGRect(x: label.frame.minX, y: label.frame.minY + top + 2, width: 3, height: max(0, min(bottom, visible) - top - 4))
+        next.append((bar, quoteBarColor))
+        return
+      }
+      let layout = ensureQuoteLayout()
+      let nsString = layout.storage.string as NSString
+      let quoteGlyphs = layout.manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+      guard quoteGlyphs.length > 0 else { return }
+      var top = CGFloat.greatestFiniteMagnitude
+      var bottom: CGFloat = 0
+      var lastUnderlineMaxY: CGFloat = 0
+      var underlines: [CGRect] = []
+      layout.manager.enumerateLineFragments(forGlyphRange: quoteGlyphs) { lineRect, usedRect, _, lineGlyphRange, _ in
+        guard lineRect.height > 0, lineRect.minY < visible else { return }
+        let clipped = NSIntersectionRange(lineGlyphRange, quoteGlyphs)
+        guard clipped.length > 0 else { return }
+        top = min(top, lineRect.minY)
+        bottom = max(bottom, min(lineRect.maxY, visible))
+        var charRange = layout.manager.characterRange(forGlyphRange: clipped, actualGlyphRange: nil)
+        while charRange.length > 0 {
+          let codeUnit = nsString.character(at: NSMaxRange(charRange) - 1)
+          if let scalar = UnicodeScalar(codeUnit), CharacterSet.whitespacesAndNewlines.contains(scalar) {
+            charRange.length -= 1
+          } else {
+            break
+          }
+        }
+        guard charRange.length > 0 else { return }
+        let visibleGlyphs = layout.manager.glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
+        guard visibleGlyphs.length > 0 else { return }
+        let bounds = layout.manager.boundingRect(forGlyphRange: visibleGlyphs, in: layout.container)
+        let xStart = max(usedRect.minX, bounds.minX)
+        let xEnd = min(usedRect.maxX, bounds.maxX)
+        guard xEnd > xStart else { return }
+        let font = text.attribute(.font, at: charRange.location, effectiveRange: nil) as? UIFont
+        let pointSize = font?.pointSize ?? 17
+        let stroke = max(1, (pointSize / 17 * displayScale).rounded() / displayScale)
+        let baselineY = lineRect.minY + layout.manager.location(forGlyphAt: visibleGlyphs.location).y
+        let rawY = min(baselineY + pointSize * Self.quoteUnderlineOffsetRatio, lineRect.maxY - stroke)
+        let y = (rawY * displayScale).rounded() / displayScale
+        guard y + stroke <= visible + 0.5 else { return }
+        lastUnderlineMaxY = max(lastUnderlineMaxY, y + stroke)
+        underlines.append(CGRect(x: label.frame.minX + xStart, y: label.frame.minY + y, width: xEnd - xStart, height: stroke))
+      }
+      guard top < .greatestFiniteMagnitude else { return }
+      let barTop = top + 2
+      let barBottom = min(visible, max(bottom - 2, lastUnderlineMaxY))
+      let bar = CGRect(x: label.frame.minX, y: label.frame.minY + barTop, width: 3, height: max(0, barBottom - barTop))
       next.append((bar, quoteBarColor))
+      for underline in underlines {
+        next.append((underline, .link))
+      }
     }
     guard next.count != runs.count || zip(next, runs).contains(where: { $0.rect != $1.rect || $0.fill != $1.fill }) else { return }
     runs = next
