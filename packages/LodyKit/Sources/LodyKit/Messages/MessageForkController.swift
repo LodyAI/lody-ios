@@ -3,72 +3,24 @@ import LodyDesignSystem
 import UIKit
 
 @MainActor
-struct MessageForkService {
-  var readFork: @MainActor () async throws -> RuntimeContract.ForkSessionResult
-  var sendFork: @MainActor (_ targetSessionId: String) async throws -> RuntimeContract.ForkSessionResult
-  var copyContext: @MainActor () async throws -> RuntimeContract.ConversationMarkdownResult
-  var writeClipboard: @MainActor (_ text: String) -> Void = { UIPasteboard.general.string = $0 }
-
-  static func live(
-    sessionId: String,
-    entryId: String,
-    workspaceId: String,
-    participants: [String: String],
-    copyService: SessionCopyService
-  ) -> MessageForkService {
-    func callFork(
-      _ action: RuntimeContract.ForkSessionParamsAction,
-      targetSessionId: String? = nil
-    ) async throws -> RuntimeContract.ForkSessionResult {
-      guard let runtime = DataRuntime.current, runtime.sessionId == sessionId else {
-        throw OutboxError.scopeExpired
-      }
-      return try await runtime.workspaceCall(RuntimeContract.Calls.ForkSession.self) { workspace, _ in
-        RuntimeContract.ForkSessionParams(
-          workspaceId: workspace,
-          sourceSessionId: sessionId,
-          sourceTurnId: entryId,
-          action: action,
-          targetSessionId: targetSessionId
-        )
-      }
-    }
-
-    return MessageForkService(
-      readFork: {
-        try await callFork(.read)
-      },
-      sendFork: { targetSessionId in
-        try await callFork(.send, targetSessionId: targetSessionId)
-      },
-      copyContext: {
-        let incompleteNotice = String(localized: "session.copy.markdownIncomplete", bundle: .lody)
-        let params = RuntimeContract.ConversationMarkdownParams(
-          workspaceId: workspaceId,
-          sessionId: sessionId,
-          participants: participants,
-          incompleteNotice: incompleteNotice,
-          throughMessageId: entryId
-        )
-        return try await copyService.markdown(params)
-      }
-    )
-  }
-}
-
-@MainActor
 final class MessageForkController: UIViewController {
-  private enum Phase: Equatable {
+  typealias ForkAction = @MainActor (
+    _ action: RuntimeContract.ForkSessionParamsAction,
+    _ targetSessionId: String?
+  ) async throws -> RuntimeContract.ForkSessionResult
+
+  /// Single state machine: `forking` and `loading` cannot copy, and `fallback` has no path back
+  /// to `ready`, structurally preventing uncertain-fork replays.
+  private enum State: Equatable {
     case loading
-    case ready
+    case ready(copying: Bool = false)
     case forking
-    case fallback(message: String)
+    case fallback(message: String, copying: Bool = false)
   }
 
-  private let sessionId: String
-  private let entryId: String
   private let target = UUID().uuidString.lowercased()
-  private let service: MessageForkService
+  private let copyContext: @MainActor () async -> Bool
+  private let fork: ForkAction
 
   private let scrollView = UIScrollView()
   private let rootStack = UIStackView()
@@ -94,16 +46,31 @@ final class MessageForkController: UIViewController {
   private let fallbackCopyButton = UIButton(type: .system)
   private let fallbackHintLabel = UILabel()
 
-  private var phase: Phase = .loading
-  private var attempted = false
-  private var copying = false
+  private var state: State = .loading
   private var loadTask: Task<Void, Never>?
   private var copyTask: Task<Void, Never>?
 
-  init(sessionId: String, entryId: String, service: MessageForkService) {
-    self.sessionId = sessionId
-    self.entryId = entryId
-    self.service = service
+  init(
+    sessionId: String,
+    entryId: String,
+    copyContext: @escaping @MainActor () async -> Bool,
+    fork: ForkAction? = nil
+  ) {
+    self.copyContext = copyContext
+    self.fork = fork ?? { action, targetSessionId in
+      guard let runtime = DataRuntime.current, runtime.sessionId == sessionId else {
+        throw OutboxError.scopeExpired
+      }
+      return try await runtime.workspaceCall(RuntimeContract.Calls.ForkSession.self) { workspace, _ in
+        RuntimeContract.ForkSessionParams(
+          workspaceId: workspace,
+          sourceSessionId: sessionId,
+          sourceTurnId: entryId,
+          action: action,
+          targetSessionId: targetSessionId
+        )
+      }
+    }
     super.init(nibName: nil, bundle: nil)
     title = String(localized: "message.fork.title", bundle: .lody)
   }
@@ -170,21 +137,7 @@ final class MessageForkController: UIViewController {
     forkRow.addAction(UIAction { [weak self] _ in self?.sendFork() }, for: .touchUpInside)
     copyRow.addAction(UIAction { [weak self] _ in self?.copyContextMarkdown() }, for: .touchUpInside)
 
-    let divider = UIView()
-    divider.backgroundColor = .separator
-    divider.translatesAutoresizingMaskIntoConstraints = false
-    divider.heightAnchor.constraint(equalToConstant: 1.0 / UIScreen.main.scale).isActive = true
-
-    let dividerInset = UIView()
-    dividerInset.addSubview(divider)
-    NSLayoutConstraint.activate([
-      divider.leadingAnchor.constraint(equalTo: dividerInset.leadingAnchor, constant: 64),
-      divider.trailingAnchor.constraint(equalTo: dividerInset.trailingAnchor),
-      divider.topAnchor.constraint(equalTo: dividerInset.topAnchor),
-      divider.bottomAnchor.constraint(equalTo: dividerInset.bottomAnchor),
-    ])
-
-    let cardStack = UIStackView(arrangedSubviews: [forkRow, dividerInset, copyRow])
+    let cardStack = UIStackView(arrangedSubviews: [forkRow, LodyFormGroup.hairline(leading: 64), copyRow])
     cardStack.axis = .vertical
     cardStack.spacing = 0
     cardStack.translatesAutoresizingMaskIntoConstraints = false
@@ -202,9 +155,18 @@ final class MessageForkController: UIViewController {
     noticeLabel.textColor = .secondaryLabel
     noticeLabel.accessibilityIdentifier = "message-fork-notice"
 
+    var copyConfig = UIButton.Configuration.lodyProminent(font: .dynamic(of: 15, weight: .semibold))
+    copyConfig.cornerStyle = .capsule
+    copyConfig.title = String(localized: "message.fork.copyContext", bundle: .lody)
+    copyConfig.image = LodyIcon.copy.uiImage?
+      .preparingThumbnail(of: CGSize(width: LodyIconSize.sm, height: LodyIconSize.sm))?
+      .withRenderingMode(.alwaysTemplate)
+      ?? UIImage(systemName: "doc.on.doc")
+    copyConfig.imagePadding = 8
+    copyConfig.contentInsets = .init(top: 14, leading: 20, bottom: 14, trailing: 20)
+    fallbackCopyButton.configuration = copyConfig
     fallbackCopyButton.accessibilityIdentifier = "message-fork-copy-markdown"
     fallbackCopyButton.addAction(UIAction { [weak self] _ in self?.copyContextMarkdown() }, for: .touchUpInside)
-    applyFallbackCopyButtonConfiguration()
 
     fallbackHintLabel.numberOfLines = 0
     fallbackHintLabel.font = .preferredFont(forTextStyle: .footnote)
@@ -253,29 +215,18 @@ final class MessageForkController: UIViewController {
     ])
   }
 
-  private func applyFallbackCopyButtonConfiguration() {
-    var config = UIButton.Configuration.lodyProminent(font: .dynamic(of: 15, weight: .semibold))
-    config.cornerStyle = .capsule
-    config.title = String(localized: "message.fork.copyContext", bundle: .lody)
-    config.image = Self.symbolImage(LodyIcon.copy.uiImage ?? UIImage(systemName: "doc.on.doc"), size: 16)
-    config.imagePadding = 8
-    config.contentInsets = .init(top: 14, leading: 20, bottom: 14, trailing: 20)
-    config.showsActivityIndicator = copying
-    fallbackCopyButton.configuration = config
-  }
-
   private func render() {
-    let isForking = phase == .forking
+    let isForking = state == .forking
     isModalInPresentation = isForking
     parent?.isModalInPresentation = isForking
 
-    switch phase {
+    switch state {
     case .loading:
       loadingContainer.isHidden = false
       loadingSpinner.startAnimating()
       optionsCard.isHidden = true
       fallbackContainer.isHidden = true
-    case .ready:
+    case .ready(let copying):
       loadingContainer.isHidden = true
       loadingSpinner.stopAnimating()
       optionsCard.isHidden = false
@@ -293,14 +244,14 @@ final class MessageForkController: UIViewController {
       forkRow.isBusy = true
       copyRow.isEnabled = false
       copyRow.isBusy = false
-    case .fallback(let message):
+    case .fallback(let message, let copying):
       loadingContainer.isHidden = true
       loadingSpinner.stopAnimating()
       optionsCard.isHidden = true
       fallbackContainer.isHidden = false
       noticeLabel.text = message
       fallbackCopyButton.isEnabled = !copying
-      applyFallbackCopyButtonConfiguration()
+      fallbackCopyButton.configuration?.showsActivityIndicator = copying
     }
   }
 
@@ -309,92 +260,81 @@ final class MessageForkController: UIViewController {
     loadTask = Task { [weak self] in
       guard let self else { return }
       do {
-        let result = try await self.service.readFork()
-        guard !Task.isCancelled else { return }
-        if result.state == .ready {
-          self.phase = .ready
-        } else {
-          self.phase = .fallback(message: Self.unavailableMessage(for: result.reason))
+        switch try await self.fork(.read, nil) {
+        case .ready:
+          guard !Task.isCancelled else { return }
+          self.state = .ready()
+        case .rejected(let rejected):
+          guard !Task.isCancelled else { return }
+          self.state = .fallback(message: Self.unavailableMessage(for: rejected.reason))
+        case .created, .unknown:
+          guard !Task.isCancelled else { return }
+          self.state = .fallback(message: Self.unavailableMessage(for: nil))
         }
       } catch {
         guard !Task.isCancelled else { return }
-        self.phase = .fallback(message: Self.unavailableMessage(for: .notReady))
+        self.state = .fallback(message: Self.unavailableMessage(for: .notReady))
       }
       self.render()
     }
   }
 
   private func sendFork() {
-    guard !attempted, !copying, phase == .ready else { return }
-    attempted = true
-    phase = .forking
+    guard case .ready(copying: false) = state else { return }
+    state = .forking
     render()
 
     Task { [weak self] in
       guard let self else { return }
       do {
-        let result = try await self.service.sendFork(self.target)
-        if result.state == .created {
+        switch try await self.fork(.send, self.target) {
+        case .created:
           self.isModalInPresentation = false
           self.parent?.isModalInPresentation = false
           LodyShell.shared.openSessionFromExternal(self.target)
           return
-        }
-        if result.state == .rejected {
-          self.phase = .fallback(message: Self.unavailableMessage(for: result.reason))
-        } else {
-          self.phase = .fallback(message: String(localized: "message.action.unknown", bundle: .lody))
+        case .rejected(let rejected):
+          self.state = .fallback(message: Self.unavailableMessage(for: rejected.reason))
+        case .ready, .unknown:
+          self.state = .fallback(message: String(localized: "message.action.unknown", bundle: .lody))
         }
       } catch {
-        self.phase = .fallback(message: String(localized: "message.action.unknown", bundle: .lody))
+        self.state = .fallback(message: String(localized: "message.action.unknown", bundle: .lody))
       }
       self.render()
     }
   }
 
   private func copyContextMarkdown() {
-    guard !copying, phase != .forking else { return }
-    copying = true
+    switch state {
+    case .ready(copying: false):
+      state = .ready(copying: true)
+    case .fallback(let message, copying: false):
+      state = .fallback(message: message, copying: true)
+    case .loading, .forking, .ready(copying: true), .fallback(_, copying: true):
+      return
+    }
     render()
 
     copyTask?.cancel()
     copyTask = Task { [weak self] in
       guard let self else { return }
-      do {
-        let result = try await self.service.copyContext()
-        guard !Task.isCancelled else { return }
-        self.copying = false
-        switch result {
-        case .empty:
-          self.render()
-          LodyToastOverlay.shared.show(
-            message: String(localized: "session.copy.markdownEmpty", bundle: .lody),
-            kind: .neutral
-          )
-        case .ready(let ready):
-          self.service.writeClipboard(ready.markdown)
-          let confirmation = SessionController.describeMarkdown(ready)
-          LodyShell.shared.close(from: self)
-          LodyToastOverlay.shared.show(message: confirmation, kind: .neutral)
-        }
-      } catch {
-        guard !Task.isCancelled else { return }
-        self.copying = false
-        self.render()
-        LodyToastOverlay.shared.show(
-          message: String(localized: "session.copy.markdownFailed", bundle: .lody),
-          kind: .error
-        )
+      let copied = await self.copyContext()
+      guard !Task.isCancelled else { return }
+      if copied {
+        LodyShell.shared.close(from: self)
+        return
       }
+      switch self.state {
+      case .ready(copying: true):
+        self.state = .ready(copying: false)
+      case .fallback(let message, copying: true):
+        self.state = .fallback(message: message, copying: false)
+      default:
+        break
+      }
+      self.render()
     }
-  }
-
-  fileprivate static func symbolImage(_ source: UIImage?, size: CGFloat) -> UIImage? {
-    guard let source else { return nil }
-    let targetSize = CGSize(width: size, height: size)
-    return UIGraphicsImageRenderer(size: targetSize).image { _ in
-      source.draw(in: CGRect(origin: .zero, size: targetSize))
-    }.withRenderingMode(.alwaysTemplate)
   }
 }
 
@@ -440,7 +380,7 @@ private final class ForkOptionRow: UIControl {
     iconBadge.layer.cornerCurve = .continuous
     iconBadge.isUserInteractionEnabled = false
 
-    iconView.image = MessageForkController.symbolImage(icon, size: 17)
+    iconView.image = icon?.withRenderingMode(.alwaysTemplate)
     iconView.tintColor = .label
     iconView.contentMode = .scaleAspectFit
     iconView.isUserInteractionEnabled = false
@@ -498,6 +438,8 @@ private final class ForkOptionRow: UIControl {
       heightAnchor.constraint(greaterThanOrEqualToConstant: 60),
       iconBadge.widthAnchor.constraint(equalToConstant: 36),
       iconBadge.heightAnchor.constraint(equalToConstant: 36),
+      iconView.widthAnchor.constraint(equalToConstant: 17),
+      iconView.heightAnchor.constraint(equalToConstant: 17),
       iconView.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
       iconView.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
 

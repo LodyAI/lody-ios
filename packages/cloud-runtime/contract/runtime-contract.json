@@ -2187,15 +2187,31 @@
       ]
     },
     "ForkSessionResult": {
-      "type": "object",
-      "properties": {
-        "state": {
-          "type": "string",
-          "enum": ["ready", "created", "rejected", "unknown"]
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": { "state": { "type": "string", "const": "ready" } },
+          "required": ["state"]
         },
-        "reason": { "$ref": "ForkSessionRejectReason" }
-      },
-      "required": ["state"]
+        {
+          "type": "object",
+          "properties": { "state": { "type": "string", "const": "created" } },
+          "required": ["state"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": { "type": "string", "const": "rejected" },
+            "reason": { "$ref": "ForkSessionRejectReason" }
+          },
+          "required": ["state"]
+        },
+        {
+          "type": "object",
+          "properties": { "state": { "type": "string", "const": "unknown" } },
+          "required": ["state"]
+        }
+      ]
     },
     "GenerateSessionTitleErrorCode": {
       "type": "string",

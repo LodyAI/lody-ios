@@ -1,9 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  forkableTurn,
-  forkTurnRejectReason,
-} from '../../../../packages/cloud-runtime/src/runtime/fork-session.ts';
+import { forkTurnRejectReason } from '../../../../packages/cloud-runtime/src/runtime/fork-session.ts';
 import { conversationCopyRange } from '../../../../packages/cloud-runtime/src/protocol/conversation-markdown.ts';
 const turn = {
   id: 'answer',
@@ -19,7 +16,6 @@ const meta = {
 };
 const cap = { provenance: 'runtime', sessionFork: true };
 test('fork selects an exact completed provider turn', () => {
-  assert.equal(forkableTurn([turn], meta, cap, 'answer'), true);
   assert.equal(forkTurnRejectReason([turn], meta, cap, 'answer'), null);
 });
 test('fork refuses unavailable providers and invalid targets with typed reasons', () => {
@@ -64,9 +60,6 @@ test('fork refuses unavailable providers and invalid targets with typed reasons'
     [[turn], undefined, cap, 'answer', undefined, 'not_ready'],
   ]) {
     assert.equal(forkTurnRejectReason(history, m, c, id, options), expected);
-    if (history && m && !options) {
-      assert.equal(forkableTurn(history, m, c, id), false);
-    }
   }
 });
 

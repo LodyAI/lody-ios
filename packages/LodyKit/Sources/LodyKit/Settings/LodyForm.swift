@@ -135,7 +135,7 @@ final class LodyFormGroup: UIStackView {
     if line.isHidden != hidden { line.isHidden = hidden }
   }
 
-  static func hairline() -> UIView {
+  static func hairline(leading: CGFloat = margin) -> UIView {
     let container = UIView()
     let line = UIView()
     line.backgroundColor = .lodyLine
@@ -146,7 +146,7 @@ final class LodyFormGroup: UIStackView {
       container.heightAnchor.constraint(equalToConstant: 0.5),
       line.topAnchor.constraint(equalTo: container.topAnchor),
       line.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-      line.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: margin),
+      line.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: leading),
       line.trailingAnchor.constraint(equalTo: container.trailingAnchor),
     ])
     return container

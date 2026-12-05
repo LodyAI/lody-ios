@@ -3888,29 +3888,86 @@ extension RuntimeContract {
     case notReady = "not_ready"
   }
 
-  public enum ForkSessionResultState: String, Codable, Sendable, Equatable, CaseIterable {
-    case ready = "ready"
-    case created = "created"
-    case rejected = "rejected"
-    case unknown = "unknown"
+  public struct ForkSessionResultReady: Codable, Sendable, Equatable {
+    public init() {
+    }
+    public init(from decoder: any Decoder) throws {
+      _ = try decoder.container(keyedBy: Key.self)
+    }
+    public func encode(to encoder: any Encoder) throws {
+      _ = encoder.container(keyedBy: Key.self)
+    }
   }
 
-  public struct ForkSessionResult: Codable, Sendable, Equatable {
-    public var state: ForkSessionResultState
+  public struct ForkSessionResultCreated: Codable, Sendable, Equatable {
+    public init() {
+    }
+    public init(from decoder: any Decoder) throws {
+      _ = try decoder.container(keyedBy: Key.self)
+    }
+    public func encode(to encoder: any Encoder) throws {
+      _ = encoder.container(keyedBy: Key.self)
+    }
+  }
+
+  public struct ForkSessionResultRejected: Codable, Sendable, Equatable {
     public var reason: ForkSessionRejectReason?
-    public init(state: ForkSessionResultState, reason: ForkSessionRejectReason? = nil) {
-      self.state = state
+    public init(reason: ForkSessionRejectReason? = nil) {
       self.reason = reason
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
-      self.state = try c.decode(ForkSessionResultState.self, forKey: Key("state"))
       self.reason = try c.decodeIfPresent(ForkSessionRejectReason.self, forKey: Key("reason"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
-      try c.encode(self.state, forKey: Key("state"))
       try c.encodeIfPresent(self.reason, forKey: Key("reason"))
+    }
+  }
+
+  public struct ForkSessionResultUnknown: Codable, Sendable, Equatable {
+    public init() {
+    }
+    public init(from decoder: any Decoder) throws {
+      _ = try decoder.container(keyedBy: Key.self)
+    }
+    public func encode(to encoder: any Encoder) throws {
+      _ = encoder.container(keyedBy: Key.self)
+    }
+  }
+
+  public enum ForkSessionResult: Codable, Sendable, Equatable {
+    case ready(ForkSessionResultReady)
+    case created(ForkSessionResultCreated)
+    case rejected(ForkSessionResultRejected)
+    case unknown(ForkSessionResultUnknown)
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      let tag = try c.decode(String.self, forKey: Key("state"))
+      switch tag {
+      case "ready": self = .ready(try ForkSessionResultReady(from: decoder))
+      case "created": self = .created(try ForkSessionResultCreated(from: decoder))
+      case "rejected": self = .rejected(try ForkSessionResultRejected(from: decoder))
+      case "unknown": self = .unknown(try ForkSessionResultUnknown(from: decoder))
+      default: throw DecodingError.dataCorruptedError(forKey: Key("state"), in: c, debugDescription: "Unknown state \(tag)")
+      }
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      switch self {
+      case .ready(let value):
+        try c.encode("ready", forKey: Key("state"))
+        try value.encode(to: encoder)
+      case .created(let value):
+        try c.encode("created", forKey: Key("state"))
+        try value.encode(to: encoder)
+      case .rejected(let value):
+        try c.encode("rejected", forKey: Key("state"))
+        try value.encode(to: encoder)
+      case .unknown(let value):
+        try c.encode("unknown", forKey: Key("state"))
+        try value.encode(to: encoder)
+      }
     }
   }
 

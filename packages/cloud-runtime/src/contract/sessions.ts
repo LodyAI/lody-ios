@@ -642,8 +642,13 @@ export const ForkSessionParams = z
   })
   .meta({ id: 'ForkSessionParams' });
 export const ForkSessionResult = z
-  .object({
-    state: z.enum(['ready', 'created', 'rejected', 'unknown']),
-    reason: ForkSessionRejectReason.optional(),
-  })
+  .discriminatedUnion('state', [
+    z.object({ state: z.literal('ready') }),
+    z.object({ state: z.literal('created') }),
+    z.object({
+      state: z.literal('rejected'),
+      reason: ForkSessionRejectReason.optional(),
+    }),
+    z.object({ state: z.literal('unknown') }),
+  ])
   .meta({ id: 'ForkSessionResult' });

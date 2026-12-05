@@ -32,16 +32,6 @@ export function forkTurnRejectReason(
   return validTurn ? null : 'turn_unavailable';
 }
 
-/** Only a durable, finished provider turn can be used as a fork boundary. */
-export function forkableTurn(
-  history: Row[],
-  meta: Row,
-  capability: Row | undefined,
-  id: string,
-): boolean {
-  return forkTurnRejectReason(history, meta, capability, id) === null;
-}
-
 type ForkState = 'created' | 'rejected' | 'unknown';
 /** Publish uncertainty before transport starts. A lost response must never cause a replay. */
 export async function forkOnce(

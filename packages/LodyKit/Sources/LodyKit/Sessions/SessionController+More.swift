@@ -193,7 +193,10 @@ extension SessionController {
     }
     groups.append(UIMenu(options: .displayInline, children: [
       UIAction(title: text("session.copy.path"), image: UIImage(systemName: "folder")) { [weak self] _ in self?.copyPath() },
-      UIAction(title: text("session.copy.markdown"), image: UIImage(systemName: "doc.plaintext")) { [weak self] _ in self?.copyMarkdown() },
+      UIAction(title: text("session.copy.markdown"), image: UIImage(systemName: "doc.plaintext")) { [weak self] _ in
+        guard let self else { return }
+        Task { [weak self] in await self?.copyMarkdown() }
+      },
       UIAction(title: text("session.copy.url"), image: UIImage(systemName: "link")) { [weak self] _ in self?.copyLink(deeplink: false) },
       UIAction(title: text("session.copy.deeplink"), image: UIImage(systemName: "link")) { [weak self] _ in self?.copyLink(deeplink: true) },
     ]))
@@ -241,28 +244,31 @@ extension SessionController {
     }
   }
 
-  private func copyMarkdown() {
+  @discardableResult
+  func copyMarkdown(throughMessageId: String? = nil) async -> Bool {
     let state = source.state
     let participants = chat.members.mapValues(\.name)
     let params = RuntimeContract.ConversationMarkdownParams(
       workspaceId: state.workspaceId, sessionId: sessionId, participants: participants,
-      incompleteNotice: text("session.copy.markdownIncomplete")
+      incompleteNotice: text("session.copy.markdownIncomplete"),
+      throughMessageId: throughMessageId
     )
-    Task { [weak self] in
-      guard let self else { return }
-      do {
-        let result = try await self.copyService.markdown(params)
-        guard self.source.state.workspaceId == params.workspaceId else { return }
-        switch result {
-        case .empty:
-          LodyToastOverlay.shared.show(message: self.text("session.copy.markdownEmpty"), kind: .neutral)
-        case .ready(let ready):
-          UIPasteboard.general.string = ready.markdown
-          LodyToastOverlay.shared.show(message: Self.describeMarkdown(ready), kind: .neutral)
-        }
-      } catch {
-        LodyToastOverlay.shared.show(message: self.text("session.copy.markdownFailed"), kind: .error)
+    do {
+      let result = try await copyService.markdown(params)
+      guard !Task.isCancelled, source.state.workspaceId == params.workspaceId else { return false }
+      switch result {
+      case .empty:
+        LodyToastOverlay.shared.show(message: text("session.copy.markdownEmpty"), kind: .neutral)
+        return false
+      case .ready(let ready):
+        UIPasteboard.general.string = ready.markdown
+        LodyToastOverlay.shared.show(message: Self.describeMarkdown(ready), kind: .neutral)
+        return true
       }
+    } catch {
+      guard !Task.isCancelled, source.state.workspaceId == params.workspaceId else { return false }
+      LodyToastOverlay.shared.show(message: text("session.copy.markdownFailed"), kind: .error)
+      return false
     }
   }
 
