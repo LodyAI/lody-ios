@@ -32,6 +32,6 @@
   "devDependencies": {
     "typescript": "~6.0.3",
     "werift": "0.24.4",
-    "ws": "8.21.3"
+    "ws": "8.23.0"
   }
 }
