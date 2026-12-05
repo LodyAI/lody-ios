@@ -636,4 +636,182 @@ final class MarkdownLinkTests: XCTestCase {
     }
     XCTAssertEqual(routed, ["https://example.com/one", "http://localhost:3000"])
   }
+
+  // MARK: - Bare Prose Paths & Whole Inline-Code File Paths
+
+  func testBareProsePathsBecomeFileLinksUpToCJKAndSentencePunctuation() {
+    let text = "截图：/tmp/lody-crop/v2_sheet_crop.png（局部）、/tmp/lody-crop/v2_sheet.png（整屏）— 真实会话，21:14 截取。"
+    XCTAssertEqual(
+      ChatFileLink.textSegments(text),
+      [
+        .text("截图："),
+        .path("/tmp/lody-crop/v2_sheet_crop.png"),
+        .text("（局部）、"),
+        .path("/tmp/lody-crop/v2_sheet.png"),
+        .text("（整屏）— 真实会话，21:14 截取。"),
+      ]
+    )
+
+    for streaming in [false, true] {
+      let inlines = paragraphInlines(text, streaming: streaming)
+      let links = allLinks(in: [.paragraph(content: inlines)])
+      XCTAssertEqual(
+        links.map(\.destination),
+        ["/tmp/lody-crop/v2_sheet_crop.png", "/tmp/lody-crop/v2_sheet.png"],
+        "streaming=\(streaming)"
+      )
+      for link in links {
+        XCTAssertEqual(link.children.count, 2)
+        if case let .text(tag) = link.children[0] {
+          XCTAssertTrue(tag.hasPrefix("\u{F0000}lody-file:"))
+        } else {
+          XCTFail("Expected file icon marker in \(link)")
+        }
+      }
+    }
+
+    // Relative paths, home paths, file:// URLs, source paths with line numbers, and bold labels.
+    XCTAssertEqual(
+      allLinks(in: transformedBlocks("See docs/report.md and ./assets/logo.webp and ~/notes/todo.md.")).map(\.destination),
+      ["docs/report.md", "./assets/logo.webp", "~/notes/todo.md"]
+    )
+    XCTAssertEqual(
+      allLinks(in: transformedBlocks("修改了 apps/mobile/ios/packages/LodyKit/Sources/LodyKit/Chat/FileMarkdownView.swift:73。")).map(\.destination),
+      ["apps/mobile/ios/packages/LodyKit/Sources/LodyKit/Chat/FileMarkdownView.swift:73"]
+    )
+    XCTAssertEqual(
+      allLinks(in: transformedBlocks("打开 file:///tmp/report.html 和 /tmp/report.pdf。")).map(\.destination),
+      ["file:///tmp/report.html", "/tmp/report.pdf"]
+    )
+    XCTAssertEqual(
+      allLinks(in: transformedBlocks("**截图：**/tmp/lody-crop/v2_sheet_crop.png（局部）、/tmp/lody-crop/v2_sheet.png（整屏）")).map(\.destination),
+      ["/tmp/lody-crop/v2_sheet_crop.png", "/tmp/lody-crop/v2_sheet.png"]
+    )
+    XCTAssertEqual(
+      allLinks(in: transformedBlocks("见 https://example.com/a。/tmp/b.png")).map(\.destination),
+      ["https://example.com/a", "/tmp/b.png"]
+    )
+  }
+
+  func testBareProsePathBoundariesAndRejectionsPreservePlainText() {
+    let stayPlain = [
+      "and/or",
+      "Math.max and Node.js",
+      "example.com/a.png",
+      "12:30",
+      "v1.0/v2.0",
+      "foo/bar.baz",
+      "build/app.o",
+      "$HOME/docs/report.md",
+      "${HOME}/docs/report.md",
+      "~user/docs/a.md",
+      "open localhost:3000/index.html",
+      "http://[::1]:3000/index.html",
+      "ssh://user@host:22/path.png",
+      "user@example.com/x/readme.md",
+      "user@host:/tmp/a.png",
+      "/Users/我/截图/v2.png",
+    ]
+    for sample in stayPlain {
+      XCTAssertEqual(ChatFileLink.textSegments(sample), [.text(sample)], "textSegments linked unexpected \(sample)")
+      let links = allLinks(in: transformedBlocks(sample))
+      let fileLinks = links.filter { ChatFileLink($0.destination) != nil }
+      XCTAssertTrue(fileLinks.isEmpty, "Unexpected file link for \(sample): \(fileLinks)")
+      if !sample.contains("@") {
+        XCTAssertTrue(links.isEmpty, "Unexpected link for \(sample): \(links)")
+      }
+    }
+
+    // A CJK character ending prose is still a boundary for an absolute path.
+    XCTAssertEqual(
+      ChatFileLink.textSegments("见/tmp/a.png"),
+      [.text("见"), .path("/tmp/a.png")]
+    )
+
+    // Authored links never produce nested links when their label is a bare file path.
+    let authoredText = paragraphInlines("[docs/readme.md](https://example.com)")
+    XCTAssertFalse(hasNestedLink(in: [.paragraph(content: authoredText)]))
+    XCTAssertEqual(allLinks(in: [.paragraph(content: authoredText)]).map(\.destination), ["https://example.com"])
+
+    // Fenced code blocks never linkify bare paths.
+    let fenced = "```\n/tmp/lody-crop/v2_sheet.png\ndocs/report.md\n```"
+    XCTAssertTrue(allLinks(in: transformedBlocks(fenced)).isEmpty)
+  }
+
+  func testInlineCodeOpenablePathsBecomeFileLinksWhileAmbiguousIdentifiersStayCode() {
+    let linkedCases: [(markdown: String, expected: String)] = [
+      ("`/tmp/lody-crop/v2_sheet_crop.png`", "/tmp/lody-crop/v2_sheet_crop.png"),
+      ("`docs/shot.PNG`", "docs/shot.PNG"),
+      ("`README.md`", "README.md"),
+      ("`index.html`", "index.html"),
+      ("`report.pdf`", "report.pdf"),
+      ("`IMG_1.HEIC`", "IMG_1.HEIC"),
+      ("`IMG_2.heif`", "IMG_2.heif"),
+      ("`shot.avif`", "shot.avif"),
+      ("`pic.bmp`", "pic.bmp"),
+      ("`src/Chat/FileMarkdownView.swift:73`", "src/Chat/FileMarkdownView.swift:73"),
+      ("`packages/shared/src/index.ts`", "packages/shared/src/index.ts"),
+      ("`~/notes/todo.md`", "~/notes/todo.md"),
+      ("`  docs/guide.md  `", "docs/guide.md"),
+    ]
+    for item in linkedCases {
+      let inlines = paragraphInlines(item.markdown)
+      XCTAssertEqual(inlines.count, 1, "Expected single link for \(item.markdown)")
+      if case let .link(destination, children) = inlines[0] {
+        XCTAssertEqual(destination, item.expected)
+        XCTAssertEqual(children, [.text("\u{F0000}lody-file:" + item.expected), .text(item.expected)])
+      } else {
+        XCTFail("Expected file link for \(item.markdown), got \(inlines)")
+      }
+    }
+
+    let stayCode = [
+      "`www.ts`",
+      "`Node.js`",
+      "`Math.max`",
+      "`open /tmp/a.png`",
+      "`example.com/readme.md`",
+      "`file:///etc/hosts`",
+      "`build/app.o`",
+    ]
+    for sample in stayCode {
+      XCTAssertTrue(allLinks(in: transformedBlocks(sample)).isEmpty, "Unexpected link for \(sample)")
+    }
+  }
+
+  func testBareProseFilePathRendersLinkAttributeAndVoiceOverAction() {
+    let store = ChatMarkdownStore(traits: UITraitCollection(userInterfaceStyle: .light))
+    let chatView = store.view(
+      id: "bare-path-render",
+      text: "截图：/tmp/lody-crop/v2_sheet_crop.png（局部）和 `src/App.swift:12`",
+      secondary: false,
+      streaming: false,
+      width: 320
+    )
+    let markdownView = chatView.subviews.first as? FileMarkdownView
+    XCTAssertNotNil(markdownView)
+    let attributed = markdownView?.textLabelView.attributedText
+    let pngRange = (attributed?.string as NSString?)?.range(of: "/tmp/lody-crop/v2_sheet_crop.png")
+    XCTAssertNotNil(pngRange)
+    XCTAssertNotEqual(pngRange?.location, NSNotFound)
+    XCTAssertEqual(
+      attributed?.attribute(.link, at: pngRange!.location, effectiveRange: nil) as? String,
+      "/tmp/lody-crop/v2_sheet_crop.png"
+    )
+    let swiftRange = (attributed?.string as NSString?)?.range(of: "src/App.swift:12")
+    XCTAssertNotNil(swiftRange)
+    XCTAssertNotEqual(swiftRange?.location, NSNotFound)
+    XCTAssertEqual(
+      attributed?.attribute(.link, at: swiftRange!.location, effectiveRange: nil) as? String,
+      "src/App.swift:12"
+    )
+
+    var routed: [String] = []
+    chatView.onLink = { routed.append($0) }
+    XCTAssertEqual(chatView.fileActions.map(\.name), ["/tmp/lody-crop/v2_sheet_crop.png", "src/App.swift:12"])
+    for action in chatView.fileActions {
+      _ = action.actionHandler?(action)
+    }
+    XCTAssertEqual(routed, ["/tmp/lody-crop/v2_sheet_crop.png", "src/App.swift:12"])
+  }
 }

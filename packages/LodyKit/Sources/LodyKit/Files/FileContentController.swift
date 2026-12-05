@@ -309,7 +309,7 @@ class FileContentController: UIViewController {
   private func openLink(_ href: String, line: Int) {
     guard !opening else { return }
     let parent = path.replacingOccurrences(of: #"[^/\\]+$"#, with: "", options: .regularExpression)
-    let absolute = href.range(of: #"^(/|[A-Za-z]:[\\/])"#, options: .regularExpression) != nil
+    let absolute = href == "~" || href.range(of: #"^(/|[A-Za-z]:[\\/]|~/)"#, options: .regularExpression) != nil
     opening = true
     Task { [weak self, sessionId, feedback, service] in
       guard let self else { return }

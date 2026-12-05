@@ -13,11 +13,69 @@ import UIKit
   for href in ["https://example.com/report.md", "javascript:alert(1)", "file://example.com/report.md", "//example.com/a.md", "#heading", "report.md?download", "a%00.md"] {
     assert(ChatFileLink(href) == nil, href)
   }
-  assert(ChatFileLink.markdownCode("docs/report.md") == "docs/report.md")
-  assert(ChatFileLink.markdownCode("www.md") == "www.md")
-  assert(ChatFileLink.markdownCode("www.ts") == nil)
-  assert(ChatFileLink.markdownCode("www.example.com") == nil)
-  assert(ChatFileLink.markdownCode("https://example.com/report.md") == nil)
+  assert(ChatFileLink.inlineCodePath("docs/report.md") == "docs/report.md")
+  assert(ChatFileLink.inlineCodePath("www.md") == "www.md")
+  assert(ChatFileLink.inlineCodePath("index.html") == "index.html")
+  assert(ChatFileLink.inlineCodePath("shot.png") == "shot.png")
+  assert(ChatFileLink.inlineCodePath("IMG_1.HEIC") == "IMG_1.HEIC")
+  assert(ChatFileLink.inlineCodePath("IMG_2.heif") == "IMG_2.heif")
+  assert(ChatFileLink.inlineCodePath("shot.avif") == "shot.avif")
+  assert(ChatFileLink.inlineCodePath("pic.bmp") == "pic.bmp")
+  assert(ChatFileLink.inlineCodePath("report.pdf") == "report.pdf")
+  assert(ChatFileLink.inlineCodePath("/tmp/lody-crop/v2_sheet_crop.png") == "/tmp/lody-crop/v2_sheet_crop.png")
+  assert(ChatFileLink.inlineCodePath("src/Chat/FileMarkdownView.swift:73") == "src/Chat/FileMarkdownView.swift:73")
+  assert(ChatFileLink.inlineCodePath("src/main.kt") == "src/main.kt")
+  assert(ChatFileLink.inlineCodePath("~/notes/todo.md") == "~/notes/todo.md")
+  assert(ChatFileLink.inlineCodePath("www.ts") == nil)
+  assert(ChatFileLink.inlineCodePath("Node.js") == nil)
+  assert(ChatFileLink.inlineCodePath("www.example.com") == nil)
+  assert(ChatFileLink.inlineCodePath("example.com/readme.md") == nil)
+  assert(ChatFileLink.inlineCodePath("open /tmp/a.png") == nil)
+  assert(ChatFileLink.inlineCodePath("file:///etc/hosts") == nil)
+  assert(ChatFileLink.inlineCodePath("build/app.o") == nil)
+  assert(ChatFileLink.inlineCodePath("https://example.com/report.md") == nil)
+  for imagePath in ["a.png", "a.jpg", "a.heic", "a.heif", "a.avif", "a.bmp"] {
+    assert(ChatFileLink.iconName(for: imagePath) == "image", imagePath)
+  }
+  assert(
+    ChatFileLink.textSegments("截图：/tmp/lody-crop/v2_sheet_crop.png（局部）、/tmp/lody-crop/v2_sheet.png（整屏）") == [
+      .text("截图："),
+      .path("/tmp/lody-crop/v2_sheet_crop.png"),
+      .text("（局部）、"),
+      .path("/tmp/lody-crop/v2_sheet.png"),
+      .text("（整屏）"),
+    ]
+  )
+  assert(ChatFileLink.textSegments("See docs/report.md.") == [.text("See "), .path("docs/report.md"), .text(".")])
+  assert(ChatFileLink.textSegments("see ~/notes/todo.md") == [.text("see "), .path("~/notes/todo.md")])
+  assert(ChatFileLink.textSegments("见/tmp/a.png") == [.text("见"), .path("/tmp/a.png")])
+  assert(
+    ChatFileLink.textSegments("修改了 src/Chat/FileMarkdownView.swift:73。") == [
+      .text("修改了 "),
+      .path("src/Chat/FileMarkdownView.swift:73"),
+      .text("。"),
+    ]
+  )
+  for plain in [
+    "and/or",
+    "Math.max and Node.js",
+    "https://example.com/a.png",
+    "example.com/a.png",
+    "12:30",
+    "v1.0/v2.0",
+    "build/app.o",
+    "$HOME/docs/report.md",
+    "${HOME}/docs/report.md",
+    "~user/docs/a.md",
+    "open localhost:3000/index.html",
+    "http://[::1]:3000/index.html",
+    "ssh://user@host:22/path.png",
+    "user@example.com/x/readme.md",
+    "user@host:/tmp/a.png",
+    "/Users/我/截图/v2.png",
+  ] {
+    assert(ChatFileLink.textSegments(plain) == [.text(plain)], plain)
+  }
 
   assert(ChatWebLink.inlineCodeURL("https://example.com/docs?q=1#top") == "https://example.com/docs?q=1#top")
   assert(ChatWebLink.inlineCodeURL("  HTTPS://EXAMPLE.COM/Path  ") == "HTTPS://EXAMPLE.COM/Path")

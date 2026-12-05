@@ -55,7 +55,13 @@ final class FileMarkdownView: MarkdownTextView {
     while index < nodes.count {
       let node = nodes[index]
       switch node {
-      case .text, .softBreak, .lineBreak, .math:
+      case .text(let value):
+        if insideLink || value.hasPrefix("\u{F0000}") {
+          result.append(node)
+        } else {
+          result.append(contentsOf: linkifyProseText(value, precedingCharacter: lastVisibleCharacter(in: result)))
+        }
+      case .softBreak, .lineBreak, .math:
         result.append(node)
       case .image(let source, _):
         result.append(.text(imageMarker + source))
@@ -70,9 +76,9 @@ final class FileMarkdownView: MarkdownTextView {
       case .code(let code):
         if insideLink {
           result.append(.code(code))
-        } else if let path = ChatFileLink.markdownCode(code) {
-          // Inline code that is exactly one Markdown file path reads as a file link, as on Web.
-          result.append(.link(destination: path, children: [.text(marker + path), .text(code)]))
+        } else if let path = ChatFileLink.inlineCodePath(code) {
+          // Inline code that is exactly one openable file path reads as a file link, as on Web.
+          result.append(.link(destination: path, children: [.text(marker + path), .text(path)]))
         } else if let url = ChatWebLink.inlineCodeURL(code) {
           result.append(.link(destination: url, children: [.code(code)]))
         } else {
@@ -94,7 +100,7 @@ final class FileMarkdownView: MarkdownTextView {
           if let remainingNext = handled.remainingNextText {
             index += 1
             if !remainingNext.isEmpty {
-              result.append(.text(remainingNext))
+              result.append(contentsOf: linkifyProseText(remainingNext, precedingCharacter: lastVisibleCharacter(in: result)))
             }
           }
         } else {
@@ -145,7 +151,7 @@ final class FileMarkdownView: MarkdownTextView {
         let parsed = parseInlineSuffix(split.trailing)
         suffixNodes = rewriteInlines(parsed, insideLink: false, depth: depth + 1)
       } else {
-        suffixNodes = [.text(split.trailing)]
+        suffixNodes = linkifyProseText(split.trailing)
       }
       return BareAutolinkRewrite(nodes: [leading] + suffixNodes, remainingNextText: nil)
     }
@@ -154,6 +160,51 @@ final class FileMarkdownView: MarkdownTextView {
       return BareAutolinkRewrite(nodes: [.text(label)], remainingNextText: nil)
     }
     return BareAutolinkRewrite(nodes: [.link(destination: destination, children: [.text(label)])], remainingNextText: nil)
+  }
+
+  private static func linkifyProseText(_ value: String, precedingCharacter: Character? = nil) -> [MarkdownInlineNode] {
+    let segments = ChatFileLink.textSegments(value, precedingCharacter: precedingCharacter)
+    guard segments.contains(where: {
+      if case .path = $0 { return true }
+      return false
+    }) else {
+      return [.text(value)]
+    }
+    return segments.map { segment in
+      switch segment {
+      case .text(let plain):
+        return .text(plain)
+      case .path(let path):
+        return .link(destination: path, children: [.text(marker + path), .text(path)])
+      }
+    }
+  }
+
+  private static func lastVisibleCharacter(in nodes: [MarkdownInlineNode]) -> Character? {
+    for node in nodes.reversed() {
+      switch node {
+      case .text(let text):
+        if text.hasPrefix(Self.marker) || text.hasPrefix(Self.imageMarker) || text.hasPrefix(Self.htmlMarker) {
+          continue
+        }
+        if let ruby = MarkdownRuby.decode(text) {
+          if let last = ruby.base.last { return last }
+          continue
+        }
+        if let last = text.last { return last }
+      case .code(let code):
+        if let last = code.last { return last }
+      case .emphasis(let children), .strong(let children), .strikethrough(let children), .link(_, let children):
+        if let last = lastVisibleCharacter(in: children) { return last }
+      case .softBreak, .lineBreak:
+        return " "
+      case .math(let content, _):
+        if let last = content.last { return last }
+      case .image, .html:
+        continue
+      }
+    }
+    return nil
   }
 
   private static func needsInlineSuffixReparse(_ value: String) -> Bool {
