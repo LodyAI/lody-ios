@@ -10,6 +10,9 @@ import UIKit
 @MainActor
 final class InboxPadBar: UIView {
   static let height: CGFloat = 44
+  static let bottomSpacing: CGFloat = LodySpacing.sm
+  static let minimumBottomInset: CGFloat = LodySpacing.lg
+  static let contentGap: CGFloat = 10
 
   var select: ((HomeTab) -> Void)?
   var openSettings: (() -> Void)?

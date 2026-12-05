@@ -224,10 +224,29 @@ final class InboxChrome {
     let width = host.view.bounds.width - insets.left - insets.right
     let limit = max(44, width - 192)
     workspaceSlot.size = CGSize(width: min(naturalWidth, limit), height: 44)
+    updatePadBarSafeArea(shown: padBar.superview === host.view)
+  }
+
+  private func updatePadBarSafeArea(shown: Bool) {
+    guard let content else { return }
+    let inset: CGFloat
+    if shown, let host {
+      let baseSafeBottom = max(
+        0,
+        host.view.safeAreaInsets.bottom - (host === content ? host.additionalSafeAreaInsets.bottom : 0)
+      )
+      let bottomClearance = max(InboxPadBar.bottomSpacing, InboxPadBar.minimumBottomInset - baseSafeBottom)
+      inset = InboxPadBar.height + bottomClearance + InboxPadBar.contentGap
+    } else {
+      inset = 0
+    }
+    if abs(content.additionalSafeAreaInsets.bottom - inset) > 0.5 {
+      content.additionalSafeAreaInsets.bottom = inset
+    }
   }
 
   private func showPadBar(_ shown: Bool) {
-    content?.additionalSafeAreaInsets.bottom = shown ? InboxPadBar.height + 10 : 0
+    updatePadBarSafeArea(shown: shown)
     guard shown, let host else {
       padBar.removeFromSuperview()
       return
@@ -236,10 +255,23 @@ final class InboxChrome {
     padBar.removeFromSuperview()
     padBar.translatesAutoresizingMaskIntoConstraints = false
     host.view.addSubview(padBar)
+    let keyboard = padBar.bottomAnchor.constraint(
+      equalTo: host.view.keyboardLayoutGuide.topAnchor,
+      constant: -InboxPadBar.bottomSpacing
+    )
+    keyboard.priority = .defaultHigh
     NSLayoutConstraint.activate([
       padBar.leadingAnchor.constraint(equalTo: host.view.safeAreaLayoutGuide.leadingAnchor),
       padBar.trailingAnchor.constraint(equalTo: host.view.safeAreaLayoutGuide.trailingAnchor),
-      padBar.bottomAnchor.constraint(equalTo: host.view.keyboardLayoutGuide.topAnchor),
+      keyboard,
+      padBar.bottomAnchor.constraint(
+        lessThanOrEqualTo: host.view.safeAreaLayoutGuide.bottomAnchor,
+        constant: -InboxPadBar.bottomSpacing
+      ),
+      padBar.bottomAnchor.constraint(
+        lessThanOrEqualTo: host.view.bottomAnchor,
+        constant: -InboxPadBar.minimumBottomInset
+      ),
     ])
   }
 

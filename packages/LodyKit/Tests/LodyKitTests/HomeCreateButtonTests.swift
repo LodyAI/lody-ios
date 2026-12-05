@@ -161,6 +161,77 @@ final class HomeCreateButtonTests: XCTestCase {
     }
   }
 
+  func testPadBarKeepsBottomClearanceAndUpdatesContentSafeArea() throws {
+    let suffix = UUID().uuidString
+    let plainID = "verify-pad-inset-\(suffix)"
+    try WorkspaceModePins.shared.observe(plainID, mode: .plaintext)
+    let workspace = AuthWorkspace(id: plainID, name: "Plain", slug: nil, image: nil, contentMode: .plaintext)
+
+    let host = UIViewController()
+    let content = UIViewController()
+    host.addChild(content)
+    content.view.frame = host.view.bounds
+    content.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    host.view.addSubview(content.view)
+    content.didMove(toParent: host)
+    let scroll = UIScrollView()
+    let nav = UINavigationController(rootViewController: host)
+    let window = makeWindow(size: CGSize(width: 320, height: 768))
+    if #available(iOS 17.0, *) {
+      host.traitOverrides.horizontalSizeClass = .regular
+    }
+    window.rootViewController = nav
+    window.layoutIfNeeded()
+
+    let chrome = InboxChrome()
+    chrome.attach(to: host, content: content, scrollView: scroll)
+    chrome.update(InboxChrome.Model(
+      accountEmail: "tester@example.test",
+      workspaces: [workspace],
+      selected: workspace,
+      devices: InboxDevices(catalog: SessionCatalog(), presence: .unknown),
+      connection: .live
+    ))
+    window.layoutIfNeeded()
+    chrome.layout()
+
+    guard let padBar = Self.descendants(host.view).first(where: { $0 is InboxPadBar }) else {
+      XCTFail("Expected InboxPadBar in regular width")
+      return
+    }
+
+    // Windowed iPad / zero bottom safe area: keep at least minimumBottomInset (16 pt) from bottom edge.
+    let baseBottomInset = host.view.safeAreaInsets.bottom
+    let expectedZeroBottom = max(baseBottomInset + InboxPadBar.bottomSpacing, InboxPadBar.minimumBottomInset)
+    let barFrameZero = padBar.convert(padBar.bounds, to: host.view)
+    XCTAssertEqual(host.view.bounds.maxY - barFrameZero.maxY, expectedZeroBottom, accuracy: 0.5)
+    let expectedClearanceZero = max(InboxPadBar.bottomSpacing, InboxPadBar.minimumBottomInset - baseBottomInset)
+    XCTAssertEqual(
+      content.additionalSafeAreaInsets.bottom,
+      InboxPadBar.height + expectedClearanceZero + InboxPadBar.contentGap,
+      accuracy: 0.5
+    )
+
+    // Full-screen iPad with Home Indicator (20 pt bottom safe area): float bottomSpacing (8 pt) above safe area.
+    host.additionalSafeAreaInsets.bottom = 20
+    window.layoutIfNeeded()
+    chrome.layout()
+    let safeBottom = host.view.safeAreaInsets.bottom
+    let expectedSafeBottom = max(safeBottom + InboxPadBar.bottomSpacing, InboxPadBar.minimumBottomInset)
+    let barFrameSafe = padBar.convert(padBar.bounds, to: host.view)
+    XCTAssertEqual(host.view.bounds.maxY - barFrameSafe.maxY, expectedSafeBottom, accuracy: 0.5)
+    let expectedClearanceSafe = max(InboxPadBar.bottomSpacing, InboxPadBar.minimumBottomInset - safeBottom)
+    XCTAssertEqual(
+      content.additionalSafeAreaInsets.bottom,
+      InboxPadBar.height + expectedClearanceSafe + InboxPadBar.contentGap,
+      accuracy: 0.5
+    )
+
+    // Hiding the bar in the detail column resets content additionalSafeAreaInsets.bottom.
+    chrome.setDetailTitle("Schedules")
+    XCTAssertEqual(content.additionalSafeAreaInsets.bottom, 0, accuracy: 0.5)
+  }
+
   func testTapEnforcesWorkspaceBoundariesAndPreventsDuplicateCreateNavigation() throws {
     let suffix = UUID().uuidString
     let unknownID = "verify-tap-unknown-\(suffix)"

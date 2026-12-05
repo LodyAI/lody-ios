@@ -57,6 +57,11 @@ def panel_chrome(ui):
     chats, today, schedules = chrome['chats']['frame'], chrome['today']['frame'], chrome['schedules']['frame']
     for item in (chats, today, schedules, settings, create):
         assert item['y'] > bottom - 110, ('Destinations, Settings and New Session sit at the bottom', item, panel)
+        assert item['y'] + item['height'] <= bottom - 16 + 0.5, (
+            'Bottom bar keeps at least 16 pt clearance from the column bottom',
+            item,
+            panel,
+        )
         assert item['width'] >= 36 and item['height'] >= 36
     assert chats['x'] < panel['x'] + 40 and chats['x'] < today['x'] < schedules['x'] < settings['x'] < create['x'], \
         ('Chats, Today, Schedules and Settings lead the bottom bar as on the iPhone tab bar', chats, today, schedules, settings, create)
