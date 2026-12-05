@@ -20,15 +20,17 @@ export type SessionPrefetchPolicy = {
   batchCooldownMs: number;
   prefetchTimeoutMs: number;
   failedCooldownMs: number;
+  runningRePrefetchCooldownMs: number;
 };
 
 export const MOBILE_SESSION_PREFETCH_POLICY: SessionPrefetchPolicy = {
   candidateWindow: 20,
-  initialDelayMs: 1_500,
-  burstDebounceMs: 500,
-  batchCooldownMs: 3_000,
+  initialDelayMs: 3_000,
+  burstDebounceMs: 1_500,
+  batchCooldownMs: 10_000,
   prefetchTimeoutMs: 20_000,
   failedCooldownMs: 60_000,
+  runningRePrefetchCooldownMs: 5 * 60_000,
 };
 
 export type SessionPrefetchHighWaterStore = {
@@ -247,6 +249,8 @@ export function createSessionPrefetchCoordinator(
   let seeded = false;
   let latestSessions = new Map<string, PrefetchSessionSnapshot>();
   const syncedThrough = new Map<string, number>();
+  const lastSyncedAt = new Map<string, number>();
+  const startedAt = clock.now();
   const notFoundActivity = new Map<string, number>();
   const skippedActivity = new Map<string, number>();
   const retryAfter = new Map<string, number>();
@@ -327,6 +331,23 @@ export function createSessionPrefetchCoordinator(
       if (activeRun?.sessionId === session.id) continue;
       const covered = getSyncedThrough(session.id);
       if (covered !== undefined && covered >= activity) continue;
+      if (
+        session.status === 'running' &&
+        covered !== undefined &&
+        policy.runningRePrefetchCooldownMs > 0
+      ) {
+        const baseline = lastSyncedAt.get(session.id) ?? startedAt;
+        const cooldownUntil = baseline + policy.runningRePrefetchCooldownMs;
+        if (cooldownUntil > now) {
+          if (
+            earliestRetryAt === undefined ||
+            cooldownUntil < earliestRetryAt
+          ) {
+            earliestRetryAt = cooldownUntil;
+          }
+          continue;
+        }
+      }
       if (notFoundActivity.get(session.id) === activity) continue;
       if (skippedActivity.get(session.id) === activity) continue;
       const retryAt = retryAfter.get(session.id);
@@ -427,6 +448,7 @@ export function createSessionPrefetchCoordinator(
           const previous = getSyncedThrough(sessionId) ?? 0;
           const next = Math.max(previous, lastMessageAt);
           syncedThrough.set(sessionId, next);
+          lastSyncedAt.set(sessionId, finishedAt);
           notFoundActivity.delete(sessionId);
           retryAfter.delete(sessionId);
           try {
@@ -514,6 +536,7 @@ export function createSessionPrefetchCoordinator(
       const previous = getSyncedThrough(sessionId) ?? 0;
       const next = Math.max(previous, lastMessageAt);
       syncedThrough.set(sessionId, next);
+      lastSyncedAt.set(sessionId, clock.now());
       notFoundActivity.delete(sessionId);
       skippedActivity.delete(sessionId);
       retryAfter.delete(sessionId);
@@ -554,6 +577,15 @@ export function createSessionPrefetchCoordinator(
           if (deps.isSessionLive(session.id)) return false;
           const covered = getSyncedThrough(session.id);
           if (covered !== undefined && covered >= activity) return false;
+          if (
+            session.status === 'running' &&
+            covered !== undefined &&
+            policy.runningRePrefetchCooldownMs > 0
+          ) {
+            const baseline = lastSyncedAt.get(session.id) ?? startedAt;
+            if (baseline + policy.runningRePrefetchCooldownMs > now)
+              return false;
+          }
           if (notFoundActivity.get(session.id) === activity) return false;
           if (skippedActivity.get(session.id) === activity) return false;
           const retryAt = retryAfter.get(session.id);

@@ -266,6 +266,69 @@ test('high-water store deduplicates covered sessions across restarts, isolates s
   coordinator.stop();
 });
 
+test('running sessions respect runningRePrefetchCooldownMs after initial prefetch and re-sync immediately on settle', async () => {
+  const { clock, scheduler, advance } = createFakeScheduler();
+  const started = [];
+  const coordinator = createSessionPrefetchCoordinator({
+    canRun: () => true,
+    isSessionLive: () => false,
+    prefetch: async (id) => {
+      started.push(id);
+      return 'synced';
+    },
+    policy: {
+      initialDelayMs: 10,
+      burstDebounceMs: 10,
+      batchCooldownMs: 10,
+      runningRePrefetchCooldownMs: 300_000,
+    },
+    clock,
+    scheduler,
+  });
+
+  // First prefetch of an uncovered running session succeeds.
+  coordinator.updateSessions([
+    { id: 's-run', lastMessageAt: 100, lastReadAt: 50, status: 'running' },
+  ]);
+  await advance(50);
+  assert.deepEqual(started, ['s-run']);
+
+  // Rapid lastMessageAt ticks while still running do not re-prefetch during cooldown.
+  for (let i = 1; i <= 5; i += 1) {
+    coordinator.updateSessions([
+      {
+        id: 's-run',
+        lastMessageAt: 100 + i * 10,
+        lastReadAt: 50,
+        status: 'running',
+      },
+    ]);
+    await advance(5_000);
+  }
+  assert.deepEqual(
+    started,
+    ['s-run'],
+    'running session must not thrash re-prefetch during cooldown',
+  );
+
+  // Transitioning out of running immediately makes the settled transcript eligible.
+  coordinator.updateSessions([
+    { id: 's-run', lastMessageAt: 200, lastReadAt: 50, status: 'idle' },
+  ]);
+  await advance(50);
+  assert.deepEqual(started, ['s-run', 's-run']);
+
+  // Advancing past runningRePrefetchCooldownMs also allows a fresh running catch-up.
+  coordinator.updateSessions([
+    { id: 's-run', lastMessageAt: 250, lastReadAt: 50, status: 'running' },
+  ]);
+  await advance(200_000);
+  assert.deepEqual(started, ['s-run', 's-run']);
+  await advance(120_000);
+  assert.deepEqual(started, ['s-run', 's-run', 's-run']);
+  coordinator.stop();
+});
+
 test('foreground open cancels in-flight prefetch immediately and pausing yields until resumed', async () => {
   const { clock, scheduler, advance, flushMicrotasks } = createFakeScheduler();
   let canRun = true;

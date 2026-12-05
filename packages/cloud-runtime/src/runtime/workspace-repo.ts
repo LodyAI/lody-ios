@@ -58,9 +58,13 @@ const DEFAULT_REMOTE_CURSOR_MAX_FAILURES = 3;
 const WORKSPACE_REPO_OPEN_TIMEOUT_MS = 8_000;
 const WORKSPACE_REPO_DESTROY_TIMEOUT_MS = 5_000;
 const DEFAULT_META_DEBOUNCE_COMMIT_MS = 30;
-const DEFAULT_META_PERSIST_DEBOUNCE_MS = 2_000;
-const DEFAULT_DOC_PERSIST_DEBOUNCE_MS = 1_500;
-const DEFAULT_CURSOR_PERSIST_COALESCE_MS = 1_500;
+const DEFAULT_META_PERSIST_DEBOUNCE_MS = 5_000;
+const DEFAULT_DOC_PERSIST_DEBOUNCE_MS = 4_000;
+const DEFAULT_CURSOR_PERSIST_COALESCE_MS = 5_000;
+const DEFAULT_META_COMPACTION_DEBOUNCE_MS = 15 * 60_000;
+const DEFAULT_META_COMPACTION_BYTE_THRESHOLD = 2 * 1024 * 1024;
+const DEFAULT_FLOCK_DOC_COMPACTION_BYTE_THRESHOLD = 1024 * 1024;
+const DEFAULT_EXTERNAL_DOCS_RETAIN_BYTES = 4 * 1024 * 1024;
 const MIN_CATCHUP_BYTES = 1024 * 1024;
 const SNAPSHOT_COST_FACTOR = 2n;
 const PROBE_TIMEOUT_MS = 1_500;
@@ -1060,6 +1064,10 @@ export async function openWorkspaceRepo(options: {
   metaPersistDebounceMs?: number;
   docPersistDebounceMs?: number;
   cursorPersistCoalesceMs?: number;
+  metaCompactionDebounceMs?: number;
+  metaCompactionByteThreshold?: number;
+  flockDocCompactionByteThreshold?: number;
+  externalDocsRetainBytes?: number;
   signal?: AbortSignal;
 }): Promise<WorkspaceRepoSession> {
   const { accountId, workspaceId, getGrant, signal } = options;
@@ -1127,6 +1135,16 @@ export async function openWorkspaceRepo(options: {
         options.metaPersistDebounceMs ?? DEFAULT_META_PERSIST_DEBOUNCE_MS,
       docPersistDebounceMs:
         options.docPersistDebounceMs ?? DEFAULT_DOC_PERSIST_DEBOUNCE_MS,
+      metaCompactionDebounceMs:
+        options.metaCompactionDebounceMs ?? DEFAULT_META_COMPACTION_DEBOUNCE_MS,
+      metaCompactionByteThreshold:
+        options.metaCompactionByteThreshold ??
+        DEFAULT_META_COMPACTION_BYTE_THRESHOLD,
+      flockDocCompactionByteThreshold:
+        options.flockDocCompactionByteThreshold ??
+        DEFAULT_FLOCK_DOC_COMPACTION_BYTE_THRESHOLD,
+      externalDocsRetainBytes:
+        options.externalDocsRetainBytes ?? DEFAULT_EXTERNAL_DOCS_RETAIN_BYTES,
     });
     try {
       repo = await withTimeout(

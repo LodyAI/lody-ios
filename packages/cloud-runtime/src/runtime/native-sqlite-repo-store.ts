@@ -72,18 +72,37 @@ const incompleteRecoverySchema = z.object({
   updatedAtMs: z.number().finite(),
 });
 
+type Uint8ArrayWithBase64 = Uint8Array & { toBase64?: () => string };
+type Uint8ArrayConstructorWithBase64 = Uint8ArrayConstructor & {
+  fromBase64?: (encoded: string) => Uint8Array;
+};
+
 export function bytesToBase64(bytes: Uint8Array): string {
   if (bytes.byteLength === 0) return '';
-  let binary = '';
+  const nativeToBase64 = (bytes as Uint8ArrayWithBase64).toBase64;
+  if (typeof nativeToBase64 === 'function') {
+    return nativeToBase64.call(bytes);
+  }
+  const parts: string[] = [];
   for (let offset = 0; offset < bytes.byteLength; offset += BASE64_CHUNK_SIZE) {
     const end = Math.min(offset + BASE64_CHUNK_SIZE, bytes.byteLength);
-    binary += String.fromCharCode(...bytes.subarray(offset, end));
+    parts.push(
+      String.fromCharCode.apply(
+        null,
+        bytes.subarray(offset, end) as unknown as number[],
+      ),
+    );
   }
-  return btoa(binary);
+  return btoa(parts.length === 1 ? parts[0]! : parts.join(''));
 }
 
 export function base64ToBytes(encoded: string): Uint8Array {
   if (!encoded) return new Uint8Array(0);
+  const nativeFromBase64 = (Uint8Array as Uint8ArrayConstructorWithBase64)
+    .fromBase64;
+  if (typeof nativeFromBase64 === 'function') {
+    return nativeFromBase64.call(Uint8Array, encoded);
+  }
   const binary = atob(encoded);
   const out = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {

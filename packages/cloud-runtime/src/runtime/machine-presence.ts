@@ -221,6 +221,7 @@ export function watchMachinePresence(
       });
       let joined = false;
       let disconnectedAt = Date.now();
+      let lastEmitAt = 0;
       let cachedLiveEntries = new Map<
         string,
         { status: LiveSessionStatus; expiresAt: number }
@@ -243,6 +244,7 @@ export function watchMachinePresence(
         if (stopped || version !== generation || !joined) return;
         const allStates = store.getAllStates();
         const now = Date.now();
+        lastEmitAt = now;
         const nextEntries = activeLiveSessionEntries(allStates, now);
         cachedLiveEntries = nextEntries;
         const nextStatuses = new Map<string, LiveSessionStatus>();
@@ -257,8 +259,11 @@ export function watchMachinePresence(
       };
       const detach = store.subscribe(emitSnapshot);
       const tick = setInterval(() => {
-        if (!joined && Date.now() - disconnectedAt >= 25_000) reconnect();
-        else emitSnapshot();
+        if (!joined) {
+          if (Date.now() - disconnectedAt >= 25_000) reconnect();
+          return;
+        }
+        if (Date.now() - lastEmitAt >= 15_000) emitSnapshot();
       }, 5_000);
       close = () => {
         clearInterval(tick);

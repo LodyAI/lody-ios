@@ -77,7 +77,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   var knownRepos: [String: String] = [:]
   private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
-  init(localStore: LocalStore, sessionCacheDebounceNanoseconds: UInt64 = 1_500_000_000) {
+  init(localStore: LocalStore, sessionCacheDebounceNanoseconds: UInt64 = 4_000_000_000) {
     self.localStore = localStore
     self.sessionCacheDebounceNanoseconds = sessionCacheDebounceNanoseconds
     super.init()
@@ -248,6 +248,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       guard self != nil else { timer.invalidate(); return }
       MainActor.assumeIsolated { self?.tick() }
     }
+    timer.tolerance = 0.5
     self.timer = timer
     RunLoop.main.add(timer, forMode: .common)
   }
@@ -304,6 +305,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     guard !backgrounded, webView != nil else { return }
     if health.timedOut(at: now) { recover(health.ready ? "heartbeat_timeout" : "startup_timeout"); return }
     guard health.ready, contractReady, !pingPending, let channel else { return }
+    // Skip redundant cross-WebView Ping IPC when recent JS traffic already proved liveness.
+    guard now - health.lastAck >= 4 else { return }
     pingPending = true
     Task { @MainActor [weak self] in
       let alive = (try? await channel.call(RuntimeContract.Calls.Ping.self, .init())) != nil
@@ -327,6 +330,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       handshake(view)
     case "envelope":
       guard let envelope = body["envelope"] as? String else { return }
+      if health.ready { health.acknowledged(at: now) }
       channel?.receive(envelope)
     case "backgroundProbe":
       guard backgroundProbe else { return }

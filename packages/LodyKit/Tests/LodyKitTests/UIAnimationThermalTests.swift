@@ -1,5 +1,7 @@
+import SwiftUI
 import UIKit
 import XCTest
+import LodyDesignSystem
 @testable import LodyKit
 
 @MainActor
@@ -87,6 +89,35 @@ final class UIAnimationThermalTests: XCTestCase {
     treeRow.layoutSubviews()
     XCTAssertTrue(treeRow.glyph.isHidden)
     XCTAssertFalse(isSpinning(treeRow.glyph))
+  }
+
+  func testLodyWorkingGridUsesCoreAnimationLayersAndPausesWhenDetached() {
+    func animatedTileCount(in layer: CALayer) -> Int {
+      let own = (layer.animationKeys() ?? []).contains("lody.workingGrid.pulse") ? 1 : 0
+      return own + (layer.sublayers ?? []).reduce(0) { $0 + animatedTileCount(in: $1) }
+    }
+
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 120, height: 120))
+    window.makeKeyAndVisible()
+    let host = UIHostingController(rootView: LodyWorkingGrid(size: 16))
+    host.view.frame = CGRect(x: 0, y: 0, width: 32, height: 32)
+    window.addSubview(host.view)
+    host.view.layoutIfNeeded()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+    if UIApplication.shared.applicationState == .active && !UIAccessibility.isReduceMotionEnabled {
+      XCTAssertEqual(animatedTileCount(in: host.view.layer), 9)
+
+      NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+      XCTAssertEqual(animatedTileCount(in: host.view.layer), 0)
+
+      NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+      XCTAssertEqual(animatedTileCount(in: host.view.layer), 9)
+    }
+
+    host.view.removeFromSuperview()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    XCTAssertEqual(animatedTileCount(in: host.view.layer), 0)
   }
 
   func testWorkDurationTimerUpdatesDurationTextWithoutInvalidatingCollectionLayout() async throws {

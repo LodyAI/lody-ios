@@ -80,6 +80,8 @@ struct SessionItem: Equatable, Sendable {
   var lastMessageAt: Double?
   var lastReadAt: Double?
   var awaitingUserSince: Double?
+  /// Latest user turn id recorded in `:meta` (for Outbox reconciliation).
+  var latestUserMsgId: String?
   /// Latest user turn the machine finished (session meta `lastHandledUserMsgId`).
   var lastHandledUserMsgId: String?
   /// Latest user turn that ended in failure (session meta `lastFailedUserMsgId`).
@@ -153,7 +155,7 @@ extension SessionItem: Decodable {
   private enum CodingKeys: String, CodingKey {
     case id, title, status, isTabClosed, archived, pinned, projectId, createdAt, openedBySessionId, openedByRootSessionId
     case childSessionPlacement, parentSessionId, lastMessageAt, lastReadAt, awaitingUserSince, branchName, baseBranch, lastModel, diff, machineId
-    case lastHandledUserMsgId, lastFailedUserMsgId, lastSeenFailedUserMsgId
+    case latestUserMsgId, lastHandledUserMsgId, lastFailedUserMsgId, lastSeenFailedUserMsgId
     case cliType, agentType, resume, pullRequests, pullRequestLinks, iosSimulatorPreviewRequestId, androidEmulatorPreviewRequestId, userId, agentConfigId
     case workspaceDirty, workspaceUnpushed, projectRun
   }
@@ -190,6 +192,7 @@ extension SessionItem: Decodable {
     lastMessageAt = value(.lastMessageAt)
     lastReadAt = value(.lastReadAt)
     awaitingUserSince = value(.awaitingUserSince)
+    latestUserMsgId = value(.latestUserMsgId)
     lastHandledUserMsgId = present(value(.lastHandledUserMsgId))
     lastFailedUserMsgId = present(value(.lastFailedUserMsgId))
     lastSeenFailedUserMsgId = present(value(.lastSeenFailedUserMsgId))
@@ -277,6 +280,18 @@ struct SessionCatalog: Equatable, Sendable {
   var pinSections: [StatusViewPinSection] = []
 
   func session(_ id: String) -> SessionItem? { sessions.first { $0.id == id } }
+
+  var latestUserMessages: [String: String] {
+    Dictionary(sessions.map { ($0.id, $0.latestUserMsgId ?? "") },
+               uniquingKeysWith: { first, _ in first })
+  }
+
+  var repos: [String: String] {
+    Dictionary(projects.compactMap { project in
+      guard let repo = project.repoFullName, !repo.isEmpty else { return nil }
+      return (project.id, repo)
+    }, uniquingKeysWith: { _, last in last })
+  }
 
   func supportsPreviewStopProcess(machineId: String) -> Bool {
     (machineCapabilities[machineId]?["previewStopProcess"] ?? 0) >= 1

@@ -627,6 +627,7 @@ setSessionUsageReader((sessionId, modelId) => {
 const acquireCatalogBootstrap = catalogBootstrapSlots(2);
 let revision = 0;
 let lastPublished = '';
+let lastPublishedAt = 0;
 let lastCreationOptionsSignature = '';
 let lastMetaProjectedFlock: Flock | undefined;
 let lastMetaProjectedVersion = '';
@@ -892,9 +893,14 @@ function publish() {
   // Every installed or caught-up catalog publishes; follow a replaced replica.
   followMetaReplica(true);
   if (publishTimer !== undefined) return;
-  // Keep initial startup crisp (16ms), then coalesce subsequent bursts gently.
-  // Read the current scope at flush time; never retain an old catalog payload.
-  const delayMs = lastPublished ? 50 : 16;
+  // Keep initial startup crisp (16ms) and isolated updates responsive (50ms),
+  // while spacing bursty steady-state updates to >=500ms so multi-MB catalog
+  // serialization and native bridge decoding do not thrash under live traffic.
+  let delayMs = 16;
+  if (lastPublished) {
+    const elapsed = Date.now() - lastPublishedAt;
+    delayMs = elapsed >= 500 ? 50 : Math.max(50, 500 - elapsed);
+  }
   publishTimer = setTimeout(() => {
     publishTimer = undefined;
     publishNow();
@@ -1003,15 +1009,19 @@ function publishNow() {
         : `${baseJson.slice(0, -1)},${statusViewField}}`;
   }
   const signature = `${baseJson}|${statusViewSig}|${serverClock.offset()}`;
-  if (signature !== lastPublished) {
+  const catalogChanged = signature !== lastPublished;
+  if (catalogChanged) {
     lastPublished = signature;
+    lastPublishedAt = Date.now();
     channel.emit('catalog', {
       catalog: catalogJson,
       revision: ++revision,
     });
   }
   channel.emit('synced', { revision, streams: watchers.size });
-  onCatalogSessionsPublished?.(merged.sessions);
+  if (catalogChanged) {
+    onCatalogSessionsPublished?.(merged.sessions);
+  }
 }
 function watch(mode: string) {
   // The workspace settings stream only feeds pin sections: its health never
@@ -1317,6 +1327,7 @@ function watch(mode: string) {
               publishCatalogFlock(flock, client, incremental);
             }
           };
+          const applyDelayMs = mode === 'meta' || workspaceStream ? 100 : 600;
           const scheduleApply = () => {
             if (pendingApply || signal.aborted) return;
             pendingApply = true;
@@ -1324,7 +1335,7 @@ function watch(mode: string) {
               applyTimer = undefined;
               pendingApply = false;
               if (!signal.aborted && syncedOnce) applyCurrent(true);
-            }, 100);
+            }, applyDelayMs);
           };
           unsubStatus = subscription.onStatusChange((status) => {
             if (signal.aborted) return;

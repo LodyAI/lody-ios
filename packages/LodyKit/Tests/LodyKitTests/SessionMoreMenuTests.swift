@@ -585,7 +585,7 @@ final class SessionMoreMenuTests: XCTestCase {
           catalog: SessionCatalog(sessions: [session])
         )
       }, write: { _, _, _ in }),
-      feed: SessionFeedService(watch: { _, _ in {} }, reconnect: { _ in }, cached: { _, _, _ in nil }),
+      feed: SessionFeedService(watch: { _, _ in {} }, reconnect: { _, _ in }, cached: { _, _, _ in nil }),
       previewCache: SessionPreviewCache(observeMemoryWarning: false)
     )
     controller.copyService = SessionCopyService(

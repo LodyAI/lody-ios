@@ -173,6 +173,29 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertFalse(runtime.isTimerArmed)
   }
 
+  func testSinglePassSessionCatalogDecodeExtractsDigestFields() throws {
+    let saved = """
+    {
+      "catalog": {
+        "projects": [
+          {"id": "p1", "name": "Lody", "repoFullName": "LodyAI/Lody"},
+          {"id": "p2", "name": "LocalOnly"}
+        ],
+        "sessions": [
+          {"id": "s1", "title": "First", "latestUserMsgId": "msg-42"},
+          {"id": "s2", "title": "Second"}
+        ],
+        "machineIds": ["m1", "m2"]
+      },
+      "syncedAt": 1700000000000
+    }
+    """
+    let decoded = try XCTUnwrap(SessionCatalog.decode(saved: Data(saved.utf8)))
+    XCTAssertEqual(decoded.machineIds, ["m1", "m2"])
+    XCTAssertEqual(decoded.repos, ["p1": "LodyAI/Lody"])
+    XCTAssertEqual(decoded.latestUserMessages, ["s1": "msg-42", "s2": ""])
+  }
+
   func testLocalStoreWriteSessionProseOptimizationAndCorrectness() throws {
     let (store, dir) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: dir) }

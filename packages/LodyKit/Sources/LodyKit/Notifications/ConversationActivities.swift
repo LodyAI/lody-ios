@@ -23,6 +23,9 @@ final class ConversationActivities {
       while pending {
         pending = false
         await reconcile()
+        if pending {
+          try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
       }
       worker = nil
     }
