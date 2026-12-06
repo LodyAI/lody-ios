@@ -394,7 +394,7 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     processGlyph.isHidden = !rail || !row.attention
     processTitle.isHidden = !rail
     processDetail.isHidden = !rail || row.detail.isEmpty
-    processChevron.isHidden = !(row.actionable && (rail || row.kind == "summary"))
+    processChevron.isHidden = !(row.actionable && (rail || row.kind == "summary" || row.kind == "tool_call"))
     icon.isHidden = rail
     guard rail else {
       processTree.path = nil
@@ -608,7 +608,7 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
   static func textWidth(_ row: ChatRow, width: CGFloat) -> CGFloat {
     if row.kind == "user" { return max(1, width - 26 - avatarSlot) }
     if row.kind == "delivery" { return max(1, width - avatarSlot) }
-    if row.kind == "summary" && row.actionable { return max(1, width - leading(row) - chevronSlot) }
+    if (row.kind == "summary" || row.kind == "tool_call") && row.actionable { return max(1, width - leading(row) - chevronSlot) }
     return max(1, width - leading(row))
   }
 

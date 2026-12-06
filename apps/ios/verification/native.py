@@ -46,6 +46,7 @@ LODY_KIT_SUITES = {
     'session-more-menu': 'SessionMoreMenuTests',
     'permission-question': 'PermissionQuestionViewTests',
     'repo-store': 'RepoSqliteStoreTests',
+    'subagent-task-formatting': 'SubagentTaskFormattingTests',
     'today': 'TodayTests',
 }
 checks = {

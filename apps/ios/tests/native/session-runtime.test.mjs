@@ -6215,3 +6215,120 @@ test('setActive(false) suspends Roost replicas and setActive(true) resumes clean
     await producer.close();
   }
 });
+
+test('subagent_task projects timing, observed model, reasoning effort, usage and resolves nested run tool details', async () => {
+  const fixture = await openTestSession({
+    seedServer(doc) {
+      const history = doc.getList('history');
+      const entry = history.pushContainer(new LoroMap());
+      entry.set('id', 'assistant-subagent-1');
+      entry.set('role', 'assistant');
+      entry.set('status', 'in_progress');
+      entry.set('finished', false);
+      const items = entry.setContainer('items', new LoroList());
+
+      const builtin = items.pushContainer(new LoroMap());
+      builtin.set('type', 'subagent_task');
+      builtin.set('taskId', 'run-1');
+      builtin.set('status', 'in_progress');
+      builtin.set('actor', 'Explore');
+      builtin.set('description', 'Inspect runtime');
+      builtin.set('startedAtEpochSeconds', 1700000100);
+      builtin.set('modelId', 'stale-legacy-model');
+      const run = builtin.setContainer('run', new LoroMap());
+      run.set('sessionId', 'root-acp');
+      const snapshot = run.setContainer('snapshot', new LoroMap());
+      snapshot.set('state', 'running');
+      snapshot.set('modelId', 'claude-sonnet-4-6');
+      snapshot.set('reasoningEffort', 'high');
+      snapshot.set('startedAtEpochSeconds', 1700000100);
+      const progress = run.setContainer('progress', new LoroMap());
+      progress.set('summary', 'Checking subagent panels');
+      progress.set('lastToolName', 'codemode');
+      progress.set('totalTokens', 4200);
+      progress.set('toolCallCount', 3);
+      const runItems = run.setContainer('items', new LoroList());
+
+      const bashStep = runItems.pushContainer(new LoroMap());
+      bashStep.set('type', 'tool_call');
+      bashStep.set('toolCallId', 'call-bash-1');
+      bashStep.set('kind', 'execute');
+      bashStep.set('title', 'git status');
+      bashStep.set('status', 'completed');
+      bashStep.set('content', [
+        { type: 'terminal_command', command: 'git status' },
+        { type: 'terminal_output', output: 'clean' },
+      ]);
+
+      const codemodeStep = runItems.pushContainer(new LoroMap());
+      codemodeStep.set('type', 'tool_call');
+      codemodeStep.set('toolCallId', '');
+      codemodeStep.set('kind', 'other');
+      codemodeStep.set('title', 'codemode');
+      codemodeStep.set('status', 'completed');
+      codemodeStep.set('rawInput', { code: 'return 1 + 1;' });
+      codemodeStep.set('rawOutput', { result: 2 });
+
+      const legacy = items.pushContainer(new LoroMap());
+      legacy.set('type', 'subagent_task');
+      legacy.set('taskId', 'legacy-1');
+      legacy.set('status', 'completed');
+      legacy.set('taskType', 'local_bash');
+      legacy.set('description', 'Run tests');
+      legacy.set('modelId', 'legacy-model');
+      legacy.set('startedAtEpochSeconds', 1700000000);
+      legacy.set('endedAtEpochSeconds', 1700000045);
+      legacy.set('usage', { totalTokens: 500, toolUses: 2 });
+    },
+  });
+  try {
+    const entry = fixture.events
+      .at(-1)
+      ?.entries.find((e) => e.id === 'assistant-subagent-1');
+    assert.ok(entry);
+    const builtinTask = entry.items.find((item) => item.taskId === 'run-1');
+    assert.ok(builtinTask);
+    assert.equal(builtinTask.startedAtEpochSeconds, 1700000100);
+    assert.equal(builtinTask.endedAtEpochSeconds, undefined);
+    assert.equal(builtinTask.modelId, 'claude-sonnet-4-6');
+    assert.equal(builtinTask.reasoningEffort, 'high');
+    assert.equal(builtinTask.progressSummary, 'Checking subagent panels');
+    assert.equal(builtinTask.lastToolName, 'codemode');
+    assert.equal(builtinTask.totalTokens, 4200);
+    assert.equal(builtinTask.toolCallCount, 3);
+    assert.equal(builtinTask.run.items.length, 2);
+
+    const bashItem = builtinTask.run.items[0];
+    const codemodeItem = builtinTask.run.items[1];
+    assert.equal(bashItem.hasDetail, true);
+    assert.equal(codemodeItem.hasDetail, true);
+
+    const bashDetail = await fixture.runtime.itemDetail({
+      sessionId: 's1',
+      entryId: 'assistant-subagent-1',
+      itemId: bashItem.itemId,
+    });
+    assert.equal(bashDetail.blocks.length, 2);
+
+    const codemodeDetail = await fixture.runtime.itemDetail({
+      sessionId: 's1',
+      entryId: 'assistant-subagent-1',
+      itemId: codemodeItem.itemId,
+    });
+    assert.deepEqual(codemodeDetail.rawInput, { code: 'return 1 + 1;' });
+    assert.deepEqual(codemodeDetail.rawOutput, { result: 2 });
+
+    const legacyTask = entry.items.find((item) => item.taskId === 'legacy-1');
+    assert.ok(legacyTask);
+    assert.equal(legacyTask.actor, 'Bash');
+    assert.equal(legacyTask.group, 'tasks');
+    assert.equal(legacyTask.modelId, 'legacy-model');
+    assert.equal(legacyTask.reasoningEffort, undefined);
+    assert.equal(legacyTask.startedAtEpochSeconds, 1700000000);
+    assert.equal(legacyTask.endedAtEpochSeconds, 1700000045);
+    assert.equal(legacyTask.totalTokens, 500);
+    assert.equal(legacyTask.toolCallCount, 2);
+  } finally {
+    fixture.close();
+  }
+});

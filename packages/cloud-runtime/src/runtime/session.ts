@@ -4649,7 +4649,9 @@ function locateDocItem(
       if (!(item instanceof LoroMap)) continue;
       const callId = scalar(item.get('toolCallId'));
       const id =
-        scalar(item.get('type')) === 'tool_call' && typeof callId === 'string'
+        scalar(item.get('type')) === 'tool_call' &&
+        typeof callId === 'string' &&
+        callId.length > 0
           ? callId
           : identityAt(items, j);
       if (id === itemId) return item;
@@ -4671,7 +4673,11 @@ function locateItem(entryId: string, itemId: string) {
         const item = raw.items[j];
         if (!item || typeof item !== 'object') continue;
         let id = state.roostWindow ? `idx:${entryId}:${j}` : `idx:${i}:${j}`;
-        if (item.type === 'tool_call' && typeof item.toolCallId === 'string')
+        if (
+          item.type === 'tool_call' &&
+          typeof item.toolCallId === 'string' &&
+          item.toolCallId.length > 0
+        )
           id = item.toolCallId;
         if (id === itemId)
           return {
@@ -4693,7 +4699,9 @@ function locateItem(entryId: string, itemId: string) {
       // Desktop writes toolCallId as LoroText; the projection reads it via toJSON.
       const callId = scalar(item.get('toolCallId'));
       const id =
-        scalar(item.get('type')) === 'tool_call' && typeof callId === 'string'
+        scalar(item.get('type')) === 'tool_call' &&
+        typeof callId === 'string' &&
+        callId.length > 0
           ? callId
           : identityAt(items, j);
       if (id === itemId) return item;
@@ -4704,9 +4712,16 @@ function locateItem(entryId: string, itemId: string) {
 }
 const DETAIL_LIMIT = 512 * 1024;
 function locateRunItem(entryId: string, itemId: string) {
+  let rawPath = itemId;
+  let explicitIndex: number | undefined;
+  const deduped = itemId.match(/^(.+)#run:(\d+)$/);
+  if (deduped) {
+    rawPath = deduped[1]!;
+    explicitIndex = Number(deduped[2]);
+  }
   let path: unknown;
   try {
-    path = JSON.parse(itemId);
+    path = JSON.parse(rawPath);
   } catch {
     return;
   }
@@ -4719,9 +4734,14 @@ function locateRunItem(entryId: string, itemId: string) {
   const parent: any = locateItem(entryId, path[0])?.toJSON();
   if (parent?.type !== 'subagent_task' || !Array.isArray(parent.run?.items))
     return;
+  if (explicitIndex !== undefined) {
+    return parent.run.items[explicitIndex];
+  }
   return parent.run.items.find((item: any, index: number) => {
     const id =
-      item?.type === 'tool_call' && typeof item.toolCallId === 'string'
+      item?.type === 'tool_call' &&
+      typeof item.toolCallId === 'string' &&
+      item.toolCallId.length > 0
         ? item.toolCallId
         : `run:${index}`;
     return id === path[1];

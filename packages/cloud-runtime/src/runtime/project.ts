@@ -153,9 +153,17 @@ export type ItemSummary =
       description?: string;
       lastToolName?: string;
       summary?: string;
+      progressSummary?: string;
       error?: string;
       isBackgrounded?: boolean;
       skipTranscript?: boolean;
+      startedAtEpochSeconds?: number;
+      endedAtEpochSeconds?: number;
+      modelId?: string;
+      reasoningEffort?: string;
+      totalTokens?: number;
+      toolCallCount?: number;
+      group?: 'subagents' | 'tasks';
       run?: { sessionId: string; state: string; items: ItemSummary[] };
     }
   | { itemId: string; rev: number; type: string };
@@ -323,6 +331,93 @@ function finiteNumberOrUndefined(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value)
     ? value
     : undefined;
+}
+
+function nonNegativeNumberOrUndefined(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+function trimmedStringOrUndefined(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function subagentTaskMetadata(fields: {
+  actor: unknown;
+  subagentType: unknown;
+  workflowName: unknown;
+  taskType: unknown;
+  modelId: unknown;
+  startedAtEpochSeconds: unknown;
+  endedAtEpochSeconds: unknown;
+  lastToolName: unknown;
+  usage: unknown;
+  run: unknown;
+}) {
+  const snapshot = readField(fields.run, 'snapshot');
+  const progress = readField(fields.run, 'progress');
+  const rawActor = trimmedStringOrUndefined(readScalar(fields.actor));
+  const rawTaskType = trimmedStringOrUndefined(readScalar(fields.taskType));
+  const actor =
+    rawActor === 'local_bash' || rawTaskType === 'local_bash'
+      ? 'Bash'
+      : (rawActor ??
+        trimmedStringOrUndefined(readScalar(fields.subagentType)) ??
+        trimmedStringOrUndefined(readScalar(fields.workflowName)));
+  const modelId =
+    snapshot != null
+      ? trimmedStringOrUndefined(readScalar(readField(snapshot, 'modelId')))
+      : trimmedStringOrUndefined(readScalar(fields.modelId));
+  const reasoningEffort =
+    snapshot != null
+      ? trimmedStringOrUndefined(
+          readScalar(readField(snapshot, 'reasoningEffort')),
+        )
+      : undefined;
+  const startedAtEpochSeconds =
+    nonNegativeNumberOrUndefined(readScalar(fields.startedAtEpochSeconds)) ??
+    nonNegativeNumberOrUndefined(
+      readScalar(readField(snapshot, 'startedAtEpochSeconds')),
+    );
+  const endedAtEpochSeconds =
+    nonNegativeNumberOrUndefined(readScalar(fields.endedAtEpochSeconds)) ??
+    nonNegativeNumberOrUndefined(
+      readScalar(readField(snapshot, 'endedAtEpochSeconds')),
+    );
+  const progressSummary = trimmedStringOrUndefined(
+    readScalar(readField(progress, 'summary')),
+  );
+  const lastToolName =
+    trimmedStringOrUndefined(readScalar(readField(progress, 'lastToolName'))) ??
+    trimmedStringOrUndefined(readScalar(fields.lastToolName));
+  const totalTokens =
+    nonNegativeNumberOrUndefined(
+      readScalar(readField(progress, 'totalTokens')),
+    ) ??
+    nonNegativeNumberOrUndefined(
+      readScalar(readField(fields.usage, 'totalTokens')),
+    );
+  const toolCallCount =
+    nonNegativeNumberOrUndefined(
+      readScalar(readField(progress, 'toolCallCount')),
+    ) ??
+    nonNegativeNumberOrUndefined(
+      readScalar(readField(fields.usage, 'toolUses')),
+    );
+  return {
+    actor,
+    lastToolName,
+    progressSummary,
+    startedAtEpochSeconds,
+    endedAtEpochSeconds,
+    modelId,
+    reasoningEffort,
+    totalTokens,
+    toolCallCount,
+  };
 }
 
 /**
@@ -634,23 +729,41 @@ function summarizeItem(
   }
 
   if (type === 'subagent_task') {
+    const meta = subagentTaskMetadata({
+      actor: raw.actor,
+      subagentType: raw.subagentType,
+      workflowName: raw.workflowName,
+      taskType: raw.taskType,
+      modelId: raw.modelId,
+      startedAtEpochSeconds: raw.startedAtEpochSeconds,
+      endedAtEpochSeconds: raw.endedAtEpochSeconds,
+      lastToolName: raw.lastToolName,
+      usage: raw.usage,
+      run: raw.run,
+    });
     const summary = {
       itemId,
       rev: 0,
       type,
       taskId: String(raw.taskId ?? itemId),
       status: String(raw.status ?? 'pending'),
-      actor: raw.actor == null ? undefined : String(raw.actor),
+      actor: meta.actor,
       description:
         raw.description == null ? undefined : String(raw.description),
-      lastToolName:
-        raw.lastToolName == null ? undefined : String(raw.lastToolName),
+      lastToolName: meta.lastToolName,
       summary: raw.summary == null ? undefined : String(raw.summary),
+      progressSummary: meta.progressSummary,
       error: raw.error == null ? undefined : String(raw.error),
       isBackgrounded:
         raw.isBackgrounded == null ? undefined : Boolean(raw.isBackgrounded),
       skipTranscript:
         raw.skipTranscript == null ? undefined : Boolean(raw.skipTranscript),
+      startedAtEpochSeconds: meta.startedAtEpochSeconds,
+      endedAtEpochSeconds: meta.endedAtEpochSeconds,
+      modelId: meta.modelId,
+      reasoningEffort: meta.reasoningEffort,
+      totalTokens: meta.totalTokens,
+      toolCallCount: meta.toolCallCount,
       group: taskGroup(raw),
       run: Array.isArray(raw.run?.items)
         ? (() => {
@@ -893,9 +1006,28 @@ function summarizeLoroSubagentTask(
   const rawSkipTranscript = item.get('skipTranscript');
   const rawTaskKind = readScalar(item.get('taskKind'));
   const rawSubagentType = readScalar(item.get('subagentType'));
+  const rawWorkflowName = readScalar(item.get('workflowName'));
   const rawTaskType = readScalar(item.get('taskType'));
+  const rawModelId = readScalar(item.get('modelId'));
+  const rawStartedAtEpochSeconds = readScalar(
+    item.get('startedAtEpochSeconds'),
+  );
+  const rawEndedAtEpochSeconds = readScalar(item.get('endedAtEpochSeconds'));
+  const rawUsage = item.get('usage');
   const run = item.get('run');
   const runItems = readField(run, 'items');
+  const meta = subagentTaskMetadata({
+    actor: rawActor,
+    subagentType: rawSubagentType,
+    workflowName: rawWorkflowName,
+    taskType: rawTaskType,
+    modelId: rawModelId,
+    startedAtEpochSeconds: rawStartedAtEpochSeconds,
+    endedAtEpochSeconds: rawEndedAtEpochSeconds,
+    lastToolName: rawLastToolName,
+    usage: rawUsage,
+    run,
+  });
 
   let projectedRun:
     { sessionId: string; state: string; items: ItemSummary[] } | undefined;
@@ -966,15 +1098,22 @@ function summarizeLoroSubagentTask(
     type: 'subagent_task' as const,
     taskId: String(rawTaskId ?? itemId),
     status: String(rawStatus ?? 'pending'),
-    actor: rawActor == null ? undefined : String(rawActor),
+    actor: meta.actor,
     description: rawDescription == null ? undefined : String(rawDescription),
-    lastToolName: rawLastToolName == null ? undefined : String(rawLastToolName),
+    lastToolName: meta.lastToolName,
     summary: rawSummary == null ? undefined : String(rawSummary),
+    progressSummary: meta.progressSummary,
     error: rawError == null ? undefined : String(rawError),
     isBackgrounded:
       rawIsBackgrounded == null ? undefined : Boolean(rawIsBackgrounded),
     skipTranscript:
       rawSkipTranscript == null ? undefined : Boolean(rawSkipTranscript),
+    startedAtEpochSeconds: meta.startedAtEpochSeconds,
+    endedAtEpochSeconds: meta.endedAtEpochSeconds,
+    modelId: meta.modelId,
+    reasoningEffort: meta.reasoningEffort,
+    totalTokens: meta.totalTokens,
+    toolCallCount: meta.toolCallCount,
     group: taskGroup({
       taskKind: rawTaskKind,
       subagentType: rawSubagentType,

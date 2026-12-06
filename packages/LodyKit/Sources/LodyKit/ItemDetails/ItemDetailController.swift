@@ -76,13 +76,14 @@ class ItemDetailController: UIViewController {
     for id in store.itemIds {
       let item = store.items[id]
       if let detail = item?.detail {
-        for view in ItemDetailBlockView.views(blocks: detail.blocks, rawOutput: detail.rawOutput, kind: kind, title: stepTitle) {
+        let views = ItemDetailBlockView.views(blocks: detail.blocks, rawOutput: detail.rawOutput, kind: kind, title: stepTitle)
+        for view in views {
           stack.addArrangedSubview(view)
         }
-        raw(detail.rawInput, key: id + ":input", title: "detail.rawInput")
+        raw(detail.rawInput, key: id + ":input", title: "detail.rawInput", defaultExpanded: views.isEmpty)
         if detail.truncated {
           stack.addArrangedSubview(ItemDetailBlockView.text(String(localized: "detail.truncated", bundle: .lody), color: .secondaryLabel, monospaced: false))
-          stack.addArrangedSubview(button("detail.loadMore", id: "item-detail-more-" + id, enabled: item?.loading != true) { [weak self] in
+          stack.addArrangedSubview(button(String(localized: "detail.loadMore", bundle: .lody), id: "item-detail-more-" + id, enabled: item?.loading != true) { [weak self] in
             self?.store.loadMore(id)
           })
         }
@@ -101,22 +102,32 @@ class ItemDetailController: UIViewController {
     }
   }
 
-  private func raw(_ value: RuntimeContract.DetailValue?, key: String, title: String) {
+  private var collapsed: Set<String> = []
+
+  private func raw(_ value: RuntimeContract.DetailValue?, key: String, title: String, defaultExpanded: Bool = false) {
     guard let value else { return }
-    let isExpanded = expanded.contains(key)
-    let label = String.localizedStringWithFormat(String(localized: String.LocalizationValue(isExpanded ? "detail.collapse" : "detail.expand"), bundle: .lody), String(describing: String(localized: String.LocalizationValue(title), bundle: .lody)))
+    let isExpanded = defaultExpanded ? !collapsed.contains(key) : expanded.contains(key)
+    let formatKey = isExpanded ? "detail.collapse" : "detail.expand"
+    let label = String.localizedStringWithFormat(
+      String(localized: String.LocalizationValue(formatKey), bundle: .lody),
+      String(localized: String.LocalizationValue(title), bundle: .lody)
+    )
     let control = button(label, id: "item-detail-raw-" + key) { [weak self] in
       guard let self else { return }
-      if expanded.contains(key) { expanded.remove(key) } else { expanded.insert(key) }
+      if defaultExpanded {
+        if collapsed.contains(key) { collapsed.remove(key) } else { collapsed.insert(key) }
+      } else {
+        if expanded.contains(key) { expanded.remove(key) } else { expanded.insert(key) }
+      }
       render()
     }
     stack.addArrangedSubview(control)
     if isExpanded { stack.addArrangedSubview(ItemDetailBlockView.text(ItemDetailBlockView.json(value.value))) }
   }
 
-  private func button(_ key: String, id: String, enabled: Bool = true, action: @escaping () -> Void) -> UIButton {
+  private func button(_ title: String, id: String, enabled: Bool = true, action: @escaping () -> Void) -> UIButton {
     let button = UIButton(type: .system)
-    button.setTitle(String(localized: String.LocalizationValue(key), bundle: .lody), for: .normal)
+    button.setTitle(title, for: .normal)
     button.contentHorizontalAlignment = .leading
     button.accessibilityIdentifier = id
     button.isEnabled = enabled
