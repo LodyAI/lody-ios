@@ -285,6 +285,9 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var preparedHistory: [String: ChatRow] = [:]
   var historyWidth: CGFloat = 0
   var followsBottom = true
+  /// True while following at the tail and a card/non-status row sits below an actively streaming
+  /// row; keeps that trailing card pinned synchronously instead of dropping and lagging behind.
+  var pinTrailingCardToBottom = false
   var trackingPausedByGesture = false
   /// One-shot unread entry anchor: positions the last non-queued user turn at the top of the viewport.
   var anchorUnreadLastUser = false

@@ -489,6 +489,103 @@ final class ChatSnapshotReentrancyTests: XCTestCase {
     XCTAssertTrue(view.empty.isHidden)
   }
 
+  func testStreamingProseAboveTrailingProposalCardPinsCardWithoutJitter() async throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let view = LodyChatView(frame: window.bounds)
+    window.addSubview(view)
+    window.makeKeyAndVisible()
+    view.layoutIfNeeded()
+
+    func makeEntries(prose: String) throws -> [ChatEntry] {
+      let raw: [[String: Any]] = [
+        [
+          "id": "u1",
+          "role": "user",
+          "status": "completed",
+          "finished": true,
+          "startedAt": 1700000000000.0,
+          "items": [["itemId": "ut1", "type": "text", "text": "Create a schedule and write a long story."]],
+        ],
+        [
+          "id": "a1",
+          "role": "assistant",
+          "status": "running",
+          "finished": false,
+          "userTurnId": "u1",
+          "startedAt": 1700000001000.0,
+          "items": [["itemId": "t1", "type": "text", "text": prose]],
+        ],
+        [
+          "id": "sys1",
+          "role": "system",
+          "status": "completed",
+          "finished": true,
+          "startedAt": 1700000002000.0,
+          "items": [[
+            "itemId": "prop1",
+            "type": "system_notice",
+            "name": "schedule_proposal",
+            "proposal": [
+              "kind": "schedule",
+              "action": "create",
+              "title": "Every minute hello",
+              "prompt": "Reply only with hello.",
+              "destination": "current",
+              "rule": ["kind": "minutes", "every": 1],
+            ],
+          ]],
+        ],
+      ]
+      let data = try JSONSerialization.data(withJSONObject: raw)
+      return try JSONDecoder().decode([ChatEntry].self, from: data)
+    }
+
+    // Start with >1024 UTF-16 chars so rowHeights smoothing is bypassed, matching the long-story streaming case.
+    var prose = (1...24).map { "Initial paragraph \($0) with enough narrative detail to overflow the viewport cleanly." }.joined(separator: "\n\n")
+    XCTAssertGreaterThan(prose.utf16.count, 1024)
+    view.transcript.entries = try makeEntries(prose: prose)
+    view.applyRows()
+    await waitForApplyToSettle(view)
+
+    let proposalRowID = try XCTUnwrap(
+      view.dataSource.snapshot().itemIdentifiers.first(where: { view.rows[$0]?.kind == "proposal" }),
+      "Expected trailing proposal card row"
+    )
+    func cardScreenMinY() throws -> CGFloat {
+      let index = try XCTUnwrap(view.dataSource.indexPath(for: proposalRowID))
+      let frame = try XCTUnwrap(view.collection.layoutAttributesForItem(at: index)?.frame)
+      return frame.minY - view.collection.contentOffset.y
+    }
+
+    let restingY = try cardScreenMinY()
+    XCTAssertTrue(view.followsBottom)
+    XCTAssertTrue(view.pinTrailingCardToBottom)
+    XCTAssertEqual(view.collection.contentOffset.y, view.bottomOffset, accuracy: 0.5)
+
+    // Append multiple multi-paragraph bursts and verify the trailing proposal card never drops or bounces.
+    for burst in 1...6 {
+      prose += "\n\nBurst \(burst) first paragraph.\n\nBurst \(burst) second paragraph with additional lines to trigger a sudden height jump."
+      view.transcript.entries = try makeEntries(prose: prose)
+      view.applyRows()
+      await waitForApplyToSettle(view)
+      XCTAssertEqual(view.collection.contentOffset.y, view.bottomOffset, accuracy: 0.5, "Burst \(burst) must stay synchronously pinned to bottomOffset")
+      let currentY = try cardScreenMinY()
+      XCTAssertEqual(currentY, restingY, accuracy: 0.5, "Burst \(burst) must keep trailing proposal card stationary on screen")
+    }
+
+    // Pausing follow preserves reading position instead of snapping back to the card.
+    view.pauseTracking()
+    let pausedOffset = max(-view.collection.adjustedContentInset.top, view.bottomOffset - 300)
+    view.collection.setContentOffset(CGPoint(x: 0, y: pausedOffset), animated: false)
+    prose += "\n\nMore streaming prose while user reads history."
+    view.transcript.entries = try makeEntries(prose: prose)
+    view.applyRows()
+    await waitForApplyToSettle(view)
+    XCTAssertFalse(view.followsBottom)
+    XCTAssertFalse(view.pinTrailingCardToBottom)
+    XCTAssertLessThan(view.collection.contentOffset.y, view.bottomOffset - 100)
+  }
+
   private func multiTurnEntries(
     turns: [(id: String, prompt: String, reply: String)],
     trailingQueuedUser: (id: String, prompt: String)?

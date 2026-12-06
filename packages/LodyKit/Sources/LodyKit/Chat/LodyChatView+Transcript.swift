@@ -295,6 +295,7 @@ extension LodyChatView {
     applying = true
     let commitStart = CACurrentMediaTime()
     let previousOffset = collection.contentOffset.y
+    let previousBottomOffset = bottomOffset
     let previousHistoryStart = historyStartID
     if composerHasAcknowledgedSend, let pendingSend,
        transcript.entries.contains(where: { $0.id == pendingSend.id && !$0.isQueued }),
@@ -602,6 +603,8 @@ extension LodyChatView {
     if !toReload.isEmpty { snapshot.reloadItems(toReload) }
     if !toReconfigure.isEmpty { snapshot.reconfigureItems(toReconfigure) }
     empty.isHidden = displayError != nil || (!tabClosed && !projected.isEmpty)
+    let hasTrailingCardBelowStreaming = Self.hasTrailingCardAfterStreamingRow(projected)
+    let wasAtBottom = !hasPositionedContent || previousBottomOffset - previousOffset <= 2
     let updateLayout = { [self] in
       // Queue/attachment removal changes the composer's intrinsic height and
       // therefore the scroll inset used to calculate the flight destination.
@@ -610,17 +613,30 @@ extension LodyChatView {
       self.collection.layoutIfNeeded()
       self.updateBottomInset()
       if let target = unreadAnchorTarget {
+        self.pinTrailingCardToBottom = false
         self.positionUnreadAnchor(entryID: target.entryID, rowID: target.rowID)
       } else {
         if self.anchorUnreadLastUser, self.entriesSynchronized, !projected.isEmpty {
           self.anchorUnreadLastUser = false
           self.unreadAnchoredEntryID = nil
         }
-        if !folding || !self.followsBottom { self.restoreAnchor(anchor) }
-        if !self.followsBottom, let (id, offset) = anchor, let index = self.dataSource.indexPath(for: id), let frame = self.collection.layoutAttributesForItem(at: index)?.frame {
-          self.historyAnchorError = max(self.historyAnchorError, abs(frame.minY - self.collection.contentOffset.y - offset))
+        let pinTrailingCard = self.followsBottom
+          && !folding
+          && self.sendScroll == nil
+          && !self.collection.isDragging
+          && !self.collection.isDecelerating
+          && hasTrailingCardBelowStreaming
+          && wasAtBottom
+        self.pinTrailingCardToBottom = pinTrailingCard
+        if pinTrailingCard {
+          self.collection.setContentOffset(CGPoint(x: 0, y: self.bottomOffset), animated: false)
+        } else {
+          if !folding || !self.followsBottom { self.restoreAnchor(anchor) }
+          if !self.followsBottom, let (id, offset) = anchor, let index = self.dataSource.indexPath(for: id), let frame = self.collection.layoutAttributesForItem(at: index)?.frame {
+            self.historyAnchorError = max(self.historyAnchorError, abs(frame.minY - self.collection.contentOffset.y - offset))
+          }
+          if self.followsBottom { self.scrollToBottom() }
         }
-        if self.followsBottom { self.scrollToBottom() }
       }
       if !projected.isEmpty { self.hasPositionedContent = true }
       if !self.rowHeights.isEmpty { self.startMotion() }

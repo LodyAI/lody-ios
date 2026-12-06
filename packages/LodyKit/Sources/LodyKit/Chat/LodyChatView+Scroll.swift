@@ -311,9 +311,22 @@ extension LodyChatView {
     cancelUnreadEntryAnchor()
     if let handoffID { ChatSendHandoff.cancelWaitingAttachments(id: handoffID) }
     followsBottom = false
+    pinTrailingCardToBottom = false
     trackingPausedByGesture = true
     sendScroll = nil
     awaitingUserAnchor = false
+  }
+
+  /// True when any non-status row (proposal/operation/plan/output/notice/media card, etc.) sits
+  /// below an actively streaming row, so growing prose above it would otherwise shove that card
+  /// downward before the display-link follower catches up.
+  static func hasTrailingCardAfterStreamingRow(_ projected: [ChatRow]) -> Bool {
+    guard let streamingIndex = projected.lastIndex(where: { $0.streaming }) else { return false }
+    let next = projected.index(after: streamingIndex)
+    guard next < projected.endIndex else { return false }
+    return projected[next...].contains { row in
+      row.kind != "duration" && row.kind != "delivery"
+    }
   }
 
   /// Reuse measured geometry; scrolling must never parse or size unseen text.
@@ -413,9 +426,11 @@ extension LodyChatView {
     let elapsed = min(1.0 / 30, max(0, link.targetTimestamp - motionTime))
     motionTime = link.targetTimestamp
     let reduce = UIAccessibility.isReduceMotionEnabled
+    let tracking = followsBottom && !collection.isDragging && !collection.isDecelerating
+    let pinBottom = tracking && pinTrailingCardToBottom && sendScroll == nil
     movingLayout = true
     if !rowHeights.isEmpty {
-      let anchor = visibleAnchor()
+      let anchor = pinBottom ? nil : visibleAnchor()
       for (id, height) in rowHeights {
         let current = reduce ? height.target : CGFloat(ChatScroll.advance(
           Double(height.current), toward: Double(height.target), elapsed: elapsed, response: 0.06))
@@ -424,7 +439,7 @@ extension LodyChatView {
       collection.collectionViewLayout.invalidateLayout()
       collection.layoutIfNeeded()
       updateBottomInset()
-      restoreAnchor(anchor)
+      if let anchor { restoreAnchor(anchor) }
       for (id, originalHeight) in deliveryExits {
         if let index = dataSource.indexPath(for: id), let cell = collection.cellForItem(at: index) {
           let height = rowHeights[id]?.current ?? 0
@@ -432,7 +447,6 @@ extension LodyChatView {
         }
       }
     }
-    let tracking = followsBottom && !collection.isDragging && !collection.isDecelerating
     if tracking {
       let y: CGFloat
       if let sendScroll, !reduce {
@@ -441,8 +455,10 @@ extension LodyChatView {
         let eased = CGFloat(1 - pow(1 - progress, 3))
         y = sendScroll.offset + (bottomOffset - sendScroll.offset) * eased
         if progress == 1 { self.sendScroll = nil }
+      } else if reduce || pinBottom {
+        y = bottomOffset
       } else {
-        y = reduce ? bottomOffset : CGFloat(ChatScroll.advance(
+        y = CGFloat(ChatScroll.advance(
           Double(collection.contentOffset.y), toward: Double(bottomOffset), elapsed: elapsed, response: 0.10,
           minimumStep: 1 / Double(window?.screen.scale ?? 3)))
       }
