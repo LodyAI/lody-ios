@@ -222,6 +222,7 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
       case "relayReady": relayReady()
       case "contentHeight": controller.setComposerHeight(body["height"] as? CGFloat ?? 64)
       case "mentionBrowse": browseMentions(body)
+      case "mentionOpen": mentions?.ensureFileCatalogLoaded()
       case "optionChange": controller.composerOptionChanged(body)
       default: break
       }

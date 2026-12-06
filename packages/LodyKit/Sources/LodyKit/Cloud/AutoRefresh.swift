@@ -109,6 +109,14 @@ enum AutoRefreshClassifier {
     "rate_limit",
     "not_text",
     "comment_unknown",
+    "invalid_file_list",
+    "invalid_skill_list",
+    "invalid_skill_group",
+    "invalid_project_response",
+    "invalid_mention_category",
+    "invalid_result",
+    "invalid_params",
+    "unsupported_method",
   ]
 
   static func isRetryableHTTPStatus(_ statusCode: Int) -> Bool {

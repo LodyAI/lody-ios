@@ -415,12 +415,13 @@ final class AutoRefreshTests: XCTestCase {
   // MARK: - MentionCatalogStore
 
   func testMentionCatalogStoreAutoRetriesFailedAndIncompleteCategories() async {
+    MentionFileCache.clear()
     let recorder = DelayRecorder()
     var calls = 0
-    let completed = expectation(description: "file category completes")
+    let completed = expectation(description: "role category completes")
 
     let service = MentionService { _, category in
-      guard category == "file" else {
+      guard category == "role" else {
         return MentionCatalog(items: [], truncated: false, incomplete: false)
       }
       calls += 1
@@ -431,7 +432,7 @@ final class AutoRefreshTests: XCTestCase {
         return MentionCatalog(items: [], truncated: false, incomplete: true)
       }
       return MentionCatalog(
-        items: [MentionItem(path: "README.md", name: "README.md", kind: .file, subtitle: "", insertText: "@README.md", emoji: nil, revision: nil)],
+        items: [MentionItem(path: "role-1", name: "Reviewer", kind: .role, subtitle: "", insertText: "@role:role-1", emoji: "🔍", revision: nil)],
         truncated: false,
         incomplete: false
       )
@@ -444,29 +445,72 @@ final class AutoRefreshTests: XCTestCase {
       runtimeWorkspace: { "ws-1" }
     )
     store.changed = {
-      if store.catalog("file")?.incomplete == false, !store.isRetrying("file") {
+      if store.catalog("role")?.incomplete == false, !store.isRetrying("role") {
         completed.fulfill()
       }
     }
 
-    _ = try? await store.load("file")
+    _ = try? await store.load("role")
     await fulfillment(of: [completed], timeout: 5)
 
     let delays = await recorder.values
     XCTAssertEqual(calls, 3)
     XCTAssertEqual(delays, [.seconds(1), .seconds(2)])
-    XCTAssertEqual(store.catalog("file")?.items.map(\.path), ["README.md"])
-    XCTAssertEqual(store.catalog("file")?.incomplete, false)
-    XCTAssertFalse(store.isRetrying("file"))
+    XCTAssertEqual(store.catalog("role")?.items.map(\.path), ["role-1"])
+    XCTAssertEqual(store.catalog("role")?.incomplete, false)
+    XCTAssertFalse(store.isRetrying("role"))
   }
 
-  func testMentionCatalogStoreDoesNotRearmNonRetryableFailureAndRearmsExhaustedIncompleteOnRuntimeLive() async {
+  func testMentionCatalogStoreDoesNotAutoRetryIncompleteFileCatalog() async {
+    MentionFileCache.clear()
+    let recorder = DelayRecorder()
+    var fileCalls = 0
+
+    let service = MentionService { _, category in
+      if category == "file" {
+        fileCalls += 1
+        return MentionCatalog(
+          items: [MentionItem(path: "README.md", name: "README.md", kind: .file, subtitle: "", insertText: "@README.md", emoji: nil, revision: nil)],
+          truncated: false,
+          incomplete: true
+        )
+      }
+      return MentionCatalog(items: [], truncated: false, incomplete: false)
+    }
+
+    let store = MentionCatalogStore(
+      source: MentionSource(workspaceId: "ws-1", sessionId: "s-1"),
+      service: service,
+      retrySleep: { duration in await recorder.record(duration) },
+      runtimeWorkspace: { "ws-1" }
+    )
+
+    let result = try? await store.load("file")
+    XCTAssertEqual(result?.incomplete, true)
+    XCTAssertEqual(fileCalls, 1)
+    XCTAssertFalse(store.isRetrying("file"))
+
+    // Runtime events and foreground resume must never re-fetch deterministic incomplete file catalogs.
+    NotificationCenter.default.post(name: .lodyDataRuntimeEvent, object: nil, userInfo: ["state": "offline"])
+    NotificationCenter.default.post(name: .lodyDataRuntimeEvent, object: nil, userInfo: ["state": "live", "reason": "synced"])
+    NotificationCenter.default.post(name: .lodyDataRuntimeEvent, object: nil, userInfo: ["state": "live", "creationOptionsChanged": true])
+    NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    try? await Task.sleep(for: .milliseconds(50))
+
+    let delays = await recorder.values
+    XCTAssertEqual(fileCalls, 1)
+    XCTAssertTrue(delays.isEmpty)
+  }
+
+  func testMentionCatalogStoreIgnoresSessionCatalogAndRepeatedLiveEventsAndRearmsOnlyOnTransition() async {
+    MentionFileCache.clear()
     let recorder = DelayRecorder()
     var permissionCalls = 0
-    var fileCalls = 0
-    var fileShouldComplete = false
-    let fileExhausted = expectation(description: "incomplete file category exhausts initial retries")
-    let fileRecovered = expectation(description: "runtime live event rearms exhausted incomplete category")
+    var invalidFileCalls = 0
+    var roleCalls = 0
+    var roleShouldComplete = false
+    let roleExhausted = expectation(description: "incomplete role category exhausts initial retries")
+    let roleRecovered = expectation(description: "offline to live transition rearms exhausted incomplete category")
 
     let service = MentionService { _, category in
       if category == "issue" {
@@ -474,10 +518,14 @@ final class AutoRefreshTests: XCTestCase {
         throw TransientFailure(message: "permission_denied")
       }
       if category == "file" {
-        fileCalls += 1
-        if fileShouldComplete {
+        invalidFileCalls += 1
+        throw TransientFailure(message: "invalid_file_list")
+      }
+      if category == "role" {
+        roleCalls += 1
+        if roleShouldComplete {
           return MentionCatalog(
-            items: [MentionItem(path: "App.swift", name: "App.swift", kind: .file, subtitle: "", insertText: "@App.swift", emoji: nil, revision: nil)],
+            items: [MentionItem(path: "role-1", name: "Reviewer", kind: .role, subtitle: "", insertText: "@role:role-1", emoji: "🔍", revision: nil)],
             truncated: false,
             incomplete: false
           )
@@ -494,33 +542,96 @@ final class AutoRefreshTests: XCTestCase {
       runtimeWorkspace: { "ws-1" }
     )
 
-    // Non-retryable failure fails once and never re-arms on foreground or runtime live.
+    // Non-retryable failures fail once and never re-arm.
     _ = try? await store.load("issue")
+    _ = try? await store.load("file")
     XCTAssertEqual(permissionCalls, 1)
+    XCTAssertEqual(invalidFileCalls, 1)
     XCTAssertFalse(store.isRetrying("issue"))
-    NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
-    XCTAssertEqual(permissionCalls, 1)
+    XCTAssertFalse(store.isRetrying("file"))
+
+    // Seed runtime phase as already live via a routine catalog event.
+    NotificationCenter.default.post(name: .lodyDataRuntimeEvent, object: nil, userInfo: ["state": "live", "reason": "catalog"])
 
     store.changed = {
-      if !fileShouldComplete, fileCalls == 5, !store.isRetrying("file") {
-        fileExhausted.fulfill()
-      } else if fileShouldComplete, store.catalog("file")?.incomplete == false, !store.isRetrying("file") {
-        fileRecovered.fulfill()
+      if !roleShouldComplete, roleCalls == 5, !store.isRetrying("role") {
+        roleExhausted.fulfill()
+      } else if roleShouldComplete, store.catalog("role")?.incomplete == false, !store.isRetrying("role") {
+        roleRecovered.fulfill()
       }
     }
 
-    _ = try? await store.load("file")
-    await fulfillment(of: [fileExhausted], timeout: 5)
-    XCTAssertEqual(fileCalls, 5)
-    XCTAssertEqual(store.catalog("file")?.incomplete, true)
-    XCTAssertFalse(store.isRetrying("file"))
+    _ = try? await store.load("role")
+    await fulfillment(of: [roleExhausted], timeout: 5)
+    XCTAssertEqual(roleCalls, 5)
+    XCTAssertFalse(store.isRetrying("role"))
 
-    // Posting runtime live re-arms the exhausted incomplete category while leaving the permanently failed category untouched.
-    fileShouldComplete = true
+    // High-frequency session flushes, routine catalog updates, and repeated live events must NOT re-arm.
+    NotificationCenter.default.post(name: .lodyDataRuntimeEvent, object: nil, userInfo: ["state": "live", "sessionId": "s-1", "session": "{}"])
+    NotificationCenter.default.post(name: .lodyDataRuntimeEvent, object: nil, userInfo: ["state": "live", "reason": "catalog"])
     NotificationCenter.default.post(name: .lodyDataRuntimeEvent, object: nil, userInfo: ["state": "live"])
-    await fulfillment(of: [fileRecovered], timeout: 5)
-    XCTAssertEqual(fileCalls, 6)
-    XCTAssertEqual(permissionCalls, 1, "Non-retryable category must never re-arm on runtime live")
-    XCTAssertEqual(store.catalog("file")?.items.map(\.path), ["App.swift"])
+    try? await Task.sleep(for: .milliseconds(50))
+    XCTAssertEqual(roleCalls, 5, "Session flushes, catalog publishes, and repeated live events must not re-arm")
+
+    // A genuine offline -> live transition re-arms the exhausted incomplete category while leaving non-retryable categories untouched.
+    roleShouldComplete = true
+    NotificationCenter.default.post(name: .lodyDataRuntimeEvent, object: nil, userInfo: ["state": "offline"])
+    NotificationCenter.default.post(name: .lodyDataRuntimeEvent, object: nil, userInfo: ["state": "live", "reason": "synced"])
+    await fulfillment(of: [roleRecovered], timeout: 5)
+    XCTAssertEqual(roleCalls, 6)
+    XCTAssertEqual(permissionCalls, 1, "Non-retryable permission_denied must never re-arm")
+    XCTAssertEqual(invalidFileCalls, 1, "Non-retryable invalid_file_list must never re-arm")
+    XCTAssertEqual(store.catalog("role")?.items.map(\.path), ["role-1"])
+  }
+
+  func testMentionCatalogStorePreloadSkipsFileAndLazyLoadUsesCache() async {
+    MentionFileCache.clear()
+    var requested: [String] = []
+    let fileLoaded = expectation(description: "file loaded on demand")
+
+    let service = MentionService { _, category in
+      requested.append(category)
+      if category == "file" {
+        return MentionCatalog(
+          items: [MentionItem(path: "App.swift", name: "App.swift", kind: .file, subtitle: "", insertText: "@App.swift", emoji: nil, revision: nil)],
+          truncated: false,
+          incomplete: false
+        )
+      }
+      return MentionCatalog(items: [], truncated: false, incomplete: false)
+    }
+
+    let source = MentionSource(workspaceId: "ws-1", sessionId: "s-1")
+    let store = MentionCatalogStore(
+      source: source,
+      userId: "user-1",
+      service: service,
+      retrySleep: { _ in },
+      runtimeWorkspace: { "ws-1" }
+    )
+    store.preload()
+    try? await Task.sleep(for: .milliseconds(50))
+    XCTAssertFalse(requested.contains("file"), "preload() must not eagerly fetch the file catalog")
+
+    store.changed = {
+      if store.catalog("file")?.items.map(\.path) == ["App.swift"] {
+        fileLoaded.fulfill()
+      }
+    }
+    store.ensureFileCatalogLoaded()
+    await fulfillment(of: [fileLoaded], timeout: 5)
+    XCTAssertEqual(requested.filter { $0 == "file" }.count, 1)
+
+    // A second store for the same scope reuses MentionFileCache without another RPC.
+    let second = MentionCatalogStore(
+      source: source,
+      userId: "user-1",
+      service: service,
+      retrySleep: { _ in },
+      runtimeWorkspace: { "ws-1" }
+    )
+    second.ensureFileCatalogLoaded()
+    XCTAssertEqual(second.catalog("file")?.items.map(\.path), ["App.swift"])
+    XCTAssertEqual(requested.filter { $0 == "file" }.count, 1)
   }
 }

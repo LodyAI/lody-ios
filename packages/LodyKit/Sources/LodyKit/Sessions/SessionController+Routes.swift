@@ -208,6 +208,7 @@ extension SessionController {
 extension SessionController {
   func wireMentionEvents() {
     chat.onMentionBrowse = { [weak self] body in self?.browseMentions(body) }
+    chat.onMentionOpen = { [weak self] in self?.mentions?.ensureFileCatalogLoaded() }
   }
 
   func renderMentions(_ state: SessionListState, _ session: SessionItem) {

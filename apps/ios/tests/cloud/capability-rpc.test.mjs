@@ -42,6 +42,7 @@ test('capability RPC waits past progress frames for the final result', async () 
     crypto,
     Date,
     TextDecoder,
+    AbortController,
     clientFor: async (stream) =>
       stream.includes(':rpc:req:')
         ? {
@@ -106,6 +107,7 @@ test('a cancelled provider request cannot append after late authorization/client
     crypto,
     Date,
     TextDecoder,
+    AbortController,
     clientFor: async (stream) => {
       if (stream.includes(':rpc:req:')) {
         clientRequested();
@@ -134,4 +136,226 @@ test('a cancelled provider request cannot append after late authorization/client
   });
   await assert.rejects(result, { name: 'AbortError' });
   assert.deepEqual(outbound, []);
+});
+
+test('sequential machineRpc calls reuse one shared reply stream and advance offset', async () => {
+  const createdStreams = [];
+  const readOffsets = [];
+  const sentEnvelopes = [];
+  let seq = 0;
+  const context = {
+    crypto,
+    Date,
+    TextDecoder,
+    AbortController,
+    clientFor: async (stream) =>
+      stream.includes(':rpc:req:')
+        ? {
+            append: async (value) => {
+              sentEnvelopes.push(JSON.parse(value.part.body));
+              return { ok: true };
+            },
+          }
+        : {
+            create: async () => {
+              createdStreams.push(stream);
+              return { ok: true };
+            },
+            readOnce: async ({ offset }) => {
+              readOffsets.push(offset);
+              const envelope = sentEnvelopes[seq++];
+              return {
+                ok: true,
+                result: {
+                  nextOffset: String(seq * 100),
+                  payload: {
+                    body: new TextEncoder().encode(
+                      JSON.stringify({ id: envelope.id, result: { n: seq } }),
+                    ),
+                  },
+                },
+              };
+            },
+          },
+  };
+  const call = load(context);
+  const first = await call(
+    'w1',
+    'm1',
+    'machine/ping',
+    {},
+    async () => ({ token: 't', gatewayBaseUrl: 'https://g' }),
+    new AbortController().signal,
+  );
+  const second = await call(
+    'w1',
+    'm1',
+    'machine/ping',
+    {},
+    async () => ({ token: 't', gatewayBaseUrl: 'https://g' }),
+    new AbortController().signal,
+  );
+  assert.equal(first.result.n, 1);
+  assert.equal(second.result.n, 2);
+  assert.equal(createdStreams.length, 1);
+  assert.equal(sentEnvelopes[0].replyTo, createdStreams[0]);
+  assert.equal(sentEnvelopes[1].replyTo, createdStreams[0]);
+  assert.deepEqual(readOffsets, ['-1', '100']);
+});
+
+test('concurrent machineRpc calls demux out-of-order replies and isolate cancellation', async () => {
+  const createdStreams = [];
+  const sent = [];
+  let deliverNext;
+  const context = {
+    crypto,
+    Date,
+    TextDecoder,
+    AbortController,
+    clientFor: async (stream) =>
+      stream.includes(':rpc:req:')
+        ? {
+            append: async (value) => {
+              sent.push(JSON.parse(value.part.body));
+              return { ok: true };
+            },
+          }
+        : {
+            create: async () => {
+              createdStreams.push(stream);
+              return { ok: true };
+            },
+            readOnce: async ({ signal }) =>
+              new Promise((resolve, reject) => {
+                if (signal?.aborted) {
+                  reject(new Error('aborted'));
+                  return;
+                }
+                signal?.addEventListener(
+                  'abort',
+                  () => reject(new Error('aborted')),
+                  { once: true },
+                );
+                deliverNext = resolve;
+              }),
+          },
+  };
+  const call = load(context);
+  const c1 = new AbortController();
+  const c2 = new AbortController();
+  const p1 = call(
+    'w1',
+    'm1',
+    'machine/a',
+    {},
+    async () => ({ token: 't', gatewayBaseUrl: 'https://g' }),
+    c1.signal,
+    undefined,
+    30000,
+    'id-1',
+  );
+  const p2 = call(
+    'w1',
+    'm1',
+    'machine/b',
+    {},
+    async () => ({ token: 't', gatewayBaseUrl: 'https://g' }),
+    c2.signal,
+    undefined,
+    30000,
+    'id-2',
+  );
+  while (sent.length < 2 || !deliverNext) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  assert.equal(createdStreams.length, 1);
+  assert.equal(sent[0].replyTo, sent[1].replyTo);
+
+  // Cancel first request; second must keep waiting on the same shared reader.
+  c1.abort();
+  await assert.rejects(p1, { message: 'cancelled' });
+
+  deliverNext({
+    ok: true,
+    result: {
+      nextOffset: '42',
+      payload: {
+        body: new TextEncoder().encode(
+          JSON.stringify({ id: 'id-2', result: { ok: 'second' } }),
+        ),
+      },
+    },
+  });
+  const r2 = await p2;
+  assert.equal(r2.result.ok, 'second');
+});
+
+test('shared reply stream rotates automatically after not_found error', async () => {
+  const createdStreams = [];
+  const sent = [];
+  let failOnce = true;
+  const context = {
+    crypto,
+    Date,
+    TextDecoder,
+    AbortController,
+    clientFor: async (stream) =>
+      stream.includes(':rpc:req:')
+        ? {
+            append: async (value) => {
+              sent.push(JSON.parse(value.part.body));
+              return { ok: true };
+            },
+          }
+        : {
+            create: async () => {
+              createdStreams.push(stream);
+              return { ok: true };
+            },
+            readOnce: async () => {
+              if (failOnce) {
+                failOnce = false;
+                return { ok: false, result: { code: 'not_found' } };
+              }
+              const latest = sent[sent.length - 1];
+              return {
+                ok: true,
+                result: {
+                  nextOffset: '10',
+                  payload: {
+                    body: new TextEncoder().encode(
+                      JSON.stringify({
+                        id: latest.id,
+                        result: { recovered: true },
+                      }),
+                    ),
+                  },
+                },
+              };
+            },
+          },
+  };
+  const call = load(context);
+  await assert.rejects(
+    call(
+      'w1',
+      'm1',
+      'machine/ping',
+      {},
+      async () => ({ token: 't', gatewayBaseUrl: 'https://g' }),
+      new AbortController().signal,
+    ),
+    { message: 'not_found' },
+  );
+  const recovered = await call(
+    'w1',
+    'm1',
+    'machine/ping',
+    {},
+    async () => ({ token: 't', gatewayBaseUrl: 'https://g' }),
+    new AbortController().signal,
+  );
+  assert.equal(recovered.result.recovered, true);
+  assert.equal(createdStreams.length, 2);
+  assert.notEqual(createdStreams[0], createdStreams[1]);
 });

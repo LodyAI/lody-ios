@@ -7,6 +7,7 @@ final class LodyComposerView: UIView {
   var onHeightChange: ([String: Any]) -> Void = { _ in }
   var onComposerOptionChange: ([String: Any]) -> Void = { _ in }
   var onMentionBrowse: ([String: Any]) -> Void = { _ in }
+  var onMentionOpen: () -> Void = {}
   let composer = ChatComposerView(frame: .zero)
   var composerRelay = false
   var forwarded: ((String, [String: Any]) -> Void)?
@@ -188,6 +189,10 @@ final class LodyComposerView: UIView {
     composer.onMentionBrowse = { [weak self] in
       self?.onMentionBrowse($0)
       self?.forwarded?("mentionBrowse", $0)
+    }
+    composer.onMentionOpen = { [weak self] in
+      self?.onMentionOpen()
+      self?.forwarded?("mentionOpen", [:])
     }
     composer.onComposerOptionChange = { [weak self] in
       self?.onComposerOptionChange($0)

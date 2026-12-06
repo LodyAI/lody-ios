@@ -30,7 +30,265 @@ export type PreparedRpcReply = {
   response: Awaited<ReturnType<typeof clientFor>>;
 };
 
-async function prepareReply(
+const SHARED_REPLY_TTL_SECONDS = 24 * 60 * 60;
+const MAX_SHARED_REPLY_CHANNELS = 32;
+
+type RpcWaiter = {
+  method: string;
+  onProgress?: (progress: Record<string, unknown>) => void;
+  resolve: (reply: RpcReply) => void;
+  reject: (error: Error) => void;
+};
+
+type SharedReplyChannel = {
+  key: string;
+  workspaceId: string;
+  machineId: string;
+  replyTo: string;
+  response: Awaited<ReturnType<typeof clientFor>>;
+  latestGrant: Grant;
+  offset: string;
+  waiters: Map<string, RpcWaiter>;
+  readerAbort: AbortController | null;
+  readerLoop: Promise<void> | null;
+  lastUsedAt: number;
+};
+
+const sharedReplyChannels = new Map<string, Promise<SharedReplyChannel>>();
+const resolvedReplyChannels = new Map<string, SharedReplyChannel>();
+
+export function resetSharedRpcReplies() {
+  for (const channel of resolvedReplyChannels.values()) {
+    channel.readerAbort?.abort();
+    channel.readerAbort = null;
+  }
+  resolvedReplyChannels.clear();
+  sharedReplyChannels.clear();
+}
+
+function evictChannel(channel: SharedReplyChannel) {
+  if (resolvedReplyChannels.get(channel.key) === channel) {
+    resolvedReplyChannels.delete(channel.key);
+    sharedReplyChannels.delete(channel.key);
+  }
+}
+
+function pruneIdleChannels() {
+  if (resolvedReplyChannels.size <= MAX_SHARED_REPLY_CHANNELS) return;
+  let oldest: SharedReplyChannel | undefined;
+  for (const channel of resolvedReplyChannels.values()) {
+    if (channel.waiters.size > 0) continue;
+    if (!oldest || channel.lastUsedAt < oldest.lastUsedAt) oldest = channel;
+  }
+  if (oldest) evictChannel(oldest);
+}
+
+function raceSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(
+      signal.reason instanceof Error
+        ? signal.reason
+        : new DOMException('This operation was aborted', 'AbortError'),
+    );
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new DOMException('This operation was aborted', 'AbortError'),
+      );
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+async function createSharedReplyChannel(
+  key: string,
+  workspaceId: string,
+  machineId: string,
+  grant: Grant,
+  timeoutMs: number,
+): Promise<SharedReplyChannel> {
+  const replyTo = `${workspaceId}:rpc:res:${machineId}:${crypto.randomUUID()}`;
+  let latestGrant: Grant = grant;
+  const channelGrant: Grant = () => latestGrant();
+  const response = await clientFor(replyTo, channelGrant);
+  const created = await response.create({
+    contentType: 'application/json',
+    ttlSeconds: Math.max(
+      SHARED_REPLY_TTL_SECONDS,
+      Math.ceil(timeoutMs / 1000) + 60,
+    ),
+  });
+  if (!created.ok) throw rpcStreamError(created.result);
+  const channel: SharedReplyChannel = {
+    key,
+    workspaceId,
+    machineId,
+    replyTo,
+    response,
+    get latestGrant() {
+      return latestGrant;
+    },
+    set latestGrant(next: Grant) {
+      latestGrant = next;
+    },
+    offset: '-1',
+    waiters: new Map(),
+    readerAbort: null,
+    readerLoop: null,
+    lastUsedAt: Date.now(),
+  };
+  resolvedReplyChannels.set(key, channel);
+  pruneIdleChannels();
+  return channel;
+}
+
+async function getSharedReplyChannel(
+  workspaceId: string,
+  machineId: string,
+  getGrant: Grant,
+  signal: AbortSignal,
+  timeoutMs: number,
+): Promise<SharedReplyChannel> {
+  signal.throwIfAborted();
+  const key = `${workspaceId}\0${machineId}`;
+  const existing = resolvedReplyChannels.get(key);
+  if (existing) {
+    existing.latestGrant = getGrant;
+    existing.lastUsedAt = Date.now();
+    return existing;
+  }
+  let inflight = sharedReplyChannels.get(key);
+  if (!inflight) {
+    const created = createSharedReplyChannel(
+      key,
+      workspaceId,
+      machineId,
+      getGrant,
+      timeoutMs,
+    ).catch((error) => {
+      if (sharedReplyChannels.get(key) === created) {
+        sharedReplyChannels.delete(key);
+      }
+      throw error;
+    });
+    sharedReplyChannels.set(key, created);
+    inflight = created;
+  }
+  const channel = await raceSignal(inflight, signal);
+  signal.throwIfAborted();
+  channel.latestGrant = getGrant;
+  channel.lastUsedAt = Date.now();
+  return channel;
+}
+
+function isProgressReply(
+  method: string,
+  reply: RpcReply & { id?: string },
+): Record<string, unknown> | undefined {
+  const progress = reply.result as Record<string, unknown> | undefined;
+  if (
+    (progress?.type === 'machine/acp-binary-progress' &&
+      [
+        'machine/acp-capabilities-refresh',
+        'machine/acp-binary-install',
+        'machine/acp-binary-status',
+      ].includes(method)) ||
+    (method === 'machine/acp-authenticate' &&
+      progress?.type === 'machine/acp-authentication-progress')
+  ) {
+    return progress;
+  }
+  return undefined;
+}
+
+function stopChannelReaderIfIdle(channel: SharedReplyChannel) {
+  if (channel.waiters.size > 0) return;
+  channel.readerAbort?.abort();
+  channel.readerAbort = null;
+}
+
+function ensureChannelReader(channel: SharedReplyChannel) {
+  if (channel.readerLoop || channel.waiters.size === 0) return;
+  const abort = new AbortController();
+  channel.readerAbort = abort;
+  const channelGrant: Grant = () => channel.latestGrant();
+  let loop: Promise<void> | null = null;
+  loop = (async () => {
+    let tail: Awaited<ReturnType<typeof replyReader>> | undefined;
+    try {
+      const response = await clientFor(channel.replyTo, channelGrant);
+      if (abort.signal.aborted) return;
+      channel.response = response;
+      tail = streamsWebSocketEnabled
+        ? await replyReader(response, channel.workspaceId, channelGrant)
+        : undefined;
+      while (!abort.signal.aborted && channel.waiters.size > 0) {
+        const read = tail
+          ? await tail.read({ offset: channel.offset, signal: abort.signal })
+          : await response.readOnce({
+              offset: channel.offset,
+              live: 'long-poll',
+              signal: abort.signal,
+            });
+        if (!read.ok) {
+          if (read.result.code === 'not_found' || read.result.code === 'gone')
+            evictChannel(channel);
+          throw rpcStreamError(read.result);
+        }
+        channel.offset = read.result.nextOffset;
+        channel.lastUsedAt = Date.now();
+        if (read.result.payload) {
+          for (const reply of decodeReplies(read.result.payload.body)) {
+            if (!reply.id) continue;
+            const waiter = channel.waiters.get(reply.id);
+            if (!waiter) continue;
+            const progress = isProgressReply(waiter.method, reply);
+            if (progress) {
+              waiter.onProgress?.(progress);
+              continue;
+            }
+            channel.waiters.delete(reply.id);
+            waiter.resolve(reply);
+          }
+        }
+        if (read.result.closed) {
+          evictChannel(channel);
+          if (channel.waiters.size > 0) throw new Error('closed');
+          break;
+        }
+      }
+    } catch (error) {
+      if (abort.signal.aborted) return;
+      const err = error instanceof Error ? error : new Error(String(error));
+      const pending = [...channel.waiters.values()];
+      channel.waiters.clear();
+      for (const waiter of pending) waiter.reject(err);
+    } finally {
+      tail?.close();
+      if (channel.readerAbort === abort) channel.readerAbort = null;
+      if (channel.readerLoop === loop) channel.readerLoop = null;
+      if (channel.waiters.size > 0) ensureChannelReader(channel);
+    }
+  })();
+  channel.readerLoop = loop;
+}
+
+/** Dedicated one-shot reply stream (used by `subscribeMachineHistory`). */
+async function prepareDedicatedReply(
   workspaceId: string,
   machineId: string,
   grant: Grant,
@@ -49,20 +307,21 @@ async function prepareReply(
   return { replyTo, response };
 }
 
-export function prepareRpcReply(
+export async function prepareRpcReply(
   workspaceId: string,
   machineId: string,
   getGrant: Grant,
   signal: AbortSignal,
   timeoutMs = 30000,
 ): Promise<PreparedRpcReply> {
-  return prepareReply(
+  const channel = await getSharedReplyChannel(
     workspaceId,
     machineId,
-    scopedGrant(getGrant, signal),
+    getGrant,
     signal,
     timeoutMs,
   );
+  return { replyTo: channel.replyTo, response: channel.response };
 }
 
 function scopedGrant(getGrant: Grant, signal: AbortSignal): Grant {
@@ -150,55 +409,69 @@ export async function machineRpc(
   preparedReply?: Promise<PreparedRpcReply>,
 ): Promise<RpcReply> {
   const grant = scopedGrant(getGrant, signal);
-  const { replyTo, response } = await (preparedReply ??
-    prepareReply(workspaceId, machineId, grant, signal, timeoutMs));
-  signal.throwIfAborted();
-  await appendRequest({
+  if (preparedReply) {
+    await preparedReply;
+    signal.throwIfAborted();
+  }
+  const channel = await getSharedReplyChannel(
     workspaceId,
     machineId,
-    method,
-    params,
-    replyTo,
-    id,
-    timeoutMs,
-    grant,
+    getGrant,
     signal,
+    timeoutMs,
+  );
+  signal.throwIfAborted();
+  const replyPromise = new Promise<RpcReply>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      channel.waiters.delete(id);
+      stopChannelReaderIfIdle(channel);
+      reject(new Error('cancelled'));
+    };
+    const cleanup = () => {
+      signal.removeEventListener('abort', onAbort);
+    };
+    channel.waiters.set(id, {
+      method,
+      onProgress,
+      resolve: (reply) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        stopChannelReaderIfIdle(channel);
+        resolve(reply);
+      },
+      reject: (error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      },
+    });
+    signal.addEventListener('abort', onAbort, { once: true });
   });
-  const tail = streamsWebSocketEnabled
-    ? await replyReader(response, workspaceId, grant)
-    : undefined;
   try {
-    let offset = '-1';
-    while (!signal.aborted) {
-      const read = tail
-        ? await tail.read({ offset, signal })
-        : await response.readOnce({ offset, live: 'long-poll', signal });
-      if (!read.ok) throw rpcStreamError(read.result);
-      offset = read.result.nextOffset;
-      if (!read.result.payload) continue;
-      for (const reply of decodeReplies(read.result.payload.body)) {
-        if (reply.id !== id) continue;
-        const progress = reply.result as Record<string, unknown> | undefined;
-        if (
-          (progress?.type === 'machine/acp-binary-progress' &&
-            [
-              'machine/acp-capabilities-refresh',
-              'machine/acp-binary-install',
-              'machine/acp-binary-status',
-            ].includes(method)) ||
-          (method === 'machine/acp-authenticate' &&
-            progress?.type === 'machine/acp-authentication-progress')
-        ) {
-          onProgress?.(progress);
-          continue;
-        }
-        return reply;
-      }
-    }
-    throw new Error('cancelled');
-  } finally {
-    tail?.close();
+    await appendRequest({
+      workspaceId,
+      machineId,
+      method,
+      params,
+      replyTo: channel.replyTo,
+      id,
+      timeoutMs,
+      grant,
+      signal,
+    });
+  } catch (error) {
+    channel.waiters.delete(id);
+    stopChannelReaderIfIdle(channel);
+    replyPromise.catch(() => {});
+    throw error;
   }
+  ensureChannelReader(channel);
+  return replyPromise;
 }
 
 export async function subscribeMachineHistory(options: {
@@ -214,7 +487,7 @@ export async function subscribeMachineHistory(options: {
   const { workspaceId, machineId, getGrant, signal, timeoutMs, params } =
     options;
   const grant = scopedGrant(getGrant, signal);
-  const { replyTo, response } = await prepareReply(
+  const { replyTo, response } = await prepareDedicatedReply(
     workspaceId,
     machineId,
     grant,

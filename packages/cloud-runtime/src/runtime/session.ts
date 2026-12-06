@@ -4386,7 +4386,7 @@ async function steerTurn(
       'session/steer',
       params,
       () => sessionGrant(state),
-      AbortSignal.any([state.controller.signal, AbortSignal.timeout(35000)]),
+      AbortSignal.timeout(35000),
     ).catch((error: unknown): RpcReply => ({
       error: {
         message: error instanceof Error ? error.message : 'control_failed',

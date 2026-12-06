@@ -7,7 +7,7 @@ import UIKit
 typealias MentionCatalog = RuntimeContract.MentionCatalog
 typealias MentionItem = RuntimeContract.MentionCatalogItemsItem
 
-struct MentionSource: Codable, Equatable, Sendable {
+struct MentionSource: Codable, Equatable, Hashable, Sendable {
   var workspaceId: String
   var sessionId: String?
   var projectId: String?
@@ -50,6 +50,9 @@ struct MentionService {
 final class MentionCatalogStore {
   /// Load order: Agent Roles and the commands carrying prompt shortcuts first, as they list first.
   static let categories = ["role", "cmd", "file", "skill", "session", "issue", "pr"]
+  /// Eagerly preloaded on composer open. `"file"` is excluded because large repos can return
+  /// multi-megabyte path lists over RPC; it loads on demand when the mention panel opens.
+  static let preloadCategories = ["role", "cmd", "skill", "session", "issue", "pr"]
 
   private struct Watcher { weak var owner: AnyObject?; let changed: () -> Void }
 
@@ -65,6 +68,7 @@ final class MentionCatalogStore {
   private var pending: [String: Task<MentionCatalog, Error>] = [:]
   private var failed: Set<String> = []
   private var watchers: [Watcher] = []
+  private var lastRuntimePhase: String?
   /// Agent Roles and prompt shortcuts are workspace-wide, not tied to this composer's computer
   /// or agent, so the last accepted lists show at once while this composer reads its own.
   private var cached: [String: MentionCatalog] = [:]
@@ -107,7 +111,29 @@ final class MentionCatalogStore {
 
   func preload() {
     restoreCache()
-    for category in Self.categories { Task { _ = try? await load(category) } }
+    if catalogs["file"] == nil, let cachedFile = MentionFileCache.read(userId: userId, source: source) {
+      catalogs["file"] = cachedFile
+      publish()
+    }
+    for category in Self.preloadCategories { Task { _ = try? await load(category) } }
+  }
+
+  /// Loads the file mention catalog on demand when the mention panel opens, reusing a short-TTL
+  /// in-memory cache so reopening `@` or switching conversations does not re-fetch multi-MiB lists.
+  func ensureFileCatalogLoaded() {
+    if catalogs["file"] != nil || pending["file"] != nil { return }
+    if let cachedFile = MentionFileCache.read(userId: userId, source: source) {
+      catalogs["file"] = cachedFile
+      publish()
+      return
+    }
+    Task { _ = try? await load("file") }
+  }
+
+  /// `"file"` sets `incomplete` deterministically when any repo path fails static validation
+  /// (e.g. macOS `Icon\r` or `\`), so retrying it can never resolve the flag.
+  private static func shouldAutoRetryIncomplete(_ category: String) -> Bool {
+    category != "file"
   }
 
   func load(_ category: String, refresh: Bool = false) async throws -> MentionCatalog {
@@ -121,8 +147,11 @@ final class MentionCatalogStore {
       pending[category] = nil
       failed.remove(category)
       catalogs[category] = value
+      if category == "file" {
+        MentionFileCache.write(value, userId: userId, source: source)
+      }
       remember(category, value)
-      if value.incomplete {
+      if value.incomplete && Self.shouldAutoRetryIncomplete(category) {
         scheduleAutoRetry(for: category)
       } else {
         retries.clear(for: category)
@@ -153,7 +182,7 @@ final class MentionCatalogStore {
   private func rearmIncompleteCategories() {
     retries.rearmRetryable(
       keys: Self.categories,
-      isActive: { self.pending[$0] != nil }
+      isActive: { self.pending[$0] != nil || self.retries.isScheduled(for: $0) }
     ) { [weak self] category in
       guard let self else { return }
       Task { _ = try? await self.load(category, refresh: true) }
@@ -164,11 +193,21 @@ final class MentionCatalogStore {
     let workspaceId = source.workspaceId
     let expectedScope = "\(userId):\(workspaceId)"
     observers.add(NotificationCenter.default.addObserver(forName: .lodyDataRuntimeEvent, object: nil, queue: .main) { [weak self] note in
-      let live = note.userInfo?["state"] as? String == "live"
-      let optionsChanged = note.userInfo?["creationOptionsChanged"] as? Bool == true
-      guard live || optionsChanged else { return }
+      let info = note.userInfo
+      let optionsChanged = info?["creationOptionsChanged"] as? Bool == true
+      // Ignore high-frequency session flushes and routine catalog publishes that repeat state == "live".
+      let isSessionUpdate = info?["session"] != nil || info?["sessionId"] != nil
+      let isCatalogPublish = info?["reason"] as? String == "catalog"
+      let state = info?["state"] as? String
       MainActor.assumeIsolated {
         guard let self, self.runtimeWorkspace() == workspaceId else { return }
+        if isSessionUpdate || isCatalogPublish {
+          if let state { self.lastRuntimePhase = state }
+          return
+        }
+        let becameLive = state == "live" && self.lastRuntimePhase != "live"
+        if let state { self.lastRuntimePhase = state }
+        guard becameLive || optionsChanged else { return }
         self.rearmIncompleteCategories()
       }
     })
@@ -313,5 +352,60 @@ enum MentionWorkspaceCache {
     guard store.valid else { return }
     values[store.key] = value
     store.write(value)
+  }
+}
+
+/// Short-TTL in-memory cache for `@file` mention catalogs, keyed by scope without agent fields so
+/// reopening `@` or switching composers on the same project/session does not re-fetch multi-MiB lists.
+@MainActor
+enum MentionFileCache {
+  private struct Key: Hashable {
+    let userId: String
+    let workspaceId: String
+    let sessionId: String?
+    let projectId: String?
+    let machineId: String?
+  }
+
+  private struct Entry {
+    let catalog: MentionCatalog
+    let storedAt: Date
+  }
+
+  static let ttl: TimeInterval = 120
+  private static let maxEntries = 8
+  private static var entries: [Key: Entry] = [:]
+
+  private static func key(userId: String, source: MentionSource) -> Key {
+    Key(
+      userId: userId,
+      workspaceId: source.workspaceId,
+      sessionId: source.sessionId,
+      projectId: source.projectId,
+      machineId: source.machineId
+    )
+  }
+
+  static func read(userId: String, source: MentionSource, now: Date = Date()) -> MentionCatalog? {
+    let key = key(userId: userId, source: source)
+    guard let entry = entries[key] else { return nil }
+    if now.timeIntervalSince(entry.storedAt) > ttl {
+      entries.removeValue(forKey: key)
+      return nil
+    }
+    return entry.catalog
+  }
+
+  static func write(_ catalog: MentionCatalog, userId: String, source: MentionSource, now: Date = Date()) {
+    let key = key(userId: userId, source: source)
+    entries[key] = Entry(catalog: catalog, storedAt: now)
+    if entries.count > maxEntries,
+       let oldest = entries.min(by: { $0.value.storedAt < $1.value.storedAt })?.key {
+      entries.removeValue(forKey: oldest)
+    }
+  }
+
+  static func clear() {
+    entries.removeAll()
   }
 }

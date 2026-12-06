@@ -508,7 +508,7 @@ export async function loadRuntime(storageSuffix = '') {
     },
     stdin: {
       contents:
-        "export * from './session.ts'; export { forgetSettings } from './settings.ts'; export { suspendAllMobileRoostReplicas, createUpstreamRoostHistory, readMobileRoostSnapshot } from './upstream-roost-history.ts'; export { sealPayload, openPayload } from './machine-rpc.ts'; export { registerSessions } from './handlers/sessions.ts';",
+        "export * from './session.ts'; export { forgetSettings } from './settings.ts'; export { suspendAllMobileRoostReplicas, createUpstreamRoostHistory, readMobileRoostSnapshot } from './upstream-roost-history.ts'; export { sealPayload, openPayload, resetSharedRpcReplies } from './machine-rpc.ts'; export { registerSessions } from './handlers/sessions.ts';",
       resolveDir: new URL(
         '../../../packages/cloud-runtime/src/runtime/',
         import.meta.url,
@@ -667,6 +667,8 @@ export async function openTestSession({
   let offset = 1;
   const appends = [];
   const replies = new Map();
+  const replyWaiters = new Map();
+  let replyOffset = 0;
   globalThis.__sessionClient = class {
     constructor({ url }) {
       this.url = decodeURIComponent(url);
@@ -698,22 +700,35 @@ export async function openTestSession({
     async readOnce(options = {}) {
       const { signal } = options;
       if (this.url.includes(':rpc:res:')) {
-        const request = replies.get(this.url.split('/ds/lody/')[1]);
-        if (!request) throw new Error('RPC reply stream has no request');
-        if (!onRpc && request.method !== 'session/dispatch-turn')
-          throw new Error(`Unexpected fixture RPC: ${request.method}`);
-        // Routine dispatch gets an ACK. Tests for other machine behavior supply onRpc.
-        const result = onRpc
-          ? await onRpc(request, runtime, signal)
-          : { result: { accepted: true } };
+        const key = this.url.split('/ds/lody/')[1];
+        let queue = replies.get(key);
+        if (!queue?.length) {
+          await new Promise((resolve, reject) => {
+            if (signal?.aborted) {
+              reject(new Error('aborted'));
+              return;
+            }
+            const onAbort = () => {
+              replyWaiters.delete(key);
+              reject(new Error('aborted'));
+            };
+            signal?.addEventListener('abort', onAbort, { once: true });
+            replyWaiters.set(key, () => {
+              signal?.removeEventListener('abort', onAbort);
+              resolve();
+            });
+          });
+          queue = replies.get(key);
+        }
+        const entry = queue?.shift();
+        if (!entry) throw new Error('RPC reply stream has no request');
+        if (entry.error) throw entry.error;
         return ok({
-          nextOffset: '1',
+          nextOffset: String(++replyOffset),
           upToDate: true,
           closed: false,
           payload: {
-            body: new TextEncoder().encode(
-              JSON.stringify({ id: request.id, ...result }),
-            ),
+            body: new TextEncoder().encode(JSON.stringify(entry.payload)),
           },
         });
       }
@@ -764,7 +779,30 @@ export async function openTestSession({
         return { ok: false, result: { code: 'timeout' } };
       if (this.url.includes(':rpc:req:')) {
         const request = JSON.parse(part.body);
-        replies.set(request.replyTo, request);
+        const pushReply = (entry) => {
+          const queue = replies.get(request.replyTo) ?? [];
+          queue.push(entry);
+          replies.set(request.replyTo, queue);
+          const wake = replyWaiters.get(request.replyTo);
+          if (wake) {
+            replyWaiters.delete(request.replyTo);
+            wake();
+          }
+        };
+        if (!onRpc && request.method !== 'session/dispatch-turn') {
+          pushReply({
+            error: new Error(`Unexpected fixture RPC: ${request.method}`),
+          });
+        } else {
+          Promise.resolve()
+            .then(() =>
+              onRpc ? onRpc(request, runtime) : { result: { accepted: true } },
+            )
+            .then(
+              (result) => pushReply({ payload: { id: request.id, ...result } }),
+              (error) => pushReply({ error }),
+            );
+        }
       } else if (!this.url.includes(':rpc:'))
         server.import(part.body.subarray(4));
       if (afterAppend) await afterAppend(this.url, part);
@@ -772,6 +810,7 @@ export async function openTestSession({
     }
   };
   const runtime = await loadRuntime(storageSuffix);
+  runtime.resetSharedRpcReplies();
   let resolveEmit;
   const events = [];
   const background = [];
@@ -841,6 +880,7 @@ export async function openTestSession({
   const close = () => {
     runtime.forgetSettings();
     runtime.stopSessions();
+    runtime.resetSharedRpcReplies();
     activeRoostServer?.closeSse();
     if (previousNavigator)
       Object.defineProperty(globalThis, 'navigator', previousNavigator);
