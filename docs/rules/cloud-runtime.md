@@ -34,9 +34,12 @@ Read before changing login, the data runtime, the offscreen WebView and watchdog
   and never resend an unacknowledged socket append over HTTP. Foreground resume
   clears WebSocket fallback cooldowns so suspended sockets reconnect over WS.
   Plaintext `machineRpc` reuses one shared `:rpc:res:<machineId>:<id>` reply
-  stream per `(workspaceId, machineId)` across calls, demultiplexing replies by
-  `id` while advancing a single confirmed offset (stopping the reader when idle
-  and rotating only if the stream expires/closes); `subscribeMachineHistory`
-  keeps its own dedicated reply stream.
+  stream per `(workspaceId, machineId)` across calls, registering each waiter
+  before `appendRequest` and demultiplexing replies by `id` while advancing a
+  single confirmed offset (stopping the reader when idle, retrying transient
+  `timeout`/`network_error` reads while live waiters remain, isolating per-caller
+  grants, clearing on workspace/account scope changes, and rotating only if the
+  stream expires/closes); `subscribeMachineHistory` keeps its own dedicated reply
+  stream.
 - The Status view layout and its writes come only from the shared Lody planner vendored verbatim in `packages/cloud-runtime/src/protocol/lody-shared` (hash-checked, golden vectors run in `apps/ios/tests/cloud/status-view.test.mjs`); refresh it from upstream, never edit or reimplement it, and never sort or classify those lists in Swift ([details](../../packages/cloud-runtime/README.md#status-view)).
 - Bundled runtime code must run on the iOS 16.4 WebKit (the deployment target). Every esbuild bundle targets `safari16.4`. A Web API newer than 16.4 is either feature-guarded at its call or polyfilled in `src/runtime/platform-fallbacks.ts`, which installs `AbortSignal.any` (17.4, `abort-signal-any.ts`) and `URL.canParse` (17.0, `url-can-parse.ts`) only where missing. The runtime entry imports it before any other module, and every host document that bundles runtime modules (including Android's) imports it first too; `apps/ios/tests/native/data-runtime.test.mjs` runs catalog sync with both APIs removed.

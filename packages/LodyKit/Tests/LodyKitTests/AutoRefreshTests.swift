@@ -566,22 +566,86 @@ final class AutoRefreshTests: XCTestCase {
     XCTAssertEqual(roleCalls, 5)
     XCTAssertFalse(store.isRetrying("role"))
 
-    // High-frequency session flushes, routine catalog updates, and repeated live events must NOT re-arm.
+    // High-frequency session flushes, routine catalog updates while already live, and repeated live events must NOT re-arm.
     NotificationCenter.default.post(name: .lodyDataRuntimeEvent, object: nil, userInfo: ["state": "live", "sessionId": "s-1", "session": "{}"])
     NotificationCenter.default.post(name: .lodyDataRuntimeEvent, object: nil, userInfo: ["state": "live", "reason": "catalog"])
     NotificationCenter.default.post(name: .lodyDataRuntimeEvent, object: nil, userInfo: ["state": "live"])
     try? await Task.sleep(for: .milliseconds(50))
-    XCTAssertEqual(roleCalls, 5, "Session flushes, catalog publishes, and repeated live events must not re-arm")
+    XCTAssertEqual(roleCalls, 5, "Session flushes, routine catalog publishes, and repeated live events must not re-arm")
 
-    // A genuine offline -> live transition re-arms the exhausted incomplete category while leaving non-retryable categories untouched.
+    // A genuine offline -> live transition via catalog (reason == "catalog") MUST still re-arm.
     roleShouldComplete = true
     NotificationCenter.default.post(name: .lodyDataRuntimeEvent, object: nil, userInfo: ["state": "offline"])
-    NotificationCenter.default.post(name: .lodyDataRuntimeEvent, object: nil, userInfo: ["state": "live", "reason": "synced"])
+    NotificationCenter.default.post(name: .lodyDataRuntimeEvent, object: nil, userInfo: ["state": "live", "reason": "catalog"])
     await fulfillment(of: [roleRecovered], timeout: 5)
     XCTAssertEqual(roleCalls, 6)
     XCTAssertEqual(permissionCalls, 1, "Non-retryable permission_denied must never re-arm")
     XCTAssertEqual(invalidFileCalls, 1, "Non-retryable invalid_file_list must never re-arm")
     XCTAssertEqual(store.catalog("role")?.items.map(\.path), ["role-1"])
+  }
+
+  func testMentionCatalogStoreRearmsOnCreationOptionsChangedEvenWithStickyCatalogReasonAndGuardsEnsureFileAfterFailure() async {
+    MentionFileCache.clear()
+    var roleCalls = 0
+    var fileCalls = 0
+    var roleShouldComplete = false
+    let roleExhausted = expectation(description: "role exhausts initial retries")
+    let roleRecovered = expectation(description: "creationOptionsChanged with sticky catalog reason rearms role")
+
+    let service = MentionService { _, category in
+      if category == "file" {
+        fileCalls += 1
+        throw TransientFailure(message: "invalid_file_list")
+      }
+      if category == "role" {
+        roleCalls += 1
+        if roleShouldComplete {
+          return MentionCatalog(
+            items: [MentionItem(path: "role-2", name: "Builder", kind: .role, subtitle: "", insertText: "@role:role-2", emoji: nil, revision: nil)],
+            truncated: false,
+            incomplete: false
+          )
+        }
+        return MentionCatalog(items: [], truncated: false, incomplete: true)
+      }
+      return MentionCatalog(items: [], truncated: false, incomplete: false)
+    }
+
+    let store = MentionCatalogStore(
+      source: MentionSource(workspaceId: "ws-1", sessionId: "s-1"),
+      service: service,
+      retrySleep: { _ in },
+      runtimeWorkspace: { "ws-1" },
+      runtimePhase: { "live" }
+    )
+
+    // Non-retryable file failure must NOT be re-triggered by subsequent ensureFileCatalogLoaded() calls.
+    _ = try? await store.load("file")
+    XCTAssertEqual(fileCalls, 1)
+    store.ensureFileCatalogLoaded()
+    await Task.yield()
+    XCTAssertEqual(fileCalls, 1, "ensureFileCatalogLoaded() must not re-fire after a non-retryable failure")
+
+    store.changed = {
+      if !roleShouldComplete, roleCalls == 5, !store.isRetrying("role") {
+        roleExhausted.fulfill()
+      } else if roleShouldComplete, store.catalog("role")?.incomplete == false, !store.isRetrying("role") {
+        roleRecovered.fulfill()
+      }
+    }
+    _ = try? await store.load("role")
+    await fulfillment(of: [roleExhausted], timeout: 5)
+
+    // DataRuntime.emitStatus(["creationOptionsChanged": true]) inherits sticky reason == "catalog" from status().
+    roleShouldComplete = true
+    NotificationCenter.default.post(
+      name: .lodyDataRuntimeEvent,
+      object: nil,
+      userInfo: ["state": "live", "reason": "catalog", "creationOptionsChanged": true]
+    )
+    await fulfillment(of: [roleRecovered], timeout: 5)
+    XCTAssertEqual(roleCalls, 6)
+    XCTAssertEqual(store.catalog("role")?.items.map(\.path), ["role-2"])
   }
 
   func testMentionCatalogStorePreloadSkipsFileAndLazyLoadUsesCache() async {

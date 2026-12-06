@@ -222,7 +222,6 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
       case "relayReady": relayReady()
       case "contentHeight": controller.setComposerHeight(body["height"] as? CGFloat ?? 64)
       case "mentionBrowse": browseMentions(body)
-      case "mentionOpen": mentions?.ensureFileCatalogLoaded()
       case "optionChange": controller.composerOptionChanged(body)
       default: break
       }
@@ -356,6 +355,7 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     }
     guard let machineId = page.machine?.id, !machineId.isEmpty else {
       mentions = nil
+      input.composer.mentionStore = nil
       input.composer.setMentionItems("null")
       return
     }
@@ -370,6 +370,7 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
       input.composer.setMentionItems(store.composerItemsJSON())
     }
     mentions = store
+    input.composer.mentionStore = store
     input.composer.setMentionItems(store.composerItemsJSON())
     store.preload()
   }

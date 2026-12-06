@@ -18,6 +18,7 @@ import {
   setWorkspaceSocketGrant,
   streamsWebSocketEnabled,
 } from '../live-read.ts';
+import { resetSharedRpcReplies } from '../machine-rpc';
 import { sessionActionMeta } from '../fork-session';
 import { machineSupportsSessionHistoryProtocol } from '../upstream-roost.js';
 
@@ -138,6 +139,7 @@ export function registerLifecycle(ctx: RuntimeContext) {
         workspaceId !== state.workspace || userId !== state.userId;
       if (scopeChanged) {
         stopSessions();
+        resetSharedRpcReplies();
         ctx.closeTodayPages?.();
         state.workspaceReplica = undefined;
         state.pinSections = { sections: [], loaded: false };

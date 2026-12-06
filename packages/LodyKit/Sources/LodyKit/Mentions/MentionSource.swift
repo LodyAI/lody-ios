@@ -78,12 +78,14 @@ final class MentionCatalogStore {
     userId: String = "",
     service: MentionService = .live,
     retrySleep: @escaping AutoRefreshSleep = AutoRefresh.defaultSleep,
-    runtimeWorkspace: @escaping @MainActor () -> String? = { DataRuntime.current?.workspace }
+    runtimeWorkspace: @escaping @MainActor () -> String? = { DataRuntime.current?.workspace },
+    runtimePhase: @escaping @MainActor () -> String? = { DataRuntime.current?.status()["state"] as? String }
   ) {
     self.source = source
     self.userId = userId
     self.service = service
     self.runtimeWorkspace = runtimeWorkspace
+    self.lastRuntimePhase = runtimePhase()
     self.retries = KeyedAutoRefresh(policy: .transientRead, sleep: retrySleep)
     for kind in MentionWorkspaceCache.kinds { cached[kind] = MentionWorkspaceCache.memory(kind, userId: userId, workspaceId: source.workspaceId) }
     installRecoveryObservers()
@@ -109,24 +111,28 @@ final class MentionCatalogStore {
 
   func catalog(_ category: String) -> MentionCatalog? { shown(category) }
 
+  @discardableResult
+  private func restoreFileCacheIfPresent() -> Bool {
+    guard catalogs["file"] == nil,
+          let cachedFile = MentionFileCache.read(userId: userId, source: source) else { return false }
+    catalogs["file"] = cachedFile
+    publish()
+    return true
+  }
+
   func preload() {
     restoreCache()
-    if catalogs["file"] == nil, let cachedFile = MentionFileCache.read(userId: userId, source: source) {
-      catalogs["file"] = cachedFile
-      publish()
-    }
+    restoreFileCacheIfPresent()
     for category in Self.preloadCategories { Task { _ = try? await load(category) } }
   }
 
   /// Loads the file mention catalog on demand when the mention panel opens, reusing a short-TTL
   /// in-memory cache so reopening `@` or switching conversations does not re-fetch multi-MiB lists.
+  /// Respects active backoff timers and non-retryable failures so reopening `@` never loops.
   func ensureFileCatalogLoaded() {
-    if catalogs["file"] != nil || pending["file"] != nil { return }
-    if let cachedFile = MentionFileCache.read(userId: userId, source: source) {
-      catalogs["file"] = cachedFile
-      publish()
-      return
-    }
+    guard catalogs["file"] == nil, pending["file"] == nil, !retries.isScheduled(for: "file") else { return }
+    if failed.contains("file"), !retries.isRetryable(for: "file") { return }
+    if restoreFileCacheIfPresent() { return }
     Task { _ = try? await load("file") }
   }
 
@@ -147,9 +153,6 @@ final class MentionCatalogStore {
       pending[category] = nil
       failed.remove(category)
       catalogs[category] = value
-      if category == "file" {
-        MentionFileCache.write(value, userId: userId, source: source)
-      }
       remember(category, value)
       if value.incomplete && Self.shouldAutoRetryIncomplete(category) {
         scheduleAutoRetry(for: category)
@@ -195,13 +198,12 @@ final class MentionCatalogStore {
     observers.add(NotificationCenter.default.addObserver(forName: .lodyDataRuntimeEvent, object: nil, queue: .main) { [weak self] note in
       let info = note.userInfo
       let optionsChanged = info?["creationOptionsChanged"] as? Bool == true
-      // Ignore high-frequency session flushes and routine catalog publishes that repeat state == "live".
+      // Ignore high-frequency session streaming flushes that repeat state == "live".
       let isSessionUpdate = info?["session"] != nil || info?["sessionId"] != nil
-      let isCatalogPublish = info?["reason"] as? String == "catalog"
       let state = info?["state"] as? String
       MainActor.assumeIsolated {
         guard let self, self.runtimeWorkspace() == workspaceId else { return }
-        if isSessionUpdate || isCatalogPublish {
+        if isSessionUpdate {
           if let state { self.lastRuntimePhase = state }
           return
         }
@@ -258,6 +260,10 @@ final class MentionCatalogStore {
     case "cmd":
       guard !value.incomplete else { return }
       entry = ("shortcut", MentionCatalog(items: value.items.filter(Self.isShortcut), truncated: false, incomplete: false))
+    case "file":
+      // File `incomplete` is deterministic (static path validation), so caching it is intentional.
+      MentionFileCache.write(value, userId: userId, source: source)
+      return
     default: return
     }
     cached[entry.kind] = entry.value
@@ -387,6 +393,7 @@ enum MentionFileCache {
   }
 
   static func read(userId: String, source: MentionSource, now: Date = Date()) -> MentionCatalog? {
+    guard !userId.isEmpty, !source.workspaceId.isEmpty else { return nil }
     let key = key(userId: userId, source: source)
     guard let entry = entries[key] else { return nil }
     if now.timeIntervalSince(entry.storedAt) > ttl {
@@ -397,6 +404,7 @@ enum MentionFileCache {
   }
 
   static func write(_ catalog: MentionCatalog, userId: String, source: MentionSource, now: Date = Date()) {
+    guard !userId.isEmpty, !source.workspaceId.isEmpty else { return }
     let key = key(userId: userId, source: source)
     entries[key] = Entry(catalog: catalog, storedAt: now)
     if entries.count > maxEntries,

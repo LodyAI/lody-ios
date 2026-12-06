@@ -208,13 +208,13 @@ extension SessionController {
 extension SessionController {
   func wireMentionEvents() {
     chat.onMentionBrowse = { [weak self] body in self?.browseMentions(body) }
-    chat.onMentionOpen = { [weak self] in self?.mentions?.ensureFileCatalogLoaded() }
   }
 
   func renderMentions(_ state: SessionListState, _ session: SessionItem) {
     guard !state.workspaceId.isEmpty, !state.userId.isEmpty else {
       guard mentions != nil else { return }
       mentions = nil
+      chat.composer.mentionStore = nil
       chat.composer.setMentionItems("null")
       return
     }
@@ -230,6 +230,7 @@ extension SessionController {
       chat.composer.setMentionItems(store.composerItemsJSON())
     }
     mentions = store
+    chat.composer.mentionStore = store
     chat.composer.setMentionItems(store.composerItemsJSON())
     store.preload()
   }

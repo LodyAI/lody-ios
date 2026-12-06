@@ -146,7 +146,6 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var onTitleMenu: ([String: Any]) -> Void = { _ in }
   var onComposerOptionChange: ([String: Any]) -> Void = { _ in }
   var onMentionBrowse: ([String: Any]) -> Void = { _ in }
-  var onMentionOpen: () -> Void = {}
   let titleButton = ChatNavigationTitleButton()
   var pageOwnsHeader = false { didSet { composer.fullScreenTopInset = pageHeaderHeight } }
   var pageHeaderSitsInTopSafeArea = false {
@@ -666,7 +665,6 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     addSubview(simulatorPreview)
     simulatorPreview.onAction = { [weak self] in self?.onPreview(["action": $0]) }
     composer.onMentionBrowse = { [weak self] in self?.onMentionBrowse($0) }
-    composer.onMentionOpen = { [weak self] in self?.onMentionOpen() }
     composer.onComposerOptionChange = { [weak self] in self?.onComposerOptionChange($0) }
     empty.numberOfLines = 0
     empty.textAlignment = .center
@@ -1261,7 +1259,6 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     incoming.onQueueEditCancel = old.onQueueEditCancel
     incoming.onPreview = old.onPreview
     incoming.onMentionBrowse = old.onMentionBrowse
-    incoming.onMentionOpen = old.onMentionOpen
     incoming.onComposerOptionChange = old.onComposerOptionChange
     incoming.onDraftChange = old.onDraftChange
     incoming.allowsFullScreen = old.allowsFullScreen

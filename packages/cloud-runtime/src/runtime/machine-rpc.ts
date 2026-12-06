@@ -32,12 +32,15 @@ export type PreparedRpcReply = {
 
 const SHARED_REPLY_TTL_SECONDS = 24 * 60 * 60;
 const MAX_SHARED_REPLY_CHANNELS = 32;
+const TRANSIENT_READ_RETRY_MS = [500, 1000, 2000];
 
 type RpcWaiter = {
   method: string;
+  grant: Grant;
   onProgress?: (progress: Record<string, unknown>) => void;
   resolve: (reply: RpcReply) => void;
   reject: (error: Error) => void;
+  cleanup: () => void;
 };
 
 type SharedReplyChannel = {
@@ -46,7 +49,7 @@ type SharedReplyChannel = {
   machineId: string;
   replyTo: string;
   response: Awaited<ReturnType<typeof clientFor>>;
-  latestGrant: Grant;
+  fallbackGrant: Grant;
   offset: string;
   waiters: Map<string, RpcWaiter>;
   readerAbort: AbortController | null;
@@ -54,52 +57,53 @@ type SharedReplyChannel = {
   lastUsedAt: number;
 };
 
-const sharedReplyChannels = new Map<string, Promise<SharedReplyChannel>>();
-const resolvedReplyChannels = new Map<string, SharedReplyChannel>();
+type ChannelEntry =
+  | { status: 'creating'; promise: Promise<SharedReplyChannel> }
+  | { status: 'ready'; channel: SharedReplyChannel };
+
+const channels = new Map<string, ChannelEntry>();
 
 export function resetSharedRpcReplies() {
-  for (const channel of resolvedReplyChannels.values()) {
-    channel.readerAbort?.abort();
-    channel.readerAbort = null;
+  for (const entry of channels.values()) {
+    if (entry.status !== 'ready') continue;
+    entry.channel.readerAbort?.abort();
+    entry.channel.readerAbort = null;
   }
-  resolvedReplyChannels.clear();
-  sharedReplyChannels.clear();
+  channels.clear();
 }
 
 function evictChannel(channel: SharedReplyChannel) {
-  if (resolvedReplyChannels.get(channel.key) === channel) {
-    resolvedReplyChannels.delete(channel.key);
-    sharedReplyChannels.delete(channel.key);
+  const entry = channels.get(channel.key);
+  if (entry?.status === 'ready' && entry.channel === channel) {
+    channels.delete(channel.key);
   }
 }
 
 function pruneIdleChannels() {
-  if (resolvedReplyChannels.size <= MAX_SHARED_REPLY_CHANNELS) return;
+  if (channels.size <= MAX_SHARED_REPLY_CHANNELS) return;
   let oldest: SharedReplyChannel | undefined;
-  for (const channel of resolvedReplyChannels.values()) {
-    if (channel.waiters.size > 0) continue;
-    if (!oldest || channel.lastUsedAt < oldest.lastUsedAt) oldest = channel;
+  for (const entry of channels.values()) {
+    if (entry.status !== 'ready' || entry.channel.waiters.size > 0) continue;
+    if (!oldest || entry.channel.lastUsedAt < oldest.lastUsedAt)
+      oldest = entry.channel;
   }
   if (oldest) evictChannel(oldest);
+}
+
+function abortError(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason;
+  const error = new Error('This operation was aborted');
+  error.name = 'AbortError';
+  return error;
 }
 
 function raceSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
     promise.catch(() => {});
-    return Promise.reject(
-      signal.reason instanceof Error
-        ? signal.reason
-        : new DOMException('This operation was aborted', 'AbortError'),
-    );
+    return Promise.reject(abortError(signal));
   }
   return new Promise<T>((resolve, reject) => {
-    const onAbort = () => {
-      reject(
-        signal.reason instanceof Error
-          ? signal.reason
-          : new DOMException('This operation was aborted', 'AbortError'),
-      );
-    };
+    const onAbort = () => reject(abortError(signal));
     signal.addEventListener('abort', onAbort, { once: true });
     promise.then(
       (value) => {
@@ -114,6 +118,60 @@ function raceSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(abortError(signal));
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError(signal));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function createReplyStream(
+  workspaceId: string,
+  machineId: string,
+  grant: Grant,
+  ttlSeconds: number,
+): Promise<PreparedRpcReply> {
+  const replyTo = `${workspaceId}:rpc:res:${machineId}:${crypto.randomUUID()}`;
+  const response = await clientFor(replyTo, grant);
+  const created = await response.create({
+    contentType: 'application/json',
+    ttlSeconds,
+  });
+  if (!created.ok) throw rpcStreamError(created.result);
+  return { replyTo, response };
+}
+
+/**
+ * Resolves a grant for the shared reader by trying live waiters' grants in
+ * reverse insertion order before falling back to the channel's last grant, so
+ * one cancelled/closed session's grant cannot poison unrelated concurrent RPCs.
+ */
+async function resolveChannelGrant(
+  channel: SharedReplyChannel,
+): Promise<{ token: string; gatewayBaseUrl: string }> {
+  const candidates = [...channel.waiters.values()]
+    .reverse()
+    .map((w) => w.grant);
+  if (!candidates.length) candidates.push(channel.fallbackGrant);
+  let lastError: unknown;
+  for (const candidate of candidates) {
+    try {
+      return await candidate();
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('grant_unavailable');
+}
+
 async function createSharedReplyChannel(
   key: string,
   workspaceId: string,
@@ -121,39 +179,29 @@ async function createSharedReplyChannel(
   grant: Grant,
   timeoutMs: number,
 ): Promise<SharedReplyChannel> {
-  const replyTo = `${workspaceId}:rpc:res:${machineId}:${crypto.randomUUID()}`;
-  let latestGrant: Grant = grant;
-  const channelGrant: Grant = () => latestGrant();
-  const response = await clientFor(replyTo, channelGrant);
-  const created = await response.create({
-    contentType: 'application/json',
-    ttlSeconds: Math.max(
-      SHARED_REPLY_TTL_SECONDS,
-      Math.ceil(timeoutMs / 1000) + 60,
-    ),
-  });
-  if (!created.ok) throw rpcStreamError(created.result);
-  const channel: SharedReplyChannel = {
+  const ttlSeconds = Math.max(
+    SHARED_REPLY_TTL_SECONDS,
+    Math.ceil(timeoutMs / 1000) + 60,
+  );
+  const { replyTo, response } = await createReplyStream(
+    workspaceId,
+    machineId,
+    grant,
+    ttlSeconds,
+  );
+  return {
     key,
     workspaceId,
     machineId,
     replyTo,
     response,
-    get latestGrant() {
-      return latestGrant;
-    },
-    set latestGrant(next: Grant) {
-      latestGrant = next;
-    },
+    fallbackGrant: grant,
     offset: '-1',
     waiters: new Map(),
     readerAbort: null,
     readerLoop: null,
     lastUsedAt: Date.now(),
   };
-  resolvedReplyChannels.set(key, channel);
-  pruneIdleChannels();
-  return channel;
 }
 
 async function getSharedReplyChannel(
@@ -165,32 +213,44 @@ async function getSharedReplyChannel(
 ): Promise<SharedReplyChannel> {
   signal.throwIfAborted();
   const key = `${workspaceId}\0${machineId}`;
-  const existing = resolvedReplyChannels.get(key);
-  if (existing) {
-    existing.latestGrant = getGrant;
-    existing.lastUsedAt = Date.now();
-    return existing;
+  const existing = channels.get(key);
+  if (existing?.status === 'ready') {
+    existing.channel.fallbackGrant = getGrant;
+    existing.channel.lastUsedAt = Date.now();
+    return existing.channel;
   }
-  let inflight = sharedReplyChannels.get(key);
-  if (!inflight) {
-    const created = createSharedReplyChannel(
-      key,
-      workspaceId,
-      machineId,
-      getGrant,
-      timeoutMs,
-    ).catch((error) => {
-      if (sharedReplyChannels.get(key) === created) {
-        sharedReplyChannels.delete(key);
-      }
-      throw error;
-    });
-    sharedReplyChannels.set(key, created);
-    inflight = created;
+  let entry: Extract<ChannelEntry, { status: 'creating' }>;
+  if (existing?.status === 'creating') {
+    entry = existing;
+  } else {
+    entry = {
+      status: 'creating',
+      promise: createSharedReplyChannel(
+        key,
+        workspaceId,
+        machineId,
+        getGrant,
+        timeoutMs,
+      ).then(
+        (channel) => {
+          // Only promote to 'ready' if no resetSharedRpcReplies() superseded this creation.
+          if (channels.get(key) === entry) {
+            channels.set(key, { status: 'ready', channel });
+            pruneIdleChannels();
+          }
+          return channel;
+        },
+        (error) => {
+          if (channels.get(key) === entry) channels.delete(key);
+          throw error;
+        },
+      ),
+    };
+    channels.set(key, entry);
   }
-  const channel = await raceSignal(inflight, signal);
+  const channel = await raceSignal(entry.promise, signal);
   signal.throwIfAborted();
-  channel.latestGrant = getGrant;
+  channel.fallbackGrant = getGrant;
   channel.lastUsedAt = Date.now();
   return channel;
 }
@@ -225,10 +285,11 @@ function ensureChannelReader(channel: SharedReplyChannel) {
   if (channel.readerLoop || channel.waiters.size === 0) return;
   const abort = new AbortController();
   channel.readerAbort = abort;
-  const channelGrant: Grant = () => channel.latestGrant();
+  const channelGrant: Grant = () => resolveChannelGrant(channel);
   let loop: Promise<void> | null = null;
   loop = (async () => {
     let tail: Awaited<ReturnType<typeof replyReader>> | undefined;
+    let transientErrors = 0;
     try {
       const response = await clientFor(channel.replyTo, channelGrant);
       if (abort.signal.aborted) return;
@@ -245,10 +306,25 @@ function ensureChannelReader(channel: SharedReplyChannel) {
               signal: abort.signal,
             });
         if (!read.ok) {
-          if (read.result.code === 'not_found' || read.result.code === 'gone')
-            evictChannel(channel);
+          const { code } = read.result;
+          // Transient poll timeouts / network blips must not fail slow or newly-sent
+          // concurrent waiters; each waiter enforces its own AbortSignal deadline.
+          if (code === 'timeout') {
+            transientErrors = 0;
+            continue;
+          }
+          if (code === 'network_error') {
+            const delay =
+              TRANSIENT_READ_RETRY_MS[
+                Math.min(transientErrors++, TRANSIENT_READ_RETRY_MS.length - 1)
+              ];
+            await sleepAbortable(delay, abort.signal);
+            continue;
+          }
+          if (code === 'not_found' || code === 'gone') evictChannel(channel);
           throw rpcStreamError(read.result);
         }
+        transientErrors = 0;
         channel.offset = read.result.nextOffset;
         channel.lastUsedAt = Date.now();
         if (read.result.payload) {
@@ -295,16 +371,15 @@ async function prepareDedicatedReply(
   signal: AbortSignal,
   timeoutMs: number,
 ): Promise<PreparedRpcReply> {
-  const replyTo = `${workspaceId}:rpc:res:${machineId}:${crypto.randomUUID()}`;
-  const response = await clientFor(replyTo, grant);
   signal.throwIfAborted();
-  const created = await response.create({
-    contentType: 'application/json',
-    ttlSeconds: Math.max(300, Math.ceil(timeoutMs / 1000) + 60),
-  });
-  if (!created.ok) throw rpcStreamError(created.result);
+  const prepared = await createReplyStream(
+    workspaceId,
+    machineId,
+    grant,
+    Math.max(300, Math.ceil(timeoutMs / 1000) + 60),
+  );
   signal.throwIfAborted();
-  return { replyTo, response };
+  return prepared;
 }
 
 export async function prepareRpcReply(
@@ -435,7 +510,9 @@ export async function machineRpc(
     };
     channel.waiters.set(id, {
       method,
+      grant: getGrant,
       onProgress,
+      cleanup,
       resolve: (reply) => {
         if (settled) return;
         settled = true;
@@ -465,7 +542,9 @@ export async function machineRpc(
       signal,
     });
   } catch (error) {
+    const waiter = channel.waiters.get(id);
     channel.waiters.delete(id);
+    waiter?.cleanup();
     stopChannelReaderIfIdle(channel);
     replyPromise.catch(() => {});
     throw error;

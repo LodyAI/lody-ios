@@ -359,3 +359,135 @@ test('shared reply stream rotates automatically after not_found error', async ()
   assert.equal(createdStreams.length, 2);
   assert.notEqual(createdStreams[0], createdStreams[1]);
 });
+
+test('shared reader retries transient timeout without failing concurrent waiters', async () => {
+  const sent = [];
+  let reads = 0;
+  const context = {
+    crypto,
+    Date,
+    TextDecoder,
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    clientFor: async (stream) =>
+      stream.includes(':rpc:req:')
+        ? {
+            append: async (value) => {
+              sent.push(JSON.parse(value.part.body));
+              return { ok: true };
+            },
+          }
+        : {
+            create: async () => ({ ok: true }),
+            readOnce: async () => {
+              reads++;
+              if (reads === 1) {
+                return { ok: false, result: { code: 'timeout' } };
+              }
+              const envelope = sent[0];
+              return {
+                ok: true,
+                result: {
+                  nextOffset: '20',
+                  payload: {
+                    body: new TextEncoder().encode(
+                      JSON.stringify({
+                        id: envelope.id,
+                        result: { slow: true },
+                      }),
+                    ),
+                  },
+                },
+              };
+            },
+          },
+  };
+  const call = load(context);
+  const reply = await call(
+    'w1',
+    'm1',
+    'session/fork',
+    {},
+    async () => ({ token: 't', gatewayBaseUrl: 'https://g' }),
+    new AbortController().signal,
+    undefined,
+    120000,
+  );
+  assert.equal(reads, 2);
+  assert.equal(reply.result.slow, true);
+});
+
+test('per-caller grant failure falls back to another live waiter grant on the shared channel', async () => {
+  const sent = [];
+  let authCalls = 0;
+  const context = {
+    crypto,
+    Date,
+    TextDecoder,
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    clientFor: async (stream, getGrant) =>
+      stream.includes(':rpc:req:')
+        ? {
+            append: async (value) => {
+              sent.push(JSON.parse(value.part.body));
+              return { ok: true };
+            },
+          }
+        : {
+            create: async () => ({ ok: true }),
+            readOnce: async () => {
+              authCalls++;
+              const grant = await getGrant();
+              assert.equal(grant.token, 'healthy-token');
+              return {
+                ok: true,
+                result: {
+                  nextOffset: '30',
+                  payload: {
+                    body: new TextEncoder().encode(
+                      JSON.stringify(
+                        sent.map((e) => ({ id: e.id, result: { ok: e.id } })),
+                      ),
+                    ),
+                  },
+                },
+              };
+            },
+          },
+  };
+  const call = load(context);
+  let failSecondGrant = false;
+  const p1 = call(
+    'w1',
+    'm1',
+    'machine/a',
+    {},
+    async () => ({ token: 'healthy-token', gatewayBaseUrl: 'https://g' }),
+    new AbortController().signal,
+    undefined,
+    30000,
+    'live-1',
+  );
+  const p2 = call(
+    'w1',
+    'm1',
+    'machine/b',
+    {},
+    async () => {
+      if (failSecondGrant) throw new Error('workspace_changed');
+      failSecondGrant = true;
+      return { token: 'healthy-token', gatewayBaseUrl: 'https://g' };
+    },
+    new AbortController().signal,
+    undefined,
+    30000,
+    'poison-2',
+  );
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.result.ok, 'live-1');
+  assert.equal(r2.result.ok, 'poison-2');
+  assert.ok(authCalls >= 1);
+});
