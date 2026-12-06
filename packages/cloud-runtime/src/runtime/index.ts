@@ -94,6 +94,7 @@ import { registerProposals } from './handlers/proposals.ts';
 import { registerSharing } from './handlers/sharing.ts';
 import { registerStatusView } from './handlers/status-view.ts';
 import { registerToday } from './handlers/today.ts';
+import { registerE2ee } from './handlers/e2ee.ts';
 import {
   createTailReader,
   streamsWebSocket,
@@ -2038,6 +2039,7 @@ registerProposals(ctx);
 registerSharing(ctx);
 registerStatusView(ctx);
 const today = registerToday(ctx);
+registerE2ee(ctx);
 ctx.closeTodayPages = () => today.closeAll();
 registerContent(ctx);
 registerSessions(ctx, getMentions);

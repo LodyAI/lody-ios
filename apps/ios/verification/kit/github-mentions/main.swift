@@ -96,6 +96,7 @@ final class GitHubProtocol: URLProtocol {
 @main @MainActor struct Check {
   static func main() async throws {
     URLProtocol.registerClass(GitHubProtocol.self)
+    ConvexCloud.noRedirectSession = ConvexCloud.makeNoRedirectSession(protocolClasses: [GitHubProtocol.self])
     let linked = try await GitHubMentions.load(workspace: "linked", repo: "LodyAI/Lody")
     let items = linked["items"] as! [[String: Any]]
     assert(items.count == 2 && items[0]["kind"] as? String == "issue" && items[1]["kind"] as? String == "pr")

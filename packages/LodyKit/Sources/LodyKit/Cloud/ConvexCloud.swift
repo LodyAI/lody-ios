@@ -22,15 +22,22 @@ import Foundation
     }
   }
 
-  static let noRedirectSession: URLSession = {
+  static func makeNoRedirectSession(protocolClasses: [AnyClass]? = nil) -> URLSession {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.httpShouldSetCookies = false
     configuration.httpCookieAcceptPolicy = .never
     configuration.httpCookieStorage = nil
     configuration.urlCache = nil
     configuration.timeoutIntervalForRequest = 30
+    if let protocolClasses {
+      configuration.protocolClasses = protocolClasses
+    }
     return URLSession(configuration: configuration, delegate: NoRedirectDelegate(), delegateQueue: nil)
-  }()
+  }
+
+  /// Ephemeral, cookie-free, redirect-refusing session used for all credentialed requests.
+  /// Verification harnesses may replace this via `makeNoRedirectSession(protocolClasses:)`.
+  static var noRedirectSession: URLSession = makeNoRedirectSession()
 
   private static var convexJWT: (credential: String, token: String, until: Date)?
   private static var convexJWTPending: (credential: String, task: Task<String, Error>)?
@@ -130,7 +137,7 @@ import Foundation
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       request.httpBody = try JSONSerialization.data(withJSONObject: body)
     }
-    let (data, response) = try await URLSession.shared.data(for: request)
+    let (data, response) = try await noRedirectSession.data(for: request)
     guard let http = response as? HTTPURLResponse else { throw failure(code: 1, message: "invalid_response") }
     if http.statusCode == 401 { throw failure(code: 401, message: "unauthorized") }
     return (data, http.statusCode)
