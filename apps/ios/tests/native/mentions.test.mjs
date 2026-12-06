@@ -110,34 +110,48 @@ test('partial discovery cannot expand a global skill while its project override 
   }
 });
 
-test('workspace sessions exclude self, prefer unarchived entries, and retain stable ids through renames', () => {
-  const fixture = (id, archived, createdAt) => ({
+test('workspace sessions exclude self and archived entries, sort active by recency, and retain stable ids through renames', () => {
+  const fixture = (id, archived, createdAt, extra = {}) => ({
     id,
     title: id,
     archived,
     createdAt,
     projectId: 'p',
     machineId: 'm',
+    ...extra,
   });
   const result = mentions.sessionMentions(
     [
       fixture('self', false, '2026-09-11'),
-      fixture('old', true, '2026-09-12'),
-      fixture('active', false, '2026-09-10'),
+      fixture('archived-recent', true, '2026-09-14', {
+        lastMessageAt: Date.parse('2026-09-15'),
+      }),
+      fixture('archived-parent-tab', false, '2026-09-14', {
+        parentSessionId: 'archived-recent',
+      }),
+      fixture('active-older', false, '2026-09-10'),
+      fixture('active-newer', false, '2026-09-09', {
+        lastMessageAt: Date.parse('2026-09-12'),
+      }),
+      fixture('active-tab', false, '2026-09-11', {
+        parentSessionId: 'active-older',
+      }),
+      fixture('cycle-a', false, '2026-09-08', { parentSessionId: 'cycle-b' }),
+      fixture('cycle-b', false, '2026-09-07', { parentSessionId: 'cycle-a' }),
     ],
     [{ id: 'p', name: 'Project' }],
     'self',
   );
   assert.deepEqual(
     result.items.map((item) => item.path),
-    ['active', 'old'],
+    ['active-newer', 'active-tab', 'active-older', 'cycle-a', 'cycle-b'],
   );
   assert.equal(result.items[0].subtitle, 'Project');
   assert.equal(
-    mentions.expandMentionText('@session:active', [
+    mentions.expandMentionText('@session:active-newer', [
       { ...result.items[0], name: 'Renamed' },
     ]),
-    '[@Renamed](lody://session/active)',
+    '[@Renamed](lody://session/active-newer)',
   );
   assert.equal(mentions.sessionMentions([], []).items.length, 0);
   assert.equal(

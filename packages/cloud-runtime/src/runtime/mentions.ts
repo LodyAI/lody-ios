@@ -283,19 +283,41 @@ export async function mentionCatalog(
   };
 }
 
+function isSessionArchived(
+  session: import('../models/catalog').Session,
+  byId: ReadonlyMap<string, import('../models/catalog').Session>,
+): boolean {
+  if (session.archived) return true;
+  const seen = new Set<string>([session.id]);
+  let parentId = session.parentSessionId;
+  while (parentId && !seen.has(parentId)) {
+    seen.add(parentId);
+    const parent = byId.get(parentId);
+    if (!parent) break;
+    if (parent.archived) return true;
+    parentId = parent.parentSessionId;
+  }
+  return false;
+}
+
 export function sessionMentions(
   sessions: import('../models/catalog').Session[],
   projects: import('../models/catalog').Project[],
   currentId?: string,
 ): MentionCatalog {
   const names = new Map(projects.map((project) => [project.id, project.name]));
+  const byId = new Map(sessions.map((session) => [session.id, session]));
   const items = sessions
-    .filter((session) => session.id !== currentId && safeText(session.id, 256))
+    .filter(
+      (session) =>
+        session.id !== currentId &&
+        safeText(session.id, 256) &&
+        !isSessionArchived(session, byId),
+    )
     .sort(
       (a, b) =>
-        Number(a.archived) - Number(b.archived) ||
         (b.lastMessageAt ?? (Date.parse(b.createdAt) || 0)) -
-          (a.lastMessageAt ?? (Date.parse(a.createdAt) || 0)),
+        (a.lastMessageAt ?? (Date.parse(a.createdAt) || 0)),
     )
     .map((session) => ({
       path: session.id,
