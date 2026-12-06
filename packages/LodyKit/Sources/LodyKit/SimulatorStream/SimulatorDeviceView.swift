@@ -1,18 +1,12 @@
 import AVFoundation
 import UIKit
 
-/// The target Mac's DeviceKit bezel and geometry, in PNG pixels. Without it the
-/// display is shown alone; a drawn body would misstate the real hardware. Android
-/// emulators have no artwork and show a plain rounded screen.
+/// The target Mac's DeviceKit bezel and geometry, in PNG pixels.
 struct SimulatorExterior {
-  let size: CGSize
-  let screen: CGRect
-  let radius: CGFloat
-  let buttons: [(id: String, frame: CGRect)]
-  let image: UIImage?
-
-  static func plain(_ size: CGSize, radius: CGFloat = 0) -> SimulatorExterior {
-    SimulatorExterior(size: size, screen: CGRect(origin: .zero, size: size), radius: radius, buttons: [], image: nil)
+  let size: CGSize; let screen: CGRect; let radius: CGFloat
+  let buttons: [(id: String, frame: CGRect)]; let image: UIImage?
+  static func plain(_ size: CGSize, radius: CGFloat = 0) -> Self {
+    Self(size: size, screen: CGRect(origin: .zero, size: size), radius: radius, buttons: [], image: nil)
   }
 }
 
@@ -22,7 +16,7 @@ struct SimulatorExterior {
     var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
   }
 
-  let exterior: SimulatorExterior
+  private(set) var exterior: SimulatorExterior
   let display = DisplayView()
   let seed = UIImageView()
   private let bezel = UIImageView()
@@ -38,50 +32,43 @@ struct SimulatorExterior {
   init(exterior: SimulatorExterior) {
     self.exterior = exterior
     super.init(frame: .zero)
-    bezel.image = exterior.image
-    bezel.isUserInteractionEnabled = false
-    addSubview(bezel)
-    for item in [seed, display] {
-      item.clipsToBounds = true
-      item.layer.cornerCurve = .continuous
-      item.isUserInteractionEnabled = false
-      addSubview(item)
+    bezel.isUserInteractionEnabled = false; addSubview(bezel)
+    for item in [seed, display] as [UIView] {
+      item.clipsToBounds = true; item.layer.cornerCurve = .continuous
+      item.isUserInteractionEnabled = false; addSubview(item)
     }
     seed.contentMode = .scaleAspectFill
     display.displayLayer.videoGravity = .resizeAspectFill
-    for item in exterior.buttons {
-      let button = UIButton(type: .custom)
-      button.accessibilityLabel = Self.label(item.id)
-      button.accessibilityIdentifier = "simulator-button:\(item.id)"
-      button.addAction(UIAction { [weak self] _ in self?.onButton?(item.id) }, for: .touchUpInside)
-      addSubview(button)
-      buttons.append((button, item.frame))
-    }
+    apply(exterior)
   }
 
   @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+  required init?(coder: NSCoder) { fatalError() }
+
+  /// Updates bezel geometry and hardware buttons in-place so the live display layer stays intact.
+  func apply(_ next: SimulatorExterior) {
+    exterior = next; bezel.image = next.image
+    buttons.forEach { $0.0.removeFromSuperview() }
+    buttons = next.buttons.map { item in
+      let button = UIButton(type: .custom), key = "native.simulator.button.\(item.id)"
+      let text = String(localized: String.LocalizationValue(key), bundle: .lody)
+      button.accessibilityLabel = text == key ? item.id : text
+      button.accessibilityIdentifier = "simulator-button:\(item.id)"
+      button.addAction(UIAction { [weak self] _ in self?.onButton?(item.id) }, for: .touchUpInside)
+      addSubview(button); return (button, item.frame)
+    }
+    setNeedsLayout()
+  }
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    let scale = bounds.width / max(exterior.size.width, 1)
-    func scaled(_ rect: CGRect) -> CGRect {
-      CGRect(x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale, height: rect.height * scale)
-    }
+    let s = bounds.width / max(exterior.size.width, 1)
+    let scaled = { (r: CGRect) in CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s) }
     bezel.frame = bounds
-    for item in [seed, display] as [UIView] {
-      item.frame = scaled(exterior.screen)
-      item.layer.cornerRadius = exterior.radius * scale
-    }
+    for item in [seed, display] as [UIView] { item.frame = scaled(exterior.screen); item.layer.cornerRadius = exterior.radius * s }
     for (button, frame) in buttons {
-      let target = scaled(frame)
-      button.frame = target.insetBy(dx: min(0, (target.width - 44) / 2), dy: min(0, (target.height - 44) / 2))
+      let t = scaled(frame)
+      button.frame = t.insetBy(dx: min(0, (t.width - 44) / 2), dy: min(0, (t.height - 44) / 2))
     }
-  }
-
-  private static func label(_ id: String) -> String {
-    let key = "native.simulator.button.\(id)"
-    let text = String(localized: String.LocalizationValue(key), bundle: .lody)
-    return text == key ? id : text
   }
 }

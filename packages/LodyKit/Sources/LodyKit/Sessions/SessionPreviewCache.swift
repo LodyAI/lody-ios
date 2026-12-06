@@ -1,276 +1,142 @@
 import Foundation
 import UIKit
 
-/// Bounded in-memory cache that keeps active device preview streams (iOS Simulator / Android
-/// Emulator) and managed browser previews alive across conversation switches until explicitly
-/// stopped, evicted, cleared on logout / workspace switch, or purged on memory warning.
-///
-/// Capability URLs and preview tokens live strictly in memory — never written to UserDefaults,
-/// SQLite, or any synced store.
+/// Bounded in-memory cache keeping active device and browser previews alive across switches.
+/// Capability URLs and tokens live strictly in memory — never persisted to disk.
 @MainActor
 final class SessionPreviewCache {
   static let shared = SessionPreviewCache()
-  static let maxDevices = 4
-  static let maxBrowsers = 4
+  static let maxDevices = 4, maxBrowsers = 4
   static let defaultBrowserTTL: TimeInterval = 60 * 60
 
-  struct SessionKey: Hashable, Sendable {
-    let workspaceId: String
-    let userId: String
-    let sessionId: String
-  }
-
-  struct DeviceKey: Hashable, Sendable {
-    let session: SessionKey
-    let platform: DevicePlatform
-  }
+  struct SessionKey: Hashable, Sendable { let workspaceId, userId, sessionId: String }
+  struct DeviceKey: Hashable, Sendable { let session: SessionKey; let platform: DevicePlatform }
 
   final class BrowserEntry {
-    var url: URL
-    var expiresAt: Date
-    let controller: BrowserPreviewController
-
-    init(url: URL, expiresAt: Date, controller: BrowserPreviewController) {
-      self.url = url
-      self.expiresAt = expiresAt
-      self.controller = controller
-    }
-
-    func isValid(at now: Date = Date()) -> Bool {
-      expiresAt > now
-    }
+    var url: URL; var expiresAt: Date; let controller: BrowserPreviewController
+    init(url: URL, expiresAt: Date, controller: BrowserPreviewController) { self.url = url; self.expiresAt = expiresAt; self.controller = controller }
+    func isValid(at now: Date = Date()) -> Bool { expiresAt > now }
   }
 
   private final class DeviceEntry {
-    let store: SessionSimulator
-    var stream: SimulatorStreamView?
-
-    init(store: SessionSimulator) {
-      self.store = store
-    }
+    let store: SessionSimulator; var stream: SimulatorStreamView?
+    init(store: SessionSimulator) { self.store = store }
   }
 
-  private var devices: [DeviceKey: DeviceEntry] = [:]
-  private var deviceOrder: [DeviceKey] = []
-  private var browsers: [SessionKey: BrowserEntry] = [:]
-  private var browserOrder: [SessionKey] = []
+  private struct BoundedCache<Key: Hashable, Value> {
+    let limit: Int
+    var entries: [Key: Value] = [:], order: [Key] = []
+    subscript(key: Key) -> Value? { entries[key] }
+    mutating func touch(_ key: Key) { order.removeAll { $0 == key }; order.append(key) }
+    mutating func get(_ key: Key) -> Value? { guard let v = entries[key] else { return nil }; touch(key); return v }
+    @discardableResult mutating func remove(_ key: Key) -> Value? { order.removeAll { $0 == key }; return entries.removeValue(forKey: key) }
+    mutating func set(_ value: Value, for key: Key, preferEvict: ((Value) -> Bool)? = nil, onEvict: (Value) -> Void) {
+      entries[key] = value; touch(key)
+      while entries.count > limit {
+        let victim = preferEvict.flatMap { p in order.first { $0 != key && entries[$0].map(p) == true } } ?? order.first { $0 != key }
+        guard let victim, let evicted = remove(victim) else { break }
+        onEvict(evicted)
+      }
+    }
+    mutating func removeAll(where pred: (Key) -> Bool, onEvict: (Value) -> Void) {
+      for k in Array(entries.keys) where pred(k) { if let v = remove(k) { onEvict(v) } }
+    }
+    mutating func clear(onEvict: (Value) -> Void) { entries.values.forEach(onEvict); entries.removeAll(); order.removeAll() }
+  }
+
+  private var devices = BoundedCache<DeviceKey, DeviceEntry>(limit: maxDevices)
+  private var browsers = BoundedCache<SessionKey, BrowserEntry>(limit: maxBrowsers)
   private var memoryObserver: NSObjectProtocol?
 
   init(observeMemoryWarning: Bool = true) {
     if observeMemoryWarning {
-      memoryObserver = NotificationCenter.default.addObserver(
-        forName: UIApplication.didReceiveMemoryWarningNotification,
-        object: nil,
-        queue: .main
-      ) { [weak self] _ in
+      memoryObserver = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated { self?.clearAll() }
       }
     }
   }
 
-  isolated deinit {
-    if let memoryObserver { NotificationCenter.default.removeObserver(memoryObserver) }
-  }
-
-  // MARK: - Device Previews (iOS Simulator & Android Emulator)
+  isolated deinit { if let memoryObserver { NotificationCenter.default.removeObserver(memoryObserver) } }
 
   func device(for key: DeviceKey, create: () -> SessionSimulator) -> SessionSimulator {
-    if let existing = devices[key] {
-      bumpDevice(key)
-      syncDeviceStream(for: key, entry: existing)
-      return existing.store
-    }
-    let store = create()
-    let entry = DeviceEntry(store: store)
-    devices[key] = entry
-    deviceOrder.append(key)
-    store.onStop = { [weak self] in
-      self?.removeDevice(for: key)
-    }
-    store.watch(self) { [weak self] in
-      guard let self, let current = self.devices[key] else { return }
-      self.syncDeviceStream(for: key, entry: current)
-    }
+    if let existing = devices.get(key) { syncDeviceStream(for: key, entry: existing); return existing.store }
+    let store = create(), entry = DeviceEntry(store: store)
+    devices.set(entry, for: key, preferEvict: { !$0.store.running }, onEvict: teardownDevice)
+    store.onStop = { [weak self] in self?.removeDevice(for: key) }
+    store.watch(self) { [weak self] in if let self, let cur = devices[key] { syncDeviceStream(for: key, entry: cur) } }
     syncDeviceStream(for: key, entry: entry)
-    evictDevicesIfNeeded(preserving: key)
     return store
   }
 
-  func cachedDevice(for key: DeviceKey) -> SessionSimulator? {
-    devices[key]?.store
-  }
-
-  func isDeviceCached(_ store: SessionSimulator) -> Bool {
-    devices.values.contains { $0.store === store }
-  }
-
-  func removeDevice(for key: DeviceKey) {
-    deviceOrder.removeAll { $0 == key }
-    guard let entry = devices.removeValue(forKey: key) else { return }
-    teardownDevice(entry)
-  }
+  func cachedDevice(for key: DeviceKey) -> SessionSimulator? { devices[key]?.store }
+  func isDeviceCached(_ store: SessionSimulator) -> Bool { devices.entries.values.contains { $0.store === store } }
+  func removeDevice(for key: DeviceKey) { if let entry = devices.remove(key) { teardownDevice(entry) } }
 
   private func syncDeviceStream(for key: DeviceKey, entry: DeviceEntry) {
-    let json = entry.store.sourceJSON
-    if !json.isEmpty {
-      if let next = SimulatorStreamView.shared(json) {
-        if entry.stream !== next {
-          releaseStream(entry.stream)
-          next.isRetainedByCache = true
-          entry.stream = next
-        }
+    if let source = entry.store.streamSource {
+      if let next = SimulatorStreamView.shared(source), entry.stream !== next {
+        releaseStream(entry.stream); next.isRetainedByCache = true; entry.stream = next
       }
-      bumpDevice(key)
+      devices.touch(key)
     } else if !entry.store.running {
-      releaseStream(entry.stream)
-      entry.stream = nil
-    }
-  }
-
-  private func bumpDevice(_ key: DeviceKey) {
-    deviceOrder.removeAll { $0 == key }
-    deviceOrder.append(key)
-  }
-
-  private func evictDevicesIfNeeded(preserving protectedKey: DeviceKey) {
-    while devices.count > Self.maxDevices {
-      // Prefer evicting an idle/stopped entry over an actively running stream.
-      let candidate = deviceOrder.first { $0 != protectedKey && devices[$0]?.store.running != true }
-        ?? deviceOrder.first { $0 != protectedKey }
-      guard let key = candidate else { break }
-      removeDevice(for: key)
+      releaseStream(entry.stream); entry.stream = nil
     }
   }
 
   private func teardownDevice(_ entry: DeviceEntry) {
-    releaseStream(entry.stream)
-    entry.stream = nil
-    entry.store.onStop = nil
-    entry.store.finish()
+    releaseStream(entry.stream); entry.stream = nil; entry.store.onStop = nil; entry.store.finish()
   }
 
-  private func releaseStream(_ stream: SimulatorStreamView?) {
-    guard let stream else { return }
-    stream.isRetainedByCache = false
-    stream.stop()
-  }
+  private func releaseStream(_ stream: SimulatorStreamView?) { stream?.isRetainedByCache = false; stream?.stop() }
 
-  // MARK: - Browser Previews
-
-  func cachedBrowser(for key: SessionKey) -> BrowserEntry? {
-    browsers[key]
-  }
-
-  func browser(for key: SessionKey) -> BrowserEntry? {
-    guard let entry = browsers[key] else { return nil }
-    bumpBrowser(key)
-    return entry
-  }
+  func cachedBrowser(for key: SessionKey) -> BrowserEntry? { browsers[key] }
+  func browser(for key: SessionKey) -> BrowserEntry? { browsers.get(key) }
+  func removeBrowser(for key: SessionKey) { browsers.remove(key)?.controller.teardown() }
 
   @discardableResult
   func storeBrowser(url: URL, expiresAt: Date, controller: BrowserPreviewController, for key: SessionKey) -> BrowserEntry {
-    if let existing = browsers[key], existing.controller !== controller {
-      existing.controller.teardown()
-    }
+    if let existing = browsers[key], existing.controller !== controller { existing.controller.teardown() }
     let entry = BrowserEntry(url: url, expiresAt: expiresAt, controller: controller)
-    browsers[key] = entry
-    bumpBrowser(key)
-    evictBrowsersIfNeeded(preserving: key)
+    browsers.set(entry, for: key) { $0.controller.teardown() }
     return entry
   }
 
   func updateBrowser(for key: SessionKey, url: URL, expiresAt: Date) {
-    guard let entry = browsers[key] else { return }
-    entry.url = url
-    entry.expiresAt = expiresAt
-    bumpBrowser(key)
+    guard let entry = browsers.get(key) else { return }
+    entry.url = url; entry.expiresAt = expiresAt
   }
-
-  func removeBrowser(for key: SessionKey) {
-    browserOrder.removeAll { $0 == key }
-    guard let entry = browsers.removeValue(forKey: key) else { return }
-    entry.controller.teardown()
-  }
-
-  private func bumpBrowser(_ key: SessionKey) {
-    browserOrder.removeAll { $0 == key }
-    browserOrder.append(key)
-  }
-
-  private func evictBrowsersIfNeeded(preserving protectedKey: SessionKey) {
-    while browsers.count > Self.maxBrowsers {
-      guard let key = browserOrder.first(where: { $0 != protectedKey }) else { break }
-      removeBrowser(for: key)
-    }
-  }
-
-  // MARK: - Scope / Lifecycle Cleanup
 
   func clearOutside(workspaceId: String, userId: String) {
-    for key in Array(devices.keys) where key.session.workspaceId != workspaceId || key.session.userId != userId {
-      removeDevice(for: key)
-    }
-    for key in Array(browsers.keys) where key.workspaceId != workspaceId || key.userId != userId {
-      removeBrowser(for: key)
-    }
+    devices.removeAll(where: { $0.session.workspaceId != workspaceId || $0.session.userId != userId }, onEvict: teardownDevice)
+    browsers.removeAll(where: { $0.workspaceId != workspaceId || $0.userId != userId }) { $0.controller.teardown() }
   }
 
-  func clearAll() {
-    for entry in devices.values { teardownDevice(entry) }
-    devices.removeAll()
-    deviceOrder.removeAll()
-    for entry in browsers.values { entry.controller.teardown() }
-    browsers.removeAll()
-    browserOrder.removeAll()
-  }
-
-  // MARK: - Preview URL Helpers
+  func clearAll() { devices.clear(onEvict: teardownDevice); browsers.clear { $0.controller.teardown() } }
 
   private static let tokenParam = "__lody_preview_token"
   private static let tunnelHostRegex = try! NSRegularExpression(pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*\\.trycloudflare\\.com$")
 
   static func validatedPreviewURL(_ raw: String?) -> URL? {
-    guard let raw, let url = URL(string: raw),
-          url.scheme == "https",
-          url.user == nil,
-          url.password == nil,
-          url.port == nil,
-          let host = url.host else { return nil }
-    let range = NSRange(host.startIndex..<host.endIndex, in: host)
-    guard tunnelHostRegex.firstMatch(in: host, range: range) != nil else { return nil }
+    guard let raw, let url = URL(string: raw), url.scheme == "https",
+          url.user == nil, url.password == nil, url.port == nil, let host = url.host,
+          tunnelHostRegex.firstMatch(in: host, range: NSRange(host.startIndex..<host.endIndex, in: host)) != nil else { return nil }
     return url
   }
 
   static func resolveExpiresAt(_ expiresAtMs: Double?, now: Date = Date()) -> Date {
-    if let expiresAtMs, expiresAtMs.isFinite, expiresAtMs > 0 {
-      return Date(timeIntervalSince1970: expiresAtMs / 1000)
-    }
+    if let ms = expiresAtMs, ms.isFinite, ms > 0 { return Date(timeIntervalSince1970: ms / 1000) }
     return now.addingTimeInterval(defaultBrowserTTL)
   }
 
-  /// Combines a newly regenerated tunnel URL (origin + fresh token) with the path, non-token
-  /// query parameters, and fragment the user was last browsing.
   static func mergedPreviewURL(newBase: URL, previousPage: URL?) -> URL {
-    guard let previousPage,
-          var nextComponents = URLComponents(url: newBase, resolvingAgainstBaseURL: false),
-          let previousComponents = URLComponents(url: previousPage, resolvingAgainstBaseURL: false) else {
-      return newBase
-    }
-    let previousPath = previousComponents.percentEncodedPath
-    if !previousPath.isEmpty, previousPath.hasPrefix("/"), !previousPath.hasPrefix("//") {
-      nextComponents.percentEncodedPath = previousPath
-    }
-    let tokenItems = (nextComponents.queryItems ?? []).filter { $0.name == tokenParam }
-    let preservedItems = (previousComponents.queryItems ?? []).filter { $0.name != tokenParam }
-    let mergedQuery = preservedItems + tokenItems
-    nextComponents.queryItems = mergedQuery.isEmpty ? nil : mergedQuery
-    nextComponents.fragment = previousComponents.fragment
-    guard let merged = nextComponents.url,
-          merged.scheme == newBase.scheme,
-          merged.host == newBase.host,
-          merged.port == newBase.port else {
-      return newBase
-    }
+    guard let previousPage, var next = URLComponents(url: newBase, resolvingAgainstBaseURL: false),
+          let prev = URLComponents(url: previousPage, resolvingAgainstBaseURL: false) else { return newBase }
+    let path = prev.percentEncodedPath
+    if !path.isEmpty, path.hasPrefix("/"), !path.hasPrefix("//") { next.percentEncodedPath = path }
+    let query = (prev.queryItems ?? []).filter { $0.name != tokenParam } + (next.queryItems ?? []).filter { $0.name == tokenParam }
+    next.queryItems = query.isEmpty ? nil : query
+    next.fragment = prev.fragment
+    guard let merged = next.url, merged.scheme == newBase.scheme, merged.host == newBase.host, merged.port == newBase.port else { return newBase }
     return merged
   }
 }

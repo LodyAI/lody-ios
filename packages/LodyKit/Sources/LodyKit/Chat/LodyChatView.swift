@@ -137,8 +137,8 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var onPreview: ([String: Any]) -> Void = { _ in }
   private let simulatorPreview = SimulatorPreview(frame: .zero)
 
-  func setSimulatorPreview(_ json: String) {
-    simulatorPreview.setSource(json)
+  func setSimulatorPreview(_ source: SimulatorStreamSource?) {
+    simulatorPreview.setSource(source)
   }
   var onTitleMenu: ([String: Any]) -> Void = { _ in }
   var onComposerOptionChange: ([String: Any]) -> Void = { _ in }

@@ -5,137 +5,123 @@ final class SimulatorController: UIViewController {
   private let store: SessionSimulator
   private let simulator = LodySimulatorView(frame: .zero)
   private let notice = LodyEmptyStateView()
-  private var command = 0
 
   init(store: SessionSimulator) { self.store = store; super.init(nibName: nil, bundle: nil) }
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
+
   override func viewDidLoad() {
-    super.viewDidLoad()
-    view.backgroundColor = .lodyBackground
+    super.viewDidLoad(); view.backgroundColor = .lodyBackground
     for child in [simulator, notice] as [UIView] {
       child.frame = view.bounds; child.autoresizingMask = [.flexibleWidth, .flexibleHeight]; view.addSubview(child)
     }
-    store.watch(self) { [weak self] in self?.render() }
-    render()
+    store.watch(self) { [weak self] in self?.render() }; render()
   }
+
   override func didMove(toParent parent: UIViewController?) {
     super.didMove(toParent: parent)
     if let parent { simulator.adoptZoomTransition(on: parent) }
     if isViewLoaded { render() }
   }
+
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
     if navigationController == nil { simulator.returnToPreview() }
   }
+
+  private func loc(_ key: String) -> String { String(localized: String.LocalizationValue(key), bundle: .lody) }
+  private func action(_ key: String, _ sym: String, _ id: String, disabled: Bool) -> UIAction {
+    UIAction(title: loc(key), image: UIImage(systemName: sym), attributes: disabled ? .disabled : []) { [weak self] _ in self?.simulator.perform(id) }
+  }
+  private func barButton(_ sym: String, _ key: String, _ id: String, enabled: Bool) -> UIBarButtonItem {
+    let b = UIBarButtonItem(image: UIImage(systemName: sym), primaryAction: UIAction { [weak self] _ in self?.simulator.perform(id) })
+    b.accessibilityLabel = loc(key); b.isEnabled = enabled; return b
+  }
+
   private func render() {
-    let source = store.sourceJSON
-    simulator.setSource(source); simulator.isHidden = source.isEmpty; notice.isHidden = !source.isEmpty
-    if source.isEmpty {
-      var configuration = LodyEmptyConfiguration()
-      configuration.text = store.phaseText
-      configuration.secondaryText = store.message
-      notice.configuration = configuration
+    let source = store.streamSource, empty = source == nil
+    simulator.setSource(source); simulator.isHidden = empty; notice.isHidden = !empty
+    if empty {
+      var cfg = LodyEmptyConfiguration(); cfg.text = store.phaseText; cfg.secondaryText = store.message; notice.configuration = cfg
     }
     parent?.navigationItem.title = store.name
-    let home = UIBarButtonItem(image: UIImage(systemName: "house"), primaryAction: UIAction { [weak self] _ in self?.run("home") })
-    home.accessibilityLabel = String(localized: "simulator.action.home", bundle: .lody); home.isEnabled = !source.isEmpty
-    if store.platform == .android { return renderAndroid(source.isEmpty, home: home) }
+    let home = barButton("house", "simulator.action.home", "home", enabled: !empty)
+    let menu = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: UIMenu(children: buildMenu(empty: empty)))
+    menu.accessibilityLabel = loc("common.more")
+    if store.platform == .android {
+      parent?.navigationItem.rightBarButtonItems = [menu, home, barButton("arrow.uturn.backward", "simulator.action.back", "back", enabled: !empty)]
+    } else {
+      parent?.navigationItem.rightBarButtonItems = [menu, home]
+    }
+  }
+
+  private func buildMenu(empty: Bool) -> [UIMenuElement] {
+    if store.platform == .android {
+      let quality = UIMenu(title: loc("simulator.quality.label"), image: UIImage(systemName: "slider.horizontal.3"),
+        children: DevicePreviewQuality.allCases.map { tier in
+          UIAction(title: loc("simulator.quality." + tier.rawValue), attributes: empty ? .disabled : [],
+                   state: store.quality == tier ? .on : .off) { [weak self] _ in self?.store.setQuality(tier) }
+        })
+      return [
+        UIMenu(options: .displayInline, children: [action("simulator.action.recents", "square.on.square", "app-switcher", disabled: empty)]),
+        UIMenu(options: .displayInline, children: [
+          action("simulator.action.rotateLeft", "rotate.left", "rotate-left", disabled: empty),
+          action("simulator.action.rotateRight", "rotate.right", "rotate-right", disabled: empty),
+        ]),
+        UIMenu(options: .displayInline, children: [
+          UIMenu(title: loc("simulator.action.appearance"), image: UIImage(systemName: "circle.lefthalf.filled"), children: [
+            action("simulator.appearance.light", "sun.max", "appearance-light", disabled: empty),
+            action("simulator.appearance.dark", "moon", "appearance-dark", disabled: empty),
+          ]),
+          UIAction(title: loc("simulator.action.pasteText"), image: UIImage(systemName: "doc.on.clipboard"), attributes: empty ? .disabled : []) { [weak self] _ in self?.pasteText() },
+          quality,
+        ]),
+        lifecycleMenu(),
+      ]
+    }
     let groups = [
       [("app-switcher", "appSwitcher", "square.stack"), ("lock", "lock", "lock")],
       [("rotate-left", "rotateLeft", "rotate.left"), ("rotate-right", "rotateRight", "rotate.right"), ("shake", "shake", "iphone.radiowaves.left.and.right")],
       [("volume-up", "volumeUp", "speaker.plus"), ("volume-down", "volumeDown", "speaker.minus"), ("action", "actionButton", "button.programmable")],
     ]
-    var menus: [UIMenuElement] = groups.map { group in
-      UIMenu(options: .displayInline, children: group.map { id, key, symbol in
-        UIAction(title: String(localized: String.LocalizationValue("simulator.action." + key), bundle: .lody), image: UIImage(systemName: symbol), attributes: source.isEmpty ? .disabled : []) { [weak self] _ in self?.run(id) }
-      })
-    }
+    var menus: [UIMenuElement] = groups.map { UIMenu(options: .displayInline, children: $0.map { action("simulator.action." + $1, $2, $0, disabled: empty) }) }
     if store.deviceType.localizedCaseInsensitiveContains("iPhone") || store.deviceType.localizedCaseInsensitiveContains("iPad") {
-      let operation = store.preview?.operationId
-      menus.append(UIAction(title: String(localized: "simulator.action.toggleKeyboard", bundle: .lody),
-        image: UIImage(systemName: "keyboard"), attributes: source.isEmpty ? .disabled : []) { [weak self] _ in
-        guard let self, operation != nil, store.preview?.operationId == operation else { return }
-        run("software-keyboard")
+      let op = store.preview?.operationId
+      menus.append(UIAction(title: loc("simulator.action.toggleKeyboard"), image: UIImage(systemName: "keyboard"), attributes: empty ? .disabled : []) { [weak self] _ in
+        if let self, op != nil, store.preview?.operationId == op { simulator.perform("software-keyboard") }
       })
     }
-    menus.append(lifecycleMenu())
-    let menu = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: UIMenu(children: menus))
-    menu.accessibilityLabel = String(localized: "common.more", bundle: .lody)
-    parent?.navigationItem.rightBarButtonItems = [menu, home]
+    menus.append(lifecycleMenu()); return menus
   }
-  /// Android: Back and Home in the bar; Recents, rotation, appearance, paste and quality in More.
-  private func renderAndroid(_ empty: Bool, home: UIBarButtonItem) {
-    let back = UIBarButtonItem(image: UIImage(systemName: "arrow.uturn.backward"), primaryAction: UIAction { [weak self] _ in self?.run("back") })
-    back.accessibilityLabel = String(localized: "simulator.action.back", bundle: .lody); back.isEnabled = !empty
-    let disabled: UIMenuElement.Attributes = empty ? .disabled : []
-    func action(_ key: String, _ symbol: String, _ id: String) -> UIAction {
-      UIAction(title: String(localized: String.LocalizationValue(key), bundle: .lody), image: UIImage(systemName: symbol), attributes: disabled) { [weak self] _ in self?.run(id) }
-    }
-    let quality = UIMenu(title: String(localized: "simulator.quality.label", bundle: .lody), image: UIImage(systemName: "slider.horizontal.3"),
-      children: DevicePreviewQuality.allCases.map { tier in
-        UIAction(title: String(localized: String.LocalizationValue("simulator.quality." + tier.rawValue), bundle: .lody),
-          attributes: empty ? .disabled : [], state: store.quality == tier ? .on : .off) { [weak self] _ in self?.store.setQuality(tier) }
-      })
-    let menus: [UIMenuElement] = [
-      UIMenu(options: .displayInline, children: [action("simulator.action.recents", "square.on.square", "app-switcher")]),
-      UIMenu(options: .displayInline, children: [
-        action("simulator.action.rotateLeft", "rotate.left", "rotate-left"), action("simulator.action.rotateRight", "rotate.right", "rotate-right"),
-      ]),
-      UIMenu(options: .displayInline, children: [
-        UIMenu(title: String(localized: "simulator.action.appearance", bundle: .lody), image: UIImage(systemName: "circle.lefthalf.filled"), children: [
-          action("simulator.appearance.light", "sun.max", "appearance-light"), action("simulator.appearance.dark", "moon", "appearance-dark"),
-        ]),
-        UIAction(title: String(localized: "simulator.action.pasteText", bundle: .lody), image: UIImage(systemName: "doc.on.clipboard"), attributes: disabled) { [weak self] _ in self?.pasteText() },
-        quality,
-      ]),
-      lifecycleMenu(),
-    ]
-    let menu = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: UIMenu(children: menus))
-    menu.accessibilityLabel = String(localized: "common.more", bundle: .lody)
-    parent?.navigationItem.rightBarButtonItems = [menu, home, back]
-  }
+
   private func lifecycleMenu() -> UIMenu {
     let android = store.platform == .android
     var children: [UIMenuElement] = [
-      UIAction(title: String(localized: String.LocalizationValue(android ? "emulator.chooseAnother" : "simulator.chooseAnother"), bundle: .lody),
-        image: UIImage(systemName: android ? DevicePlatform.androidSymbol : "iphone.gen3")) { [weak self] _ in
+      UIAction(title: loc(android ? "emulator.chooseAnother" : "simulator.chooseAnother"),
+               image: UIImage(systemName: android ? DevicePlatform.androidSymbol : "iphone.gen3")) { [weak self] _ in
         guard let self else { return }
-        let picker = SimulatorPickerController(store: store) { [weak self] device in self?.store.start(device) }
-        LodyShell.shared.presentNative(picker, title: String(localized: String.LocalizationValue(android ? "emulator.choose" : "simulator.choose"), bundle: .lody), grabber: true)
+        LodyShell.shared.presentNative(SimulatorPickerController(store: store) { [weak self] in self?.store.start($0) },
+                                       title: loc(android ? "emulator.choose" : "simulator.choose"), grabber: true)
       },
-      UIAction(title: String(localized: "simulator.stop", bundle: .lody), image: UIImage(systemName: "stop.circle"), attributes: store.canShutdownDevice ? [] : .destructive) { [weak self] _ in self?.stop(shutdownDevice: false) },
+      UIAction(title: loc("simulator.stop"), image: UIImage(systemName: "stop.circle"),
+               attributes: store.canShutdownDevice ? [] : .destructive) { [weak self] _ in self?.stop(shutdownDevice: false) },
     ]
     if store.canShutdownDevice {
-      children.append(
-        UIAction(
-          title: String(localized: String.LocalizationValue(android ? "emulator.stopAndShutdown" : "simulator.stopAndShutdown"), bundle: .lody),
-          image: UIImage(systemName: "power"),
-          attributes: .destructive
-        ) { [weak self] _ in self?.stop(shutdownDevice: true) }
-      )
+      children.append(UIAction(title: loc(android ? "emulator.stopAndShutdown" : "simulator.stopAndShutdown"),
+                               image: UIImage(systemName: "power"), attributes: .destructive) { [weak self] _ in self?.stop(shutdownDevice: true) })
     }
     return UIMenu(options: .displayInline, children: children)
   }
-  /// The text is typed into the emulator's focused field; nothing is read from the pasteboard
-  /// until the person pastes into this field.
+
   private func pasteText() {
-    let alert = UIAlertController(title: String(localized: "simulator.action.pasteText", bundle: .lody),
-      message: String(localized: "simulator.pasteText.message", bundle: .lody), preferredStyle: .alert)
-    alert.addTextField()
-    alert.addAction(UIAlertAction(title: String(localized: "common.cancel", bundle: .lody), style: .cancel))
-    alert.addAction(UIAlertAction(title: String(localized: "simulator.pasteText.send", bundle: .lody), style: .default) { [weak self, weak alert] _ in
-      guard let text = alert?.textFields?.first?.text, !text.isEmpty else { return }
-      self?.run("text", text: text)
+    let alert = UIAlertController(title: loc("simulator.action.pasteText"), message: loc("simulator.pasteText.message"), preferredStyle: .alert)
+    alert.addTextField(); alert.addAction(UIAlertAction(title: loc("common.cancel"), style: .cancel))
+    alert.addAction(UIAlertAction(title: loc("simulator.pasteText.send"), style: .default) { [weak self, weak alert] _ in
+      if let text = alert?.textFields?.first?.text, !text.isEmpty { self?.simulator.perform("text", text: text) }
     })
     present(alert, animated: true)
   }
-  private func run(_ action: String, text: String? = nil) {
-    command += 1
-    var body: [String: Any] = ["token": command, "action": action]
-    if let text { body["text"] = text }
-    simulator.setCommand(SessionController.json(body))
-  }
+
   private func stop(shutdownDevice: Bool = false) {
     Task { [weak self] in
       guard let self else { return }
@@ -147,18 +133,16 @@ final class SimulatorController: UIViewController {
 
 @MainActor
 final class SimulatorPickerController: UIViewController {
-  private let store: SessionSimulator
-  private let selected: (SessionSimulator.Device) -> Void
-  private let list = LodyGroupedList(frame: .zero)
-  private var devices: [SessionSimulator.Device] = []
-  private var error = ""
-  private var task: Task<Void, Never>?
+  private let store: SessionSimulator, selected: (SessionSimulator.Device) -> Void, list = LodyGroupedList(frame: .zero)
+  private var devices: [SessionSimulator.Device] = [], error = "", task: Task<Void, Never>?
+
   init(store: SessionSimulator, selected: @escaping (SessionSimulator.Device) -> Void) {
     self.store = store; self.selected = selected; super.init(nibName: nil, bundle: nil)
   }
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
   isolated deinit { task?.cancel() }
+
   override func viewDidLoad() {
     super.viewDidLoad()
     SettingsPage.host(list, in: self) { [weak self] name, body in
@@ -169,52 +153,48 @@ final class SimulatorPickerController: UIViewController {
     }
     load()
   }
+
   private func load() {
     task?.cancel(); error = ""; list.setLoading(true)
     task = Task { [weak self, store] in
       do {
-        let devices = try await store.devices()
-        guard !Task.isCancelled, let self else { return }
-        self.devices = devices
-      } catch {
-        guard !Task.isCancelled, let self else { return }
-        self.error = error.localizedDescription
-      }
+        let d = try await store.devices(); guard !Task.isCancelled, let self else { return }; self.devices = d
+      } catch { guard !Task.isCancelled, let self else { return }; self.error = error.localizedDescription }
       self?.render()
     }
   }
+
   private func render() {
     list.setLoading(false)
+    let loc = { (k: String) in String(localized: String.LocalizationValue(k), bundle: .lody) }
     var sections: [LodyListSection] = []
     if !error.isEmpty {
-      var section = LodyListSection(); section.id = "error"; section.footer = error
-      var retry = LodyListRow(); retry.id = "retry"; retry.title = String(localized: "common.retry", bundle: .lody); retry.action = true
-      section.rows = [retry]; sections.append(section)
+      var s = LodyListSection(); s.id = "error"; s.footer = error
+      var r = LodyListRow(); r.id = "retry"; r.title = loc("common.retry"); r.action = true
+      s.rows = [r]; sections.append(s)
     }
     let android = store.platform == .android
     if error.isEmpty, devices.isEmpty {
-      var section = LodyListSection(); section.id = "empty"
-      var row = LodyListRow(); row.id = "empty"
-      row.title = String(localized: String.LocalizationValue(android ? "emulator.empty" : "simulator.empty"), bundle: .lody)
-      section.rows = [row]; sections.append(section)
+      var s = LodyListSection(); s.id = "empty"
+      var r = LodyListRow(); r.id = "empty"; r.title = loc(android ? "emulator.empty" : "simulator.empty")
+      s.rows = [r]; sections.append(s)
+    }
+    let grouped = Dictionary(grouping: devices) { d -> String in
+      if !d.available { return "unavailable" }
+      return d.state == "Booted" ? "booted" : "shutdown"
     }
     for key in ["booted", "shutdown", "unavailable"] {
-      let group = devices.filter { device in
-        if !device.available { return key == "unavailable" }
-        return key == (device.state == "Booted" ? "booted" : "shutdown")
+      guard let group = grouped[key], !group.isEmpty else { continue }
+      var s = LodyListSection(); s.id = key; s.header = loc("simulator.section." + key)
+      s.rows = group.map { d in
+        var r = LodyListRow(); r.id = d.id; r.title = d.name; r.subtitle = d.runtime
+        if android { r.image = DevicePlatform.androidSymbol } else { r.image = d.deviceType.hasPrefix("iPad") ? "ipad" : "iphone" }
+        r.value = loc(d.state == "Booted" ? "simulator.device.preview" : "simulator.device.boot")
+        if d.occupied { r.value = loc("simulator.device.occupied") }
+        if !d.available { r.value = d.unavailableReason ?? "" }
+        r.action = d.available && !d.occupied; return r
       }
-      guard !group.isEmpty else { continue }
-      var section = LodyListSection(); section.id = key; section.header = String(localized: String.LocalizationValue("simulator.section." + key), bundle: .lody)
-      section.rows = group.map { device in
-        var row = LodyListRow(); row.id = device.id; row.title = device.name; row.subtitle = device.runtime
-        if android { row.image = DevicePlatform.androidSymbol } else { row.image = device.deviceType.hasPrefix("iPad") ? "ipad" : "iphone" }
-        row.value = String(localized: String.LocalizationValue(device.state == "Booted" ? "simulator.device.preview" : "simulator.device.boot"), bundle: .lody)
-        if device.occupied { row.value = String(localized: "simulator.device.occupied", bundle: .lody) }
-        if !device.available { row.value = device.unavailableReason ?? "" }
-        row.action = device.available && !device.occupied
-        return row
-      }
-      sections.append(section)
+      sections.append(s)
     }
     list.setSections(sections)
   }

@@ -37,7 +37,7 @@ extension SessionController {
       }
       store.canShutdownDevice = canShutdown
       devicePreviews[platform] = store
-      if store.previewJSON.isEmpty == false { restored = true }
+      if store.previewSource != nil { restored = true }
       store.watch(self) { [weak self] in
         guard let self else { return }
         updateFloatingPreview()
@@ -53,11 +53,11 @@ extension SessionController {
 
   /// One floating preview per conversation: the most recently opened live platform.
   private var floatingPlatform: DevicePlatform? {
-    (devicePreviewOrder + DevicePlatform.allCases).first { devicePreviews[$0]?.previewJSON.isEmpty == false }
+    (devicePreviewOrder + DevicePlatform.allCases).first { devicePreviews[$0]?.previewSource != nil }
   }
 
   private func updateFloatingPreview() {
-    chat.setSimulatorPreview(floatingPlatform.flatMap { devicePreviews[$0]?.previewJSON } ?? "")
+    chat.setSimulatorPreview(floatingPlatform.flatMap { devicePreviews[$0]?.previewSource })
   }
 
   private static func deviceKey(_ platform: DevicePlatform, _ suffix: String) -> String.LocalizationValue {

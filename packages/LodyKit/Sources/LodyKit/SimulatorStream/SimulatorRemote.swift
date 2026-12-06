@@ -1,73 +1,66 @@
 import UIKit
 
-/// The CLI gateway behind a Quick Tunnel: one fixed viewer, one device stream and
-/// typed controls. The tunnel authorizes each request by the viewer URL's token, and
-/// only rewrites an Origin equal to the tunnel origin into the gateway's own.
+/// The CLI gateway behind a Quick Tunnel: one fixed viewer, one device stream and typed controls.
 enum SimulatorRemote {
   private static let session = URLSession(configuration: .ephemeral)
+  private static let validButtons: Set<String> = ["home", "lock", "volume-up", "volume-down", "action"]
 
   static func endpoint(_ viewer: URL, _ name: String, query: [URLQueryItem] = [], websocket: Bool = false) -> URL? {
     guard let resolved = URL(string: name, relativeTo: viewer),
-          var components = URLComponents(url: resolved, resolvingAgainstBaseURL: true) else { return nil }
-    components.queryItems = (URLComponents(url: viewer, resolvingAgainstBaseURL: false)?.queryItems ?? []) + query
-    if websocket { components.scheme = viewer.scheme == "https" ? "wss" : "ws" }
-    return components.url
+          var c = URLComponents(url: resolved, resolvingAgainstBaseURL: true) else { return nil }
+    c.queryItems = (URLComponents(url: viewer, resolvingAgainstBaseURL: false)?.queryItems ?? []) + query
+    if websocket { c.scheme = viewer.scheme == "https" ? "wss" : "ws" }
+    return c.url
   }
 
   static func request(_ viewer: URL, _ address: URL, timeout: TimeInterval) -> URLRequest {
-    var request = URLRequest(url: address, timeoutInterval: timeout)
+    var req = URLRequest(url: address, timeoutInterval: timeout)
     if let scheme = viewer.scheme, let host = viewer.host {
-      let port = viewer.port.map { ":\($0)" } ?? ""
-      request.setValue("\(scheme)://\(host)\(port)", forHTTPHeaderField: "Origin")
+      req.setValue("\(scheme)://\(host)\(viewer.port.map { ":\($0)" } ?? "")", forHTTPHeaderField: "Origin")
     }
-    return request
+    return req
   }
 
   static func control(_ viewer: URL, operationId: String, control: [String: String], session: URLSession? = nil) async -> Bool {
     guard let address = endpoint(viewer, "control"),
-          let body = try? JSONSerialization.data(withJSONObject: [
-            "operationId": operationId, "requestId": UUID().uuidString, "control": control,
-          ]) else { return false }
+          let body = try? JSONSerialization.data(withJSONObject: ["operationId": operationId, "requestId": UUID().uuidString, "control": control]) else { return false }
     var post = request(viewer, address, timeout: 12)
-    post.httpMethod = "POST"
-    post.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    post.httpBody = body
-    guard let (data, response) = try? await (session ?? Self.session).data(for: post),
-          (response as? HTTPURLResponse)?.statusCode == 200,
+    post.httpMethod = "POST"; post.setValue("application/json", forHTTPHeaderField: "Content-Type"); post.httpBody = body
+    guard let (data, res) = try? await (session ?? Self.session).data(for: post),
+          (res as? HTTPURLResponse)?.statusCode == 200,
           let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
     return result["success"] as? Bool == true
+  }
+
+  private struct Geometry: Decodable {
+    struct Screen: Decodable { let x, y, width, height, radius: Double }
+    struct Button: Decodable { let x, y, width, height: Double; let button: String }
+    let width, height: Double; let screen: Screen; let buttons: [Button]?
   }
 
   @MainActor static func exterior(_ viewer: URL) async -> SimulatorExterior? {
     func read(_ name: String, limit: Int) async -> Data? {
       guard let address = endpoint(viewer, name),
-            let (data, response) = try? await session.data(for: request(viewer, address, timeout: 12)),
-            (response as? HTTPURLResponse)?.statusCode == 200, data.count <= limit else { return nil }
+            let (data, res) = try? await session.data(for: request(viewer, address, timeout: 12)),
+            (res as? HTTPURLResponse)?.statusCode == 200, data.count <= limit else { return nil }
       return data
     }
-    guard let json = await read("exterior.json", limit: 64 * 1024),
-          let geometry = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
-          let png = await read("bezel.png", limit: 4 * 1024 * 1024),
-          let image = UIImage(data: png, scale: 1), let pixels = image.cgImage else { return nil }
-    func rect(_ value: Any?) -> CGRect? {
-      guard let item = value as? [String: Any], let x = item["x"] as? Double, let y = item["y"] as? Double,
-            let width = item["width"] as? Double, let height = item["height"] as? Double,
-            x >= 0, y >= 0, width > 0, height > 0 else { return nil }
-      return CGRect(x: x, y: y, width: width, height: height)
-    }
-    guard let width = geometry["width"] as? Double, let height = geometry["height"] as? Double,
-          width > 0, height > 0, width <= 16384, height <= 16384,
-          pixels.width == Int(width), pixels.height == Int(height),
-          let screen = rect(geometry["screen"]),
-          let radius = (geometry["screen"] as? [String: Any])?["radius"] as? Double,
-          radius >= 0, radius <= min(screen.width, screen.height) / 2 else { return nil }
-    let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-    let buttons = (geometry["buttons"] as? [[String: Any]] ?? []).prefix(16).compactMap { item -> (id: String, frame: CGRect)? in
-      guard let id = item["button"] as? String, ["home", "lock", "volume-up", "volume-down", "action"].contains(id),
-            let frame = rect(item), bounds.contains(frame) else { return nil }
-      return (id, frame)
-    }
+    async let jsonTask = read("exterior.json", limit: 64 * 1024)
+    async let pngTask = read("bezel.png", limit: 4 * 1024 * 1024)
+    guard let json = await jsonTask, let png = await pngTask,
+          let g = try? JSONDecoder().decode(Geometry.self, from: json),
+          let image = UIImage(data: png, scale: 1), let px = image.cgImage,
+          g.width > 0, g.height > 0, g.width <= 16384, g.height <= 16384, px.width == Int(g.width), px.height == Int(g.height),
+          g.screen.x >= 0, g.screen.y >= 0, g.screen.width > 0, g.screen.height > 0,
+          g.screen.radius >= 0, g.screen.radius <= min(g.screen.width, g.screen.height) / 2 else { return nil }
+    let bounds = CGRect(x: 0, y: 0, width: g.width, height: g.height)
+    let screen = CGRect(x: g.screen.x, y: g.screen.y, width: g.screen.width, height: g.screen.height)
     guard bounds.contains(screen) else { return nil }
-    return SimulatorExterior(size: bounds.size, screen: screen, radius: radius, buttons: buttons, image: image)
+    let buttons = (g.buttons ?? []).prefix(16).compactMap { b -> (id: String, frame: CGRect)? in
+      let f = CGRect(x: b.x, y: b.y, width: b.width, height: b.height)
+      guard validButtons.contains(b.button), b.x >= 0, b.y >= 0, b.width > 0, b.height > 0, bounds.contains(f) else { return nil }
+      return (b.button, f)
+    }
+    return SimulatorExterior(size: bounds.size, screen: screen, radius: g.screen.radius, buttons: buttons, image: image)
   }
 }

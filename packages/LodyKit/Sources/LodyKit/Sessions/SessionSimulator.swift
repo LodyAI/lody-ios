@@ -1,114 +1,81 @@
-import LodyCore
 import Foundation
+import LodyCore
 
-/// The device platforms behind the shared device-preview route. Each keeps its own
-/// signed lifecycle call, state and stream; an iOS proof never authorizes Android.
 enum DevicePlatform: String, CaseIterable, Sendable {
   case ios, android
+  static var androidSymbol: String { if #available(iOS 17.0, *) { return "smartphone" }; return "iphone.gen2" }
+}
 
-  /// The generic `smartphone` symbol is iOS 17; earlier systems use the closest phone glyph.
-  static var androidSymbol: String {
-    if #available(iOS 17.0, *) { return "smartphone" }
-    return "iphone.gen2"
+enum DevicePreviewQuality: String, CaseIterable, Sendable { case saver, balanced, clear }
+
+struct SimulatorStreamSource: Codable, Equatable, Sendable {
+  let streamId, url, udid, name: String
+  let operationId, platform: String?
+  var android: Bool { platform == "android" }
+  func matchesStream(_ o: Self?) -> Bool {
+    guard let o else { return false }
+    return streamId == o.streamId && url == o.url && udid == o.udid && operationId == o.operationId && platform == o.platform
   }
 }
 
-/// Android capture tiers. Remote previews start Balanced; switching starts the same AVD again.
-enum DevicePreviewQuality: String, CaseIterable, Sendable {
-  case saver, balanced, clear
-}
-
-/// One platform's lifecycle calls, normalized so the store, picker and pages stay shared.
 @MainActor
 struct SimulatorService {
   enum Command: Equatable {
-    case list
-    case start(id: String, quality: DevicePreviewQuality?)
-    case status(operationId: String?)
-    case stop(operationId: String, shutdownDevice: Bool = false)
+    case list, start(id: String, quality: DevicePreviewQuality?), status(operationId: String?), stop(operationId: String, shutdownDevice: Bool = false)
   }
-  /// iOS UDIDs and Android AVD names are both `id`.
   struct Device: Equatable, Sendable {
-    var id: String
-    var name: String
-    var runtime: String
-    var deviceType: String
-    var state: String
-    var available: Bool
-    var unavailableReason: String?
-    var occupied: Bool
+    var id, name, runtime, deviceType, state: String; var available: Bool; var unavailableReason: String?; var occupied: Bool
   }
-  struct Preview: Equatable, Sendable {
-    var operationId: String
-    var deviceId: String
-    var phase: String
-    var viewerUrl: String?
-    var message: String?
-  }
-  struct Reply {
-    var success: Bool
-    var devices: [Device]?
-    var preview: Preview?
-    var error: String?
-    var message: String?
-  }
+  struct Preview: Equatable, Sendable { var operationId, deviceId, phase: String; var viewerUrl, message: String? }
+  struct Reply { var success: Bool; var devices: [Device]?; var preview: Preview?; var error, message: String? }
 
   let platform: DevicePlatform
   var call: @MainActor (Command) async throws -> Reply
 
+  private static func mapReply<D, P>(success: Bool?, devices: [D]?, preview: P?, error: String?, message: String?,
+                                     device: (D) -> Device, previewMap: (P) -> Preview) -> Reply {
+    Reply(success: success == true, devices: devices?.map(device), preview: preview.map(previewMap), error: error, message: message)
+  }
+
   static func ios(_ call: @escaping @MainActor (RuntimeContract.IosSimulatorControlParamsCommand) async throws -> RuntimeContract.IosSimulatorControlResult) -> Self {
-    Self(platform: .ios, call: { command in
-      let wire: RuntimeContract.IosSimulatorControlParamsCommand = switch command {
+    Self(platform: .ios) { cmd in
+      let wire: RuntimeContract.IosSimulatorControlParamsCommand = switch cmd {
       case .list: .list(.init())
       case .start(let id, _): .start(.init(udid: id))
-      case .status(let operationId): .status(.init(operationId: operationId))
-      case .stop(let operationId, let shutdownDevice): .stop(.init(operationId: operationId, shutdownDevice: shutdownDevice ? true : nil))
+      case .status(let op): .status(.init(operationId: op))
+      case .stop(let op, let sd): .stop(.init(operationId: op, shutdownDevice: sd ? true : nil))
       }
-      let reply = try await call(wire)
-      return Reply(success: reply.success == true,
-        devices: reply.devices?.map { Device(id: $0.udid, name: $0.name, runtime: $0.runtime, deviceType: $0.deviceType, state: $0.state,
-          available: $0.available, unavailableReason: $0.unavailableReason, occupied: $0.occupancy == .otherSession) },
-        preview: reply.preview.map { Preview(operationId: $0.operationId, deviceId: $0.udid, phase: $0.phase.rawValue, viewerUrl: $0.viewerUrl, message: $0.message) },
-        error: reply.error, message: reply.message)
-    })
+      let r = try await call(wire)
+      return mapReply(success: r.success, devices: r.devices, preview: r.preview, error: r.error, message: r.message,
+        device: { Device(id: $0.udid, name: $0.name, runtime: $0.runtime, deviceType: $0.deviceType, state: $0.state, available: $0.available, unavailableReason: $0.unavailableReason, occupied: $0.occupancy == .otherSession) },
+        previewMap: { Preview(operationId: $0.operationId, deviceId: $0.udid, phase: $0.phase.rawValue, viewerUrl: $0.viewerUrl, message: $0.message) })
+    }
   }
 
   static func android(_ call: @escaping @MainActor (RuntimeContract.AndroidEmulatorControlParamsCommand) async throws -> RuntimeContract.AndroidEmulatorControlResult) -> Self {
-    Self(platform: .android, call: { command in
-      let wire: RuntimeContract.AndroidEmulatorControlParamsCommand = switch command {
+    Self(platform: .android) { cmd in
+      let wire: RuntimeContract.AndroidEmulatorControlParamsCommand = switch cmd {
       case .list: .list(.init())
-      case .start(let id, let quality): .start(.init(id: id, quality: quality.flatMap { RuntimeContract.AndroidEmulatorControlParamsCommandStartQuality(rawValue: $0.rawValue) }))
-      case .status(let operationId): .status(.init(operationId: operationId))
-      case .stop(let operationId, let shutdownDevice): .stop(.init(operationId: operationId, shutdownDevice: shutdownDevice ? true : nil))
+      case .start(let id, let q): .start(.init(id: id, quality: q.flatMap { .init(rawValue: $0.rawValue) }))
+      case .status(let op): .status(.init(operationId: op))
+      case .stop(let op, let sd): .stop(.init(operationId: op, shutdownDevice: sd ? true : nil))
       }
-      let reply = try await call(wire)
-      return Reply(success: reply.success == true,
-        devices: reply.devices?.map { Device(id: $0.id, name: $0.name, runtime: $0.runtime, deviceType: $0.deviceType, state: $0.state,
-          available: $0.available, unavailableReason: $0.unavailableReason, occupied: $0.occupancy == .otherSession) },
-        preview: reply.preview.map { Preview(operationId: $0.operationId, deviceId: $0.id, phase: $0.phase.rawValue, viewerUrl: $0.viewerUrl, message: $0.message) },
-        error: reply.error, message: reply.message)
-    })
+      let r = try await call(wire)
+      return mapReply(success: r.success, devices: r.devices, preview: r.preview, error: r.error, message: r.message,
+        device: { Device(id: $0.id, name: $0.name, runtime: $0.runtime, deviceType: $0.deviceType, state: $0.state, available: $0.available, unavailableReason: $0.unavailableReason, occupied: $0.occupancy == .otherSession) },
+        previewMap: { Preview(operationId: $0.operationId, deviceId: $0.id, phase: $0.phase.rawValue, viewerUrl: $0.viewerUrl, message: $0.message) })
+    }
   }
 
   static func live(_ platform: DevicePlatform, workspaceId: String, userId: String, sessionId: String) -> Self {
-    func runtime() throws -> DataRuntime {
-      guard let runtime = DataRuntime.current, runtime.workspace == workspaceId, runtime.userId == userId else {
-        throw OutboxError.scopeExpired
-      }
-      return runtime
+    func rt() throws -> DataRuntime {
+      guard let r = DataRuntime.current, r.workspace == workspaceId, r.userId == userId else { throw OutboxError.scopeExpired }
+      return r
     }
-    switch platform {
-    case .ios:
-      return .ios { command in
-        try await runtime().perform(RuntimeContract.Calls.IosSimulatorControl.self,
-          .init(workspaceId: workspaceId, sessionId: sessionId, userId: userId, command: command))
-      }
-    case .android:
-      return .android { command in
-        try await runtime().perform(RuntimeContract.Calls.AndroidEmulatorControl.self,
-          .init(workspaceId: workspaceId, sessionId: sessionId, userId: userId, command: command))
-      }
+    if platform == .ios {
+      return .ios { try await rt().perform(RuntimeContract.Calls.IosSimulatorControl.self, .init(workspaceId: workspaceId, sessionId: sessionId, userId: userId, command: $0)) }
     }
+    return .android { try await rt().perform(RuntimeContract.Calls.AndroidEmulatorControl.self, .init(workspaceId: workspaceId, sessionId: sessionId, userId: userId, command: $0)) }
   }
 }
 
@@ -116,131 +83,124 @@ struct SimulatorService {
 final class SessionSimulator {
   typealias Device = SimulatorService.Device
   private struct Watcher { weak var owner: AnyObject?; let changed: () -> Void }
-  let sessionId: String
-  let service: SimulatorService
+  private static let pollDelaysMs = [250, 350, 500, 750, 1000]
+  private static let phaseKeys = ["preparing": "starting", "booting": "starting", "connecting": "connecting", "ready": "ready", "failed": "failed", "closed": "closed"]
+
+  let sessionId: String; let service: SimulatorService
   var platform: DevicePlatform { service.platform }
-  var canShutdownDevice = false {
-    didSet {
-      guard oldValue != canShutdownDevice else { return }
-      publish()
-    }
-  }
-  private(set) var deviceType = ""
-  private(set) var name = ""
-  private(set) var phase = "closed"
-  private(set) var message = ""
+  var canShutdownDevice = false { didSet { if oldValue != canShutdownDevice { publish() } } }
+  private(set) var deviceType = "", name = "", phase = "closed", message = ""
   private(set) var preview: SimulatorService.Preview?
-  /// Android only; the host does not report the tier, so this is the last one requested.
   private(set) var quality = DevicePreviewQuality.balanced
   var onStop: (() -> Void)?
-  private var version = 0
-  private var task: Task<Void, Never>?
-  private var watchers: [Watcher] = []
-  private var hidden: String?
-  var running: Bool { !["failed", "closed"].contains(phase) }
-  var connecting: Bool { ["preparing", "booting", "connecting"].contains(phase) }
+  private var version = 0, hidden: String?, watchers: [Watcher] = []
+  private var task: Task<Void, Never>?, metadataTask: Task<Void, Never>?, prefetchedDevices: (at: Date, task: Task<[Device], Error>)?
+
+  var running: Bool { phase != "failed" && phase != "closed" }
+  var connecting: Bool { phase == "preparing" || phase == "booting" || phase == "connecting" }
   var phaseText: String {
-    let key = ["preparing": "starting", "booting": "starting", "connecting": "connecting", "ready": "ready", "failed": "failed", "closed": "closed"][phase]!
-    // Starting and failure name the device kind; the other phases read the same on both platforms.
-    let prefix = platform == .android && ["starting", "failed"].contains(key) ? "emulator.phase." : "simulator.phase."
+    let key = Self.phaseKeys[phase] ?? "closed"
+    let prefix = platform == .android && (key == "starting" || key == "failed") ? "emulator.phase." : "simulator.phase."
     return String(localized: String.LocalizationValue(prefix + key), bundle: .lody)
   }
-  var sourceJSON: String {
-    guard phase == "ready", let preview, let url = preview.viewerUrl else { return "" }
-    // Streams are shared by `streamId`, so it carries the platform as well as the operation.
-    let data = try! JSONSerialization.data(withJSONObject: ["streamId": platform.rawValue + ":" + sessionId + ":" + preview.operationId,
-      "url": url, "udid": preview.deviceId, "name": name, "operationId": preview.operationId, "platform": platform.rawValue])
-    return String(decoding: data, as: UTF8.self)
+  var streamSource: SimulatorStreamSource? {
+    guard phase == "ready", let preview, let url = preview.viewerUrl else { return nil }
+    return SimulatorStreamSource(streamId: "\(platform.rawValue):\(sessionId):\(preview.operationId)",
+                                 url: url, udid: preview.deviceId, name: name, operationId: preview.operationId, platform: platform.rawValue)
   }
+  var previewSource: SimulatorStreamSource? { hidden == preview?.operationId ? nil : streamSource }
+  var sourceJSON: String { (streamSource.flatMap { try? JSONEncoder().encode($0) }).map { String(decoding: $0, as: UTF8.self) } ?? "" }
   var previewJSON: String { hidden == preview?.operationId ? "" : sourceJSON }
 
   init(sessionId: String, service: SimulatorService) { self.sessionId = sessionId; self.service = service }
-  isolated deinit { task?.cancel() }
-  func finish() { version += 1; task?.cancel(); task = nil }
+  isolated deinit { task?.cancel(); metadataTask?.cancel(); prefetchedDevices?.task.cancel() }
+  func finish() { version += 1; task?.cancel(); task = nil; metadataTask?.cancel(); metadataTask = nil; prefetchedDevices = nil }
   func watch(_ owner: AnyObject, changed: @escaping () -> Void) {
-    watchers.removeAll { $0.owner == nil || $0.owner === owner }
-    watchers.append(.init(owner: owner, changed: changed))
+    watchers.removeAll { $0.owner == nil || $0.owner === owner }; watchers.append(.init(owner: owner, changed: changed))
   }
-  private func publish() { watchers.removeAll { $0.owner == nil }; for watcher in watchers { watcher.changed() } }
+  private func publish() { watchers.removeAll { $0.owner == nil }; watchers.forEach { $0.changed() } }
   func hidePreview() { hidden = preview?.operationId; publish() }
   func revealPreview() { hidden = nil; publish() }
 
   func devices() async throws -> [Device] {
-    let reply = try await request(.list)
-    guard let devices = reply.devices else { throw NSError(domain: "LodyKit.Simulator", code: 1, userInfo: [NSLocalizedDescriptionKey: "simulator_invalid_response"]) }
+    if let cached = prefetchedDevices, Date().timeIntervalSince(cached.at) < 10 {
+      prefetchedDevices = nil
+      if let list = try? await cached.task.value { return list }
+    }
+    return try await fetchDevices()
+  }
+
+  private func fetchDevices() async throws -> [Device] {
+    guard let devices = try await request(.list).devices else {
+      throw NSError(domain: "LodyKit.Simulator", code: 1, userInfo: [NSLocalizedDescriptionKey: "simulator_invalid_response"])
+    }
     return devices
   }
+
   func resume() async throws -> Bool {
-    version += 1
-    let token = version
-    phase = "connecting"; message = ""; publish()
+    version += 1; let token = version; metadataTask?.cancel(); phase = "connecting"; message = ""; publish()
+    // Run status and list concurrently: cold-open reuses list with 0 extra RTT; warm-resume mounts stream immediately.
+    let statusTask = Task { try await self.request(.status(operationId: nil)) }
+    let listTask = Task { try await self.fetchDevices() }
+    prefetchedDevices = (Date(), listTask)
     do {
-      let reply = try await request(.status(operationId: nil))
-      guard token == version else { return false }
+      let reply = try await statusTask.value
+      guard token == version else { listTask.cancel(); return false }
       guard let preview = reply.preview, preview.phase != "failed", preview.phase != "closed" else {
         phase = "closed"; self.preview = nil; publish(); return false
       }
-      let devices = try await devices()
-      guard token == version else { return false }
-      let current = devices.first { $0.id == preview.deviceId }
-      name = current?.name ?? preview.deviceId
-      deviceType = current?.deviceType ?? ""
-      apply(reply)
-      poll(token: token)
+      prefetchedDevices = nil
+      if name.isEmpty { name = preview.deviceId }
+      apply(reply); poll(token: token)
+      metadataTask = Task { [weak self] in
+        guard let list = try? await listTask.value, !Task.isCancelled, let self, token == version,
+              let cur = list.first(where: { $0.id == preview.deviceId }) else { return }
+        name = cur.name; deviceType = cur.deviceType; publish()
+      }
       return true
-    } catch {
-      if token == version { fail(error) }
-      throw error
-    }
+    } catch { listTask.cancel(); if token == version { fail(error) }; throw error }
   }
-  func start(_ device: Device) {
-    deviceType = device.deviceType
-    start(id: device.id, name: device.name)
-  }
-  /// Android: starts the running AVD again at another tier, replacing the capture operation.
+
+  func start(_ device: Device) { deviceType = device.deviceType; start(id: device.id, name: device.name) }
+
   func setQuality(_ next: DevicePreviewQuality) {
     guard platform == .android, let preview, next != quality else { return }
-    quality = next
-    start(id: preview.deviceId, name: name)
+    quality = next; start(id: preview.deviceId, name: name)
   }
+
   private func start(id: String, name: String) {
-    version += 1
-    let token = version
-    task?.cancel(); self.name = name; preview = nil; hidden = nil; phase = "preparing"; message = ""; publish()
-    let quality = platform == .android ? quality : nil
+    version += 1; let token = version; task?.cancel(); metadataTask?.cancel(); prefetchedDevices = nil
+    self.name = name; preview = nil; hidden = nil; phase = "preparing"; message = ""; publish()
+    let q = platform == .android ? quality : nil
     task = Task { [weak self] in
       guard let self else { return }
       do {
-        let reply = try await request(.start(id: id, quality: quality))
+        let reply = try await request(.start(id: id, quality: q))
         guard !Task.isCancelled, token == version else { return }
-        apply(reply)
-        try await polling(token: token)
+        apply(reply); try await polling(token: token)
       } catch { if !Task.isCancelled, token == version { fail(error) } }
     }
   }
+
   func stop(shutdownDevice: Bool = false) async throws {
-    version += 1; task?.cancel(); task = nil
-    let operationId = preview?.operationId
-    preview = nil; phase = "closed"; publish()
-    onStop?()
-    guard let operationId else { return }
-    _ = try await request(.stop(operationId: operationId, shutdownDevice: shutdownDevice))
+    version += 1; task?.cancel(); task = nil; metadataTask?.cancel(); metadataTask = nil; prefetchedDevices = nil
+    let opId = preview?.operationId; preview = nil; phase = "closed"; publish(); onStop?()
+    if let opId { _ = try await request(.stop(operationId: opId, shutdownDevice: shutdownDevice)) }
   }
+
   private func request(_ command: SimulatorService.Command) async throws -> SimulatorService.Reply {
     let reply = try await service.call(command)
     guard reply.success else {
-      // A list failure on Android usually means the SDK or emulator binary is missing.
       let missing = platform == .android && command == .list && reply.error == "unavailable"
       let fallback = String(localized: String.LocalizationValue(missing ? "emulator.sdkUnavailable" : "simulator.phase.failed"), bundle: .lody)
-      throw NSError(domain: "LodyKit.Simulator", code: 1,
-        userInfo: [NSLocalizedDescriptionKey: missing ? fallback : reply.message ?? reply.error ?? fallback])
+      throw NSError(domain: "LodyKit.Simulator", code: 1, userInfo: [NSLocalizedDescriptionKey: missing ? fallback : (reply.message ?? reply.error ?? fallback)])
     }
     return reply
   }
-  private func apply(_ reply: SimulatorService.Reply) {
-    preview = reply.preview; phase = reply.preview?.phase ?? "closed"; message = reply.preview?.message ?? ""; publish()
-  }
-  private func fail(_ error: Error) { phase = "failed"; message = error.localizedDescription; publish() }
+
+  private func apply(_ r: SimulatorService.Reply) { preview = r.preview; phase = r.preview?.phase ?? "closed"; message = r.preview?.message ?? ""; publish() }
+  private func fail(_ e: Error) { phase = "failed"; message = e.localizedDescription; publish() }
+
   private func poll(token: Int) {
     task?.cancel()
     task = Task { [weak self] in
@@ -248,15 +208,18 @@ final class SessionSimulator {
       catch { if !Task.isCancelled, let self, token == version { fail(error) } }
     }
   }
+
   private func polling(token: Int) async throws {
-    for _ in 0..<180 {
-      guard token == version, connecting, let operationId = preview?.operationId else { return }
-      try await Task.sleep(for: .seconds(1))
-      let reply = try await request(.status(operationId: operationId))
+    for attempt in 0..<180 {
+      guard token == version, connecting, let opId = preview?.operationId else { return }
+      try await Task.sleep(for: .milliseconds(Self.pollDelaysMs[min(attempt, Self.pollDelaysMs.count - 1)]))
+      let reply = try await request(.status(operationId: opId))
       guard token == version, !Task.isCancelled else { return }
       apply(reply)
     }
-    if token == version, connecting { throw NSError(domain: "LodyKit.Simulator", code: 1,
-      userInfo: [NSLocalizedDescriptionKey: String(localized: String.LocalizationValue(platform == .android ? "emulator.phase.failed" : "simulator.phase.failed"), bundle: .lody)]) }
+    if token == version, connecting {
+      let key = platform == .android ? "emulator.phase.failed" : "simulator.phase.failed"
+      throw NSError(domain: "LodyKit.Simulator", code: 1, userInfo: [NSLocalizedDescriptionKey: String(localized: String.LocalizationValue(key), bundle: .lody)])
+    }
   }
 }

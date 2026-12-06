@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { beforeEach, test } from 'node:test';
 import { build } from 'esbuild';
 import { LoroDoc } from 'loro-crdt/base64';
 
@@ -21,6 +21,7 @@ const bundle = await build({
 const runtime = await import(
   `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`
 );
+beforeEach(() => runtime.clearRuntimeNonceCache());
 
 const tunnel =
   'https://calm-river-demo.trycloudflare.com/?__lody_preview_token=abc';
@@ -275,6 +276,7 @@ test('machine failures surface its code and message', async () => {
   ({ rpc } = machine(async () => {
     throw new Error('cancelled');
   }));
+  runtime.clearRuntimeNonceCache();
   assert.deepEqual(await runtime.createPreview(args({ rpc })), {
     error: 'unsupported',
   });
@@ -342,4 +344,67 @@ test('summary labels the target and tracks a live connection', () => {
     { label: '127.0.0.1:8421', active: true },
   );
   assert.equal(runtime.previewSummary(docWith({})), undefined);
+});
+
+test('runtimeNonce is cached per machine and retries once on runtime change', async () => {
+  let current = nonce;
+  const { calls, rpc } = machine(({ method, params }) => {
+    if (method === 'machine/preview-control')
+      return { result: { success: true, runtimeNonce: current } };
+    if (params.proof.runtimeNonce !== current)
+      return {
+        result: { success: false, message: 'Preview runtime changed. Retry.' },
+      };
+    return { result: { success: true, connection: { status: 'closed' } } };
+  });
+  assert.deepEqual(await runtime.statusPreview(args({ rpc })), {
+    active: false,
+  });
+  assert.deepEqual(await runtime.statusPreview(args({ rpc })), {
+    active: false,
+  });
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    [
+      'machine/preview-control',
+      'session/preview-status',
+      'session/preview-status',
+    ],
+  );
+  // CLI restart rotates runtimeNonce; cached call invalidates and retries once transparently.
+  current = '99999999-8c3a-4f5b-9d6e-1a2b3c4d5e6f';
+  assert.deepEqual(await runtime.statusPreview(args({ rpc })), {
+    active: false,
+  });
+  assert.deepEqual(
+    calls.slice(3).map((c) => c.method),
+    [
+      'session/preview-status',
+      'machine/preview-control',
+      'session/preview-status',
+    ],
+  );
+});
+
+test('device control reuses key for secretless list/stop and mints fresh keys for start/status', async () => {
+  const keys = [];
+  const { rpc } = machine(({ method, params }) => {
+    if (method === 'machine/preview-control')
+      return { result: { success: true, runtimeNonce: nonce } };
+    keys.push(params.responseKey.keyId);
+    return { result: { success: true, devices: [] } };
+  });
+  await runtime.iosSimulatorControl(args({ rpc, command: { action: 'list' } }));
+  await runtime.iosSimulatorControl(
+    args({ rpc, command: { action: 'stop', operationId: 'op1' } }),
+  );
+  await runtime.iosSimulatorControl(
+    args({ rpc, command: { action: 'status' } }),
+  );
+  await runtime.iosSimulatorControl(
+    args({ rpc, command: { action: 'status' } }),
+  );
+  assert.equal(keys[0], keys[1]);
+  assert.notEqual(keys[2], keys[0]);
+  assert.notEqual(keys[2], keys[3]);
 });

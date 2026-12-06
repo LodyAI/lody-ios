@@ -53,9 +53,9 @@ enum OutboxError: Error { case scopeExpired }
     let fixture = Fixture()
     let store = SessionSimulator(sessionId: "session", service: fixture.service)
     let resumed = try await store.resume()
-    precondition(resumed && store.phase == "ready" && store.name == "Phone")
-    precondition(fixture.calls == ["status", "list"])
-    precondition(!store.previewJSON.isEmpty)
+    precondition(resumed && store.phase == "ready" && !store.previewJSON.isEmpty)
+    while store.name != "Phone" { await Task.yield() }
+    precondition(Set(fixture.calls) == ["status", "list"] && fixture.calls.count == 2)
     store.hidePreview(); precondition(store.previewJSON.isEmpty && !store.sourceJSON.isEmpty)
     store.revealPreview(); precondition(!store.previewJSON.isEmpty)
     try await store.stop(); precondition(store.phase == "closed" && fixture.calls.last == "stop")
