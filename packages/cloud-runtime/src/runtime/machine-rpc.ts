@@ -64,10 +64,15 @@ type ChannelEntry =
 const channels = new Map<string, ChannelEntry>();
 
 export function resetSharedRpcReplies() {
+  const err = new Error('workspace_changed');
   for (const entry of channels.values()) {
     if (entry.status !== 'ready') continue;
-    entry.channel.readerAbort?.abort();
-    entry.channel.readerAbort = null;
+    const { channel } = entry;
+    const pending = [...channel.waiters.values()];
+    channel.waiters.clear();
+    channel.readerAbort?.abort();
+    channel.readerAbort = null;
+    for (const waiter of pending) waiter.reject(err);
   }
   channels.clear();
 }
