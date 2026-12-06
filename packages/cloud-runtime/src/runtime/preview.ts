@@ -74,7 +74,7 @@ export function previewSummary(doc: LoroDoc) {
   };
 }
 
-function parseTunnel(raw: unknown, needToken: boolean): URL | undefined {
+function parseTunnel(raw: unknown): URL | undefined {
   if (typeof raw !== 'string') return undefined;
   let u: URL;
   try {
@@ -88,14 +88,15 @@ function parseTunnel(raw: unknown, needToken: boolean): URL | undefined {
     u.password ||
     u.port ||
     !TUNNEL.test(u.hostname) ||
-    (needToken && !u.searchParams.get('__lody_preview_token'))
+    (u.searchParams.has('__lody_preview_token') &&
+      !u.searchParams.get('__lody_preview_token'))
   )
     return undefined;
   return u;
 }
 
 export function viewerUrl(publicUrl: unknown, path = '/'): string | undefined {
-  const gw = parseTunnel(publicUrl, true);
+  const gw = parseTunnel(publicUrl);
   if (!gw) return undefined;
   const out = new URL(path, gw.origin);
   if (out.origin !== gw.origin) return undefined;
@@ -281,7 +282,7 @@ async function deviceControl(
     args.sessionId,
     sent.requestId,
   ]);
-  const url = parseTunnel(await rec.decrypt(viewerUrlEnvelope, ctx), false);
+  const url = parseTunnel(await rec.decrypt(viewerUrlEnvelope, ctx));
   if (!url) throw new Error('invalid_viewer_url');
   return { ...r, preview: { ...preview, viewerUrl: url.href } };
 }

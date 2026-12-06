@@ -76,18 +76,31 @@ test('preview target only accepts a loopback candidate or live connection', () =
   );
 });
 
-test('viewer url keeps the token and refuses foreign origins', () => {
+test('viewer url accepts tokenless and tokenized quick tunnels and refuses foreign origins or empty token', () => {
   assert.equal(
     runtime.viewerUrl(tunnel, '/docs?x=1'),
     'https://calm-river-demo.trycloudflare.com/docs?x=1&__lody_preview_token=abc',
   );
-  assert.equal(runtime.viewerUrl(tunnel, '//evil.example/'), undefined);
   assert.equal(
-    runtime.viewerUrl('https://evil.example/?__lody_preview_token=abc'),
-    undefined,
+    runtime.viewerUrl(
+      'https://calm-river-demo.trycloudflare.com/',
+      '/docs?x=1',
+    ),
+    'https://calm-river-demo.trycloudflare.com/docs?x=1',
   );
   assert.equal(
     runtime.viewerUrl('https://calm-river-demo.trycloudflare.com/'),
+    'https://calm-river-demo.trycloudflare.com/',
+  );
+  assert.equal(
+    runtime.viewerUrl(
+      'https://calm-river-demo.trycloudflare.com/?__lody_preview_token=',
+    ),
+    undefined,
+  );
+  assert.equal(runtime.viewerUrl(tunnel, '//evil.example/'), undefined);
+  assert.equal(
+    runtime.viewerUrl('https://evil.example/?__lody_preview_token=abc'),
     undefined,
   );
 });
@@ -156,6 +169,29 @@ test('create proves the exact intent and opens the tunnel path', async () => {
     restart: false,
   });
   assert.equal('requesterUserId' in intents[0], false);
+
+  const tokenless = 'https://calm-river-demo.trycloudflare.com/';
+  const v2 = machine(({ method }) =>
+    method === 'machine/preview-control'
+      ? { result: { success: true, runtimeNonce: nonce } }
+      : {
+          result: {
+            success: true,
+            expiresAt,
+            connection: { status: 'active', publicUrl: tokenless },
+          },
+        },
+  );
+  assert.deepEqual(await runtime.createPreview(args({ rpc: v2.rpc })), {
+    url: 'https://calm-river-demo.trycloudflare.com/app',
+    expiresAt,
+    active: true,
+  });
+  assert.deepEqual(await runtime.statusPreview(args({ rpc: v2.rpc })), {
+    url: 'https://calm-river-demo.trycloudflare.com/app',
+    expiresAt,
+    active: true,
+  });
 });
 
 test('create with restart signs restart: true and forwards restart param', async () => {
