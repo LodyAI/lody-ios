@@ -106,6 +106,12 @@ const nativeComponents = [
     file: 'App/Resources/Licenses/MaterialIconTheme-LICENSE.txt',
   },
   {
+    name: 'Kingfisher',
+    license: 'MIT',
+    url: 'https://github.com/onevcat/Kingfisher',
+    file: 'App/Resources/Licenses/Kingfisher-LICENSE.txt',
+  },
+  {
     name: 'Lobe Icons',
     license: 'MIT',
     url: 'https://github.com/lobehub/lobe-icons',

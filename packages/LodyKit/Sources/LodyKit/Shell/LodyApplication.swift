@@ -50,6 +50,7 @@ public final class LodyApplication {
       self?.clearPendingLinkTimeout()
       if self?.link?.user != nil { self?.link = nil }
       SessionPreviewCache.shared.clearAll()
+      LodyImagePipeline.clearAuthenticatedMemoryCache()
       MobileTelemetry.shared.reconcile(accountId: nil)
       self?.runtime.stop()
     }
@@ -137,6 +138,7 @@ public final class LodyApplication {
     if auth.account == nil {
       clearPendingLinkTimeout()
       SessionPreviewCache.shared.clearAll()
+      LodyImagePipeline.clearAuthenticatedMemoryCache()
       MobileTelemetry.shared.reconcile(accountId: nil)
       shares.stop()
       guard onboarding == nil else { return }

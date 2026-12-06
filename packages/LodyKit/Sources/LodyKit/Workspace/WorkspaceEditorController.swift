@@ -1,3 +1,4 @@
+import Kingfisher
 import UIKit
 
 @MainActor
@@ -33,7 +34,6 @@ final class WorkspaceEditorController: LodyFormController {
   private var saving = false
   /// The icon uploads as soon as it is picked, so it alone makes the form confirmable.
   private var iconChanged = false
-  private var imageTask: Task<Void, Never>?
   private lazy var name = LodyFormField(id: "workspace-name", label: text("name"), text: original, limit: 120)
   private let avatar = UIImageView()
   private let letter = UILabel()
@@ -60,7 +60,7 @@ final class WorkspaceEditorController: LodyFormController {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
 
-  isolated deinit { imageTask?.cancel() }
+  isolated deinit { avatar.kf.cancelDownloadTask() }
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -199,13 +199,14 @@ final class WorkspaceEditorController: LodyFormController {
   }
 
   private func setImage(_ value: String?) {
-    imageTask?.cancel()
+    avatar.kf.cancelDownloadTask()
     avatar.image = nil
     guard let value, !value.isEmpty, let url = URL(string: value) else { return }
-    imageTask = Task { [weak self] in
-      guard let (data, _) = try? await URLSession.shared.data(from: url), let image = UIImage(data: data),
-            !Task.isCancelled else { return }
-      self?.avatar.image = image
+    let options = LodyImagePipeline.publicOptions()
+    if url.isFileURL {
+      avatar.kf.setImage(with: LocalFileImageDataProvider(fileURL: url), options: options)
+    } else {
+      avatar.kf.setImage(with: url, options: options)
     }
   }
 

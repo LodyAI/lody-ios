@@ -68,6 +68,9 @@ packages:
   OneSignal:
     url: https://github.com/OneSignal/OneSignal-XCFramework.git
     exactVersion: 5.5.1
+  Kingfisher:
+    url: https://github.com/onevcat/Kingfisher.git
+    exactVersion: 8.17.1
 targets:
   Lody:
     type: application
@@ -192,9 +195,9 @@ targets:
           - List/LiquidGlassSegmentedControl.swift
           - List/LodyListCellBackground.swift
           - List/LodyFlatRows.swift
+          - List/LodyImagePipeline.swift
           - List/LodyListPhoto.swift
           - Projects/RepositoryIcon.swift
-          - List/PhotoDiskCache.swift
           - List/LodyListRowInteractions.swift
           - List/LodyListSectionAnimation.swift
           - List/LodyProgressRowView.swift
@@ -296,6 +299,8 @@ targets:
         product: EditorHistoryPlugin
       - package: Lexical
         product: LexicalHTML
+      - package: Kingfisher
+        product: Kingfisher
   LodyNotificationService:
     type: app-extension
     platform: iOS

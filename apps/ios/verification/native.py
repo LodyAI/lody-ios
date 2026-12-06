@@ -39,6 +39,7 @@ LODY_KIT_SUITES = {
     'chat-snapshot-reentrancy': 'ChatSnapshotReentrancyTests',
     'data-runtime-cache-chrome': 'DataRuntimeCacheAndChromeTests',
     'file-read-errors': 'FileReadErrorMapperTests',
+    'image-pipeline': 'ImagePipelineTests',
     'markdown-links': 'MarkdownLinkTests',
     'home-create': 'HomeCreateButtonTests',
     'session-composer': 'SessionComposerModelTests',
@@ -75,7 +76,6 @@ checks = {
     'settings-roles': ['LodyLocalization.swift', 'List/LodyListModels.swift', 'Settings/PromptShortcutSections.swift', 'Settings/AgentRoleSections.swift'],
     'notifications': ['Notifications/PushRegistration.swift', 'Notifications/PushPermissionLaunchRequest.swift', 'Notifications/PushClickBuffer.swift', 'Notifications/ConversationActivityPolicy.swift'],
     'diagnostics': ['Diagnostics/DiagnosticsStore.swift'],
-    'photo-cache': ['List/PhotoDiskCache.swift'],
     'file-link': ['Chat/ChatFileLink.swift', 'Chat/ChatWebLink.swift', 'Sessions/SessionController+Files.swift', 'Shell/LodyPageController.swift', 'Shell/LodyPageStackHost.swift', 'Chrome/LodyTraitChanges.swift', 'LodyLocalization.swift'],
     'strings': ['LodyLocalization.swift'],
     'auth': ['LodyLocalization.swift', 'Auth/AuthAPI.swift', 'Auth/NativeAuthHandoff.swift'],
@@ -92,9 +92,9 @@ checks = {
     'watchdog': [],
     'local-store': ['Cloud/LocalStore.swift', 'Cloud/SessionProse.swift', 'Chat/ChatCarriedPlan.swift', 'Text/MarkdownPlainText.swift', 'Text/MarkdownRuby.swift', 'Text/TextSearch.swift', 'LodyLocalization.swift'],
     'content-store': ['Cloud/ContentStore.swift'],
-    'chat-render': ['Chrome/LodyGlass.swift', 'List/ConversationTabStrip.swift', 'List/ConversationTreeRow.swift', 'Chat/ChatOperationCell.swift', 'Chat/ChatMessageActionsCell.swift', 'List/LodyListPhoto.swift', 'List/PhotoDiskCache.swift', 'LodyLocalization.swift', 'LodyTint.swift', 'UIFont+Dynamic.swift', 'Appearance/LodyDesign.swift', 'List/LodyStatusGlyph.swift', 'Chat/LodyAgentIcon.swift', 'Chat/ChatTranscript.swift', 'Chat/ChatImageGallery.swift', 'Chat/ChatThrowCurve.swift', 'Chat/ChatAttachments.swift', 'Chat/ChatSendHandoff.swift', 'Chat/ChatReferenceNode.swift', 'Chat/ChatNumericText.swift', 'Chat/ChatCell.swift', 'Chat/ChatAuthorHeader.swift', 'Chat/ChatUserMentions.swift', 'Chrome/LodyTraitChanges.swift', 'Chat/ChatMessageQuote.swift'],
+    'chat-render': ['Chrome/LodyGlass.swift', 'List/ConversationTabStrip.swift', 'List/ConversationTreeRow.swift', 'Chat/ChatOperationCell.swift', 'Chat/ChatMessageActionsCell.swift', 'List/LodyImagePipeline.swift', 'List/LodyListPhoto.swift', 'LodyLocalization.swift', 'LodyTint.swift', 'UIFont+Dynamic.swift', 'Appearance/LodyDesign.swift', 'List/LodyStatusGlyph.swift', 'Chat/LodyAgentIcon.swift', 'Chat/ChatTranscript.swift', 'Chat/ChatImageGallery.swift', 'Chat/ChatThrowCurve.swift', 'Chat/ChatAttachments.swift', 'Chat/ChatSendHandoff.swift', 'Chat/ChatReferenceNode.swift', 'Chat/ChatNumericText.swift', 'Chat/ChatCell.swift', 'Chat/ChatAuthorHeader.swift', 'Chat/ChatUserMentions.swift', 'Chrome/LodyTraitChanges.swift', 'Chat/ChatMessageQuote.swift'],
     'chat-subagent': ['LodyLocalization.swift', 'LodyTint.swift', 'UIFont+Dynamic.swift', 'Appearance/LodyDesign.swift', 'Chrome/LodyTraitChanges.swift', 'List/LodyStatusGlyph.swift', 'Chat/LodyAgentIcon.swift', 'Chat/ChatTranscript.swift', 'Chat/ChatThrowCurve.swift', 'Chat/ChatAttachments.swift', 'Chat/ChatSendHandoff.swift', 'Chat/ChatNumericText.swift', 'Chat/ChatCell.swift', 'Chat/ChatUserMentions.swift', 'Chat/ChatSubagentCell.swift'],
-    'chat-files': ['LodyLocalization.swift', 'LodyTint.swift', 'UIFont+Dynamic.swift', 'Appearance/LodyDesign.swift', 'Chrome/LodyTraitChanges.swift', 'List/LodyStatusGlyph.swift', 'Chat/LodyAgentIcon.swift', 'Chat/ChatTranscript.swift', 'Chat/ChatThrowCurve.swift', 'Chat/ChatAttachments.swift', 'Chat/ChatSendHandoff.swift', 'Chat/ChatNumericText.swift', 'Chat/ChatCell.swift', 'Chat/ChatUserMentions.swift', 'Chat/ChatFileCell.swift', 'List/LodyListPhoto.swift', 'List/PhotoDiskCache.swift'],
+    'chat-files': ['LodyLocalization.swift', 'LodyTint.swift', 'UIFont+Dynamic.swift', 'Appearance/LodyDesign.swift', 'Chrome/LodyTraitChanges.swift', 'List/LodyStatusGlyph.swift', 'Chat/LodyAgentIcon.swift', 'Chat/ChatTranscript.swift', 'Chat/ChatThrowCurve.swift', 'Chat/ChatAttachments.swift', 'Chat/ChatSendHandoff.swift', 'Chat/ChatNumericText.swift', 'Chat/ChatCell.swift', 'Chat/ChatUserMentions.swift', 'Chat/ChatFileCell.swift', 'List/LodyImagePipeline.swift', 'List/LodyListPhoto.swift'],
     'chat-chrome': ['Chrome/LodyGlass.swift', 'LodyLocalization.swift', 'Chat/ChatOverlay.swift'],
     'model-panel': ['LodyLocalization.swift', 'LodyTint.swift', 'UIFont+Dynamic.swift', 'Chrome/LodyTraitChanges.swift', 'Chat/ChatComposerModelPanel.swift'],
     'composer': COMPOSER.copy(),
@@ -114,7 +114,7 @@ checks = {
         'List/UICollectionView+ReturnSelection.swift',
         'LodyTint.swift',
         'List/LodyListCellBackground.swift',
-        'List/LodyListPhoto.swift', 'List/PhotoDiskCache.swift',
+        'List/LodyImagePipeline.swift', 'List/LodyListPhoto.swift',
         'List/LodyListSectionAnimation.swift',
         'List/LodyUnreadNavigationHold.swift',
         'List/LodySessionRowView.swift',
@@ -125,7 +125,7 @@ checks = {
         'Text/TextSearch.swift',
     ],
     'list-snapshots': ['List/LodyListModels.swift'],
-    'chat-list-scroll': ['Sessions/ChatListCollectionView.swift', 'Sessions/InboxProjectIndex.swift', 'Projects/RepositoryIcon.swift', 'List/LodyListModels.swift', 'List/LodyListPhoto.swift', 'List/PhotoDiskCache.swift', 'LodyTint.swift'],
+    'chat-list-scroll': ['Sessions/ChatListCollectionView.swift', 'Sessions/InboxProjectIndex.swift', 'Projects/RepositoryIcon.swift', 'List/LodyListModels.swift', 'List/LodyImagePipeline.swift', 'List/LodyListPhoto.swift', 'LodyTint.swift'],
     'banner': [
         'Chrome/LodyGlass.swift',
         'LodyLocalization.swift',
@@ -163,7 +163,7 @@ for files in checks.values():
     if 'Chat/ChatComposerView.swift' in files:
         files.append('Chat/ChatActionBar.swift')
         files.extend(['Chat/ChatQueueSheet.swift', 'Sessions/QueuedMessageModels.swift'])
-        files.extend(['Projects/RepositoryIcon.swift', 'List/LodyListPhoto.swift', 'List/PhotoDiskCache.swift'])
+        files.extend(['Projects/RepositoryIcon.swift', 'List/LodyImagePipeline.swift', 'List/LodyListPhoto.swift'])
         files.append('Chat/ChatShortcutInsertion.swift')
     if 'Sessions/SessionEnvelope.swift' in files and 'Sessions/QueuedMessageModels.swift' not in files:
         files.append('Sessions/QueuedMessageModels.swift')
@@ -173,7 +173,7 @@ for files in checks.values():
             if dependency not in files:
                 files.append(dependency)
     if 'Chat/ChatCell.swift' in files:
-        for dependency in ['Chat/ChatAuthorHeader.swift', 'List/LodyListPhoto.swift', 'List/PhotoDiskCache.swift']:
+        for dependency in ['Chat/ChatAuthorHeader.swift', 'List/LodyImagePipeline.swift', 'List/LodyListPhoto.swift']:
             if dependency not in files:
                 files.append(dependency)
     if 'Chat/ChatSendHandoff.swift' in files and 'Chat/ChatReferenceNode.swift' not in files:
@@ -231,6 +231,34 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
                 '-emit-module-path', str(lexical_dir / f'{module}.swiftmodule'), *map(str, sources),
                 '-o', str(lexical_dir / f'lib{module}.a')], check=True, timeout=600)
         return lexical_dir
+
+    def kingfisher_package():
+        arch = 'arm64' if platform.machine() == 'arm64' else 'x86_64'
+        kf_dir = root / '.artifacts' / f'native-kingfisher-ios-{arch}'
+        if (kf_dir / 'Kingfisher.swiftmodule').exists() and (kf_dir / 'libKingfisher.a').is_file():
+            return kf_dir
+        checkout_candidates = [
+            root / '.artifacts/native-lody-kit/SourcePackages/checkouts/Kingfisher',
+            kit / '.build/checkouts/Kingfisher',
+        ]
+        checkout = next((path for path in checkout_candidates if (path / 'Sources').is_dir()), None)
+        if checkout is None:
+            derived = root / '.artifacts/native-lody-kit'
+            subprocess.run(['xcodebuild', '-resolvePackageDependencies', '-scheme', 'LodyKit',
+                '-derivedDataPath', str(derived)], cwd=kit, check=True, timeout=600)
+            checkout = derived / 'SourcePackages/checkouts/Kingfisher'
+        if not (checkout / 'Sources').is_dir():
+            raise RuntimeError(f'Kingfisher checkout missing at {checkout}')
+        kf_dir.mkdir(parents=True, exist_ok=True)
+        sources = sorted(
+            path for path in (checkout / 'Sources').rglob('*.swift')
+            if 'Documentation.docc' not in path.parts
+        )
+        subprocess.run(['xcrun', 'swiftc', '-swift-version', '5', '-sdk', sdk, '-target', f'{arch}-apple-ios16.4-simulator',
+            '-emit-module', '-emit-library', '-static', '-module-name', 'Kingfisher',
+            '-emit-module-path', str(kf_dir / 'Kingfisher.swiftmodule'), *map(str, sources),
+            '-o', str(kf_dir / 'libKingfisher.a')], check=True, timeout=600)
+        return kf_dir
 
     kit_cases = [name for name in checks if name in LODY_KIT_SUITES]
     for name, files in checks.items():
@@ -350,6 +378,9 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
         if any('import Lexical' in source.read_text() for source in package_sources):
             modules = lexical_package()
             command += ['-I', str(modules), '-L', str(modules)] + [f'-l{module}' for module, _ in lexical_modules]
+        if any('import Kingfisher' in source.read_text() for source in package_sources):
+            kf_dir = kingfisher_package()
+            command += ['-I', str(kf_dir), '-L', str(kf_dir), '-lKingfisher']
         command += [str(kit / 'Sources/LodyKit' / file) for file in files]
         command += [str(main), '-o', binary]
         # Xcode 27 CI compiles the larger chat/composer graphs much slower than a local Mac.

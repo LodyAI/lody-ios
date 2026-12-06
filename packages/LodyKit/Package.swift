@@ -19,6 +19,7 @@ let package = Package(
     .package(url: "https://github.com/apple/swift-collections.git", exact: "1.7.1"),
     .package(url: "https://github.com/Lakr233/Litext.git", exact: "3.6.2"),
     .package(url: "https://github.com/OneSignal/OneSignal-XCFramework.git", exact: "5.5.1"),
+    .package(url: "https://github.com/onevcat/Kingfisher.git", exact: "8.17.1"),
   ],
   targets: [
     .testTarget(name: "LodyKitTests", dependencies: ["LodyKit"]),
@@ -44,6 +45,7 @@ let package = Package(
         .product(name: "OrderedCollections", package: "swift-collections"),
         .product(name: "Litext", package: "Litext"),
         .product(name: "OneSignalFramework", package: "OneSignal-XCFramework"),
+        .product(name: "Kingfisher", package: "Kingfisher"),
         "LodyDataChannel",
       ],
       exclude: ["Notifications/AGENTS.md", "SimulatorStream/README.md"],

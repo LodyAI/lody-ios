@@ -1,4 +1,4 @@
-import ImageIO
+import Kingfisher
 import Litext
 import MarkdownParser
 import MarkdownView
@@ -210,26 +210,37 @@ final class ChatSharePaper: UIView {
 
   private static func loadImage(image: ChatImage?, source: String?, content: ChatMessageShare) async throws -> UIImage {
     if LodyUIVerify.enabled, image.map({ ChatImageCell.isVerifyImage($0.id) }) == true { return ChatImageCell.verifyBitmap() }
-    var request: URLRequest
+    let processor = LodyThumbnailProcessor(
+      maxPixelSize: 1080,
+      maxDataBytes: LodyImagePipeline.maxShareImageBytes
+    )
+    let url: URL
+    let manager: KingfisherManager
+    let options: KingfisherOptionsInfo
     if let image {
       guard !content.workspace.isEmpty, !content.session.isEmpty, let token = try AuthKeychain.read() else { throw Failure.image }
-      request = URLRequest(url: SessionAttachments.imageThumbnailURL(workspace: content.workspace, session: image.storageSessionId ?? content.session, imageId: image.id, width: 1080))
-      request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-    } else if let source, let url = URL(string: source), ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
-      request = URLRequest(url: url)
-    } else { throw Failure.image }
-    request.timeoutInterval = 30
-    let (url, response) = try await URLSession.shared.download(for: request)
-    defer { try? FileManager.default.removeItem(at: url) }
-    guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
-      let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 20 * 1024 * 1024,
-      let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-      let bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-        kCGImageSourceCreateThumbnailFromImageAlways: true,
-        kCGImageSourceCreateThumbnailWithTransform: true,
-        kCGImageSourceThumbnailMaxPixelSize: 1080,
-      ] as CFDictionary) else { throw Failure.image }
-    return UIImage(cgImage: bitmap)
+      url = SessionAttachments.imageThumbnailURL(
+        workspace: content.workspace,
+        session: image.storageSessionId ?? content.session,
+        imageId: image.id,
+        width: 1080
+      )
+      manager = LodyImagePipeline.authenticatedManager
+      options = LodyImagePipeline.authenticatedOptions(token: token, processor: processor)
+    } else if let source, let remote = URL(string: source), ["https", "http"].contains(remote.scheme?.lowercased() ?? "") {
+      url = remote
+      manager = LodyImagePipeline.publicManager
+      options = LodyImagePipeline.publicOptions(processor: processor)
+    } else {
+      throw Failure.image
+    }
+    do {
+      return try await LodyImagePipeline.retrieveImage(with: url, manager: manager, options: options).image
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      throw Failure.image
+    }
   }
 }
 

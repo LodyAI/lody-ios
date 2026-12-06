@@ -150,6 +150,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
 
   static func clearPersistentStorage() async {
     StreamsGrantKeychain.clear()
+    await LodyImagePipeline.clearAuthenticatedCache()
     await withCheckedContinuation { continuation in
       RepoSqliteStore.queue.async {
         RepoSqliteStore.shared.clearAll()
