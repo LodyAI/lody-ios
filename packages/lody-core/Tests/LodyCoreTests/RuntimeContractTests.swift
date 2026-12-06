@@ -220,6 +220,40 @@ final class RuntimeContractTests: XCTestCase {
     ])
   }
 
+  func testE2EEFixturesDecode() throws {
+    let inbound = try fixtures("e2ee-to-host").map {
+      try JSONDecoder().decode(Contract.Envelope.self, from: Data($0.utf8)).message
+    }
+    XCTAssertEqual(inbound.count, 6)
+    guard case .request(let reqId, .e2eeCustody(.getOrCreateKek(let kek))) = inbound[0] else {
+      return XCTFail("Expected e2eeCustody getOrCreateKek")
+    }
+    XCTAssertEqual(reqId, "host-e2ee-custody-1")
+    XCTAssertEqual(kek.accountId, "user-1")
+    guard case .request(_, .e2eeCloud(.convex(let convex))) = inbound[1] else {
+      return XCTFail("Expected e2eeCloud convex")
+    }
+    XCTAssertEqual(convex.path, "e2eeWorkspaces:describe")
+    guard case .request(_, .e2eeCloud(.snapshot(let snapshot))) = inbound[2] else {
+      return XCTFail("Expected e2eeCloud snapshot")
+    }
+    XCTAssertEqual(snapshot.target, .manifest)
+    guard case .request(_, .e2eeAttachmentBlob(.upload(let upload))) = inbound[3] else {
+      return XCTFail("Expected e2eeAttachmentBlob upload")
+    }
+    XCTAssertEqual(upload.kind, .image)
+    guard case .result(let resId, .e2eeStatus(let status)) = inbound[4] else {
+      return XCTFail("Expected e2eeStatus result")
+    }
+    XCTAssertEqual(resId, "e2ee-0")
+    XCTAssertEqual(status.state, .unlocked)
+    guard case .event(.e2eeStateChanged(let event)) = inbound[5] else {
+      return XCTFail("Expected e2eeStateChanged event")
+    }
+    XCTAssertEqual(event.state, .locked)
+    XCTAssertEqual(event.requiresRecovery, true)
+  }
+
   func testHostEnvelopesMatchFixtures() async throws {
     let expected = try fixtures("to-runtime")
     let replies = try fixtures("to-host")

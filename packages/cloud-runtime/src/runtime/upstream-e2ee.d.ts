@@ -1,0 +1,30 @@
+export const e2eeCore: Record<string, any>;
+export const e2eeProtocol: Record<string, any>;
+export const e2eeServices: Record<string, any>;
+export const e2eeHost: Record<string, any>;
+export const e2eeBrowserCrypto: Record<string, any>;
+export const e2eeBrowserCustody: Record<string, any>;
+export const e2eeIndexedDb: Record<string, any>;
+export const e2eeLoroStreams: Record<string, any>;
+export const e2eeClient: Record<string, any>;
+export const e2eeAccountPairing: Record<string, any>;
+export const e2eeAccountPairingBrowser: Record<string, any>;
+export const e2eeAccountRequester: Record<string, any>;
+export const e2eeMember: Record<string, any>;
+export const e2eeRemoteMachine: Record<string, any>;
+export const e2eeCheckpointJoin: Record<string, any>;
+export const e2eeRecoveryRestore: Record<string, any>;
+export const e2eeVaultReplacement: Record<string, any>;
+export const clientE2ee: Record<string, any>;
+export const clientE2eeNetwork: Record<string, any>;
+export const clientE2eeRecovery: Record<string, any>;
+export const clientE2eeRecoveryWorkspaces: Record<string, any>;
+export const e2eeRpcClient: Record<string, any>;
+export const encryptedAttachment: Record<string, any>;
+export const e2eeExecutionIntent: Record<string, any>;
+export const e2eeRemotePairing: Record<string, any>;
+export function getFunctionName(ref: unknown): string;
+export class ConvexError<T = unknown> extends Error {
+  readonly data: T;
+  constructor(data: T);
+}

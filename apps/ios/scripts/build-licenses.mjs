@@ -34,6 +34,12 @@ const nativeComponents = [
     file: '../../packages/cloud-runtime/licenses/acp-extension-dsh-LICENSE.txt',
   },
   {
+    name: 'Lody E2EE PQ WASM (ML-DSA-65 / X-Wing)',
+    license: 'Apache-2.0 OR MIT AND BSD-3-Clause',
+    url: 'https://github.com/LodyAI/Lody',
+    file: '../../packages/cloud-runtime/licenses/e2ee-pq-wasm-LICENSE.txt',
+  },
+  {
     name: 'libdatachannel',
     license: 'MPL-2.0',
     url: 'https://github.com/paullouisageneau/libdatachannel',
@@ -262,7 +268,8 @@ function holder(manifest) {
 }
 
 function canonicalText(manifest, id) {
-  if (id === 'MIT') return mitTemplate.replace('{holder}', holder(manifest));
+  if (id === 'MIT' || id === 'Apache-2.0 OR MIT' || id === 'MIT OR Apache-2.0')
+    return mitTemplate.replace('{holder}', holder(manifest));
   return '';
 }
 

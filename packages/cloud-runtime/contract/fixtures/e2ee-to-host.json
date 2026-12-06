@@ -1,0 +1,85 @@
+[
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "host-e2ee-custody-1",
+    "method": "e2eeCustody",
+    "payload": {
+      "operation": "getOrCreateKek",
+      "accountId": "user-1"
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "host-e2ee-cloud-1",
+    "method": "e2eeCloud",
+    "payload": {
+      "transport": "convex",
+      "kind": "query",
+      "path": "e2eeWorkspaces:describe",
+      "workspaceId": "workspace-e2ee-1",
+      "args": {
+        "workspaceId": "workspace-e2ee-1"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "host-e2ee-cloud-2",
+    "method": "e2eeCloud",
+    "payload": {
+      "transport": "snapshot",
+      "workspaceId": "workspace-e2ee-1",
+      "stateDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "target": "manifest"
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "host-e2ee-blob-1",
+    "method": "e2eeAttachmentBlob",
+    "payload": {
+      "operation": "upload",
+      "workspaceId": "workspace-e2ee-1",
+      "sessionId": "session-1",
+      "localUri": "file:///tmp/photo.jpg",
+      "kind": "image",
+      "fileName": "photo.jpg",
+      "mimeType": "image/jpeg"
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "result",
+    "id": "e2ee-0",
+    "method": "e2eeStatus",
+    "payload": {
+      "workspaceId": "workspace-e2ee-1",
+      "state": "unlocked",
+      "genesisHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "epoch": 3,
+      "deviceId": "device-1",
+      "safetyNumber": "12345 67890"
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "event",
+    "method": "e2eeStateChanged",
+    "payload": {
+      "workspaceId": "workspace-e2ee-1",
+      "state": "locked",
+      "reason": "missing_device_keys",
+      "requiresRecovery": true
+    }
+  }
+]

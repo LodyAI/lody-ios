@@ -1,0 +1,424 @@
+import { z } from 'zod/v4';
+
+export const E2eeWorkspaceStateKind = z
+  .enum([
+    'plaintext',
+    'unlocked',
+    'locked',
+    'awaiting_approval',
+    'awaiting_keys',
+    'revoked',
+    'upgrade_required',
+    'error',
+  ])
+  .meta({ id: 'E2eeWorkspaceStateKind' });
+export type E2eeWorkspaceStateKind = z.output<typeof E2eeWorkspaceStateKind>;
+
+export const E2eeStateEvent = z
+  .object({
+    workspaceId: z.string().min(1),
+    state: E2eeWorkspaceStateKind,
+    genesisHash: z.string().optional(),
+    epoch: z.number().int().nonnegative().optional(),
+    deviceId: z.string().optional(),
+    safetyNumber: z.string().optional(),
+    reason: z.string().optional(),
+    requiresRecovery: z.boolean().optional(),
+  })
+  .meta({ id: 'E2eeStateEvent' });
+export type E2eeStateEvent = z.output<typeof E2eeStateEvent>;
+
+export const E2eeCustodyParams = z
+  .discriminatedUnion('operation', [
+    z.object({
+      operation: z.literal('getOrCreateKek'),
+      accountId: z.string().min(1),
+    }),
+    z.object({
+      operation: z.literal('readSlot'),
+      accountId: z.string().min(1),
+      workspaceId: z.string().min(1).optional(),
+      slot: z.string().min(1),
+    }),
+    z.object({
+      operation: z.literal('writeSlot'),
+      accountId: z.string().min(1),
+      workspaceId: z.string().min(1).optional(),
+      slot: z.string().min(1),
+      dataBase64: z.string(),
+    }),
+    z.object({
+      operation: z.literal('deleteSlot'),
+      accountId: z.string().min(1),
+      workspaceId: z.string().min(1).optional(),
+      slot: z.string().min(1),
+    }),
+    z.object({
+      operation: z.literal('clearScope'),
+      accountId: z.string().min(1),
+      workspaceId: z.string().min(1).optional(),
+    }),
+  ])
+  .meta({ id: 'E2eeCustodyParams' });
+export type E2eeCustodyParams = z.input<typeof E2eeCustodyParams>;
+
+export const E2eeCustodyResult = z
+  .object({
+    ok: z.boolean(),
+    keyBase64: z.string().optional(),
+    dataBase64: z.string().optional(),
+  })
+  .meta({ id: 'E2eeCustodyResult' });
+export type E2eeCustodyResult = z.output<typeof E2eeCustodyResult>;
+
+export const E2eeCloudParams = z
+  .discriminatedUnion('transport', [
+    z.object({
+      transport: z.literal('convex'),
+      kind: z.enum(['query', 'mutation', 'action']),
+      path: z.string().min(1),
+      workspaceId: z.string().min(1).optional(),
+      args: z.record(z.string(), z.unknown()),
+    }),
+    z.object({
+      transport: z.literal('snapshot'),
+      workspaceId: z.string().min(1),
+      stateDigest: z.string().min(1),
+      target: z.enum(['manifest', 'chunk']),
+      chunkIndex: z.number().int().nonnegative().optional(),
+      credential: z.string().min(1).optional(),
+    }),
+  ])
+  .meta({ id: 'E2eeCloudParams' });
+export type E2eeCloudParams = z.input<typeof E2eeCloudParams>;
+
+export const E2eeCloudResult = z
+  .object({
+    ok: z.boolean(),
+    status: z.number().int().optional(),
+    value: z.unknown().optional(),
+    bodyBase64: z.string().optional(),
+    contentLength: z.number().int().nonnegative().optional(),
+    contentEncoding: z.string().optional(),
+    errorCode: z.string().optional(),
+  })
+  .meta({ id: 'E2eeCloudResult' });
+export type E2eeCloudResult = z.output<typeof E2eeCloudResult>;
+
+export const E2eeAttachmentManifest = z
+  .object({
+    v: z.number().int().min(1).max(1),
+    key: z.string().min(1),
+    resourceId: z.string().min(1),
+    kind: z.enum(['image', 'file']),
+    sizeBytes: z.number().int().positive(),
+    fileName: z.string(),
+    mimeType: z.string(),
+    parts: z.array(z.string().min(1)).min(1),
+  })
+  .meta({ id: 'E2eeAttachmentManifest' });
+export type E2eeAttachmentManifest = z.output<typeof E2eeAttachmentManifest>;
+
+export const E2eeAttachmentBlobParams = z
+  .discriminatedUnion('operation', [
+    z.object({
+      operation: z.literal('upload'),
+      workspaceId: z.string().min(1),
+      sessionId: z.string().min(1),
+      localUri: z.string().min(1),
+      kind: z.enum(['image', 'file']),
+      fileName: z.string().min(1),
+      mimeType: z.string().min(1),
+      attachmentToken: z.string().min(1).optional(),
+    }),
+    z.object({
+      operation: z.literal('download'),
+      workspaceId: z.string().min(1),
+      sessionId: z.string().min(1),
+      manifest: E2eeAttachmentManifest,
+      attachmentToken: z.string().min(1).optional(),
+    }),
+  ])
+  .meta({ id: 'E2eeAttachmentBlobParams' });
+export type E2eeAttachmentBlobParams = z.input<typeof E2eeAttachmentBlobParams>;
+
+export const E2eeAttachmentBlobResult = z
+  .object({
+    manifest: E2eeAttachmentManifest.optional(),
+    sha256: z.string().optional(),
+    localUri: z.string().optional(),
+  })
+  .meta({ id: 'E2eeAttachmentBlobResult' });
+export type E2eeAttachmentBlobResult = z.output<
+  typeof E2eeAttachmentBlobResult
+>;
+
+export const E2eeStatusParams = z
+  .object({
+    workspaceId: z.string().min(1),
+  })
+  .meta({ id: 'E2eeStatusParams' });
+
+export const E2eeCreateWorkspaceParams = z
+  .object({
+    name: z.string().min(1),
+    slug: z.string().min(1).optional(),
+    recoveryPassword: z.string().optional(),
+  })
+  .meta({ id: 'E2eeCreateWorkspaceParams' });
+
+export const E2eeCreateWorkspaceResult = z
+  .object({
+    workspaceId: z.string().min(1),
+    genesisHash: z.string().min(1),
+    deviceId: z.string().min(1),
+    safetyNumber: z.string().min(1),
+    recoveryBundleJson: z.string().optional(),
+    recoveryFileName: z.string().optional(),
+  })
+  .meta({ id: 'E2eeCreateWorkspaceResult' });
+
+export const E2eePairStartParams = z
+  .object({
+    mode: z.enum(['requester', 'approver']),
+    workspaceId: z.string().min(1).optional(),
+    pairingCode: z.string().optional(),
+    deviceLabel: z.string().optional(),
+  })
+  .meta({ id: 'E2eePairStartParams' });
+
+export const E2eePairStartResult = z
+  .object({
+    pairingSessionId: z.string().min(1),
+    status: z.string().min(1),
+    pairingCode: z.string().optional(),
+    qrPayload: z.string().optional(),
+    safetyNumber: z.string().optional(),
+  })
+  .meta({ id: 'E2eePairStartResult' });
+
+export const E2eePairPollParams = z
+  .object({
+    pairingSessionId: z.string().min(1),
+    workspaceId: z.string().min(1).optional(),
+  })
+  .meta({ id: 'E2eePairPollParams' });
+
+export const E2eePairPollResult = z
+  .object({
+    pairingSessionId: z.string().min(1),
+    status: z.string().min(1),
+    safetyNumber: z.string().optional(),
+    deviceLabel: z.string().optional(),
+    completedWorkspaceId: z.string().optional(),
+    errorCode: z.string().optional(),
+  })
+  .meta({ id: 'E2eePairPollResult' });
+
+export const E2eePairApproveParams = z
+  .object({
+    pairingSessionId: z.string().min(1),
+    workspaceId: z.string().min(1).optional(),
+    approve: z.boolean(),
+  })
+  .meta({ id: 'E2eePairApproveParams' });
+
+export const E2eePairApproveResult = z
+  .object({
+    ok: z.boolean(),
+    status: z.string().min(1),
+  })
+  .meta({ id: 'E2eePairApproveResult' });
+
+export const E2eeMachineOfferParams = z
+  .object({
+    operation: z.enum(['create', 'poll', 'cancel']),
+    workspaceId: z.string().min(1),
+    offerId: z.string().min(1).optional(),
+    label: z.string().optional(),
+  })
+  .meta({ id: 'E2eeMachineOfferParams' });
+
+export const E2eeMachineOfferResult = z
+  .object({
+    offerId: z.string().optional(),
+    cliCommand: z.string().optional(),
+    claimSecret: z.string().optional(),
+    status: z.string().min(1),
+    machineId: z.string().optional(),
+    machineName: z.string().optional(),
+    autoApproved: z.boolean().optional(),
+  })
+  .meta({ id: 'E2eeMachineOfferResult' });
+
+export const E2eeInviteCreateParams = z
+  .object({
+    workspaceId: z.string().min(1),
+    email: z.string().optional(),
+    role: z.enum(['member', 'admin']),
+  })
+  .meta({ id: 'E2eeInviteCreateParams' });
+
+export const E2eeInviteCreateResult = z
+  .object({
+    invitationId: z.string().min(1),
+    inviteUrl: z.string().min(1),
+    shareSecret: z.string().min(1),
+    expiresAt: z.number().int().nonnegative(),
+  })
+  .meta({ id: 'E2eeInviteCreateResult' });
+
+export const E2eeInviteJoinParams = z
+  .object({
+    workspaceId: z.string().min(1).optional(),
+    inviteToken: z.string().min(1).optional(),
+    memberOffer: z.string().min(1).optional(),
+    shareSecret: z.string().min(1).optional(),
+    deviceLabel: z.string().optional(),
+  })
+  .meta({ id: 'E2eeInviteJoinParams' });
+
+export const E2eeInviteJoinResult = z
+  .object({
+    requestId: z.string().min(1),
+    workspaceId: z.string().min(1),
+    status: z.string().min(1),
+    safetyNumber: z.string().optional(),
+  })
+  .meta({ id: 'E2eeInviteJoinResult' });
+
+export const E2eePendingJoinRequest = z
+  .object({
+    requestId: z.string().min(1),
+    accountId: z.string().min(1),
+    memberName: z.string().optional(),
+    memberEmail: z.string().optional(),
+    macStatus: z.enum(['verified', 'tampered', 'unverified']),
+    safetyNumber: z.string().min(1),
+    createdAt: z.number().int().nonnegative(),
+    expiresAt: z.number().int().nonnegative(),
+  })
+  .meta({ id: 'E2eePendingJoinRequest' });
+
+export const E2eeInviteListPendingParams = z
+  .object({
+    workspaceId: z.string().min(1),
+  })
+  .meta({ id: 'E2eeInviteListPendingParams' });
+
+export const E2eeInviteListPendingResult = z
+  .object({
+    requests: z.array(E2eePendingJoinRequest),
+  })
+  .meta({ id: 'E2eeInviteListPendingResult' });
+
+export const E2eeInviteDecideParams = z
+  .object({
+    workspaceId: z.string().min(1),
+    requestId: z.string().min(1),
+    approve: z.boolean(),
+    confirmedSafetyNumber: z.string().optional(),
+  })
+  .meta({ id: 'E2eeInviteDecideParams' });
+
+export const E2eeInviteDecideResult = z
+  .object({
+    ok: z.boolean(),
+    status: z.string().min(1),
+  })
+  .meta({ id: 'E2eeInviteDecideResult' });
+
+export const E2eeDeviceSummary = z
+  .object({
+    deviceId: z.string().min(1),
+    accountId: z.string().min(1),
+    label: z.string(),
+    kind: z.enum(['desktop', 'mobile', 'machine', 'web', 'unknown']),
+    isCurrent: z.boolean(),
+    revoked: z.boolean(),
+    safetyNumber: z.string().min(1),
+  })
+  .meta({ id: 'E2eeDeviceSummary' });
+
+export const E2eeMemberSummary = z
+  .object({
+    accountId: z.string().min(1),
+    name: z.string().optional(),
+    email: z.string().optional(),
+    role: z.enum(['owner', 'admin', 'member']),
+    deviceCount: z.number().int().nonnegative(),
+    revoked: z.boolean(),
+  })
+  .meta({ id: 'E2eeMemberSummary' });
+
+export const E2eeManageListParams = z
+  .object({
+    workspaceId: z.string().min(1),
+  })
+  .meta({ id: 'E2eeManageListParams' });
+
+export const E2eeManageListResult = z
+  .object({
+    workspaceId: z.string().min(1),
+    genesisHash: z.string().min(1),
+    epoch: z.number().int().nonnegative(),
+    ownDeviceId: z.string().min(1),
+    safetyNumber: z.string().min(1),
+    devices: z.array(E2eeDeviceSummary),
+    members: z.array(E2eeMemberSummary),
+  })
+  .meta({ id: 'E2eeManageListResult' });
+
+export const E2eeManageActionParams = z
+  .object({
+    workspaceId: z.string().min(1),
+    action: z.enum(['revoke_device', 'revoke_member', 'rotate_epoch']),
+    targetId: z.string().min(1).optional(),
+  })
+  .meta({ id: 'E2eeManageActionParams' });
+
+export const E2eeManageActionResult = z
+  .object({
+    ok: z.boolean(),
+    epoch: z.number().int().nonnegative().optional(),
+    status: z.string().min(1),
+  })
+  .meta({ id: 'E2eeManageActionResult' });
+
+export const E2eeRecoveryParams = z
+  .object({
+    operation: z.enum(['export', 'verify', 'restore']),
+    workspaceId: z.string().min(1).optional(),
+    bundleJson: z.string().optional(),
+    password: z.string().optional(),
+  })
+  .meta({ id: 'E2eeRecoveryParams' });
+
+export const E2eeRecoveryResult = z
+  .object({
+    ok: z.boolean(),
+    workspaceId: z.string().optional(),
+    genesisHash: z.string().optional(),
+    bundleJson: z.string().optional(),
+    fileName: z.string().optional(),
+    summary: z.string().optional(),
+    errorCode: z.string().optional(),
+  })
+  .meta({ id: 'E2eeRecoveryResult' });
+
+export const E2eeReplaceCheckpointParams = z
+  .object({
+    workspaceId: z.string().min(1),
+    pairingCode: z.string().optional(),
+    recoveryBundleJson: z.string().optional(),
+    password: z.string().optional(),
+  })
+  .meta({ id: 'E2eeReplaceCheckpointParams' });
+
+export const E2eeReplaceCheckpointResult = z
+  .object({
+    ok: z.boolean(),
+    state: E2eeWorkspaceStateKind,
+    epoch: z.number().int().nonnegative().optional(),
+  })
+  .meta({ id: 'E2eeReplaceCheckpointResult' });

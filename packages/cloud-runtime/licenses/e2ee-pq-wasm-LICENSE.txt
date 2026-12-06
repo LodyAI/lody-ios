@@ -1,0 +1,20 @@
+Embedded Post-Quantum WebAssembly Modules (Lody E2EE 0.21)
+
+The bundled Lody E2EE 0.21 browser core embeds two compiled Rust WebAssembly
+modules from LodyAI/Lody (commit ee0c717ea44619031b8a4816a4fa5a767f5ef562):
+
+1. pq-signature-wasm (SHA-256: cbfdbbad477a8762efafdada4e8e4431c90a6bbfb6cacab3544999b7684974e4)
+   - ml-dsa 0.1.2 (Apache-2.0 OR MIT)
+   - p384 0.14.0 (Apache-2.0 OR MIT)
+   - crypto-bigint 0.7.11 (Apache-2.0 OR MIT)
+   - ed25519-dalek 3.0.0 (BSD-3-Clause)
+   - hkdf 0.13.0 (MIT OR Apache-2.0)
+
+2. xwing-hpke-wasm (SHA-256: 73ce99750a7812068954608b51fdf159705989611e3e7e5882fdbd5764a99849)
+   - hpke 0.15.2 (Apache-2.0 OR MIT)
+   - x-wing 0.1.1 (Apache-2.0 OR MIT)
+   - ml-kem 0.3.4 (Apache-2.0 OR MIT)
+
+These crates are redistributed under their respective Apache-2.0, MIT, and
+BSD-3-Clause open-source licenses. See https://github.com/LodyAI/Lody for full
+source and Cargo.lock provenance.

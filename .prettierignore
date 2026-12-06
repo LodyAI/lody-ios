@@ -24,5 +24,7 @@ packages/lody-core/.build/
 packages/lody-core/.swiftpm/
 packages/cloud-runtime/vendor/upstream-roost/
 packages/cloud-runtime/src/runtime/upstream-roost.js
+packages/cloud-runtime/vendor/upstream-e2ee/
+packages/cloud-runtime/src/runtime/upstream-e2ee.js
 apps/macos/Resources/Generated/
 packages/cloud-runtime/src/protocol/lody-shared/

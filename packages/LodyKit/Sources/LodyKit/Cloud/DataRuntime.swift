@@ -57,6 +57,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private var handshakeDeferred = false
   var githubTasks: [String: Task<Void, Never>] = [:]
   var shareTasks: [String: Task<Void, Never>] = [:]
+  var e2eeCloudTasks: [String: Task<Void, Never>] = [:]
   var health = RuntimeHealth()
   private var pingPending = false
   var workspace: String?
@@ -150,6 +151,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
 
   static func clearPersistentStorage() async {
     StreamsGrantKeychain.clear()
+    E2EEKeychain.shared.clearAll()
+    ConvexCloud.clearCachedToken()
     await LodyImagePipeline.clearAuthenticatedCache()
     await withCheckedContinuation { continuation in
       RepoSqliteStore.queue.async {
@@ -268,6 +271,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     channel?.close("runtime_replaced"); channel = nil; contractReady = false; handshakeDeferred = false
     githubTasks.values.forEach { $0.cancel() }; githubTasks.removeAll()
     shareTasks.values.forEach { $0.cancel() }; shareTasks.removeAll()
+    e2eeCloudTasks.values.forEach { $0.cancel() }; e2eeCloudTasks.removeAll()
     pingPending = false
     let old = webView; webView = nil
     old?.configuration.userContentController.removeScriptMessageHandler(forName: "dataRuntime")
@@ -582,6 +586,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       onMachinePresence?(owner, value)
     case .creationOptionsChanged:
       emitStatus(["creationOptionsChanged": true])
+    case .e2eeStateChanged(let value):
+      NotificationCenter.default.post(name: .lodyE2EEStateChanged, object: value)
     case .synced:
       if phase != "live" { publish("live", reason: "synced") }
       emitStatus(["creationOptionsChanged": true])
@@ -620,4 +626,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { if self.webView === webView { recover("process_terminated") } }
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { if self.webView === webView { recover("navigation_failed") } }
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { if self.webView === webView { recover("navigation_failed") } }
+}
+
+extension Notification.Name {
+  static let lodyE2EEStateChanged = Notification.Name("LodyE2EEStateChanged")
 }

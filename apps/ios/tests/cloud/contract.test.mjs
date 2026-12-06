@@ -48,6 +48,7 @@ test('golden envelopes satisfy the contract schemas in both directions', async (
     for (const message of [
       ...(await fixtures(direction)),
       ...(await fixtures(`provider-${direction}`)),
+      ...(await fixtures(`e2ee-${direction}`)),
     ]) {
       assert.ok(Envelope.safeParse(message).success, JSON.stringify(message));
       const schema = payloadSchema(direction, message);

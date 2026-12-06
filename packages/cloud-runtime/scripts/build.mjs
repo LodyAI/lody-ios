@@ -93,10 +93,17 @@ export async function buildDataRuntime(
     StreamsClient: '@loro-dev/streams-client',
     Fzstd: 'fzstd',
     Immer: 'immer',
+    NobleCiphers: '@noble/ciphers',
+    NobleCurves: '@noble/curves',
+    NobleHashes: '@noble/hashes',
   })) {
     await writeFile(
       output + '/' + name + '-LICENSE.txt',
       await readFile(root + '../../node_modules/' + dependency + '/LICENSE'),
     );
   }
+  await writeFile(
+    output + '/E2eePqWasm-LICENSE.txt',
+    await readFile(root + 'licenses/e2ee-pq-wasm-LICENSE.txt'),
+  );
 }

@@ -3,7 +3,7 @@ import Foundation
 
 extension RuntimeContract {
   public static let version = 1
-  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","ping","pinSession","probeSchema","projectGroups","promptShortcuts","readFile","releaseReserve","remoteSettings","renameSession","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","turnDiff","unlinkPullRequest","workspaceChanges"]
+  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeMachineOffer","e2eeManageAction","e2eeManageList","e2eePairApprove","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","ping","pinSession","probeSchema","projectGroups","promptShortcuts","readFile","releaseReserve","remoteSettings","renameSession","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","turnDiff","unlinkPullRequest","workspaceChanges"]
 
   public struct AgentProviderAuthParamsStart: Codable, Sendable, Equatable {
     public var workspaceId: String
@@ -3345,6 +3345,1388 @@ extension RuntimeContract {
       try c.encode(self.entries, forKey: Key("entries"))
       try c.encode(self.truncated, forKey: Key("truncated"))
     }
+  }
+
+  public enum E2eeAttachmentBlobParamsUploadKind: String, Codable, Sendable, Equatable, CaseIterable {
+    case image = "image"
+    case file = "file"
+  }
+
+  public struct E2eeAttachmentBlobParamsUpload: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var sessionId: String
+    public var localUri: String
+    public var kind: E2eeAttachmentBlobParamsUploadKind
+    public var fileName: String
+    public var mimeType: String
+    public var attachmentToken: String?
+    public init(workspaceId: String, sessionId: String, localUri: String, kind: E2eeAttachmentBlobParamsUploadKind, fileName: String, mimeType: String, attachmentToken: String? = nil) {
+      self.workspaceId = workspaceId
+      self.sessionId = sessionId
+      self.localUri = localUri
+      self.kind = kind
+      self.fileName = fileName
+      self.mimeType = mimeType
+      self.attachmentToken = attachmentToken
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
+      self.localUri = try c.decode(String.self, forKey: Key("localUri"))
+      self.kind = try c.decode(E2eeAttachmentBlobParamsUploadKind.self, forKey: Key("kind"))
+      self.fileName = try c.decode(String.self, forKey: Key("fileName"))
+      self.mimeType = try c.decode(String.self, forKey: Key("mimeType"))
+      self.attachmentToken = try c.decodeIfPresent(String.self, forKey: Key("attachmentToken"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.sessionId, forKey: Key("sessionId"))
+      try c.encode(self.localUri, forKey: Key("localUri"))
+      try c.encode(self.kind, forKey: Key("kind"))
+      try c.encode(self.fileName, forKey: Key("fileName"))
+      try c.encode(self.mimeType, forKey: Key("mimeType"))
+      try c.encodeIfPresent(self.attachmentToken, forKey: Key("attachmentToken"))
+    }
+  }
+
+  public struct E2eeAttachmentBlobParamsDownload: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var sessionId: String
+    public var manifest: E2eeAttachmentManifest
+    public var attachmentToken: String?
+    public init(workspaceId: String, sessionId: String, manifest: E2eeAttachmentManifest, attachmentToken: String? = nil) {
+      self.workspaceId = workspaceId
+      self.sessionId = sessionId
+      self.manifest = manifest
+      self.attachmentToken = attachmentToken
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
+      self.manifest = try c.decode(E2eeAttachmentManifest.self, forKey: Key("manifest"))
+      self.attachmentToken = try c.decodeIfPresent(String.self, forKey: Key("attachmentToken"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.sessionId, forKey: Key("sessionId"))
+      try c.encode(self.manifest, forKey: Key("manifest"))
+      try c.encodeIfPresent(self.attachmentToken, forKey: Key("attachmentToken"))
+    }
+  }
+
+  public enum E2eeAttachmentBlobParams: Codable, Sendable, Equatable {
+    case upload(E2eeAttachmentBlobParamsUpload)
+    case download(E2eeAttachmentBlobParamsDownload)
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      let tag = try c.decode(String.self, forKey: Key("operation"))
+      switch tag {
+      case "upload": self = .upload(try E2eeAttachmentBlobParamsUpload(from: decoder))
+      case "download": self = .download(try E2eeAttachmentBlobParamsDownload(from: decoder))
+      default: throw DecodingError.dataCorruptedError(forKey: Key("operation"), in: c, debugDescription: "Unknown operation \(tag)")
+      }
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      switch self {
+      case .upload(let value):
+        try c.encode("upload", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .download(let value):
+        try c.encode("download", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      }
+    }
+  }
+
+  public struct E2eeAttachmentBlobResult: Codable, Sendable, Equatable {
+    public var manifest: E2eeAttachmentManifest?
+    public var sha256: String?
+    public var localUri: String?
+    public init(manifest: E2eeAttachmentManifest? = nil, sha256: String? = nil, localUri: String? = nil) {
+      self.manifest = manifest
+      self.sha256 = sha256
+      self.localUri = localUri
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.manifest = try c.decodeIfPresent(E2eeAttachmentManifest.self, forKey: Key("manifest"))
+      self.sha256 = try c.decodeIfPresent(String.self, forKey: Key("sha256"))
+      self.localUri = try c.decodeIfPresent(String.self, forKey: Key("localUri"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encodeIfPresent(self.manifest, forKey: Key("manifest"))
+      try c.encodeIfPresent(self.sha256, forKey: Key("sha256"))
+      try c.encodeIfPresent(self.localUri, forKey: Key("localUri"))
+    }
+  }
+
+  public enum E2eeAttachmentManifestKind: String, Codable, Sendable, Equatable, CaseIterable {
+    case image = "image"
+    case file = "file"
+  }
+
+  public struct E2eeAttachmentManifest: Codable, Sendable, Equatable {
+    public var v: Int
+    public var key: String
+    public var resourceId: String
+    public var kind: E2eeAttachmentManifestKind
+    public var sizeBytes: Int
+    public var fileName: String
+    public var mimeType: String
+    public var parts: [String]
+    public init(v: Int, key: String, resourceId: String, kind: E2eeAttachmentManifestKind, sizeBytes: Int, fileName: String, mimeType: String, parts: [String]) {
+      self.v = v
+      self.key = key
+      self.resourceId = resourceId
+      self.kind = kind
+      self.sizeBytes = sizeBytes
+      self.fileName = fileName
+      self.mimeType = mimeType
+      self.parts = parts
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.v = try c.decode(Int.self, forKey: Key("v"))
+      self.key = try c.decode(String.self, forKey: Key("key"))
+      self.resourceId = try c.decode(String.self, forKey: Key("resourceId"))
+      self.kind = try c.decode(E2eeAttachmentManifestKind.self, forKey: Key("kind"))
+      self.sizeBytes = try c.decode(Int.self, forKey: Key("sizeBytes"))
+      self.fileName = try c.decode(String.self, forKey: Key("fileName"))
+      self.mimeType = try c.decode(String.self, forKey: Key("mimeType"))
+      self.parts = try c.decode([String].self, forKey: Key("parts"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.v, forKey: Key("v"))
+      try c.encode(self.key, forKey: Key("key"))
+      try c.encode(self.resourceId, forKey: Key("resourceId"))
+      try c.encode(self.kind, forKey: Key("kind"))
+      try c.encode(self.sizeBytes, forKey: Key("sizeBytes"))
+      try c.encode(self.fileName, forKey: Key("fileName"))
+      try c.encode(self.mimeType, forKey: Key("mimeType"))
+      try c.encode(self.parts, forKey: Key("parts"))
+    }
+  }
+
+  public enum E2eeCloudParamsConvexKind: String, Codable, Sendable, Equatable, CaseIterable {
+    case query = "query"
+    case mutation = "mutation"
+    case action = "action"
+  }
+
+  public struct E2eeCloudParamsConvex: Codable, Sendable, Equatable {
+    public var kind: E2eeCloudParamsConvexKind
+    public var path: String
+    public var workspaceId: String?
+    public var args: [String: JSONValue]
+    public init(kind: E2eeCloudParamsConvexKind, path: String, workspaceId: String? = nil, args: [String: JSONValue]) {
+      self.kind = kind
+      self.path = path
+      self.workspaceId = workspaceId
+      self.args = args
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.kind = try c.decode(E2eeCloudParamsConvexKind.self, forKey: Key("kind"))
+      self.path = try c.decode(String.self, forKey: Key("path"))
+      self.workspaceId = try c.decodeIfPresent(String.self, forKey: Key("workspaceId"))
+      self.args = try c.decode([String: JSONValue].self, forKey: Key("args"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.kind, forKey: Key("kind"))
+      try c.encode(self.path, forKey: Key("path"))
+      try c.encodeIfPresent(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.args, forKey: Key("args"))
+    }
+  }
+
+  public enum E2eeCloudParamsSnapshotTarget: String, Codable, Sendable, Equatable, CaseIterable {
+    case manifest = "manifest"
+    case chunk = "chunk"
+  }
+
+  public struct E2eeCloudParamsSnapshot: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var stateDigest: String
+    public var target: E2eeCloudParamsSnapshotTarget
+    public var chunkIndex: Int?
+    public var credential: String?
+    public init(workspaceId: String, stateDigest: String, target: E2eeCloudParamsSnapshotTarget, chunkIndex: Int? = nil, credential: String? = nil) {
+      self.workspaceId = workspaceId
+      self.stateDigest = stateDigest
+      self.target = target
+      self.chunkIndex = chunkIndex
+      self.credential = credential
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.stateDigest = try c.decode(String.self, forKey: Key("stateDigest"))
+      self.target = try c.decode(E2eeCloudParamsSnapshotTarget.self, forKey: Key("target"))
+      self.chunkIndex = try c.decodeIfPresent(Int.self, forKey: Key("chunkIndex"))
+      self.credential = try c.decodeIfPresent(String.self, forKey: Key("credential"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.stateDigest, forKey: Key("stateDigest"))
+      try c.encode(self.target, forKey: Key("target"))
+      try c.encodeIfPresent(self.chunkIndex, forKey: Key("chunkIndex"))
+      try c.encodeIfPresent(self.credential, forKey: Key("credential"))
+    }
+  }
+
+  public enum E2eeCloudParams: Codable, Sendable, Equatable {
+    case convex(E2eeCloudParamsConvex)
+    case snapshot(E2eeCloudParamsSnapshot)
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      let tag = try c.decode(String.self, forKey: Key("transport"))
+      switch tag {
+      case "convex": self = .convex(try E2eeCloudParamsConvex(from: decoder))
+      case "snapshot": self = .snapshot(try E2eeCloudParamsSnapshot(from: decoder))
+      default: throw DecodingError.dataCorruptedError(forKey: Key("transport"), in: c, debugDescription: "Unknown transport \(tag)")
+      }
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      switch self {
+      case .convex(let value):
+        try c.encode("convex", forKey: Key("transport"))
+        try value.encode(to: encoder)
+      case .snapshot(let value):
+        try c.encode("snapshot", forKey: Key("transport"))
+        try value.encode(to: encoder)
+      }
+    }
+  }
+
+  public struct E2eeCloudResult: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var status: Int?
+    public var value: JSONValue?
+    public var bodyBase64: String?
+    public var contentLength: Int?
+    public var contentEncoding: String?
+    public var errorCode: String?
+    public init(ok: Bool, status: Int? = nil, value: JSONValue? = nil, bodyBase64: String? = nil, contentLength: Int? = nil, contentEncoding: String? = nil, errorCode: String? = nil) {
+      self.ok = ok
+      self.status = status
+      self.value = value
+      self.bodyBase64 = bodyBase64
+      self.contentLength = contentLength
+      self.contentEncoding = contentEncoding
+      self.errorCode = errorCode
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.ok = try c.decode(Bool.self, forKey: Key("ok"))
+      self.status = try c.decodeIfPresent(Int.self, forKey: Key("status"))
+      self.value = try c.decodeIfPresent(JSONValue.self, forKey: Key("value"))
+      self.bodyBase64 = try c.decodeIfPresent(String.self, forKey: Key("bodyBase64"))
+      self.contentLength = try c.decodeIfPresent(Int.self, forKey: Key("contentLength"))
+      self.contentEncoding = try c.decodeIfPresent(String.self, forKey: Key("contentEncoding"))
+      self.errorCode = try c.decodeIfPresent(String.self, forKey: Key("errorCode"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.ok, forKey: Key("ok"))
+      try c.encodeIfPresent(self.status, forKey: Key("status"))
+      try c.encodeIfPresent(self.value, forKey: Key("value"))
+      try c.encodeIfPresent(self.bodyBase64, forKey: Key("bodyBase64"))
+      try c.encodeIfPresent(self.contentLength, forKey: Key("contentLength"))
+      try c.encodeIfPresent(self.contentEncoding, forKey: Key("contentEncoding"))
+      try c.encodeIfPresent(self.errorCode, forKey: Key("errorCode"))
+    }
+  }
+
+  public struct E2eeCreateWorkspaceParams: Codable, Sendable, Equatable {
+    public var name: String
+    public var slug: String?
+    public var recoveryPassword: String?
+    public init(name: String, slug: String? = nil, recoveryPassword: String? = nil) {
+      self.name = name
+      self.slug = slug
+      self.recoveryPassword = recoveryPassword
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.name = try c.decode(String.self, forKey: Key("name"))
+      self.slug = try c.decodeIfPresent(String.self, forKey: Key("slug"))
+      self.recoveryPassword = try c.decodeIfPresent(String.self, forKey: Key("recoveryPassword"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.name, forKey: Key("name"))
+      try c.encodeIfPresent(self.slug, forKey: Key("slug"))
+      try c.encodeIfPresent(self.recoveryPassword, forKey: Key("recoveryPassword"))
+    }
+  }
+
+  public struct E2eeCreateWorkspaceResult: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var genesisHash: String
+    public var deviceId: String
+    public var safetyNumber: String
+    public var recoveryBundleJson: String?
+    public var recoveryFileName: String?
+    public init(workspaceId: String, genesisHash: String, deviceId: String, safetyNumber: String, recoveryBundleJson: String? = nil, recoveryFileName: String? = nil) {
+      self.workspaceId = workspaceId
+      self.genesisHash = genesisHash
+      self.deviceId = deviceId
+      self.safetyNumber = safetyNumber
+      self.recoveryBundleJson = recoveryBundleJson
+      self.recoveryFileName = recoveryFileName
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.genesisHash = try c.decode(String.self, forKey: Key("genesisHash"))
+      self.deviceId = try c.decode(String.self, forKey: Key("deviceId"))
+      self.safetyNumber = try c.decode(String.self, forKey: Key("safetyNumber"))
+      self.recoveryBundleJson = try c.decodeIfPresent(String.self, forKey: Key("recoveryBundleJson"))
+      self.recoveryFileName = try c.decodeIfPresent(String.self, forKey: Key("recoveryFileName"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.genesisHash, forKey: Key("genesisHash"))
+      try c.encode(self.deviceId, forKey: Key("deviceId"))
+      try c.encode(self.safetyNumber, forKey: Key("safetyNumber"))
+      try c.encodeIfPresent(self.recoveryBundleJson, forKey: Key("recoveryBundleJson"))
+      try c.encodeIfPresent(self.recoveryFileName, forKey: Key("recoveryFileName"))
+    }
+  }
+
+  public struct E2eeCustodyParamsGetOrCreateKek: Codable, Sendable, Equatable {
+    public var accountId: String
+    public init(accountId: String) {
+      self.accountId = accountId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.accountId, forKey: Key("accountId"))
+    }
+  }
+
+  public struct E2eeCustodyParamsReadSlot: Codable, Sendable, Equatable {
+    public var accountId: String
+    public var workspaceId: String?
+    public var slot: String
+    public init(accountId: String, workspaceId: String? = nil, slot: String) {
+      self.accountId = accountId
+      self.workspaceId = workspaceId
+      self.slot = slot
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.workspaceId = try c.decodeIfPresent(String.self, forKey: Key("workspaceId"))
+      self.slot = try c.decode(String.self, forKey: Key("slot"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encodeIfPresent(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.slot, forKey: Key("slot"))
+    }
+  }
+
+  public struct E2eeCustodyParamsWriteSlot: Codable, Sendable, Equatable {
+    public var accountId: String
+    public var workspaceId: String?
+    public var slot: String
+    public var dataBase64: String
+    public init(accountId: String, workspaceId: String? = nil, slot: String, dataBase64: String) {
+      self.accountId = accountId
+      self.workspaceId = workspaceId
+      self.slot = slot
+      self.dataBase64 = dataBase64
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.workspaceId = try c.decodeIfPresent(String.self, forKey: Key("workspaceId"))
+      self.slot = try c.decode(String.self, forKey: Key("slot"))
+      self.dataBase64 = try c.decode(String.self, forKey: Key("dataBase64"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encodeIfPresent(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.slot, forKey: Key("slot"))
+      try c.encode(self.dataBase64, forKey: Key("dataBase64"))
+    }
+  }
+
+  public struct E2eeCustodyParamsDeleteSlot: Codable, Sendable, Equatable {
+    public var accountId: String
+    public var workspaceId: String?
+    public var slot: String
+    public init(accountId: String, workspaceId: String? = nil, slot: String) {
+      self.accountId = accountId
+      self.workspaceId = workspaceId
+      self.slot = slot
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.workspaceId = try c.decodeIfPresent(String.self, forKey: Key("workspaceId"))
+      self.slot = try c.decode(String.self, forKey: Key("slot"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encodeIfPresent(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.slot, forKey: Key("slot"))
+    }
+  }
+
+  public struct E2eeCustodyParamsClearScope: Codable, Sendable, Equatable {
+    public var accountId: String
+    public var workspaceId: String?
+    public init(accountId: String, workspaceId: String? = nil) {
+      self.accountId = accountId
+      self.workspaceId = workspaceId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.workspaceId = try c.decodeIfPresent(String.self, forKey: Key("workspaceId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encodeIfPresent(self.workspaceId, forKey: Key("workspaceId"))
+    }
+  }
+
+  public enum E2eeCustodyParams: Codable, Sendable, Equatable {
+    case getOrCreateKek(E2eeCustodyParamsGetOrCreateKek)
+    case readSlot(E2eeCustodyParamsReadSlot)
+    case writeSlot(E2eeCustodyParamsWriteSlot)
+    case deleteSlot(E2eeCustodyParamsDeleteSlot)
+    case clearScope(E2eeCustodyParamsClearScope)
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      let tag = try c.decode(String.self, forKey: Key("operation"))
+      switch tag {
+      case "getOrCreateKek": self = .getOrCreateKek(try E2eeCustodyParamsGetOrCreateKek(from: decoder))
+      case "readSlot": self = .readSlot(try E2eeCustodyParamsReadSlot(from: decoder))
+      case "writeSlot": self = .writeSlot(try E2eeCustodyParamsWriteSlot(from: decoder))
+      case "deleteSlot": self = .deleteSlot(try E2eeCustodyParamsDeleteSlot(from: decoder))
+      case "clearScope": self = .clearScope(try E2eeCustodyParamsClearScope(from: decoder))
+      default: throw DecodingError.dataCorruptedError(forKey: Key("operation"), in: c, debugDescription: "Unknown operation \(tag)")
+      }
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      switch self {
+      case .getOrCreateKek(let value):
+        try c.encode("getOrCreateKek", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .readSlot(let value):
+        try c.encode("readSlot", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .writeSlot(let value):
+        try c.encode("writeSlot", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .deleteSlot(let value):
+        try c.encode("deleteSlot", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .clearScope(let value):
+        try c.encode("clearScope", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      }
+    }
+  }
+
+  public struct E2eeCustodyResult: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var keyBase64: String?
+    public var dataBase64: String?
+    public init(ok: Bool, keyBase64: String? = nil, dataBase64: String? = nil) {
+      self.ok = ok
+      self.keyBase64 = keyBase64
+      self.dataBase64 = dataBase64
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.ok = try c.decode(Bool.self, forKey: Key("ok"))
+      self.keyBase64 = try c.decodeIfPresent(String.self, forKey: Key("keyBase64"))
+      self.dataBase64 = try c.decodeIfPresent(String.self, forKey: Key("dataBase64"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.ok, forKey: Key("ok"))
+      try c.encodeIfPresent(self.keyBase64, forKey: Key("keyBase64"))
+      try c.encodeIfPresent(self.dataBase64, forKey: Key("dataBase64"))
+    }
+  }
+
+  public enum E2eeDeviceSummaryKind: String, Codable, Sendable, Equatable, CaseIterable {
+    case desktop = "desktop"
+    case mobile = "mobile"
+    case machine = "machine"
+    case web = "web"
+    case unknown = "unknown"
+  }
+
+  public struct E2eeDeviceSummary: Codable, Sendable, Equatable {
+    public var deviceId: String
+    public var accountId: String
+    public var label: String
+    public var kind: E2eeDeviceSummaryKind
+    public var isCurrent: Bool
+    public var revoked: Bool
+    public var safetyNumber: String
+    public init(deviceId: String, accountId: String, label: String, kind: E2eeDeviceSummaryKind, isCurrent: Bool, revoked: Bool, safetyNumber: String) {
+      self.deviceId = deviceId
+      self.accountId = accountId
+      self.label = label
+      self.kind = kind
+      self.isCurrent = isCurrent
+      self.revoked = revoked
+      self.safetyNumber = safetyNumber
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.deviceId = try c.decode(String.self, forKey: Key("deviceId"))
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.label = try c.decode(String.self, forKey: Key("label"))
+      self.kind = try c.decode(E2eeDeviceSummaryKind.self, forKey: Key("kind"))
+      self.isCurrent = try c.decode(Bool.self, forKey: Key("isCurrent"))
+      self.revoked = try c.decode(Bool.self, forKey: Key("revoked"))
+      self.safetyNumber = try c.decode(String.self, forKey: Key("safetyNumber"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.deviceId, forKey: Key("deviceId"))
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encode(self.label, forKey: Key("label"))
+      try c.encode(self.kind, forKey: Key("kind"))
+      try c.encode(self.isCurrent, forKey: Key("isCurrent"))
+      try c.encode(self.revoked, forKey: Key("revoked"))
+      try c.encode(self.safetyNumber, forKey: Key("safetyNumber"))
+    }
+  }
+
+  public enum E2eeInviteCreateParamsRole: String, Codable, Sendable, Equatable, CaseIterable {
+    case member = "member"
+    case admin = "admin"
+  }
+
+  public struct E2eeInviteCreateParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var email: String?
+    public var role: E2eeInviteCreateParamsRole
+    public init(workspaceId: String, email: String? = nil, role: E2eeInviteCreateParamsRole) {
+      self.workspaceId = workspaceId
+      self.email = email
+      self.role = role
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.email = try c.decodeIfPresent(String.self, forKey: Key("email"))
+      self.role = try c.decode(E2eeInviteCreateParamsRole.self, forKey: Key("role"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encodeIfPresent(self.email, forKey: Key("email"))
+      try c.encode(self.role, forKey: Key("role"))
+    }
+  }
+
+  public struct E2eeInviteCreateResult: Codable, Sendable, Equatable {
+    public var invitationId: String
+    public var inviteUrl: String
+    public var shareSecret: String
+    public var expiresAt: Int
+    public init(invitationId: String, inviteUrl: String, shareSecret: String, expiresAt: Int) {
+      self.invitationId = invitationId
+      self.inviteUrl = inviteUrl
+      self.shareSecret = shareSecret
+      self.expiresAt = expiresAt
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.invitationId = try c.decode(String.self, forKey: Key("invitationId"))
+      self.inviteUrl = try c.decode(String.self, forKey: Key("inviteUrl"))
+      self.shareSecret = try c.decode(String.self, forKey: Key("shareSecret"))
+      self.expiresAt = try c.decode(Int.self, forKey: Key("expiresAt"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.invitationId, forKey: Key("invitationId"))
+      try c.encode(self.inviteUrl, forKey: Key("inviteUrl"))
+      try c.encode(self.shareSecret, forKey: Key("shareSecret"))
+      try c.encode(self.expiresAt, forKey: Key("expiresAt"))
+    }
+  }
+
+  public struct E2eeInviteDecideParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var requestId: String
+    public var approve: Bool
+    public var confirmedSafetyNumber: String?
+    public init(workspaceId: String, requestId: String, approve: Bool, confirmedSafetyNumber: String? = nil) {
+      self.workspaceId = workspaceId
+      self.requestId = requestId
+      self.approve = approve
+      self.confirmedSafetyNumber = confirmedSafetyNumber
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.requestId = try c.decode(String.self, forKey: Key("requestId"))
+      self.approve = try c.decode(Bool.self, forKey: Key("approve"))
+      self.confirmedSafetyNumber = try c.decodeIfPresent(String.self, forKey: Key("confirmedSafetyNumber"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.requestId, forKey: Key("requestId"))
+      try c.encode(self.approve, forKey: Key("approve"))
+      try c.encodeIfPresent(self.confirmedSafetyNumber, forKey: Key("confirmedSafetyNumber"))
+    }
+  }
+
+  public struct E2eeInviteDecideResult: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var status: String
+    public init(ok: Bool, status: String) {
+      self.ok = ok
+      self.status = status
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.ok = try c.decode(Bool.self, forKey: Key("ok"))
+      self.status = try c.decode(String.self, forKey: Key("status"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.ok, forKey: Key("ok"))
+      try c.encode(self.status, forKey: Key("status"))
+    }
+  }
+
+  public struct E2eeInviteJoinParams: Codable, Sendable, Equatable {
+    public var workspaceId: String?
+    public var inviteToken: String?
+    public var memberOffer: String?
+    public var shareSecret: String?
+    public var deviceLabel: String?
+    public init(workspaceId: String? = nil, inviteToken: String? = nil, memberOffer: String? = nil, shareSecret: String? = nil, deviceLabel: String? = nil) {
+      self.workspaceId = workspaceId
+      self.inviteToken = inviteToken
+      self.memberOffer = memberOffer
+      self.shareSecret = shareSecret
+      self.deviceLabel = deviceLabel
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decodeIfPresent(String.self, forKey: Key("workspaceId"))
+      self.inviteToken = try c.decodeIfPresent(String.self, forKey: Key("inviteToken"))
+      self.memberOffer = try c.decodeIfPresent(String.self, forKey: Key("memberOffer"))
+      self.shareSecret = try c.decodeIfPresent(String.self, forKey: Key("shareSecret"))
+      self.deviceLabel = try c.decodeIfPresent(String.self, forKey: Key("deviceLabel"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encodeIfPresent(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encodeIfPresent(self.inviteToken, forKey: Key("inviteToken"))
+      try c.encodeIfPresent(self.memberOffer, forKey: Key("memberOffer"))
+      try c.encodeIfPresent(self.shareSecret, forKey: Key("shareSecret"))
+      try c.encodeIfPresent(self.deviceLabel, forKey: Key("deviceLabel"))
+    }
+  }
+
+  public struct E2eeInviteJoinResult: Codable, Sendable, Equatable {
+    public var requestId: String
+    public var workspaceId: String
+    public var status: String
+    public var safetyNumber: String?
+    public init(requestId: String, workspaceId: String, status: String, safetyNumber: String? = nil) {
+      self.requestId = requestId
+      self.workspaceId = workspaceId
+      self.status = status
+      self.safetyNumber = safetyNumber
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.requestId = try c.decode(String.self, forKey: Key("requestId"))
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.status = try c.decode(String.self, forKey: Key("status"))
+      self.safetyNumber = try c.decodeIfPresent(String.self, forKey: Key("safetyNumber"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.requestId, forKey: Key("requestId"))
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.status, forKey: Key("status"))
+      try c.encodeIfPresent(self.safetyNumber, forKey: Key("safetyNumber"))
+    }
+  }
+
+  public struct E2eeInviteListPendingParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public init(workspaceId: String) {
+      self.workspaceId = workspaceId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+    }
+  }
+
+  public struct E2eeInviteListPendingResult: Codable, Sendable, Equatable {
+    public var requests: [E2eePendingJoinRequest]
+    public init(requests: [E2eePendingJoinRequest]) {
+      self.requests = requests
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.requests = try c.decode([E2eePendingJoinRequest].self, forKey: Key("requests"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.requests, forKey: Key("requests"))
+    }
+  }
+
+  public enum E2eeMachineOfferParamsOperation: String, Codable, Sendable, Equatable, CaseIterable {
+    case create = "create"
+    case poll = "poll"
+    case cancel = "cancel"
+  }
+
+  public struct E2eeMachineOfferParams: Codable, Sendable, Equatable {
+    public var operation: E2eeMachineOfferParamsOperation
+    public var workspaceId: String
+    public var offerId: String?
+    public var label: String?
+    public init(operation: E2eeMachineOfferParamsOperation, workspaceId: String, offerId: String? = nil, label: String? = nil) {
+      self.operation = operation
+      self.workspaceId = workspaceId
+      self.offerId = offerId
+      self.label = label
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.operation = try c.decode(E2eeMachineOfferParamsOperation.self, forKey: Key("operation"))
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.offerId = try c.decodeIfPresent(String.self, forKey: Key("offerId"))
+      self.label = try c.decodeIfPresent(String.self, forKey: Key("label"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.operation, forKey: Key("operation"))
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encodeIfPresent(self.offerId, forKey: Key("offerId"))
+      try c.encodeIfPresent(self.label, forKey: Key("label"))
+    }
+  }
+
+  public struct E2eeMachineOfferResult: Codable, Sendable, Equatable {
+    public var offerId: String?
+    public var cliCommand: String?
+    public var claimSecret: String?
+    public var status: String
+    public var machineId: String?
+    public var machineName: String?
+    public var autoApproved: Bool?
+    public init(offerId: String? = nil, cliCommand: String? = nil, claimSecret: String? = nil, status: String, machineId: String? = nil, machineName: String? = nil, autoApproved: Bool? = nil) {
+      self.offerId = offerId
+      self.cliCommand = cliCommand
+      self.claimSecret = claimSecret
+      self.status = status
+      self.machineId = machineId
+      self.machineName = machineName
+      self.autoApproved = autoApproved
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.offerId = try c.decodeIfPresent(String.self, forKey: Key("offerId"))
+      self.cliCommand = try c.decodeIfPresent(String.self, forKey: Key("cliCommand"))
+      self.claimSecret = try c.decodeIfPresent(String.self, forKey: Key("claimSecret"))
+      self.status = try c.decode(String.self, forKey: Key("status"))
+      self.machineId = try c.decodeIfPresent(String.self, forKey: Key("machineId"))
+      self.machineName = try c.decodeIfPresent(String.self, forKey: Key("machineName"))
+      self.autoApproved = try c.decodeIfPresent(Bool.self, forKey: Key("autoApproved"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encodeIfPresent(self.offerId, forKey: Key("offerId"))
+      try c.encodeIfPresent(self.cliCommand, forKey: Key("cliCommand"))
+      try c.encodeIfPresent(self.claimSecret, forKey: Key("claimSecret"))
+      try c.encode(self.status, forKey: Key("status"))
+      try c.encodeIfPresent(self.machineId, forKey: Key("machineId"))
+      try c.encodeIfPresent(self.machineName, forKey: Key("machineName"))
+      try c.encodeIfPresent(self.autoApproved, forKey: Key("autoApproved"))
+    }
+  }
+
+  public enum E2eeManageActionParamsAction: String, Codable, Sendable, Equatable, CaseIterable {
+    case revokeDevice = "revoke_device"
+    case revokeMember = "revoke_member"
+    case rotateEpoch = "rotate_epoch"
+  }
+
+  public struct E2eeManageActionParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var action: E2eeManageActionParamsAction
+    public var targetId: String?
+    public init(workspaceId: String, action: E2eeManageActionParamsAction, targetId: String? = nil) {
+      self.workspaceId = workspaceId
+      self.action = action
+      self.targetId = targetId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.action = try c.decode(E2eeManageActionParamsAction.self, forKey: Key("action"))
+      self.targetId = try c.decodeIfPresent(String.self, forKey: Key("targetId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.action, forKey: Key("action"))
+      try c.encodeIfPresent(self.targetId, forKey: Key("targetId"))
+    }
+  }
+
+  public struct E2eeManageActionResult: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var epoch: Int?
+    public var status: String
+    public init(ok: Bool, epoch: Int? = nil, status: String) {
+      self.ok = ok
+      self.epoch = epoch
+      self.status = status
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.ok = try c.decode(Bool.self, forKey: Key("ok"))
+      self.epoch = try c.decodeIfPresent(Int.self, forKey: Key("epoch"))
+      self.status = try c.decode(String.self, forKey: Key("status"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.ok, forKey: Key("ok"))
+      try c.encodeIfPresent(self.epoch, forKey: Key("epoch"))
+      try c.encode(self.status, forKey: Key("status"))
+    }
+  }
+
+  public struct E2eeManageListParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public init(workspaceId: String) {
+      self.workspaceId = workspaceId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+    }
+  }
+
+  public struct E2eeManageListResult: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var genesisHash: String
+    public var epoch: Int
+    public var ownDeviceId: String
+    public var safetyNumber: String
+    public var devices: [E2eeDeviceSummary]
+    public var members: [E2eeMemberSummary]
+    public init(workspaceId: String, genesisHash: String, epoch: Int, ownDeviceId: String, safetyNumber: String, devices: [E2eeDeviceSummary], members: [E2eeMemberSummary]) {
+      self.workspaceId = workspaceId
+      self.genesisHash = genesisHash
+      self.epoch = epoch
+      self.ownDeviceId = ownDeviceId
+      self.safetyNumber = safetyNumber
+      self.devices = devices
+      self.members = members
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.genesisHash = try c.decode(String.self, forKey: Key("genesisHash"))
+      self.epoch = try c.decode(Int.self, forKey: Key("epoch"))
+      self.ownDeviceId = try c.decode(String.self, forKey: Key("ownDeviceId"))
+      self.safetyNumber = try c.decode(String.self, forKey: Key("safetyNumber"))
+      self.devices = try c.decode([E2eeDeviceSummary].self, forKey: Key("devices"))
+      self.members = try c.decode([E2eeMemberSummary].self, forKey: Key("members"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.genesisHash, forKey: Key("genesisHash"))
+      try c.encode(self.epoch, forKey: Key("epoch"))
+      try c.encode(self.ownDeviceId, forKey: Key("ownDeviceId"))
+      try c.encode(self.safetyNumber, forKey: Key("safetyNumber"))
+      try c.encode(self.devices, forKey: Key("devices"))
+      try c.encode(self.members, forKey: Key("members"))
+    }
+  }
+
+  public enum E2eeMemberSummaryRole: String, Codable, Sendable, Equatable, CaseIterable {
+    case owner = "owner"
+    case admin = "admin"
+    case member = "member"
+  }
+
+  public struct E2eeMemberSummary: Codable, Sendable, Equatable {
+    public var accountId: String
+    public var name: String?
+    public var email: String?
+    public var role: E2eeMemberSummaryRole
+    public var deviceCount: Int
+    public var revoked: Bool
+    public init(accountId: String, name: String? = nil, email: String? = nil, role: E2eeMemberSummaryRole, deviceCount: Int, revoked: Bool) {
+      self.accountId = accountId
+      self.name = name
+      self.email = email
+      self.role = role
+      self.deviceCount = deviceCount
+      self.revoked = revoked
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.name = try c.decodeIfPresent(String.self, forKey: Key("name"))
+      self.email = try c.decodeIfPresent(String.self, forKey: Key("email"))
+      self.role = try c.decode(E2eeMemberSummaryRole.self, forKey: Key("role"))
+      self.deviceCount = try c.decode(Int.self, forKey: Key("deviceCount"))
+      self.revoked = try c.decode(Bool.self, forKey: Key("revoked"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encodeIfPresent(self.name, forKey: Key("name"))
+      try c.encodeIfPresent(self.email, forKey: Key("email"))
+      try c.encode(self.role, forKey: Key("role"))
+      try c.encode(self.deviceCount, forKey: Key("deviceCount"))
+      try c.encode(self.revoked, forKey: Key("revoked"))
+    }
+  }
+
+  public struct E2eePairApproveParams: Codable, Sendable, Equatable {
+    public var pairingSessionId: String
+    public var workspaceId: String?
+    public var approve: Bool
+    public init(pairingSessionId: String, workspaceId: String? = nil, approve: Bool) {
+      self.pairingSessionId = pairingSessionId
+      self.workspaceId = workspaceId
+      self.approve = approve
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.pairingSessionId = try c.decode(String.self, forKey: Key("pairingSessionId"))
+      self.workspaceId = try c.decodeIfPresent(String.self, forKey: Key("workspaceId"))
+      self.approve = try c.decode(Bool.self, forKey: Key("approve"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.pairingSessionId, forKey: Key("pairingSessionId"))
+      try c.encodeIfPresent(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.approve, forKey: Key("approve"))
+    }
+  }
+
+  public struct E2eePairApproveResult: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var status: String
+    public init(ok: Bool, status: String) {
+      self.ok = ok
+      self.status = status
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.ok = try c.decode(Bool.self, forKey: Key("ok"))
+      self.status = try c.decode(String.self, forKey: Key("status"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.ok, forKey: Key("ok"))
+      try c.encode(self.status, forKey: Key("status"))
+    }
+  }
+
+  public struct E2eePairPollParams: Codable, Sendable, Equatable {
+    public var pairingSessionId: String
+    public var workspaceId: String?
+    public init(pairingSessionId: String, workspaceId: String? = nil) {
+      self.pairingSessionId = pairingSessionId
+      self.workspaceId = workspaceId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.pairingSessionId = try c.decode(String.self, forKey: Key("pairingSessionId"))
+      self.workspaceId = try c.decodeIfPresent(String.self, forKey: Key("workspaceId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.pairingSessionId, forKey: Key("pairingSessionId"))
+      try c.encodeIfPresent(self.workspaceId, forKey: Key("workspaceId"))
+    }
+  }
+
+  public struct E2eePairPollResult: Codable, Sendable, Equatable {
+    public var pairingSessionId: String
+    public var status: String
+    public var safetyNumber: String?
+    public var deviceLabel: String?
+    public var completedWorkspaceId: String?
+    public var errorCode: String?
+    public init(pairingSessionId: String, status: String, safetyNumber: String? = nil, deviceLabel: String? = nil, completedWorkspaceId: String? = nil, errorCode: String? = nil) {
+      self.pairingSessionId = pairingSessionId
+      self.status = status
+      self.safetyNumber = safetyNumber
+      self.deviceLabel = deviceLabel
+      self.completedWorkspaceId = completedWorkspaceId
+      self.errorCode = errorCode
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.pairingSessionId = try c.decode(String.self, forKey: Key("pairingSessionId"))
+      self.status = try c.decode(String.self, forKey: Key("status"))
+      self.safetyNumber = try c.decodeIfPresent(String.self, forKey: Key("safetyNumber"))
+      self.deviceLabel = try c.decodeIfPresent(String.self, forKey: Key("deviceLabel"))
+      self.completedWorkspaceId = try c.decodeIfPresent(String.self, forKey: Key("completedWorkspaceId"))
+      self.errorCode = try c.decodeIfPresent(String.self, forKey: Key("errorCode"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.pairingSessionId, forKey: Key("pairingSessionId"))
+      try c.encode(self.status, forKey: Key("status"))
+      try c.encodeIfPresent(self.safetyNumber, forKey: Key("safetyNumber"))
+      try c.encodeIfPresent(self.deviceLabel, forKey: Key("deviceLabel"))
+      try c.encodeIfPresent(self.completedWorkspaceId, forKey: Key("completedWorkspaceId"))
+      try c.encodeIfPresent(self.errorCode, forKey: Key("errorCode"))
+    }
+  }
+
+  public enum E2eePairStartParamsMode: String, Codable, Sendable, Equatable, CaseIterable {
+    case requester = "requester"
+    case approver = "approver"
+  }
+
+  public struct E2eePairStartParams: Codable, Sendable, Equatable {
+    public var mode: E2eePairStartParamsMode
+    public var workspaceId: String?
+    public var pairingCode: String?
+    public var deviceLabel: String?
+    public init(mode: E2eePairStartParamsMode, workspaceId: String? = nil, pairingCode: String? = nil, deviceLabel: String? = nil) {
+      self.mode = mode
+      self.workspaceId = workspaceId
+      self.pairingCode = pairingCode
+      self.deviceLabel = deviceLabel
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.mode = try c.decode(E2eePairStartParamsMode.self, forKey: Key("mode"))
+      self.workspaceId = try c.decodeIfPresent(String.self, forKey: Key("workspaceId"))
+      self.pairingCode = try c.decodeIfPresent(String.self, forKey: Key("pairingCode"))
+      self.deviceLabel = try c.decodeIfPresent(String.self, forKey: Key("deviceLabel"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.mode, forKey: Key("mode"))
+      try c.encodeIfPresent(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encodeIfPresent(self.pairingCode, forKey: Key("pairingCode"))
+      try c.encodeIfPresent(self.deviceLabel, forKey: Key("deviceLabel"))
+    }
+  }
+
+  public struct E2eePairStartResult: Codable, Sendable, Equatable {
+    public var pairingSessionId: String
+    public var status: String
+    public var pairingCode: String?
+    public var qrPayload: String?
+    public var safetyNumber: String?
+    public init(pairingSessionId: String, status: String, pairingCode: String? = nil, qrPayload: String? = nil, safetyNumber: String? = nil) {
+      self.pairingSessionId = pairingSessionId
+      self.status = status
+      self.pairingCode = pairingCode
+      self.qrPayload = qrPayload
+      self.safetyNumber = safetyNumber
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.pairingSessionId = try c.decode(String.self, forKey: Key("pairingSessionId"))
+      self.status = try c.decode(String.self, forKey: Key("status"))
+      self.pairingCode = try c.decodeIfPresent(String.self, forKey: Key("pairingCode"))
+      self.qrPayload = try c.decodeIfPresent(String.self, forKey: Key("qrPayload"))
+      self.safetyNumber = try c.decodeIfPresent(String.self, forKey: Key("safetyNumber"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.pairingSessionId, forKey: Key("pairingSessionId"))
+      try c.encode(self.status, forKey: Key("status"))
+      try c.encodeIfPresent(self.pairingCode, forKey: Key("pairingCode"))
+      try c.encodeIfPresent(self.qrPayload, forKey: Key("qrPayload"))
+      try c.encodeIfPresent(self.safetyNumber, forKey: Key("safetyNumber"))
+    }
+  }
+
+  public enum E2eePendingJoinRequestMacStatus: String, Codable, Sendable, Equatable, CaseIterable {
+    case verified = "verified"
+    case tampered = "tampered"
+    case unverified = "unverified"
+  }
+
+  public struct E2eePendingJoinRequest: Codable, Sendable, Equatable {
+    public var requestId: String
+    public var accountId: String
+    public var memberName: String?
+    public var memberEmail: String?
+    public var macStatus: E2eePendingJoinRequestMacStatus
+    public var safetyNumber: String
+    public var createdAt: Int
+    public var expiresAt: Int
+    public init(requestId: String, accountId: String, memberName: String? = nil, memberEmail: String? = nil, macStatus: E2eePendingJoinRequestMacStatus, safetyNumber: String, createdAt: Int, expiresAt: Int) {
+      self.requestId = requestId
+      self.accountId = accountId
+      self.memberName = memberName
+      self.memberEmail = memberEmail
+      self.macStatus = macStatus
+      self.safetyNumber = safetyNumber
+      self.createdAt = createdAt
+      self.expiresAt = expiresAt
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.requestId = try c.decode(String.self, forKey: Key("requestId"))
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.memberName = try c.decodeIfPresent(String.self, forKey: Key("memberName"))
+      self.memberEmail = try c.decodeIfPresent(String.self, forKey: Key("memberEmail"))
+      self.macStatus = try c.decode(E2eePendingJoinRequestMacStatus.self, forKey: Key("macStatus"))
+      self.safetyNumber = try c.decode(String.self, forKey: Key("safetyNumber"))
+      self.createdAt = try c.decode(Int.self, forKey: Key("createdAt"))
+      self.expiresAt = try c.decode(Int.self, forKey: Key("expiresAt"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.requestId, forKey: Key("requestId"))
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encodeIfPresent(self.memberName, forKey: Key("memberName"))
+      try c.encodeIfPresent(self.memberEmail, forKey: Key("memberEmail"))
+      try c.encode(self.macStatus, forKey: Key("macStatus"))
+      try c.encode(self.safetyNumber, forKey: Key("safetyNumber"))
+      try c.encode(self.createdAt, forKey: Key("createdAt"))
+      try c.encode(self.expiresAt, forKey: Key("expiresAt"))
+    }
+  }
+
+  public enum E2eeRecoveryParamsOperation: String, Codable, Sendable, Equatable, CaseIterable {
+    case export = "export"
+    case verify = "verify"
+    case restore = "restore"
+  }
+
+  public struct E2eeRecoveryParams: Codable, Sendable, Equatable {
+    public var operation: E2eeRecoveryParamsOperation
+    public var workspaceId: String?
+    public var bundleJson: String?
+    public var password: String?
+    public init(operation: E2eeRecoveryParamsOperation, workspaceId: String? = nil, bundleJson: String? = nil, password: String? = nil) {
+      self.operation = operation
+      self.workspaceId = workspaceId
+      self.bundleJson = bundleJson
+      self.password = password
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.operation = try c.decode(E2eeRecoveryParamsOperation.self, forKey: Key("operation"))
+      self.workspaceId = try c.decodeIfPresent(String.self, forKey: Key("workspaceId"))
+      self.bundleJson = try c.decodeIfPresent(String.self, forKey: Key("bundleJson"))
+      self.password = try c.decodeIfPresent(String.self, forKey: Key("password"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.operation, forKey: Key("operation"))
+      try c.encodeIfPresent(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encodeIfPresent(self.bundleJson, forKey: Key("bundleJson"))
+      try c.encodeIfPresent(self.password, forKey: Key("password"))
+    }
+  }
+
+  public struct E2eeRecoveryResult: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var workspaceId: String?
+    public var genesisHash: String?
+    public var bundleJson: String?
+    public var fileName: String?
+    public var summary: String?
+    public var errorCode: String?
+    public init(ok: Bool, workspaceId: String? = nil, genesisHash: String? = nil, bundleJson: String? = nil, fileName: String? = nil, summary: String? = nil, errorCode: String? = nil) {
+      self.ok = ok
+      self.workspaceId = workspaceId
+      self.genesisHash = genesisHash
+      self.bundleJson = bundleJson
+      self.fileName = fileName
+      self.summary = summary
+      self.errorCode = errorCode
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.ok = try c.decode(Bool.self, forKey: Key("ok"))
+      self.workspaceId = try c.decodeIfPresent(String.self, forKey: Key("workspaceId"))
+      self.genesisHash = try c.decodeIfPresent(String.self, forKey: Key("genesisHash"))
+      self.bundleJson = try c.decodeIfPresent(String.self, forKey: Key("bundleJson"))
+      self.fileName = try c.decodeIfPresent(String.self, forKey: Key("fileName"))
+      self.summary = try c.decodeIfPresent(String.self, forKey: Key("summary"))
+      self.errorCode = try c.decodeIfPresent(String.self, forKey: Key("errorCode"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.ok, forKey: Key("ok"))
+      try c.encodeIfPresent(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encodeIfPresent(self.genesisHash, forKey: Key("genesisHash"))
+      try c.encodeIfPresent(self.bundleJson, forKey: Key("bundleJson"))
+      try c.encodeIfPresent(self.fileName, forKey: Key("fileName"))
+      try c.encodeIfPresent(self.summary, forKey: Key("summary"))
+      try c.encodeIfPresent(self.errorCode, forKey: Key("errorCode"))
+    }
+  }
+
+  public struct E2eeReplaceCheckpointParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var pairingCode: String?
+    public var recoveryBundleJson: String?
+    public var password: String?
+    public init(workspaceId: String, pairingCode: String? = nil, recoveryBundleJson: String? = nil, password: String? = nil) {
+      self.workspaceId = workspaceId
+      self.pairingCode = pairingCode
+      self.recoveryBundleJson = recoveryBundleJson
+      self.password = password
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.pairingCode = try c.decodeIfPresent(String.self, forKey: Key("pairingCode"))
+      self.recoveryBundleJson = try c.decodeIfPresent(String.self, forKey: Key("recoveryBundleJson"))
+      self.password = try c.decodeIfPresent(String.self, forKey: Key("password"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encodeIfPresent(self.pairingCode, forKey: Key("pairingCode"))
+      try c.encodeIfPresent(self.recoveryBundleJson, forKey: Key("recoveryBundleJson"))
+      try c.encodeIfPresent(self.password, forKey: Key("password"))
+    }
+  }
+
+  public struct E2eeReplaceCheckpointResult: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var state: E2eeWorkspaceStateKind
+    public var epoch: Int?
+    public init(ok: Bool, state: E2eeWorkspaceStateKind, epoch: Int? = nil) {
+      self.ok = ok
+      self.state = state
+      self.epoch = epoch
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.ok = try c.decode(Bool.self, forKey: Key("ok"))
+      self.state = try c.decode(E2eeWorkspaceStateKind.self, forKey: Key("state"))
+      self.epoch = try c.decodeIfPresent(Int.self, forKey: Key("epoch"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.ok, forKey: Key("ok"))
+      try c.encode(self.state, forKey: Key("state"))
+      try c.encodeIfPresent(self.epoch, forKey: Key("epoch"))
+    }
+  }
+
+  public struct E2eeStateEvent: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var state: E2eeWorkspaceStateKind
+    public var genesisHash: String?
+    public var epoch: Int?
+    public var deviceId: String?
+    public var safetyNumber: String?
+    public var reason: String?
+    public var requiresRecovery: Bool?
+    public init(workspaceId: String, state: E2eeWorkspaceStateKind, genesisHash: String? = nil, epoch: Int? = nil, deviceId: String? = nil, safetyNumber: String? = nil, reason: String? = nil, requiresRecovery: Bool? = nil) {
+      self.workspaceId = workspaceId
+      self.state = state
+      self.genesisHash = genesisHash
+      self.epoch = epoch
+      self.deviceId = deviceId
+      self.safetyNumber = safetyNumber
+      self.reason = reason
+      self.requiresRecovery = requiresRecovery
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.state = try c.decode(E2eeWorkspaceStateKind.self, forKey: Key("state"))
+      self.genesisHash = try c.decodeIfPresent(String.self, forKey: Key("genesisHash"))
+      self.epoch = try c.decodeIfPresent(Int.self, forKey: Key("epoch"))
+      self.deviceId = try c.decodeIfPresent(String.self, forKey: Key("deviceId"))
+      self.safetyNumber = try c.decodeIfPresent(String.self, forKey: Key("safetyNumber"))
+      self.reason = try c.decodeIfPresent(String.self, forKey: Key("reason"))
+      self.requiresRecovery = try c.decodeIfPresent(Bool.self, forKey: Key("requiresRecovery"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.state, forKey: Key("state"))
+      try c.encodeIfPresent(self.genesisHash, forKey: Key("genesisHash"))
+      try c.encodeIfPresent(self.epoch, forKey: Key("epoch"))
+      try c.encodeIfPresent(self.deviceId, forKey: Key("deviceId"))
+      try c.encodeIfPresent(self.safetyNumber, forKey: Key("safetyNumber"))
+      try c.encodeIfPresent(self.reason, forKey: Key("reason"))
+      try c.encodeIfPresent(self.requiresRecovery, forKey: Key("requiresRecovery"))
+    }
+  }
+
+  public struct E2eeStatusParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public init(workspaceId: String) {
+      self.workspaceId = workspaceId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+    }
+  }
+
+  public enum E2eeWorkspaceStateKind: String, Codable, Sendable, Equatable, CaseIterable {
+    case plaintext = "plaintext"
+    case unlocked = "unlocked"
+    case locked = "locked"
+    case awaitingApproval = "awaiting_approval"
+    case awaitingKeys = "awaiting_keys"
+    case revoked = "revoked"
+    case upgradeRequired = "upgrade_required"
+    case error = "error"
   }
 
   public struct EditAttachmentImage: Codable, Sendable, Equatable {
@@ -10137,6 +11519,11 @@ extension RuntimeContract {
     }
   }
 
+  public enum StartParamsWorkspaceMode: String, Codable, Sendable, Equatable, CaseIterable {
+    case plaintext = "plaintext"
+    case e2ee = "e2ee"
+  }
+
   public struct StartParams: Codable, Sendable, Equatable {
     public var workspaceId: String
     public var userId: String
@@ -10144,13 +11531,17 @@ extension RuntimeContract {
     public var knownRepos: [String: String]?
     public var workspaceReadOnly: Bool?
     public var nativeRepoStorage: Bool?
-    public init(workspaceId: String, userId: String, active: Bool, knownRepos: [String: String]? = nil, workspaceReadOnly: Bool? = nil, nativeRepoStorage: Bool? = nil) {
+    public var workspaceMode: StartParamsWorkspaceMode?
+    public var genesisHash: String?
+    public init(workspaceId: String, userId: String, active: Bool, knownRepos: [String: String]? = nil, workspaceReadOnly: Bool? = nil, nativeRepoStorage: Bool? = nil, workspaceMode: StartParamsWorkspaceMode? = nil, genesisHash: String? = nil) {
       self.workspaceId = workspaceId
       self.userId = userId
       self.active = active
       self.knownRepos = knownRepos
       self.workspaceReadOnly = workspaceReadOnly
       self.nativeRepoStorage = nativeRepoStorage
+      self.workspaceMode = workspaceMode
+      self.genesisHash = genesisHash
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -10160,6 +11551,8 @@ extension RuntimeContract {
       self.knownRepos = try c.decodeIfPresent([String: String].self, forKey: Key("knownRepos"))
       self.workspaceReadOnly = try c.decodeIfPresent(Bool.self, forKey: Key("workspaceReadOnly"))
       self.nativeRepoStorage = try c.decodeIfPresent(Bool.self, forKey: Key("nativeRepoStorage"))
+      self.workspaceMode = try c.decodeIfPresent(StartParamsWorkspaceMode.self, forKey: Key("workspaceMode"))
+      self.genesisHash = try c.decodeIfPresent(String.self, forKey: Key("genesisHash"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -10169,6 +11562,8 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.knownRepos, forKey: Key("knownRepos"))
       try c.encodeIfPresent(self.workspaceReadOnly, forKey: Key("workspaceReadOnly"))
       try c.encodeIfPresent(self.nativeRepoStorage, forKey: Key("nativeRepoStorage"))
+      try c.encodeIfPresent(self.workspaceMode, forKey: Key("workspaceMode"))
+      try c.encodeIfPresent(self.genesisHash, forKey: Key("genesisHash"))
     }
   }
 
@@ -12242,6 +13637,146 @@ extension RuntimeContract {
         return nil
       }
     }
+    public enum E2eeCreateWorkspace: RuntimeCall {
+      public typealias Params = RuntimeContract.E2eeCreateWorkspaceParams
+      public typealias Result = RuntimeContract.E2eeCreateWorkspaceResult
+      public static let method = "e2eeCreateWorkspace"
+      public static let timeout: Double = 90
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .e2eeCreateWorkspace(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum E2eeInviteCreate: RuntimeCall {
+      public typealias Params = RuntimeContract.E2eeInviteCreateParams
+      public typealias Result = RuntimeContract.E2eeInviteCreateResult
+      public static let method = "e2eeInviteCreate"
+      public static let timeout: Double = 45
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .e2eeInviteCreate(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum E2eeInviteDecide: RuntimeCall {
+      public typealias Params = RuntimeContract.E2eeInviteDecideParams
+      public typealias Result = RuntimeContract.E2eeInviteDecideResult
+      public static let method = "e2eeInviteDecide"
+      public static let timeout: Double = 60
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .e2eeInviteDecide(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum E2eeInviteJoin: RuntimeCall {
+      public typealias Params = RuntimeContract.E2eeInviteJoinParams
+      public typealias Result = RuntimeContract.E2eeInviteJoinResult
+      public static let method = "e2eeInviteJoin"
+      public static let timeout: Double = 60
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .e2eeInviteJoin(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum E2eeInviteListPending: RuntimeCall {
+      public typealias Params = RuntimeContract.E2eeInviteListPendingParams
+      public typealias Result = RuntimeContract.E2eeInviteListPendingResult
+      public static let method = "e2eeInviteListPending"
+      public static let timeout: Double = 30
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .e2eeInviteListPending(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum E2eeMachineOffer: RuntimeCall {
+      public typealias Params = RuntimeContract.E2eeMachineOfferParams
+      public typealias Result = RuntimeContract.E2eeMachineOfferResult
+      public static let method = "e2eeMachineOffer"
+      public static let timeout: Double = 45
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .e2eeMachineOffer(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum E2eeManageAction: RuntimeCall {
+      public typealias Params = RuntimeContract.E2eeManageActionParams
+      public typealias Result = RuntimeContract.E2eeManageActionResult
+      public static let method = "e2eeManageAction"
+      public static let timeout: Double = 90
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .e2eeManageAction(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum E2eeManageList: RuntimeCall {
+      public typealias Params = RuntimeContract.E2eeManageListParams
+      public typealias Result = RuntimeContract.E2eeManageListResult
+      public static let method = "e2eeManageList"
+      public static let timeout: Double = 30
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .e2eeManageList(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum E2eePairApprove: RuntimeCall {
+      public typealias Params = RuntimeContract.E2eePairApproveParams
+      public typealias Result = RuntimeContract.E2eePairApproveResult
+      public static let method = "e2eePairApprove"
+      public static let timeout: Double = 60
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .e2eePairApprove(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum E2eePairPoll: RuntimeCall {
+      public typealias Params = RuntimeContract.E2eePairPollParams
+      public typealias Result = RuntimeContract.E2eePairPollResult
+      public static let method = "e2eePairPoll"
+      public static let timeout: Double = 30
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .e2eePairPoll(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum E2eePairStart: RuntimeCall {
+      public typealias Params = RuntimeContract.E2eePairStartParams
+      public typealias Result = RuntimeContract.E2eePairStartResult
+      public static let method = "e2eePairStart"
+      public static let timeout: Double = 45
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .e2eePairStart(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum E2eeRecovery: RuntimeCall {
+      public typealias Params = RuntimeContract.E2eeRecoveryParams
+      public typealias Result = RuntimeContract.E2eeRecoveryResult
+      public static let method = "e2eeRecovery"
+      public static let timeout: Double = 90
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .e2eeRecovery(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum E2eeReplaceCheckpoint: RuntimeCall {
+      public typealias Params = RuntimeContract.E2eeReplaceCheckpointParams
+      public typealias Result = RuntimeContract.E2eeReplaceCheckpointResult
+      public static let method = "e2eeReplaceCheckpoint"
+      public static let timeout: Double = 90
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .e2eeReplaceCheckpoint(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum E2eeStatus: RuntimeCall {
+      public typealias Params = RuntimeContract.E2eeStatusParams
+      public typealias Result = RuntimeContract.E2eeStateEvent
+      public static let method = "e2eeStatus"
+      public static let timeout: Double = 15
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .e2eeStatus(let result) = value { return result }
+        return nil
+      }
+    }
     public enum EditSession: RuntimeCall {
       public typealias Params = RuntimeContract.EditSessionParams
       public typealias Result = RuntimeContract.EditSessionResult
@@ -12805,6 +14340,24 @@ extension RuntimeContract {
   }
 
   public enum HostCalls {
+    public enum E2eeAttachmentBlob: RuntimeHostCall {
+      public typealias Params = RuntimeContract.E2eeAttachmentBlobParams
+      public typealias Result = RuntimeContract.E2eeAttachmentBlobResult
+      public static let method = "e2eeAttachmentBlob"
+      public static let timeout: Double = 120
+    }
+    public enum E2eeCloud: RuntimeHostCall {
+      public typealias Params = RuntimeContract.E2eeCloudParams
+      public typealias Result = RuntimeContract.E2eeCloudResult
+      public static let method = "e2eeCloud"
+      public static let timeout: Double = 45
+    }
+    public enum E2eeCustody: RuntimeHostCall {
+      public typealias Params = RuntimeContract.E2eeCustodyParams
+      public typealias Result = RuntimeContract.E2eeCustodyResult
+      public static let method = "e2eeCustody"
+      public static let timeout: Double = 15
+    }
     public enum GithubMentions: RuntimeHostCall {
       public typealias Params = RuntimeContract.GitHubMentionsParams
       public typealias Result = RuntimeContract.GitHubMentionsResult
@@ -12850,6 +14403,20 @@ extension RuntimeContract {
     case creationOptions(RuntimeContract.CreationOptions)
     case decideProposal(RuntimeContract.DecideProposalResult)
     case deleteSession(RuntimeContract.DeleteSessionResult)
+    case e2eeCreateWorkspace(RuntimeContract.E2eeCreateWorkspaceResult)
+    case e2eeInviteCreate(RuntimeContract.E2eeInviteCreateResult)
+    case e2eeInviteDecide(RuntimeContract.E2eeInviteDecideResult)
+    case e2eeInviteJoin(RuntimeContract.E2eeInviteJoinResult)
+    case e2eeInviteListPending(RuntimeContract.E2eeInviteListPendingResult)
+    case e2eeMachineOffer(RuntimeContract.E2eeMachineOfferResult)
+    case e2eeManageAction(RuntimeContract.E2eeManageActionResult)
+    case e2eeManageList(RuntimeContract.E2eeManageListResult)
+    case e2eePairApprove(RuntimeContract.E2eePairApproveResult)
+    case e2eePairPoll(RuntimeContract.E2eePairPollResult)
+    case e2eePairStart(RuntimeContract.E2eePairStartResult)
+    case e2eeRecovery(RuntimeContract.E2eeRecoveryResult)
+    case e2eeReplaceCheckpoint(RuntimeContract.E2eeReplaceCheckpointResult)
+    case e2eeStatus(RuntimeContract.E2eeStateEvent)
     case editSession(RuntimeContract.EditSessionResult)
     case ensureSession(RuntimeContract.Empty)
     case fileDiff(RuntimeContract.DiffResult)
@@ -12909,12 +14476,18 @@ extension RuntimeContract {
   }
 
   public enum HostRequest: Sendable, Equatable {
+    case e2eeAttachmentBlob(RuntimeContract.E2eeAttachmentBlobParams)
+    case e2eeCloud(RuntimeContract.E2eeCloudParams)
+    case e2eeCustody(RuntimeContract.E2eeCustodyParams)
     case githubMentions(RuntimeContract.GitHubMentionsParams)
     case grant(RuntimeContract.Empty)
     case repoStorage(RuntimeContract.RepoStorageParams)
     case shareRequest(RuntimeContract.ShareRequestParams)
     public var method: String {
       switch self {
+      case .e2eeAttachmentBlob: "e2eeAttachmentBlob"
+      case .e2eeCloud: "e2eeCloud"
+      case .e2eeCustody: "e2eeCustody"
       case .githubMentions: "githubMentions"
       case .grant: "grant"
       case .repoStorage: "repoStorage"
@@ -12932,6 +14505,7 @@ extension RuntimeContract {
     case catalog(RuntimeContract.CatalogEvent)
     case creationOptionsChanged(RuntimeContract.Empty)
     case diagnostic(RuntimeContract.DiagnosticEvent)
+    case e2eeStateChanged(RuntimeContract.E2eeStateEvent)
     case machinePresence(RuntimeContract.MachinePresence)
     case mcpCatalogChanged(RuntimeContract.Empty)
     case session(RuntimeContract.SessionEvent)
@@ -12967,6 +14541,9 @@ extension RuntimeContract {
       switch (kind, id) {
       case ("request", let id?):
         switch method {
+        case "e2eeAttachmentBlob": message = .request(id: id, .e2eeAttachmentBlob(try c.decode(RuntimeContract.E2eeAttachmentBlobParams.self, forKey: Key("payload"))))
+        case "e2eeCloud": message = .request(id: id, .e2eeCloud(try c.decode(RuntimeContract.E2eeCloudParams.self, forKey: Key("payload"))))
+        case "e2eeCustody": message = .request(id: id, .e2eeCustody(try c.decode(RuntimeContract.E2eeCustodyParams.self, forKey: Key("payload"))))
         case "githubMentions": message = .request(id: id, .githubMentions(try c.decode(RuntimeContract.GitHubMentionsParams.self, forKey: Key("payload"))))
         case "grant": message = .request(id: id, .grant(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "repoStorage": message = .request(id: id, .repoStorage(try c.decode(RuntimeContract.RepoStorageParams.self, forKey: Key("payload"))))
@@ -12993,6 +14570,20 @@ extension RuntimeContract {
         case "creationOptions": message = .result(id: id, .creationOptions(try c.decode(RuntimeContract.CreationOptions.self, forKey: Key("payload"))))
         case "decideProposal": message = .result(id: id, .decideProposal(try c.decode(RuntimeContract.DecideProposalResult.self, forKey: Key("payload"))))
         case "deleteSession": message = .result(id: id, .deleteSession(try c.decode(RuntimeContract.DeleteSessionResult.self, forKey: Key("payload"))))
+        case "e2eeCreateWorkspace": message = .result(id: id, .e2eeCreateWorkspace(try c.decode(RuntimeContract.E2eeCreateWorkspaceResult.self, forKey: Key("payload"))))
+        case "e2eeInviteCreate": message = .result(id: id, .e2eeInviteCreate(try c.decode(RuntimeContract.E2eeInviteCreateResult.self, forKey: Key("payload"))))
+        case "e2eeInviteDecide": message = .result(id: id, .e2eeInviteDecide(try c.decode(RuntimeContract.E2eeInviteDecideResult.self, forKey: Key("payload"))))
+        case "e2eeInviteJoin": message = .result(id: id, .e2eeInviteJoin(try c.decode(RuntimeContract.E2eeInviteJoinResult.self, forKey: Key("payload"))))
+        case "e2eeInviteListPending": message = .result(id: id, .e2eeInviteListPending(try c.decode(RuntimeContract.E2eeInviteListPendingResult.self, forKey: Key("payload"))))
+        case "e2eeMachineOffer": message = .result(id: id, .e2eeMachineOffer(try c.decode(RuntimeContract.E2eeMachineOfferResult.self, forKey: Key("payload"))))
+        case "e2eeManageAction": message = .result(id: id, .e2eeManageAction(try c.decode(RuntimeContract.E2eeManageActionResult.self, forKey: Key("payload"))))
+        case "e2eeManageList": message = .result(id: id, .e2eeManageList(try c.decode(RuntimeContract.E2eeManageListResult.self, forKey: Key("payload"))))
+        case "e2eePairApprove": message = .result(id: id, .e2eePairApprove(try c.decode(RuntimeContract.E2eePairApproveResult.self, forKey: Key("payload"))))
+        case "e2eePairPoll": message = .result(id: id, .e2eePairPoll(try c.decode(RuntimeContract.E2eePairPollResult.self, forKey: Key("payload"))))
+        case "e2eePairStart": message = .result(id: id, .e2eePairStart(try c.decode(RuntimeContract.E2eePairStartResult.self, forKey: Key("payload"))))
+        case "e2eeRecovery": message = .result(id: id, .e2eeRecovery(try c.decode(RuntimeContract.E2eeRecoveryResult.self, forKey: Key("payload"))))
+        case "e2eeReplaceCheckpoint": message = .result(id: id, .e2eeReplaceCheckpoint(try c.decode(RuntimeContract.E2eeReplaceCheckpointResult.self, forKey: Key("payload"))))
+        case "e2eeStatus": message = .result(id: id, .e2eeStatus(try c.decode(RuntimeContract.E2eeStateEvent.self, forKey: Key("payload"))))
         case "editSession": message = .result(id: id, .editSession(try c.decode(RuntimeContract.EditSessionResult.self, forKey: Key("payload"))))
         case "ensureSession": message = .result(id: id, .ensureSession(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "fileDiff": message = .result(id: id, .fileDiff(try c.decode(RuntimeContract.DiffResult.self, forKey: Key("payload"))))
@@ -13063,6 +14654,7 @@ extension RuntimeContract {
         case "catalog": message = .event(.catalog(try c.decode(RuntimeContract.CatalogEvent.self, forKey: Key("payload"))))
         case "creationOptionsChanged": message = .event(.creationOptionsChanged(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "diagnostic": message = .event(.diagnostic(try c.decode(RuntimeContract.DiagnosticEvent.self, forKey: Key("payload"))))
+        case "e2eeStateChanged": message = .event(.e2eeStateChanged(try c.decode(RuntimeContract.E2eeStateEvent.self, forKey: Key("payload"))))
         case "machinePresence": message = .event(.machinePresence(try c.decode(RuntimeContract.MachinePresence.self, forKey: Key("payload"))))
         case "mcpCatalogChanged": message = .event(.mcpCatalogChanged(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "session": message = .event(.session(try c.decode(RuntimeContract.SessionEvent.self, forKey: Key("payload"))))

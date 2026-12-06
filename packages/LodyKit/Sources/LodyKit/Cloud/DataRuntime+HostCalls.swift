@@ -21,7 +21,75 @@ extension DataRuntime {
     case .githubMentions(let params): githubMentions(id, params)
     case .shareRequest(let params): shareRequest(id, params)
     case .repoStorage(let params): repoStorage(id, params)
+    case .e2eeCustody(let params): e2eeCustody(id, params)
+    case .e2eeCloud(let params): e2eeCloud(id, params)
+    case .e2eeAttachmentBlob(let params): e2eeAttachmentBlob(id, params)
     }
+  }
+  private func e2eeCustody(_ id: String, _ params: RuntimeContract.E2eeCustodyParams) {
+    typealias Call = RuntimeContract.HostCalls.E2eeCustody
+    guard let channel else { return }
+    let accountId: String
+    switch params {
+    case .getOrCreateKek(let p): accountId = p.accountId
+    case .readSlot(let p): accountId = p.accountId
+    case .writeSlot(let p): accountId = p.accountId
+    case .deleteSlot(let p): accountId = p.accountId
+    case .clearScope(let p): accountId = p.accountId
+    }
+    guard !userId.isEmpty, accountId == userId else {
+      channel.fail(id: id, method: Call.method, code: "account_changed")
+      return
+    }
+    do {
+      switch params {
+      case .getOrCreateKek(let p):
+        let keyBase64 = try E2EEKeychain.shared.getOrCreateKek(accountId: p.accountId)
+        channel.reply(Call.self, id: id, .init(ok: true, keyBase64: keyBase64))
+      case .readSlot(let p):
+        let dataBase64 = try E2EEKeychain.shared.readSlot(accountId: p.accountId, workspaceId: p.workspaceId, slot: p.slot)
+        channel.reply(Call.self, id: id, .init(ok: true, dataBase64: dataBase64))
+      case .writeSlot(let p):
+        try E2EEKeychain.shared.writeSlot(accountId: p.accountId, workspaceId: p.workspaceId, slot: p.slot, dataBase64: p.dataBase64)
+        channel.reply(Call.self, id: id, .init(ok: true))
+      case .deleteSlot(let p):
+        try E2EEKeychain.shared.deleteSlot(accountId: p.accountId, workspaceId: p.workspaceId, slot: p.slot)
+        channel.reply(Call.self, id: id, .init(ok: true))
+      case .clearScope(let p):
+        try E2EEKeychain.shared.clearScope(accountId: p.accountId, workspaceId: p.workspaceId)
+        channel.reply(Call.self, id: id, .init(ok: true))
+      }
+    } catch let error as E2EEKeychain.CustodyError {
+      channel.fail(id: id, method: Call.method, code: error.code)
+    } catch {
+      channel.fail(id: id, method: Call.method, code: "e2ee_custody_error")
+    }
+  }
+  private func e2eeCloud(_ id: String, _ params: RuntimeContract.E2eeCloudParams) {
+    typealias Call = RuntimeContract.HostCalls.E2eeCloud
+    guard let channel, e2eeCloudTasks[id] == nil else { return }
+    guard !userId.isEmpty, e2eeCloudTasks.count < 16 else {
+      channel.fail(id: id, method: Call.method, code: "e2ee_cloud_busy", retryable: true)
+      return
+    }
+    let user = userId
+    e2eeCloudTasks[id] = Task { [weak self] in
+      let result = await E2EECloud.execute(params)
+      guard !Task.isCancelled, let self, self.channel === channel else { return }
+      self.e2eeCloudTasks.removeValue(forKey: id)
+      guard self.userId == user else {
+        channel.fail(id: id, method: Call.method, code: "account_changed")
+        return
+      }
+      channel.reply(Call.self, id: id, result)
+    }
+  }
+  private func e2eeAttachmentBlob(_ id: String, _ params: RuntimeContract.E2eeAttachmentBlobParams) {
+    typealias Call = RuntimeContract.HostCalls.E2eeAttachmentBlob
+    guard let channel else { return }
+    _ = params
+    // Streaming CryptoKit AES-GCM 4 MiB chunked transfer is wired in PR-3 (`SessionAttachments`).
+    channel.fail(id: id, method: Call.method, code: "e2ee_attachment_not_implemented")
   }
   private func repoStorage(_ id: String, _ params: RuntimeContract.RepoStorageParams) {
     typealias Call = RuntimeContract.HostCalls.RepoStorage

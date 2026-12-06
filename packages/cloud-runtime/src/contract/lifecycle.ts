@@ -10,6 +10,10 @@ export const StartParams = z
     workspaceReadOnly: z.boolean().optional(),
     /** The host provides native SQLite-backed LoroRepo storage via the `repoStorage` host call. */
     nativeRepoStorage: z.boolean().optional(),
+    /** Verified workspace content mode from native mode pins; encrypted workspaces never downgrade. */
+    workspaceMode: z.enum(['plaintext', 'e2ee']).optional(),
+    /** Pinned genesis hash for an E2EE workspace, when known. */
+    genesisHash: z.string().min(1).optional(),
   })
   .meta({ id: 'StartParams' });
 

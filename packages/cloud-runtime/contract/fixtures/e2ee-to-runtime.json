@@ -1,0 +1,129 @@
+[
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "e2ee-0",
+    "method": "e2eeStatus",
+    "payload": {
+      "workspaceId": "workspace-e2ee-1"
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "e2ee-1",
+    "method": "e2eeCreateWorkspace",
+    "payload": {
+      "name": "Secure Team",
+      "slug": "secure-team"
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "e2ee-2",
+    "method": "e2eePairStart",
+    "payload": {
+      "mode": "requester",
+      "pairingCode": "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345",
+      "deviceLabel": "iPhone"
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "e2ee-3",
+    "method": "e2eeInviteJoin",
+    "payload": {
+      "inviteToken": "inv-token-1",
+      "shareSecret": "0123456789abcdef",
+      "deviceLabel": "iPhone"
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "e2ee-4",
+    "method": "e2eeInviteDecide",
+    "payload": {
+      "workspaceId": "workspace-e2ee-1",
+      "requestId": "req-join-1",
+      "approve": true,
+      "confirmedSafetyNumber": "12345 67890"
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "e2ee-5",
+    "method": "e2eeManageAction",
+    "payload": {
+      "workspaceId": "workspace-e2ee-1",
+      "action": "revoke_device",
+      "targetId": "device-2"
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "request",
+    "id": "e2ee-6",
+    "method": "e2eeReplaceCheckpoint",
+    "payload": {
+      "workspaceId": "workspace-e2ee-1",
+      "pairingCode": "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345"
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "result",
+    "id": "host-e2ee-custody-1",
+    "method": "e2eeCustody",
+    "payload": {
+      "ok": true,
+      "keyBase64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "result",
+    "id": "host-e2ee-cloud-1",
+    "method": "e2eeCloud",
+    "payload": {
+      "ok": true,
+      "status": 200,
+      "value": {
+        "workspaceId": "workspace-e2ee-1",
+        "contentMode": "e2ee"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "gen": 3,
+    "kind": "result",
+    "id": "host-e2ee-blob-1",
+    "method": "e2eeAttachmentBlob",
+    "payload": {
+      "manifest": {
+        "v": 1,
+        "key": "0000000000000000000000000000000000000000000000000000000000000001",
+        "resourceId": "00000000000000000000000000000002",
+        "kind": "image",
+        "sizeBytes": 1024,
+        "fileName": "photo.jpg",
+        "mimeType": "image/jpeg",
+        "parts": ["part_1"]
+      },
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  }
+]
