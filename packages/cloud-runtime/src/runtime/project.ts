@@ -1305,6 +1305,12 @@ export function projectSession(
    * `rpcDeliveredTurnsAtom`). Never mutates durable CRDT `status`.
    */
   rpcDeliveredTurns?: ReadonlySet<string>,
+  /**
+   * Transient queued message IDs currently waiting for an interrupt-and-send
+   * cancellation to drain `mq`. Kept in `queuedMessages` (`steering: true`)
+   * without projecting a duplicate transcript bubble.
+   */
+  interruptingQueueIds?: ReadonlySet<string>,
 ): Envelope {
   const history = historyOverride
     ? undefined
@@ -1312,11 +1318,7 @@ export function projectSession(
   const links = doc.getMap('lodySteerLinks').toJSON() as Record<string, any>;
   const configFor = (id: string | undefined, input: any) => {
     const link = typeof id === 'string' ? links[id] : undefined;
-    if (
-      !link ||
-      typeof link.targetId !== 'string' ||
-      !['interrupt', 'native'].includes(link.mode)
-    )
+    if (!link || typeof link.targetId !== 'string' || link.mode !== 'native')
       return input;
     return {
       ...input,
@@ -1487,7 +1489,7 @@ export function projectSession(
     return !turnId || !landedUserIds.has(turnId);
   });
   const queuedMessages: QueuedMessageSummary[] = activeQueued.map((item) =>
-    summarizeQueuedItem(item),
+    summarizeQueuedItem(item, interruptingQueueIds),
   );
   const execution = executionProjection(
     [
@@ -1497,10 +1499,7 @@ export function projectSession(
         .map((item) => ({
           id: item.userTurnId,
           role: 'user',
-          status:
-            item.acpSessionConfig?._lodySteerMode === 'interrupt'
-              ? 'pending_apply'
-              : 'queued',
+          status: 'queued',
           inputConfig: item.acpSessionConfig,
         })),
     ],
@@ -1540,10 +1539,7 @@ export function projectSession(
       {
         id: queuedId,
         role: 'user',
-        status:
-          item.acpSessionConfig?._lodySteerMode === 'interrupt'
-            ? 'pending_apply'
-            : 'queued',
+        status: 'queued',
         ...execution.get(queuedId),
         ...(typeof item.userId === 'string' && item.userId
           ? { userId: item.userId }
@@ -1687,7 +1683,10 @@ function summarizeQueuedRunConfig(
   };
 }
 
-function summarizeQueuedItem(item: Record<string, any>): QueuedMessageSummary {
+function summarizeQueuedItem(
+  item: Record<string, any>,
+  interruptingQueueIds?: ReadonlySet<string>,
+): QueuedMessageSummary {
   const cid = String(item.$cid);
   const id =
     typeof item.userTurnId === 'string' && item.userTurnId.trim()
@@ -1766,7 +1765,9 @@ function summarizeQueuedItem(item: Record<string, any>): QueuedMessageSummary {
       return summary;
     },
   );
-  const steering = config?._lodySteerMode === 'interrupt';
+  const steering =
+    interruptingQueueIds?.has(id) === true ||
+    interruptingQueueIds?.has(cid) === true;
   const isEditing = item.isEditing === true;
   const runConfig = summarizeQueuedRunConfig(config);
   return {

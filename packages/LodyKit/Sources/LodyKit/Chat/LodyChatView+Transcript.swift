@@ -495,14 +495,14 @@ extension LodyChatView {
     let nearTail = collection.contentSize.height - collection.bounds.height + collection.adjustedContentInset.bottom - previousOffset < CGFloat(ChatScroll.resumeDistance)
     let following = followsBottom || (starting && nearTail && !trackingPausedByGesture)
     followsBottom = following
-    // Guidance joins the current reply without reserving a new turn's viewport.
+    // Queue-promoted turns (native steer, interrupt-and-send, or FIFO drain)
+    // land inline below the previous reply without jumping the viewport to a
+    // blank reserved space.
     let delivered = projected.last {
       $0.kind == "user" && $0.entryID != handoffID && ChatSendHandoff.isWaiting(id: $0.entryID)
     }
-    if let delivered {
-      let guiding = transcript.entries.contains { $0.id == delivered.entryID && $0.delivery != nil }
-      if guiding { anchoredUserID = nil }
-      else if following { anchoredUserID = delivered.id }
+    if delivered != nil {
+      anchoredUserID = nil
     }
     let completing = previousLive != nil && liveEntryID == nil
     // A stale running reply can complete together with an entire newer history or

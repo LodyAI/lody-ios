@@ -68,6 +68,7 @@ extension SessionController {
     composerModel.changed = { [weak self] in self?.renderComposer() }
     composerModel.draftAgentChanged = { [weak self] agent in self?.updateDraftTabAgent(agent) }
     control.changed = { [weak self] in self?.renderComposer() }
+    control.onSteerApplied = { [weak self] id in self?.sender?.discardMatching(id) }
     self.sender = sender
     environment.foreground(sessionId, true)
     if persistsDraft { chat.setDraftKey("draft:\(state.userId):\(state.workspaceId):\(sessionId)") }

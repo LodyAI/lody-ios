@@ -14,6 +14,7 @@ final class SessionControl {
   typealias Request = @MainActor (_ payload: String) async throws -> String
 
   var changed: (() -> Void)?
+  var onSteerApplied: ((String) -> Void)?
   private let request: Request
   private var inFlight = false
   private var busy = ""
@@ -59,6 +60,7 @@ final class SessionControl {
         let result = try await request(SessionController.json(payload))
         let state = (try? JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any])?["state"] as? String
         if state == "stopped" { self?.stoppedTurn = turn }
+        if state == "applied", action == "steer", let messageId { self?.onSteerApplied?(messageId) }
       } catch {
         LodyToastOverlay.shared.show(message: String(localized: "native.chat.composer.controlError", bundle: .lody), kind: .error)
       }

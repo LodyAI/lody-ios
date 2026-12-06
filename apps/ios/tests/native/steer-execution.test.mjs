@@ -110,7 +110,7 @@ test('shared history bootstrap exports the same execution grouping to native con
   }
 });
 
-test('interrupt guidance survives bootstrap and requires both an explicit target and its cancellation', () => {
+test('interrupt-and-send turns remain independent ordinary turns and never collapse into one execution group', () => {
   const raw = chain();
   for (let index = 1; index < raw.length; index += 2) {
     raw[index].acpTurnId = 'provider-' + index;
@@ -122,15 +122,10 @@ test('interrupt guidance survives bootstrap and requires both an explicit target
       });
   }
   const projected = executionProjection(raw, true);
-  assert.ok(raw.every((e) => projected.get(e.id)?.executionId === 'u'));
-  assert.equal(projected.get('a3').steerCount, 3);
-  assert.equal(projected.get('a3').executionFinished, true);
-  // A cancellation that did not occur must not associate a later ordinary run.
-  raw[0].status = 'handled';
-  assert.equal(executionProjection(raw, true).get('a')?.executionId, undefined);
+  assert.ok(raw.every((e) => projected.get(e.id)?.executionId === undefined));
 });
 
-test('interrupt grouping survives upstream input normalization and a new session bootstrap', async () => {
+test('legacy interrupt lodySteerLinks do not inject steer delivery or collapse separate turns on bootstrap', async () => {
   const fixture = await openTestSession();
   try {
     const raw = chain();
@@ -149,9 +144,10 @@ test('interrupt grouping survives upstream input normalization and a new session
     await fixture.pushUpdate();
     const result = fixture.runtime.projectSession(fixture.server, 'live');
     assert.ok(
-      result.entries.every((e) => e.executionId === 'u' && e.executionFinished),
+      result.entries.every(
+        (e) => e.executionId === undefined && e.delivery === undefined,
+      ),
     );
-    assert.equal(result.entries.at(-1).steerCount, 3);
   } finally {
     fixture.close();
   }

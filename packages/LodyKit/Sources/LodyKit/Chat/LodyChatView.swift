@@ -87,9 +87,12 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     }
     guard queuedItems != items || hasAuthoritativeQueue != wasAuthoritative else { return }
     var suppressed = suppressedQueueKeys
-    if let transcriptEntryIDs {
-      let nextIDs = Set(items.map(\.id))
-      for removed in queuedItems where !nextIDs.contains(removed.id) && !transcriptEntryIDs.contains(removed.id) {
+    let nextIDs = Set(items.map(\.id))
+    let nextCIDs = Set(items.map(\.cid))
+    for removed in queuedItems where !nextIDs.contains(removed.id) {
+      let rotatedInPlace = nextCIDs.contains(removed.cid)
+      let missingFromTranscript = transcriptEntryIDs.map { !$0.contains(removed.id) } ?? false
+      if rotatedInPlace || missingFromTranscript {
         suppressed.insert(removed.id)
         suppressed.insert(removed.cid)
       }

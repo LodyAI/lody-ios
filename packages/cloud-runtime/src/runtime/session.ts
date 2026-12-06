@@ -179,6 +179,12 @@ type SessionState = {
     promise: Promise<RetryPendingInputResult>;
   };
   steerReceipts?: Map<string, SteerReceipt>;
+  /** Transient interrupt-and-send steers awaiting cancellation + CLI queue drain. */
+  interruptSteers?: Map<
+    string,
+    { targetId: string; inFlight: boolean; settledAt?: number }
+  >;
+  interruptSteerTimer?: ReturnType<typeof setTimeout>;
   /** Bounded set of turn IDs ACKed by machine RPC before durable CRDT status syncs back. */
   rpcDeliveredTurns?: Set<string>;
   rpcDeliveredSeq?: number;
@@ -347,6 +353,93 @@ function currentRoostTarget(state: SessionState) {
     } catch {}
   }
   return state.target?.backend === 'roost' ? state.target : undefined;
+}
+
+const INTERRUPT_STEER_SETTLE_GRACE_MS = 5000;
+
+function clearInterruptSteers(state: SessionState) {
+  if (state.interruptSteerTimer !== undefined) {
+    clearTimeout(state.interruptSteerTimer);
+    state.interruptSteerTimer = undefined;
+  }
+  state.interruptSteers?.clear();
+}
+
+function activeInterruptSteerIds(state: SessionState): Set<string> | undefined {
+  const steers = state.interruptSteers;
+  if (!steers?.size) return undefined;
+  const historyMeta = historyMetadataRows(state);
+  const landedUserIds = new Set(
+    historyMeta
+      .filter((entry) => entry.role === 'user' && typeof entry.id === 'string')
+      .map((entry) => entry.id as string),
+  );
+  const rawMq = state.doc.getMovableList('mq').toJSON() as any[];
+  const mqById = new Map<string, any>();
+  for (const item of rawMq) {
+    if (typeof item?.userTurnId === 'string' && item.userTurnId.trim()) {
+      mqById.set(item.userTurnId.trim(), item);
+    }
+  }
+  const assistants = historyMeta.filter((entry) => entry.role === 'assistant');
+  const now = Date.now();
+  let nextTimeoutMs: number | undefined;
+  for (const [id, info] of steers) {
+    const queued = mqById.get(id);
+    if (!queued || landedUserIds.has(id)) {
+      steers.delete(id);
+      continue;
+    }
+    if (info.inFlight) continue;
+    if (queued.paused === true) {
+      steers.delete(id);
+      continue;
+    }
+    const targetIndex = assistants.findIndex(
+      (entry) => entry.id === info.targetId,
+    );
+    const hasNewerAssistant =
+      targetIndex >= 0
+        ? targetIndex < assistants.length - 1
+        : assistants.length > 0;
+    if (hasNewerAssistant) {
+      steers.delete(id);
+      continue;
+    }
+    const target = targetIndex >= 0 ? assistants[targetIndex] : undefined;
+    const targetFinished =
+      !target || target.finished === true || typeof target.endedAt === 'number';
+    if (targetFinished) {
+      info.settledAt ??= now;
+      const remaining =
+        INTERRUPT_STEER_SETTLE_GRACE_MS - (now - info.settledAt);
+      if (remaining <= 0) {
+        steers.delete(id);
+        continue;
+      }
+      nextTimeoutMs =
+        nextTimeoutMs === undefined
+          ? remaining
+          : Math.min(nextTimeoutMs, remaining);
+    }
+  }
+  if (state.interruptSteerTimer !== undefined) {
+    clearTimeout(state.interruptSteerTimer);
+    state.interruptSteerTimer = undefined;
+  }
+  if (nextTimeoutMs !== undefined && !state.controller.signal.aborted) {
+    state.interruptSteerTimer = setTimeout(() => {
+      state.interruptSteerTimer = undefined;
+      if (
+        !state.controller.signal.aborted &&
+        sessions.get(state.id) === state &&
+        state.interruptSteers?.size
+      ) {
+        scheduleEmit(state, state.status);
+      }
+    }, nextTimeoutMs);
+  }
+  return steers.size ? new Set(steers.keys()) : undefined;
 }
 
 function clearPendingRoostDispatches(state: SessionState) {
@@ -1713,6 +1806,7 @@ function flush(state: SessionState) {
       pendingOutcomes.set(key, patch);
     }
   }
+  const interruptingQueueIds = activeInterruptSteerIds(state);
   const project = () =>
     projectSession(
       state.doc,
@@ -1724,6 +1818,7 @@ function flush(state: SessionState) {
       state.roostMetadata,
       start,
       state.rpcDeliveredTurns,
+      interruptingQueueIds,
     );
   state.historyClipped = false;
   let snapshot = project();
@@ -1871,6 +1966,7 @@ function evict(state: SessionState) {
     state.backgroundWork = undefined;
   }
   clearTimeout(state.pending);
+  clearInterruptSteers(state);
   clearPendingRoostDispatches(state);
   state.controller.abort();
   sessions.delete(state.id);
@@ -1948,6 +2044,7 @@ export function stopSessions() {
   for (const state of sessions.values()) {
     settleControls(state, new Error('session_not_ready'));
     clearTimeout(state.pending);
+    clearInterruptSteers(state);
     clearPendingRoostDispatches(state);
     state.controller.abort();
     retireDoc(state);
@@ -3877,12 +3974,124 @@ export async function controlTurn(
         throw new Error('message_not_queued');
       if (args.interrupt && ((index !== 0 && item?.paused !== true) || entry))
         throw new Error('message_not_first');
+      if (args.interrupt) {
+        // Interrupt-and-send cancels the running turn and lets the CLI drain
+        // the FIFO queue as an ordinary next turn. Keep the row only in the
+        // queue (`steering: true`) until the CLI promotes it into history.
+        const paused = item?.paused === true;
+        const steerMessageId = paused
+          ? `queue-resend:${itemTurnId}`
+          : itemTurnId;
+        let interruptKey = itemTurnId;
+        trackedSteerId = interruptKey;
+        state.interruptSteers ??= new Map();
+        state.interruptSteers.set(interruptKey, {
+          targetId: args.turnId,
+          inFlight: true,
+        });
+        scheduleEmit(state, state.status);
+        const existingReceipt = state.doc
+          .getMap('humanInputReceipts')
+          .get(steerMessageId) as { userId?: string } | undefined;
+        const hasStaleSteerMeta =
+          '_lodyDeliveryKind' in config ||
+          '_lodySteerTarget' in config ||
+          '_lodySteerMode' in config;
+        const needsQueuePrep =
+          paused ||
+          existingReceipt?.userId !== userId.trim() ||
+          hasStaleSteerMeta;
+        if (needsQueuePrep) {
+          const before = state.doc.version();
+          const stagedInterrupt = forkStagedSessionDoc(state.doc);
+          let interruptUpdate: Uint8Array;
+          try {
+            const stagedQueue = stagedInterrupt.getMovableList('mq');
+            if (index > 0 && paused) stagedQueue.move(index, 0);
+            const targetIndex = index > 0 && paused ? 0 : index;
+            const queued = stagedQueue.get(targetIndex);
+            if (!(queued instanceof LoroMap)) throw new Error('invalid_queue');
+            const queuedConfig = queued.get('acpSessionConfig');
+            if (!(queuedConfig instanceof LoroMap))
+              throw new Error('invalid_queue');
+            if (paused) {
+              queued.delete('paused');
+              queued.set('userTurnId', steerMessageId);
+            }
+            stagedInterrupt
+              .getMap('humanInputReceipts')
+              .set(steerMessageId, { userId: userId.trim() });
+            queuedConfig.delete('_lodyDeliveryKind');
+            queuedConfig.delete('_lodySteerTarget');
+            queuedConfig.delete('_lodySteerMode');
+            stagedInterrupt.commit();
+            interruptUpdate = stagedInterrupt.export({
+              mode: 'update',
+              from: before,
+            });
+          } finally {
+            stagedInterrupt.free();
+          }
+          state.uncertainIds.add(itemTurnId);
+          const uploaded = await state.client.append({
+            part: {
+              contentType: 'application/octet-stream',
+              body: encodeFrame(interruptUpdate),
+            },
+          });
+          if (!uploaded.ok) {
+            if (isDeterministicNonExecutionCode(uploaded.result.code)) {
+              state.uncertainIds.delete(itemTurnId);
+            }
+            throw new Error('steer_unconfirmed');
+          }
+          state.uncertainIds.delete(itemTurnId);
+          state.doc.import(interruptUpdate);
+          persistSessionDocIfManaged(state);
+          if (steerMessageId !== itemTurnId) {
+            state.interruptSteers.delete(interruptKey);
+            interruptKey = steerMessageId;
+            state.interruptSteers.set(interruptKey, {
+              targetId: args.turnId,
+              inFlight: true,
+            });
+            trackedSteerId = interruptKey;
+          }
+          scheduleEmit(state, state.status);
+        }
+        const reply = await machineRpc(
+          state.workspace,
+          args.machineId,
+          'session/cancel',
+          {
+            sessionId: state.id,
+            turnId: args.turnId,
+            ...(options?.supportsOperationInbox ? { pauseInbox: false } : {}),
+          },
+          () => sessionGrant(state),
+          AbortSignal.any([
+            state.controller.signal,
+            AbortSignal.timeout(35000),
+          ]),
+        );
+        if (
+          reply.error ||
+          (reply.result as { success?: boolean })?.success !== true
+        )
+          throw new Error('steer_unconfirmed');
+        const activeInterrupt = state.interruptSteers.get(interruptKey);
+        if (activeInterrupt) {
+          activeInterrupt.inFlight = false;
+        }
+        scheduleEmit(state, state.status);
+        return { state: 'applied' };
+      }
       state.steerReceipts ??= new Map();
       state.steerReceipts.set(itemTurnId, {
         targetId: args.turnId,
         state: 'confirming',
       });
-      if (state.target?.backend === 'roost' && !args.interrupt) {
+      if (state.target?.backend === 'roost') {
         const roostTarget = currentRoostTarget(state);
         if (
           !roostTarget ||
@@ -3971,91 +4180,6 @@ export async function controlTurn(
         });
       }
       const before = state.doc.version();
-      if (args.interrupt) {
-        // Cancellation resumes the existing FIFO queue. Persist the exact edge
-        // before cancellation; do not move/replay the machine-owned queue.
-        const stagedInterrupt = forkStagedSessionDoc(state.doc);
-        let interruptUpdate: Uint8Array;
-        try {
-          const stagedQueue = stagedInterrupt.getMovableList('mq');
-          if (index > 0 && item?.paused === true) stagedQueue.move(index, 0);
-          const targetIndex = index > 0 && item?.paused === true ? 0 : index;
-          const queued = stagedQueue.get(targetIndex);
-          if (!(queued instanceof LoroMap)) throw new Error('invalid_queue');
-          const queuedConfig = queued.get('acpSessionConfig');
-          if (!(queuedConfig instanceof LoroMap))
-            throw new Error('invalid_queue');
-          const paused = queued.get('paused') === true;
-          const steerMessageId = paused
-            ? `queue-resend:${itemTurnId}`
-            : itemTurnId;
-          trackedSteerId = steerMessageId;
-          if (paused) {
-            queued.delete('paused');
-            queued.set('userTurnId', steerMessageId);
-            state.steerReceipts.delete(itemTurnId);
-            state.steerReceipts.set(steerMessageId, {
-              targetId: args.turnId,
-              state: 'confirming',
-            });
-          }
-          stagedInterrupt
-            .getMap('humanInputReceipts')
-            .set(steerMessageId, { userId: userId.trim() });
-          stagedInterrupt.getMap('lodySteerLinks').set(steerMessageId, {
-            targetId: args.turnId,
-            mode: 'interrupt',
-          });
-          queuedConfig.delete('_lodyDeliveryKind');
-          queuedConfig.set('_lodySteerTarget', args.turnId);
-          queuedConfig.set('_lodySteerMode', 'interrupt');
-          stagedInterrupt.commit();
-          interruptUpdate = stagedInterrupt.export({
-            mode: 'update',
-            from: before,
-          });
-        } finally {
-          stagedInterrupt.free();
-        }
-        state.uncertainIds.add(itemTurnId);
-        const uploaded = await state.client.append({
-          part: {
-            contentType: 'application/octet-stream',
-            body: encodeFrame(interruptUpdate),
-          },
-        });
-        if (!uploaded.ok) {
-          if (isDeterministicNonExecutionCode(uploaded.result.code)) {
-            state.uncertainIds.delete(itemTurnId);
-          }
-          throw new Error('steer_unconfirmed');
-        }
-        state.uncertainIds.delete(itemTurnId);
-        state.doc.import(interruptUpdate);
-        persistSessionDocIfManaged(state);
-        scheduleEmit(state, state.status);
-        const reply = await machineRpc(
-          state.workspace,
-          args.machineId,
-          'session/cancel',
-          {
-            sessionId: state.id,
-            turnId: args.turnId,
-            ...(options?.supportsOperationInbox ? { pauseInbox: false } : {}),
-          },
-          () => sessionGrant(state),
-          AbortSignal.any([
-            state.controller.signal,
-            AbortSignal.timeout(35000),
-          ]),
-        );
-        if (
-          reply.error ||
-          (reply.result as { success?: boolean })?.success !== true
-        )
-          throw new Error('steer_unconfirmed');
-        return { state: 'applied' };
-      }
       const nativeSteerId =
         item?.paused === true ? `queue-resend:${itemTurnId}` : itemTurnId;
       trackedSteerId = nativeSteerId;
@@ -4147,9 +4271,13 @@ export async function controlTurn(
       { success?: boolean; error?: string } | undefined;
     if (result?.success !== true)
       throw new Error(result?.error ?? 'stop_failed');
+    clearInterruptSteers(state);
     return { state: 'stopped' };
   } catch (error) {
-    if (
+    if (args.action === 'steer' && args.interrupt) {
+      if (trackedSteerId) state.interruptSteers?.delete(trackedSteerId);
+      if (args.messageId) state.interruptSteers?.delete(args.messageId);
+    } else if (
       args.action === 'steer' &&
       trackedSteerId &&
       state.steerReceipts?.has(trackedSteerId)

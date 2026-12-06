@@ -218,15 +218,22 @@ test('queue controls preserve identity, attachments and FIFO; stale and uncertai
   }
 });
 
-test('interrupt guidance preserves FIFO ownership and persists its target before cancellation', async () => {
+test('interrupt guidance keeps the row only in the queue with steering state and clears cleanly on cancel or failure', async () => {
+  let cancelResult = { success: true };
+  let cancelCalls = 0;
   const fixture = await openTestSession({
     onRpc: async (request) => {
       assert.equal(request.method, 'session/cancel');
+      cancelCalls += 1;
       const queued = fixture.server.toJSON().mq;
       assert.equal(queued.length, 1);
-      assert.equal(queued[0].acpSessionConfig._lodySteerTarget, 'active-reply');
-      assert.equal(queued[0].acpSessionConfig._lodySteerMode, 'interrupt');
-      return { result: { success: true } };
+      assert.equal(queued[0].acpSessionConfig._lodySteerTarget, undefined);
+      assert.equal(queued[0].acpSessionConfig._lodySteerMode, undefined);
+      assert.equal(
+        fixture.server.toJSON().lodySteerLinks?.[queued[0].userTurnId],
+        undefined,
+      );
+      return { result: cancelResult };
     },
   });
   try {
@@ -239,6 +246,43 @@ test('interrupt guidance preserves FIFO ownership and persists its target before
     fixture.server.commit();
     await fixture.pushUpdate();
     const queued = await fixture.runtime.sendTurn(send);
+    // A failed cancel clears steering state immediately without polluting mq or history.
+    cancelResult = { success: false };
+    const clearedEmit = fixture.nextEmit(
+      (snapshot) =>
+        snapshot.queuedMessages?.length === 1 &&
+        snapshot.queuedMessages[0].steering !== true &&
+        snapshot.queuedMessages[0].canSteer === true,
+    );
+    await assert.rejects(
+      fixture.runtime.controlTurn({
+        ...control,
+        action: 'steer',
+        messageId: queued.id,
+        interrupt: true,
+      }),
+      /steer_unconfirmed/,
+    );
+    let latest = await clearedEmit;
+    assert.equal(
+      latest.entries.find((e) => e.id === queued.id).status,
+      'queued',
+    );
+    assert.equal(
+      latest.entries.find((e) => e.id === queued.id).delivery,
+      undefined,
+    );
+    assert.equal(latest.queuedMessages?.length, 1);
+    assert.equal(latest.queuedMessages[0].steering, undefined);
+    assert.equal(latest.queuedMessages[0].canSteer, true);
+
+    // A successful cancel marks the queue row as steering without duplicating a transcript bubble.
+    cancelResult = { success: true };
+    const steeringEmit = fixture.nextEmit(
+      (snapshot) =>
+        snapshot.queuedMessages?.length === 1 &&
+        snapshot.queuedMessages[0].steering === true,
+    );
     const result = await fixture.runtime.controlTurn({
       ...control,
       action: 'steer',
@@ -246,16 +290,139 @@ test('interrupt guidance preserves FIFO ownership and persists its target before
       interrupt: true,
     });
     assert.equal(result.state, 'applied');
-    const projection = fixture.runtime.projectSession(fixture.server, 'live');
+    assert.equal(cancelCalls, 2);
+    latest = await steeringEmit;
     assert.equal(
-      projection.entries.find((e) => e.id === queued.id).status,
-      'pending_apply',
+      latest.entries.find((e) => e.id === queued.id).status,
+      'queued',
+      'Interrupt-steer must not project a duplicate pending_apply bubble in the transcript',
     );
     assert.equal(
-      projection.entries.find((e) => e.id === 'active-reply').holdOpen,
-      true,
+      latest.entries.find((e) => e.id === queued.id).delivery,
+      undefined,
     );
+    assert.equal(
+      latest.entries.find((e) => e.id === 'active-reply').holdOpen,
+      undefined,
+    );
+    assert.equal(latest.queuedMessages?.length, 1);
+    assert.equal(latest.queuedMessages[0].id, queued.id);
+    assert.equal(latest.queuedMessages[0].steering, true);
+    assert.equal(latest.queuedMessages[0].canSteer, false);
     assert.equal(fixture.server.toJSON().mq.length, 1);
+
+    // When the CLI finishes the canceled turn and promotes mq[0] to history,
+    // the queue clears and the promoted turn stays an ordinary independent turn.
+    fixture.server.getList('history').delete(0, 1);
+    fixture.server.getList('history').push({
+      id: 'active-reply',
+      role: 'assistant',
+      finished: true,
+      items: [],
+    });
+    fixture.server.getMovableList('mq').delete(0, 1);
+    fixture.server.getList('history').push({
+      id: queued.id,
+      role: 'user',
+      status: 'processing',
+      finished: true,
+      items: [{ type: 'text', text: send.text }],
+      inputConfig: { prompt: send.text },
+    });
+    fixture.server.getList('history').push({
+      id: 'next-reply',
+      role: 'assistant',
+      userTurnId: queued.id,
+      finished: true,
+      items: [{ type: 'text', text: 'Done' }],
+    });
+    fixture.server.commit();
+    latest = await fixture.pushUpdate();
+    assert.equal(latest.queuedMessages, undefined);
+    const promoted = latest.entries.find((e) => e.id === queued.id);
+    assert.equal(promoted.status, 'processing');
+    assert.equal(promoted.delivery, undefined);
+    assert.equal(promoted.executionId, undefined);
+    assert.equal(
+      latest.entries.find((e) => e.id === 'next-reply').executionId,
+      undefined,
+    );
+  } finally {
+    fixture.close();
+  }
+});
+
+test('interrupt steering a paused non-head row moves and unpauses it without creating a duplicate bubble, and Stop clears steering', async () => {
+  const rpcCalls = [];
+  const fixture = await openTestSession({
+    onRpc: async (request) => {
+      rpcCalls.push(request);
+      return { result: { success: true } };
+    },
+  });
+  try {
+    fixture.server.getList('history').push({
+      id: 'active-reply',
+      role: 'assistant',
+      finished: false,
+      items: [],
+    });
+    fixture.server.commit();
+    await fixture.pushUpdate();
+    const first = await fixture.runtime.sendTurn({ ...send, text: 'First' });
+    const second = await fixture.runtime.sendTurn({ ...send, text: 'Second' });
+    const mq = fixture.server.getMovableList('mq');
+    mq.get(0).set('paused', true);
+    mq.get(1).set('paused', true);
+    fixture.server.commit();
+    await fixture.pushUpdate();
+
+    const resendId = `queue-resend:${second.id}`;
+    const steeringEmit = fixture.nextEmit(
+      (snapshot) =>
+        snapshot.queuedMessages?.length === 2 &&
+        snapshot.queuedMessages[0].id === resendId &&
+        snapshot.queuedMessages[0].steering === true,
+    );
+    const result = await fixture.runtime.controlTurn(
+      {
+        ...control,
+        action: 'steer',
+        messageId: second.id,
+        interrupt: true,
+      },
+      { supportsOperationInbox: true },
+    );
+    assert.equal(result.state, 'applied');
+    assert.equal(rpcCalls[0].method, 'session/cancel');
+    assert.equal(rpcCalls[0].params.pauseInbox, false);
+
+    let latest = await steeringEmit;
+    assert.equal(latest.queuedMessages[0].id, resendId);
+    assert.equal(latest.queuedMessages[0].paused, undefined);
+    assert.equal(latest.queuedMessages[0].steering, true);
+    assert.equal(latest.queuedMessages[0].canSteer, false);
+    assert.equal(latest.queuedMessages[1].id, first.id);
+    assert.equal(latest.queuedMessages[1].paused, true);
+    assert.equal(
+      latest.entries.find((e) => e.id === resendId).status,
+      'queued',
+    );
+    assert.equal(fixture.server.toJSON().lodySteerLinks?.[resendId], undefined);
+
+    const stoppedEmit = fixture.nextEmit(
+      (snapshot) =>
+        snapshot.queuedMessages?.length === 2 &&
+        snapshot.queuedMessages[0].steering !== true,
+    );
+    const stopped = await fixture.runtime.controlTurn({
+      ...control,
+      action: 'stop',
+    });
+    assert.equal(stopped.state, 'stopped');
+    latest = await stoppedEmit;
+    assert.equal(latest.queuedMessages[0].steering, undefined);
+    assert.equal(latest.queuedMessages[0].canSteer, true);
   } finally {
     fixture.close();
   }

@@ -83,26 +83,7 @@ export function executionProjection(
     group.push(entry);
     providers.set(entry.acpTurnId, group);
   }
-  const interrupts = new Map<string, any[]>();
-  const roots = new Map<string, string>();
-  for (const entry of assistants) {
-    const input = users.get(entry.userTurnId)?.inputConfig;
-    const target = assistants.find((e) => e.id === input?._lodySteerTarget);
-    if (
-      input?._lodySteerMode !== 'interrupt' ||
-      input?._lodyDeliveryKind !== 'steer' ||
-      !target ||
-      assistants.indexOf(target) >= assistants.indexOf(entry) ||
-      users.get(target.userTurnId)?.status !== 'canceled'
-    )
-      continue;
-    const root = roots.get(target.id) ?? target.id;
-    const group = interrupts.get(root) ?? [target];
-    group.push(entry);
-    roots.set(entry.id, root);
-    interrupts.set(root, group);
-  }
-  for (const segments of [...providers.values(), ...interrupts.values()]) {
+  for (const segments of providers.values()) {
     if (segments.length < 2) continue;
     // Equality of the provider turn plus delivered steer provenance proves a
     // continuation. Adjacency, timestamps, or a pre-written marker alone do not.
@@ -112,9 +93,7 @@ export function executionProjection(
       !guides.every(
         (u) =>
           u.inputConfig?._lodyDeliveryKind === 'steer' &&
-          (['processing', 'handled'].includes(u.status) ||
-            (u.status === 'canceled' &&
-              u.inputConfig?._lodySteerMode === 'interrupt')),
+          ['processing', 'handled'].includes(u.status),
       )
     )
       continue;

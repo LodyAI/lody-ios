@@ -31,7 +31,8 @@ final class SendPreviewFixture {
   private var submitted: [String: OutboxValue]?
   private var guideReceipts: [String] = []
   private var optionsReads = 0
-  private var control: (action: String, messageId: String?, resume: CheckedContinuation<String, Error>?)?
+  private var control: (action: String, messageId: String?, interrupt: Bool, resume: CheckedContinuation<String, Error>?)?
+  private var steeringMessageIds: Set<String> = []
   private var uploadStep = 0
 
   init(options: Options) {
@@ -147,12 +148,18 @@ final class SendPreviewFixture {
   private func request(_ payload: String) async throws -> String {
     let args = (try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]) ?? [:]
     let action = args["action"] as? String ?? "", messageId = args["messageId"] as? String
+    let interrupt = args["interrupt"] as? Bool == true
     controlRequest = payload
     if action == "steer" {
-      mark(messageId) { $0["status"] = "pending_apply"; $0["delivery"] = "confirming" }
+      if interrupt {
+        if let messageId { steeringMessageIds.insert(messageId) }
+        emit()
+      } else {
+        mark(messageId) { $0["status"] = "pending_apply"; $0["delivery"] = "confirming" }
+      }
     }
     changed?()
-    return try await withCheckedThrowingContinuation { control = (action, messageId, $0) }
+    return try await withCheckedThrowingContinuation { control = (action, messageId, interrupt, $0) }
   }
 
   func connect() {
@@ -163,8 +170,20 @@ final class SendPreviewFixture {
 
   func complete(failure: Bool) {
     if let control {
+      if control.action == "steer" && control.interrupt {
+        self.control = nil
+        if let id = control.messageId { steeringMessageIds.remove(id) }
+        if failure {
+          emit()
+          control.resume?.resume(throwing: OutboxError.scopeExpired)
+        } else {
+          advanceQueue(control.messageId, interrupt: true)
+          control.resume?.resume(returning: SessionController.json(["state": "applied"]))
+        }
+        return
+      }
       // A lost receipt keeps the request so a later acceptance can still settle it, as the runtime does.
-      self.control = failure ? (control.action, control.messageId, nil) : nil
+      self.control = failure ? (control.action, control.messageId, control.interrupt, nil) : nil
       if failure, control.action == "steer" { mark(control.messageId) { $0["delivery"] = "unknown" } }
       if !failure { advanceQueue(control.messageId) }
       let outcome = ["stop": "stopped", "steer": "applied"][control.action] ?? ""
@@ -275,7 +294,7 @@ final class SendPreviewFixture {
     }
   }
 
-  private func advanceQueue(_ messageId: String?) {
+  private func advanceQueue(_ messageId: String?, interrupt: Bool = false) {
     let next = entries.first { entry in
       guard let messageId else { return entry["status"] as? String == "queued" }
       return entry["id"] as? String == messageId
@@ -284,9 +303,15 @@ final class SendPreviewFixture {
     var history = entries.filter { $0["status"] as? String != "queued" && $0["id"] as? String != nextId }
       .map { $0.merging(["finished": true]) { $1 } }
     if let next, let nextId {
-      history.append(next.merging(["status": "processing", "delivery": "accepted", "finished": true]) { $1 })
+      var promoted = next.merging(["status": "processing", "finished": true]) { $1 }
+      if interrupt {
+        promoted.removeValue(forKey: "delivery")
+      } else {
+        promoted["delivery"] = "accepted"
+      }
+      history.append(promoted)
       history.append([
-        "id": nextId + ":reply", "role": "assistant", "status": "processing", "finished": false, "rev": 0,
+        "id": nextId + ":reply", "role": "assistant", "userTurnId": nextId, "status": "processing", "finished": false, "rev": 0,
         "items": [["itemId": "text", "type": "text", "text": "Working on: " + nextId, "rev": 0]],
       ])
     }
@@ -318,7 +343,27 @@ final class SendPreviewFixture {
   }
 
   private func envelope() -> String? {
-    let object: [String: Any] = ["v": 1, "status": status, "revision": revision, "entries": entries]
+    let queuedMessages: [[String: Any]] = entries.compactMap { entry in
+      guard entry["role"] as? String == "user",
+            entry["status"] as? String == "queued",
+            let id = entry["id"] as? String else { return nil }
+      let text = (entry["items"] as? [[String: Any]])?
+        .compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }
+        .joined(separator: "\n") ?? ""
+      let isSteering = steeringMessageIds.contains(id)
+      return [
+        "cid": id,
+        "id": id,
+        "task": text,
+        "displayText": text,
+        "editText": text,
+        "attachments": [] as [[String: Any]],
+        "steering": isSteering,
+        "canSteer": !isSteering,
+      ]
+    }
+    var object: [String: Any] = ["v": 1, "status": status, "revision": revision, "entries": entries]
+    if !queuedMessages.isEmpty { object["queuedMessages"] = queuedMessages }
     return (try? JSONSerialization.data(withJSONObject: object)).map { String(decoding: $0, as: UTF8.self) }
   }
 

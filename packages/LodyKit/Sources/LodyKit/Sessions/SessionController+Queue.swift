@@ -108,7 +108,7 @@ extension SessionController {
       senderName = nil
     }
     let described = composerModel.describeQueuedRunConfig(draft.runConfig)
-    let editDisabled = queueEditState.editingItem != nil || queueEditState.busy || draft.isEditing
+    let editDisabled = queueEditState.editingItem != nil || queueEditState.busy || draft.isEditing || draft.steering
       || activeSession?.archived == true || feed?.state.controlReady != true
     let controller = ChatQueueDetailsController(
       draft: draft,

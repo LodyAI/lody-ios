@@ -76,16 +76,18 @@ struct ChatQueuedDraft: Equatable {
 
   static let headerHeight: CGFloat = 36
 
-  static func rowHeight(_ draft: ChatQueuedDraft) -> CGFloat {
-    let hasCaption = !draft.attachments.isEmpty || draft.paused
+  static func rowHeight(_ draft: ChatQueuedDraft, steering: Bool = false) -> CGFloat {
+    let hasCaption = !draft.attachments.isEmpty || draft.paused || draft.steering || steering
     let caption = hasCaption ? ceil(UIFont.dynamic(of: 12).lineHeight) + 2 : 0
     return max(44, ceil(UIFont.dynamic(of: 15).lineHeight) + caption + 10)
   }
 
-  static func panelHeight(_ drafts: [ChatQueuedDraft], expanded: Bool) -> CGFloat {
+  static func panelHeight(_ drafts: [ChatQueuedDraft], expanded: Bool, steeringID: String = "") -> CGFloat {
     guard !drafts.isEmpty else { return 0 }
     if !expanded { return headerHeight }
-    let rowsHeight = drafts.prefix(3).reduce(CGFloat(0)) { $0 + rowHeight($1) }
+    let rowsHeight = drafts.prefix(3).reduce(CGFloat(0)) { total, draft in
+      total + rowHeight(draft, steering: !steeringID.isEmpty && draft.id == steeringID)
+    }
     return headerHeight + rowsHeight
   }
 }
@@ -112,6 +114,7 @@ final class ChatQueueView: CKGlassSurface {
   private var moreButtons: [String: UIButton] = [:]
   private var expanded = true
   private var lastKey = ""
+  private var lastSteeringID = ""
 
   var onSteer: ((String) -> Void)?
   var onAction: ((ChatQueueAction) -> Void)?
@@ -199,9 +202,26 @@ final class ChatQueueView: CKGlassSurface {
 
   private func toggleExpanded() {
     expanded.toggle()
+    updateHeaderCount(for: rendered, steeringID: lastSteeringID)
     updateDisclosureVisuals(animated: true)
-    panelHeight = ChatQueuedDraft.panelHeight(rendered, expanded: expanded)
+    panelHeight = ChatQueuedDraft.panelHeight(rendered, expanded: expanded, steeringID: lastSteeringID)
     onHeightChange?()
+  }
+
+  private func updateHeaderCount(for drafts: [ChatQueuedDraft], steeringID: String) {
+    let baseCount = String.localizedStringWithFormat(
+      String(localized: "native.chat.queue.count", bundle: .lody),
+      drafts.count
+    )
+    let anySteering = drafts.contains { $0.steering || (!steeringID.isEmpty && $0.id == steeringID) }
+    let countText: String
+    if anySteering && !expanded {
+      countText = baseCount + " · " + String(localized: "native.chat.queue.interruptingShort", bundle: .lody)
+    } else {
+      countText = baseCount
+    }
+    headerCount.text = countText
+    headerButton.accessibilityLabel = "\(headerTitle.text ?? ""), \(countText)"
   }
 
   private func updateDisclosureVisuals(animated: Bool) {
@@ -231,17 +251,13 @@ final class ChatQueueView: CKGlassSurface {
     editingCid: String?,
     suppressedHandoffIDs: Set<String> = []
   ) {
-    let countText = String.localizedStringWithFormat(
-      String(localized: "native.chat.queue.count", bundle: .lody),
-      drafts.count
-    )
-    headerCount.text = countText
-    headerButton.accessibilityLabel = "\(headerTitle.text ?? ""), \(countText)"
+    lastSteeringID = steeringID
+    updateHeaderCount(for: drafts, steeringID: steeringID)
     updateDisclosureVisuals(animated: false)
 
     let renderKey = "\(canMutate)|\(running)|\(canSteerNow)|\(steeringID)|\(firstOnly)|\(editingCid ?? "")"
     if rendered != drafts || lastKey != renderKey {
-      for draft in rendered where !drafts.contains(where: { $0.id == draft.id }) {
+      for draft in rendered where !drafts.contains(where: { $0.id == draft.id || $0.cid == draft.cid }) {
         guard !suppressedHandoffIDs.contains(draft.id), !suppressedHandoffIDs.contains(draft.cid),
               let row = rows[draft.id], !draft.text.isEmpty else { continue }
         ChatSendHandoff.begin(id: draft.id, source: row, straight: true)
@@ -259,6 +275,7 @@ final class ChatQueueView: CKGlassSurface {
       for (index, draft) in drafts.enumerated() {
         let isEditedHere = editingCid != nil && (draft.cid == editingCid || draft.id == editingCid)
         let isEditedElsewhere = !isEditedHere && draft.isEditing
+        let isSteering = draft.steering || (!steeringID.isEmpty && steeringID == draft.id)
         let rowView = buildRow(
           draft: draft,
           index: index,
@@ -271,16 +288,17 @@ final class ChatQueueView: CKGlassSurface {
           firstSteerableId: firstSteerableId,
           isEditedHere: isEditedHere,
           isEditedElsewhere: isEditedElsewhere,
+          isSteering: isSteering,
           anyEditing: anyEditing
         )
         stack.addArrangedSubview(rowView)
-        rowView.heightAnchor.constraint(equalToConstant: ChatQueuedDraft.rowHeight(draft)).isActive = true
+        rowView.heightAnchor.constraint(equalToConstant: ChatQueuedDraft.rowHeight(draft, steering: isSteering)).isActive = true
         rows[draft.id] = rowView
       }
     }
 
     if !drafts.isEmpty {
-      panelHeight = ChatQueuedDraft.panelHeight(drafts, expanded: expanded)
+      panelHeight = ChatQueuedDraft.panelHeight(drafts, expanded: expanded, steeringID: steeringID)
     }
     // onHidden releases the height once the glass finishes leaving.
     setVisible(!drafts.isEmpty)
@@ -298,6 +316,7 @@ final class ChatQueueView: CKGlassSurface {
     firstSteerableId: String?,
     isEditedHere: Bool,
     isEditedElsewhere: Bool,
+    isSteering: Bool,
     anyEditing: Bool
   ) -> UIView {
     let container = UIView()
@@ -324,7 +343,10 @@ final class ChatQueueView: CKGlassSurface {
     textLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
     textLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     textLabel.accessibilityIdentifier = draft.id + ":queued"
-    textLabel.accessibilityLabel = ([String(localized: "native.chat.row.queued", bundle: .lody) + ": " + previewText] + draft.attachments)
+    let accessibilityPrefix = isSteering
+      ? String(localized: "native.chat.queue.interrupting", bundle: .lody)
+      : String(localized: "native.chat.row.queued", bundle: .lody)
+    textLabel.accessibilityLabel = ([accessibilityPrefix + ": " + previewText] + draft.attachments)
       .filter { !$0.isEmpty }.joined(separator: ", ")
 
     let bodyStack = UIStackView(arrangedSubviews: [textLabel])
@@ -332,8 +354,8 @@ final class ChatQueueView: CKGlassSurface {
     bodyStack.spacing = 2
     bodyStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
     bodyStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    if draft.paused || !draft.attachments.isEmpty {
-      bodyStack.addArrangedSubview(Self.caption(draft.attachments, paused: draft.paused))
+    if isSteering || draft.paused || !draft.attachments.isEmpty {
+      bodyStack.addArrangedSubview(Self.caption(draft.attachments, paused: draft.paused, steering: isSteering))
     }
 
     let dimmed = isEditedHere || isEditedElsewhere
@@ -341,12 +363,17 @@ final class ChatQueueView: CKGlassSurface {
     bodyStack.alpha = dimmed ? 0.55 : 1
 
     let trailingView: UIView
-    if draft.isPendingLocal {
+    if draft.isPendingLocal || isSteering {
       let spinner = UIActivityIndicatorView(style: .medium)
       spinner.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
       spinner.startAnimating()
       spinner.widthAnchor.constraint(equalToConstant: 44).isActive = true
       spinner.heightAnchor.constraint(equalToConstant: 44).isActive = true
+      if isSteering {
+        spinner.isAccessibilityElement = true
+        spinner.accessibilityIdentifier = draft.id + ":steering"
+        spinner.accessibilityLabel = String(localized: "native.chat.queue.interrupting", bundle: .lody)
+      }
       trailingView = spinner
     } else if isEditedHere {
       let badge = UIButton(type: .system)
@@ -477,8 +504,11 @@ final class ChatQueueView: CKGlassSurface {
     if running {
       let canSteerRow = canSteerNow && !waiting && (!firstOnly || draft.id == firstSteerableId || draft.paused)
       if canSteerRow {
+        let steerTitle = firstOnly
+          ? String(localized: "native.chat.queue.interruptAndSend", bundle: .lody)
+          : String(localized: "native.chat.composer.steer", bundle: .lody)
         actions.append(UIAction(
-          title: String(localized: "native.chat.composer.steer", bundle: .lody),
+          title: steerTitle,
           image: UIImage(systemName: "arrow.up.circle")
         ) { [weak self] _ in
           if let onAction = self?.onAction {
@@ -556,11 +586,20 @@ final class ChatQueueView: CKGlassSurface {
     return UIMenu(children: actions)
   }
 
-  private static func caption(_ attachments: [String], paused: Bool) -> UIView {
+  private static func caption(_ attachments: [String], paused: Bool, steering: Bool = false) -> UIView {
     let line = UIStackView()
     line.alignment = .center
     line.spacing = 4
-    if paused {
+    if steering {
+      let badge = UILabel()
+      badge.text = String(localized: "native.chat.queue.interrupting", bundle: .lody)
+      badge.font = .dynamic(of: 12, weight: .medium)
+      badge.textColor = .secondaryLabel
+      badge.lineBreakMode = .byTruncatingTail
+      badge.setContentHuggingPriority(attachments.isEmpty ? .defaultLow : .required, for: .horizontal)
+      badge.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+      line.addArrangedSubview(badge)
+    } else if paused {
       let badge = UILabel()
       badge.text = String(localized: "native.chat.queue.paused", bundle: .lody)
       badge.font = .dynamic(of: 11, weight: .medium)
