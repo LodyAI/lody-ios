@@ -365,6 +365,15 @@ export function createStreamsBindingProvider(
         if (isTerminalWorkspaceHaltError(firstError, session, workspaceId)) {
           throw firstError;
         }
+        const upstream = await loadUpstreamE2ee();
+        if (upstream.e2eeCore.upgradeHaltOf(firstError)) {
+          session.haltWorkspace(
+            workspaceId,
+            'upgrade_required',
+            'content_frame_upgrade_required',
+          );
+          throw new ContractError('e2ee_upgrade_required', false);
+        }
         await session.refreshWorkspaceLedger(workspaceId);
         return await withBinding((binding) => binding.open(input));
       }

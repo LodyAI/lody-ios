@@ -1622,3 +1622,120 @@ test('online live catch-up: concurrent open() on rotated Epoch 1 frames coalesce
     'sessionB must publish updated unlocked state with epoch 1',
   );
 });
+
+test('in-flight refreshWorkspaceLedger interrupted by haltWorkspace(revoked) rejects fail-closed without overwriting state or writing custody', async () => {
+  // Assumption: If a workspace is halted (e.g. revoked) or its scope changes while
+  // refreshWorkspaceLedger is awaiting e2eeWorkspaces:history, the completing refresh
+  // must never mutate wiped key material, write a custody slot, or overwrite the
+  // halted state back to unlocked.
+  const accountId = 'k97r8vke000001';
+  const env = makeInMemoryCloudEnv(accountId);
+  const bridgeA = env.makeDeviceBridge();
+  const sessionA = new E2eeSessionController(bridgeA);
+  const onboardingA = createE2eeOnboardingController({
+    session: sessionA,
+    bridge: bridgeA,
+    getAccountId: () => accountId,
+  });
+  const managementA = createE2eeManagementController({
+    session: sessionA,
+    bridge: bridgeA,
+    getAccountId: () => accountId,
+  });
+
+  const created = await onboardingA.handlers.e2eeCreateWorkspace({
+    name: 'Halt Race Vault',
+  });
+  const workspaceId = created.workspaceId;
+
+  // Pair Device B at Epoch 0.
+  const bridgeB = env.makeDeviceBridge();
+  const sessionB = new E2eeSessionController(bridgeB);
+  const onboardingB = createE2eeOnboardingController({
+    session: sessionB,
+    bridge: bridgeB,
+    getAccountId: () => accountId,
+  });
+  const reqStart = await onboardingB.handlers.e2eePairStart({
+    mode: 'requester',
+    deviceLabel: 'Race Peer B',
+  });
+  const appStart = await onboardingA.handlers.e2eePairStart({
+    mode: 'approver',
+    workspaceId,
+    pairingCode: reqStart.pairingCode,
+  });
+  await onboardingA.handlers.e2eePairApprove({
+    pairingSessionId: appStart.pairingSessionId,
+    workspaceId,
+    approve: true,
+  });
+  const polled = await onboardingB.handlers.e2eePairPoll({
+    pairingSessionId: reqStart.pairingSessionId,
+    workspaceId,
+  });
+  assert.equal(polled.status, 'completed');
+  assert.equal(sessionB.getStatus(workspaceId).state, 'unlocked');
+  assert.equal(sessionB.getStatus(workspaceId).epoch, 0);
+
+  // Device A rotates to Epoch 1 so Device B's refresh would normally hydrate Epoch 1 & write custody.
+  const rotated = await managementA.handlers.e2eeManageAction({
+    workspaceId,
+    action: 'rotate_epoch',
+  });
+  assert.equal(rotated.ok, true);
+  assert.equal(rotated.epoch, 1);
+
+  // Block e2eeWorkspaces:history on Device B with a deferred Promise and count writeSlot calls.
+  let releaseHistory;
+  let historyEntered;
+  const historyEnteredPromise = new Promise((resolve) => {
+    historyEntered = resolve;
+  });
+  const historyGate = new Promise((resolve) => {
+    releaseHistory = resolve;
+  });
+
+  const origCloudB = bridgeB.cloud.bind(bridgeB);
+  bridgeB.cloud = async (params) => {
+    if (params.path === 'e2eeWorkspaces:history') {
+      const result = await origCloudB(params);
+      historyEntered();
+      await historyGate;
+      return result;
+    }
+    return await origCloudB(params);
+  };
+
+  let custodyWriteSlots = 0;
+  const origCustodyB = bridgeB.custody.bind(bridgeB);
+  bridgeB.custody = async (params) => {
+    if (params.op === 'writeSlot') {
+      custodyWriteSlots += 1;
+    }
+    return await origCustodyB(params);
+  };
+
+  // Start refreshWorkspaceLedger while unlocked, then haltWorkspace('revoked') in-flight.
+  const refreshPromise = sessionB.refreshWorkspaceLedger(workspaceId);
+  await historyEnteredPromise;
+  sessionB.haltWorkspace(workspaceId, 'revoked', 'device_revoked_mid_refresh');
+  assert.equal(sessionB.getStatus(workspaceId).state, 'revoked');
+
+  // Resolve the deferred history response; refresh must fail closed without touching custody or state.
+  releaseHistory();
+  await assert.rejects(
+    () => refreshPromise,
+    (err) => err?.code === 'e2ee_workspace_locked',
+  );
+  assert.equal(
+    sessionB.getStatus(workspaceId).state,
+    'revoked',
+    'in-flight refresh must never overwrite halted revoked state back to unlocked',
+  );
+  assert.equal(
+    custodyWriteSlots,
+    0,
+    'in-flight refresh must never write custody slots with wiped key material',
+  );
+});

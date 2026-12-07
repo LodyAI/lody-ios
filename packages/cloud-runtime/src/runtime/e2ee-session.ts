@@ -788,6 +788,13 @@ export class E2eeSessionController {
       wipeKeyMaterial(this.activeMaterial);
       this.activeMaterial = undefined;
     }
+    if (
+      this.activeWorkspaceId !== workspaceId ||
+      this.activeAccountId !== accountId ||
+      this.activeMode !== mode
+    ) {
+      this.pendingLedgerRefreshes.clear();
+    }
     this.activeWorkspaceId = workspaceId;
     this.activeAccountId = accountId;
     this.activeMode = mode;
@@ -885,12 +892,18 @@ export class E2eeSessionController {
     readonly records: readonly Uint8Array[];
     readonly recordsHex: readonly string[];
   }> {
-    const existing = this.pendingLedgerRefreshes.get(workspaceId);
+    const material = this.requireUnlocked(workspaceId);
+    const refreshKey = `${material.accountId}:${workspaceId}`;
+    const existing = this.pendingLedgerRefreshes.get(refreshKey);
     if (existing) {
       return await existing;
     }
+    const isStillActive = (): boolean =>
+      this.activeMaterial === material &&
+      this.activeWorkspaceId === workspaceId &&
+      this.activeAccountId === material.accountId &&
+      this.states.get(workspaceId)?.state === 'unlocked';
     const refreshPromise = (async () => {
-      const material = this.requireUnlocked(workspaceId);
       const upstream = await loadUpstreamE2ee();
       const fetched = await fetchAndVerifyWorkspaceLedger(
         this.bridge,
@@ -901,6 +914,9 @@ export class E2eeSessionController {
           expectedGenesisHash: material.genesisHash,
         },
       );
+      if (!isStillActive()) {
+        throw new ContractError('e2ee_workspace_locked', false);
+      }
       if (!fetched.ok) {
         if (
           fetched.haltState === 'revoked' ||
@@ -956,7 +972,12 @@ export class E2eeSessionController {
           verifiedLedger: fetched.verifiedLedger,
           epochKeys: material.epochKeys,
           epochEnvelopes,
+          isStillActive,
         });
+      }
+
+      if (!isStillActive()) {
+        throw new ContractError('e2ee_workspace_locked', false);
       }
 
       if (
@@ -980,12 +1001,12 @@ export class E2eeSessionController {
         recordsHex: fetched.recordsHex,
       };
     })();
-    this.pendingLedgerRefreshes.set(workspaceId, refreshPromise);
+    this.pendingLedgerRefreshes.set(refreshKey, refreshPromise);
     try {
       return await refreshPromise;
     } finally {
-      if (this.pendingLedgerRefreshes.get(workspaceId) === refreshPromise) {
-        this.pendingLedgerRefreshes.delete(workspaceId);
+      if (this.pendingLedgerRefreshes.get(refreshKey) === refreshPromise) {
+        this.pendingLedgerRefreshes.delete(refreshKey);
       }
     }
   }
@@ -1006,6 +1027,11 @@ export class E2eeSessionController {
     if (this.activeMaterial?.workspaceId === workspaceId) {
       wipeKeyMaterial(this.activeMaterial);
       this.activeMaterial = undefined;
+    }
+    for (const key of this.pendingLedgerRefreshes.keys()) {
+      if (key.endsWith(`:${workspaceId}`)) {
+        this.pendingLedgerRefreshes.delete(key);
+      }
     }
     return this.publishState({
       workspaceId,
@@ -1323,6 +1349,7 @@ export class E2eeSessionController {
       wipeKeyMaterial(this.activeMaterial);
       this.activeMaterial = undefined;
     }
+    this.pendingLedgerRefreshes.clear();
     this.activeWorkspaceId = '';
     this.activeAccountId = '';
     this.activeMode = 'plaintext';
@@ -1421,6 +1448,7 @@ async function hydrateEpochFromMailbox(
       { senderDeviceId: string; frame: Uint8Array }
     >;
     readonly existingStored?: SealedDeviceStatePayload;
+    readonly isStillActive?: () => boolean;
   },
 ): Promise<boolean> {
   const mailboxReply = await bridge.cloud({
@@ -1463,6 +1491,9 @@ async function hydrateEpochFromMailbox(
       verifiedLedger: args.verifiedLedger,
     });
     if (opened) {
+      if (args.isStillActive && !args.isStillActive()) {
+        throw new ContractError('e2ee_workspace_locked', false);
+      }
       args.epochEnvelopes.set(args.targetEpoch, {
         senderDeviceId: item.sender,
         frame: frameBytes,
@@ -1484,6 +1515,9 @@ async function hydrateEpochFromMailbox(
           senderDeviceId: v.senderDeviceId,
           frameBase64: bytesToBase64(v.frame),
         };
+      }
+      if (args.isStillActive && !args.isStillActive()) {
+        throw new ContractError('e2ee_workspace_locked', false);
       }
       await sealCustodySlot(bridge, args.accountId, args.workspaceId, {
         v: 2,
