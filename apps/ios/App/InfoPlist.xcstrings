@@ -60,13 +60,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "拍摄照片并添加到消息附件。"
+            "value": "拍摄照片添加到消息附件，并扫描二维码以配对端到端加密设备。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Take photos to attach to your messages."
+            "value": "Take photos to attach to your messages and scan QR codes to pair encrypted devices."
           }
         },
         "zh-Hant": {

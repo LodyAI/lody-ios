@@ -111,4 +111,18 @@ extension DataRuntime {
     guard let workspace else { throw Self.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody)) }
     return try await perform(C.self, params(workspace, userId), timeout: timeout)
   }
+
+  /// Invokes an E2EE 0.21 runtime call (allowed during onboarding/pairing even before a workspace is active).
+  func performE2EE<C: RuntimeCall>(_ call: C.Type, _ params: C.Params, timeout: Double? = 30) async throws -> C.Result {
+    guard health.ready, contractReady, let channel else {
+      throw Self.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+    }
+    do {
+      return try await channel.call(C.self, params, timeout: timeout)
+    } catch let failure as RuntimeFailure {
+      throw Self.failure(failure.code, failure.detail ?? failure.code)
+    } catch {
+      throw Self.failure("command_failed", error.localizedDescription)
+    }
+  }
 }

@@ -70,7 +70,7 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Take photos to attach to your messages.</string>
+	<string>Take photos to attach to your messages and scan QR codes to pair encrypted devices.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to your Mac on the local network to view and control its iOS Simulator.</string>
 	<key>NSMicrophoneUsageDescription</key>
