@@ -1,5 +1,6 @@
 import type { runtimeCalls } from '../../contract/methods.ts';
 import { ContractError } from '../channel.ts';
+import { createRuntimeMemberHandlers } from '../e2ee-members.ts';
 import type { RuntimeContext } from './context.ts';
 import type { z } from 'zod/v4';
 
@@ -46,67 +47,66 @@ export function registerE2ee(
   extensions: E2eeExtensionHandlers = {},
 ) {
   const { channel } = ctx;
+  const members = createRuntimeMemberHandlers(ctx);
+  const resolved: E2eeExtensionHandlers = {
+    ...members,
+    ...extensions,
+  };
   channel.handle('e2eeStatus', async ({ workspaceId }) => {
     if (ctx.e2ee) return ctx.e2ee.getStatus(workspaceId);
     return { workspaceId, state: 'plaintext' as const };
   });
   channel.handle('e2eeCreateWorkspace', async (params) =>
-    extensions.e2eeCreateWorkspace
-      ? extensions.e2eeCreateWorkspace(params)
+    resolved.e2eeCreateWorkspace
+      ? resolved.e2eeCreateWorkspace(params)
       : failClosed(),
   );
   channel.handle('e2eePairStart', async (params) =>
-    extensions.e2eePairStart ? extensions.e2eePairStart(params) : failClosed(),
+    resolved.e2eePairStart ? resolved.e2eePairStart(params) : failClosed(),
   );
   channel.handle('e2eePairPoll', async (params) =>
-    extensions.e2eePairPoll ? extensions.e2eePairPoll(params) : failClosed(),
+    resolved.e2eePairPoll ? resolved.e2eePairPoll(params) : failClosed(),
   );
   channel.handle('e2eePairApprove', async (params) =>
-    extensions.e2eePairApprove
-      ? extensions.e2eePairApprove(params)
-      : failClosed(),
+    resolved.e2eePairApprove ? resolved.e2eePairApprove(params) : failClosed(),
   );
   channel.handle('e2eeMachineOffer', async (params) =>
-    extensions.e2eeMachineOffer
-      ? extensions.e2eeMachineOffer(params)
+    resolved.e2eeMachineOffer
+      ? resolved.e2eeMachineOffer(params)
       : failClosed(),
   );
   channel.handle('e2eeInviteCreate', async (params) =>
-    extensions.e2eeInviteCreate
-      ? extensions.e2eeInviteCreate(params)
+    resolved.e2eeInviteCreate
+      ? resolved.e2eeInviteCreate(params)
       : failClosed(),
   );
   channel.handle('e2eeInviteJoin', async (params) =>
-    extensions.e2eeInviteJoin
-      ? extensions.e2eeInviteJoin(params)
-      : failClosed(),
+    resolved.e2eeInviteJoin ? resolved.e2eeInviteJoin(params) : failClosed(),
   );
   channel.handle('e2eeInviteListPending', async (params) =>
-    extensions.e2eeInviteListPending
-      ? extensions.e2eeInviteListPending(params)
+    resolved.e2eeInviteListPending
+      ? resolved.e2eeInviteListPending(params)
       : failClosed(),
   );
   channel.handle('e2eeInviteDecide', async (params) =>
-    extensions.e2eeInviteDecide
-      ? extensions.e2eeInviteDecide(params)
+    resolved.e2eeInviteDecide
+      ? resolved.e2eeInviteDecide(params)
       : failClosed(),
   );
   channel.handle('e2eeManageList', async (params) =>
-    extensions.e2eeManageList
-      ? extensions.e2eeManageList(params)
-      : failClosed(),
+    resolved.e2eeManageList ? resolved.e2eeManageList(params) : failClosed(),
   );
   channel.handle('e2eeManageAction', async (params) =>
-    extensions.e2eeManageAction
-      ? extensions.e2eeManageAction(params)
+    resolved.e2eeManageAction
+      ? resolved.e2eeManageAction(params)
       : failClosed(),
   );
   channel.handle('e2eeRecovery', async (params) =>
-    extensions.e2eeRecovery ? extensions.e2eeRecovery(params) : failClosed(),
+    resolved.e2eeRecovery ? resolved.e2eeRecovery(params) : failClosed(),
   );
   channel.handle('e2eeReplaceCheckpoint', async (params) =>
-    extensions.e2eeReplaceCheckpoint
-      ? extensions.e2eeReplaceCheckpoint(params)
+    resolved.e2eeReplaceCheckpoint
+      ? resolved.e2eeReplaceCheckpoint(params)
       : failClosed(),
   );
 }

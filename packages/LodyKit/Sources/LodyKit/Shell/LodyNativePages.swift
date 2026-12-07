@@ -61,6 +61,14 @@ enum LodyNativePages {
     "settings-baseline": { params in SettingsBaselineController(scenario: params["scenario"] as? String ?? "live") },
     "workspace-editor": { params in WorkspaceEditorController(params: params) },
     "workspace-members-preview": { _ in WorkspaceMembersPreview.make() },
+    "e2ee-invite-join": { _ in E2EEInviteJoinController() },
+    "e2ee-approval": { params in
+      E2EEApprovalController(workspaceId: params["workspaceId"] as? String ?? "")
+    },
+    "e2ee-approval-preview": { _ in E2EEApprovalPreview.make() },
+    "e2ee-checkpoint-replace": { params in
+      E2EECheckpointReplaceController(workspaceId: params["workspaceId"] as? String ?? "")
+    },
     "session": { params in SessionController(params: params) },
     "session-permission": { params in
       let sessionId = params["sessionId"] as! String

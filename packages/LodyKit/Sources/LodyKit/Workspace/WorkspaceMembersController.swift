@@ -59,6 +59,25 @@ enum WorkspaceMembersSections {
       return row
     }
     var sections = [members]
+    if encrypted {
+      var e2eeSection = LodyListSection()
+      e2eeSection.id = "e2ee-actions"
+      e2eeSection.header = String(localized: "e2ee.approval.sectionHeader", bundle: .lody)
+      var approvalRow = LodyListRow()
+      approvalRow.id = "e2ee-approvals"
+      approvalRow.title = String(localized: "e2ee.approval.title", bundle: .lody)
+      approvalRow.subtitle = String(localized: "e2ee.approval.entrySubtitle", bundle: .lody)
+      approvalRow.image = "checkmark.shield"
+      approvalRow.action = !busy
+      var replaceRow = LodyListRow()
+      replaceRow.id = "e2ee-checkpoint-replace"
+      replaceRow.title = String(localized: "e2ee.checkpoint.title", bundle: .lody)
+      replaceRow.subtitle = String(localized: "e2ee.checkpoint.entrySubtitle", bundle: .lody)
+      replaceRow.image = "arrow.triangle.2.circlepath.circle"
+      replaceRow.action = !busy
+      e2eeSection.rows = [approvalRow, replaceRow]
+      sections.append(e2eeSection)
+    }
     let pending = team.pending()
     if !pending.isEmpty, !encrypted {
       var invitations = LodyListSection()
@@ -190,17 +209,43 @@ final class WorkspaceMembersController: UIViewController {
 
   private func renderHeader() {
     let invite = LodyFormController.barButton(symbol: "person.badge.plus", label: WorkspaceMembersSections.text("invite")) { [weak self] in
-      self?.invite()
+      guard let self else { return }
+      if self.encrypted {
+        self.openE2EEApprovals()
+      } else {
+        self.invite()
+      }
     }
-    invite.isEnabled = !busy && team?.canInvite(userId: userId, encrypted: encrypted) == true
+    let canInvite = encrypted
+      ? (team?.canInvite(userId: userId, encrypted: false) == true)
+      : (team?.canInvite(userId: userId, encrypted: encrypted) == true)
+    invite.isEnabled = !busy && canInvite
     parent?.navigationItem.rightBarButtonItems = [invite]
+  }
+
+  private func openE2EEApprovals() {
+    let page = E2EEApprovalController(workspaceId: workspaceId)
+    LodyShell.shared.pushNative(page, title: String(localized: "e2ee.approval.title", bundle: .lody))
+  }
+
+  private func openE2EECheckpointReplace() {
+    let page = E2EECheckpointReplaceController(workspaceId: workspaceId)
+    LodyShell.shared.presentNative(page, title: String(localized: "e2ee.checkpoint.title", bundle: .lody))
   }
 
   private func event(_ name: String, _ body: [String: Any]) {
     let id = body["id"] as? String ?? ""
     switch name {
     case "rowPress":
-      if id == "leave" { confirmLeave() } else { choose(id) }
+      if id == "leave" {
+        confirmLeave()
+      } else if id == "e2ee-approvals" {
+        openE2EEApprovals()
+      } else if id == "e2ee-checkpoint-replace" {
+        openE2EECheckpointReplace()
+      } else {
+        choose(id)
+      }
     case "rowAction":
       perform(id, body["actionId"] as? String ?? "")
     case "refresh":

@@ -1,0 +1,546 @@
+import LodyCore
+import SwiftUI
+import UIKit
+
+@MainActor
+struct E2EEApprovalService {
+  var listPending: @MainActor (String) async throws -> [RuntimeContract.E2eePendingJoinRequest]
+  var createInvite: @MainActor (RuntimeContract.E2eeInviteCreateParams) async throws -> RuntimeContract.E2eeInviteCreateResult
+  var decide: @MainActor (RuntimeContract.E2eeInviteDecideParams) async throws -> RuntimeContract.E2eeInviteDecideResult
+
+  static var live: E2EEApprovalService {
+    E2EEApprovalService(
+      listPending: { workspaceId in
+        guard let runtime = DataRuntime.current else {
+          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+        }
+        return try await runtime.perform(
+          RuntimeContract.Calls.E2eeInviteListPending.self,
+          .init(workspaceId: workspaceId)
+        ).requests
+      },
+      createInvite: { params in
+        guard let runtime = DataRuntime.current else {
+          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+        }
+        return try await runtime.perform(RuntimeContract.Calls.E2eeInviteCreate.self, params)
+      },
+      decide: { params in
+        guard let runtime = DataRuntime.current else {
+          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+        }
+        return try await runtime.perform(RuntimeContract.Calls.E2eeInviteDecide.self, params)
+      }
+    )
+  }
+}
+
+@MainActor
+final class E2EEApprovalViewModel: ObservableObject {
+  @Published var requests: [RuntimeContract.E2eePendingJoinRequest] = []
+  @Published var loading = true
+  @Published var busy = false
+  @Published var emailInput = ""
+  @Published var selectedRole: RuntimeContract.E2eeInviteCreateParamsRole = .member
+  @Published var generatedInviteURL: String?
+  @Published var generatedIsEmail = false
+  @Published var unverifiedPromptRequest: RuntimeContract.E2eePendingJoinRequest?
+  @Published var safetyNumberInput = ""
+  @Published var statusBanner: String?
+  @Published var errorMessage: String?
+
+  let workspaceId: String
+  private let service: E2EEApprovalService
+
+  init(workspaceId: String, service: E2EEApprovalService) {
+    self.workspaceId = workspaceId
+    self.service = service
+  }
+
+  func load() async {
+    loading = true
+    errorMessage = nil
+    do {
+      requests = try await service.listPending(workspaceId)
+    } catch {
+      errorMessage = String(localized: "e2ee.approval.loadFailed", bundle: .lody)
+    }
+    loading = false
+  }
+
+  func createInvite() async {
+    guard !busy else { return }
+    busy = true
+    errorMessage = nil
+    let trimmedEmail = emailInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    let email: String? = trimmedEmail.isEmpty ? nil : trimmedEmail
+    do {
+      let created = try await service.createInvite(
+        .init(workspaceId: workspaceId, email: email, role: selectedRole)
+      )
+      generatedInviteURL = created.inviteUrl
+      generatedIsEmail = email != nil
+      emailInput = ""
+      statusBanner = String(localized: "e2ee.approval.inviteCreated", bundle: .lody)
+    } catch {
+      errorMessage = String(localized: "e2ee.approval.inviteFailed", bundle: .lody)
+    }
+    busy = false
+  }
+
+  func approveVerified(_ request: RuntimeContract.E2eePendingJoinRequest) async {
+    // Defense-in-depth UI gate: never allow approving tampered requests.
+    guard request.macStatus == .verified else { return }
+    await performDecision(request, approve: true, confirmedSafetyNumber: nil)
+  }
+
+  func beginUnverifiedApproval(_ request: RuntimeContract.E2eePendingJoinRequest) {
+    guard request.macStatus == .unverified else { return }
+    safetyNumberInput = ""
+    unverifiedPromptRequest = request
+  }
+
+  func confirmUnverifiedApproval() async {
+    guard let request = unverifiedPromptRequest, request.macStatus == .unverified else { return }
+    let trimmed = safetyNumberInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    unverifiedPromptRequest = nil
+    await performDecision(request, approve: true, confirmedSafetyNumber: trimmed)
+  }
+
+  func reject(_ request: RuntimeContract.E2eePendingJoinRequest) async {
+    await performDecision(request, approve: false, confirmedSafetyNumber: nil)
+  }
+
+  private func performDecision(
+    _ request: RuntimeContract.E2eePendingJoinRequest,
+    approve: Bool,
+    confirmedSafetyNumber: String?
+  ) async {
+    guard !busy else { return }
+    if approve && request.macStatus == .tampered {
+      errorMessage = String(localized: "e2ee.approval.tamperedBlocked", bundle: .lody)
+      return
+    }
+    busy = true
+    errorMessage = nil
+    do {
+      _ = try await service.decide(
+        .init(
+          workspaceId: workspaceId,
+          requestId: request.requestId,
+          approve: approve,
+          confirmedSafetyNumber: confirmedSafetyNumber
+        )
+      )
+      requests.removeAll { $0.requestId == request.requestId }
+      statusBanner = approve
+        ? String(localized: "e2ee.approval.approvedToast", bundle: .lody)
+        : String(localized: "e2ee.approval.rejectedToast", bundle: .lody)
+    } catch {
+      errorMessage = String(localized: "e2ee.approval.decideFailed", bundle: .lody)
+    }
+    busy = false
+  }
+}
+
+private struct E2EEApprovalContentView: View {
+  @ObservedObject var model: E2EEApprovalViewModel
+  let onShareURL: (String) -> Void
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 20) {
+        if let statusBanner = model.statusBanner {
+          Text(statusBanner)
+            .font(.footnote.weight(.medium))
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+            .accessibilityIdentifier("e2ee.approval.statusBanner")
+        }
+
+        if let errorMessage = model.errorMessage {
+          Text(errorMessage)
+            .font(.footnote)
+            .foregroundStyle(Color(uiColor: .systemRed))
+            .accessibilityIdentifier("e2ee.approval.errorBanner")
+        }
+
+        inviteSection
+        pendingSection
+      }
+      .padding(16)
+    }
+    .background(Color(uiColor: .lodyGround))
+    .sheet(item: Binding(
+      get: { model.unverifiedPromptRequest.map(UnverifiedPromptItem.init) },
+      set: { if $0 == nil { model.unverifiedPromptRequest = nil } }
+    )) { item in
+      unverifiedConfirmationSheet(item.request)
+    }
+  }
+
+  private var inviteSection: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(String(localized: "e2ee.approval.createSection", bundle: .lody))
+        .font(.headline)
+
+      Text(String(localized: "e2ee.approval.createHint", bundle: .lody))
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+
+      Picker(String(localized: "e2ee.approval.roleLabel", bundle: .lody), selection: $model.selectedRole) {
+        Text(String(localized: "workspace.members.role.member", bundle: .lody))
+          .tag(RuntimeContract.E2eeInviteCreateParamsRole.member)
+        Text(String(localized: "workspace.members.role.admin", bundle: .lody))
+          .tag(RuntimeContract.E2eeInviteCreateParamsRole.admin)
+      }
+      .pickerStyle(.segmented)
+
+      TextField(
+        String(localized: "e2ee.approval.emailPlaceholder", bundle: .lody),
+        text: $model.emailInput
+      )
+      .keyboardType(.emailAddress)
+      .textInputAutocapitalization(.never)
+      .autocorrectionDisabled()
+      .padding(12)
+      .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+      .accessibilityIdentifier("e2ee.approval.emailInput")
+
+      Button {
+        Task { await model.createInvite() }
+      } label: {
+        Text(String(localized: "e2ee.approval.createButton", bundle: .lody))
+          .fontWeight(.semibold)
+          .frame(maxWidth: .infinity, minHeight: 44)
+      }
+      .buttonStyle(.borderedProminent)
+      .disabled(model.busy)
+      .accessibilityIdentifier("e2ee.approval.createLink")
+
+      if let url = model.generatedInviteURL {
+        VStack(alignment: .leading, spacing: 8) {
+          Text(
+            model.generatedIsEmail
+              ? String(localized: "e2ee.approval.emailLinkReady", bundle: .lody)
+              : String(localized: "e2ee.approval.secretLinkReady", bundle: .lody)
+          )
+          .font(.footnote.weight(.medium))
+          .foregroundStyle(.secondary)
+          HStack(spacing: 12) {
+            Button {
+              UIPasteboard.general.string = url
+              model.statusBanner = String(localized: "e2ee.approval.linkCopied", bundle: .lody)
+            } label: {
+              Label(String(localized: "workspace.members.copyLink", bundle: .lody), systemImage: "doc.on.doc")
+                .frame(minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("e2ee.approval.copyLink")
+
+            Button {
+              onShareURL(url)
+            } label: {
+              Label(String(localized: "session.action.share", bundle: .lody), systemImage: "square.and.arrow.up")
+                .frame(minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("e2ee.approval.shareLink")
+          }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+      }
+    }
+    .padding(16)
+    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+  }
+
+  private var pendingSection: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(String(localized: "e2ee.approval.pendingSection", bundle: .lody))
+        .font(.headline)
+
+      if model.loading {
+        ProgressView()
+          .frame(maxWidth: .infinity, alignment: .center)
+          .padding(.vertical, 24)
+      } else if model.requests.isEmpty {
+        Text(String(localized: "e2ee.approval.empty", bundle: .lody))
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+          .padding(.vertical, 8)
+      } else {
+        ForEach(model.requests, id: \.requestId) { request in
+          requestCard(request)
+        }
+      }
+    }
+  }
+
+  private func requestCard(_ request: RuntimeContract.E2eePendingJoinRequest) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(alignment: .top) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text(request.memberName ?? request.memberEmail ?? request.accountId)
+            .font(.body.weight(.semibold))
+          if let email = request.memberEmail, !email.isEmpty {
+            Text(email)
+              .font(.footnote)
+              .foregroundStyle(.secondary)
+          }
+        }
+        Spacer()
+        macStatusBadge(request)
+      }
+
+      VStack(alignment: .leading, spacing: 4) {
+        Text(String(localized: "e2ee.safetyNumber.title", bundle: .lody))
+          .font(.caption.weight(.medium))
+          .foregroundStyle(.secondary)
+        Text(request.safetyNumber)
+          .font(.system(.footnote, design: .monospaced))
+      }
+
+      if request.macStatus == .tampered {
+        Text(String(localized: "e2ee.approval.tamperedWarning", bundle: .lody))
+          .font(.footnote)
+          .foregroundStyle(Color(uiColor: .systemRed))
+          .accessibilityIdentifier("e2ee.approval.tamperedBanner.\(request.requestId)")
+      } else if request.macStatus == .unverified {
+        Text(String(localized: "e2ee.approval.unverifiedHint", bundle: .lody))
+          .font(.footnote)
+          .foregroundStyle(Color(uiColor: .systemOrange))
+      }
+
+      HStack(spacing: 12) {
+        if request.macStatus == .verified {
+          Button {
+            Task { await model.approveVerified(request) }
+          } label: {
+            Text(String(localized: "e2ee.approval.approve", bundle: .lody))
+              .fontWeight(.semibold)
+              .frame(maxWidth: .infinity, minHeight: 44)
+          }
+          .buttonStyle(.borderedProminent)
+          .tint(Color(uiColor: .systemGreen))
+          .disabled(model.busy)
+          .accessibilityIdentifier("e2ee.approval.approve.\(request.requestId)")
+        } else if request.macStatus == .unverified {
+          Button {
+            model.beginUnverifiedApproval(request)
+          } label: {
+            Text(String(localized: "e2ee.approval.verifyAndApprove", bundle: .lody))
+              .fontWeight(.semibold)
+              .frame(maxWidth: .infinity, minHeight: 44)
+          }
+          .buttonStyle(.borderedProminent)
+          .disabled(model.busy)
+          .accessibilityIdentifier("e2ee.approval.approve.\(request.requestId)")
+        } else {
+          // Hard UI block: tampered requests NEVER expose an enabled Approve control.
+          Button(action: {}) {
+            Text(String(localized: "e2ee.approval.approveBlocked", bundle: .lody))
+              .fontWeight(.semibold)
+              .frame(maxWidth: .infinity, minHeight: 44)
+          }
+          .buttonStyle(.bordered)
+          .disabled(true)
+          .accessibilityIdentifier("e2ee.approval.approve.\(request.requestId)")
+        }
+
+        Button(role: .destructive) {
+          Task { await model.reject(request) }
+        } label: {
+          Text(String(localized: "e2ee.approval.reject", bundle: .lody))
+            .frame(minWidth: 80, minHeight: 44)
+        }
+        .buttonStyle(.bordered)
+        .disabled(model.busy)
+        .accessibilityIdentifier("e2ee.approval.reject.\(request.requestId)")
+      }
+    }
+    .padding(14)
+    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+  }
+
+  private func macStatusBadge(_ request: RuntimeContract.E2eePendingJoinRequest) -> some View {
+    let title: String
+    let symbol: String
+    let color: Color
+    switch request.macStatus {
+    case .verified:
+      title = String(localized: "e2ee.approval.badge.verified", bundle: .lody)
+      symbol = "checkmark.shield.fill"
+      color = Color(uiColor: .systemGreen)
+    case .tampered:
+      title = String(localized: "e2ee.approval.badge.tampered", bundle: .lody)
+      symbol = "exclamationmark.shield.fill"
+      color = Color(uiColor: .systemRed)
+    case .unverified:
+      title = String(localized: "e2ee.approval.badge.unverified", bundle: .lody)
+      symbol = "shield.lefthalf.filled"
+      color = Color(uiColor: .systemOrange)
+    }
+    return Label(title, systemImage: symbol)
+      .font(.caption.weight(.semibold))
+      .foregroundStyle(color)
+      .accessibilityIdentifier("e2ee.approval.badge.\(request.requestId)")
+  }
+
+  private func unverifiedConfirmationSheet(_ request: RuntimeContract.E2eePendingJoinRequest) -> some View {
+    NavigationStack {
+      VStack(alignment: .leading, spacing: 16) {
+        Text(String(localized: "e2ee.approval.unverifiedConfirmBody", bundle: .lody))
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+        Text(request.safetyNumber)
+          .font(.system(.body, design: .monospaced))
+          .padding(12)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+        TextField(
+          String(localized: "e2ee.approval.safetyNumberPlaceholder", bundle: .lody),
+          text: $model.safetyNumberInput
+        )
+        .font(.system(.body, design: .monospaced))
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .padding(12)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityIdentifier("e2ee.approval.confirmSafetyInput")
+        Button {
+          Task { await model.confirmUnverifiedApproval() }
+        } label: {
+          Text(String(localized: "e2ee.approval.confirmApprove", bundle: .lody))
+            .fontWeight(.semibold)
+            .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.borderedProminent)
+        .accessibilityIdentifier("e2ee.approval.confirmApprove")
+        Spacer()
+      }
+      .padding(20)
+      .navigationTitle(String(localized: "e2ee.approval.unverifiedConfirmTitle", bundle: .lody))
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button(String(localized: "common.cancel", bundle: .lody)) {
+            model.unverifiedPromptRequest = nil
+          }
+        }
+      }
+    }
+  }
+}
+
+private struct UnverifiedPromptItem: Identifiable {
+  let request: RuntimeContract.E2eePendingJoinRequest
+  var id: String { request.requestId }
+}
+
+@MainActor
+final class E2EEApprovalController: UIViewController {
+  private let model: E2EEApprovalViewModel
+
+  init(workspaceId: String, service: E2EEApprovalService = .live) {
+    self.model = E2EEApprovalViewModel(workspaceId: workspaceId, service: service)
+    super.init(nibName: nil, bundle: nil)
+    title = String(localized: "e2ee.approval.title", bundle: .lody)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError() }
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = .lodyGround
+    let host = UIHostingController(
+      rootView: E2EEApprovalContentView(model: model) { [weak self] url in
+        self?.presentShare(url)
+      }
+    )
+    addChild(host)
+    host.view.translatesAutoresizingMaskIntoConstraints = false
+    host.view.backgroundColor = .clear
+    view.addSubview(host.view)
+    NSLayoutConstraint.activate([
+      host.view.topAnchor.constraint(equalTo: view.topAnchor),
+      host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+    ])
+    host.didMove(toParent: self)
+    Task { await model.load() }
+  }
+
+  private func presentShare(_ url: String) {
+    let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    sheet.popoverPresentationController?.sourceView = view
+    present(sheet, animated: true)
+  }
+}
+
+@MainActor
+enum E2EEApprovalPreview {
+  static func make() -> UIViewController {
+    let initial: [RuntimeContract.E2eePendingJoinRequest] = [
+      .init(
+        requestId: "req-verified",
+        accountId: "acc-alice",
+        memberName: "Alice Chen",
+        memberEmail: "alice@example.test",
+        macStatus: .verified,
+        safetyNumber: "10293 48576 11223 44556 77889 90011",
+        createdAt: 1_700_000_000_000,
+        expiresAt: 1_700_600_000_000
+      ),
+      .init(
+        requestId: "req-tampered",
+        accountId: "acc-mallory",
+        memberName: "Mallory Relay",
+        memberEmail: "mallory@example.test",
+        macStatus: .tampered,
+        safetyNumber: "99999 88888 77777 66666 55555 44444",
+        createdAt: 1_700_000_100_000,
+        expiresAt: 1_700_600_100_000
+      ),
+      .init(
+        requestId: "req-unverified",
+        accountId: "acc-carol",
+        memberName: "Carol Lin",
+        memberEmail: "carol@example.test",
+        macStatus: .unverified,
+        safetyNumber: "55443 32211 00998 87766 55443 32211",
+        createdAt: 1_700_000_200_000,
+        expiresAt: 1_700_600_200_000
+      ),
+    ]
+    let service = E2EEApprovalService(
+      listPending: { _ in initial },
+      createInvite: { params in
+        let isEmail = !(params.email ?? "").isEmpty
+        let secret = isEmail ? "email" : "AbCdEfGhIjKlMnOpQrStUv"
+        let url = isEmail
+          ? "https://lody.ai/join/tok_preview_email"
+          : "https://lody.ai/join/tok_preview_link#s=\(secret)"
+        return .init(
+          invitationId: "tok_preview",
+          inviteUrl: url,
+          shareSecret: secret,
+          expiresAt: 1_700_600_000_000
+        )
+      },
+      decide: { params in
+        if params.approve && params.requestId == "req-tampered" {
+          throw DataRuntime.failure("e2ee_join_request_tampered", "Tampered request blocked")
+        }
+        return .init(ok: true, status: params.approve ? "approved" : "rejected")
+      }
+    )
+    return E2EEApprovalController(workspaceId: "ws-e2ee-preview", service: service)
+  }
+}
