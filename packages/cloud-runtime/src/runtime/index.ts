@@ -95,7 +95,8 @@ import { registerSharing } from './handlers/sharing.ts';
 import { registerStatusView } from './handlers/status-view.ts';
 import { registerToday } from './handlers/today.ts';
 import { registerE2ee } from './handlers/e2ee.ts';
-import { E2eeSessionController } from './e2ee-session.ts';
+import { createE2eeOnboardingController } from './e2ee-onboarding.ts';
+import { E2eeSessionController, type E2eeHostBridge } from './e2ee-session.ts';
 import {
   createCiphertextRepoStorageCall,
   createStreamsPayloadProtectionResolver,
@@ -191,11 +192,12 @@ const delay = (ms: number, signal: AbortSignal) =>
     }, ms);
     signal.addEventListener('abort', abort, { once: true });
   });
-const e2eeSession = new E2eeSessionController({
+const e2eeBridge: E2eeHostBridge = {
   custody: (params) => channel.request('e2eeCustody', params),
   cloud: (params) => channel.request('e2eeCloud', params),
   emitState: (event) => channel.emit('e2eeStateChanged', event),
-});
+};
+const e2eeSession = new E2eeSessionController(e2eeBridge);
 const state: RuntimeState = {
   workspace: '',
   userId: '',
@@ -2072,7 +2074,12 @@ registerProposals(ctx);
 registerSharing(ctx);
 registerStatusView(ctx);
 const today = registerToday(ctx);
-registerE2ee(ctx);
+const e2eeOnboarding = createE2eeOnboardingController({
+  session: e2eeSession,
+  bridge: e2eeBridge,
+  getAccountId: () => state.userId,
+});
+registerE2ee(ctx, e2eeOnboarding.handlers);
 ctx.closeTodayPages = () => today.closeAll();
 registerContent(ctx);
 registerSessions(ctx, getMentions);

@@ -126,6 +126,26 @@ enum LodyNativePages {
     "today-preview": { params in TodayPreviewController.make(scenario: params["scenario"] as? String ?? "live") },
     "today-move-preview": { _ in TodayPreviewController.make(scenario: "move") },
     "today-e2ee-preview": { _ in TodayPreviewController.make(scenario: "e2ee") },
+    "e2ee-create-workspace": { _ in E2EECreateWorkspaceController() },
+    "e2ee-create-workspace-preview": { _ in E2EECreateWorkspaceController(previewMode: true) },
+    "e2ee-pairing": { params in
+      let mode: E2EEPairingModel.Mode = (params["mode"] as? String) == "approver" ? .approver : .requester
+      return E2EEPairingController(
+        initialMode: mode,
+        workspaceId: params["workspaceId"] as? String,
+        initialCode: params["code"] as? String
+      )
+    },
+    "e2ee-pairing-preview": { params in
+      let mode: E2EEPairingModel.Mode = (params["mode"] as? String) == "approver" ? .approver : .requester
+      return E2EEPairingController(initialMode: mode, previewMode: true)
+    },
+    "e2ee-machine-offer": { params in
+      E2EEMachineOfferController(workspaceId: params["workspaceId"] as? String ?? "")
+    },
+    "e2ee-machine-offer-preview": { _ in
+      E2EEMachineOfferController(workspaceId: "ws-e2ee-preview", previewMode: true)
+    },
   ]
 
   private static func picker(_ params: [String: Any]) -> UIViewController {
