@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Effect } from 'effect';
+import { build } from 'esbuild';
 import { generateDeviceCredential } from '../../../../packages/cloud-runtime/src/runtime/e2ee-cloud-adapter.ts';
 import { createE2eeManagementController } from '../../../../packages/cloud-runtime/src/runtime/e2ee-management.ts';
 import { createE2eeOnboardingController } from '../../../../packages/cloud-runtime/src/runtime/e2ee-onboarding.ts';
@@ -11,6 +12,39 @@ import {
   hexToBytes,
   loadUpstreamE2ee,
 } from '../../../../packages/cloud-runtime/src/runtime/e2ee-session.ts';
+
+async function loadRegisterLifecycle() {
+  const bundle = await build({
+    entryPoints: ['packages/cloud-runtime/src/runtime/handlers/lifecycle.ts'],
+    bundle: true,
+    format: 'esm',
+    platform: 'browser',
+    write: false,
+    plugins: [
+      {
+        name: 'stub-session',
+        setup(b) {
+          b.onResolve({ filter: /^\.\.\/session$/ }, () => ({
+            path: 'stub-session',
+            namespace: 'fixture',
+          }));
+          b.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
+            contents: `
+              export const openSession = () => {}, ensureSession = () => {}, closeSession = () => {},
+                loadOlderSession = () => {}, releaseReserve = () => {}, traceSessionResume = () => {},
+                traceStalledReads = () => {}, resumeSessions = () => {}, stopSessions = () => {};
+            `,
+          }));
+        },
+      },
+    ],
+  });
+  return (
+    await import(
+      `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`
+    )
+  ).registerLifecycle;
+}
 
 function makeInMemoryCloudEnv(accountId) {
   const workspaces = new Map(); // wsId -> { genesisHash, recordsHex: string[], mailbox: Array<{id, sender, recipient, frameHex}> }
@@ -556,4 +590,239 @@ test('remote machine --offer verifies offerV2 + claimMac + bindingV2 + Tag 4 Adm
     ),
   );
   assert.ok(opened, 'machine must decrypt epoch 0 envelope from mailbox');
+});
+
+test('multi-device Tag 7 rotation isolates per-recipient mailbox delivery failure so healthy peers still receive rotated epoch key', async () => {
+  const upstream = await loadUpstreamE2ee();
+  const accountId = 'k97rat8eacc001';
+  const env = makeInMemoryCloudEnv(accountId);
+
+  const bridgeA = env.makeDeviceBridge();
+  const sessionA = new E2eeSessionController(bridgeA);
+  const onboardingA = createE2eeOnboardingController({
+    session: sessionA,
+    bridge: bridgeA,
+    getAccountId: () => accountId,
+  });
+  const managementA = createE2eeManagementController({
+    session: sessionA,
+    bridge: bridgeA,
+    getAccountId: () => accountId,
+  });
+
+  const created = await onboardingA.handlers.e2eeCreateWorkspace({
+    name: 'Rotation Isolation Vault',
+  });
+
+  const pairDevice = async (label) => {
+    const bridge = env.makeDeviceBridge();
+    const session = new E2eeSessionController(bridge);
+    const onboarding = createE2eeOnboardingController({
+      session,
+      bridge,
+      getAccountId: () => accountId,
+    });
+    const reqStart = await onboarding.handlers.e2eePairStart({
+      mode: 'requester',
+      deviceLabel: label,
+    });
+    const appStart = await onboardingA.handlers.e2eePairStart({
+      mode: 'approver',
+      workspaceId: created.workspaceId,
+      pairingCode: reqStart.pairingCode,
+    });
+    const approved = await onboardingA.handlers.e2eePairApprove({
+      pairingSessionId: appStart.pairingSessionId,
+      workspaceId: created.workspaceId,
+      approve: true,
+    });
+    assert.equal(approved.ok, true);
+    const polled = await onboarding.handlers.e2eePairPoll({
+      pairingSessionId: reqStart.pairingSessionId,
+      workspaceId: created.workspaceId,
+    });
+    assert.equal(polled.status, 'completed');
+    return {
+      session,
+      deviceIdHex: session.requireUnlocked(created.workspaceId).deviceId,
+    };
+  };
+
+  const peerB = await pairDevice('Peer B (will fail mailbox put)');
+  const peerC = await pairDevice('Peer C (healthy)');
+
+  // Inject a targeted failure on e2eeMailbox:put for peerB only during Tag 7 rotation.
+  const origCloud = bridgeA.cloud.bind(bridgeA);
+  let failedForB = 0;
+  let deliveredForC = 0;
+  bridgeA.cloud = async (params) => {
+    if (params.path === 'e2eeMailbox:put' && params.args?.frameHex) {
+      const routing = upstream.e2eeProtocol.envelopeRouting(
+        hexToBytes(params.args.frameHex),
+      );
+      if (routing._tag === 'Success') {
+        const rec = routing.success.recipient;
+        const recipientHex =
+          typeof rec === 'string'
+            ? rec
+            : rec instanceof Uint8Array
+              ? bytesToHex(rec)
+              : rec?.toBytes
+                ? bytesToHex(rec.toBytes())
+                : '';
+        if (recipientHex.toLowerCase() === peerB.deviceIdHex.toLowerCase()) {
+          failedForB += 1;
+          throw new Error('simulated_transient_mailbox_put_failure');
+        }
+        if (recipientHex.toLowerCase() === peerC.deviceIdHex.toLowerCase()) {
+          deliveredForC += 1;
+        }
+      }
+    }
+    return origCloud(params);
+  };
+
+  const rotated = await managementA.handlers.e2eeManageAction({
+    workspaceId: created.workspaceId,
+    action: 'rotate_epoch',
+  });
+  assert.equal(rotated.ok, true);
+  assert.equal(rotated.epoch, 1);
+  assert.equal(failedForB, 1, 'expected one failed delivery for Peer B');
+  assert.equal(deliveredForC, 1, 'expected healthy delivery for Peer C');
+
+  // Peer C must unlock Epoch 1 cleanly despite Peer B's delivery failure.
+  const reactivatedC = await peerC.session.activateWorkspace(
+    created.workspaceId,
+    accountId,
+    created.genesisHash,
+  );
+  assert.equal(reactivatedC.state, 'unlocked');
+  assert.equal(reactivatedC.epoch, 1);
+});
+
+test('active E2EE workspace unlocked -> revoked -> unlocked clears catalogStartedForScope and triggers refreshWorkspace on re-unlock', async () => {
+  const workspaceId = 'ws-lifecycle-e2ee';
+  const userId = 'u-lifecycle-01';
+  const genesisHash = 'ab'.repeat(32);
+
+  const emittedStates = [];
+  const session = new E2eeSessionController({
+    async custody() {
+      return { ok: false };
+    },
+    async cloud() {
+      return { ok: false };
+    },
+    emitState(event) {
+      emittedStates.push(event);
+    },
+  });
+
+  const handlers = new Map();
+  let watchCount = 0;
+  let refreshCount = 0;
+  let presenceCount = 0;
+  const ctx = {
+    channel: {
+      handle(name, fn) {
+        handlers.set(name, fn);
+      },
+      send() {},
+    },
+    state: {
+      workspace: '',
+      workspaceMode: 'plaintext',
+      userId: '',
+      workspaceReadOnly: false,
+      nativeRepoStorage: false,
+      knownRepos: new Set(),
+      metaReplica: undefined,
+      unhealthy: new Set(),
+    },
+    e2ee: session,
+    getGrant: async () => ({
+      token: 'tok',
+      bucketId: 'lody-e2ee-content',
+      gatewayBaseUrl: 'https://streams.test',
+      expiresAt: Date.now() + 60_000,
+    }),
+    emitSession() {},
+    markDispatch() {},
+    publishSubscriptions() {},
+    watch() {
+      watchCount += 1;
+    },
+    refreshWorkspace() {
+      refreshCount += 1;
+    },
+    startPresence() {
+      presenceCount += 1;
+    },
+    stopPresence() {},
+    resetReplicas() {},
+    clearGrant() {},
+  };
+
+  const registerLifecycle = await loadRegisterLifecycle();
+  registerLifecycle(ctx);
+  const startHandler = handlers.get('start');
+  assert.ok(startHandler);
+
+  // Stub activateWorkspace to simulate initial unlock on start
+  const makeMaterial = (epoch) => ({
+    workspaceId,
+    accountId: userId,
+    genesisHash,
+    deviceId: '11'.repeat(32),
+    safetyNumber: '12345-67890',
+    deviceCredential: 'cred-1',
+    epoch,
+    ledgerPosition: 0,
+    ledgerHead: genesisHash,
+    seeds: {
+      signatureSeed: new Uint8Array(32).fill(1),
+      encryptionSeed: new Uint8Array(32).fill(2),
+      transportSeed: new Uint8Array(32).fill(3),
+    },
+    verifiedLedger: {},
+    epochKeys: new Map([[epoch, new Uint8Array(32)]]),
+    epochEnvelopes: new Map(),
+  });
+  session.activateWorkspace = async (wsId, accId, gHash) => {
+    session.onScopeChange(wsId, accId, 'e2ee', gHash);
+    return session.installUnlockedMaterial(makeMaterial(0));
+  };
+
+  await startHandler({
+    workspaceId,
+    userId,
+    active: true,
+    knownRepos: [],
+    workspaceMode: 'e2ee',
+    genesisHash,
+  });
+  assert.equal(watchCount, 1);
+  assert.equal(refreshCount, 1);
+  assert.equal(presenceCount, 1);
+
+  // Transition active workspace to revoked -> must clear catalogStartedForScope via onStateChange
+  session.haltWorkspace(workspaceId, 'revoked', 'e2ee_device_revoked');
+  assert.equal(session.getStatus(workspaceId).state, 'revoked');
+
+  // Re-unlock the same workspace in-place (e.g., via e2eeReplaceCheckpoint or e2eeRecovery)
+  session.installUnlockedMaterial(makeMaterial(1));
+  assert.equal(session.getStatus(workspaceId).state, 'unlocked');
+  assert.equal(
+    watchCount,
+    2,
+    're-unlock after revoke must re-watch meta stream',
+  );
+  assert.equal(
+    refreshCount,
+    2,
+    're-unlock after revoke must trigger refreshWorkspace() instead of short-circuiting',
+  );
+  assert.equal(presenceCount, 2);
+  assert.ok(emittedStates.some((e) => e.state === 'revoked'));
 });

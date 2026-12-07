@@ -688,6 +688,7 @@ export class E2eeSessionController {
   private activeAccountId = '';
   private activeMode: 'plaintext' | 'e2ee' = 'plaintext';
   private readonly unlockListeners = new Set<(workspaceId: string) => void>();
+  private readonly stateListeners = new Set<(event: E2eeStateEvent) => void>();
 
   constructor(bridge: E2eeHostBridge) {
     this.bridge = bridge;
@@ -697,6 +698,13 @@ export class E2eeSessionController {
     this.unlockListeners.add(listener);
     return () => {
       this.unlockListeners.delete(listener);
+    };
+  }
+
+  onStateChange(listener: (event: E2eeStateEvent) => void): () => void {
+    this.stateListeners.add(listener);
+    return () => {
+      this.stateListeners.delete(listener);
     };
   }
 
@@ -1291,6 +1299,13 @@ export class E2eeSessionController {
   private publishState(event: E2eeStateEvent): E2eeStateEvent {
     this.states.set(event.workspaceId, event);
     this.bridge.emitState(event);
+    for (const listener of this.stateListeners) {
+      try {
+        listener(event);
+      } catch {
+        // Listener isolation
+      }
+    }
     return event;
   }
 }

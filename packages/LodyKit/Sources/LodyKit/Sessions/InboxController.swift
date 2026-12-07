@@ -232,7 +232,7 @@ final class InboxController: UIViewController {
       else { return false }
       let gateState = E2EESessionStore.shared.state(for: state.workspaceId)
         ?? E2EEWorkspaceState(workspaceId: state.workspaceId, kind: .locked, requiresRecovery: true)
-      e2eeGateView.apply(gateState)
+      e2eeGateView.apply(state: gateState)
       e2eeGateView.wireDefaultNavigation(workspaceId: state.workspaceId, from: self)
       return true
     }()

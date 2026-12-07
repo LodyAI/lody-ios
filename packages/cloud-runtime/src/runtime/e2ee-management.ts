@@ -746,25 +746,30 @@ export function createE2eeManagementController(
           ) {
             continue;
           }
-          const delivery = await sealEpochEnvelopeForRecipient(upstream, {
-            material,
-            recipientDeviceIdHex,
-            epoch: nextEpoch,
-            epochKey: nextEpochKeyRes.success,
-            ledger: nextLedger,
-          });
-          await deps.bridge.cloud({
-            transport: 'convex',
-            kind: 'mutation',
-            path: 'e2eeMailbox:put',
-            workspaceId,
-            args: {
+          try {
+            const delivery = await sealEpochEnvelopeForRecipient(upstream, {
+              material,
+              recipientDeviceIdHex,
+              epoch: nextEpoch,
+              epochKey: nextEpochKeyRes.success,
+              ledger: nextLedger,
+            });
+            await deps.bridge.cloud({
+              transport: 'convex',
+              kind: 'mutation',
+              path: 'e2eeMailbox:put',
               workspaceId,
-              credential: material.deviceCredential ?? '',
-              id: delivery.id,
-              frameHex: delivery.frameHex,
-            },
-          });
+              args: {
+                workspaceId,
+                credential: material.deviceCredential ?? '',
+                id: delivery.id,
+                frameHex: delivery.frameHex,
+              },
+            });
+          } catch {
+            // Isolate per-recipient envelope/delivery failures so healthy peers
+            // still receive the rotated epoch key.
+          }
         }
       }
 

@@ -138,6 +138,11 @@ export function registerLifecycle(ctx: RuntimeContext) {
     refreshClock();
     if (active) ctx.startPresence();
   };
+  ctx.e2ee?.onStateChange((event) => {
+    if (event.workspaceId === state.workspace && event.state !== 'unlocked') {
+      catalogStartedForScope = '';
+    }
+  });
   ctx.e2ee?.onUnlocked((unlockedWorkspaceId) => {
     if (
       unlockedWorkspaceId !== state.workspace ||
