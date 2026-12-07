@@ -318,7 +318,16 @@ test('PR-5 #s= link invite verifies with upstream 0.21 HMAC-SHA256, derives cano
     workspaceId,
     role: 'member',
   });
-  assert.ok(created.inviteUrl.includes(`#s=${created.shareSecret}`));
+  assert.ok(created.inviteUrl.includes(`#e2ee=`));
+  assert.ok(
+    created.inviteUrl.includes(`&s=${encodeURIComponent(created.shareSecret)}`),
+  );
+  const frag = new URLSearchParams(created.inviteUrl.split('#')[1] ?? '');
+  const publicOffer = JSON.parse(frag.get('e2ee') ?? '{}');
+  assert.equal(publicOffer.version, 2);
+  assert.equal(publicOffer.token, created.invitationId);
+  assert.equal('signature' in publicOffer, false);
+  assert.equal('genesisRecordHex' in publicOffer, false);
   assert.ok(
     upstream.e2eeMember.parseMemberLinkSecret(created.shareSecret) !== null,
   );

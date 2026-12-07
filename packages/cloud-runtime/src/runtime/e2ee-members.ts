@@ -761,10 +761,25 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       params.workspaceId,
     );
 
+    // Canonical public offer fragment for cross-platform Web / Desktop / iOS `/join/$token`
+    // interop — public pins only (never `signature` or `genesisRecordHex`).
+    const publicOffer = {
+      version: offer.version,
+      workspaceId: offer.workspaceId,
+      genesisHash: offer.genesisHash,
+      endorser: offer.endorser,
+      token: offer.token,
+      mode: offer.mode,
+      expiresAt: offer.expiresAt,
+      checkpointPosition: offer.checkpointPosition,
+      checkpointHash: offer.checkpointHash,
+    };
+    const encodedPublicOffer = encodeURIComponent(JSON.stringify(publicOffer));
+
     if (isEmail) {
       return {
         invitationId: token,
-        inviteUrl: `https://lody.ai/join/${token}`,
+        inviteUrl: `https://lody.ai/join/${offer.token}#e2ee=${encodedPublicOffer}`,
         shareSecret: 'email',
         expiresAt,
       };
@@ -787,7 +802,7 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
 
     return {
       invitationId: token,
-      inviteUrl: `https://lody.ai/join/${token}#s=${linkSecret}`,
+      inviteUrl: `https://lody.ai/join/${offer.token}#e2ee=${encodedPublicOffer}&s=${encodeURIComponent(linkSecret)}`,
       shareSecret: linkSecret,
       expiresAt,
     };

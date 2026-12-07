@@ -519,18 +519,32 @@ test('strict @lody/cloud-api schema fidelity across all E2EE Convex endpoints & 
     created.genesisHash,
   );
 
-  // 7. Member invite create (64-hex token + 6810-hex signature) -> join (real v2 keyPackageHex) -> approve (real Tag 1 AdmitMember + mailbox:put).
+  // 7. Member invite create (64-hex token + 6810-hex signature + canonical #e2ee=...&s=... URL)
+  //    -> join (real v2 keyPackageHex) -> approve (real Tag 1 AdmitMember + mailbox:put).
   const inv = await members.e2eeInviteCreate({
     workspaceId: created.workspaceId,
     role: 'member',
   });
+  const invHash = inv.inviteUrl.split('#')[1] ?? '';
+  const invFrag = new URLSearchParams(invHash);
+  assert.equal(invFrag.get('s'), inv.shareSecret);
+  const embeddedOffer = JSON.parse(invFrag.get('e2ee') ?? '{}');
+  assert.equal(embeddedOffer.version, 2);
+  assert.equal(embeddedOffer.workspaceId, created.workspaceId);
+  assert.equal(embeddedOffer.genesisHash, created.genesisHash);
+  assert.equal(embeddedOffer.token, inv.invitationId);
+  assert.equal('signature' in embeddedOffer, false);
+  assert.equal('genesisRecordHex' in embeddedOffer, false);
+
   const joinerMembers = createE2eeMemberService({
     bridge,
     e2ee: new E2eeSessionController(bridge),
     getAccountId: () => 'k97j01ner000001',
   });
+  // Exercise both `e2eeMembers:preview` (bare token + shareSecret) and full inviteUrl parsing.
   const joinRes = await joinerMembers.e2eeInviteJoin({
-    inviteToken: inv.inviteUrl,
+    inviteToken: inv.invitationId,
+    shareSecret: inv.shareSecret,
   });
   await members.e2eeInviteListPending({ workspaceId: created.workspaceId });
   await members.e2eeInviteDecide({
