@@ -54,8 +54,15 @@ final class E2EECreateWorkspaceController: UIViewController, UIDocumentPickerDel
       onExportRecovery: { [weak self] json, fileName, completion in
         self?.presentRecoveryExport(json: json, fileName: fileName, completion: completion)
       },
-      onComplete: { [weak self] _ in
+      onComplete: { [weak self] result in
         self?.cleanupTempExportFile()
+        if !isPreview {
+          let createdWorkspaceId = result.workspaceId
+          Task { @MainActor in
+            await AuthSession.shared.restore()
+            CatalogSession.shared.selectWorkspace(createdWorkspaceId)
+          }
+        }
         self?.dismiss(animated: true)
       }
     )

@@ -154,9 +154,11 @@ const publishSubscriptions = () =>
   });
 let grant: Grant | undefined,
   expiresAt = 0;
+let lastRejectedToken: string | undefined;
 let grantPending: Promise<Grant> | undefined;
 function invalidateGrant(failedToken?: string) {
   if (!failedToken || grant?.token === failedToken) {
+    lastRejectedToken = failedToken;
     grant = undefined;
     expiresAt = 0;
   }
@@ -164,8 +166,23 @@ function invalidateGrant(failedToken?: string) {
 const getGrant = Object.assign(
   async function getGrant() {
     if (grant && Date.now() < expiresAt) return grant;
-    grantPending ??= channel
-      .request('grant', {})
+    const workspaceId = state.workspace;
+    const isEncrypted =
+      state.workspaceMode === 'e2ee' || e2eeSession.currentMode === 'e2ee';
+    grantPending ??= (
+      isEncrypted
+        ? e2eeSession
+            .fetchContentStreamsToken(workspaceId, lastRejectedToken)
+            .then((value): Grant => {
+              lastRejectedToken = undefined;
+              return {
+                token: value.token,
+                gatewayBaseUrl: value.gatewayBaseUrl,
+                expiresIn: value.expiresIn,
+              };
+            })
+        : channel.request('grant', {})
+    )
       .then((value) => {
         grant = value;
         expiresAt = Date.now() + Math.max(1, value.expiresIn - 30) * 1000;

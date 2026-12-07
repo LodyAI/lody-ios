@@ -760,19 +760,22 @@ test('PR-5 e2eeReplaceCheckpoint enforces pairing approval tag + recovery bundle
   assert.equal(custody.deleteCalls.length, 0);
 
   // 2. Tampered approval tag must be rejected BEFORE clearing custody.
+  const encodedApprovalRes =
+    upstream.e2eeProtocol.encodePairingApproval(validApprovalObj);
+  assert.equal(encodedApprovalRes._tag, 'Success');
+  const encodedApprovalHex = bytesToHex(encodedApprovalRes.success);
   const badTag = new Uint8Array(validTagRes.success);
   badTag[0] ^= 0xff;
   pairingClaimResponse = {
     status: 'approved',
-    approval: {
-      requestDigestHex: bytesToHex(validApprovalObj.requestDigest),
-      approverDeviceIdHex: bytesToHex(validApprovalObj.approverDeviceId),
-      rows: validApprovalObj.rows.map((r) => ({
-        genesisHex: bytesToHex(r.genesis),
-        admissionRecordHashHex: bytesToHex(r.admissionRecordHash),
-      })),
-    },
-    approvalTagHex: bytesToHex(badTag),
+    approvals: [
+      {
+        approvalHex: encodedApprovalHex,
+        approvalTagHex: bytesToHex(badTag),
+        invitations: [{ workspaceId, genesisHash: fx.genesisHash }],
+        publishedAt: Date.now(),
+      },
+    ],
   };
   await assert.rejects(
     () => service.e2eeReplaceCheckpoint({ workspaceId, pairingCode }),
@@ -822,7 +825,7 @@ test('PR-5 e2eeReplaceCheckpoint enforces pairing approval tag + recovery bundle
     custody.deleteCalls.includes(`alice_1:${workspaceId}:${CUSTODY_SLOT_NAME}`),
     `Must delete ${CUSTODY_SLOT_NAME}, not a wrong slot name`,
   );
-  assert.equal(historyCalls[0].fromPosition, 258);
+  assert.equal(historyCalls[0].fromIndex, 258);
 
   const unlocked = e2ee.requireUnlocked(workspaceId);
   assert.equal(unlocked.deviceId, fx.deviceIdHex);
@@ -863,7 +866,9 @@ test('PR-5 e2eeReplaceCheckpoint enforces pairing approval tag + recovery bundle
   assert.equal(verifiedIntent, true);
 
   // 5. Valid pairing approval tag also succeeds cleanly.
-  pairingClaimResponse.approvalTagHex = bytesToHex(validTagRes.success);
+  pairingClaimResponse.approvals[0].approvalTagHex = bytesToHex(
+    validTagRes.success,
+  );
   const pairingReplaced = await service.e2eeReplaceCheckpoint({
     workspaceId,
     pairingCode,

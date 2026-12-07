@@ -50,6 +50,8 @@ export interface WorkspaceKeyMaterial {
   readonly genesisHash: string;
   readonly deviceId: string;
   readonly safetyNumber: string;
+  /** 32-byte CSPRNG device credential (lowercase 64-char hex) for `E2eeDeviceAccess`. */
+  deviceCredential?: string;
   epoch: number;
   ledgerPosition: number;
   ledgerHead: string;
@@ -94,6 +96,7 @@ export function wipeKeyMaterial(material: WorkspaceKeyMaterial): void {
   material.seeds.signatureSeed.fill(0);
   material.seeds.encryptionSeed.fill(0);
   material.seeds.transportSeed.fill(0);
+  material.deviceCredential = '';
   for (const key of material.epochKeys.values()) {
     key.fill(0);
   }
@@ -174,6 +177,8 @@ interface SealedDeviceStatePayload {
   genesisHash: string;
   deviceId: string;
   safetyNumber: string;
+  /** 32-byte CSPRNG device credential (lowercase 64-char hex) for `E2eeDeviceAccess`. */
+  deviceCredential?: string;
   epoch: number;
   ledgerPosition: number;
   ledgerHead: string;
@@ -587,56 +592,98 @@ export class E2eeSessionController {
       );
     }
 
-    // Fetch and cryptographically verify the signed ledger history.
-    const historyReply = await this.bridge.cloud({
-      transport: 'convex',
-      kind: 'action',
-      path: 'e2eeWorkspaces:history',
-      workspaceId,
-      args: { workspaceId },
-    });
-
-    if (
-      this.activeWorkspaceId !== workspaceId ||
-      this.activeAccountId !== accountId
-    ) {
-      return this.getStatus(workspaceId);
-    }
-
-    const remoteError = classifyE2eeErrorCode(historyReply.errorCode);
-    if (remoteError) {
-      return this.haltWorkspace(
+    // Fetch and cryptographically verify the signed ledger history using exact
+    // `@lody/cloud-api` `E2eeWorkspaceHistoryRequest` paging (`fromIndex`, `limit`, `cursor`).
+    const allRecordsHex: string[] = [];
+    let pageGenesisHash = '';
+    let pageCheckpoint: { headHash: string; length: number } | undefined;
+    let nextCursor: string | null = null;
+    for (let pageIndex = 0; pageIndex < 256; pageIndex += 1) {
+      const historyArgs: Record<string, unknown> = {
         workspaceId,
-        remoteError,
-        historyReply.errorCode ?? remoteError,
-      );
-    }
-
-    if (
-      !historyReply.ok ||
-      !historyReply.value ||
-      typeof historyReply.value !== 'object'
-    ) {
-      return this.haltWorkspace(
+        ...(stored.deviceCredential
+          ? { credential: stored.deviceCredential }
+          : {}),
+        ...(nextCursor !== null ? { cursor: nextCursor } : { fromIndex: 0 }),
+        limit: 129,
+      };
+      const historyReply = await this.bridge.cloud({
+        transport: 'convex',
+        kind: 'action',
+        path: 'e2eeWorkspaces:history',
         workspaceId,
-        'error',
-        historyReply.errorCode ?? 'ledger_unavailable',
-      );
-    }
+        args: historyArgs,
+      });
 
-    const page = historyReply.value as {
-      genesisHash?: string;
-      checkpoint?: { headHash: string; length: number };
-      recordsHex?: string[];
-    };
-    if (
-      !page.genesisHash ||
-      !page.checkpoint?.headHash ||
-      !Array.isArray(page.recordsHex) ||
-      page.recordsHex.length === 0
-    ) {
+      if (
+        this.activeWorkspaceId !== workspaceId ||
+        this.activeAccountId !== accountId
+      ) {
+        return this.getStatus(workspaceId);
+      }
+
+      const remoteError = classifyE2eeErrorCode(historyReply.errorCode);
+      if (remoteError) {
+        return this.haltWorkspace(
+          workspaceId,
+          remoteError,
+          historyReply.errorCode ?? remoteError,
+        );
+      }
+
+      if (
+        !historyReply.ok ||
+        !historyReply.value ||
+        typeof historyReply.value !== 'object'
+      ) {
+        return this.haltWorkspace(
+          workspaceId,
+          'error',
+          historyReply.errorCode ?? 'ledger_unavailable',
+        );
+      }
+
+      const page = historyReply.value as {
+        genesisHash?: string;
+        checkpoint?: { headHash: string; length: number };
+        recordsHex?: string[];
+        nextCursor?: string | null;
+      };
+      if (
+        !page.genesisHash ||
+        !page.checkpoint?.headHash ||
+        !Array.isArray(page.recordsHex) ||
+        (pageIndex === 0 && page.recordsHex.length === 0)
+      ) {
+        return this.haltWorkspace(workspaceId, 'error', 'invalid_ledger_page');
+      }
+      if (!pageGenesisHash) {
+        pageGenesisHash = page.genesisHash;
+        pageCheckpoint = page.checkpoint;
+      } else if (
+        page.genesisHash !== pageGenesisHash ||
+        page.checkpoint.headHash !== pageCheckpoint?.headHash ||
+        page.checkpoint.length !== pageCheckpoint?.length
+      ) {
+        return this.haltWorkspace(workspaceId, 'error', 'invalid_ledger_page');
+      }
+      allRecordsHex.push(...page.recordsHex);
+      if (!page.nextCursor) {
+        break;
+      }
+      if (page.nextCursor === nextCursor || page.recordsHex.length === 0) {
+        return this.haltWorkspace(workspaceId, 'error', 'invalid_ledger_page');
+      }
+      nextCursor = page.nextCursor;
+    }
+    if (!pageGenesisHash || !pageCheckpoint || allRecordsHex.length === 0) {
       return this.haltWorkspace(workspaceId, 'error', 'invalid_ledger_page');
     }
+    const page = {
+      genesisHash: pageGenesisHash,
+      checkpoint: pageCheckpoint,
+      recordsHex: allRecordsHex,
+    };
     this.assertModeAllowed(workspaceId, 'e2ee', page.genesisHash);
 
     const anchorRes = upstream.e2eeProtocol.Bytes.genesisHash(
@@ -753,7 +800,8 @@ export class E2eeSessionController {
     }
 
     if (!epochKeys.has(currentEpoch) && !epochEnvelopes.has(currentEpoch)) {
-      // Pull encrypted epoch key envelope from e2eeMailbox and verify + open via X-Wing HPKE.
+      // Pull encrypted epoch key envelope from e2eeMailbox using exact `@lody/cloud-api`
+      // `E2eeMailboxRequests['fetch']` schema and verify + open via X-Wing HPKE.
       const mailboxReply = await this.bridge.cloud({
         transport: 'convex',
         kind: 'query',
@@ -761,29 +809,33 @@ export class E2eeSessionController {
         workspaceId,
         args: {
           workspaceId,
-          genesis: page.genesisHash,
+          credential: stored.deviceCredential ?? '',
           epoch: currentEpoch,
-          recipient: stored.deviceId,
+          cursor: null,
+          limit: 100,
+          includeSlot: true,
         },
       });
-      const mailboxPayload =
+      const mailboxValue =
         mailboxReply.ok &&
         mailboxReply.value &&
         typeof mailboxReply.value === 'object'
           ? (mailboxReply.value as {
-              senderDeviceId?: string;
-              frameBase64?: string;
-              envelopeBase64?: string;
+              items?: Array<{ sender?: string; frameHex?: string }>;
             })
           : undefined;
-      const frameB64 =
-        mailboxPayload?.frameBase64 ?? mailboxPayload?.envelopeBase64;
-      if (mailboxPayload?.senderDeviceId && frameB64) {
-        const frameBytes = base64ToBytes(frameB64);
+      for (const item of mailboxValue?.items ?? []) {
+        if (!item?.sender || !item.frameHex) continue;
+        let frameBytes: Uint8Array;
+        try {
+          frameBytes = hexToBytes(item.frameHex);
+        } catch {
+          continue;
+        }
         const opened = await verifyAndOpenEpochEnvelope(upstream, {
           genesisHash: page.genesisHash,
           epoch: currentEpoch,
-          senderDeviceId: mailboxPayload.senderDeviceId,
+          senderDeviceId: item.sender,
           recipientDeviceId: stored.deviceId,
           seeds,
           frame: frameBytes,
@@ -791,7 +843,7 @@ export class E2eeSessionController {
         });
         if (opened) {
           epochEnvelopes.set(currentEpoch, {
-            senderDeviceId: mailboxPayload.senderDeviceId,
+            senderDeviceId: item.sender,
             frame: frameBytes,
           });
           // Re-seal updated custody slot so cold restart does not need mailbox refetch.
@@ -803,11 +855,12 @@ export class E2eeSessionController {
             epochEnvelopes: {
               ...(stored.epochEnvelopes ?? {}),
               [String(currentEpoch)]: {
-                senderDeviceId: mailboxPayload.senderDeviceId,
-                frameBase64: frameB64,
+                senderDeviceId: item.sender,
+                frameBase64: bytesToBase64(frameBytes),
               },
             },
           }).catch(() => {});
+          break;
         }
       }
       if (!epochKeys.has(currentEpoch) && !epochEnvelopes.has(currentEpoch)) {
@@ -827,6 +880,9 @@ export class E2eeSessionController {
       genesisHash: page.genesisHash,
       deviceId: stored.deviceId,
       safetyNumber: stored.safetyNumber,
+      ...(stored.deviceCredential
+        ? { deviceCredential: stored.deviceCredential }
+        : {}),
       epoch: currentEpoch,
       ledgerPosition: page.checkpoint.length - 1,
       ledgerHead: page.checkpoint.headHash,
@@ -837,6 +893,78 @@ export class E2eeSessionController {
     };
 
     return this.installUnlockedMaterial(material);
+  }
+
+  /**
+   * Acquires a scoped encrypted Streams token via `action e2eeContent:contentStreamsToken`
+   * using exact `@lody/cloud-api` `E2eeContentTokenRequest` schema (`{ workspaceId, credential }`).
+   * Plaintext `/api/loro-streams/token` is never called for `.e2ee` workspaces.
+   */
+  async fetchContentStreamsToken(
+    workspaceId: string,
+    rejectedToken?: string,
+  ): Promise<{
+    token: string;
+    attachmentToken?: string;
+    bucketId: string;
+    gatewayBaseUrl: string;
+    expiresIn: number;
+    expiresAt: number;
+  }> {
+    const material = this.requireUnlocked(workspaceId);
+    if (!material.deviceCredential) {
+      throw new ContractError('e2ee_device_credential_missing', false);
+    }
+    const reply = await this.bridge.cloud({
+      transport: 'convex',
+      kind: 'action',
+      path: 'e2eeContent:contentStreamsToken',
+      workspaceId,
+      args: {
+        workspaceId,
+        credential: material.deviceCredential,
+        ...(rejectedToken ? { rejectedToken } : {}),
+      },
+    });
+    const remoteError = classifyE2eeErrorCode(reply.errorCode);
+    if (remoteError) {
+      this.haltWorkspace(
+        workspaceId,
+        remoteError,
+        reply.errorCode ?? remoteError,
+      );
+      throw new ContractError(reply.errorCode ?? remoteError, false);
+    }
+    if (!reply.ok || !reply.value || typeof reply.value !== 'object') {
+      throw new ContractError(
+        reply.errorCode ?? 'e2ee_content_token_failed',
+        true,
+      );
+    }
+    const val = reply.value as {
+      token?: string;
+      attachmentToken?: string;
+      bucketId?: string;
+      gatewayBaseUrl?: string;
+      expiresIn?: number;
+      expiresAt?: number;
+    };
+    if (
+      !val.token ||
+      !val.bucketId ||
+      !val.gatewayBaseUrl ||
+      typeof val.expiresIn !== 'number'
+    ) {
+      throw new ContractError('e2ee_content_token_invalid', false);
+    }
+    return {
+      token: val.token,
+      ...(val.attachmentToken ? { attachmentToken: val.attachmentToken } : {}),
+      bucketId: val.bucketId,
+      gatewayBaseUrl: val.gatewayBaseUrl,
+      expiresIn: val.expiresIn,
+      expiresAt: val.expiresAt ?? Date.now() + val.expiresIn * 1000,
+    };
   }
 
   /**

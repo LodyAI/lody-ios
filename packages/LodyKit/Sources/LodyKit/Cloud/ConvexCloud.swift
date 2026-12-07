@@ -144,13 +144,19 @@ import Foundation
   }
 
   private static func extractConvexErrorCode(_ response: [String: Any]) -> String? {
-    if let data = response["errorData"] as? [String: Any], let code = sanitizeCode(data["code"] as? String) {
+    if let data = response["errorData"] as? [String: Any],
+       let rawCode = data["code"] as? String,
+       let code = sanitizeCode(rawCode.lowercased()) {
       return code
     }
-    if let raw = response["errorData"] as? String, let code = sanitizeCode(raw) {
+    if let raw = response["errorData"] as? String,
+       let code = sanitizeCode(raw.lowercased()) {
       return code
     }
     if let message = response["errorMessage"] as? String {
+      if message.contains("ArgumentValidationError") {
+        return "convex_argument_validation"
+      }
       for token in message.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "_" && $0 != "-" }) {
         let candidate = String(token)
         if candidate.hasPrefix("e2ee_"), let code = sanitizeCode(candidate) { return code }

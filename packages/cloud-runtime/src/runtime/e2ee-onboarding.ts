@@ -2,8 +2,11 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { Effect } from 'effect';
 import { ContractError } from './channel.ts';
 import {
+  generateDeviceCredential,
+  makeWorkspaceSlug,
+} from './e2ee-cloud-adapter.ts';
+import {
   assertDistinctDeviceSeeds,
-  base64ToBytes,
   bytesToBase64,
   bytesToHex,
   hexToBytes,
@@ -161,7 +164,10 @@ interface PendingPairingState {
   readonly secret: Uint8Array;
   readonly seeds?: DeviceKeyTriad;
   readonly deviceIdHex?: string;
+  deviceCredential?: string;
   readonly safetyNumber?: string;
+  requestId?: string;
+  requestDigest?: Uint8Array;
   readonly createdAtMs: number;
   readonly expiresAtMs: number;
 }
@@ -214,6 +220,7 @@ export function createE2eeOnboardingController(
     const entry = pendingPairings.get(id);
     if (!entry) return;
     entry.secret.fill(0);
+    entry.deviceCredential = '';
     if (entry.seeds) {
       entry.seeds.signatureSeed.fill(0);
       entry.seeds.encryptionSeed.fill(0);
@@ -245,11 +252,13 @@ export function createE2eeOnboardingController(
       const seeds = generateDistinctDeviceSeeds();
       const epoch0 = randomBytes(32);
       const membershipIdBytes = randomBytes(16);
-      const userIdBytes = sha256(new TextEncoder().encode(accountId));
-      const userIdRes = e2eeProtocol.Bytes.userId(userIdBytes);
+      const { credentialBytes, credential, credentialHash } =
+        generateDeviceCredential();
+      const userIdRes = e2eeProtocol.accountUserId(accountId);
       const membershipRes = e2eeProtocol.Bytes.membershipId(membershipIdBytes);
       const epochKeyRes = e2eeProtocol.Bytes.epochKey(epoch0);
       const keySetRes = e2eeProtocol.deriveDeviceKeySet(seeds);
+      credentialBytes.fill(0);
       if (
         userIdRes._tag !== 'Success' ||
         membershipRes._tag !== 'Success' ||
@@ -314,18 +323,24 @@ export function createE2eeOnboardingController(
           >,
         );
 
-      // Register encrypted workspace with Convex (action, never mutation; never send seeds or epoch0!).
+      const requestId = bytesToHex(randomBytes(16));
+      const trimmedName = params.name.trim();
+      const slug = makeWorkspaceSlug(trimmedName, params.slug);
+
+      // Register encrypted workspace with Convex using exact `@lody/cloud-api`
+      // `E2eeWorkspaceCreateRequest` schema (never send seeds, credential, or epoch0!).
       const createReply = await deps.bridge.cloud({
         transport: 'convex',
         kind: 'action',
         path: 'e2eeWorkspaces:create',
         args: {
-          name: params.name.trim(),
-          ...(params.slug ? { slug: params.slug } : {}),
-          genesisHash,
+          accountId,
+          name: trimmedName,
+          slug,
+          requestId,
           genesisRecordHex,
-          membershipId: bytesToHex(membershipIdBytes),
-          deviceId: deviceIdHex,
+          deviceCredentialHash: credentialHash,
+          developerMode: true,
         },
       });
       if (
@@ -352,13 +367,14 @@ export function createE2eeOnboardingController(
       }
       const workspaceId = created.workspaceId;
 
-      // Persist KEK-sealed device state in Swift Keychain custody.
+      // Persist KEK-sealed device state (including deviceCredential) in Swift Keychain custody.
       await sealCustodySlot(deps.bridge, accountId, workspaceId, {
         v: 2,
         workspaceId,
         genesisHash,
         deviceId: deviceIdHex,
         safetyNumber,
+        deviceCredential: credential,
         epoch: 0,
         ledgerPosition: 0,
         ledgerHead: genesisHash,
@@ -383,7 +399,7 @@ export function createE2eeOnboardingController(
           recoveryPkg,
           {
             workspaceId,
-            workspaceName: params.name.trim(),
+            workspaceName: trimmedName,
             genesisHash,
             epoch0,
           },
@@ -401,6 +417,7 @@ export function createE2eeOnboardingController(
         genesisHash,
         deviceId: deviceIdHex,
         safetyNumber,
+        deviceCredential: credential,
         epoch: 0,
         ledgerPosition: 0,
         ledgerHead: genesisHash,
@@ -449,25 +466,9 @@ export function createE2eeOnboardingController(
         const sessionIdHex = bytesToHex(pairingKeys.lookupId);
         e2eeProtocol.disposePairingKeys(pairingKeys);
 
-        const registerReply = await deps.bridge.cloud({
-          transport: 'convex',
-          kind: 'mutation',
-          path: 'e2eeAccountPairing:publish',
-          ...(params.workspaceId ? { workspaceId: params.workspaceId } : {}),
-          args: {
-            lookupId: sessionIdHex,
-            expiresAt: expiresAtMs,
-            ...(params.workspaceId ? { workspaceId: params.workspaceId } : {}),
-          },
-        });
-        if (!registerReply.ok) {
-          secret.fill(0);
-          throw new ContractError(
-            registerReply.errorCode ?? 'e2ee_pairing_start_failed',
-            true,
-          );
-        }
-
+        // In M2 (approver-shows), the approver holds the secret locally and polls
+        // `e2eeAccountPairing:read({ lookupId })` until the requester submits.
+        // `e2eeAccountPairing:publish` is only called after the approver verifies & approves.
         pendingPairings.set(sessionIdHex, {
           mode: 'approver',
           pairingSessionId: sessionIdHex,
@@ -503,6 +504,9 @@ export function createE2eeOnboardingController(
       const pairingKeys = keysRes.success;
       const sessionIdHex = bytesToHex(pairingKeys.lookupId);
       const seeds = generateDistinctDeviceSeeds();
+      const { credentialBytes, credential, credentialHash } =
+        generateDeviceCredential();
+      credentialBytes.fill(0);
       const keySetRes = e2eeProtocol.deriveDeviceKeySet(seeds);
       if (keySetRes._tag !== 'Success') {
         e2eeProtocol.disposePairingKeys(pairingKeys);
@@ -519,21 +523,25 @@ export function createE2eeOnboardingController(
       const pinnedGenesisHex = params.workspaceId
         ? deps.session.pinnedGenesisHash(params.workspaceId)
         : undefined;
-      const rowGenesis =
+      const rowGenesisHex =
         pinnedGenesisHex && /^[0-9a-f]{64}$/i.test(pinnedGenesisHex)
-          ? hexToBytes(pinnedGenesisHex)
-          : sha256(new TextEncoder().encode(params.workspaceId ?? 'account'));
+          ? pinnedGenesisHex.toLowerCase()
+          : bytesToHex(
+              sha256(new TextEncoder().encode(params.workspaceId ?? 'account')),
+            );
+      const rowGenesis = hexToBytes(rowGenesisHex);
+      const deviceName = params.deviceLabel?.trim() || 'iOS Device';
       const pairingRequest = {
         account: accountId,
         lookupId: pairingKeys.lookupId,
         direction: 'approver-shows' as const,
-        deviceName: params.deviceLabel?.trim() || 'iOS Device',
+        deviceName,
         expiresAt: expiresAtMs,
         rows: [
           {
             genesis: rowGenesis,
             possessionEvidence: deviceId,
-            credentialHash: sha256(deviceId),
+            credentialHash: hexToBytes(credentialHash),
           },
         ],
       };
@@ -560,6 +568,12 @@ export function createE2eeOnboardingController(
         throw new ContractError('e2ee_pairing_tag_failed', false);
       }
 
+      const workspaces: Array<{ workspaceId: string; genesisHash: string }> =
+        params.workspaceId
+          ? [{ workspaceId: params.workspaceId, genesisHash: rowGenesisHex }]
+          : [];
+
+      // Exact `@lody/cloud-api` `E2eeAccountPairingSubmitRequest` schema.
       const submitReply = await deps.bridge.cloud({
         transport: 'convex',
         kind: 'mutation',
@@ -567,10 +581,12 @@ export function createE2eeOnboardingController(
         ...(params.workspaceId ? { workspaceId: params.workspaceId } : {}),
         args: {
           lookupId: sessionIdHex,
-          requestBase64: bytesToBase64(requestBytes),
-          tagHex: bytesToHex(tagRes.success as Uint8Array),
-          deviceLabel: params.deviceLabel?.trim() || 'iOS Device',
-          safetyNumber,
+          requestHex: bytesToHex(requestBytes),
+          requestTagHex: bytesToHex(tagRes.success as Uint8Array),
+          direction: 'approver-shows',
+          deviceName,
+          expiresAt: expiresAtMs,
+          workspaces,
         },
       });
       if (!submitReply.ok) {
@@ -591,6 +607,7 @@ export function createE2eeOnboardingController(
         secret,
         seeds,
         deviceIdHex,
+        deviceCredential: credential,
         safetyNumber,
         createdAtMs: now,
         expiresAtMs,
@@ -634,13 +651,13 @@ export function createE2eeOnboardingController(
           };
         }
         const val = pollReply.value as {
+          requestId?: string;
           status?: string;
-          requestBase64?: string;
-          tagHex?: string;
-          safetyNumber?: string;
-          deviceLabel?: string;
+          requestHex?: string;
+          requestTagHex?: string;
+          deviceName?: string;
         };
-        if (!val.requestBase64 || !val.tagHex) {
+        if (!val.requestHex || !val.requestTagHex) {
           return {
             pairingSessionId: pending.pairingSessionId,
             status: val.status ?? 'awaiting_requester',
@@ -656,8 +673,8 @@ export function createE2eeOnboardingController(
           };
         }
         const pairingKeys = keysRes.success;
-        const reqBytes = base64ToBytes(val.requestBase64);
-        const tagBytes = hexToBytes(val.tagHex);
+        const reqBytes = hexToBytes(val.requestHex);
+        const tagBytes = hexToBytes(val.requestTagHex);
         const decodedRes = e2eeProtocol.decodePairingRequest(reqBytes);
         if (decodedRes._tag !== 'Success') {
           e2eeProtocol.disposePairingKeys(pairingKeys);
@@ -692,20 +709,24 @@ export function createE2eeOnboardingController(
                 : 'e2ee_pairing_tag_invalid',
           };
         }
+        if (val.requestId) {
+          pending.requestId = val.requestId;
+        }
+        pending.requestDigest = sha256(reqBytes);
         const firstEvidence = decoded.rows?.[0]?.possessionEvidence;
         const safetyNumber =
           firstEvidence instanceof Uint8Array && firstEvidence.byteLength === 32
             ? formatSafetyNumber(firstEvidence)
-            : val.safetyNumber;
+            : undefined;
         return {
           pairingSessionId: pending.pairingSessionId,
           status: 'request_received',
-          safetyNumber,
-          deviceLabel: decoded.deviceName ?? val.deviceLabel,
+          ...(safetyNumber ? { safetyNumber } : {}),
+          deviceLabel: decoded.deviceName ?? val.deviceName,
         };
       }
 
-      // Requester mode (M1): poll for approval & checkpoint join.
+      // Requester mode (M1): poll `e2eeAccountPairing:claim({ lookupId })` for approval.
       const pollReply = await deps.bridge.cloud({
         transport: 'convex',
         kind: 'query',
@@ -726,21 +747,30 @@ export function createE2eeOnboardingController(
       }
       const val = pollReply.value as {
         status?: string;
-        approvalBase64?: string;
-        tagHex?: string;
-        workspaceId?: string;
-        genesisHash?: string;
-        checkpointPosition?: number;
-        checkpointHash?: string;
+        approvals?: Array<{
+          approvalHex?: string;
+          approvalTagHex?: string;
+          invitations?: Array<{
+            workspaceId?: string;
+            genesisHash?: string;
+            admissionRecordHex?: string;
+          }>;
+        }>;
       };
-      if (val.status === 'rejected' || val.status === 'cancelled') {
+      if (
+        val.status === 'declined' ||
+        val.status === 'rejected' ||
+        val.status === 'cancelled' ||
+        val.status === 'expired'
+      ) {
         wipePairing(pending.pairingSessionId);
         return {
           pairingSessionId: pending.pairingSessionId,
-          status: val.status,
+          status: val.status === 'declined' ? 'rejected' : val.status,
         };
       }
-      if (!val.approvalBase64 || !val.tagHex) {
+      const firstApproval = val.approvals?.[0];
+      if (!firstApproval?.approvalHex || !firstApproval.approvalTagHex) {
         return {
           pairingSessionId: pending.pairingSessionId,
           status: val.status ?? 'awaiting_approval',
@@ -758,8 +788,8 @@ export function createE2eeOnboardingController(
         };
       }
       const pairingKeys = keysRes.success;
-      const approvalBytes = base64ToBytes(val.approvalBase64);
-      const tagBytes = hexToBytes(val.tagHex);
+      const approvalBytes = hexToBytes(firstApproval.approvalHex);
+      const tagBytes = hexToBytes(firstApproval.approvalTagHex);
       const decodedApprovalRes =
         e2eeProtocol.decodePairingApproval(approvalBytes);
       if (decodedApprovalRes._tag !== 'Success') {
@@ -785,8 +815,10 @@ export function createE2eeOnboardingController(
       }
 
       const accountId = deps.getAccountId();
-      const completedWorkspaceId = val.workspaceId ?? pending.workspaceId;
-      const genesisHash = val.genesisHash;
+      const firstInvitation = firstApproval.invitations?.[0];
+      const completedWorkspaceId =
+        firstInvitation?.workspaceId ?? pending.workspaceId;
+      const genesisHash = firstInvitation?.genesisHash;
       if (
         completedWorkspaceId &&
         genesisHash &&
@@ -811,9 +843,12 @@ export function createE2eeOnboardingController(
           genesisHash,
           deviceId: pending.deviceIdHex,
           safetyNumber: pending.safetyNumber ?? '',
+          ...(pending.deviceCredential
+            ? { deviceCredential: pending.deviceCredential }
+            : {}),
           epoch: 0,
-          ledgerPosition: val.checkpointPosition ?? 0,
-          ledgerHead: val.checkpointHash ?? genesisHash,
+          ledgerPosition: 0,
+          ledgerHead: genesisHash,
           signatureSeedBase64: bytesToBase64(pending.seeds.signatureSeed),
           encryptionSeedBase64: bytesToBase64(pending.seeds.encryptionSeed),
           transportSeedBase64: bytesToBase64(pending.seeds.transportSeed),
@@ -842,13 +877,14 @@ export function createE2eeOnboardingController(
         throw new ContractError('e2ee_pairing_session_missing', false);
       }
       if (!params.approve) {
+        const declineRequestId = pending.requestId ?? pending.pairingSessionId;
         wipePairing(pending.pairingSessionId);
         await deps.bridge.cloud({
           transport: 'convex',
           kind: 'mutation',
           path: 'e2eeAccountPairing:decline',
           ...(pending.workspaceId ? { workspaceId: pending.workspaceId } : {}),
-          args: { lookupId: pending.pairingSessionId },
+          args: { requestId: declineRequestId },
         });
         return { ok: true, status: 'rejected' };
       }
@@ -866,9 +902,9 @@ export function createE2eeOnboardingController(
         : undefined;
 
       const pairingApproval = {
-        requestDigest: sha256(
-          new TextEncoder().encode(pending.pairingSessionId),
-        ),
+        requestDigest:
+          pending.requestDigest ??
+          sha256(new TextEncoder().encode(pending.pairingSessionId)),
         approverDeviceId: material
           ? hexToBytes(material.deviceId)
           : new Uint8Array(32),
@@ -899,6 +935,18 @@ export function createE2eeOnboardingController(
         throw new ContractError('e2ee_pairing_tag_failed', false);
       }
 
+      const invitations =
+        workspaceId && material
+          ? [
+              {
+                workspaceId,
+                credential: material.deviceCredential ?? '',
+                genesisHash: material.genesisHash,
+              },
+            ]
+          : [];
+
+      // Exact `@lody/cloud-api` `E2eeAccountPairingRequests['publish']` schema.
       const approveReply = await deps.bridge.cloud({
         transport: 'convex',
         kind: 'mutation',
@@ -906,16 +954,9 @@ export function createE2eeOnboardingController(
         ...(workspaceId ? { workspaceId } : {}),
         args: {
           lookupId: pending.pairingSessionId,
-          approvalBase64: bytesToBase64(approvalBytes),
-          tagHex: bytesToHex(tagRes.success as Uint8Array),
-          ...(workspaceId ? { workspaceId } : {}),
-          ...(material
-            ? {
-                genesisHash: material.genesisHash,
-                checkpointPosition: material.ledgerPosition,
-                checkpointHash: material.ledgerHead,
-              }
-            : {}),
+          approvalHex: bytesToHex(approvalBytes),
+          approvalTagHex: bytesToHex(tagRes.success as Uint8Array),
+          invitations,
         },
       });
       wipePairing(pending.pairingSessionId);
@@ -935,13 +976,19 @@ export function createE2eeOnboardingController(
       if (params.operation === 'cancel') {
         const offerId = params.offerId;
         if (offerId) {
+          const pending = pendingMachineOffers.get(offerId);
+          const material = deps.session.requireUnlocked(params.workspaceId);
           wipeMachineOffer(offerId);
           await deps.bridge.cloud({
             transport: 'convex',
             kind: 'mutation',
             path: 'e2eeMachinePairing:cancel',
             workspaceId: params.workspaceId,
-            args: { workspaceId: params.workspaceId, offerId },
+            args: {
+              workspaceId: params.workspaceId,
+              credential: material.deviceCredential ?? '',
+              pairingSessionId: pending?.pairingSessionId ?? offerId,
+            },
           });
         }
         return {
@@ -957,58 +1004,40 @@ export function createE2eeOnboardingController(
           throw new ContractError('e2ee_unauthenticated', false);
         }
 
-        // 1. Call Convex `e2eeMachinePairing:begin` — NEVER include `claimSecret`!
-        const beginReply = await deps.bridge.cloud({
-          transport: 'convex',
-          kind: 'mutation',
-          path: 'e2eeMachinePairing:begin',
-          workspaceId: params.workspaceId,
-          args: {
-            workspaceId: params.workspaceId,
-            genesisHash: material.genesisHash,
-            ...(params.label ? { label: params.label } : {}),
-          },
-        });
-        if (
-          !beginReply.ok ||
-          !beginReply.value ||
-          typeof beginReply.value !== 'object'
-        ) {
-          throw new ContractError(
-            beginReply.errorCode ?? 'e2ee_machine_offer_begin_failed',
-            true,
-          );
-        }
-        const begin = beginReply.value as {
-          offerId?: string;
-          pairingSessionId?: string;
-          membershipId?: string;
-          token?: string;
-          expiresAt?: number;
-          deploymentUrl?: string;
-          ingressUrl?: string;
-        };
-        const pairingSessionId =
-          begin.pairingSessionId ?? bytesToHex(randomBytes(16));
-        const offerId = begin.offerId ?? pairingSessionId;
-        const membershipId = begin.membershipId ?? '00'.repeat(16);
-        const token = begin.token ?? bytesToHex(randomBytes(32));
-        const expiresAt = begin.expiresAt ?? Date.now() + 10 * 60_000;
+        const inspected = (
+          material.verifiedLedger as {
+            inspectState?: () => {
+              devices?: ReadonlyMap<
+                string,
+                { membershipId?: { toBytes?: () => Uint8Array } }
+              >;
+            };
+          }
+        )?.inspectState?.();
+        const ownDeviceRecord = inspected?.devices?.get(
+          material.deviceId.toLowerCase(),
+        );
+        const membershipIdBytes = ownDeviceRecord?.membershipId?.toBytes?.();
+        const membershipId = membershipIdBytes
+          ? bytesToHex(membershipIdBytes)
+          : '00'.repeat(16);
+        const pairingSessionId = bytesToHex(randomBytes(16));
+        const token = bytesToHex(randomBytes(32));
+        const expiresAt = Date.now() + 10 * 60_000;
+        const checkpointPosition =
+          Math.floor(material.ledgerPosition / 129) * 129;
+        const checkpointHash =
+          checkpointPosition === 0 ? material.genesisHash : material.ledgerHead;
         const deploymentUrl =
           e2eeRemotePairing.normalizeHttpsOrigin(
-            begin.deploymentUrl ??
-              deps.getDeploymentUrl?.() ??
-              'https://lody.ai',
+            deps.getDeploymentUrl?.() ?? 'https://lody.ai',
           ) ?? 'https://lody.ai';
         const ingressUrl =
           e2eeRemotePairing.normalizeHttpsOrigin(
-            begin.ingressUrl ?? deps.getIngressUrl?.() ?? 'https://lody.ai',
+            deps.getIngressUrl?.() ?? 'https://lody.ai',
           ) ?? 'https://lody.ai';
 
-        // 2. Generate 256-bit CSPRNG `claimSecret` (memory + CLI command ONLY).
-        const claimSecret = bytesToHex(randomBytes(32));
-
-        // 3. Sign real upstream `RemoteMachineOfferV2` using the 3-seed device signer.
+        // 1. Sign real upstream `RemoteMachineOfferV2` using the 3-seed device signer.
         const keySetRes = e2eeProtocol.deriveDeviceKeySet(material.seeds);
         if (keySetRes._tag !== 'Success') {
           throw new ContractError('e2ee_signing_key_invalid', false);
@@ -1029,8 +1058,8 @@ export function createE2eeOnboardingController(
                   workspaceId: params.workspaceId,
                   genesisHash: material.genesisHash,
                   membershipId,
-                  checkpointPosition: material.ledgerPosition,
-                  checkpointHash: material.ledgerHead,
+                  checkpointPosition,
+                  checkpointHash,
                   pairingSessionId,
                   deploymentUrl: `${deploymentUrl}/`,
                   ingressUrl: `${ingressUrl}/`,
@@ -1043,12 +1072,35 @@ export function createE2eeOnboardingController(
           ) as Effect.Effect<any, unknown, never>,
         );
 
+        // 2. Register signed offer via exact `@lody/cloud-api` `e2eeMachinePairing:begin`
+        //    schema (`{ workspaceId, credential, offer }`) — NEVER include `claimSecret`!
+        const beginReply = await deps.bridge.cloud({
+          transport: 'convex',
+          kind: 'mutation',
+          path: 'e2eeMachinePairing:begin',
+          workspaceId: params.workspaceId,
+          args: {
+            workspaceId: params.workspaceId,
+            credential: material.deviceCredential ?? '',
+            offer: signedOffer,
+          },
+        });
+        if (!beginReply.ok) {
+          throw new ContractError(
+            beginReply.errorCode ?? 'e2ee_machine_offer_begin_failed',
+            true,
+          );
+        }
+
+        // 3. Generate 256-bit CSPRNG `claimSecret` (memory + CLI command ONLY).
+        const claimSecret = bytesToHex(randomBytes(32));
         const encodedPayload =
           e2eeRemotePairing.encodeRemoteMachineCommandPayload(
             signedOffer,
             claimSecret,
           );
         const cliCommand = `lody machine pair --offer ${encodedPayload}`;
+        const offerId = pairingSessionId;
 
         pendingMachineOffers.set(offerId, {
           offerId,
@@ -1082,6 +1134,7 @@ export function createE2eeOnboardingController(
         };
       }
 
+      const material = deps.session.requireUnlocked(params.workspaceId);
       const statusReply = await deps.bridge.cloud({
         transport: 'convex',
         kind: 'query',
@@ -1089,7 +1142,7 @@ export function createE2eeOnboardingController(
         workspaceId: params.workspaceId,
         args: {
           workspaceId: params.workspaceId,
-          offerId,
+          credential: material.deviceCredential ?? '',
           pairingSessionId: pending.pairingSessionId,
         },
       });
@@ -1160,7 +1213,8 @@ export function createE2eeOnboardingController(
         };
       }
 
-      // Only after macVerified === true do we auto-approve the claimed machine.
+      // Only after macVerified === true do we auto-approve via exact `@lody/cloud-api`
+      // `e2eeMachinePairing:complete` schema (`{ workspaceId, credential, pairingSessionId, includeBootstrap }`).
       const approveReply = await deps.bridge.cloud({
         transport: 'convex',
         kind: 'mutation',
@@ -1168,10 +1222,9 @@ export function createE2eeOnboardingController(
         workspaceId: params.workspaceId,
         args: {
           workspaceId: params.workspaceId,
-          offerId,
+          credential: material.deviceCredential ?? '',
           pairingSessionId: pending.pairingSessionId,
-          machineId: remote.material.machineId ?? remote.machineId,
-          deviceId: remote.material.deviceId,
+          includeBootstrap: true,
         },
       });
       wipeMachineOffer(offerId);

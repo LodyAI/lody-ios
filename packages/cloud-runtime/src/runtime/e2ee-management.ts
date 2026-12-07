@@ -310,7 +310,8 @@ export function createE2eeManagementController(
       const inspected = verifiedLedger?.inspectState?.();
       const accountId = deps.getAccountId();
 
-      // Fetch optional display names/emails from allowlisted query (never used for authorization).
+      // Fetch optional display names from allowlisted `e2eeWorkspaces:memberProfiles`
+      // (`{ workspaceId, profiles: [{ cryptoUserId, name, image }] }`; never used for authorization).
       const profiles = new Map<string, { name?: string; email?: string }>();
       const profileReply = await deps.bridge
         .cloud({
@@ -321,16 +322,38 @@ export function createE2eeManagementController(
           args: { workspaceId },
         })
         .catch(() => ({ ok: false as const, value: undefined }));
-      if (profileReply.ok && Array.isArray(profileReply.value)) {
-        for (const item of profileReply.value as Array<{
+      if (profileReply.ok && profileReply.value) {
+        const list = Array.isArray(profileReply.value)
+          ? profileReply.value
+          : typeof profileReply.value === 'object' &&
+              Array.isArray(
+                (profileReply.value as { profiles?: unknown }).profiles,
+              )
+            ? (
+                profileReply.value as {
+                  profiles: Array<{
+                    cryptoUserId?: string;
+                    accountId?: string;
+                    userId?: string;
+                    name?: string | null;
+                    email?: string | null;
+                  }>;
+                }
+              ).profiles
+            : [];
+        for (const item of list as Array<{
+          cryptoUserId?: string;
           accountId?: string;
           userId?: string;
-          name?: string;
-          email?: string;
+          name?: string | null;
+          email?: string | null;
         }>) {
-          const key = item.accountId ?? item.userId;
+          const key = item.cryptoUserId ?? item.accountId ?? item.userId;
           if (key) {
-            profiles.set(key, { name: item.name, email: item.email });
+            profiles.set(key.toLowerCase(), {
+              ...(item.name ? { name: item.name } : {}),
+              ...(item.email ? { email: item.email } : {}),
+            });
           }
         }
       }
@@ -609,7 +632,8 @@ export function createE2eeManagementController(
           >,
         );
 
-      // Submit any due writer prefix records + the signed operation record via allowlisted `action e2eeWorkspaces:appendRecord`.
+      // Submit any due writer prefix records + the signed operation record via exact
+      // `@lody/cloud-api` `action e2eeWorkspaces:appendRecord` (`{ workspaceId, requestId, recordHex }`).
       for (const prefix of prefixRecords) {
         const prefixReply = await deps.bridge.cloud({
           transport: 'convex',
@@ -618,7 +642,7 @@ export function createE2eeManagementController(
           workspaceId,
           args: {
             workspaceId,
-            expectedHeadHash: prefix.expectedHeadHash,
+            requestId: bytesToHex(randomBytes(16)),
             recordHex: prefix.recordHex,
           },
         });
@@ -630,18 +654,6 @@ export function createE2eeManagementController(
           );
         }
       }
-      const expectedHeadForOp =
-        prefixRecords.length > 0
-          ? bytesToHex(
-              e2eeProtocol
-                .hashRecordBytes(
-                  hexToBytes(
-                    prefixRecords[prefixRecords.length - 1]!.recordHex,
-                  ),
-                )
-                .toBytes(),
-            )
-          : material.ledgerHead;
       const appendReply = await deps.bridge.cloud({
         transport: 'convex',
         kind: 'action',
@@ -649,7 +661,7 @@ export function createE2eeManagementController(
         workspaceId,
         args: {
           workspaceId,
-          expectedHeadHash: expectedHeadForOp,
+          requestId: bytesToHex(randomBytes(16)),
           recordHex: bytesToHex(signedRecord),
         },
       });
@@ -678,6 +690,9 @@ export function createE2eeManagementController(
         genesisHash: material.genesisHash,
         deviceId: material.deviceId,
         safetyNumber: material.safetyNumber,
+        ...(material.deviceCredential
+          ? { deviceCredential: material.deviceCredential }
+          : {}),
         epoch: material.epoch,
         ledgerPosition: material.ledgerPosition,
         ledgerHead: material.ledgerHead,
@@ -805,14 +820,15 @@ export function createE2eeManagementController(
         };
       }
 
-      // operation === 'restore': fetch signed ledger history, verify with upstream verifyLedger,
-      // validate derived deviceId, seal KEK custody, and unlock the workspace!
+      // operation === 'restore': fetch signed ledger history using exact
+      // `@lody/cloud-api` `E2eeWorkspaceHistoryRequest` (`fromIndex`, `limit`),
+      // verify with upstream verifyLedger, validate derived deviceId, seal KEK custody, and unlock!
       const historyReply = await deps.bridge.cloud({
         transport: 'convex',
         kind: 'action',
         path: 'e2eeWorkspaces:history',
         workspaceId: payload.workspaceId,
-        args: { workspaceId: payload.workspaceId },
+        args: { workspaceId: payload.workspaceId, fromIndex: 0, limit: 129 },
       });
       if (
         !historyReply.ok ||

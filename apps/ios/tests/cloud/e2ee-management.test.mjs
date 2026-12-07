@@ -82,12 +82,12 @@ function makeHarness(cloudImpl) {
   const onboarding = createE2eeOnboardingController({
     session,
     bridge,
-    getAccountId: () => 'user-pr6',
+    getAccountId: () => 'k97pr6test00001',
   });
   const management = createE2eeManagementController({
     session,
     bridge,
-    getAccountId: () => 'user-pr6',
+    getAccountId: () => 'k97pr6test00001',
   });
   return { bridge, session, onboarding, management, slots, cloudCalls };
 }
@@ -140,25 +140,39 @@ test('e2eeManageList, Tag 7 manual rotation, and Tag 12 atomic device revocation
   const { session, onboarding, management, bridge } = makeHarness(
     async (params) => {
       if (params.path === 'e2eeWorkspaces:create') {
-        genesisHash = params.args.genesisHash;
+        genesisHash = bytesToHex(
+          e2eeProtocol
+            .hashRecordBytes(hexToBytes(params.args.genesisRecordHex))
+            .toBytes(),
+        );
         recordsHex.push(params.args.genesisRecordHex);
         return { ok: true, value: { workspaceId: 'ws-mgmt-1' } };
       }
       if (params.path === 'e2eeWorkspaces:memberProfiles') {
         return {
           ok: true,
-          value: [
-            {
-              accountId: 'user-pr6',
-              name: 'Alice Owner',
-              email: 'alice@lody.ai',
-            },
-          ],
+          value: {
+            workspaceId: 'ws-mgmt-1',
+            profiles: [
+              {
+                cryptoUserId: bytesToHex(
+                  e2eeProtocol
+                    .accountUserId('k97pr6test00001')
+                    .success.toBytes(),
+                ),
+                name: 'Alice Owner',
+                image: null,
+              },
+            ],
+          },
         };
       }
       if (params.path === 'e2eeWorkspaces:appendRecord') {
         recordsHex.push(params.args.recordHex);
-        return { ok: true, value: { ok: true } };
+        return {
+          ok: true,
+          value: { status: 'committed', recordHash: '0'.repeat(64) },
+        };
       }
       return { ok: true, value: {} };
     },
@@ -198,7 +212,7 @@ test('e2eeManageList, Tag 7 manual rotation, and Tag 12 atomic device revocation
   assert.equal(decodedRot.success.body.operation.type, 'publishEpoch');
 
   // Verify custody slot now holds both epoch 0 and epoch 1 keys.
-  const slot = await openCustodySlot(bridge, 'user-pr6', wsId);
+  const slot = await openCustodySlot(bridge, 'k97pr6test00001', wsId);
   assert.equal(slot?.epoch, 1);
   assert.ok(slot?.epochKeysBase64['0']);
   assert.ok(slot?.epochKeysBase64['1']);
@@ -287,12 +301,18 @@ test('e2eeManageList, Tag 7 manual rotation, and Tag 12 atomic device revocation
 });
 
 test('e2eeRecovery export, verify, wrong-password/tamper fail-closed, and full ledger-verified restore', async () => {
+  const upstream = await loadUpstreamE2ee();
+  const { e2eeProtocol } = upstream;
   let storedGenesisHash = '';
   const recordsHex = [];
 
   const { session, onboarding, management } = makeHarness(async (params) => {
     if (params.path === 'e2eeWorkspaces:create') {
-      storedGenesisHash = params.args.genesisHash;
+      storedGenesisHash = bytesToHex(
+        e2eeProtocol
+          .hashRecordBytes(hexToBytes(params.args.genesisRecordHex))
+          .toBytes(),
+      );
       recordsHex.push(params.args.genesisRecordHex);
       return { ok: true, value: { workspaceId: 'ws-rec-1' } };
     }

@@ -13,6 +13,7 @@ import type {
 } from '../contract/e2ee.ts';
 import type { z } from 'zod/v4';
 import { ContractError } from './channel.ts';
+import { generateDeviceCredential } from './e2ee-cloud-adapter.ts';
 import type { RuntimeContext } from './handlers/context.ts';
 import {
   CUSTODY_SLOT_NAME,
@@ -93,15 +94,15 @@ interface LedgerHistoryPageWire {
 
 interface PairingApprovalClaimWire {
   status?: string;
-  approval?: {
-    requestDigestHex: string;
-    approverDeviceIdHex: string;
-    rows: Array<{
-      genesisHex: string;
-      admissionRecordHashHex: string;
+  approvals?: Array<{
+    approvalHex?: string;
+    approvalTagHex?: string;
+    invitations?: Array<{
+      workspaceId?: string;
+      genesisHash?: string;
+      admissionRecordHex?: string;
     }>;
-  };
-  approvalTagHex?: string;
+  }>;
   epochKeyBase64?: string;
 }
 
@@ -709,15 +710,15 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       checkpointHash,
     };
 
-    // Never upload linkSecret to Convex: only the offer (and optional email) is sent.
+    // Exact `@lody/cloud-api` `E2eeMemberRequests['createInvitation']`:
+    // `{ workspaceId, credential, offer, email? }` — never upload linkSecret!
     await callConvex<{ offer: MemberOfferWire }>(
       deps.bridge,
       'mutation',
       'e2eeMembers:createInvitation',
       {
         workspaceId: params.workspaceId,
-        deviceId: material.deviceId,
-        role: params.role,
+        credential: material.deviceCredential ?? '',
         offer,
         ...(isEmail ? { email: params.email!.trim() } : {}),
       },
@@ -791,6 +792,8 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
     const workspaceId = offer.workspaceId;
     const genesisHash = offer.genesisHash;
     const seeds = generateDistinctSeeds();
+    const { credentialBytes, credential } = generateDeviceCredential();
+    credentialBytes.fill(0);
     const { deviceId } = deriveCanonicalDeviceIdentity(upstream, seeds);
     const keyPackageHex = bytesToHex(
       new TextEncoder().encode(
@@ -847,6 +850,7 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       genesisHash,
       deviceId,
       safetyNumber,
+      deviceCredential: credential,
       epoch: 0,
       ledgerPosition: offer.checkpointPosition ?? 0,
       ledgerHead: offer.checkpointHash ?? genesisHash,
@@ -893,7 +897,7 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       'e2eeMembers:pending',
       {
         workspaceId: params.workspaceId,
-        deviceId: material.deviceId,
+        credential: material.deviceCredential ?? '',
       },
       params.workspaceId,
     );
@@ -944,7 +948,7 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       'e2eeMembers:read',
       {
         workspaceId: params.workspaceId,
-        deviceId: material.deviceId,
+        credential: material.deviceCredential ?? '',
         requestId: params.requestId,
       },
       params.workspaceId,
@@ -975,7 +979,7 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
         'e2eeMembers:reject',
         {
           workspaceId: params.workspaceId,
-          deviceId: material.deviceId,
+          credential: material.deviceCredential ?? '',
           requestId: params.requestId,
         },
         params.workspaceId,
@@ -1018,16 +1022,15 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       }
     }
 
+    // Exact `@lody/cloud-api` `E2eeAppendRecordRequest`: `{ workspaceId, requestId, recordHex }`.
     await callConvex(
       deps.bridge,
       'action',
       'e2eeWorkspaces:appendRecord',
       {
         workspaceId: params.workspaceId,
-        deviceId: material.deviceId,
         requestId: params.requestId,
-        keyPackageHex: request.keyPackageHex,
-        macStatus,
+        recordHex: request.keyPackageHex,
       },
       params.workspaceId,
     );
@@ -1075,7 +1078,8 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       'e2eeWorkspaces:history',
       {
         workspaceId: args.workspaceId,
-        fromPosition: args.checkpointPosition,
+        fromIndex: args.checkpointPosition,
+        limit: 129,
       },
       args.workspaceId,
     );
@@ -1189,35 +1193,37 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       }
       const pairingKeys = keysRes.success;
       try {
+        // Exact `@lody/cloud-api` `E2eeAccountPairingRequests['claim']`: `{ lookupId }`.
         const claim = await callConvex<PairingApprovalClaimWire>(
           deps.bridge,
           'query',
           'e2eeAccountPairing:claim',
           {
             lookupId: bytesToHex(pairingKeys.lookupId),
-            workspaceId: params.workspaceId,
           },
           params.workspaceId,
         );
+        const firstApproval = claim?.approvals?.[0];
         if (
           !claim ||
           claim.status !== 'approved' ||
-          !claim.approval ||
-          !claim.approvalTagHex
+          !firstApproval?.approvalHex ||
+          !firstApproval.approvalTagHex
         ) {
           throw new ContractError('e2ee_pairing_approval_required', false);
         }
-        const approval = {
-          requestDigest: hexToBytes(claim.approval.requestDigestHex),
-          approverDeviceId: hexToBytes(claim.approval.approverDeviceIdHex),
-          rows: claim.approval.rows.map((row) => ({
-            genesis: hexToBytes(row.genesisHex),
-            admissionRecordHash: hexToBytes(row.admissionRecordHashHex),
-          })),
+        const decodedApprovalRes = upstream.e2eeProtocol.decodePairingApproval(
+          hexToBytes(firstApproval.approvalHex),
+        );
+        if (decodedApprovalRes._tag !== 'Success') {
+          throw new ContractError('e2ee_pairing_approval_invalid', false);
+        }
+        const approval = decodedApprovalRes.success as {
+          rows?: Array<{ genesis: Uint8Array }>;
         };
-        const matchesGenesis = claim.approval.rows.some(
+        const matchesGenesis = (approval.rows ?? []).some(
           (row) =>
-            row.genesisHex.toLowerCase() ===
+            bytesToHex(row.genesis).toLowerCase() ===
             described.genesisHash.toLowerCase(),
         );
         if (!matchesGenesis) {
@@ -1225,8 +1231,8 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
         }
         const tagVerify = upstream.e2eeProtocol.verifyPairingApprovalTag(
           pairingKeys,
-          approval,
-          hexToBytes(claim.approvalTagHex),
+          decodedApprovalRes.success,
+          hexToBytes(firstApproval.approvalTagHex),
         );
         if (tagVerify._tag !== 'Success') {
           throw new ContractError('e2ee_pairing_approval_invalid', false);
@@ -1251,8 +1257,8 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       recoveredSeeds = decrypted.seeds;
     }
 
-    // 3. Fetch signed ledger starting from checkpointPosition (never position-0 replay when checkpointPosition > 0)
-    //    and cryptographically verify via upstream `verifyLedger`.
+    // 3. Fetch signed ledger starting from checkpointPosition using exact `@lody/cloud-api`
+    //    `E2eeWorkspaceHistoryRequest` (`fromIndex`, `limit`) and verify via upstream `verifyLedger`.
     const checkpointPosition = described.checkpointPosition ?? 0;
     const history = await callConvex<LedgerHistoryPageWire>(
       deps.bridge,
@@ -1260,7 +1266,8 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       'e2eeWorkspaces:history',
       {
         workspaceId: params.workspaceId,
-        fromPosition: checkpointPosition,
+        fromIndex: checkpointPosition,
+        limit: 129,
       },
       params.workspaceId,
     );
