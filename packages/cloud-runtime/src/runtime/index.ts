@@ -95,6 +95,8 @@ import { registerSharing } from './handlers/sharing.ts';
 import { registerStatusView } from './handlers/status-view.ts';
 import { registerToday } from './handlers/today.ts';
 import { registerE2ee } from './handlers/e2ee.ts';
+import { createE2eeManagementController } from './e2ee-management.ts';
+import { createRuntimeMemberHandlers } from './e2ee-members.ts';
 import { createE2eeOnboardingController } from './e2ee-onboarding.ts';
 import { E2eeSessionController, type E2eeHostBridge } from './e2ee-session.ts';
 import {
@@ -2079,7 +2081,16 @@ const e2eeOnboarding = createE2eeOnboardingController({
   bridge: e2eeBridge,
   getAccountId: () => state.userId,
 });
-registerE2ee(ctx, e2eeOnboarding.handlers);
+const e2eeManagement = createE2eeManagementController({
+  session: e2eeSession,
+  bridge: e2eeBridge,
+  getAccountId: () => state.userId,
+});
+registerE2ee(ctx, {
+  ...e2eeOnboarding.handlers,
+  ...createRuntimeMemberHandlers(ctx),
+  ...e2eeManagement.handlers,
+});
 ctx.closeTodayPages = () => today.closeAll();
 registerContent(ctx);
 registerSessions(ctx, getMentions);

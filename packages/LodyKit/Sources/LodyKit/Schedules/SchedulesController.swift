@@ -437,7 +437,17 @@ final class SchedulesController: UIViewController, UICollectionViewDelegate {
       }
       open(nil)
     case .e2ee:
-      LodyToastOverlay.shared.show(message: String(localized: "workspace.e2ee.unsupported", bundle: .lody), kind: .error)
+      if E2EESessionStore.shared.isUnlocked(state.workspaceId) {
+        if let existing = activeNewSchedulePage, !existing.closed,
+           !existing.isBeingDismissed, existing.navigationController?.isBeingDismissed != true,
+           !existing.isMovingFromParent {
+          return
+        }
+        open(nil)
+      } else {
+        E2EESessionStore.shared.requestUnlock(workspaceId: state.workspaceId)
+        LodyToastOverlay.shared.show(message: String(localized: "e2ee.gate.locked.title", bundle: .lody), kind: .warning)
+      }
     case .unknown:
       if source === SessionSource.live { Task { await AuthSession.shared.refreshWorkspaceModes() } }
       LodyToastOverlay.shared.show(message: String(localized: "workspace.mode.unknown", bundle: .lody), kind: .neutral)

@@ -403,7 +403,10 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
   }
 
   private func submit(_ draft: CreateSessionDraft, _ payload: [String: Any]) {
-    guard !opening, service.workspaceMode(draft.workspaceId) == .plaintext else { return controller.submissionFailed() }
+    guard !opening,
+          E2EESessionStore.shared.allowsWorkspaceContent(draft.workspaceId, mode: service.workspaceMode(draft.workspaceId)) else {
+      return controller.submissionFailed()
+    }
     let built = CreateDraftRecord(draft: draft, payload: payload)
     let userId = params.userId, workspaceId = params.workspaceId
     let failed = built.record?.with(phase: "failed", reason: String(localized: "send.error.draftSaveShort", bundle: .lody))

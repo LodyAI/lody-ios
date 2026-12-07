@@ -468,7 +468,13 @@ final class InboxController: UIViewController {
   private func listPlaceholder(_ state: SessionListState) -> String {
     if source === SessionSource.live, let workspace = AuthSession.shared.snapshot.account?.workspaces.first(where: { $0.id == state.workspaceId }) {
       switch workspace.resolvedMode {
-      case .e2ee: return String(localized: "workspace.e2ee.unsupported", bundle: .lody)
+      case .e2ee:
+        if !E2EESessionStore.shared.isUnlocked(state.workspaceId) {
+          let gateState = E2EESessionStore.shared.state(for: state.workspaceId)
+            ?? E2EEWorkspaceState(workspaceId: state.workspaceId, kind: .locked, requiresRecovery: true)
+          return E2EEGateStateView.configuration(for: gateState, handlers: nil).text
+            ?? String(localized: "e2ee.gate.locked.title", bundle: .lody)
+        }
       case .unknown: return String(localized: "workspace.mode.unknown", bundle: .lody)
       case .plaintext: break
       }
@@ -551,7 +557,12 @@ final class InboxController: UIViewController {
     case .plaintext:
       SessionActions.create(["workspaceId": state.workspaceId, "zoomSourceLabel": String(localized: "tabs.newSession", bundle: .lody)])
     case .e2ee:
-      LodyToastOverlay.shared.show(message: String(localized: "workspace.e2ee.unsupported", bundle: .lody), kind: .error)
+      if E2EESessionStore.shared.isUnlocked(state.workspaceId) {
+        SessionActions.create(["workspaceId": state.workspaceId, "zoomSourceLabel": String(localized: "tabs.newSession", bundle: .lody)])
+      } else {
+        E2EESessionStore.shared.requestUnlock(workspaceId: state.workspaceId)
+        LodyToastOverlay.shared.show(message: String(localized: "e2ee.gate.locked.title", bundle: .lody), kind: .warning)
+      }
     case .unknown:
       if source === SessionSource.live { Task { await AuthSession.shared.refreshWorkspaceModes() } }
       LodyToastOverlay.shared.show(message: String(localized: "workspace.mode.unknown", bundle: .lody), kind: .neutral)

@@ -1,0 +1,383 @@
+import LodyCore
+import SwiftUI
+import UIKit
+
+@MainActor
+final class E2EESecuritySettingsModel: ObservableObject {
+  @Published var summary: RuntimeContract.E2eeManageListResult?
+  @Published var isLoading = false
+  @Published var isMutating = false
+  @Published var statusBanner: String?
+  @Published var errorMessage: String?
+
+  private let workspaceId: String
+  private let previewMode: Bool
+
+  init(workspaceId: String, previewMode: Bool = false) {
+    self.workspaceId = workspaceId
+    self.previewMode = previewMode
+    if previewMode {
+      self.summary = Self.previewFixture(workspaceId: workspaceId)
+    }
+  }
+
+  static func previewFixture(workspaceId: String) -> RuntimeContract.E2eeManageListResult {
+    RuntimeContract.E2eeManageListResult(
+      workspaceId: workspaceId,
+      genesisHash: String(repeating: "a1b2c3d4", count: 8),
+      epoch: 3,
+      ownDeviceId: String(repeating: "11", count: 32),
+      safetyNumber: "48291 03745 91824 65012 37489 10293",
+      devices: [
+        RuntimeContract.E2eeDeviceSummary(
+          deviceId: String(repeating: "11", count: 32),
+          accountId: "user-owner",
+          label: "iPhone 16 Pro (This Device)",
+          kind: .mobile,
+          isCurrent: true,
+          revoked: false,
+          safetyNumber: "48291 03745 91824 65012 37489 10293"
+        ),
+        RuntimeContract.E2eeDeviceSummary(
+          deviceId: String(repeating: "22", count: 32),
+          accountId: "user-owner",
+          label: "MacBook Pro",
+          kind: .desktop,
+          isCurrent: false,
+          revoked: false,
+          safetyNumber: "90412 55381 22910 88471 10294 77621"
+        ),
+      ],
+      members: [
+        RuntimeContract.E2eeMemberSummary(
+          accountId: "user-owner",
+          name: "Alice Owner",
+          email: "alice@lody.ai",
+          role: .owner,
+          deviceCount: 2,
+          revoked: false
+        ),
+      ]
+    )
+  }
+
+  func load() {
+    if previewMode { return }
+    guard !isLoading else { return }
+    isLoading = true
+    errorMessage = nil
+    Task { @MainActor in
+      defer { isLoading = false }
+      do {
+        guard let runtime = DataRuntime.current else {
+          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+        }
+        summary = try await runtime.performE2EE(
+          RuntimeContract.Calls.E2eeManageList.self,
+          RuntimeContract.E2eeManageListParams(workspaceId: workspaceId)
+        )
+      } catch {
+        errorMessage = error.localizedDescription
+      }
+    }
+  }
+
+  func revokeDeviceAndRotate(deviceId: String) {
+    guard !isMutating else { return }
+    isMutating = true
+    errorMessage = nil
+    statusBanner = nil
+    Task { @MainActor in
+      defer { isMutating = false }
+      if previewMode {
+        if var current = summary {
+          current.epoch += 1
+          current.devices = current.devices.map { dev in
+            if dev.deviceId != deviceId { return dev }
+            var copy = dev
+            copy.revoked = true
+            return copy
+          }
+          summary = current
+        }
+        statusBanner = String(localized: "e2ee.security.revokedAndRotatedBanner", bundle: .lody)
+        return
+      }
+      do {
+        guard let runtime = DataRuntime.current else {
+          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+        }
+        let result = try await runtime.performE2EE(
+          RuntimeContract.Calls.E2eeManageAction.self,
+          RuntimeContract.E2eeManageActionParams(
+            workspaceId: workspaceId,
+            action: .revokeDevice,
+            targetId: deviceId
+          )
+        )
+        if result.ok {
+          statusBanner = String(localized: "e2ee.security.revokedAndRotatedBanner", bundle: .lody)
+          load()
+        }
+      } catch {
+        errorMessage = error.localizedDescription
+      }
+    }
+  }
+
+  func rotateEpochManually() {
+    guard !isMutating else { return }
+    isMutating = true
+    errorMessage = nil
+    statusBanner = nil
+    Task { @MainActor in
+      defer { isMutating = false }
+      if previewMode {
+        if var current = summary {
+          current.epoch += 1
+          summary = current
+        }
+        statusBanner = String(localized: "e2ee.security.rotatedBanner", bundle: .lody)
+        return
+      }
+      do {
+        guard let runtime = DataRuntime.current else {
+          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+        }
+        let result = try await runtime.performE2EE(
+          RuntimeContract.Calls.E2eeManageAction.self,
+          RuntimeContract.E2eeManageActionParams(
+            workspaceId: workspaceId,
+            action: .rotateEpoch
+          )
+        )
+        if result.ok {
+          statusBanner = String(localized: "e2ee.security.rotatedBanner", bundle: .lody)
+          load()
+        }
+      } catch {
+        errorMessage = error.localizedDescription
+      }
+    }
+  }
+}
+
+private struct E2EESecuritySettingsView: View {
+  @ObservedObject var model: E2EESecuritySettingsModel
+  let onOpenRecovery: () -> Void
+  let onOpenMachineOffer: () -> Void
+  let onOpenPairing: () -> Void
+
+  var body: some View {
+    Form {
+      if let banner = model.statusBanner {
+        Section {
+          Label(banner, systemImage: "checkmark.shield.fill")
+            .foregroundColor(.green)
+            .font(.footnote)
+            .accessibilityIdentifier("e2ee-security-status-banner")
+        }
+      }
+
+      if let error = model.errorMessage {
+        Section {
+          Text(error)
+            .foregroundColor(.red)
+            .font(.footnote)
+        }
+      }
+
+      if let summary = model.summary {
+        Section(header: Text(String(localized: "e2ee.security.identityHeader", bundle: .lody))) {
+          VStack(alignment: .leading, spacing: 4) {
+            Text(String(localized: "e2ee.create.safetyNumberLabel", bundle: .lody))
+              .font(.caption)
+              .foregroundColor(.secondary)
+            Text(summary.safetyNumber)
+              .font(.system(.callout, design: .monospaced))
+              .accessibilityIdentifier("e2ee-security-safety-number")
+          }
+          HStack {
+            Text(String(localized: "e2ee.security.epochLabel", bundle: .lody))
+            Spacer()
+            Text("Epoch \(summary.epoch)")
+              .font(.system(.callout, design: .monospaced))
+              .foregroundColor(.secondary)
+              .accessibilityIdentifier("e2ee-security-epoch-value")
+          }
+          HStack {
+            Text(String(localized: "e2ee.create.genesisLabel", bundle: .lody))
+            Spacer()
+            Text(String(summary.genesisHash.prefix(16)) + "…")
+              .font(.system(.caption, design: .monospaced))
+              .foregroundColor(.secondary)
+          }
+        }
+
+        Section(header: Text(String(localized: "e2ee.security.devicesHeader", bundle: .lody))) {
+          ForEach(summary.devices, id: \.deviceId) { device in
+            HStack {
+              VStack(alignment: .leading, spacing: 3) {
+                Text(device.label)
+                  .font(.body)
+                Text(device.safetyNumber)
+                  .font(.system(.caption2, design: .monospaced))
+                  .foregroundColor(.secondary)
+              }
+              Spacer()
+              if device.revoked {
+                Text(String(localized: "e2ee.security.revokedTag", bundle: .lody))
+                  .font(.caption)
+                  .foregroundColor(.red)
+              } else if !device.isCurrent {
+                Button(role: .destructive) {
+                  model.revokeDeviceAndRotate(deviceId: device.deviceId)
+                } label: {
+                  Text(String(localized: "e2ee.security.revokeButton", bundle: .lody))
+                    .font(.footnote.weight(.semibold))
+                }
+                .disabled(model.isMutating)
+                .accessibilityIdentifier("e2ee-security-revoke-\(device.deviceId.prefix(8))")
+              }
+            }
+            .frame(minHeight: 44)
+          }
+        }
+
+        Section(header: Text(String(localized: "e2ee.security.membersHeader", bundle: .lody))) {
+          ForEach(summary.members, id: \.accountId) { member in
+            HStack {
+              VStack(alignment: .leading, spacing: 2) {
+                Text(member.name ?? member.email ?? member.accountId)
+                  .font(.body)
+                Text(member.role.rawValue.capitalized)
+                  .font(.caption)
+                  .foregroundColor(.secondary)
+              }
+              Spacer()
+              Text("\(member.deviceCount)")
+                .font(.caption)
+                .foregroundColor(.secondary)
+            }
+          }
+        }
+      } else if model.isLoading {
+        Section {
+          HStack {
+            Spacer()
+            ProgressView()
+            Spacer()
+          }
+        }
+      }
+
+      Section(header: Text(String(localized: "e2ee.security.actionsHeader", bundle: .lody))) {
+        Button(action: model.rotateEpochManually) {
+          Label(
+            String(localized: "e2ee.security.rotateButton", bundle: .lody),
+            systemImage: "arrow.triangle.2.circlepath"
+          )
+          .frame(minHeight: 44)
+        }
+        .disabled(model.isMutating)
+        .accessibilityIdentifier("e2ee-security-rotate-button")
+
+        Button(action: onOpenRecovery) {
+          Label(
+            String(localized: "e2ee.recovery.title", bundle: .lody),
+            systemImage: "key.fill"
+          )
+          .frame(minHeight: 44)
+        }
+        .accessibilityIdentifier("e2ee-security-recovery-button")
+
+        Button(action: onOpenPairing) {
+          Label(
+            String(localized: "e2ee.pairing.title", bundle: .lody),
+            systemImage: "qrcode"
+          )
+          .frame(minHeight: 44)
+        }
+
+        Button(action: onOpenMachineOffer) {
+          Label(
+            String(localized: "e2ee.machineOffer.title", bundle: .lody),
+            systemImage: "desktopcomputer.and.arrow.down"
+          )
+          .frame(minHeight: 44)
+        }
+      }
+    }
+  }
+}
+
+/// Native E2EE 0.21 security management page: verified devices & members,
+/// Tag 12 atomic device revocation + epoch rotation, manual Tag 7 rotation,
+/// recovery file management, and remote machine `--offer` entry.
+@MainActor
+final class E2EESecuritySettingsController: UIViewController {
+  private let workspaceId: String
+  private let previewMode: Bool
+  private let model: E2EESecuritySettingsModel
+  private var hostingController: UIHostingController<E2EESecuritySettingsView>?
+
+  init(workspaceId: String, previewMode: Bool = false) {
+    self.workspaceId = workspaceId
+    self.previewMode = previewMode
+    self.model = E2EESecuritySettingsModel(workspaceId: workspaceId, previewMode: previewMode)
+    super.init(nibName: nil, bundle: nil)
+    title = String(localized: "e2ee.security.title", bundle: .lody)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError() }
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = .systemGroupedBackground
+    let wsId = workspaceId
+    let isPreview = previewMode
+    let hosting = UIHostingController(
+      rootView: E2EESecuritySettingsView(
+        model: model,
+        onOpenRecovery: { [weak self] in
+          guard let self else { return }
+          LodyShell.shared.pushNative(
+            E2EERecoveryController(workspaceId: wsId, previewMode: isPreview),
+            title: String(localized: "e2ee.recovery.title", bundle: .lody),
+            from: self
+          )
+        },
+        onOpenMachineOffer: { [weak self] in
+          guard let self else { return }
+          LodyShell.shared.pushNative(
+            E2EEMachineOfferController(workspaceId: wsId, previewMode: isPreview),
+            title: String(localized: "e2ee.machineOffer.title", bundle: .lody),
+            from: self
+          )
+        },
+        onOpenPairing: { [weak self] in
+          guard let self else { return }
+          LodyShell.shared.pushNative(
+            E2EEPairingController(initialMode: .approver, workspaceId: wsId, previewMode: isPreview),
+            title: String(localized: "e2ee.pairing.title", bundle: .lody),
+            from: self
+          )
+        }
+      )
+    )
+    hosting.view.backgroundColor = .clear
+    hosting.view.translatesAutoresizingMaskIntoConstraints = false
+    addChild(hosting)
+    view.addSubview(hosting.view)
+    NSLayoutConstraint.activate([
+      hosting.view.topAnchor.constraint(equalTo: view.topAnchor),
+      hosting.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      hosting.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      hosting.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+    ])
+    hosting.didMove(toParent: self)
+    hostingController = hosting
+    model.load()
+  }
+}

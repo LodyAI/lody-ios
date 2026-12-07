@@ -154,6 +154,21 @@ enum LodyNativePages {
     "e2ee-machine-offer-preview": { _ in
       E2EEMachineOfferController(workspaceId: "ws-e2ee-preview", previewMode: true)
     },
+    "e2ee-security-settings": { params in
+      E2EESecuritySettingsController(workspaceId: params["workspaceId"] as? String ?? "")
+    },
+    "e2ee-security-settings-preview": { _ in
+      E2EESecuritySettingsController(workspaceId: "ws-e2ee-preview", previewMode: true)
+    },
+    "e2ee-recovery": { params in
+      E2EERecoveryController(workspaceId: params["workspaceId"] as? String)
+    },
+    "e2ee-recovery-preview": { _ in
+      E2EERecoveryController(workspaceId: "ws-e2ee-preview", previewMode: true)
+    },
+    "e2ee-gate-preview": { params in
+      E2EEGatePreviewController(scenario: params["scenario"] as? String ?? "locked")
+    },
   ]
 
   private static func picker(_ params: [String: Any]) -> UIViewController {

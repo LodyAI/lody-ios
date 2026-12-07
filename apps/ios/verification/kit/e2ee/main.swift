@@ -93,5 +93,51 @@ func checkCloudAllowlist() {
   print("PASS: E2EECloud Convex allowlist and snapshot URL validation")
 }
 
+@MainActor
+func checkSessionStoreGates() {
+  let tmp = FileManager.default.temporaryDirectory
+    .appendingPathComponent("e2ee-pins-\(UUID().uuidString).json")
+  defer { try? FileManager.default.removeItem(at: tmp) }
+  let pins = WorkspaceModePins(file: tmp)
+  let store = E2EESessionStore(pins: pins)
+
+  // Unknown workspace fails closed.
+  precondition(!store.allowsWorkspaceContent("ws-unknown", mode: .unknown))
+
+  // Plaintext workspace allowed.
+  precondition(store.allowsWorkspaceContent("ws-plain", mode: .plaintext))
+
+  // All 5 non-unlocked E2EE states block content while isolating healthy workspaces.
+  let nonUnlocked: [RuntimeContract.E2eeWorkspaceStateKind] = [
+    .locked, .awaitingApproval, .awaitingKeys, .revoked, .upgradeRequired,
+  ]
+  for kind in nonUnlocked {
+    store.apply(RuntimeContract.E2eeStateEvent(
+      workspaceId: "ws-e2ee-a",
+      state: kind,
+      genesisHash: String(repeating: "a", count: 64)
+    ))
+    precondition(!store.isUnlocked("ws-e2ee-a"), "State \(kind) must not be unlocked")
+    precondition(!store.allowsWorkspaceContent("ws-e2ee-a", mode: .e2ee))
+    precondition(store.allowsWorkspaceContent("ws-plain", mode: .plaintext))
+  }
+
+  // Unlocked E2EE workspace passes content gate without affecting another revoked workspace.
+  store.apply(RuntimeContract.E2eeStateEvent(
+    workspaceId: "ws-e2ee-b",
+    state: .unlocked,
+    genesisHash: String(repeating: "b", count: 64),
+    epoch: 2
+  ))
+  precondition(store.isUnlocked("ws-e2ee-b"))
+  precondition(store.allowsWorkspaceContent("ws-e2ee-b", mode: .e2ee))
+  precondition(!store.allowsWorkspaceContent("ws-e2ee-a", mode: .e2ee))
+
+  print("PASS: E2EESessionStore 5-state non-unlocked gates, .unlocked pass-through, .unknown fail-closed, and multi-workspace isolation")
+}
+
 try checkKeychain()
-MainActor.assumeIsolated { checkCloudAllowlist() }
+MainActor.assumeIsolated {
+  checkCloudAllowlist()
+  checkSessionStoreGates()
+}

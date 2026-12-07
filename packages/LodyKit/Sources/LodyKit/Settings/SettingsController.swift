@@ -88,6 +88,14 @@ class SettingsController: UIViewController {
       LodyShell.shared.presentNative(
         E2EECreateWorkspaceController(), title: String(localized: "e2ee.create.title", bundle: .lody), detents: [0.9]
       )
+    } else if id == "e2ee-security-settings", let workspace {
+      LodyShell.shared.pushNative(
+        E2EESecuritySettingsController(workspaceId: workspace.id), title: String(localized: "e2ee.security.title", bundle: .lody), from: self
+      )
+    } else if id == "e2ee-recovery" {
+      LodyShell.shared.pushNative(
+        E2EERecoveryController(workspaceId: workspace?.id), title: String(localized: "e2ee.recovery.title", bundle: .lody), from: self
+      )
     } else if id == "e2ee-pairing" {
       LodyShell.shared.pushNative(
         E2EEPairingController(workspaceId: workspace?.id), title: String(localized: "e2ee.pairing.title", bundle: .lody), from: self

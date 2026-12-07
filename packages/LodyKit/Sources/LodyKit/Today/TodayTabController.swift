@@ -132,7 +132,8 @@ final class TodayTabController: UIViewController {
     }
     updateEmptyState(signedIn: true)
     if let activeScope, activeScope.userId == state.userId, activeScope.workspaceId == state.workspaceId, let stream {
-      if !stream.store.isPlaintext, service.workspaceMode(state.workspaceId) == .plaintext {
+      if !stream.store.isPlaintext,
+         E2EESessionStore.shared.allowsWorkspaceContent(state.workspaceId, mode: service.workspaceMode(state.workspaceId)) {
         stream.store.start()
       }
       applyPendingTarget(to: stream)

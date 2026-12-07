@@ -107,6 +107,19 @@ public final class E2EESessionStore {
     states[workspaceId]?.isUnlocked == true
   }
 
+  /// True when workspace content operations are permitted: `.plaintext` is always
+  /// allowed, `.e2ee` is allowed only once `.unlocked`, and `.unknown` fails closed.
+  func allowsWorkspaceContent(_ workspaceId: String, mode: WorkspaceContentMode) -> Bool {
+    switch mode {
+    case .plaintext:
+      return true
+    case .e2ee:
+      return isUnlocked(workspaceId)
+    case .unknown:
+      return false
+    }
+  }
+
   public var unlockedWorkspaceIds: Set<String> {
     Set(states.values.filter(\.isUnlocked).map(\.workspaceId))
   }

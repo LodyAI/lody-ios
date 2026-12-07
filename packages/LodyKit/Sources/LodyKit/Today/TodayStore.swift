@@ -54,7 +54,7 @@ final class TodayCoordinator {
     service: TodayService = .live,
     from presenter: UIViewController?
   ) {
-    guard service.workspaceMode(workspaceId) == .plaintext else {
+    guard E2EESessionStore.shared.allowsWorkspaceContent(workspaceId, mode: service.workspaceMode(workspaceId)) else {
       LodyToastOverlay.shared.show(message: String(localized: "today.e2ee.blockedToast", bundle: .lody), kind: .warning)
       return
     }
@@ -178,7 +178,7 @@ final class TodayStore {
     self.source = source
     self.service = service
     self.storeGeneration = LocalStore.shared.generation
-    self.isPlaintext = service.workspaceMode(workspaceId) == .plaintext
+    self.isPlaintext = E2EESessionStore.shared.allowsWorkspaceContent(workspaceId, mode: service.workspaceMode(workspaceId))
     self.streamLimit = initialStreamLimit
     self.sessionSnapshot = TodaySessionSnapshot(source: source)
     installObservers()
@@ -195,7 +195,7 @@ final class TodayStore {
   }
 
   func start() {
-    isPlaintext = service.workspaceMode(workspaceId) == .plaintext
+    isPlaintext = E2EESessionStore.shared.allowsWorkspaceContent(workspaceId, mode: service.workspaceMode(workspaceId))
     guard isPlaintext else {
       onChange?(.structure)
       return
