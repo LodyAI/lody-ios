@@ -33,7 +33,12 @@ function isStreamNotFoundError(error: unknown): boolean {
   );
 }
 
-type Grant = (() => Promise<{ token: string; gatewayBaseUrl: string }>) & {
+type Grant = (() => Promise<{
+  token: string;
+  gatewayBaseUrl: string;
+  bucketId?: string;
+  attachmentToken?: string;
+}>) & {
   invalidate?: (failedToken?: string) => void;
 };
 const object = (value: unknown): Record<string, unknown> =>

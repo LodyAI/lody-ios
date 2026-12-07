@@ -152,19 +152,27 @@ const publishSubscriptions = () =>
     ids: retainedSessionIds(),
     reserved: reservedSessionIds(),
   });
-let grant: Grant | undefined,
+type RuntimeGrant = Grant & {
+  bucketId?: string;
+  attachmentToken?: string;
+};
+const DEFAULT_STREAMS_BUCKET_ID = 'lody';
+let grant: RuntimeGrant | undefined,
   expiresAt = 0;
 let lastRejectedToken: string | undefined;
-let grantPending: Promise<Grant> | undefined;
+let grantPending: Promise<RuntimeGrant> | undefined;
 function invalidateGrant(failedToken?: string) {
   if (!failedToken || grant?.token === failedToken) {
     lastRejectedToken = failedToken;
     grant = undefined;
     expiresAt = 0;
+    if (!failedToken) {
+      grantPending = undefined;
+    }
   }
 }
 const getGrant = Object.assign(
-  async function getGrant() {
+  async function getGrant(): Promise<RuntimeGrant> {
     if (grant && Date.now() < expiresAt) return grant;
     const workspaceId = state.workspace;
     const isEncrypted =
@@ -173,12 +181,16 @@ const getGrant = Object.assign(
       isEncrypted
         ? e2eeSession
             .fetchContentStreamsToken(workspaceId, lastRejectedToken)
-            .then((value): Grant => {
+            .then((value): RuntimeGrant => {
               lastRejectedToken = undefined;
               return {
                 token: value.token,
                 gatewayBaseUrl: value.gatewayBaseUrl,
                 expiresIn: value.expiresIn,
+                bucketId: value.bucketId,
+                ...(value.attachmentToken
+                  ? { attachmentToken: value.attachmentToken }
+                  : {}),
               };
             })
         : channel.request('grant', {})
@@ -214,7 +226,10 @@ const delay = (ms: number, signal: AbortSignal) =>
 const e2eeBridge: E2eeHostBridge = {
   custody: (params) => channel.request('e2eeCustody', params),
   cloud: (params) => channel.request('e2eeCloud', params),
-  emitState: (event) => channel.emit('e2eeStateChanged', event),
+  emitState: (event) => {
+    invalidateGrant();
+    channel.emit('e2eeStateChanged', event);
+  },
 };
 const e2eeSession = new E2eeSessionController(e2eeBridge);
 const state: RuntimeState = {
@@ -290,6 +305,7 @@ setSessionWorkspaceRepo(async (workspaceId, signal) => {
 });
 
 async function resetWorkspaceRepo() {
+  invalidateGrant();
   stopSessionPrefetch();
   workspaceRepoGen += 1;
   workspaceRepoCooldownUntil = 0;
@@ -1330,7 +1346,7 @@ function watch(mode: string) {
           const stream = streamNameFor();
           const roomKey = mode === 'meta' ? 'meta' : `flock:${stream}`;
           const client = new StreamsClient({
-            url: `${repoSession.gatewayBaseUrl}/ds/lody/${encodeURIComponent(stream)}`,
+            url: `${repoSession.gatewayBaseUrl}/ds/${encodeURIComponent(repoSession.bucketId)}/${encodeURIComponent(stream)}`,
             auth: async () => (await getGrant()).token,
             ...streamsWebSocketFor(
               getGrant,
@@ -1547,8 +1563,10 @@ function watch(mode: string) {
             const stream = `${state.workspace}:wf:workspace`;
             handleMissingWorkspace(() => {
               if (!authorization) return undefined;
+              const bucket =
+                authorization.bucketId || DEFAULT_STREAMS_BUCKET_ID;
               return new StreamsClient({
-                url: `${authorization.gatewayBaseUrl.replace(/\/$/, '')}/ds/lody/${encodeURIComponent(stream)}`,
+                url: `${authorization.gatewayBaseUrl.replace(/\/$/, '')}/ds/${encodeURIComponent(bucket)}/${encodeURIComponent(stream)}`,
                 auth: async () => (await getGrant()).token,
                 ...streamsWebSocketFor(
                   getGrant,
@@ -1607,8 +1625,9 @@ function watch(mode: string) {
         const authorization = await getGrant();
         if (signal.aborted) return;
         const stream = streamNameFor();
+        const bucket = authorization.bucketId || DEFAULT_STREAMS_BUCKET_ID;
         const client = new StreamsClient({
-          url: `${authorization.gatewayBaseUrl.replace(/\/$/, '')}/ds/lody/${encodeURIComponent(stream)}`,
+          url: `${authorization.gatewayBaseUrl.replace(/\/$/, '')}/ds/${encodeURIComponent(bucket)}/${encodeURIComponent(stream)}`,
           auth: async () => (await getGrant()).token,
           ...streamsWebSocketFor(
             getGrant,

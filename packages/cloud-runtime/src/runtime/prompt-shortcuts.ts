@@ -187,7 +187,12 @@ export function shortcutAccess(
 
   const readBodyDoc = async (
     stream: string,
-    getGrant: () => Promise<{ token: string; gatewayBaseUrl: string }>,
+    getGrant: () => Promise<{
+      token: string;
+      gatewayBaseUrl: string;
+      bucketId?: string;
+      attachmentToken?: string;
+    }>,
     readSignal: AbortSignal,
   ) => {
     const client = await clientFor(stream, getGrant);

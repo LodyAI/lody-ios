@@ -587,10 +587,11 @@ export function createTodayManager(env: TodayManagerEnv) {
   async function ensureClient(page: OpenTodayPage): Promise<StreamsClient> {
     if (page.client) return page.client;
     const authorization = await env.getGrant();
+    const bucket = authorization.bucketId || 'lody';
     const client = env.createClient
       ? env.createClient(page.streamId, authorization.gatewayBaseUrl)
       : new StreamsClient({
-          url: `${authorization.gatewayBaseUrl.replace(/\/$/, '')}/ds/lody/${encodeURIComponent(page.streamId)}`,
+          url: `${authorization.gatewayBaseUrl.replace(/\/$/, '')}/ds/${encodeURIComponent(bucket)}/${encodeURIComponent(page.streamId)}`,
           auth: async () => (await env.getGrant()).token,
           ...streamsWebSocketFor(
             env.getGrant,

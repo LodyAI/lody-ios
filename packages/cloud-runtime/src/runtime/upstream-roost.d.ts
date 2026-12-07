@@ -39,6 +39,7 @@ export type RoostStreamsTransportAccess = {
   readonly token: string;
   readonly gatewayBaseUrl: string;
   readonly shardHostSuffix?: string;
+  readonly bucketId?: string;
 };
 
 export type RoostWebSocketAuth = (context: {

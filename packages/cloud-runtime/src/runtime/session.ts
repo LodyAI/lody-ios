@@ -93,6 +93,8 @@ type Grant = {
   token: string;
   gatewayBaseUrl: string;
   shardHostSuffix?: string;
+  bucketId?: string;
+  attachmentToken?: string;
 };
 export type SessionTarget =
   | { backend: 'loro' }
@@ -2102,8 +2104,9 @@ export async function importUpdatesYielding(
 }
 export async function clientFor(id: string, getGrant: () => Promise<Grant>) {
   const grant = await getGrant();
+  const bucket = grant.bucketId || 'lody';
   return new StreamsClient({
-    url: `${grant.gatewayBaseUrl.replace(/\/$/, '')}/ds/lody/${encodeURIComponent(id)}`,
+    url: `${grant.gatewayBaseUrl.replace(/\/$/, '')}/ds/${encodeURIComponent(bucket)}/${encodeURIComponent(id)}`,
     auth: async () => (await getGrant()).token,
     ...streamsWebSocketFor(getGrant, grant.gatewayBaseUrl, id),
     retry: { maxAttempts: 1 },

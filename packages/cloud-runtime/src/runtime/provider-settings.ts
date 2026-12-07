@@ -21,7 +21,12 @@ type Request = z.infer<typeof AgentProvidersParams>;
 type Result = z.infer<typeof AgentProvidersResult>;
 type Item = z.infer<typeof ProviderItem>;
 type Setup = z.infer<typeof ProviderSetup>;
-type Grant = () => Promise<{ token: string; gatewayBaseUrl: string }>;
+type Grant = () => Promise<{
+  token: string;
+  gatewayBaseUrl: string;
+  bucketId?: string;
+  attachmentToken?: string;
+}>;
 const object = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)

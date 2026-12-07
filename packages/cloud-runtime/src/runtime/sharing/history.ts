@@ -5,7 +5,12 @@ import { clientFor, importUpdates, unpack } from '../session.ts';
 export async function readShareHistory(
   workspace: string,
   id: string,
-  getGrant: () => Promise<{ token: string; gatewayBaseUrl: string }>,
+  getGrant: () => Promise<{
+    token: string;
+    gatewayBaseUrl: string;
+    bucketId?: string;
+    attachmentToken?: string;
+  }>,
   signal: AbortSignal,
 ) {
   const client = await clientFor(`${workspace}:s:${id}`, getGrant);

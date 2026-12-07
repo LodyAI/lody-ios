@@ -361,7 +361,8 @@ export function createE2eeManagementController(
       const memberByMembership = new Map<
         string,
         {
-          accountId: string;
+          membershipId: string;
+          userId: string;
           role: 'owner' | 'admin' | 'member';
           revoked: boolean;
           deviceCount: number;
@@ -369,10 +370,12 @@ export function createE2eeManagementController(
       >();
       if (inspected?.members instanceof Map) {
         for (const [mid, m] of inspected.members.entries()) {
+          const midLower = mid.toLowerCase();
           const uidBytes = m.userId?.toBytes?.();
-          const uid = uidBytes ? bytesToHex(uidBytes) : mid;
-          memberByMembership.set(mid.toLowerCase(), {
-            accountId: uid,
+          const uid = uidBytes ? bytesToHex(uidBytes) : midLower;
+          memberByMembership.set(midLower, {
+            membershipId: midLower,
+            userId: uid.toLowerCase(),
             role: mapMemberRole(m.role),
             revoked: false,
             deviceCount: 0,
@@ -392,7 +395,7 @@ export function createE2eeManagementController(
       if (inspected?.devices instanceof Map) {
         for (const [deviceIdHex, d] of inspected.devices.entries()) {
           const midBytes = d.membershipId?.toBytes?.();
-          const midHex = midBytes ? bytesToHex(midBytes) : '';
+          const midHex = midBytes ? bytesToHex(midBytes).toLowerCase() : '';
           const member = memberByMembership.get(midHex);
           if (member) {
             member.deviceCount += 1;
@@ -409,7 +412,7 @@ export function createE2eeManagementController(
               : `Device ${deviceIdHex.slice(0, 8)}`;
           devices.push({
             deviceId: deviceIdHex,
-            accountId: member?.accountId ?? accountId,
+            accountId: member?.membershipId ?? (midHex || accountId),
             label,
             kind: mapDeviceKind(d.kind),
             isCurrent,
@@ -420,9 +423,9 @@ export function createE2eeManagementController(
       }
 
       const members = [...memberByMembership.values()].map((m) => {
-        const profile = profiles.get(m.accountId);
+        const profile = profiles.get(m.userId);
         return {
-          accountId: m.accountId,
+          accountId: m.membershipId,
           ...(profile?.name ? { name: profile.name } : {}),
           ...(profile?.email ? { email: profile.email } : {}),
           role: m.role,

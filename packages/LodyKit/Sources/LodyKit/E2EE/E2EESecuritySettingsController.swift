@@ -125,6 +125,49 @@ final class E2EESecuritySettingsModel: ObservableObject {
     }
   }
 
+  func removeMemberAndRotate(membershipId: String) {
+    guard !isMutating else { return }
+    isMutating = true
+    errorMessage = nil
+    statusBanner = nil
+    Task { @MainActor in
+      defer { isMutating = false }
+      if previewMode {
+        if var current = summary {
+          current.epoch += 1
+          current.members = current.members.map { member in
+            if member.accountId != membershipId { return member }
+            var copy = member
+            copy.revoked = true
+            return copy
+          }
+          summary = current
+        }
+        statusBanner = String(localized: "e2ee.security.revokedAndRotatedBanner", bundle: .lody)
+        return
+      }
+      do {
+        guard let runtime = DataRuntime.current else {
+          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+        }
+        let result = try await runtime.performE2EE(
+          RuntimeContract.Calls.E2eeManageAction.self,
+          RuntimeContract.E2eeManageActionParams(
+            workspaceId: workspaceId,
+            action: .revokeMember,
+            targetId: membershipId
+          )
+        )
+        if result.ok {
+          statusBanner = String(localized: "e2ee.security.revokedAndRotatedBanner", bundle: .lody)
+          load()
+        }
+      } catch {
+        errorMessage = error.localizedDescription
+      }
+    }
+  }
+
   func rotateEpochManually() {
     guard !isMutating else { return }
     isMutating = true
@@ -167,6 +210,7 @@ private struct E2EESecuritySettingsView: View {
   let onOpenRecovery: () -> Void
   let onOpenMachineOffer: () -> Void
   let onOpenPairing: () -> Void
+  @State private var pendingRemoveMember: RuntimeContract.E2eeMemberSummary?
 
   var body: some View {
     Form {
@@ -214,8 +258,11 @@ private struct E2EESecuritySettingsView: View {
           }
         }
 
+        let ownAccountId = summary.devices.first(where: { $0.isCurrent })?.accountId
+
         Section(header: Text(String(localized: "e2ee.security.devicesHeader", bundle: .lody))) {
           ForEach(summary.devices, id: \.deviceId) { device in
+            let isOwnDevice = ownAccountId == nil || device.accountId == ownAccountId
             HStack {
               VStack(alignment: .leading, spacing: 3) {
                 Text(device.label)
@@ -229,7 +276,7 @@ private struct E2EESecuritySettingsView: View {
                 Text(String(localized: "e2ee.security.revokedTag", bundle: .lody))
                   .font(.caption)
                   .foregroundColor(.red)
-              } else if !device.isCurrent {
+              } else if !device.isCurrent && isOwnDevice {
                 Button(role: .destructive) {
                   model.revokeDeviceAndRotate(deviceId: device.deviceId)
                 } label: {
@@ -246,6 +293,7 @@ private struct E2EESecuritySettingsView: View {
 
         Section(header: Text(String(localized: "e2ee.security.membersHeader", bundle: .lody))) {
           ForEach(summary.members, id: \.accountId) { member in
+            let canRemoveMember = !member.revoked && member.role != .owner && (ownAccountId == nil || member.accountId != ownAccountId)
             HStack {
               VStack(alignment: .leading, spacing: 2) {
                 Text(member.name ?? member.email ?? member.accountId)
@@ -255,10 +303,26 @@ private struct E2EESecuritySettingsView: View {
                   .foregroundColor(.secondary)
               }
               Spacer()
-              Text("\(member.deviceCount)")
-                .font(.caption)
-                .foregroundColor(.secondary)
+              if member.revoked {
+                Text(String(localized: "e2ee.security.revokedTag", bundle: .lody))
+                  .font(.caption)
+                  .foregroundColor(.red)
+              } else if canRemoveMember {
+                Button(role: .destructive) {
+                  pendingRemoveMember = member
+                } label: {
+                  Text(String(localized: "e2ee.security.removeMemberButton", bundle: .lody))
+                    .font(.footnote.weight(.semibold))
+                }
+                .disabled(model.isMutating)
+                .accessibilityIdentifier("e2ee-security-remove-member-\(member.accountId.prefix(8))")
+              } else {
+                Text("\(member.deviceCount)")
+                  .font(.caption)
+                  .foregroundColor(.secondary)
+              }
             }
+            .frame(minHeight: 44)
           }
         }
       } else if model.isLoading {
@@ -307,6 +371,29 @@ private struct E2EESecuritySettingsView: View {
           .frame(minHeight: 44)
         }
       }
+    }
+    .alert(
+      String(localized: "e2ee.security.removeMemberTitle", bundle: .lody),
+      isPresented: Binding(
+        get: { pendingRemoveMember != nil },
+        set: { if !$0 { pendingRemoveMember = nil } }
+      ),
+      presenting: pendingRemoveMember
+    ) { member in
+      Button(String(localized: "common.cancel", bundle: .lody), role: .cancel) {
+        pendingRemoveMember = nil
+      }
+      Button(String(localized: "e2ee.security.removeMemberButton", bundle: .lody), role: .destructive) {
+        pendingRemoveMember = nil
+        model.removeMemberAndRotate(membershipId: member.accountId)
+      }
+    } message: { member in
+      Text(
+        String.localizedStringWithFormat(
+          String(localized: "e2ee.security.removeMemberMessage", bundle: .lody),
+          member.name ?? member.email ?? member.accountId
+        )
+      )
     }
   }
 }

@@ -515,7 +515,12 @@ export async function createSession(
   args: CreateSessionArgs,
   options: CreationOptions,
   replica: { flock: Flock; client: StreamsClient },
-  getGrant: () => Promise<{ token: string; gatewayBaseUrl: string }>,
+  getGrant: () => Promise<{
+    token: string;
+    gatewayBaseUrl: string;
+    bucketId?: string;
+    attachmentToken?: string;
+  }>,
   /** A multi-repository project (web Project group), read fresh by the caller. */
   group?: WorkspaceProject,
   /** Status view `newSessionOrder`: the top of Focus. Tabs never take one. */

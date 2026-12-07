@@ -32,7 +32,12 @@ import {
 // protected-content authorization records are written. Writes are never
 // replayed automatically; callers retry with the same request id.
 
-type Grant = () => Promise<{ token: string; gatewayBaseUrl: string }>;
+type Grant = () => Promise<{
+  token: string;
+  gatewayBaseUrl: string;
+  bucketId?: string;
+  attachmentToken?: string;
+}>;
 
 /** Mirrors shared `scheduleDocSchema`; field kinds must stay identical. */
 const scheduleDocSchema = schema({

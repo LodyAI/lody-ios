@@ -142,6 +142,8 @@ type Grant = {
   token: string;
   gatewayBaseUrl: string;
   shardHostSuffix?: string;
+  bucketId?: string;
+  attachmentToken?: string;
 };
 
 export function presenceURL(grant: Grant, workspace: string) {
@@ -151,7 +153,8 @@ export function presenceURL(grant: Grant, workspace: string) {
     base.host = `presence.${grant.shardHostSuffix}`;
     base.port = '';
   }
-  return `${base.toString().replace(/\/$/, '')}/ds/lody/${encodeURIComponent(`${workspace}:meta`)}?ephemeral=presence`;
+  const bucket = grant.bucketId || 'lody';
+  return `${base.toString().replace(/\/$/, '')}/ds/${encodeURIComponent(bucket)}/${encodeURIComponent(`${workspace}:meta`)}?ephemeral=presence`;
 }
 
 export function watchMachinePresence(

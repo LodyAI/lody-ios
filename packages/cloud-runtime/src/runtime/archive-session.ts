@@ -9,7 +9,12 @@ import type { StreamsClient } from '@loro-dev/streams-client';
 import { stageFlockAppend } from './flock-stage.ts';
 import { clientFor } from './session';
 
-type Grant = () => Promise<{ token: string; gatewayBaseUrl: string }>;
+type Grant = () => Promise<{
+  token: string;
+  gatewayBaseUrl: string;
+  bucketId?: string;
+  attachmentToken?: string;
+}>;
 
 function object(value: unknown): { [key: string]: Value } {
   return value && typeof value === 'object' && !Array.isArray(value)

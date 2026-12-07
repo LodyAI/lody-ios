@@ -77,7 +77,12 @@ const SHARD_HOST_SUFFIX_PATTERN =
   /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
 const ZSTD_MAGIC = [0x28, 0xb5, 0x2f, 0xfd] as const;
 
-export type GrantSource = (() => Promise<Grant>) & {
+export type WorkspaceRepoGrant = Grant & {
+  bucketId?: string;
+  attachmentToken?: string;
+};
+
+export type GrantSource = (() => Promise<WorkspaceRepoGrant>) & {
   invalidate?: (failedToken?: string) => void;
 };
 
@@ -1007,6 +1012,7 @@ export type WorkspaceRepoSession = {
   readonly accountId: string;
   readonly workspaceId: string;
   readonly gatewayBaseUrl: string;
+  readonly bucketId: string;
   readonly storageBackend: 'native_sqlite' | 'indexeddb';
   readonly repo: LoroRepo;
   readonly transport: StreamsTransportAdapter;
@@ -1186,7 +1192,7 @@ export async function openWorkspaceRepo(options: {
     await destroyOpenedRepo();
     signal.throwIfAborted();
   }
-  let initialGrant: Grant;
+  let initialGrant: WorkspaceRepoGrant;
   try {
     initialGrant = await grantPromise;
   } catch (error) {
@@ -1198,6 +1204,7 @@ export async function openWorkspaceRepo(options: {
     signal.throwIfAborted();
   }
   const gatewayBaseUrl = initialGrant.gatewayBaseUrl.replace(/\/+$/g, '');
+  const bucketId = initialGrant.bucketId || LORO_STREAMS_BUCKET_ID;
 
   let lastToken: string | undefined = initialGrant.token;
   const auth: StreamsAuthProvider = async (context) => {
@@ -1218,7 +1225,7 @@ export async function openWorkspaceRepo(options: {
     initialGrant.shardHostSuffix,
   );
 
-  const docStreamBasePrefix = `${gatewayBaseUrl}/ds/${encodeURIComponent(LORO_STREAMS_BUCKET_ID)}/`;
+  const docStreamBasePrefix = `${gatewayBaseUrl}/ds/${encodeURIComponent(bucketId)}/`;
   const sessionStreamPrefix = `${workspaceId}:s:`;
   const roomKeyForDocStreamUrl = (streamUrl: string): string => {
     const encoded = streamUrl.startsWith(docStreamBasePrefix)
@@ -1243,7 +1250,7 @@ export async function openWorkspaceRepo(options: {
   } = wrapAdapterPersistence(
     (persistence) => {
       const baseOptions = {
-        bucketId: LORO_STREAMS_BUCKET_ID,
+        bucketId,
         metaStreamId: `${workspaceId}:meta`,
         docStreamId: (docId: string) =>
           docId.startsWith('session-')
@@ -1421,6 +1428,7 @@ export async function openWorkspaceRepo(options: {
     accountId,
     workspaceId,
     gatewayBaseUrl,
+    bucketId,
     storageBackend,
     repo,
     transport,

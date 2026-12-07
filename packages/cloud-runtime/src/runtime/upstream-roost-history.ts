@@ -165,6 +165,7 @@ function buildTransportResolver(
       ...(grant.shardHostSuffix
         ? { shardHostSuffix: grant.shardHostSuffix }
         : {}),
+      ...(grant.bucketId ? { bucketId: grant.bucketId } : {}),
     };
   };
 }

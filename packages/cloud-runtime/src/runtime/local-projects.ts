@@ -4,7 +4,12 @@ import { machineRpc } from './machine-rpc';
 import { encodeFrame } from '../frames';
 import type { Project } from '../models/catalog.ts';
 
-type Grant = () => Promise<{ token: string; gatewayBaseUrl: string }>;
+type Grant = () => Promise<{
+  token: string;
+  gatewayBaseUrl: string;
+  bucketId?: string;
+  attachmentToken?: string;
+}>;
 export type Directory = {
   path: string;
   parentPath: string | null;

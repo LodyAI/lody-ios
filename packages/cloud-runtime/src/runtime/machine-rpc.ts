@@ -6,7 +6,12 @@ import {
   streamsWebSocketEnabled,
 } from './live-read.ts';
 
-type Grant = () => Promise<{ token: string; gatewayBaseUrl: string }>;
+type Grant = () => Promise<{
+  token: string;
+  gatewayBaseUrl: string;
+  bucketId?: string;
+  attachmentToken?: string;
+}>;
 
 export type RpcReply = {
   result?: unknown;
@@ -159,9 +164,12 @@ async function createReplyStream(
  * reverse insertion order before falling back to the channel's last grant, so
  * one cancelled/closed session's grant cannot poison unrelated concurrent RPCs.
  */
-async function resolveChannelGrant(
-  channel: SharedReplyChannel,
-): Promise<{ token: string; gatewayBaseUrl: string }> {
+async function resolveChannelGrant(channel: SharedReplyChannel): Promise<{
+  token: string;
+  gatewayBaseUrl: string;
+  bucketId?: string;
+  attachmentToken?: string;
+}> {
   const candidates = [...channel.waiters.values()]
     .reverse()
     .map((w) => w.grant);

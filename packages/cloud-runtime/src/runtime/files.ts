@@ -6,7 +6,12 @@ import {
   type SessionFileRootMount,
 } from '../protocol/session-file-roots.ts';
 
-type Grant = () => Promise<{ token: string; gatewayBaseUrl: string }>;
+type Grant = () => Promise<{
+  token: string;
+  gatewayBaseUrl: string;
+  bucketId?: string;
+  attachmentToken?: string;
+}>;
 export type MachineContext = {
   workspaceId: string;
   machineId: string;
