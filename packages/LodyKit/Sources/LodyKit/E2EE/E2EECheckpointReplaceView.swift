@@ -338,11 +338,7 @@ final class E2EECheckpointReplaceController: UIViewController {
     view.backgroundColor = .lodyGround
     let host = UIHostingController(
       rootView: E2EECheckpointReplaceView(model: model) { [weak self] in
-        if let nav = self?.navigationController, nav.viewControllers.count > 1 {
-          nav.popViewController(animated: true)
-        } else {
-          self?.dismiss(animated: true)
-        }
+        if let self { LodyShell.shared.close(from: self) }
       }
     )
     addChild(host)

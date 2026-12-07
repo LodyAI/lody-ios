@@ -28,6 +28,9 @@ final class WorkspaceModeTests: XCTestCase {
     api.transport = { request in
       if request.url?.path.hasSuffix("convex/token") == true { return (Data("{\"token\":\"jwt\"}".utf8), 200) }
       let query = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+      if query["path"] as? String == "e2eeMembers:workspaces" {
+        return (try JSONSerialization.data(withJSONObject: ["status": "success", "value": []]), 200)
+      }
       let id = (query["args"] as! [[String: String]])[0]["workspaceId"]!
       XCTAssertNotEqual(id, "secret", "Pinned encryption skips remote classification")
       var value: [String: Any] = ["workspaceId": id, "admission": "legacy-unclassified"]
@@ -68,8 +71,11 @@ final class WorkspaceModeTests: XCTestCase {
       if request.url?.path.hasSuffix("convex/token") == true {
         await gate.token(); return (Data("{\"token\":\"jwt\"}".utf8), 200)
       }
-      await gate.enter()
       let query = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+      if query["path"] as? String == "e2eeMembers:workspaces" {
+        return (try JSONSerialization.data(withJSONObject: ["status": "success", "value": []]), 200)
+      }
+      await gate.enter()
       let id = (query["args"] as! [[String: String]])[0]["workspaceId"]!
       await gate.leave()
       return (try JSONSerialization.data(withJSONObject: ["status": "success", "value": ["workspaceId": id, "admission": "legacy-unclassified"]]), 200)

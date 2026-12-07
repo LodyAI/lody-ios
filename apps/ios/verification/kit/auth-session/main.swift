@@ -211,6 +211,11 @@ actor ModeRefreshGate {
     let gate = ModeRefreshGate()
     retrySession.api.transport = { request in
       if request.url?.path.hasSuffix("convex/token") == true { return (Data("{\"token\":\"jwt\"}".utf8),200) }
+      if let body = request.httpBody,
+         let query = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+         query["path"] as? String == "e2eeMembers:workspaces" {
+        return (Data("{\"status\":\"success\",\"value\":[]}".utf8), 200)
+      }
       await gate.wait()
       return (Data("{\"status\":\"success\",\"value\":{\"workspaceId\":\"target\",\"admission\":\"legacy-unclassified\"}}".utf8),200)
     }
