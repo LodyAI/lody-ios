@@ -699,6 +699,16 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       emitStatus(["creationOptionsChanged": true])
     case .e2eeStateChanged(let value):
       guard !userId.isEmpty else { return }
+      if value.state != .unlocked {
+        attachmentTokenRefreshTasks.removeValue(forKey: value.workspaceId)?.cancel()
+        if cachedE2EEAttachmentToken?.workspaceId == value.workspaceId {
+          cachedE2EEAttachmentToken = nil
+        }
+        if cachedE2EEContentTokenCredential?.workspaceId == value.workspaceId {
+          cachedE2EEContentTokenCredential = nil
+        }
+        E2EESessionStore.shared.invalidateAttachmentToken(for: value.workspaceId)
+      }
       E2EESessionStore.shared.apply(value)
       NotificationCenter.default.post(name: .lodyE2EEStateChanged, object: value)
     case .synced:

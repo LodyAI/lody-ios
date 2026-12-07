@@ -50,6 +50,10 @@ final class LocalStore: @unchecked Sendable {
     return statement
   }
   func read(_ key: String) throws -> String? {
+    if let workspaceId = Self.workspaceId(forPlaintextCacheKey: key),
+       WorkspaceModePins.shared.mode(workspaceId) != .plaintext {
+      return nil
+    }
     try open()
     let statement = try prepare("SELECT value FROM cache WHERE key = ?", [key])
     defer { sqlite3_finalize(statement) }
@@ -170,6 +174,9 @@ final class LocalStore: @unchecked Sendable {
   }
 
   func searchInbox(userID: String, workspaceID: String, query: String) throws -> [String: Any] {
+    guard WorkspaceModePins.shared.mode(workspaceID) == .plaintext else {
+      return ["projectIds": [String](), "sessions": [[String: Any]]()]
+    }
     let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !term.isEmpty else { return ["projectIds": [String](), "sessions": [[String: Any]]()] }
     try open()

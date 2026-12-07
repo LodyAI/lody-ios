@@ -95,7 +95,7 @@ extension DataRuntime {
           expiresIn = 300
         }
         if !wsId.isEmpty {
-          if case .string(let credential)? = convex.args?["credential"], !credential.isEmpty {
+          if case .string(let credential)? = convex.args["credential"], !credential.isEmpty {
             self.cachedE2EEContentTokenCredential = (
               workspaceId: wsId,
               userId: user,

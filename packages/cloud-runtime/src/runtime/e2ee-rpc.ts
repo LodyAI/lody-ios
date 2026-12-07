@@ -203,6 +203,7 @@ const ENVELOPE_FRAME_PATTERN = /^(?:[0-9a-f]{2})+$/;
 let registeredSession: E2eeSessionController | undefined;
 const rpcClients = new Map<string, RpcClientEntry>();
 const responseChannels = new Map<string, E2eeResponseChannel>();
+const pendingChannels = new Map<string, Promise<E2eeResponseChannel>>();
 const ensuredStreams = new Set<string>();
 
 /** Registers the active `E2eeSessionController` for E2EE `machineRpc` routing. */
@@ -230,6 +231,7 @@ export function resetE2eeRpcState(): void {
     for (const waiter of pending) waiter.reject(err);
   }
   responseChannels.clear();
+  pendingChannels.clear();
   ensuredStreams.clear();
   for (const entry of rpcClients.values()) {
     try {
@@ -605,31 +607,52 @@ async function getOrCreateResponseChannel(
     existing.fallbackGrant = getGrant;
     return existing;
   }
-  const grant = await getGrant();
-  signal.throwIfAborted();
-  const client = rawE2eeStreamsClient(streamId, grant, getGrant);
-  const created = await client.create({
-    contentType: 'application/json',
-    ttlSeconds: E2EE_RPC_STREAM_TTL_SECONDS,
-  });
-  if (!created.ok && created.result.code !== 'conflict') {
-    throw new Error(created.result.code);
+  const inFlight = pendingChannels.get(key);
+  if (inFlight) {
+    const channel = await inFlight;
+    signal.throwIfAborted();
+    channel.fallbackGrant = getGrant;
+    return channel;
   }
-  ensuredStreams.add(`${key}:${streamId}`);
-  const channel: E2eeResponseChannel = {
-    key,
-    workspaceId,
-    requesterDevice,
-    streamId,
-    client,
-    fallbackGrant: getGrant,
-    offset: '-1',
-    waiters: new Map(),
-    readerAbort: null,
-    readerLoop: null,
-  };
-  responseChannels.set(key, channel);
-  return channel;
+  let creation!: Promise<E2eeResponseChannel>;
+  creation = (async (): Promise<E2eeResponseChannel> => {
+    const grant = await getGrant();
+    const client = rawE2eeStreamsClient(streamId, grant, getGrant);
+    const created = await client.create({
+      contentType: 'application/json',
+      ttlSeconds: E2EE_RPC_STREAM_TTL_SECONDS,
+    });
+    if (!created.ok && created.result.code !== 'conflict') {
+      throw new Error(created.result.code);
+    }
+    const channel: E2eeResponseChannel = {
+      key,
+      workspaceId,
+      requesterDevice,
+      streamId,
+      client,
+      fallbackGrant: getGrant,
+      offset: '-1',
+      waiters: new Map(),
+      readerAbort: null,
+      readerLoop: null,
+    };
+    if (pendingChannels.get(key) === creation) {
+      ensuredStreams.add(`${key}:${streamId}`);
+      responseChannels.set(key, channel);
+    }
+    return channel;
+  })();
+  pendingChannels.set(key, creation);
+  try {
+    const channel = await creation;
+    signal.throwIfAborted();
+    return channel;
+  } finally {
+    if (pendingChannels.get(key) === creation) {
+      pendingChannels.delete(key);
+    }
+  }
 }
 
 async function appendEncryptedEnvelope(
