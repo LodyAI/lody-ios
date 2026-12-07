@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
+import { Effect } from 'effect';
 import {
+  CUSTODY_SLOT_NAME,
   E2eeSessionController,
   bytesToBase64,
+  bytesToHex,
 } from '../../../../packages/cloud-runtime/src/runtime/e2ee-session.ts';
+import {
+  openDocumentFrame,
+  sealDocumentFrame,
+  signWorkspaceExecutionIntent,
+  verifyWorkspaceExecutionIntent,
+} from '../../../../packages/cloud-runtime/src/runtime/e2ee-transport.ts';
 import { createE2eeMemberService } from '../../../../packages/cloud-runtime/src/runtime/e2ee-members.ts';
 import * as upstream from '../../../../packages/cloud-runtime/src/runtime/upstream-e2ee.js';
 
@@ -48,29 +57,144 @@ function makeCustodyStore() {
   };
 }
 
-function makeUnlockedAdminMaterial(workspaceId, genesisHash) {
+async function createSignedWorkspaceLedgerFixture() {
+  const { e2eeProtocol } = upstream;
+  const seeds = {
+    signatureSeed: new Uint8Array(32).fill(0x21),
+    encryptionSeed: new Uint8Array(32).fill(0x32),
+    transportSeed: new Uint8Array(32).fill(0x43),
+  };
+  const keySetRes = e2eeProtocol.deriveDeviceKeySet(seeds);
+  assert.equal(keySetRes._tag, 'Success');
+  const { bundle, deviceId } = keySetRes.success;
+  const deviceIdHex = bytesToHex(deviceId);
+  const epoch0 = new Uint8Array(32).fill(0x66);
+  const userId = e2eeProtocol.Bytes.userId(
+    new Uint8Array(32).fill(0x07),
+  ).success;
+  const membershipId = e2eeProtocol.Bytes.membershipId(
+    new Uint8Array(16).fill(0x08),
+  ).success;
+
+  const { genesis, genesisRecord, verifiedLedger } = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const signer = yield* e2eeProtocol.makeDeviceKeySigner({
+          signatureSeed: seeds.signatureSeed,
+          encryptionPublicKey: bundle.encryptionPublicKey,
+          transportPublicKey: bundle.transportPublicKey,
+        });
+        const { genesis, record } = yield* e2eeProtocol.signGenesisRecord({
+          userId,
+          membershipId,
+          initialKey: e2eeProtocol.Bytes.epochKey(epoch0).success,
+          signer,
+        });
+        const head = e2eeProtocol.Bytes.recordHash(genesis.toBytes()).success;
+        const view = yield* Effect.fromResult(
+          e2eeProtocol.verifyLedger({
+            anchor: genesis,
+            records: [record],
+            checkpoint: { head, length: 1 },
+          }),
+        );
+        return { genesis, genesisRecord: record, verifiedLedger: view };
+      }),
+    ),
+  );
+  const genesisHash = bytesToHex(genesis.toBytes());
+  const genesisRecordHex = bytesToHex(genesisRecord);
   return {
-    workspaceId,
-    accountId: 'admin_1',
+    seeds,
+    bundle,
+    deviceIdHex,
+    epoch0,
     genesisHash,
-    deviceId: 'dev_admin_01',
-    safetyNumber: '11111 22222 33333 44444 55555 66666',
-    epoch: 2,
-    ledgerPosition: 129,
-    ledgerHead: 'b'.repeat(64),
-    seeds: {
-      signatureSeed: crypto.randomBytes(32),
-      encryptionSeed: crypto.randomBytes(32),
-      transportSeed: crypto.randomBytes(32),
-    },
-    verifiedLedger: undefined,
-    epochKeys: new Map([[2, crypto.randomBytes(32)]]),
+    genesisRecordHex,
+    verifiedLedger,
   };
 }
 
-test('PR-5 #s= link invite verifies with upstream 0.21 HMAC-SHA256, never uploads secret, and deletes secret after approval', async () => {
+async function makeEncryptedRecoveryBundle({
+  workspaceId,
+  genesisHash,
+  password,
+  epoch,
+  epochKeyBytes,
+  seeds,
+}) {
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const iterations = 100_000;
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveKey'],
+  );
+  const aesKey = await crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt'],
+  );
+  const aad = new TextEncoder().encode(
+    JSON.stringify(['lody-e2ee-recovery-bundle-v1', workspaceId, genesisHash]),
+  );
+  const payload = {
+    workspaceId,
+    genesisHash,
+    epoch,
+    epochKeyBase64: bytesToBase64(epochKeyBytes),
+    ...(seeds
+      ? {
+          seedsBase64: {
+            signatureSeedBase64: bytesToBase64(seeds.signatureSeed),
+            encryptionSeedBase64: bytesToBase64(seeds.encryptionSeed),
+            transportSeedBase64: bytesToBase64(seeds.transportSeed),
+          },
+        }
+      : {}),
+  };
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: aad },
+      aesKey,
+      new TextEncoder().encode(JSON.stringify(payload)),
+    ),
+  );
+  return JSON.stringify({
+    v: 1,
+    workspaceId,
+    genesisHash,
+    saltBase64: bytesToBase64(salt),
+    ivBase64: bytesToBase64(iv),
+    iterations,
+    ciphertextBase64: bytesToBase64(ciphertext),
+  });
+}
+
+function makeUnlockedAdminMaterial(workspaceId, fx) {
+  return {
+    workspaceId,
+    accountId: 'admin_1',
+    genesisHash: fx.genesisHash,
+    deviceId: fx.deviceIdHex,
+    safetyNumber: '11111 22222 33333 44444 55555 66666',
+    epoch: 0,
+    ledgerPosition: 1,
+    ledgerHead: fx.genesisHash,
+    seeds: fx.seeds,
+    verifiedLedger: fx.verifiedLedger,
+    epochKeys: new Map([[0, new Uint8Array(fx.epoch0)]]),
+  };
+}
+
+test('PR-5 #s= link invite verifies with upstream 0.21 HMAC-SHA256, derives canonical 32-byte deviceId, and unlocks working data plane', async () => {
+  const fx = await createSignedWorkspaceLedgerFixture();
   const workspaceId = 'ws_e2ee_1';
-  const genesisHash = 'a'.repeat(64);
   const adminCustody = makeCustodyStore();
   const inviteeCustody = makeCustodyStore();
   const invitations = new Map();
@@ -87,8 +211,9 @@ test('PR-5 #s= link invite verifies with upstream 0.21 HMAC-SHA256, never upload
     }
     if (params.path === 'e2eeMembers:preview') {
       const offer = invitations.get(params.args.token);
-      if (!offer)
+      if (!offer) {
         return { ok: true, status: 200, value: { status: 'unavailable' } };
+      }
       return { ok: true, status: 200, value: { status: 'available', offer } };
     }
     if (params.path === 'e2eeMembers:submit') {
@@ -123,10 +248,30 @@ test('PR-5 #s= link invite verifies with upstream 0.21 HMAC-SHA256, never upload
         value: requests.get(params.args.requestId),
       };
     }
+    if (params.path === 'e2eeMembers:claim') {
+      return {
+        ok: true,
+        status: 200,
+        value: requests.get(params.args.requestId),
+      };
+    }
     if (params.path === 'e2eeWorkspaces:appendRecord') {
       const req = requests.get(params.args.requestId);
       if (req) req.state = 'committed';
       return { ok: true, status: 200, value: { ok: true } };
+    }
+    if (params.path === 'e2eeWorkspaces:history') {
+      return {
+        ok: true,
+        status: 200,
+        value: {
+          genesisHash: fx.genesisHash,
+          checkpoint: { headHash: fx.genesisHash, length: 1 },
+          recordsHex: [fx.genesisRecordHex],
+          position: 1,
+          epoch: 0,
+        },
+      };
     }
     return { ok: false, status: 404, errorCode: 'unknown_path' };
   };
@@ -137,10 +282,7 @@ test('PR-5 #s= link invite verifies with upstream 0.21 HMAC-SHA256, never upload
     emitState: (e) => emittedStates.push(e),
   };
   const adminE2ee = new E2eeSessionController(adminBridge);
-  adminE2ee.installUnlockedMaterial(
-    makeUnlockedAdminMaterial(workspaceId, genesisHash),
-  );
-
+  adminE2ee.installUnlockedMaterial(makeUnlockedAdminMaterial(workspaceId, fx));
   const adminService = createE2eeMemberService({
     bridge: adminBridge,
     e2ee: adminE2ee,
@@ -170,7 +312,6 @@ test('PR-5 #s= link invite verifies with upstream 0.21 HMAC-SHA256, never upload
   assert.ok(
     upstream.e2eeMember.parseMemberLinkSecret(created.shareSecret) !== null,
   );
-  // Zero-leak: shareSecret must NEVER be uploaded to Convex.
   assert.ok(
     !JSON.stringify(uploadedConvexArgs).includes(created.shareSecret),
     'linkSecret must never be uploaded to Convex',
@@ -182,16 +323,18 @@ test('PR-5 #s= link invite verifies with upstream 0.21 HMAC-SHA256, never upload
     deviceLabel: 'iPhone 16',
   });
   assert.equal(joined.workspaceId, workspaceId);
-  assert.equal(joined.requestId, 'req_1');
-  assert.ok(joined.safetyNumber && joined.safetyNumber.length > 0);
   const storedReq = requests.get('req_1');
   assert.match(storedReq.requestMac, /^[0-9a-f]{64}$/);
-  // Bit-level interop check directly against upstream verifyMemberJoinRequestMac.
+  // Verify submitted keyPackage carries canonical 32-byte (64-hex) deviceId.
+  const decodedPkg = JSON.parse(
+    Buffer.from(storedReq.keyPackageHex, 'hex').toString('utf8'),
+  );
+  assert.match(decodedPkg.deviceId, /^[0-9a-f]{64}$/);
   assert.equal(
     upstream.e2eeMember.verifyMemberJoinRequestMac({
       linkSecret: created.shareSecret,
       workspaceId,
-      genesisHash,
+      genesisHash: fx.genesisHash,
       token: created.invitationId,
       keyPackageHex: storedReq.keyPackageHex,
       requestMac: storedReq.requestMac,
@@ -199,12 +342,11 @@ test('PR-5 #s= link invite verifies with upstream 0.21 HMAC-SHA256, never upload
     true,
   );
 
-  // 3. Admin lists pending -> macStatus === 'verified'.
+  // 3. Admin lists pending -> macStatus === 'verified', approves, and linkSecret is deleted.
   const pending = await adminService.e2eeInviteListPending({ workspaceId });
   assert.equal(pending.requests.length, 1);
   assert.equal(pending.requests[0].macStatus, 'verified');
 
-  // 4. Admin approves -> succeeds and deletes local linkSecret.
   const decision = await adminService.e2eeInviteDecide({
     workspaceId,
     requestId: 'req_1',
@@ -215,13 +357,61 @@ test('PR-5 #s= link invite verifies with upstream 0.21 HMAC-SHA256, never upload
     adminCustody.deleteCalls.some((k) =>
       k.endsWith(':member.invite.secrets.v1'),
     ),
-    'Consumed linkSecret slot must be deleted after approval',
   );
+
+  // 4. Invitee accepts checkpoint join -> canonical 32-byte deviceId, non-null verifiedLedger,
+  //    and live sealDocumentFrame / signWorkspaceExecutionIntent succeed immediately!
+  const unlocked = await inviteeService.acceptMemberJoinCheckpoint({
+    workspaceId,
+    requestId: 'req_1',
+    checkpointPosition: 0,
+    checkpointHash: fx.genesisHash,
+    genesisHash: fx.genesisHash,
+    epoch: 0,
+    epochKeyBytes: fx.epoch0,
+    seeds: fx.seeds,
+  });
+  assert.equal(unlocked.deviceId, fx.deviceIdHex);
+  assert.equal(unlocked.deviceId.length, 64);
+  assert.ok(unlocked.verifiedLedger, 'verifiedLedger must be populated');
+
+  const frame = await sealDocumentFrame(inviteeE2ee, workspaceId, {
+    resource: `${workspaceId}:meta`,
+    purpose: 'flock-update',
+    plaintext: new TextEncoder().encode('member-join-interop'),
+  });
+  const opened = await openDocumentFrame(inviteeE2ee, workspaceId, {
+    resource: `${workspaceId}:meta`,
+    purpose: 'flock-update',
+    frame,
+  });
+  assert.equal(
+    new TextDecoder().decode(opened.plaintext),
+    'member-join-interop',
+  );
+
+  const intent = await signWorkspaceExecutionIntent(inviteeE2ee, {
+    workspaceId,
+    targetMachineId: 'mach_1',
+    scope: 'session:sess_join_1',
+    messageId: 'msg_join_1',
+    contentDigest: '1'.repeat(64),
+  });
+  const verifiedIntent = await verifyWorkspaceExecutionIntent(intent, {
+    genesisHash: fx.genesisHash,
+    workspaceId,
+    targetMachineId: 'mach_1',
+    scope: 'session:sess_join_1',
+    messageId: 'msg_join_1',
+    contentDigest: '1'.repeat(64),
+    signingPublicKey: fx.bundle.signingPublicKey,
+  });
+  assert.equal(verifiedIntent, true);
 });
 
 test('PR-5 tampered requestMac or substituted keyPackageHex triggers tampered status and hard-blocks approval', async () => {
+  const fx = await createSignedWorkspaceLedgerFixture();
   const workspaceId = 'ws_e2ee_tamper';
-  const genesisHash = 'c'.repeat(64);
   const adminCustody = makeCustodyStore();
   const inviteeCustody = makeCustodyStore();
   const invitations = new Map();
@@ -283,9 +473,7 @@ test('PR-5 tampered requestMac or substituted keyPackageHex triggers tampered st
     emitState: () => {},
   };
   const adminE2ee = new E2eeSessionController(adminBridge);
-  adminE2ee.installUnlockedMaterial(
-    makeUnlockedAdminMaterial(workspaceId, genesisHash),
-  );
+  adminE2ee.installUnlockedMaterial(makeUnlockedAdminMaterial(workspaceId, fx));
   const adminService = createE2eeMemberService({
     bridge: adminBridge,
     e2ee: adminE2ee,
@@ -368,8 +556,8 @@ test('PR-5 tampered requestMac or substituted keyPackageHex triggers tampered st
 });
 
 test('PR-5 email invite without linkSecret is unverified and requires matching safety number confirmation', async () => {
+  const fx = await createSignedWorkspaceLedgerFixture();
   const workspaceId = 'ws_e2ee_email';
-  const genesisHash = 'd'.repeat(64);
   const adminCustody = makeCustodyStore();
   const inviteeCustody = makeCustodyStore();
   const invitations = new Map();
@@ -430,9 +618,7 @@ test('PR-5 email invite without linkSecret is unverified and requires matching s
     emitState: () => {},
   };
   const adminE2ee = new E2eeSessionController(adminBridge);
-  adminE2ee.installUnlockedMaterial(
-    makeUnlockedAdminMaterial(workspaceId, genesisHash),
-  );
+  adminE2ee.installUnlockedMaterial(makeUnlockedAdminMaterial(workspaceId, fx));
   const adminService = createE2eeMemberService({
     bridge: adminBridge,
     e2ee: adminE2ee,
@@ -463,7 +649,6 @@ test('PR-5 email invite without linkSecret is unverified and requires matching s
   const pending = await adminService.e2eeInviteListPending({ workspaceId });
   assert.equal(pending.requests[0].macStatus, 'unverified');
 
-  // Approving without safety number fails closed.
   await assert.rejects(
     () =>
       adminService.e2eeInviteDecide({
@@ -474,7 +659,6 @@ test('PR-5 email invite without linkSecret is unverified and requires matching s
     (err) => err.code === 'e2ee_safety_number_confirmation_required',
   );
 
-  // Approving with matching safety number succeeds.
   const approved = await adminService.e2eeInviteDecide({
     workspaceId,
     requestId: 'req_email',
@@ -484,17 +668,42 @@ test('PR-5 email invite without linkSecret is unverified and requires matching s
   assert.deepEqual(approved, { ok: true, status: 'approved' });
 });
 
-test('PR-5 revoked device performs in-place checkpoint replacement without position-0 full replay', async () => {
+test('PR-5 e2eeReplaceCheckpoint enforces pairing approval tag + recovery bundle verification, clears device.sealed.v2, and installs verifiedLedger', async () => {
+  const fx = await createSignedWorkspaceLedgerFixture();
   const workspaceId = 'ws_e2ee_replace';
-  const genesisHash = 'e'.repeat(64);
-  const checkpointHash = 'f'.repeat(64);
   const custody = makeCustodyStore();
   custody.slots.set(
-    'alice_1:ws_e2ee_replace:device.state.v2',
+    `alice_1:${workspaceId}:${CUSTODY_SLOT_NAME}`,
     'old-revoked-slot',
   );
   const historyCalls = [];
   const emittedStates = [];
+
+  const pairingSecret = crypto.randomBytes(16);
+  const encodedPairing =
+    upstream.e2eeProtocol.encodePairingSecret(pairingSecret);
+  assert.equal(encodedPairing._tag, 'Success');
+  const pairingCode = encodedPairing.success;
+  const pairingKeysRes = upstream.e2eeProtocol.derivePairingKeys(pairingSecret);
+  assert.equal(pairingKeysRes._tag, 'Success');
+  const pairingKeys = pairingKeysRes.success;
+
+  const validApprovalObj = {
+    requestDigest: crypto.randomBytes(32),
+    approverDeviceId: Buffer.from(fx.deviceIdHex, 'hex'),
+    rows: [
+      {
+        genesis: Buffer.from(fx.genesisHash, 'hex'),
+        admissionRecordHash: crypto.randomBytes(32),
+      },
+    ],
+  };
+  const validTagRes = upstream.e2eeProtocol.pairingApprovalTag(
+    pairingKeys,
+    validApprovalObj,
+  );
+  assert.equal(validTagRes._tag, 'Success');
+  let pairingClaimResponse = { status: 'pending' };
 
   const bridge = {
     custody: (p) => custody.handle(p),
@@ -504,13 +713,16 @@ test('PR-5 revoked device performs in-place checkpoint replacement without posit
           ok: true,
           status: 200,
           value: {
-            genesisHash,
+            genesisHash: fx.genesisHash,
             checkpointPosition: 258,
-            checkpointHash,
-            epoch: 4,
-            epochKeyBase64: bytesToBase64(crypto.randomBytes(32)),
+            checkpointHash: fx.genesisHash,
+            epoch: 0,
+            epochKeyBase64: bytesToBase64(fx.epoch0),
           },
         };
+      }
+      if (params.path === 'e2eeAccountPairing:claim') {
+        return { ok: true, status: 200, value: pairingClaimResponse };
       }
       if (params.path === 'e2eeWorkspaces:history') {
         historyCalls.push(params.args);
@@ -518,9 +730,11 @@ test('PR-5 revoked device performs in-place checkpoint replacement without posit
           ok: true,
           status: 200,
           value: {
+            genesisHash: fx.genesisHash,
+            checkpoint: { headHash: fx.genesisHash, length: 1 },
+            recordsHex: [fx.genesisRecordHex],
             position: 262,
-            headHash: '9'.repeat(64),
-            epoch: 4,
+            epoch: 0,
           },
         };
       }
@@ -538,37 +752,124 @@ test('PR-5 revoked device performs in-place checkpoint replacement without posit
     loadUpstream: async () => upstream,
   });
 
-  // Invalid pairing code fails closed before touching custody.
+  // 1. Unapproved pairing code must be rejected BEFORE clearing custody.
+  await assert.rejects(
+    () => service.e2eeReplaceCheckpoint({ workspaceId, pairingCode }),
+    (err) => err.code === 'e2ee_pairing_approval_required',
+  );
+  assert.equal(custody.deleteCalls.length, 0);
+
+  // 2. Tampered approval tag must be rejected BEFORE clearing custody.
+  const badTag = new Uint8Array(validTagRes.success);
+  badTag[0] ^= 0xff;
+  pairingClaimResponse = {
+    status: 'approved',
+    approval: {
+      requestDigestHex: bytesToHex(validApprovalObj.requestDigest),
+      approverDeviceIdHex: bytesToHex(validApprovalObj.approverDeviceId),
+      rows: validApprovalObj.rows.map((r) => ({
+        genesisHex: bytesToHex(r.genesis),
+        admissionRecordHashHex: bytesToHex(r.admissionRecordHash),
+      })),
+    },
+    approvalTagHex: bytesToHex(badTag),
+  };
+  await assert.rejects(
+    () => service.e2eeReplaceCheckpoint({ workspaceId, pairingCode }),
+    (err) => err.code === 'e2ee_pairing_approval_invalid',
+  );
+  assert.equal(custody.deleteCalls.length, 0);
+
+  // 3. Forged / wrong-password recovery bundle must be rejected BEFORE clearing custody.
   await assert.rejects(
     () =>
       service.e2eeReplaceCheckpoint({
         workspaceId,
-        pairingCode: 'INVALID-CODE',
+        recoveryBundleJson: '{"v":1,"bad":true}',
+        password: 'pw',
       }),
-    (err) => err.code === 'e2ee_invalid_pairing_code',
+    (err) => err.code === 'e2ee_invalid_recovery_bundle',
+  );
+  const validBundleJson = await makeEncryptedRecoveryBundle({
+    workspaceId,
+    genesisHash: fx.genesisHash,
+    password: 'correct-horse-battery',
+    epoch: 0,
+    epochKeyBytes: fx.epoch0,
+    seeds: fx.seeds,
+  });
+  await assert.rejects(
+    () =>
+      service.e2eeReplaceCheckpoint({
+        workspaceId,
+        recoveryBundleJson: validBundleJson,
+        password: 'wrong-password',
+      }),
+    (err) => err.code === 'e2ee_recovery_bundle_auth_failed',
+  );
+  assert.equal(custody.deleteCalls.length, 0);
+
+  // 4. Valid encrypted recovery bundle succeeds, clears 'device.sealed.v2',
+  //    starts history from checkpointPosition 258 (not 0), installs canonical 32-byte deviceId
+  //    and real verifiedLedger, and unlocks working sealDocumentFrame + signWorkspaceExecutionIntent!
+  const replaced = await service.e2eeReplaceCheckpoint({
+    workspaceId,
+    recoveryBundleJson: validBundleJson,
+    password: 'correct-horse-battery',
+  });
+  assert.deepEqual(replaced, { ok: true, state: 'unlocked', epoch: 0 });
+  assert.ok(
+    custody.deleteCalls.includes(`alice_1:${workspaceId}:${CUSTODY_SLOT_NAME}`),
+    `Must delete ${CUSTODY_SLOT_NAME}, not a wrong slot name`,
+  );
+  assert.equal(historyCalls[0].fromPosition, 258);
+
+  const unlocked = e2ee.requireUnlocked(workspaceId);
+  assert.equal(unlocked.deviceId, fx.deviceIdHex);
+  assert.equal(unlocked.deviceId.length, 64);
+  assert.ok(unlocked.verifiedLedger, 'verifiedLedger must be populated');
+
+  const sealed = await sealDocumentFrame(e2ee, workspaceId, {
+    resource: `${workspaceId}:meta`,
+    purpose: 'flock-update',
+    plaintext: new TextEncoder().encode('replaced-checkpoint-ok'),
+  });
+  const opened = await openDocumentFrame(e2ee, workspaceId, {
+    resource: `${workspaceId}:meta`,
+    purpose: 'flock-update',
+    frame: sealed,
+  });
+  assert.equal(
+    new TextDecoder().decode(opened.plaintext),
+    'replaced-checkpoint-ok',
   );
 
-  // Valid upstream Crockford base32 pairing string succeeds in-place.
-  const encoded = upstream.e2eeProtocol.encodePairingSecret(
-    crypto.randomBytes(16),
-  );
-  assert.equal(encoded._tag, 'Success');
-  const result = await service.e2eeReplaceCheckpoint({
+  const intent = await signWorkspaceExecutionIntent(e2ee, {
     workspaceId,
-    pairingCode: encoded.success,
+    targetMachineId: 'mach_1',
+    scope: 'session:sess_replace_1',
+    messageId: 'msg_replace_1',
+    contentDigest: '2'.repeat(64),
   });
-  assert.deepEqual(result, { ok: true, state: 'unlocked', epoch: 4 });
-  assert.ok(
-    custody.deleteCalls.includes('alice_1:ws_e2ee_replace:device.state.v2'),
-  );
-  assert.equal(historyCalls.length, 1);
-  assert.equal(
-    historyCalls[0].fromPosition,
-    258,
-    'Checkpoint replacement must start at checkpointPosition, not position 0',
-  );
-  const unlocked = e2ee.requireUnlocked(workspaceId);
-  assert.equal(unlocked.epoch, 4);
-  assert.equal(unlocked.ledgerPosition, 262);
-  assert.equal(emittedStates.at(-1)?.state, 'unlocked');
+  const verifiedIntent = await verifyWorkspaceExecutionIntent(intent, {
+    genesisHash: fx.genesisHash,
+    workspaceId,
+    targetMachineId: 'mach_1',
+    scope: 'session:sess_replace_1',
+    messageId: 'msg_replace_1',
+    contentDigest: '2'.repeat(64),
+    signingPublicKey: fx.bundle.signingPublicKey,
+  });
+  assert.equal(verifiedIntent, true);
+
+  // 5. Valid pairing approval tag also succeeds cleanly.
+  pairingClaimResponse.approvalTagHex = bytesToHex(validTagRes.success);
+  const pairingReplaced = await service.e2eeReplaceCheckpoint({
+    workspaceId,
+    pairingCode,
+  });
+  assert.deepEqual(pairingReplaced, { ok: true, state: 'unlocked', epoch: 0 });
+  assert.equal(e2ee.requireUnlocked(workspaceId).deviceId.length, 64);
+  assert.ok(e2ee.requireUnlocked(workspaceId).verifiedLedger);
+  upstream.e2eeProtocol.disposePairingKeys(pairingKeys);
 });

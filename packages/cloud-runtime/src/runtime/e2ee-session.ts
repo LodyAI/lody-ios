@@ -165,7 +165,7 @@ export function classifyE2eeErrorCode(
   return undefined;
 }
 
-const CUSTODY_SLOT_NAME = 'device.sealed.v2';
+export const CUSTODY_SLOT_NAME = 'device.sealed.v2';
 const CUSTODY_IV_BYTES = 12;
 
 interface SealedDeviceStatePayload {
