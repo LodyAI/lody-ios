@@ -861,7 +861,9 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
         )
       })
     }
-    children.append(shareMenu(session))
+    if let share = shareMenu(session) {
+      children.append(share)
+    }
     if let status = statusMenu(session) {
       children.append(status)
     }

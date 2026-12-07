@@ -425,5 +425,126 @@ final class UploadProtocol: URLProtocol {
     assert(sent == sent.sorted(), "Upload bytes must progress monotonically")
     print("PASS: real loopback URLSession callbacks, image/file phases, cumulative multipart progress and failed-upload cleanup")
     print("PASS: native image/file upload and disk download, authorization, safe filenames, failed/incomplete responses and size limits")
+
+    // Streaming CryptoKit AES-256-GCM encrypted attachment round-trip, tamper detection, and fail-closed mode gates.
+    let e2eeSource = root.appendingPathComponent("e2ee-payload.bin")
+    let chunkSize = 64 * 1024
+    var sourceBytes = Data(capacity: chunkSize * 2 + 12345)
+    for idx in 0..<(chunkSize * 2 + 12345) {
+      sourceBytes.append(UInt8(truncatingIfNeeded: idx &* 31 &+ 7))
+    }
+    try sourceBytes.write(to: e2eeSource)
+
+    // Unknown workspaces must fail closed before reading bytes.
+    do {
+      _ = try await SessionAttachments.uploadEncrypted(
+        workspaceId: "unknown",
+        sessionId: "s1",
+        localUri: e2eeSource.absoluteString,
+        kind: .file,
+        fileName: "e2ee-payload.bin",
+        mimeType: "application/octet-stream",
+        attachmentToken: nil,
+        pins: pins,
+        chunkBytes: chunkSize,
+        uploadPart: { _, _ in preconditionFailure("Unknown workspace must not upload") }
+      )
+      preconditionFailure("Unknown workspace must be blocked for E2EE attachment upload")
+    } catch WorkspaceContentError.blocked { }
+
+    final class EncryptedBlobStore: @unchecked Sendable {
+      private let lock = NSLock()
+      private var blobs: [String: Data] = [:]
+      func put(_ id: String, _ data: Data) { lock.withLock { blobs[id] = data } }
+      func get(_ id: String) -> Data? { lock.withLock { blobs[id] } }
+      func tamper(_ id: String) {
+        lock.withLock {
+          if var d = blobs[id], !d.isEmpty {
+            d[0] ^= 0xff
+            blobs[id] = d
+          }
+        }
+      }
+      var count: Int { lock.withLock { blobs.count } }
+    }
+    let blobStore = EncryptedBlobStore()
+    let uploaded = try await SessionAttachments.uploadEncrypted(
+      workspaceId: "encrypted",
+      sessionId: "s-e2ee",
+      localUri: e2eeSource.absoluteString,
+      kind: .file,
+      fileName: "e2ee-payload.bin",
+      mimeType: "application/octet-stream",
+      attachmentToken: nil,
+      pins: pins,
+      chunkBytes: chunkSize,
+      uploadPart: { sealed, index in
+        let partId = "part_\(index)"
+        blobStore.put(partId, sealed)
+        return partId
+      }
+    )
+    let manifest = uploaded.manifest!
+    precondition(manifest.v == 1 && manifest.parts == ["part_0", "part_1", "part_2"])
+    precondition(manifest.sizeBytes == sourceBytes.count)
+    precondition(blobStore.count == 3)
+    precondition(blobStore.get("part_0")!.count == chunkSize + 16)
+    precondition(blobStore.get("part_2")!.count == 12345 + 16)
+
+    let downloadDir = root.appendingPathComponent("e2ee-download")
+    let e2eeDownloaded = try await SessionAttachments.downloadEncrypted(
+      workspaceId: "encrypted",
+      sessionId: "s-e2ee",
+      manifest: manifest,
+      attachmentToken: nil,
+      directory: downloadDir,
+      pins: pins,
+      chunkBytes: chunkSize,
+      fetchPart: { partId, _ in blobStore.get(partId)! }
+    )
+    let restoredURL = URL(string: e2eeDownloaded.localUri!)!
+    let restoredBytes = try Data(contentsOf: restoredURL)
+    precondition(restoredBytes == sourceBytes, "Decrypted attachment must match original bytes")
+    precondition(e2eeDownloaded.sha256 == uploaded.sha256, "Decrypted SHA-256 must match upload SHA-256")
+
+    // Wrong AAD (different sessionId) must fail authentication and clean up partial file.
+    let badSessionDir = root.appendingPathComponent("e2ee-bad-session")
+    do {
+      _ = try await SessionAttachments.downloadEncrypted(
+        workspaceId: "encrypted",
+        sessionId: "s-other",
+        manifest: manifest,
+        attachmentToken: nil,
+        directory: badSessionDir,
+        pins: pins,
+        chunkBytes: chunkSize,
+        fetchPart: { partId, _ in blobStore.get(partId)! }
+      )
+      preconditionFailure("Wrong sessionId AAD must fail decryption")
+    } catch let err as SessionAttachments.E2EEAttachmentError {
+      precondition(err.code == "e2ee_attachment_decrypt_failed")
+      precondition(!FileManager.default.fileExists(atPath: badSessionDir.appendingPathComponent("e2ee-payload.bin").path))
+    }
+
+    // Tampered ciphertext must fail authentication and clean up partial file.
+    blobStore.tamper("part_1")
+    let tamperDir = root.appendingPathComponent("e2ee-tamper")
+    do {
+      _ = try await SessionAttachments.downloadEncrypted(
+        workspaceId: "encrypted",
+        sessionId: "s-e2ee",
+        manifest: manifest,
+        attachmentToken: nil,
+        directory: tamperDir,
+        pins: pins,
+        chunkBytes: chunkSize,
+        fetchPart: { partId, _ in blobStore.get(partId)! }
+      )
+      preconditionFailure("Tampered ciphertext must fail decryption")
+    } catch let err as SessionAttachments.E2EEAttachmentError {
+      precondition(err.code == "e2ee_attachment_decrypt_failed")
+      precondition(!FileManager.default.fileExists(atPath: tamperDir.appendingPathComponent("e2ee-payload.bin").path))
+    }
+    print("PASS: streaming CryptoKit AES-256-GCM encrypted attachment round-trip, AAD/tamper rejection, and mode gating")
   }
 }

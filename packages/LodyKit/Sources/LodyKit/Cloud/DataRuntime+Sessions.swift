@@ -256,11 +256,21 @@ extension DataRuntime {
     let expands = text.contains("$") || text.contains("@session:") || text.contains("@role:") || text.contains("/shortcut:")
     sendTurnCall(payload, inject: inject, sink: sink, task: task, timeout: expands ? 120 : nil)
   }
+  private func allowsTurnSend(workspace: String) -> Bool {
+    switch WorkspaceModePins.shared.mode(workspace) {
+    case .plaintext:
+      return true
+    case .e2ee:
+      return E2EESessionStore.shared.isUnlocked(workspace)
+    case .unknown:
+      return false
+    }
+  }
   private func sendTurnCall(_ payload: String, inject: [String: Any], sink: ReplySink, task: String?, timeout: Double?) {
     let release: @MainActor (Bool) -> Void = { success in
       if let task { SessionBackgroundTasks.shared.finish(task, success: success) }
     }
-    guard let workspace, WorkspaceModePins.shared.mode(workspace) == .plaintext,
+    guard let workspace, allowsTurnSend(workspace: workspace),
           health.ready, contractReady, channel != nil,
           let data = payload.data(using: .utf8), data.count <= 128 * 1024,
           var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -278,7 +288,7 @@ extension DataRuntime {
       return
     }
     Task { @MainActor in
-      guard let workspace = self.workspace, WorkspaceModePins.shared.mode(workspace) == .plaintext,
+      guard let workspace = self.workspace, self.allowsTurnSend(workspace: workspace),
             self.health.ready, self.contractReady, let channel = self.channel else {
         release(false)
         sink.resolve(notSentReasonJSON("session_not_ready"))

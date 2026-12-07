@@ -28,12 +28,16 @@ enum SessionNavigation {
       let target = query.isEmpty ? SessionTabSelection().resolve(state.catalog.session(id)!, all: state.catalog.sessions, user: state.userId, workspace: state.workspaceId) : id
       open(target, query: query, source: source)
     case "share":
+      guard WorkspaceModePins.shared.allowsPlaintextOnlyFeature(state.workspaceId) else { throw WorkspaceContentError.blocked }
       let id = fields["sessionId"] as! String
       guard state.catalog.session(id) != nil else { throw OutboxError.scopeExpired }
       let content = LodyNativePages.make("session-share", params: SessionController.json(["workspaceId": state.workspaceId, "sessionId": id]))!
       LodyShell.shared.presentNative(content, title: String(localized: "share.title", bundle: .lody), grabber: true)
     case "create":
-      guard state.workspace?.resolvedMode == .plaintext else { throw WorkspaceContentError.blocked }
+      let mode = state.workspace?.resolvedMode ?? .unknown
+      guard mode == .plaintext || (mode == .e2ee && E2EESessionStore.shared.isUnlocked(state.workspaceId)) else {
+        throw WorkspaceContentError.blocked
+      }
       if fields["draft"] == nil, let existing = activeCreatePage, !existing.closed,
          !existing.isBeingDismissed, existing.navigationController?.isBeingDismissed != true,
          !existing.isMovingFromParent {

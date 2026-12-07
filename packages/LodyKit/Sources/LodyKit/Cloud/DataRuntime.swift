@@ -58,9 +58,11 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   var githubTasks: [String: Task<Void, Never>] = [:]
   var shareTasks: [String: Task<Void, Never>] = [:]
   var e2eeCloudTasks: [String: Task<Void, Never>] = [:]
+  var e2eeAttachmentTasks: [String: Task<Void, Never>] = [:]
   var health = RuntimeHealth()
   private var pingPending = false
   var workspace: String?
+  private var workspaceGenesisHash: String?
   var owner = ""
   var generation = 0
   var backgrounded = false
@@ -126,15 +128,15 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       tick()
     }
   }
-  func start(workspace: String, owner: String, userId: String) {
-    guard WorkspaceModePins.shared.mode(workspace) == .plaintext else { stop(); return }
+  func start(workspace: String, owner: String, userId: String, genesisHash: String? = nil) {
+    guard WorkspaceModePins.shared.allowsRuntime(workspace) else { stop(); return }
     if self.workspace != workspace || self.userId != userId {
       dropPendingSessionWrites()
       sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; sessionSnapshot = nil; retainedSessions = []; reservedSessions = []; billing.clear()
     }
     disposeView()
     self.userId = userId; cacheErrorShown = false
-    self.workspace = workspace; self.owner = owner; health = RuntimeHealth()
+    self.workspace = workspace; self.workspaceGenesisHash = genesisHash; self.owner = owner; health = RuntimeHealth()
     backgrounded = UIApplication.shared.applicationState == .background
     if backgrounded { publish("background", reason: "paused") }
     else {
@@ -145,13 +147,14 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   func stop(owner: String? = nil) {
     if let owner, self.owner != owner { return }
     dropPendingSessionWrites()
-    workspace = nil; sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; retainedSessions = []; reservedSessions = []; userId = ""; billing.clear(); disposeView(); publish("stopped", reason: "unsubscribe")
+    workspace = nil; workspaceGenesisHash = nil; sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; retainedSessions = []; reservedSessions = []; userId = ""; billing.clear(); disposeView(); publish("stopped", reason: "unsubscribe")
   }
   private static let pendingStorageClearKey = "lody.runtime.pendingIndexedDBClear"
 
   static func clearPersistentStorage() async {
     StreamsGrantKeychain.clear()
     E2EEKeychain.shared.clearAll()
+    E2EESessionStore.shared.clearAll()
     ConvexCloud.clearCachedToken()
     await LodyImagePipeline.clearAuthenticatedCache()
     await withCheckedContinuation { continuation in
@@ -272,6 +275,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     githubTasks.values.forEach { $0.cancel() }; githubTasks.removeAll()
     shareTasks.values.forEach { $0.cancel() }; shareTasks.removeAll()
     e2eeCloudTasks.values.forEach { $0.cancel() }; e2eeCloudTasks.removeAll()
+    e2eeAttachmentTasks.values.forEach { $0.cancel() }; e2eeAttachmentTasks.removeAll()
     pingPending = false
     let old = webView; webView = nil
     old?.configuration.userContentController.removeScriptMessageHandler(forName: "dataRuntime")
@@ -372,7 +376,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       return
     }
     let fits = session.utf8.count <= 12 * 1024 * 1024
-    if fits, synced == true, let key {
+    if fits, synced == true, let key, WorkspaceModePins.shared.allowsPlaintextOnlyFeature(key.workspace) {
       let isInitialSync = syncedSessions.insert(key).inserted
       enqueueSessionWrite(session, for: key, immediate: isInitialSync || workFinished)
     } else if workFinished, let key {
@@ -441,7 +445,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     guard pending.key.workspace == workspace,
           pending.key.userId == userId,
           pending.generation == generation,
-          !pending.key.userId.isEmpty else { return }
+          !pending.key.userId.isEmpty,
+          WorkspaceModePins.shared.allowsPlaintextOnlyFeature(pending.key.workspace) else { return }
     sessionWriteDispatchCount += 1
     let generation = pending.generation
     let storeGeneration = pending.storeGeneration
@@ -543,11 +548,17 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
   private func startRuntime(_ view: WKWebView) {
     guard let workspace, let channel else { return }
+    let mode = WorkspaceModePins.shared.mode(workspace)
+    guard mode == .plaintext || mode == .e2ee else { stop(); return }
+    let startMode: RuntimeContract.StartParamsWorkspaceMode = mode == .e2ee ? .e2ee : .plaintext
+    let genesis = mode == .e2ee ? (workspaceGenesisHash ?? WorkspaceModePins.shared.genesisHash(workspace)) : nil
     // The runtime cannot see the member's role; Home also withdraws actions once the role is read later.
     let params = RuntimeContract.StartParams(
       workspaceId: workspace, userId: userId, active: !backgrounded, knownRepos: knownRepos,
       workspaceReadOnly: WorkspaceMembers.readOnly(userId: userId, workspaceId: workspace),
-      nativeRepoStorage: true
+      nativeRepoStorage: true,
+      workspaceMode: startMode,
+      genesisHash: genesis
     )
     Task { @MainActor [weak self, weak view] in
       let started = (try? await channel.call(RuntimeContract.Calls.Start.self, params)) != nil
@@ -587,6 +598,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     case .creationOptionsChanged:
       emitStatus(["creationOptionsChanged": true])
     case .e2eeStateChanged(let value):
+      guard !userId.isEmpty else { return }
+      E2EESessionStore.shared.apply(value)
       NotificationCenter.default.post(name: .lodyE2EEStateChanged, object: value)
     case .synced:
       if phase != "live" { publish("live", reason: "synced") }

@@ -1,10 +1,49 @@
 import Foundation
 
-public enum AppLink: Equatable, Sendable {
+public enum AppLink: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
   case session(workspace: String?, session: String)
   case today(workspace: String, userId: String, date: String)
   case share
   case page(String, [String: String])
+  case e2eeInvite(workspace: String?, inviteId: String, offerJson: String?, secret: String?)
+  case e2eePairing(code: String)
+
+  /// Redacted textual description that never includes `#s=` secrets, offer payloads, or pairing codes.
+  public var description: String {
+    switch self {
+    case .session(let workspace, let session):
+      return "AppLink.session(workspace: \(workspace ?? "nil"), session: \(session))"
+    case .today(let workspace, let userId, let date):
+      return "AppLink.today(workspace: \(workspace), userId: \(userId), date: \(date))"
+    case .share:
+      return "AppLink.share"
+    case .page(let id, _):
+      return "AppLink.page(\(id))"
+    case .e2eeInvite(let workspace, let inviteId, let offerJson, let secret):
+      let hasOffer = offerJson != nil
+      let hasSecret = secret != nil
+      return "AppLink.e2eeInvite(workspace: \(workspace ?? "nil"), inviteId: \(inviteId), hasOffer: \(hasOffer), hasSecret: \(hasSecret))"
+    case .e2eePairing:
+      return "AppLink.e2eePairing(code: <redacted>)"
+    }
+  }
+
+  public var debugDescription: String { description }
+
+  /// Strips any `#...` fragment so `#s=` secrets never survive into logs, diagnostics, or fallback URLs.
+  public static func stripFragment(_ raw: String) -> String {
+    guard let hashIndex = raw.firstIndex(of: "#") else { return raw }
+    return String(raw[..<hashIndex])
+  }
+
+  /// Returns a log-safe URL string with fragments stripped and pairing codes redacted.
+  public static func redactURL(_ raw: String) -> String {
+    let stripped = stripFragment(raw)
+    if stripped.lowercased().hasPrefix("lody://pair") {
+      return "lody://pair/<redacted>"
+    }
+    return stripped
+  }
 
   /// Top-level `lody.ai` paths that are never workspace slugs (mirrors `@lody/shared` `RESERVED_WORKSPACE_SLUGS`).
   private static let reservedWorkspaceSlugs: Set<String> = [
@@ -42,29 +81,37 @@ public enum AppLink: Equatable, Sendable {
   ]
 
   public static func parse(_ raw: String) -> AppLink? {
-    guard raw.count <= 8192,
+    guard raw.count <= 16384,
           !raw.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 || $0 == "\\" || CharacterSet.whitespacesAndNewlines.contains($0) })
     else { return nil }
 
-    let lowered = raw.lowercased()
+    let (withoutFragment, rawFragment) = splitFragment(raw)
+    let lowered = withoutFragment.lowercased()
     if lowered.hasPrefix("https://") {
-      return parseWebSessionURL(raw)
+      return parseWebURL(withoutFragment, rawFragment: rawFragment)
     }
     guard lowered.hasPrefix("lody://") else { return nil }
-    let tail = String(raw.dropFirst(7))
-    let path = String(tail.prefix { $0 != "?" && $0 != "#" })
+    let tail = String(withoutFragment.dropFirst(7))
+    let path = String(tail.prefix { $0 != "?" })
     let pieces = path.split(separator: "/", omittingEmptySubsequences: false)
     let segments = pieces.first == "" ? Array(pieces.dropFirst()) : pieces
 
+    if segments.count == 2, segments[0].lowercased() == "invite", segments[1].lowercased() == "open" {
+      return parseDesktopInviteLink(withoutFragment, rawFragment: rawFragment)
+    }
+    if !segments.isEmpty, segments[0].lowercased() == "pair" {
+      return parsePairingLink(withoutFragment, segments: segments, rawFragment: rawFragment)
+    }
     if segments.count == 2, segments[0] == "session" {
-      return parseCanonicalSessionLink(raw, rawSession: String(segments[1]))
+      guard rawFragment == nil else { return nil }
+      return parseCanonicalSessionLink(withoutFragment, rawSession: String(segments[1]))
     }
     if segments.count == 3, segments[1] == "sessions",
        let workspace = segment(String(segments[0])), let session = segment(String(segments[2])) {
       return .session(workspace: workspace, session: session)
     }
     if segments.count == 2, segments[0] == "share", UUID(uuidString: String(segments[1])) != nil { return .share }
-    let query = URLComponents(string: raw)?.queryItems?.reduce(into: [String: String]()) { $0[$1.name] = $1.value ?? "" } ?? [:]
+    let query = URLComponents(string: withoutFragment)?.queryItems?.reduce(into: [String: String]()) { $0[$1.name] = $1.value ?? "" } ?? [:]
     if segments.count == 3, segments[0] == "today",
        let userId = canonicalEncodedSegment(String(segments[1])),
        let date = validTodayDate(String(segments[2])),
@@ -80,9 +127,123 @@ public enum AppLink: Equatable, Sendable {
     return nil
   }
 
-  /// Parses `https://lody.ai/<workspaceSlug>/sessions/<sessionId>` (plus optional `?tab=session:<tabId>`).
-  private static func parseWebSessionURL(_ raw: String) -> AppLink? {
-    guard let components = URLComponents(string: raw),
+  /// Splits `raw` at the first `#` so `#s=` / `#e2ee=` fragments are extracted and immediately stripped.
+  private static func splitFragment(_ raw: String) -> (withoutFragment: String, fragment: String?) {
+    guard let hashIndex = raw.firstIndex(of: "#") else { return (raw, nil) }
+    let base = String(raw[..<hashIndex])
+    let fragment = String(raw[raw.index(after: hashIndex)...])
+    return (base, fragment)
+  }
+
+  private static func parseFragmentParams(_ fragment: String?) -> [String: String] {
+    guard let fragment, !fragment.isEmpty else { return [:] }
+    var result: [String: String] = [:]
+    for pair in fragment.split(separator: "&", omittingEmptySubsequences: true) {
+      let rawPair = String(pair)
+      if let eq = rawPair.firstIndex(of: "=") {
+        let key = String(rawPair[..<eq])
+        let rawValue = String(rawPair[rawPair.index(after: eq)...])
+        guard !key.isEmpty, let decoded = rawValue.removingPercentEncoding else { continue }
+        result[key] = decoded
+      }
+    }
+    return result
+  }
+
+  private static func nonEmptySecret(_ value: String?) -> String? {
+    guard let value, !value.isEmpty, value.count <= 2048 else { return nil }
+    return value
+  }
+
+  private static func extractOfferFields(_ offerJson: String?) -> (inviteId: String?, workspaceId: String?) {
+    guard let offerJson, !offerJson.isEmpty else { return (nil, nil) }
+    var data = offerJson.data(using: .utf8)
+    var object = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    if object == nil {
+      // Also accept base64url-encoded JSON member offers.
+      var padded = offerJson
+        .replacingOccurrences(of: "-", with: "+")
+        .replacingOccurrences(of: "_", with: "/")
+      let rem = padded.count % 4
+      if rem != 0 { padded += String(repeating: "=", count: 4 - rem) }
+      if let decoded = Data(base64Encoded: padded) {
+        data = decoded
+        object = try? JSONSerialization.jsonObject(with: decoded) as? [String: Any]
+      }
+    }
+    guard let object else { return (nil, nil) }
+    let rawInviteId = (object["invitationId"] as? String)
+      ?? (object["inviteId"] as? String)
+      ?? (object["requestId"] as? String)
+    let rawWorkspace = object["workspaceId"] as? String
+    let inviteId = rawInviteId.flatMap { safeIdentifier($0) ? $0 : nil }
+    let workspaceId = rawWorkspace.flatMap { safeIdentifier($0) ? $0 : nil }
+    return (inviteId, workspaceId)
+  }
+
+  /// Parses `lody://invite/open?memberOffer=...#s=...` (with optional `workspace` and `inviteId`/`token`).
+  private static func parseDesktopInviteLink(_ withoutFragment: String, rawFragment: String?) -> AppLink? {
+    guard let components = URLComponents(string: withoutFragment),
+          components.scheme?.lowercased() == "lody",
+          components.host?.lowercased() == "invite",
+          components.user == nil,
+          components.password == nil,
+          components.port == nil else { return nil }
+    let query = components.queryItems?.reduce(into: [String: String]()) { $0[$1.name] = $1.value ?? "" } ?? [:]
+    let fragmentParams = parseFragmentParams(rawFragment)
+    let rawOffer = query["memberOffer"] ?? fragmentParams["e2ee"]
+    let offerJson = rawOffer.flatMap { $0.isEmpty ? nil : $0 }
+    let secret = nonEmptySecret(fragmentParams["s"])
+    let extracted = extractOfferFields(offerJson)
+    let queryWorkspace = query["workspace"].flatMap { safeIdentifier($0) ? $0 : nil }
+    let workspace = queryWorkspace ?? extracted.workspaceId
+    let queryInviteId = (query["inviteId"] ?? query["token"] ?? query["id"]).flatMap { safeIdentifier($0) ? $0 : nil }
+    let inviteId: String
+    if let queryInviteId {
+      inviteId = queryInviteId
+    } else if let extractedInviteId = extracted.inviteId {
+      inviteId = extractedInviteId
+    } else if offerJson != nil {
+      inviteId = "offer"
+    } else {
+      return nil
+    }
+    return .e2eeInvite(workspace: workspace, inviteId: inviteId, offerJson: offerJson, secret: secret)
+  }
+
+  /// Parses `lody://pair/<code>` (plus optional `?code=...` or `#code=...` / `#s=...` with fragment stripped).
+  private static func parsePairingLink(_ withoutFragment: String, segments: [Substring], rawFragment: String?) -> AppLink? {
+    guard let components = URLComponents(string: withoutFragment),
+          components.scheme?.lowercased() == "lody",
+          components.host?.lowercased() == "pair",
+          components.user == nil,
+          components.password == nil,
+          components.port == nil else { return nil }
+    let rawCode: String?
+    if segments.count == 2 {
+      rawCode = String(segments[1]).removingPercentEncoding
+    } else if segments.count == 1 {
+      let query = components.queryItems?.reduce(into: [String: String]()) { $0[$1.name] = $1.value ?? "" } ?? [:]
+      let fragmentParams = parseFragmentParams(rawFragment)
+      rawCode = query["code"] ?? fragmentParams["code"] ?? fragmentParams["s"]
+    } else {
+      return nil
+    }
+    guard let candidate = rawCode, validPairingCode(candidate) else { return nil }
+    return .e2eePairing(code: candidate)
+  }
+
+  private static func validPairingCode(_ raw: String) -> Bool {
+    guard raw.count >= 8, raw.count <= 64 else { return false }
+    let allowed = raw.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+    guard allowed else { return false }
+    let stripped = raw.replacingOccurrences(of: "-", with: "")
+    return stripped.count >= 8
+  }
+
+  /// Parses `https://lody.ai/join/<token>#e2ee=...&s=...` and `https://lody.ai/<workspaceSlug>/sessions/<sessionId>`.
+  private static func parseWebURL(_ withoutFragment: String, rawFragment: String?) -> AppLink? {
+    guard let components = URLComponents(string: withoutFragment),
           components.scheme?.lowercased() == "https",
           components.host?.lowercased() == "lody.ai",
           components.user == nil,
@@ -96,6 +257,23 @@ public enum AppLink: Equatable, Sendable {
       trimmed.removeLast()
     }
     let segments = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+    if segments.count == 2, segments[0].lowercased() == "join" {
+      let token = String(segments[1])
+      guard safeIdentifier(token) else { return nil }
+      let fragmentParams = parseFragmentParams(rawFragment)
+      let offerJson = fragmentParams["e2ee"].flatMap { $0.isEmpty ? nil : $0 }
+      let secret = nonEmptySecret(fragmentParams["s"])
+      let queryWorkspace = components.queryItems?.first(where: { $0.name == "workspace" })?.value
+        .flatMap { safeIdentifier($0) ? $0 : nil }
+      let extracted = extractOfferFields(offerJson)
+      return .e2eeInvite(
+        workspace: queryWorkspace ?? extracted.workspaceId,
+        inviteId: token,
+        offerJson: offerJson,
+        secret: secret
+      )
+    }
+
     guard segments.count == 3, segments[1] == "sessions" else { return nil }
 
     guard let workspace = segment(String(segments[0])),
@@ -209,18 +387,21 @@ public enum NotificationNavigation {
     public var connected: Bool
     public var sessionIds: Set<String>
     public var e2eeWorkspaceIds: Set<String>
+    public var unlockedE2EEWorkspaceIds: Set<String>
 
     public init(ready: Bool, userId: String, workspaces: [(String, String?)], selectedId: String,
                 loading: Bool, connected: Bool, sessionIds: Set<String>,
-                e2eeWorkspaceIds: Set<String> = []) {
+                e2eeWorkspaceIds: Set<String> = [],
+                unlockedE2EEWorkspaceIds: Set<String> = []) {
       self.ready = ready; self.userId = userId; self.workspaces = workspaces; self.selectedId = selectedId
       self.loading = loading; self.connected = connected; self.sessionIds = sessionIds
       self.e2eeWorkspaceIds = e2eeWorkspaceIds
+      self.unlockedE2EEWorkspaceIds = unlockedE2EEWorkspaceIds
     }
   }
 
   public enum Failure: String, Sendable { case wrongAccount, unknownRoute, noWorkspace, sessionMissing, encryptedWorkspace }
-  public enum Destination: Equatable, Sendable { case wait, discard(Failure), workspace(String), session(String) }
+  public enum Destination: Equatable, Sendable { case wait, discard(Failure), workspace(String), unlockWorkspace(String), session(String) }
 
   public static func resolve(route: String, recipient: String?, context: Context) -> Destination {
     guard context.ready else { return .wait }
@@ -243,8 +424,11 @@ public enum NotificationNavigation {
       guard !context.selectedId.isEmpty else { return .wait }
       targetWorkspaceId = context.selectedId
     }
-    if context.e2eeWorkspaceIds.contains(targetWorkspaceId) { return .discard(.encryptedWorkspace) }
     if targetWorkspaceId != context.selectedId { return .workspace(targetWorkspaceId) }
+    if context.e2eeWorkspaceIds.contains(targetWorkspaceId),
+       !context.unlockedE2EEWorkspaceIds.contains(targetWorkspaceId) {
+      return .unlockWorkspace(targetWorkspaceId)
+    }
     if context.sessionIds.contains(session) { return .session(session) }
     if context.loading || !context.connected { return .wait }
     return .discard(.sessionMissing)

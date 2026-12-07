@@ -63,8 +63,10 @@ struct CreateSessionService {
         guard options.availability != "unknown" else {
           throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
         }
-        let value = CreateJSON.encode(options)
-        LocalStore.queue.async { try? LocalStore.shared.write(cacheKey, value, generation: generation) }
+        if WorkspaceModePins.shared.allowsPlaintextOnlyFeature(workspaceId) {
+          let value = CreateJSON.encode(options)
+          LocalStore.queue.async { try? LocalStore.shared.write(cacheKey, value, generation: generation) }
+        }
         return options
       },
       repositories: { workspaceId in
@@ -98,6 +100,7 @@ struct CreateSessionService {
         }
       },
       cachedOptions: { userId, workspaceId, projectId in
+        guard WorkspaceModePins.shared.allowsPlaintextOnlyFeature(workspaceId) else { return nil }
         let key = optionsKey(userId: userId, workspaceId: workspaceId, projectId: projectId)
         let raw: String? = await withCheckedContinuation { continuation in
           LocalStore.queue.async { continuation.resume(returning: (try? LocalStore.shared.read(key)) ?? nil) }
@@ -105,7 +108,7 @@ struct CreateSessionService {
         return raw.flatMap { CreateJSON.decode(CreationOptions.self, $0) }
       },
       cachedRoles: { userId, workspaceId in
-        guard WorkspaceModePins.shared.mode(workspaceId) == .plaintext else { return nil }
+        guard WorkspaceModePins.shared.allowsPlaintextOnlyFeature(workspaceId) else { return nil }
         let key = rolesKey(userId: userId, workspaceId: workspaceId)
         let raw: String? = await withCheckedContinuation { continuation in
           LocalStore.queue.async { continuation.resume(returning: (try? LocalStore.shared.read(key)) ?? nil) }
@@ -122,7 +125,7 @@ struct CreateSessionService {
         let roles = try await runtime.workspaceCall(RuntimeContract.Calls.AgentRoles.self) { workspace, userId in
           .list(.init(workspaceId: workspace, userId: userId))
         }.roles
-        if WorkspaceModePins.shared.mode(workspaceId) == .plaintext {
+        if WorkspaceModePins.shared.allowsPlaintextOnlyFeature(workspaceId) {
           let value = CreateJSON.encode(roles)
           if value.utf8.count <= 1024 * 1024 {
             LocalStore.queue.async { try? LocalStore.shared.write(cacheKey, value, generation: generation) }
@@ -146,6 +149,7 @@ struct CreateSessionService {
         }.groups
       },
       cachedBranches: { userId, workspaceId, repo in
+        guard WorkspaceModePins.shared.allowsPlaintextOnlyFeature(workspaceId) else { return nil }
         let key = branchesKey(userId: userId, workspaceId: workspaceId, repo: repo)
         let raw: String? = await withCheckedContinuation { continuation in
           LocalStore.queue.async { continuation.resume(returning: (try? LocalStore.shared.read(key)) ?? nil) }
@@ -153,6 +157,7 @@ struct CreateSessionService {
         return raw.flatMap { CreateJSON.decode(CreateBranches.self, $0) }
       },
       persistBranches: { userId, workspaceId, repo, branches in
+        guard WorkspaceModePins.shared.allowsPlaintextOnlyFeature(workspaceId) else { return }
         let key = branchesKey(userId: userId, workspaceId: workspaceId, repo: repo)
         let value = CreateJSON.encode(branches)
         guard value.utf8.count <= 1024 * 1024 else { return }

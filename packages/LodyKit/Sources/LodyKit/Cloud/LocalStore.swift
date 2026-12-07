@@ -58,7 +58,26 @@ final class LocalStore: @unchecked Sendable {
     guard result == SQLITE_ROW, let value = sqlite3_column_text(statement, 0) else { throw failure() }
     return String(cString: value)
   }
+  private static func workspaceId(forPlaintextCacheKey key: String) -> String? {
+    if key.hasPrefix("catalog:") {
+      let parts = key.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+      return parts.count == 3 ? String(parts[2]) : nil
+    }
+    let jsonPrefixes = ["session:", "creation-options:v1:", "creation-roles:v1:", "creation-branches:v1:"]
+    for prefix in jsonPrefixes where key.hasPrefix(prefix) {
+      let raw = String(key.dropFirst(prefix.count))
+      guard let array = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String],
+            array.count >= 2, !array[1].isEmpty else { return nil }
+      return array[1]
+    }
+    return nil
+  }
+
   func write(_ key: String, _ value: String) throws {
+    if let workspaceId = Self.workspaceId(forPlaintextCacheKey: key),
+       WorkspaceModePins.shared.mode(workspaceId) == .e2ee {
+      return
+    }
     // ponytail: one complete projection per workspace, bounded by the runtime's 12 MiB output limit.
     // Move to indexed rows and paged reads if measured catalog restore exceeds the startup budget.
     guard key.utf8.count <= 1024, value.utf8.count <= 12 * 1024 * 1024 else {
@@ -191,6 +210,7 @@ final class LocalStore: @unchecked Sendable {
     return ["projectIds": projectIDs, "sessions": hits.map { ["id": $0.key, "snippet": $0.value] }]
   }
   func writeSession(_ session: String, userId: String, workspace: String, id: String, generation expected: Int? = nil) throws {
+    guard WorkspaceModePins.shared.mode(workspace) != .e2ee else { return }
     let data = try JSONSerialization.data(withJSONObject: [userId, workspace, id], options: [.withoutEscapingSlashes])
     guard let suffix = String(data: data, encoding: .utf8) else { return }
     try write("session:" + suffix, session, generation: expected)
@@ -210,7 +230,13 @@ final class LocalStore: @unchecked Sendable {
     let selection = try read("workspace:\(id)")
     let selected = selection.flatMap { $0.data(using: .utf8) }.flatMap { try? JSONSerialization.jsonObject(with: $0, options: .fragmentsAllowed) as? String }
     let workspace = (workspaces.first { $0["id"] as? String == selected } ?? workspaces.first)?["id"] as? String ?? ""
-    return ["account": account, "workspace": workspace, "catalog": try read("catalog:\(id):\(workspace)") ?? "null"]
+    let catalog: String
+    if WorkspaceModePins.shared.mode(workspace) == .e2ee {
+      catalog = "null"
+    } else {
+      catalog = try read("catalog:\(id):\(workspace)") ?? "null"
+    }
+    return ["account": account, "workspace": workspace, "catalog": catalog]
   }
   func readTodaySnapshot(accountUserId: String, workspaceId: String, ownerUserId: String, date: String) throws -> Data? {
     guard WorkspaceModePins.shared.mode(workspaceId) == .plaintext,

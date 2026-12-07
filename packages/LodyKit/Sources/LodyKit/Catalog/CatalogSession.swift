@@ -41,6 +41,7 @@ final class CatalogSession {
 
   private struct PendingPersist {
     let key: String
+    let workspaceId: String
     let value: String
     let rawCatalog: String
     let generation: Int
@@ -100,10 +101,8 @@ final class CatalogSession {
 
   func selectWorkspace(_ id: String) {
     guard let account = AuthSession.shared.catalogScope.account else { return }
-    if let selected = account.workspaces.first(where: { $0.id == id }), selected.resolvedMode != .plaintext {
-      let key = selected.resolvedMode == .e2ee ? "workspace.e2ee.unsupported" : "workspace.mode.unknown"
-      if selected.resolvedMode == .e2ee { toast(key) }
-      if selected.resolvedMode == .unknown { Task { await AuthSession.shared.refreshWorkspaceModes() } }
+    if let selected = account.workspaces.first(where: { $0.id == id }), selected.resolvedMode == .unknown {
+      Task { await AuthSession.shared.refreshWorkspaceModes() }
     }
     choice = (account.user.id, id)
     let key = "workspace:\(account.user.id)"
@@ -155,7 +154,8 @@ final class CatalogSession {
       publish()
       return
     }
-    guard selected.resolvedMode == .plaintext else {
+    let resolvedMode = selected.resolvedMode
+    guard resolvedMode == .plaintext || resolvedMode == .e2ee else {
       setCatalog("null", sessions: [:])
       snapshot.key = key
       snapshot.loading = false
@@ -165,15 +165,17 @@ final class CatalogSession {
       publish()
       return
     }
+    let allowsPlaintextCache = resolvedMode == .plaintext && WorkspaceModePins.shared.allowsPlaintextOnlyFeature(selected.id)
     owners += 1
     let watch = Watch(owner: "catalog-\(owners)", key: key, workspaceId: selected.id, generation: LocalStore.shared.generation)
     self.watch = watch
-    let seed = selected.id == scope.initialWorkspace ? SavedCatalogDigest.decode(scope.initialCatalog) : nil
+    let seed = allowsPlaintextCache && selected.id == scope.initialWorkspace ? SavedCatalogDigest.decode(scope.initialCatalog) : nil
     watch.syncedAt = seed?.syncedAt
     watch.machines = seed?.catalog.machineIds.count ?? 0
     runtime.knownRepos = seed?.catalog.repos ?? [:]
-    if snapshot.key != key {
-      setCatalog(seed == nil ? "null" : scope.initialCatalog ?? "null", sessions: seed?.catalog.latestUserMessages ?? [:])
+    if snapshot.key != key || !allowsPlaintextCache {
+      let initialRaw = seed == nil ? "null" : (scope.initialCatalog ?? "null")
+      setCatalog(initialRaw, sessions: seed?.catalog.latestUserMessages ?? [:])
       snapshot.syncedAt = watch.syncedAt
     }
     snapshot.key = key
@@ -181,9 +183,15 @@ final class CatalogSession {
     snapshot.connected = true
     snapshot.connection = CatalogConnection(state: watch.state, machines: watch.machines, syncedAt: watch.syncedAt)
     publish()
-    readLocal(key: key, owner: watch.owner)
-    runtime.start(workspace: selected.id,
-                  owner: watch.owner, userId: account.user.id)
+    if allowsPlaintextCache {
+      readLocal(key: key, owner: watch.owner)
+    }
+    runtime.start(
+      workspace: selected.id,
+      owner: watch.owner,
+      userId: account.user.id,
+      genesisHash: selected.genesisHash
+    )
   }
 
   private func readLocal(key: String, owner: String) {
@@ -288,12 +296,13 @@ final class CatalogSession {
   }
 
   private func persist(_ value: String, rawCatalog: String, watch: Watch) {
+    guard WorkspaceModePins.shared.allowsPlaintextOnlyFeature(watch.workspaceId) else { return }
     // Coalesce bursty foreground catalog updates into bounded SQLite writes while flushing
     // immediately on app resign/background so multi-MB catalog blobs do not thrash flash I/O.
     guard watch.lastPersistedCatalog != rawCatalog else { return }
     let hadPending = persistTask != nil
     pendingPersist = PendingPersist(
-      key: watch.key, value: value, rawCatalog: rawCatalog,
+      key: watch.key, workspaceId: watch.workspaceId, value: value, rawCatalog: rawCatalog,
       generation: watch.generation, owner: watch.owner
     )
     if hadPending { return }
@@ -313,6 +322,7 @@ final class CatalogSession {
     persistTask = nil
     guard let pending = pendingPersist else { return }
     pendingPersist = nil
+    guard WorkspaceModePins.shared.allowsPlaintextOnlyFeature(pending.workspaceId) else { return }
     if let watch, watch.owner == pending.owner {
       watch.persistedOnce = true
       watch.lastPersistedCatalog = pending.rawCatalog
@@ -348,7 +358,8 @@ final class CatalogSession {
 
   private func publish() {
     let outbox = OutboxSession.shared
-    snapshot.pendingSessions = WorkspaceModePins.shared.mode(snapshot.workspaceId) == .plaintext ? outbox.pendingSessions(user: snapshot.userId, workspace: snapshot.workspaceId, excluding: latestUserMessages) : []
+    let allowPending = OutboxSession.allowsSend(snapshot.workspaceId)
+    snapshot.pendingSessions = allowPending ? outbox.pendingSessions(user: snapshot.userId, workspace: snapshot.workspaceId, excluding: latestUserMessages) : []
     guard Self.published.set(snapshot.json, catalog: raw) else { return }
     NotificationCenter.default.post(name: .lodyCatalogDidChange, object: nil)
     outbox.catalogChanged(snapshot, latestUserMessages: latestUserMessages)

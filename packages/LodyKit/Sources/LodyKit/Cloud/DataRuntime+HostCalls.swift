@@ -11,7 +11,7 @@ extension DataRuntime {
         var grant = prefetchedGrant.value
         let elapsed = prefetchedGrant.requestedAt.duration(to: .now).components
         grant.expiresIn -= Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-        if grant.expiresIn > 30, let workspace, WorkspaceModePins.shared.mode(workspace) == .plaintext {
+        if grant.expiresIn > 30, let workspace, WorkspaceModePins.shared.allowsRuntime(workspace) {
           deliverGrant(grant)
           return
         }
@@ -86,10 +86,71 @@ extension DataRuntime {
   }
   private func e2eeAttachmentBlob(_ id: String, _ params: RuntimeContract.E2eeAttachmentBlobParams) {
     typealias Call = RuntimeContract.HostCalls.E2eeAttachmentBlob
-    guard let channel else { return }
-    _ = params
-    // Streaming CryptoKit AES-GCM 4 MiB chunked transfer is wired in PR-3 (`SessionAttachments`).
-    channel.fail(id: id, method: Call.method, code: "e2ee_attachment_not_implemented")
+    guard let channel, e2eeAttachmentTasks[id] == nil else { return }
+    let targetWorkspace: String
+    switch params {
+    case .upload(let p): targetWorkspace = p.workspaceId
+    case .download(let p): targetWorkspace = p.workspaceId
+    }
+    guard let workspace, targetWorkspace == workspace, !userId.isEmpty else {
+      channel.fail(id: id, method: Call.method, code: "workspace_changed")
+      return
+    }
+    guard WorkspaceModePins.shared.allowsRuntime(workspace) else {
+      channel.fail(id: id, method: Call.method, code: "workspace_blocked")
+      return
+    }
+    guard e2eeAttachmentTasks.count < 4 else {
+      channel.fail(id: id, method: Call.method, code: "e2ee_attachment_busy", retryable: true)
+      return
+    }
+    let user = userId
+    e2eeAttachmentTasks[id] = Task { [weak self] in
+      let outcome: Result<RuntimeContract.E2eeAttachmentBlobResult, SessionAttachments.E2EEAttachmentError>
+      do {
+        let result: RuntimeContract.E2eeAttachmentBlobResult
+        switch params {
+        case .upload(let p):
+          result = try await SessionAttachments.uploadEncrypted(
+            workspaceId: p.workspaceId,
+            sessionId: p.sessionId,
+            localUri: p.localUri,
+            kind: p.kind,
+            fileName: p.fileName,
+            mimeType: p.mimeType,
+            attachmentToken: p.attachmentToken
+          )
+        case .download(let p):
+          result = try await SessionAttachments.downloadEncrypted(
+            workspaceId: p.workspaceId,
+            sessionId: p.sessionId,
+            manifest: p.manifest,
+            attachmentToken: p.attachmentToken
+          )
+        }
+        outcome = .success(result)
+      } catch let error as SessionAttachments.E2EEAttachmentError {
+        outcome = .failure(error)
+      } catch is WorkspaceContentError {
+        outcome = .failure(.init("workspace_blocked"))
+      } catch is CancellationError {
+        outcome = .failure(.init("cancelled"))
+      } catch {
+        outcome = .failure(.init("e2ee_attachment_failed", retryable: true))
+      }
+      guard !Task.isCancelled, let self, self.channel === channel else { return }
+      self.e2eeAttachmentTasks.removeValue(forKey: id)
+      guard self.workspace == workspace, self.userId == user else {
+        channel.fail(id: id, method: Call.method, code: "workspace_changed")
+        return
+      }
+      switch outcome {
+      case .success(let result):
+        channel.reply(Call.self, id: id, result)
+      case .failure(let error):
+        channel.fail(id: id, method: Call.method, code: error.code, retryable: error.retryable)
+      }
+    }
   }
   private func repoStorage(_ id: String, _ params: RuntimeContract.RepoStorageParams) {
     typealias Call = RuntimeContract.HostCalls.RepoStorage
@@ -166,7 +227,7 @@ extension DataRuntime {
     guard let channel, shareTasks[id] == nil else { return }
     guard let workspace, let body = try? RuntimeJSON.object(params), body["workspaceId"] as? String == workspace,
           let operation = body["operation"] as? String, let args = body["args"] as? [String: Any],
-          WorkspaceModePins.shared.mode(workspace) == .plaintext,
+          WorkspaceModePins.shared.allowsPlaintextOnlyFeature(workspace),
           shareTasks.count < 4 else {
       channel.fail(id: id, method: Call.method, code: "share_request_failed"); return
     }
@@ -184,7 +245,7 @@ extension DataRuntime {
   }
   func fetchGrant(allowCached: Bool = false) {
     guard grantTask == nil else { return }
-    guard let workspace, WorkspaceModePins.shared.mode(workspace) == .plaintext, let view = webView else { deliverGrant(nil); return }
+    guard let workspace, WorkspaceModePins.shared.allowsRuntime(workspace), let view = webView else { deliverGrant(nil); return }
     let user = userId
     do {
       guard let authToken = try AuthKeychain.read() else { throw NSError(domain: "MissingAuth", code: 1) }
@@ -215,7 +276,7 @@ extension DataRuntime {
           guard let self, let view, self.webView === view else { return }
           self.grantTask = nil
           var grant: RuntimeContract.Grant?
-          if WorkspaceModePins.shared.mode(workspace) == .plaintext, error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let data,
+          if WorkspaceModePins.shared.allowsRuntime(workspace), error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let data,
              let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
              let token = value["token"] as? String, !token.isEmpty,
              let address = value["gatewayBaseUrl"] as? String,

@@ -49,6 +49,7 @@ public final class LodyApplication {
     AuthSession.shared.stopRuntime = { [weak self] in
       self?.clearPendingLinkTimeout()
       if self?.link?.user != nil { self?.link = nil }
+      E2EESessionStore.shared.clearAll()
       SessionPreviewCache.shared.clearAll()
       LodyImagePipeline.clearAuthenticatedMemoryCache()
       MobileTelemetry.shared.reconcile(accountId: nil)
@@ -64,7 +65,7 @@ public final class LodyApplication {
       self.runtime.billing.warm(workspace: workspaceId, user: userId)
     }
     CatalogSession.shared.attach(runtime)
-    for name in [Notification.Name.lodyAuthDidChange, .lodyCatalogDidChange, UIApplication.didBecomeActiveNotification] {
+    for name in [Notification.Name.lodyAuthDidChange, .lodyCatalogDidChange, .lodyE2EESessionStoreDidChange, UIApplication.didBecomeActiveNotification] {
       observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated { self?.reconcile() }
       })
@@ -88,11 +89,16 @@ public final class LodyApplication {
   public func continueUserActivity(_ activity: NSUserActivity) {
     guard activity.activityType == NSUserActivityTypeBrowsingWeb,
           let url = activity.webpageURL else { return }
-    guard case .session(let workspace, let session) = AppLink.parse(url.absoluteString) else {
+    switch AppLink.parse(url.absoluteString) {
+    case .session(let workspace, let session):
+      acceptSessionLink(workspace: workspace, session: session, fallbackURL: url)
+    case .e2eeInvite(let workspace, let inviteId, let offerJson, let secret):
+      acceptE2EEInvite(workspace: workspace, inviteId: inviteId, offerJson: offerJson, secret: secret)
+    case .e2eePairing(let code):
+      acceptE2EEPairing(code: code)
+    default:
       UIApplication.shared.open(url)
-      return
     }
-    acceptSessionLink(workspace: workspace, session: session, fallbackURL: url)
   }
 
   public func open(_ url: URL) {
@@ -105,6 +111,10 @@ public final class LodyApplication {
       acceptSessionLink(workspace: workspace, session: session, fallbackURL: fallback)
     case .today(let workspace, let userId, let date):
       TodayCoordinator.shared.openDeepLink(workspaceId: workspace, ownerUserId: userId, date: date)
+    case .e2eeInvite(let workspace, let inviteId, let offerJson, let secret):
+      acceptE2EEInvite(workspace: workspace, inviteId: inviteId, offerJson: offerJson, secret: secret)
+    case .e2eePairing(let code):
+      acceptE2EEPairing(code: code)
     case .page(let id, let params):
       if id == "debug" { NativeDebug.open(params); return }
       var fields: [String: Any] = params
@@ -115,6 +125,23 @@ public final class LodyApplication {
       let json = SessionController.json(fields)
       LodyShell.shared.openPage(id, params: json, from: nil)
     }
+  }
+
+  private func acceptE2EEInvite(workspace: String?, inviteId: String, offerJson: String?, secret: String?) {
+    // Zero-leak: never log `secret` or `offerJson`.
+    DiagnosticsStore.shared.record("e2ee", "deep_link_received", fields: ["kind": "invite"])
+    E2EESessionStore.shared.receivePendingInvite(
+      workspace: workspace,
+      inviteId: inviteId,
+      offerJson: offerJson,
+      secret: secret
+    )
+  }
+
+  private func acceptE2EEPairing(code: String) {
+    // Zero-leak: never log pairing codes.
+    DiagnosticsStore.shared.record("e2ee", "deep_link_received", fields: ["kind": "pairing"])
+    E2EESessionStore.shared.receivePendingPairing(code: code)
   }
 
   private func acceptSessionLink(workspace: String?, session: String, fallbackURL: URL?) {
@@ -137,6 +164,7 @@ public final class LodyApplication {
     activities.refresh()
     if auth.account == nil {
       clearPendingLinkTimeout()
+      E2EESessionStore.shared.clearAll()
       SessionPreviewCache.shared.clearAll()
       LodyImagePipeline.clearAuthenticatedMemoryCache()
       MobileTelemetry.shared.reconcile(accountId: nil)
@@ -175,7 +203,8 @@ public final class LodyApplication {
         loading: state.loading,
         connected: state.connected,
         sessionIds: Set(state.catalog.sessions.map(\.id)),
-        e2eeWorkspaceIds: e2eeIds
+        e2eeWorkspaceIds: e2eeIds,
+        unlockedE2EEWorkspaceIds: E2EESessionStore.shared.unlockedWorkspaceIds
       )
     }
 
@@ -204,6 +233,10 @@ public final class LodyApplication {
         routeNotification()
       } else { CatalogSession.shared.selectWorkspace(id) }
       return
+    case .unlockWorkspace(let id):
+      clearPendingLinkTimeout()
+      DiagnosticsStore.shared.record("notification", "navigation_unlock_required", fields: [:])
+      E2EESessionStore.shared.requestUnlock(workspaceId: id)
     case .session(let id):
       clearPendingLinkTimeout()
       DiagnosticsStore.shared.record("notification", "navigation_opened", fields: [:])

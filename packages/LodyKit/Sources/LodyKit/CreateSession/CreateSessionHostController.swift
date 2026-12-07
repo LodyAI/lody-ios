@@ -239,7 +239,9 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     let prefsKey = CreateSessionService.prefsKey(userId: params.userId, workspaceId: params.workspaceId)
     controller.onPrefs = { [weak self] prefs in
       guard let self else { return }
-      if service.persistShare { try? ShareStore.writePrefs(prefs) }
+      if service.persistShare, service.workspaceMode(params.workspaceId) == .plaintext {
+        try? ShareStore.writePrefs(prefs)
+      }
       service.writePrefs(prefsKey, prefs)
     }
     controller.onSelection = { [weak self] form in self?.selectionChanged(form) }
@@ -255,7 +257,9 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     controller.loadOptions = { [weak self] in
       guard let self else { throw CancellationError() }
       let options = try await service.options(workspaceId, nil)
-      if service.persistShare { try? ShareStore.writeOptions(options, target: CreateLogic.chatTarget) }
+      if service.persistShare, service.workspaceMode(workspaceId) == .plaintext {
+        try? ShareStore.writeOptions(options, target: CreateLogic.chatTarget)
+      }
       return options
     }
     controller.loadCachedRoles = { [weak self] in
@@ -297,7 +301,7 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     controller.onBranches = { [weak self, params] repo, branches in
       guard let self else { return }
       service.persistBranches(params.userId, params.workspaceId, repo, branches)
-      guard service.persistShare else { return }
+      guard service.persistShare, service.workspaceMode(params.workspaceId) == .plaintext else { return }
       try? ShareStore.writeBranches(branches, repo: repo, userId: params.userId, workspaceId: params.workspaceId)
     }
     controller.browseProject = { await DirectoryController.browse(workspaceId: workspaceId) }

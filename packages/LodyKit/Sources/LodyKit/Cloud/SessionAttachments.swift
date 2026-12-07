@@ -1,6 +1,8 @@
 import Foundation
 import CryptoKit
 import ImageIO
+import LodyCore
+import Security
 import UIKit
 import UniformTypeIdentifiers
 
@@ -394,5 +396,471 @@ final class AttachmentUploadDelegate: NSObject, URLSessionTaskDelegate {
   func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
     totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
     onProgress(totalBytesSent, totalBytesExpectedToSend)
+  }
+}
+
+private final class EncryptedAttachmentNoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping (URLRequest?) -> Void
+  ) {
+    completionHandler(nil)
+  }
+}
+
+extension SessionAttachments {
+  struct E2EEAttachmentError: Error, Equatable, Sendable {
+    let code: String
+    let retryable: Bool
+
+    init(_ code: String, retryable: Bool = false) {
+      self.code = code
+      self.retryable = retryable
+    }
+  }
+
+  /// Mirrors `@lody/shared` `ENCRYPTED_ATTACHMENT_CHUNK_BYTES` (4 MiB) and 100 MiB max size.
+  static let e2eeChunkBytes = 4 * 1024 * 1024
+  static let e2eeMaxBytes = 100 * 1024 * 1024
+  static let e2eeMaxImageBytes = 5 * 1024 * 1024
+  static let e2eeAllowedImageMimeTypes: Set<String> = [
+    "image/png", "image/jpeg", "image/webp", "image/gif",
+  ]
+
+  private static let e2eeRedirectDelegate = EncryptedAttachmentNoRedirectDelegate()
+  private static let e2eeSession: URLSession = {
+    let config = URLSessionConfiguration.ephemeral
+    config.httpShouldSetCookies = false
+    config.httpCookieAcceptPolicy = .never
+    config.urlCache = nil
+    config.timeoutIntervalForRequest = 120
+    return URLSession(configuration: config, delegate: e2eeRedirectDelegate, delegateQueue: nil)
+  }()
+
+  private static func hexEncode(_ data: Data) -> String {
+    data.map { String(format: "%02x", $0) }.joined()
+  }
+
+  private static func hexDecode(_ hex: String) -> Data? {
+    guard hex.count % 2 == 0 else { return nil }
+    var data = Data(capacity: hex.count / 2)
+    var index = hex.startIndex
+    while index < hex.endIndex {
+      let next = hex.index(index, offsetBy: 2)
+      guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
+      data.append(byte)
+      index = next
+    }
+    return data
+  }
+
+  private static func isLowerHex(_ value: String, length: Int) -> Bool {
+    guard value.count == length else { return false }
+    return value.allSatisfy { ($0 >= "0" && $0 <= "9") || ($0 >= "a" && $0 <= "f") }
+  }
+
+  private static func isValidPartId(_ value: String) -> Bool {
+    guard !value.isEmpty, value.count <= 128 else { return false }
+    return value.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
+  }
+
+  private static func randomBytes(_ count: Int) throws -> Data {
+    var data = Data(count: count)
+    let status = data.withUnsafeMutableBytes { buffer in
+      SecRandomCopyBytes(kSecRandomDefault, count, buffer.baseAddress!)
+    }
+    guard status == errSecSuccess else { throw E2EEAttachmentError("e2ee_rng_failed") }
+    return data
+  }
+
+  static func e2eeNonce(index: Int) throws -> AES.GCM.Nonce {
+    guard index >= 0, index <= Int(UInt32.max) else {
+      throw E2EEAttachmentError("e2ee_attachment_invalid_chunk")
+    }
+    var iv = Data(count: 12)
+    var bigEndianIndex = UInt32(index).bigEndian
+    withUnsafeBytes(of: &bigEndianIndex) { iv.replaceSubrange(8..<12, with: $0) }
+    do {
+      return try AES.GCM.Nonce(data: iv)
+    } catch {
+      throw E2EEAttachmentError("e2ee_attachment_invalid_nonce")
+    }
+  }
+
+  static func e2eeAdditionalData(
+    workspaceId: String,
+    sessionId: String,
+    resourceId: String,
+    kind: String,
+    sizeBytes: Int,
+    fileName: String,
+    mimeType: String,
+    chunkBytes: Int = e2eeChunkBytes,
+    index: Int
+  ) throws -> Data {
+    let payload: [Any] = [
+      "lody-encrypted-attachment-v1",
+      workspaceId,
+      sessionId,
+      resourceId,
+      kind,
+      sizeBytes,
+      fileName,
+      mimeType,
+      chunkBytes,
+      index,
+    ]
+    do {
+      return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
+    } catch {
+      throw E2EEAttachmentError("e2ee_attachment_invalid_aad")
+    }
+  }
+
+  static func validateEncryptedManifest(
+    _ manifest: RuntimeContract.E2eeAttachmentManifest,
+    chunkBytes: Int = e2eeChunkBytes
+  ) throws {
+    guard chunkBytes > 0,
+          manifest.v == 1,
+          isLowerHex(manifest.key, length: 64),
+          isLowerHex(manifest.resourceId, length: 32),
+          manifest.sizeBytes > 0,
+          manifest.sizeBytes <= e2eeMaxBytes,
+          manifest.fileName.count <= 4096,
+          manifest.mimeType.count <= 256 else {
+      throw E2EEAttachmentError("e2ee_attachment_invalid_manifest")
+    }
+    if manifest.kind == .image {
+      guard manifest.sizeBytes <= e2eeMaxImageBytes,
+            e2eeAllowedImageMimeTypes.contains(manifest.mimeType) else {
+        throw E2EEAttachmentError("e2ee_attachment_invalid_image_manifest")
+      }
+    }
+    let expectedParts = (manifest.sizeBytes + chunkBytes - 1) / chunkBytes
+    guard manifest.parts.count == expectedParts,
+          !manifest.parts.isEmpty,
+          Set(manifest.parts).count == manifest.parts.count,
+          manifest.parts.allSatisfy(isValidPartId) else {
+      throw E2EEAttachmentError("e2ee_attachment_invalid_manifest")
+    }
+  }
+
+  private static func e2eeRouteSegment(_ kind: RuntimeContract.E2eeAttachmentManifestKind) -> String {
+    kind == .image ? "session-encrypted-images" : "session-encrypted-files"
+  }
+
+  private static func e2eeUploadURL(
+    workspaceId: String,
+    kind: RuntimeContract.E2eeAttachmentManifestKind
+  ) throws -> URL {
+    let urlString = "\(BackendEnvironment.worker)/api/workspaces/\(segment(workspaceId))/\(e2eeRouteSegment(kind))/upload"
+    guard let url = URL(string: urlString), url.scheme == "https" else {
+      throw E2EEAttachmentError("e2ee_attachment_invalid_url")
+    }
+    return url
+  }
+
+  private static func e2eeDownloadURL(
+    workspaceId: String,
+    sessionId: String,
+    partId: String,
+    kind: RuntimeContract.E2eeAttachmentManifestKind
+  ) throws -> URL {
+    let urlString = "\(BackendEnvironment.worker)/api/workspaces/\(segment(workspaceId))/\(e2eeRouteSegment(kind))/\(segment(sessionId))/\(segment(partId))"
+    guard let url = URL(string: urlString), url.scheme == "https" else {
+      throw E2EEAttachmentError("e2ee_attachment_invalid_url")
+    }
+    return url
+  }
+
+  private static func extractUploadedPartId(from data: Data) -> String? {
+    guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+    let nested = (object["file"] as? [String: Any]) ?? (object["image"] as? [String: Any])
+    let candidates: [Any?] = [
+      object["fileId"],
+      object["imageId"],
+      object["objectId"],
+      object["partId"],
+      object["id"],
+      nested?["fileId"],
+      nested?["imageId"],
+      nested?["objectId"],
+      nested?["id"],
+    ]
+    for candidate in candidates {
+      if let id = candidate as? String, isValidPartId(id) {
+        return id
+      }
+    }
+    return nil
+  }
+
+  /// Streams a local file in 4 MiB AES-256-GCM chunks directly to Worker HTTP,
+  /// never passing large base64 payloads through the 12 MiB WebView bridge.
+  static func uploadEncrypted(
+    workspaceId: String,
+    sessionId: String,
+    localUri: String,
+    kind: RuntimeContract.E2eeAttachmentBlobParamsUploadKind,
+    fileName: String,
+    mimeType: String,
+    attachmentToken: String?,
+    pins: WorkspaceModePins = .shared,
+    chunkBytes: Int = e2eeChunkBytes,
+    uploadPart: (@Sendable (_ sealed: Data, _ index: Int) async throws -> String)? = nil
+  ) async throws -> RuntimeContract.E2eeAttachmentBlobResult {
+    try pins.requireRuntimeAllowed(workspaceId)
+    guard !workspaceId.isEmpty, !sessionId.isEmpty, !fileName.isEmpty, fileName.count <= 4096,
+          !mimeType.isEmpty, mimeType.count <= 256, chunkBytes > 0 else {
+      throw E2EEAttachmentError("e2ee_attachment_invalid_params")
+    }
+    guard let url = URL(string: localUri), url.isFileURL else {
+      throw E2EEAttachmentError("e2ee_attachment_invalid_uri")
+    }
+    let resolvedPath = url.resolvingSymlinksInPath().path
+    let tempRoot = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"
+    guard resolvedPath.hasPrefix(tempRoot) else {
+      throw E2EEAttachmentError("e2ee_attachment_invalid_uri")
+    }
+    let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+    guard values.isRegularFile == true, let sizeBytes = values.fileSize,
+          sizeBytes > 0, sizeBytes <= e2eeMaxBytes else {
+      throw E2EEAttachmentError("e2ee_attachment_invalid_size")
+    }
+    let manifestKind: RuntimeContract.E2eeAttachmentManifestKind = kind == .image ? .image : .file
+    if manifestKind == .image {
+      guard sizeBytes <= e2eeMaxImageBytes,
+            e2eeAllowedImageMimeTypes.contains(mimeType) else {
+        throw E2EEAttachmentError("e2ee_attachment_invalid_image")
+      }
+    }
+
+    let rawKey = try randomBytes(32)
+    let keyHex = hexEncode(rawKey)
+    let symmetricKey = SymmetricKey(data: rawKey)
+    let resourceId = hexEncode(try randomBytes(16))
+
+    let uploader: @Sendable (Data, Int) async throws -> String
+    if let uploadPart {
+      uploader = uploadPart
+    } else {
+      guard let authToken = try? AuthKeychain.read(), !authToken.isEmpty else {
+        throw E2EEAttachmentError("unauthenticated")
+      }
+      let endpoint = try e2eeUploadURL(workspaceId: workspaceId, kind: manifestKind)
+      uploader = { sealed, _ in
+        try Task.checkCancellation()
+        try pins.requireRuntimeAllowed(workspaceId)
+        var request = URLRequest(url: endpoint, timeoutInterval: 120)
+        request.httpMethod = "POST"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
+        if let attachmentToken, !attachmentToken.isEmpty {
+          request.setValue(attachmentToken, forHTTPHeaderField: "x-attachment-token")
+        }
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        request.setValue(sessionId, forHTTPHeaderField: "x-session-id")
+        request.setValue(String(sealed.count), forHTTPHeaderField: "x-file-size-bytes")
+        let cipherHash = hexEncode(Data(SHA256.hash(data: sealed)))
+        request.setValue(cipherHash, forHTTPHeaderField: "x-file-sha256")
+        let (data, response) = try await e2eeSession.upload(for: request, from: sealed)
+        guard (try? AuthKeychain.read()) == authToken else {
+          throw E2EEAttachmentError("credential_changed")
+        }
+        guard let http = response as? HTTPURLResponse else {
+          throw E2EEAttachmentError("e2ee_attachment_upload_failed", retryable: true)
+        }
+        guard (200..<300).contains(http.statusCode) else {
+          let retryable = AutoRefreshClassifier.isRetryableHTTPStatus(http.statusCode)
+          throw E2EEAttachmentError("e2ee_attachment_http_\(http.statusCode)", retryable: retryable)
+        }
+        guard let partId = extractUploadedPartId(from: data) else {
+          throw E2EEAttachmentError("e2ee_attachment_invalid_response")
+        }
+        return partId
+      }
+    }
+
+    let handle = try FileHandle(forReadingFrom: url)
+    defer { try? handle.close() }
+
+    var plaintextHash = SHA256()
+    var parts: [String] = []
+    var offset = 0
+    var index = 0
+    while offset < sizeBytes {
+      try Task.checkCancellation()
+      let expectedLength = min(chunkBytes, sizeBytes - offset)
+      guard let chunk = try handle.read(upToCount: expectedLength),
+            chunk.count == expectedLength else {
+        throw E2EEAttachmentError("e2ee_attachment_file_changed")
+      }
+      plaintextHash.update(data: chunk)
+      let nonce = try e2eeNonce(index: index)
+      let aad = try e2eeAdditionalData(
+        workspaceId: workspaceId,
+        sessionId: sessionId,
+        resourceId: resourceId,
+        kind: manifestKind.rawValue,
+        sizeBytes: sizeBytes,
+        fileName: fileName,
+        mimeType: mimeType,
+        chunkBytes: chunkBytes,
+        index: index
+      )
+      let sealedBox = try AES.GCM.seal(chunk, using: symmetricKey, nonce: nonce, authenticating: aad)
+      var sealed = Data(capacity: sealedBox.ciphertext.count + sealedBox.tag.count)
+      sealed.append(sealedBox.ciphertext)
+      sealed.append(sealedBox.tag)
+      let partId = try await uploader(sealed, index)
+      guard isValidPartId(partId) else {
+        throw E2EEAttachmentError("e2ee_attachment_invalid_response")
+      }
+      parts.append(partId)
+      offset += expectedLength
+      index += 1
+    }
+
+    let manifest = RuntimeContract.E2eeAttachmentManifest(
+      v: 1,
+      key: keyHex,
+      resourceId: resourceId,
+      kind: manifestKind,
+      sizeBytes: sizeBytes,
+      fileName: fileName,
+      mimeType: mimeType,
+      parts: parts
+    )
+    try validateEncryptedManifest(manifest, chunkBytes: chunkBytes)
+    let digest = hexEncode(Data(plaintextHash.finalize()))
+    return RuntimeContract.E2eeAttachmentBlobResult(manifest: manifest, sha256: digest)
+  }
+
+  /// Streams and authenticates each 4 MiB AES-256-GCM part from Worker HTTP directly to disk.
+  static func downloadEncrypted(
+    workspaceId: String,
+    sessionId: String,
+    manifest: RuntimeContract.E2eeAttachmentManifest,
+    attachmentToken: String?,
+    directory: URL? = nil,
+    pins: WorkspaceModePins = .shared,
+    chunkBytes: Int = e2eeChunkBytes,
+    fetchPart: (@Sendable (_ partId: String, _ expectedBytes: Int) async throws -> Data)? = nil
+  ) async throws -> RuntimeContract.E2eeAttachmentBlobResult {
+    try pins.requireRuntimeAllowed(workspaceId)
+    guard !workspaceId.isEmpty, !sessionId.isEmpty else {
+      throw E2EEAttachmentError("e2ee_attachment_invalid_params")
+    }
+    try validateEncryptedManifest(manifest, chunkBytes: chunkBytes)
+    guard let rawKey = hexDecode(manifest.key), rawKey.count == 32 else {
+      throw E2EEAttachmentError("e2ee_attachment_invalid_manifest")
+    }
+    let symmetricKey = SymmetricKey(data: rawKey)
+
+    let fetcher: @Sendable (String, Int) async throws -> Data
+    if let fetchPart {
+      fetcher = fetchPart
+    } else {
+      guard let authToken = try? AuthKeychain.read(), !authToken.isEmpty else {
+        throw E2EEAttachmentError("unauthenticated")
+      }
+      fetcher = { partId, expectedBytes in
+        try Task.checkCancellation()
+        try pins.requireRuntimeAllowed(workspaceId)
+        let endpoint = try e2eeDownloadURL(
+          workspaceId: workspaceId,
+          sessionId: sessionId,
+          partId: partId,
+          kind: manifest.kind
+        )
+        var request = URLRequest(url: endpoint, timeoutInterval: 120)
+        request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
+        if let attachmentToken, !attachmentToken.isEmpty {
+          request.setValue(attachmentToken, forHTTPHeaderField: "x-attachment-token")
+        }
+        let (data, response) = try await e2eeSession.data(for: request)
+        guard (try? AuthKeychain.read()) == authToken else {
+          throw E2EEAttachmentError("credential_changed")
+        }
+        guard let http = response as? HTTPURLResponse else {
+          throw E2EEAttachmentError("e2ee_attachment_download_failed", retryable: true)
+        }
+        guard http.statusCode == 200 else {
+          let retryable = AutoRefreshClassifier.isRetryableHTTPStatus(http.statusCode)
+          throw E2EEAttachmentError("e2ee_attachment_http_\(http.statusCode)", retryable: retryable)
+        }
+        guard data.count == expectedBytes else {
+          throw E2EEAttachmentError("e2ee_attachment_size_mismatch")
+        }
+        return data
+      }
+    }
+
+    let targetDir = directory ?? FileManager.default.temporaryDirectory
+      .appendingPathComponent("e2ee-attachments", isDirectory: true)
+      .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+    let rawName = (manifest.fileName.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
+    let safeName = rawName.isEmpty || rawName == "." || rawName == ".." ? "attachment" : rawName
+    let destination = targetDir.appendingPathComponent(safeName)
+    FileManager.default.createFile(atPath: destination.path, contents: nil)
+
+    var handle: FileHandle?
+    do {
+      handle = try FileHandle(forWritingTo: destination)
+      var plaintextHash = SHA256()
+      var totalWritten = 0
+      for (index, partId) in manifest.parts.enumerated() {
+        try Task.checkCancellation()
+        let expectedPlaintext = min(chunkBytes, manifest.sizeBytes - index * chunkBytes)
+        let expectedCiphertext = expectedPlaintext + 16
+        let sealed = try await fetcher(partId, expectedCiphertext)
+        guard sealed.count == expectedCiphertext else {
+          throw E2EEAttachmentError("e2ee_attachment_size_mismatch")
+        }
+        let nonce = try e2eeNonce(index: index)
+        let aad = try e2eeAdditionalData(
+          workspaceId: workspaceId,
+          sessionId: sessionId,
+          resourceId: manifest.resourceId,
+          kind: manifest.kind.rawValue,
+          sizeBytes: manifest.sizeBytes,
+          fileName: manifest.fileName,
+          mimeType: manifest.mimeType,
+          chunkBytes: chunkBytes,
+          index: index
+        )
+        let ciphertext = sealed.prefix(expectedPlaintext)
+        let tag = sealed.suffix(16)
+        let plaintext: Data
+        do {
+          let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
+          plaintext = try AES.GCM.open(box, using: symmetricKey, authenticating: aad)
+        } catch {
+          throw E2EEAttachmentError("e2ee_attachment_decrypt_failed")
+        }
+        plaintextHash.update(data: plaintext)
+        try handle?.write(contentsOf: plaintext)
+        totalWritten += plaintext.count
+      }
+      try handle?.close()
+      handle = nil
+      guard totalWritten == manifest.sizeBytes else {
+        try? FileManager.default.removeItem(at: destination)
+        throw E2EEAttachmentError("e2ee_attachment_size_mismatch")
+      }
+      let digest = hexEncode(Data(plaintextHash.finalize()))
+      return RuntimeContract.E2eeAttachmentBlobResult(sha256: digest, localUri: destination.absoluteString)
+    } catch {
+      try? handle?.close()
+      try? FileManager.default.removeItem(at: destination)
+      throw error
+    }
   }
 }

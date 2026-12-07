@@ -25,14 +25,28 @@ final class OutboxPublished: @unchecked Sendable {
 }
 
 extension OutboxPersistence {
+  private static func workspaceId(forOutboxKey key: String) -> String? {
+    guard key.hasPrefix("pending-sends:") else { return nil }
+    let parts = key.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+    return parts.count == 3 ? String(parts[2]) : nil
+  }
+
   static let local = OutboxPersistence(
     generation: { LocalStore.shared.generation },
     read: { key in
-      await withCheckedContinuation { continuation in
+      if let workspace = workspaceId(forOutboxKey: key),
+         WorkspaceModePins.shared.mode(workspace) == .e2ee {
+        return nil
+      }
+      return await withCheckedContinuation { continuation in
         LocalStore.queue.async { continuation.resume(returning: (try? LocalStore.shared.read(key)) ?? nil) }
       }
     },
     write: { key, value, generation in
+      if let workspace = workspaceId(forOutboxKey: key),
+         WorkspaceModePins.shared.mode(workspace) == .e2ee {
+        return
+      }
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
         LocalStore.queue.async {
           continuation.resume(with: Result { try LocalStore.shared.write(key, value, generation: generation) })
@@ -48,17 +62,45 @@ final class OutboxSession {
   private nonisolated static let empty = #"{"ready":true,"records":[]}"#
   private nonisolated static let loading = #"{"ready":false,"records":[]}"#
 
+  /// Plaintext workspaces are always admitted; `.e2ee` workspaces are admitted only when unlocked
+  /// in `E2EESessionStore`; `.unknown` remains fail-closed.
+  static func allowsSend(_ workspace: String) -> Bool {
+    guard !workspace.isEmpty else { return false }
+    switch WorkspaceModePins.shared.mode(workspace) {
+    case .plaintext:
+      return true
+    case .e2ee:
+      return E2EESessionStore.shared.isUnlocked(workspace)
+    case .unknown:
+      return false
+    }
+  }
+
   var presenter: (() -> UIViewController?)?
   private weak var runtime: DataRuntime?
-  private let stores = OutboxStores(persistence: .local, admit: { try WorkspaceModePins.shared.requirePlaintext($0) }) { String(localized: "send.reason.awaitingConfirmation", bundle: .lody) }
+  private let stores = OutboxStores(persistence: .local, admit: {
+    guard OutboxSession.allowsSend($0) else { throw WorkspaceContentError.blocked }
+  }) { String(localized: "send.reason.awaitingConfirmation", bundle: .lody) }
   private lazy var dispatcher = OutboxDispatcher(services: services, inflight: Self.published.inflight) { String(localized: String.LocalizationValue($0), bundle: .lody) }
   private var scope = (user: "", workspace: "")
   private var inputs = OutboxDispatcher.Inputs()
   private var fixture: OutboxFixture?
   private var alertWindows: [UIWindow] = []
+  private var e2eeObserver: NSObjectProtocol?
 
   private init() {
     stores.onChange = { [weak self] store in self?.changed(store) }
+    e2eeObserver = NotificationCenter.default.addObserver(
+      forName: .lodyE2EESessionStoreDidChange,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self, !self.scope.workspace.isEmpty else { return }
+        CatalogSession.shared.outboxChanged()
+        self.dispatcher.update(store: self.store(user: self.scope.user, workspace: self.scope.workspace), inputs: self.inputs)
+      }
+    }
   }
 
   nonisolated static func read(user: String, workspace: String) -> String {
@@ -112,7 +154,7 @@ final class OutboxSession {
   }
 
   func put(user: String, workspace: String, json: String) -> Task<Void, Error> {
-    guard WorkspaceModePins.shared.mode(workspace) == .plaintext else { return Task { throw WorkspaceContentError.blocked } }
+    guard Self.allowsSend(workspace) else { return Task { throw WorkspaceContentError.blocked } }
     guard let store = store(user: user, workspace: workspace) else { return Task { throw OutboxError.scopeExpired } }
     guard let record = OutboxRecord.decode(json), !record.sessionId.isEmpty else { return Task { throw OutboxError.invalidRecord } }
     return store.put(record)

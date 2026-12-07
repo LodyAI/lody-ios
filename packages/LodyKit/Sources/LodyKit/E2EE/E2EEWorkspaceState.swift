@@ -1,0 +1,205 @@
+import Foundation
+import LodyCore
+
+/// Per-workspace E2EE runtime state projected from `DataRuntime`'s `e2eeStateChanged` events.
+public struct E2EEWorkspaceState: Equatable, Sendable {
+  public let workspaceId: String
+  public let kind: RuntimeContract.E2eeWorkspaceStateKind
+  public let genesisHash: String?
+  public let epoch: Int?
+  public let deviceId: String?
+  public let safetyNumber: String?
+  public let reason: String?
+  public let requiresRecovery: Bool
+
+  public var isUnlocked: Bool { kind == .unlocked }
+
+  public init(
+    workspaceId: String,
+    kind: RuntimeContract.E2eeWorkspaceStateKind,
+    genesisHash: String? = nil,
+    epoch: Int? = nil,
+    deviceId: String? = nil,
+    safetyNumber: String? = nil,
+    reason: String? = nil,
+    requiresRecovery: Bool = false
+  ) {
+    self.workspaceId = workspaceId
+    self.kind = kind
+    self.genesisHash = genesisHash
+    self.epoch = epoch
+    self.deviceId = deviceId
+    self.safetyNumber = safetyNumber
+    self.reason = reason
+    self.requiresRecovery = requiresRecovery
+  }
+
+  public init(event: RuntimeContract.E2eeStateEvent) {
+    self.init(
+      workspaceId: event.workspaceId,
+      kind: event.state,
+      genesisHash: event.genesisHash,
+      epoch: event.epoch,
+      deviceId: event.deviceId,
+      safetyNumber: event.safetyNumber,
+      reason: event.reason,
+      requiresRecovery: event.requiresRecovery ?? false
+    )
+  }
+}
+
+/// In-memory pending invite payload from `#s=` deep links or Universal Links.
+/// Never persisted to disk; redacted in string descriptions.
+public struct E2EEPendingInvite: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+  public let workspace: String?
+  public let inviteId: String
+  public let offerJson: String?
+  public let secret: String?
+
+  public init(workspace: String?, inviteId: String, offerJson: String?, secret: String?) {
+    self.workspace = workspace
+    self.inviteId = inviteId
+    self.offerJson = offerJson
+    self.secret = secret
+  }
+
+  public var description: String {
+    "E2EEPendingInvite(workspace: \(workspace ?? "nil"), inviteId: \(inviteId), hasOffer: \(offerJson != nil), hasSecret: \(secret != nil))"
+  }
+
+  public var debugDescription: String { description }
+}
+
+/// In-memory pending device-pairing code from `lody://pair/...`.
+/// Never persisted to disk; redacted in string descriptions.
+public struct E2EEPendingPairing: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+  public let code: String
+
+  public init(code: String) {
+    self.code = code
+  }
+
+  public var description: String { "E2EEPendingPairing(code: <redacted>)" }
+  public var debugDescription: String { description }
+}
+
+/// Native observable store for per-workspace E2EE runtime states and transient deep-link actions.
+@MainActor
+public final class E2EESessionStore {
+  public static let shared = E2EESessionStore()
+
+  public private(set) var states: [String: E2EEWorkspaceState] = [:]
+  public private(set) var pendingInvite: E2EEPendingInvite?
+  public private(set) var pendingPairing: E2EEPendingPairing?
+  public private(set) var pendingUnlockWorkspaceId: String?
+
+  private let pins: WorkspaceModePins
+
+  init(pins: WorkspaceModePins = .shared) {
+    self.pins = pins
+  }
+
+  public func state(for workspaceId: String) -> E2EEWorkspaceState? {
+    states[workspaceId]
+  }
+
+  public func isUnlocked(_ workspaceId: String) -> Bool {
+    states[workspaceId]?.isUnlocked == true
+  }
+
+  public var unlockedWorkspaceIds: Set<String> {
+    Set(states.values.filter(\.isUnlocked).map(\.workspaceId))
+  }
+
+  public func apply(_ event: RuntimeContract.E2eeStateEvent) {
+    let next = E2EEWorkspaceState(event: event)
+    if event.state != .plaintext {
+      _ = try? pins.observe(event.workspaceId, mode: .e2ee, genesis: event.genesisHash)
+    }
+    let changed = states[event.workspaceId] != next
+    states[event.workspaceId] = next
+    if next.isUnlocked, pendingUnlockWorkspaceId == event.workspaceId {
+      pendingUnlockWorkspaceId = nil
+    }
+    if changed {
+      NotificationCenter.default.post(
+        name: .lodyE2EESessionStoreDidChange,
+        object: self,
+        userInfo: ["workspaceId": event.workspaceId]
+      )
+    }
+  }
+
+  public func receivePendingInvite(workspace: String?, inviteId: String, offerJson: String?, secret: String?) {
+    pendingInvite = E2EEPendingInvite(
+      workspace: workspace,
+      inviteId: inviteId,
+      offerJson: offerJson,
+      secret: secret
+    )
+    NotificationCenter.default.post(name: .lodyE2EEPendingActionDidChange, object: self)
+  }
+
+  public func consumePendingInvite() -> E2EEPendingInvite? {
+    let value = pendingInvite
+    pendingInvite = nil
+    return value
+  }
+
+  public func receivePendingPairing(code: String) {
+    pendingPairing = E2EEPendingPairing(code: code)
+    NotificationCenter.default.post(name: .lodyE2EEPendingActionDidChange, object: self)
+  }
+
+  public func consumePendingPairing() -> E2EEPendingPairing? {
+    let value = pendingPairing
+    pendingPairing = nil
+    return value
+  }
+
+  public func requestUnlock(workspaceId: String) {
+    guard !workspaceId.isEmpty else { return }
+    pendingUnlockWorkspaceId = workspaceId
+    NotificationCenter.default.post(
+      name: .lodyE2EEPendingActionDidChange,
+      object: self,
+      userInfo: ["workspaceId": workspaceId]
+    )
+  }
+
+  public func consumeUnlockRequest() -> String? {
+    let value = pendingUnlockWorkspaceId
+    pendingUnlockWorkspaceId = nil
+    return value
+  }
+
+  public func clearWorkspace(_ workspaceId: String) {
+    let hadState = states.removeValue(forKey: workspaceId) != nil
+    if pendingUnlockWorkspaceId == workspaceId {
+      pendingUnlockWorkspaceId = nil
+    }
+    if hadState {
+      NotificationCenter.default.post(
+        name: .lodyE2EESessionStoreDidChange,
+        object: self,
+        userInfo: ["workspaceId": workspaceId]
+      )
+    }
+  }
+
+  public func clearAll() {
+    let hadStates = !states.isEmpty
+    states.removeAll()
+    pendingInvite = nil
+    pendingPairing = nil
+    pendingUnlockWorkspaceId = nil
+    if hadStates {
+      NotificationCenter.default.post(name: .lodyE2EESessionStoreDidChange, object: self)
+    }
+  }
+}
+
+public extension Notification.Name {
+  static let lodyE2EESessionStoreDidChange = Notification.Name("LodyE2EESessionStoreDidChange")
+  static let lodyE2EEPendingActionDidChange = Notification.Name("LodyE2EEPendingActionDidChange")
+}

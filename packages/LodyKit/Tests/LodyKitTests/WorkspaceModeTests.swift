@@ -110,15 +110,71 @@ final class WorkspaceModeTests: XCTestCase {
     let file = directory.appendingPathComponent("pins.json")
     let pins = WorkspaceModePins(file: file)
     XCTAssertEqual(pins.mode("new"), .unknown)
-    try pins.observe("secret", mode: .e2ee, genesis: String(repeating: "a", count: 64))
+    XCTAssertFalse(pins.allowsRuntime("new"))
+    XCTAssertFalse(pins.allowsPlaintextOnlyFeature("new"))
+    let genesis = String(repeating: "a", count: 64)
+    try pins.observe("secret", mode: .e2ee, genesis: genesis)
+    XCTAssertTrue(pins.allowsRuntime("secret"))
+    XCTAssertFalse(pins.allowsPlaintextOnlyFeature("secret"))
+    XCTAssertEqual(pins.genesisHash("secret"), genesis)
     let reopened = WorkspaceModePins(file: file)
     XCTAssertEqual(reopened.mode("secret"), .e2ee)
+    XCTAssertTrue(reopened.allowsRuntime("secret"))
+    XCTAssertFalse(reopened.allowsPlaintextOnlyFeature("secret"))
+    XCTAssertEqual(reopened.genesisHash("secret"), genesis)
     XCTAssertEqual(try reopened.observe("secret", mode: .plaintext), .e2ee)
     XCTAssertEqual(try reopened.observe("plain", mode: .plaintext), .plaintext)
+    XCTAssertTrue(reopened.allowsRuntime("plain"))
+    XCTAssertTrue(reopened.allowsPlaintextOnlyFeature("plain"))
     XCTAssertEqual(WorkspaceModePins(file: file).mode("plain"), .plaintext)
     try Data("corrupt".utf8).write(to: file)
     XCTAssertEqual(WorkspaceModePins(file: file).mode("plain"), .unknown)
+    XCTAssertFalse(WorkspaceModePins(file: file).allowsRuntime("plain"))
     XCTAssertThrowsError(try WorkspaceModePins(file: file).observe("plain", mode: .plaintext))
+  }
+
+  @MainActor
+  func testE2EESessionStoreTracksStatesAndClearsOnLogout() {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let pins = WorkspaceModePins(file: directory.appendingPathComponent("pins.json"))
+    let store = E2EESessionStore(pins: pins)
+    XCTAssertFalse(store.isUnlocked("ws_e2ee"))
+
+    let genesis = String(repeating: "b", count: 64)
+    store.apply(.init(
+      workspaceId: "ws_e2ee",
+      state: .awaitingApproval,
+      genesisHash: genesis,
+      epoch: 1,
+      deviceId: "dev_1",
+      safetyNumber: "12345 67890",
+      reason: "pending_device"
+    ))
+    XCTAssertEqual(store.state(for: "ws_e2ee")?.kind, .awaitingApproval)
+    XCTAssertEqual(store.state(for: "ws_e2ee")?.safetyNumber, "12345 67890")
+    XCTAssertFalse(store.isUnlocked("ws_e2ee"))
+    XCTAssertEqual(pins.mode("ws_e2ee"), .e2ee)
+    XCTAssertEqual(pins.genesisHash("ws_e2ee"), genesis)
+
+    store.requestUnlock(workspaceId: "ws_e2ee")
+    XCTAssertEqual(store.pendingUnlockWorkspaceId, "ws_e2ee")
+
+    store.apply(.init(workspaceId: "ws_e2ee", state: .unlocked, genesisHash: genesis, epoch: 2))
+    XCTAssertTrue(store.isUnlocked("ws_e2ee"))
+    XCTAssertEqual(store.unlockedWorkspaceIds, ["ws_e2ee"])
+    XCTAssertNil(store.pendingUnlockWorkspaceId)
+
+    store.receivePendingInvite(workspace: "ws_e2ee", inviteId: "inv_1", offerJson: "{}", secret: "super-secret")
+    store.receivePendingPairing(code: "0123-4567-89AB-CDEF-GHJK-MNPR-STVW")
+    XCTAssertFalse(String(describing: store.pendingInvite!).contains("super-secret"))
+    XCTAssertFalse(String(describing: store.pendingPairing!).contains("0123"))
+
+    store.clearAll()
+    XCTAssertTrue(store.states.isEmpty)
+    XCTAssertNil(store.pendingInvite)
+    XCTAssertNil(store.pendingPairing)
+    XCTAssertNil(store.pendingUnlockWorkspaceId)
   }
 }
 

@@ -41,8 +41,41 @@ final class WorkspaceModePins: @unchecked Sendable {
     }
   }
   func rejectPlaintext(_ id: String) { Self.lock.withLock { _ = unconfirmed.insert(id) } }
+
+  /// True for classified workspaces admitted to the data runtime (`.plaintext` or `.e2ee`);
+  /// `.unknown` remains fail-closed.
+  func allowsRuntime(_ id: String) -> Bool {
+    switch mode(id) {
+    case .plaintext, .e2ee:
+      return true
+    case .unknown:
+      return false
+    }
+  }
+
+  /// True strictly for `.plaintext` workspaces. Plaintext-only surfaces (LocalStore display caches,
+  /// Share Extension App Group snapshots, Live Activities, public cloud sharing, remote previews)
+  /// must gate on this helper.
+  func allowsPlaintextOnlyFeature(_ id: String) -> Bool {
+    mode(id) == .plaintext
+  }
+
   func requirePlaintext(_ id: String) throws {
-    guard mode(id) == .plaintext else { throw WorkspaceContentError.blocked }
+    guard allowsPlaintextOnlyFeature(id) else { throw WorkspaceContentError.blocked }
+  }
+
+  func requireRuntimeAllowed(_ id: String) throws {
+    guard allowsRuntime(id) else { throw WorkspaceContentError.blocked }
+  }
+
+  func genesisHash(_ id: String) -> String? {
+    Self.lock.withLock {
+      guard let retained = try? load(file),
+            let raw = retained[id],
+            raw.hasPrefix("e2ee:") else { return nil }
+      let hash = String(raw.dropFirst("e2ee:".count))
+      return hash.isEmpty ? nil : hash
+    }
   }
 
   @discardableResult
@@ -55,7 +88,10 @@ final class WorkspaceModePins: @unchecked Sendable {
       let retained = try load(file)
       if mode == .e2ee {
         var pins = retained.filter { $0.value != "plaintext" }
-        if pins[id] == nil { pins[id] = "e2ee:" + (genesis ?? "") }
+        let normalizedGenesis = genesis ?? ""
+        if pins[id] == nil || (pins[id] == "e2ee:" && !normalizedGenesis.isEmpty) {
+          pins[id] = "e2ee:" + normalizedGenesis
+        }
         try write(JSONEncoder().encode(pins), file)
         return .e2ee
       }

@@ -56,7 +56,7 @@ extension SessionController {
   func remotePreviewMenu(_ session: SessionItem) -> UIMenu? {
     let state = source.state
     guard !session.archived, !session.isTabClosed,
-          WorkspaceModePins.shared.mode(state.workspaceId) == .plaintext else { return nil }
+          WorkspaceModePins.shared.allowsPlaintextOnlyFeature(state.workspaceId) else { return nil }
     let previewLabel = feed?.state.preview?.label
     let iosDimmed = SessionRemotePreview.isIosSimulatorDimmed(
       machineSimulator: deviceAvailability(.ios, state.catalog, session)
@@ -92,9 +92,10 @@ extension SessionController {
   }
 
   /// Groups conversation link sharing and Share as image under one Share submenu,
-  /// matching the Copy submenu structure.
-  func shareMenu(_ session: SessionItem) -> UIMenu {
+  /// matching the Copy submenu structure. Strictly disabled for `.e2ee` and `.unknown` workspaces.
+  func shareMenu(_ session: SessionItem) -> UIMenu? {
     let state = source.state
+    guard WorkspaceModePins.shared.allowsPlaintextOnlyFeature(state.workspaceId) else { return nil }
     let shareConversation = UIAction(
       title: text("session.share.conversation"),
       image: UIImage(systemName: "link")
@@ -103,8 +104,7 @@ extension SessionController {
     }
     shareConversation.accessibilityIdentifier = "session.more.shareConversation"
     var items: [UIMenuElement] = [shareConversation]
-    if !session.archived, !session.isTabClosed,
-       WorkspaceModePins.shared.mode(state.workspaceId) == .plaintext {
+    if !session.archived, !session.isTabClosed {
       let shareImage = UIAction(
         title: text("session.action.shareImage"),
         image: UIImage(systemName: "photo")

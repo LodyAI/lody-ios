@@ -75,8 +75,8 @@ final class AppRoutingTests: XCTestCase {
     }
   }
 
-  func testNotificationBlocksEncryptedWorkspacesAndMatchesCaseInsensitiveSlugs() {
-    let state = NotificationNavigation.Context(
+  func testNotificationRoutesEncryptedWorkspacesByUnlockStateAndMatchesCaseInsensitiveSlugs() {
+    let baseState = NotificationNavigation.Context(
       ready: true,
       userId: "alice",
       workspaces: [("w-plain", "Team-One"), ("w-e2ee", "Secret")],
@@ -87,17 +87,117 @@ final class AppRoutingTests: XCTestCase {
       e2eeWorkspaceIds: ["w-e2ee"]
     )
     XCTAssertEqual(
-      NotificationNavigation.resolve(workspace: "team-one", session: "s-1", recipient: nil, context: state),
+      NotificationNavigation.resolve(workspace: "team-one", session: "s-1", recipient: nil, context: baseState),
       .session("s-1")
     )
     XCTAssertEqual(
-      NotificationNavigation.resolve(workspace: nil, session: "s-1", recipient: nil, context: state),
+      NotificationNavigation.resolve(workspace: nil, session: "s-1", recipient: nil, context: baseState),
       .session("s-1")
     )
     XCTAssertEqual(
-      NotificationNavigation.resolve(workspace: "secret", session: "s-9", recipient: nil, context: state),
-      .discard(.encryptedWorkspace)
+      NotificationNavigation.resolve(workspace: "secret", session: "s-9", recipient: nil, context: baseState),
+      .workspace("w-e2ee")
     )
+
+    let lockedSelected = NotificationNavigation.Context(
+      ready: true,
+      userId: "alice",
+      workspaces: [("w-plain", "Team-One"), ("w-e2ee", "Secret")],
+      selectedId: "w-e2ee",
+      loading: false,
+      connected: true,
+      sessionIds: [],
+      e2eeWorkspaceIds: ["w-e2ee"],
+      unlockedE2EEWorkspaceIds: []
+    )
+    XCTAssertEqual(
+      NotificationNavigation.resolve(workspace: "secret", session: "s-9", recipient: "alice", context: lockedSelected),
+      .unlockWorkspace("w-e2ee")
+    )
+
+    let unlockedSelected = NotificationNavigation.Context(
+      ready: true,
+      userId: "alice",
+      workspaces: [("w-plain", "Team-One"), ("w-e2ee", "Secret")],
+      selectedId: "w-e2ee",
+      loading: false,
+      connected: true,
+      sessionIds: ["s-9"],
+      e2eeWorkspaceIds: ["w-e2ee"],
+      unlockedE2EEWorkspaceIds: ["w-e2ee"]
+    )
+    XCTAssertEqual(
+      NotificationNavigation.resolve(workspace: "secret", session: "s-9", recipient: "alice", context: unlockedSelected),
+      .session("s-9")
+    )
+
+    let unlockedLoading = NotificationNavigation.Context(
+      ready: true,
+      userId: "alice",
+      workspaces: [("w-plain", "Team-One"), ("w-e2ee", "Secret")],
+      selectedId: "w-e2ee",
+      loading: true,
+      connected: true,
+      sessionIds: [],
+      e2eeWorkspaceIds: ["w-e2ee"],
+      unlockedE2EEWorkspaceIds: ["w-e2ee"]
+    )
+    XCTAssertEqual(
+      NotificationNavigation.resolve(workspace: "secret", session: "s-9", recipient: "alice", context: unlockedLoading),
+      .wait
+    )
+  }
+
+  func testE2EEInviteAndPairingLinksParseAndNeverLeakSecretsInDescriptions() {
+    let secret = "top-secret-share-key-999"
+    let offer = #"{"workspaceId":"ws_e2ee","invitationId":"inv_42"}"#
+    let encodedOffer = AppLink.encodeURIComponent(offer)
+
+    let desktopURL = "lody://invite/open?memberOffer=\(encodedOffer)#s=\(secret)"
+    let desktopLink = AppLink.parse(desktopURL)
+    XCTAssertEqual(
+      desktopLink,
+      .e2eeInvite(workspace: "ws_e2ee", inviteId: "inv_42", offerJson: offer, secret: secret)
+    )
+    XCTAssertFalse(String(describing: desktopLink!).contains(secret))
+    XCTAssertFalse(String(reflecting: desktopLink!).contains(secret))
+    XCTAssertFalse(String(describing: desktopLink!).contains(offer))
+    XCTAssertFalse(AppLink.stripFragment(desktopURL).contains(secret))
+    XCTAssertFalse(AppLink.redactURL(desktopURL).contains(secret))
+
+    let webURL = "https://lody.ai/join/tok_abc123?workspace=ws_e2ee#e2ee=\(encodedOffer)&s=\(secret)"
+    let webLink = AppLink.parse(webURL)
+    XCTAssertEqual(
+      webLink,
+      .e2eeInvite(workspace: "ws_e2ee", inviteId: "tok_abc123", offerJson: offer, secret: secret)
+    )
+    XCTAssertFalse(String(describing: webLink!).contains(secret))
+    XCTAssertFalse(String(reflecting: webLink!).contains(secret))
+    XCTAssertFalse(AppLink.stripFragment(webURL).contains(secret))
+    XCTAssertFalse(AppLink.stripFragment(webURL).contains("e2ee="))
+
+    let pairingCode = "0123-4567-89AB-CDEF-GHJK-MNPR-STVW"
+    let pairingURL = "lody://pair/\(pairingCode)"
+    let pairingLink = AppLink.parse(pairingURL)
+    XCTAssertEqual(pairingLink, .e2eePairing(code: pairingCode))
+    XCTAssertFalse(String(describing: pairingLink!).contains(pairingCode))
+    XCTAssertFalse(String(reflecting: pairingLink!).contains(pairingCode))
+    XCTAssertEqual(AppLink.redactURL(pairingURL), "lody://pair/<redacted>")
+
+    XCTAssertEqual(AppLink.parse("lody://pair#s=\(pairingCode)"), .e2eePairing(code: pairingCode))
+
+    for bad in [
+      "lody://invite/open",
+      "lody://invite/open#s=\(secret)",
+      "https://lody.ai/join/",
+      "https://lody.ai/join/a%2Fb#s=\(secret)",
+      "http://lody.ai/join/tok_abc123#s=\(secret)",
+      "lody://pair/",
+      "lody://pair/short",
+      "lody://pair/bad/extra",
+    ] {
+      XCTAssertNil(AppLink.parse(bad), bad)
+    }
   }
 
   func testShareWakeRequiresAnInboxIdentifier() {
