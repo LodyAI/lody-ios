@@ -203,6 +203,8 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
   func testLocalStoreWriteSessionProseOptimizationAndCorrectness() throws {
     let (store, dir) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: dir) }
+    let ws = "ws-prose-\(UUID().uuidString)"
+    try WorkspaceModePins.shared.observe(ws, mode: .plaintext)
 
     let first = try makeEnvelope(entries: [
       [
@@ -214,7 +216,7 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
         ],
       ],
     ])
-    try store.writeSession(first, userId: "u1", workspace: "w1", id: "s1")
+    try store.writeSession(first, userId: "u1", workspace: ws, id: "s1")
     XCTAssertEqual(store.proseIndexMutationCount, 1)
 
     // Rewriting with identical prose (only non-prose field changed) skips session_prose mutations.
@@ -233,7 +235,7 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
       ],
     ]
     let sameProse = String(decoding: try JSONSerialization.data(withJSONObject: sameProseObject), as: UTF8.self)
-    try store.writeSession(sameProse, userId: "u1", workspace: "w1", id: "s1")
+    try store.writeSession(sameProse, userId: "u1", workspace: ws, id: "s1")
     XCTAssertEqual(store.proseIndexMutationCount, 1)
 
     // Appending a new turn updates search index without rewriting earlier rows.
@@ -254,12 +256,12 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
         ],
       ],
     ])
-    try store.writeSession(appended, userId: "u1", workspace: "w1", id: "s1")
+    try store.writeSession(appended, userId: "u1", workspace: ws, id: "s1")
     XCTAssertEqual(store.proseIndexMutationCount, 2)
 
-    let hit1 = try store.searchInbox(userID: "u1", workspaceID: "w1", query: "needle")["sessions"] as? [[String: Any]] ?? []
+    let hit1 = try store.searchInbox(userID: "u1", workspaceID: ws, query: "needle")["sessions"] as? [[String: Any]] ?? []
     XCTAssertEqual(hit1.count, 1)
-    let hit2 = try store.searchInbox(userID: "u1", workspaceID: "w1", query: "lighthouse")["sessions"] as? [[String: Any]] ?? []
+    let hit2 = try store.searchInbox(userID: "u1", workspaceID: ws, query: "lighthouse")["sessions"] as? [[String: Any]] ?? []
     XCTAssertEqual(hit2.count, 1)
 
     // Editing/replacing prose removes old hits and keeps new hits.
@@ -272,10 +274,10 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
         ],
       ],
     ])
-    try store.writeSession(replaced, userId: "u1", workspace: "w1", id: "s1")
+    try store.writeSession(replaced, userId: "u1", workspace: ws, id: "s1")
     XCTAssertEqual(store.proseIndexMutationCount, 3)
-    XCTAssertTrue((try store.searchInbox(userID: "u1", workspaceID: "w1", query: "lighthouse")["sessions"] as? [[String: Any]] ?? []).isEmpty)
-    XCTAssertEqual((try store.searchInbox(userID: "u1", workspaceID: "w1", query: "compass")["sessions"] as? [[String: Any]] ?? []).count, 1)
+    XCTAssertTrue((try store.searchInbox(userID: "u1", workspaceID: ws, query: "lighthouse")["sessions"] as? [[String: Any]] ?? []).isEmpty)
+    XCTAssertEqual((try store.searchInbox(userID: "u1", workspaceID: ws, query: "compass")["sessions"] as? [[String: Any]] ?? []).count, 1)
   }
 
   func testInboxChromeNoOpUpdateGuardAndSyncTransitions() throws {
