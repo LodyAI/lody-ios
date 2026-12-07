@@ -1004,49 +1004,44 @@ final class TodayTests: XCTestCase {
       state: .locked,
       genesisHash: genesis
     ))
+    let state = SessionListState(userId: "u1", workspaceId: wsId)
+    let source = SessionSource(changes: [], read: { state }, write: { _, _, _ in })
+    let service = TodayService(
+      listDates: { _, _ in ["2026-12-07"] },
+      openPage: { ws, user, date, _ in
+        TodayPageModel(
+          workspaceId: ws,
+          userId: user,
+          date: date,
+          visible: [],
+          isEmpty: true,
+          canUndo: false,
+          canRedo: false,
+          syncState: .live,
+          revision: 1,
+          snapshotBase64: nil
+        )
+      },
+      closePage: { _, _, _ in },
+      closeAll: {},
+      getSubtree: { _, _, _, _ in fatalError("unused") },
+      runCommand: { _, _, _, _ in fatalError("unused") },
+      extract: { _, _, _, _, _ in fatalError("unused") },
+      appendSession: { _, _, _, _, _ in ("n1", nil) },
+      readLocalSnapshot: { _, _, _, _ in nil },
+      writeLocalSnapshot: { _, _, _, _, _, _ in },
+      listLocalDates: { _, _, _ in [] },
+      workspaceMode: { _ in .e2ee }
+    )
     let store = TodayStore(
       workspaceId: wsId,
       accountUserId: "u1",
       ownerUserId: "u1",
       anchorDate: "2026-12-07",
-      source: .preview(SessionState(userId: "u1", workspaceId: wsId)),
-      service: TodayService(
-        workspaceMode: { _ in .e2ee },
-        listMembers: { _ in [] },
-        listDates: { _, _ in ["2026-12-07"] },
-        openPage: { _, _, date, _ in
-          RuntimeContract.TodayPageSnapshotPayload(
-            workspaceId: wsId,
-            userId: "u1",
-            date: date,
-            syncState: .live,
-            revision: 1,
-            rows: [],
-            snapshotBase64: nil
-          )
-        },
-        closePage: { _, _, _ in },
-        getSubtree: { _, _, _, _ in
-          RuntimeContract.TodaySubtreePayload(
-            workspaceId: wsId,
-            userId: "u1",
-            date: "2026-12-07",
-            rootId: "r",
-            rows: []
-          )
-        },
-        command: { _, _, _, _ in
-          RuntimeContract.TodayCommandResult(ok: true)
-        },
-        extract: { _, _, _, _, _ in
-          RuntimeContract.TodayExtractResult(markdown: "", items: [])
-        },
-        appendSession: { _, _, _, _, _ in ("n1", nil) },
-        readLocalSnapshot: { _, _, _, _ in nil },
-        writeLocalSnapshot: { _, _, _, _, _, _ in },
-        listLocalDates: { _, _, _ in [] }
-      )
+      source: source,
+      service: service
     )
+    defer { store.dispose() }
     store.start()
     XCTAssertFalse(store.isPlaintext, "Locked .e2ee workspace must block TodayStore")
 
