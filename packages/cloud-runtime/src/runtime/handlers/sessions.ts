@@ -63,7 +63,13 @@ export function registerSessions(
 ) {
   const { channel, state, getGrant } = ctx;
   let creating = false;
+  function requireWritableWorkspace(workspaceId: string) {
+    if (state.workspaceMode === 'e2ee') {
+      ctx.e2ee?.requireUnlocked(workspaceId);
+    }
+  }
   function metaWrite(args: { workspaceId: string }, healthy = false) {
+    requireWritableWorkspace(args.workspaceId);
     if (
       args.workspaceId !== state.workspace ||
       !state.metaReplica ||
@@ -725,8 +731,12 @@ export function registerSessions(
       messages,
     };
   });
-  channel.handle('respondPermission', respondPermission);
+  channel.handle('respondPermission', async (args) => {
+    requireWritableWorkspace(state.workspace);
+    return respondPermission(args);
+  });
   channel.handle('controlTurn', (args) => {
+    requireWritableWorkspace(state.workspace);
     const flock = state.metaReplica?.flock;
     const capabilities = flock
       ? machineMeta(flock, args.machineId).protocolCapabilities
@@ -829,6 +839,7 @@ export function registerSessions(
     return editSession(args, meta, capability);
   });
   channel.handle('sendTurn', (wire) => {
+    requireWritableWorkspace(state.workspace);
     if (!state.metaReplica)
       return { state: 'not_sent', reason: 'metadata_not_ready' };
     // A Role binds the session's own Agent Config, read from metadata, never the wire.

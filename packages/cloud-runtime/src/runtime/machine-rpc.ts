@@ -423,6 +423,7 @@ async function appendRequest(args: {
   timeoutMs: number;
   grant: Grant;
   signal: AbortSignal;
+  e2eeIntent?: string;
 }) {
   const {
     workspaceId,
@@ -434,6 +435,7 @@ async function appendRequest(args: {
     timeoutMs,
     grant,
     signal,
+    e2eeIntent,
   } = args;
   const client = await clientFor(`${workspaceId}:rpc:req:${machineId}`, grant);
   signal.throwIfAborted();
@@ -452,6 +454,7 @@ async function appendRequest(args: {
         expiresAt: now + timeoutMs,
         method,
         params,
+        ...(e2eeIntent ? { e2eeIntent } : {}),
       }),
     },
   });
@@ -487,6 +490,7 @@ export async function machineRpc(
   timeoutMs = 30000,
   id: string = crypto.randomUUID(),
   preparedReply?: Promise<PreparedRpcReply>,
+  e2eeIntent?: string,
 ): Promise<RpcReply> {
   const grant = scopedGrant(getGrant, signal);
   if (preparedReply) {
@@ -545,6 +549,7 @@ export async function machineRpc(
       timeoutMs,
       grant,
       signal,
+      ...(e2eeIntent ? { e2eeIntent } : {}),
     });
   } catch (error) {
     const waiter = channel.waiters.get(id);

@@ -119,13 +119,19 @@ export function registerLifecycle(ctx: RuntimeContext) {
       knownRepos,
       workspaceReadOnly,
       nativeRepoStorage,
+      workspaceMode,
+      genesisHash,
     }) => {
+      const nextMode = workspaceMode ?? 'plaintext';
+      // Enforce no-downgrade invariant before mutating any workspace state.
+      ctx.e2ee?.assertModeAllowed(workspaceId, nextMode, genesisHash);
       const version = ++scopeStartVersion;
       const nextNativeRepoStorage = nativeRepoStorage === true;
       if (
         workspaceId !== state.workspace ||
         userId !== state.userId ||
-        nextNativeRepoStorage !== state.nativeRepoStorage
+        nextNativeRepoStorage !== state.nativeRepoStorage ||
+        nextMode !== (state.workspaceMode ?? 'plaintext')
       ) {
         forgetSettings();
         forgetShortcuts();
@@ -136,7 +142,9 @@ export function registerLifecycle(ctx: RuntimeContext) {
       }
       if (version !== scopeStartVersion) return {};
       const scopeChanged =
-        workspaceId !== state.workspace || userId !== state.userId;
+        workspaceId !== state.workspace ||
+        userId !== state.userId ||
+        nextMode !== (state.workspaceMode ?? 'plaintext');
       if (scopeChanged) {
         stopSessions();
         resetSharedRpcReplies();
@@ -144,20 +152,34 @@ export function registerLifecycle(ctx: RuntimeContext) {
         state.workspaceReplica = undefined;
         state.pinSections = { sections: [], loaded: false };
       }
+      ctx.e2ee?.onScopeChange(workspaceId, userId, nextMode, genesisHash);
       state.workspace = workspaceId;
       state.userId = userId;
       state.nativeRepoStorage = nextNativeRepoStorage;
+      state.workspaceMode = nextMode;
+      state.genesisHash = genesisHash;
+      state.workspaceReadOnly = workspaceReadOnly === true;
+      state.knownProjects = Object.entries(knownRepos ?? {}).map(
+        ([id, repoFullName]) => ({ id, repoFullName }),
+      );
+      ctx.setForeground?.(active);
+      if (nextMode === 'e2ee') {
+        const e2eeState = await ctx.e2ee?.activateWorkspace(
+          workspaceId,
+          userId,
+          genesisHash,
+        );
+        if (version !== scopeStartVersion) return {};
+        if (e2eeState?.state !== 'unlocked') {
+          return {};
+        }
+      }
       if (scopeChanged && streamsWebSocketEnabled)
         setWorkspaceSocketGrant(
           workspaceId,
           scopedWorkspaceGrant(ctx, workspaceId, userId),
           userId,
         );
-      state.workspaceReadOnly = workspaceReadOnly === true;
-      state.knownProjects = Object.entries(knownRepos ?? {}).map(
-        ([id, repoFullName]) => ({ id, repoFullName }),
-      );
-      ctx.setForeground?.(active);
       ctx.watch('meta');
       if (scopeChanged) ctx.refreshWorkspace();
       refreshClock();

@@ -6,6 +6,8 @@ import type { PinSection } from '../../contract/status-view.ts';
 import type { Grant, SessionRuntimeEvent } from '../../contract/methods.ts';
 import type { createChannel } from '../channel.ts';
 import type { FileContext } from '../files';
+import type { E2eeSessionController } from '../e2ee-session.ts';
+import type { ExecutionIntentInput } from '../e2ee-transport.ts';
 import { sessionFileRootMounts } from '../../protocol/session-file-roots.ts';
 
 export type RuntimeChannel = ReturnType<typeof createChannel>;
@@ -21,6 +23,10 @@ export type RuntimeState = {
   workspaceReadOnly: boolean;
   /** From `start`: the host provides native SQLite-backed LoroRepo storage. */
   nativeRepoStorage: boolean;
+  /** From `start`: verified workspace content mode (`plaintext` or `e2ee`). */
+  workspaceMode?: 'plaintext' | 'e2ee';
+  /** Pinned genesis hash when `workspaceMode === 'e2ee'`. */
+  genesisHash?: string;
   metaReplica: MetaReplica | undefined;
   presence: MachinePresence;
   getLiveSessionPresence?: (
@@ -102,6 +108,10 @@ export type RuntimeContext = {
   refreshSessionPrefetch?: () => void;
   /** Stops and clears the workspace background prefetch coordinator on scope change. */
   stopSessionPrefetch?: () => void;
+  /** Per-runtime E2EE 0.21 session state machine and key custody controller. */
+  e2ee?: E2eeSessionController;
+  /** Signs an execution intent v2 on unlocked E2EE workspaces; returns undefined on plaintext. */
+  signIntent?: (input: ExecutionIntentInput) => Promise<string | undefined>;
 };
 
 export function scopedWorkspaceGrant(

@@ -303,6 +303,12 @@ function sortEntries(entries: DirectoryEntry[]): DirectoryEntry[] {
     });
 }
 
+export {
+  downloadEncryptedAttachmentViaHost,
+  stripAttachmentSecrets,
+  uploadEncryptedAttachmentViaHost,
+} from './e2ee-transport.ts';
+
 export const READ_FILE_MAX_BYTES = 2 * 1024 * 1024;
 
 type PreviewResponse =

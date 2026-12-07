@@ -14,6 +14,9 @@ export function registerStatusView(ctx: RuntimeContext) {
     'statusViewCommand',
     async ({ workspaceId, command, scope }) => {
       if (workspaceId !== state.workspace) throw new Error('workspace_changed');
+      if (state.workspaceMode === 'e2ee') {
+        ctx.e2ee?.requireUnlocked(workspaceId);
+      }
       const meta = state.metaReplica;
       const sources = ctx.statusSources();
       if (!meta || state.unhealthy.has('meta') || !sources)
