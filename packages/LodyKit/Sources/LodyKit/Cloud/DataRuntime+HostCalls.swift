@@ -11,7 +11,7 @@ extension DataRuntime {
         var grant = prefetchedGrant.value
         let elapsed = prefetchedGrant.requestedAt.duration(to: .now).components
         grant.expiresIn -= Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-        if grant.expiresIn > 30, let workspace, WorkspaceModePins.shared.allowsRuntime(workspace) {
+        if grant.expiresIn > 30, let workspace, WorkspaceModePins.shared.allowsPlaintextOnlyFeature(workspace) {
           deliverGrant(grant)
           return
         }
@@ -245,7 +245,7 @@ extension DataRuntime {
   }
   func fetchGrant(allowCached: Bool = false) {
     guard grantTask == nil else { return }
-    guard let workspace, WorkspaceModePins.shared.allowsRuntime(workspace), let view = webView else { deliverGrant(nil); return }
+    guard let workspace, WorkspaceModePins.shared.allowsPlaintextOnlyFeature(workspace), let view = webView else { deliverGrant(nil); return }
     let user = userId
     do {
       guard let authToken = try AuthKeychain.read() else { throw NSError(domain: "MissingAuth", code: 1) }
@@ -276,7 +276,7 @@ extension DataRuntime {
           guard let self, let view, self.webView === view else { return }
           self.grantTask = nil
           var grant: RuntimeContract.Grant?
-          if WorkspaceModePins.shared.allowsRuntime(workspace), error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let data,
+          if WorkspaceModePins.shared.allowsPlaintextOnlyFeature(workspace), error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let data,
              let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
              let token = value["token"] as? String, !token.isEmpty,
              let address = value["gatewayBaseUrl"] as? String,

@@ -245,7 +245,9 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       return
     }
     do {
-      fetchGrant(allowCached: true)
+      if let workspace, WorkspaceModePins.shared.allowsPlaintextOnlyFeature(workspace) {
+        fetchGrant(allowCached: true)
+      }
       try RuntimeDocument.load(in: view, bundle: Bundle.main)
     } catch { disposeView(); publish("failed", reason: "missing_resource") }
   }
