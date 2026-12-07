@@ -30,8 +30,20 @@ a vertical bar on the trailing edge. The status bar becomes vertical too.
 - The vertical bar collects trailing items from every navigation bar in the window,
   **including hidden ones**. Items that land on a hidden bar still render in the
   vertical bar and overlap real ones.
-- `preferredVerticalBarBehavior = .disabled` opts a screen out, but Apple meant it for
-  control-heavy screens. It doesn't fix multi-column layouts.
+- On the folded outer display (`466 × 678 pt`, compact width), `SessionController`
+  opts out of the vertical bar (`preferredVerticalBarBehavior = .disabled`) and hides the
+  status bar (`prefersStatusBarHidden = true` strictly when `horizontalSizeClass == .compact`
+  and `verticalBarEdge != .unspecified`, with `UIViewControllerBasedStatusBarAppearance = true`
+  in `Info.plist` and `childForPreferredVerticalBarBehavior` / `childForStatusBarHidden`
+  forwarded through `LodyPageController`, `HomeController`, `PinnedTodayColumnNavigation`,
+  `PinnedTodaySplitController`, `LodyPageStackHost`, and `ShellNavigationHost`). Reclaiming
+  the trailing `84 pt` strip gives the conversation transcript and composer the full `466 pt`
+  width while `LodyVerticalBarRail.topBarHeaderPlacement(...)` lifts `pageHeader` beside the
+  top-right camera occlusion. Home, Today, Schedules, Settings and unfolded regular widths
+  retain `.automatic` vertical bar behavior and visible status bars; list section-header `⋯`
+  menus (`ChatSectionHeaderCell`, `ChatPinnedHeaderHost`), `InboxProjectIndex`, and Today
+  stream/focus layouts constrain horizontally to `safeAreaLayoutGuide` so trailing controls
+  never fall behind the vertical bar.
 
 ## Fold detection
 
@@ -47,24 +59,26 @@ a vertical bar on the trailing edge. The status bar becomes vertical too.
 - `UIView.reservedRegions(kind: .occlusion)` includes the status-bar column of the
   vertical bar. The safe area already covers it.
 - Because `SessionController` owns its own header (`LodyPageOwnedHeader`) and hides
-  `UINavigationBar`, the trailing `84 pt` vertical bar below the status occlusion would
-  otherwise sit empty. When `traitCollection.verticalBarEdge != .unspecified` and
-  `LodyVerticalBarRail.placement(...)` confirms safe room below `occlusion` regions and
-  above the docked keyboard and any horizontal `division`, `SessionController` moves
-  `backButton` (when visible, e.g. on the folded outer display), `tabsButton` (when
-  multiple Tabs exist), and `moreButton` into a centered `44 pt` vertical stack
-  (`chat-side-rail`) in that strip (`8 pt` spacing, `10 pt` vertical clearance so all
-  three buttons stay above the docked keyboard). Both `ChatTabsOverlay` and the native
-  `More` `UIMenu` (via `UITargetedPreview`) anchor inside the safe area beside the rail
-  so the vertical-bar strip stays clear for one-handed dismissal.
-- In unfolded portrait (`669 × 951 pt`), iOS moves the circular status indicator to the
-  top-right corner (`reservedRegions(kind: .occlusion)` at `467..669`) and reserves
-  `safeArea.top = 82 pt` for a shared top bar. `LodyVerticalBarRail.topBarHeaderPlacement(...)`
-  lifts `pageHeader` into that `0..82 pt` band beside the status occlusion (`y = 20..76`,
-  vertically aligned at `centerY = 48` with native navigation controls) and clears
-  `LodyChatView`'s extra `56 pt` top inset so transcript content begins at `y = 82`.
-  Whenever space or reserved regions disappear, controls restore in canonical order
-  (`sidebar`, `back`, `title`, `tabs`, `more`) below `safeAreaLayoutGuide.topAnchor`.
+  `UINavigationBar`, on unfolded landscape / trailing split panes where the vertical bar
+  stays active (`preferredVerticalBarBehavior == .automatic`), the trailing `84 pt` vertical
+  bar below the status occlusion would otherwise sit empty. When `traitCollection.verticalBarEdge != .unspecified`,
+  the vertical bar is active, and `LodyVerticalBarRail.placement(...)` confirms safe room
+  below `occlusion` regions and above the docked keyboard and any horizontal `division`,
+  `SessionController` moves `backButton` (when visible), `tabsButton` (when multiple Tabs
+  exist), and `moreButton` into a centered `44 pt` vertical stack (`chat-side-rail`) in that
+  strip (`8 pt` spacing, `10 pt` vertical clearance so all three buttons stay above the
+  docked keyboard). Both `ChatTabsOverlay` and the native `More` `UIMenu` (via
+  `UITargetedPreview`) anchor inside the safe area beside the rail so the vertical-bar strip
+  stays clear for one-handed dismissal.
+- In unfolded portrait (`669 × 951 pt`) and on the folded outer display where
+  `SessionController` disables the vertical bar, iOS reserves a tall top bar (`safeArea.top >= 72 pt`)
+  with a top-corner occlusion (`reservedRegions(kind: .occlusion)` for the status indicator
+  and/or camera cutout). `LodyVerticalBarRail.topBarHeaderPlacement(...)` lifts `pageHeader`
+  into that top band beside the occlusion (`y = 20..76`, vertically aligned at `centerY = 48`
+  with native navigation controls) and clears `LodyChatView`'s extra `56 pt` top inset so
+  transcript content begins at `safeArea.top`. Whenever space or reserved regions disappear,
+  controls restore in canonical order (`sidebar`, `back`, `title`, `tabs`, `more`) below
+  `safeAreaLayoutGuide.topAnchor`.
 
 ## Two panes at the fold
 

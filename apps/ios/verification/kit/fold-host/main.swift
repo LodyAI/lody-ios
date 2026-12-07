@@ -142,4 +142,14 @@ precondition(LodyVerticalBarRail.topBarHeaderPlacement(
   cornerAdaptedHorizontal: duoPortraitCorner, occlusions: topRightOcclusion
 ) == nil, "Vertical-bar postures must not apply top-bar lifting")
 
+// Duo outer display with vertical bar disabled + status bar hidden (466 x 678 pt, top-right camera occlusion only).
+let outerCameraOcclusion = [CGRect(x: 382, y: 0, width: 84, height: 82)]
+let outerTopHeader = LodyVerticalBarRail.topBarHeaderPlacement(
+  in: duoOuter, systemHasVerticalBar: false, safeArea: duoPortraitSafe,
+  cornerAdaptedHorizontal: CGRect(x: 16, y: 82, width: 434, height: 562),
+  occlusions: outerCameraOcclusion
+)
+precondition(outerTopHeader == CGRect(x: 16, y: 20, width: 356, height: 56),
+             "Duo outer display with disabled vertical bar and hidden status bar must lift the header across the full span beside the camera cutout")
+
 print("PASS: Duo vertical-bar rail and unfolded portrait top-bar placement avoid occlusions, folds and keyboards with clean fallback")

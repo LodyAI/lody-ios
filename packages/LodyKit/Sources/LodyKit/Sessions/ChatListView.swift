@@ -290,7 +290,10 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     refreshProjectIndex()
     updateTopFade()
     let inset = LodyLayout.listEdgeX * 2
-    placeholder.frame = CGRect(x: inset, y: bounds.midY - 60, width: max(0, bounds.width - inset * 2), height: 120)
+    let safe = safeAreaLayoutGuide.layoutFrame
+    let safeOriginX = safe.width > 0 ? safe.minX : bounds.minX
+    let safeWidth = safe.width > 0 ? safe.width : bounds.width
+    placeholder.frame = CGRect(x: safeOriginX + inset, y: bounds.midY - 60, width: max(0, safeWidth - inset * 2), height: 120)
   }
 
   override func didMoveToWindow() {
@@ -1707,13 +1710,21 @@ private final class ChatPinnedHeaderHost: UIView {
     accessibilityElementsHidden = !visible
   }
 
+  override func safeAreaInsetsDidChange() {
+    super.safeAreaInsetsDidChange()
+    setNeedsLayout()
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     contentView?.frame = bounds
+    let safe = safeAreaLayoutGuide.layoutFrame
+    let leadingX = safe.width > 0 ? safe.minX : bounds.minX
+    let trailingX = safe.width > 0 ? safe.maxX : bounds.maxX
     let size = LodySize.touchTarget
     let trailingReserve = hasMenu ? size + LodySpacing.xs : 0
-    headingProxy.frame = CGRect(x: 0, y: 0, width: max(0, bounds.width - trailingReserve), height: bounds.height)
-    menuButton.frame = CGRect(x: bounds.maxX - LodySpacing.xs - size, y: bounds.midY - size / 2, width: size, height: size)
+    headingProxy.frame = CGRect(x: leadingX, y: 0, width: max(0, trailingX - leadingX - trailingReserve), height: bounds.height)
+    menuButton.frame = CGRect(x: trailingX - LodySpacing.xs - size, y: bounds.midY - size / 2, width: size, height: size)
     bringSubviewToFront(menuButton)
   }
 

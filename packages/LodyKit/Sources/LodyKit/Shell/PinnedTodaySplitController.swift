@@ -107,6 +107,11 @@ final class PinnedTodayColumnNavigation: UINavigationController {
   required init?(coder: NSCoder) { fatalError() }
 
   override var childForStatusBarStyle: UIViewController? { host }
+  override var childForStatusBarHidden: UIViewController? { host }
+  #if compiler(>=6.4)
+  @available(iOS 27.1, *)
+  override var childForPreferredVerticalBarBehavior: UIViewController? { host }
+  #endif
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -179,6 +184,11 @@ final class PinnedTodaySplitController: UIViewController, LodyNestedNavigationHo
   }
 
   override var childForStatusBarStyle: UIViewController? { mainNavigation }
+  override var childForStatusBarHidden: UIViewController? { mainNavigation }
+  #if compiler(>=6.4)
+  @available(iOS 27.1, *)
+  override var childForPreferredVerticalBarBehavior: UIViewController? { mainNavigation }
+  #endif
 
   override func viewDidLoad() {
     super.viewDidLoad()

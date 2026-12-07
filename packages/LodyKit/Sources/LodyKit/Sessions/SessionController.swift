@@ -248,6 +248,24 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   // The chat binds its title and scroll edges to its nearest controller; the shell page shows this item.
   override var navigationItem: UINavigationItem { parent?.navigationItem ?? super.navigationItem }
 
+  override var prefersStatusBarHidden: Bool {
+    #if compiler(>=6.4)
+    if #available(iOS 27.1, *) {
+      let effectiveTraits = viewIfLoaded?.window?.traitCollection ?? traitCollection
+      return effectiveTraits.horizontalSizeClass == .compact && effectiveTraits.verticalBarEdge != .unspecified
+    }
+    #endif
+    return false
+  }
+
+  #if compiler(>=6.4)
+  @available(iOS 27.1, *)
+  override var preferredVerticalBarBehavior: UIVerticalBarBehavior {
+    let effectiveTraits = viewIfLoaded?.window?.traitCollection ?? traitCollection
+    return effectiveTraits.horizontalSizeClass == .compact ? .disabled : .automatic
+  }
+  #endif
+
   override func loadView() {
     rootView.onReservedRegionsChanged = { [weak self] in self?.view.setNeedsLayout() }
     view = rootView
@@ -263,6 +281,12 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     #if compiler(>=6.4)
     if #available(iOS 27.1, *) {
       registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (self: SessionController, _) in
+        self.setNeedsStatusBarAppearanceUpdate()
+        self.view.setNeedsLayout()
+      }
+      registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (self: SessionController, _) in
+        self.setNeedsStatusBarAppearanceUpdate()
+        self.setNeedsUpdateOfVerticalBarConfiguration()
         self.view.setNeedsLayout()
       }
     }
@@ -694,7 +718,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       var divisions = rootView.divisions
       #if compiler(>=6.4)
       if #available(iOS 27.1, *) {
-        systemHasVerticalBar = traitCollection.verticalBarEdge != .unspecified
+        let verticalBarDisabled = preferredVerticalBarBehavior == .disabled
+        systemHasVerticalBar = !verticalBarDisabled && traitCollection.verticalBarEdge != .unspecified
         let liveOcclusions = view.reservedRegions(kind: .occlusion).map(\.frame)
         let liveDivisions = view.reservedRegions(kind: .division).map(\.frame)
         if !liveOcclusions.isEmpty || !occlusions.isEmpty { occlusions = liveOcclusions }

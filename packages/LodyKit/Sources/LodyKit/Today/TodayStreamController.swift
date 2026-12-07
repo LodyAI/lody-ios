@@ -179,8 +179,8 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
       memberBanner.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       memberBannerHeightConstraint,
 
-      row.leadingAnchor.constraint(equalTo: memberBanner.leadingAnchor, constant: 16),
-      row.trailingAnchor.constraint(equalTo: memberBanner.trailingAnchor, constant: -16),
+      row.leadingAnchor.constraint(equalTo: memberBanner.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+      row.trailingAnchor.constraint(equalTo: memberBanner.safeAreaLayoutGuide.trailingAnchor, constant: -16),
       row.centerYAnchor.constraint(equalTo: memberBanner.centerYAnchor),
     ])
   }
@@ -209,8 +209,8 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
 
     NSLayoutConstraint.activate([
       collectionView.topAnchor.constraint(equalTo: memberBanner.bottomAnchor),
-      collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      collectionView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+      collectionView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
       collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
 
@@ -433,8 +433,8 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     view.addSubview(batchBar)
 
     NSLayoutConstraint.activate([
-      mentionBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      mentionBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      mentionBar.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+      mentionBar.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
       mentionBar.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
       mentionBar.heightAnchor.constraint(equalToConstant: 230),
 
@@ -470,7 +470,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     view.addSubview(backToTodayButton)
 
     NSLayoutConstraint.activate([
-      backToTodayButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+      backToTodayButton.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
       backToTodayButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
       backToTodayButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
     ])
@@ -565,8 +565,8 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     view.addSubview(stateView)
     NSLayoutConstraint.activate([
       stateView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-      stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      stateView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+      stateView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
       stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
     lockOverlay = stateView

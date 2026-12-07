@@ -147,6 +147,14 @@ final class LodyPageController: UIViewController {
     }
   }
 
+  override var childForStatusBarStyle: UIViewController? { content }
+  override var childForStatusBarHidden: UIViewController? { content }
+
+  #if compiler(>=6.4)
+  @available(iOS 27.1, *)
+  override var childForPreferredVerticalBarBehavior: UIViewController? { content }
+  #endif
+
   override func viewDidLoad() {
     super.viewDidLoad()
     lodyObserveTraitChanges([.horizontalSizeClass]) { (page: LodyPageController, _: UITraitCollection) in

@@ -54,10 +54,17 @@ final class ChatSectionHeaderCell: UICollectionViewListCell {
     })
   }
 
+  override func safeAreaInsetsDidChange() {
+    super.safeAreaInsetsDidChange()
+    setNeedsLayout()
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     let size = LodySize.touchTarget
-    menuButton.frame = CGRect(x: bounds.maxX - LodySpacing.xs - size, y: bounds.midY - size / 2, width: size, height: size)
+    let safe = safeAreaLayoutGuide.layoutFrame
+    let trailingX = safe.width > 0 ? safe.maxX : bounds.maxX
+    menuButton.frame = CGRect(x: trailingX - LodySpacing.xs - size, y: bounds.midY - size / 2, width: size, height: size)
     bringSubviewToFront(menuButton)
   }
 }

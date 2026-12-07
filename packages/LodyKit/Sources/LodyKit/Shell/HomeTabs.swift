@@ -204,6 +204,12 @@ final class HomeCompactNavigation: UINavigationController, UINavigationControlle
 
   func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) {
     PageHeaderPopGestureDelegate.install(on: self)
+    navigationController.setNeedsStatusBarAppearanceUpdate()
+    #if compiler(>=6.4)
+    if #available(iOS 27.1, *) {
+      navigationController.setNeedsUpdateOfVerticalBarConfiguration()
+    }
+    #endif
   }
 
   func navigationController(_ navigationController: UINavigationController, willShow viewController: UIViewController, animated: Bool) {
@@ -223,5 +229,11 @@ final class HomeCompactNavigation: UINavigationController, UINavigationControlle
       || hostsNestedNavigation
       || (current as? LodyPageController)?.ownsHeader == true
     setNavigationBarHidden(hideBar, animated: animated)
+    navigationController.setNeedsStatusBarAppearanceUpdate()
+    #if compiler(>=6.4)
+    if #available(iOS 27.1, *) {
+      navigationController.setNeedsUpdateOfVerticalBarConfiguration()
+    }
+    #endif
   }
 }

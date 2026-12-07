@@ -26,6 +26,11 @@ final class LodyPageStackHost: UIViewController, LodyPageOwnedHeader {
   required init?(coder: NSCoder) { fatalError() }
 
   override var childForStatusBarStyle: UIViewController? { navigation }
+  override var childForStatusBarHidden: UIViewController? { navigation }
+  #if compiler(>=6.4)
+  @available(iOS 27.1, *)
+  override var childForPreferredVerticalBarBehavior: UIViewController? { navigation }
+  #endif
 
   override func viewDidLoad() {
     super.viewDidLoad()

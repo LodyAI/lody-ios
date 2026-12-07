@@ -90,6 +90,20 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     observers.forEach(NotificationCenter.default.removeObserver)
   }
 
+  private var activeChildForBarAppearance: UIViewController? {
+    if folded { return foldHost?.controller }
+    if compactTabsInstalled { return compactNavigation }
+    return split
+  }
+
+  override var childForStatusBarStyle: UIViewController? { activeChildForBarAppearance }
+  override var childForStatusBarHidden: UIViewController? { activeChildForBarAppearance }
+
+  #if compiler(>=6.4)
+  @available(iOS 27.1, *)
+  override var childForPreferredVerticalBarBehavior: UIViewController? { activeChildForBarAppearance }
+  #endif
+
   override func viewDidLoad() {
     super.viewDidLoad()
     Self.current = self
@@ -366,6 +380,12 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
       split.setViewController(primary, for: .primary)
     }
     compactTabsInstalled = compact
+    setNeedsStatusBarAppearanceUpdate()
+    #if compiler(>=6.4)
+    if #available(iOS 27.1, *) {
+      setNeedsUpdateOfVerticalBarConfiguration()
+    }
+    #endif
     tabPages.values.forEach { $0.additionalSafeAreaInsets.bottom = compact ? Self.tabContentClearance : 0 }
     markListSelection()
     if !compact {

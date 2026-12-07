@@ -71,6 +71,11 @@ final class InboxProjectIndex: UIView {
     if window == nil { cancel() }
   }
 
+  override func safeAreaInsetsDidChange() {
+    super.safeAreaInsetsDidChange()
+    refresh(current: current)
+  }
+
   func update(_ next: [Item]) {
     guard next != items else { return }
     cancel()
@@ -127,7 +132,9 @@ final class InboxProjectIndex: UIView {
     guard usable else { cancel(); return }
     let count = min(items.count, capacity)
     let height = CGFloat(count) * pitch + 2 * padding
-    rail = CGRect(x: bounds.width - 64, y: inset.top + 12 + (available - height) / 2, width: 56, height: height)
+    let safe = safeAreaLayoutGuide.layoutFrame
+    let trailingX = safe.width > 0 ? safe.maxX : bounds.width
+    rail = CGRect(x: trailingX - 64, y: inset.top + 12 + (available - height) / 2, width: 56, height: height)
     surface.bounds = CGRect(origin: .zero, size: rail.size)
     surface.center = CGPoint(x: rail.midX, y: rail.midY)
     // Landmarks stay fixed as selection changes, including throughout a scrub.

@@ -127,8 +127,8 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
 
     NSLayoutConstraint.activate([
       collectionView.topAnchor.constraint(equalTo: view.topAnchor),
-      collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      collectionView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+      collectionView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
       collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
 
@@ -380,8 +380,8 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
     view.addSubview(batchBar)
 
     NSLayoutConstraint.activate([
-      mentionBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      mentionBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      mentionBar.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+      mentionBar.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
       mentionBar.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
       mentionBar.heightAnchor.constraint(equalToConstant: 230),
 
@@ -506,8 +506,8 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
     view.addSubview(stateView)
     NSLayoutConstraint.activate([
       stateView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-      stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      stateView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+      stateView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
       stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
     deletedOverlay = stateView
