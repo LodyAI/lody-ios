@@ -58,6 +58,9 @@ print("PASS: Ruby base/reading parsing, lists/headings/tables/links, fallback pa
 
 let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("catalog.sqlite")
 defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+try WorkspaceModePins.shared.observe("first", mode: .plaintext, genesis: nil)
+try WorkspaceModePins.shared.observe("second", mode: .plaintext, genesis: nil)
+try WorkspaceModePins.shared.observe("w", mode: .plaintext, genesis: nil)
 let account = #"{"user":{"id":"a"},"workspaces":[{"id":"first"},{"id":"second"}]}"#
 do {
   let store = LocalStore(url: url)
@@ -180,3 +183,21 @@ try check(try sessions(reopened, "lighthouse").count == 1)
 try reopened.writeSession(searchablePlan.replacingOccurrences(of: "completed", with: "cleared"), userId: "a", workspace: "w", id: "plan-session")
 try check(try sessions(reopened, "lighthouse").isEmpty)
 print("PASS: proposed document prose is searchable and clearing removes persisted matches")
+
+// Unknown workspace mode must fail closed for plaintext cache, session_prose, and startup catalog restore.
+try reopened.clear()
+assert(WorkspaceModePins.shared.mode("unknown-ws") == .unknown)
+try reopened.write("catalog:a:unknown-ws", #"{"catalog":{"sessions":[{"id":"leaked"}]}}"#)
+try reopened.write("creation-options:v1:[\"a\",\"unknown-ws\"]", #"{"agents":[]}"#)
+try reopened.writeSession(envelope("secret unknown workspace prose"), userId: "a", workspace: "unknown-ws", id: "s-unknown")
+try check(try reopened.read("catalog:a:unknown-ws") == nil)
+try check(try reopened.read(#"creation-options:v1:["a","unknown-ws"]"#) == nil)
+try check(try reopened.read(#"session:["a","unknown-ws","s-unknown"]"#) == nil)
+try check(try sessions(reopened, "secret unknown", user: "a", workspace: "unknown-ws").isEmpty)
+try reopened.write("account", #"{"user":{"id":"a"},"workspaces":[{"id":"unknown-ws"}]}"#)
+try reopened.write("workspace:a", #""unknown-ws""#)
+sql("INSERT INTO cache VALUES (?, ?)", ["catalog:a:unknown-ws", #"{"catalog":{"sessions":[{"id":"preexisting"}]}}"#])
+let unknownBoot = try reopened.startup()
+assert(unknownBoot["workspace"] == "unknown-ws")
+assert(unknownBoot["catalog"] == "null", "startup() must fail closed for .unknown workspace mode")
+print("PASS: .unknown workspace mode fails closed on cache writes, session_prose indexing, and startup catalog restore")

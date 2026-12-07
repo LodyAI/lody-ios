@@ -78,6 +78,8 @@ export function registerSharing(ctx: RuntimeContext) {
   channel.handle('sessionSharing', async (args) => {
     if (args.workspaceId !== state.workspace)
       throw new Error('share_workspace_changed');
+    if (state.workspaceMode !== 'plaintext')
+      throw new Error('e2ee_sharing_disabled');
     const shared = await shareRuntime(args);
     return shared ? { outcome: 'state', ...shared } : { outcome: 'closed' };
   });

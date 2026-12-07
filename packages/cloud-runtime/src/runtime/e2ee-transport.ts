@@ -1509,6 +1509,36 @@ export async function signWorkspaceExecutionIntent(
   return signExecutionIntentWithMaterial(material, input);
 }
 
+/**
+ * Signs a Schedule declaration (`E2EE_INTENT_KIND.scheduleDeclaration = 3`)
+ * using upstream `scheduleDeclarationSubject(document, manualRunKey)` so CLI
+ * runners accept the `scheduleAuthorizations` entry on E2EE workspaces.
+ */
+export async function signWorkspaceScheduleDeclaration(
+  session: E2eeSessionController,
+  workspaceId: string,
+  document: {
+    readonly definition: Record<string, unknown>;
+    readonly prompt: string;
+    readonly message?: unknown;
+  },
+  manualRunKey?: string,
+): Promise<string> {
+  const upstream = await loadUpstreamE2ee();
+  const subject = upstream.e2eeExecutionIntent.scheduleDeclarationSubject(
+    document,
+    manualRunKey,
+  );
+  return signWorkspaceExecutionIntent(session, {
+    kind: subject.kind,
+    workspaceId,
+    targetMachineId: subject.targetMachineId,
+    scope: subject.scope,
+    messageId: subject.messageId,
+    contentDigest: subject.contentDigest,
+  });
+}
+
 export async function signExecutionIntentWithMaterial(
   material: WorkspaceKeyMaterial,
   input: ExecutionIntentInput,

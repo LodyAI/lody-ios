@@ -60,6 +60,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   var e2eeCloudTasks: [String: Task<Void, Never>] = [:]
   var e2eeAttachmentTasks: [String: Task<Void, Never>] = [:]
   var cachedE2EEAttachmentToken: (workspaceId: String, token: String, expiresAt: Date)?
+  var cachedE2EEContentTokenCredential: (workspaceId: String, userId: String, credential: String)?
+  private var attachmentTokenRefreshTasks: [String: Task<String?, Never>] = [:]
   var health = RuntimeHealth()
   private var pingPending = false
   var workspace: String?
@@ -134,21 +136,16 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     if self.workspace != workspace || self.userId != userId {
       dropPendingSessionWrites()
       cachedE2EEAttachmentToken = nil
+      cachedE2EEContentTokenCredential = nil
+      for task in attachmentTokenRefreshTasks.values { task.cancel() }
+      attachmentTokenRefreshTasks.removeAll()
       sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; sessionSnapshot = nil; retainedSessions = []; reservedSessions = []; billing.clear()
     }
     disposeView()
     self.userId = userId; cacheErrorShown = false
     self.workspace = workspace; self.workspaceGenesisHash = genesisHash; self.owner = owner; health = RuntimeHealth()
     E2EESessionStore.shared.attachmentTokenRefresher = { [weak self] wsId in
-      guard let self, self.workspace == wsId else { return nil }
-      if let cached = self.cachedE2EEAttachmentToken,
-         cached.workspaceId == wsId,
-         !cached.token.isEmpty,
-         cached.expiresAt > Date() {
-        E2EESessionStore.shared.setAttachmentToken(workspaceId: wsId, token: cached.token, expiresAt: cached.expiresAt)
-        return cached.token
-      }
-      return E2EESessionStore.shared.attachmentToken(for: wsId)
+      await self?.refreshE2EEAttachmentToken(for: wsId, forceRefresh: true)
     }
     backgrounded = UIApplication.shared.applicationState == .background
     if backgrounded { publish("background", reason: "paused") }
@@ -161,7 +158,94 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     if let owner, self.owner != owner { return }
     dropPendingSessionWrites()
     cachedE2EEAttachmentToken = nil
+    cachedE2EEContentTokenCredential = nil
+    for task in attachmentTokenRefreshTasks.values { task.cancel() }
+    attachmentTokenRefreshTasks.removeAll()
     workspace = nil; workspaceGenesisHash = nil; sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; retainedSessions = []; reservedSessions = []; userId = ""; billing.clear(); disposeView(); publish("stopped", reason: "unsubscribe")
+  }
+
+  /// On-demand per-workspace singleflight refresh of the scoped E2EE `attachmentToken`
+  /// via `e2eeContent:contentStreamsToken`. Fails closed if the workspace is no longer
+  /// active/unlocked or the account/workspace changed mid-flight.
+  func refreshE2EEAttachmentToken(for wsId: String, forceRefresh: Bool = false) async -> String? {
+    guard !wsId.isEmpty,
+          self.workspace == wsId,
+          !self.userId.isEmpty,
+          WorkspaceModePins.shared.mode(wsId) == .e2ee,
+          E2EESessionStore.shared.isUnlocked(wsId) else {
+      return nil
+    }
+    if !forceRefresh,
+       let cached = self.cachedE2EEAttachmentToken,
+       cached.workspaceId == wsId,
+       !cached.token.isEmpty,
+       cached.expiresAt > Date() {
+      E2EESessionStore.shared.setAttachmentToken(workspaceId: wsId, token: cached.token, expiresAt: cached.expiresAt)
+      return cached.token
+    }
+    if forceRefresh {
+      if self.cachedE2EEAttachmentToken?.workspaceId == wsId {
+        self.cachedE2EEAttachmentToken = nil
+      }
+      E2EESessionStore.shared.invalidateAttachmentToken(for: wsId)
+    }
+    if let existing = attachmentTokenRefreshTasks[wsId] {
+      return await existing.value
+    }
+    let expectedUser = self.userId
+    guard let cred = self.cachedE2EEContentTokenCredential,
+          cred.workspaceId == wsId,
+          cred.userId == expectedUser,
+          !cred.credential.isEmpty else {
+      return nil
+    }
+    let task = Task<String?, Never> { [weak self] in
+      let params = RuntimeContract.E2eeCloudParams.convex(.init(
+        kind: .action,
+        path: "e2eeContent:contentStreamsToken",
+        workspaceId: wsId,
+        args: [
+          "workspaceId": .string(wsId),
+          "credential": .string(cred.credential),
+        ]
+      ))
+      let result = await E2EECloud.execute(params)
+      return await MainActor.run { [weak self] () -> String? in
+        guard let self else { return nil }
+        self.attachmentTokenRefreshTasks.removeValue(forKey: wsId)
+        guard !Task.isCancelled,
+              self.workspace == wsId,
+              self.userId == expectedUser,
+              WorkspaceModePins.shared.mode(wsId) == .e2ee,
+              E2EESessionStore.shared.isUnlocked(wsId),
+              result.ok,
+              case .object(let obj)? = result.value,
+              case .string(let token)? = obj["attachmentToken"],
+              !token.isEmpty else {
+          return nil
+        }
+        let expiresIn: Double
+        if case .number(let seconds)? = obj["expiresIn"] {
+          expiresIn = seconds
+        } else {
+          expiresIn = 300
+        }
+        let expiresAt = Date().addingTimeInterval(max(10, expiresIn - 15))
+        self.cachedE2EEAttachmentToken = (
+          workspaceId: wsId,
+          token: token,
+          expiresAt: expiresAt
+        )
+        E2EESessionStore.shared.setAttachmentToken(
+          workspaceId: wsId,
+          token: token,
+          expiresAt: expiresAt
+        )
+        return token
+      }
+    }
+    attachmentTokenRefreshTasks[wsId] = task
+    return await task.value
   }
   private static let pendingStorageClearKey = "lody.runtime.pendingIndexedDBClear"
 

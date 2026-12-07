@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { Flock } from '@loro-dev/flock-wasm/base64';
 import { StreamsClient } from '@loro-dev/streams-client';
 import { Effect } from 'effect';
@@ -26,9 +30,54 @@ import {
   createStreamsBindingProvider,
   createStreamsPayloadProtectionResolver,
   encryptedWorkspaceNamespace,
+  signWorkspaceScheduleDeclaration,
   streamIdToStreamsRoomIdentity,
   wrapProtectedStreamsClient,
 } from '../../../../packages/cloud-runtime/src/runtime/e2ee-transport.ts';
+import {
+  createMemoryE2eeRpcStore,
+  resetE2eeRpcState,
+  sendE2eeMachineRpc,
+  setE2eeRpcSession,
+} from '../../../../packages/cloud-runtime/src/runtime/e2ee-rpc.ts';
+import {
+  acquireMobileRoostReplica,
+  E2EE_ROOST_UNSUPPORTED_CODE,
+  readMobileRoostSnapshot,
+} from '../../../../packages/cloud-runtime/src/runtime/upstream-roost-history.ts';
+
+async function loadBundledModule(entryPoint) {
+  const bundle = await build({
+    entryPoints: [entryPoint],
+    bundle: true,
+    format: 'esm',
+    platform: 'browser',
+    plugins: [
+      {
+        name: 'loro-base64',
+        setup(b) {
+          b.onResolve({ filter: /^loro-crdt$/ }, (args) =>
+            b.resolve('loro-crdt/base64', {
+              kind: args.kind,
+              resolveDir: args.resolveDir,
+            }),
+          );
+        },
+      },
+    ],
+    write: false,
+  });
+  const tmpFile = path.join(
+    os.tmpdir(),
+    `lody-interop-${crypto.randomUUID()}.mjs`,
+  );
+  await fs.writeFile(tmpFile, bundle.outputFiles[0].text, 'utf8');
+  try {
+    return await import(pathToFileURL(tmpFile).href);
+  } finally {
+    await fs.unlink(tmpFile).catch(() => {});
+  }
+}
 
 async function loadRegisterLifecycle() {
   const bundle = await build({
@@ -844,8 +893,9 @@ test('active E2EE workspace unlocked -> revoked -> unlocked clears catalogStarte
   assert.ok(emittedStates.some((e) => e.state === 'revoked'));
 });
 
-async function startEncryptedStreamsTestServer(bucketId) {
+async function startEncryptedStreamsTestServer(bucketId, hooks = {}) {
   const streams = new Map(); // streamId -> Uint8Array[] (appended framed wire bodies)
+  const contentTypes = new Map(); // streamId -> string
   const padOffset = (n) => String(n).padStart(16, '0');
   const readBody = (req) =>
     new Promise((resolve, reject) => {
@@ -868,6 +918,9 @@ async function startEncryptedStreamsTestServer(bucketId) {
     );
     if (req.method === 'PUT') {
       if (!streams.has(streamId)) streams.set(streamId, []);
+      if (req.headers['content-type']) {
+        contentTypes.set(streamId, String(req.headers['content-type']));
+      }
       res.writeHead(201, {
         'Stream-Next-Offset': padOffset(0),
       });
@@ -879,11 +932,22 @@ async function startEncryptedStreamsTestServer(bucketId) {
       const list = streams.get(streamId) ?? [];
       list.push(body);
       streams.set(streamId, list);
-      const total = list.reduce((s, b) => s + b.byteLength, 0);
+      if (req.headers['content-type'] && !contentTypes.has(streamId)) {
+        contentTypes.set(streamId, String(req.headers['content-type']));
+      }
+      const isJson = contentTypes.get(streamId)?.includes('application/json');
+      const total = isJson
+        ? list.length
+        : list.reduce((s, b) => s + b.byteLength, 0);
       res.writeHead(200, {
         'Stream-Next-Offset': padOffset(total),
       });
       res.end();
+      if (hooks.onAppend) {
+        Promise.resolve(
+          hooks.onAppend(streamId, body, { streams, contentTypes }),
+        ).catch(() => {});
+      }
       return;
     }
     const list = streams.get(streamId);
@@ -892,7 +956,10 @@ async function startEncryptedStreamsTestServer(bucketId) {
       res.end(JSON.stringify({ code: 'not_found' }));
       return;
     }
-    const total = list.reduce((s, b) => s + b.byteLength, 0);
+    const isJson = contentTypes.get(streamId)?.includes('application/json');
+    const total = isJson
+      ? list.length
+      : list.reduce((s, b) => s + b.byteLength, 0);
     const tailOffset = padOffset(total);
     if (req.method === 'HEAD') {
       res.writeHead(200, {
@@ -931,6 +998,27 @@ async function startEncryptedStreamsTestServer(bucketId) {
     }
     const offsetParam = parsed.searchParams.get('offset') ?? '-1';
     const liveParam = parsed.searchParams.get('live');
+    if (isJson) {
+      const startIndex = offsetParam === '-1' ? 0 : Number(offsetParam) || 0;
+      const items = list
+        .slice(startIndex)
+        .map((b) => JSON.parse(new TextDecoder().decode(b)));
+      if (liveParam && items.length === 0) {
+        res.writeHead(204, {
+          'Stream-Next-Offset': tailOffset,
+          'Stream-Up-To-Date': 'true',
+        });
+        res.end();
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Stream-Next-Offset': tailOffset,
+        'Stream-Up-To-Date': 'true',
+      });
+      res.end(JSON.stringify(items));
+      return;
+    }
     const combined = Buffer.concat(list.map((b) => Buffer.from(b)));
     const startByte = offsetParam === '-1' ? 0 : Number(offsetParam) || 0;
     const slice = combined.subarray(startByte);
@@ -1710,7 +1798,7 @@ test('in-flight refreshWorkspaceLedger interrupted by haltWorkspace(revoked) rej
   let custodyWriteSlots = 0;
   const origCustodyB = bridgeB.custody.bind(bridgeB);
   bridgeB.custody = async (params) => {
-    if (params.op === 'writeSlot') {
+    if (params.operation === 'writeSlot') {
       custodyWriteSlots += 1;
     }
     return await origCustodyB(params);
@@ -1737,5 +1825,548 @@ test('in-flight refreshWorkspaceLedger interrupted by haltWorkspace(revoked) rej
     custodyWriteSlots,
     0,
     'in-flight refresh must never write custody slots with wiped key material',
+  );
+});
+
+test('E2EE machineRpc routes admitted feature RPCs (including session/edit-and-resend) over encrypted e2ee-rpc streams and fails closed on disallowed methods', async () => {
+  // Assumption: On E2EE workspaces, machineRpc uses upstream makeE2eeRpcClient over
+  // e2ee-rpc:req / e2ee-rpc:res with byte-level upstream compatibility, never touches
+  // plaintext :rpc:req:, and rejects non-allowlisted methods fail-closed.
+  const upstream = await loadUpstreamE2ee();
+  const accountId = 'k97rpc00000001';
+  const env = makeInMemoryCloudEnv(accountId);
+  const bridgeA = env.makeDeviceBridge();
+  const sessionA = new E2eeSessionController(bridgeA);
+  const onboardingA = createE2eeOnboardingController({
+    session: sessionA,
+    bridge: bridgeA,
+    getAccountId: () => accountId,
+  });
+
+  const created = await onboardingA.handlers.e2eeCreateWorkspace({
+    name: 'Encrypted RPC Vault',
+  });
+  const workspaceId = created.workspaceId;
+  const machineId = 'machine-e2ee-rpc-1';
+
+  // Admit a machine device into the workspace ledger via e2eeMachineOffer
+  // (Tag 4 AdmitDevice kind:machine) so upstream makeE2eeRpcClient recognizes it.
+  const offerRes = await onboardingA.handlers.e2eeMachineOffer({
+    operation: 'create',
+    workspaceId,
+    label: 'Test RPC Machine',
+    deploymentUrl: 'https://convex.selfhost.local/',
+    ingressUrl: 'https://worker.selfhost.local/',
+  });
+  assert.equal(offerRes.status, 'pending');
+  const storedOffer = env.machineOffers.get(offerRes.offerId).offer;
+  const machineSeeds = {
+    signatureSeed: crypto.getRandomValues(new Uint8Array(32)),
+    encryptionSeed: crypto.getRandomValues(new Uint8Array(32)),
+    transportSeed: crypto.getRandomValues(new Uint8Array(32)),
+  };
+  const machineKeySet =
+    upstream.e2eeProtocol.deriveDeviceKeySet(machineSeeds).success;
+  const machineBundle = machineKeySet.bundle;
+  const machineDeviceIdHex = bytesToHex(machineKeySet.deviceId);
+  const machineTransportHex = bytesToHex(machineBundle.transportPublicKey);
+  const matA = sessionA.requireUnlocked(workspaceId);
+  const derivedA = upstream.e2eeProtocol.deriveDeviceKeySet(matA.seeds);
+  assert.equal(derivedA._tag, 'Success');
+  const bundleA = derivedA.success.bundle;
+  const genesisRes = upstream.e2eeProtocol.Bytes.genesisHash(
+    hexToBytes(matA.genesisHash),
+  );
+  const membershipVal = upstream.e2eeProtocol.Bytes.membershipId(
+    hexToBytes(storedOffer.membershipId),
+  ).success;
+  const { credentialHash: machineCredHash } = generateDeviceCredential();
+  const { evidenceHex, bindingSignature } = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const machineSigner = yield* upstream.e2eeProtocol.makeDeviceKeySigner({
+          signatureSeed: machineSeeds.signatureSeed,
+          encryptionPublicKey: machineBundle.encryptionPublicKey,
+          transportPublicKey: machineBundle.transportPublicKey,
+        });
+        const prepared = yield* upstream.e2eeProtocol.prepareDeviceAdmission({
+          genesis: genesisRes.success,
+          membershipId: membershipVal,
+          kind: 'machine',
+          machineId,
+          signer: machineSigner,
+        });
+        const bindingSig =
+          yield* upstream.e2eeDeviceSignature.signDeviceCredentialBindingV2(
+            {
+              genesis: hexToBytes(created.genesisHash),
+              pairingSessionId: hexToBytes(offerRes.offerId),
+              deviceId: machineKeySet.deviceId,
+              credentialHash: hexToBytes(machineCredHash),
+            },
+            machineSigner,
+          );
+        return {
+          evidenceHex: bytesToHex(prepared.evidence),
+          bindingSignature: bytesToHex(bindingSig),
+        };
+      }),
+    ),
+  );
+  const claimMaterial = {
+    version: 2,
+    pairingSessionId: offerRes.offerId,
+    machineId,
+    deviceId: machineDeviceIdHex,
+    credentialHash: machineCredHash,
+    possessionEvidenceHex: evidenceHex,
+    bindingSignature,
+  };
+  const claimMac = await upstream.e2eeRemotePairing.remoteMachineClaimMacV1({
+    claimSecret: offerRes.claimSecret,
+    pairingSessionId: offerRes.offerId,
+    genesisHash: created.genesisHash,
+    material: claimMaterial,
+  });
+  const offerEntry = env.machineOffers.get(offerRes.offerId);
+  offerEntry.status = 'claimed';
+  offerEntry.material = claimMaterial;
+  offerEntry.claimMac = claimMac;
+  offerEntry.machineId = machineId;
+  offerEntry.machineName = 'Test RPC Machine';
+  const pollRes = await onboardingA.handlers.e2eeMachineOffer({
+    operation: 'poll',
+    workspaceId,
+    offerId: offerRes.offerId,
+  });
+  assert.equal(pollRes.status, 'approved');
+  await sessionA.refreshWorkspaceLedger(workspaceId);
+
+  // Build an upstream machine-side E2eeRpcClient to verify byte-level compatibility.
+  const freshMatA = sessionA.requireUnlocked(workspaceId);
+  const epoch0Key = Uint8Array.from(freshMatA.epochKeys.get(0));
+  const machineRpcClient = upstream.e2eeRpcClient.makeE2eeRpcClient({
+    workspaceId,
+    requesterDevice: machineTransportHex,
+    originals: createMemoryE2eeRpcStore(),
+    ledger: () => Effect.succeed(freshMatA.verifiedLedger),
+    signIntent: () => Effect.fail(new Error('not_used')),
+    binding: (resource) =>
+      Effect.gen(function* () {
+        const signer = yield* upstream.e2eeProtocol.makeDeviceKeySigner({
+          signatureSeed: machineSeeds.signatureSeed,
+          encryptionPublicKey: machineBundle.encryptionPublicKey,
+          transportPublicKey: machineBundle.transportPublicKey,
+        });
+        return yield* upstream.e2eeLoroStreams.makeRealtimeContentBinding({
+          genesis: genesisRes.success,
+          resource,
+          signer,
+          ledger: () => Effect.succeed(freshMatA.verifiedLedger),
+          readEpochKey: () =>
+            Effect.fromResult(
+              upstream.e2eeProtocol.Bytes.epochKey(Uint8Array.from(epoch0Key)),
+            ),
+        });
+      }),
+  });
+
+  const bucketId = 'lody-e2ee-content';
+  const expectedReqStream = upstream.e2eeRpcResource.e2eeRpcRequestStream(
+    workspaceId,
+    machineId,
+  );
+  const expectedResStream = upstream.e2eeRpcResource.e2eeRpcResponseStream(
+    workspaceId,
+    bytesToHex(bundleA.transportPublicKey),
+  );
+  const openedMethods = [];
+
+  const server = await startEncryptedStreamsTestServer(bucketId, {
+    onAppend: async (streamId, body, { streams, contentTypes }) => {
+      if (streamId !== expectedReqStream) return;
+      const envJson = JSON.parse(new TextDecoder().decode(body));
+      const opened = await Effect.runPromise(
+        Effect.scoped(machineRpcClient.openFeature(machineId, envJson.frame)),
+      );
+      if (!opened) return;
+      openedMethods.push(opened.input.request.method);
+      const outcome =
+        opened.input.request.method === 'session/edit-and-resend'
+          ? {
+              ok: true,
+              result: {
+                type: 'session/edit-and-resend_response',
+                sessionId: opened.input.request.params.sessionId,
+                replacementUserTurnId:
+                  opened.input.request.params.replacementUserTurnId,
+                success: true,
+              },
+            }
+          : {
+              ok: true,
+              result: { status: 'ok', echoed: opened.input.request.method },
+            };
+      const responseFrames = await Effect.runPromise(
+        machineRpcClient.sealFeatureResult(machineId, opened, outcome),
+      );
+      const resList = streams.get(expectedResStream) ?? [];
+      contentTypes.set(expectedResStream, 'application/json');
+      for (const frame of responseFrames) {
+        resList.push(
+          new TextEncoder().encode(
+            JSON.stringify({ id: opened.requestId, frame: bytesToHex(frame) }),
+          ),
+        );
+      }
+      streams.set(expectedResStream, resList);
+    },
+  });
+
+  setE2eeRpcSession(sessionA);
+  try {
+    const grant = async () => ({
+      token: 'e2ee-streams-token',
+      gatewayBaseUrl: server.baseUrl,
+      bucketId,
+      encrypted: true,
+    });
+
+    // 1. Admitted feature RPC: session/edit-and-resend (strict schema + encrypted channel).
+    const editReply = await sendE2eeMachineRpc({
+      session: sessionA,
+      workspaceId,
+      machineId,
+      method: 'session/edit-and-resend',
+      params: {
+        sessionId: 'sess-e2ee-1',
+        expectedUserTurnId: 'turn-old-1',
+        replacementUserTurnId: 'turn-new-2',
+        requestedByUserId: accountId,
+        timestamp: new Date().toISOString(),
+        inputConfig: {
+          prompt: 'edited prompt',
+          inputBlocks: [{ type: 'text', text: 'edited prompt' }],
+        },
+      },
+      getGrant: grant,
+      signal: AbortSignal.timeout(10_000),
+    });
+    assert.equal(editReply.error, undefined);
+    assert.equal(editReply.result?.success, true);
+    assert.equal(editReply.result?.replacementUserTurnId, 'turn-new-2');
+    assert.deepEqual(openedMethods, ['session/edit-and-resend']);
+
+    // Verify no plaintext :rpc:req: or :rpc:res: stream was ever touched!
+    for (const streamId of server.streams.keys()) {
+      assert.equal(
+        streamId.includes(':rpc:'),
+        false,
+        `must never touch plaintext :rpc: stream, saw ${streamId}`,
+      );
+    }
+    assert.equal(server.streams.has(expectedReqStream), true);
+    assert.equal(server.streams.has(expectedResStream), true);
+
+    // 2. Non-allowlisted method fails closed without hitting any stream.
+    await assert.rejects(
+      () =>
+        sendE2eeMachineRpc({
+          session: sessionA,
+          workspaceId,
+          machineId,
+          method: 'mcp/list-tools',
+          params: { sessionId: 'sess-e2ee-1' },
+          getGrant: grant,
+          signal: AbortSignal.timeout(5_000),
+        }),
+      (err) => err?.code === 'e2ee_rpc_method_not_allowed',
+    );
+    assert.equal(machineDeviceIdHex.length, 64);
+  } finally {
+    setE2eeRpcSession(undefined);
+    resetE2eeRpcState();
+    await server.close();
+  }
+});
+
+test('E2EE Schedules write signed scheduleAuthorizations (kind=3) on create, edit, and manual run, and fail closed without signer', async () => {
+  // Assumption: Every non-pause Schedule write and manual run on an E2EE workspace
+  // appends a verifiable E2EE_INTENT_KIND.scheduleDeclaration (kind=3) record into
+  // doc.getList('scheduleAuthorizations') in the same commit; missing signer fails closed.
+  const upstream = await loadUpstreamE2ee();
+  const accountId = 'k97sched000001';
+  const env = makeInMemoryCloudEnv(accountId);
+  const bridgeA = env.makeDeviceBridge();
+  const sessionA = new E2eeSessionController(bridgeA);
+  const onboardingA = createE2eeOnboardingController({
+    session: sessionA,
+    bridge: bridgeA,
+    getAccountId: () => accountId,
+  });
+  const created = await onboardingA.handlers.e2eeCreateWorkspace({
+    name: 'Encrypted Schedules Vault',
+  });
+  const workspaceId = created.workspaceId;
+  const bucketId = 'lody-e2ee-content';
+  const server = await startEncryptedStreamsTestServer(bucketId);
+
+  try {
+    const getGrant = async () => ({
+      token: 'e2ee-sched-token',
+      gatewayBaseUrl: server.baseUrl,
+      bucketId,
+      encrypted: true,
+      protectStreamsClient: (streamId, client) =>
+        wrapProtectedStreamsClient(client, {
+          session: sessionA,
+          workspaceId,
+          room: streamIdToStreamsRoomIdentity(workspaceId, streamId),
+        }),
+    });
+
+    const { scheduleRepository, scheduleStreams } = await loadBundledModule(
+      'packages/cloud-runtime/src/runtime/schedules.ts',
+    );
+    const signal = AbortSignal.timeout(15_000);
+    // Missing signer on protectedContent must fail closed before writing anything.
+    const unsignedStreams = scheduleStreams(workspaceId, getGrant, signal, {
+      protectedContent: true,
+    });
+    const unsignedRepo = scheduleRepository(unsignedStreams);
+    const baseDraft = {
+      title: 'Daily E2EE Digest',
+      prompt: 'Summarize encrypted updates',
+      machineId: 'machine-sched-1',
+      agent: { agentConfigId: 'cfg-1' },
+      destination: { kind: 'own_session', epoch: 1 },
+      trigger: { kind: 'manual' },
+    };
+    await assert.rejects(
+      () =>
+        unsignedRepo.save({
+          scheduleId: 'sched_e2ee_fail',
+          draft: baseDraft,
+          actorId: accountId,
+          now: 1_700_000_000_000,
+          activationId: 'act_fail_1',
+          activityId: 'ev_fail_1',
+          create: true,
+        }),
+      (err) => err?.code === 'e2ee_schedule_signing_unavailable',
+    );
+    assert.equal(
+      server.streams.size,
+      0,
+      'failed unsigned write must not touch Streams',
+    );
+
+    // Signed E2EE schedules: create -> edit -> manual run.
+    const signedStreams = scheduleStreams(workspaceId, getGrant, signal, {
+      protectedContent: true,
+      signScheduleDeclaration: (document, manualRunKey) =>
+        signWorkspaceScheduleDeclaration(
+          sessionA,
+          workspaceId,
+          document,
+          manualRunKey,
+        ),
+    });
+    const repo = scheduleRepository(signedStreams);
+    const createdDoc = await repo.save({
+      scheduleId: 'sched_e2ee_1',
+      draft: baseDraft,
+      actorId: accountId,
+      now: 1_700_000_000_000,
+      activationId: 'act_1',
+      activityId: 'ev_1',
+      create: true,
+    });
+    const editedDoc = await repo.save({
+      scheduleId: 'sched_e2ee_1',
+      draft: { ...baseDraft, prompt: 'Summarize encrypted updates v2' },
+      actorId: accountId,
+      now: 1_700_000_010_000,
+      activationId: 'act_2',
+      activityId: 'ev_2',
+      create: false,
+    });
+    await repo.requestRun({
+      scheduleId: 'sched_e2ee_1',
+      actorId: accountId,
+      manualRunId: 'manual_run_1',
+      now: 1_700_000_020_000,
+    });
+
+    // Bootstrap the encrypted schedule stream via protected client and verify scheduleAuthorizations!
+    const schedStreamId = `${workspaceId}:schedule:sched_e2ee_1`;
+    const rawClient = new StreamsClient({
+      url: `${server.baseUrl}/ds/${encodeURIComponent(bucketId)}/${encodeURIComponent(schedStreamId)}`,
+      auth: async () => 'e2ee-sched-token',
+    });
+    const protectedClient = wrapProtectedStreamsClient(rawClient, {
+      session: sessionA,
+      workspaceId,
+      room: streamIdToStreamsRoomIdentity(workspaceId, schedStreamId),
+    });
+    const boot = await protectedClient.bootstrap();
+    assert.equal(boot.ok, true);
+    const doc = new LoroDoc();
+    for (const part of boot.result.updates) {
+      for (const frame of decodeFrames(part.body)) doc.import(frame);
+    }
+    const auths = doc.getList('scheduleAuthorizations').toJSON();
+    assert.equal(
+      auths.length,
+      3,
+      'create + edit + manual run must append 3 signed authorizations',
+    );
+    assert.equal(auths[0].kind, 'definition');
+    assert.equal(auths[1].kind, 'definition');
+    assert.equal(auths[2].kind, 'manual');
+    const expectedManualKey = upstream.scheduleRegistry.manualScheduleRunKey(
+      'sched_e2ee_1',
+      'manual_run_1',
+    );
+    assert.equal(auths[2].manualRunKey, expectedManualKey);
+
+    // Cryptographically verify both latest definition intent and manual run intent against upstream ledger!
+    const matA = sessionA.requireUnlocked(workspaceId);
+    const genesisRes = upstream.e2eeProtocol.Bytes.genesisHash(
+      hexToBytes(matA.genesisHash),
+    );
+    const signerPublicKey = upstream.e2eeProtocol.deriveDeviceKeySet(matA.seeds)
+      .success.bundle.signingPublicKey;
+    for (const [docSnap, authRec, manualKey] of [
+      [createdDoc, auths[0], undefined],
+      [editedDoc, auths[1], undefined],
+      [editedDoc, auths[2], expectedManualKey],
+    ]) {
+      const decoded = upstream.e2eeExecutionIntent.decodeE2eeIntentRecord(
+        authRec.e2eeIntent,
+      );
+      assert.ok(decoded, 'e2eeIntent must decode cleanly');
+      assert.equal(
+        decoded.kind,
+        upstream.e2eeExecutionIntent.E2EE_INTENT_KIND.scheduleDeclaration,
+      );
+      const subject = upstream.e2eeExecutionIntent.scheduleDeclarationSubject(
+        docSnap,
+        manualKey,
+      );
+      assert.equal(authRec.definitionFingerprint, subject.contentDigest);
+      const headRes = upstream.e2eeProtocol.Bytes.recordHash(
+        decoded.ledgerHead,
+      );
+      assert.equal(headRes._tag, 'Success');
+      const verified = upstream.e2eeProtocol.verifyExecutionIntent(
+        {
+          kind: subject.kind,
+          genesis: genesisRes.success,
+          workspaceId,
+          targetMachineId: subject.targetMachineId,
+          scope: subject.scope,
+          messageId: subject.messageId,
+          contentDigest: hexToBytes(subject.contentDigest),
+          ledgerPosition: decoded.ledgerPosition,
+          ledgerHead: headRes.success,
+        },
+        signerPublicKey,
+        decoded.signature,
+      );
+      assert.equal(verified._tag, 'Success');
+    }
+  } finally {
+    await server.close();
+  }
+});
+
+test('E2EE security boundaries: sessionSharing rejects non-plaintext mode and Roost fails closed without plaintext Streams access', async () => {
+  // Assumption: (1) sessionSharing handler refuses any non-plaintext workspaceMode in
+  // the runtime itself; (2) Roost history replicas reject encrypted workspaces/grants
+  // with e2ee_roost_unsupported before making any network request.
+  const handlers = new Map();
+  const mockCtx = {
+    channel: {
+      handle: (name, fn) => handlers.set(name, fn),
+      emit: () => {},
+    },
+    state: {
+      workspace: 'ws-e2ee-guard',
+      userId: 'user-1',
+      workspaceMode: 'e2ee',
+      metaReplica: undefined,
+      unhealthy: new Set(),
+      catalogs: new Map(),
+      machineReplicas: new Map(),
+    },
+    getGrant: async () => ({
+      token: 'tok',
+      gatewayBaseUrl: 'http://127.0.0.1:1',
+      encrypted: true,
+    }),
+    broker: async () => {
+      throw new Error('broker must never be called for E2EE sessionSharing');
+    },
+  };
+  const { registerSharing } = await loadBundledModule(
+    'packages/cloud-runtime/src/runtime/handlers/sharing.ts',
+  );
+  registerSharing(mockCtx);
+  const shareHandler = handlers.get('sessionSharing');
+  assert.ok(shareHandler);
+  await assert.rejects(
+    () =>
+      shareHandler({
+        workspaceId: 'ws-e2ee-guard',
+        action: 'create',
+        sessionId: 's-1',
+      }),
+    /e2ee_sharing_disabled/,
+  );
+
+  // Roost fail-closed on encrypted option & encrypted grant.
+  let fetchCalls = 0;
+  const countingFetch = async () => {
+    fetchCalls += 1;
+    throw new Error('must never fetch');
+  };
+  assert.throws(
+    () =>
+      acquireMobileRoostReplica({
+        accountId: 'user-1',
+        workspaceId: 'ws-e2ee-guard',
+        sessionId: 'roost-sess-1',
+        encrypted: true,
+        getGrant: async () => ({
+          token: 'tok',
+          gatewayBaseUrl: 'http://127.0.0.1:1',
+          encrypted: true,
+        }),
+        signal: AbortSignal.timeout(5_000),
+        fetch: countingFetch,
+      }),
+    (err) => err?.code === E2EE_ROOST_UNSUPPORTED_CODE,
+  );
+  await assert.rejects(
+    () =>
+      readMobileRoostSnapshot({
+        accountId: 'user-1',
+        workspaceId: 'ws-e2ee-guard',
+        sessionId: 'roost-sess-2',
+        getGrant: async () => ({
+          token: 'tok',
+          gatewayBaseUrl: 'http://127.0.0.1:1',
+          encrypted: true,
+        }),
+        signal: AbortSignal.timeout(5_000),
+        fetch: countingFetch,
+      }),
+    (err) => err?.code === E2EE_ROOST_UNSUPPORTED_CODE,
+  );
+  assert.equal(
+    fetchCalls,
+    0,
+    'encrypted Roost refusal must never touch network',
   );
 });

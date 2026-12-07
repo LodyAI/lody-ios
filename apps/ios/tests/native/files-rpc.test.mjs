@@ -316,6 +316,7 @@ test('sharing a Roost session reads the complete Streams snapshot without invoki
     state: {
       workspace: 'w',
       userId: 'user-1',
+      workspaceMode: 'plaintext',
       unhealthy: new Set(),
       metaReplica: { flock },
       catalogs: new Map(),

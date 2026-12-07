@@ -30,8 +30,10 @@ import {
 import { resolveSessionComposerState } from '../protocol/session-composer.ts';
 import type { SteerReceipt } from './execution';
 import { machineRpc, prepareRpcReply, type RpcReply } from './machine-rpc';
+import { getE2eeRpcSession } from './e2ee-rpc.ts';
 import {
   createUpstreamRoostHistory,
+  E2EE_ROOST_UNSUPPORTED_CODE,
   type MobileRoostGrant,
   type RoostWindow,
 } from './upstream-roost-history';
@@ -2699,6 +2701,12 @@ export async function openSession(
           updateReadiness();
           event(state.ready ? 'live' : 'syncing');
         };
+        if (getE2eeRpcSession()?.isWorkspaceEncrypted(workspace)) {
+          state.historyReadable = false;
+          state.ready = false;
+          event('offline', E2EE_ROOST_UNSUPPORTED_CODE);
+          return;
+        }
         const reader = createUpstreamRoostHistory({
           accountId: target.accountId,
           workspaceId: workspace,
@@ -3558,6 +3566,8 @@ export async function sendTurn(
     if (!targetIsCurrent(state))
       return { id, state: 'not_sent', reason: 'workspace_changed' };
     if (state.target?.backend === 'roost') {
+      if (getE2eeRpcSession()?.isWorkspaceEncrypted(state.workspace))
+        return { id, state: 'not_sent', reason: E2EE_ROOST_UNSUPPORTED_CODE };
       const roostTarget = currentRoostTarget(state);
       if (!roostTarget || roostTarget.machineId !== args.machineId)
         return { id, state: 'not_sent', reason: 'session_owner_changed' };
@@ -4510,13 +4520,19 @@ async function steerTurn(
       scheduleEmit(state, state.status);
     };
     record('confirming');
+    const { e2eeIntent: steerIntent, ...steerParams } = params;
     const reply = await machineRpc(
       state.workspace,
       machineId,
       'session/steer',
-      params,
+      steerParams,
       () => sessionGrant(state),
       AbortSignal.timeout(35000),
+      undefined,
+      35000,
+      crypto.randomUUID(),
+      undefined,
+      typeof steerIntent === 'string' ? steerIntent : undefined,
     ).catch((error: unknown): RpcReply => ({
       error: {
         message: error instanceof Error ? error.message : 'control_failed',
@@ -4620,6 +4636,7 @@ export async function editSession(
   },
   meta: Record<string, any>,
   capability?: Record<string, any>,
+  signTurnIntent?: TurnIntentSigner,
 ): Promise<EditSessionResult> {
   const state = sessions.get(args.sessionId);
   if (!state?.ready || state.sending)
@@ -4720,6 +4737,22 @@ export async function editSession(
   state.sending = true;
   const releaseDoc = holdDoc(state);
   try {
+    const editSignal = AbortSignal.any([
+      state.controller.signal,
+      AbortSignal.timeout(120000),
+    ]);
+    const e2eeIntent = signTurnIntent
+      ? await raceWithAbort(
+          editSignal,
+          signTurnIntent({
+            workspaceId: state.workspace,
+            targetMachineId: meta.machineId,
+            sessionId: args.sessionId,
+            userTurnId: args.id,
+            inputConfig,
+          }),
+        )
+      : undefined;
     const response = await machineRpc(
       state.workspace,
       meta.machineId,
@@ -4733,7 +4766,12 @@ export async function editSession(
         inputConfig,
       },
       () => sessionGrant(state),
-      AbortSignal.any([state.controller.signal, AbortSignal.timeout(120000)]),
+      editSignal,
+      undefined,
+      120000,
+      crypto.randomUUID(),
+      undefined,
+      e2eeIntent,
     );
     if (response.error)
       return { state: 'unknown', reason: response.error.message };
@@ -6017,6 +6055,8 @@ export async function manageMessageQueue(
       taskText = item.task;
     }
     if (state.target?.backend === 'roost') {
+      if (getE2eeRpcSession()?.isWorkspaceEncrypted(state.workspace))
+        return { state: 'rejected', reason: E2EE_ROOST_UNSUPPORTED_CODE };
       const roostTarget = currentRoostTarget(state);
       if (
         !roostTarget ||

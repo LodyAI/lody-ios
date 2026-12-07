@@ -8,11 +8,13 @@ import {
   type RoostTurn,
   type RoostUserTurnLookupResult,
 } from './upstream-roost.js';
+import { ContractError } from './channel.ts';
 import {
   streamsWebSocketEnabled,
   workspaceSocketPoolKey,
 } from './live-read.ts';
-import { resolveStreamsBucketId } from './streams-bucket.ts';
+
+export const E2EE_ROOST_UNSUPPORTED_CODE = 'e2ee_roost_unsupported';
 
 declare const LODY_MOBILE_STORAGE_SUFFIX: string;
 
@@ -87,6 +89,7 @@ export type MobileRoostReplicaOptions = {
   sessionId: string;
   getGrant: MobileRoostGrant;
   signal: AbortSignal;
+  encrypted?: boolean;
   isCurrent?: () => boolean;
   webSocketEnabled?: boolean;
   fetch?: typeof fetch;
@@ -162,9 +165,14 @@ function buildTransportResolver(
     const grant = await getGrant();
     opts?.signal?.throwIfAborted();
     if (!isAllowed()) throw new Error('workspace_changed');
-    const resolvedBucketId = grant.encrypted
-      ? resolveStreamsBucketId(grant, true)
-      : grant.bucketId;
+    if (grant.encrypted) {
+      throw new ContractError(
+        E2EE_ROOST_UNSUPPORTED_CODE,
+        false,
+        'Encrypted Roost sessions are not supported on this client',
+      );
+    }
+    const resolvedBucketId = grant.bucketId;
     return {
       token: grant.token,
       gatewayBaseUrl: grant.gatewayBaseUrl,
@@ -204,6 +212,13 @@ export function acquireMobileRoostReplica(options: MobileRoostReplicaOptions): {
   replica: RoostHistoryReplica;
   release: () => void;
 } {
+  if (options.encrypted) {
+    throw new ContractError(
+      E2EE_ROOST_UNSUPPORTED_CODE,
+      false,
+      'Encrypted Roost sessions are not supported on this client',
+    );
+  }
   const scopedAccount = options.accountId
     ? roostStorageAccount(options.accountId)
     : options.accountId;
@@ -296,6 +311,23 @@ export function acquireMobileRoostReplica(options: MobileRoostReplicaOptions): {
 export async function readMobileRoostSnapshot(
   options: MobileRoostReplicaOptions,
 ): Promise<RoostTurn[]> {
+  options.signal.throwIfAborted();
+  if (options.encrypted) {
+    throw new ContractError(
+      E2EE_ROOST_UNSUPPORTED_CODE,
+      false,
+      'Encrypted Roost sessions are not supported on this client',
+    );
+  }
+  const initialGrant = await options.getGrant();
+  options.signal.throwIfAborted();
+  if (initialGrant.encrypted) {
+    throw new ContractError(
+      E2EE_ROOST_UNSUPPORTED_CODE,
+      false,
+      'Encrypted Roost sessions are not supported on this client',
+    );
+  }
   const { replica, release } = acquireMobileRoostReplica(options);
   try {
     options.signal.throwIfAborted();

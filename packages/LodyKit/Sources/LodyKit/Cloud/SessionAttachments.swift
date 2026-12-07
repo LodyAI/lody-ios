@@ -612,6 +612,24 @@ extension SessionAttachments {
     return nil
   }
 
+  /// Thread-safe holder for the active scoped `attachmentToken` across multi-part uploads/downloads.
+  private final class AttachmentTokenBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var token: String
+
+    init(_ token: String) {
+      self.token = token
+    }
+
+    func current() -> String {
+      lock.withLock { token }
+    }
+
+    func update(_ next: String) {
+      lock.withLock { token = next }
+    }
+  }
+
   /// Streams a local file in 4 MiB AES-256-GCM chunks directly to Worker HTTP,
   /// never passing large base64 payloads through the 12 MiB WebView bridge.
   static func uploadEncrypted(
@@ -626,6 +644,7 @@ extension SessionAttachments {
     chunkBytes: Int = e2eeChunkBytes,
     baseURL: String = BackendEnvironment.worker,
     urlSession: URLSession = e2eeSession,
+    refreshToken: (@Sendable () async -> String?)? = nil,
     uploadPart: (@Sendable (_ sealed: Data, _ index: Int) async throws -> String)? = nil
   ) async throws -> RuntimeContract.E2eeAttachmentBlobResult {
     try pins.requireRuntimeAllowed(workspaceId)
@@ -663,38 +682,58 @@ extension SessionAttachments {
     if let uploadPart {
       uploader = uploadPart
     } else {
-      guard let attachmentToken, !attachmentToken.isEmpty else {
+      let initialToken: String
+      if let attachmentToken, !attachmentToken.isEmpty {
+        initialToken = attachmentToken
+      } else if let refreshed = await refreshToken?(), !refreshed.isEmpty {
+        initialToken = refreshed
+      } else {
         throw E2EEAttachmentError("e2ee_attachment_unavailable")
       }
+      let tokenBox = AttachmentTokenBox(initialToken)
       let endpoint = try e2eeUploadURL(workspaceId: workspaceId, kind: manifestKind, baseURL: baseURL)
       uploader = { sealed, _ in
-        try Task.checkCancellation()
-        try pins.requireRuntimeAllowed(workspaceId)
-        var request = URLRequest(url: endpoint, timeoutInterval: 120)
-        request.httpMethod = "POST"
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("Bearer \(attachmentToken)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        request.setValue(sessionId, forHTTPHeaderField: "x-session-id")
-        request.setValue("attachment.bin", forHTTPHeaderField: "x-file-name")
-        request.setValue("application/octet-stream", forHTTPHeaderField: "x-file-mime-type")
-        request.setValue("false", forHTTPHeaderField: "x-file-text-preview")
-        request.setValue(String(sealed.count), forHTTPHeaderField: "x-file-size-bytes")
         let cipherHash = hexEncode(Data(SHA256.hash(data: sealed)))
-        request.setValue(cipherHash, forHTTPHeaderField: "x-file-sha256")
-        let (data, response) = try await urlSession.upload(for: request, from: sealed)
-        try pins.requireRuntimeAllowed(workspaceId)
-        guard let http = response as? HTTPURLResponse else {
-          throw E2EEAttachmentError("e2ee_attachment_upload_failed", retryable: true)
+        for attempt in 0...1 {
+          try Task.checkCancellation()
+          try pins.requireRuntimeAllowed(workspaceId)
+          var request = URLRequest(url: endpoint, timeoutInterval: 120)
+          request.httpMethod = "POST"
+          request.cachePolicy = .reloadIgnoringLocalCacheData
+          request.setValue("Bearer \(tokenBox.current())", forHTTPHeaderField: "Authorization")
+          request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+          request.setValue(sessionId, forHTTPHeaderField: "x-session-id")
+          request.setValue("attachment.bin", forHTTPHeaderField: "x-file-name")
+          request.setValue("application/octet-stream", forHTTPHeaderField: "x-file-mime-type")
+          request.setValue("false", forHTTPHeaderField: "x-file-text-preview")
+          request.setValue(String(sealed.count), forHTTPHeaderField: "x-file-size-bytes")
+          request.setValue(cipherHash, forHTTPHeaderField: "x-file-sha256")
+          let (data, response) = try await urlSession.upload(for: request, from: sealed)
+          try Task.checkCancellation()
+          try pins.requireRuntimeAllowed(workspaceId)
+          guard let http = response as? HTTPURLResponse else {
+            throw E2EEAttachmentError("e2ee_attachment_upload_failed", retryable: true)
+          }
+          if (http.statusCode == 401 || http.statusCode == 403),
+             attempt == 0,
+             let refreshToken {
+            try Task.checkCancellation()
+            try pins.requireRuntimeAllowed(workspaceId)
+            if let nextToken = await refreshToken(), !nextToken.isEmpty {
+              tokenBox.update(nextToken)
+              continue
+            }
+          }
+          guard (200..<300).contains(http.statusCode) else {
+            let retryable = AutoRefreshClassifier.isRetryableHTTPStatus(http.statusCode)
+            throw E2EEAttachmentError("e2ee_attachment_http_\(http.statusCode)", retryable: retryable)
+          }
+          guard let partId = extractUploadedPartId(from: data) else {
+            throw E2EEAttachmentError("e2ee_attachment_invalid_response")
+          }
+          return partId
         }
-        guard (200..<300).contains(http.statusCode) else {
-          let retryable = AutoRefreshClassifier.isRetryableHTTPStatus(http.statusCode)
-          throw E2EEAttachmentError("e2ee_attachment_http_\(http.statusCode)", retryable: retryable)
-        }
-        guard let partId = extractUploadedPartId(from: data) else {
-          throw E2EEAttachmentError("e2ee_attachment_invalid_response")
-        }
-        return partId
+        throw E2EEAttachmentError("e2ee_attachment_upload_failed")
       }
     }
 
@@ -764,6 +803,7 @@ extension SessionAttachments {
     chunkBytes: Int = e2eeChunkBytes,
     baseURL: String = BackendEnvironment.worker,
     urlSession: URLSession = e2eeSession,
+    refreshToken: (@Sendable () async -> String?)? = nil,
     fetchPart: (@Sendable (_ partId: String, _ expectedBytes: Int) async throws -> Data)? = nil
   ) async throws -> RuntimeContract.E2eeAttachmentBlobResult {
     try pins.requireRuntimeAllowed(workspaceId)
@@ -780,12 +820,16 @@ extension SessionAttachments {
     if let fetchPart {
       fetcher = fetchPart
     } else {
-      guard let attachmentToken, !attachmentToken.isEmpty else {
+      let initialToken: String
+      if let attachmentToken, !attachmentToken.isEmpty {
+        initialToken = attachmentToken
+      } else if let refreshed = await refreshToken?(), !refreshed.isEmpty {
+        initialToken = refreshed
+      } else {
         throw E2EEAttachmentError("e2ee_attachment_unavailable")
       }
+      let tokenBox = AttachmentTokenBox(initialToken)
       fetcher = { partId, expectedBytes in
-        try Task.checkCancellation()
-        try pins.requireRuntimeAllowed(workspaceId)
         let endpoint = try e2eeDownloadURL(
           workspaceId: workspaceId,
           sessionId: sessionId,
@@ -793,23 +837,39 @@ extension SessionAttachments {
           kind: manifest.kind,
           baseURL: baseURL
         )
-        var request = URLRequest(url: endpoint, timeoutInterval: 120)
-        request.httpMethod = "GET"
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("Bearer \(attachmentToken)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await urlSession.data(for: request)
-        try pins.requireRuntimeAllowed(workspaceId)
-        guard let http = response as? HTTPURLResponse else {
-          throw E2EEAttachmentError("e2ee_attachment_download_failed", retryable: true)
+        for attempt in 0...1 {
+          try Task.checkCancellation()
+          try pins.requireRuntimeAllowed(workspaceId)
+          var request = URLRequest(url: endpoint, timeoutInterval: 120)
+          request.httpMethod = "GET"
+          request.cachePolicy = .reloadIgnoringLocalCacheData
+          request.setValue("Bearer \(tokenBox.current())", forHTTPHeaderField: "Authorization")
+          let (data, response) = try await urlSession.data(for: request)
+          try Task.checkCancellation()
+          try pins.requireRuntimeAllowed(workspaceId)
+          guard let http = response as? HTTPURLResponse else {
+            throw E2EEAttachmentError("e2ee_attachment_download_failed", retryable: true)
+          }
+          if (http.statusCode == 401 || http.statusCode == 403),
+             attempt == 0,
+             let refreshToken {
+            try Task.checkCancellation()
+            try pins.requireRuntimeAllowed(workspaceId)
+            if let nextToken = await refreshToken(), !nextToken.isEmpty {
+              tokenBox.update(nextToken)
+              continue
+            }
+          }
+          guard http.statusCode == 200 else {
+            let retryable = AutoRefreshClassifier.isRetryableHTTPStatus(http.statusCode)
+            throw E2EEAttachmentError("e2ee_attachment_http_\(http.statusCode)", retryable: retryable)
+          }
+          guard data.count == expectedBytes else {
+            throw E2EEAttachmentError("e2ee_attachment_size_mismatch")
+          }
+          return data
         }
-        guard http.statusCode == 200 else {
-          let retryable = AutoRefreshClassifier.isRetryableHTTPStatus(http.statusCode)
-          throw E2EEAttachmentError("e2ee_attachment_http_\(http.statusCode)", retryable: retryable)
-        }
-        guard data.count == expectedBytes else {
-          throw E2EEAttachmentError("e2ee_attachment_size_mismatch")
-        }
-        return data
+        throw E2EEAttachmentError("e2ee_attachment_download_failed")
       }
     }
 
@@ -894,6 +954,7 @@ extension SessionAttachments {
     session: String,
     attachmentToken: String,
     pins: WorkspaceModePins = .shared,
+    refreshToken: (@Sendable () async -> String?)? = nil,
     onProgress: @escaping ProgressHandler = { _, _, _ in }
   ) async throws -> [[String: Any]] {
     try pins.requireRuntimeAllowed(workspace)
@@ -992,7 +1053,8 @@ extension SessionAttachments {
         fileName: preparedFileName,
         mimeType: preparedMimeType,
         attachmentToken: attachmentToken,
-        pins: pins
+        pins: pins,
+        refreshToken: refreshToken
       )
       guard let manifest = uploaded.manifest, let firstPartId = manifest.parts.first else {
         throw E2EEAttachmentError("e2ee_attachment_invalid_response")
@@ -1057,7 +1119,8 @@ extension SessionAttachments {
     pins: WorkspaceModePins = .shared,
     chunkBytes: Int = e2eeChunkBytes,
     baseURL: String = BackendEnvironment.worker,
-    urlSession: URLSession = e2eeSession
+    urlSession: URLSession = e2eeSession,
+    refreshToken: (@Sendable () async -> String?)? = nil
   ) async throws -> URL {
     switch pins.mode(workspace) {
     case .plaintext:
@@ -1075,9 +1138,6 @@ extension SessionAttachments {
         throw E2EEAttachmentError("e2ee_attachment_invalid_manifest")
       }
       try validateEncryptedManifest(manifest, chunkBytes: chunkBytes)
-      guard let attachmentToken, !attachmentToken.isEmpty else {
-        throw E2EEAttachmentError("e2ee_attachment_unavailable")
-      }
       let downloaded = try await downloadEncrypted(
         workspaceId: workspace,
         sessionId: session,
@@ -1087,7 +1147,8 @@ extension SessionAttachments {
         pins: pins,
         chunkBytes: chunkBytes,
         baseURL: baseURL,
-        urlSession: urlSession
+        urlSession: urlSession,
+        refreshToken: refreshToken
       )
       guard let localUri = downloaded.localUri, let url = URL(string: localUri) else {
         throw E2EEAttachmentError("e2ee_attachment_download_failed")
@@ -1109,16 +1170,14 @@ extension SessionAttachments {
     pins: WorkspaceModePins = .shared,
     chunkBytes: Int = e2eeChunkBytes,
     baseURL: String = BackendEnvironment.worker,
-    urlSession: URLSession = e2eeSession
+    urlSession: URLSession = e2eeSession,
+    refreshToken: (@Sendable () async -> String?)? = nil
   ) async throws -> UIImage {
     guard pins.mode(workspace) == .e2ee else {
       throw WorkspaceContentError.blocked
     }
     guard let manifest else {
       throw E2EEAttachmentError("e2ee_attachment_invalid_manifest")
-    }
-    guard let attachmentToken, !attachmentToken.isEmpty else {
-      throw E2EEAttachmentError("e2ee_attachment_unavailable")
     }
     let tempDir = FileManager.default.temporaryDirectory
       .appendingPathComponent("e2ee-image-mem-\(UUID().uuidString)", isDirectory: true)
@@ -1132,7 +1191,8 @@ extension SessionAttachments {
       pins: pins,
       chunkBytes: chunkBytes,
       baseURL: baseURL,
-      urlSession: urlSession
+      urlSession: urlSession,
+      refreshToken: refreshToken
     )
     guard let localUri = downloaded.localUri,
           let fileURL = URL(string: localUri),

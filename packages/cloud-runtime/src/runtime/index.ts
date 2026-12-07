@@ -104,6 +104,12 @@ import { createRuntimeMemberHandlers } from './e2ee-members.ts';
 import { createE2eeOnboardingController } from './e2ee-onboarding.ts';
 import { E2eeSessionController, type E2eeHostBridge } from './e2ee-session.ts';
 import {
+  setE2eeRpcSession,
+  sendE2eeMachineRpc,
+  resetE2eeRpcState,
+} from './e2ee-rpc.ts';
+import { registerE2eeRpcHandler } from './machine-rpc';
+import {
   createCiphertextRepoStorageCall,
   createStreamsPayloadProtectionResolver,
   encryptedWorkspaceNamespace,
@@ -251,6 +257,13 @@ const e2eeBridge: E2eeHostBridge = {
   },
 };
 const e2eeSession = new E2eeSessionController(e2eeBridge);
+setE2eeRpcSession(e2eeSession);
+registerE2eeRpcHandler({
+  isWorkspaceEncrypted: (workspaceId) =>
+    e2eeSession.isWorkspaceEncrypted(workspaceId),
+  send: (options) => sendE2eeMachineRpc({ session: e2eeSession, ...options }),
+  reset: () => resetE2eeRpcState(),
+});
 const state: RuntimeState = {
   workspace: '',
   userId: '',

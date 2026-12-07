@@ -1,7 +1,9 @@
 import type { Flock } from '@loro-dev/flock-wasm/base64';
 import type { StreamsClient } from '@loro-dev/streams-client';
-import { LoroDoc } from 'loro-crdt/base64';
+import { isContainer, LoroDoc, LoroMap } from 'loro-crdt/base64';
 import { Mirror, schema } from 'loro-mirror';
+import { ContractError } from './channel.ts';
+import { loadUpstreamE2ee } from './e2ee-session.ts';
 import { clientFor, importUpdates, unpack } from './session';
 import { openSettings } from './settings';
 import { encodeFrame } from '../frames';
@@ -134,12 +136,60 @@ function readDocument(doc: LoroDoc, scheduleId: string): ScheduleRead {
   }
 }
 
+export type ScheduleStreamsOptions = {
+  /** True on E2EE workspaces: every non-pause write and manual run must attach a signed `scheduleAuthorizations` record. */
+  readonly protectedContent?: boolean;
+  /** Signs `E2EE_INTENT_KIND.scheduleDeclaration = 3` for the schedule document (and optional `manualRunKey`). */
+  readonly signScheduleDeclaration?: (
+    document: ScheduleDocument,
+    manualRunKey?: string,
+  ) => Promise<string>;
+};
+
+const SCHEDULE_AUTHORIZATIONS = 'scheduleAuthorizations';
+
+function recordScheduleAuthorization(
+  doc: LoroDoc,
+  definitionFingerprint: string,
+  manualRunKey?: string,
+  e2eeIntent?: string,
+): void {
+  const record = doc
+    .getList(SCHEDULE_AUTHORIZATIONS)
+    .pushContainer(new LoroMap());
+  record.set('definitionFingerprint', definitionFingerprint);
+  record.set('kind', manualRunKey ? 'manual' : 'definition');
+  if (manualRunKey) record.set('manualRunKey', manualRunKey);
+  if (e2eeIntent) record.set('e2eeIntent', e2eeIntent);
+}
+
+function readScheduleAuthorization(
+  doc: LoroDoc,
+  manualRunKey?: string,
+): Record<string, unknown> | undefined {
+  const list = doc.getList(SCHEDULE_AUTHORIZATIONS);
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const value = list.get(index);
+    if (!isContainer(value) || value.kind() !== 'Map') continue;
+    const record = value as LoroMap;
+    if (record.get('kind') !== (manualRunKey ? 'manual' : 'definition')) {
+      continue;
+    }
+    if (manualRunKey && record.get('manualRunKey') !== manualRunKey) {
+      continue;
+    }
+    return record.toJSON() as Record<string, unknown>;
+  }
+  return undefined;
+}
+
 export type ScheduleStreams = ReturnType<typeof scheduleStreams>;
 
 export function scheduleStreams(
   workspaceId: string,
   getGrant: Grant,
   signal: AbortSignal,
+  options?: ScheduleStreamsOptions,
 ) {
   const registryId = getScheduleRegistryStreamId(workspaceId);
   const registry = async (create: boolean) => {
@@ -230,8 +280,22 @@ export function scheduleStreams(
       ),
     );
   /** Doc first, then the Registry row: the publication is the execution gate. */
-  const write = async (document: ScheduleDocument, create: boolean) => {
+  const write = async (
+    document: ScheduleDocument,
+    create: boolean,
+    pause = false,
+  ) => {
     const row = await buildScheduleRegistryRow(document);
+    let e2eeIntent: string | undefined;
+    if (options?.protectedContent && !pause) {
+      if (!options.signScheduleDeclaration) {
+        throw new ContractError('e2ee_schedule_signing_unavailable', false);
+      }
+      e2eeIntent = await options.signScheduleDeclaration(document);
+      if (!e2eeIntent) {
+        throw new ContractError('e2ee_schedule_signing_unavailable', false);
+      }
+    }
     const { client, doc } = await openDoc(row.scheduleId, create);
     if (!doc) throw new Error('schedule_not_found');
     const before = doc.version();
@@ -257,6 +321,14 @@ export function scheduleStreams(
     } finally {
       mirror.dispose();
     }
+    if (options?.protectedContent && !pause) {
+      recordScheduleAuthorization(
+        doc,
+        row.definitionFingerprint,
+        undefined,
+        e2eeIntent,
+      );
+    }
     doc.commit();
     const update = doc.export({ mode: 'update', from: before });
     if (update.length) await append(client, encodeFrame(update));
@@ -272,7 +344,64 @@ export function scheduleStreams(
     replica.flock.set(scheduleRegistryKeys.schedule(row.scheduleId), row);
     await publishFlock(replica, version);
   };
-  return { registry, list, read, write, publishFlock };
+  const authorizeManualRun = async (
+    document: ScheduleDocument,
+    manualRunId: string,
+  ) => {
+    if (!options?.protectedContent) return;
+    if (!options.signScheduleDeclaration) {
+      throw new ContractError('e2ee_schedule_signing_unavailable', false);
+    }
+    const upstream = await loadUpstreamE2ee();
+    const manualRunKey = upstream.scheduleRegistry.manualScheduleRunKey(
+      document.definition.scheduleId,
+      manualRunId,
+    );
+    const definitionFingerprint =
+      upstream.scheduleRegistry.scheduleDefinitionFingerprint(document);
+    const { client, doc } = await openDoc(
+      document.definition.scheduleId,
+      false,
+    );
+    if (!doc) throw new Error('schedule_not_found');
+    const latest = readScheduleAuthorization(doc);
+    // Pause retains its old declaration. A deliberate manual run endorses the
+    // current paused definition without enabling automatic scheduling.
+    const definitionIntent =
+      latest?.definitionFingerprint !== definitionFingerprint
+        ? await options.signScheduleDeclaration(document)
+        : undefined;
+    const manualIntent = await options.signScheduleDeclaration(
+      document,
+      manualRunKey,
+    );
+    if (
+      !manualIntent ||
+      (latest?.definitionFingerprint !== definitionFingerprint &&
+        !definitionIntent)
+    ) {
+      throw new ContractError('e2ee_schedule_signing_unavailable', false);
+    }
+    const before = doc.version();
+    if (definitionIntent !== undefined) {
+      recordScheduleAuthorization(
+        doc,
+        definitionFingerprint,
+        undefined,
+        definitionIntent,
+      );
+    }
+    recordScheduleAuthorization(
+      doc,
+      definitionFingerprint,
+      manualRunKey,
+      manualIntent,
+    );
+    doc.commit();
+    const update = doc.export({ mode: 'update', from: before });
+    if (update.length) await append(client, encodeFrame(update));
+  };
+  return { registry, list, read, write, authorizeManualRun, publishFlock };
 }
 
 function writeError(code: string) {
@@ -419,7 +548,7 @@ export function scheduleRepository(streams: ScheduleStreams) {
     if (prior) {
       if (prior.kind !== kind || prior.actorId !== args.actorId)
         throw new Error('schedule_conflict');
-      await streams.write(document, false);
+      await streams.write(document, false, !args.enabled);
       return;
     }
     document.definition = {
@@ -438,7 +567,7 @@ export function scheduleRepository(streams: ScheduleStreams) {
         createdAt: args.now,
       }),
     );
-    await streams.write(document, false);
+    await streams.write(document, false, !args.enabled);
   };
 
   /** Tombstone always wins; the definition is retained for history. */
@@ -494,6 +623,7 @@ export function scheduleRepository(streams: ScheduleStreams) {
         throw new Error('schedule_conflict');
       return;
     }
+    await streams.authorizeManualRun(document, args.manualRunId);
     const version = replica.flock.version();
     replica.flock.set(key, request);
     await streams.publishFlock(replica, version);

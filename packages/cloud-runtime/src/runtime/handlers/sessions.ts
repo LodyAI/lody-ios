@@ -975,7 +975,7 @@ export function registerSessions(
       .get(meta.machineId)
       ?.get(['acpCapability', meta.agentConfigId]) as
       Record<string, any> | undefined;
-    return editSession(args, meta, capability);
+    return editSession(args, meta, capability, signTurnIntent);
   });
   channel.handle('sendTurn', async (wire) => {
     requireWritableWorkspace(state.workspace);

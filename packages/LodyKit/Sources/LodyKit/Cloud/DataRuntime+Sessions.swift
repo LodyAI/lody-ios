@@ -31,7 +31,14 @@ extension SessionAttachments {
       image: file.image != nil,
       encryption: file.encryption ?? file.image?.encryption,
       attachmentToken: token,
-      pins: pins
+      pins: pins,
+      refreshToken: {
+        await MainActor.run {
+          Task { @MainActor in
+            await E2EESessionStore.shared.resolveAttachmentToken(for: workspace, forceRefresh: true)
+          }
+        }.value
+      }
     )
   }
 
@@ -51,7 +58,14 @@ extension SessionAttachments {
       session: image.storageSessionId ?? session,
       manifest: image.encryption,
       attachmentToken: token,
-      pins: pins
+      pins: pins,
+      refreshToken: {
+        await MainActor.run {
+          Task { @MainActor in
+            await E2EESessionStore.shared.resolveAttachmentToken(for: workspace, forceRefresh: true)
+          }
+        }.value
+      }
     )
   }
 }
@@ -94,18 +108,20 @@ extension DataRuntime {
     guard inOpenSession(payload, sink: sink) else { return }
     callJSON(RuntimeContract.Calls.ControlTurn.self, payload: payload, sink: sink)
   }
-  private func e2eeAttachmentToken(for workspaceId: String) throws -> String {
+  private func e2eeAttachmentToken(for workspaceId: String, forceRefresh: Bool = false) async throws -> String {
     guard E2EESessionStore.shared.isUnlocked(workspaceId) else {
       throw SessionAttachments.E2EEAttachmentError("e2ee_attachment_unavailable")
     }
-    if let cached = cachedE2EEAttachmentToken,
+    if !forceRefresh,
+       let cached = cachedE2EEAttachmentToken,
        cached.workspaceId == workspaceId,
        !cached.token.isEmpty,
        cached.expiresAt > Date() {
       return cached.token
     }
-    if let shared = E2EESessionStore.shared.attachmentToken(for: workspaceId) {
-      return shared
+    if let resolved = await E2EESessionStore.shared.resolveAttachmentToken(for: workspaceId, forceRefresh: forceRefresh),
+       !resolved.isEmpty {
+      return resolved
     }
     throw SessionAttachments.E2EEAttachmentError("e2ee_attachment_unavailable")
   }
@@ -126,18 +142,8 @@ extension DataRuntime {
         return
       }
       let mode = WorkspaceModePins.shared.mode(workspace)
-      let e2eeToken: String?
-      do {
-        switch mode {
-        case .plaintext:
-          e2eeToken = nil
-        case .e2ee:
-          e2eeToken = try e2eeAttachmentToken(for: workspace)
-        case .unknown:
-          throw WorkspaceContentError.blocked
-        }
-      } catch {
-        let result = (try? JSONSerialization.data(withJSONObject: ["state": "rejected", "reason": error.localizedDescription])) ?? Data()
+      if mode == .unknown {
+        let result = (try? JSONSerialization.data(withJSONObject: ["state": "rejected", "reason": WorkspaceContentError.blocked.localizedDescription])) ?? Data()
         sink.resolve(String(decoding: result, as: UTF8.self))
         return
       }
@@ -145,12 +151,22 @@ extension DataRuntime {
       Task.detached { [weak self] in
         do {
           let blocks: [[String: Any]]
-          if let e2eeToken {
+          if mode == .e2ee {
+            guard let e2eeToken = try await self?.e2eeAttachmentToken(for: workspace) else {
+              throw SessionAttachments.E2EEAttachmentError("e2ee_attachment_unavailable")
+            }
             blocks = try await SessionAttachments.uploadEncryptedBatch(
               attachments,
               workspace: workspace,
               session: target,
-              attachmentToken: e2eeToken
+              attachmentToken: e2eeToken,
+              refreshToken: {
+                await MainActor.run {
+                  Task { @MainActor in
+                    await E2EESessionStore.shared.resolveAttachmentToken(for: workspace, forceRefresh: true)
+                  }
+                }.value
+              }
             ) { _, _, _ in }
           } else {
             blocks = try await SessionAttachments.upload(attachments, workspace: workspace, session: target) { _, _, _ in }
@@ -231,14 +247,21 @@ extension DataRuntime {
               image: image
             )
           case .e2ee:
-            let token = try self.e2eeAttachmentToken(for: workspace)
+            let token = try await self.e2eeAttachmentToken(for: workspace)
             let manifest = try SessionAttachments.decodeEncryptedManifest(from: block)
             let downloaded = try await SessionAttachments.downloadEncrypted(
               workspaceId: workspace,
               sessionId: storageSession,
               manifest: manifest,
               attachmentToken: token,
-              directory: directory
+              directory: directory,
+              refreshToken: {
+                await MainActor.run {
+                  Task { @MainActor in
+                    await E2EESessionStore.shared.resolveAttachmentToken(for: workspace, forceRefresh: true)
+                  }
+                }.value
+              }
             )
             guard let localUri = downloaded.localUri, let fileURL = URL(string: localUri) else {
               throw SessionAttachments.E2EEAttachmentError("e2ee_attachment_download_failed")
@@ -299,18 +322,8 @@ extension DataRuntime {
       sink.resolve(notSentReasonJSON("session_not_ready")); return
     }
     let mode = WorkspaceModePins.shared.mode(workspace)
-    let e2eeToken: String?
-    do {
-      switch mode {
-      case .plaintext:
-        e2eeToken = nil
-      case .e2ee:
-        e2eeToken = try e2eeAttachmentToken(for: workspace)
-      case .unknown:
-        throw WorkspaceContentError.blocked
-      }
-    } catch {
-      let result = (try? JSONSerialization.data(withJSONObject: ["state": "not_sent", "reason": error.localizedDescription])) ?? Data()
+    if mode == .unknown {
+      let result = (try? JSONSerialization.data(withJSONObject: ["state": "not_sent", "reason": WorkspaceContentError.blocked.localizedDescription])) ?? Data()
       sink.resolve(String(decoding: result, as: UTF8.self))
       return
     }
@@ -336,12 +349,22 @@ extension DataRuntime {
             NotificationCenter.default.post(name: .lodyAttachmentUploadProgress, object: nil, userInfo: event)
           }
         }
-        if let e2eeToken {
+        if mode == .e2ee {
+          guard let e2eeToken = try await self?.e2eeAttachmentToken(for: workspace) else {
+            throw SessionAttachments.E2EEAttachmentError("e2ee_attachment_unavailable")
+          }
           args["attachmentBlocks"] = try await SessionAttachments.uploadEncryptedBatch(
             attachments,
             workspace: workspace,
             session: target,
             attachmentToken: e2eeToken,
+            refreshToken: {
+              await MainActor.run {
+                Task { @MainActor in
+                  await E2EESessionStore.shared.resolveAttachmentToken(for: workspace, forceRefresh: true)
+                }
+              }.value
+            },
             onProgress: onProgress
           )
         } else {

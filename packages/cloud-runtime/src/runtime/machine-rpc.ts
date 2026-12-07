@@ -10,8 +10,30 @@ type Grant = () => Promise<{
   token: string;
   gatewayBaseUrl: string;
   bucketId?: string;
+  encrypted?: boolean;
   attachmentToken?: string;
 }>;
+
+export type E2eeMachineRpcHandler = {
+  isWorkspaceEncrypted: (workspaceId: string) => boolean;
+  send: (options: {
+    workspaceId: string;
+    machineId: string;
+    method: string;
+    params: unknown;
+    getGrant: Grant;
+    signal: AbortSignal;
+  }) => Promise<RpcReply>;
+  reset: () => void;
+};
+
+let e2eeRpcHandler: E2eeMachineRpcHandler | undefined;
+
+export function registerE2eeRpcHandler(
+  handler: E2eeMachineRpcHandler | undefined,
+): void {
+  e2eeRpcHandler = handler;
+}
 
 export type RpcReply = {
   result?: unknown;
@@ -19,8 +41,10 @@ export type RpcReply = {
 };
 
 export class MachineRpcTransportError extends Error {
-  constructor(readonly code: 'timeout' | 'network_error') {
+  readonly code: 'timeout' | 'network_error';
+  constructor(code: 'timeout' | 'network_error') {
     super(code);
+    this.code = code;
   }
 }
 
@@ -69,6 +93,7 @@ type ChannelEntry =
 const channels = new Map<string, ChannelEntry>();
 
 export function resetSharedRpcReplies() {
+  e2eeRpcHandler?.reset();
   const err = new Error('workspace_changed');
   for (const entry of channels.values()) {
     if (entry.status !== 'ready') continue;
@@ -501,6 +526,34 @@ export async function machineRpc(
   e2eeIntent?: string,
 ): Promise<RpcReply> {
   const grant = scopedGrant(getGrant, signal);
+  if (e2eeRpcHandler?.isWorkspaceEncrypted(workspaceId)) {
+    return await e2eeRpcHandler.send({
+      workspaceId,
+      machineId,
+      method,
+      params,
+      getGrant: grant,
+      signal,
+    });
+  }
+  const initialGrant = await grant();
+  if (initialGrant?.encrypted) {
+    if (!e2eeRpcHandler) {
+      const error = new Error('e2ee_workspace_locked') as Error & {
+        code?: string;
+      };
+      error.code = 'e2ee_workspace_locked';
+      throw error;
+    }
+    return await e2eeRpcHandler.send({
+      workspaceId,
+      machineId,
+      method,
+      params,
+      getGrant: grant,
+      signal,
+    });
+  }
   if (preparedReply) {
     await preparedReply;
     signal.throwIfAborted();

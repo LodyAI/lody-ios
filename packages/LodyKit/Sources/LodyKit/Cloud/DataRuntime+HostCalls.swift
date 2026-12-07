@@ -95,6 +95,13 @@ extension DataRuntime {
           expiresIn = 300
         }
         if !wsId.isEmpty {
+          if case .string(let credential)? = convex.args?["credential"], !credential.isEmpty {
+            self.cachedE2EEContentTokenCredential = (
+              workspaceId: wsId,
+              userId: user,
+              credential: credential
+            )
+          }
           let expiresAt = Date().addingTimeInterval(max(10, expiresIn - 15))
           self.cachedE2EEAttachmentToken = (
             workspaceId: wsId,
@@ -145,14 +152,28 @@ extension DataRuntime {
             kind: p.kind,
             fileName: p.fileName,
             mimeType: p.mimeType,
-            attachmentToken: p.attachmentToken
+            attachmentToken: p.attachmentToken,
+            refreshToken: {
+              await MainActor.run {
+                Task { @MainActor in
+                  await E2EESessionStore.shared.resolveAttachmentToken(for: p.workspaceId, forceRefresh: true)
+                }
+              }.value
+            }
           )
         case .download(let p):
           result = try await SessionAttachments.downloadEncrypted(
             workspaceId: p.workspaceId,
             sessionId: p.sessionId,
             manifest: p.manifest,
-            attachmentToken: p.attachmentToken
+            attachmentToken: p.attachmentToken,
+            refreshToken: {
+              await MainActor.run {
+                Task { @MainActor in
+                  await E2EESessionStore.shared.resolveAttachmentToken(for: p.workspaceId, forceRefresh: true)
+                }
+              }.value
+            }
           )
         }
         outcome = .success(result)

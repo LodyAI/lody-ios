@@ -803,6 +803,17 @@ export class E2eeSessionController {
     }
   }
 
+  /** Returns true when `workspaceId` is pinned, active, or tracked as E2EE. */
+  isWorkspaceEncrypted(workspaceId: string): boolean {
+    if (!workspaceId) return false;
+    if (this.pinnedEncrypted.has(workspaceId)) return true;
+    if (this.activeWorkspaceId === workspaceId && this.activeMode === 'e2ee') {
+      return true;
+    }
+    const known = this.states.get(workspaceId);
+    return known !== undefined && known.state !== 'plaintext';
+  }
+
   /** Returns the current state projection for a workspace without triggering network I/O. */
   getStatus(workspaceId: string): E2eeStateEvent {
     const known = this.states.get(workspaceId);

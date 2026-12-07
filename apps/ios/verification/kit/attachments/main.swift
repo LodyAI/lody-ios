@@ -556,6 +556,7 @@ final class UploadProtocol: URLProtocol {
       nonisolated(unsafe) static var downloadRequests: [URLRequest] = []
       nonisolated(unsafe) static var parts: [String: Data] = [:]
       nonisolated(unsafe) static var nextPart = 0
+      nonisolated(unsafe) static var requiredBearer: String?
 
       static func reset() {
         lock.withLock {
@@ -563,6 +564,7 @@ final class UploadProtocol: URLProtocol {
           downloadRequests.removeAll()
           parts.removeAll()
           nextPart = 0
+          requiredBearer = nil
         }
       }
 
@@ -572,6 +574,13 @@ final class UploadProtocol: URLProtocol {
       override func startLoading() {
         let url = request.url!
         let method = request.httpMethod ?? "GET"
+        let expectedAuth = Self.lock.withLock { Self.requiredBearer }
+        if let expectedAuth, request.value(forHTTPHeaderField: "Authorization") != "Bearer \(expectedAuth)" {
+          let response = HTTPURLResponse(url: url, statusCode: 401, httpVersion: nil, headerFields: nil)!
+          client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+          client?.urlProtocolDidFinishLoading(self)
+          return
+        }
         if method == "POST", url.path.hasSuffix("/upload") {
           var body = request.httpBody ?? Data()
           if body.isEmpty, let stream = request.httpBodyStream {
@@ -826,5 +835,102 @@ final class UploadProtocol: URLProtocol {
     } catch WorkspaceContentError.blocked { }
     precondition(UploadProtocol.requests.count == plainCountBeforeFail)
     print("PASS: mode-aware downloadForWorkspace routes .plaintext vs .e2ee and fails closed on missing manifest, missing token, or .unknown")
+
+    // 5. On-demand attachmentToken refresh when expired/nil and single retry on HTTP 401.
+    E2EEAttachmentHTTPProtocol.requiredBearer = scopedAttachmentToken
+    defer { E2EEAttachmentHTTPProtocol.requiredBearer = nil }
+    final class RefreshCounter: @unchecked Sendable {
+      private let lock = NSLock()
+      private var _count = 0
+      func increment() -> Int { lock.withLock { _count += 1; return _count } }
+      var count: Int { lock.withLock { _count } }
+    }
+    let expiredRefreshCounter = RefreshCounter()
+    let refreshedUpload = try await SessionAttachments.uploadEncrypted(
+      workspaceId: "encrypted",
+      sessionId: "s-http",
+      localUri: secretFile.absoluteString,
+      kind: .file,
+      fileName: "refreshed.txt",
+      mimeType: "text/plain",
+      attachmentToken: nil,
+      pins: pins,
+      chunkBytes: chunkSize,
+      baseURL: loopbackWorker,
+      urlSession: e2eeHTTPURLSession,
+      refreshToken: {
+        _ = expiredRefreshCounter.increment()
+        return scopedAttachmentToken
+      }
+    )
+    precondition(expiredRefreshCounter.count == 1, "nil/expired token must trigger on-demand refresh once")
+    let refreshedManifest = refreshedUpload.manifest!
+
+    let retry401UploadCounter = RefreshCounter()
+    let retry401Upload = try await SessionAttachments.uploadEncrypted(
+      workspaceId: "encrypted",
+      sessionId: "s-http",
+      localUri: secretFile.absoluteString,
+      kind: .file,
+      fileName: "retry-401.txt",
+      mimeType: "text/plain",
+      attachmentToken: "stale-expired-token",
+      pins: pins,
+      chunkBytes: chunkSize,
+      baseURL: loopbackWorker,
+      urlSession: e2eeHTTPURLSession,
+      refreshToken: {
+        _ = retry401UploadCounter.increment()
+        return scopedAttachmentToken
+      }
+    )
+    precondition(retry401UploadCounter.count == 1, "HTTP 401 on upload must refresh token once and succeed")
+    precondition(retry401Upload.manifest?.parts.count == 2)
+
+    let retry401DownloadCounter = RefreshCounter()
+    let retry401DownloadDir = root.appendingPathComponent("retry-401-download")
+    let retry401Download = try await SessionAttachments.downloadEncrypted(
+      workspaceId: "encrypted",
+      sessionId: "s-http",
+      manifest: refreshedManifest,
+      attachmentToken: "stale-expired-token",
+      directory: retry401DownloadDir,
+      pins: pins,
+      chunkBytes: chunkSize,
+      baseURL: loopbackWorker,
+      urlSession: e2eeHTTPURLSession,
+      refreshToken: {
+        _ = retry401DownloadCounter.increment()
+        return scopedAttachmentToken
+      }
+    )
+    precondition(retry401DownloadCounter.count == 1, "HTTP 401 on download must refresh token once and succeed")
+    let retry401Bytes = try Data(contentsOf: URL(string: retry401Download.localUri!)!)
+    precondition(retry401Bytes == secretData)
+
+    // Persistent 401 even after refresh must fail closed after at most 1 refresh attempt (never loops).
+    let persistent401Counter = RefreshCounter()
+    do {
+      _ = try await SessionAttachments.downloadEncrypted(
+        workspaceId: "encrypted",
+        sessionId: "s-http",
+        manifest: refreshedManifest,
+        attachmentToken: "stale-token-1",
+        directory: root.appendingPathComponent("retry-401-fail"),
+        pins: pins,
+        chunkBytes: chunkSize,
+        baseURL: loopbackWorker,
+        urlSession: e2eeHTTPURLSession,
+        refreshToken: {
+          _ = persistent401Counter.increment()
+          return "still-invalid-token"
+        }
+      )
+      preconditionFailure("Persistent 401 after single refresh must fail closed")
+    } catch let err as SessionAttachments.E2EEAttachmentError {
+      precondition(err.code == "e2ee_attachment_http_401")
+      precondition(persistent401Counter.count == 1, "Must attempt token refresh at most once per 401 failure")
+    }
+    print("PASS: encrypted attachment on-demand token refresh and bounded single retry on HTTP 401")
   }
 }

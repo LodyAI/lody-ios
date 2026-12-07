@@ -196,6 +196,10 @@ public final class E2EESessionStore {
     attachmentTokens[workspaceId] = (token: token, expiresAt: expiresAt)
   }
 
+  public func invalidateAttachmentToken(for workspaceId: String) {
+    attachmentTokens.removeValue(forKey: workspaceId)
+  }
+
   public func attachmentToken(for workspaceId: String) -> String? {
     guard isUnlocked(workspaceId),
           let entry = attachmentTokens[workspaceId],
@@ -206,8 +210,10 @@ public final class E2EESessionStore {
     return entry.token
   }
 
-  public func resolveAttachmentToken(for workspaceId: String) async -> String? {
-    if let cached = attachmentToken(for: workspaceId) {
+  public func resolveAttachmentToken(for workspaceId: String, forceRefresh: Bool = false) async -> String? {
+    if forceRefresh {
+      attachmentTokens.removeValue(forKey: workspaceId)
+    } else if let cached = attachmentToken(for: workspaceId) {
       return cached
     }
     guard isUnlocked(workspaceId), let refresher = attachmentTokenRefresher else {

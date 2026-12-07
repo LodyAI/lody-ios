@@ -25,6 +25,8 @@ import { machineState } from '../../models/machines.ts';
 import { creationOptions, machineMeta } from '../create-session';
 import { sessionActionMeta } from '../fork-session';
 import { machineRpc } from '../machine-rpc';
+import { ContractError } from '../channel.ts';
+import { loadUpstreamE2ee } from '../e2ee-session.ts';
 import {
   scheduleRepository,
   scheduleStreams,
@@ -420,7 +422,46 @@ export function registerSchedules(ctx: RuntimeContext) {
     const { workspace, meta, check } = scope(args.workspaceId);
     const actorId = state.userId;
     const signal = AbortSignal.timeout(65000);
-    const streams = scheduleStreams(workspace, getGrant, signal);
+    const protectedContent = state.workspaceMode === 'e2ee';
+    const streams = scheduleStreams(workspace, getGrant, signal, {
+      protectedContent,
+      ...(protectedContent
+        ? {
+            signScheduleDeclaration: async (
+              document: ScheduleDocument,
+              manualRunKey?: string,
+            ) => {
+              if (!ctx.signIntent) {
+                throw new ContractError(
+                  'e2ee_schedule_signing_unavailable',
+                  false,
+                );
+              }
+              const upstream = await loadUpstreamE2ee();
+              const subject =
+                upstream.e2eeExecutionIntent.scheduleDeclarationSubject(
+                  document,
+                  manualRunKey,
+                );
+              const signed = await ctx.signIntent({
+                kind: subject.kind,
+                workspaceId: workspace,
+                targetMachineId: subject.targetMachineId,
+                scope: subject.scope,
+                messageId: subject.messageId,
+                contentDigest: subject.contentDigest,
+              });
+              if (!signed) {
+                throw new ContractError(
+                  'e2ee_schedule_signing_unavailable',
+                  false,
+                );
+              }
+              return signed;
+            },
+          }
+        : {}),
+    });
     const repository = scheduleRepository(streams);
     const now = Date.now();
     const scheduleId = args.scheduleId;
