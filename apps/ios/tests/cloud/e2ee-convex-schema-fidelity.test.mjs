@@ -69,6 +69,10 @@ const CLOUD_API_ARG_SCHEMAS = {
     required: ['workspaceId', 'credential', 'epoch', 'cursor', 'limit'],
     optional: ['cliToken', 'includeSlot'],
   },
+  'mutation:e2eeMailbox:put': {
+    required: ['workspaceId', 'credential', 'id', 'frameHex'],
+    optional: ['cliToken', 'includeReceipt'],
+  },
   'mutation:e2eeAccountPairing:submit': {
     required: [
       'lookupId',
@@ -176,9 +180,13 @@ test('strict @lody/cloud-api schema fidelity across all E2EE Convex endpoints & 
   const slots = new Map();
   const observedEndpoints = new Set();
   const pairingRelay = new Map();
-  let storedGenesisRecordHex = '';
+  const storedRecordsHex = [];
   let storedGenesisHash = '';
+  let storedHeadHash = '';
   let lastInviteOffer;
+  let lastMemberRequest;
+  let admittedRecordHex = '';
+  let lastMailboxPutFrameHex = '';
 
   const bridge = {
     async custody(params) {
@@ -212,9 +220,10 @@ test('strict @lody/cloud-api schema fidelity across all E2EE Convex endpoints & 
         assert.match(params.args.deviceCredentialHash, /^[0-9a-f]{64}$/);
         assert.ok(params.args.slug.length >= 2);
         // Verify genesis record embeds canonical `accountUserId(accountId)`, NOT sha256(accountId)!
-        storedGenesisRecordHex = params.args.genesisRecordHex;
+        storedRecordsHex.length = 0;
+        storedRecordsHex.push(params.args.genesisRecordHex);
         const decoded = e2eeProtocol.decodeRecord(
-          hexToBytes(storedGenesisRecordHex),
+          hexToBytes(params.args.genesisRecordHex),
         );
         assert.equal(decoded._tag, 'Success');
         const expectedUserIdHex = bytesToHex(
@@ -226,9 +235,10 @@ test('strict @lody/cloud-api schema fidelity across all E2EE Convex endpoints & 
         );
         storedGenesisHash = bytesToHex(
           e2eeProtocol
-            .hashRecordBytes(hexToBytes(storedGenesisRecordHex))
+            .hashRecordBytes(hexToBytes(params.args.genesisRecordHex))
             .toBytes(),
         );
+        storedHeadHash = storedGenesisHash;
         return {
           ok: true,
           value: {
@@ -249,18 +259,30 @@ test('strict @lody/cloud-api schema fidelity across all E2EE Convex endpoints & 
           value: {
             workspaceId: params.args.workspaceId,
             genesisHash: storedGenesisHash,
-            checkpoint: { headHash: storedGenesisHash, length: 1 },
+            checkpoint: {
+              headHash: storedHeadHash,
+              length: storedRecordsHex.length,
+            },
             startIndex: 0,
-            recordsHex: [storedGenesisRecordHex],
-            position: 'pos-1',
+            recordsHex: [...storedRecordsHex],
+            position: `pos-${storedRecordsHex.length}`,
             nextCursor: null,
           },
         };
       }
       if (params.path === 'e2eeWorkspaces:appendRecord') {
+        storedRecordsHex.push(params.args.recordHex);
+        storedHeadHash = bytesToHex(
+          e2eeProtocol
+            .hashRecordBytes(hexToBytes(params.args.recordHex))
+            .toBytes(),
+        );
+        if (params.args.evidenceHex) {
+          admittedRecordHex = params.args.recordHex;
+        }
         return {
           ok: true,
-          value: { status: 'committed', recordHash: '1'.repeat(64) },
+          value: { status: 'committed', recordHash: storedHeadHash },
         };
       }
       if (params.path === 'e2eeWorkspaces:memberProfiles') {
@@ -284,6 +306,10 @@ test('strict @lody/cloud-api schema fidelity across all E2EE Convex endpoints & 
       }
       if (params.path === 'e2eeMailbox:fetch') {
         return { ok: true, value: { items: [], next: null } };
+      }
+      if (params.path === 'e2eeMailbox:put') {
+        lastMailboxPutFrameHex = params.args.frameHex;
+        return { ok: true, value: null };
       }
       if (params.path === 'e2eeAccountPairing:submit') {
         pairingRelay.set(params.args.lookupId, {
@@ -335,6 +361,9 @@ test('strict @lody/cloud-api schema fidelity across all E2EE Convex endpoints & 
         return { ok: true, value: { status: 'cancelled' } };
       }
       if (params.path === 'e2eeMembers:createInvitation') {
+        assert.match(params.args.offer.token, /^[0-9a-f]{64}$/);
+        assert.equal(params.args.offer.version, 2);
+        assert.match(params.args.offer.signature, /^[0-9a-f]{6810}$/);
         lastInviteOffer = params.args.offer;
         return { ok: true, value: { offer: params.args.offer } };
       }
@@ -352,30 +381,41 @@ test('strict @lody/cloud-api schema fidelity across all E2EE Convex endpoints & 
         };
       }
       if (params.path === 'e2eeMembers:submit') {
-        return {
-          ok: true,
-          value: {
-            id: 'req-mem-1',
-            requestId: 'a'.repeat(32),
-            workspaceId: lastInviteOffer.workspaceId,
-            accountId,
-            keyPackageHex: params.args.keyPackageHex,
-            signingPublicKey: 'b'.repeat(64),
-            source: 'link',
-            state: 'pending',
-            expiresAt: Date.now() + 3600_000,
-            offer: lastInviteOffer,
-            ...(params.args.requestMac
-              ? { requestMac: params.args.requestMac }
-              : {}),
-          },
+        const decodedPkg = upstream.e2eeMember.decodeMemberKeyPackage(
+          params.args.keyPackageHex,
+        );
+        assert.equal(decodedPkg.version, 2);
+        assert.match(decodedPkg.credentialHash, /^[0-9a-f]{64}$/);
+        assert.match(decodedPkg.bindingSignature, /^[0-9a-f]{192}$/);
+        lastMemberRequest = {
+          id: 'req-mem-1',
+          requestId: 'a'.repeat(32),
+          workspaceId: lastInviteOffer.workspaceId,
+          accountId: 'k97j01ner000001',
+          keyPackageHex: params.args.keyPackageHex,
+          signingPublicKey: 'b'.repeat(64),
+          source: 'link',
+          state: 'pending',
+          expiresAt: Date.now() + 3600_000,
+          offer: lastInviteOffer,
+          ...(params.args.requestMac
+            ? { requestMac: params.args.requestMac }
+            : {}),
         };
+        return { ok: true, value: lastMemberRequest };
       }
       if (params.path === 'e2eeMembers:pending') {
         return {
           ok: true,
-          value: { items: [], invitations: [], hasMore: false },
+          value: {
+            items: lastMemberRequest ? [lastMemberRequest] : [],
+            invitations: [],
+            hasMore: false,
+          },
         };
+      }
+      if (params.path === 'e2eeMembers:read') {
+        return { ok: true, value: lastMemberRequest };
       }
       return { ok: true, value: {} };
     },
@@ -475,13 +515,30 @@ test('strict @lody/cloud-api schema fidelity across all E2EE Convex endpoints & 
     created.genesisHash,
   );
 
-  // 7. Member invite create / preview / submit / pending.
+  // 7. Member invite create (64-hex token + 6810-hex signature) -> join (real v2 keyPackageHex) -> approve (real Tag 1 AdmitMember + mailbox:put).
   const inv = await members.e2eeInviteCreate({
     workspaceId: created.workspaceId,
     role: 'member',
   });
+  const joinerMembers = createE2eeMemberService({
+    bridge,
+    e2ee: new E2eeSessionController(bridge),
+    getAccountId: () => 'k97j01ner000001',
+  });
+  const joinRes = await joinerMembers.e2eeInviteJoin({
+    inviteToken: inv.inviteUrl,
+  });
   await members.e2eeInviteListPending({ workspaceId: created.workspaceId });
-  await members.e2eeInviteJoin({ inviteToken: inv.inviteUrl });
+  await members.e2eeInviteDecide({
+    workspaceId: created.workspaceId,
+    requestId: joinRes.requestId,
+    approve: true,
+  });
+  // Verify admitted record decodes as real Tag 1 `admitMember` and epoch envelope was uploaded!
+  const decodedAdmit = e2eeProtocol.decodeRecord(hexToBytes(admittedRecordHex));
+  assert.equal(decodedAdmit._tag, 'Success');
+  assert.equal(decodedAdmit.success.body.operation.type, 'admitMember');
+  assert.ok(lastMailboxPutFrameHex.length > 0);
 
   for (const expected of [
     'action:e2eeWorkspaces:create',
@@ -489,6 +546,7 @@ test('strict @lody/cloud-api schema fidelity across all E2EE Convex endpoints & 
     'action:e2eeWorkspaces:appendRecord',
     'query:e2eeWorkspaces:memberProfiles',
     'action:e2eeContent:contentStreamsToken',
+    'mutation:e2eeMailbox:put',
     'mutation:e2eeAccountPairing:submit',
     'query:e2eeAccountPairing:read',
     'mutation:e2eeAccountPairing:publish',
@@ -500,6 +558,7 @@ test('strict @lody/cloud-api schema fidelity across all E2EE Convex endpoints & 
     'query:e2eeMembers:preview',
     'mutation:e2eeMembers:submit',
     'query:e2eeMembers:pending',
+    'query:e2eeMembers:read',
   ]) {
     assert.ok(
       observedEndpoints.has(expected),

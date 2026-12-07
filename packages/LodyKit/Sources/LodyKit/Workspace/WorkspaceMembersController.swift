@@ -31,11 +31,11 @@ struct WorkspaceMembersService {
 }
 
 enum WorkspaceMembersSections {
-  static func make(_ team: WorkspaceTeam, userId: String, encrypted: Bool, busy: Bool) -> [LodyListSection] {
+  static func make(_ team: WorkspaceTeam, userId: String, encrypted: Bool, busy: Bool, unlocked: Bool = false) -> [LodyListSection] {
     var members = LodyListSection()
     members.id = "members"
     members.header = text("title")
-    members.footer = encrypted ? text("encrypted") : ""
+    members.footer = (encrypted && !unlocked) ? text("encrypted") : ""
     members.rows = team.sorted(userId: userId).map { member in
       var row = LodyListRow()
       row.id = "member:\(member.id)"
@@ -203,7 +203,8 @@ final class WorkspaceMembersController: UIViewController {
     list.setLoading(state.loading)
     list.setNotice(state.notice)
     list.setUnavailable(state.unavailable)
-    list.setSections(team.map { WorkspaceMembersSections.make($0, userId: userId, encrypted: encrypted, busy: busy) } ?? [])
+    let unlocked = encrypted && E2EESessionStore.shared.isUnlocked(workspaceId)
+    list.setSections(team.map { WorkspaceMembersSections.make($0, userId: userId, encrypted: encrypted, busy: busy, unlocked: unlocked) } ?? [])
     renderHeader()
   }
 

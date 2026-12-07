@@ -1,3 +1,5 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { Effect } from 'effect';
 import type {
   E2eeInviteCreateParams,
   E2eeInviteCreateResult,
@@ -23,6 +25,7 @@ import {
   bytesToHex,
   hexToBytes,
   loadUpstreamE2ee,
+  readFreshEpochKey,
   sealCustodySlot,
   type DeviceKeyTriad,
   type E2eeHostBridge,
@@ -691,14 +694,33 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
     }
     const material = deps.e2ee.requireUnlocked(params.workspaceId);
     const upstream = await getUpstream();
+    const { e2eeProtocol, e2eeMember } = upstream;
     const isEmail = Boolean(params.email && params.email.trim().length > 0);
-    const token = randomHex(16);
+    // Real Convex `e2eeMembers:createInvitation` requires a 64-hex token (`/^[0-9a-f]{64}$/`).
+    const token = randomHex(32);
     const expiresAt = now() + INVITE_TTL_MS;
-    const checkpointPosition = Math.floor(material.ledgerPosition / 129) * 129;
-    const checkpointHash =
-      checkpointPosition === 0 ? material.genesisHash : material.ledgerHead;
 
-    const offer: MemberOfferWire = {
+    const checkpoint =
+      material.verifiedLedger &&
+      typeof e2eeMember.memberOfferCheckpoint === 'function'
+        ? (e2eeMember.memberOfferCheckpoint(material.verifiedLedger) as {
+            checkpointPosition: number;
+            checkpointHash: string;
+          })
+        : {
+            checkpointPosition: Math.floor(material.ledgerPosition / 129) * 129,
+            checkpointHash:
+              Math.floor(material.ledgerPosition / 129) * 129 === 0
+                ? material.genesisHash
+                : material.ledgerHead,
+          };
+
+    const keySetRes = e2eeProtocol.deriveDeviceKeySet(material.seeds);
+    if (keySetRes._tag !== 'Success') {
+      throw new ContractError('e2ee_signing_key_invalid', false);
+    }
+    const { bundle } = keySetRes.success;
+    const unsignedOffer: Omit<MemberOfferWire, 'signature'> = {
       version: 2,
       workspaceId: params.workspaceId,
       genesisHash: material.genesisHash,
@@ -706,9 +728,23 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       token,
       mode: isEmail ? 'email' : 'link',
       expiresAt,
-      checkpointPosition,
-      checkpointHash,
+      checkpointPosition: checkpoint.checkpointPosition,
+      checkpointHash: checkpoint.checkpointHash,
     };
+
+    // Sign composite ML-DSA-65 + Ed25519 member offer endorsement (6810 hex chars).
+    const offer = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const signer = yield* e2eeProtocol.makeDeviceKeySigner({
+            signatureSeed: material.seeds.signatureSeed,
+            encryptionPublicKey: bundle.encryptionPublicKey,
+            transportPublicKey: bundle.transportPublicKey,
+          });
+          return yield* e2eeMember.signMemberOffer(unsignedOffer, signer);
+        }),
+      ) as Effect.Effect<MemberOfferWire, unknown, never>,
+    );
 
     // Exact `@lody/cloud-api` `E2eeMemberRequests['createInvitation']`:
     // `{ workspaceId, credential, offer, email? }` — never upload linkSecret!
@@ -735,7 +771,7 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
     }
 
     // Generate 128-bit out-of-band linkSecret using real upstream 0.21 primitive.
-    const linkSecret: string = upstream.e2eeMember.generateMemberLinkSecret();
+    const linkSecret: string = e2eeMember.generateMemberLinkSecret();
     const secrets = await readLinkSecrets(
       deps.bridge,
       accountId,
@@ -765,6 +801,7 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       throw new ContractError('unauthenticated', false);
     }
     const upstream = await getUpstream();
+    const { e2eeProtocol, e2eeMember } = upstream;
     const parsed = parsePastedInviteInput(params);
     let offer: MemberOfferWire | undefined;
     if (parsed.memberOfferJson) {
@@ -791,19 +828,71 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
 
     const workspaceId = offer.workspaceId;
     const genesisHash = offer.genesisHash;
+    const userIdRes = e2eeProtocol.accountUserId(accountId);
+    const genesisRes = e2eeProtocol.Bytes.genesisHash(hexToBytes(genesisHash));
+    if (userIdRes._tag !== 'Success' || genesisRes._tag !== 'Success') {
+      throw new ContractError('e2ee_invalid_account_id', false);
+    }
+
+    const requestIdHex =
+      offer.mode === 'email'
+        ? (e2eeMember.emailMemberRequestId(workspaceId, token) as string)
+        : bytesToHex(
+            sha256(
+              new TextEncoder().encode(
+                `lody-e2ee/member-join-request/v1\0${accountId}\0${workspaceId}\0${token}`,
+              ),
+            ),
+          ).slice(0, 32);
+    const requestIdRes = e2eeProtocol.Bytes.requestId(hexToBytes(requestIdHex));
+    if (requestIdRes._tag !== 'Success') {
+      throw new ContractError('e2ee_invalid_request_id', false);
+    }
+
     const seeds = generateDistinctSeeds();
-    const { credentialBytes, credential } = generateDeviceCredential();
+    const { credentialBytes, credential, credentialHash } =
+      generateDeviceCredential();
     credentialBytes.fill(0);
     const { deviceId } = deriveCanonicalDeviceIdentity(upstream, seeds);
-    const keyPackageHex = bytesToHex(
-      new TextEncoder().encode(
-        JSON.stringify({
-          v: 2,
-          deviceId,
-          accountId,
-          label: params.deviceLabel ?? 'iOS',
+    const keySetRes = e2eeProtocol.deriveDeviceKeySet(seeds);
+    if (keySetRes._tag !== 'Success') {
+      seeds.signatureSeed.fill(0);
+      seeds.encryptionSeed.fill(0);
+      seeds.transportSeed.fill(0);
+      throw new ContractError('e2ee_device_key_derivation_failed', false);
+    }
+    const { bundle } = keySetRes.success;
+
+    // Encode genuine v2 member key package (`evidenceHex` + `credentialHash` + P-384 `bindingSignature`).
+    const keyPackageHex = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const signer = yield* e2eeProtocol.makeDeviceKeySigner({
+            signatureSeed: seeds.signatureSeed,
+            encryptionPublicKey: bundle.encryptionPublicKey,
+            transportPublicKey: bundle.transportPublicKey,
+          });
+          const { evidence } = yield* e2eeProtocol.prepareMemberJoin({
+            genesis: genesisRes.success,
+            requestId: requestIdRes.success,
+            userId: userIdRes.success,
+            expiresAt: offer.expiresAt,
+            signer,
+          });
+          const bindingSignature =
+            yield* e2eeProtocol.signDeviceCredentialBinding({
+              genesis: genesisRes.success,
+              pairingSessionId: requestIdRes.success.toBytes(),
+              credentialHash: hexToBytes(credentialHash),
+              signer,
+            });
+          return e2eeMember.encodeMemberKeyPackage({
+            evidence,
+            credentialHash,
+            bindingSignature,
+          }) as string;
         }),
-      ),
+      ) as Effect.Effect<string, unknown, never>,
     );
     const safetyNumber = await deriveSafetyNumberFromHex(keyPackageHex);
 
@@ -1022,15 +1111,219 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       }
     }
 
-    // Exact `@lody/cloud-api` `E2eeAppendRecordRequest`: `{ workspaceId, requestId, recordHex }`.
+    // Decode & verify the applicant's v2 member key package, sign real Tag 1 `AdmitMember`
+    // ledger record (with due writer prefixes), append to Convex, and deliver current epoch key
+    // to the admitted device via `e2eeMailbox:put`.
+    const { e2eeProtocol, e2eeMember } = upstream;
+    let decodedPkg: {
+      evidenceHex: string;
+      credentialHash: string;
+      bindingSignature: string;
+      evidence: Uint8Array;
+      genesis: { toBytes: () => Uint8Array };
+      request: {
+        requestId: { toBytes: () => Uint8Array };
+        userId: { toBytes: () => Uint8Array };
+        keyBundle: {
+          signingPublicKey: Uint8Array;
+          encryptionPublicKey: Uint8Array;
+          transportPublicKey: Uint8Array;
+        };
+        expiresAt: number | null;
+        possessionDigest: { toBytes: () => Uint8Array };
+      };
+    };
+    try {
+      decodedPkg = e2eeMember.decodeMemberKeyPackage(request.keyPackageHex);
+    } catch {
+      throw new ContractError('e2ee_invalid_member_key_package', false);
+    }
+
+    if (
+      bytesToHex(decodedPkg.genesis.toBytes()).toLowerCase() !==
+      material.genesisHash.toLowerCase()
+    ) {
+      throw new ContractError('e2ee_member_genesis_mismatch', false);
+    }
+
+    const keySetRes = e2eeProtocol.deriveDeviceKeySet(material.seeds);
+    const approverDeviceIdRes = e2eeProtocol.Bytes.deviceId(
+      hexToBytes(material.deviceId),
+    );
+    const membershipIdRes = e2eeProtocol.Bytes.membershipId(
+      decodedPkg.request.requestId.toBytes(),
+    );
+    const genesisRes = e2eeProtocol.Bytes.genesisHash(
+      hexToBytes(material.genesisHash),
+    );
+    if (
+      keySetRes._tag !== 'Success' ||
+      approverDeviceIdRes._tag !== 'Success' ||
+      membershipIdRes._tag !== 'Success' ||
+      genesisRes._tag !== 'Success'
+    ) {
+      throw new ContractError('e2ee_signing_key_invalid', false);
+    }
+    const { bundle } = keySetRes.success;
+    const admittedDeviceIdBytes = e2eeProtocol.deviceIdOf(
+      decodedPkg.request.keyBundle,
+    ) as Uint8Array;
+    const admittedDeviceIdRes = e2eeProtocol.Bytes.deviceId(
+      admittedDeviceIdBytes,
+    );
+    if (admittedDeviceIdRes._tag !== 'Success') {
+      throw new ContractError('e2ee_invalid_member_key_package', false);
+    }
+
+    const {
+      prefixRecordsHex,
+      admitRecordHex,
+      nextLedger,
+      nextHeadHex,
+      envelopeFrameHex,
+    } = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const signer = yield* e2eeProtocol.makeDeviceKeySigner({
+            signatureSeed: material.seeds.signatureSeed,
+            encryptionPublicKey: bundle.encryptionPublicKey,
+            transportPublicKey: bundle.transportPublicKey,
+          });
+          let workingLedger = material.verifiedLedger;
+          let workingLength =
+            typeof (workingLedger as { length?: number })?.length === 'number'
+              ? (workingLedger as { length: number }).length
+              : material.ledgerPosition + 1;
+          const prefixes: string[] = [];
+
+          while (e2eeProtocol.isWriterPrefixDue(workingLedger)) {
+            const prefixRecord = yield* e2eeProtocol.signWriterPrefix(
+              workingLedger,
+              signer,
+            );
+            const prefixHash = e2eeProtocol.hashRecordBytes(prefixRecord);
+            workingLedger = yield* Effect.fromResult(
+              e2eeProtocol.extendLedger(workingLedger, [prefixRecord], {
+                head: prefixHash,
+                length: workingLength + 1,
+              }),
+            );
+            prefixes.push(bytesToHex(prefixRecord));
+            workingLength += 1;
+          }
+
+          const preparedRes = e2eeProtocol.prepareLedgerCommand(
+            workingLedger,
+            approverDeviceIdRes.success,
+            {
+              _tag: 'AdmitMember',
+              membershipId: membershipIdRes.success,
+              request: decodedPkg.request,
+            },
+          );
+          if (preparedRes._tag !== 'Success') {
+            return yield* Effect.fail(
+              new ContractError(
+                `e2ee_member_admit_check_${preparedRes.failure?.code ?? 'failed'}`,
+                false,
+              ),
+            );
+          }
+          const admitRecord = yield* e2eeProtocol.signLedgerRecord(
+            preparedRes.success,
+            signer,
+          );
+          const admitHash = e2eeProtocol.hashRecordBytes(admitRecord);
+          const extended = yield* Effect.fromResult(
+            e2eeProtocol.extendLedger(workingLedger, [admitRecord], {
+              head: admitHash,
+              length: workingLength + 1,
+            }),
+          );
+
+          // Seal the current epoch key for the newly admitted device via X-Wing HPKE envelope.
+          const currentKey = yield* readFreshEpochKey(
+            upstream,
+            material,
+            material.epoch,
+          );
+          const envelopeFrame = yield* e2eeProtocol.prepareEpochEnvelope({
+            context: {
+              genesis: genesisRes.success,
+              epoch: material.epoch,
+              sender: approverDeviceIdRes.success,
+              recipient: admittedDeviceIdRes.success,
+            },
+            key: currentKey,
+            signer,
+            ledger: () => Effect.succeed(extended),
+          });
+
+          return {
+            prefixRecordsHex: prefixes,
+            admitRecordHex: bytesToHex(admitRecord),
+            nextLedger: extended,
+            nextHeadHex: bytesToHex(admitHash.toBytes()),
+            envelopeFrameHex: bytesToHex(envelopeFrame as Uint8Array),
+          };
+        }),
+      ) as Effect.Effect<
+        {
+          prefixRecordsHex: string[];
+          admitRecordHex: string;
+          nextLedger: unknown;
+          nextHeadHex: string;
+          envelopeFrameHex: string;
+        },
+        unknown,
+        never
+      >,
+    );
+
+    for (const prefixHex of prefixRecordsHex) {
+      await callConvex(
+        deps.bridge,
+        'action',
+        'e2eeWorkspaces:appendRecord',
+        {
+          workspaceId: params.workspaceId,
+          requestId: randomHex(16),
+          recordHex: prefixHex,
+        },
+        params.workspaceId,
+      );
+    }
+
+    // Exact `@lody/cloud-api` `E2eeAppendRecordRequest` for Tag 1 `AdmitMember`:
+    // `{ workspaceId, requestId, recordHex, evidenceHex, credentialHash }`.
     await callConvex(
       deps.bridge,
       'action',
       'e2eeWorkspaces:appendRecord',
       {
         workspaceId: params.workspaceId,
-        requestId: params.requestId,
-        recordHex: request.keyPackageHex,
+        requestId: randomHex(16),
+        recordHex: admitRecordHex,
+        evidenceHex: decodedPkg.evidenceHex,
+        credentialHash: decodedPkg.credentialHash,
+      },
+      params.workspaceId,
+    );
+
+    // Advance verified ledger state locally and upload the sealed epoch key via `e2eeMailbox:put`.
+    material.verifiedLedger = nextLedger;
+    material.ledgerPosition += 1 + prefixRecordsHex.length;
+    material.ledgerHead = nextHeadHex;
+
+    await callConvex(
+      deps.bridge,
+      'mutation',
+      'e2eeMailbox:put',
+      {
+        workspaceId: params.workspaceId,
+        credential: material.deviceCredential ?? '',
+        id: randomHex(16),
+        frameHex: envelopeFrameHex,
       },
       params.workspaceId,
     );

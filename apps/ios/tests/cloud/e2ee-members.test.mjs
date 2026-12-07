@@ -256,9 +256,19 @@ test('PR-5 #s= link invite verifies with upstream 0.21 HMAC-SHA256, derives cano
       };
     }
     if (params.path === 'e2eeWorkspaces:appendRecord') {
-      const req = requests.get(params.args.requestId);
-      if (req) req.state = 'committed';
-      return { ok: true, status: 200, value: { ok: true } };
+      if (params.args.evidenceHex) {
+        for (const req of requests.values()) {
+          req.state = 'committed';
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        value: { status: 'committed', recordHash: '0'.repeat(64) },
+      };
+    }
+    if (params.path === 'e2eeMailbox:put') {
+      return { ok: true, status: 200, value: null };
     }
     if (params.path === 'e2eeWorkspaces:history') {
       return {
@@ -299,7 +309,7 @@ test('PR-5 #s= link invite verifies with upstream 0.21 HMAC-SHA256, derives cano
   const inviteeService = createE2eeMemberService({
     bridge: inviteeBridge,
     e2ee: inviteeE2ee,
-    getAccountId: () => 'bob_1',
+    getAccountId: () => 'k97b0btest00001',
     loadUpstream: async () => upstream,
   });
 
@@ -325,11 +335,16 @@ test('PR-5 #s= link invite verifies with upstream 0.21 HMAC-SHA256, derives cano
   assert.equal(joined.workspaceId, workspaceId);
   const storedReq = requests.get('req_1');
   assert.match(storedReq.requestMac, /^[0-9a-f]{64}$/);
-  // Verify submitted keyPackage carries canonical 32-byte (64-hex) deviceId.
-  const decodedPkg = JSON.parse(
-    Buffer.from(storedReq.keyPackageHex, 'hex').toString('utf8'),
+  // Verify submitted keyPackage decodes via real upstream `decodeMemberKeyPackage`
+  // and carries a canonical 32-byte (64-hex) deviceId.
+  const decodedPkg = upstream.e2eeMember.decodeMemberKeyPackage(
+    storedReq.keyPackageHex,
   );
-  assert.match(decodedPkg.deviceId, /^[0-9a-f]{64}$/);
+  assert.equal(decodedPkg.version, 2);
+  assert.match(
+    bytesToHex(upstream.e2eeProtocol.deviceIdOf(decodedPkg.request.keyBundle)),
+    /^[0-9a-f]{64}$/,
+  );
   assert.equal(
     upstream.e2eeMember.verifyMemberJoinRequestMac({
       linkSecret: created.shareSecret,
@@ -489,7 +504,7 @@ test('PR-5 tampered requestMac or substituted keyPackageHex triggers tampered st
   const inviteeService = createE2eeMemberService({
     bridge: inviteeBridge,
     e2ee: new E2eeSessionController(inviteeBridge),
-    getAccountId: () => 'mallory_1',
+    getAccountId: () => 'k97ma110ry00001',
     loadUpstream: async () => upstream,
   });
 
@@ -607,7 +622,14 @@ test('PR-5 email invite without linkSecret is unverified and requires matching s
       };
     }
     if (params.path === 'e2eeWorkspaces:appendRecord') {
-      return { ok: true, status: 200, value: { ok: true } };
+      return {
+        ok: true,
+        status: 200,
+        value: { status: 'committed', recordHash: '0'.repeat(64) },
+      };
+    }
+    if (params.path === 'e2eeMailbox:put') {
+      return { ok: true, status: 200, value: null };
     }
     return { ok: false, status: 404, errorCode: 'unknown' };
   };
@@ -634,7 +656,7 @@ test('PR-5 email invite without linkSecret is unverified and requires matching s
   const inviteeService = createE2eeMemberService({
     bridge: inviteeBridge,
     e2ee: new E2eeSessionController(inviteeBridge),
-    getAccountId: () => 'carol_1',
+    getAccountId: () => 'k97car01test001',
     loadUpstream: async () => upstream,
   });
 
