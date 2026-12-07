@@ -467,7 +467,9 @@ export function registerSessions(
           machineId: agent.machineId,
           agentConfigId: agent.id,
           userId: state.userId,
-          preferRoost: args.preferRoost,
+          preferRoost:
+            state.workspaceMode === 'e2ee' ? false : args.preferRoost,
+          forceLoroHistoryBackend: state.workspaceMode === 'e2ee',
           title: args.title,
           billingEntitlement: args.billingEntitlement,
           tabContext,
@@ -554,17 +556,32 @@ export function registerSessions(
           })
         : [];
       requireWritableWorkspace(args.workspaceId);
+      const forceLoro = state.workspaceMode === 'e2ee';
       const result = await createSession(
         tabContext
           ? {
               ...args,
+              ...(forceLoro
+                ? { preferRoost: false, forceLoroHistoryBackend: true }
+                : {}),
               projectId: undefined,
               branch: undefined,
               tabContext,
             }
           : group
-            ? { ...args, projectId: undefined }
-            : args,
+            ? {
+                ...args,
+                ...(forceLoro
+                  ? { preferRoost: false, forceLoroHistoryBackend: true }
+                  : {}),
+                projectId: undefined,
+              }
+            : {
+                ...args,
+                ...(forceLoro
+                  ? { preferRoost: false, forceLoroHistoryBackend: true }
+                  : {}),
+              },
         options,
         replica,
         getGrant,

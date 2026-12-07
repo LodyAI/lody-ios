@@ -1,4 +1,14 @@
 import type {
+  AppendCasInput,
+  AppendInput,
+  PutSnapshotInput,
+  ReadInput,
+  ReadOnceInput,
+  StreamRequestOptions,
+  StreamsClient,
+} from '@loro-dev/streams-client';
+import type {
+  PayloadProtectionKind,
   PayloadProtectionOpenInput,
   PayloadProtectionProvider,
   PayloadProtectionSealInput,
@@ -21,6 +31,11 @@ import type {
   RepoStorageParams,
   RepoStorageResult,
 } from '../contract/repo-storage.ts';
+import { decodeFrames, encodeFrame } from '../frames.ts';
+import {
+  getTodayDocId,
+  parseTodayDate,
+} from '../protocol/lody-shared/today-types.ts';
 import { ContractError } from './channel.ts';
 import {
   assertDistinctDeviceSeeds,
@@ -46,6 +61,159 @@ export type E2eeDocumentPurpose =
 export type E2eeStreamsModel = 'loro' | 'flock' | 'roost';
 
 const STREAMS_MAX_OVERHEAD_BYTES = 4096;
+const GENESIS_HASH_PATTERN = /^[0-9a-f]{64}$/;
+const LSCE_MAGIC = new Uint8Array([0x4c, 0x53, 0x43, 0x45]); // "LSCE"
+const LSCE_VERSION = 2;
+const LSCE_UPDATE_BATCH_KIND = 1;
+const LSCE_SNAPSHOT_KIND = 2;
+const LSCE_PREFIX_BYTES = 10;
+const LSCE_MAX_HEADER_BYTES = 512;
+const LSCE_PROVIDER_AAD_DOMAIN = new TextEncoder().encode(
+  'loro-streams-crdt-payload-protection/v2\0',
+);
+const STREAMS_ROOM_AAD_DOMAIN = new TextEncoder().encode(
+  'loro-repo/streams-room-aad',
+);
+const STREAMS_ROOM_AAD_VERSION = new Uint8Array([1]);
+
+/**
+ * Pure-JS mirror of `loro-repo/transport/streams`'s `encodeStreamsRoomAdditionalData`
+ * (kept free of value imports from `loro-repo/transport/streams` so browser bundles
+ * that do not alias `@loro-dev/flock-wasm` never pull in the bundler `.wasm` entry).
+ */
+export function encodeStreamsRoomAdditionalData(
+  namespace: string,
+  room: StreamsRoomIdentity,
+  envelopeAdditionalData: Uint8Array,
+): Uint8Array {
+  const encoder = new TextEncoder();
+  const namespaceBytes = encoder.encode(namespace);
+  let kind: number;
+  let logicalId: Uint8Array;
+  switch (room.kind) {
+    case 'meta':
+      kind = 0;
+      logicalId = new Uint8Array();
+      break;
+    case 'doc':
+      kind = 1;
+      logicalId = encoder.encode(room.docId);
+      break;
+    case 'flock':
+      kind = 2;
+      logicalId = encoder.encode(room.flockDocId);
+      break;
+  }
+  const fields = [
+    STREAMS_ROOM_AAD_DOMAIN,
+    STREAMS_ROOM_AAD_VERSION,
+    namespaceBytes,
+    new Uint8Array([kind]),
+    logicalId,
+    envelopeAdditionalData,
+  ];
+  let totalLength = 0;
+  for (const field of fields) {
+    if (field.byteLength > 0xffffffff) {
+      throw new ContractError(
+        'encrypt_failed',
+        false,
+        'Invalid Streams room payload-protection configuration',
+      );
+    }
+    totalLength += 4 + field.byteLength;
+  }
+  const output = new Uint8Array(totalLength);
+  const view = new DataView(output.buffer);
+  let offset = 0;
+  for (const field of fields) {
+    view.setUint32(offset, field.byteLength, false);
+    offset += 4;
+    output.set(field, offset);
+    offset += field.byteLength;
+  }
+  return output;
+}
+
+/**
+ * Returns the canonical Lody E2EE payload-protection namespace bound into
+ * `encodeStreamsRoomAdditionalData`: `lody-e2ee:<64-char-lowercase-hex-genesis>`.
+ */
+export function encryptedWorkspaceNamespace(genesisHash: string): string {
+  if (!GENESIS_HASH_PATTERN.test(genesisHash)) {
+    throw new ContractError(
+      'e2ee_invalid_genesis',
+      false,
+      'Encrypted workspace namespace requires a 64-char lowercase hex genesis hash',
+    );
+  }
+  return `lody-e2ee:${genesisHash}`;
+}
+
+/**
+ * Maps a workspace-scoped Streams ID to its canonical `loro-repo`
+ * `StreamsRoomIdentity`. Fails closed on any unrecognized stream ID.
+ */
+export function streamIdToStreamsRoomIdentity(
+  workspaceId: string,
+  streamId: string,
+): StreamsRoomIdentity {
+  if (!workspaceId || !streamId) {
+    throw new ContractError('e2ee_unmapped_stream', false);
+  }
+  if (streamId === `${workspaceId}:meta`) {
+    return { kind: 'meta' };
+  }
+  const sessionPrefix = `${workspaceId}:s:`;
+  if (streamId.startsWith(sessionPrefix)) {
+    const id = streamId.slice(sessionPrefix.length);
+    if (!id) throw new ContractError('e2ee_unmapped_stream', false);
+    return { kind: 'doc', docId: `session-${id}` };
+  }
+  const todayPrefix = `${workspaceId}:td:`;
+  if (streamId.startsWith(todayPrefix)) {
+    const rest = streamId.slice(todayPrefix.length);
+    const dateLength = 10;
+    if (rest.length >= dateLength + 2 && rest.at(-dateLength - 1) === ':') {
+      const parsedDate = parseTodayDate(rest.slice(-dateLength));
+      const encodedUser = rest.slice(0, -dateLength - 1);
+      if (parsedDate && encodedUser) {
+        let userId = '';
+        try {
+          userId = decodeURIComponent(encodedUser);
+        } catch {
+          userId = '';
+        }
+        if (userId) {
+          return { kind: 'doc', docId: getTodayDocId(userId, parsedDate) };
+        }
+      }
+    }
+    throw new ContractError('e2ee_unmapped_stream', false);
+  }
+  const schedulePrefix = `${workspaceId}:schedule:`;
+  if (streamId.startsWith(schedulePrefix)) {
+    const id = streamId.slice(schedulePrefix.length);
+    if (!id) throw new ContractError('e2ee_unmapped_stream', false);
+    return { kind: 'doc', docId: `schedule-${id}` };
+  }
+  if (
+    streamId === `${workspaceId}:wf:workspace` ||
+    streamId === `${workspaceId}:sr` ||
+    streamId === `${workspaceId}:shortcut-index` ||
+    (streamId.startsWith(`${workspaceId}:mf:`) &&
+      streamId.length > `${workspaceId}:mf:`.length) ||
+    (streamId.startsWith(`${workspaceId}:cc:`) &&
+      streamId.length > `${workspaceId}:cc:`.length)
+  ) {
+    return { kind: 'flock', flockDocId: streamId };
+  }
+  throw new ContractError(
+    'e2ee_unmapped_stream',
+    false,
+    `Unmapped encrypted stream id: ${streamId}`,
+  );
+}
 
 /**
  * Computes the canonical 64-char lowercase hex SHA-256 digest of a UTF-8 string
@@ -80,27 +248,17 @@ function deriveKeyBundleForMaterial(
   return keySet.success;
 }
 
-function mapRoomToResource(
-  workspaceId: string,
+export function mapRoomToResource(
+  _workspaceId: string,
   room: StreamsRoomIdentity,
 ): { resource: string; model: E2eeStreamsModel } {
   if (room.kind === 'meta') {
-    return { resource: `${workspaceId}:meta`, model: 'flock' };
+    return { resource: 'meta', model: 'flock' };
   }
   if (room.kind === 'flock') {
-    return { resource: room.flockDocId, model: 'flock' };
+    return { resource: `flock:${room.flockDocId}`, model: 'flock' };
   }
-  const docId = room.docId;
-  if (docId.includes(':sh:')) {
-    return { resource: docId, model: 'roost' };
-  }
-  if (docId.startsWith('session-')) {
-    return {
-      resource: `${workspaceId}:s:${docId.slice('session-'.length)}`,
-      model: 'loro',
-    };
-  }
-  return { resource: docId, model: 'loro' };
+  return { resource: `doc:${room.docId}`, model: 'loro' };
 }
 
 /**
@@ -193,6 +351,483 @@ export function createStreamsPayloadProtectionResolver(
       },
     };
   };
+}
+
+function concatLsceBytes(...parts: readonly Uint8Array[]): Uint8Array {
+  let total = 0;
+  for (const part of parts) total += part.byteLength;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.byteLength;
+  }
+  return out;
+}
+
+function encodeLsceItems(items: readonly Uint8Array[]): Uint8Array {
+  let total = 0;
+  for (const item of items) total += 4 + item.byteLength;
+  const out = new Uint8Array(total);
+  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+  let cursor = 0;
+  for (const item of items) {
+    view.setUint32(cursor, item.byteLength, false);
+    cursor += 4;
+    out.set(item, cursor);
+    cursor += item.byteLength;
+  }
+  return out;
+}
+
+function decodeLsceItems(payload: Uint8Array): Uint8Array[] {
+  const out: Uint8Array[] = [];
+  const view = new DataView(
+    payload.buffer,
+    payload.byteOffset,
+    payload.byteLength,
+  );
+  let cursor = 0;
+  while (cursor < payload.byteLength) {
+    if (cursor + 4 > payload.byteLength) {
+      throw new ContractError(
+        'invalid_envelope',
+        false,
+        'corrupted LSCE items payload: truncated length prefix',
+      );
+    }
+    const len = view.getUint32(cursor, false);
+    cursor += 4;
+    if (cursor + len > payload.byteLength) {
+      throw new ContractError(
+        'invalid_envelope',
+        false,
+        'corrupted LSCE items payload: truncated item payload',
+      );
+    }
+    out.push(payload.slice(cursor, cursor + len));
+    cursor += len;
+  }
+  return out;
+}
+
+function isLsceEnvelope(payload: Uint8Array): boolean {
+  return (
+    payload.byteLength >= LSCE_MAGIC.byteLength &&
+    payload[0] === LSCE_MAGIC[0] &&
+    payload[1] === LSCE_MAGIC[1] &&
+    payload[2] === LSCE_MAGIC[2] &&
+    payload[3] === LSCE_MAGIC[3]
+  );
+}
+
+function createLsceEnvelopeHeader(
+  kind: PayloadProtectionKind,
+  providerHeader: Uint8Array,
+): Uint8Array {
+  if (
+    providerHeader.byteLength === 0 ||
+    providerHeader.byteLength > LSCE_MAX_HEADER_BYTES
+  ) {
+    throw new ContractError(
+      'encrypt_failed',
+      false,
+      `LSCE provider header must be 1..${LSCE_MAX_HEADER_BYTES} bytes`,
+    );
+  }
+  const header = new Uint8Array(LSCE_PREFIX_BYTES + providerHeader.byteLength);
+  const view = new DataView(header.buffer);
+  header.set(LSCE_MAGIC, 0);
+  header[4] = LSCE_VERSION;
+  header[5] =
+    kind === 'update_batch' ? LSCE_UPDATE_BATCH_KIND : LSCE_SNAPSHOT_KIND;
+  view.setUint16(6, providerHeader.byteLength, false);
+  header[8] = 0;
+  header[9] = 0;
+  header.set(providerHeader, LSCE_PREFIX_BYTES);
+  return header;
+}
+
+function parseLsceEnvelope(payload: Uint8Array): {
+  readonly kind: PayloadProtectionKind;
+  readonly header: Uint8Array;
+  readonly authenticatedHeader: Uint8Array;
+  readonly sealed: Uint8Array;
+} {
+  if (!isLsceEnvelope(payload)) {
+    throw new ContractError(
+      'plaintext_forbidden',
+      false,
+      'Plaintext Streams payload rejected in encrypted workspace',
+    );
+  }
+  if (payload.byteLength < LSCE_PREFIX_BYTES) {
+    throw new ContractError(
+      'invalid_envelope',
+      false,
+      'Truncated LSCE v2 envelope header',
+    );
+  }
+  const view = new DataView(
+    payload.buffer,
+    payload.byteOffset,
+    payload.byteLength,
+  );
+  const headerLength = view.getUint16(6, false);
+  if (
+    payload[4] !== LSCE_VERSION ||
+    headerLength === 0 ||
+    headerLength > LSCE_MAX_HEADER_BYTES ||
+    payload[8] !== 0 ||
+    payload[9] !== 0
+  ) {
+    throw new ContractError(
+      'invalid_envelope',
+      false,
+      'Unsupported LSCE envelope version or flags',
+    );
+  }
+  const kindByte = payload[5];
+  const kind: PayloadProtectionKind =
+    kindByte === LSCE_UPDATE_BATCH_KIND
+      ? 'update_batch'
+      : kindByte === LSCE_SNAPSHOT_KIND
+        ? 'snapshot'
+        : (() => {
+            throw new ContractError(
+              'invalid_envelope',
+              false,
+              'Unsupported LSCE payload kind',
+            );
+          })();
+  const headerEnd = LSCE_PREFIX_BYTES + headerLength;
+  if (payload.byteLength <= headerEnd) {
+    throw new ContractError(
+      'invalid_envelope',
+      false,
+      'Truncated LSCE sealed payload',
+    );
+  }
+  return {
+    kind,
+    header: payload.slice(LSCE_PREFIX_BYTES, headerEnd),
+    authenticatedHeader: payload.slice(0, headerEnd),
+    sealed: payload.slice(headerEnd),
+  };
+}
+
+/**
+ * Wraps a direct `StreamsClient` with fail-closed `LSCE` v2 +
+ * `encodeStreamsRoomAdditionalData` encryption/decryption, byte-for-byte
+ * interoperable with `loro-repo` `StreamsTransportAdapter` and `@loro-dev/streams-crdt`.
+ */
+export function wrapProtectedStreamsClient(
+  client: StreamsClient,
+  options: {
+    readonly session: E2eeSessionController;
+    readonly workspaceId: string;
+    readonly room: StreamsRoomIdentity;
+  },
+): StreamsClient {
+  const provider = createStreamsBindingProvider(
+    options.session,
+    options.workspaceId,
+    mapRoomToResource(options.workspaceId, options.room),
+  );
+
+  const currentNamespace = (): string => {
+    const material = options.session.requireUnlocked(options.workspaceId);
+    return encryptedWorkspaceNamespace(material.genesisHash);
+  };
+
+  const sealEnvelope = async (
+    kind: PayloadProtectionKind,
+    plaintext: Uint8Array,
+    continuationOffset?: string,
+  ): Promise<Uint8Array> => {
+    const namespace = currentNamespace();
+    let authenticatedHeader: Uint8Array | undefined;
+    let aadCalls = 0;
+    const context = {
+      protocol: 'loro-streams-crdt-payload-protection' as const,
+      version: 2 as const,
+      kind,
+      ...(continuationOffset !== undefined ? { continuationOffset } : {}),
+    };
+    const result = await provider.seal({
+      context,
+      plaintext,
+      additionalData: (header: Uint8Array) => {
+        aadCalls += 1;
+        if (aadCalls !== 1) {
+          throw new ContractError('encrypt_failed', false);
+        }
+        authenticatedHeader = createLsceEnvelopeHeader(kind, header);
+        const providerHeaderAad = concatLsceBytes(
+          LSCE_PROVIDER_AAD_DOMAIN,
+          authenticatedHeader,
+        );
+        return encodeStreamsRoomAdditionalData(
+          namespace,
+          options.room,
+          providerHeaderAad,
+        );
+      },
+    });
+    if (aadCalls !== 1 || !authenticatedHeader || !result.sealed.byteLength) {
+      throw new ContractError('encrypt_failed', false);
+    }
+    return concatLsceBytes(authenticatedHeader, result.sealed);
+  };
+
+  const openEnvelope = async (
+    expectedKind: PayloadProtectionKind,
+    payload: Uint8Array,
+    continuationOffset?: string,
+  ): Promise<Uint8Array> => {
+    const namespace = currentNamespace();
+    const parsed = parseLsceEnvelope(payload);
+    if (parsed.kind !== expectedKind) {
+      throw new ContractError('wrong_payload_kind', false);
+    }
+    const providerHeaderAad = concatLsceBytes(
+      LSCE_PROVIDER_AAD_DOMAIN,
+      parsed.authenticatedHeader,
+    );
+    const additionalData = encodeStreamsRoomAdditionalData(
+      namespace,
+      options.room,
+      providerHeaderAad,
+    );
+    const context = {
+      protocol: 'loro-streams-crdt-payload-protection' as const,
+      version: 2 as const,
+      kind: expectedKind,
+      ...(continuationOffset !== undefined ? { continuationOffset } : {}),
+    };
+    return await provider.open({
+      context,
+      header: parsed.header,
+      sealed: parsed.sealed,
+      additionalData,
+    });
+  };
+
+  const sealFramedUpdatesBody = async (
+    body: Uint8Array | string,
+  ): Promise<Uint8Array> => {
+    const clearItems =
+      typeof body === 'string'
+        ? [new TextEncoder().encode(body)]
+        : decodeFrames(body);
+    const lsceEnvelope = await sealEnvelope(
+      'update_batch',
+      encodeLsceItems(clearItems),
+    );
+    return encodeFrame(lsceEnvelope);
+  };
+
+  const openFramedUpdatesBody = async (
+    wireBody: Uint8Array,
+  ): Promise<Uint8Array> => {
+    if (wireBody.byteLength === 0) return wireBody;
+    const wireFrames = decodeFrames(wireBody);
+    const clearFramedParts: Uint8Array[] = [];
+    for (const wireFrame of wireFrames) {
+      const clearBatch = await openEnvelope('update_batch', wireFrame);
+      for (const item of decodeLsceItems(clearBatch)) {
+        clearFramedParts.push(encodeFrame(item));
+      }
+    }
+    return concatLsceBytes(...clearFramedParts);
+  };
+
+  return new Proxy(client, {
+    get(target, prop, receiver) {
+      if (prop === 'append') {
+        return async (input: AppendInput) => {
+          if (!input.part) {
+            return await target.append(input);
+          }
+          const sealedBody = await sealFramedUpdatesBody(
+            input.part.body as Uint8Array | string,
+          );
+          return await target.append({
+            ...input,
+            part: {
+              ...input.part,
+              contentType: input.part.contentType ?? 'application/octet-stream',
+              body: sealedBody,
+            },
+          });
+        };
+      }
+      if (prop === 'appendCas') {
+        return async (input: AppendCasInput) => {
+          if (!input.part) {
+            return await target.appendCas(input);
+          }
+          const sealedBody = await sealFramedUpdatesBody(
+            input.part.body as Uint8Array | string,
+          );
+          return await target.appendCas({
+            ...input,
+            part: {
+              ...input.part,
+              contentType: input.part.contentType ?? 'application/octet-stream',
+              body: sealedBody,
+            },
+          });
+        };
+      }
+      if (prop === 'bootstrap') {
+        return async (input?: StreamRequestOptions) => {
+          const res = await target.bootstrap(input);
+          if (!res.ok) return res;
+          const snapshot =
+            res.result.snapshot && res.result.snapshot.body.byteLength > 0
+              ? {
+                  ...res.result.snapshot,
+                  body: await openEnvelope(
+                    'snapshot',
+                    res.result.snapshot.body,
+                    res.result.snapshotOffset ?? undefined,
+                  ),
+                }
+              : res.result.snapshot;
+          const updates = await Promise.all(
+            res.result.updates.map(async (part) =>
+              part.body.byteLength > 0
+                ? { ...part, body: await openFramedUpdatesBody(part.body) }
+                : part,
+            ),
+          );
+          return {
+            ...res,
+            result: {
+              ...res.result,
+              snapshot,
+              updates,
+            },
+          };
+        };
+      }
+      if (prop === 'readOnce') {
+        return async (input?: ReadOnceInput) => {
+          const res = await target.readOnce(input);
+          if (!res.ok || !res.result.payload?.body?.byteLength) return res;
+          const clearBody = await openFramedUpdatesBody(
+            res.result.payload.body,
+          );
+          return {
+            ...res,
+            result: {
+              ...res.result,
+              payload: {
+                ...res.result.payload,
+                body: clearBody,
+              },
+            },
+          };
+        };
+      }
+      if (prop === 'read') {
+        return async (input?: ReadInput) => {
+          const res = await target.read(input);
+          if (!res.ok || !res.result.payload?.body?.byteLength) return res;
+          const clearBody = await openFramedUpdatesBody(
+            res.result.payload.body,
+          );
+          return {
+            ...res,
+            result: {
+              ...res.result,
+              payload: {
+                ...res.result.payload,
+                body: clearBody,
+              },
+            },
+          };
+        };
+      }
+      if (prop === 'putSnapshot') {
+        return async (input: PutSnapshotInput) => {
+          const rawBody =
+            typeof input.part.body === 'string'
+              ? new TextEncoder().encode(input.part.body)
+              : (input.part.body as Uint8Array);
+          const sealedSnapshot = await sealEnvelope(
+            'snapshot',
+            rawBody,
+            input.offset,
+          );
+          return await target.putSnapshot({
+            ...input,
+            part: {
+              ...input.part,
+              contentType: input.part.contentType ?? 'application/octet-stream',
+              body: sealedSnapshot,
+            },
+          });
+        };
+      }
+      if (prop === 'readLatestSnapshot') {
+        return async (input?: StreamRequestOptions) => {
+          const res = await target.readLatestSnapshot(input);
+          if (!res.ok || !res.result || !res.result.payload.body.byteLength) {
+            return res;
+          }
+          const clearBody = await openEnvelope(
+            'snapshot',
+            res.result.payload.body,
+            res.result.snapshotOffset,
+          );
+          return {
+            ...res,
+            result: {
+              ...res.result,
+              payload: {
+                ...res.result.payload,
+                body: clearBody,
+              },
+            },
+          };
+        };
+      }
+      if (prop === 'readSnapshot') {
+        return async (offset: string, input?: StreamRequestOptions) => {
+          const res = await target.readSnapshot(offset, input);
+          if (!res.ok || !res.result.payload.body.byteLength) return res;
+          const clearBody = await openEnvelope(
+            'snapshot',
+            res.result.payload.body,
+            res.result.snapshotOffset,
+          );
+          return {
+            ...res,
+            result: {
+              ...res.result,
+              payload: {
+                ...res.result.payload,
+                body: clearBody,
+              },
+            },
+          };
+        };
+      }
+      if (prop === 'live') {
+        return () => {
+          throw new ContractError(
+            'e2ee_live_stream_unsupported',
+            false,
+            'Direct StreamsClient.live() is forbidden on encrypted streams; use readOnce or LoroRepo',
+          );
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
 }
 
 /**

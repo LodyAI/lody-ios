@@ -2105,10 +2105,22 @@ export async function importUpdatesYielding(
     doc.import(frames[i]);
   }
 }
-export async function clientFor(id: string, getGrant: () => Promise<Grant>) {
+export async function clientFor(
+  id: string,
+  getGrant: () => Promise<
+    Grant & {
+      bucketId?: string;
+      encrypted?: boolean;
+      protectStreamsClient?: (
+        streamId: string,
+        client: StreamsClient,
+      ) => StreamsClient;
+    }
+  >,
+) {
   const grant = await getGrant();
-  const bucket = resolveStreamsBucketId(grant);
-  return new StreamsClient({
+  const bucket = resolveStreamsBucketId(grant, Boolean(grant.encrypted));
+  const client = new StreamsClient({
     url: `${grant.gatewayBaseUrl.replace(/\/$/, '')}/ds/${encodeURIComponent(bucket)}/${encodeURIComponent(id)}`,
     auth: async () => (await getGrant()).token,
     ...streamsWebSocketFor(getGrant, grant.gatewayBaseUrl, id),
@@ -2120,6 +2132,9 @@ export async function clientFor(id: string, getGrant: () => Promise<Grant>) {
       pollTimeoutMs: 35000,
     },
   });
+  return grant.protectStreamsClient
+    ? grant.protectStreamsClient(id, client)
+    : client;
 }
 export async function ensureSession(
   id: string,
@@ -3016,7 +3031,13 @@ export async function openSession(
               livePoll = upToDate && state.streamReady === true;
               const read = { offset, cursor, signal: controller.signal };
               const result =
-                livePoll && streamsWebSocketEnabled
+                livePoll &&
+                streamsWebSocketEnabled &&
+                !(
+                  (await sessionGrant(state)) as Grant & {
+                    encrypted?: boolean;
+                  }
+                ).encrypted
                   ? await (await tailReader()).read(read)
                   : await state.client.readOnce({
                       ...read,

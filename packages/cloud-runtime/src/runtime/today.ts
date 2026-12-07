@@ -588,8 +588,11 @@ export function createTodayManager(env: TodayManagerEnv) {
   async function ensureClient(page: OpenTodayPage): Promise<StreamsClient> {
     if (page.client) return page.client;
     const authorization = await env.getGrant();
-    const bucket = resolveStreamsBucketId(authorization);
-    const client = env.createClient
+    const bucket = resolveStreamsBucketId(
+      authorization,
+      Boolean(authorization.encrypted),
+    );
+    const rawClient = env.createClient
       ? env.createClient(page.streamId, authorization.gatewayBaseUrl)
       : new StreamsClient({
           url: `${authorization.gatewayBaseUrl.replace(/\/$/, '')}/ds/${encodeURIComponent(bucket)}/${encodeURIComponent(page.streamId)}`,
@@ -606,6 +609,9 @@ export function createTodayManager(env: TodayManagerEnv) {
             pollTimeoutMs: 35_000,
           },
         });
+    const client = authorization.protectStreamsClient
+      ? authorization.protectStreamsClient(page.streamId, rawClient)
+      : rawClient;
     page.client = client;
     return client;
   }
@@ -791,16 +797,17 @@ export function createTodayManager(env: TodayManagerEnv) {
           const authorization = await env.getGrant();
           if (signal.aborted) return;
           const client = await ensureClient(page);
-          const reader = (tail = streamsWebSocketEnabled
-            ? createTailReader(
-                client,
-                streamsWebSocket(
-                  env.getGrant,
-                  authorization.gatewayBaseUrl,
-                  page.workspaceId,
-                ),
-              )
-            : undefined);
+          const reader = (tail =
+            streamsWebSocketEnabled && !authorization.encrypted
+              ? createTailReader(
+                  client,
+                  streamsWebSocket(
+                    env.getGrant,
+                    authorization.gatewayBaseUrl,
+                    page.workspaceId,
+                  ),
+                )
+              : undefined);
           let initial: Awaited<ReturnType<StreamsClient['bootstrap']>>;
           const releaseBootstrap = await acquireBootstrapSlot(signal);
           try {

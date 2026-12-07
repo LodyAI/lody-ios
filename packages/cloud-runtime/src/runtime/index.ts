@@ -106,7 +106,10 @@ import { E2eeSessionController, type E2eeHostBridge } from './e2ee-session.ts';
 import {
   createCiphertextRepoStorageCall,
   createStreamsPayloadProtectionResolver,
+  encryptedWorkspaceNamespace,
   signWorkspaceExecutionIntent,
+  streamIdToStreamsRoomIdentity,
+  wrapProtectedStreamsClient,
 } from './e2ee-transport.ts';
 import {
   createTailReader,
@@ -160,6 +163,10 @@ type RuntimeGrant = Grant & {
   bucketId?: string;
   attachmentToken?: string;
   encrypted?: boolean;
+  protectStreamsClient?: (
+    streamId: string,
+    client: StreamsClient,
+  ) => StreamsClient;
 };
 let grant: RuntimeGrant | undefined,
   expiresAt = 0;
@@ -194,6 +201,12 @@ const getGrant = Object.assign(
                 expiresIn: value.expiresIn,
                 bucketId,
                 encrypted: true,
+                protectStreamsClient: (streamId, client) =>
+                  wrapProtectedStreamsClient(client, {
+                    session: e2eeSession,
+                    workspaceId,
+                    room: streamIdToStreamsRoomIdentity(workspaceId, streamId),
+                  }),
                 ...(value.attachmentToken
                   ? { attachmentToken: value.attachmentToken }
                   : {}),
@@ -409,7 +422,9 @@ async function ensureWorkspaceRepo(
           getGrant: scopedGrant,
           ...(state.workspaceMode === 'e2ee'
             ? {
-                payloadProtectionNamespace: workspaceId,
+                payloadProtectionNamespace: encryptedWorkspaceNamespace(
+                  e2eeSession.requireUnlocked(workspaceId).genesisHash,
+                ),
                 payloadProtection: createStreamsPayloadProtectionResolver(
                   e2eeSession,
                   workspaceId,
@@ -1354,7 +1369,7 @@ function watch(mode: string) {
             );
           const stream = streamNameFor();
           const roomKey = mode === 'meta' ? 'meta' : `flock:${stream}`;
-          const client = new StreamsClient({
+          const rawClient = new StreamsClient({
             url: `${repoSession.gatewayBaseUrl}/ds/${encodeURIComponent(repoSession.bucketId)}/${encodeURIComponent(stream)}`,
             auth: async () => (await getGrant()).token,
             ...streamsWebSocketFor(
@@ -1369,6 +1384,14 @@ function watch(mode: string) {
               pollTimeoutMs: 35000,
             },
           });
+          const client =
+            state.workspaceMode === 'e2ee'
+              ? wrapProtectedStreamsClient(rawClient, {
+                  session: e2eeSession,
+                  workspaceId: state.workspace,
+                  room: streamIdToStreamsRoomIdentity(state.workspace, stream),
+                })
+              : rawClient;
           channel.emit('diagnostic', { stage: 'repo_join', stream: mode });
           const joinPromise =
             mode === 'meta'
@@ -1577,7 +1600,7 @@ function watch(mode: string) {
                 authorization,
                 state.workspaceMode === 'e2ee',
               );
-              return new StreamsClient({
+              const rawClient = new StreamsClient({
                 url: `${authorization.gatewayBaseUrl.replace(/\/$/, '')}/ds/${encodeURIComponent(bucket)}/${encodeURIComponent(stream)}`,
                 auth: async () => (await getGrant()).token,
                 ...streamsWebSocketFor(
@@ -1592,6 +1615,16 @@ function watch(mode: string) {
                   pollTimeoutMs: 35000,
                 },
               });
+              return state.workspaceMode === 'e2ee'
+                ? wrapProtectedStreamsClient(rawClient, {
+                    session: e2eeSession,
+                    workspaceId: state.workspace,
+                    room: streamIdToStreamsRoomIdentity(
+                      state.workspace,
+                      stream,
+                    ),
+                  })
+                : rawClient;
             });
             try {
               await delay(30000, signal);
@@ -1663,7 +1696,7 @@ function watch(mode: string) {
           authorization,
           state.workspaceMode === 'e2ee',
         );
-        const client = new StreamsClient({
+        const rawClient = new StreamsClient({
           url: `${authorization.gatewayBaseUrl.replace(/\/$/, '')}/ds/${encodeURIComponent(bucket)}/${encodeURIComponent(stream)}`,
           auth: async () => (await getGrant()).token,
           ...streamsWebSocketFor(
@@ -1679,17 +1712,27 @@ function watch(mode: string) {
             pollTimeoutMs: 35000,
           },
         });
+        const client =
+          state.workspaceMode === 'e2ee'
+            ? wrapProtectedStreamsClient(rawClient, {
+                session: e2eeSession,
+                workspaceId: state.workspace,
+                room: streamIdToStreamsRoomIdentity(state.workspace, stream),
+              })
+            : rawClient;
         // Without the build switch every read stays exactly as before.
-        const reader = (tail = streamsWebSocketEnabled
-          ? createTailReader(
-              client,
-              streamsWebSocket(
-                getGrant,
-                authorization.gatewayBaseUrl,
-                state.workspace,
-              ),
-            )
-          : undefined);
+        // Encrypted streams bypass raw WS tailReader so reads pass through protected client.readOnce.
+        const reader = (tail =
+          streamsWebSocketEnabled && state.workspaceMode !== 'e2ee'
+            ? createTailReader(
+                client,
+                streamsWebSocket(
+                  getGrant,
+                  authorization.gatewayBaseUrl,
+                  state.workspace,
+                ),
+              )
+            : undefined);
         if (mode !== 'meta' && !workspaceStream)
           releaseBootstrap = await acquireCatalogBootstrap(
             signal,

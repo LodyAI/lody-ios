@@ -15,6 +15,13 @@ export type RuntimeGrant = Grant & {
   bucketId?: string;
   /** Short-lived attachment-only grant returned by `e2eeContent:contentStreamsToken`. */
   attachmentToken?: string;
+  /** True when the workspace is in `.e2ee` mode. */
+  encrypted?: boolean;
+  /** Wraps a direct `StreamsClient` with fail-closed LSCE v2 payload protection for `.e2ee` workspaces. */
+  protectStreamsClient?: (
+    streamId: string,
+    client: StreamsClient,
+  ) => StreamsClient;
 };
 export type RuntimeChannel = ReturnType<typeof createChannel>;
 export type MetaReplica = { flock: Flock; client: StreamsClient };

@@ -29,6 +29,11 @@ import {
 } from 'loro-repo/transport/streams';
 import { z } from 'zod';
 import type { Grant } from '../contract/methods.ts';
+import type { WorkspaceId } from '../protocol/lody-shared/ids.ts';
+import {
+  getLoroTodayStreamId,
+  parseTodayDocId,
+} from '../protocol/lody-shared/today-types.ts';
 import {
   streamsWebSocketEnabled,
   workspaceSocketPoolKey,
@@ -1264,10 +1269,23 @@ export async function openWorkspaceRepo(options: {
       const baseOptions = {
         bucketId,
         metaStreamId: `${workspaceId}:meta`,
-        docStreamId: (docId: string) =>
-          docId.startsWith('session-')
-            ? `${workspaceId}:s:${docId.slice('session-'.length)}`
-            : docId,
+        docStreamId: (docId: string) => {
+          if (docId.startsWith('session-')) {
+            return `${workspaceId}:s:${docId.slice('session-'.length)}`;
+          }
+          if (docId.startsWith('schedule-')) {
+            return `${workspaceId}:schedule:${docId.slice('schedule-'.length)}`;
+          }
+          const today = parseTodayDocId(docId);
+          if (today) {
+            return getLoroTodayStreamId(
+              workspaceId as WorkspaceId,
+              today.userId,
+              today.date,
+            );
+          }
+          return docId;
+        },
         flockDocStreamId: (flockDocId: string) => flockDocId,
         auth,
         baseUrl: gatewayBaseUrl,

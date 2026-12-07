@@ -16,12 +16,15 @@ import {
   createCiphertextRepoStorageCall,
   createStreamsPayloadProtectionResolver,
   downloadEncryptedAttachmentViaHost,
+  encryptedWorkspaceNamespace,
+  mapRoomToResource,
   openDocumentFrame,
   openEncryptedRpcResponse,
   readEncryptedSnapshot,
   sealDocumentFrame,
   sealEncryptedRpcRequest,
   signWorkspaceExecutionIntent,
+  streamIdToStreamsRoomIdentity,
   stripAttachmentSecrets,
   uploadEncryptedAttachmentViaHost,
   verifyWorkspaceExecutionIntent,
@@ -183,8 +186,63 @@ test('Desktop/Web <-> iOS bit-for-bit interop: verified ledger, Streams update b
   assert.equal(activated.state, 'unlocked');
   assert.equal(activated.epoch, 0);
 
-  // 2. Desktop/Web seals a Loro Streams update frame (header 3) using raw upstream makeStreamsUpdateBinding.
-  const resource = `${workspaceId}:s:sess-interop`;
+  // 2. Desktop/Web seals a Loro Streams update frame (header 3) using raw upstream makeStreamsUpdateBinding
+  // with canonical LodyAI/Lody namespace (`lody-e2ee:<genesisHash>`) and room resource (`doc:session-<id>`).
+  assert.equal(
+    encryptedWorkspaceNamespace(genesisHash),
+    `lody-e2ee:${genesisHash}`,
+  );
+  assert.throws(
+    () => encryptedWorkspaceNamespace(workspaceId),
+    (err) => err?.code === 'e2ee_invalid_genesis',
+  );
+  assert.deepEqual(mapRoomToResource(workspaceId, { kind: 'meta' }), {
+    resource: 'meta',
+    model: 'flock',
+  });
+  assert.deepEqual(
+    mapRoomToResource(workspaceId, {
+      kind: 'doc',
+      docId: 'session-sess-interop',
+    }),
+    { resource: 'doc:session-sess-interop', model: 'loro' },
+  );
+  assert.deepEqual(
+    mapRoomToResource(workspaceId, {
+      kind: 'flock',
+      flockDocId: `${workspaceId}:wf:workspace`,
+    }),
+    { resource: `flock:${workspaceId}:wf:workspace`, model: 'flock' },
+  );
+  assert.deepEqual(
+    streamIdToStreamsRoomIdentity(workspaceId, `${workspaceId}:meta`),
+    { kind: 'meta' },
+  );
+  assert.deepEqual(
+    streamIdToStreamsRoomIdentity(workspaceId, `${workspaceId}:s:sess-interop`),
+    { kind: 'doc', docId: 'session-sess-interop' },
+  );
+  assert.deepEqual(
+    streamIdToStreamsRoomIdentity(
+      workspaceId,
+      `${workspaceId}:td:user1:2026-12-07`,
+    ),
+    { kind: 'doc', docId: 'today-user1-2026-12-07' },
+  );
+  assert.deepEqual(
+    streamIdToStreamsRoomIdentity(workspaceId, `${workspaceId}:schedule:sch-1`),
+    { kind: 'doc', docId: 'schedule-sch-1' },
+  );
+  assert.deepEqual(
+    streamIdToStreamsRoomIdentity(workspaceId, `${workspaceId}:wf:workspace`),
+    { kind: 'flock', flockDocId: `${workspaceId}:wf:workspace` },
+  );
+  assert.throws(
+    () => streamIdToStreamsRoomIdentity(workspaceId, `${workspaceId}:unknown`),
+    (err) => err?.code === 'e2ee_unmapped_stream',
+  );
+
+  const resource = 'doc:session-sess-interop';
   const desktopPayload = new TextEncoder().encode(
     'hello-from-desktop-e2ee-0.21',
   );

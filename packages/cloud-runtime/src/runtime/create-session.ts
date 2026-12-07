@@ -38,6 +38,8 @@ export type CreateSessionArgs = {
   agentConfigId: string;
   userId: string;
   preferRoost?: boolean;
+  /** Forces Loro history backend (required for `.e2ee` workspaces where unencrypted Roost is forbidden). */
+  forceLoroHistoryBackend?: boolean;
   title: string;
   branch?: string;
   /** Local projects: start in a new git worktree (web `project.useWorktree`). */
@@ -615,12 +617,14 @@ export async function createSession(
     title: args.title.trim(),
     titleSource: 'draft',
     status: { type: 'idle' },
-    historyBackend: resolveNewSessionHistoryBackend(
-      machineMeta(replica.flock, agent.machineId) as {
-        protocolCapabilities?: Record<string, number>;
-      },
-      { preferred: args.preferRoost ? 'roost' : 'loro' },
-    ),
+    historyBackend: args.forceLoroHistoryBackend
+      ? 'loro'
+      : resolveNewSessionHistoryBackend(
+          machineMeta(replica.flock, agent.machineId) as {
+            protocolCapabilities?: Record<string, number>;
+          },
+          { preferred: args.preferRoost ? 'roost' : 'loro' },
+        ),
     isArchived: false,
     ...(orderKey && !tab ? { orderKey } : {}),
     createdAt: new Date().toISOString(),

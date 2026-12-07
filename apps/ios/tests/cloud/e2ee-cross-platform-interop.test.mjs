@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import test from 'node:test';
+import { Flock } from '@loro-dev/flock-wasm/base64';
+import { StreamsClient } from '@loro-dev/streams-client';
 import { Effect } from 'effect';
 import { build } from 'esbuild';
+import { LoroDoc } from 'loro-crdt';
+import { StreamsTransportAdapter } from 'loro-repo/transport/streams';
+import {
+  decodeFrames,
+  encodeFrame,
+} from '../../../../packages/cloud-runtime/src/frames.ts';
 import { generateDeviceCredential } from '../../../../packages/cloud-runtime/src/runtime/e2ee-cloud-adapter.ts';
 import { createE2eeManagementController } from '../../../../packages/cloud-runtime/src/runtime/e2ee-management.ts';
 import { createE2eeOnboardingController } from '../../../../packages/cloud-runtime/src/runtime/e2ee-onboarding.ts';
@@ -12,6 +21,12 @@ import {
   hexToBytes,
   loadUpstreamE2ee,
 } from '../../../../packages/cloud-runtime/src/runtime/e2ee-session.ts';
+import {
+  createStreamsPayloadProtectionResolver,
+  encryptedWorkspaceNamespace,
+  streamIdToStreamsRoomIdentity,
+  wrapProtectedStreamsClient,
+} from '../../../../packages/cloud-runtime/src/runtime/e2ee-transport.ts';
 
 async function loadRegisterLifecycle() {
   const bundle = await build({
@@ -825,4 +840,514 @@ test('active E2EE workspace unlocked -> revoked -> unlocked clears catalogStarte
   );
   assert.equal(presenceCount, 2);
   assert.ok(emittedStates.some((e) => e.state === 'revoked'));
+});
+
+async function startEncryptedStreamsTestServer(bucketId) {
+  const streams = new Map(); // streamId -> Uint8Array[] (appended framed wire bodies)
+  const padOffset = (n) => String(n).padStart(16, '0');
+  const readBody = (req) =>
+    new Promise((resolve, reject) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => resolve(new Uint8Array(Buffer.concat(chunks))));
+      req.on('error', reject);
+    });
+  const server = http.createServer(async (req, res) => {
+    const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const prefix = `/ds/${encodeURIComponent(bucketId)}/`;
+    if (!parsed.pathname.startsWith(prefix)) {
+      res.writeHead(404).end();
+      return;
+    }
+    const rest = parsed.pathname.slice(prefix.length);
+    const isBootstrap = rest.endsWith('/bootstrap');
+    const streamId = decodeURIComponent(
+      isBootstrap ? rest.slice(0, -'/bootstrap'.length) : rest,
+    );
+    if (req.method === 'PUT') {
+      if (!streams.has(streamId)) streams.set(streamId, []);
+      res.writeHead(201, {
+        'Stream-Next-Offset': padOffset(0),
+      });
+      res.end();
+      return;
+    }
+    if (req.method === 'POST') {
+      const body = await readBody(req);
+      const list = streams.get(streamId) ?? [];
+      list.push(body);
+      streams.set(streamId, list);
+      const total = list.reduce((s, b) => s + b.byteLength, 0);
+      res.writeHead(200, {
+        'Stream-Next-Offset': padOffset(total),
+      });
+      res.end();
+      return;
+    }
+    const list = streams.get(streamId);
+    if (!list) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 'not_found' }));
+      return;
+    }
+    const total = list.reduce((s, b) => s + b.byteLength, 0);
+    const tailOffset = padOffset(total);
+    if (req.method === 'HEAD') {
+      res.writeHead(200, {
+        'Stream-Next-Offset': tailOffset,
+        'Stream-Up-To-Date': 'true',
+      });
+      res.end();
+      return;
+    }
+    if (isBootstrap) {
+      const boundary = 'e2eetestboundary';
+      const chunks = [
+        Buffer.from(
+          `--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`,
+        ),
+        Buffer.from('\r\n'),
+      ];
+      for (const part of list) {
+        chunks.push(
+          Buffer.from(
+            `--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`,
+          ),
+        );
+        chunks.push(Buffer.from(part));
+        chunks.push(Buffer.from('\r\n'));
+      }
+      chunks.push(Buffer.from(`--${boundary}--\r\n`));
+      res.writeHead(200, {
+        'Content-Type': `multipart/mixed; boundary=${boundary}`,
+        'Stream-Snapshot-Offset': '-1',
+        'Stream-Next-Offset': tailOffset,
+        'Stream-Up-To-Date': 'true',
+      });
+      res.end(Buffer.concat(chunks));
+      return;
+    }
+    const offsetParam = parsed.searchParams.get('offset') ?? '-1';
+    const liveParam = parsed.searchParams.get('live');
+    const combined = Buffer.concat(list.map((b) => Buffer.from(b)));
+    const startByte = offsetParam === '-1' ? 0 : Number(offsetParam) || 0;
+    const slice = combined.subarray(startByte);
+    if (liveParam && slice.byteLength === 0) {
+      res.writeHead(204, {
+        'Stream-Next-Offset': tailOffset,
+        'Stream-Up-To-Date': 'true',
+      });
+      res.end();
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Stream-Next-Offset': tailOffset,
+      'Stream-Up-To-Date': 'true',
+    });
+    res.end(slice);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  return {
+    baseUrl,
+    streams,
+    close: () =>
+      new Promise((resolve) => {
+        server.closeAllConnections?.();
+        server.close(resolve);
+      }),
+  };
+}
+
+test('byte-level golden interop: Web/Desktop loro-repo StreamsTransportAdapter <-> iOS resolver & wrapProtectedStreamsClient across :meta, :wf:workspace, :s:, :td:', async () => {
+  const upstream = await loadUpstreamE2ee();
+  const accountId = 'k97d8tapane001';
+  const env = makeInMemoryCloudEnv(accountId);
+  const bridgeA = env.makeDeviceBridge();
+  const sessionA = new E2eeSessionController(bridgeA);
+  const onboardingA = createE2eeOnboardingController({
+    session: sessionA,
+    bridge: bridgeA,
+    getAccountId: () => accountId,
+  });
+
+  const created = await onboardingA.handlers.e2eeCreateWorkspace({
+    name: 'Golden Data Plane Vault',
+  });
+  const workspaceId = created.workspaceId;
+  const genesisHash = created.genesisHash;
+  const matA = sessionA.requireUnlocked(workspaceId);
+  const bucketId = 'lody-e2ee-content';
+  const server = await startEncryptedStreamsTestServer(bucketId);
+
+  const webStreams = [
+    `${workspaceId}:meta`,
+    `${workspaceId}:wf:workspace`,
+    `${workspaceId}:s:sess-1`,
+    `${workspaceId}:td:user1:2026-12-07`,
+  ];
+  for (const s of webStreams) server.streams.set(s, []);
+
+  // Build Web/Desktop-side canonical LodyAI/Lody payloadProtection resolver directly from upstream makeStreamsUpdateBinding
+  const makeWebProvider = (resource, model) => ({
+    maxSealOverheadBytes: 4096,
+    async seal(input) {
+      return await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const keySet = upstream.e2eeProtocol.deriveDeviceKeySet(
+              matA.seeds,
+            ).success;
+            const signer = yield* upstream.e2eeProtocol.makeDeviceKeySigner({
+              signatureSeed: matA.seeds.signatureSeed,
+              encryptionPublicKey: keySet.bundle.encryptionPublicKey,
+              transportPublicKey: keySet.bundle.transportPublicKey,
+            });
+            const binding =
+              yield* upstream.e2eeLoroStreams.makeStreamsUpdateBinding({
+                genesis: upstream.e2eeProtocol.Bytes.genesisHash(
+                  hexToBytes(genesisHash),
+                ).success,
+                resource,
+                model,
+                writeEpoch: 'current',
+                signer,
+                ledger: () => Effect.succeed(matA.verifiedLedger),
+                readEpochKey: (epoch) =>
+                  Effect.succeed(
+                    upstream.e2eeProtocol.Bytes.epochKey(
+                      matA.epochKeys.get(epoch),
+                    ).success,
+                  ),
+              });
+            return yield* binding.seal(input);
+          }),
+        ),
+      );
+    },
+    async open(input) {
+      return await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const keySet = upstream.e2eeProtocol.deriveDeviceKeySet(
+              matA.seeds,
+            ).success;
+            const signer = yield* upstream.e2eeProtocol.makeDeviceKeySigner({
+              signatureSeed: matA.seeds.signatureSeed,
+              encryptionPublicKey: keySet.bundle.encryptionPublicKey,
+              transportPublicKey: keySet.bundle.transportPublicKey,
+            });
+            const binding =
+              yield* upstream.e2eeLoroStreams.makeStreamsUpdateBinding({
+                genesis: upstream.e2eeProtocol.Bytes.genesisHash(
+                  hexToBytes(genesisHash),
+                ).success,
+                resource,
+                model,
+                writeEpoch: 'current',
+                signer,
+                ledger: () => Effect.succeed(matA.verifiedLedger),
+                readEpochKey: (epoch) =>
+                  Effect.succeed(
+                    upstream.e2eeProtocol.Bytes.epochKey(
+                      matA.epochKeys.get(epoch),
+                    ).success,
+                  ),
+              });
+            return yield* binding.open(input);
+          }),
+        ),
+      );
+    },
+  });
+
+  const docStreamId = (docId) => {
+    if (docId.startsWith('session-')) {
+      return `${workspaceId}:s:${docId.slice('session-'.length)}`;
+    }
+    if (docId === 'today-user1-2026-12-07') {
+      return `${workspaceId}:td:user1:2026-12-07`;
+    }
+    return docId;
+  };
+
+  const makeAdapter = (resolver, namespace) =>
+    new StreamsTransportAdapter({
+      bucketId,
+      metaStreamId: `${workspaceId}:meta`,
+      docStreamId,
+      flockDocStreamId: (id) => id,
+      auth: async () => 'test-token',
+      baseUrl: server.baseUrl,
+      createStreamIfMissing: false,
+      snapshotUpload: { canUpload: async () => false },
+      payloadProtectionNamespace: namespace,
+      payloadProtection: resolver,
+    });
+
+  const webResolver = (room) => {
+    const target =
+      room.kind === 'meta'
+        ? { resource: 'meta', model: 'flock' }
+        : room.kind === 'flock'
+          ? { resource: `flock:${room.flockDocId}`, model: 'flock' }
+          : { resource: `doc:${room.docId}`, model: 'loro' };
+    return {
+      mode: 'protected',
+      config: {
+        provider: makeWebProvider(target.resource, target.model),
+        readPolicy: 'encrypted-only',
+        writePolicy: 'encrypt',
+      },
+    };
+  };
+
+  const webAdapter = makeAdapter(webResolver, `lody-e2ee:${genesisHash}`);
+  const iosAdapter = makeAdapter(
+    createStreamsPayloadProtectionResolver(sessionA, workspaceId),
+    encryptedWorkspaceNamespace(genesisHash),
+  );
+
+  try {
+    // --- Direction 1: Web/Desktop StreamsTransportAdapter writes :meta, :wf:workspace, :s:sess-1, :td:user1:2026-12-07 ---
+    const webMeta = new Flock('web-meta-peer');
+    webMeta.set(['m', 'session-sess-1', 'title'], 'Web Secret Meta Title');
+    webMeta.commit();
+    await webAdapter.syncMeta(webMeta);
+
+    const webWf = new Flock('web-wf-peer');
+    webWf.set(['pinSection', 'sec-1', 'title'], 'Web Secret Pin Section');
+    webWf.commit();
+    await webAdapter.syncFlockDoc(`${workspaceId}:wf:workspace`, webWf);
+
+    const webSess = new LoroDoc();
+    webSess.getText('body').insert(0, 'Web Secret Session Transcript');
+    webSess.commit();
+    await webAdapter.syncDoc('session-sess-1', webSess);
+
+    const webToday = new LoroDoc();
+    webToday.getText('outline').insert(0, 'Web Secret Today Note');
+    webToday.commit();
+    await webAdapter.syncDoc('today-user1-2026-12-07', webToday);
+
+    // Assert every wire stream starts with LSCE v2 update_batch and leaks ZERO plaintext!
+    const secrets = [
+      'Web Secret Meta Title',
+      'Web Secret Pin Section',
+      'Web Secret Session Transcript',
+      'Web Secret Today Note',
+    ];
+    for (const s of webStreams) {
+      const parts = server.streams.get(s);
+      assert.ok(parts.length >= 1, `expected wire parts for ${s}`);
+      const frames = decodeFrames(parts[0]);
+      assert.ok(frames.length >= 1);
+      assert.equal(
+        Buffer.from(frames[0].subarray(0, 4)).toString('ascii'),
+        'LSCE',
+      );
+      assert.equal(frames[0][4], 2);
+      assert.equal(frames[0][5], 1);
+      const wireText = Buffer.concat(parts.map((p) => Buffer.from(p))).toString(
+        'utf8',
+      );
+      for (const secret of secrets) {
+        assert.equal(wireText.includes(secret), false, `wire leaked ${secret}`);
+      }
+    }
+
+    // Verify iOS StreamsTransportAdapter + createStreamsPayloadProtectionResolver opens all 4 rooms!
+    const iosMeta = new Flock('ios-meta-peer');
+    await iosAdapter.syncMeta(iosMeta);
+    assert.equal(
+      iosMeta.get(['m', 'session-sess-1', 'title']),
+      'Web Secret Meta Title',
+    );
+
+    const iosWf = new Flock('ios-wf-peer');
+    await iosAdapter.syncFlockDoc(`${workspaceId}:wf:workspace`, iosWf);
+    assert.equal(
+      iosWf.get(['pinSection', 'sec-1', 'title']),
+      'Web Secret Pin Section',
+    );
+
+    const iosSess = new LoroDoc();
+    await iosAdapter.syncDoc('session-sess-1', iosSess);
+    assert.equal(
+      iosSess.getText('body').toString(),
+      'Web Secret Session Transcript',
+    );
+
+    const iosToday = new LoroDoc();
+    await iosAdapter.syncDoc('today-user1-2026-12-07', iosToday);
+    assert.equal(
+      iosToday.getText('outline').toString(),
+      'Web Secret Today Note',
+    );
+
+    // Verify iOS wrapProtectedStreamsClient (bootstrap + readOnce) also decrypts all 4 streams!
+    const makeProtectedClient = (streamId) =>
+      wrapProtectedStreamsClient(
+        new StreamsClient({
+          url: `${server.baseUrl}/ds/${encodeURIComponent(bucketId)}/${encodeURIComponent(streamId)}`,
+          auth: async () => 'test-token',
+          retry: { maxAttempts: 1 },
+        }),
+        {
+          session: sessionA,
+          workspaceId,
+          room: streamIdToStreamsRoomIdentity(workspaceId, streamId),
+        },
+      );
+
+    const metaBoot = await makeProtectedClient(
+      `${workspaceId}:meta`,
+    ).bootstrap();
+    assert.equal(metaBoot.ok, true);
+    const metaBootFlock = new Flock('ios-direct-meta');
+    for (const part of metaBoot.result.updates) {
+      for (const f of decodeFrames(part.body)) {
+        metaBootFlock.importJson(JSON.parse(new TextDecoder().decode(f)));
+      }
+    }
+    assert.equal(
+      metaBootFlock.get(['m', 'session-sess-1', 'title']),
+      'Web Secret Meta Title',
+    );
+
+    const todayRead = await makeProtectedClient(
+      `${workspaceId}:td:user1:2026-12-07`,
+    ).readOnce({ offset: '-1' });
+    assert.equal(todayRead.ok, true);
+    const todayDirectDoc = new LoroDoc();
+    for (const f of decodeFrames(todayRead.result.payload.body)) {
+      todayDirectDoc.import(f);
+    }
+    assert.equal(
+      todayDirectDoc.getText('outline').toString(),
+      'Web Secret Today Note',
+    );
+
+    // --- Direction 2: iOS wrapProtectedStreamsClient writes :meta, :s:sess-2, :td:user1:2026-12-08 -> Web/Desktop StreamsTransportAdapter reads! ---
+    const iosMetaStream = `${workspaceId}:meta`;
+    const iosSess2Stream = `${workspaceId}:s:sess-2`;
+    const iosToday2Stream = `${workspaceId}:td:user1:2026-12-08`;
+    server.streams.set(iosSess2Stream, []);
+    server.streams.set(iosToday2Stream, []);
+
+    const stageMeta = new Flock('ios-stage-meta');
+    stageMeta.set(['m', 'session-sess-2', 'title'], 'iOS Secret Meta Write');
+    stageMeta.commit();
+    const metaAppendRes = await makeProtectedClient(iosMetaStream).append({
+      part: {
+        contentType: 'application/octet-stream',
+        body: encodeFrame(
+          new TextEncoder().encode(JSON.stringify(stageMeta.exportJson())),
+        ),
+      },
+    });
+    assert.equal(metaAppendRes.ok, true);
+
+    const iosDoc2 = new LoroDoc();
+    iosDoc2.getText('body').insert(0, 'iOS Secret Session Write');
+    iosDoc2.commit();
+    const sess2AppendRes = await makeProtectedClient(iosSess2Stream).append({
+      part: {
+        contentType: 'application/octet-stream',
+        body: encodeFrame(iosDoc2.export({ mode: 'update' })),
+      },
+    });
+    assert.equal(sess2AppendRes.ok, true);
+
+    const iosTodayDoc2 = new LoroDoc();
+    iosTodayDoc2.getText('outline').insert(0, 'iOS Secret Today Write');
+    iosTodayDoc2.commit();
+    const today2AppendRes = await makeProtectedClient(iosToday2Stream).append({
+      part: {
+        contentType: 'application/octet-stream',
+        body: encodeFrame(iosTodayDoc2.export({ mode: 'update' })),
+      },
+    });
+    assert.equal(today2AppendRes.ok, true);
+
+    // Verify wire bytes for iOS writes are LSCE v2 and leak zero plaintext
+    for (const [streamId, secret] of [
+      [iosMetaStream, 'iOS Secret Meta Write'],
+      [iosSess2Stream, 'iOS Secret Session Write'],
+      [iosToday2Stream, 'iOS Secret Today Write'],
+    ]) {
+      const parts = server.streams.get(streamId);
+      const lastPart = parts[parts.length - 1];
+      const frames = decodeFrames(lastPart);
+      assert.equal(
+        Buffer.from(frames[0].subarray(0, 4)).toString('ascii'),
+        'LSCE',
+      );
+      assert.equal(frames[0][4], 2);
+      assert.equal(frames[0][5], 1);
+      assert.equal(
+        Buffer.from(lastPart).toString('utf8').includes(secret),
+        false,
+      );
+    }
+
+    // Verify a fresh Web/Desktop StreamsTransportAdapter decrypts all iOS writes!
+    const webAdapter2 = new StreamsTransportAdapter({
+      bucketId,
+      metaStreamId: `${workspaceId}:meta`,
+      docStreamId: (docId) => {
+        if (docId.startsWith('session-')) {
+          return `${workspaceId}:s:${docId.slice('session-'.length)}`;
+        }
+        if (docId === 'today-user1-2026-12-08') {
+          return `${workspaceId}:td:user1:2026-12-08`;
+        }
+        return docId;
+      },
+      flockDocStreamId: (id) => id,
+      auth: async () => 'test-token',
+      baseUrl: server.baseUrl,
+      createStreamIfMissing: false,
+      snapshotUpload: { canUpload: async () => false },
+      payloadProtectionNamespace: `lody-e2ee:${genesisHash}`,
+      payloadProtection: webResolver,
+    });
+    const webMeta2 = new Flock('web-meta-verify');
+    await webAdapter2.syncMeta(webMeta2);
+    assert.equal(
+      webMeta2.get(['m', 'session-sess-2', 'title']),
+      'iOS Secret Meta Write',
+    );
+    const webSess2 = new LoroDoc();
+    await webAdapter2.syncDoc('session-sess-2', webSess2);
+    assert.equal(
+      webSess2.getText('body').toString(),
+      'iOS Secret Session Write',
+    );
+    const webToday2 = new LoroDoc();
+    await webAdapter2.syncDoc('today-user1-2026-12-08', webToday2);
+    assert.equal(
+      webToday2.getText('outline').toString(),
+      'iOS Secret Today Write',
+    );
+
+    // --- Fail-closed plaintext rejection on wrapProtectedStreamsClient ---
+    const plaintextStream = `${workspaceId}:s:plaintext-attack`;
+    server.streams.set(plaintextStream, [
+      encodeFrame(new TextEncoder().encode('unencrypted-plaintext-payload')),
+    ]);
+    const protectedAttackClient = makeProtectedClient(plaintextStream);
+    await assert.rejects(
+      () => protectedAttackClient.bootstrap(),
+      (err) => err?.code === 'plaintext_forbidden',
+    );
+    await assert.rejects(
+      () => protectedAttackClient.readOnce({ offset: '-1' }),
+      (err) => err?.code === 'plaintext_forbidden',
+    );
+  } finally {
+    await server.close();
+  }
 });
