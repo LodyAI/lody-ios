@@ -314,10 +314,10 @@ export function createE2eeOnboardingController(
           >,
         );
 
-      // Register encrypted workspace with Convex (never send seeds or epoch0!).
+      // Register encrypted workspace with Convex (action, never mutation; never send seeds or epoch0!).
       const createReply = await deps.bridge.cloud({
         transport: 'convex',
-        kind: 'mutation',
+        kind: 'action',
         path: 'e2eeWorkspaces:create',
         args: {
           name: params.name.trim(),
@@ -452,10 +452,10 @@ export function createE2eeOnboardingController(
         const registerReply = await deps.bridge.cloud({
           transport: 'convex',
           kind: 'mutation',
-          path: 'e2eePairing:createSession',
+          path: 'e2eeAccountPairing:publish',
           ...(params.workspaceId ? { workspaceId: params.workspaceId } : {}),
           args: {
-            pairingSessionId: sessionIdHex,
+            lookupId: sessionIdHex,
             expiresAt: expiresAtMs,
             ...(params.workspaceId ? { workspaceId: params.workspaceId } : {}),
           },
@@ -563,10 +563,10 @@ export function createE2eeOnboardingController(
       const submitReply = await deps.bridge.cloud({
         transport: 'convex',
         kind: 'mutation',
-        path: 'e2eePairing:submitRequest',
+        path: 'e2eeAccountPairing:submit',
         ...(params.workspaceId ? { workspaceId: params.workspaceId } : {}),
         args: {
-          pairingSessionId: sessionIdHex,
+          lookupId: sessionIdHex,
           requestBase64: bytesToBase64(requestBytes),
           tagHex: bytesToHex(tagRes.success as Uint8Array),
           deviceLabel: params.deviceLabel?.trim() || 'iOS Device',
@@ -619,9 +619,9 @@ export function createE2eeOnboardingController(
         const pollReply = await deps.bridge.cloud({
           transport: 'convex',
           kind: 'query',
-          path: 'e2eePairing:pollRequest',
+          path: 'e2eeAccountPairing:read',
           ...(pending.workspaceId ? { workspaceId: pending.workspaceId } : {}),
-          args: { pairingSessionId: pending.pairingSessionId },
+          args: { lookupId: pending.pairingSessionId },
         });
         if (
           !pollReply.ok ||
@@ -709,9 +709,9 @@ export function createE2eeOnboardingController(
       const pollReply = await deps.bridge.cloud({
         transport: 'convex',
         kind: 'query',
-        path: 'e2eePairing:pollApproval',
+        path: 'e2eeAccountPairing:claim',
         ...(pending.workspaceId ? { workspaceId: pending.workspaceId } : {}),
-        args: { pairingSessionId: pending.pairingSessionId },
+        args: { lookupId: pending.pairingSessionId },
       });
       if (
         !pollReply.ok ||
@@ -793,6 +793,18 @@ export function createE2eeOnboardingController(
         pending.seeds &&
         pending.deviceIdHex
       ) {
+        const derived = e2eeProtocol.deriveDeviceKeySet(pending.seeds);
+        if (
+          derived._tag !== 'Success' ||
+          bytesToHex(derived.success.deviceId) !== pending.deviceIdHex
+        ) {
+          wipePairing(pending.pairingSessionId);
+          return {
+            pairingSessionId: pending.pairingSessionId,
+            status: 'rejected',
+            errorCode: 'e2ee_device_identity_mismatch',
+          };
+        }
         await sealCustodySlot(deps.bridge, accountId, completedWorkspaceId, {
           v: 2,
           workspaceId: completedWorkspaceId,
@@ -807,8 +819,14 @@ export function createE2eeOnboardingController(
           transportSeedBase64: bytesToBase64(pending.seeds.transportSeed),
           epochKeysBase64: {},
         });
+        wipePairing(pending.pairingSessionId);
+        // Trigger verified-ledger activation so session state tracks verifiedLedger / awaiting_keys cleanly.
+        await deps.session
+          .activateWorkspace(completedWorkspaceId, accountId, genesisHash)
+          .catch(() => {});
+      } else {
+        wipePairing(pending.pairingSessionId);
       }
-      wipePairing(pending.pairingSessionId);
 
       return {
         pairingSessionId: pending.pairingSessionId,
@@ -828,9 +846,9 @@ export function createE2eeOnboardingController(
         await deps.bridge.cloud({
           transport: 'convex',
           kind: 'mutation',
-          path: 'e2eePairing:cancel',
+          path: 'e2eeAccountPairing:decline',
           ...(pending.workspaceId ? { workspaceId: pending.workspaceId } : {}),
-          args: { pairingSessionId: pending.pairingSessionId },
+          args: { lookupId: pending.pairingSessionId },
         });
         return { ok: true, status: 'rejected' };
       }
@@ -884,10 +902,10 @@ export function createE2eeOnboardingController(
       const approveReply = await deps.bridge.cloud({
         transport: 'convex',
         kind: 'mutation',
-        path: 'e2eePairing:approve',
+        path: 'e2eeAccountPairing:publish',
         ...(workspaceId ? { workspaceId } : {}),
         args: {
-          pairingSessionId: pending.pairingSessionId,
+          lookupId: pending.pairingSessionId,
           approvalBase64: bytesToBase64(approvalBytes),
           tagHex: bytesToHex(tagRes.success as Uint8Array),
           ...(workspaceId ? { workspaceId } : {}),
@@ -1067,7 +1085,7 @@ export function createE2eeOnboardingController(
       const statusReply = await deps.bridge.cloud({
         transport: 'convex',
         kind: 'query',
-        path: 'e2eeMachinePairing:status',
+        path: 'e2eeMachinePairing:inspect',
         workspaceId: params.workspaceId,
         args: {
           workspaceId: params.workspaceId,
@@ -1146,7 +1164,7 @@ export function createE2eeOnboardingController(
       const approveReply = await deps.bridge.cloud({
         transport: 'convex',
         kind: 'mutation',
-        path: 'e2eeMachinePairing:approve',
+        path: 'e2eeMachinePairing:complete',
         workspaceId: params.workspaceId,
         args: {
           workspaceId: params.workspaceId,

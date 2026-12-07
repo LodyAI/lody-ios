@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { Effect } from 'effect';
 import { createE2eeOnboardingController } from '../../../../packages/cloud-runtime/src/runtime/e2ee-onboarding.ts';
@@ -10,6 +11,32 @@ import {
   loadUpstreamE2ee,
   openCustodySlot,
 } from '../../../../packages/cloud-runtime/src/runtime/e2ee-session.ts';
+
+function loadSwiftE2eeCloudAllowlist() {
+  const swift = readFileSync(
+    new URL(
+      '../../../../packages/LodyKit/Sources/LodyKit/Cloud/E2EECloud.swift',
+      import.meta.url,
+    ),
+    'utf8',
+  );
+  const allowlist = {
+    query: new Set(),
+    mutation: new Set(),
+    action: new Set(),
+  };
+  for (const kind of ['query', 'mutation', 'action']) {
+    const rx = new RegExp(`"${kind}":\\s*\\[([\\s\\S]*?)\\]`, 'm');
+    const match = swift.match(rx);
+    assert.ok(match, `Missing ${kind} allowlist in E2EECloud.swift`);
+    for (const item of match[1].matchAll(/"([^"]+)"/g)) {
+      allowlist[kind].add(item[1]);
+    }
+  }
+  return allowlist;
+}
+
+const SWIFT_ALLOWLIST = loadSwiftE2eeCloudAllowlist();
 
 function makeTestHarness(cloudImpl) {
   const kek = new Uint8Array(32).fill(0x5d);
@@ -37,6 +64,14 @@ function makeTestHarness(cloudImpl) {
       return { ok: true };
     },
     async cloud(params) {
+      if (params.transport === 'convex') {
+        const allowed = SWIFT_ALLOWLIST[params.kind]?.has(params.path) === true;
+        if (!allowed) {
+          throw new Error(
+            `e2ee_path_not_allowed: ${params.kind} ${params.path} is not in E2EECloud.swift allowlist`,
+          );
+        }
+      }
       cloudCalls.push(params);
       return cloudImpl(params);
     },
@@ -135,17 +170,34 @@ test('bidirectional 28-char Crockford / QR pairing (M1 requester & M2 approver) 
 
   const relayCloud = async (params) => {
     if (params.path === 'e2eeWorkspaces:create') {
+      assert.equal(params.kind, 'action');
       return { ok: true, value: { workspaceId: 'ws-pair-1' } };
     }
-    if (params.path === 'e2eePairing:createSession') {
-      relaySessions.set(params.args.pairingSessionId, {
-        status: 'awaiting_requester',
-      });
+    if (params.path === 'e2eeAccountPairing:publish') {
+      assert.equal(params.kind, 'mutation');
+      const existing = relaySessions.get(params.args.lookupId) ?? {};
+      if (params.args.approvalBase64) {
+        relaySessions.set(params.args.lookupId, {
+          ...existing,
+          status: 'approved',
+          approvalBase64: params.args.approvalBase64,
+          approvalTagHex: params.args.tagHex,
+          workspaceId: params.args.workspaceId,
+          genesisHash: params.args.genesisHash,
+          checkpointPosition: params.args.checkpointPosition,
+          checkpointHash: params.args.checkpointHash,
+        });
+      } else {
+        relaySessions.set(params.args.lookupId, {
+          status: 'awaiting_requester',
+        });
+      }
       return { ok: true, value: { ok: true } };
     }
-    if (params.path === 'e2eePairing:submitRequest') {
-      const row = relaySessions.get(params.args.pairingSessionId) ?? {};
-      relaySessions.set(params.args.pairingSessionId, {
+    if (params.path === 'e2eeAccountPairing:submit') {
+      assert.equal(params.kind, 'mutation');
+      const row = relaySessions.get(params.args.lookupId) ?? {};
+      relaySessions.set(params.args.lookupId, {
         ...row,
         status: 'request_received',
         requestBase64: params.args.requestBase64,
@@ -155,28 +207,16 @@ test('bidirectional 28-char Crockford / QR pairing (M1 requester & M2 approver) 
       });
       return { ok: true, value: { ok: true } };
     }
-    if (params.path === 'e2eePairing:pollRequest') {
+    if (params.path === 'e2eeAccountPairing:read') {
+      assert.equal(params.kind, 'query');
       return {
         ok: true,
-        value: relaySessions.get(params.args.pairingSessionId) ?? null,
+        value: relaySessions.get(params.args.lookupId) ?? null,
       };
     }
-    if (params.path === 'e2eePairing:approve') {
-      const row = relaySessions.get(params.args.pairingSessionId) ?? {};
-      relaySessions.set(params.args.pairingSessionId, {
-        ...row,
-        status: 'approved',
-        approvalBase64: params.args.approvalBase64,
-        approvalTagHex: params.args.tagHex,
-        workspaceId: params.args.workspaceId,
-        genesisHash: params.args.genesisHash,
-        checkpointPosition: params.args.checkpointPosition,
-        checkpointHash: params.args.checkpointHash,
-      });
-      return { ok: true, value: { ok: true } };
-    }
-    if (params.path === 'e2eePairing:pollApproval') {
-      const row = relaySessions.get(params.args.pairingSessionId);
+    if (params.path === 'e2eeAccountPairing:claim') {
+      assert.equal(params.kind, 'query');
+      const row = relaySessions.get(params.args.lookupId);
       if (!row || row.status !== 'approved') {
         return { ok: true, value: { status: 'awaiting_approval' } };
       }
@@ -287,10 +327,12 @@ test('remote machine --offer: never leaks claimSecret to Convex, auto-approves o
         },
       };
     }
-    if (params.path === 'e2eeMachinePairing:status') {
+    if (params.path === 'e2eeMachinePairing:inspect') {
+      assert.equal(params.kind, 'query');
       return { ok: true, value: statusResponse };
     }
-    if (params.path === 'e2eeMachinePairing:approve') {
+    if (params.path === 'e2eeMachinePairing:complete') {
+      assert.equal(params.kind, 'mutation');
       approveCount += 1;
       return { ok: true, value: { ok: true } };
     }
