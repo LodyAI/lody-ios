@@ -1,5 +1,6 @@
 import type { Flock } from '@loro-dev/flock-wasm/base64';
 import type { LoroDoc } from 'loro-crdt/base64';
+import { StreamsClient } from '@loro-dev/streams-client';
 import {
   IndexedDbRemoteCursorStore,
   InMemoryRemoteCursorStore,
@@ -52,7 +53,7 @@ export {
 
 declare const LODY_MOBILE_STORAGE_SUFFIX: string;
 
-const LORO_STREAMS_BUCKET_ID = 'lody';
+import { resolveStreamsBucketId } from './streams-bucket.ts';
 const DEFAULT_REMOTE_CURSOR_STORE_TIMEOUT_MS = 4_000;
 const DEFAULT_REMOTE_CURSOR_COOLDOWN_MS = 30_000;
 const DEFAULT_REMOTE_CURSOR_MAX_FAILURES = 3;
@@ -80,6 +81,7 @@ const ZSTD_MAGIC = [0x28, 0xb5, 0x2f, 0xfd] as const;
 export type WorkspaceRepoGrant = Grant & {
   bucketId?: string;
   attachmentToken?: string;
+  encrypted?: boolean;
 };
 
 export type GrantSource = (() => Promise<WorkspaceRepoGrant>) & {
@@ -1021,6 +1023,7 @@ export type WorkspaceRepoSession = {
   getRoomFailure: (roomKey: string) => WorkspaceRepoRoomFailure | undefined;
   clearRoomFailure: (roomKey: string) => void;
   joinMeta: () => Promise<{ flock: Flock; subscription: RepoRoomSubscription }>;
+  provisionMetaStream: () => Promise<boolean>;
   syncMetaOnce: (
     signal?: AbortSignal,
   ) => Promise<{ flock: Flock; result: TransportSyncResult }>;
@@ -1204,7 +1207,16 @@ export async function openWorkspaceRepo(options: {
     signal.throwIfAborted();
   }
   const gatewayBaseUrl = initialGrant.gatewayBaseUrl.replace(/\/+$/g, '');
-  const bucketId = initialGrant.bucketId || LORO_STREAMS_BUCKET_ID;
+  let bucketId: string;
+  try {
+    bucketId = resolveStreamsBucketId(
+      initialGrant,
+      Boolean(options.payloadProtection),
+    );
+  } catch (error) {
+    await destroyOpenedRepo();
+    throw error;
+  }
 
   let lastToken: string | undefined = initialGrant.token;
   const auth: StreamsAuthProvider = async (context) => {
@@ -1440,6 +1452,22 @@ export async function openWorkspaceRepo(options: {
       const flock = repo.getMeta() as unknown as Flock;
       const subscription = await repo.joinMetaRoom();
       return { flock, subscription };
+    },
+    async provisionMetaStream() {
+      const client = new StreamsClient({
+        url: `${gatewayBaseUrl}/ds/${encodeURIComponent(bucketId)}/${encodeURIComponent(`${workspaceId}:meta`)}`,
+        auth: () => auth(),
+        retry: { maxAttempts: 1 },
+        timeout: {
+          connectTimeoutMs: 15000,
+          uploadTimeoutMs: 15000,
+          pollTimeoutMs: 15000,
+        },
+      });
+      const created = await client.create({
+        contentType: 'application/octet-stream',
+      });
+      return created.ok || created.result.code === 'conflict';
     },
     async syncMetaOnce(syncSignal) {
       const flock = repo.getMeta();

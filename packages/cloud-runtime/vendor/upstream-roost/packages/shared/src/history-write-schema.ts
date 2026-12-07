@@ -45,7 +45,7 @@ export const HistoryEntryWriteSchema = z.object({
   queuedInput: z.literal(true).optional(),
   e2eeIntent: z
     .string()
-    .regex(/^[A-Za-z0-9_-]{131}$/)
+    .regex(/^[A-Za-z0-9_-]{227}$/)
     .optional(),
   cancellationReason: z.enum(['user_stop', 'machine_update']).optional(),
   inputConfig: z

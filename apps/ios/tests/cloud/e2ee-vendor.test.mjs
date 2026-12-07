@@ -15,7 +15,7 @@ test('vendored E2EE 0.21 files match provenance.json SHA-256 digests', async () 
   const provenance = JSON.parse(
     await readFile(path.join(vendorDir, 'provenance.json'), 'utf8'),
   );
-  assert.equal(provenance.commit, 'ee0c717ea44619031b8a4816a4fa5a767f5ef562');
+  assert.equal(provenance.commit, '032944d3496c487291c93ca675b458eaa9ae6834');
   assert.ok(provenance.files.length > 200);
   for (const entry of provenance.files) {
     const buf = await readFile(path.join(vendorDir, entry.path));
@@ -52,6 +52,27 @@ test('upstream-e2ee.js loads without instantiating PQ WASM eagerly', async () =>
       4 * 1024 * 1024,
     );
     assert.equal(typeof mod.getFunctionName, 'function');
+    assert.equal(mod.e2eeExecutionIntent.E2EE_INTENT_KIND.memberInput, 1);
+    assert.equal(
+      mod.e2eeExecutionIntent.E2EE_INTENT_KIND.permissionResponse,
+      4,
+    );
+    assert.equal(
+      typeof mod.e2eeExecutionIntent.turnExecutionDigest,
+      'function',
+    );
+    assert.equal(
+      typeof mod.e2eeExecutionIntent.permissionResponseSubject,
+      'function',
+    );
+    assert.equal(
+      typeof mod.e2eeExecutionIntent.extractPermissionResponsePrompt,
+      'function',
+    );
+    assert.equal(
+      typeof mod.e2eeExecutionIntent.stripPermissionOutcomeE2eeIntent,
+      'function',
+    );
   } finally {
     WebAssembly.instantiate = originalInstantiate;
     WebAssembly.instantiateStreaming = originalInstantiateStreaming;

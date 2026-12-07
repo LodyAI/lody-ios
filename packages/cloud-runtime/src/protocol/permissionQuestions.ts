@@ -165,15 +165,32 @@ export function questionOutcome(
   return { outcome: 'selected', optionId, _meta: responseMeta };
 }
 
+function stripPermissionOutcomeEnvelope(value: unknown): unknown {
+  const obj = record(value);
+  if (!obj) return value;
+  if (!Object.hasOwn(obj, 'e2eeIntent') && !Object.hasOwn(obj, '$cid')) {
+    return obj;
+  }
+  const stripped: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(obj)) {
+    if (key === 'e2eeIntent' || key === '$cid') continue;
+    stripped[key] = entry;
+  }
+  return stripped;
+}
+
 /** Loro maps do not preserve JS property insertion order. */
 export function samePermissionOutcome(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (Array.isArray(a) && Array.isArray(b))
+  const normalizedA = stripPermissionOutcomeEnvelope(a);
+  const normalizedB = stripPermissionOutcomeEnvelope(b);
+  if (normalizedA === normalizedB) return true;
+  if (Array.isArray(normalizedA) && Array.isArray(normalizedB))
     return (
-      a.length === b.length && a.every((v, i) => samePermissionOutcome(v, b[i]))
+      normalizedA.length === normalizedB.length &&
+      normalizedA.every((v, i) => samePermissionOutcome(v, normalizedB[i]))
     );
-  const left = record(a);
-  const right = record(b);
+  const left = record(normalizedA);
+  const right = record(normalizedB);
   if (!left || !right) return false;
   const keys = Object.keys(left);
   return (

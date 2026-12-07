@@ -13,6 +13,10 @@ import {
   loadUpstreamE2ee,
 } from '../../../../packages/cloud-runtime/src/runtime/e2ee-session.ts';
 import { presenceURL } from '../../../../packages/cloud-runtime/src/runtime/machine-presence.ts';
+import {
+  attemptProvisionMissingMetaStream,
+  resolveStreamsBucketId,
+} from '../../../../packages/cloud-runtime/src/runtime/streams-bucket.ts';
 
 async function loadBundledModule(entryRelPath) {
   const outFile = path.join(
@@ -182,4 +186,179 @@ test('fetchContentStreamsToken preserves bucketId and attachmentToken; e2eeManag
   assert.match(summary.members[0].accountId, /^[0-9a-f]{32}$/);
   assert.equal(summary.devices[0].accountId, summary.members[0].accountId);
   assert.equal(summary.devices[0].isCurrent, true);
+});
+
+test('resolveStreamsBucketId fails closed on encrypted workspaces when bucketId is missing, blank, or lody', () => {
+  // Plaintext defaults to 'lody'
+  assert.equal(resolveStreamsBucketId({}, false), 'lody');
+  assert.equal(resolveStreamsBucketId({ bucketId: '' }, false), 'lody');
+  assert.equal(
+    resolveStreamsBucketId({ bucketId: 'custom-plain' }, false),
+    'custom-plain',
+  );
+
+  // Encrypted workspaces MUST fail closed with e2ee_content_bucket_unavailable
+  for (const bad of [
+    {},
+    { bucketId: '' },
+    { bucketId: '   ' },
+    { bucketId: 'lody' },
+    { bucketId: ' lody ' },
+  ]) {
+    assert.throws(
+      () => resolveStreamsBucketId(bad, true),
+      /e2ee_content_bucket_unavailable/,
+    );
+    assert.throws(
+      () => resolveStreamsBucketId({ ...bad, encrypted: true }),
+      /e2ee_content_bucket_unavailable/,
+    );
+  }
+  assert.equal(
+    resolveStreamsBucketId({ bucketId: 'lody-e2ee-content' }, true),
+    'lody-e2ee-content',
+  );
+  assert.throws(
+    () =>
+      presenceURL(
+        {
+          token: 'tok-e2ee',
+          gatewayBaseUrl: 'https://streams.lody.ai/',
+          bucketId: 'lody',
+          encrypted: true,
+        },
+        'ws-enc-1',
+      ),
+    /e2ee_content_bucket_unavailable/,
+  );
+});
+
+test('fetchContentStreamsToken rejects missing or plaintext lody bucketId with e2ee_content_bucket_unavailable', async () => {
+  await loadUpstreamE2ee();
+  const kekBase64 = bytesToBase64(crypto.getRandomValues(new Uint8Array(32)));
+  const slots = new Map();
+  let returnedBucket = 'lody';
+  const bridge = {
+    async custody(params) {
+      if (params.operation === 'getOrCreateKek') {
+        return { ok: true, keyBase64: kekBase64 };
+      }
+      const key = `${params.accountId}:${params.workspaceId}:${params.slot}`;
+      if (params.operation === 'writeSlot') {
+        slots.set(key, params.dataBase64);
+        return { ok: true };
+      }
+      if (params.operation === 'readSlot') {
+        const dataBase64 = slots.get(key);
+        return dataBase64 ? { ok: true, dataBase64 } : { ok: false };
+      }
+      return { ok: true };
+    },
+    async cloud(params) {
+      if (params.path === 'e2eeWorkspaces:create') {
+        return { ok: true, value: { workspaceId: 'ws-bad-bucket-1' } };
+      }
+      if (params.path === 'e2eeContent:contentStreamsToken') {
+        return {
+          ok: true,
+          value: {
+            token: 'jwt-bad',
+            bucketId: returnedBucket,
+            gatewayBaseUrl: 'https://streams.lody.ai',
+            expiresIn: 300,
+          },
+        };
+      }
+      return { ok: true, value: {} };
+    },
+    emitState() {},
+  };
+
+  const session = new E2eeSessionController(bridge);
+  const onboarding = createE2eeOnboardingController({
+    session,
+    bridge,
+    getAccountId: () => 'k97badbcket001',
+  });
+  const created = await onboarding.handlers.e2eeCreateWorkspace({
+    name: 'Bad Bucket Vault',
+  });
+
+  await assert.rejects(
+    () => session.fetchContentStreamsToken(created.workspaceId),
+    /e2ee_content_bucket_unavailable/,
+  );
+
+  returnedBucket = '';
+  await assert.rejects(
+    () => session.fetchContentStreamsToken(created.workspaceId),
+    /e2ee_content_bucket_unavailable/,
+  );
+});
+
+test('attemptProvisionMissingMetaStream auto-provisions only writable meta once and never auto-creates machine or workspace streams', async () => {
+  let provisionCalls = 0;
+  const first = await attemptProvisionMissingMetaStream({
+    mode: 'meta',
+    readOnly: false,
+    alreadyAttempted: false,
+    provision: async () => {
+      provisionCalls += 1;
+      return true;
+    },
+  });
+  assert.deepEqual(first, { attempted: true, recovered: true });
+  assert.equal(provisionCalls, 1);
+
+  // Repeated not_found within same unsynced cycle must NOT tight-loop
+  const repeat = await attemptProvisionMissingMetaStream({
+    mode: 'meta',
+    readOnly: false,
+    alreadyAttempted: first.attempted,
+    provision: async () => {
+      provisionCalls += 1;
+      return true;
+    },
+  });
+  assert.deepEqual(repeat, { attempted: true, recovered: false });
+  assert.equal(provisionCalls, 1);
+
+  // Read-only workspace must NOT attempt creation
+  const readOnly = await attemptProvisionMissingMetaStream({
+    mode: 'meta',
+    readOnly: true,
+    alreadyAttempted: false,
+    provision: async () => {
+      provisionCalls += 1;
+      return true;
+    },
+  });
+  assert.deepEqual(readOnly, { attempted: false, recovered: false });
+  assert.equal(provisionCalls, 1);
+
+  // Non-meta streams (machine flock / wf:workspace) must NEVER auto-provision
+  for (const mode of ['machine-1', 'ws-enc-1:wf:workspace']) {
+    const nonMeta = await attemptProvisionMissingMetaStream({
+      mode,
+      readOnly: false,
+      alreadyAttempted: false,
+      provision: async () => {
+        provisionCalls += 1;
+        return true;
+      },
+    });
+    assert.deepEqual(nonMeta, { attempted: false, recovered: false });
+  }
+  assert.equal(provisionCalls, 1);
+
+  // Failed creation returns attempted: true, recovered: false without throwing
+  const failed = await attemptProvisionMissingMetaStream({
+    mode: 'meta',
+    readOnly: false,
+    alreadyAttempted: false,
+    provision: async () => {
+      throw new Error('forbidden');
+    },
+  });
+  assert.deepEqual(failed, { attempted: true, recovered: false });
 });

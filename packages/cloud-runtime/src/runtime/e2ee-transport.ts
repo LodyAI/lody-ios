@@ -655,7 +655,145 @@ export interface ExecutionIntentInput {
   readonly scope: string;
   readonly messageId: string;
   readonly contentDigest: string;
-  readonly kind?: 1 | 2 | 3;
+  readonly kind?: 1 | 2 | 3 | 4;
+}
+
+export interface TurnExecutionIntentInput {
+  readonly workspaceId: string;
+  readonly targetMachineId: string;
+  readonly sessionId: string;
+  readonly userTurnId: string;
+  readonly inputConfig: Record<string, unknown>;
+  readonly derivedFrom?: { sessionId: string; userTurnId: string };
+  readonly scheduleRun?: Record<string, unknown>;
+}
+
+export interface PermissionResponseIntentInput {
+  readonly workspaceId: string;
+  readonly targetMachineId: string;
+  readonly sessionId: string;
+  readonly requestId: string;
+  readonly outcome: Record<string, unknown>;
+  readonly toolCall?: Record<string, unknown>;
+  readonly prompt?: Record<string, unknown>;
+}
+
+/**
+ * Computes the canonical E2EE 0.21 turn execution digest using the vendored
+ * upstream `LodyAI/Lody` `turnExecutionDigest` helper (never hand-rolled).
+ */
+export async function computeTurnExecutionDigest(input: {
+  readonly inputConfig: Record<string, unknown>;
+  readonly derivedFrom?: { sessionId: string; userTurnId: string };
+  readonly scheduleRun?: Record<string, unknown>;
+}): Promise<string> {
+  const upstream = await loadUpstreamE2ee();
+  return upstream.e2eeExecutionIntent.turnExecutionDigest({
+    inputConfig: input.inputConfig,
+    ...(input.derivedFrom ? { derivedFrom: input.derivedFrom } : {}),
+    ...(input.scheduleRun ? { scheduleRun: input.scheduleRun } : {}),
+  });
+}
+
+/**
+ * Computes the canonical E2EE 0.21 permission-response intent subject (`kind = 4`,
+ * bare `scope = sessionId`, `messageId = requestId`) using the vendored upstream
+ * `LodyAI/Lody` `permissionResponseSubject` & `extractPermissionResponsePrompt`.
+ */
+export async function computePermissionResponseSubject(input: {
+  readonly targetMachineId: string;
+  readonly sessionId: string;
+  readonly requestId: string;
+  readonly outcome: Record<string, unknown>;
+  readonly toolCall?: Record<string, unknown>;
+  readonly prompt?: Record<string, unknown>;
+}): Promise<{
+  readonly kind: 4;
+  readonly targetMachineId: string;
+  readonly scope: string;
+  readonly messageId: string;
+  readonly contentDigest: string;
+}> {
+  const upstream = await loadUpstreamE2ee();
+  const prompt =
+    input.prompt ??
+    (input.toolCall
+      ? upstream.e2eeExecutionIntent.extractPermissionResponsePrompt(
+          input.toolCall,
+        )
+      : undefined);
+  return upstream.e2eeExecutionIntent.permissionResponseSubject({
+    targetMachineId: input.targetMachineId,
+    sessionId: input.sessionId,
+    requestId: input.requestId,
+    outcome: input.outcome,
+    ...(prompt !== undefined ? { prompt } : {}),
+  });
+}
+
+/**
+ * Signs a canonical E2EE 0.21 `kind = 1` member-input turn execution intent
+ * with bare `scope = sessionId` and upstream `turnExecutionDigest`.
+ */
+export async function signTurnExecutionIntent(
+  session: E2eeSessionController,
+  input: TurnExecutionIntentInput,
+): Promise<string> {
+  const material = session.requireUnlocked(input.workspaceId);
+  return signTurnExecutionIntentWithMaterial(material, input);
+}
+
+export async function signTurnExecutionIntentWithMaterial(
+  material: WorkspaceKeyMaterial,
+  input: TurnExecutionIntentInput,
+): Promise<string> {
+  const contentDigest = await computeTurnExecutionDigest({
+    inputConfig: input.inputConfig,
+    derivedFrom: input.derivedFrom,
+    scheduleRun: input.scheduleRun,
+  });
+  return signExecutionIntentWithMaterial(material, {
+    workspaceId: input.workspaceId,
+    targetMachineId: input.targetMachineId,
+    scope: input.sessionId,
+    messageId: input.userTurnId,
+    contentDigest,
+    kind: 1,
+  });
+}
+
+/**
+ * Signs a canonical E2EE 0.21 `kind = 4` permission-response execution intent
+ * with bare `scope = sessionId` and upstream `permissionResponseSubject`.
+ */
+export async function signPermissionResponseIntent(
+  session: E2eeSessionController,
+  input: PermissionResponseIntentInput,
+): Promise<string> {
+  const material = session.requireUnlocked(input.workspaceId);
+  return signPermissionResponseIntentWithMaterial(material, input);
+}
+
+export async function signPermissionResponseIntentWithMaterial(
+  material: WorkspaceKeyMaterial,
+  input: PermissionResponseIntentInput,
+): Promise<string> {
+  const subject = await computePermissionResponseSubject({
+    targetMachineId: input.targetMachineId,
+    sessionId: input.sessionId,
+    requestId: input.requestId,
+    outcome: input.outcome,
+    toolCall: input.toolCall,
+    prompt: input.prompt,
+  });
+  return signExecutionIntentWithMaterial(material, {
+    workspaceId: input.workspaceId,
+    targetMachineId: subject.targetMachineId,
+    scope: subject.scope,
+    messageId: subject.messageId,
+    contentDigest: subject.contentDigest,
+    kind: subject.kind,
+  });
 }
 
 /**
@@ -742,12 +880,16 @@ export async function verifyWorkspaceExecutionIntent(
     messageId: string;
     contentDigest: string;
     signingPublicKey: Uint8Array;
+    kind?: 1 | 2 | 3 | 4;
   },
 ): Promise<boolean> {
   const upstream = await loadUpstreamE2ee();
   const { e2eeProtocol, e2eeExecutionIntent } = upstream;
   const decoded = e2eeExecutionIntent.decodeE2eeIntentRecord(encodedRecord);
   if (!decoded) return false;
+  if (expected.kind !== undefined && decoded.kind !== expected.kind) {
+    return false;
+  }
   const genesisVal = e2eeProtocol.Bytes.genesisHash(
     hexToBytes(expected.genesisHash),
   );

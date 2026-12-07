@@ -10,6 +10,7 @@ import {
   streamsWebSocketEnabled,
   streamsWebSocketFor,
 } from './live-read.ts';
+import { resolveStreamsBucketId } from './streams-bucket.ts';
 import type {
   TodayBreadcrumb,
   TodayCommand,
@@ -587,7 +588,7 @@ export function createTodayManager(env: TodayManagerEnv) {
   async function ensureClient(page: OpenTodayPage): Promise<StreamsClient> {
     if (page.client) return page.client;
     const authorization = await env.getGrant();
-    const bucket = authorization.bucketId || 'lody';
+    const bucket = resolveStreamsBucketId(authorization);
     const client = env.createClient
       ? env.createClient(page.streamId, authorization.gatewayBaseUrl)
       : new StreamsClient({

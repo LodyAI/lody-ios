@@ -138,12 +138,15 @@ export function activeSessionStatuses(
   return result;
 }
 
+import { resolveStreamsBucketId } from './streams-bucket.ts';
+
 type Grant = {
   token: string;
   gatewayBaseUrl: string;
   shardHostSuffix?: string;
   bucketId?: string;
   attachmentToken?: string;
+  encrypted?: boolean;
 };
 
 export function presenceURL(grant: Grant, workspace: string) {
@@ -153,7 +156,7 @@ export function presenceURL(grant: Grant, workspace: string) {
     base.host = `presence.${grant.shardHostSuffix}`;
     base.port = '';
   }
-  const bucket = grant.bucketId || 'lody';
+  const bucket = resolveStreamsBucketId(grant);
   return `${base.toString().replace(/\/$/, '')}/ds/${encodeURIComponent(bucket)}/${encodeURIComponent(`${workspace}:meta`)}?ephemeral=presence`;
 }
 

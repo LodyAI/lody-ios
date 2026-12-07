@@ -31,6 +31,10 @@ import {
   type SessionPrefetchCoordinator,
   type SessionPrefetchOutcome,
 } from './session-prefetch.ts';
+import {
+  attemptProvisionMissingMetaStream,
+  resolveStreamsBucketId,
+} from './streams-bucket.ts';
 import { setSettingsWorkspaceRepo } from './settings';
 import {
   isStreamNotFoundError,
@@ -155,8 +159,8 @@ const publishSubscriptions = () =>
 type RuntimeGrant = Grant & {
   bucketId?: string;
   attachmentToken?: string;
+  encrypted?: boolean;
 };
-const DEFAULT_STREAMS_BUCKET_ID = 'lody';
 let grant: RuntimeGrant | undefined,
   expiresAt = 0;
 let lastRejectedToken: string | undefined;
@@ -183,11 +187,13 @@ const getGrant = Object.assign(
             .fetchContentStreamsToken(workspaceId, lastRejectedToken)
             .then((value): RuntimeGrant => {
               lastRejectedToken = undefined;
+              const bucketId = resolveStreamsBucketId(value, true);
               return {
                 token: value.token,
                 gatewayBaseUrl: value.gatewayBaseUrl,
                 expiresIn: value.expiresIn,
-                bucketId: value.bucketId,
+                bucketId,
+                encrypted: true,
                 ...(value.attachmentToken
                   ? { attachmentToken: value.attachmentToken }
                   : {}),
@@ -1148,6 +1154,7 @@ function watch(mode: string) {
   };
   void (async () => {
     let failures = 0;
+    let metaProvisionAttempted = false;
     let providerSignature = '';
     let roleSignature = '';
     let mcpSignature = '';
@@ -1305,6 +1312,7 @@ function watch(mode: string) {
           | undefined;
         let unsubFlock: (() => void) | undefined;
         let unsubStatus: (() => void) | undefined;
+        let activeRepoSession: WorkspaceRepoSession | undefined;
         let errorGraceTimer: ReturnType<typeof setTimeout> | undefined;
         let applyTimer: ReturnType<typeof setTimeout> | undefined;
         const clearErrorGrace = () => {
@@ -1335,6 +1343,7 @@ function watch(mode: string) {
         };
         try {
           const repoSession = await ensureWorkspaceRepo(signal);
+          activeRepoSession = repoSession;
           if (signal.aborted) return;
           if (mode !== 'meta' && !workspaceStream)
             releaseBootstrap = await acquireCatalogBootstrap(
@@ -1523,6 +1532,7 @@ function watch(mode: string) {
           }
           channel.emit('diagnostic', { stage: 'repo_synced', stream: mode });
           syncedOnce = true;
+          metaProvisionAttempted = false;
           applyCurrent();
           if (
             subscription.status === 'joined' &&
@@ -1563,8 +1573,10 @@ function watch(mode: string) {
             const stream = `${state.workspace}:wf:workspace`;
             handleMissingWorkspace(() => {
               if (!authorization) return undefined;
-              const bucket =
-                authorization.bucketId || DEFAULT_STREAMS_BUCKET_ID;
+              const bucket = resolveStreamsBucketId(
+                authorization,
+                state.workspaceMode === 'e2ee',
+              );
               return new StreamsClient({
                 url: `${authorization.gatewayBaseUrl.replace(/\/$/, '')}/ds/${encodeURIComponent(bucket)}/${encodeURIComponent(stream)}`,
                 auth: async () => (await getGrant()).token,
@@ -1597,6 +1609,28 @@ function watch(mode: string) {
             }
             continue;
           }
+          if (
+            isStreamNotFoundError(error) &&
+            mode === 'meta' &&
+            activeRepoSession
+          ) {
+            const targetRepoSession = activeRepoSession;
+            const provisionOutcome = await attemptProvisionMissingMetaStream({
+              mode,
+              readOnly: state.workspaceReadOnly,
+              alreadyAttempted: metaProvisionAttempted,
+              provision: () => targetRepoSession.provisionMetaStream(),
+            });
+            metaProvisionAttempted = provisionOutcome.attempted;
+            if (signal.aborted) return;
+            if (provisionOutcome.recovered) {
+              channel.emit('diagnostic', {
+                stage: 'meta_stream_provisioned',
+                stream: mode,
+              });
+              continue;
+            }
+          }
           markUnhealthy();
           endCatchUp();
           channel.emit('creationOptionsChanged', {});
@@ -1625,7 +1659,10 @@ function watch(mode: string) {
         const authorization = await getGrant();
         if (signal.aborted) return;
         const stream = streamNameFor();
-        const bucket = authorization.bucketId || DEFAULT_STREAMS_BUCKET_ID;
+        const bucket = resolveStreamsBucketId(
+          authorization,
+          state.workspaceMode === 'e2ee',
+        );
         const client = new StreamsClient({
           url: `${authorization.gatewayBaseUrl.replace(/\/$/, '')}/ds/${encodeURIComponent(bucket)}/${encodeURIComponent(stream)}`,
           auth: async () => (await getGrant()).token,
@@ -1687,8 +1724,31 @@ function watch(mode: string) {
             await delay(30000, signal);
             continue;
           }
+          if (initial.result.code === 'not_found' && mode === 'meta') {
+            const provisionOutcome = await attemptProvisionMissingMetaStream({
+              mode,
+              readOnly: state.workspaceReadOnly,
+              alreadyAttempted: metaProvisionAttempted,
+              provision: async () => {
+                const created = await client.create({
+                  contentType: 'application/octet-stream',
+                });
+                return created.ok || created.result.code === 'conflict';
+              },
+            });
+            metaProvisionAttempted = provisionOutcome.attempted;
+            if (signal.aborted) return;
+            if (provisionOutcome.recovered) {
+              channel.emit('diagnostic', {
+                stage: 'meta_stream_provisioned',
+                stream: mode,
+              });
+              continue;
+            }
+          }
           throw streamErrorFrom(initial.result);
         }
+        metaProvisionAttempted = false;
         const flock = new Flock(`lody-ios-${crypto.randomUUID()}`);
         const data = initial.result;
         const snapshotBytes = data.snapshot?.body.length ?? 0;

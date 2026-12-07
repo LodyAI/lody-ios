@@ -33,8 +33,11 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     let (store, dir) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: dir) }
 
+    let ws = "ws-coalesce-\(UUID().uuidString)"
+    try WorkspaceModePins.shared.observe(ws, mode: .plaintext)
+
     let runtime = DataRuntime(localStore: store, sessionCacheDebounceNanoseconds: 80_000_000)
-    runtime.workspace = "ws-1"
+    runtime.workspace = ws
     runtime.userId = "user-1"
     runtime.generation = 1
 
@@ -43,7 +46,7 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(runtime.sessionWriteDispatchCount, 1)
     XCTAssertEqual(runtime.pendingSessionWriteCount, 0)
     await drainLocalStoreQueue()
-    XCTAssertEqual(try store.read(sessionKey(id: "s1")), #"{"v":1,"rev":0}"#)
+    XCTAssertEqual(try store.read(sessionKey(workspace: ws, id: "s1")), #"{"v":1,"rev":0}"#)
 
     // 2. Burst of 20 streaming updates collapses into one debounced write with the latest payload.
     for idx in 1...20 {
@@ -62,7 +65,7 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(runtime.sessionWriteDispatchCount, 2)
     XCTAssertEqual(runtime.pendingSessionWriteCount, 0)
     await drainLocalStoreQueue()
-    XCTAssertEqual(try store.read(sessionKey(id: "s1")), #"{"v":1,"rev":20}"#)
+    XCTAssertEqual(try store.read(sessionKey(workspace: ws, id: "s1")), #"{"v":1,"rev":20}"#)
 
     // 3. Session finishing work (completed via sessionCache progress event with nil session) flushes immediately.
     runtime.receiveSession("s1", session: #"{"v":1,"rev":21}"#, synced: true, work: ("w1", "receiving"), active: true)
@@ -72,7 +75,7 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(runtime.sessionWriteDispatchCount, 3)
     XCTAssertEqual(runtime.pendingSessionWriteCount, 0)
     await drainLocalStoreQueue()
-    XCTAssertEqual(try store.read(sessionKey(id: "s1")), #"{"v":1,"rev":21}"#)
+    XCTAssertEqual(try store.read(sessionKey(workspace: ws, id: "s1")), #"{"v":1,"rev":21}"#)
 
     // 3b. Transitioning work from active ("receiving") to nil also flushes immediately.
     runtime.receiveSession("s1", session: #"{"v":1,"rev":210}"#, synced: true, work: ("w1b", "receiving"), active: true)
@@ -81,7 +84,7 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(runtime.sessionWriteDispatchCount, 4)
     XCTAssertEqual(runtime.pendingSessionWriteCount, 0)
     await drainLocalStoreQueue()
-    XCTAssertEqual(try store.read(sessionKey(id: "s1")), #"{"v":1,"rev":211}"#)
+    XCTAssertEqual(try store.read(sessionKey(workspace: ws, id: "s1")), #"{"v":1,"rev":211}"#)
 
     // 4. closeSession flushes any pending debounced write immediately.
     runtime.receiveSession("s1", session: #"{"v":1,"rev":22}"#, synced: true, work: ("w2", "receiving"), active: true)
@@ -90,7 +93,7 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(runtime.sessionWriteDispatchCount, 5)
     XCTAssertEqual(runtime.pendingSessionWriteCount, 0)
     await drainLocalStoreQueue()
-    XCTAssertEqual(try store.read(sessionKey(id: "s1")), #"{"v":1,"rev":22}"#)
+    XCTAssertEqual(try store.read(sessionKey(workspace: ws, id: "s1")), #"{"v":1,"rev":22}"#)
 
     // 5. didEnterBackgroundNotification flushes pending writes across multiple sessions immediately.
     runtime.receiveSession("s2", session: #"{"v":1,"rev":0}"#, synced: true, work: nil, active: false)
@@ -102,8 +105,8 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(runtime.sessionWriteDispatchCount, 8)
     XCTAssertEqual(runtime.pendingSessionWriteCount, 0)
     await drainLocalStoreQueue()
-    XCTAssertEqual(try store.read(sessionKey(id: "s1")), #"{"v":1,"rev":23}"#)
-    XCTAssertEqual(try store.read(sessionKey(id: "s2")), #"{"v":1,"rev":1}"#)
+    XCTAssertEqual(try store.read(sessionKey(workspace: ws, id: "s1")), #"{"v":1,"rev":23}"#)
+    XCTAssertEqual(try store.read(sessionKey(workspace: ws, id: "s2")), #"{"v":1,"rev":1}"#)
 
     // 6. stop() drops pending writes so sign-out / unsubscribe never writes stale data.
     runtime.receiveSession("s1", session: #"{"v":1,"rev":24}"#, synced: true, work: ("w5", "receiving"), active: true)
@@ -113,7 +116,7 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     try await Task.sleep(nanoseconds: 120_000_000)
     await drainLocalStoreQueue()
     XCTAssertEqual(runtime.sessionWriteDispatchCount, 8)
-    XCTAssertEqual(try store.read(sessionKey(userId: "user-1", workspace: "ws-1", id: "s1")), #"{"v":1,"rev":23}"#)
+    XCTAssertEqual(try store.read(sessionKey(userId: "user-1", workspace: ws, id: "s1")), #"{"v":1,"rev":23}"#)
   }
 
   func testScopeChangeDropsPendingWritesAndGenerationFence() async throws {

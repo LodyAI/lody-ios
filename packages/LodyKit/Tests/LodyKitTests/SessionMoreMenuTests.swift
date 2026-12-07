@@ -253,10 +253,9 @@ final class SessionMoreMenuTests: XCTestCase {
       XCTAssertEqual(restrictedShare.children.map(\.title), [shareConversationTitle])
     }
 
-    // Unverified/non-plaintext workspaces hide Share as image while keeping Share conversation.
+    // Unverified/non-plaintext workspaces strictly omit the Share submenu (no link or image sharing).
     let unverifiedController = makeController(session: session, layout: StatusViewLayout())
-    let unverifiedShare = try XCTUnwrap(unverifiedController.moreMenuElements().first { $0.title == shareTitle } as? UIMenu)
-    XCTAssertEqual(unverifiedShare.children.map(\.title), [shareConversationTitle])
+    XCTAssertNil(unverifiedController.moreMenuElements().first { $0.title == shareTitle })
   }
 
   func testRemotePreviewPolicyHandlesMacOSOwnerCapabilityOfflineAndBrowserStates() {

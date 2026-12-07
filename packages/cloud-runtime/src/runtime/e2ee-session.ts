@@ -949,9 +949,13 @@ export class E2eeSessionController {
       expiresIn?: number;
       expiresAt?: number;
     };
+    const bucketId =
+      typeof val.bucketId === 'string' ? val.bucketId.trim() : '';
+    if (!bucketId || bucketId === 'lody') {
+      throw new ContractError('e2ee_content_bucket_unavailable', false);
+    }
     if (
       !val.token ||
-      !val.bucketId ||
       !val.gatewayBaseUrl ||
       typeof val.expiresIn !== 'number'
     ) {
@@ -960,7 +964,7 @@ export class E2eeSessionController {
     return {
       token: val.token,
       ...(val.attachmentToken ? { attachmentToken: val.attachmentToken } : {}),
-      bucketId: val.bucketId,
+      bucketId,
       gatewayBaseUrl: val.gatewayBaseUrl,
       expiresIn: val.expiresIn,
       expiresAt: val.expiresAt ?? Date.now() + val.expiresIn * 1000,

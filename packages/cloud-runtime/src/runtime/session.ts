@@ -89,12 +89,15 @@ import {
   streamsWebSocketFor,
 } from './live-read.ts';
 
+import { resolveStreamsBucketId } from './streams-bucket.ts';
+
 type Grant = {
   token: string;
   gatewayBaseUrl: string;
   shardHostSuffix?: string;
   bucketId?: string;
   attachmentToken?: string;
+  encrypted?: boolean;
 };
 export type SessionTarget =
   | { backend: 'loro' }
@@ -2104,7 +2107,7 @@ export async function importUpdatesYielding(
 }
 export async function clientFor(id: string, getGrant: () => Promise<Grant>) {
   const grant = await getGrant();
-  const bucket = grant.bucketId || 'lody';
+  const bucket = resolveStreamsBucketId(grant);
   return new StreamsClient({
     url: `${grant.gatewayBaseUrl.replace(/\/$/, '')}/ds/${encodeURIComponent(bucket)}/${encodeURIComponent(id)}`,
     auth: async () => (await getGrant()).token,
@@ -3075,6 +3078,25 @@ function activeAssistantTurn<T extends Record<string, any>>(
   return undefined;
 }
 
+export type TurnIntentSigner = (input: {
+  readonly workspaceId: string;
+  readonly targetMachineId: string;
+  readonly sessionId: string;
+  readonly userTurnId: string;
+  readonly inputConfig: Record<string, unknown>;
+  readonly derivedFrom?: { sessionId: string; userTurnId: string };
+  readonly scheduleRun?: Record<string, unknown>;
+}) => Promise<string | undefined>;
+
+export type PermissionIntentSigner = (input: {
+  readonly workspaceId: string;
+  readonly targetMachineId: string;
+  readonly sessionId: string;
+  readonly requestId: string;
+  readonly outcome: Record<string, unknown>;
+  readonly toolCall: Record<string, unknown>;
+}) => Promise<string | undefined>;
+
 export function appendUserTurn(
   doc: LoroDoc,
   id: string,
@@ -3083,6 +3105,7 @@ export function appendUserTurn(
   config: Record<string, any>,
   timestamp: string,
   status = 'pending',
+  e2eeIntent?: string,
 ) {
   const history = doc.getList('history');
   const entry = history.pushContainer(new LoroMap());
@@ -3095,6 +3118,7 @@ export function appendUserTurn(
     read: false,
     finished: true,
     fileDiff: [],
+    ...(e2eeIntent ? { e2eeIntent } : {}),
   }))
     entry.set(key, value);
   const items = entry.setContainer('items', new LoroList());
@@ -3108,7 +3132,7 @@ export function appendUserTurn(
   }
   const input = entry.setContainer('inputConfig', new LoroMap());
   for (const [key, value] of Object.entries(config))
-    if (value !== undefined) input.set(key, value);
+    if (value !== undefined && key !== 'e2eeIntent') input.set(key, value);
   doc.commit();
 }
 export function checkTurnQuota(args: {
@@ -3150,7 +3174,7 @@ export async function sendTurn(
     cliType?: string;
     agentType?: string;
     resume?: string;
-    e2eeIntent?: string;
+    signTurnIntent?: TurnIntentSigner;
     modelId?: string | null;
     modeId?: string;
     reasoningEffort?: string | null;
@@ -3431,7 +3455,6 @@ export async function sendTurn(
           }
         : {}),
       resume: args.resume,
-      ...(args.e2eeIntent ? { e2eeIntent: args.e2eeIntent } : {}),
     };
     if (args.agentRoleId === null) {
       // An explicit None: the conversation no longer runs as its Role.
@@ -3495,6 +3518,24 @@ export async function sendTurn(
           !hasReplyAfterLastUser));
     if (!targetIsCurrent(state))
       return { id, state: 'not_sent', reason: 'workspace_changed' };
+    const intentInputConfig = queued
+      ? { ...inputConfig, chainDepth: 0 }
+      : inputConfig;
+    const e2eeIntent = args.signTurnIntent
+      ? await raceWithAbort(
+          sendSignal,
+          args.signTurnIntent({
+            workspaceId: state.workspace,
+            targetMachineId: args.machineId,
+            sessionId: state.id,
+            userTurnId: id,
+            inputConfig: intentInputConfig,
+          }),
+        )
+      : undefined;
+    sendSignal.throwIfAborted();
+    if (!targetIsCurrent(state))
+      return { id, state: 'not_sent', reason: 'workspace_changed' };
     if (state.target?.backend === 'roost') {
       const roostTarget = currentRoostTarget(state);
       if (!roostTarget || roostTarget.machineId !== args.machineId)
@@ -3517,6 +3558,7 @@ export async function sendTurn(
         const entry = parseHistoryWrite(HistoryEntryWriteSchema, {
           ...prepared,
           id,
+          ...(e2eeIntent ? { e2eeIntent } : {}),
         });
         sendSignal.throwIfAborted();
         try {
@@ -3561,6 +3603,7 @@ export async function sendTurn(
             userId: args.userId,
             timestamp,
             inputConfig,
+            ...(e2eeIntent ? { e2eeIntent } : {}),
           })
             .catch(() => ({ state: 'not_applied' }))
             .then((result) => {
@@ -3657,6 +3700,7 @@ export async function sendTurn(
                 userId: args.userId,
                 timestamp,
                 inputConfig,
+                ...(e2eeIntent ? { e2eeIntent } : {}),
               },
               () => sessionGrant(state),
               rpcSignal,
@@ -3694,6 +3738,7 @@ export async function sendTurn(
             userId: args.userId,
             userTurnId: id,
             timestamp,
+            ...(e2eeIntent ? { e2eeIntent } : {}),
           }))
             item.set(key, value);
           const config = item.setContainer('acpSessionConfig', new LoroMap());
@@ -3746,6 +3791,7 @@ export async function sendTurn(
         inputConfig,
         timestamp,
         guide ? 'pending_apply' : 'pending',
+        e2eeIntent,
       );
       update = staged.export({ mode: 'update', from: before });
     } finally {
@@ -3777,6 +3823,7 @@ export async function sendTurn(
         userId: args.userId,
         timestamp,
         inputConfig,
+        ...(e2eeIntent ? { e2eeIntent } : {}),
       })
         .catch(() => ({ state: 'not_applied' }))
         .then((result) => {
@@ -3840,6 +3887,7 @@ export async function sendTurn(
             userId: args.userId,
             timestamp,
             inputConfig,
+            ...(e2eeIntent ? { e2eeIntent } : {}),
           },
           () => sessionGrant(state),
           rpcSignal,
@@ -3894,7 +3942,10 @@ export async function controlTurn(
     messageId?: string;
     interrupt?: boolean;
   },
-  options?: { supportsOperationInbox?: boolean },
+  options?: {
+    supportsOperationInbox?: boolean;
+    signTurnIntent?: TurnIntentSigner;
+  },
 ): Promise<ControlTurnResult> {
   const state = active;
   if (
@@ -4005,8 +4056,24 @@ export async function controlTurn(
         const needsQueuePrep =
           paused ||
           existingReceipt?.userId !== userId.trim() ||
-          hasStaleSteerMeta;
+          hasStaleSteerMeta ||
+          (Boolean(options?.signTurnIntent) &&
+            typeof item?.e2eeIntent !== 'string');
         if (needsQueuePrep) {
+          const cleanInterruptConfig = { ...config };
+          delete cleanInterruptConfig._lodyDeliveryKind;
+          delete cleanInterruptConfig._lodySteerTarget;
+          delete cleanInterruptConfig._lodySteerMode;
+          delete cleanInterruptConfig.e2eeIntent;
+          const interruptIntent = options?.signTurnIntent
+            ? await options.signTurnIntent({
+                workspaceId: state.workspace,
+                targetMachineId: args.machineId,
+                sessionId: state.id,
+                userTurnId: steerMessageId,
+                inputConfig: cleanInterruptConfig,
+              })
+            : undefined;
           const before = state.doc.version();
           const stagedInterrupt = forkStagedSessionDoc(state.doc);
           let interruptUpdate: Uint8Array;
@@ -4023,12 +4090,16 @@ export async function controlTurn(
               queued.delete('paused');
               queued.set('userTurnId', steerMessageId);
             }
+            if (interruptIntent) {
+              queued.set('e2eeIntent', interruptIntent);
+            }
             stagedInterrupt
               .getMap('humanInputReceipts')
               .set(steerMessageId, { userId: userId.trim() });
             queuedConfig.delete('_lodyDeliveryKind');
             queuedConfig.delete('_lodySteerTarget');
             queuedConfig.delete('_lodySteerMode');
+            queuedConfig.delete('e2eeIntent');
             stagedInterrupt.commit();
             interruptUpdate = stagedInterrupt.export({
               mode: 'update',
@@ -4120,6 +4191,18 @@ export async function controlTurn(
         }
         const cleanConfig = { ...config };
         delete cleanConfig._lodyDeliveryKind;
+        delete cleanConfig.e2eeIntent;
+        const steerIntent = options?.signTurnIntent
+          ? await options.signTurnIntent({
+              workspaceId: state.workspace,
+              targetMachineId: args.machineId,
+              sessionId: state.id,
+              userTurnId: nativeSteerId,
+              inputConfig: cleanConfig,
+            })
+          : typeof item?.e2eeIntent === 'string'
+            ? item.e2eeIntent
+            : undefined;
         const prepared = buildPendingUserHistoryEntry({
           userId,
           inputBlocks: cleanConfig.inputBlocks ?? [
@@ -4133,6 +4216,7 @@ export async function controlTurn(
         const input = parseHistoryWrite(HistoryEntryWriteSchema, {
           ...prepared,
           id: nativeSteerId,
+          ...(steerIntent ? { e2eeIntent: steerIntent } : {}),
         });
         await persistRoostControlReceipt(
           state,
@@ -4182,6 +4266,7 @@ export async function controlTurn(
           userId,
           timestamp,
           inputConfig: cleanConfig,
+          ...(steerIntent ? { e2eeIntent: steerIntent } : {}),
         });
       }
       const before = state.doc.version();
@@ -4197,8 +4282,24 @@ export async function controlTurn(
       }
       // Move the same id atomically. pending_apply is durable intent, not delivery.
       // A lost append/RPC ACK must never trigger an automatic replay.
-      const { _lodyDeliveryKind: _ignoredDeliveryKind, ...steerConfig } =
-        config;
+      const {
+        _lodyDeliveryKind: _ignoredDeliveryKind,
+        e2eeIntent: _ignoredConfigIntent,
+        ...steerConfig
+      } = config;
+      const nativeSteerIntent = options?.signTurnIntent
+        ? await options.signTurnIntent({
+            workspaceId: state.workspace,
+            targetMachineId: args.machineId,
+            sessionId: state.id,
+            userTurnId: nativeSteerId,
+            inputConfig: steerConfig,
+          })
+        : typeof item?.e2eeIntent === 'string'
+          ? item.e2eeIntent
+          : typeof entry?.e2eeIntent === 'string'
+            ? entry.e2eeIntent
+            : undefined;
       const stagedNative = forkStagedSessionDoc(state.doc);
       let nativeUpdate: Uint8Array;
       try {
@@ -4218,6 +4319,7 @@ export async function controlTurn(
             steerConfig,
             timestamp,
             'pending_apply',
+            nativeSteerIntent,
           );
         } else {
           const stagedHistory = stagedNative.getList('history');
@@ -4225,6 +4327,7 @@ export async function controlTurn(
           if (!(pending instanceof LoroMap)) throw new Error('invalid_history');
           pending.set('status', 'pending_apply');
           pending.set('read', false);
+          if (nativeSteerIntent) pending.set('e2eeIntent', nativeSteerIntent);
         }
         if (index >= 0) stagedNative.getMovableList('mq').delete(index, 1);
         stagedNative.commit();
@@ -4259,6 +4362,7 @@ export async function controlTurn(
         userId,
         timestamp,
         inputConfig: steerConfig,
+        ...(nativeSteerIntent ? { e2eeIntent: nativeSteerIntent } : {}),
       };
       // Release the write lock in finally while this message awaits its receipt.
       return steerTurn(state, args.machineId, params);
@@ -4792,14 +4896,20 @@ export async function itemDetail(args: {
     nextCursor: truncated ? String(next) : undefined,
   };
 }
-export async function respondPermission(args: {
-  sessionId: string;
-  entryId: string;
-  itemId: string;
-  requestId: string;
-  optionId: string;
-  answers?: unknown;
-}) {
+export async function respondPermission(
+  args: {
+    sessionId: string;
+    entryId: string;
+    itemId: string;
+    requestId: string;
+    optionId: string;
+    answers?: unknown;
+  },
+  opts?: {
+    targetMachineId?: string;
+    signPermissionIntent?: PermissionIntentSigner;
+  },
+) {
   const state = active;
   if (!state || state.id !== args.sessionId || !sessionControlsReady(state))
     throw new Error('session_not_ready');
@@ -4848,6 +4958,25 @@ export async function respondPermission(args: {
     }
     return inFlight.promise;
   }
+  const signOutcomeIfNeeded = async (): Promise<Record<string, unknown>> => {
+    if (!opts?.signPermissionIntent) return outcome;
+    const targetMachineId =
+      opts.targetMachineId?.trim() ||
+      (state.target?.backend === 'roost' ? state.target.machineId : '');
+    const toolCall =
+      typeof item.toJSON === 'function'
+        ? (item.toJSON() as Record<string, unknown>)
+        : { permissionRequest: current };
+    const e2eeIntent = await opts.signPermissionIntent({
+      workspaceId: state.workspace,
+      targetMachineId,
+      sessionId: args.sessionId,
+      requestId: args.requestId,
+      outcome,
+      toolCall,
+    });
+    return e2eeIntent ? { ...outcome, e2eeIntent } : outcome;
+  };
   if (isRoost) {
     if (
       roostUnsentOutcome &&
@@ -4864,12 +4993,17 @@ export async function respondPermission(args: {
         state.roostUnsentPermissions ??= new Map();
         const alreadyWritten = state.roostUnsentPermissions.has(key);
         if (!alreadyWritten) {
-          state.roostUnsentPermissions.set(key, outcome);
+          const signedOutcome = await signOutcomeIfNeeded();
+          state.roostUnsentPermissions.set(key, signedOutcome);
           let accepted = false;
           try {
-            accepted = await reader.respondPermission(args.requestId, outcome, {
-              turnId: args.entryId,
-            });
+            accepted = await reader.respondPermission(
+              args.requestId,
+              signedOutcome,
+              {
+                turnId: args.entryId,
+              },
+            );
           } catch (error) {
             state.roostUnsentPermissions.delete(key);
             throw error;
@@ -4919,13 +5053,16 @@ export async function respondPermission(args: {
     const releaseDoc = holdDoc(state);
     try {
       let update: Uint8Array;
+      let storedOutcome = outcome;
       const cachedUnsent = state.unsent.get(key);
       if (
         cachedUnsent &&
         samePermissionOutcome(cachedUnsent.outcome, outcome)
       ) {
         update = cachedUnsent.update;
+        storedOutcome = cachedUnsent.outcome as Record<string, unknown>;
       } else {
+        storedOutcome = await signOutcomeIfNeeded();
         const before = state.doc.version();
         const staged = forkStagedSessionDoc(state.doc);
         try {
@@ -4933,8 +5070,12 @@ export async function respondPermission(args: {
           if (!stagedItem) return { state: 'stale' as const };
           const stagedRequest = stagedItem.get('permissionRequest');
           if (stagedRequest instanceof LoroMap)
-            stagedRequest.set('outcome', outcome);
-          else stagedItem.set('permissionRequest', { ...current, outcome });
+            stagedRequest.set('outcome', storedOutcome);
+          else
+            stagedItem.set('permissionRequest', {
+              ...current,
+              outcome: storedOutcome,
+            });
           staged.commit();
           update = staged.export({ mode: 'update', from: before });
         } finally {
@@ -4942,7 +5083,7 @@ export async function respondPermission(args: {
         }
       }
       // Register before awaiting: a thrown transport error also needs explicit retry.
-      state.unsent.set(key, { update, outcome });
+      state.unsent.set(key, { update, outcome: storedOutcome });
       const result = await state.client.append({
         part: {
           contentType: 'application/octet-stream',
@@ -4951,7 +5092,7 @@ export async function respondPermission(args: {
       });
       if (!result.ok) {
         // A user-initiated retry re-sends the staged update; nothing replays on its own.
-        state.unsent.set(key, { update, outcome });
+        state.unsent.set(key, { update, outcome: storedOutcome });
         throw new Error('upload_failed');
       }
       state.doc.import(update);
@@ -5367,6 +5508,7 @@ export async function manageMessageQueue(
   ) => text,
   signal?: AbortSignal,
   workspaceReplica?: () => WorkspaceFlockReplica | undefined,
+  signTurnIntent?: TurnIntentSigner,
 ): Promise<ManageMessageQueueResult> {
   const state = active;
   if (!state || state.id !== args.sessionId || !sessionControlsReady(state)) {
@@ -5734,6 +5876,20 @@ export async function manageMessageQueue(
         typeof orig.userTurnId === 'string' && orig.userTurnId.trim()
           ? orig.userTurnId.trim()
           : args.itemId;
+      delete nextConfig.e2eeIntent;
+      const savedIntent = signTurnIntent
+        ? await raceWithAbort(
+            saveSignal,
+            signTurnIntent({
+              workspaceId: state.workspace,
+              targetMachineId: args.machineId ?? '',
+              sessionId: state.id,
+              userTurnId,
+              inputConfig: nextConfig,
+            }),
+          )
+        : undefined;
+      saveSignal.throwIfAborted();
       const outcome = await appendStagedQueueUpdate(state, (staged) => {
         const list = staged.getMovableList('mq');
         const index = findQueueItemIndex(list, args.itemId);
@@ -5748,11 +5904,15 @@ export async function manageMessageQueue(
         if (typeof args.userName === 'string' && args.userName.trim()) {
           map.set('userName', args.userName.trim());
         }
+        if (savedIntent) {
+          map.set('e2eeIntent', savedIntent);
+        }
         map.set('isEditing', false);
         map.delete('editingStartedAt');
         const configMap = map.setContainer('acpSessionConfig', new LoroMap());
         for (const [key, value] of Object.entries(nextConfig)) {
-          if (value !== undefined) configMap.set(key, value);
+          if (value !== undefined && key !== 'e2eeIntent')
+            configMap.set(key, value);
         }
         return { changed: true, turnId: userTurnId };
       });
@@ -5799,6 +5959,7 @@ export async function manageMessageQueue(
       _lodyDeliveryKind: _d,
       _lodySteerMode: _m,
       _lodySteerTarget: _t,
+      e2eeIntent: _ignoredQueuedIntent,
       ...inputConfig
     } = rawConfig as Record<string, any>;
     const paused = item.paused === true;
@@ -5809,6 +5970,17 @@ export async function manageMessageQueue(
     const userTurnId = paused
       ? `queue-resend:${originalTurnId}`
       : originalTurnId;
+    const promotedIntent = signTurnIntent
+      ? await signTurnIntent({
+          workspaceId: state.workspace,
+          targetMachineId: args.machineId,
+          sessionId: state.id,
+          userTurnId,
+          inputConfig,
+        })
+      : typeof item.e2eeIntent === 'string'
+        ? item.e2eeIntent
+        : undefined;
     let promotedUserId = args.userId;
     if (!paused && typeof item.userId === 'string' && item.userId) {
       promotedUserId = item.userId;
@@ -5845,6 +6017,7 @@ export async function manageMessageQueue(
       const input = parseHistoryWrite(HistoryEntryWriteSchema, {
         ...prepared,
         id: userTurnId,
+        ...(promotedIntent ? { e2eeIntent: promotedIntent } : {}),
       });
       try {
         await persistRoostControlReceipt(state, userTurnId, promotedUserId);
@@ -5932,6 +6105,7 @@ export async function manageMessageQueue(
             userId: promotedUserId,
             timestamp: promotedTimestamp,
             inputConfig,
+            ...(promotedIntent ? { e2eeIntent: promotedIntent } : {}),
           },
           () => sessionGrant(state),
           AbortSignal.any([
@@ -5967,6 +6141,7 @@ export async function manageMessageQueue(
           inputConfig,
           promotedTimestamp,
           'pending',
+          promotedIntent,
         );
         list.delete(idx, 1);
         return { changed: true, turnId: userTurnId };
@@ -6013,6 +6188,7 @@ export async function manageMessageQueue(
             userId: promotedUserId,
             timestamp: promotedTimestamp,
             inputConfig,
+            ...(promotedIntent ? { e2eeIntent: promotedIntent } : {}),
           },
           () => sessionGrant(state),
           rpcSignal,

@@ -12,6 +12,7 @@ import {
   streamsWebSocketEnabled,
   workspaceSocketPoolKey,
 } from './live-read.ts';
+import { resolveStreamsBucketId } from './streams-bucket.ts';
 
 declare const LODY_MOBILE_STORAGE_SUFFIX: string;
 
@@ -29,7 +30,9 @@ export type RoostWindow = {
   turns: readonly RoostTurn[];
 };
 
-export type MobileRoostGrant = (() => Promise<RoostStreamsTransportAccess>) & {
+export type MobileRoostGrant = (() => Promise<
+  RoostStreamsTransportAccess & { encrypted?: boolean }
+>) & {
   invalidate?: (failedToken?: string) => void;
 };
 
@@ -159,13 +162,16 @@ function buildTransportResolver(
     const grant = await getGrant();
     opts?.signal?.throwIfAborted();
     if (!isAllowed()) throw new Error('workspace_changed');
+    const resolvedBucketId = grant.encrypted
+      ? resolveStreamsBucketId(grant, true)
+      : grant.bucketId;
     return {
       token: grant.token,
       gatewayBaseUrl: grant.gatewayBaseUrl,
       ...(grant.shardHostSuffix
         ? { shardHostSuffix: grant.shardHostSuffix }
         : {}),
-      ...(grant.bucketId ? { bucketId: grant.bucketId } : {}),
+      ...(resolvedBucketId ? { bucketId: resolvedBucketId } : {}),
     };
   };
 }
