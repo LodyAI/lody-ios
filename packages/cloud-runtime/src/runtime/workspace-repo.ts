@@ -24,6 +24,7 @@ import {
   StreamsTransportAdapter,
   createRepoStreamsPersistence,
   type StreamsReplicaPersistence,
+  type StreamsRoomPayloadProtectionResolver,
 } from 'loro-repo/transport/streams';
 import { z } from 'zod';
 import type { Grant } from '../contract/methods.ts';
@@ -1056,6 +1057,8 @@ export async function openWorkspaceRepo(options: {
   workspaceId: string;
   getGrant: GrantSource;
   nativeStorage?: NativeRepoStorageCall;
+  payloadProtection?: StreamsRoomPayloadProtectionResolver;
+  payloadProtectionNamespace?: string;
   webSocketEnabled?: boolean;
   storageSuffix?: string;
   authPoolKey?: string;
@@ -1238,15 +1241,15 @@ export async function openWorkspaceRepo(options: {
     flushRoom,
     flushAllRooms,
   } = wrapAdapterPersistence(
-    (persistence) =>
-      new StreamsTransportAdapter({
+    (persistence) => {
+      const baseOptions = {
         bucketId: LORO_STREAMS_BUCKET_ID,
         metaStreamId: `${workspaceId}:meta`,
-        docStreamId: (docId) =>
+        docStreamId: (docId: string) =>
           docId.startsWith('session-')
             ? `${workspaceId}:s:${docId.slice('session-'.length)}`
             : docId,
-        flockDocStreamId: (flockDocId) => flockDocId,
+        flockDocStreamId: (flockDocId: string) => flockDocId,
         auth,
         baseUrl: gatewayBaseUrl,
         shardUrls,
@@ -1255,7 +1258,11 @@ export async function openWorkspaceRepo(options: {
         createStreamIfMissing: false,
         incompleteRecoveryScope,
         incompleteRecoveryStore,
-        diagnostics: (event) => {
+        diagnostics: (event: {
+          error?: unknown;
+          roomKind?: string;
+          roomId?: string;
+        }) => {
           if (!event.error) return;
           let roomKey = 'meta';
           if (event.roomKind === 'doc' && event.roomId) {
@@ -1287,7 +1294,7 @@ export async function openWorkspaceRepo(options: {
                 probe: false,
                 url: gatewayBaseUrl,
                 authPoolKey: poolKey,
-                auth: async ({ reason }) => {
+                auth: async ({ reason }: { reason: string }) => {
                   const previous = lastToken;
                   if (reason === 'reauth') {
                     getGrant.invalidate?.(previous);
@@ -1310,7 +1317,16 @@ export async function openWorkspaceRepo(options: {
             }
           : {}),
         persistence,
-      }),
+      };
+      if (options.payloadProtection && options.payloadProtectionNamespace) {
+        return new StreamsTransportAdapter({
+          ...baseOptions,
+          payloadProtection: options.payloadProtection,
+          payloadProtectionNamespace: options.payloadProtectionNamespace,
+        });
+      }
+      return new StreamsTransportAdapter(baseOptions);
+    },
     {
       auth,
       coalesceMs: options.cursorPersistCoalesceMs,

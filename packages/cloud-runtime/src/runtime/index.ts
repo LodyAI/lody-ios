@@ -98,6 +98,7 @@ import { registerE2ee } from './handlers/e2ee.ts';
 import { E2eeSessionController } from './e2ee-session.ts';
 import {
   createCiphertextRepoStorageCall,
+  createStreamsPayloadProtectionResolver,
   signWorkspaceExecutionIntent,
 } from './e2ee-transport.ts';
 import {
@@ -363,6 +364,15 @@ async function ensureWorkspaceRepo(
           accountId,
           workspaceId,
           getGrant: scopedGrant,
+          ...(state.workspaceMode === 'e2ee'
+            ? {
+                payloadProtectionNamespace: workspaceId,
+                payloadProtection: createStreamsPayloadProtectionResolver(
+                  e2eeSession,
+                  workspaceId,
+                ),
+              }
+            : {}),
           ...(useNativeStorage
             ? {
                 nativeStorage:

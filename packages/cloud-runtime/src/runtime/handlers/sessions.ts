@@ -52,6 +52,7 @@ import {
   type MetaReplica,
   type RuntimeContext,
 } from './context.ts';
+import { computeContentDigestHex } from '../e2ee-transport.ts';
 import type { registerMentions } from './mentions.ts';
 
 const cleared = (value?: { value: string | null }) =>
@@ -67,6 +68,32 @@ export function registerSessions(
     if (state.workspaceMode === 'e2ee') {
       ctx.e2ee?.requireUnlocked(workspaceId);
     }
+  }
+  async function signE2eeIntent(input: {
+    workspaceId: string;
+    targetMachineId: string;
+    scope: string;
+    messageId: string;
+    payload: unknown;
+    kind?: 1 | 2 | 3;
+  }): Promise<string | undefined> {
+    if (state.workspaceMode !== 'e2ee') return undefined;
+    requireWritableWorkspace(input.workspaceId);
+    if (!ctx.signIntent) {
+      throw new Error('e2ee_intent_signer_unavailable');
+    }
+    return ctx.signIntent({
+      workspaceId: input.workspaceId,
+      targetMachineId: input.targetMachineId,
+      scope: input.scope,
+      messageId: input.messageId,
+      contentDigest: computeContentDigestHex(
+        typeof input.payload === 'string'
+          ? input.payload
+          : JSON.stringify(input.payload),
+      ),
+      kind: input.kind,
+    });
   }
   function metaWrite(args: { workspaceId: string }, healthy = false) {
     requireWritableWorkspace(args.workspaceId);
@@ -196,11 +223,23 @@ export function registerSessions(
     if (!target || target === args.sourceSessionId)
       return { state: 'rejected', reason: 'turn_unavailable' as const };
     const key = `${state.workspace}:${target}`;
+    const e2eeIntent = await signE2eeIntent({
+      workspaceId: state.workspace,
+      targetMachineId: meta!.machineId,
+      scope: `session:${target}`,
+      messageId: args.sourceTurnId,
+      payload: {
+        sourceSessionId: args.sourceSessionId,
+        sourceTurnId: args.sourceTurnId,
+        targetSessionId: target,
+      },
+    });
     const request = {
       sourceSessionId: args.sourceSessionId,
       sourceTurnId: args.sourceTurnId,
       targetSessionId: target,
       requestedByUserId: state.userId,
+      ...(e2eeIntent ? { e2eeIntent } : {}),
     };
     return forkOnce(forkAttempts, key, request, () =>
       machineRpc(
@@ -356,6 +395,16 @@ export function registerSessions(
               a.agentType === session.agentType),
       );
       if (!agent) return { state: 'rejected' };
+      await signE2eeIntent({
+        workspaceId: args.workspaceId,
+        targetMachineId: agent.machineId,
+        scope: `session:${args.sessionId}`,
+        messageId: args.sessionId,
+        payload: {
+          parentSessionId: args.parentSessionId,
+          agentConfigId: agent.id,
+        },
+      });
       const result = await createSession(
         {
           workspaceId: args.workspaceId,
@@ -449,6 +498,16 @@ export function registerSessions(
             sessionId: args.sessionId,
           })
         : [];
+      await signE2eeIntent({
+        workspaceId: args.workspaceId,
+        targetMachineId: args.machineId,
+        scope: `session:${args.sessionId}`,
+        messageId: args.sessionId,
+        payload: {
+          agentConfigId: args.agentConfigId,
+          projectId: args.projectId,
+        },
+      });
       const result = await createSession(
         tabContext
           ? {
@@ -733,10 +792,31 @@ export function registerSessions(
   });
   channel.handle('respondPermission', async (args) => {
     requireWritableWorkspace(state.workspace);
+    const meta = state.metaReplica
+      ? metaOf(state.metaReplica.flock, `session-${args.sessionId}`)
+      : undefined;
+    await signE2eeIntent({
+      workspaceId: state.workspace,
+      targetMachineId: text(meta?.machineId) || 'machine',
+      scope: `session:${args.sessionId}`,
+      messageId: args.requestId,
+      payload: {
+        entryId: args.entryId,
+        itemId: args.itemId,
+        optionId: args.optionId,
+      },
+    });
     return respondPermission(args);
   });
-  channel.handle('controlTurn', (args) => {
+  channel.handle('controlTurn', async (args) => {
     requireWritableWorkspace(state.workspace);
+    await signE2eeIntent({
+      workspaceId: state.workspace,
+      targetMachineId: args.machineId,
+      scope: `session:${args.sessionId}`,
+      messageId: args.messageId ?? args.turnId,
+      payload: { action: args.action, turnId: args.turnId },
+    });
     const flock = state.metaReplica?.flock;
     const capabilities = flock
       ? machineMeta(flock, args.machineId).protocolCapabilities
@@ -838,7 +918,7 @@ export function registerSessions(
       Record<string, any> | undefined;
     return editSession(args, meta, capability);
   });
-  channel.handle('sendTurn', (wire) => {
+  channel.handle('sendTurn', async (wire) => {
     requireWritableWorkspace(state.workspace);
     if (!state.metaReplica)
       return { state: 'not_sent', reason: 'metadata_not_ready' };
@@ -851,6 +931,16 @@ export function registerSessions(
       flock.get(['e', room]),
     );
     if (!meta) return { state: 'not_sent', reason: 'session_not_ready' };
+    const e2eeIntent = await signE2eeIntent({
+      workspaceId: state.workspace,
+      targetMachineId: wire.machineId,
+      scope: `session:${wire.sessionId}`,
+      messageId: wire.id ?? `turn-${Date.now()}`,
+      payload: {
+        text: wire.text,
+        attachmentBlocks: wire.attachmentBlocks ?? [],
+      },
+    });
     const args = {
       ...wire,
       modelId: cleared(wire.modelId),
@@ -860,6 +950,7 @@ export function registerSessions(
         typeof meta?.agentConfigId === 'string'
           ? meta.agentConfigId
           : undefined,
+      ...(e2eeIntent ? { e2eeIntent } : {}),
     };
     const sourceWorkspace = state.workspace;
     const source = {

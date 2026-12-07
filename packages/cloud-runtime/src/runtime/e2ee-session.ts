@@ -1,3 +1,4 @@
+import { Effect } from 'effect';
 import type {
   E2eeCloudParams,
   E2eeCloudResult,
@@ -28,6 +29,21 @@ export interface E2eeHostBridge {
   emitState(event: E2eeStateEvent): void;
 }
 
+/**
+ * Independent 32-byte device key triad per upstream `@lody/e2ee-core`
+ * `deriveDeviceKeySet` specification. Never reuse one seed across domains.
+ */
+export interface DeviceKeyTriad {
+  readonly signatureSeed: Uint8Array;
+  readonly encryptionSeed: Uint8Array;
+  readonly transportSeed: Uint8Array;
+}
+
+export interface VerifiedEpochEnvelopeRecord {
+  readonly senderDeviceId: string;
+  readonly frame: Uint8Array;
+}
+
 export interface WorkspaceKeyMaterial {
   readonly workspaceId: string;
   readonly accountId: string;
@@ -37,18 +53,58 @@ export interface WorkspaceKeyMaterial {
   epoch: number;
   ledgerPosition: number;
   ledgerHead: string;
-  /** Signing private key / seed for ECDSA-P384 execution intents (wiped on wipe()). */
-  signingSeed: Uint8Array;
+  /** Independent 32-byte seeds (all wiped via `.fill(0)` on switch/halt/dispose). */
+  readonly seeds: DeviceKeyTriad;
+  /** Verified upstream `LedgerView` produced by `e2eeProtocol.verifyLedger`. */
+  verifiedLedger: unknown;
   /** Active epoch symmetric keys (32 bytes each, keyed by epoch number; wiped on wipe()). */
   readonly epochKeys: Map<number, Uint8Array>;
+  /** Verified mailbox epoch envelopes (opened on demand into fresh opaque `EpochKey`s). */
+  readonly epochEnvelopes?: Map<number, VerifiedEpochEnvelopeRecord>;
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) diff |= a[i]! ^ b[i]!;
+  return diff === 0;
+}
+
+export function assertDistinctDeviceSeeds(seeds: DeviceKeyTriad): void {
+  const { signatureSeed, encryptionSeed, transportSeed } = seeds;
+  for (const s of [signatureSeed, encryptionSeed, transportSeed]) {
+    if (!(s instanceof Uint8Array) || s.byteLength !== 32) {
+      throw new ContractError('e2ee_invalid_device_seeds', false);
+    }
+  }
+  if (
+    bytesEqual(signatureSeed, encryptionSeed) ||
+    bytesEqual(signatureSeed, transportSeed) ||
+    bytesEqual(encryptionSeed, transportSeed)
+  ) {
+    throw new ContractError(
+      'e2ee_reused_device_seed',
+      false,
+      'signatureSeed, encryptionSeed, and transportSeed must be independent',
+    );
+  }
 }
 
 export function wipeKeyMaterial(material: WorkspaceKeyMaterial): void {
-  material.signingSeed.fill(0);
+  material.seeds.signatureSeed.fill(0);
+  material.seeds.encryptionSeed.fill(0);
+  material.seeds.transportSeed.fill(0);
   for (const key of material.epochKeys.values()) {
     key.fill(0);
   }
   material.epochKeys.clear();
+  if (material.epochEnvelopes) {
+    for (const env of material.epochEnvelopes.values()) {
+      env.frame.fill(0);
+    }
+    material.epochEnvelopes.clear();
+  }
+  material.verifiedLedger = undefined;
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {
@@ -109,8 +165,11 @@ export function classifyE2eeErrorCode(
   return undefined;
 }
 
-interface StoredDeviceSlot {
-  v: 1;
+const CUSTODY_SLOT_NAME = 'device.sealed.v2';
+const CUSTODY_IV_BYTES = 12;
+
+interface SealedDeviceStatePayload {
+  v: 2;
   workspaceId: string;
   genesisHash: string;
   deviceId: string;
@@ -118,9 +177,162 @@ interface StoredDeviceSlot {
   epoch: number;
   ledgerPosition: number;
   ledgerHead: string;
-  signingSeedBase64: string;
+  signatureSeedBase64: string;
+  encryptionSeedBase64: string;
+  transportSeedBase64: string;
   epochKeysBase64: Record<string, string>;
+  epochEnvelopes?: Record<
+    string,
+    { senderDeviceId: string; frameBase64: string }
+  >;
   pendingState?: 'awaiting_approval' | 'awaiting_keys';
+}
+
+function custodyAad(
+  accountId: string,
+  workspaceId: string,
+  slot: string,
+): Uint8Array<ArrayBuffer> {
+  const bytes = new TextEncoder().encode(
+    JSON.stringify(['lody-ios-custody-v2', accountId, workspaceId, slot]),
+  );
+  const out = new Uint8Array(new ArrayBuffer(bytes.byteLength));
+  out.set(bytes);
+  return out;
+}
+
+/**
+ * Encrypts local device custody state with the Swift Keychain KEK (AES-256-GCM)
+ * before writing to `hostCalls.e2eeCustody`. Plaintext key material never leaves
+ * runtime memory unencrypted.
+ */
+export async function sealCustodySlot(
+  bridge: E2eeHostBridge,
+  accountId: string,
+  workspaceId: string,
+  payload: SealedDeviceStatePayload,
+  slot = CUSTODY_SLOT_NAME,
+): Promise<void> {
+  const kekReply = await bridge.custody({
+    operation: 'getOrCreateKek',
+    accountId,
+  });
+  if (!kekReply.ok || !kekReply.keyBase64) {
+    throw new ContractError('e2ee_custody_kek_unavailable', false);
+  }
+  const rawKek = base64ToBytes(kekReply.keyBase64);
+  if (rawKek.byteLength !== 32) {
+    rawKek.fill(0);
+    throw new ContractError('e2ee_custody_kek_invalid', false);
+  }
+  try {
+    const key = await crypto.subtle.importKey(
+      'raw',
+      rawKek as Uint8Array<ArrayBuffer>,
+      'AES-GCM',
+      false,
+      ['encrypt'],
+    );
+    const iv = crypto.getRandomValues(new Uint8Array(CUSTODY_IV_BYTES));
+    const plaintext = new TextEncoder().encode(JSON.stringify(payload));
+    const ciphertext = new Uint8Array(
+      await crypto.subtle.encrypt(
+        {
+          name: 'AES-GCM',
+          iv,
+          additionalData: custodyAad(accountId, workspaceId, slot),
+        },
+        key,
+        plaintext,
+      ),
+    );
+    plaintext.fill(0);
+    const wrapped = new Uint8Array(CUSTODY_IV_BYTES + ciphertext.byteLength);
+    wrapped.set(iv, 0);
+    wrapped.set(ciphertext, CUSTODY_IV_BYTES);
+    const writeReply = await bridge.custody({
+      operation: 'writeSlot',
+      accountId,
+      workspaceId,
+      slot,
+      dataBase64: bytesToBase64(wrapped),
+    });
+    if (!writeReply.ok) {
+      throw new ContractError('e2ee_custody_write_failed', true);
+    }
+  } finally {
+    rawKek.fill(0);
+  }
+}
+
+/**
+ * Reads and decrypts a KEK-sealed custody slot via `hostCalls.e2eeCustody`.
+ * Returns `undefined` if no slot exists; throws fail-closed on KEK mismatch or tampering.
+ */
+export async function openCustodySlot(
+  bridge: E2eeHostBridge,
+  accountId: string,
+  workspaceId: string,
+  slot = CUSTODY_SLOT_NAME,
+): Promise<SealedDeviceStatePayload | undefined> {
+  const slotReply = await bridge.custody({
+    operation: 'readSlot',
+    accountId,
+    workspaceId,
+    slot,
+  });
+  if (!slotReply.ok || !slotReply.dataBase64) return undefined;
+  const wrapped = base64ToBytes(slotReply.dataBase64);
+  if (wrapped.byteLength <= CUSTODY_IV_BYTES + 16) {
+    throw new ContractError('e2ee_custody_corrupt', false);
+  }
+  const kekReply = await bridge.custody({
+    operation: 'getOrCreateKek',
+    accountId,
+  });
+  if (!kekReply.ok || !kekReply.keyBase64) {
+    throw new ContractError('e2ee_custody_kek_unavailable', false);
+  }
+  const rawKek = base64ToBytes(kekReply.keyBase64);
+  if (rawKek.byteLength !== 32) {
+    rawKek.fill(0);
+    throw new ContractError('e2ee_custody_kek_invalid', false);
+  }
+  try {
+    const key = await crypto.subtle.importKey(
+      'raw',
+      rawKek as Uint8Array<ArrayBuffer>,
+      'AES-GCM',
+      false,
+      ['decrypt'],
+    );
+    const iv = new Uint8Array(wrapped.subarray(0, CUSTODY_IV_BYTES));
+    const ciphertext = new Uint8Array(wrapped.subarray(CUSTODY_IV_BYTES));
+    const decrypted = new Uint8Array(
+      await crypto.subtle.decrypt(
+        {
+          name: 'AES-GCM',
+          iv,
+          additionalData: custodyAad(accountId, workspaceId, slot),
+        },
+        key,
+        ciphertext,
+      ),
+    );
+    try {
+      const parsed = JSON.parse(
+        new TextDecoder().decode(decrypted),
+      ) as SealedDeviceStatePayload;
+      if (parsed.v !== 2 || parsed.workspaceId !== workspaceId) {
+        throw new ContractError('e2ee_custody_corrupt', false);
+      }
+      return parsed;
+    } finally {
+      decrypted.fill(0);
+    }
+  } finally {
+    rawKek.fill(0);
+  }
 }
 
 export class E2eeSessionController {
@@ -266,10 +478,11 @@ export class E2eeSessionController {
   }
 
   /**
-   * Installs verified key material in memory for the active E2EE workspace
-   * (used after custody restore, pairing completion, or workspace creation).
+   * Installs verified key material (with distinct 3-seed device triad and
+   * verified `LedgerView`) in memory for the active E2EE workspace.
    */
   installUnlockedMaterial(material: WorkspaceKeyMaterial): E2eeStateEvent {
+    assertDistinctDeviceSeeds(material.seeds);
     this.assertModeAllowed(material.workspaceId, 'e2ee', material.genesisHash);
     if (this.activeMaterial && this.activeMaterial !== material) {
       wipeKeyMaterial(this.activeMaterial);
@@ -315,9 +528,16 @@ export class E2eeSessionController {
   }
 
   /**
-   * Activates an encrypted workspace by loading upstream E2EE core lazily,
-   * checking server workspace admission/ledger head via `e2eeCloud`, and
-   * hydrating sealed device state from `e2eeCustody`.
+   * Activates an encrypted workspace:
+   * 1. Lazily loads upstream `@lody/e2ee-core`.
+   * 2. Decrypts KEK-sealed local device state from `e2eeCustody`.
+   * 3. Fetches signed ledger history from `e2eeWorkspaces:history` via `e2eeCloud`
+   *    and cryptographically verifies every record with `e2eeProtocol.verifyLedger`
+   *    (never trusting unsigned `describe` flags for authorization).
+   * 4. Checks device membership/revocation against the verified `LedgerView` and
+   *    checks `upgradeHaltOf` for unsupported newer ledger records.
+   * 5. Hydrates or requests missing epoch keys from `e2eeMailbox` (or enters
+   *    `awaiting_keys` if the epoch key is not yet delivered).
    */
   async activateWorkspace(
     workspaceId: string,
@@ -325,11 +545,8 @@ export class E2eeSessionController {
     genesisHash?: string,
   ): Promise<E2eeStateEvent> {
     this.onScopeChange(workspaceId, accountId, 'e2ee', genesisHash);
+    const upstream = await loadUpstreamE2ee();
 
-    // Ensure upstream E2EE browser bundle loads cleanly before any crypto work.
-    await loadUpstreamE2ee();
-
-    // Bail out if another workspace took over while loading.
     if (
       this.activeWorkspaceId !== workspaceId ||
       this.activeAccountId !== accountId
@@ -337,10 +554,44 @@ export class E2eeSessionController {
       return this.getStatus(workspaceId);
     }
 
-    const describe = await this.bridge.cloud({
+    let stored: SealedDeviceStatePayload | undefined;
+    try {
+      stored = await openCustodySlot(this.bridge, accountId, workspaceId);
+    } catch {
+      return this.haltWorkspace(workspaceId, 'locked', 'corrupt_device_slot', {
+        requiresRecovery: true,
+      });
+    }
+
+    if (
+      this.activeWorkspaceId !== workspaceId ||
+      this.activeAccountId !== accountId
+    ) {
+      return this.getStatus(workspaceId);
+    }
+
+    if (!stored) {
+      return this.haltWorkspace(workspaceId, 'locked', 'missing_device_keys', {
+        requiresRecovery: true,
+      });
+    }
+
+    this.assertModeAllowed(workspaceId, 'e2ee', stored.genesisHash);
+
+    if (stored.pendingState === 'awaiting_approval') {
+      return this.haltWorkspace(
+        workspaceId,
+        'awaiting_approval',
+        'awaiting_admin_approval',
+        { safetyNumber: stored.safetyNumber, deviceId: stored.deviceId },
+      );
+    }
+
+    // Fetch and cryptographically verify the signed ledger history.
+    const historyReply = await this.bridge.cloud({
       transport: 'convex',
-      kind: 'query',
-      path: 'e2eeWorkspaces:describe',
+      kind: 'action',
+      path: 'e2eeWorkspaces:history',
       workspaceId,
       args: { workspaceId },
     });
@@ -352,90 +603,112 @@ export class E2eeSessionController {
       return this.getStatus(workspaceId);
     }
 
-    const classified = classifyE2eeErrorCode(describe.errorCode);
-    if (classified) {
+    const remoteError = classifyE2eeErrorCode(historyReply.errorCode);
+    if (remoteError) {
       return this.haltWorkspace(
         workspaceId,
-        classified,
-        describe.errorCode ?? classified,
+        remoteError,
+        historyReply.errorCode ?? remoteError,
       );
     }
 
-    if (describe.ok && describe.value && typeof describe.value === 'object') {
-      const record = describe.value as Record<string, unknown>;
-      const remoteGenesis =
-        typeof record.genesisHash === 'string' ? record.genesisHash : undefined;
-      if (remoteGenesis) {
-        this.assertModeAllowed(workspaceId, 'e2ee', remoteGenesis);
-      }
-      if (record.upgradeRequired === true) {
+    if (
+      !historyReply.ok ||
+      !historyReply.value ||
+      typeof historyReply.value !== 'object'
+    ) {
+      return this.haltWorkspace(
+        workspaceId,
+        'error',
+        historyReply.errorCode ?? 'ledger_unavailable',
+      );
+    }
+
+    const page = historyReply.value as {
+      genesisHash?: string;
+      checkpoint?: { headHash: string; length: number };
+      recordsHex?: string[];
+    };
+    if (
+      !page.genesisHash ||
+      !page.checkpoint?.headHash ||
+      !Array.isArray(page.recordsHex) ||
+      page.recordsHex.length === 0
+    ) {
+      return this.haltWorkspace(workspaceId, 'error', 'invalid_ledger_page');
+    }
+    this.assertModeAllowed(workspaceId, 'e2ee', page.genesisHash);
+
+    const anchorRes = upstream.e2eeProtocol.Bytes.genesisHash(
+      hexToBytes(page.genesisHash),
+    );
+    const tipHashRes = upstream.e2eeProtocol.Bytes.recordHash(
+      hexToBytes(page.checkpoint.headHash),
+    );
+    if (anchorRes._tag !== 'Success' || tipHashRes._tag !== 'Success') {
+      return this.haltWorkspace(workspaceId, 'error', 'invalid_ledger_anchor');
+    }
+
+    const records = page.recordsHex.map((h) => hexToBytes(h));
+    const verifyRes = upstream.e2eeProtocol.verifyLedger({
+      anchor: anchorRes.success,
+      records,
+      checkpoint: {
+        head: tipHashRes.success,
+        length: page.checkpoint.length,
+      },
+    });
+
+    if (verifyRes._tag !== 'Success') {
+      const err = verifyRes.failure;
+      const upgradeHalt = upstream.e2eeCore.upgradeHaltOf(err);
+      if (upgradeHalt) {
         return this.haltWorkspace(
           workspaceId,
           'upgrade_required',
-          'protocol_upgrade_required',
+          'ledger_upgrade_required',
         );
       }
-    }
-
-    const slotReply = await this.bridge.custody({
-      operation: 'readSlot',
-      accountId,
-      workspaceId,
-      slot: 'device.state.v1',
-    });
-
-    if (
-      this.activeWorkspaceId !== workspaceId ||
-      this.activeAccountId !== accountId
-    ) {
-      return this.getStatus(workspaceId);
-    }
-
-    if (!slotReply.ok || !slotReply.dataBase64) {
-      return this.haltWorkspace(workspaceId, 'locked', 'missing_device_keys', {
-        requiresRecovery: true,
-      });
-    }
-
-    let stored: StoredDeviceSlot;
-    try {
-      const jsonText = new TextDecoder().decode(
-        base64ToBytes(slotReply.dataBase64),
+      return this.haltWorkspace(
+        workspaceId,
+        'error',
+        err?.code ?? 'ledger_verification_failed',
       );
-      stored = JSON.parse(jsonText) as StoredDeviceSlot;
-      if (
-        stored.v !== 1 ||
-        stored.workspaceId !== workspaceId ||
-        typeof stored.genesisHash !== 'string' ||
-        !stored.genesisHash ||
-        typeof stored.deviceId !== 'string' ||
-        !stored.deviceId
-      ) {
-        throw new Error('malformed_device_slot');
-      }
-    } catch {
-      return this.haltWorkspace(workspaceId, 'locked', 'corrupt_device_slot', {
+    }
+
+    const verifiedLedger = verifyRes.success;
+    const deviceIdBytes = hexToBytes(stored.deviceId);
+    const deviceIdVal = upstream.e2eeProtocol.Bytes.deviceId(deviceIdBytes);
+    if (deviceIdVal._tag !== 'Success') {
+      return this.haltWorkspace(workspaceId, 'locked', 'invalid_device_id', {
         requiresRecovery: true,
       });
     }
 
-    if (stored.pendingState === 'awaiting_approval') {
+    // Authorize device membership strictly from the cryptographically verified LedgerView.
+    const classification =
+      typeof verifiedLedger.classifyDevice === 'function'
+        ? verifiedLedger.classifyDevice(stored.deviceId.toLowerCase())
+        : 'unknown';
+    if (classification === 'revoked' || classification === 'member-removed') {
+      return this.haltWorkspace(workspaceId, 'revoked', classification, {
+        deviceId: stored.deviceId,
+      });
+    }
+    if (classification !== 'active') {
       return this.haltWorkspace(
         workspaceId,
         'awaiting_approval',
-        'awaiting_admin_approval',
-        { safetyNumber: stored.safetyNumber, deviceId: stored.deviceId },
-      );
-    }
-    if (stored.pendingState === 'awaiting_keys') {
-      return this.haltWorkspace(
-        workspaceId,
-        'awaiting_keys',
-        'awaiting_epoch_keys',
+        'device_not_admitted_in_verified_ledger',
         { safetyNumber: stored.safetyNumber, deviceId: stored.deviceId },
       );
     }
 
+    const ledgerState =
+      typeof verifiedLedger.inspectState === 'function'
+        ? verifiedLedger.inspectState()
+        : undefined;
+    const currentEpoch = Number(ledgerState?.epoch?.number ?? stored.epoch);
     const epochKeys = new Map<number, Uint8Array>();
     for (const [epochStr, keyB64] of Object.entries(
       stored.epochKeysBase64 ?? {},
@@ -447,28 +720,120 @@ export class E2eeSessionController {
         epochKeys.set(epochNum, keyBytes);
       }
     }
+    const epochEnvelopes = new Map<number, VerifiedEpochEnvelopeRecord>();
+    for (const [epochStr, env] of Object.entries(stored.epochEnvelopes ?? {})) {
+      const epochNum = Number(epochStr);
+      if (!Number.isInteger(epochNum) || epochNum < 0) continue;
+      if (!env?.senderDeviceId || !env.frameBase64) continue;
+      epochEnvelopes.set(epochNum, {
+        senderDeviceId: env.senderDeviceId,
+        frame: base64ToBytes(env.frameBase64),
+      });
+    }
 
-    if (!epochKeys.has(stored.epoch)) {
+    const seeds: DeviceKeyTriad = {
+      signatureSeed: base64ToBytes(stored.signatureSeedBase64),
+      encryptionSeed: base64ToBytes(stored.encryptionSeedBase64),
+      transportSeed: base64ToBytes(stored.transportSeedBase64),
+    };
+    const wipeLocal = () => {
+      seeds.signatureSeed.fill(0);
+      seeds.encryptionSeed.fill(0);
+      seeds.transportSeed.fill(0);
       for (const k of epochKeys.values()) k.fill(0);
-      return this.haltWorkspace(
+      for (const e of epochEnvelopes.values()) e.frame.fill(0);
+    };
+    try {
+      assertDistinctDeviceSeeds(seeds);
+    } catch {
+      wipeLocal();
+      return this.haltWorkspace(workspaceId, 'locked', 'corrupt_device_seeds', {
+        requiresRecovery: true,
+      });
+    }
+
+    if (!epochKeys.has(currentEpoch) && !epochEnvelopes.has(currentEpoch)) {
+      // Pull encrypted epoch key envelope from e2eeMailbox and verify + open via X-Wing HPKE.
+      const mailboxReply = await this.bridge.cloud({
+        transport: 'convex',
+        kind: 'query',
+        path: 'e2eeMailbox:fetch',
         workspaceId,
-        'awaiting_keys',
-        'missing_active_epoch_key',
-        { safetyNumber: stored.safetyNumber, deviceId: stored.deviceId },
-      );
+        args: {
+          workspaceId,
+          genesis: page.genesisHash,
+          epoch: currentEpoch,
+          recipient: stored.deviceId,
+        },
+      });
+      const mailboxPayload =
+        mailboxReply.ok &&
+        mailboxReply.value &&
+        typeof mailboxReply.value === 'object'
+          ? (mailboxReply.value as {
+              senderDeviceId?: string;
+              frameBase64?: string;
+              envelopeBase64?: string;
+            })
+          : undefined;
+      const frameB64 =
+        mailboxPayload?.frameBase64 ?? mailboxPayload?.envelopeBase64;
+      if (mailboxPayload?.senderDeviceId && frameB64) {
+        const frameBytes = base64ToBytes(frameB64);
+        const opened = await verifyAndOpenEpochEnvelope(upstream, {
+          genesisHash: page.genesisHash,
+          epoch: currentEpoch,
+          senderDeviceId: mailboxPayload.senderDeviceId,
+          recipientDeviceId: stored.deviceId,
+          seeds,
+          frame: frameBytes,
+          verifiedLedger,
+        });
+        if (opened) {
+          epochEnvelopes.set(currentEpoch, {
+            senderDeviceId: mailboxPayload.senderDeviceId,
+            frame: frameBytes,
+          });
+          // Re-seal updated custody slot so cold restart does not need mailbox refetch.
+          await sealCustodySlot(this.bridge, accountId, workspaceId, {
+            ...stored,
+            epoch: currentEpoch,
+            ledgerPosition: page.checkpoint.length - 1,
+            ledgerHead: page.checkpoint.headHash,
+            epochEnvelopes: {
+              ...(stored.epochEnvelopes ?? {}),
+              [String(currentEpoch)]: {
+                senderDeviceId: mailboxPayload.senderDeviceId,
+                frameBase64: frameB64,
+              },
+            },
+          }).catch(() => {});
+        }
+      }
+      if (!epochKeys.has(currentEpoch) && !epochEnvelopes.has(currentEpoch)) {
+        wipeLocal();
+        return this.haltWorkspace(
+          workspaceId,
+          'awaiting_keys',
+          'missing_active_epoch_key',
+          { safetyNumber: stored.safetyNumber, deviceId: stored.deviceId },
+        );
+      }
     }
 
     const material: WorkspaceKeyMaterial = {
       workspaceId,
       accountId,
-      genesisHash: stored.genesisHash,
+      genesisHash: page.genesisHash,
       deviceId: stored.deviceId,
       safetyNumber: stored.safetyNumber,
-      epoch: stored.epoch,
-      ledgerPosition: stored.ledgerPosition,
-      ledgerHead: stored.ledgerHead,
-      signingSeed: base64ToBytes(stored.signingSeedBase64),
+      epoch: currentEpoch,
+      ledgerPosition: page.checkpoint.length - 1,
+      ledgerHead: page.checkpoint.headHash,
+      seeds,
+      verifiedLedger,
       epochKeys,
+      epochEnvelopes,
     };
 
     return this.installUnlockedMaterial(material);
@@ -503,4 +868,107 @@ export class E2eeSessionController {
     this.bridge.emitState(event);
     return event;
   }
+}
+
+async function verifyAndOpenEpochEnvelope(
+  upstream: UpstreamE2eeModule,
+  args: {
+    genesisHash: string;
+    epoch: number;
+    senderDeviceId: string;
+    recipientDeviceId: string;
+    seeds: DeviceKeyTriad;
+    frame: Uint8Array;
+    verifiedLedger: unknown;
+  },
+): Promise<unknown | undefined> {
+  const { e2eeProtocol, e2eeBrowserCrypto } = upstream;
+  const genesisRes = e2eeProtocol.Bytes.genesisHash(
+    hexToBytes(args.genesisHash),
+  );
+  const epochRes = e2eeProtocol.Bytes.epochNumber(args.epoch);
+  const senderRes = e2eeProtocol.Bytes.deviceId(
+    hexToBytes(args.senderDeviceId),
+  );
+  const recipientRes = e2eeProtocol.Bytes.deviceId(
+    hexToBytes(args.recipientDeviceId),
+  );
+  if (
+    genesisRes._tag !== 'Success' ||
+    epochRes._tag !== 'Success' ||
+    senderRes._tag !== 'Success' ||
+    recipientRes._tag !== 'Success'
+  ) {
+    return undefined;
+  }
+  try {
+    return await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const browserDevice = yield* e2eeBrowserCrypto.importBrowserDevice({
+            signingPrivate: args.seeds.transportSeed,
+            encryptionPrivate: args.seeds.encryptionSeed,
+          });
+          return yield* e2eeProtocol.openEpochEnvelope({
+            context: {
+              genesis: genesisRes.success,
+              epoch: epochRes.success,
+              sender: senderRes.success,
+              recipient: recipientRes.success,
+            },
+            pair: browserDevice.encryption,
+            frame: args.frame,
+            ledger: () => Effect.succeed(args.verifiedLedger),
+          });
+        }),
+      ) as Effect.Effect<unknown, unknown, never>,
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Produces a fresh owned opaque upstream `Bytes.EpochKey` for `epoch` from the
+ * active unlocked workspace material (either a locally held 32-byte key or a
+ * verified mailbox epoch envelope opened via X-Wing HPKE).
+ */
+export function readFreshEpochKey(
+  upstream: UpstreamE2eeModule,
+  material: WorkspaceKeyMaterial,
+  epoch: number,
+): Effect.Effect<unknown, ContractError> {
+  const raw = material.epochKeys.get(epoch);
+  if (raw) {
+    const keyRes = upstream.e2eeProtocol.Bytes.epochKey(raw);
+    if (keyRes._tag === 'Success') {
+      return Effect.succeed(keyRes.success);
+    }
+    return Effect.fail(new ContractError('e2ee_invalid_epoch_key', false));
+  }
+  const envelope = material.epochEnvelopes?.get(epoch);
+  if (envelope && material.verifiedLedger) {
+    return Effect.tryPromise({
+      try: async () => {
+        const opened = await verifyAndOpenEpochEnvelope(upstream, {
+          genesisHash: material.genesisHash,
+          epoch,
+          senderDeviceId: envelope.senderDeviceId,
+          recipientDeviceId: material.deviceId,
+          seeds: material.seeds,
+          frame: envelope.frame,
+          verifiedLedger: material.verifiedLedger,
+        });
+        if (!opened) {
+          throw new ContractError('e2ee_epoch_envelope_invalid', false);
+        }
+        return opened;
+      },
+      catch: (err) =>
+        err instanceof ContractError
+          ? err
+          : new ContractError('e2ee_epoch_unavailable', false),
+    });
+  }
+  return Effect.fail(new ContractError('e2ee_epoch_unavailable', false));
 }

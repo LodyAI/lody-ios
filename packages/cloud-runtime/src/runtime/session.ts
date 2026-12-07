@@ -3147,6 +3147,7 @@ export async function sendTurn(
     cliType?: string;
     agentType?: string;
     resume?: string;
+    e2eeIntent?: string;
     modelId?: string | null;
     modeId?: string;
     reasoningEffort?: string | null;
@@ -3427,6 +3428,7 @@ export async function sendTurn(
           }
         : {}),
       resume: args.resume,
+      ...(args.e2eeIntent ? { e2eeIntent: args.e2eeIntent } : {}),
     };
     if (args.agentRoleId === null) {
       // An explicit None: the conversation no longer runs as its Role.

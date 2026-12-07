@@ -1,7 +1,15 @@
-import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
-import { expand, extract } from '@noble/hashes/hkdf.js';
+import type {
+  PayloadProtectionOpenInput,
+  PayloadProtectionProvider,
+  PayloadProtectionSealInput,
+  PayloadProtectionSealResult,
+} from '@loro-dev/streams-crdt';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Effect } from 'effect';
+import type {
+  StreamsRoomIdentity,
+  StreamsRoomPayloadProtectionResolver,
+} from 'loro-repo/transport/streams';
 import type {
   E2eeAttachmentBlobParams,
   E2eeAttachmentBlobResult,
@@ -15,258 +23,487 @@ import type {
 } from '../contract/repo-storage.ts';
 import { ContractError } from './channel.ts';
 import {
+  assertDistinctDeviceSeeds,
   base64ToBytes,
   bytesToBase64,
+  bytesToHex,
   hexToBytes,
   loadUpstreamE2ee,
+  readFreshEpochKey,
   type E2eeSessionController,
+  type UpstreamE2eeModule,
   type WorkspaceKeyMaterial,
 } from './e2ee-session.ts';
 import type { NativeRepoStorageCall } from './native-sqlite-repo-store.ts';
 
-export type E2eeStreamKind =
-  'meta' | 'workspace' | 'machine' | 'session' | 'roost';
+export type E2eeDocumentPurpose =
+  | 'doc-update'
+  | 'doc-snapshot'
+  | 'flock-update'
+  | 'flock-snapshot'
+  | 'roost-update';
 
-const FRAME_MAGIC = new Uint8Array([0x4c, 0x44, 0x45, 0x32]); // "LDE2"
-const FRAME_VERSION = 1;
-const FRAME_HEADER_BYTES = 4 + 1 + 4 + 24; // magic + version + epoch(u32be) + nonce(24)
-const FRAME_HKDF_SALT = new TextEncoder().encode('lody-e2ee-ios-frame-v1');
+export type E2eeStreamsModel = 'loro' | 'flock' | 'roost';
 
-function deriveStreamKey(
-  epochKey: Uint8Array,
-  genesisHash: string,
-  workspaceId: string,
-  epoch: number,
-  streamKind: E2eeStreamKind,
-  streamId: string,
-): Uint8Array {
-  if (epochKey.byteLength !== 32) {
-    throw new ContractError('e2ee_invalid_epoch_key', false);
-  }
-  const info = new TextEncoder().encode(
-    JSON.stringify([
-      'lody-e2ee-stream-v1',
-      genesisHash,
-      workspaceId,
-      epoch,
-      streamKind,
-      streamId,
-    ]),
-  );
-  const prk = extract(sha256, epochKey, FRAME_HKDF_SALT);
-  try {
-    return expand(sha256, prk, info, 32);
-  } finally {
-    prk.fill(0);
-  }
+const STREAMS_MAX_OVERHEAD_BYTES = 4096;
+
+/**
+ * Computes the canonical 64-char lowercase hex SHA-256 digest of a UTF-8 string
+ * or byte buffer for E2EE 0.21 execution intent `contentDigest` binding.
+ */
+export function computeContentDigestHex(input: string | Uint8Array): string {
+  const bytes =
+    typeof input === 'string' ? new TextEncoder().encode(input) : input;
+  return bytesToHex(sha256(bytes));
 }
 
-function buildFrameAad(
-  version: number,
-  genesisHash: string,
+function resolveMaterialLedger(material: WorkspaceKeyMaterial): unknown {
+  if (!material.verifiedLedger) {
+    throw new ContractError('e2ee_ledger_unverified', false);
+  }
+  return material.verifiedLedger;
+}
+
+function deriveKeyBundleForMaterial(
+  upstream: UpstreamE2eeModule,
+  material: WorkspaceKeyMaterial,
+) {
+  assertDistinctDeviceSeeds(material.seeds);
+  const keySet = upstream.e2eeProtocol.deriveDeviceKeySet({
+    signatureSeed: material.seeds.signatureSeed,
+    encryptionSeed: material.seeds.encryptionSeed,
+    transportSeed: material.seeds.transportSeed,
+  });
+  if (keySet._tag !== 'Success' || !keySet.success?.bundle) {
+    throw new ContractError('e2ee_signing_key_invalid', false);
+  }
+  return keySet.success;
+}
+
+function mapRoomToResource(
   workspaceId: string,
-  epoch: number,
-  streamKind: E2eeStreamKind,
-  streamId: string,
-): Uint8Array {
-  return new TextEncoder().encode(
-    JSON.stringify([
-      'lody-e2ee-frame-aad-v1',
-      version,
-      genesisHash,
-      workspaceId,
-      epoch,
-      streamKind,
-      streamId,
-    ]),
+  room: StreamsRoomIdentity,
+): { resource: string; model: E2eeStreamsModel } {
+  if (room.kind === 'meta') {
+    return { resource: `${workspaceId}:meta`, model: 'flock' };
+  }
+  if (room.kind === 'flock') {
+    return { resource: room.flockDocId, model: 'flock' };
+  }
+  const docId = room.docId;
+  if (docId.includes(':sh:')) {
+    return { resource: docId, model: 'roost' };
+  }
+  if (docId.startsWith('session-')) {
+    return {
+      resource: `${workspaceId}:s:${docId.slice('session-'.length)}`,
+      model: 'loro',
+    };
+  }
+  return { resource: docId, model: 'loro' };
+}
+
+/**
+ * Builds a `@loro-dev/streams-crdt` `PayloadProtectionProvider` backed directly
+ * by upstream `@lody/e2ee-core`'s `makeStreamsUpdateBinding` (header 3 updates
+ * and header 4 snapshots, byte-for-byte compatible with Desktop / Web / CLI).
+ */
+export function createStreamsBindingProvider(
+  session: E2eeSessionController,
+  workspaceId: string,
+  target: {
+    readonly resource: string;
+    readonly model: E2eeStreamsModel;
+    readonly writeEpoch?: number | 'current';
+  },
+): PayloadProtectionProvider {
+  const withBinding = async <T>(
+    run: (binding: {
+      seal: (
+        input: PayloadProtectionSealInput,
+      ) => Effect.Effect<PayloadProtectionSealResult, unknown>;
+      open: (
+        input: PayloadProtectionOpenInput,
+      ) => Effect.Effect<Uint8Array, unknown>;
+    }) => Effect.Effect<T, unknown>,
+  ): Promise<T> => {
+    const material = session.requireUnlocked(workspaceId);
+    const verifiedLedger = resolveMaterialLedger(material);
+    const upstream = await loadUpstreamE2ee();
+    const { bundle } = deriveKeyBundleForMaterial(upstream, material);
+    const genesisRes = upstream.e2eeProtocol.Bytes.genesisHash(
+      hexToBytes(material.genesisHash),
+    );
+    if (genesisRes._tag !== 'Success') {
+      throw new ContractError('e2ee_invalid_genesis', false);
+    }
+    return await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const signer = yield* upstream.e2eeProtocol.makeDeviceKeySigner({
+            signatureSeed: material.seeds.signatureSeed,
+            encryptionPublicKey: bundle.encryptionPublicKey,
+            transportPublicKey: bundle.transportPublicKey,
+          });
+          const binding =
+            yield* upstream.e2eeLoroStreams.makeStreamsUpdateBinding({
+              genesis: genesisRes.success,
+              resource: target.resource,
+              model: target.model,
+              writeEpoch: target.writeEpoch ?? 'current',
+              signer,
+              ledger: () => Effect.succeed(verifiedLedger),
+              readEpochKey: (epoch: number) =>
+                readFreshEpochKey(upstream, material, epoch),
+            });
+          return yield* run(binding);
+        }),
+      ) as Effect.Effect<T, unknown, never>,
+    );
+  };
+
+  return {
+    maxSealOverheadBytes: STREAMS_MAX_OVERHEAD_BYTES,
+    seal: (
+      input: PayloadProtectionSealInput,
+    ): Promise<PayloadProtectionSealResult> =>
+      withBinding((binding) => binding.seal(input)),
+    open: (input: PayloadProtectionOpenInput): Promise<Uint8Array> =>
+      withBinding((binding) => binding.open(input)),
+  };
+}
+
+/**
+ * Returns a `StreamsRoomPayloadProtectionResolver` for `StreamsTransportAdapter`
+ * enforcing `readPolicy: 'encrypted-only'` and `writePolicy: 'encrypt'` on
+ * every logical room (`meta`, `:wf:workspace`, `:mf:*`, `:s:<id>`, `:sh:`).
+ */
+export function createStreamsPayloadProtectionResolver(
+  session: E2eeSessionController,
+  workspaceId: string,
+): StreamsRoomPayloadProtectionResolver {
+  return (room: StreamsRoomIdentity) => {
+    const target = mapRoomToResource(workspaceId, room);
+    return {
+      mode: 'protected',
+      config: {
+        provider: createStreamsBindingProvider(session, workspaceId, target),
+        readPolicy: 'encrypted-only',
+        writePolicy: 'encrypt',
+      },
+    };
+  };
+}
+
+/**
+ * Seals a document payload using upstream `@lody/e2ee-core` `sealDocument`
+ * (canonical content v0 format, P-384 signed, XChaCha20-Poly1305 AEAD).
+ */
+export async function sealDocumentFrame(
+  session: E2eeSessionController,
+  workspaceId: string,
+  args: {
+    readonly resource: string;
+    readonly purpose: E2eeDocumentPurpose;
+    readonly plaintext: Uint8Array;
+    readonly additionalData?: Uint8Array;
+    readonly continuationOffset?: string;
+    readonly epoch?: number;
+  },
+): Promise<Uint8Array> {
+  const material = session.requireUnlocked(workspaceId);
+  const verifiedLedger = resolveMaterialLedger(material);
+  const upstream = await loadUpstreamE2ee();
+  const { bundle } = deriveKeyBundleForMaterial(upstream, material);
+  const epoch = args.epoch ?? material.epoch;
+  const docScope = {
+    genesis: material.genesisHash,
+    epoch,
+    resource: args.resource,
+  };
+  const scope = {
+    ...docScope,
+    purpose: args.purpose,
+  };
+  return await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const signer = yield* upstream.e2eeProtocol.makeDeviceKeySigner({
+          signatureSeed: material.seeds.signatureSeed,
+          encryptionPublicKey: bundle.encryptionPublicKey,
+          transportPublicKey: bundle.transportPublicKey,
+        });
+        const epochKey = yield* readFreshEpochKey(upstream, material, epoch);
+        const docKeyRes = upstream.e2eeProtocol.deriveDocumentKey(
+          docScope,
+          epochKey,
+        );
+        if (docKeyRes._tag !== 'Success') {
+          return yield* Effect.fail(
+            new ContractError('e2ee_document_key_failed', false),
+          );
+        }
+        const documentKey = docKeyRes.success;
+        try {
+          return yield* upstream.e2eeProtocol.sealDocument({
+            scope,
+            documentKey,
+            signer,
+            ledger: () => Effect.succeed(verifiedLedger),
+            plaintext: args.plaintext,
+            ...(args.additionalData !== undefined
+              ? { additionalData: args.additionalData }
+              : {}),
+            ...(args.continuationOffset !== undefined
+              ? { continuationOffset: args.continuationOffset }
+              : {}),
+          });
+        } finally {
+          upstream.e2eeProtocol.disposeDocumentKey(documentKey);
+        }
+      }),
+    ) as Effect.Effect<Uint8Array, unknown, never>,
   );
 }
 
 /**
- * Seals one stream/storage payload with XChaCha20-Poly1305 under the active
- * workspace epoch key and authenticated AAD binding genesis, workspace, epoch,
- * stream kind, and stream ID.
+ * Authenticates and decrypts an upstream `@lody/e2ee-core` content v0 document
+ * frame via `inspectContentFrame` + `openDocument`. Fails closed on tampered
+ * signatures/AEAD, unknown epoch, or mismatched scope.
  */
-export function sealEncryptedFrame(
+export async function openDocumentFrame(
   session: E2eeSessionController,
   workspaceId: string,
-  streamKind: E2eeStreamKind,
-  streamId: string,
-  plaintext: Uint8Array,
-): Uint8Array {
+  args: {
+    readonly resource: string;
+    readonly purpose: E2eeDocumentPurpose;
+    readonly frame: Uint8Array;
+    readonly additionalData?: Uint8Array;
+  },
+): Promise<{ epoch: number; signerDeviceId: string; plaintext: Uint8Array }> {
   const material = session.requireUnlocked(workspaceId);
-  const epoch = material.epoch;
-  const epochKey = material.epochKeys.get(epoch);
-  if (!epochKey) {
-    session.haltWorkspace(
-      workspaceId,
-      'awaiting_keys',
-      'missing_active_epoch_key',
-    );
-    throw new ContractError('e2ee_epoch_unavailable', false);
-  }
-  const subkey = deriveStreamKey(
-    epochKey,
-    material.genesisHash,
-    workspaceId,
-    epoch,
-    streamKind,
-    streamId,
+  const verifiedLedger = resolveMaterialLedger(material);
+  const upstream = await loadUpstreamE2ee();
+  const inspected = upstream.e2eeProtocol.inspectContentFrame(
+    args.frame,
+    args.purpose,
   );
-  try {
-    const nonce = crypto.getRandomValues(new Uint8Array(24));
-    const aad = buildFrameAad(
-      FRAME_VERSION,
-      material.genesisHash,
-      workspaceId,
-      epoch,
-      streamKind,
-      streamId,
-    );
-    const ciphertext = xchacha20poly1305(subkey, nonce, aad).encrypt(plaintext);
-    const out = new Uint8Array(FRAME_HEADER_BYTES + ciphertext.byteLength);
-    out.set(FRAME_MAGIC, 0);
-    out[4] = FRAME_VERSION;
-    new DataView(out.buffer, out.byteOffset, out.byteLength).setUint32(
-      5,
-      epoch,
-      false,
-    );
-    out.set(nonce, 9);
-    out.set(ciphertext, FRAME_HEADER_BYTES);
-    return out;
-  } finally {
-    subkey.fill(0);
+  if (inspected._tag !== 'Success') {
+    const upgradeHalt = upstream.e2eeCore.upgradeHaltOf(inspected.failure);
+    if (upgradeHalt) {
+      session.haltWorkspace(
+        workspaceId,
+        'upgrade_required',
+        'content_frame_upgrade_required',
+      );
+      throw new ContractError('e2ee_upgrade_required', false);
+    }
+    throw new ContractError('e2ee_invalid_frame', false);
   }
+  const epoch = Number(inspected.success.epoch);
+  const docScope = {
+    genesis: material.genesisHash,
+    epoch,
+    resource: args.resource,
+  };
+  const scope = {
+    ...docScope,
+    purpose: args.purpose,
+  };
+  return await Effect.runPromise(
+    Effect.gen(function* () {
+      const epochKey = yield* readFreshEpochKey(upstream, material, epoch);
+      const docKeyRes = upstream.e2eeProtocol.deriveDocumentKey(
+        docScope,
+        epochKey,
+      );
+      if (docKeyRes._tag !== 'Success') {
+        return yield* Effect.fail(
+          new ContractError('e2ee_document_key_failed', false),
+        );
+      }
+      const documentKey = docKeyRes.success;
+      try {
+        const opened = yield* upstream.e2eeProtocol.openDocument(
+          verifiedLedger,
+          scope,
+          documentKey,
+          args.frame,
+          args.additionalData,
+        );
+        return {
+          epoch,
+          signerDeviceId: String(opened.header.signerDeviceId),
+          plaintext: opened.plaintext as Uint8Array,
+        };
+      } finally {
+        upstream.e2eeProtocol.disposeDocumentKey(documentKey);
+      }
+    }) as Effect.Effect<
+      { epoch: number; signerDeviceId: string; plaintext: Uint8Array },
+      unknown,
+      never
+    >,
+  );
 }
 
 /**
- * Opens and authenticates an encrypted stream/storage frame. Fails closed on
- * unknown epoch, tampered ciphertext, wrong stream binding, or newer version
- * (triggering `upgrade_required` halt). Never falls back to plaintext.
+ * Seals an encrypted Machine RPC request payload using upstream
+ * `e2eeProtocol.sealRpcRequestContent`.
  */
-export function openEncryptedFrame(
+export async function sealEncryptedRpcRequest(
   session: E2eeSessionController,
   workspaceId: string,
-  streamKind: E2eeStreamKind,
-  streamId: string,
-  frame: Uint8Array,
-): { epoch: number; plaintext: Uint8Array } {
+  args: {
+    readonly resource: string;
+    readonly plaintext: Uint8Array;
+    readonly additionalData?: Uint8Array;
+  },
+): Promise<Uint8Array> {
   const material = session.requireUnlocked(workspaceId);
-  if (
-    frame.byteLength < FRAME_HEADER_BYTES + 16 ||
-    frame[0] !== FRAME_MAGIC[0] ||
-    frame[1] !== FRAME_MAGIC[1] ||
-    frame[2] !== FRAME_MAGIC[2] ||
-    frame[3] !== FRAME_MAGIC[3]
-  ) {
-    throw new ContractError('e2ee_invalid_frame', false);
-  }
-  const version = frame[4]!;
-  if (version > FRAME_VERSION) {
-    session.haltWorkspace(
-      workspaceId,
-      'upgrade_required',
-      'frame_version_unsupported',
-    );
-    throw new ContractError('e2ee_upgrade_required', false);
-  }
-  if (version !== FRAME_VERSION) {
-    throw new ContractError('e2ee_invalid_frame', false);
-  }
-  const epoch = new DataView(
-    frame.buffer,
-    frame.byteOffset,
-    frame.byteLength,
-  ).getUint32(5, false);
-  const epochKey = material.epochKeys.get(epoch);
-  if (!epochKey) {
-    throw new ContractError('e2ee_epoch_unavailable', false);
-  }
-  const nonce = frame.subarray(9, FRAME_HEADER_BYTES);
-  const ciphertext = frame.subarray(FRAME_HEADER_BYTES);
-  const subkey = deriveStreamKey(
-    epochKey,
-    material.genesisHash,
-    workspaceId,
-    epoch,
-    streamKind,
-    streamId,
+  const upstream = await loadUpstreamE2ee();
+  const { bundle } = deriveKeyBundleForMaterial(upstream, material);
+  const scope = {
+    genesis: material.genesisHash,
+    epoch: material.epoch,
+    resource: args.resource,
+  };
+  return await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const signer = yield* upstream.e2eeProtocol.makeDeviceKeySigner({
+          signatureSeed: material.seeds.signatureSeed,
+          encryptionPublicKey: bundle.encryptionPublicKey,
+          transportPublicKey: bundle.transportPublicKey,
+        });
+        const epochKey = yield* readFreshEpochKey(
+          upstream,
+          material,
+          material.epoch,
+        );
+        return yield* upstream.e2eeProtocol.sealRpcRequestContent({
+          scope,
+          epochKey,
+          signer,
+          plaintext: args.plaintext,
+          ...(args.additionalData !== undefined
+            ? { additionalData: args.additionalData }
+            : {}),
+        });
+      }),
+    ) as Effect.Effect<Uint8Array, unknown, never>,
   );
-  try {
-    const aad = buildFrameAad(
-      version,
-      material.genesisHash,
-      workspaceId,
-      epoch,
-      streamKind,
-      streamId,
-    );
-    const plaintext = xchacha20poly1305(subkey, nonce, aad).decrypt(ciphertext);
-    return { epoch, plaintext };
-  } catch {
-    throw new ContractError('e2ee_decrypt_failed', false);
-  } finally {
-    subkey.fill(0);
-  }
 }
 
-function classifyRepoStream(
+/**
+ * Opens an encrypted Machine RPC response payload using upstream
+ * `e2eeProtocol.openRpcResponseContent`.
+ */
+export async function openEncryptedRpcResponse(
+  session: E2eeSessionController,
+  workspaceId: string,
+  args: {
+    readonly resource: string;
+    readonly expectedSigner: {
+      readonly deviceId: string;
+      readonly signingPublicKey: Uint8Array;
+    };
+    readonly frame: Uint8Array;
+    readonly additionalData?: Uint8Array;
+  },
+): Promise<Uint8Array> {
+  const material = session.requireUnlocked(workspaceId);
+  const upstream = await loadUpstreamE2ee();
+  const inspected = upstream.e2eeProtocol.inspectContentFrame(args.frame);
+  if (inspected._tag !== 'Success') {
+    throw new ContractError('e2ee_invalid_rpc_frame', false);
+  }
+  const epoch = Number(inspected.success.epoch);
+  const scope = {
+    genesis: material.genesisHash,
+    epoch,
+    resource: args.resource,
+  };
+  return await Effect.runPromise(
+    Effect.gen(function* () {
+      const epochKey = yield* readFreshEpochKey(upstream, material, epoch);
+      return yield* upstream.e2eeProtocol.openRpcResponseContent({
+        scope,
+        epochKey,
+        expectedSigner: args.expectedSigner,
+        frame: args.frame,
+        ...(args.additionalData !== undefined
+          ? { additionalData: args.additionalData }
+          : {}),
+      });
+    }) as Effect.Effect<Uint8Array, unknown, never>,
+  );
+}
+
+function classifyRepoResource(
+  workspaceId: string,
   kind: 'meta' | 'flock' | 'doc',
   id?: string,
-): { streamKind: E2eeStreamKind; streamId: string } {
-  if (kind === 'meta') return { streamKind: 'meta', streamId: 'meta' };
+): { resource: string; purpose: E2eeDocumentPurpose } {
+  if (kind === 'meta') {
+    return { resource: `${workspaceId}:meta`, purpose: 'flock-update' };
+  }
   if (kind === 'flock') {
-    const docId = id ?? 'workspace';
-    if (docId.includes(':mf:'))
-      return { streamKind: 'machine', streamId: docId };
-    return { streamKind: 'workspace', streamId: docId };
+    return {
+      resource: id ?? `${workspaceId}:wf:workspace`,
+      purpose: 'flock-update',
+    };
   }
   const docId = id ?? 'session';
-  if (docId.includes(':sh:')) return { streamKind: 'roost', streamId: docId };
-  return { streamKind: 'session', streamId: docId };
+  if (docId.includes(':sh:')) {
+    return { resource: docId, purpose: 'roost-update' };
+  }
+  const resource = docId.startsWith('session-')
+    ? `${workspaceId}:s:${docId.slice('session-'.length)}`
+    : docId;
+  return { resource, purpose: 'doc-update' };
 }
 
 /**
  * Wraps the native SQLite `repoStorage` host call so encrypted workspaces ONLY
- * persist ciphertext frames to `RepoSqliteStore` and decrypt exclusively in
- * runtime memory.
+ * persist authentic upstream 0.21 `sealDocument` ciphertext frames to
+ * `RepoSqliteStore` and decrypt exclusively in runtime memory via `openDocument`.
  */
 export function createCiphertextRepoStorageCall(
   session: E2eeSessionController,
   workspaceId: string,
   inner: NativeRepoStorageCall,
 ): NativeRepoStorageCall {
-  const sealB64 = (
+  const sealB64 = async (
     kind: 'meta' | 'flock' | 'doc',
     id: string | undefined,
     plaintextB64: string,
-  ): string => {
-    const { streamKind, streamId } = classifyRepoStream(kind, id);
-    const sealed = sealEncryptedFrame(
-      session,
-      workspaceId,
-      streamKind,
-      streamId,
-      base64ToBytes(plaintextB64),
-    );
+  ): Promise<string> => {
+    const { resource, purpose } = classifyRepoResource(workspaceId, kind, id);
+    const sealed = await sealDocumentFrame(session, workspaceId, {
+      resource,
+      purpose,
+      plaintext: base64ToBytes(plaintextB64),
+    });
     return bytesToBase64(sealed);
   };
 
-  const openB64 = (
+  const openB64 = async (
     kind: 'meta' | 'flock' | 'doc',
     id: string | undefined,
     ciphertextB64: string,
-  ): string => {
-    const { streamKind, streamId } = classifyRepoStream(kind, id);
-    const { plaintext } = openEncryptedFrame(
-      session,
-      workspaceId,
-      streamKind,
-      streamId,
-      base64ToBytes(ciphertextB64),
-    );
-    return bytesToBase64(plaintext);
+  ): Promise<string> => {
+    const { resource, purpose } = classifyRepoResource(workspaceId, kind, id);
+    const { plaintext } = await openDocumentFrame(session, workspaceId, {
+      resource,
+      purpose,
+      frame: base64ToBytes(ciphertextB64),
+    });
+    try {
+      return bytesToBase64(plaintext);
+    } finally {
+      plaintext.fill(0);
+    }
   };
 
   return async (params: RepoStorageParams): Promise<RepoStorageResult> => {
@@ -274,63 +511,74 @@ export function createCiphertextRepoStorageCall(
       case 'saveDocSnapshot':
         return inner({
           ...params,
-          snapshot: sealB64('doc', params.docId, params.snapshot),
+          snapshot: await sealB64('doc', params.docId, params.snapshot),
         });
       case 'compactFlock':
         return inner({
           ...params,
-          snapshot: sealB64(
+          snapshot: await sealB64(
             params.flockDocId ? 'flock' : 'meta',
             params.flockDocId,
             params.snapshot,
           ),
         });
-      case 'saveMany':
-        return inner({
-          ...params,
-          payloads: params.payloads.map((item) => {
+      case 'saveMany': {
+        const sealedPayloads = await Promise.all(
+          params.payloads.map(async (item) => {
             switch (item.type) {
               case 'doc-snapshot':
               case 'doc-update':
-                return { ...item, data: sealB64('doc', item.docId, item.data) };
+                return {
+                  ...item,
+                  data: await sealB64('doc', item.docId, item.data),
+                };
               case 'flock-doc-snapshot':
               case 'flock-doc-update':
                 return {
                   ...item,
-                  data: sealB64('flock', item.flockDocId, item.data),
+                  data: await sealB64('flock', item.flockDocId, item.data),
                 };
               case 'meta-snapshot':
               case 'meta-update':
-                return { ...item, data: sealB64('meta', undefined, item.data) };
+                return {
+                  ...item,
+                  data: await sealB64('meta', undefined, item.data),
+                };
             }
           }),
-        });
+        );
+        return inner({ ...params, payloads: sealedPayloads });
+      }
       case 'loadDoc': {
         const result = await inner(params);
-        return {
-          ...result,
-          snapshot: result.snapshot
-            ? openB64('doc', params.docId, result.snapshot)
-            : undefined,
-          updates: result.updates?.map((row) => ({
-            ...row,
-            data: openB64('doc', params.docId, row.data),
-          })),
-        };
+        const snapshot = result.snapshot
+          ? await openB64('doc', params.docId, result.snapshot)
+          : undefined;
+        const updates = result.updates
+          ? await Promise.all(
+              result.updates.map(async (row) => ({
+                ...row,
+                data: await openB64('doc', params.docId, row.data),
+              })),
+            )
+          : undefined;
+        return { ...result, snapshot, updates };
       }
       case 'captureReplica': {
         const result = await inner(params);
         const kind = params.flockDocId ? 'flock' : 'meta';
-        return {
-          ...result,
-          snapshot: result.snapshot
-            ? openB64(kind, params.flockDocId, result.snapshot)
-            : undefined,
-          updates: result.updates?.map((row) => ({
-            ...row,
-            data: openB64(kind, params.flockDocId, row.data),
-          })),
-        };
+        const snapshot = result.snapshot
+          ? await openB64(kind, params.flockDocId, result.snapshot)
+          : undefined;
+        const updates = result.updates
+          ? await Promise.all(
+              result.updates.map(async (row) => ({
+                ...row,
+                data: await openB64(kind, params.flockDocId, row.data),
+              })),
+            )
+          : undefined;
+        return { ...result, snapshot, updates };
       }
       default:
         return inner(params);
@@ -340,8 +588,9 @@ export function createCiphertextRepoStorageCall(
 
 /**
  * Reads an encrypted checkpoint snapshot manifest or chunk through the
- * allowlisted native `e2eeCloud` snapshot transport, enforcing fail-closed
- * halt on revocation or unsupported protocol version.
+ * allowlisted native `e2eeCloud` snapshot transport. Validates manifest CBOR
+ * using upstream `decodeSnapshotManifest` and halts with `upgrade_required` on
+ * unsupported manifest versions.
  */
 export async function readEncryptedSnapshot(
   session: E2eeSessionController,
@@ -382,6 +631,21 @@ export async function readEncryptedSnapshot(
   ) {
     throw new ContractError('e2ee_snapshot_truncated', true);
   }
+  if (args.target === 'manifest') {
+    const upstream = await loadUpstreamE2ee();
+    const decoded = upstream.e2eeProtocol.decodeSnapshotManifest(bytes);
+    if (decoded._tag !== 'Success') {
+      if (upstream.e2eeCore.upgradeHaltOf(decoded.failure)) {
+        session.haltWorkspace(
+          args.workspaceId,
+          'upgrade_required',
+          'snapshot_manifest_upgrade_required',
+        );
+        throw new ContractError('e2ee_upgrade_required', false);
+      }
+      throw new ContractError('e2ee_snapshot_manifest_invalid', false);
+    }
+  }
   return bytes;
 }
 
@@ -396,7 +660,7 @@ export interface ExecutionIntentInput {
 
 /**
  * Signs an E2EE 0.21 execution intent v2 record (canonical 227-char base64url)
- * using the active unlocked workspace's device signing key.
+ * using the active unlocked workspace's independent 3-seed device key triad.
  */
 export async function signWorkspaceExecutionIntent(
   session: E2eeSessionController,
@@ -410,6 +674,7 @@ export async function signExecutionIntentWithMaterial(
   material: WorkspaceKeyMaterial,
   input: ExecutionIntentInput,
 ): Promise<string> {
+  assertDistinctDeviceSeeds(material.seeds);
   const upstream = await loadUpstreamE2ee();
   const { e2eeProtocol, e2eeExecutionIntent } = upstream;
   const kind = input.kind ?? e2eeExecutionIntent.E2EE_INTENT_KIND.memberInput;
@@ -430,20 +695,12 @@ export async function signExecutionIntentWithMaterial(
   if (genesisVal._tag !== 'Success' || ledgerHeadVal._tag !== 'Success') {
     throw new ContractError('e2ee_invalid_intent_context', false);
   }
-  const keySetResult = e2eeProtocol.deriveDeviceKeySet({
-    signatureSeed: material.signingSeed,
-    encryptionSeed: material.signingSeed,
-    transportSeed: material.signingSeed,
-  });
-  if (keySetResult._tag !== 'Success' || !keySetResult.success?.bundle) {
-    throw new ContractError('e2ee_signing_key_invalid', false);
-  }
-  const bundle = keySetResult.success.bundle;
+  const { bundle } = deriveKeyBundleForMaterial(upstream, material);
   const signature: Uint8Array = await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
         const signer = yield* e2eeProtocol.makeDeviceKeySigner({
-          signatureSeed: material.signingSeed,
+          signatureSeed: material.seeds.signatureSeed,
           encryptionPublicKey: bundle.encryptionPublicKey,
           transportPublicKey: bundle.transportPublicKey,
         });
