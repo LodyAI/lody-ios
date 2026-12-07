@@ -546,5 +546,188 @@ final class UploadProtocol: URLProtocol {
       precondition(!FileManager.default.fileExists(atPath: tamperDir.appendingPathComponent("e2ee-payload.bin").path))
     }
     print("PASS: streaming CryptoKit AES-256-GCM encrypted attachment round-trip, AAD/tamper rejection, and mode gating")
+
+    // Default HTTP transport test for uploadEncrypted & downloadEncrypted via URLProtocol:
+    // verifies Bearer <attachmentToken> auth (no BetterAuth, no x-attachment-token),
+    // mandatory opaque upload headers, missing-token fail-closed, and multi-chunk round-trip.
+    final class E2EEAttachmentHTTPProtocol: URLProtocol {
+      private static let lock = NSLock()
+      nonisolated(unsafe) static var uploadRequests: [(request: URLRequest, body: Data)] = []
+      nonisolated(unsafe) static var downloadRequests: [URLRequest] = []
+      nonisolated(unsafe) static var parts: [String: Data] = [:]
+      nonisolated(unsafe) static var nextPart = 0
+
+      static func reset() {
+        lock.withLock {
+          uploadRequests.removeAll()
+          downloadRequests.removeAll()
+          parts.removeAll()
+          nextPart = 0
+        }
+      }
+
+      override class func canInit(with request: URLRequest) -> Bool { true }
+      override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+      override func startLoading() {
+        let url = request.url!
+        let method = request.httpMethod ?? "GET"
+        if method == "POST", url.path.hasSuffix("/upload") {
+          var body = request.httpBody ?? Data()
+          if body.isEmpty, let stream = request.httpBodyStream {
+            stream.open()
+            var buf = [UInt8](repeating: 0, count: 65536)
+            while stream.hasBytesAvailable {
+              let n = stream.read(&buf, maxLength: buf.count)
+              if n > 0 { body.append(buf, count: n) } else { break }
+            }
+            stream.close()
+          }
+          let partId = Self.lock.withLock { () -> String in
+            Self.uploadRequests.append((request, body))
+            let id = "http_part_\(Self.nextPart)"
+            Self.nextPart += 1
+            Self.parts[id] = body
+            return id
+          }
+          let responseData = try! JSONSerialization.data(withJSONObject: ["fileId": partId])
+          let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+          client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+          client?.urlProtocol(self, didLoad: responseData)
+          client?.urlProtocolDidFinishLoading(self)
+          return
+        }
+        if method == "GET" {
+          let partId = url.lastPathComponent
+          let blob = Self.lock.withLock { () -> Data? in
+            Self.downloadRequests.append(request)
+            return Self.parts[partId]
+          }
+          if let blob {
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/octet-stream"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: blob)
+            client?.urlProtocolDidFinishLoading(self)
+          } else {
+            let response = HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+          }
+          return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 405, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+      }
+
+      override func stopLoading() {}
+    }
+
+    E2EEAttachmentHTTPProtocol.reset()
+    let e2eeHTTPConfig = URLSessionConfiguration.ephemeral
+    e2eeHTTPConfig.protocolClasses = [E2EEAttachmentHTTPProtocol.self]
+    let e2eeHTTPURLSession = URLSession(configuration: e2eeHTTPConfig)
+    let loopbackWorker = "http://127.0.0.1:8787"
+
+    // Missing/empty attachmentToken must fail closed with e2ee_attachment_unavailable (never fall back to BetterAuth).
+    for emptyToken in [nil as String?, ""] {
+      do {
+        _ = try await SessionAttachments.uploadEncrypted(
+          workspaceId: "encrypted",
+          sessionId: "s-http",
+          localUri: e2eeSource.absoluteString,
+          kind: .file,
+          fileName: "secret-report.txt",
+          mimeType: "text/plain",
+          attachmentToken: emptyToken,
+          pins: pins,
+          chunkBytes: chunkSize,
+          baseURL: loopbackWorker,
+          urlSession: e2eeHTTPURLSession
+        )
+        preconditionFailure("Missing attachmentToken must fail closed on uploadEncrypted")
+      } catch let err as SessionAttachments.E2EEAttachmentError {
+        precondition(err.code == "e2ee_attachment_unavailable")
+      }
+    }
+
+    let secretFile = root.appendingPathComponent("secret-http.txt")
+    var secretData = Data()
+    let secretMarker = "TOP_SECRET_E2EE_ATTACHMENT_PLAINTEXT_MARKER"
+    while secretData.count < chunkSize + 4096 {
+      secretData.append(Data((secretMarker + "\n").utf8))
+    }
+    try secretData.write(to: secretFile)
+
+    let scopedAttachmentToken = "e2ee-scoped-attachment-jwt-xyz"
+    let httpUploaded = try await SessionAttachments.uploadEncrypted(
+      workspaceId: "encrypted",
+      sessionId: "s-http",
+      localUri: secretFile.absoluteString,
+      kind: .file,
+      fileName: "secret-http.txt",
+      mimeType: "text/plain",
+      attachmentToken: scopedAttachmentToken,
+      pins: pins,
+      chunkBytes: chunkSize,
+      baseURL: loopbackWorker,
+      urlSession: e2eeHTTPURLSession
+    )
+    let httpManifest = httpUploaded.manifest!
+    precondition(httpManifest.parts == ["http_part_0", "http_part_1"])
+    precondition(E2EEAttachmentHTTPProtocol.uploadRequests.count == 2)
+    for (req, body) in E2EEAttachmentHTTPProtocol.uploadRequests {
+      precondition(req.value(forHTTPHeaderField: "Authorization") == "Bearer \(scopedAttachmentToken)", "Must use Bearer <attachmentToken>")
+      precondition(req.value(forHTTPHeaderField: "x-attachment-token") == nil, "Must not send x-attachment-token")
+      precondition(req.value(forHTTPHeaderField: "x-file-name") == "attachment.bin", "Must send opaque x-file-name")
+      precondition(req.value(forHTTPHeaderField: "x-file-mime-type") == "application/octet-stream", "Must send opaque x-file-mime-type")
+      precondition(req.value(forHTTPHeaderField: "x-file-text-preview") == "false", "Must send opaque x-file-text-preview")
+      precondition(req.value(forHTTPHeaderField: "x-session-id") == "s-http")
+      precondition(req.value(forHTTPHeaderField: "x-file-size-bytes") == String(body.count))
+      precondition(req.value(forHTTPHeaderField: "x-file-sha256")?.count == 64)
+      precondition(req.value(forHTTPHeaderField: "Content-Type") == "application/octet-stream")
+      precondition(!String(decoding: body, as: UTF8.self).contains(secretMarker), "Ciphertext blob must never leak plaintext")
+    }
+
+    // Missing/empty attachmentToken must fail closed on downloadEncrypted as well.
+    do {
+      _ = try await SessionAttachments.downloadEncrypted(
+        workspaceId: "encrypted",
+        sessionId: "s-http",
+        manifest: httpManifest,
+        attachmentToken: "",
+        directory: root.appendingPathComponent("e2ee-http-empty-token"),
+        pins: pins,
+        chunkBytes: chunkSize,
+        baseURL: loopbackWorker,
+        urlSession: e2eeHTTPURLSession
+      )
+      preconditionFailure("Empty attachmentToken must fail closed on downloadEncrypted")
+    } catch let err as SessionAttachments.E2EEAttachmentError {
+      precondition(err.code == "e2ee_attachment_unavailable")
+    }
+
+    // Multi-chunk HTTP download round-trip using Bearer <attachmentToken>.
+    let httpDownloadDir = root.appendingPathComponent("e2ee-http-download")
+    let httpDownloaded = try await SessionAttachments.downloadEncrypted(
+      workspaceId: "encrypted",
+      sessionId: "s-http",
+      manifest: httpManifest,
+      attachmentToken: scopedAttachmentToken,
+      directory: httpDownloadDir,
+      pins: pins,
+      chunkBytes: chunkSize,
+      baseURL: loopbackWorker,
+      urlSession: e2eeHTTPURLSession
+    )
+    precondition(E2EEAttachmentHTTPProtocol.downloadRequests.count == 2)
+    for req in E2EEAttachmentHTTPProtocol.downloadRequests {
+      precondition(req.value(forHTTPHeaderField: "Authorization") == "Bearer \(scopedAttachmentToken)")
+      precondition(req.value(forHTTPHeaderField: "x-attachment-token") == nil)
+    }
+    let httpRestored = try Data(contentsOf: URL(string: httpDownloaded.localUri!)!)
+    precondition(httpRestored == secretData, "HTTP multi-chunk round-trip must restore exact plaintext")
+    precondition(httpDownloaded.sha256 == httpUploaded.sha256)
+    print("PASS: encrypted attachment HTTP Bearer <attachmentToken> auth, opaque headers, fail-closed missing token, and multi-chunk round-trip")
   }
 }

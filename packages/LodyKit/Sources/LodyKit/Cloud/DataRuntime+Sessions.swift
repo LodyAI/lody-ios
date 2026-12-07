@@ -39,6 +39,17 @@ extension DataRuntime {
     guard inOpenSession(payload, sink: sink) else { return }
     callJSON(RuntimeContract.Calls.ControlTurn.self, payload: payload, sink: sink)
   }
+  private func e2eeAttachmentToken(for workspaceId: String) throws -> String {
+    guard E2EESessionStore.shared.isUnlocked(workspaceId),
+          let cached = cachedE2EEAttachmentToken,
+          cached.workspaceId == workspaceId,
+          !cached.token.isEmpty,
+          cached.expiresAt > Date() else {
+      throw SessionAttachments.E2EEAttachmentError("e2ee_attachment_unavailable")
+    }
+    return cached.token
+  }
+
   func manageMessageQueue(_ payload: String, sink: ReplySink) {
     guard inOpenSession(payload, sink: sink) else { return }
     guard let data = payload.data(using: .utf8), data.count <= 128 * 1024,
@@ -54,10 +65,36 @@ extension DataRuntime {
         fail(sink, "not_ready", String(localized: "native.runtime.sessionNotReady", bundle: .lody))
         return
       }
+      let mode = WorkspaceModePins.shared.mode(workspace)
+      let e2eeToken: String?
+      do {
+        switch mode {
+        case .plaintext:
+          e2eeToken = nil
+        case .e2ee:
+          e2eeToken = try e2eeAttachmentToken(for: workspace)
+        case .unknown:
+          throw WorkspaceContentError.blocked
+        }
+      } catch {
+        let result = (try? JSONSerialization.data(withJSONObject: ["state": "rejected", "reason": error.localizedDescription])) ?? Data()
+        sink.resolve(String(decoding: result, as: UTF8.self))
+        return
+      }
       let generation = self.generation
       Task.detached { [weak self] in
         do {
-          let blocks = try await SessionAttachments.upload(attachments, workspace: workspace, session: target) { _, _, _ in }
+          let blocks: [[String: Any]]
+          if let e2eeToken {
+            blocks = try await SessionAttachments.uploadEncryptedBatch(
+              attachments,
+              workspace: workspace,
+              session: target,
+              attachmentToken: e2eeToken
+            ) { _, _, _ in }
+          } else {
+            blocks = try await SessionAttachments.upload(attachments, workspace: workspace, session: target) { _, _, _ in }
+          }
           try Task.checkCancellation()
           args["attachmentBlocks"] = blocks
           let prepared = String(data: try JSONSerialization.data(withJSONObject: args), encoding: .utf8)!
@@ -120,9 +157,36 @@ extension DataRuntime {
                 let editID = block["editId"] as? String else { throw SessionAttachments.error("Invalid attachment") }
           let name = block["fileName"] as? String ?? (image ? "image.jpg" : "file")
           let directory = downloads.makeDirectory()
-          let url = try await SessionAttachments.download(workspace: workspace,
-            session: block["storageSessionId"] as? String ?? session, fileId: id, fileName: name,
-            sizeBytes: block["sizeBytes"] as? Int, directory: directory, image: image)
+          let storageSession = block["storageSessionId"] as? String ?? session
+          let url: URL
+          switch WorkspaceModePins.shared.mode(workspace) {
+          case .plaintext:
+            url = try await SessionAttachments.download(
+              workspace: workspace,
+              session: storageSession,
+              fileId: id,
+              fileName: name,
+              sizeBytes: block["sizeBytes"] as? Int,
+              directory: directory,
+              image: image
+            )
+          case .e2ee:
+            let token = try self.e2eeAttachmentToken(for: workspace)
+            let manifest = try SessionAttachments.decodeEncryptedManifest(from: block)
+            let downloaded = try await SessionAttachments.downloadEncrypted(
+              workspaceId: workspace,
+              sessionId: storageSession,
+              manifest: manifest,
+              attachmentToken: token,
+              directory: directory
+            )
+            guard let localUri = downloaded.localUri, let fileURL = URL(string: localUri) else {
+              throw SessionAttachments.E2EEAttachmentError("e2ee_attachment_download_failed")
+            }
+            url = fileURL
+          case .unknown:
+            throw WorkspaceContentError.blocked
+          }
           guard self.generation == generation, self.sessionId == session else { throw CancellationError() }
           attachments.append(["id": editID, "name": name, "uri": url.absoluteString, "kind": image ? "image" : "file"])
         }
@@ -174,6 +238,22 @@ extension DataRuntime {
           attachmentTasks[target] == nil else {
       sink.resolve(notSentReasonJSON("session_not_ready")); return
     }
+    let mode = WorkspaceModePins.shared.mode(workspace)
+    let e2eeToken: String?
+    do {
+      switch mode {
+      case .plaintext:
+        e2eeToken = nil
+      case .e2ee:
+        e2eeToken = try e2eeAttachmentToken(for: workspace)
+      case .unknown:
+        throw WorkspaceContentError.blocked
+      }
+    } catch {
+      let result = (try? JSONSerialization.data(withJSONObject: ["state": "not_sent", "reason": error.localizedDescription])) ?? Data()
+      sink.resolve(String(decoding: result, as: UTF8.self))
+      return
+    }
     if !backgrounded {
       args["backgroundTaskId"] = SessionBackgroundTasks.shared.begin(owner: owner)
     }
@@ -186,7 +266,7 @@ extension DataRuntime {
     attachmentAttempts[target] = attempt
     attachmentTasks[target] = Task.detached { [weak self] in
       do {
-        args["attachmentBlocks"] = try await SessionAttachments.upload(attachments, workspace: workspace, session: target) { [weak self] attachmentID, phase, percent in
+        let onProgress: SessionAttachments.ProgressHandler = { [weak self] attachmentID, phase, percent in
           DispatchQueue.main.async { [weak self] in
             guard let self, self.generation == generation, self.workspace == workspace,
               self.attachmentAttempts[target] == attempt, self.attachmentTasks[target] != nil else { return }
@@ -195,6 +275,22 @@ extension DataRuntime {
             if let percent { event["percent"] = percent }
             NotificationCenter.default.post(name: .lodyAttachmentUploadProgress, object: nil, userInfo: event)
           }
+        }
+        if let e2eeToken {
+          args["attachmentBlocks"] = try await SessionAttachments.uploadEncryptedBatch(
+            attachments,
+            workspace: workspace,
+            session: target,
+            attachmentToken: e2eeToken,
+            onProgress: onProgress
+          )
+        } else {
+          args["attachmentBlocks"] = try await SessionAttachments.upload(
+            attachments,
+            workspace: workspace,
+            session: target,
+            onProgress: onProgress
+          )
         }
         try Task.checkCancellation()
         let prepared = String(data: try JSONSerialization.data(withJSONObject: args), encoding: .utf8)!

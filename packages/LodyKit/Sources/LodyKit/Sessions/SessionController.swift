@@ -637,7 +637,11 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   /// no remote write happens until the user sends the first message.
   func createTab() {
     let state = source.state
-    guard let current = activeSession, state.workspace?.resolvedMode == .plaintext else { return }
+    guard let current = activeSession,
+          E2EESessionStore.shared.allowsWorkspaceContent(
+            state.workspaceId,
+            mode: state.workspace?.resolvedMode ?? .unknown
+          ) else { return }
     let rootId = DirectoryTabs.root(current, all: state.catalog.sessions)
     let owner = state.catalog.session(rootId) ?? current
     guard !owner.archived else { return }
@@ -872,7 +876,11 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     if let remotePreview = remotePreviewMenu(session) {
       children.append(remotePreview)
     }
-    if !session.archived, state.workspace?.resolvedMode == .plaintext {
+    if !session.archived,
+       E2EESessionStore.shared.allowsWorkspaceContent(
+         state.workspaceId,
+         mode: state.workspace?.resolvedMode ?? .unknown
+       ) {
       children.append(UIAction(
         title: String(localized: "today.action.addToToday", bundle: .lody),
         image: UIImage(systemName: "calendar.badge.plus")

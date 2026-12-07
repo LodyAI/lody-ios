@@ -671,9 +671,14 @@ final class TodayStore {
       let observedWorkspaceId = note.object as? String
       MainActor.assumeIsolated {
         guard let self, observedWorkspaceId == self.workspaceId else { return }
-        self.isPlaintext = false
-        self.dispose()
-        self.onChange?(.structure)
+        self.reconcileWorkspaceAccess()
+      }
+    })
+    observers.append(NotificationCenter.default.addObserver(forName: .lodyE2EESessionStoreDidChange, object: nil, queue: .main) { [weak self] note in
+      let changedWorkspaceId = note.userInfo?["workspaceId"] as? String
+      MainActor.assumeIsolated {
+        guard let self, changedWorkspaceId == nil || changedWorkspaceId == self.workspaceId else { return }
+        self.reconcileWorkspaceAccess()
       }
     })
     for name in source.changes {
@@ -686,6 +691,23 @@ final class TodayStore {
           self.onChange?(.sessions)
         }
       })
+    }
+  }
+
+  private func reconcileWorkspaceAccess() {
+    let wasAllowed = isPlaintext
+    let allowed = E2EESessionStore.shared.allowsWorkspaceContent(workspaceId, mode: service.workspaceMode(workspaceId))
+    if !allowed {
+      guard wasAllowed else { return }
+      isPlaintext = false
+      dispose()
+      pages.removeAll()
+      rowsByDate.removeAll()
+      registeredDates.removeAll()
+      rebuildStreamDates()
+      onChange?(.structure)
+    } else if !wasAllowed {
+      start()
     }
   }
 }

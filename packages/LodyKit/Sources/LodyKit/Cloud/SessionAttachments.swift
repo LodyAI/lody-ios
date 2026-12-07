@@ -553,12 +553,23 @@ extension SessionAttachments {
     kind == .image ? "session-encrypted-images" : "session-encrypted-files"
   }
 
+  private static func isAllowedE2EEEndpointURL(_ url: URL) -> Bool {
+    if url.scheme == "https" { return true }
+    if url.scheme == "http", let host = url.host?.lowercased(),
+       host == "127.0.0.1" || host == "localhost" || host == "::1" {
+      return true
+    }
+    return false
+  }
+
   private static func e2eeUploadURL(
     workspaceId: String,
-    kind: RuntimeContract.E2eeAttachmentManifestKind
+    kind: RuntimeContract.E2eeAttachmentManifestKind,
+    baseURL: String = BackendEnvironment.worker
   ) throws -> URL {
-    let urlString = "\(BackendEnvironment.worker)/api/workspaces/\(segment(workspaceId))/\(e2eeRouteSegment(kind))/upload"
-    guard let url = URL(string: urlString), url.scheme == "https" else {
+    let base = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
+    let urlString = "\(base)/api/workspaces/\(segment(workspaceId))/\(e2eeRouteSegment(kind))/upload"
+    guard let url = URL(string: urlString), isAllowedE2EEEndpointURL(url) else {
       throw E2EEAttachmentError("e2ee_attachment_invalid_url")
     }
     return url
@@ -568,10 +579,12 @@ extension SessionAttachments {
     workspaceId: String,
     sessionId: String,
     partId: String,
-    kind: RuntimeContract.E2eeAttachmentManifestKind
+    kind: RuntimeContract.E2eeAttachmentManifestKind,
+    baseURL: String = BackendEnvironment.worker
   ) throws -> URL {
-    let urlString = "\(BackendEnvironment.worker)/api/workspaces/\(segment(workspaceId))/\(e2eeRouteSegment(kind))/\(segment(sessionId))/\(segment(partId))"
-    guard let url = URL(string: urlString), url.scheme == "https" else {
+    let base = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
+    let urlString = "\(base)/api/workspaces/\(segment(workspaceId))/\(e2eeRouteSegment(kind))/\(segment(sessionId))/\(segment(partId))"
+    guard let url = URL(string: urlString), isAllowedE2EEEndpointURL(url) else {
       throw E2EEAttachmentError("e2ee_attachment_invalid_url")
     }
     return url
@@ -611,6 +624,8 @@ extension SessionAttachments {
     attachmentToken: String?,
     pins: WorkspaceModePins = .shared,
     chunkBytes: Int = e2eeChunkBytes,
+    baseURL: String = BackendEnvironment.worker,
+    urlSession: URLSession = e2eeSession,
     uploadPart: (@Sendable (_ sealed: Data, _ index: Int) async throws -> String)? = nil
   ) async throws -> RuntimeContract.E2eeAttachmentBlobResult {
     try pins.requireRuntimeAllowed(workspaceId)
@@ -648,29 +663,27 @@ extension SessionAttachments {
     if let uploadPart {
       uploader = uploadPart
     } else {
-      guard let authToken = try? AuthKeychain.read(), !authToken.isEmpty else {
-        throw E2EEAttachmentError("unauthenticated")
+      guard let attachmentToken, !attachmentToken.isEmpty else {
+        throw E2EEAttachmentError("e2ee_attachment_unavailable")
       }
-      let endpoint = try e2eeUploadURL(workspaceId: workspaceId, kind: manifestKind)
+      let endpoint = try e2eeUploadURL(workspaceId: workspaceId, kind: manifestKind, baseURL: baseURL)
       uploader = { sealed, _ in
         try Task.checkCancellation()
         try pins.requireRuntimeAllowed(workspaceId)
         var request = URLRequest(url: endpoint, timeoutInterval: 120)
         request.httpMethod = "POST"
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
-        if let attachmentToken, !attachmentToken.isEmpty {
-          request.setValue(attachmentToken, forHTTPHeaderField: "x-attachment-token")
-        }
+        request.setValue("Bearer \(attachmentToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         request.setValue(sessionId, forHTTPHeaderField: "x-session-id")
+        request.setValue("attachment.bin", forHTTPHeaderField: "x-file-name")
+        request.setValue("application/octet-stream", forHTTPHeaderField: "x-file-mime-type")
+        request.setValue("false", forHTTPHeaderField: "x-file-text-preview")
         request.setValue(String(sealed.count), forHTTPHeaderField: "x-file-size-bytes")
         let cipherHash = hexEncode(Data(SHA256.hash(data: sealed)))
         request.setValue(cipherHash, forHTTPHeaderField: "x-file-sha256")
-        let (data, response) = try await e2eeSession.upload(for: request, from: sealed)
-        guard (try? AuthKeychain.read()) == authToken else {
-          throw E2EEAttachmentError("credential_changed")
-        }
+        let (data, response) = try await urlSession.upload(for: request, from: sealed)
+        try pins.requireRuntimeAllowed(workspaceId)
         guard let http = response as? HTTPURLResponse else {
           throw E2EEAttachmentError("e2ee_attachment_upload_failed", retryable: true)
         }
@@ -749,6 +762,8 @@ extension SessionAttachments {
     directory: URL? = nil,
     pins: WorkspaceModePins = .shared,
     chunkBytes: Int = e2eeChunkBytes,
+    baseURL: String = BackendEnvironment.worker,
+    urlSession: URLSession = e2eeSession,
     fetchPart: (@Sendable (_ partId: String, _ expectedBytes: Int) async throws -> Data)? = nil
   ) async throws -> RuntimeContract.E2eeAttachmentBlobResult {
     try pins.requireRuntimeAllowed(workspaceId)
@@ -765,8 +780,8 @@ extension SessionAttachments {
     if let fetchPart {
       fetcher = fetchPart
     } else {
-      guard let authToken = try? AuthKeychain.read(), !authToken.isEmpty else {
-        throw E2EEAttachmentError("unauthenticated")
+      guard let attachmentToken, !attachmentToken.isEmpty else {
+        throw E2EEAttachmentError("e2ee_attachment_unavailable")
       }
       fetcher = { partId, expectedBytes in
         try Task.checkCancellation()
@@ -775,19 +790,15 @@ extension SessionAttachments {
           workspaceId: workspaceId,
           sessionId: sessionId,
           partId: partId,
-          kind: manifest.kind
+          kind: manifest.kind,
+          baseURL: baseURL
         )
         var request = URLRequest(url: endpoint, timeoutInterval: 120)
         request.httpMethod = "GET"
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
-        if let attachmentToken, !attachmentToken.isEmpty {
-          request.setValue(attachmentToken, forHTTPHeaderField: "x-attachment-token")
-        }
-        let (data, response) = try await e2eeSession.data(for: request)
-        guard (try? AuthKeychain.read()) == authToken else {
-          throw E2EEAttachmentError("credential_changed")
-        }
+        request.setValue("Bearer \(attachmentToken)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await urlSession.data(for: request)
+        try pins.requireRuntimeAllowed(workspaceId)
         guard let http = response as? HTTPURLResponse else {
           throw E2EEAttachmentError("e2ee_attachment_download_failed", retryable: true)
         }
@@ -862,5 +873,169 @@ extension SessionAttachments {
       try? FileManager.default.removeItem(at: destination)
       throw error
     }
+  }
+
+  /// Decodes a canonical `encryption` manifest dictionary from a session attachment block.
+  static func decodeEncryptedManifest(from block: [String: Any]) throws -> RuntimeContract.E2eeAttachmentManifest {
+    guard let raw = block["encryption"] as? [String: Any],
+          let data = try? JSONSerialization.data(withJSONObject: raw),
+          let manifest = try? JSONDecoder().decode(RuntimeContract.E2eeAttachmentManifest.self, from: data) else {
+      throw E2EEAttachmentError("e2ee_attachment_invalid_manifest")
+    }
+    try validateEncryptedManifest(manifest)
+    return manifest
+  }
+
+  /// Encrypts and uploads a composer attachment batch for an unlocked `.e2ee` workspace,
+  /// returning canonical `SessionInputBlock` dictionaries with embedded `encryption` manifests.
+  static func uploadEncryptedBatch(
+    _ attachments: [[String: Any]],
+    workspace: String,
+    session: String,
+    attachmentToken: String,
+    pins: WorkspaceModePins = .shared,
+    onProgress: @escaping ProgressHandler = { _, _, _ in }
+  ) async throws -> [[String: Any]] {
+    try pins.requireRuntimeAllowed(workspace)
+    guard !attachmentToken.isEmpty else {
+      throw E2EEAttachmentError("e2ee_attachment_unavailable")
+    }
+    guard attachments.count <= 16,
+          attachments.filter({ $0["kind"] as? String == "image" }).count <= 8,
+          attachments.filter({ $0["kind"] as? String == "file" }).count <= 8 else {
+      throw error(String(localized: "native.attachment.error.limit", bundle: .lody))
+    }
+    var blocks: [[String: Any]] = []
+    for attachment in attachments {
+      try Task.checkCancellation()
+      guard let uri = attachment["uri"] as? String, let url = URL(string: uri), url.isFileURL,
+            url.resolvingSymlinksInPath().path.hasPrefix(FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"),
+            let name = attachment["name"] as? String, !name.isEmpty,
+            var kind = attachment["kind"] as? String, ["image", "file"].contains(kind) else {
+        throw error(String(localized: "native.attachment.error.invalid", bundle: .lody))
+      }
+      let attachmentID = attachment["id"] as? String ?? ""
+      onProgress(attachmentID, "preparing", nil)
+      if kind == "image", UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true {
+        kind = "file"
+      }
+      let sizeValues = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+      guard sizeValues.isRegularFile == true, let count = sizeValues.fileSize, count > 0, count <= e2eeMaxBytes else {
+        throw error(String(localized: "native.attachment.error.empty", bundle: .lody))
+      }
+
+      var uploadURL = url
+      var tempConvertedURL: URL?
+      defer {
+        if let tempConvertedURL {
+          try? FileManager.default.removeItem(at: tempConvertedURL)
+        }
+      }
+
+      var preparedFileName = name
+      var preparedMimeType = "application/octet-stream"
+      var imageWidth: Int?
+      var imageHeight: Int?
+      var textPreview = false
+
+      if kind == "image" {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+          throw error(String(localized: "native.attachment.error.imageRead", bundle: .lody))
+        }
+        let mime = (CGImageSourceGetType(source) as String?).flatMap { UTType($0)?.preferredMIMEType } ?? ""
+        if e2eeAllowedImageMimeTypes.contains(mime), count <= e2eeMaxImageBytes {
+          preparedMimeType = mime
+          if UTType(filenameExtension: (name as NSString).pathExtension)?.preferredMIMEType != mime,
+             let ext = UTType(mimeType: mime)?.preferredFilenameExtension {
+            preparedFileName = (name as NSString).deletingPathExtension + "." + ext
+          }
+          if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
+            imageWidth = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue
+            imageHeight = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue
+          }
+        } else {
+          guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 2048,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                ] as CFDictionary),
+                let jpeg = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.85) else {
+            throw error(String(localized: "native.attachment.error.imageRead", bundle: .lody))
+          }
+          guard jpeg.count <= e2eeMaxImageBytes else {
+            throw error(String(localized: "native.attachment.error.imageTooLarge", bundle: .lody))
+          }
+          let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("e2ee-img-\(UUID().uuidString).jpg")
+          try jpeg.write(to: tmp, options: .atomic)
+          tempConvertedURL = tmp
+          uploadURL = tmp
+          preparedMimeType = "image/jpeg"
+          preparedFileName = (name as NSString).deletingPathExtension + ".jpg"
+          imageWidth = cgImage.width
+          imageHeight = cgImage.height
+        }
+      } else {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let prefix = try handle.read(upToCount: 8192) ?? Data()
+        textPreview = !prefix.contains(0) && String(data: prefix, encoding: .utf8) != nil
+        preparedMimeType = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+      }
+
+      onProgress(attachmentID, "uploading", 0)
+      let uploaded = try await uploadEncrypted(
+        workspaceId: workspace,
+        sessionId: session,
+        localUri: uploadURL.absoluteString,
+        kind: kind == "image" ? .image : .file,
+        fileName: preparedFileName,
+        mimeType: preparedMimeType,
+        attachmentToken: attachmentToken,
+        pins: pins
+      )
+      guard let manifest = uploaded.manifest, let firstPartId = manifest.parts.first else {
+        throw E2EEAttachmentError("e2ee_attachment_invalid_response")
+      }
+      let manifestDict: [String: Any] = [
+        "v": manifest.v,
+        "key": manifest.key,
+        "resourceId": manifest.resourceId,
+        "kind": manifest.kind.rawValue,
+        "sizeBytes": manifest.sizeBytes,
+        "fileName": manifest.fileName,
+        "mimeType": manifest.mimeType,
+        "parts": manifest.parts,
+      ]
+      if kind == "image" {
+        var block: [String: Any] = [
+          "type": "image",
+          "imageId": firstPartId,
+          "mimeType": preparedMimeType,
+          "fileName": preparedFileName,
+          "sizeBytes": manifest.sizeBytes,
+          "transport": "r2",
+          "encryption": manifestDict,
+        ]
+        if let imageWidth { block["width"] = imageWidth }
+        if let imageHeight { block["height"] = imageHeight }
+        blocks.append(block)
+      } else {
+        blocks.append([
+          "type": "file",
+          "fileId": firstPartId,
+          "fileName": preparedFileName,
+          "mimeType": preparedMimeType,
+          "sizeBytes": manifest.sizeBytes,
+          "sha256": uploaded.sha256 ?? "",
+          "textPreview": textPreview,
+          "transport": "r2",
+          "uploadedAt": Int(Date().timeIntervalSince1970 * 1000),
+          "encryption": manifestDict,
+        ])
+      }
+      onProgress(attachmentID, "complete", 100)
+    }
+    return blocks
   }
 }

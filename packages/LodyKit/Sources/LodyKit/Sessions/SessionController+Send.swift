@@ -261,7 +261,10 @@ extension SessionController {
   func submitDraftTab(_ body: [String: Any]) {
     let state = source.state
     guard let draft = draftTab,
-          state.workspace?.resolvedMode == .plaintext,
+          E2EESessionStore.shared.allowsWorkspaceContent(
+            state.workspaceId,
+            mode: state.workspace?.resolvedMode ?? .unknown
+          ),
           !state.userId.isEmpty, !state.workspaceId.isEmpty,
           let agentConfigId = draft.agentConfigId ?? composerModel.matchedAgentConfigId,
           let store = environment.store(state.userId, state.workspaceId),
@@ -354,7 +357,11 @@ extension SessionController {
     )
     let deleting = SessionActions.isDeleting(state.workspaceId, sessionId)
     let draft = isDraftTab
-    let draftReady = draft && state.workspace?.resolvedMode == .plaintext
+    let draftReady = draft
+      && E2EESessionStore.shared.allowsWorkspaceContent(
+        state.workspaceId,
+        mode: state.workspace?.resolvedMode ?? .unknown
+      )
       && !state.userId.isEmpty && !state.workspaceId.isEmpty
       && (session.agentConfigId ?? composerModel.matchedAgentConfigId) != nil
     var composer: [String: Any] = [

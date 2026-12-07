@@ -83,7 +83,11 @@ final class TodayTabController: UIViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = TodayPalette.background
-    observers = source.changes.map { name in
+    var observedNames = source.changes
+    if !observedNames.contains(.lodyE2EESessionStoreDidChange) {
+      observedNames.append(.lodyE2EESessionStoreDidChange)
+    }
+    observers = observedNames.map { name in
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated { self?.reconcile() }
       }

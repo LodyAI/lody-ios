@@ -133,6 +133,42 @@ func checkSessionStoreGates() {
   precondition(store.allowsWorkspaceContent("ws-e2ee-b", mode: .e2ee))
   precondition(!store.allowsWorkspaceContent("ws-e2ee-a", mode: .e2ee))
 
+  // Re-observing encryption while already unlocked keeps allowsWorkspaceContent == true,
+  // while transitioning to .revoked flips it back to false.
+  final class AtomicCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value = 0
+    var value: Int { lock.withLock { _value } }
+    func increment() { lock.withLock { _value += 1 } }
+  }
+  let observedNotifications = AtomicCounter()
+  let stateNotifications = AtomicCounter()
+  let obs1 = NotificationCenter.default.addObserver(forName: .lodyWorkspaceEncryptionObserved, object: nil, queue: nil) { note in
+    if (note.object as? String) == "ws-e2ee-b" { observedNotifications.increment() }
+  }
+  let obs2 = NotificationCenter.default.addObserver(forName: .lodyE2EESessionStoreDidChange, object: nil, queue: nil) { note in
+    if (note.userInfo?["workspaceId"] as? String) == "ws-e2ee-b" { stateNotifications.increment() }
+  }
+  defer {
+    NotificationCenter.default.removeObserver(obs1)
+    NotificationCenter.default.removeObserver(obs2)
+  }
+  store.apply(RuntimeContract.E2eeStateEvent(
+    workspaceId: "ws-e2ee-b",
+    state: .unlocked,
+    genesisHash: String(repeating: "b", count: 64),
+    epoch: 3
+  ))
+  precondition(observedNotifications.value >= 1 && stateNotifications.value >= 1)
+  precondition(store.allowsWorkspaceContent("ws-e2ee-b", mode: .e2ee), "Unlocked .e2ee must remain allowed after encryption observation")
+
+  store.apply(RuntimeContract.E2eeStateEvent(
+    workspaceId: "ws-e2ee-b",
+    state: .revoked,
+    genesisHash: String(repeating: "b", count: 64)
+  ))
+  precondition(!store.allowsWorkspaceContent("ws-e2ee-b", mode: .e2ee), "Revoked .e2ee must block workspace content")
+
   print("PASS: E2EESessionStore 5-state non-unlocked gates, .unlocked pass-through, .unknown fail-closed, and multi-workspace isolation")
 }
 

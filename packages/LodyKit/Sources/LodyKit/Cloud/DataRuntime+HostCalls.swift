@@ -81,6 +81,27 @@ extension DataRuntime {
         channel.fail(id: id, method: Call.method, code: "account_changed")
         return
       }
+      if case .convex(let convex) = params,
+         convex.path == "e2eeContent:contentStreamsToken",
+         result.ok,
+         case .object(let obj)? = result.value,
+         case .string(let token)? = obj["attachmentToken"],
+         !token.isEmpty {
+        let wsId = convex.workspaceId ?? self.workspace ?? ""
+        let expiresIn: Double
+        if case .number(let seconds)? = obj["expiresIn"] {
+          expiresIn = seconds
+        } else {
+          expiresIn = 300
+        }
+        if !wsId.isEmpty {
+          self.cachedE2EEAttachmentToken = (
+            workspaceId: wsId,
+            token: token,
+            expiresAt: Date().addingTimeInterval(max(10, expiresIn - 15))
+          )
+        }
+      }
       channel.reply(Call.self, id: id, result)
     }
   }
