@@ -20,8 +20,10 @@ import {
   bytesToHex,
   hexToBytes,
   loadUpstreamE2ee,
+  readFreshEpochKey,
 } from '../../../../packages/cloud-runtime/src/runtime/e2ee-session.ts';
 import {
+  createStreamsBindingProvider,
   createStreamsPayloadProtectionResolver,
   encryptedWorkspaceNamespace,
   streamIdToStreamsRoomIdentity,
@@ -1350,4 +1352,273 @@ test('byte-level golden interop: Web/Desktop loro-repo StreamsTransportAdapter <
   } finally {
     await server.close();
   }
+});
+
+test('historical epoch chain recovery: newly paired device holding only Epoch 3 mailbox envelope decrypts Epoch 0..3 LSCE frames and fails closed on abandoned epochs', async () => {
+  // Assumption: A newly paired device unlocked at Epoch 3 (with empty `epochKeys` and only
+  // an Epoch 3 mailbox envelope) recovers all non-abandoned historical epochs (0, 1, 2)
+  // via `previousEpochKey` history packets in the verified ledger, while abandoned epochs
+  // fail closed with `e2ee_epoch_unavailable`.
+  const upstream = await loadUpstreamE2ee();
+  const accountId = 'k97h1st0ry0001';
+  const env = makeInMemoryCloudEnv(accountId);
+  const bridgeA = env.makeDeviceBridge();
+  const sessionA = new E2eeSessionController(bridgeA);
+  const onboardingA = createE2eeOnboardingController({
+    session: sessionA,
+    bridge: bridgeA,
+    getAccountId: () => accountId,
+  });
+  const managementA = createE2eeManagementController({
+    session: sessionA,
+    bridge: bridgeA,
+    getAccountId: () => accountId,
+  });
+
+  const created = await onboardingA.handlers.e2eeCreateWorkspace({
+    name: 'History Chain Vault',
+  });
+  const workspaceId = created.workspaceId;
+  const bucketId = 'lody-e2ee-content';
+  const server = await startEncryptedStreamsTestServer(bucketId);
+  const todayStreamId = `${workspaceId}:td:user1:2026-12-07`;
+  server.streams.set(todayStreamId, []);
+
+  try {
+    const makeClient = (session) =>
+      wrapProtectedStreamsClient(
+        new StreamsClient({
+          url: `${server.baseUrl}/ds/${encodeURIComponent(bucketId)}/${encodeURIComponent(todayStreamId)}`,
+          auth: async () => 'test-token',
+          retry: { maxAttempts: 1 },
+        }),
+        {
+          session,
+          workspaceId,
+          room: streamIdToStreamsRoomIdentity(workspaceId, todayStreamId),
+        },
+      );
+
+    const clientA = makeClient(sessionA);
+    const writeEpochUpdate = async (label) => {
+      const res = await clientA.append({
+        part: {
+          contentType: 'application/octet-stream',
+          body: encodeFrame(new TextEncoder().encode(label)),
+        },
+      });
+      assert.equal(res.ok, true);
+    };
+
+    // Write LSCE updates at Epoch 0, then rotate & write at Epochs 1, 2, 3.
+    await writeEpochUpdate('epoch-0-today-note');
+    for (let nextEpoch = 1; nextEpoch <= 3; nextEpoch += 1) {
+      const rotated = await managementA.handlers.e2eeManageAction({
+        workspaceId,
+        action: 'rotate_epoch',
+      });
+      assert.equal(rotated.ok, true);
+      assert.equal(rotated.epoch, nextEpoch);
+      await writeEpochUpdate(`epoch-${nextEpoch}-today-note`);
+    }
+
+    // Pair a brand-new Device B at Epoch 3 (receives ONLY Epoch 3 mailbox envelope; epochKeys is empty).
+    const bridgeB = env.makeDeviceBridge();
+    const sessionB = new E2eeSessionController(bridgeB);
+    const onboardingB = createE2eeOnboardingController({
+      session: sessionB,
+      bridge: bridgeB,
+      getAccountId: () => accountId,
+    });
+    const reqStart = await onboardingB.handlers.e2eePairStart({
+      mode: 'requester',
+      deviceLabel: 'New iPhone at Epoch 3',
+    });
+    const appStart = await onboardingA.handlers.e2eePairStart({
+      mode: 'approver',
+      workspaceId,
+      pairingCode: reqStart.pairingCode,
+    });
+    const approved = await onboardingA.handlers.e2eePairApprove({
+      pairingSessionId: appStart.pairingSessionId,
+      workspaceId,
+      approve: true,
+    });
+    assert.equal(approved.ok, true);
+    const polled = await onboardingB.handlers.e2eePairPoll({
+      pairingSessionId: reqStart.pairingSessionId,
+      workspaceId,
+    });
+    assert.equal(polled.status, 'completed');
+
+    const matB = sessionB.requireUnlocked(workspaceId);
+    assert.equal(matB.epoch, 3);
+    assert.equal(matB.epochKeys.size, 0, 'new device holds no raw epochKeys');
+    assert.equal(
+      matB.epochEnvelopes.has(3),
+      true,
+      'new device holds only Epoch 3 mailbox envelope',
+    );
+    assert.equal(matB.epochEnvelopes.has(2), false);
+
+    // Device B bootstraps Today stream containing Epoch 0, 1, 2, 3 LSCE frames -> all 4 decrypt!
+    const bootB = await makeClient(sessionB).bootstrap();
+    assert.equal(bootB.ok, true);
+    const decodedLabels = [];
+    for (const part of bootB.result.updates) {
+      for (const frame of decodeFrames(part.body)) {
+        decodedLabels.push(new TextDecoder().decode(frame));
+      }
+    }
+    assert.deepEqual(decodedLabels, [
+      'epoch-0-today-note',
+      'epoch-1-today-note',
+      'epoch-2-today-note',
+      'epoch-3-today-note',
+    ]);
+
+    // Verify abandoned historical epoch fails closed with e2ee_epoch_unavailable.
+    const abandonedUpstream = {
+      ...upstream,
+      e2eeProtocol: {
+        ...upstream.e2eeProtocol,
+        epochHistoryPacket: (view, epochNum) =>
+          epochNum === 1
+            ? { _tag: 'Success', success: { abandoned: true } }
+            : upstream.e2eeProtocol.epochHistoryPacket(view, epochNum),
+      },
+    };
+    await assert.rejects(
+      () => Effect.runPromise(readFreshEpochKey(abandonedUpstream, matB, 1)),
+      (err) => err?.code === 'e2ee_epoch_unavailable',
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+test('online live catch-up: concurrent open() on rotated Epoch 1 frames coalesces refreshWorkspaceLedger + mailbox fetch into a single history query', async () => {
+  // Assumption: An already-unlocked online device encountering frames sealed under a newer
+  // epoch rotated by another device (without app restart) refreshes its ledger and pulls the
+  // new epoch envelope from mailbox automatically, coalescing concurrent opens into 1 history call.
+  const accountId = 'k97c8tchap0001';
+  const env = makeInMemoryCloudEnv(accountId);
+  const bridgeA = env.makeDeviceBridge();
+  const sessionA = new E2eeSessionController(bridgeA);
+  const onboardingA = createE2eeOnboardingController({
+    session: sessionA,
+    bridge: bridgeA,
+    getAccountId: () => accountId,
+  });
+  const managementA = createE2eeManagementController({
+    session: sessionA,
+    bridge: bridgeA,
+    getAccountId: () => accountId,
+  });
+
+  const created = await onboardingA.handlers.e2eeCreateWorkspace({
+    name: 'Live Catchup Vault',
+  });
+  const workspaceId = created.workspaceId;
+
+  // Pair Device B at Epoch 0 so Device B is already online & unlocked at Epoch 0.
+  const bridgeB = env.makeDeviceBridge();
+  const sessionB = new E2eeSessionController(bridgeB);
+  const onboardingB = createE2eeOnboardingController({
+    session: sessionB,
+    bridge: bridgeB,
+    getAccountId: () => accountId,
+  });
+  const reqStart = await onboardingB.handlers.e2eePairStart({
+    mode: 'requester',
+    deviceLabel: 'Online Peer B',
+  });
+  const appStart = await onboardingA.handlers.e2eePairStart({
+    mode: 'approver',
+    workspaceId,
+    pairingCode: reqStart.pairingCode,
+  });
+  await onboardingA.handlers.e2eePairApprove({
+    pairingSessionId: appStart.pairingSessionId,
+    workspaceId,
+    approve: true,
+  });
+  const polled = await onboardingB.handlers.e2eePairPoll({
+    pairingSessionId: reqStart.pairingSessionId,
+    workspaceId,
+  });
+  assert.equal(polled.status, 'completed');
+  assert.equal(sessionB.getStatus(workspaceId).epoch, 0);
+
+  // Device A rotates to Epoch 1 (distributing Epoch 1 mailbox envelope to Device B) and seals 2 frames at Epoch 1.
+  const rotated = await managementA.handlers.e2eeManageAction({
+    workspaceId,
+    action: 'rotate_epoch',
+  });
+  assert.equal(rotated.ok, true);
+  assert.equal(rotated.epoch, 1);
+
+  const providerA = createStreamsBindingProvider(sessionA, workspaceId, {
+    resource: 'meta',
+    model: 'flock',
+  });
+  const ctx = {
+    protocol: 'loro-streams-crdt-payload-protection',
+    version: 2,
+    kind: 'update_batch',
+  };
+  const aad = new TextEncoder().encode('meta-live-catchup-aad');
+  const frame1 = await providerA.seal({
+    context: ctx,
+    plaintext: new TextEncoder().encode('epoch-1-update-one'),
+    additionalData: () => aad,
+  });
+  const frame2 = await providerA.seal({
+    context: ctx,
+    plaintext: new TextEncoder().encode('epoch-1-update-two'),
+    additionalData: () => aad,
+  });
+
+  // Instrument Device B's bridge to count e2eeWorkspaces:history calls during concurrent opens.
+  let historyCallsOnB = 0;
+  const origCloudB = bridgeB.cloud.bind(bridgeB);
+  bridgeB.cloud = async (params) => {
+    if (params.path === 'e2eeWorkspaces:history') {
+      historyCallsOnB += 1;
+    }
+    return await origCloudB(params);
+  };
+
+  const providerB = createStreamsBindingProvider(sessionB, workspaceId, {
+    resource: 'meta',
+    model: 'flock',
+  });
+
+  const [plain1, plain2] = await Promise.all([
+    providerB.open({
+      context: ctx,
+      header: frame1.header,
+      sealed: frame1.sealed,
+      additionalData: aad,
+    }),
+    providerB.open({
+      context: ctx,
+      header: frame2.header,
+      sealed: frame2.sealed,
+      additionalData: aad,
+    }),
+  ]);
+
+  assert.equal(new TextDecoder().decode(plain1), 'epoch-1-update-one');
+  assert.equal(new TextDecoder().decode(plain2), 'epoch-1-update-two');
+  assert.equal(
+    historyCallsOnB,
+    1,
+    'concurrent open() failures must coalesce into a single e2eeWorkspaces:history refresh',
+  );
+  assert.equal(
+    sessionB.getStatus(workspaceId).epoch,
+    1,
+    'sessionB must publish updated unlocked state with epoch 1',
+  );
 });

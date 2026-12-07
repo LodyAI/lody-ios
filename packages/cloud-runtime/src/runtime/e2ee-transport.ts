@@ -261,6 +261,38 @@ export function mapRoomToResource(
   return { resource: `doc:${room.docId}`, model: 'loro' };
 }
 
+const TERMINAL_WORKSPACE_HALT_CODES = new Set([
+  'e2ee_device_revoked',
+  'e2ee_upgrade_required',
+  'e2ee_workspace_locked',
+  'e2ee_workspace_awaiting_approval',
+  'e2ee_workspace_awaiting_keys',
+  'e2ee_downgrade_refused',
+  'e2ee_genesis_mismatch',
+  'e2ee_invalid_genesis',
+  'plaintext_forbidden',
+  'wrong_payload_kind',
+  'invalid_envelope',
+]);
+
+function isTerminalWorkspaceHaltError(
+  error: unknown,
+  session: E2eeSessionController,
+  workspaceId: string,
+): boolean {
+  if (session.getStatus(workspaceId).state !== 'unlocked') {
+    return true;
+  }
+  if (error instanceof ContractError) {
+    return TERMINAL_WORKSPACE_HALT_CODES.has(error.code);
+  }
+  if (error && typeof error === 'object' && 'code' in error) {
+    const code = String((error as { code?: unknown }).code ?? '');
+    if (TERMINAL_WORKSPACE_HALT_CODES.has(code)) return true;
+  }
+  return false;
+}
+
 /**
  * Builds a `@loro-dev/streams-crdt` `PayloadProtectionProvider` backed directly
  * by upstream `@lody/e2ee-core`'s `makeStreamsUpdateBinding` (header 3 updates
@@ -326,8 +358,17 @@ export function createStreamsBindingProvider(
       input: PayloadProtectionSealInput,
     ): Promise<PayloadProtectionSealResult> =>
       withBinding((binding) => binding.seal(input)),
-    open: (input: PayloadProtectionOpenInput): Promise<Uint8Array> =>
-      withBinding((binding) => binding.open(input)),
+    open: async (input: PayloadProtectionOpenInput): Promise<Uint8Array> => {
+      try {
+        return await withBinding((binding) => binding.open(input));
+      } catch (firstError) {
+        if (isTerminalWorkspaceHaltError(firstError, session, workspaceId)) {
+          throw firstError;
+        }
+        await session.refreshWorkspaceLedger(workspaceId);
+        return await withBinding((binding) => binding.open(input));
+      }
+    },
   };
 }
 
@@ -916,70 +957,86 @@ export async function openDocumentFrame(
     readonly additionalData?: Uint8Array;
   },
 ): Promise<{ epoch: number; signerDeviceId: string; plaintext: Uint8Array }> {
-  const material = session.requireUnlocked(workspaceId);
-  const verifiedLedger = resolveMaterialLedger(material);
-  const upstream = await loadUpstreamE2ee();
-  const inspected = upstream.e2eeProtocol.inspectContentFrame(
-    args.frame,
-    args.purpose,
-  );
-  if (inspected._tag !== 'Success') {
-    const upgradeHalt = upstream.e2eeCore.upgradeHaltOf(inspected.failure);
-    if (upgradeHalt) {
-      session.haltWorkspace(
-        workspaceId,
-        'upgrade_required',
-        'content_frame_upgrade_required',
-      );
-      throw new ContractError('e2ee_upgrade_required', false);
+  const openOnce = async (): Promise<{
+    epoch: number;
+    signerDeviceId: string;
+    plaintext: Uint8Array;
+  }> => {
+    const material = session.requireUnlocked(workspaceId);
+    const verifiedLedger = resolveMaterialLedger(material);
+    const upstream = await loadUpstreamE2ee();
+    const inspected = upstream.e2eeProtocol.inspectContentFrame(
+      args.frame,
+      args.purpose,
+    );
+    if (inspected._tag !== 'Success') {
+      const upgradeHalt = upstream.e2eeCore.upgradeHaltOf(inspected.failure);
+      if (upgradeHalt) {
+        session.haltWorkspace(
+          workspaceId,
+          'upgrade_required',
+          'content_frame_upgrade_required',
+        );
+        throw new ContractError('e2ee_upgrade_required', false);
+      }
+      throw new ContractError('e2ee_invalid_frame', false);
     }
-    throw new ContractError('e2ee_invalid_frame', false);
+    const epoch = Number(inspected.success.epoch);
+    const docScope = {
+      genesis: material.genesisHash,
+      epoch,
+      resource: args.resource,
+    };
+    const scope = {
+      ...docScope,
+      purpose: args.purpose,
+    };
+    return await Effect.runPromise(
+      Effect.gen(function* () {
+        const epochKey = yield* readFreshEpochKey(upstream, material, epoch);
+        const docKeyRes = upstream.e2eeProtocol.deriveDocumentKey(
+          docScope,
+          epochKey,
+        );
+        if (docKeyRes._tag !== 'Success') {
+          return yield* Effect.fail(
+            new ContractError('e2ee_document_key_failed', false),
+          );
+        }
+        const documentKey = docKeyRes.success;
+        try {
+          const opened = yield* upstream.e2eeProtocol.openDocument(
+            verifiedLedger,
+            scope,
+            documentKey,
+            args.frame,
+            args.additionalData,
+          );
+          return {
+            epoch,
+            signerDeviceId: String(opened.header.signerDeviceId),
+            plaintext: opened.plaintext as Uint8Array,
+          };
+        } finally {
+          upstream.e2eeProtocol.disposeDocumentKey(documentKey);
+        }
+      }) as Effect.Effect<
+        { epoch: number; signerDeviceId: string; plaintext: Uint8Array },
+        unknown,
+        never
+      >,
+    );
+  };
+
+  try {
+    return await openOnce();
+  } catch (firstError) {
+    if (isTerminalWorkspaceHaltError(firstError, session, workspaceId)) {
+      throw firstError;
+    }
+    await session.refreshWorkspaceLedger(workspaceId);
+    return await openOnce();
   }
-  const epoch = Number(inspected.success.epoch);
-  const docScope = {
-    genesis: material.genesisHash,
-    epoch,
-    resource: args.resource,
-  };
-  const scope = {
-    ...docScope,
-    purpose: args.purpose,
-  };
-  return await Effect.runPromise(
-    Effect.gen(function* () {
-      const epochKey = yield* readFreshEpochKey(upstream, material, epoch);
-      const docKeyRes = upstream.e2eeProtocol.deriveDocumentKey(
-        docScope,
-        epochKey,
-      );
-      if (docKeyRes._tag !== 'Success') {
-        return yield* Effect.fail(
-          new ContractError('e2ee_document_key_failed', false),
-        );
-      }
-      const documentKey = docKeyRes.success;
-      try {
-        const opened = yield* upstream.e2eeProtocol.openDocument(
-          verifiedLedger,
-          scope,
-          documentKey,
-          args.frame,
-          args.additionalData,
-        );
-        return {
-          epoch,
-          signerDeviceId: String(opened.header.signerDeviceId),
-          plaintext: opened.plaintext as Uint8Array,
-        };
-      } finally {
-        upstream.e2eeProtocol.disposeDocumentKey(documentKey);
-      }
-    }) as Effect.Effect<
-      { epoch: number; signerDeviceId: string; plaintext: Uint8Array },
-      unknown,
-      never
-    >,
-  );
 }
 
 /**
