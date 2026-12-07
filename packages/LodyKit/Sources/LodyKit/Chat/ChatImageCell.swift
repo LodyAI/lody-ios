@@ -11,6 +11,7 @@ final class ChatImageCell: UICollectionViewCell {
   private let spinner = UIActivityIndicatorView(style: .medium)
   private let failure = UILabel()
   private let remoteLoader = ChatRemoteImageLoader()
+  private var encryptedTask: Task<Void, Never>?
   private var image: ChatImage?
   private var localURL: URL?
   private var handoffEntryID: String?
@@ -64,6 +65,8 @@ final class ChatImageCell: UICollectionViewCell {
     }
     if LodyUIVerify.enabled, Self.isVerifyImage(image.id) {
       remoteLoader.cancel()
+      encryptedTask?.cancel()
+      encryptedTask = nil
       localURL = nil
       photo.image = Self.verifyBitmap()
       spinner.stopAnimating()
@@ -72,6 +75,8 @@ final class ChatImageCell: UICollectionViewCell {
     }
     guard !workspace.isEmpty, !session.isEmpty, !image.id.isEmpty else {
       remoteLoader.cancel()
+      encryptedTask?.cancel()
+      encryptedTask = nil
       localURL = nil
       photo.image = nil
       spinner.stopAnimating()
@@ -79,32 +84,66 @@ final class ChatImageCell: UICollectionViewCell {
       return
     }
     localURL = nil
+    encryptedTask?.cancel()
+    encryptedTask = nil
     let storage = image.storageSessionId ?? session
-    let urls = [
-      SessionAttachments.imageThumbnailURL(workspace: workspace, session: storage, imageId: image.id, width: 768),
-      SessionAttachments.imageDownloadURL(workspace: workspace, session: storage, imageId: image.id),
-    ]
-    remoteLoader.load(urls: urls) { [weak self] state in
-      guard let self else { return }
-      switch state {
-      case .loading:
-        if !hadLocalImage { self.photo.image = nil }
-        self.failure.isHidden = true
-        self.spinner.startAnimating()
-      case .loaded(let decoded):
-        self.spinner.stopAnimating()
-        self.photo.image = decoded
-        self.failure.isHidden = true
-      case .failed:
-        self.spinner.stopAnimating()
-        self.failure.isHidden = self.photo.image != nil
+    switch WorkspaceModePins.shared.mode(workspace) {
+    case .plaintext:
+      let urls = [
+        SessionAttachments.imageThumbnailURL(workspace: workspace, session: storage, imageId: image.id, width: 768),
+        SessionAttachments.imageDownloadURL(workspace: workspace, session: storage, imageId: image.id),
+      ]
+      remoteLoader.load(urls: urls) { [weak self] state in
+        guard let self else { return }
+        switch state {
+        case .loading:
+          if !hadLocalImage { self.photo.image = nil }
+          self.failure.isHidden = true
+          self.spinner.startAnimating()
+        case .loaded(let decoded):
+          self.spinner.stopAnimating()
+          self.photo.image = decoded
+          self.failure.isHidden = true
+        case .failed:
+          self.spinner.stopAnimating()
+          self.failure.isHidden = self.photo.image != nil
+        }
       }
+    case .e2ee:
+      remoteLoader.cancel()
+      if !hadLocalImage { photo.image = nil }
+      failure.isHidden = true
+      spinner.startAnimating()
+      encryptedTask = Task { @MainActor [weak self, workspace, storage, image] in
+        do {
+          let decoded = try await SessionAttachments.downloadEncryptedImage(
+            workspace: workspace,
+            session: storage,
+            image: image
+          )
+          guard !Task.isCancelled, let self else { return }
+          self.spinner.stopAnimating()
+          self.photo.image = decoded
+          self.failure.isHidden = true
+        } catch {
+          guard !Task.isCancelled, let self else { return }
+          self.spinner.stopAnimating()
+          self.failure.isHidden = self.photo.image != nil
+        }
+      }
+    case .unknown:
+      remoteLoader.cancel()
+      photo.image = nil
+      spinner.stopAnimating()
+      failure.isHidden = false
     }
   }
 
   override func prepareForReuse() {
     super.prepareForReuse()
     remoteLoader.cancel()
+    encryptedTask?.cancel()
+    encryptedTask = nil
     localURL = nil
     handoffEntryID = nil
     photo.image = nil

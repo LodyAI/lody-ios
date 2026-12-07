@@ -94,8 +94,12 @@ final class SessionFilePreview: QLPreviewController, QLPreviewControllerDataSour
           try await Task.sleep(for: .milliseconds(file.id == "cancel" ? 4000 : 1200))
           url = try FilePreviewFixture.attachment(file.id, attempt: attempt, directory: directory)
         } else {
-          url = try await SessionAttachments.download(workspace: workspace, session: session, fileId: file.id,
-            fileName: file.fileName, sizeBytes: file.sizeBytes, directory: directory)
+          url = try await SessionAttachments.downloadForWorkspace(
+            workspace: workspace,
+            session: session,
+            file: file,
+            directory: directory
+          )
         }
         try Task.checkCancellation()
         guard let self else { try? FileManager.default.removeItem(at: directory); return }

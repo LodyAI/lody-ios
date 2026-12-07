@@ -118,12 +118,10 @@ final class SessionVideoPreviewController: UIViewController {
           try await Task.sleep(for: .milliseconds(file.id == "cancel" ? 4000 : 400))
           url = try FilePreviewFixture.attachment(file.id, attempt: attempt, directory: directory)
         } else {
-          url = try await SessionAttachments.download(
+          url = try await SessionAttachments.downloadForWorkspace(
             workspace: workspace,
             session: session,
-            fileId: file.id,
-            fileName: file.fileName,
-            sizeBytes: file.sizeBytes,
+            file: file,
             directory: directory
           )
         }

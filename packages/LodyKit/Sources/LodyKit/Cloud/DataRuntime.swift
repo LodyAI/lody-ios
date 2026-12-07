@@ -139,6 +139,17 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     disposeView()
     self.userId = userId; cacheErrorShown = false
     self.workspace = workspace; self.workspaceGenesisHash = genesisHash; self.owner = owner; health = RuntimeHealth()
+    E2EESessionStore.shared.attachmentTokenRefresher = { [weak self] wsId in
+      guard let self, self.workspace == wsId else { return nil }
+      if let cached = self.cachedE2EEAttachmentToken,
+         cached.workspaceId == wsId,
+         !cached.token.isEmpty,
+         cached.expiresAt > Date() {
+        E2EESessionStore.shared.setAttachmentToken(workspaceId: wsId, token: cached.token, expiresAt: cached.expiresAt)
+        return cached.token
+      }
+      return E2EESessionStore.shared.attachmentToken(for: wsId)
+    }
     backgrounded = UIApplication.shared.applicationState == .background
     if backgrounded { publish("background", reason: "paused") }
     else {

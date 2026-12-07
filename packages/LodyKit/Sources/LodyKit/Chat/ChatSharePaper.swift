@@ -218,7 +218,9 @@ final class ChatSharePaper: UIView {
     let manager: KingfisherManager
     let options: KingfisherOptionsInfo
     if let image {
-      guard !content.workspace.isEmpty, !content.session.isEmpty, let token = try AuthKeychain.read() else { throw Failure.image }
+      guard !content.workspace.isEmpty, !content.session.isEmpty,
+            WorkspaceModePins.shared.mode(content.workspace) == .plaintext,
+            let token = try AuthKeychain.read() else { throw Failure.image }
       url = SessionAttachments.imageThumbnailURL(
         workspace: content.workspace,
         session: image.storageSessionId ?? content.session,

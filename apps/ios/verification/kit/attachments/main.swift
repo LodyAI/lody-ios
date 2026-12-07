@@ -729,5 +729,102 @@ final class UploadProtocol: URLProtocol {
     precondition(httpRestored == secretData, "HTTP multi-chunk round-trip must restore exact plaintext")
     precondition(httpDownloaded.sha256 == httpUploaded.sha256)
     print("PASS: encrypted attachment HTTP Bearer <attachmentToken> auth, opaque headers, fail-closed missing token, and multi-chunk round-trip")
+
+    // Mode-aware downloadForWorkspace:
+    // 1. .plaintext hits /session-files/
+    let plainModeDir = root.appendingPathComponent("mode-plain-download")
+    let plainModeURL = try await SessionAttachments.downloadForWorkspace(
+      workspace: "w1",
+      session: "source",
+      fileId: "f1",
+      fileName: "report.txt",
+      sizeBytes: 3,
+      directory: plainModeDir,
+      encryption: nil,
+      attachmentToken: nil,
+      pins: pins
+    )
+    let plainModeBytes = try Data(contentsOf: plainModeURL)
+    precondition(plainModeBytes == Data("hi!".utf8))
+    precondition(UploadProtocol.requests.last!.url!.path.contains("/session-files/"))
+
+    // 2. .e2ee hits /session-encrypted-files/ + Bearer <token> and decrypts exact plaintext
+    let prevDownloadCount = E2EEAttachmentHTTPProtocol.downloadRequests.count
+    let e2eeModeDir = root.appendingPathComponent("mode-e2ee-download")
+    let e2eeModeURL = try await SessionAttachments.downloadForWorkspace(
+      workspace: "encrypted",
+      session: "s-http",
+      fileId: httpManifest.parts[0],
+      fileName: "secret-http.txt",
+      sizeBytes: httpManifest.sizeBytes,
+      directory: e2eeModeDir,
+      encryption: httpManifest,
+      attachmentToken: scopedAttachmentToken,
+      pins: pins,
+      chunkBytes: chunkSize,
+      baseURL: loopbackWorker,
+      urlSession: e2eeHTTPURLSession
+    )
+    let e2eeModeBytes = try Data(contentsOf: e2eeModeURL)
+    precondition(e2eeModeBytes == secretData)
+    precondition(E2EEAttachmentHTTPProtocol.downloadRequests.count == prevDownloadCount + 2)
+    let latestE2EEReq = E2EEAttachmentHTTPProtocol.downloadRequests.last!
+    precondition(latestE2EEReq.url!.path.contains("/session-encrypted-files/"))
+    precondition(latestE2EEReq.value(forHTTPHeaderField: "Authorization") == "Bearer \(scopedAttachmentToken)")
+
+    // 3. .e2ee fails closed if manifest or token is missing (never hits plaintext /session-files/)
+    let plainCountBeforeFail = UploadProtocol.requests.count
+    do {
+      _ = try await SessionAttachments.downloadForWorkspace(
+        workspace: "encrypted",
+        session: "s-http",
+        fileId: "part_0",
+        fileName: "secret-http.txt",
+        sizeBytes: 100,
+        directory: root.appendingPathComponent("mode-e2ee-no-manifest"),
+        encryption: nil,
+        attachmentToken: scopedAttachmentToken,
+        pins: pins
+      )
+      preconditionFailure("Missing encryption manifest in .e2ee must fail closed")
+    } catch let err as SessionAttachments.E2EEAttachmentError {
+      precondition(err.code == "e2ee_attachment_invalid_manifest")
+    }
+    do {
+      _ = try await SessionAttachments.downloadForWorkspace(
+        workspace: "encrypted",
+        session: "s-http",
+        fileId: httpManifest.parts[0],
+        fileName: "secret-http.txt",
+        sizeBytes: httpManifest.sizeBytes,
+        directory: root.appendingPathComponent("mode-e2ee-no-token"),
+        encryption: httpManifest,
+        attachmentToken: nil,
+        pins: pins,
+        chunkBytes: chunkSize
+      )
+      preconditionFailure("Missing attachmentToken in .e2ee must fail closed")
+    } catch let err as SessionAttachments.E2EEAttachmentError {
+      precondition(err.code == "e2ee_attachment_unavailable")
+    }
+    precondition(UploadProtocol.requests.count == plainCountBeforeFail, ".e2ee failure must never fall back to plaintext /session-files/")
+
+    // 4. .unknown fails closed with WorkspaceContentError.blocked
+    do {
+      _ = try await SessionAttachments.downloadForWorkspace(
+        workspace: "unknown",
+        session: "s-http",
+        fileId: "part_0",
+        fileName: "report.txt",
+        sizeBytes: 3,
+        directory: root.appendingPathComponent("mode-unknown"),
+        encryption: nil,
+        attachmentToken: nil,
+        pins: pins
+      )
+      preconditionFailure(".unknown workspace must throw WorkspaceContentError.blocked")
+    } catch WorkspaceContentError.blocked { }
+    precondition(UploadProtocol.requests.count == plainCountBeforeFail)
+    print("PASS: mode-aware downloadForWorkspace routes .plaintext vs .e2ee and fails closed on missing manifest, missing token, or .unknown")
   }
 }

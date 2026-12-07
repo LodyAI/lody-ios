@@ -95,10 +95,16 @@ extension DataRuntime {
           expiresIn = 300
         }
         if !wsId.isEmpty {
+          let expiresAt = Date().addingTimeInterval(max(10, expiresIn - 15))
           self.cachedE2EEAttachmentToken = (
             workspaceId: wsId,
             token: token,
-            expiresAt: Date().addingTimeInterval(max(10, expiresIn - 15))
+            expiresAt: expiresAt
+          )
+          E2EESessionStore.shared.setAttachmentToken(
+            workspaceId: wsId,
+            token: token,
+            expiresAt: expiresAt
           )
         }
       }

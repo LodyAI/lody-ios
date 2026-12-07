@@ -1,5 +1,60 @@
 import LodyCore
 import Foundation
+import UIKit
+
+extension SessionAttachments {
+  static func downloadForWorkspace(
+    workspace: String,
+    session: String,
+    file: ChatMessageAttachment,
+    directory: URL,
+    pins: WorkspaceModePins = .shared
+  ) async throws -> URL {
+    let storageSession = file.storageSessionId ?? session
+    let token: String?
+    if pins.mode(workspace) == .e2ee {
+      token = await MainActor.run {
+        Task { @MainActor in
+          await E2EESessionStore.shared.resolveAttachmentToken(for: workspace)
+        }
+      }.value
+    } else {
+      token = nil
+    }
+    return try await downloadForWorkspace(
+      workspace: workspace,
+      session: storageSession,
+      fileId: file.id,
+      fileName: file.fileName,
+      sizeBytes: file.sizeBytes,
+      directory: directory,
+      image: file.image != nil,
+      encryption: file.encryption ?? file.image?.encryption,
+      attachmentToken: token,
+      pins: pins
+    )
+  }
+
+  static func downloadEncryptedImage(
+    workspace: String,
+    session: String,
+    image: ChatImage,
+    pins: WorkspaceModePins = .shared
+  ) async throws -> UIImage {
+    let token = await MainActor.run {
+      Task { @MainActor in
+        await E2EESessionStore.shared.resolveAttachmentToken(for: workspace)
+      }
+    }.value
+    return try await downloadEncryptedImage(
+      workspace: workspace,
+      session: image.storageSessionId ?? session,
+      manifest: image.encryption,
+      attachmentToken: token,
+      pins: pins
+    )
+  }
+}
 
 extension DataRuntime {
   /// The current workspace's plan for a typed call that the free-plan quota gates (a Tab);
@@ -40,14 +95,19 @@ extension DataRuntime {
     callJSON(RuntimeContract.Calls.ControlTurn.self, payload: payload, sink: sink)
   }
   private func e2eeAttachmentToken(for workspaceId: String) throws -> String {
-    guard E2EESessionStore.shared.isUnlocked(workspaceId),
-          let cached = cachedE2EEAttachmentToken,
-          cached.workspaceId == workspaceId,
-          !cached.token.isEmpty,
-          cached.expiresAt > Date() else {
+    guard E2EESessionStore.shared.isUnlocked(workspaceId) else {
       throw SessionAttachments.E2EEAttachmentError("e2ee_attachment_unavailable")
     }
-    return cached.token
+    if let cached = cachedE2EEAttachmentToken,
+       cached.workspaceId == workspaceId,
+       !cached.token.isEmpty,
+       cached.expiresAt > Date() {
+      return cached.token
+    }
+    if let shared = E2EESessionStore.shared.attachmentToken(for: workspaceId) {
+      return shared
+    }
+    throw SessionAttachments.E2EEAttachmentError("e2ee_attachment_unavailable")
   }
 
   func manageMessageQueue(_ payload: String, sink: ReplySink) {

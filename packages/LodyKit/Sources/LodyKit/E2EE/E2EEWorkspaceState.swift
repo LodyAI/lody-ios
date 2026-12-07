@@ -92,6 +92,8 @@ public final class E2EESessionStore {
   public private(set) var pendingInvite: E2EEPendingInvite?
   public private(set) var pendingPairing: E2EEPendingPairing?
   public private(set) var pendingUnlockWorkspaceId: String?
+  private var attachmentTokens: [String: (token: String, expiresAt: Date)] = [:]
+  public var attachmentTokenRefresher: (@MainActor (_ workspaceId: String) async -> String?)?
 
   private let pins: WorkspaceModePins
 
@@ -133,6 +135,9 @@ public final class E2EESessionStore {
     states[event.workspaceId] = next
     if next.isUnlocked, pendingUnlockWorkspaceId == event.workspaceId {
       pendingUnlockWorkspaceId = nil
+    }
+    if !next.isUnlocked {
+      attachmentTokens.removeValue(forKey: event.workspaceId)
     }
     if changed {
       NotificationCenter.default.post(
@@ -186,8 +191,37 @@ public final class E2EESessionStore {
     return value
   }
 
+  public func setAttachmentToken(workspaceId: String, token: String, expiresAt: Date) {
+    guard !workspaceId.isEmpty, !token.isEmpty else { return }
+    attachmentTokens[workspaceId] = (token: token, expiresAt: expiresAt)
+  }
+
+  public func attachmentToken(for workspaceId: String) -> String? {
+    guard isUnlocked(workspaceId),
+          let entry = attachmentTokens[workspaceId],
+          !entry.token.isEmpty,
+          entry.expiresAt > Date() else {
+      return nil
+    }
+    return entry.token
+  }
+
+  public func resolveAttachmentToken(for workspaceId: String) async -> String? {
+    if let cached = attachmentToken(for: workspaceId) {
+      return cached
+    }
+    guard isUnlocked(workspaceId), let refresher = attachmentTokenRefresher else {
+      return nil
+    }
+    if let refreshed = await refresher(workspaceId), !refreshed.isEmpty {
+      return refreshed
+    }
+    return attachmentToken(for: workspaceId)
+  }
+
   public func clearWorkspace(_ workspaceId: String) {
     let hadState = states.removeValue(forKey: workspaceId) != nil
+    attachmentTokens.removeValue(forKey: workspaceId)
     if pendingUnlockWorkspaceId == workspaceId {
       pendingUnlockWorkspaceId = nil
     }
@@ -203,6 +237,7 @@ public final class E2EESessionStore {
   public func clearAll() {
     let hadStates = !states.isEmpty
     states.removeAll()
+    attachmentTokens.removeAll()
     pendingInvite = nil
     pendingPairing = nil
     pendingUnlockWorkspaceId = nil

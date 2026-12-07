@@ -82,12 +82,10 @@ final class ChatMarkdownAttachmentSheet: UIViewController {
             )
           }
           try? FileManager.default.removeItem(at: directory)
-          resolvedURL = try await SessionAttachments.download(
+          resolvedURL = try await SessionAttachments.downloadForWorkspace(
             workspace: workspace,
             session: session,
-            fileId: file.id,
-            fileName: file.fileName,
-            sizeBytes: file.sizeBytes,
+            file: file,
             directory: directory
           )
         }

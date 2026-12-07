@@ -1038,4 +1038,108 @@ extension SessionAttachments {
     }
     return blocks
   }
+
+  /// Mode-aware remote attachment download:
+  /// - `.plaintext`: downloads from `/session-files/` or `/session-images/`.
+  /// - `.e2ee`: fails closed unless a valid `encryption` manifest and scoped `attachmentToken`
+  ///   are present, then decrypts via `/session-encrypted-files/` or `/session-encrypted-images/`.
+  /// - `.unknown`: throws `WorkspaceContentError.blocked`.
+  static func downloadForWorkspace(
+    workspace: String,
+    session: String,
+    fileId: String,
+    fileName: String,
+    sizeBytes: Int?,
+    directory: URL,
+    image: Bool = false,
+    encryption: RuntimeContract.E2eeAttachmentManifest?,
+    attachmentToken: String?,
+    pins: WorkspaceModePins = .shared,
+    chunkBytes: Int = e2eeChunkBytes,
+    baseURL: String = BackendEnvironment.worker,
+    urlSession: URLSession = e2eeSession
+  ) async throws -> URL {
+    switch pins.mode(workspace) {
+    case .plaintext:
+      return try await download(
+        workspace: workspace,
+        session: session,
+        fileId: fileId,
+        fileName: fileName,
+        sizeBytes: sizeBytes,
+        directory: directory,
+        image: image
+      )
+    case .e2ee:
+      guard let manifest = encryption else {
+        throw E2EEAttachmentError("e2ee_attachment_invalid_manifest")
+      }
+      try validateEncryptedManifest(manifest, chunkBytes: chunkBytes)
+      guard let attachmentToken, !attachmentToken.isEmpty else {
+        throw E2EEAttachmentError("e2ee_attachment_unavailable")
+      }
+      let downloaded = try await downloadEncrypted(
+        workspaceId: workspace,
+        sessionId: session,
+        manifest: manifest,
+        attachmentToken: attachmentToken,
+        directory: directory,
+        pins: pins,
+        chunkBytes: chunkBytes,
+        baseURL: baseURL,
+        urlSession: urlSession
+      )
+      guard let localUri = downloaded.localUri, let url = URL(string: localUri) else {
+        throw E2EEAttachmentError("e2ee_attachment_download_failed")
+      }
+      return url
+    case .unknown:
+      throw WorkspaceContentError.blocked
+    }
+  }
+
+  /// Fail-closed in-memory decryption for `.e2ee` images: decrypts into an ephemeral
+  /// temporary directory that is immediately deleted on return so plaintext image bytes
+  /// never enter Kingfisher disk cache or persistent storage.
+  static func downloadEncryptedImage(
+    workspace: String,
+    session: String,
+    manifest: RuntimeContract.E2eeAttachmentManifest?,
+    attachmentToken: String?,
+    pins: WorkspaceModePins = .shared,
+    chunkBytes: Int = e2eeChunkBytes,
+    baseURL: String = BackendEnvironment.worker,
+    urlSession: URLSession = e2eeSession
+  ) async throws -> UIImage {
+    guard pins.mode(workspace) == .e2ee else {
+      throw WorkspaceContentError.blocked
+    }
+    guard let manifest else {
+      throw E2EEAttachmentError("e2ee_attachment_invalid_manifest")
+    }
+    guard let attachmentToken, !attachmentToken.isEmpty else {
+      throw E2EEAttachmentError("e2ee_attachment_unavailable")
+    }
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("e2ee-image-mem-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let downloaded = try await downloadEncrypted(
+      workspaceId: workspace,
+      sessionId: session,
+      manifest: manifest,
+      attachmentToken: attachmentToken,
+      directory: tempDir,
+      pins: pins,
+      chunkBytes: chunkBytes,
+      baseURL: baseURL,
+      urlSession: urlSession
+    )
+    guard let localUri = downloaded.localUri,
+          let fileURL = URL(string: localUri),
+          let data = try? Data(contentsOf: fileURL),
+          let decoded = UIImage(data: data) else {
+      throw E2EEAttachmentError("e2ee_attachment_download_failed")
+    }
+    return decoded
+  }
 }

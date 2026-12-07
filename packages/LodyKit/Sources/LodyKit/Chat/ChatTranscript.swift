@@ -155,6 +155,7 @@ struct ChatImage: Codable, Equatable {
   let storageSessionId: String?
   let width: Double?
   let height: Double?
+  var encryption: RuntimeContract.E2eeAttachmentManifest? = nil
 }
 
 struct ChatMessageAttachment: Decodable, Equatable {
@@ -167,6 +168,7 @@ struct ChatMessageAttachment: Decodable, Equatable {
   var transport: String? = nil
   var sizeBytes: Int? = nil
   var mimeType: String? = nil
+  var encryption: RuntimeContract.E2eeAttachmentManifest? = nil
 }
 
 struct ChatOperationCard: Decodable, Equatable {
@@ -729,7 +731,13 @@ struct ChatTranscript {
         var result: [ChatRow] = []
         let attachments = entry.items.compactMap { item -> ChatMessageAttachment? in
           if let image = item.image, item.type == "image" {
-            return ChatMessageAttachment(id: image.id, fileName: image.fileName, image: image)
+            return ChatMessageAttachment(
+              id: image.id,
+              fileName: image.fileName,
+              image: image,
+              storageSessionId: image.storageSessionId,
+              encryption: image.encryption
+            )
           }
           return item.type == "file" ? item.file : nil
         }

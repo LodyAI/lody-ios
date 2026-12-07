@@ -14,7 +14,9 @@ function inputBlock(item: RecordValue): RecordValue {
       'sizeBytes',
       'width',
       'height',
+      'transport',
       'storageSessionId',
+      'encryption',
     ],
     file: [
       'fileId',
@@ -28,6 +30,7 @@ function inputBlock(item: RecordValue): RecordValue {
       'machineId',
       'uploadedAt',
       'storageSessionId',
+      'encryption',
     ],
     comment_reference: [
       'source',

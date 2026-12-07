@@ -6,6 +6,7 @@ final class ChatImagePreviewPage: UIView, UIScrollViewDelegate {
   private let spinner = UIActivityIndicatorView(style: .large)
   private let failureLabel = UILabel()
   private let remoteLoader = ChatRemoteImageLoader()
+  private var encryptedTask: Task<Void, Never>?
   private var item: ChatImagePreviewItem?
   private var workspace = ""
   private var session = ""
@@ -62,6 +63,8 @@ final class ChatImagePreviewPage: UIView, UIScrollViewDelegate {
 
   func reload() {
     remoteLoader.cancel()
+    encryptedTask?.cancel()
+    encryptedTask = nil
     failureLabel.isHidden = true
     guard let item else { return }
     if let uri = item.localURI, let url = URL(string: uri), url.isFileURL {
@@ -83,10 +86,40 @@ final class ChatImagePreviewPage: UIView, UIScrollViewDelegate {
       urls = [remote]
     } else if !workspace.isEmpty, !session.isEmpty, !item.image.id.isEmpty {
       let storage = item.image.storageSessionId ?? session
-      urls = [
-        SessionAttachments.imageThumbnailURL(workspace: workspace, session: storage, imageId: item.image.id, width: 768),
-        SessionAttachments.imageDownloadURL(workspace: workspace, session: storage, imageId: item.image.id),
-      ]
+      switch WorkspaceModePins.shared.mode(workspace) {
+      case .plaintext:
+        urls = [
+          SessionAttachments.imageThumbnailURL(workspace: workspace, session: storage, imageId: item.image.id, width: 768),
+          SessionAttachments.imageDownloadURL(workspace: workspace, session: storage, imageId: item.image.id),
+        ]
+      case .e2ee:
+        failureLabel.isHidden = true
+        spinner.startAnimating()
+        encryptedTask = Task { @MainActor [weak self, workspace, storage, image = item.image] in
+          do {
+            let decoded = try await SessionAttachments.downloadEncryptedImage(
+              workspace: workspace,
+              session: storage,
+              image: image
+            )
+            guard !Task.isCancelled, let self else { return }
+            self.spinner.stopAnimating()
+            self.photo.image = decoded
+            self.failureLabel.isHidden = true
+            self.layoutImage()
+          } catch {
+            guard !Task.isCancelled, let self else { return }
+            self.spinner.stopAnimating()
+            self.failureLabel.isHidden = self.photo.image != nil
+          }
+        }
+        return
+      case .unknown:
+        spinner.stopAnimating()
+        failureLabel.isHidden = photo.image != nil
+        layoutImage()
+        return
+      }
     } else {
       spinner.stopAnimating()
       failureLabel.isHidden = photo.image != nil
@@ -120,20 +153,38 @@ final class ChatImagePreviewPage: UIView, UIScrollViewDelegate {
       completion(UIImage(contentsOfFile: url.path) ?? shown)
       return
     }
-    let url: URL?
     if let remote = item.remoteURL {
-      url = remote
-    } else if !workspace.isEmpty, !session.isEmpty, !item.image.id.isEmpty {
-      url = SessionAttachments.imageDownloadURL(
-        workspace: workspace, session: item.image.storageSessionId ?? session, imageId: item.image.id
-      )
-    } else {
-      url = nil
+      Task { @MainActor in
+        let image = await ChatRemoteImageLoader.fetchImage(url: remote)
+        completion(image ?? shown)
+      }
+      return
     }
-    guard let url else { completion(shown); return }
-    Task { @MainActor in
-      let image = await ChatRemoteImageLoader.fetchImage(url: url)
-      completion(image ?? shown)
+    guard !workspace.isEmpty, !session.isEmpty, !item.image.id.isEmpty else {
+      completion(shown)
+      return
+    }
+    let storage = item.image.storageSessionId ?? session
+    switch WorkspaceModePins.shared.mode(workspace) {
+    case .plaintext:
+      let url = SessionAttachments.imageDownloadURL(
+        workspace: workspace, session: storage, imageId: item.image.id
+      )
+      Task { @MainActor in
+        let image = await ChatRemoteImageLoader.fetchImage(url: url)
+        completion(image ?? shown)
+      }
+    case .e2ee:
+      Task { @MainActor [workspace, storage, image = item.image] in
+        let decrypted = try? await SessionAttachments.downloadEncryptedImage(
+          workspace: workspace,
+          session: storage,
+          image: image
+        )
+        completion(decrypted ?? shown)
+      }
+    case .unknown:
+      completion(shown)
     }
   }
 

@@ -1,3 +1,4 @@
+import type { E2eeAttachmentManifest } from '../contract/e2ee.ts';
 import type { OperationPresentation } from '../runtime/operation-presentation.ts';
 import type { AgentMessageAuthorSummary } from '../protocol/message-author.ts';
 import { type SessionUsage } from '../protocol/session-usage.ts';
@@ -124,6 +125,7 @@ export type QueuedAttachmentSummary = {
   storageSessionId?: string;
   path?: string;
   lineNumber?: number;
+  encryption?: E2eeAttachmentManifest;
 };
 
 export type QueuedRunConfigSummary = {

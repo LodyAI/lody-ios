@@ -22,6 +22,40 @@ import {
 } from '../protocol/turnMetadata.ts';
 import { resolveSessionComposerState } from '../protocol/session-composer.ts';
 import { executionProjection, type SteerReceipt } from './execution';
+import type { E2eeAttachmentManifest } from '../contract/e2ee.ts';
+
+function normalizeAttachmentEncryption(
+  raw: unknown,
+): E2eeAttachmentManifest | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (
+    obj.v !== 1 ||
+    typeof obj.key !== 'string' ||
+    typeof obj.resourceId !== 'string' ||
+    (obj.kind !== 'file' && obj.kind !== 'image') ||
+    typeof obj.sizeBytes !== 'number' ||
+    !Number.isSafeInteger(obj.sizeBytes) ||
+    obj.sizeBytes <= 0 ||
+    typeof obj.fileName !== 'string' ||
+    typeof obj.mimeType !== 'string' ||
+    !Array.isArray(obj.parts) ||
+    obj.parts.length === 0 ||
+    !obj.parts.every((p) => typeof p === 'string' && p.length > 0)
+  ) {
+    return undefined;
+  }
+  return {
+    v: 1,
+    key: obj.key,
+    resourceId: obj.resourceId,
+    kind: obj.kind,
+    sizeBytes: obj.sizeBytes,
+    fileName: obj.fileName,
+    mimeType: obj.mimeType,
+    parts: [...(obj.parts as string[])],
+  };
+}
 import type { LoroDoc, LoroList, LoroMap } from 'loro-crdt/base64';
 import {
   disposeHistoryIndex,
@@ -608,6 +642,9 @@ function summarizeItem(
           typeof raw.height === 'number' && raw.height > 0
             ? raw.height
             : undefined,
+        ...(normalizeAttachmentEncryption(raw.encryption)
+          ? { encryption: normalizeAttachmentEncryption(raw.encryption) }
+          : {}),
       }));
     const media = type === 'image' ? { image: images[0] } : { images };
     return {
@@ -633,6 +670,9 @@ function summarizeItem(
         typeof raw.storageSessionId === 'string'
           ? raw.storageSessionId
           : undefined,
+      ...(normalizeAttachmentEncryption(raw.encryption)
+        ? { encryption: normalizeAttachmentEncryption(raw.encryption) }
+        : {}),
     };
     return {
       itemId,
@@ -1901,6 +1941,8 @@ function summarizeQueuedItem(
         summary.path = block.path;
       if (typeof block.lineNumber === 'number')
         summary.lineNumber = block.lineNumber;
+      const encryption = normalizeAttachmentEncryption(block.encryption);
+      if (encryption) summary.encryption = encryption;
       return summary;
     },
   );
