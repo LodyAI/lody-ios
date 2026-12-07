@@ -171,12 +171,13 @@ final class Fixture: @unchecked Sendable {
         (["user": ["id": "u1", "email": "i@example.test", "name": "Innei", "image": image]], 200),
         ([["id": "w1", "name": "Innei", "slug": "innei", "logo": image]], 200),
         (["token": "jwt"], 200),
+        (["status": "success", "value": []], 200),
         (["status": "success", "value": ["workspaceId": "w1", "contentMode": "plaintext", "contentModeVersion": 1]], 200),
       ]
       let account = try await fixture.api().account(token: "token")
       precondition(account.user.image == expected && account.workspaces[0].image == expected)
-      precondition(fixture.requests.map { $0.value(forHTTPHeaderField: "Authorization") } == ["Bearer token", "Bearer token", "Bearer token", "Bearer jwt"])
-      precondition(fixture.requests.map { $0.httpMethod } == ["GET", "GET", "GET", "POST"])
+      precondition(fixture.requests.map { $0.value(forHTTPHeaderField: "Authorization") } == ["Bearer token", "Bearer token", "Bearer token", "Bearer jwt", "Bearer jwt"])
+      precondition(fixture.requests.map { $0.httpMethod } == ["GET", "GET", "GET", "POST", "POST"])
     }
     fixture = Fixture()
     fixture.replies = [(NSNull(), 200)]
@@ -250,5 +251,65 @@ final class Fixture: @unchecked Sendable {
     precondition(fixture.requests[1].url!.query!.contains("offset=1"))
     print("PASS: workspace members use user IDs, paginate and filter unsafe avatars")
     print("PASS: workspace rename, icon upload and sign-out keep the official contracts and reject permission errors")
+
+    // Invited E2EE member workspaces from e2eeMembers:workspaces:
+    // 1. Cold invited member with empty /organization/list sees invited E2EE workspace pinned .e2ee.
+    let invitedGenesis = String(repeating: "c", count: 64)
+    let existingGenesis = String(repeating: "d", count: 64)
+    let invitedFixture = Fixture()
+    invitedFixture.replies = [
+      (["user": ["id": "u-invited", "email": "c@example.test", "name": "Account C"]], 200),
+      ([], 200),
+      (["token": "jwt-c"], 200),
+      (["status": "success", "value": [["id": "ws-invited", "name": "iOS PQ Selfhost", "slug": "ios-pq-selfhost", "genesisHash": invitedGenesis]]], 200),
+    ]
+    let invitedAPI = invitedFixture.api()
+    let invitedAccount = try await invitedAPI.account(token: "token-c")
+    precondition(invitedAccount.workspaces.count == 1)
+    precondition(invitedAccount.workspaces[0].id == "ws-invited")
+    precondition(invitedAccount.workspaces[0].name == "iOS PQ Selfhost")
+    precondition(invitedAccount.workspaces[0].slug == "ios-pq-selfhost")
+    precondition(invitedAccount.workspaces[0].contentMode == .e2ee)
+    precondition(invitedAccount.workspaces[0].genesisHash == invitedGenesis)
+    precondition(invitedAPI.modePins.mode("ws-invited") == .e2ee)
+    precondition(invitedAPI.modePins.genesisHash("ws-invited") == invitedGenesis)
+    precondition(invitedFixture.body(3)["path"] as? String == "e2eeMembers:workspaces")
+
+    // 2. Deduplicates workspaces already present in /organization/list while appending new invited ones.
+    let mergeFixture = Fixture()
+    mergeFixture.replies = [
+      (["token": "jwt-merge"], 200),
+      (["status": "success", "value": [
+        ["id": "ws-existing", "name": "Existing E2EE", "slug": "existing", "genesisHash": existingGenesis],
+        ["id": "ws-invited-2", "name": "Invited Vault", "slug": "invited-vault", "genesisHash": invitedGenesis],
+      ]], 200),
+      (["status": "success", "value": ["workspaceId": "ws-plain", "contentMode": "plaintext", "contentModeVersion": 1]], 200),
+    ]
+    let mergeAPI = mergeFixture.api()
+    let merged = try await mergeAPI.workspaceModes(token: "token-m", workspaces: [
+      AuthWorkspace(id: "ws-existing", name: "Existing E2EE", slug: "existing", image: nil, contentMode: .e2ee, genesisHash: nil),
+      AuthWorkspace(id: "ws-plain", name: "Plain", slug: "plain", image: nil),
+    ])
+    precondition(merged.map(\.id) == ["ws-existing", "ws-plain", "ws-invited-2"])
+    precondition(merged[0].contentMode == .e2ee && merged[0].genesisHash == existingGenesis)
+    precondition(merged[1].contentMode == .plaintext)
+    precondition(merged[2].contentMode == .e2ee && merged[2].genesisHash == invitedGenesis)
+
+    // 3. Degrades gracefully when e2eeMembers:workspaces fails: keeps /organization/list and never downgrades .e2ee pins.
+    let degradeFixture = Fixture()
+    degradeFixture.replies = [
+      (["token": "jwt-err"], 200),
+      (["status": "error", "errorMessage": "transient"], 500),
+      (["status": "success", "value": ["workspaceId": "ws-plain", "contentMode": "plaintext", "contentModeVersion": 1]], 200),
+    ]
+    let degradeAPI = degradeFixture.api()
+    let degraded = try await degradeAPI.workspaceModes(token: "token-e", workspaces: [
+      AuthWorkspace(id: "ws-existing", name: "Existing E2EE", slug: "existing", image: nil, contentMode: .e2ee, genesisHash: existingGenesis),
+      AuthWorkspace(id: "ws-plain", name: "Plain", slug: "plain", image: nil),
+    ])
+    precondition(degraded.map(\.id) == ["ws-existing", "ws-plain"])
+    precondition(degraded[0].contentMode == .e2ee && degraded[0].genesisHash == existingGenesis)
+    precondition(degraded[1].contentMode == .plaintext)
+    print("PASS: workspaceModes merges invited e2eeMembers:workspaces, pins .e2ee, deduplicates existing rows, and degrades gracefully on error")
   }
 }

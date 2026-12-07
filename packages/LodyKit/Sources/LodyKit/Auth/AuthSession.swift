@@ -92,6 +92,7 @@ final class AuthSession {
     guard let account, let credential else { return }
     let identity = attempt, generation = LocalStore.shared.generation
     let beforeModes = account.workspaces.map { api.modePins.mode($0.id) }
+    let beforeIDs = account.workspaces.map(\.id)
     let task = Task { [self] in
       guard let rows = try? await api.workspaceModes(token: credential, workspaces: account.workspaces),
         active(identity), self.credential == credential, var current = self.account, current.user.id == account.user.id else { return }
@@ -101,9 +102,15 @@ final class AuthSession {
         var next = row; next.contentMode = mode.contentMode; next.genesisHash = mode.genesisHash
         return next
       }
+      var seenIDs = Set(current.workspaces.map(\.id))
+      for row in rows where !seenIDs.contains(row.id) {
+        seenIDs.insert(row.id)
+        current.workspaces.append(row)
+      }
       self.account = current
       let afterModes = current.workspaces.map { api.modePins.mode($0.id) }
-      publish(force: afterModes != beforeModes)
+      let afterIDs = current.workspaces.map(\.id)
+      publish(force: afterModes != beforeModes || afterIDs != beforeIDs)
       await save(current, generation: generation)
     }
     modeRefresh = task

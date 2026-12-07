@@ -96,9 +96,13 @@ final class WorkspaceModeTests: XCTestCase {
       case "/api/auth/convex/token": body = ["token": "synthetic-jwt"]
       default:
         let query = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
-        let id = (query["args"] as! [[String: String]])[0]["workspaceId"]!
-        if id == "unknown", failUnknown { return (Data("{}".utf8), 503) }
-        body = ["status": "success", "value": ["workspaceId": id, "contentMode": "plaintext", "contentModeVersion": 1]]
+        if query["path"] as? String == "e2eeMembers:workspaces" {
+          body = ["status": "success", "value": []]
+        } else {
+          let id = (query["args"] as! [[String: String]])[0]["workspaceId"]!
+          if id == "unknown", failUnknown { return (Data("{}".utf8), 503) }
+          body = ["status": "success", "value": ["workspaceId": id, "contentMode": "plaintext", "contentModeVersion": 1]]
+        }
       }
       return (try JSONSerialization.data(withJSONObject: body), 200)
     }

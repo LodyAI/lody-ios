@@ -249,12 +249,34 @@ struct AuthAPI: Sendable {
       next.contentMode = (try? modePins.observe(row.id, mode: row.contentMode == .e2ee || row.genesisHash != nil ? .e2ee : .unknown, genesis: row.genesisHash)) ?? modePins.mode(row.id)
       return next
     }
-    let indices = rows.indices.filter { rows[$0].contentMode != .e2ee }
-    guard !indices.isEmpty else { return rows }
     let started = ProcessInfo.processInfo.systemUptime
     let jwt = try? await request("/convex/token", token: token, timeout: modeTimeout)
     try Task.checkCancellation()
     guard let auth = try? Self.record(jwt), let bearer = auth["token"] as? String, !bearer.isEmpty else { return rows }
+
+    // Fetch invited/member E2EE workspaces from Convex (`e2eeMembers:workspaces`) so
+    // E2EE-only members (not in BetterAuth's `member` table) see their workspaces.
+    let e2eeMemberWorkspaces = await listEncryptedWorkspaces(token: bearer, started: started)
+    try Task.checkCancellation()
+    for item in e2eeMemberWorkspaces {
+      let mode = (try? modePins.observe(item.id, mode: .e2ee, genesis: item.genesisHash)) ?? .e2ee
+      if let existingIndex = rows.firstIndex(where: { $0.id == item.id }) {
+        rows[existingIndex].contentMode = mode
+        rows[existingIndex].genesisHash = item.genesisHash ?? rows[existingIndex].genesisHash
+      } else {
+        rows.append(AuthWorkspace(
+          id: item.id,
+          name: item.name,
+          slug: item.slug,
+          image: nil,
+          contentMode: mode,
+          genesisHash: item.genesisHash
+        ))
+      }
+    }
+
+    let indices = rows.indices.filter { rows[$0].contentMode != .e2ee }
+    guard !indices.isEmpty else { return rows }
     let inputs = rows
     await withTaskGroup(of: (Int, AuthWorkspace).self) { group in
       var offset = 0
@@ -269,6 +291,44 @@ struct AuthAPI: Sendable {
     }
     try Task.checkCancellation()
     return rows
+  }
+
+  private func listEncryptedWorkspaces(token: String, started: TimeInterval) async -> [AuthWorkspace] {
+    do {
+      let remaining = modeTimeout - (ProcessInfo.processInfo.systemUptime - started)
+      guard remaining > 0 else { return [] }
+      var query = URLRequest(url: URL(string: BackendEnvironment.convex + "/api/query")!, timeoutInterval: remaining)
+      query.httpMethod = "POST"
+      query.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+      query.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      query.httpBody = try JSONSerialization.data(withJSONObject: [
+        "path": "e2eeMembers:workspaces",
+        "format": "convex_encoded_json",
+        "args": [[:]],
+      ])
+      let (data, status) = try await transport(query)
+      try Task.checkCancellation()
+      guard status == 200 else { return [] }
+      let reply = try Self.record(Self.json(data))
+      guard reply["status"] as? String == "success",
+            let items = reply["value"] as? [[String: Any]] else { return [] }
+      return items.compactMap { item -> AuthWorkspace? in
+        guard let id = item["id"] as? String, !id.isEmpty else { return nil }
+        let slug = (item["slug"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let name = (item["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? slug ?? id
+        let genesisHash = (item["genesisHash"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        return AuthWorkspace(
+          id: id,
+          name: name,
+          slug: slug,
+          image: nil,
+          contentMode: .e2ee,
+          genesisHash: genesisHash
+        )
+      }
+    } catch {
+      return []
+    }
   }
 
   private func describe(token: String, row: AuthWorkspace, started: TimeInterval) async -> AuthWorkspace {
