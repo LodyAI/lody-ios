@@ -37,7 +37,7 @@ import {
 type SealedDeviceStatePayload = Parameters<typeof sealCustodySlot>[3];
 
 const MEMBER_LINK_SECRETS_SLOT = 'member.invite.secrets.v1';
-const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const INVITE_TTL_MS = 48 * 60 * 60 * 1000;
 const CUSTODY_IV_BYTES = 12;
 const RECOVERY_PBKDF2_MIN_ITERATIONS = 100_000;
 

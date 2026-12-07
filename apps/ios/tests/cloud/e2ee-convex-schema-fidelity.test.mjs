@@ -364,6 +364,10 @@ test('strict @lody/cloud-api schema fidelity across all E2EE Convex endpoints & 
         assert.match(params.args.offer.token, /^[0-9a-f]{64}$/);
         assert.equal(params.args.offer.version, 2);
         assert.match(params.args.offer.signature, /^[0-9a-f]{6810}$/);
+        assert.ok(
+          params.args.offer.expiresAt <= Date.now() + 48 * 60 * 60 * 1000,
+          'member offer expiresAt must stay within 48h MEMBER_INVITATION_LIFETIME',
+        );
         lastInviteOffer = params.args.offer;
         return { ok: true, value: { offer: params.args.offer } };
       }
