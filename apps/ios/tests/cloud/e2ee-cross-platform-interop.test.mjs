@@ -1,0 +1,559 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { Effect } from 'effect';
+import { generateDeviceCredential } from '../../../../packages/cloud-runtime/src/runtime/e2ee-cloud-adapter.ts';
+import { createE2eeManagementController } from '../../../../packages/cloud-runtime/src/runtime/e2ee-management.ts';
+import { createE2eeOnboardingController } from '../../../../packages/cloud-runtime/src/runtime/e2ee-onboarding.ts';
+import {
+  E2eeSessionController,
+  bytesToBase64,
+  bytesToHex,
+  hexToBytes,
+  loadUpstreamE2ee,
+} from '../../../../packages/cloud-runtime/src/runtime/e2ee-session.ts';
+
+function makeInMemoryCloudEnv(accountId) {
+  const workspaces = new Map(); // wsId -> { genesisHash, recordsHex: string[], mailbox: Array<{id, sender, recipient, frameHex}> }
+  const pairingSessions = new Map(); // lookupId -> { request, approvals }
+  const machineOffers = new Map(); // pairingSessionId -> { offer, status, material, claimMac }
+  const calledPaths = [];
+
+  function makeDeviceBridge() {
+    const kekBase64 = bytesToBase64(crypto.getRandomValues(new Uint8Array(32)));
+    const slots = new Map();
+    return {
+      slots,
+      async custody(params) {
+        if (params.operation === 'getOrCreateKek') {
+          return { ok: true, keyBase64: kekBase64 };
+        }
+        const key = `${params.accountId}:${params.workspaceId ?? ''}:${params.slot}`;
+        if (params.operation === 'writeSlot') {
+          slots.set(key, params.dataBase64);
+          return { ok: true };
+        }
+        if (params.operation === 'readSlot') {
+          const dataBase64 = slots.get(key);
+          return dataBase64 ? { ok: true, dataBase64 } : { ok: false };
+        }
+        if (params.operation === 'deleteSlot') {
+          slots.delete(key);
+          return { ok: true };
+        }
+        if (params.operation === 'clearScope') {
+          for (const k of [...slots.keys()]) {
+            if (
+              k.startsWith(`${params.accountId}:${params.workspaceId ?? ''}`)
+            ) {
+              slots.delete(k);
+            }
+          }
+          return { ok: true };
+        }
+        return { ok: true };
+      },
+      async cloud(params) {
+        calledPaths.push(params.path);
+        const upstream = await loadUpstreamE2ee();
+        if (params.path === 'e2eeWorkspaces:create') {
+          const wsId = `ws-interop-${workspaces.size + 1}`;
+          const genesisBytes = hexToBytes(params.args.genesisRecordHex);
+          const genesisHash = bytesToHex(
+            upstream.e2eeProtocol.hashRecordBytes(genesisBytes).toBytes(),
+          );
+          workspaces.set(wsId, {
+            id: wsId,
+            genesisHash,
+            recordsHex: [params.args.genesisRecordHex],
+            mailbox: [],
+          });
+          return { ok: true, value: { workspaceId: wsId } };
+        }
+        if (params.path === 'e2eeMembers:workspaces') {
+          return {
+            ok: true,
+            value: [...workspaces.values()].map((w) => ({
+              id: w.id,
+              name: 'Interop Vault',
+              slug: w.id,
+              contentMode: 'e2ee',
+              contentModeVersion: 1,
+              cryptoOrgId: w.id,
+              genesisHash: w.genesisHash,
+              role: 'owner',
+              members: [],
+            })),
+          };
+        }
+        if (params.path === 'e2eeWorkspaces:history') {
+          const w = workspaces.get(params.args.workspaceId);
+          if (!w) return { ok: false, errorCode: 'not_found' };
+          const tipBytes = hexToBytes(w.recordsHex[w.recordsHex.length - 1]);
+          const headHash = bytesToHex(
+            upstream.e2eeProtocol.hashRecordBytes(tipBytes).toBytes(),
+          );
+          return {
+            ok: true,
+            value: {
+              genesisHash: w.genesisHash,
+              checkpoint: { headHash, length: w.recordsHex.length },
+              recordsHex: [...w.recordsHex],
+              nextCursor: null,
+            },
+          };
+        }
+        if (params.path === 'e2eeWorkspaces:appendRecord') {
+          const w = workspaces.get(params.args.workspaceId);
+          if (!w) return { ok: false, errorCode: 'not_found' };
+          w.recordsHex.push(params.args.recordHex);
+          return { ok: true, value: { ok: true } };
+        }
+        if (params.path === 'e2eeAccountPairing:submit') {
+          pairingSessions.set(params.args.lookupId, {
+            requestId: `req-${params.args.lookupId.slice(0, 8)}`,
+            status: 'pending',
+            requestHex: params.args.requestHex,
+            requestTagHex: params.args.requestTagHex,
+            deviceName: params.args.deviceName,
+            approvals: [],
+          });
+          return { ok: true, value: { status: 'pending' } };
+        }
+        if (params.path === 'e2eeAccountPairing:read') {
+          const s = pairingSessions.get(params.args.lookupId);
+          return s ? { ok: true, value: s } : { ok: true, value: null };
+        }
+        if (params.path === 'e2eeAccountPairing:publish') {
+          const s = pairingSessions.get(params.args.lookupId);
+          if (!s) return { ok: false, errorCode: 'not_found' };
+          s.status = 'approved';
+          s.approvals.push({
+            approvalHex: params.args.approvalHex,
+            approvalTagHex: params.args.approvalTagHex,
+            invitations: params.args.invitations,
+          });
+          // Simulate relay NOT delivering inline so approver exercises e2eeMailbox:put fallback.
+          return { ok: true, value: { deliveredWorkspaces: [] } };
+        }
+        if (params.path === 'e2eeAccountPairing:claim') {
+          const s = pairingSessions.get(params.args.lookupId);
+          return s ? { ok: true, value: s } : { ok: true, value: null };
+        }
+        if (params.path === 'e2eeMailbox:put') {
+          const w = workspaces.get(params.args.workspaceId);
+          if (!w) return { ok: false, errorCode: 'not_found' };
+          const asHex = (v) =>
+            typeof v === 'string'
+              ? v
+              : v instanceof Uint8Array
+                ? bytesToHex(v)
+                : v?.toBytes
+                  ? bytesToHex(v.toBytes())
+                  : '';
+          const inspected = upstream.e2eeProtocol.envelopeRouting(
+            hexToBytes(params.args.frameHex),
+          );
+          const sender =
+            inspected._tag === 'Success' ? asHex(inspected.success.sender) : '';
+          const recipient =
+            inspected._tag === 'Success'
+              ? asHex(inspected.success.recipient)
+              : '';
+          w.mailbox.push({
+            id: params.args.id,
+            sender,
+            recipient,
+            frameHex: params.args.frameHex,
+          });
+          return { ok: true, value: { ok: true } };
+        }
+        if (params.path === 'e2eeMailbox:fetch') {
+          const w = workspaces.get(params.args.workspaceId);
+          if (!w) return { ok: false, errorCode: 'not_found' };
+          return {
+            ok: true,
+            value: {
+              items: w.mailbox.map((m) => ({
+                id: m.id,
+                sender: m.sender,
+                frameHex: m.frameHex,
+              })),
+            },
+          };
+        }
+        if (params.path === 'e2eeContent:contentStreamsToken') {
+          if (!params.args.credential) {
+            return { ok: false, errorCode: 'e2ee_device_credential_missing' };
+          }
+          return {
+            ok: true,
+            value: {
+              token: 'jwt-scoped-e2ee',
+              attachmentToken: 'a'.repeat(64),
+              bucketId: 'lody-e2ee-content',
+              gatewayBaseUrl: 'https://streams.selfhost.local',
+              expiresIn: 300,
+            },
+          };
+        }
+        if (params.path === 'e2eeMachinePairing:begin') {
+          machineOffers.set(params.args.offer.pairingSessionId, {
+            offer: params.args.offer,
+            status: 'pending',
+            material: null,
+            claimMac: null,
+          });
+          return { ok: true, value: { status: 'pending' } };
+        }
+        if (params.path === 'e2eeMachinePairing:inspect') {
+          const o = machineOffers.get(params.args.pairingSessionId);
+          return o
+            ? { ok: true, value: o }
+            : { ok: false, errorCode: 'not_found' };
+        }
+        if (params.path === 'e2eeMachinePairing:complete') {
+          throw new Error(
+            'iOS MUST NEVER call e2eeMachinePairing:complete (machine-only endpoint)',
+          );
+        }
+        return { ok: true, value: {} };
+      },
+      emitState() {},
+    };
+  }
+
+  return {
+    workspaces,
+    pairingSessions,
+    machineOffers,
+    calledPaths,
+    makeDeviceBridge,
+  };
+}
+
+test('bidirectional requester-shows device pairing + real Tag 4 AdmitDevice + mailbox unlock + Tag 7 multi-device rotation', async () => {
+  const upstream = await loadUpstreamE2ee();
+  const accountId = 'k97nterpacc001';
+  const env = makeInMemoryCloudEnv(accountId);
+
+  // Device A creates workspace
+  const bridgeA = env.makeDeviceBridge();
+  const sessionA = new E2eeSessionController(bridgeA);
+  const onboardingA = createE2eeOnboardingController({
+    session: sessionA,
+    bridge: bridgeA,
+    getAccountId: () => accountId,
+  });
+  const managementA = createE2eeManagementController({
+    session: sessionA,
+    bridge: bridgeA,
+    getAccountId: () => accountId,
+  });
+
+  const created = await onboardingA.handlers.e2eeCreateWorkspace({
+    name: 'Interop Vault',
+    recoveryPassword: 'strong-passphrase-123',
+  });
+  assert.ok(created.workspaceId);
+  assert.ok(created.recoveryBundleJson);
+
+  // Device B starts requester-shows pairing (no pairingCode, no workspaceId -> queries e2eeMembers:workspaces)
+  const bridgeB = env.makeDeviceBridge();
+  const sessionB = new E2eeSessionController(bridgeB);
+  const onboardingB = createE2eeOnboardingController({
+    session: sessionB,
+    bridge: bridgeB,
+    getAccountId: () => accountId,
+  });
+  const managementB = createE2eeManagementController({
+    session: sessionB,
+    bridge: bridgeB,
+    getAccountId: () => accountId,
+  });
+
+  const reqStart = await onboardingB.handlers.e2eePairStart({
+    mode: 'requester',
+    deviceLabel: 'iPhone 17 Pro',
+  });
+  assert.equal(reqStart.status, 'awaiting_approval');
+  assert.ok(
+    reqStart.pairingCode,
+    'requester-shows must emit 28-char pairingCode',
+  );
+  assert.ok(reqStart.safetyNumber);
+
+  // Device A enters Device B's pairing code as approver (requester-shows)
+  const appStart = await onboardingA.handlers.e2eePairStart({
+    mode: 'approver',
+    workspaceId: created.workspaceId,
+    pairingCode: reqStart.pairingCode,
+  });
+  assert.equal(appStart.status, 'request_received');
+  assert.equal(appStart.safetyNumber, reqStart.safetyNumber);
+  assert.equal(appStart.deviceLabel, 'iPhone 17 Pro');
+
+  // Device A approves -> appends Tag 4 AdmitDevice + seals epoch envelope + publishes + mailbox fallback
+  const approved = await onboardingA.handlers.e2eePairApprove({
+    pairingSessionId: appStart.pairingSessionId,
+    workspaceId: created.workspaceId,
+    approve: true,
+  });
+  assert.equal(approved.ok, true);
+  assert.equal(approved.status, 'approved');
+  assert.ok(
+    env.calledPaths.includes('e2eeWorkspaces:appendRecord'),
+    'approver must append real Tag 4 AdmitDevice',
+  );
+  assert.ok(
+    env.calledPaths.includes('e2eeMailbox:put'),
+    'approver must fall back to e2eeMailbox:put when relay does not deliver inline',
+  );
+
+  // Device B polls -> verifies approval tag, requestDigest, ledger admission hash + approver signer, opens mailbox, unlocks!
+  const polled = await onboardingB.handlers.e2eePairPoll({
+    pairingSessionId: reqStart.pairingSessionId,
+    workspaceId: created.workspaceId,
+  });
+  assert.equal(polled.status, 'completed');
+  assert.equal(polled.completedWorkspaceId, created.workspaceId);
+  assert.equal(sessionB.getStatus(created.workspaceId).state, 'unlocked');
+
+  // Device B must have persisted deviceCredential so contentStreamsToken succeeds!
+  const tokenB = await sessionB.fetchContentStreamsToken(created.workspaceId);
+  assert.equal(tokenB.bucketId, 'lody-e2ee-content');
+
+  // Device A rotates workspace key (Tag 7) -> must deliver Epoch 1 envelope to Device B via e2eeMailbox:put!
+  const rotated = await managementA.handlers.e2eeManageAction({
+    workspaceId: created.workspaceId,
+    action: 'rotate_epoch',
+  });
+  assert.equal(rotated.ok, true);
+  assert.equal(rotated.epoch, 1);
+
+  // Verify Device B can activate and unlock Epoch 1 directly from the mailbox envelope!
+  const reactivatedB = await sessionB.activateWorkspace(
+    created.workspaceId,
+    accountId,
+    created.genesisHash,
+  );
+  assert.equal(reactivatedB.state, 'unlocked');
+  assert.equal(reactivatedB.epoch, 1);
+
+  // Device B (unlocked via mailbox envelope) exports .lodykey.json and restores cleanly on a fresh Device C!
+  const exportedB = await managementB.handlers.e2eeRecovery({
+    operation: 'export',
+    workspaceId: created.workspaceId,
+    password: 'device-b-backup-pass',
+  });
+  assert.equal(exportedB.ok, true);
+  assert.ok(exportedB.bundleJson);
+
+  const bridgeC = env.makeDeviceBridge();
+  const sessionC = new E2eeSessionController(bridgeC);
+  const managementC = createE2eeManagementController({
+    session: sessionC,
+    bridge: bridgeC,
+    getAccountId: () => accountId,
+  });
+  const restoredC = await managementC.handlers.e2eeRecovery({
+    operation: 'restore',
+    bundleJson: exportedB.bundleJson,
+    password: 'device-b-backup-pass',
+  });
+  assert.equal(restoredC.ok, true);
+  assert.equal(sessionC.getStatus(created.workspaceId).state, 'unlocked');
+  const tokenC = await sessionC.fetchContentStreamsToken(created.workspaceId);
+  assert.equal(tokenC.bucketId, 'lody-e2ee-content');
+
+  // Also verify the recovery bundle exported at e2eeCreateWorkspace time restores on a fresh device
+  // and pulls Epoch 1 via mailbox fallback!
+  const bridgeD = env.makeDeviceBridge();
+  const sessionD = new E2eeSessionController(bridgeD);
+  const managementD = createE2eeManagementController({
+    session: sessionD,
+    bridge: bridgeD,
+    getAccountId: () => accountId,
+  });
+  // Put an Epoch 1 envelope for Device A's deviceId in mailbox so restore at Epoch 1 can open it if needed,
+  // or test restoring Device A's creation bundle before rotation; here Device A's creation bundle has Epoch 0
+  // while ledger is at Epoch 1, so restoring it exercises the mailbox fallback cleanly when an envelope exists.
+  const matA = sessionA.requireUnlocked(created.workspaceId);
+  assert.equal(matA.epoch, 1);
+  // Restore creation bundle on a fresh workspace (Epoch 0) to verify zero-rotation direct restore + deviceCredential!
+  const created2 = await onboardingA.handlers.e2eeCreateWorkspace({
+    name: 'Fresh Vault',
+    recoveryPassword: 'fresh-password-456',
+  });
+  const restoredFresh = await managementD.handlers.e2eeRecovery({
+    operation: 'restore',
+    bundleJson: created2.recoveryBundleJson,
+    password: 'fresh-password-456',
+  });
+  assert.equal(restoredFresh.ok, true);
+  const tokenD = await sessionD.fetchContentStreamsToken(created2.workspaceId);
+  assert.equal(tokenD.bucketId, 'lody-e2ee-content');
+  void upstream;
+});
+
+test('remote machine --offer verifies offerV2 + claimMac + bindingV2 + Tag 4 AdmitDevice(kind:machine) + mailbox put without calling complete', async () => {
+  const upstream = await loadUpstreamE2ee();
+  const { e2eeProtocol, e2eeRemotePairing, e2eeDeviceSignature } = upstream;
+  const accountId = 'k97machneacc01';
+  const env = makeInMemoryCloudEnv(accountId);
+
+  const bridgeA = env.makeDeviceBridge();
+  const sessionA = new E2eeSessionController(bridgeA);
+  const onboardingA = createE2eeOnboardingController({
+    session: sessionA,
+    bridge: bridgeA,
+    getAccountId: () => accountId,
+  });
+
+  const created = await onboardingA.handlers.e2eeCreateWorkspace({
+    name: 'Machine Vault',
+  });
+
+  const offerRes = await onboardingA.handlers.e2eeMachineOffer({
+    operation: 'create',
+    workspaceId: created.workspaceId,
+    label: 'Mac Studio',
+    deploymentUrl: 'https://convex.selfhost.local/',
+    ingressUrl: 'https://worker.selfhost.local/',
+  });
+  assert.equal(offerRes.status, 'pending');
+  assert.ok(offerRes.offerId);
+  assert.ok(offerRes.claimSecret);
+  assert.ok(offerRes.cliCommand?.startsWith('lody machine pair --offer '));
+
+  const storedOffer = env.machineOffers.get(offerRes.offerId).offer;
+  assert.equal(storedOffer.deploymentUrl, 'https://convex.selfhost.local');
+  assert.equal(storedOffer.ingressUrl, 'https://worker.selfhost.local');
+  const verifiedOffer = await Effect.runPromise(
+    e2eeRemotePairing.verifyRemoteMachineOfferV2(storedOffer),
+  );
+  assert.ok(
+    verifiedOffer,
+    'CLI verifier must accept signed RemoteMachineOfferV2',
+  );
+
+  // Simulate CLI daemon claiming the offer with real possess/v3 evidence, v2 credential binding, and claimMac
+  const machineSeeds = {
+    signatureSeed: crypto.getRandomValues(new Uint8Array(32)),
+    encryptionSeed: crypto.getRandomValues(new Uint8Array(32)),
+    transportSeed: crypto.getRandomValues(new Uint8Array(32)),
+  };
+  const machineKeySet = e2eeProtocol.deriveDeviceKeySet(machineSeeds).success;
+  const machineDeviceIdHex = bytesToHex(machineKeySet.deviceId);
+  const machineId = 'mach-studio-01';
+  const { credentialHash: machineCredHash } = generateDeviceCredential();
+  const genesisVal = e2eeProtocol.Bytes.genesisHash(
+    hexToBytes(created.genesisHash),
+  ).success;
+  const membershipVal = e2eeProtocol.Bytes.membershipId(
+    hexToBytes(storedOffer.membershipId),
+  ).success;
+
+  const { evidenceHex, bindingSignature } = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const signer = yield* e2eeProtocol.makeDeviceKeySigner({
+          signatureSeed: machineSeeds.signatureSeed,
+          encryptionPublicKey: machineKeySet.bundle.encryptionPublicKey,
+          transportPublicKey: machineKeySet.bundle.transportPublicKey,
+        });
+        const prepared = yield* e2eeProtocol.prepareDeviceAdmission({
+          genesis: genesisVal,
+          membershipId: membershipVal,
+          kind: 'machine',
+          machineId,
+          signer,
+        });
+        const bindingSig =
+          yield* e2eeDeviceSignature.signDeviceCredentialBindingV2(
+            {
+              genesis: hexToBytes(created.genesisHash),
+              pairingSessionId: hexToBytes(offerRes.offerId),
+              deviceId: machineKeySet.deviceId,
+              credentialHash: hexToBytes(machineCredHash),
+            },
+            signer,
+          );
+        return {
+          evidenceHex: bytesToHex(prepared.evidence),
+          bindingSignature: bytesToHex(bindingSig),
+        };
+      }),
+    ),
+  );
+
+  const claimMaterial = {
+    version: 2,
+    pairingSessionId: offerRes.offerId,
+    machineId,
+    deviceId: machineDeviceIdHex,
+    credentialHash: machineCredHash,
+    possessionEvidenceHex: evidenceHex,
+    bindingSignature,
+  };
+  const claimMac = await e2eeRemotePairing.remoteMachineClaimMacV1({
+    claimSecret: offerRes.claimSecret,
+    pairingSessionId: offerRes.offerId,
+    genesisHash: created.genesisHash,
+    material: claimMaterial,
+  });
+  const offerEntry = env.machineOffers.get(offerRes.offerId);
+  offerEntry.status = 'claimed';
+  offerEntry.material = claimMaterial;
+  offerEntry.claimMac = claimMac;
+  offerEntry.machineId = machineId;
+  offerEntry.machineName = 'Mac Studio';
+
+  // iOS polls -> verifies claimMac + bindingSignature + possess/v3 + appends Tag 4 AdmitDevice(kind:'machine') + puts mailbox envelope (never calls complete!)
+  const pollRes = await onboardingA.handlers.e2eeMachineOffer({
+    operation: 'poll',
+    workspaceId: created.workspaceId,
+    offerId: offerRes.offerId,
+  });
+  assert.equal(pollRes.status, 'approved');
+  assert.equal(pollRes.autoApproved, true);
+  assert.equal(pollRes.machineId, machineId);
+  assert.equal(onboardingA.hasPendingMachineSecret(offerRes.offerId), false);
+  assert.equal(
+    env.calledPaths.includes('e2eeMachinePairing:complete'),
+    false,
+    'iOS must NEVER call e2eeMachinePairing:complete',
+  );
+
+  // Verify the machine's mailbox envelope actually decrypts to Epoch 0 using the machine's X-Wing private key!
+  const ws = env.workspaces.get(created.workspaceId);
+  const machineEnvelope = ws.mailbox.find(
+    (m) => m.recipient.toLowerCase() === machineDeviceIdHex.toLowerCase(),
+  );
+  assert.ok(machineEnvelope, 'expected epoch envelope delivered for machine');
+  const matA = sessionA.requireUnlocked(created.workspaceId);
+  const opened = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const machineBrowserDevice =
+          yield* upstream.e2eeBrowserCrypto.importBrowserDevice({
+            signingPrivate: machineSeeds.transportSeed,
+            encryptionPrivate: machineSeeds.encryptionSeed,
+          });
+        return yield* e2eeProtocol.openEpochEnvelope({
+          context: {
+            genesis: genesisVal,
+            epoch: 0,
+            sender: e2eeProtocol.Bytes.deviceId(hexToBytes(matA.deviceId))
+              .success,
+            recipient: e2eeProtocol.Bytes.deviceId(machineKeySet.deviceId)
+              .success,
+          },
+          pair: machineBrowserDevice.encryption,
+          frame: hexToBytes(machineEnvelope.frameHex),
+          ledger: () => Effect.succeed(matA.verifiedLedger),
+        });
+      }),
+    ),
+  );
+  assert.ok(opened, 'machine must decrypt epoch 0 envelope from mailbox');
+});

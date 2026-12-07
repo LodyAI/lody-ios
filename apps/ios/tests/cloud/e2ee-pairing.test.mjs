@@ -168,11 +168,60 @@ test('bidirectional 28-char Crockford / QR pairing (M1 requester & M2 approver) 
   const upstream = await loadUpstreamE2ee();
   const { e2eeProtocol } = upstream;
   const relaySessions = new Map();
+  const recordsHex = [];
+  let wsGenesisHash = '';
+  const mailbox = [];
 
   const relayCloud = async (params) => {
     if (params.path === 'e2eeWorkspaces:create') {
       assert.equal(params.kind, 'action');
+      recordsHex.length = 0;
+      recordsHex.push(params.args.genesisRecordHex);
+      wsGenesisHash = bytesToHex(
+        e2eeProtocol
+          .hashRecordBytes(hexToBytes(params.args.genesisRecordHex))
+          .toBytes(),
+      );
       return { ok: true, value: { workspaceId: 'ws-pair-1' } };
+    }
+    if (params.path === 'e2eeWorkspaces:history') {
+      const tipBytes = hexToBytes(recordsHex[recordsHex.length - 1]);
+      const headHash = bytesToHex(
+        e2eeProtocol.hashRecordBytes(tipBytes).toBytes(),
+      );
+      return {
+        ok: true,
+        value: {
+          genesisHash: wsGenesisHash,
+          checkpoint: { headHash, length: recordsHex.length },
+          recordsHex: [...recordsHex],
+          nextCursor: null,
+        },
+      };
+    }
+    if (params.path === 'e2eeWorkspaces:appendRecord') {
+      recordsHex.push(params.args.recordHex);
+      return { ok: true, value: { ok: true } };
+    }
+    if (params.path === 'e2eeMailbox:put') {
+      const routing = e2eeProtocol.envelopeRouting(
+        hexToBytes(params.args.frameHex),
+      );
+      const sender =
+        routing._tag === 'Success'
+          ? typeof routing.success.sender === 'string'
+            ? routing.success.sender
+            : bytesToHex(routing.success.sender)
+          : '';
+      mailbox.push({
+        id: params.args.id,
+        sender,
+        frameHex: params.args.frameHex,
+      });
+      return { ok: true, value: { ok: true } };
+    }
+    if (params.path === 'e2eeMailbox:fetch') {
+      return { ok: true, value: { items: [...mailbox] } };
     }
     if (params.path === 'e2eeAccountPairing:publish') {
       assert.equal(params.kind, 'mutation');
@@ -192,7 +241,10 @@ test('bidirectional 28-char Crockford / QR pairing (M1 requester & M2 approver) 
           },
         ],
       });
-      return { ok: true, value: { status: 'published' } };
+      return {
+        ok: true,
+        value: { status: 'published', deliveredWorkspaces: [] },
+      };
     }
     if (params.path === 'e2eeAccountPairing:submit') {
       assert.equal(params.kind, 'mutation');
@@ -315,18 +367,54 @@ test('bidirectional 28-char Crockford / QR pairing (M1 requester & M2 approver) 
 
 test('remote machine --offer: never leaks claimSecret to Convex, auto-approves on valid claimMac, and refuses missing/tampered/lost secret', async () => {
   const upstream = await loadUpstreamE2ee();
-  const { e2eeRemotePairing } = upstream;
+  const { e2eeProtocol, e2eeRemotePairing, e2eeDeviceSignature } = upstream;
   let statusResponse = { status: 'pending', material: null, claimMac: null };
-  let approveCount = 0;
+  let admitCount = 0;
+  let mailboxCount = 0;
+  const recordsHex = [];
+  let wsGenesisHash = '';
+  let lastOffer;
 
   const { onboarding, cloudCalls } = makeTestHarness(async (params) => {
     if (params.path === 'e2eeWorkspaces:create') {
+      recordsHex.length = 0;
+      recordsHex.push(params.args.genesisRecordHex);
+      wsGenesisHash = bytesToHex(
+        e2eeProtocol
+          .hashRecordBytes(hexToBytes(params.args.genesisRecordHex))
+          .toBytes(),
+      );
       return { ok: true, value: { workspaceId: 'ws-mach-1' } };
+    }
+    if (params.path === 'e2eeWorkspaces:history') {
+      const tipBytes = hexToBytes(recordsHex[recordsHex.length - 1]);
+      const headHash = bytesToHex(
+        e2eeProtocol.hashRecordBytes(tipBytes).toBytes(),
+      );
+      return {
+        ok: true,
+        value: {
+          genesisHash: wsGenesisHash,
+          checkpoint: { headHash, length: recordsHex.length },
+          recordsHex: [...recordsHex],
+          nextCursor: null,
+        },
+      };
+    }
+    if (params.path === 'e2eeWorkspaces:appendRecord') {
+      recordsHex.push(params.args.recordHex);
+      if (params.args.machinePairingSessionId) admitCount += 1;
+      return { ok: true, value: { ok: true } };
+    }
+    if (params.path === 'e2eeMailbox:put') {
+      mailboxCount += 1;
+      return { ok: true, value: { ok: true } };
     }
     if (params.path === 'e2eeMachinePairing:begin') {
       assert.equal(params.kind, 'mutation');
       assert.ok(params.args.offer);
       assert.match(params.args.credential, /^[0-9a-f]{64}$/);
+      lastOffer = params.args.offer;
       return { ok: true, value: { status: 'pending' } };
     }
     if (params.path === 'e2eeMachinePairing:inspect') {
@@ -334,9 +422,7 @@ test('remote machine --offer: never leaks claimSecret to Convex, auto-approves o
       return { ok: true, value: statusResponse };
     }
     if (params.path === 'e2eeMachinePairing:complete') {
-      assert.equal(params.kind, 'mutation');
-      approveCount += 1;
-      return { ok: true, value: { status: 'completed' } };
+      throw new Error('iOS must never call e2eeMachinePairing:complete');
     }
     return { ok: true, value: {} };
   });
@@ -380,14 +466,58 @@ test('remote machine --offer: never leaks claimSecret to Convex, auto-approves o
   assert.equal(verifiedCmd.claimSecret, created.claimSecret);
   assert.equal(verifiedCmd.genesisHash, ws.genesisHash);
 
+  // Build genuine possess/v3 machine evidence + v2 device credential binding.
+  const machineSeeds = {
+    signatureSeed: crypto.getRandomValues(new Uint8Array(32)),
+    encryptionSeed: crypto.getRandomValues(new Uint8Array(32)),
+    transportSeed: crypto.getRandomValues(new Uint8Array(32)),
+  };
+  const machineKeySet = e2eeProtocol.deriveDeviceKeySet(machineSeeds).success;
+  const machineDeviceIdHex = bytesToHex(machineKeySet.deviceId);
+  const machineCredHash = '66'.repeat(32);
+  const { evidenceHex, bindingSignature } = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const signer = yield* e2eeProtocol.makeDeviceKeySigner({
+          signatureSeed: machineSeeds.signatureSeed,
+          encryptionPublicKey: machineKeySet.bundle.encryptionPublicKey,
+          transportPublicKey: machineKeySet.bundle.transportPublicKey,
+        });
+        const prepared = yield* e2eeProtocol.prepareDeviceAdmission({
+          genesis: e2eeProtocol.Bytes.genesisHash(hexToBytes(ws.genesisHash))
+            .success,
+          membershipId: e2eeProtocol.Bytes.membershipId(
+            hexToBytes(lastOffer.membershipId),
+          ).success,
+          kind: 'machine',
+          machineId: 'mach-studio-1',
+          signer,
+        });
+        const sig = yield* e2eeDeviceSignature.signDeviceCredentialBindingV2(
+          {
+            genesis: hexToBytes(ws.genesisHash),
+            pairingSessionId: hexToBytes(offerId),
+            deviceId: machineKeySet.deviceId,
+            credentialHash: hexToBytes(machineCredHash),
+          },
+          signer,
+        );
+        return {
+          evidenceHex: bytesToHex(prepared.evidence),
+          bindingSignature: bytesToHex(sig),
+        };
+      }),
+    ),
+  );
+
   const machineMaterial = {
     version: 2,
     pairingSessionId: offerId,
     machineId: 'mach-studio-1',
-    deviceId: '44'.repeat(32),
-    possessionEvidenceHex: '55'.repeat(64),
-    credentialHash: '66'.repeat(32),
-    bindingSignature: '77'.repeat(96),
+    deviceId: machineDeviceIdHex,
+    possessionEvidenceHex: evidenceHex,
+    credentialHash: machineCredHash,
+    bindingSignature,
     protection: 'keychain',
   };
 
@@ -406,7 +536,7 @@ test('remote machine --offer: never leaks claimSecret to Convex, auto-approves o
   });
   assert.equal(missingMac.status, 'mac_verification_failed');
   assert.equal(missingMac.autoApproved, false);
-  assert.equal(approveCount, 0);
+  assert.equal(admitCount, 0);
 
   // 3. Forged / tampered claimMac -> REFUSES auto-approval!
   statusResponse = {
@@ -423,9 +553,9 @@ test('remote machine --offer: never leaks claimSecret to Convex, auto-approves o
   });
   assert.equal(badMac.status, 'mac_verification_failed');
   assert.equal(badMac.autoApproved, false);
-  assert.equal(approveCount, 0);
+  assert.equal(admitCount, 0);
 
-  // 4. Genuine upstream `remoteMachineClaimMacV1` -> AUTO-APPROVES and wipes claimSecret!
+  // 4. Genuine upstream `remoteMachineClaimMacV1` -> AUTO-APPROVES via Tag 4 + mailbox and wipes claimSecret!
   const validMac = await e2eeRemotePairing.remoteMachineClaimMacV1({
     claimSecret: created.claimSecret,
     pairingSessionId: offerId,
@@ -447,7 +577,8 @@ test('remote machine --offer: never leaks claimSecret to Convex, auto-approves o
   assert.equal(okPoll.status, 'approved');
   assert.equal(okPoll.autoApproved, true);
   assert.equal(okPoll.machineId, 'mach-studio-1');
-  assert.equal(approveCount, 1);
+  assert.equal(admitCount, 1);
+  assert.equal(mailboxCount, 1);
   assert.equal(onboarding.hasPendingMachineSecret(offerId), false);
 
   // 5. Exit & re-enter (lost memory claimSecret) -> REFUSES auto-approval!
@@ -464,5 +595,5 @@ test('remote machine --offer: never leaks claimSecret to Convex, auto-approves o
   });
   assert.equal(lostSecret.status, 'claim_secret_lost');
   assert.equal(lostSecret.autoApproved, false);
-  assert.equal(approveCount, 1);
+  assert.equal(admitCount, 1);
 });

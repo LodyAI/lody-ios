@@ -270,24 +270,165 @@ async function verifyAndDecryptRecoveryBundle(
   expectedGenesisHash: string,
 ): Promise<{
   epoch: number;
-  epochKeyBytes: Uint8Array;
+  epochKeyBytes?: Uint8Array;
+  epochKeysBase64?: Record<string, string>;
+  epochEnvelopes?: Record<
+    string,
+    { senderDeviceId: string; frameBase64: string }
+  >;
   seeds?: DeviceKeyTriad;
+  deviceCredential?: string;
 }> {
   if (!password || password.length === 0) {
     throw new ContractError('e2ee_recovery_password_required', false);
   }
-  let parsed: EncryptedRecoveryBundleWire;
+  let rawParsed: Record<string, any>;
   try {
-    parsed = JSON.parse(bundleJson) as EncryptedRecoveryBundleWire;
+    rawParsed = JSON.parse(bundleJson) as Record<string, any>;
   } catch {
     throw new ContractError('e2ee_invalid_recovery_bundle', false);
   }
   if (
-    !parsed ||
+    !rawParsed ||
+    rawParsed.workspaceId !== expectedWorkspaceId ||
+    typeof rawParsed.genesisHash !== 'string' ||
+    rawParsed.genesisHash.toLowerCase() !== expectedGenesisHash.toLowerCase()
+  ) {
+    throw new ContractError('e2ee_invalid_recovery_bundle', false);
+  }
+
+  // Support v2 `lody-e2ee-recovery-bundle` format (produced by e2eeCreateWorkspace & e2eeRecovery export).
+  if (rawParsed.v === 2 && rawParsed.kind === 'lody-e2ee-recovery-bundle') {
+    const kdf = rawParsed.kdf as
+      { saltBase64?: string; iterations?: number } | undefined;
+    const cipher = rawParsed.cipher as
+      { ivBase64?: string; ciphertextBase64?: string } | undefined;
+    if (
+      typeof rawParsed.deviceId !== 'string' ||
+      !kdf?.saltBase64 ||
+      !cipher?.ivBase64 ||
+      !cipher?.ciphertextBase64
+    ) {
+      throw new ContractError('e2ee_invalid_recovery_bundle', false);
+    }
+    const salt = base64ToBytes(kdf.saltBase64);
+    const iv = base64ToBytes(cipher.ivBase64);
+    const ciphertext = base64ToBytes(cipher.ciphertextBase64);
+    const iterations = kdf.iterations ?? 210_000;
+    const passwordBytes = new TextEncoder().encode(password.trim());
+    try {
+      const baseKey = await crypto.subtle.importKey(
+        'raw',
+        passwordBytes,
+        'PBKDF2',
+        false,
+        ['deriveKey'],
+      );
+      const aesKey = await crypto.subtle.deriveKey(
+        {
+          name: 'PBKDF2',
+          salt: new Uint8Array(salt),
+          iterations,
+          hash: 'SHA-256',
+        },
+        baseKey,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['decrypt'],
+      );
+      const aad = new TextEncoder().encode(
+        JSON.stringify([
+          'lody-e2ee-recovery-file/v2',
+          rawParsed.workspaceId,
+          rawParsed.genesisHash,
+          rawParsed.deviceId,
+        ]),
+      );
+      let plainBytes: Uint8Array;
+      try {
+        plainBytes = new Uint8Array(
+          await crypto.subtle.decrypt(
+            { name: 'AES-GCM', iv: new Uint8Array(iv), additionalData: aad },
+            aesKey,
+            new Uint8Array(ciphertext),
+          ),
+        );
+      } catch {
+        throw new ContractError('e2ee_recovery_decrypt_failed', false);
+      }
+      try {
+        const payload = JSON.parse(
+          new TextDecoder().decode(plainBytes),
+        ) as Record<string, any>;
+        const seeds: DeviceKeyTriad | undefined = payload.deviceSeeds
+          ? {
+              signatureSeed: base64ToBytes(
+                payload.deviceSeeds.signatureSeedBase64,
+              ),
+              encryptionSeed: base64ToBytes(
+                payload.deviceSeeds.encryptionSeedBase64,
+              ),
+              transportSeed: base64ToBytes(
+                payload.deviceSeeds.transportSeedBase64,
+              ),
+            }
+          : payload.signatureSeedBase64 &&
+              payload.encryptionPrivateBase64 &&
+              payload.transportPrivateBase64
+            ? {
+                signatureSeed: base64ToBytes(payload.signatureSeedBase64),
+                encryptionSeed: base64ToBytes(payload.encryptionPrivateBase64),
+                transportSeed: base64ToBytes(
+                  payload.transportPrivateBase64,
+                ).subarray(16),
+              }
+            : undefined;
+        const epochKeysBase64: Record<string, string> = {};
+        if (
+          payload.epochKeysBase64 &&
+          typeof payload.epochKeysBase64 === 'object'
+        ) {
+          Object.assign(epochKeysBase64, payload.epochKeysBase64);
+        } else if (typeof payload.epoch0Base64 === 'string') {
+          epochKeysBase64['0'] = payload.epoch0Base64;
+        }
+        const epochs = Object.keys(epochKeysBase64)
+          .map(Number)
+          .filter((n) => Number.isInteger(n) && n >= 0)
+          .sort((a, b) => b - a);
+        const latestEpoch = epochs[0] ?? 0;
+        const latestKey =
+          epochs.length > 0
+            ? base64ToBytes(epochKeysBase64[String(latestEpoch)]!)
+            : undefined;
+        return {
+          epoch: latestEpoch,
+          ...(latestKey && latestKey.length === 32
+            ? { epochKeyBytes: latestKey }
+            : {}),
+          ...(Object.keys(epochKeysBase64).length > 0
+            ? { epochKeysBase64 }
+            : {}),
+          ...(payload.epochEnvelopes
+            ? { epochEnvelopes: payload.epochEnvelopes }
+            : {}),
+          ...(seeds ? { seeds } : {}),
+          ...(typeof payload.deviceCredential === 'string' &&
+          payload.deviceCredential
+            ? { deviceCredential: payload.deviceCredential }
+            : {}),
+        };
+      } finally {
+        plainBytes.fill(0);
+      }
+    } finally {
+      passwordBytes.fill(0);
+    }
+  }
+
+  const parsed = rawParsed as EncryptedRecoveryBundleWire;
+  if (
     parsed.v !== 1 ||
-    parsed.workspaceId !== expectedWorkspaceId ||
-    typeof parsed.genesisHash !== 'string' ||
-    parsed.genesisHash.toLowerCase() !== expectedGenesisHash.toLowerCase() ||
     typeof parsed.saltBase64 !== 'string' ||
     typeof parsed.ivBase64 !== 'string' ||
     typeof parsed.ciphertextBase64 !== 'string'
@@ -1483,7 +1624,12 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
     }
 
     let recoveredEpochKey: Uint8Array | undefined;
+    let recoveredEpochKeysBase64: Record<string, string> | undefined;
+    let recoveredEpochEnvelopes:
+      | Record<string, { senderDeviceId: string; frameBase64: string }>
+      | undefined;
     let recoveredSeeds: DeviceKeyTriad | undefined;
+    let recoveredDeviceCredential: string | undefined;
 
     // 2. Cryptographically verify the replacement credential BEFORE clearing custody or unlocking.
     if (params.pairingCode) {
@@ -1562,7 +1708,10 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
         described.genesisHash,
       );
       recoveredEpochKey = decrypted.epochKeyBytes;
+      recoveredEpochKeysBase64 = decrypted.epochKeysBase64;
+      recoveredEpochEnvelopes = decrypted.epochEnvelopes;
       recoveredSeeds = decrypted.seeds;
+      recoveredDeviceCredential = decrypted.deviceCredential;
     }
 
     // 3. Fetch signed ledger starting from checkpointPosition using exact `@lody/cloud-api`
@@ -1605,6 +1754,16 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
     const resolvedEpoch = described.epoch ?? verified.epoch;
     const epochKeys = new Map<number, Uint8Array>();
     const epochKeysBase64: Record<string, string> = {};
+    if (recoveredEpochKeysBase64) {
+      for (const [epStr, b64] of Object.entries(recoveredEpochKeysBase64)) {
+        const ep = Number(epStr);
+        const bytes = base64ToBytes(b64);
+        if (Number.isInteger(ep) && ep >= 0 && bytes.length === 32) {
+          epochKeys.set(ep, bytes);
+          epochKeysBase64[String(ep)] = b64;
+        }
+      }
+    }
     const epochKeyBytes =
       recoveredEpochKey ??
       (described.epochKeyBase64
@@ -1621,6 +1780,9 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       genesisHash: described.genesisHash,
       deviceId,
       safetyNumber,
+      ...(recoveredDeviceCredential
+        ? { deviceCredential: recoveredDeviceCredential }
+        : {}),
       epoch: resolvedEpoch,
       ledgerPosition: verified.ledgerPosition,
       ledgerHead: verified.ledgerHead,
@@ -1628,8 +1790,29 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       encryptionSeedBase64: bytesToBase64(seeds.encryptionSeed),
       transportSeedBase64: bytesToBase64(seeds.transportSeed),
       epochKeysBase64,
+      ...(recoveredEpochEnvelopes
+        ? { epochEnvelopes: recoveredEpochEnvelopes }
+        : {}),
     };
     await sealCustodySlot(deps.bridge, accountId, params.workspaceId, sealed);
+
+    if (
+      !epochKeys.has(resolvedEpoch) &&
+      !recoveredEpochEnvelopes?.[String(resolvedEpoch)]
+    ) {
+      const activated = await deps.e2ee.activateWorkspace(
+        params.workspaceId,
+        accountId,
+        described.genesisHash,
+      );
+      if (activated.state === 'unlocked') {
+        return {
+          ok: true,
+          state: 'unlocked',
+          epoch: activated.epoch ?? resolvedEpoch,
+        };
+      }
+    }
 
     const material: WorkspaceKeyMaterial = {
       workspaceId: params.workspaceId,
@@ -1637,6 +1820,9 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       genesisHash: described.genesisHash,
       deviceId,
       safetyNumber,
+      ...(recoveredDeviceCredential
+        ? { deviceCredential: recoveredDeviceCredential }
+        : {}),
       epoch: resolvedEpoch,
       ledgerPosition: verified.ledgerPosition,
       ledgerHead: verified.ledgerHead,

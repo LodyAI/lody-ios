@@ -26,4 +26,5 @@ export * as e2eeRpcClient from '@lody/loro-streams-rpc/e2ee-client';
 export * as encryptedAttachment from './packages/shared/src/encrypted-attachment.ts';
 export * as e2eeExecutionIntent from './packages/shared/src/e2ee-execution-intent.ts';
 export * as e2eeRemotePairing from './packages/shared/src/e2ee-remote-pairing.ts';
+export * as e2eeDeviceSignature from './packages/shared/src/e2ee-device-signature.ts';
 export { getFunctionName, ConvexError } from './convex-shim.ts';

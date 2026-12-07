@@ -340,6 +340,342 @@ export async function openCustodySlot(
   }
 }
 
+export type VerifiedLedgerFetchResult =
+  | {
+      readonly ok: true;
+      readonly genesisHash: string;
+      readonly checkpoint: {
+        readonly headHash: string;
+        readonly length: number;
+      };
+      readonly recordsHex: readonly string[];
+      readonly records: readonly Uint8Array[];
+      readonly verifiedLedger: any;
+      readonly epoch: number;
+      readonly ledgerPosition: number;
+      readonly ledgerHead: string;
+    }
+  | {
+      readonly ok: false;
+      readonly haltState: Exclude<
+        E2eeWorkspaceStateKind,
+        'plaintext' | 'unlocked'
+      >;
+      readonly errorCode: string;
+    };
+
+/**
+ * Fetches all pages of `action e2eeWorkspaces:history` via cursor pagination
+ * and cryptographically verifies the full ledger via `e2eeProtocol.verifyLedger`.
+ */
+export async function fetchAndVerifyWorkspaceLedger(
+  bridge: E2eeHostBridge,
+  upstream: UpstreamE2eeModule,
+  args: {
+    readonly workspaceId: string;
+    readonly credential?: string;
+    readonly expectedGenesisHash?: string;
+  },
+): Promise<VerifiedLedgerFetchResult> {
+  const allRecordsHex: string[] = [];
+  let pageGenesisHash = '';
+  let pageCheckpoint: { headHash: string; length: number } | undefined;
+  let nextCursor: string | null = null;
+  for (let pageIndex = 0; pageIndex < 256; pageIndex += 1) {
+    const historyArgs: Record<string, unknown> = {
+      workspaceId: args.workspaceId,
+      ...(args.credential ? { credential: args.credential } : {}),
+      ...(nextCursor !== null ? { cursor: nextCursor } : { fromIndex: 0 }),
+      limit: 129,
+    };
+    const historyReply = await bridge.cloud({
+      transport: 'convex',
+      kind: 'action',
+      path: 'e2eeWorkspaces:history',
+      workspaceId: args.workspaceId,
+      args: historyArgs,
+    });
+    const remoteError = classifyE2eeErrorCode(historyReply.errorCode);
+    if (remoteError) {
+      return {
+        ok: false,
+        haltState: remoteError,
+        errorCode: historyReply.errorCode ?? remoteError,
+      };
+    }
+    if (
+      !historyReply.ok ||
+      !historyReply.value ||
+      typeof historyReply.value !== 'object'
+    ) {
+      return {
+        ok: false,
+        haltState: 'error',
+        errorCode: historyReply.errorCode ?? 'ledger_unavailable',
+      };
+    }
+    const page = historyReply.value as {
+      genesisHash?: string;
+      checkpoint?: { headHash: string; length: number };
+      recordsHex?: string[];
+      nextCursor?: string | null;
+    };
+    if (
+      !page.genesisHash ||
+      !page.checkpoint?.headHash ||
+      !Array.isArray(page.recordsHex) ||
+      (pageIndex === 0 && page.recordsHex.length === 0)
+    ) {
+      return {
+        ok: false,
+        haltState: 'error',
+        errorCode: 'invalid_ledger_page',
+      };
+    }
+    if (!pageGenesisHash) {
+      pageGenesisHash = page.genesisHash;
+      pageCheckpoint = page.checkpoint;
+    } else if (
+      page.genesisHash !== pageGenesisHash ||
+      page.checkpoint.headHash !== pageCheckpoint?.headHash ||
+      page.checkpoint.length !== pageCheckpoint?.length
+    ) {
+      return {
+        ok: false,
+        haltState: 'error',
+        errorCode: 'invalid_ledger_page',
+      };
+    }
+    allRecordsHex.push(...page.recordsHex);
+    if (!page.nextCursor) {
+      break;
+    }
+    if (page.nextCursor === nextCursor || page.recordsHex.length === 0) {
+      return {
+        ok: false,
+        haltState: 'error',
+        errorCode: 'invalid_ledger_page',
+      };
+    }
+    nextCursor = page.nextCursor;
+  }
+  if (!pageGenesisHash || !pageCheckpoint || allRecordsHex.length === 0) {
+    return { ok: false, haltState: 'error', errorCode: 'invalid_ledger_page' };
+  }
+  if (
+    args.expectedGenesisHash &&
+    pageGenesisHash.toLowerCase() !== args.expectedGenesisHash.toLowerCase()
+  ) {
+    return {
+      ok: false,
+      haltState: 'error',
+      errorCode: 'e2ee_genesis_mismatch',
+    };
+  }
+  const anchorRes = upstream.e2eeProtocol.Bytes.genesisHash(
+    hexToBytes(pageGenesisHash),
+  );
+  const tipHashRes = upstream.e2eeProtocol.Bytes.recordHash(
+    hexToBytes(pageCheckpoint.headHash),
+  );
+  if (anchorRes._tag !== 'Success' || tipHashRes._tag !== 'Success') {
+    return {
+      ok: false,
+      haltState: 'error',
+      errorCode: 'invalid_ledger_anchor',
+    };
+  }
+  const records = allRecordsHex.map((h) => hexToBytes(h));
+  const verifyRes = upstream.e2eeProtocol.verifyLedger({
+    anchor: anchorRes.success,
+    records,
+    checkpoint: {
+      head: tipHashRes.success,
+      length: pageCheckpoint.length,
+    },
+  });
+  if (verifyRes._tag !== 'Success') {
+    const err = verifyRes.failure;
+    if (upstream.e2eeCore.upgradeHaltOf(err)) {
+      return {
+        ok: false,
+        haltState: 'upgrade_required',
+        errorCode: 'ledger_upgrade_required',
+      };
+    }
+    return {
+      ok: false,
+      haltState: 'error',
+      errorCode: err?.code ?? 'ledger_verification_failed',
+    };
+  }
+  const verifiedLedger = verifyRes.success;
+  const ledgerState =
+    typeof verifiedLedger.inspectState === 'function'
+      ? verifiedLedger.inspectState()
+      : undefined;
+  return {
+    ok: true,
+    genesisHash: pageGenesisHash,
+    checkpoint: pageCheckpoint,
+    recordsHex: allRecordsHex,
+    records,
+    verifiedLedger,
+    epoch: Number(ledgerState?.epoch?.number ?? 0),
+    ledgerPosition: pageCheckpoint.length - 1,
+    ledgerHead: pageCheckpoint.headHash,
+  };
+}
+
+/**
+ * Appends any due writer prefix (e.g., position-1 declaration or periodic
+ * checkpoint) before signing a Tag 4/7/8/12 record, updating `material` in place.
+ */
+export async function appendDueWriterPrefixes(
+  bridge: E2eeHostBridge,
+  upstream: UpstreamE2eeModule,
+  material: WorkspaceKeyMaterial,
+): Promise<void> {
+  if (!material.verifiedLedger) {
+    throw new ContractError('e2ee_ledger_unverified', false);
+  }
+  const keySet = upstream.e2eeProtocol.deriveDeviceKeySet({
+    signatureSeed: material.seeds.signatureSeed,
+    encryptionSeed: material.seeds.encryptionSeed,
+    transportSeed: material.seeds.transportSeed,
+  });
+  if (keySet._tag !== 'Success') {
+    throw new ContractError('e2ee_device_keys_invalid', false);
+  }
+  for (let step = 0; step < 4; step += 1) {
+    if (!upstream.e2eeProtocol.isWriterPrefixDue(material.verifiedLedger)) {
+      return;
+    }
+    const prefixRecord: Uint8Array | null = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const signer = yield* upstream.e2eeProtocol.makeDeviceKeySigner({
+            signatureSeed: material.seeds.signatureSeed,
+            encryptionPublicKey: keySet.success.bundle.encryptionPublicKey,
+            transportPublicKey: keySet.success.bundle.transportPublicKey,
+          });
+          return yield* upstream.e2eeProtocol.signWriterPrefix(
+            material.verifiedLedger,
+            signer,
+          );
+        }),
+      ) as Effect.Effect<Uint8Array | null, unknown, never>,
+    );
+    if (!prefixRecord) return;
+    const prefixHex = bytesToHex(prefixRecord);
+    const appendReply = await bridge.cloud({
+      transport: 'convex',
+      kind: 'action',
+      path: 'e2eeWorkspaces:appendRecord',
+      workspaceId: material.workspaceId,
+      args: {
+        workspaceId: material.workspaceId,
+        requestId: `writer-prefix-${bytesToHex(crypto.getRandomValues(new Uint8Array(12)))}`,
+        recordHex: prefixHex,
+      },
+    });
+    if (!appendReply.ok) {
+      throw new ContractError(
+        appendReply.errorCode ?? 'e2ee_writer_prefix_failed',
+        true,
+      );
+    }
+    const nextHead = upstream.e2eeProtocol.hashRecordBytes(prefixRecord);
+    const nextLength = Number((material.verifiedLedger as any).length) + 1;
+    const extended = upstream.e2eeProtocol.extendLedger(
+      material.verifiedLedger,
+      [prefixRecord],
+      { head: nextHead, length: nextLength },
+    );
+    if (extended._tag !== 'Success') {
+      throw new ContractError('e2ee_writer_prefix_extend_failed', false);
+    }
+    material.verifiedLedger = extended.success;
+    material.ledgerPosition = nextLength - 1;
+    material.ledgerHead = bytesToHex(nextHead.toBytes());
+  }
+}
+
+/**
+ * Seals an epoch key envelope for a verified active recipient device using
+ * upstream `e2eeProtocol.prepareEpochEnvelope`.
+ */
+export async function sealEpochEnvelopeForRecipient(
+  upstream: UpstreamE2eeModule,
+  args: {
+    readonly material: WorkspaceKeyMaterial;
+    readonly recipientDeviceIdHex: string;
+    readonly epoch?: number;
+    readonly epochKey?: any;
+    readonly ledger?: any;
+  },
+): Promise<{ readonly id: string; readonly frameHex: string }> {
+  const material = args.material;
+  const ledger = args.ledger ?? material.verifiedLedger;
+  if (!ledger) {
+    throw new ContractError('e2ee_ledger_unverified', false);
+  }
+  const epoch = args.epoch ?? material.epoch;
+  const keySet = upstream.e2eeProtocol.deriveDeviceKeySet({
+    signatureSeed: material.seeds.signatureSeed,
+    encryptionSeed: material.seeds.encryptionSeed,
+    transportSeed: material.seeds.transportSeed,
+  });
+  if (keySet._tag !== 'Success') {
+    throw new ContractError('e2ee_device_keys_invalid', false);
+  }
+  const genesisRes = upstream.e2eeProtocol.Bytes.genesisHash(
+    hexToBytes(material.genesisHash),
+  );
+  const senderRes = upstream.e2eeProtocol.Bytes.deviceId(
+    hexToBytes(material.deviceId),
+  );
+  const recipientRes = upstream.e2eeProtocol.Bytes.deviceId(
+    hexToBytes(args.recipientDeviceIdHex),
+  );
+  if (
+    genesisRes._tag !== 'Success' ||
+    senderRes._tag !== 'Success' ||
+    recipientRes._tag !== 'Success'
+  ) {
+    throw new ContractError('e2ee_envelope_context_invalid', false);
+  }
+  const frame: Uint8Array = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const signer = yield* upstream.e2eeProtocol.makeDeviceKeySigner({
+          signatureSeed: material.seeds.signatureSeed,
+          encryptionPublicKey: keySet.success.bundle.encryptionPublicKey,
+          transportPublicKey: keySet.success.bundle.transportPublicKey,
+        });
+        const epochKey =
+          args.epochKey ??
+          (yield* readFreshEpochKey(upstream, material, epoch));
+        return yield* upstream.e2eeProtocol.prepareEpochEnvelope({
+          context: {
+            genesis: genesisRes.success,
+            epoch,
+            sender: senderRes.success,
+            recipient: recipientRes.success,
+          },
+          key: epochKey,
+          signer,
+          ledger: () => Effect.succeed(ledger),
+        });
+      }),
+    ) as Effect.Effect<Uint8Array, unknown, never>,
+  );
+  return {
+    id: bytesToHex(crypto.getRandomValues(new Uint8Array(16))),
+    frameHex: bytesToHex(frame),
+  };
+}
+
 export class E2eeSessionController {
   private readonly bridge: E2eeHostBridge;
   /** Durable in-memory pin: once a workspace is observed as E2EE, it can never downgrade to plaintext. */
@@ -351,9 +687,17 @@ export class E2eeSessionController {
   private activeWorkspaceId = '';
   private activeAccountId = '';
   private activeMode: 'plaintext' | 'e2ee' = 'plaintext';
+  private readonly unlockListeners = new Set<(workspaceId: string) => void>();
 
   constructor(bridge: E2eeHostBridge) {
     this.bridge = bridge;
+  }
+
+  onUnlocked(listener: (workspaceId: string) => void): () => void {
+    this.unlockListeners.add(listener);
+    return () => {
+      this.unlockListeners.delete(listener);
+    };
   }
 
   get currentWorkspaceId(): string {
@@ -496,7 +840,7 @@ export class E2eeSessionController {
     this.activeWorkspaceId = material.workspaceId;
     this.activeAccountId = material.accountId;
     this.activeMode = 'e2ee';
-    return this.publishState({
+    const event = this.publishState({
       workspaceId: material.workspaceId,
       state: 'unlocked',
       genesisHash: material.genesisHash,
@@ -504,6 +848,61 @@ export class E2eeSessionController {
       deviceId: material.deviceId,
       safetyNumber: material.safetyNumber,
     });
+    for (const listener of this.unlockListeners) {
+      try {
+        listener(material.workspaceId);
+      } catch {
+        // Listener isolation
+      }
+    }
+    return event;
+  }
+
+  /**
+   * Refreshes the active unlocked workspace's verified ledger from
+   * `e2eeWorkspaces:history` before signing any Tag 4/7/8/12 mutation so
+   * stale ledger heads never cause `stale_head` rejections.
+   */
+  async refreshWorkspaceLedger(workspaceId: string): Promise<{
+    readonly material: WorkspaceKeyMaterial;
+    readonly records: readonly Uint8Array[];
+    readonly recordsHex: readonly string[];
+  }> {
+    const material = this.requireUnlocked(workspaceId);
+    const upstream = await loadUpstreamE2ee();
+    const fetched = await fetchAndVerifyWorkspaceLedger(this.bridge, upstream, {
+      workspaceId,
+      credential: material.deviceCredential,
+      expectedGenesisHash: material.genesisHash,
+    });
+    if (!fetched.ok) {
+      if (
+        fetched.haltState === 'revoked' ||
+        fetched.haltState === 'upgrade_required'
+      ) {
+        this.haltWorkspace(workspaceId, fetched.haltState, fetched.errorCode);
+      }
+      throw new ContractError(fetched.errorCode, fetched.haltState === 'error');
+    }
+    const classification =
+      typeof fetched.verifiedLedger.classifyDevice === 'function'
+        ? fetched.verifiedLedger.classifyDevice(material.deviceId.toLowerCase())
+        : 'unknown';
+    if (classification === 'revoked' || classification === 'member-removed') {
+      this.haltWorkspace(workspaceId, 'revoked', classification, {
+        deviceId: material.deviceId,
+      });
+      throw new ContractError('e2ee_device_revoked', false);
+    }
+    material.verifiedLedger = fetched.verifiedLedger;
+    material.ledgerPosition = fetched.ledgerPosition;
+    material.ledgerHead = fetched.ledgerHead;
+    material.epoch = fetched.epoch;
+    return {
+      material,
+      records: fetched.records,
+      recordsHex: fetched.recordsHex,
+    };
   }
 
   /**
@@ -592,138 +991,32 @@ export class E2eeSessionController {
       );
     }
 
-    // Fetch and cryptographically verify the signed ledger history using exact
-    // `@lody/cloud-api` `E2eeWorkspaceHistoryRequest` paging (`fromIndex`, `limit`, `cursor`).
-    const allRecordsHex: string[] = [];
-    let pageGenesisHash = '';
-    let pageCheckpoint: { headHash: string; length: number } | undefined;
-    let nextCursor: string | null = null;
-    for (let pageIndex = 0; pageIndex < 256; pageIndex += 1) {
-      const historyArgs: Record<string, unknown> = {
-        workspaceId,
-        ...(stored.deviceCredential
-          ? { credential: stored.deviceCredential }
-          : {}),
-        ...(nextCursor !== null ? { cursor: nextCursor } : { fromIndex: 0 }),
-        limit: 129,
-      };
-      const historyReply = await this.bridge.cloud({
-        transport: 'convex',
-        kind: 'action',
-        path: 'e2eeWorkspaces:history',
-        workspaceId,
-        args: historyArgs,
-      });
-
-      if (
-        this.activeWorkspaceId !== workspaceId ||
-        this.activeAccountId !== accountId
-      ) {
-        return this.getStatus(workspaceId);
-      }
-
-      const remoteError = classifyE2eeErrorCode(historyReply.errorCode);
-      if (remoteError) {
-        return this.haltWorkspace(
-          workspaceId,
-          remoteError,
-          historyReply.errorCode ?? remoteError,
-        );
-      }
-
-      if (
-        !historyReply.ok ||
-        !historyReply.value ||
-        typeof historyReply.value !== 'object'
-      ) {
-        return this.haltWorkspace(
-          workspaceId,
-          'error',
-          historyReply.errorCode ?? 'ledger_unavailable',
-        );
-      }
-
-      const page = historyReply.value as {
-        genesisHash?: string;
-        checkpoint?: { headHash: string; length: number };
-        recordsHex?: string[];
-        nextCursor?: string | null;
-      };
-      if (
-        !page.genesisHash ||
-        !page.checkpoint?.headHash ||
-        !Array.isArray(page.recordsHex) ||
-        (pageIndex === 0 && page.recordsHex.length === 0)
-      ) {
-        return this.haltWorkspace(workspaceId, 'error', 'invalid_ledger_page');
-      }
-      if (!pageGenesisHash) {
-        pageGenesisHash = page.genesisHash;
-        pageCheckpoint = page.checkpoint;
-      } else if (
-        page.genesisHash !== pageGenesisHash ||
-        page.checkpoint.headHash !== pageCheckpoint?.headHash ||
-        page.checkpoint.length !== pageCheckpoint?.length
-      ) {
-        return this.haltWorkspace(workspaceId, 'error', 'invalid_ledger_page');
-      }
-      allRecordsHex.push(...page.recordsHex);
-      if (!page.nextCursor) {
-        break;
-      }
-      if (page.nextCursor === nextCursor || page.recordsHex.length === 0) {
-        return this.haltWorkspace(workspaceId, 'error', 'invalid_ledger_page');
-      }
-      nextCursor = page.nextCursor;
-    }
-    if (!pageGenesisHash || !pageCheckpoint || allRecordsHex.length === 0) {
-      return this.haltWorkspace(workspaceId, 'error', 'invalid_ledger_page');
-    }
-    const page = {
-      genesisHash: pageGenesisHash,
-      checkpoint: pageCheckpoint,
-      recordsHex: allRecordsHex,
-    };
-    this.assertModeAllowed(workspaceId, 'e2ee', page.genesisHash);
-
-    const anchorRes = upstream.e2eeProtocol.Bytes.genesisHash(
-      hexToBytes(page.genesisHash),
-    );
-    const tipHashRes = upstream.e2eeProtocol.Bytes.recordHash(
-      hexToBytes(page.checkpoint.headHash),
-    );
-    if (anchorRes._tag !== 'Success' || tipHashRes._tag !== 'Success') {
-      return this.haltWorkspace(workspaceId, 'error', 'invalid_ledger_anchor');
-    }
-
-    const records = page.recordsHex.map((h) => hexToBytes(h));
-    const verifyRes = upstream.e2eeProtocol.verifyLedger({
-      anchor: anchorRes.success,
-      records,
-      checkpoint: {
-        head: tipHashRes.success,
-        length: page.checkpoint.length,
-      },
+    // Fetch and cryptographically verify the signed ledger history using the
+    // shared paginated helper (`e2eeWorkspaces:history` + `verifyLedger`).
+    const fetched = await fetchAndVerifyWorkspaceLedger(this.bridge, upstream, {
+      workspaceId,
+      credential: stored.deviceCredential,
     });
-
-    if (verifyRes._tag !== 'Success') {
-      const err = verifyRes.failure;
-      const upgradeHalt = upstream.e2eeCore.upgradeHaltOf(err);
-      if (upgradeHalt) {
-        return this.haltWorkspace(
-          workspaceId,
-          'upgrade_required',
-          'ledger_upgrade_required',
-        );
-      }
+    if (
+      this.activeWorkspaceId !== workspaceId ||
+      this.activeAccountId !== accountId
+    ) {
+      return this.getStatus(workspaceId);
+    }
+    if (!fetched.ok) {
       return this.haltWorkspace(
         workspaceId,
-        'error',
-        err?.code ?? 'ledger_verification_failed',
+        fetched.haltState,
+        fetched.errorCode,
       );
     }
-
-    const verifiedLedger = verifyRes.success;
+    const page = {
+      genesisHash: fetched.genesisHash,
+      checkpoint: fetched.checkpoint,
+      recordsHex: fetched.recordsHex,
+    };
+    this.assertModeAllowed(workspaceId, 'e2ee', page.genesisHash);
+    const verifiedLedger = fetched.verifiedLedger;
     const deviceIdBytes = hexToBytes(stored.deviceId);
     const deviceIdVal = upstream.e2eeProtocol.Bytes.deviceId(deviceIdBytes);
     if (deviceIdVal._tag !== 'Success') {

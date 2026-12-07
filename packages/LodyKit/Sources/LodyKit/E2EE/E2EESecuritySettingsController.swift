@@ -143,7 +143,7 @@ final class E2EESecuritySettingsModel: ObservableObject {
           }
           summary = current
         }
-        statusBanner = String(localized: "e2ee.security.revokedAndRotatedBanner", bundle: .lody)
+        statusBanner = String(localized: "e2ee.security.memberRemovedAndRotatedBanner", bundle: .lody)
         return
       }
       do {
@@ -159,7 +159,7 @@ final class E2EESecuritySettingsModel: ObservableObject {
           )
         )
         if result.ok {
-          statusBanner = String(localized: "e2ee.security.revokedAndRotatedBanner", bundle: .lody)
+          statusBanner = String(localized: "e2ee.security.memberRemovedAndRotatedBanner", bundle: .lody)
           load()
         }
       } catch {

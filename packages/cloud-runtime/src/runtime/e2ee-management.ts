@@ -6,13 +6,16 @@ import {
   base64ToBytes,
   bytesToBase64,
   bytesToHex,
+  fetchAndVerifyWorkspaceLedger,
   hexToBytes,
   loadUpstreamE2ee,
   readFreshEpochKey,
   sealCustodySlot,
+  sealEpochEnvelopeForRecipient,
   type DeviceKeyTriad,
   type E2eeHostBridge,
   type E2eeSessionController,
+  type VerifiedEpochEnvelopeRecord,
 } from './e2ee-session.ts';
 import type { E2eeExtensionHandlers } from './handlers/e2ee.ts';
 
@@ -57,8 +60,13 @@ interface DecryptedRecoveryPayload {
   encryptionPrivateBase64: string;
   transportPrivateBase64: string;
   credentialSecretBase64?: string;
+  deviceCredential?: string;
   epoch0Base64?: string;
   epochKeysBase64?: Record<string, string>;
+  epochEnvelopes?: Record<
+    string,
+    { senderDeviceId: string; frameBase64: string }
+  >;
   deviceSeeds?: {
     signatureSeedBase64: string;
     encryptionSeedBase64: string;
@@ -446,7 +454,10 @@ export function createE2eeManagementController(
     },
 
     async e2eeManageAction({ workspaceId, action, targetId }) {
-      const material = deps.session.requireUnlocked(workspaceId);
+      let material = deps.session.requireUnlocked(workspaceId);
+      // Best-effort refresh to latest ledger head before signing Tag 7/8/12 (prevents stale_head).
+      await deps.session.refreshWorkspaceLedger(workspaceId).catch(() => {});
+      material = deps.session.requireUnlocked(workspaceId);
       const upstream = await loadUpstreamE2ee();
       const { e2eeProtocol } = upstream;
       assertDistinctDeviceSeeds(material.seeds);
@@ -687,6 +698,18 @@ export function createE2eeManagementController(
       for (const [ep, bytes] of material.epochKeys.entries()) {
         epochKeysBase64[String(ep)] = bytesToBase64(bytes);
       }
+      const epochEnvelopesRecord: Record<
+        string,
+        { senderDeviceId: string; frameBase64: string }
+      > = {};
+      if (material.epochEnvelopes) {
+        for (const [ep, env] of material.epochEnvelopes.entries()) {
+          epochEnvelopesRecord[String(ep)] = {
+            senderDeviceId: env.senderDeviceId,
+            frameBase64: bytesToBase64(env.frame),
+          };
+        }
+      }
       await sealCustodySlot(deps.bridge, material.accountId, workspaceId, {
         v: 2,
         workspaceId,
@@ -703,7 +726,47 @@ export function createE2eeManagementController(
         encryptionSeedBase64: bytesToBase64(material.seeds.encryptionSeed),
         transportSeedBase64: bytesToBase64(material.seeds.transportSeed),
         epochKeysBase64,
+        ...(Object.keys(epochEnvelopesRecord).length > 0
+          ? { epochEnvelopes: epochEnvelopesRecord }
+          : {}),
       });
+
+      // Distribute the new epoch key to every other active device (personal, machine, recovery)
+      // in nextLedger via `prepareEpochEnvelope` + `mutation e2eeMailbox:put` so multi-device
+      // peers and CLI daemons never get stuck in `awaiting_keys` after Tag 7/8/12.
+      const nextDevices = (
+        nextLedger as {
+          inspectState?: () => { devices?: ReadonlyMap<string, unknown> };
+        }
+      )?.inspectState?.()?.devices;
+      if (nextDevices instanceof Map) {
+        for (const recipientDeviceIdHex of nextDevices.keys()) {
+          if (
+            recipientDeviceIdHex.toLowerCase() === ownDeviceHex.toLowerCase()
+          ) {
+            continue;
+          }
+          const delivery = await sealEpochEnvelopeForRecipient(upstream, {
+            material,
+            recipientDeviceIdHex,
+            epoch: nextEpoch,
+            epochKey: nextEpochKeyRes.success,
+            ledger: nextLedger,
+          });
+          await deps.bridge.cloud({
+            transport: 'convex',
+            kind: 'mutation',
+            path: 'e2eeMailbox:put',
+            workspaceId,
+            args: {
+              workspaceId,
+              credential: material.deviceCredential ?? '',
+              id: delivery.id,
+              frameHex: delivery.frameHex,
+            },
+          });
+        }
+      }
 
       deps.session.installUnlockedMaterial(material);
 
@@ -741,6 +804,36 @@ export function createE2eeManagementController(
           for (const [ep, bytes] of material.epochKeys.entries()) {
             epochKeysBase64[String(ep)] = bytesToBase64(bytes);
           }
+          const epochEnvelopesRecord: Record<
+            string,
+            { senderDeviceId: string; frameBase64: string }
+          > = {};
+          if (material.epochEnvelopes) {
+            for (const [ep, env] of material.epochEnvelopes.entries()) {
+              epochEnvelopesRecord[String(ep)] = {
+                senderDeviceId: env.senderDeviceId,
+                frameBase64: bytesToBase64(env.frame),
+              };
+            }
+          }
+          // If this device unlocked via mailbox envelope rather than raw epochKeys,
+          // open the active epoch key via readFreshEpochKey so the exported bundle
+          // can restore directly on a fresh device.
+          if (!epochKeysBase64[String(material.epoch)]) {
+            const activeEpochKey = await Effect.runPromise(
+              readFreshEpochKey(upstream, material, material.epoch),
+            ).catch(() => undefined);
+            const activeBytes = (
+              activeEpochKey as { toBytes?: () => Uint8Array } | undefined
+            )?.toBytes?.();
+            if (
+              activeBytes instanceof Uint8Array &&
+              activeBytes.length === 32
+            ) {
+              epochKeysBase64[String(material.epoch)] =
+                bytesToBase64(activeBytes);
+            }
+          }
           const exported = await encryptRecoveryEnvelope(
             {
               formatVersion: recoveryPkg.formatVersion,
@@ -757,7 +850,13 @@ export function createE2eeManagementController(
               credentialSecretBase64: bytesToBase64(
                 recoveryPkg.credentialSecret,
               ),
+              ...(material.deviceCredential
+                ? { deviceCredential: material.deviceCredential }
+                : {}),
               epochKeysBase64,
+              ...(Object.keys(epochEnvelopesRecord).length > 0
+                ? { epochEnvelopes: epochEnvelopesRecord }
+                : {}),
               deviceSeeds: {
                 signatureSeedBase64: bytesToBase64(
                   material.seeds.signatureSeed,
@@ -823,58 +922,28 @@ export function createE2eeManagementController(
         };
       }
 
-      // operation === 'restore': fetch signed ledger history using exact
-      // `@lody/cloud-api` `E2eeWorkspaceHistoryRequest` (`fromIndex`, `limit`),
-      // verify with upstream verifyLedger, validate derived deviceId, seal KEK custody, and unlock!
-      const historyReply = await deps.bridge.cloud({
-        transport: 'convex',
-        kind: 'action',
-        path: 'e2eeWorkspaces:history',
-        workspaceId: payload.workspaceId,
-        args: { workspaceId: payload.workspaceId, fromIndex: 0, limit: 129 },
-      });
-      if (
-        !historyReply.ok ||
-        !historyReply.value ||
-        typeof historyReply.value !== 'object'
-      ) {
+      // operation === 'restore': fetch full paginated signed ledger history via shared helper,
+      // verify with upstream verifyLedger, validate derived deviceId, seal KEK custody (preserving
+      // deviceCredential!), and unlock (falling back to e2eeMailbox:fetch if latest epoch key is remote).
+      const fetched = await fetchAndVerifyWorkspaceLedger(
+        deps.bridge,
+        upstream,
+        {
+          workspaceId: payload.workspaceId,
+          credential: payload.deviceCredential,
+          expectedGenesisHash: payload.genesisHash,
+        },
+      );
+      if (!fetched.ok) {
         return {
           ok: false,
-          errorCode: historyReply.errorCode ?? 'e2ee_ledger_unavailable',
+          errorCode:
+            fetched.errorCode === 'e2ee_genesis_mismatch'
+              ? 'e2ee_recovery_genesis_mismatch'
+              : fetched.errorCode,
         };
       }
-      const page = historyReply.value as {
-        genesisHash?: string;
-        checkpoint?: { headHash: string; length: number };
-        recordsHex?: string[];
-      };
-      if (
-        !page.genesisHash ||
-        page.genesisHash !== payload.genesisHash ||
-        !page.checkpoint?.headHash ||
-        !Array.isArray(page.recordsHex) ||
-        page.recordsHex.length === 0
-      ) {
-        return { ok: false, errorCode: 'e2ee_recovery_genesis_mismatch' };
-      }
-      const anchorRes = e2eeProtocol.Bytes.genesisHash(
-        hexToBytes(page.genesisHash),
-      );
-      const headRes = e2eeProtocol.Bytes.recordHash(
-        hexToBytes(page.checkpoint.headHash),
-      );
-      if (anchorRes._tag !== 'Success' || headRes._tag !== 'Success') {
-        return { ok: false, errorCode: 'e2ee_ledger_anchor_invalid' };
-      }
-      const verifyRes = e2eeProtocol.verifyLedger({
-        anchor: anchorRes.success,
-        records: page.recordsHex.map((h) => hexToBytes(h)),
-        checkpoint: { head: headRes.success, length: page.checkpoint.length },
-      });
-      if (verifyRes._tag !== 'Success') {
-        return { ok: false, errorCode: 'e2ee_ledger_verification_failed' };
-      }
-      const verifiedLedger = verifyRes.success;
+      const verifiedLedger = fetched.verifiedLedger;
 
       const seeds: DeviceKeyTriad = payload.deviceSeeds
         ? {
@@ -933,18 +1002,25 @@ export function createE2eeManagementController(
         const bytes = base64ToBytes(payload.epoch0Base64);
         if (bytes.length === 32) epochKeys.set(0, bytes);
       }
-
-      const currentEpoch = Number(
-        verifiedLedger.inspectState?.()?.epoch?.number ?? 0,
-      );
-      if (!epochKeys.has(currentEpoch)) {
-        seeds.signatureSeed.fill(0);
-        seeds.encryptionSeed.fill(0);
-        seeds.transportSeed.fill(0);
-        for (const k of epochKeys.values()) k.fill(0);
-        return { ok: false, errorCode: 'e2ee_recovery_missing_epoch_key' };
+      const epochEnvelopes = new Map<number, VerifiedEpochEnvelopeRecord>();
+      if (payload.epochEnvelopes) {
+        for (const [epStr, env] of Object.entries(payload.epochEnvelopes)) {
+          const ep = Number(epStr);
+          if (
+            Number.isInteger(ep) &&
+            ep >= 0 &&
+            env?.senderDeviceId &&
+            env.frameBase64
+          ) {
+            epochEnvelopes.set(ep, {
+              senderDeviceId: env.senderDeviceId,
+              frame: base64ToBytes(env.frameBase64),
+            });
+          }
+        }
       }
 
+      const currentEpoch = fetched.epoch;
       const epochKeysBase64: Record<string, string> = {};
       for (const [ep, bytes] of epochKeys.entries()) {
         epochKeysBase64[String(ep)] = bytesToBase64(bytes);
@@ -956,14 +1032,56 @@ export function createE2eeManagementController(
         genesisHash: payload.genesisHash,
         deviceId: restoredDeviceId,
         safetyNumber,
+        ...(payload.deviceCredential
+          ? { deviceCredential: payload.deviceCredential }
+          : {}),
         epoch: currentEpoch,
-        ledgerPosition: page.checkpoint.length - 1,
-        ledgerHead: page.checkpoint.headHash,
+        ledgerPosition: fetched.ledgerPosition,
+        ledgerHead: fetched.ledgerHead,
         signatureSeedBase64: bytesToBase64(seeds.signatureSeed),
         encryptionSeedBase64: bytesToBase64(seeds.encryptionSeed),
         transportSeedBase64: bytesToBase64(seeds.transportSeed),
         epochKeysBase64,
+        ...(payload.epochEnvelopes
+          ? { epochEnvelopes: payload.epochEnvelopes }
+          : {}),
       });
+
+      if (!epochKeys.has(currentEpoch) && !epochEnvelopes.has(currentEpoch)) {
+        seeds.signatureSeed.fill(0);
+        seeds.encryptionSeed.fill(0);
+        seeds.transportSeed.fill(0);
+        for (const k of epochKeys.values()) k.fill(0);
+        // Attempt mailbox fallback via activateWorkspace before failing.
+        const activated = await deps.session.activateWorkspace(
+          payload.workspaceId,
+          accountId,
+          payload.genesisHash,
+        );
+        if (activated.state === 'unlocked') {
+          return {
+            ok: true,
+            workspaceId: payload.workspaceId,
+            genesisHash: envelope.genesisHash,
+            summary: `Restored · Epoch ${activated.epoch ?? currentEpoch}`,
+          };
+        }
+        await deps.bridge
+          .custody({
+            operation: 'deleteSlot',
+            accountId,
+            workspaceId: payload.workspaceId,
+            slot: 'device.sealed.v2',
+          })
+          .catch(() => {});
+        return {
+          ok: false,
+          errorCode:
+            activated.state === 'awaiting_keys'
+              ? 'e2ee_recovery_missing_epoch_key'
+              : (activated.reason ?? 'e2ee_recovery_missing_epoch_key'),
+        };
+      }
 
       deps.session.installUnlockedMaterial({
         workspaceId: payload.workspaceId,
@@ -971,12 +1089,16 @@ export function createE2eeManagementController(
         genesisHash: payload.genesisHash,
         deviceId: restoredDeviceId,
         safetyNumber,
+        ...(payload.deviceCredential
+          ? { deviceCredential: payload.deviceCredential }
+          : {}),
         epoch: currentEpoch,
-        ledgerPosition: page.checkpoint.length - 1,
-        ledgerHead: page.checkpoint.headHash,
+        ledgerPosition: fetched.ledgerPosition,
+        ledgerHead: fetched.ledgerHead,
         seeds,
         verifiedLedger,
         epochKeys,
+        ...(epochEnvelopes.size > 0 ? { epochEnvelopes } : {}),
       });
 
       return {

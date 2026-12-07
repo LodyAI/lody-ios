@@ -4122,11 +4122,15 @@ extension RuntimeContract {
     public var workspaceId: String
     public var offerId: String?
     public var label: String?
-    public init(operation: E2eeMachineOfferParamsOperation, workspaceId: String, offerId: String? = nil, label: String? = nil) {
+    public var deploymentUrl: String?
+    public var ingressUrl: String?
+    public init(operation: E2eeMachineOfferParamsOperation, workspaceId: String, offerId: String? = nil, label: String? = nil, deploymentUrl: String? = nil, ingressUrl: String? = nil) {
       self.operation = operation
       self.workspaceId = workspaceId
       self.offerId = offerId
       self.label = label
+      self.deploymentUrl = deploymentUrl
+      self.ingressUrl = ingressUrl
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -4134,6 +4138,8 @@ extension RuntimeContract {
       self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
       self.offerId = try c.decodeIfPresent(String.self, forKey: Key("offerId"))
       self.label = try c.decodeIfPresent(String.self, forKey: Key("label"))
+      self.deploymentUrl = try c.decodeIfPresent(String.self, forKey: Key("deploymentUrl"))
+      self.ingressUrl = try c.decodeIfPresent(String.self, forKey: Key("ingressUrl"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -4141,6 +4147,8 @@ extension RuntimeContract {
       try c.encode(self.workspaceId, forKey: Key("workspaceId"))
       try c.encodeIfPresent(self.offerId, forKey: Key("offerId"))
       try c.encodeIfPresent(self.label, forKey: Key("label"))
+      try c.encodeIfPresent(self.deploymentUrl, forKey: Key("deploymentUrl"))
+      try c.encodeIfPresent(self.ingressUrl, forKey: Key("ingressUrl"))
     }
   }
 
@@ -4464,12 +4472,14 @@ extension RuntimeContract {
     public var pairingCode: String?
     public var qrPayload: String?
     public var safetyNumber: String?
-    public init(pairingSessionId: String, status: String, pairingCode: String? = nil, qrPayload: String? = nil, safetyNumber: String? = nil) {
+    public var deviceLabel: String?
+    public init(pairingSessionId: String, status: String, pairingCode: String? = nil, qrPayload: String? = nil, safetyNumber: String? = nil, deviceLabel: String? = nil) {
       self.pairingSessionId = pairingSessionId
       self.status = status
       self.pairingCode = pairingCode
       self.qrPayload = qrPayload
       self.safetyNumber = safetyNumber
+      self.deviceLabel = deviceLabel
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -4478,6 +4488,7 @@ extension RuntimeContract {
       self.pairingCode = try c.decodeIfPresent(String.self, forKey: Key("pairingCode"))
       self.qrPayload = try c.decodeIfPresent(String.self, forKey: Key("qrPayload"))
       self.safetyNumber = try c.decodeIfPresent(String.self, forKey: Key("safetyNumber"))
+      self.deviceLabel = try c.decodeIfPresent(String.self, forKey: Key("deviceLabel"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -4486,6 +4497,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.pairingCode, forKey: Key("pairingCode"))
       try c.encodeIfPresent(self.qrPayload, forKey: Key("qrPayload"))
       try c.encodeIfPresent(self.safetyNumber, forKey: Key("safetyNumber"))
+      try c.encodeIfPresent(self.deviceLabel, forKey: Key("deviceLabel"))
     }
   }
 

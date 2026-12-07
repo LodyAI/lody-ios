@@ -23,6 +23,7 @@ export const e2eeRpcClient: Record<string, any>;
 export const encryptedAttachment: Record<string, any>;
 export const e2eeExecutionIntent: Record<string, any>;
 export const e2eeRemotePairing: Record<string, any>;
+export const e2eeDeviceSignature: Record<string, any>;
 export function getFunctionName(ref: unknown): string;
 export class ConvexError<T = unknown> extends Error {
   readonly data: T;

@@ -59,7 +59,9 @@ final class E2EEMachineOfferModel: ObservableObject {
           RuntimeContract.E2eeMachineOfferParams(
             operation: .create,
             workspaceId: workspaceId,
-            label: trimmedLabel.isEmpty ? nil : trimmedLabel
+            label: trimmedLabel.isEmpty ? nil : trimmedLabel,
+            deploymentUrl: BackendEnvironment.convex,
+            ingressUrl: BackendEnvironment.worker
           )
         )
         offerId = result.offerId

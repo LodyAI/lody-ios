@@ -194,6 +194,7 @@ export const E2eePairStartResult = z
     pairingCode: z.string().optional(),
     qrPayload: z.string().optional(),
     safetyNumber: z.string().optional(),
+    deviceLabel: z.string().optional(),
   })
   .meta({ id: 'E2eePairStartResult' });
 
@@ -236,6 +237,8 @@ export const E2eeMachineOfferParams = z
     workspaceId: z.string().min(1),
     offerId: z.string().min(1).optional(),
     label: z.string().optional(),
+    deploymentUrl: z.string().optional(),
+    ingressUrl: z.string().optional(),
   })
   .meta({ id: 'E2eeMachineOfferParams' });
 

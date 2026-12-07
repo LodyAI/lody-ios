@@ -12,15 +12,20 @@ final class E2EEPairingModel: ObservableObject {
   @Published var mode: Mode
   @Published var workspaceId: String?
   @Published var codeInput = ""
+  @Published var approverCodeInput = ""
   @Published var pairingSessionId: String?
   @Published var generatedCode: String?
   @Published var qrPayload: String?
+  @Published var requesterGeneratedCode: String?
+  @Published var requesterQrPayload: String?
+  @Published var copiedRequesterCode = false
   @Published var status = "idle"
   @Published var safetyNumber: String?
   @Published var peerDeviceLabel: String?
   @Published var isBusy = false
   @Published var errorMessage: String?
   @Published var showScanner = false
+  @Published var scannerTarget: Mode = .requester
   @Published var copiedCode = false
 
   private let previewMode: Bool
@@ -85,6 +90,91 @@ final class E2EEPairingModel: ObservableObject {
         errorMessage = error.localizedDescription
       }
     }
+  }
+
+  func startRequesterShowingCode() {
+    guard !isBusy else { return }
+    isBusy = true
+    errorMessage = nil
+    copiedRequesterCode = false
+    Task { @MainActor in
+      defer { isBusy = false }
+      if previewMode {
+        requesterGeneratedCode = "7H4K-9M2P-Q8R5-S3T6-V1W4-X9Y2-Z5A8"
+        requesterQrPayload = "lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
+        pairingSessionId = "preview-req-shows"
+        safetyNumber = "48291 03745 91824 65012 37489 10293"
+        status = "awaiting_approval"
+        return
+      }
+      do {
+        guard let runtime = DataRuntime.current else {
+          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+        }
+        let result = try await runtime.performE2EE(
+          RuntimeContract.Calls.E2eePairStart.self,
+          RuntimeContract.E2eePairStartParams(
+            mode: .requester,
+            workspaceId: workspaceId,
+            pairingCode: nil,
+            deviceLabel: UIDevice.current.name
+          )
+        )
+        pairingSessionId = result.pairingSessionId
+        requesterGeneratedCode = result.pairingCode
+        requesterQrPayload = result.qrPayload
+        safetyNumber = result.safetyNumber
+        status = result.status
+        startPollLoop()
+      } catch {
+        errorMessage = error.localizedDescription
+      }
+    }
+  }
+
+  func startApproverWithCode() {
+    let trimmed = approverCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, !isBusy else { return }
+    isBusy = true
+    errorMessage = nil
+    Task { @MainActor in
+      defer { isBusy = false }
+      if previewMode {
+        pairingSessionId = "preview-approver-code"
+        safetyNumber = "48291 03745 91824 65012 37489 10293"
+        peerDeviceLabel = "Web Browser"
+        status = "request_received"
+        return
+      }
+      do {
+        guard let runtime = DataRuntime.current else {
+          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+        }
+        let result = try await runtime.performE2EE(
+          RuntimeContract.Calls.E2eePairStart.self,
+          RuntimeContract.E2eePairStartParams(
+            mode: .approver,
+            workspaceId: workspaceId,
+            pairingCode: trimmed
+          )
+        )
+        pairingSessionId = result.pairingSessionId
+        safetyNumber = result.safetyNumber
+        peerDeviceLabel = result.deviceLabel
+        status = result.status
+        if result.status != "request_received" {
+          startPollLoop()
+        }
+      } catch {
+        errorMessage = error.localizedDescription
+      }
+    }
+  }
+
+  func copyRequesterPairingCode() {
+    guard let code = requesterGeneratedCode else { return }
+    UIPasteboard.general.string = code
+    copiedRequesterCode = true
   }
 
   func startApprover() {
@@ -218,7 +308,11 @@ private struct E2EEPairingView: View {
     .sheet(isPresented: $model.showScanner) {
       E2EEPairingQRScannerView(
         onScanned: { payload in
-          model.codeInput = payload
+          if model.scannerTarget == .approver {
+            model.approverCodeInput = payload
+          } else {
+            model.codeInput = payload
+          }
           model.showScanner = false
         },
         onCancel: {
@@ -244,6 +338,7 @@ private struct E2EEPairingView: View {
       .accessibilityIdentifier("e2ee-pairing-code-field")
 
       Button {
+        model.scannerTarget = .requester
         model.showScanner = true
       } label: {
         Label(
@@ -268,6 +363,60 @@ private struct E2EEPairingView: View {
       }
       .disabled(model.codeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.isBusy)
       .accessibilityIdentifier("e2ee-pairing-submit-button")
+    }
+
+    Section(
+      header: Text(String(localized: "e2ee.pairing.requesterShowCodeHeader", bundle: .lody)),
+      footer: Text(String(localized: "e2ee.pairing.requesterShowCodeFooter", bundle: .lody))
+    ) {
+      if let code = model.requesterGeneratedCode {
+        if let payload = model.requesterQrPayload, let qrImage = E2EEQRCodeGenerator.image(for: payload) {
+          HStack {
+            Spacer()
+            Image(uiImage: qrImage)
+              .interpolation(.none)
+              .resizable()
+              .frame(width: 200, height: 200)
+              .padding(12)
+              .background(Color.white)
+              .cornerRadius(12)
+            Spacer()
+          }
+          .padding(.vertical, 8)
+        }
+
+        Text(code)
+          .font(.system(.callout, design: .monospaced))
+          .multilineTextAlignment(.center)
+          .frame(maxWidth: .infinity)
+          .accessibilityIdentifier("e2ee-pairing-requester-code")
+
+        Button(action: model.copyRequesterPairingCode) {
+          Label(
+            model.copiedRequesterCode
+              ? String(localized: "e2ee.pairing.copiedButton", bundle: .lody)
+              : String(localized: "e2ee.pairing.copyCodeButton", bundle: .lody),
+            systemImage: model.copiedRequesterCode ? "checkmark" : "doc.on.doc"
+          )
+          .frame(minHeight: 44)
+        }
+        .accessibilityIdentifier("e2ee-pairing-requester-copy-button")
+      } else {
+        Button(action: model.startRequesterShowingCode) {
+          HStack {
+            Spacer()
+            if model.isBusy {
+              ProgressView().padding(.trailing, 6)
+            }
+            Text(String(localized: "e2ee.pairing.requesterGenerateButton", bundle: .lody))
+              .fontWeight(.semibold)
+            Spacer()
+          }
+          .frame(minHeight: 44)
+        }
+        .disabled(model.isBusy)
+        .accessibilityIdentifier("e2ee-pairing-requester-generate-button")
+      }
     }
 
     if let safety = model.safetyNumber {
@@ -340,6 +489,47 @@ private struct E2EEPairingView: View {
         .disabled(model.isBusy)
         .accessibilityIdentifier("e2ee-pairing-generate-button")
       }
+    }
+
+    Section(
+      header: Text(String(localized: "e2ee.pairing.approverEnterCodeHeader", bundle: .lody)),
+      footer: Text(String(localized: "e2ee.pairing.approverEnterCodeFooter", bundle: .lody))
+    ) {
+      TextField(
+        String(localized: "e2ee.pairing.codePlaceholder", bundle: .lody),
+        text: $model.approverCodeInput
+      )
+      .font(.system(.callout, design: .monospaced))
+      .autocorrectionDisabled()
+      .textInputAutocapitalization(.characters)
+      .accessibilityIdentifier("e2ee-pairing-approver-code-field")
+
+      Button {
+        model.scannerTarget = .approver
+        model.showScanner = true
+      } label: {
+        Label(
+          String(localized: "e2ee.pairing.scanQRButton", bundle: .lody),
+          systemImage: "qrcode.viewfinder"
+        )
+        .frame(minHeight: 44)
+      }
+      .accessibilityIdentifier("e2ee-pairing-approver-scan-button")
+
+      Button(action: model.startApproverWithCode) {
+        HStack {
+          Spacer()
+          if model.isBusy {
+            ProgressView().padding(.trailing, 6)
+          }
+          Text(String(localized: "e2ee.pairing.approverSubmitButton", bundle: .lody))
+            .fontWeight(.semibold)
+          Spacer()
+        }
+        .frame(minHeight: 44)
+      }
+      .disabled(model.approverCodeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.isBusy)
+      .accessibilityIdentifier("e2ee-pairing-approver-submit-button")
     }
 
     if model.status == "request_received" {

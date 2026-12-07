@@ -2374,7 +2374,9 @@
         "operation": { "type": "string", "enum": ["create", "poll", "cancel"] },
         "workspaceId": { "type": "string", "minLength": 1 },
         "offerId": { "type": "string", "minLength": 1 },
-        "label": { "type": "string" }
+        "label": { "type": "string" },
+        "deploymentUrl": { "type": "string" },
+        "ingressUrl": { "type": "string" }
       },
       "required": ["operation", "workspaceId"]
     },
@@ -2519,7 +2521,8 @@
         "status": { "type": "string", "minLength": 1 },
         "pairingCode": { "type": "string" },
         "qrPayload": { "type": "string" },
-        "safetyNumber": { "type": "string" }
+        "safetyNumber": { "type": "string" },
+        "deviceLabel": { "type": "string" }
       },
       "required": ["pairingSessionId", "status"]
     },

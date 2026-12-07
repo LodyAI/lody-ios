@@ -4,6 +4,7 @@ import UIKit
 final class InboxController: UIViewController {
   let list = SessionListView()
   let source: SessionSource
+  private let e2eeGateView = E2EEGateStateView()
   private let chrome = InboxChrome()
   private lazy var actions = SessionActions(source: source)
   private lazy var status = StatusViewActions(source: source)
@@ -111,6 +112,10 @@ final class InboxController: UIViewController {
       self?.present(sheet, animated: true)
     }
     view.addSubview(list)
+    e2eeGateView.frame = view.bounds
+    e2eeGateView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    e2eeGateView.isHidden = true
+    view.addSubview(e2eeGateView)
     wireChrome()
     observers = (source.changes + [UIApplication.didBecomeActiveNotification, .lodyHomeGroupingChanged, .lodyProjectGroupsDidChange, .lodyWorkspaceRoleDidChange]).map { name in
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -217,6 +222,26 @@ final class InboxController: UIViewController {
       identities[me.id] = identities[me.id] ?? WorkspaceMember(id: me.id, name: me.name, image: me.image)
     }
     loadViews(state)
+    let showE2eeGate: Bool = {
+      guard source === SessionSource.live,
+        term.isEmpty,
+        !state.workspaceId.isEmpty,
+        let workspace = AuthSession.shared.snapshot.account?.workspaces.first(where: { $0.id == state.workspaceId }),
+        workspace.resolvedMode == .e2ee,
+        !E2EESessionStore.shared.isUnlocked(state.workspaceId)
+      else { return false }
+      let gateState = E2EESessionStore.shared.state(for: state.workspaceId)
+        ?? E2EEWorkspaceState(workspaceId: state.workspaceId, kind: .locked, requiresRecovery: true)
+      e2eeGateView.apply(gateState)
+      e2eeGateView.wireDefaultNavigation(workspaceId: state.workspaceId, from: self)
+      return true
+    }()
+    e2eeGateView.isHidden = !showE2eeGate
+    list.isHidden = showE2eeGate
+    if showE2eeGate {
+      list.setSections([])
+      return
+    }
     list.setProjectIndexEnabled(!state.userId.isEmpty && !HomeArchive.shown && term.isEmpty && HomeGrouping.stored == .project)
     guard !state.userId.isEmpty else {
       list.setOwners([:])
