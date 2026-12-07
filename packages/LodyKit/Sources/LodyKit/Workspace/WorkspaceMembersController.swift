@@ -225,7 +225,7 @@ final class WorkspaceMembersController: UIViewController {
 
   private func openE2EEApprovals() {
     let page = E2EEApprovalController(workspaceId: workspaceId)
-    LodyShell.shared.pushNative(page, title: String(localized: "e2ee.approval.title", bundle: .lody))
+    LodyShell.shared.pushNative(page, title: String(localized: "e2ee.approval.title", bundle: .lody), from: self)
   }
 
   private func openE2EECheckpointReplace() {

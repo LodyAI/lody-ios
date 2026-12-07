@@ -80,6 +80,7 @@ private struct E2EEQRCameraRepresentable: UIViewControllerRepresentable {
 private final class E2EEQRCameraController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
   private let onScanned: (String) -> Void
   private let session = AVCaptureSession()
+  private let captureQueue = DispatchQueue(label: "ai.lody.e2ee.qr-camera", qos: .userInitiated)
   private var previewLayer: AVCaptureVideoPreviewLayer?
   private var didEmit = false
 
@@ -105,8 +106,8 @@ private final class E2EEQRCameraController: UIViewController, AVCaptureMetadataO
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     if !session.isRunning {
-      let capture = session
-      DispatchQueue.global(qos: .userInitiated).async {
+      nonisolated(unsafe) let capture = session
+      captureQueue.async {
         capture.startRunning()
       }
     }
@@ -115,8 +116,8 @@ private final class E2EEQRCameraController: UIViewController, AVCaptureMetadataO
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
     if session.isRunning {
-      let capture = session
-      DispatchQueue.global(qos: .userInitiated).async {
+      nonisolated(unsafe) let capture = session
+      captureQueue.async {
         capture.stopRunning()
       }
     }
@@ -150,7 +151,10 @@ private final class E2EEQRCameraController: UIViewController, AVCaptureMetadataO
     Task { @MainActor [weak self] in
       guard let self, !self.didEmit else { return }
       self.didEmit = true
-      self.session.stopRunning()
+      nonisolated(unsafe) let capture = self.session
+      self.captureQueue.async {
+        capture.stopRunning()
+      }
       self.onScanned(raw)
     }
   }
