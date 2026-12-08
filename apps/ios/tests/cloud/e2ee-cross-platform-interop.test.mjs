@@ -2376,7 +2376,7 @@ test('E2EE guest role preservation, best-effort reportDeviceProfile dedup, and o
   // (2) unlock reports device profile once per (workspaceId, deviceId) with exact Convex schema
   //     and failure never blocks unlock;
   // (3) delete_workspace refuses non-owners, preserves local state on workspace_deletion_in_progress,
-  //     and wipes local custody + in-memory material + pins after { deleted: true }.
+  //     and wipes local custody + in-memory material while retaining pinnedEncrypted after { deleted: true }.
   const accountId = 'k97g8est000001';
   const env = makeInMemoryCloudEnv(accountId);
   const bridge = env.makeDeviceBridge();
@@ -2550,7 +2550,8 @@ test('E2EE guest role preservation, best-effort reportDeviceProfile dedup, and o
   );
   assert.equal(session.getStatus(workspaceId).state, 'unlocked');
 
-  // 4. Confirmed { deleted: true } wipes custody, memory, and workspace state/pins.
+  // 4. Confirmed { deleted: true } wipes custody and transient state, while retaining
+  // pinnedEncrypted so an unsigned server delete response can never downgrade the workspace ID.
   deleteMode = 'deleted';
   const deletedRes = await management.handlers.e2eeManageAction({
     workspaceId,
@@ -2563,8 +2564,49 @@ test('E2EE guest role preservation, best-effort reportDeviceProfile dedup, and o
     1,
     'confirmed delete must remove local custody slot',
   );
-  assert.equal(session.isPinnedEncrypted(workspaceId), false);
-  assert.equal(session.getStatus(workspaceId).state, 'plaintext');
+  assert.equal(
+    session.isPinnedEncrypted(workspaceId),
+    true,
+    'pinnedEncrypted must be preserved after workspace deletion to prevent downgrade',
+  );
+  assert.equal(session.getStatus(workspaceId).state, 'locked');
+  assert.throws(
+    () => session.assertModeAllowed(workspaceId, 'plaintext'),
+    (err) => err?.code === 'e2ee_downgrade_refused',
+  );
+
+  // 5. Device profile truncation (>128 chars) and skipping reportDeviceProfile without deviceCredential.
+  session.setDeviceProfile({
+    client: 'mobile',
+    name: 'x'.repeat(200),
+  });
+  const freshSeeds = () => ({
+    signatureSeed: new Uint8Array(32).fill(1),
+    encryptionSeed: new Uint8Array(32).fill(2),
+    transportSeed: new Uint8Array(32).fill(3),
+  });
+  const countBeforeEmptyCred = profileCalls.length;
+  session.installUnlockedMaterial({
+    ...mat,
+    seeds: freshSeeds(),
+    workspaceId: 'ws-no-cred',
+    deviceCredential: '',
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(
+    profileCalls.length,
+    countBeforeEmptyCred,
+    'must skip reportDeviceProfile when deviceCredential is empty',
+  );
+  session.installUnlockedMaterial({
+    ...mat,
+    seeds: freshSeeds(),
+    workspaceId: 'ws-long-name',
+    deviceCredential: 'cred-long-name',
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(profileCalls.length, countBeforeEmptyCred + 1);
+  assert.equal(profileCalls.at(-1).profile.name.length, 128);
 });
 
 test('subscribeMachineHistory fails closed with e2ee_rpc_unsupported on E2EE workspaces without touching plaintext Streams', async () => {

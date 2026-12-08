@@ -136,11 +136,12 @@ func checkSessionStoreGates() {
   precondition(store.allowsWorkspaceContent("ws-e2ee-b", mode: .e2ee))
   precondition(!store.allowsWorkspaceContent("ws-e2ee-a", mode: .e2ee))
 
-  // Deleting a workspace removes both session state and persisted mode pin.
+  // Deleting a workspace clears transient session state but MUST preserve the persisted .e2ee
+  // non-downgrade pin so the workspace ID can never be downgraded to .plaintext.
   store.clearWorkspace("ws-e2ee-a")
-  pins.removeDeletedWorkspace("ws-e2ee-a")
   precondition(store.state(for: "ws-e2ee-a") == nil)
-  precondition(pins.mode("ws-e2ee-a") == .unknown)
+  precondition(pins.mode("ws-e2ee-a") == .e2ee, "Persisted .e2ee pin must survive workspace deletion")
+  precondition((try? pins.observe("ws-e2ee-a", mode: .plaintext)) == .e2ee, "Deleted .e2ee workspace must refuse downgrade to .plaintext")
 
   // Re-observing encryption while already unlocked keeps allowsWorkspaceContent == true,
   // while transitioning to .revoked flips it back to false.

@@ -716,7 +716,7 @@ export class E2eeSessionController {
   setDeviceProfile(profile: E2eeDeviceProfile | undefined): void {
     if (!profile) return;
     const clean = (v?: string): string | undefined => {
-      const trimmed = v?.trim();
+      const trimmed = v?.trim().slice(0, 128);
       return trimmed ? trimmed : undefined;
     };
     const name = clean(profile.name);
@@ -735,8 +735,9 @@ export class E2eeSessionController {
   }
 
   /**
-   * Clears all in-memory keys, pins, and state for a workspace that was
-   * confirmed deleted on the server (`e2eeWorkspaces:deleteWorkspace`).
+   * Clears in-memory keys and transient state for a deleted workspace
+   * (`e2eeWorkspaces:deleteWorkspace`) while retaining `pinnedEncrypted`
+   * so an unsigned server delete response can never downgrade the workspace ID.
    */
   forgetDeletedWorkspace(workspaceId: string): void {
     if (this.activeMaterial?.workspaceId === workspaceId) {
@@ -754,7 +755,6 @@ export class E2eeSessionController {
       }
     }
     this.states.delete(workspaceId);
-    this.pinnedEncrypted.delete(workspaceId);
     if (this.activeWorkspaceId === workspaceId) {
       this.activeWorkspaceId = '';
       this.activeMode = 'plaintext';
@@ -1427,14 +1427,13 @@ export class E2eeSessionController {
   }
 
   private reportDeviceProfileIfNeeded(material: WorkspaceKeyMaterial): void {
+    if (!material.deviceCredential) return;
     const dedupKey = `${material.workspaceId}:${material.deviceId.toLowerCase()}`;
     if (this.reportedDeviceProfiles.has(dedupKey)) return;
     this.reportedDeviceProfiles.add(dedupKey);
     const args: Record<string, unknown> = {
       workspaceId: material.workspaceId,
-      ...(material.deviceCredential
-        ? { credential: material.deviceCredential }
-        : {}),
+      credential: material.deviceCredential,
       profile: { ...this.deviceProfile },
     };
     void this.bridge
