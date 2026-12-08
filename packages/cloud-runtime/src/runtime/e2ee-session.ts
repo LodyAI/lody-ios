@@ -1219,15 +1219,6 @@ export class E2eeSessionController {
 
     this.assertModeAllowed(workspaceId, 'e2ee', stored.genesisHash);
 
-    if (stored.pendingState === 'awaiting_approval') {
-      return this.haltWorkspace(
-        workspaceId,
-        'awaiting_approval',
-        'awaiting_admin_approval',
-        { safetyNumber: stored.safetyNumber, deviceId: stored.deviceId },
-      );
-    }
-
     // Fetch and cryptographically verify the signed ledger history using the
     // shared paginated helper (`e2eeWorkspaces:history` + `verifyLedger`).
     const fetched = await fetchAndVerifyWorkspaceLedger(this.bridge, upstream, {
@@ -1241,6 +1232,25 @@ export class E2eeSessionController {
       return this.getStatus(workspaceId);
     }
     if (!fetched.ok) {
+      const PENDING_APPROVAL_EXPECTED_ERRORS = new Set([
+        'e2ee_device_unauthorized',
+        'unauthorized',
+        'forbidden',
+        'e2ee_not_member',
+        'not_member',
+      ]);
+      if (
+        stored.pendingState === 'awaiting_approval' &&
+        fetched.haltState === 'error' &&
+        PENDING_APPROVAL_EXPECTED_ERRORS.has(fetched.errorCode)
+      ) {
+        return this.haltWorkspace(
+          workspaceId,
+          'awaiting_approval',
+          'awaiting_admin_approval',
+          { safetyNumber: stored.safetyNumber, deviceId: stored.deviceId },
+        );
+      }
       return this.haltWorkspace(
         workspaceId,
         fetched.haltState,
@@ -1360,6 +1370,15 @@ export class E2eeSessionController {
           { safetyNumber: stored.safetyNumber, deviceId: stored.deviceId },
         );
       }
+    } else if (stored.pendingState) {
+      const cleared: SealedDeviceStatePayload = {
+        ...stored,
+        epoch: currentEpoch,
+        ledgerPosition: page.checkpoint.length - 1,
+        ledgerHead: page.checkpoint.headHash,
+      };
+      delete cleared.pendingState;
+      await sealCustodySlot(this.bridge, accountId, workspaceId, cleared);
     }
 
     const material: WorkspaceKeyMaterial = {

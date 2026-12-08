@@ -630,6 +630,19 @@ test('PR-5 email invite without linkSecret is unverified and requires matching s
         value: requests.get(params.args.requestId),
       };
     }
+    if (params.path === 'e2eeWorkspaces:history') {
+      return {
+        ok: true,
+        status: 200,
+        value: {
+          genesisHash: fx.genesisHash,
+          checkpoint: { headHash: fx.genesisHash, length: 1 },
+          recordsHex: [fx.genesisRecordHex],
+          position: 1,
+          epoch: 0,
+        },
+      };
+    }
     if (params.path === 'e2eeWorkspaces:appendRecord') {
       return {
         ok: true,

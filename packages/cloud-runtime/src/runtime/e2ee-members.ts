@@ -1271,6 +1271,13 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       }
     }
 
+    // Refresh the verified workspace ledger before signing Tag 1 `AdmitMember` so
+    // concurrent advances by other devices (e.g. Vault Replacement, device admission,
+    // or rotation) do not cause `e2ee_unauthorized_transition` against a stale head.
+    const { material: freshMaterial } = await deps.e2ee.refreshWorkspaceLedger(
+      params.workspaceId,
+    );
+
     // Decode & verify the applicant's v2 member key package, sign real Tag 1 `AdmitMember`
     // ledger record (with due writer prefixes), append to Convex, and deliver current epoch key
     // to the admitted device via `e2eeMailbox:put`.
@@ -1301,20 +1308,20 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
 
     if (
       bytesToHex(decodedPkg.genesis.toBytes()).toLowerCase() !==
-      material.genesisHash.toLowerCase()
+      freshMaterial.genesisHash.toLowerCase()
     ) {
       throw new ContractError('e2ee_member_genesis_mismatch', false);
     }
 
-    const keySetRes = e2eeProtocol.deriveDeviceKeySet(material.seeds);
+    const keySetRes = e2eeProtocol.deriveDeviceKeySet(freshMaterial.seeds);
     const approverDeviceIdRes = e2eeProtocol.Bytes.deviceId(
-      hexToBytes(material.deviceId),
+      hexToBytes(freshMaterial.deviceId),
     );
     const membershipIdRes = e2eeProtocol.Bytes.membershipId(
       decodedPkg.request.requestId.toBytes(),
     );
     const genesisRes = e2eeProtocol.Bytes.genesisHash(
-      hexToBytes(material.genesisHash),
+      hexToBytes(freshMaterial.genesisHash),
     );
     if (
       keySetRes._tag !== 'Success' ||
@@ -1345,15 +1352,15 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       Effect.scoped(
         Effect.gen(function* () {
           const signer = yield* e2eeProtocol.makeDeviceKeySigner({
-            signatureSeed: material.seeds.signatureSeed,
+            signatureSeed: freshMaterial.seeds.signatureSeed,
             encryptionPublicKey: bundle.encryptionPublicKey,
             transportPublicKey: bundle.transportPublicKey,
           });
-          let workingLedger = material.verifiedLedger;
+          let workingLedger = freshMaterial.verifiedLedger;
           let workingLength =
             typeof (workingLedger as { length?: number })?.length === 'number'
               ? (workingLedger as { length: number }).length
-              : material.ledgerPosition + 1;
+              : freshMaterial.ledgerPosition + 1;
           const prefixes: string[] = [];
 
           while (e2eeProtocol.isWriterPrefixDue(workingLedger)) {
@@ -1404,13 +1411,13 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
           // Seal the current epoch key for the newly admitted device via X-Wing HPKE envelope.
           const currentKey = yield* readFreshEpochKey(
             upstream,
-            material,
-            material.epoch,
+            freshMaterial,
+            freshMaterial.epoch,
           );
           const envelopeFrame = yield* e2eeProtocol.prepareEpochEnvelope({
             context: {
               genesis: genesisRes.success,
-              epoch: material.epoch,
+              epoch: freshMaterial.epoch,
               sender: approverDeviceIdRes.success,
               recipient: admittedDeviceIdRes.success,
             },
@@ -1471,9 +1478,9 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
     );
 
     // Advance verified ledger state locally and upload the sealed epoch key via `e2eeMailbox:put`.
-    material.verifiedLedger = nextLedger;
-    material.ledgerPosition += 1 + prefixRecordsHex.length;
-    material.ledgerHead = nextHeadHex;
+    freshMaterial.verifiedLedger = nextLedger;
+    freshMaterial.ledgerPosition += 1 + prefixRecordsHex.length;
+    freshMaterial.ledgerHead = nextHeadHex;
 
     await callConvex(
       deps.bridge,
@@ -1481,7 +1488,7 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       'e2eeMailbox:put',
       {
         workspaceId: params.workspaceId,
-        credential: material.deviceCredential ?? '',
+        credential: freshMaterial.deviceCredential ?? '',
         id: randomHex(16),
         frameHex: envelopeFrameHex,
       },

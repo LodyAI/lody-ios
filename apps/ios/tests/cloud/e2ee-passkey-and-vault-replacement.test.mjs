@@ -106,6 +106,9 @@ function makeFullCloudEnv(accountId, upstream) {
   const vaultIndexes = new Map();
   const securityEvents = [];
   const convexCalls = [];
+  const memberOffers = new Map(); // token -> offer
+  const memberRequests = new Map(); // requestId -> request
+  let historyOverride = null;
   let securityEventsDisabled = false;
   let currentVaultId = null;
   let replacingVaultId = null;
@@ -330,8 +333,19 @@ function makeFullCloudEnv(accountId, upstream) {
           };
         }
         if (path === 'e2eeWorkspaces:history') {
+          if (historyOverride) {
+            return historyOverride(args);
+          }
           const ws = workspaces.get(args.workspaceId);
           if (!ws) return { ok: false, errorCode: 'not_found' };
+          if (args.credential) {
+            const credHash = createHash('sha256')
+              .update(hexToBytes(args.credential))
+              .digest('hex');
+            if (!credentialOwners.has(`${ws.id}:${credHash}`)) {
+              return { ok: false, errorCode: 'e2ee_device_unauthorized' };
+            }
+          }
           const headHash = hashRecord(ws.records.at(-1));
           return {
             ok: true,
@@ -346,22 +360,43 @@ function makeFullCloudEnv(accountId, upstream) {
         if (path === 'e2eeWorkspaces:appendRecord') {
           const ws = workspaces.get(args.workspaceId);
           if (!ws) return { ok: false, errorCode: 'not_found' };
+          // Enforce strict head continuity just like real Convex!
+          const decoded = upstream.e2eeProtocol.decodeRecord(
+            hexToBytes(args.recordHex),
+          );
+          if (decoded._tag === 'Success') {
+            const currentHeadHex = hashRecord(ws.records.at(-1)).toLowerCase();
+            const prevHex =
+              decoded.success.prevHash &&
+              typeof decoded.success.prevHash.toBytes === 'function'
+                ? bytesToHex(decoded.success.prevHash.toBytes()).toLowerCase()
+                : undefined;
+            if (prevHex && prevHex !== currentHeadHex) {
+              return { ok: false, errorCode: 'e2ee_unauthorized_transition' };
+            }
+          }
           ws.records.push(args.recordHex);
           if (args.credentialHash) {
-            const decoded = upstream.e2eeProtocol.decodeRecord(
-              hexToBytes(args.recordHex),
-            );
             let admittedDev = 'admitted-device';
             if (
               decoded._tag === 'Success' &&
-              decoded.success.body.type === 'ordinary' &&
-              decoded.success.body.operation.type === 'admitDevice'
+              decoded.success.body.type === 'ordinary'
             ) {
-              admittedDev = bytesToHex(
-                upstream.e2eeProtocol.deviceIdOf(
-                  decoded.success.body.operation.keyBundle,
-                ),
-              );
+              if (decoded.success.body.operation.type === 'admitDevice') {
+                admittedDev = bytesToHex(
+                  upstream.e2eeProtocol.deviceIdOf(
+                    decoded.success.body.operation.keyBundle,
+                  ),
+                );
+              } else if (
+                decoded.success.body.operation.type === 'admitMember'
+              ) {
+                admittedDev = bytesToHex(
+                  upstream.e2eeProtocol.deviceIdOf(
+                    decoded.success.body.operation.request.keyBundle,
+                  ),
+                );
+              }
             }
             credentialOwners.set(
               `${ws.id}:${args.credentialHash}`,
@@ -396,6 +431,7 @@ function makeFullCloudEnv(accountId, upstream) {
           const list = mailboxes.get(k) ?? [];
           list.push({
             id: args.id,
+            sender: senderDeviceId,
             senderDeviceId,
             recipientDeviceId: recipientHex,
             epoch,
@@ -418,6 +454,41 @@ function makeFullCloudEnv(accountId, upstream) {
         }
         if (path === 'e2eeWorkspaces:reportDeviceProfile') {
           return { ok: true, value: { ok: true } };
+        }
+        if (path === 'e2eeMailbox:reportInstallation') {
+          return { ok: true, value: { ok: true } };
+        }
+        if (path === 'e2eeMembers:createInvitation') {
+          memberOffers.set(args.offer.token, args.offer);
+          return { ok: true, value: { ok: true } };
+        }
+        if (path === 'e2eeMembers:preview') {
+          const offer = memberOffers.get(args.token);
+          return offer
+            ? { ok: true, value: { status: 'available', offer } }
+            : { ok: true, value: { status: 'unavailable' } };
+        }
+        if (path === 'e2eeMembers:submit') {
+          const offer = memberOffers.get(args.token);
+          const decodedPkg = upstream.e2eeMember.decodeMemberKeyPackage(
+            args.keyPackageHex,
+          );
+          const requestId = bytesToHex(decodedPkg.request.requestId.toBytes());
+          memberRequests.set(requestId, {
+            requestId,
+            workspaceId: offer.workspaceId,
+            offer,
+            keyPackageHex: args.keyPackageHex,
+            requestMac: args.requestMac,
+            status: 'pending',
+          });
+          return { ok: true, value: { requestId, state: 'pending' } };
+        }
+        if (path === 'e2eeMembers:read') {
+          const req = memberRequests.get(args.requestId);
+          return req
+            ? { ok: true, value: req }
+            : { ok: false, errorCode: 'not_found' };
         }
 
         // ---- Secondary P2 endpoints ----
@@ -479,6 +550,9 @@ function makeFullCloudEnv(accountId, upstream) {
     },
     setReplacingVault(vaultId) {
       replacingVaultId = vaultId;
+    },
+    setHistoryOverride(fn) {
+      historyOverride = fn;
     },
   };
 }
@@ -813,4 +887,131 @@ test('Secondary P2 actions: e2eeInviteRevoke, e2eeMemberRetire (preserves .e2ee 
   assert.equal(session.getStatus(created.workspaceId).state, 'locked');
   // Critical non-downgrade invariant: `.e2ee` pin MUST remain true!
   assert.equal(session.isWorkspaceEncrypted(created.workspaceId), true);
+});
+
+test('Invited device awaiting_approval unlocks after approval with stale-head refresh and fails closed on ledger tamper', async () => {
+  const upstream = await loadUpstreamE2ee();
+  const ownerAccount = 'k97adm000000001';
+  const memberAccount = 'k97membr0000002';
+  const env = makeFullCloudEnv(ownerAccount, upstream);
+  const passkeySim = makePasskeySimulator({ available: true });
+
+  // Owner creates workspace on Device A.
+  const ownerBridge = env.makeDeviceBridge(passkeySim);
+  const ownerSession = new E2eeSessionController(ownerBridge);
+  ownerSession.setServiceLocator('https://lody.ai');
+  const ownerOnboarding = createE2eeOnboardingController({
+    session: ownerSession,
+    bridge: ownerBridge,
+    getAccountId: () => ownerAccount,
+  });
+  const ownerMgmt = createE2eeManagementController({
+    session: ownerSession,
+    bridge: ownerBridge,
+    getAccountId: () => ownerAccount,
+  });
+  const ownerMembers = createE2eeMemberService({
+    bridge: ownerBridge,
+    e2ee: ownerSession,
+    getAccountId: () => ownerAccount,
+  });
+
+  const created = await ownerOnboarding.handlers.e2eeCreateWorkspace({
+    name: 'Stale Head Invite WS',
+  });
+  assert.ok(created.workspaceId);
+
+  // Owner creates an invite link.
+  const invite = await ownerMembers.e2eeInviteCreate({
+    workspaceId: created.workspaceId,
+    role: 'member',
+  });
+  assert.ok(invite.invitationId);
+
+  // Member joins -> custody slot has `pendingState: 'awaiting_approval'`.
+  const memberBridge = env.makeDeviceBridge();
+  const memberSession = new E2eeSessionController(memberBridge);
+  const memberMembers = createE2eeMemberService({
+    bridge: memberBridge,
+    e2ee: memberSession,
+    getAccountId: () => memberAccount,
+  });
+  const joinRes = await memberMembers.e2eeInviteJoin({
+    inviteToken: invite.inviteUrl,
+    deviceLabel: 'Member iPhone',
+  });
+  assert.ok(joinRes.requestId);
+  assert.equal(joinRes.status, 'pending');
+
+  // Before approval: Convex returns `e2ee_device_unauthorized` -> member stays `awaiting_approval`.
+  const beforeApproval = await memberSession.activateWorkspace(
+    created.workspaceId,
+    memberAccount,
+    created.genesisHash,
+  );
+  assert.equal(beforeApproval.state, 'awaiting_approval');
+
+  // Tampered ledger while `pendingState: 'awaiting_approval'` MUST fail closed (NOT `awaiting_approval`).
+  env.setHistoryOverride(() => ({
+    ok: true,
+    value: {
+      genesisHash: '00'.repeat(32),
+      recordsHex: ['deadbeef'],
+      nextCursor: null,
+      checkpoint: { headHash: '00'.repeat(32), length: 1 },
+    },
+  }));
+  const tamperedStatus = await memberSession.activateWorkspace(
+    created.workspaceId,
+    memberAccount,
+    created.genesisHash,
+  );
+  assert.notEqual(tamperedStatus.state, 'awaiting_approval');
+  assert.notEqual(tamperedStatus.state, 'unlocked');
+  env.setHistoryOverride(null);
+
+  // Advance the workspace ledger head independently (simulating another device running Vault Setup)
+  // while leaving owner's in-memory `verifiedLedger` stale by reverting its cached head!
+  const staleHeadBeforeVault = ownerSession.requireUnlocked(
+    created.workspaceId,
+  ).ledgerHead;
+  const staleLedgerBeforeVault = ownerSession.requireUnlocked(
+    created.workspaceId,
+  ).verifiedLedger;
+  const stalePosBeforeVault = ownerSession.requireUnlocked(
+    created.workspaceId,
+  ).ledgerPosition;
+
+  const vaultSetup = await ownerMgmt.handlers.e2eeRecovery({
+    operation: 'vaultSetup',
+    workspaceId: created.workspaceId,
+    method: 'passkey',
+    passkeyLabel: 'Owner iPhone',
+  });
+  assert.equal(vaultSetup.ok, true);
+
+  // Force owner's in-memory material back to the pre-vault stale head so `e2eeInviteDecide`
+  // MUST call `refreshWorkspaceLedger` before signing `AdmitMember` (otherwise our strict
+  // mock `e2eeWorkspaces:appendRecord` rejects with `e2ee_unauthorized_transition`).
+  const ownerMat = ownerSession.requireUnlocked(created.workspaceId);
+  ownerMat.verifiedLedger = staleLedgerBeforeVault;
+  ownerMat.ledgerHead = staleHeadBeforeVault;
+  ownerMat.ledgerPosition = stalePosBeforeVault;
+
+  const decided = await ownerMembers.e2eeInviteDecide({
+    workspaceId: created.workspaceId,
+    requestId: joinRes.requestId,
+    approve: true,
+  });
+  assert.equal(decided.ok, true);
+  assert.equal(decided.status, 'approved');
+
+  // After approval: member's `activateWorkspace` verifies ledger, hydrates mailbox envelope,
+  // clears `pendingState`, and transitions to `unlocked`!
+  const afterApproval = await memberSession.activateWorkspace(
+    created.workspaceId,
+    memberAccount,
+    created.genesisHash,
+  );
+  assert.equal(afterApproval.state, 'unlocked');
 });
