@@ -256,7 +256,7 @@ private struct E2EESecuritySettingsView: View {
   let onOpenRecovery: () -> Void
   let onOpenMachineOffer: () -> Void
   let onOpenPairing: () -> Void
-  let onWorkspaceDeleted: () -> Void
+  let onWorkspaceDeleted: @MainActor @Sendable () -> Void
   @State private var pendingRemoveMember: RuntimeContract.E2eeMemberSummary?
   @State private var showingDeleteWorkspaceConfirm = false
 
