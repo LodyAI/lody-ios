@@ -1093,6 +1093,9 @@ export class E2eeSessionController {
           epochKeys: material.epochKeys,
           epochEnvelopes,
           isStillActive,
+          onInstallationReported: (wsId, ep) => {
+            this.reportedInstallations.add(`${wsId}:${ep}`);
+          },
         });
       }
 
@@ -1341,6 +1344,9 @@ export class E2eeSessionController {
         epochKeys,
         epochEnvelopes,
         existingStored: stored,
+        onInstallationReported: (wsId, ep) => {
+          this.reportedInstallations.add(`${wsId}:${ep}`);
+        },
       });
       if (!epochKeys.has(currentEpoch) && !epochEnvelopes.has(currentEpoch)) {
         wipeLocal();
@@ -1509,29 +1515,67 @@ export class E2eeSessionController {
     if (!material.deviceCredential || !material.verifiedLedger) return;
     const envelope = material.epochEnvelopes?.get(material.epoch);
     if (!envelope) return;
-    const revision = 0;
-    const dedupKey = `${material.workspaceId}:${material.epoch}:${revision}`;
+    const dedupKey = `${material.workspaceId}:${material.epoch}`;
     if (this.reportedInstallations.has(dedupKey)) return;
     this.reportedInstallations.add(dedupKey);
-    void loadUpstreamE2ee()
-      .then((upstream) =>
-        signAndReportEpochInstallation(this.bridge, upstream, {
+    const credential = material.deviceCredential;
+    const slot = {
+      genesis: material.genesisHash.toLowerCase(),
+      epoch: material.epoch,
+      recipient: material.deviceId.toLowerCase(),
+    };
+    void this.bridge
+      .cloud({
+        transport: 'convex',
+        kind: 'query',
+        path: 'e2eeMailbox:status',
+        workspaceId: material.workspaceId,
+        args: {
           workspaceId: material.workspaceId,
-          credential: material.deviceCredential!,
+          credential,
+          slot,
+        },
+      })
+      .then(async (statusReply) => {
+        if (
+          !statusReply.ok ||
+          !statusReply.value ||
+          typeof statusReply.value !== 'object'
+        ) {
+          this.reportedInstallations.delete(dedupKey);
+          return;
+        }
+        const row = statusReply.value as {
+          status?: unknown;
+          revision?: unknown;
+        };
+        if (row.status === 'InstallationReported') {
+          return;
+        }
+        if (
+          typeof row.revision !== 'number' ||
+          !Number.isSafeInteger(row.revision) ||
+          row.revision < 0
+        ) {
+          this.reportedInstallations.delete(dedupKey);
+          return;
+        }
+        const upstream = await loadUpstreamE2ee();
+        const ok = await signAndReportEpochInstallation(this.bridge, upstream, {
+          workspaceId: material.workspaceId,
+          credential,
           genesisHash: material.genesisHash,
           epoch: material.epoch,
           deviceId: material.deviceId,
           seeds: material.seeds,
           verifiedLedger: material.verifiedLedger,
-          revision,
+          revision: row.revision,
           source: {
             _tag: 'Envelope',
             sender: envelope.senderDeviceId.toLowerCase(),
             frameDigest: bytesToHex(sha256(envelope.frame)),
           },
-        }),
-      )
-      .then((ok) => {
+        });
         if (!ok) this.reportedInstallations.delete(dedupKey);
       })
       .catch(() => {
@@ -1879,6 +1923,10 @@ async function hydrateEpochFromMailbox(
     >;
     readonly existingStored?: SealedDeviceStatePayload;
     readonly isStillActive?: () => boolean;
+    readonly onInstallationReported?: (
+      workspaceId: string,
+      epoch: number,
+    ) => void;
   },
 ): Promise<boolean> {
   const mailboxReply = await bridge.cloud({
@@ -1979,7 +2027,13 @@ async function hydrateEpochFromMailbox(
           sender: senderDeviceId.toLowerCase(),
           frameDigest: bytesToHex(sha256(frameBytes)),
         },
-      }).catch(() => {});
+      })
+        .then((ok) => {
+          if (ok) {
+            args.onInstallationReported?.(args.workspaceId, args.targetEpoch);
+          }
+        })
+        .catch(() => {});
     }
   };
 

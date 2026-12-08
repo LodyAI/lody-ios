@@ -4680,22 +4680,26 @@ extension RuntimeContract {
     public var pairingSessionId: String
     public var workspaceId: String?
     public var approve: Bool
-    public init(pairingSessionId: String, workspaceId: String? = nil, approve: Bool) {
+    public var autoPairId: String?
+    public init(pairingSessionId: String, workspaceId: String? = nil, approve: Bool, autoPairId: String? = nil) {
       self.pairingSessionId = pairingSessionId
       self.workspaceId = workspaceId
       self.approve = approve
+      self.autoPairId = autoPairId
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.pairingSessionId = try c.decode(String.self, forKey: Key("pairingSessionId"))
       self.workspaceId = try c.decodeIfPresent(String.self, forKey: Key("workspaceId"))
       self.approve = try c.decode(Bool.self, forKey: Key("approve"))
+      self.autoPairId = try c.decodeIfPresent(String.self, forKey: Key("autoPairId"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.pairingSessionId, forKey: Key("pairingSessionId"))
       try c.encodeIfPresent(self.workspaceId, forKey: Key("workspaceId"))
       try c.encode(self.approve, forKey: Key("approve"))
+      try c.encodeIfPresent(self.autoPairId, forKey: Key("autoPairId"))
     }
   }
 

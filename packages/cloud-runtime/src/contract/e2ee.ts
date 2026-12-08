@@ -221,6 +221,8 @@ export const E2eePairApproveParams = z
     pairingSessionId: z.string().min(1),
     workspaceId: z.string().min(1).optional(),
     approve: z.boolean(),
+    /** Optional 32-hex `e2eeAutomaticPairing` discovery id to mark `'approved'` ONLY after cryptographic admission succeeds. */
+    autoPairId: z.string().min(1).optional(),
   })
   .meta({ id: 'E2eePairApproveParams' });
 

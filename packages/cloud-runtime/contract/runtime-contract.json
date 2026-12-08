@@ -2667,7 +2667,8 @@
       "properties": {
         "pairingSessionId": { "type": "string", "minLength": 1 },
         "workspaceId": { "type": "string", "minLength": 1 },
-        "approve": { "type": "boolean" }
+        "approve": { "type": "boolean" },
+        "autoPairId": { "type": "string", "minLength": 1 }
       },
       "required": ["pairingSessionId", "approve"]
     },

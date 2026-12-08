@@ -1736,6 +1736,22 @@ export function createE2eeOnboardingController(
           },
         });
       }
+      // Best-effort: mark an associated `e2eeAutomaticPairing` discovery record as `'approved'`
+      // ONLY AFTER cryptographic pairing-code verification, Tag 4 AdmitDevice, and epoch envelope delivery succeeded.
+      if (
+        typeof params.autoPairId === 'string' &&
+        /^[0-9a-f]{32}$/.test(params.autoPairId)
+      ) {
+        await deps.bridge
+          .cloud({
+            transport: 'convex',
+            kind: 'mutation',
+            path: 'e2eeAutomaticPairing:exchange',
+            workspaceId,
+            args: { id: params.autoPairId, terminal: 'approved' },
+          })
+          .catch(() => {});
+      }
       return { ok: true, status: 'approved' };
     },
 
@@ -2444,11 +2460,14 @@ export function createE2eeOnboardingController(
       }
 
       // operation === 'respond': strictly terminal-only exchange (never combines context + terminal).
+      // Approval MUST go through the 28-char/QR cryptographic pairing flow (`e2eePairApprove` with `autoPairId`);
+      // direct `e2eeAutoPair(operation: 'respond')` only permits `'declined'` or `'cancelled'`.
+      if (params.terminal === 'approved') {
+        return { ok: false, errorCode: 'e2ee_auto_pair_code_required' };
+      }
       if (
         !isHex32(params.id) ||
-        (params.terminal !== 'approved' &&
-          params.terminal !== 'declined' &&
-          params.terminal !== 'cancelled')
+        (params.terminal !== 'declined' && params.terminal !== 'cancelled')
       ) {
         return { ok: false, errorCode: 'e2ee_auto_pair_invalid_input' };
       }

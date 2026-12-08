@@ -28,6 +28,7 @@ final class E2EEPairingModel: ObservableObject {
   @Published var scannerTarget: Mode = .requester
   @Published var copiedCode = false
   @Published var pendingAutoPairRequests: [RuntimeContract.E2eeAutoPairRecord] = []
+  @Published var pendingAutoPairId: String?
 
   private let previewMode: Bool
   private var pollTask: Task<Void, Never>?
@@ -73,7 +74,13 @@ final class E2EEPairingModel: ObservableObject {
     }
   }
 
-  func respondAutoPair(id: String, approve: Bool) {
+  func selectAutoPairForCodeApproval(id: String) {
+    pendingAutoPairId = id
+    scannerTarget = .approver
+    showScanner = true
+  }
+
+  func declineAutoPair(id: String) {
     guard !isBusy else { return }
     isBusy = true
     errorMessage = nil
@@ -81,6 +88,7 @@ final class E2EEPairingModel: ObservableObject {
       defer { isBusy = false }
       if previewMode {
         pendingAutoPairRequests.removeAll { $0.id == id }
+        if pendingAutoPairId == id { pendingAutoPairId = nil }
         return
       }
       do {
@@ -93,11 +101,12 @@ final class E2EEPairingModel: ObservableObject {
             operation: .respond,
             id: id,
             workspaceId: workspaceId,
-            terminal: approve ? .approved : .declined
+            terminal: .declined
           )
         )
         if result.ok {
           pendingAutoPairRequests.removeAll { $0.id == id }
+          if pendingAutoPairId == id { pendingAutoPairId = nil }
         } else {
           errorMessage = result.errorCode ?? "e2ee_auto_pair_failed"
         }
@@ -276,15 +285,21 @@ final class E2EEPairingModel: ObservableObject {
         guard let runtime = DataRuntime.current else {
           throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
         }
+        let autoPairIdToComplete = approve ? pendingAutoPairId : nil
         let result = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eePairApprove.self,
           RuntimeContract.E2eePairApproveParams(
             pairingSessionId: sessionId,
             workspaceId: workspaceId,
-            approve: approve
+            approve: approve,
+            autoPairId: autoPairIdToComplete
           )
         )
         status = result.status
+        if approve, let completedId = autoPairIdToComplete {
+          pendingAutoPairRequests.removeAll { $0.id == completedId }
+          pendingAutoPairId = nil
+        }
       } catch {
         errorMessage = error.localizedDescription
       }
@@ -594,14 +609,14 @@ private struct E2EEPairingView: View {
               .foregroundColor(.secondary)
             HStack(spacing: 12) {
               Button {
-                model.respondAutoPair(id: req.id, approve: true)
+                model.selectAutoPairForCodeApproval(id: req.id)
               } label: {
-                Text(String(localized: "e2ee.pairing.approveButton", bundle: .lody))
+                Text(String(localized: "e2ee.pairing.autoPairApproveWithCodeButton", bundle: .lody))
                   .font(.footnote.weight(.semibold))
               }
               .disabled(model.isBusy)
               Button(role: .destructive) {
-                model.respondAutoPair(id: req.id, approve: false)
+                model.declineAutoPair(id: req.id)
               } label: {
                 Text(String(localized: "e2ee.pairing.declineButton", bundle: .lody))
                   .font(.footnote.weight(.semibold))

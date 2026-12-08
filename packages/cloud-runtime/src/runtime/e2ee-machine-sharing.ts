@@ -321,12 +321,17 @@ export function createE2eeMachineSharingController(
             readFreshEpochKey(upstream, material, ep),
           ).catch(() => undefined);
           if (!epochKey) continue;
-          const documentKey = deriveMachineDocumentKey(
-            upstream,
-            epochKey,
-            binding,
-            ep,
-          );
+          let documentKey: unknown;
+          try {
+            documentKey = deriveMachineDocumentKey(
+              upstream,
+              epochKey,
+              binding,
+              ep,
+            );
+          } finally {
+            e2eeProtocol.disposeEpochKey?.(epochKey);
+          }
           try {
             const verified = await Effect.runPromise(
               e2eeProtocol.openMachineSharingPolicy({
@@ -509,12 +514,17 @@ export function createE2eeMachineSharingController(
         const epochKey = await Effect.runPromise(
           readFreshEpochKey(upstream, material, material.epoch),
         );
-        const documentKey = deriveMachineDocumentKey(
-          upstream,
-          epochKey,
-          binding,
-          material.epoch,
-        );
+        let documentKey: unknown;
+        try {
+          documentKey = deriveMachineDocumentKey(
+            upstream,
+            epochKey,
+            binding,
+            material.epoch,
+          );
+        } finally {
+          e2eeProtocol.disposeEpochKey?.(epochKey);
+        }
         const sealedFrame: Uint8Array = await Effect.runPromise(
           Effect.scoped(
             Effect.gen(function* () {

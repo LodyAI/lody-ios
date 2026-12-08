@@ -283,6 +283,8 @@ export interface E2eeManagementDeps {
   readonly session: E2eeSessionController;
   readonly bridge: E2eeHostBridge;
   readonly getAccountId: () => string;
+  /** Optional recipient threshold for staging epoch envelopes via `e2eeEpochStaging:stageGroup` (defaults to 50). */
+  readonly epochStagingThreshold?: number;
 }
 
 export const EPOCH_STAGING_BATCH_THRESHOLD = 50;
@@ -910,6 +912,126 @@ export function createE2eeManagementController(
           >,
         );
 
+      const stagingThreshold =
+        deps.epochStagingThreshold ?? EPOCH_STAGING_BATCH_THRESHOLD;
+      const nextDevices = (
+        nextLedger as {
+          inspectState?: () => { devices?: ReadonlyMap<string, unknown> };
+        }
+      )?.inspectState?.()?.devices;
+      const peerRecipientIds: string[] = [];
+      if (nextDevices instanceof Map) {
+        for (const recipientDeviceIdHex of nextDevices.keys()) {
+          if (
+            recipientDeviceIdHex.toLowerCase() !== ownDeviceHex.toLowerCase()
+          ) {
+            peerRecipientIds.push(recipientDeviceIdHex);
+          }
+        }
+      }
+
+      // Large-workspace epoch staging write path: when peer recipients >= threshold,
+      // stage envelopes via `e2eeEpochStaging:stageGroup` before submitting the
+      // signed ledger record; on commit failure or epoch race, clean up via
+      // `deleteGroup` (if a competing commitment won) or `releaseGroupCapacity`.
+      const commitmentHex = bytesToHex(commitmentRes.success.toBytes());
+      let stagedKey:
+        | {
+            readonly genesis: string;
+            readonly epoch: number;
+            readonly commitment: string;
+            readonly recordHash: string;
+          }
+        | undefined;
+      if (
+        peerRecipientIds.length >= stagingThreshold &&
+        material.deviceCredential
+      ) {
+        const stagedEnvelopes: Array<{
+          readonly recipient: string;
+          readonly frame: Uint8Array;
+        }> = [];
+        for (const recipientDeviceIdHex of peerRecipientIds) {
+          try {
+            const delivery = await sealEpochEnvelopeForRecipient(upstream, {
+              material,
+              recipientDeviceIdHex,
+              epoch: nextEpoch,
+              epochKey: nextEpochKeyRes.success,
+              ledger: nextLedger,
+            });
+            stagedEnvelopes.push({
+              recipient: recipientDeviceIdHex.toLowerCase(),
+              frame: hexToBytes(delivery.frameHex),
+            });
+          } catch {
+            // Isolate per-recipient failures
+          }
+        }
+        if (stagedEnvelopes.length > 0) {
+          const candidateKey = {
+            genesis: material.genesisHash.toLowerCase(),
+            epoch: nextEpoch,
+            commitment: commitmentHex,
+            recordHash: nextHeadHex,
+          };
+          const stageRes = await stageEpochGroupBatch(deps.bridge, upstream, {
+            workspaceId,
+            credential: material.deviceCredential,
+            group: {
+              ...candidateKey,
+              record: signedRecord,
+              envelopes: stagedEnvelopes,
+            },
+            includeReadback: true,
+          });
+          if (stageRes.ok) {
+            stagedKey = candidateKey;
+          }
+        }
+      }
+
+      const cleanupStagedOnFailure = async () => {
+        if (!stagedKey || !material.deviceCredential) return;
+        let occupied:
+          { readonly epoch: number; readonly commitment: string } | undefined;
+        try {
+          const latest = await deps.session.refreshWorkspaceLedger(workspaceId);
+          const latestEpoch = (
+            latest.material.verifiedLedger as {
+              inspectState?: () => {
+                epoch?: {
+                  number?: number;
+                  keyCommitment?: { toBytes?: () => Uint8Array };
+                };
+              };
+            }
+          )?.inspectState?.()?.epoch;
+          const winBytes = latestEpoch?.keyCommitment?.toBytes?.();
+          if (
+            latestEpoch?.number === stagedKey.epoch &&
+            winBytes instanceof Uint8Array &&
+            winBytes.length === 32
+          ) {
+            const winCommitment = bytesToHex(winBytes);
+            if (winCommitment !== stagedKey.commitment) {
+              occupied = {
+                epoch: stagedKey.epoch,
+                commitment: winCommitment,
+              };
+            }
+          }
+        } catch {
+          // Best-effort refresh; fall back to releaseGroupCapacity.
+        }
+        await cleanupEpochStagedGroup(deps.bridge, upstream, {
+          workspaceId,
+          credential: material.deviceCredential,
+          key: stagedKey,
+          ...(occupied ? { occupied } : {}),
+        }).catch(() => {});
+      };
+
       // Submit any due writer prefix records + the signed operation record via exact
       // `@lody/cloud-api` `action e2eeWorkspaces:appendRecord` (`{ workspaceId, requestId, recordHex }`).
       for (const prefix of prefixRecords) {
@@ -925,6 +1047,7 @@ export function createE2eeManagementController(
           },
         });
         if (!prefixReply.ok) {
+          await cleanupStagedOnFailure();
           nextEpochKeyBytes.fill(0);
           throw new ContractError(
             prefixReply.errorCode ?? 'e2ee_append_record_failed',
@@ -943,10 +1066,17 @@ export function createE2eeManagementController(
           recordHex: bytesToHex(signedRecord),
         },
       });
-      if (!appendReply.ok) {
+      const appendStatus =
+        appendReply.value && typeof appendReply.value === 'object'
+          ? (appendReply.value as { status?: string }).status
+          : undefined;
+      if (!appendReply.ok || appendStatus === 'conflict') {
+        await cleanupStagedOnFailure();
         nextEpochKeyBytes.fill(0);
         throw new ContractError(
-          appendReply.errorCode ?? 'e2ee_append_record_failed',
+          appendStatus === 'conflict'
+            ? 'e2ee_append_record_conflict'
+            : (appendReply.errorCode ?? 'e2ee_append_record_failed'),
           true,
         );
       }
@@ -996,20 +1126,10 @@ export function createE2eeManagementController(
       });
 
       // Distribute the new epoch key to every other active device (personal, machine, recovery)
-      // in nextLedger via `prepareEpochEnvelope` + `mutation e2eeMailbox:put` so multi-device
-      // peers and CLI daemons never get stuck in `awaiting_keys` after Tag 7/8/12.
-      const nextDevices = (
-        nextLedger as {
-          inspectState?: () => { devices?: ReadonlyMap<string, unknown> };
-        }
-      )?.inspectState?.()?.devices;
-      if (nextDevices instanceof Map) {
-        for (const recipientDeviceIdHex of nextDevices.keys()) {
-          if (
-            recipientDeviceIdHex.toLowerCase() === ownDeviceHex.toLowerCase()
-          ) {
-            continue;
-          }
+      // in nextLedger via `prepareEpochEnvelope` + `mutation e2eeMailbox:put` when not already
+      // staged via `e2eeEpochStaging:stageGroup`.
+      if (!stagedKey && peerRecipientIds.length > 0) {
+        for (const recipientDeviceIdHex of peerRecipientIds) {
           try {
             const delivery = await sealEpochEnvelopeForRecipient(upstream, {
               material,

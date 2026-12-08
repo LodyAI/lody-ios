@@ -47,6 +47,8 @@ function makeStrictParityEnv(accountId, upstream) {
   const autoPairRecords = new Map();
   let wsCounter = 0;
   let forceNextCommitUncertain = false;
+  let forceNextAppendConflict = false;
+  let mailboxStatusOverride = { status: 'EnvelopeStored', revision: 3 };
 
   function makeBridge() {
     const custody = new Map();
@@ -106,6 +108,21 @@ function makeStrictParityEnv(accountId, upstream) {
           );
           repairs.push({ ...args });
           return { ok: true, value: null };
+        }
+        if (path === 'e2eeMailbox:status') {
+          assertExactKeys(args, ['workspaceId', 'credential', 'slot'], path);
+          assertExactKeys(
+            args.slot,
+            ['genesis', 'epoch', 'recipient'],
+            `${path}.slot`,
+          );
+          return {
+            ok: true,
+            value: {
+              ...args.slot,
+              ...mailboxStatusOverride,
+            },
+          };
         }
         if (path === 'e2eeMailbox:batchStatus') {
           assertExactKeys(args, ['workspaceId', 'credential', 'slots'], path);
@@ -359,6 +376,10 @@ function makeStrictParityEnv(accountId, upstream) {
         if (path === 'e2eeWorkspaces:appendRecord') {
           const ws = workspaces.get(args.workspaceId);
           if (!ws) return { ok: false, errorCode: 'not_found' };
+          if (forceNextAppendConflict) {
+            forceNextAppendConflict = false;
+            return { ok: true, value: { status: 'conflict' } };
+          }
           ws.recordsHex.push(args.recordHex);
           const headHash = hashRecord(ws.recordsHex.at(-1));
           return {
@@ -389,6 +410,12 @@ function makeStrictParityEnv(accountId, upstream) {
     autoPairRecords,
     setForceNextCommitUncertain: (v) => {
       forceNextCommitUncertain = v;
+    },
+    setForceNextAppendConflict: (v) => {
+      forceNextAppendConflict = v;
+    },
+    setMailboxStatusOverride: (v) => {
+      mailboxStatusOverride = v;
     },
   };
 }
@@ -467,6 +494,40 @@ test('Mailbox delivery health: signed report authenticates upstream, repair & 10
   });
   assert.deepEqual(env.batchStatusCalls, [100, 5]);
   assert.deepEqual(summary, { installed: 36, pending: 35, needsRepair: 34 });
+
+  // 4. Cold unlock with repaired slot (revision: 3) queries e2eeMailbox:status and reports revision 3 (never hardcoded 0).
+  const selfEnv = await sealEpochEnvelopeForRecipient(upstream, {
+    material: mat,
+    recipientDeviceIdHex: mat.deviceId,
+  });
+  const countBeforeUnlock = env.reports.length;
+  env.setMailboxStatusOverride({ status: 'EnvelopeStored', revision: 3 });
+  session.installUnlockedMaterial({
+    ...mat,
+    epochEnvelopes: new Map([
+      [
+        mat.epoch,
+        { senderDeviceId: mat.deviceId, frame: hexToBytes(selfEnv.frameHex) },
+      ],
+    ]),
+  });
+  for (
+    let i = 0;
+    i < 100 && env.reports.length < countBeforeUnlock + 1;
+    i += 1
+  ) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.equal(env.reports.length, countBeforeUnlock + 1);
+  const decodedRev3 = upstream.e2eeProtocol.decodeInstallationReport(
+    hexToBytes(env.reports.at(-1).reportHex),
+  );
+  assert.equal(decodedRev3._tag, 'Success');
+  assert.equal(
+    decodedRev3.success.context.revision,
+    3,
+    'reportInstallationIfNeeded must use real slot.revision from e2eeMailbox:status',
+  );
 });
 
 test('Epoch staging: stageGroup, releaseGroupCapacity, and deleteGroup on lost epoch race', async () => {
@@ -554,6 +615,93 @@ test('Epoch staging: stageGroup, releaseGroupCapacity, and deleteGroup on lost e
   assert.equal(delOk, true);
   assert.equal(env.deletedGroups.length, 1);
   assert.equal(env.stagedGroups.size, 0);
+
+  // Real rotation write path with epochStagingThreshold: 1 and a peer device:
+  // stages batch via e2eeEpochStaging:stageGroup and releases capacity on appendRecord conflict!
+  const peerSeeds = {
+    signatureSeed: crypto.getRandomValues(new Uint8Array(32)),
+    encryptionSeed: crypto.getRandomValues(new Uint8Array(32)),
+    transportSeed: crypto.getRandomValues(new Uint8Array(32)),
+  };
+  const peerKeySet =
+    upstream.e2eeProtocol.deriveDeviceKeySet(peerSeeds).success;
+  const ownKeySet = upstream.e2eeProtocol.deriveDeviceKeySet(mat.seeds).success;
+  const ownDev = mat.verifiedLedger
+    .inspectState()
+    .devices.get(mat.deviceId.toLowerCase());
+  const peerAdmitRec = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const ownerSigner = yield* upstream.e2eeProtocol.makeDeviceKeySigner({
+          signatureSeed: mat.seeds.signatureSeed,
+          encryptionPublicKey: ownKeySet.bundle.encryptionPublicKey,
+          transportPublicKey: ownKeySet.bundle.transportPublicKey,
+        });
+        const peerSigner = yield* upstream.e2eeProtocol.makeDeviceKeySigner({
+          signatureSeed: peerSeeds.signatureSeed,
+          encryptionPublicKey: peerKeySet.bundle.encryptionPublicKey,
+          transportPublicKey: peerKeySet.bundle.transportPublicKey,
+        });
+        const genesisObj = yield* Effect.fromResult(
+          upstream.e2eeProtocol.Bytes.genesisHash(hexToBytes(mat.genesisHash)),
+        );
+        const ownerDevId = yield* Effect.fromResult(
+          upstream.e2eeProtocol.Bytes.deviceId(ownerSigner.deviceId),
+        );
+        const admission = yield* upstream.e2eeProtocol.prepareDeviceAdmission({
+          genesis: genesisObj,
+          membershipId: ownDev.membershipId,
+          kind: 'personal',
+          signer: peerSigner,
+        });
+        const prepared = yield* Effect.fromResult(
+          upstream.e2eeProtocol.prepareLedgerCommand(
+            mat.verifiedLedger,
+            ownerDevId,
+            admission.command,
+          ),
+        );
+        return yield* upstream.e2eeProtocol.signLedgerRecord(
+          prepared,
+          ownerSigner,
+        );
+      }),
+    ),
+  );
+  env.workspaces
+    .get(created.workspaceId)
+    .recordsHex.push(bytesToHex(peerAdmitRec));
+  await session.refreshWorkspaceLedger(created.workspaceId);
+
+  const stagedManagement = createE2eeManagementController({
+    session,
+    bridge,
+    getAccountId: () => accountId,
+    epochStagingThreshold: 1,
+  });
+  const releasedBefore = env.releasedKeys.length;
+  env.setForceNextAppendConflict(true);
+  await assert.rejects(
+    () =>
+      stagedManagement.handlers.e2eeManageAction({
+        workspaceId: created.workspaceId,
+        action: 'rotate_epoch',
+      }),
+    (err) => err?.code === 'e2ee_append_record_conflict',
+  );
+  assert.equal(
+    env.releasedKeys.length,
+    releasedBefore + 1,
+    'conflict after staging must call releaseGroupCapacity to avoid quota leak',
+  );
+  // Now allow appendRecord to commit -> staged group persists for peer readers!
+  const stagedRotRes = await stagedManagement.handlers.e2eeManageAction({
+    workspaceId: created.workspaceId,
+    action: 'rotate_epoch',
+  });
+  assert.equal(stagedRotRes.ok, true);
+  assert.equal(stagedRotRes.epoch, 2);
+  assert.ok(env.stagedGroups.size >= 1);
 });
 
 test('Automatic device pairing: strict context XOR terminal, same-account & expiry filtering, explicit approval only', async () => {
@@ -619,15 +767,26 @@ test('Automatic device pairing: strict context XOR terminal, same-account & expi
   assert.equal(pending.records[0].id, announced.id);
   assert.equal(pending.records[0].deviceName, 'iPhone 16 Pro');
 
-  // Explicit user approval sends terminal-only exchange
-  const approved = await onboarding.handlers.e2eeAutoPair({
+  // Security gate: direct `e2eeAutoPair(operation: 'respond', terminal: 'approved')` MUST be rejected!
+  // Approval requires the cryptographic 28-char/QR pairing code flow (`e2eePairApprove` with `autoPairId`).
+  const blockedApprove = await onboarding.handlers.e2eeAutoPair({
     operation: 'respond',
     id: announced.id,
     workspaceId: created.workspaceId,
     terminal: 'approved',
   });
-  assert.equal(approved.ok, true);
-  assert.equal(approved.state, 'approved');
+  assert.equal(blockedApprove.ok, false);
+  assert.equal(blockedApprove.errorCode, 'e2ee_auto_pair_code_required');
+
+  // Explicit user decline sends terminal-only exchange
+  const declined = await onboarding.handlers.e2eeAutoPair({
+    operation: 'respond',
+    id: announced.id,
+    workspaceId: created.workspaceId,
+    terminal: 'declined',
+  });
+  assert.equal(declined.ok, true);
+  assert.equal(declined.state, 'declined');
 
   // Poll sees terminal state
   const polled = await onboarding.handlers.e2eeAutoPair({
@@ -635,7 +794,7 @@ test('Automatic device pairing: strict context XOR terminal, same-account & expi
     id: announced.id,
   });
   assert.equal(polled.ok, true);
-  assert.equal(polled.state, 'approved');
+  assert.equal(polled.state, 'declined');
 });
 
 test('E2EE Machine Sharing: owner-only commit, idempotent readRequest retry on uncertain network, and non-owner fail-closed', async () => {
