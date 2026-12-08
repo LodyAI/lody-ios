@@ -263,24 +263,40 @@ function makeCloudRecoveryEnv(accountId, upstream) {
         }
         if (path === 'e2eeMailbox:put') {
           const wsId = args.workspaceId;
+          // Enforce real Convex `e2eeMailbox:put` schema: top-level `id` + `frameHex`, NO `envelopes` array.
+          if ('envelopes' in args) {
+            return { ok: false, errorCode: 'e2ee_mailbox_put_invalid_schema' };
+          }
+          if (
+            typeof args.id !== 'string' ||
+            typeof args.frameHex !== 'string'
+          ) {
+            return { ok: false, errorCode: 'e2ee_mailbox_put_invalid_schema' };
+          }
           const credHash = args.credential
             ? createHash('sha256')
                 .update(hexToBytes(args.credential))
                 .digest('hex')
             : '';
           const sender = credentialOwners.get(`${wsId}:${credHash}`) ?? '';
-          for (const env of args.envelopes ?? []) {
-            const key = `${wsId}:${env.recipientDeviceId.toLowerCase()}:${env.epoch}`;
-            const arr = mailboxes.get(key) ?? [];
-            arr.push({
-              id: env.id,
-              senderDeviceId: sender,
-              recipientDeviceId: env.recipientDeviceId.toLowerCase(),
-              epoch: env.epoch,
-              frameHex: env.frameHex,
-            });
-            mailboxes.set(key, arr);
+          const routingRes = upstream.e2eeProtocol.envelopeRouting(
+            hexToBytes(args.frameHex),
+          );
+          if (routingRes._tag !== 'Success') {
+            return { ok: false, errorCode: 'e2ee_mailbox_put_invalid_frame' };
           }
+          const recipientHex = routingRes.success.recipient;
+          const epoch = routingRes.success.epoch;
+          const key = `${wsId}:${recipientHex}:${epoch}`;
+          const arr = mailboxes.get(key) ?? [];
+          arr.push({
+            id: args.id,
+            senderDeviceId: sender,
+            recipientDeviceId: recipientHex,
+            epoch,
+            frameHex: args.frameHex,
+          });
+          mailboxes.set(key, arr);
           return { ok: true, value: { ok: true } };
         }
         if (path === 'e2eeMailbox:fetch') {

@@ -70,8 +70,14 @@ final class E2EERecoveryModel: ObservableObject {
   }
 
   var needsLegacyFilePassword: Bool {
-    guard restoreMethod == .file, let name = restoreFileName?.lowercased() else { return false }
-    return name.hasSuffix(".json")
+    guard restoreMethod == .file, !restoreFileBase64.isEmpty,
+          let data = Data(base64Encoded: restoreFileBase64),
+          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let version = obj["v"] as? Int,
+          let kind = obj["kind"] as? String else {
+      return false
+    }
+    return version == 2 && kind == "lody-e2ee-recovery-bundle"
   }
 
   func loadPlan() {

@@ -137,12 +137,23 @@ export function createCloudRecoveryVaultStore(
 
     readEntry,
 
-    readEntries: (vaultId: string, entryIds: readonly string[]) =>
-      callConvex('query', 'e2eeRecoveryVault:readEntries', {
+    readEntries: (vaultId: string, entryIds: readonly string[]) => {
+      if (entryIds.length === 0) return Effect.succeed([]);
+      const isMissingReadEntries = (err: unknown): boolean => {
+        const text =
+          err instanceof Error
+            ? `${err.message} ${(err as { code?: string }).code ?? ''}`
+            : String(err ?? '');
+        return (
+          text.includes('Could not find public function') &&
+          text.includes('e2eeRecoveryVault:readEntries')
+        );
+      };
+      return callConvex('query', 'e2eeRecoveryVault:readEntries', {
         vaultId,
         entryIds: [...entryIds],
       }).pipe(
-        Effect.catch(() =>
+        Effect.catchIf(isMissingReadEntries, () =>
           Effect.forEach(entryIds, (entryId) =>
             callConvex('query', 'e2eeRecoveryVault:readEntry', {
               vaultId,
@@ -155,7 +166,8 @@ export function createCloudRecoveryVaultStore(
             ? Effect.forEach(rows, decodeCiphertext)
             : Effect.fail({ code: 'storage' }),
         ),
-      ),
+      );
+    },
 
     readIndex: (vaultId: string) =>
       callConvex('query', 'e2eeRecoveryVault:readIndex', { vaultId }).pipe(
@@ -740,14 +752,8 @@ export async function handleVaultSetup(
                     ...(latest.material.deviceCredential
                       ? { credential: latest.material.deviceCredential }
                       : {}),
-                    envelopes: [
-                      {
-                        id: sealed.id,
-                        recipientDeviceId: recipientDeviceIdHex,
-                        epoch: targetEpoch,
-                        frameHex: sealed.frameHex,
-                      },
-                    ],
+                    id: sealed.id,
+                    frameHex: sealed.frameHex,
                   },
                 });
                 if (!putReply.ok) {
@@ -871,9 +877,6 @@ export async function handleVaultSetup(
                               registration.recoveryCredentialHash,
                             ),
                           }
-                        : {}),
-                      ...(material.deviceCredential
-                        ? { signerCredential: material.deviceCredential }
                         : {}),
                     },
                   });
@@ -1118,6 +1121,7 @@ export async function handleVaultRestore(
             } = generateDeviceCredential();
             newCredBytes.fill(0);
             const recoveredKeys = e2eeCore.memoryRecoveryEpochKeys();
+            let installed = false;
 
             try {
               const scopedVault =
@@ -1430,6 +1434,7 @@ export async function handleVaultRestore(
               });
 
               deps.session.installUnlockedMaterial(baseMaterial);
+              installed = true;
 
               restoredIds.push(workspaceId);
               if (!primaryWorkspaceId) primaryWorkspaceId = workspaceId;
@@ -1437,6 +1442,11 @@ export async function handleVaultRestore(
                 primaryGenesisHash = finalLedger.genesisHash;
               }
             } finally {
+              if (!installed) {
+                seeds.signatureSeed.fill(0);
+                seeds.encryptionSeed.fill(0);
+                seeds.transportSeed.fill(0);
+              }
               recoveredKeys.dispose();
             }
           }
