@@ -609,12 +609,12 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     dispatch(RuntimeContract.Calls.CloseSession.self, .init())
     emitStatus()
   }
-  func ensureSession(_ id: String, sink: ReplySink) {
-    guard workspace != nil, !id.isEmpty else {
-      fail(sink, "not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-      return
+  func ensureSession(_ id: String) async throws {
+    guard let workspace, !id.isEmpty, WorkspaceModePins.shared.allowsRuntime(workspace),
+          health.ready, contractReady, let channel else {
+      throw RuntimeFailure(code: "not_ready", retryable: true)
     }
-    call(RuntimeContract.Calls.EnsureSession.self, .init(sessionId: id), sink: sink) { _ in nil }
+    _ = try await channel.call(RuntimeContract.Calls.EnsureSession.self, .init(sessionId: id))
   }
   private func handshake(_ view: WKWebView) {
     self.channel?.close("runtime_replaced")

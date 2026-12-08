@@ -208,7 +208,7 @@ final class OutboxSession {
       },
       ensureSession: { [weak self] id in
         guard let runtime = self?.runtime else { throw OutboxError.scopeExpired }
-        _ = try await withCheckedThrowingContinuation { runtime.ensureSession(id, sink: .continuation($0)) }
+        try await runtime.ensureSession(id)
       },
       sendSessionTurn: { [weak self] payload in
         guard let runtime = self?.runtime else { throw OutboxError.scopeExpired }

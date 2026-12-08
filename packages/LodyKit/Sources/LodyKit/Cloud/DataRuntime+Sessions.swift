@@ -286,8 +286,11 @@ extension DataRuntime {
     let user = userId, generation = self.generation
     Task { @MainActor in
       let entitlement = await billing.entitlement(workspace: workspace, user: user)
-      guard self.generation == generation, self.workspace == workspace, self.userId == user else {
+      guard self.workspace == workspace, self.userId == user else {
         sink.resolve(notSentJSON("native.runtime.connectionSwitched")); return
+      }
+      guard self.generation == generation else {
+        sink.resolve(notSentReasonJSON("session_not_ready")); return
       }
       let hasAttachments = payload.data(using: .utf8)
         .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
@@ -331,6 +334,7 @@ extension DataRuntime {
       args["backgroundTaskId"] = SessionBackgroundTasks.shared.begin(owner: owner)
     }
     let backgroundTaskId = args["backgroundTaskId"] as? String
+    let user = self.userId
     let generation = self.generation
     let sendID = args["id"] as? String ?? ""
     let attempt = UUID()
@@ -378,9 +382,13 @@ extension DataRuntime {
         try Task.checkCancellation()
         let prepared = String(data: try JSONSerialization.data(withJSONObject: args), encoding: .utf8)!
         await MainActor.run { [weak self] in
-          guard let self, self.generation == generation, !Task.isCancelled else {
+          guard let self, !Task.isCancelled, self.workspace == workspace, self.userId == user else {
             if let backgroundTaskId { SessionBackgroundTasks.shared.finish(backgroundTaskId, success: false) }
             sink.resolve(notSentJSON("native.runtime.connectionSwitched")); return
+          }
+          guard self.generation == generation else {
+            if let backgroundTaskId { SessionBackgroundTasks.shared.finish(backgroundTaskId, success: false) }
+            sink.resolve(notSentReasonJSON("session_not_ready")); return
           }
           self.attachmentTasks[target] = nil
           self.attachmentAttempts[target] = nil

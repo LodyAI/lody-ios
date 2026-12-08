@@ -136,6 +136,22 @@ func record(_ id: String, phase: String = "waiting", sendId: String? = nil, extr
   return (dispatcher, store, disk)
 }
 
+@MainActor func dualHarness(
+  _ records: [OutboxRecord],
+  _ network: Network,
+  foreground: String = "s1"
+) -> (global: OutboxDispatcher, owned: OutboxDispatcher, store: OutboxStore, disk: Disk, stores: OutboxStores, inflight: OutboxInflight) {
+  let disk = Disk()
+  disk.values["pending-sends:u1:w"] = OutboxRecord.encode(records)
+  let stores = OutboxStores(persistence: disk.persistence, awaitingConfirmation: { "send.reason.awaitingConfirmation" })
+  let store = stores.store(user: "u1", workspace: "w")!
+  let inflight = OutboxInflight()
+  let global = OutboxDispatcher(services: network.services, inflight: inflight, text: { $0 })
+  let owned = OutboxDispatcher(services: network.services, inflight: inflight, foreground: foreground, text: { $0 })
+  stores.onChange = { [weak global, weak owned] _ in global?.schedule(); owned?.schedule() }
+  return (global, owned, store, disk, stores, inflight)
+}
+
 // The production submit method runs against injected mode and actual OutboxStore ports.
 @MainActor struct CreateSessionService {
   var workspaceMode: (String) -> WorkspaceContentMode
@@ -182,6 +198,7 @@ func record(_ id: String, phase: String = "waiting", sendId: String? = nil, extr
     try await retryReferences()
     try await reconciledDelivery()
     try await automaticReconciliationAndQueue()
+    try await transientSyncRecovery()
   }
 
   @MainActor static func automaticReconciliationAndQueue() async throws {
@@ -601,20 +618,16 @@ func record(_ id: String, phase: String = "waiting", sendId: String? = nil, extr
       #"{"state":"not_sent","reason":"mention_expansion_failed"}"#,
     ]
     network.send = { _ in replies.removeFirst() }
-    (dispatcher, store, _) = await harness([record("s1")], network)
-    precondition(network.sent.count == 1 && phases(store) == ["waiting"] && network.alerts.isEmpty)
-    dispatcher.update(store: store, inputs: .init(userId: "u1", connected: true, catalogRevision: 1))
-    await settle()
-    precondition(network.sent.count == 2 && phases(store) == ["waiting"] && network.alerts.isEmpty)
-    dispatcher.update(store: store, inputs: .init(userId: "u1", connected: true, catalogRevision: 2))
-    await settle()
-    precondition(network.sent.count == 3 && phases(store) == ["failed"] && network.alerts.count == 1)
+    (dispatcher, store, _) = await harness([record("s1", sendId: "BG-1")], network)
+    try await waitUntil { phases(store) == ["failed"] && network.alerts.count == 1 }
+    precondition(network.sent.count == 3 && network.sent.allSatisfy { $0["id"] == .string("BG-1") }, "sent: \(network.sent.count)")
+    precondition(network.sleeps == [500, 1_500] && network.alerts.count == 1, "sleeps: \(network.sleeps) alerts: \(network.alerts)")
     precondition(store.snapshot.records[0].send["reason"] == .string("mention_expansion_failed"))
     network = Network()
     network.send = { _ in "not json" }
     (dispatcher, store, _) = await harness([record("s1")], network)
     precondition(phases(store) == ["unknown"] && network.alerts.isEmpty, "an unreadable ACK is ambiguous, not failed")
-    print("PASS: session_not_ready waits again, definite rejections fail with an alert, ambiguous replies become unknown")
+    print("PASS: session_not_ready retries with backoff, definite rejections fail with an alert, ambiguous replies become unknown")
     _ = dispatcher
   }
 
@@ -643,9 +656,9 @@ func record(_ id: String, phase: String = "waiting", sendId: String? = nil, extr
     precondition(phases(store).sorted() == ["accepted", "waiting"] && network.released.isEmpty, "the page leaves other sessions and reserves alone")
     print("PASS: the page dispatcher sends its own session once the transcript is live, with the same identity and choices")
 
-    for state in ["not_sent", "unknown"] {
+    for (state, reason) in [("not_sent", "workspace_read_only"), ("unknown", "session_not_ready")] {
       network = Network()
-      network.send = { _ in #"{"state":"\#(state)","reason":"session_not_ready"}"# }
+      network.send = { _ in #"{"state":"\#(state)","reason":"\#(reason)"}"# }
       (dispatcher, store, _) = await harness([record("s1")], network, inputs: page(), foreground: "s1")
       precondition(phases(store) == [state == "not_sent" ? "failed" : "unknown"] && store.snapshot.records[0].send["text"] == .string("hello"))
       precondition(network.alerts.count == (state == "not_sent" ? 1 : 0))
@@ -714,20 +727,14 @@ func record(_ id: String, phase: String = "waiting", sendId: String? = nil, extr
       let ack = Gate()
       network.send = { _ in try await ack.wait(); return #"{"state":"accepted"}"# }
       network.create = { _ in try await ack.wait(); return #"{"state":"created","session":{"id":"s1","machineId":"m1"}}"# }
-      let disk = Disk()
       let extra: [String: OutboxValue] = creation ? ["creation": .string("{}")] : [:]
-      disk.values["pending-sends:u1:w"] = OutboxRecord.encode([record("s1", sendId: "H", extra: extra)])
-      let stores = OutboxStores(persistence: disk.persistence, awaitingConfirmation: { "send.reason.awaitingConfirmation" })
-      let store = stores.store(user: "u1", workspace: "w")!
-      let inflight = OutboxInflight()
-      let global = OutboxDispatcher(services: network.services, inflight: inflight, text: { $0 })
-      var owned: OutboxDispatcher? = OutboxDispatcher(services: network.services, inflight: inflight, foreground: "s1", text: { $0 })
-      stores.onChange = { [weak global, weak owned] _ in global?.schedule(); owned?.schedule() }
-      global.update(store: store, inputs: .init(userId: "u1", connected: true, foregroundSessionId: "s1"))
-      owned?.update(store: store, inputs: page(live: true))
+      let setup = dualHarness([record("s1", sendId: "H", extra: extra)], network)
+      var owned: OutboxDispatcher? = setup.owned
+      setup.global.update(store: setup.store, inputs: .init(userId: "u1", connected: true, foregroundSessionId: "s1"))
+      owned?.update(store: setup.store, inputs: page(live: true))
       await settle()
       precondition(network.sent.count + network.created.count == 1, "the page dispatches its session once")
-      global.update(store: store, inputs: .init(userId: "u1", connected: true, latestUserMessages: creation ? [:] : ["s1": ""]))
+      setup.global.update(store: setup.store, inputs: .init(userId: "u1", connected: true, latestUserMessages: creation ? [:] : ["s1": ""]))
       owned?.update(store: nil, inputs: .init())
       owned = nil
       await settle()
@@ -735,7 +742,8 @@ func record(_ id: String, phase: String = "waiting", sendId: String? = nil, extr
       ack.open()
       await settle()
       let ids = network.sent.compactMap { $0["id"]?.string }
-      precondition(ids == ["H"] && network.created.count == (creation ? 1 : 0) && phases(store) == ["accepted"], "\(ids) \(phases(store))")
+      precondition(ids == ["H"] && network.created.count == (creation ? 1 : 0) && phases(setup.store) == ["accepted"], "\(ids) \(phases(setup.store))")
+      setup.stores.onChange = nil
     }
     let network = Network()
     let ack = Gate()
@@ -758,31 +766,243 @@ func record(_ id: String, phase: String = "waiting", sendId: String? = nil, extr
     let network = Network()
     let ack = Gate()
     network.send = { _ in try await ack.wait(); throw OutboxError.invalidRecord }
-    let disk = Disk()
-    disk.values["pending-sends:u1:w"] = OutboxRecord.encode([record("s1", sendId: "R")])
-    let stores = OutboxStores(persistence: disk.persistence, awaitingConfirmation: { "send.reason.awaitingConfirmation" })
-    let store = stores.store(user: "u1", workspace: "w")!
-    let inflight = OutboxInflight()
-    let global = OutboxDispatcher(services: network.services, inflight: inflight, text: { $0 })
-    let owned = OutboxDispatcher(services: network.services, inflight: inflight, foreground: "s1", text: { $0 })
-    stores.onChange = { [weak global, weak owned] _ in global?.schedule(); owned?.schedule() }
-    global.update(store: store, inputs: .init(userId: "u1", connected: true, latestUserMessages: ["s1": ""]))
+    let setup = dualHarness([record("s1", sendId: "R")], network)
+    setup.global.update(store: setup.store, inputs: .init(userId: "u1", connected: true, latestUserMessages: ["s1": ""]))
     await settle()
-    precondition(network.sent.count == 1 && phases(store) == ["sending"], "the background dispatcher sends first")
+    precondition(network.sent.count == 1 && phases(setup.store) == ["sending"], "the background dispatcher sends first")
     // The reply is already on the page; the background result's write is still in flight when the page runs.
     let entries: [[String: Any]] = [["id": "R", "role": "user"], ["id": "a1", "role": "assistant", "userTurnId": "R", "finished": true]]
-    global.update(store: store, inputs: .init(userId: "u1", connected: true, foregroundSessionId: "s1", latestUserMessages: ["s1": ""]))
-    owned.update(store: store, inputs: page(entries))
+    setup.global.update(store: setup.store, inputs: .init(userId: "u1", connected: true, foregroundSessionId: "s1", latestUserMessages: ["s1": ""]))
+    setup.owned.update(store: setup.store, inputs: page(entries))
     let write = Gate()
-    disk.block = write
+    setup.disk.block = write
     ack.open()
     await settle()
-    precondition(phases(store) == ["unknown"] && inflight.contains("s1"), "the ambiguous result is published while its write is pending")
+    precondition(phases(setup.store) == ["unknown"] && setup.inflight.contains("s1"), "the ambiguous result is published while its write is pending")
     write.open()
     await settle()
-    precondition(phases(store).isEmpty && network.sent.count == 1,
-      "the page clears a replied turn once the background hold ends instead of staying on confirming: \(phases(store))")
-    stores.onChange = nil
+    precondition(phases(setup.store).isEmpty && network.sent.count == 1,
+      "the page clears a replied turn once the background hold ends instead of staying on confirming: \(phases(setup.store))")
+    setup.stores.onChange = nil
+  }
+
+  @MainActor static func transientSyncRecovery() async throws {
+    // 1. Foreground transient ensureSession + sendTurn sync errors share one bounded budget, keep original sendId, and succeed without alerting.
+    var network = Network()
+    var ensureAttempt = 0
+    var sendAttempt = 0
+    network.ensure = { _ in
+      ensureAttempt += 1
+      if ensureAttempt == 1 { throw RuntimeFailure(code: "session_not_ready", retryable: false) }
+    }
+    network.send = { _ in
+      sendAttempt += 1
+      if sendAttempt == 1 { return #"{"state":"not_sent","reason":"session_not_ready"}"# }
+      if sendAttempt == 2 { return #"{"state":"not_sent","reason":"metadata_not_ready"}"# }
+      return #"{"state":"accepted"}"#
+    }
+    var (dispatcher, store, disk) = await harness([record("s1", sendId: "FG-SYNC-1")], network, inputs: page(), foreground: "s1")
+    try await waitUntil { phases(store) == ["accepted"] }
+    precondition(network.ensured == ["s1", "s1", "s1", "s1"] && network.sent.count == 3)
+    precondition(network.sent.allSatisfy { $0["id"] == .string("FG-SYNC-1") })
+    precondition(network.sleeps == [500, 1_500, 3_000] && network.alerts.isEmpty)
+
+    // 2. Persistent foreground transient sync error exhausts bounded retries, fails cleanly with alert, and explicit retry reuses original sendId.
+    network = Network()
+    var persistent = true
+    network.send = { _ in
+      persistent ? #"{"state":"not_sent","reason":"session_not_ready"}"# : #"{"state":"accepted"}"#
+    }
+    (dispatcher, store, _) = await harness([record("s1", sendId: "FG-EXHAUST")], network, inputs: page(), foreground: "s1")
+    try await waitUntil { phases(store) == ["failed"] && network.alerts.count == 1 }
+    precondition(network.sent.count == 1 + OutboxDispatcher.maxSendSyncRetries)
+    precondition(network.sleeps == OutboxDispatcher.sendSyncRetryBackoffMs)
+    precondition(network.alerts.map(\.0) == ["send.alert.title"] && network.alerts[0].1 == "native.runtime.sessionNotSyncedRetry")
+    precondition(store.snapshot.records[0].sendId == "FG-EXHAUST")
+    persistent = false
+    var retried = store.snapshot.records[0].with(phase: "waiting")
+    retried.send["reason"] = nil
+    try await store.put(retried).value
+    try await waitUntil { phases(store) == ["accepted"] }
+    precondition(network.sent.count == 2 + OutboxDispatcher.maxSendSyncRetries)
+    precondition(network.sent.last?["id"] == .string("FG-EXHAUST"))
+
+    // 3. Persistent background transient ensureSession timeout exhausts retries, alerts once, and releases its reserve; terminal ensureSession errors fail immediately.
+    network = Network()
+    network.ensure = { _ in throw RuntimeFailure(code: "timeout", retryable: true, detail: "ensureSession") }
+    (dispatcher, store, _) = await harness([record("s1", sendId: "BG-EXHAUST")], network)
+    try await waitUntil { phases(store) == ["failed"] && network.alerts.count == 1 && network.released == ["s1"] }
+    precondition(network.ensured.count == 1 + OutboxDispatcher.maxSendSyncRetries && network.sent.isEmpty)
+    precondition(network.sleeps == OutboxDispatcher.sendSyncRetryBackoffMs)
+
+    network = Network()
+    network.ensure = { _ in throw RuntimeFailure(code: "session_limit", retryable: false) }
+    (dispatcher, store, _) = await harness([record("s1", sendId: "BG-TERMINAL")], network)
+    try await waitUntil { phases(store) == ["failed"] && network.alerts.count == 1 }
+    precondition(network.ensured.count == 1 && network.sleeps.isEmpty && network.sent.isEmpty)
+
+    // 4. Foreground disconnect mid-flight waits quietly without sleeping; reconnect dispatches same sendId.
+    network = Network()
+    let inflightGate = Gate()
+    var firstEnsure = true
+    network.ensure = { _ in
+      if firstEnsure {
+        firstEnsure = false
+        try await inflightGate.wait()
+        throw RuntimeFailure(code: "runtime_replaced", retryable: true)
+      }
+    }
+    (dispatcher, store, _) = await harness([record("s1", sendId: "FG-RECONNECT")], network, inputs: page(live: true), foreground: "s1")
+    precondition(phases(store) == ["sending"] && network.ensured == ["s1"])
+    dispatcher.update(store: store, inputs: page(live: false))
+    inflightGate.open()
+    try await waitUntil { phases(store) == ["waiting"] }
+    await settle()
+    precondition(network.sent.isEmpty && network.sleeps.isEmpty && network.alerts.isEmpty)
+    dispatcher.update(store: store, inputs: page(live: true))
+    try await waitUntil { phases(store) == ["accepted"] }
+    precondition(network.sent.count == 1 && network.sent[0]["id"] == .string("FG-RECONNECT") && network.alerts.isEmpty)
+
+    // 5. Foreground disconnect during backoff sleep does not send offline and resets the full retry budget on reconnect.
+    network = Network()
+    let sleepGate = Gate()
+    var sendCalls = 0
+    network.sleep = { _ in if sendCalls == 1 { try await sleepGate.wait() } }
+    network.send = { _ in
+      sendCalls += 1
+      // Fail 1x before disconnect, then 3x after reconnect (requiring a full fresh budget), succeeding on attempt 5.
+      return sendCalls <= 4 ? #"{"state":"not_sent","reason":"session_not_ready"}"# : #"{"state":"accepted"}"#
+    }
+    (dispatcher, store, _) = await harness([record("s1", sendId: "FG-BUDGET-RESET")], network, inputs: page(live: true), foreground: "s1")
+    try await waitUntil { phases(store) == ["waiting"] && network.sleeps == [500] }
+    dispatcher.update(store: store, inputs: page(live: false))
+    sleepGate.open()
+    await settle()
+    precondition(phases(store) == ["waiting"] && network.sent.count == 1 && network.alerts.isEmpty)
+    dispatcher.update(store: store, inputs: page(live: true))
+    try await waitUntil { phases(store) == ["accepted"] }
+    precondition(network.sent.count == 5 && network.sent.allSatisfy { $0["id"] == .string("FG-BUDGET-RESET") })
+    precondition(network.sleeps == [500, 500, 1_500, 3_000] && network.alerts.isEmpty)
+
+    // 6. Background reconnect arriving while store.put(waiting) is in flight wakes and dispatches immediately.
+    network = Network()
+    let bgGate = Gate()
+    var bgFirst = true
+    network.send = { _ in
+      if bgFirst {
+        bgFirst = false
+        try await bgGate.wait()
+        return #"{"state":"not_sent","reason":"metadata_not_ready"}"#
+      }
+      return #"{"state":"accepted"}"#
+    }
+    (dispatcher, store, disk) = await harness([record("s1", sendId: "BG-RECONNECT")], network, inputs: .init(userId: "u1", connected: true))
+    precondition(phases(store) == ["sending"] && network.sent.count == 1)
+    dispatcher.update(store: store, inputs: .init(userId: "u1", connected: false))
+    let writeGate = Gate()
+    disk.block = writeGate
+    bgGate.open()
+    try await waitUntil { phases(store) == ["waiting"] }
+    // Reconnect happens while store.put(waiting) is still awaiting persistence.
+    dispatcher.update(store: store, inputs: .init(userId: "u1", connected: true))
+    await settle()
+    precondition(network.sent.count == 1, "inflight hold prevents duplicate dispatch before waiting write completes")
+    writeGate.open()
+    try await waitUntil { phases(store) == ["accepted"] }
+    precondition(network.sent.count == 2 && network.sent.allSatisfy { $0["id"] == .string("BG-RECONNECT") })
+    precondition(network.sleeps.isEmpty && network.alerts.isEmpty)
+
+    // 7. Foreground <-> background handoffs during transient retry never duplicate and preserve sendId.
+    do {
+      let handoffNet = Network()
+      let holdSleep = Gate()
+      var calls = 0
+      handoffNet.sleep = { _ in try await holdSleep.wait() }
+      handoffNet.send = { _ in
+        calls += 1
+        return calls == 1 ? #"{"state":"not_sent","reason":"session_not_ready"}"# : #"{"state":"accepted"}"#
+      }
+      let setup = dualHarness([record("s1", sendId: "HO-RETRY")], handoffNet)
+      var owned: OutboxDispatcher? = setup.owned
+      setup.global.update(store: setup.store, inputs: .init(userId: "u1", connected: true, foregroundSessionId: "s1"))
+      owned?.update(store: setup.store, inputs: page(live: true))
+      try await waitUntil { phases(setup.store) == ["waiting"] && handoffNet.sleeps == [500] }
+      owned?.update(store: nil, inputs: .init())
+      owned = nil
+      setup.global.update(store: setup.store, inputs: .init(userId: "u1", connected: true, foregroundSessionId: ""))
+      try await waitUntil { phases(setup.store) == ["accepted"] }
+      holdSleep.open()
+      await settle()
+      precondition(handoffNet.sent.count == 2 && handoffNet.sent.allSatisfy { $0["id"] == .string("HO-RETRY") } && handoffNet.alerts.isEmpty)
+      setup.stores.onChange = nil
+    }
+    do {
+      let handoffNet = Network()
+      let bgHold = Gate()
+      var calls = 0
+      handoffNet.send = { _ in
+        calls += 1
+        if calls == 1 {
+          try await bgHold.wait()
+          return #"{"state":"not_sent","reason":"session_not_ready"}"#
+        }
+        return #"{"state":"accepted"}"#
+      }
+      let setup = dualHarness([record("s1", sendId: "BG-TO-FG")], handoffNet)
+      setup.global.update(store: setup.store, inputs: .init(userId: "u1", connected: true))
+      await settle()
+      precondition(phases(setup.store) == ["sending"] && handoffNet.sent.count == 1)
+      setup.global.update(store: setup.store, inputs: .init(userId: "u1", connected: true, foregroundSessionId: "s1"))
+      setup.owned.update(store: setup.store, inputs: page(live: true))
+      bgHold.open()
+      try await waitUntil { phases(setup.store) == ["accepted"] }
+      precondition(handoffNet.sent.count == 2 && handoffNet.sent.allSatisfy { $0["id"] == .string("BG-TO-FG") })
+      precondition(handoffNet.sleeps.isEmpty && handoffNet.alerts.isEmpty)
+      setup.stores.onChange = nil
+    }
+
+    // 8. New session creation + first turn transient sync error retries the first turn WITHOUT re-running createSession.
+    network = Network()
+    var createCalls = 0
+    var firstTurnEnsureCalls = 0
+    var firstTurnSendCalls = 0
+    network.create = { payload in
+      createCalls += 1
+      if createCalls == 1 { return #"{"state":"rejected","reason":"machine_not_ready"}"# }
+      return #"{"state":"created","session":"# + payload + "}"
+    }
+    network.ensure = { _ in
+      firstTurnEnsureCalls += 1
+      if firstTurnEnsureCalls == 1 { throw RuntimeFailure(code: "not_ready", retryable: true) }
+    }
+    network.send = { _ in
+      firstTurnSendCalls += 1
+      if firstTurnSendCalls == 1 { return #"{"state":"not_sent","reason":"metadata_not_ready"}"# }
+      return #"{"state":"accepted"}"#
+    }
+    (dispatcher, store, _) = await harness(
+      [record("s-new", sendId: "NEW-FIRST", extra: ["creation": .string(#"{"id":"s-new","title":"fresh"}"#)])],
+      network,
+      inputs: page(live: true),
+      foreground: "s-new"
+    )
+    try await waitUntil { phases(store) == ["accepted"] }
+    precondition(network.created.count == 2, "createSession must not rerun after creation succeeds: \(network.created.count)")
+    precondition(network.ensured == ["s-new", "s-new", "s-new"] && network.sent.count == 2)
+    precondition(network.sent.allSatisfy { $0["id"] == .string("NEW-FIRST") })
+    precondition(store.snapshot.records[0].creation == nil && network.alerts.isEmpty)
+
+    // 9. Uncertain send (sendSessionTurn throws after write may have started) reconciles without replaying.
+    network = Network()
+    network.send = { _ in throw RuntimeFailure(code: "timeout", retryable: true, detail: "sendTurn") }
+    network.reconcile = { _, _ in .accepted }
+    (dispatcher, store, _) = await harness([record("s1", sendId: "UNCERTAIN-1")], network, inputs: page(), foreground: "s1")
+    try await waitUntil { phases(store) == ["accepted"] }
+    precondition(network.sent.count == 1 && network.reconciled.count == 1 && network.reconciled[0] == ("s1", "UNCERTAIN-1"))
+    precondition(network.sleeps.isEmpty && network.alerts.isEmpty)
+
+    print("PASS: transient sync errors return to waiting with bounded retry, preserve identity across reconnect/handoff/creation, and never replay uncertain writes")
+    _ = dispatcher
   }
 }
 
