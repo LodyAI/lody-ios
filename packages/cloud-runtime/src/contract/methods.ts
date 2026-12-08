@@ -55,10 +55,18 @@ import {
   E2eeReplaceCheckpointResult,
   E2eeAutoPairParams,
   E2eeAutoPairResult,
+  E2eeInviteRevokeParams,
+  E2eeInviteRevokeResult,
   E2eeMachineSharingListParams,
   E2eeMachineSharingListResult,
   E2eeMachineSharingUpdateParams,
   E2eeMachineSharingUpdateResult,
+  E2eeMemberRetireParams,
+  E2eeMemberRetireResult,
+  E2eePairListPendingParams,
+  E2eePairListPendingResult,
+  E2eePasskeyParams,
+  E2eePasskeyResult,
   E2eeStateEvent,
   E2eeStatusParams,
 } from './e2ee.ts';
@@ -648,6 +656,21 @@ export const runtimeCalls = {
     result: E2eeAutoPairResult,
     timeoutMs: 30_000,
   },
+  e2eeInviteRevoke: {
+    params: E2eeInviteRevokeParams,
+    result: E2eeInviteRevokeResult,
+    timeoutMs: 30_000,
+  },
+  e2eeMemberRetire: {
+    params: E2eeMemberRetireParams,
+    result: E2eeMemberRetireResult,
+    timeoutMs: 30_000,
+  },
+  e2eePairListPending: {
+    params: E2eePairListPendingParams,
+    result: E2eePairListPendingResult,
+    timeoutMs: 30_000,
+  },
 } satisfies Record<string, CallSpec>;
 
 export const hostCalls = {
@@ -680,6 +703,11 @@ export const hostCalls = {
   e2eeAttachmentBlob: {
     params: E2eeAttachmentBlobParams,
     result: E2eeAttachmentBlobResult,
+    timeoutMs: 120_000,
+  },
+  e2eePasskey: {
+    params: E2eePasskeyParams,
+    result: E2eePasskeyResult,
     timeoutMs: 120_000,
   },
 } satisfies Record<string, CallSpec>;

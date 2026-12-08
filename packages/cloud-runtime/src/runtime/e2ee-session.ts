@@ -5,6 +5,8 @@ import type {
   E2eeCloudResult,
   E2eeCustodyParams,
   E2eeCustodyResult,
+  E2eePasskeyParams,
+  E2eePasskeyResult,
   E2eeStateEvent,
   E2eeWorkspaceStateKind,
 } from '../contract/e2ee.ts';
@@ -27,6 +29,7 @@ export function loadUpstreamE2ee(): Promise<UpstreamE2eeModule> {
 export interface E2eeHostBridge {
   custody(params: E2eeCustodyParams): Promise<E2eeCustodyResult>;
   cloud(params: E2eeCloudParams): Promise<E2eeCloudResult>;
+  passkey?(params: E2eePasskeyParams): Promise<E2eePasskeyResult>;
   emitState(event: E2eeStateEvent): void;
 }
 

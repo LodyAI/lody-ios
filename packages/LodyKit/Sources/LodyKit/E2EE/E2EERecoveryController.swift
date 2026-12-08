@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 enum RecoveryAuthMethod: String, CaseIterable, Identifiable {
   case password
   case file
+  case passkey
   var id: String { rawValue }
 }
 
@@ -17,10 +18,19 @@ final class E2EERecoveryModel: ObservableObject {
   @Published var setupPassword = ""
   @Published var setupFileBase64 = ""
   @Published var setupFileName: String?
+  @Published var setupPasskeyLabel = UIDevice.current.name
   @Published var restoreMethod: RecoveryAuthMethod = .password
   @Published var restorePassword = ""
   @Published var restoreFileBase64 = ""
   @Published var restoreFileName: String?
+  @Published var replaceMethod: RecoveryAuthMethod = .password
+  @Published var replacePassword = ""
+  @Published var replaceFileBase64 = ""
+  @Published var replaceFileName: String?
+  @Published var replacePasskeyLabel = UIDevice.current.name
+  @Published var replaceCompromised = false
+  @Published var passkeys: [RuntimeContract.E2eeRecoveryPasskeySummary] = []
+  @Published var securityEvents: [RuntimeContract.E2eeSecurityEventSummary] = []
   @Published var isBusy = false
   @Published var statusMessage: String?
   @Published var errorMessage: String?
@@ -47,6 +57,7 @@ final class E2EERecoveryModel: ObservableObject {
         hasPassword: true,
         hasFile: false,
         passkeyCount: 0,
+        passkeySupported: false,
         vaultId: "preview-vault",
         workspaces: [
           RuntimeContract.E2eeRecoveryVaultWorkspaceStatus(
@@ -59,6 +70,10 @@ final class E2EERecoveryModel: ObservableObject {
         ]
       )
     }
+  }
+
+  var passkeySupported: Bool {
+    vaultPlan?.passkeySupported == true
   }
 
   var isCurrentWorkspaceBackedUp: Bool {
@@ -96,10 +111,30 @@ final class E2EERecoveryModel: ObservableObject {
         )
         if result.ok, let plan = result.vaultPlan {
           vaultPlan = plan
+          if plan.passkeySupported != true {
+            if setupMethod == .passkey { setupMethod = .password }
+            if restoreMethod == .passkey { restoreMethod = .password }
+            if replaceMethod == .passkey { replaceMethod = .password }
+          }
+        }
+        let eventsResult = try await runtime.performE2EE(
+          RuntimeContract.Calls.E2eeRecovery.self,
+          RuntimeContract.E2eeRecoveryParams(operation: .vaultSecurityEvents)
+        )
+        if eventsResult.ok, let events = eventsResult.securityEvents {
+          securityEvents = events
         }
       } catch {
         // Non-fatal: keep setup/restore usable even if plan query fails.
       }
+    }
+  }
+
+  func pickFileForReplace() {
+    onPickImportFile { [weak self] name, data in
+      self?.replaceFileName = name
+      self?.replaceFileBase64 = data.base64EncodedString()
+      self?.errorMessage = nil
     }
   }
 
@@ -129,6 +164,16 @@ final class E2EERecoveryModel: ObservableObject {
         return !setupFileBase64.isEmpty
       }
       return true
+    case .passkey:
+      return passkeySupported
+    }
+  }
+
+  private func contractMethod(_ method: RecoveryAuthMethod) -> RuntimeContract.E2eeRecoveryParamsMethod {
+    switch method {
+    case .password: return .password
+    case .file: return .file
+    case .passkey: return .passkey
     }
   }
 
@@ -169,7 +214,8 @@ final class E2EERecoveryModel: ObservableObject {
             workspaceId: workspaceId,
             fileBase64: method == .file && !existingFileBase64.isEmpty ? existingFileBase64 : nil,
             password: method == .password ? password : nil,
-            method: method == .file ? .file : .password
+            method: contractMethod(method),
+            passkeyLabel: method == .passkey ? setupPasskeyLabel : nil
           )
         )
         guard result.ok else {
@@ -205,6 +251,8 @@ final class E2EERecoveryModel: ObservableObject {
         return !restorePassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       }
       return true
+    case .passkey:
+      return passkeySupported
     }
   }
 
@@ -236,7 +284,7 @@ final class E2EERecoveryModel: ObservableObject {
             workspaceId: workspaceId,
             fileBase64: method == .file ? fileBase64 : nil,
             password: !password.isEmpty ? password : nil,
-            method: method == .file ? .file : .password
+            method: contractMethod(method)
           )
         )
         if result.ok {
@@ -245,6 +293,179 @@ final class E2EERecoveryModel: ObservableObject {
           loadPlan()
         } else {
           errorMessage = result.errorCode ?? String(localized: "e2ee.recovery.restoreFailed", bundle: .lody)
+        }
+      } catch {
+        errorMessage = error.localizedDescription
+      }
+    }
+  }
+
+  func addPasskeyToVault() {
+    guard !isBusy, passkeySupported else { return }
+    isBusy = true
+    errorMessage = nil
+    statusMessage = nil
+    let unlockMethod = setupMethod
+    let password = setupPassword
+    let fileBase64 = setupFileBase64
+    let label = setupPasskeyLabel
+    Task { @MainActor in
+      defer { isBusy = false }
+      guard !previewMode else {
+        statusMessage = String(localized: "e2ee.recovery.passkeyAdded", bundle: .lody)
+        return
+      }
+      do {
+        guard let runtime = DataRuntime.current else {
+          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+        }
+        let result = try await runtime.performE2EE(
+          RuntimeContract.Calls.E2eeRecovery.self,
+          RuntimeContract.E2eeRecoveryParams(
+            operation: .vaultAddPasskey,
+            fileBase64: unlockMethod == .file && !fileBase64.isEmpty ? fileBase64 : nil,
+            password: unlockMethod == .password && !password.isEmpty ? password : nil,
+            method: contractMethod(unlockMethod),
+            passkeyLabel: label
+          )
+        )
+        if result.ok {
+          passkeys = result.passkeys ?? passkeys
+          statusMessage = String(localized: "e2ee.recovery.passkeyAdded", bundle: .lody)
+          loadPlan()
+        } else {
+          errorMessage = result.errorCode ?? String(localized: "e2ee.recovery.exportFailed", bundle: .lody)
+        }
+      } catch {
+        errorMessage = error.localizedDescription
+      }
+    }
+  }
+
+  func removePasskeyFromVault(entryId: String) {
+    guard !isBusy else { return }
+    isBusy = true
+    errorMessage = nil
+    statusMessage = nil
+    let unlockMethod = setupMethod
+    let password = setupPassword
+    let fileBase64 = setupFileBase64
+    Task { @MainActor in
+      defer { isBusy = false }
+      guard !previewMode else { return }
+      do {
+        guard let runtime = DataRuntime.current else {
+          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+        }
+        let result = try await runtime.performE2EE(
+          RuntimeContract.Calls.E2eeRecovery.self,
+          RuntimeContract.E2eeRecoveryParams(
+            operation: .vaultRemovePasskey,
+            fileBase64: unlockMethod == .file && !fileBase64.isEmpty ? fileBase64 : nil,
+            password: unlockMethod == .password && !password.isEmpty ? password : nil,
+            method: contractMethod(unlockMethod),
+            entryId: entryId
+          )
+        )
+        if result.ok {
+          passkeys = result.passkeys ?? []
+          statusMessage = String(localized: "e2ee.recovery.passkeyRemoved", bundle: .lody)
+          loadPlan()
+        } else {
+          errorMessage = result.errorCode ?? String(localized: "e2ee.recovery.exportFailed", bundle: .lody)
+        }
+      } catch {
+        errorMessage = error.localizedDescription
+      }
+    }
+  }
+
+  func startOrContinueVaultReplacement() {
+    guard !isBusy else { return }
+    let isReplacing = vaultPlan?.replacing == true
+    let method = replaceMethod
+    let password = replacePassword
+    let fileBase64 = replaceFileBase64
+    let label = replacePasskeyLabel
+    let compromised = replaceCompromised
+    if method == .password && password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      return
+    }
+    if isReplacing && method == .file && fileBase64.isEmpty {
+      return
+    }
+    isBusy = true
+    errorMessage = nil
+    statusMessage = nil
+    Task { @MainActor in
+      defer {
+        isBusy = false
+        replacePassword = ""
+        replaceFileBase64 = ""
+      }
+      guard !previewMode else {
+        statusMessage = String(localized: "e2ee.recovery.replaceSuccess", bundle: .lody)
+        return
+      }
+      do {
+        guard let runtime = DataRuntime.current else {
+          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+        }
+        let result = try await runtime.performE2EE(
+          RuntimeContract.Calls.E2eeRecovery.self,
+          RuntimeContract.E2eeRecoveryParams(
+            operation: isReplacing ? .vaultContinueReplacement : .vaultReplace,
+            workspaceId: workspaceId,
+            fileBase64: isReplacing && method == .file ? fileBase64 : nil,
+            password: method == .password ? password : nil,
+            method: contractMethod(method),
+            passkeyLabel: method == .passkey ? label : nil,
+            compromised: compromised
+          )
+        )
+        if let exportBase64 = result.fileBase64, let data = Data(base64Encoded: exportBase64) {
+          let name = result.fileName ?? "lody-recovery-replacement.lody-recovery"
+          onExportData(data, name) { [weak self = self] _ in
+            self?.loadPlan()
+          }
+        }
+        if result.ok {
+          statusMessage = result.summary ?? String(localized: "e2ee.recovery.replaceSuccess", bundle: .lody)
+          loadPlan()
+        } else {
+          errorMessage = result.errorCode ?? String(localized: "e2ee.recovery.exportFailed", bundle: .lody)
+          loadPlan()
+        }
+      } catch {
+        errorMessage = error.localizedDescription
+      }
+    }
+  }
+
+  func abandonVaultReplacement() {
+    guard !isBusy else { return }
+    isBusy = true
+    errorMessage = nil
+    statusMessage = nil
+    Task { @MainActor in
+      defer { isBusy = false }
+      guard !previewMode else { return }
+      do {
+        guard let runtime = DataRuntime.current else {
+          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+        }
+        let result = try await runtime.performE2EE(
+          RuntimeContract.Calls.E2eeRecovery.self,
+          RuntimeContract.E2eeRecoveryParams(
+            operation: .vaultAbandonReplacement,
+            workspaceId: workspaceId
+          )
+        )
+        if result.ok {
+          statusMessage = result.summary ?? String(localized: "e2ee.recovery.replaceAbandoned", bundle: .lody)
+          loadPlan()
+        } else {
+          errorMessage = result.errorCode ?? String(localized: "e2ee.recovery.exportFailed", bundle: .lody)
         }
       } catch {
         errorMessage = error.localizedDescription
@@ -325,6 +546,10 @@ private struct E2EERecoveryView: View {
             .tag(RecoveryAuthMethod.password)
           Text(String(localized: "e2ee.recovery.methodFile", bundle: .lody))
             .tag(RecoveryAuthMethod.file)
+          if model.passkeySupported {
+            Text(String(localized: "e2ee.recovery.methodPasskey", bundle: .lody))
+              .tag(RecoveryAuthMethod.passkey)
+          }
         }
         .pickerStyle(.segmented)
 
@@ -334,6 +559,14 @@ private struct E2EERecoveryView: View {
             text: $model.setupPassword
           )
           .accessibilityIdentifier("e2ee-recovery-export-password")
+        } else if model.setupMethod == .passkey {
+          if model.vaultPlan?.hasVault != true {
+            TextField(
+              String(localized: "e2ee.recovery.passkeyLabelPlaceholder", bundle: .lody),
+              text: $model.setupPasskeyLabel
+            )
+            .accessibilityIdentifier("e2ee-recovery-passkey-label")
+          }
         } else if model.vaultPlan?.hasVault == true {
           Button(action: model.pickFileForSetup) {
             HStack {
@@ -370,6 +603,10 @@ private struct E2EERecoveryView: View {
             .tag(RecoveryAuthMethod.password)
           Text(String(localized: "e2ee.recovery.methodFile", bundle: .lody))
             .tag(RecoveryAuthMethod.file)
+          if model.passkeySupported {
+            Text(String(localized: "e2ee.recovery.methodPasskey", bundle: .lody))
+              .tag(RecoveryAuthMethod.passkey)
+          }
         }
         .pickerStyle(.segmented)
 
@@ -408,6 +645,140 @@ private struct E2EERecoveryView: View {
         .disabled(!model.canSubmitRestore)
         .accessibilityIdentifier("e2ee-recovery-restore-button")
       }
+
+      if let plan = model.vaultPlan, plan.hasVault {
+        if model.passkeySupported {
+          Section(header: Text(String(localized: "e2ee.recovery.passkeysHeader", bundle: .lody))) {
+            TextField(
+              String(localized: "e2ee.recovery.passkeyLabelPlaceholder", bundle: .lody),
+              text: $model.setupPasskeyLabel
+            )
+            Button(action: model.addPasskeyToVault) {
+              Label(
+                String(localized: "e2ee.recovery.addPasskeyButton", bundle: .lody),
+                systemImage: "person.badge.key"
+              )
+              .frame(minHeight: 44)
+            }
+            .disabled(model.isBusy)
+            .accessibilityIdentifier("e2ee-recovery-add-passkey-button")
+
+            ForEach(model.passkeys, id: \.entryId) { passkey in
+              HStack {
+                Text(passkey.label)
+                Spacer()
+                Button(role: .destructive) {
+                  model.removePasskeyFromVault(entryId: passkey.entryId)
+                } label: {
+                  Text(String(localized: "e2ee.recovery.removePasskeyButton", bundle: .lody))
+                }
+                .disabled(model.isBusy)
+              }
+              .frame(minHeight: 44)
+            }
+          }
+        }
+
+        Section(
+          header: Text(String(localized: "e2ee.recovery.replaceHeader", bundle: .lody)),
+          footer: Text(String(localized: "e2ee.recovery.replaceFooter", bundle: .lody))
+        ) {
+          Picker(
+            String(localized: "e2ee.recovery.methodLabel", bundle: .lody),
+            selection: $model.replaceMethod
+          ) {
+            Text(String(localized: "e2ee.recovery.methodPassword", bundle: .lody))
+              .tag(RecoveryAuthMethod.password)
+            Text(String(localized: "e2ee.recovery.methodFile", bundle: .lody))
+              .tag(RecoveryAuthMethod.file)
+            if model.passkeySupported {
+              Text(String(localized: "e2ee.recovery.methodPasskey", bundle: .lody))
+                .tag(RecoveryAuthMethod.passkey)
+            }
+          }
+          .pickerStyle(.segmented)
+
+          if model.replaceMethod == .password {
+            SecureField(
+              String(localized: "e2ee.create.passwordPlaceholder", bundle: .lody),
+              text: $model.replacePassword
+            )
+          } else if model.replaceMethod == .file && plan.replacing {
+            Button(action: model.pickFileForReplace) {
+              HStack {
+                Label(
+                  model.replaceFileName ?? String(localized: "e2ee.recovery.pickFileButton", bundle: .lody),
+                  systemImage: "doc.badge.plus"
+                )
+                Spacer()
+              }
+              .frame(minHeight: 44)
+            }
+          } else if model.replaceMethod == .passkey && !plan.replacing {
+            TextField(
+              String(localized: "e2ee.recovery.passkeyLabelPlaceholder", bundle: .lody),
+              text: $model.replacePasskeyLabel
+            )
+          }
+
+          Toggle(
+            String(localized: "e2ee.recovery.replaceCompromisedToggle", bundle: .lody),
+            isOn: $model.replaceCompromised
+          )
+
+          Button(action: model.startOrContinueVaultReplacement) {
+            Label(
+              plan.replacing
+                ? String(localized: "e2ee.recovery.continueReplaceButton", bundle: .lody)
+                : String(localized: "e2ee.recovery.replaceButton", bundle: .lody),
+              systemImage: "arrow.triangle.2.circlepath"
+            )
+            .frame(minHeight: 44)
+          }
+          .disabled(model.isBusy)
+          .accessibilityIdentifier("e2ee-recovery-replace-button")
+
+          if plan.replacing {
+            Button(role: .destructive, action: model.abandonVaultReplacement) {
+              Label(
+                String(localized: "e2ee.recovery.abandonReplaceButton", bundle: .lody),
+                systemImage: "xmark.circle"
+              )
+              .frame(minHeight: 44)
+            }
+            .disabled(model.isBusy)
+            .accessibilityIdentifier("e2ee-recovery-abandon-replace-button")
+          }
+        }
+      }
+
+      if !model.securityEvents.isEmpty {
+        Section(header: Text(String(localized: "e2ee.recovery.securityEventsHeader", bundle: .lody))) {
+          ForEach(Array(model.securityEvents.enumerated()), id: \.offset) { _, event in
+            HStack {
+              Text(securityEventTitle(event.kind))
+              Spacer()
+              Text(
+                Date(timeIntervalSince1970: Double(event.occurredAt) / 1000.0),
+                style: .relative
+              )
+              .font(.caption)
+              .foregroundColor(.secondary)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private func securityEventTitle(_ kind: RuntimeContract.E2eeSecurityEventSummaryKind) -> String {
+    switch kind {
+    case .personalDeviceRecovered:
+      return String(localized: "e2ee.recovery.eventRecovered", bundle: .lody)
+    case .vaultReplacementReserved:
+      return String(localized: "e2ee.recovery.eventReplaceReserved", bundle: .lody)
+    case .vaultReplacementFinished:
+      return String(localized: "e2ee.recovery.eventReplaceFinished", bundle: .lody)
     }
   }
 

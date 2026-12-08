@@ -2,8 +2,15 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { Effect } from 'effect';
 import { ContractError } from './channel.ts';
 import {
+  handleVaultAbandonReplacement,
+  handleVaultAddPasskey,
+  handleVaultContinueReplacement,
+  handleVaultListPasskeys,
   handleVaultPlan,
+  handleVaultRemovePasskey,
+  handleVaultReplace,
   handleVaultRestore,
+  handleVaultSecurityEvents,
   handleVaultSetup,
 } from './e2ee-recovery-vault.ts';
 import {
@@ -1185,6 +1192,49 @@ export function createE2eeManagementController(
           { session: deps.session, bridge: deps.bridge, accountId },
           params,
         );
+      }
+      if (params.operation === 'vaultListPasskeys') {
+        return handleVaultListPasskeys(
+          { session: deps.session, bridge: deps.bridge, accountId },
+          params,
+        );
+      }
+      if (params.operation === 'vaultAddPasskey') {
+        return handleVaultAddPasskey(
+          { session: deps.session, bridge: deps.bridge, accountId },
+          params,
+        );
+      }
+      if (params.operation === 'vaultRemovePasskey') {
+        return handleVaultRemovePasskey(
+          { session: deps.session, bridge: deps.bridge, accountId },
+          params,
+        );
+      }
+      if (params.operation === 'vaultReplace') {
+        return handleVaultReplace(
+          { session: deps.session, bridge: deps.bridge, accountId },
+          params,
+        );
+      }
+      if (params.operation === 'vaultContinueReplacement') {
+        return handleVaultContinueReplacement(
+          { session: deps.session, bridge: deps.bridge, accountId },
+          params,
+        );
+      }
+      if (params.operation === 'vaultAbandonReplacement') {
+        return handleVaultAbandonReplacement(
+          { session: deps.session, bridge: deps.bridge, accountId },
+          params,
+        );
+      }
+      if (params.operation === 'vaultSecurityEvents') {
+        return handleVaultSecurityEvents({
+          session: deps.session,
+          bridge: deps.bridge,
+          accountId,
+        });
       }
       if (params.operation === 'vaultRestore') {
         // Auto-detect legacy iOS v2 `.lodykey.json` files passed via `fileBase64`

@@ -28,6 +28,7 @@ final class E2EEPairingModel: ObservableObject {
   @Published var scannerTarget: Mode = .requester
   @Published var copiedCode = false
   @Published var pendingAutoPairRequests: [RuntimeContract.E2eeAutoPairRecord] = []
+  @Published var pendingManualPairRequests: [RuntimeContract.E2eeAccountPairingPendingSummary] = []
   @Published var pendingAutoPairId: String?
 
   private let previewMode: Bool
@@ -70,6 +71,12 @@ final class E2EEPairingModel: ObservableObject {
         )
       ), result.ok, let records = result.records {
         pendingAutoPairRequests = records
+      }
+      if let pendingManual = try? await runtime.performE2EE(
+        RuntimeContract.Calls.E2eePairListPending.self,
+        RuntimeContract.E2eePairListPendingParams()
+      ) {
+        pendingManualPairRequests = pendingManual.requests.filter { $0.status == .pending }
       }
     }
   }
@@ -625,6 +632,23 @@ private struct E2EEPairingView: View {
             }
           }
           .padding(.vertical, 4)
+        }
+      }
+    }
+
+    if !model.pendingManualPairRequests.isEmpty {
+      Section(header: Text(String(localized: "e2ee.pairing.manualPendingHeader", bundle: .lody))) {
+        ForEach(model.pendingManualPairRequests, id: \.requestId) { req in
+          VStack(alignment: .leading, spacing: 4) {
+            Text(req.deviceName)
+              .font(.headline)
+            if let location = req.approximateLocation, !location.isEmpty {
+              Text(location)
+                .font(.caption)
+                .foregroundColor(.secondary)
+            }
+          }
+          .padding(.vertical, 2)
         }
       }
     }

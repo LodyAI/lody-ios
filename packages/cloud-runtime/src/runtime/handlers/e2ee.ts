@@ -30,6 +30,9 @@ export interface E2eeExtensionHandlers {
   e2eeMachineSharingList?: HandlerOf<'e2eeMachineSharingList'>;
   e2eeMachineSharingUpdate?: HandlerOf<'e2eeMachineSharingUpdate'>;
   e2eeAutoPair?: HandlerOf<'e2eeAutoPair'>;
+  e2eeInviteRevoke?: HandlerOf<'e2eeInviteRevoke'>;
+  e2eeMemberRetire?: HandlerOf<'e2eeMemberRetire'>;
+  e2eePairListPending?: HandlerOf<'e2eePairListPending'>;
 }
 
 function failClosed(): never {
@@ -124,5 +127,20 @@ export function registerE2ee(
   );
   channel.handle('e2eeAutoPair', async (params) =>
     resolved.e2eeAutoPair ? resolved.e2eeAutoPair(params) : failClosed(),
+  );
+  channel.handle('e2eeInviteRevoke', async (params) =>
+    resolved.e2eeInviteRevoke
+      ? resolved.e2eeInviteRevoke(params)
+      : failClosed(),
+  );
+  channel.handle('e2eeMemberRetire', async (params) =>
+    resolved.e2eeMemberRetire
+      ? resolved.e2eeMemberRetire(params)
+      : failClosed(),
+  );
+  channel.handle('e2eePairListPending', async (params) =>
+    resolved.e2eePairListPending
+      ? resolved.e2eePairListPending(params)
+      : failClosed(),
   );
 }

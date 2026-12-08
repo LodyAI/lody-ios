@@ -105,6 +105,43 @@ export const E2eeCloudResult = z
   .meta({ id: 'E2eeCloudResult' });
 export type E2eeCloudResult = z.output<typeof E2eeCloudResult>;
 
+export const E2eePasskeyParams = z
+  .discriminatedUnion('operation', [
+    z.object({
+      operation: z.literal('available'),
+    }),
+    z.object({
+      operation: z.literal('register'),
+      rpId: z.string().min(1),
+      userHandleBase64: z.string().min(1),
+      userName: z.string().min(1),
+      prfInputBase64: z.string().min(1),
+      excludeCredentialIds: z.array(z.string()),
+    }),
+    z.object({
+      operation: z.literal('authenticate'),
+      rpId: z.string().min(1),
+      prfInputBase64: z.string().min(1),
+      allowCredentialIds: z.array(z.string()),
+    }),
+  ])
+  .meta({ id: 'E2eePasskeyParams' });
+export type E2eePasskeyParams = z.input<typeof E2eePasskeyParams>;
+
+export const E2eePasskeyResult = z
+  .object({
+    ok: z.boolean(),
+    available: z.boolean().optional(),
+    credentialId: z.string().optional(),
+    prfEnabled: z.boolean().optional(),
+    userHandleBase64: z.string().optional(),
+    userVerified: z.boolean().optional(),
+    prfFirstBase64: z.string().optional(),
+    errorCode: z.string().optional(),
+  })
+  .meta({ id: 'E2eePasskeyResult' });
+export type E2eePasskeyResult = z.output<typeof E2eePasskeyResult>;
+
 export const E2eeAttachmentManifest = z
   .object({
     v: z.number().int().min(1).max(1),
@@ -414,6 +451,24 @@ export const E2eeRecoveryVaultWorkspaceStatus = z
   })
   .meta({ id: 'E2eeRecoveryVaultWorkspaceStatus' });
 
+export const E2eeRecoveryPasskeySummary = z
+  .object({
+    entryId: z.string().min(1),
+    label: z.string(),
+  })
+  .meta({ id: 'E2eeRecoveryPasskeySummary' });
+
+export const E2eeSecurityEventSummary = z
+  .object({
+    kind: z.enum([
+      'personal_device_recovered',
+      'vault_replacement_reserved',
+      'vault_replacement_finished',
+    ]),
+    occurredAt: z.number().int().nonnegative(),
+  })
+  .meta({ id: 'E2eeSecurityEventSummary' });
+
 export const E2eeRecoveryVaultPlan = z
   .object({
     hasVault: z.boolean(),
@@ -421,6 +476,7 @@ export const E2eeRecoveryVaultPlan = z
     hasPassword: z.boolean(),
     hasFile: z.boolean(),
     passkeyCount: z.number().int().nonnegative(),
+    passkeySupported: z.boolean().optional(),
     vaultId: z.string().optional(),
     workspaces: z.array(E2eeRecoveryVaultWorkspaceStatus),
   })
@@ -435,13 +491,25 @@ export const E2eeRecoveryParams = z
       'vaultPlan',
       'vaultSetup',
       'vaultRestore',
+      'vaultListPasskeys',
+      'vaultAddPasskey',
+      'vaultRemovePasskey',
+      'vaultReplace',
+      'vaultContinueReplacement',
+      'vaultAbandonReplacement',
+      'vaultSecurityEvents',
     ]),
     workspaceId: z.string().min(1).optional(),
     bundleJson: z.string().optional(),
     fileBase64: z.string().optional(),
     password: z.string().optional(),
-    method: z.enum(['password', 'file']).optional(),
+    method: z.enum(['password', 'file', 'passkey']).optional(),
     serviceLocator: z.string().min(1).optional(),
+    passkeyLabel: z.string().optional(),
+    entryId: z.string().optional(),
+    compromised: z.boolean().optional(),
+    cursor: z.string().optional(),
+    limit: z.number().int().positive().max(50).optional(),
   })
   .meta({ id: 'E2eeRecoveryParams' });
 
@@ -458,6 +526,11 @@ export const E2eeRecoveryResult = z
     vaultPlan: E2eeRecoveryVaultPlan.optional(),
     restoredWorkspaceIds: z.array(z.string()).optional(),
     backedUpWorkspaceIds: z.array(z.string()).optional(),
+    passkeys: z.array(E2eeRecoveryPasskeySummary).optional(),
+    pendingPasskeyRemovals: z.array(E2eeRecoveryPasskeySummary).optional(),
+    securityEvents: z.array(E2eeSecurityEventSummary).optional(),
+    securityEventsDisabled: z.boolean().optional(),
+    replacementOutcome: z.string().optional(),
   })
   .meta({ id: 'E2eeRecoveryResult' });
 
@@ -555,3 +628,53 @@ export const E2eeAutoPairResult = z
     errorCode: z.string().optional(),
   })
   .meta({ id: 'E2eeAutoPairResult' });
+
+export const E2eeInviteRevokeParams = z
+  .object({
+    workspaceId: z.string().min(1),
+    token: z.string().min(1),
+  })
+  .meta({ id: 'E2eeInviteRevokeParams' });
+
+export const E2eeInviteRevokeResult = z
+  .object({
+    ok: z.boolean(),
+    revoked: z.boolean(),
+  })
+  .meta({ id: 'E2eeInviteRevokeResult' });
+
+export const E2eeMemberRetireParams = z
+  .object({
+    workspaceId: z.string().min(1),
+    token: z.string().min(1).optional(),
+    keyPackageHex: z.string().min(1).optional(),
+  })
+  .meta({ id: 'E2eeMemberRetireParams' });
+
+export const E2eeMemberRetireResult = z
+  .object({
+    ok: z.boolean(),
+    state: z.string().min(1),
+  })
+  .meta({ id: 'E2eeMemberRetireResult' });
+
+export const E2eeAccountPairingPendingSummary = z
+  .object({
+    requestId: z.string().min(1),
+    status: z.enum(['pending', 'approved', 'declined', 'expired']),
+    deviceName: z.string(),
+    approximateLocation: z.string().optional(),
+    requestedAt: z.number().int().nonnegative(),
+    expiresAt: z.number().int().nonnegative(),
+  })
+  .meta({ id: 'E2eeAccountPairingPendingSummary' });
+
+export const E2eePairListPendingParams = z
+  .object({})
+  .meta({ id: 'E2eePairListPendingParams' });
+
+export const E2eePairListPendingResult = z
+  .object({
+    requests: z.array(E2eeAccountPairingPendingSummary),
+  })
+  .meta({ id: 'E2eePairListPendingResult' });

@@ -9,6 +9,7 @@
     <key>com.apple.developer.associated-domains</key>
     <array>
       <string>applinks:lody.ai</string>
+      <string>webcredentials:lody.ai</string>
     </array>
     <key>com.apple.security.application-groups</key>
     <array>

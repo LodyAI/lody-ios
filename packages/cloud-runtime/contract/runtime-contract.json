@@ -121,6 +121,11 @@
       "result": "E2eeInviteListPendingResult",
       "timeoutMs": 30000
     },
+    "e2eeInviteRevoke": {
+      "params": "E2eeInviteRevokeParams",
+      "result": "E2eeInviteRevokeResult",
+      "timeoutMs": 30000
+    },
     "e2eeMachineOffer": {
       "params": "E2eeMachineOfferParams",
       "result": "E2eeMachineOfferResult",
@@ -146,10 +151,20 @@
       "result": "E2eeManageListResult",
       "timeoutMs": 30000
     },
+    "e2eeMemberRetire": {
+      "params": "E2eeMemberRetireParams",
+      "result": "E2eeMemberRetireResult",
+      "timeoutMs": 30000
+    },
     "e2eePairApprove": {
       "params": "E2eePairApproveParams",
       "result": "E2eePairApproveResult",
       "timeoutMs": 60000
+    },
+    "e2eePairListPending": {
+      "params": "E2eePairListPendingParams",
+      "result": "E2eePairListPendingResult",
+      "timeoutMs": 30000
     },
     "e2eePairPoll": {
       "params": "E2eePairPollParams",
@@ -464,6 +479,11 @@
       "params": "E2eeCustodyParams",
       "result": "E2eeCustodyResult",
       "timeoutMs": 15000
+    },
+    "e2eePasskey": {
+      "params": "E2eePasskeyParams",
+      "result": "E2eePasskeyResult",
+      "timeoutMs": 120000
     },
     "githubMentions": {
       "params": "GitHubMentionsParams",
@@ -2066,6 +2086,35 @@
       },
       "required": ["entries", "truncated"]
     },
+    "E2eeAccountPairingPendingSummary": {
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "minLength": 1 },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "declined", "expired"]
+        },
+        "deviceName": { "type": "string" },
+        "approximateLocation": { "type": "string" },
+        "requestedAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "expiresAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "requestId",
+        "status",
+        "deviceName",
+        "requestedAt",
+        "expiresAt"
+      ]
+    },
     "E2eeAttachmentBlobParams": {
       "oneOf": [
         {
@@ -2459,6 +2508,22 @@
       },
       "required": ["requests"]
     },
+    "E2eeInviteRevokeParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "token": { "type": "string", "minLength": 1 }
+      },
+      "required": ["workspaceId", "token"]
+    },
+    "E2eeInviteRevokeResult": {
+      "type": "object",
+      "properties": {
+        "ok": { "type": "boolean" },
+        "revoked": { "type": "boolean" }
+      },
+      "required": ["ok", "revoked"]
+    },
     "E2eeMachineOfferParams": {
       "type": "object",
       "properties": {
@@ -2643,6 +2708,23 @@
         "members"
       ]
     },
+    "E2eeMemberRetireParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "token": { "type": "string", "minLength": 1 },
+        "keyPackageHex": { "type": "string", "minLength": 1 }
+      },
+      "required": ["workspaceId"]
+    },
+    "E2eeMemberRetireResult": {
+      "type": "object",
+      "properties": {
+        "ok": { "type": "boolean" },
+        "state": { "type": "string", "minLength": 1 }
+      },
+      "required": ["ok", "state"]
+    },
     "E2eeMemberSummary": {
       "type": "object",
       "properties": {
@@ -2679,6 +2761,17 @@
         "status": { "type": "string", "minLength": 1 }
       },
       "required": ["ok", "status"]
+    },
+    "E2eePairListPendingParams": { "type": "object", "properties": {} },
+    "E2eePairListPendingResult": {
+      "type": "object",
+      "properties": {
+        "requests": {
+          "type": "array",
+          "items": { "$ref": "E2eeAccountPairingPendingSummary" }
+        }
+      },
+      "required": ["requests"]
     },
     "E2eePairPollParams": {
       "type": "object",
@@ -2721,6 +2814,71 @@
         "deviceLabel": { "type": "string" }
       },
       "required": ["pairingSessionId", "status"]
+    },
+    "E2eePasskeyParams": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "operation": { "type": "string", "const": "available" }
+          },
+          "required": ["operation"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": { "type": "string", "const": "register" },
+            "rpId": { "type": "string", "minLength": 1 },
+            "userHandleBase64": { "type": "string", "minLength": 1 },
+            "userName": { "type": "string", "minLength": 1 },
+            "prfInputBase64": { "type": "string", "minLength": 1 },
+            "excludeCredentialIds": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          },
+          "required": [
+            "operation",
+            "rpId",
+            "userHandleBase64",
+            "userName",
+            "prfInputBase64",
+            "excludeCredentialIds"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": { "type": "string", "const": "authenticate" },
+            "rpId": { "type": "string", "minLength": 1 },
+            "prfInputBase64": { "type": "string", "minLength": 1 },
+            "allowCredentialIds": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          },
+          "required": [
+            "operation",
+            "rpId",
+            "prfInputBase64",
+            "allowCredentialIds"
+          ]
+        }
+      ]
+    },
+    "E2eePasskeyResult": {
+      "type": "object",
+      "properties": {
+        "ok": { "type": "boolean" },
+        "available": { "type": "boolean" },
+        "credentialId": { "type": "string" },
+        "prfEnabled": { "type": "boolean" },
+        "userHandleBase64": { "type": "string" },
+        "userVerified": { "type": "boolean" },
+        "prfFirstBase64": { "type": "string" },
+        "errorCode": { "type": "string" }
+      },
+      "required": ["ok"]
     },
     "E2eePendingJoinRequest": {
       "type": "object",
@@ -2765,17 +2923,37 @@
             "restore",
             "vaultPlan",
             "vaultSetup",
-            "vaultRestore"
+            "vaultRestore",
+            "vaultListPasskeys",
+            "vaultAddPasskey",
+            "vaultRemovePasskey",
+            "vaultReplace",
+            "vaultContinueReplacement",
+            "vaultAbandonReplacement",
+            "vaultSecurityEvents"
           ]
         },
         "workspaceId": { "type": "string", "minLength": 1 },
         "bundleJson": { "type": "string" },
         "fileBase64": { "type": "string" },
         "password": { "type": "string" },
-        "method": { "type": "string", "enum": ["password", "file"] },
-        "serviceLocator": { "type": "string", "minLength": 1 }
+        "method": { "type": "string", "enum": ["password", "file", "passkey"] },
+        "serviceLocator": { "type": "string", "minLength": 1 },
+        "passkeyLabel": { "type": "string" },
+        "entryId": { "type": "string" },
+        "compromised": { "type": "boolean" },
+        "cursor": { "type": "string" },
+        "limit": { "type": "integer", "exclusiveMinimum": 0, "maximum": 50 }
       },
       "required": ["operation"]
+    },
+    "E2eeRecoveryPasskeySummary": {
+      "type": "object",
+      "properties": {
+        "entryId": { "type": "string", "minLength": 1 },
+        "label": { "type": "string" }
+      },
+      "required": ["entryId", "label"]
     },
     "E2eeRecoveryResult": {
       "type": "object",
@@ -2796,7 +2974,21 @@
         "backedUpWorkspaceIds": {
           "type": "array",
           "items": { "type": "string" }
-        }
+        },
+        "passkeys": {
+          "type": "array",
+          "items": { "$ref": "E2eeRecoveryPasskeySummary" }
+        },
+        "pendingPasskeyRemovals": {
+          "type": "array",
+          "items": { "$ref": "E2eeRecoveryPasskeySummary" }
+        },
+        "securityEvents": {
+          "type": "array",
+          "items": { "$ref": "E2eeSecurityEventSummary" }
+        },
+        "securityEventsDisabled": { "type": "boolean" },
+        "replacementOutcome": { "type": "string" }
       },
       "required": ["ok"]
     },
@@ -2812,6 +3004,7 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
+        "passkeySupported": { "type": "boolean" },
         "vaultId": { "type": "string" },
         "workspaces": {
           "type": "array",
@@ -2860,6 +3053,25 @@
         }
       },
       "required": ["ok", "state"]
+    },
+    "E2eeSecurityEventSummary": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "personal_device_recovered",
+            "vault_replacement_reserved",
+            "vault_replacement_finished"
+          ]
+        },
+        "occurredAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["kind", "occurredAt"]
     },
     "E2eeStateEvent": {
       "type": "object",

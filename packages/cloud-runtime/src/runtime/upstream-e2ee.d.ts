@@ -15,6 +15,8 @@ export const e2eeRemoteMachine: Record<string, any>;
 export const e2eeCheckpointJoin: Record<string, any>;
 export const e2eeRecoveryRestore: Record<string, any>;
 export const e2eeVaultReplacement: Record<string, any>;
+export const e2eePasskeyUnlock: Record<string, any>;
+export const e2eePasskeyPlatform: Record<string, any>;
 export const clientE2ee: Record<string, any>;
 export const clientE2eeNetwork: Record<string, any>;
 export const clientE2eeRecovery: Record<string, any>;

@@ -383,6 +383,7 @@ export interface E2eeOnboardingController {
     | 'e2eePairStart'
     | 'e2eePairPoll'
     | 'e2eePairApprove'
+    | 'e2eePairListPending'
     | 'e2eeMachineOffer'
     | 'e2eeAutoPair'
   >;
@@ -2485,6 +2486,76 @@ export function createE2eeOnboardingController(
         };
       }
       return { ok: true, id: params.id, state: params.terminal };
+    },
+
+    async e2eePairListPending() {
+      const accountId = deps.getAccountId();
+      if (!accountId) {
+        throw new ContractError('e2ee_unauthenticated', false);
+      }
+      const reply = await deps.bridge.cloud({
+        transport: 'convex',
+        kind: 'query',
+        path: 'e2eeAccountPairing:pending',
+        args: {},
+      });
+      if (!reply.ok || !Array.isArray(reply.value)) {
+        return { requests: [] };
+      }
+      const requests: {
+        requestId: string;
+        status: 'pending' | 'approved' | 'declined' | 'expired';
+        deviceName: string;
+        approximateLocation?: string;
+        requestedAt: number;
+        expiresAt: number;
+      }[] = [];
+      for (const raw of reply.value) {
+        if (!raw || typeof raw !== 'object') continue;
+        const row = raw as Record<string, unknown>;
+        const requestId =
+          typeof row.requestId === 'string' && row.requestId.length > 0
+            ? row.requestId
+            : '';
+        if (!requestId) continue;
+        const rawStatus = row.status;
+        const status: 'pending' | 'approved' | 'declined' | 'expired' =
+          rawStatus === 'approved' ||
+          rawStatus === 'declined' ||
+          rawStatus === 'expired'
+            ? rawStatus
+            : 'pending';
+        const deviceName =
+          typeof row.deviceName === 'string' && row.deviceName.trim()
+            ? row.deviceName.trim()
+            : 'Device';
+        const approximateLocation =
+          typeof row.approximateLocation === 'string' &&
+          row.approximateLocation.trim()
+            ? row.approximateLocation.trim()
+            : undefined;
+        const requestedAt =
+          typeof row.requestedAt === 'number' &&
+          Number.isFinite(row.requestedAt) &&
+          row.requestedAt >= 0
+            ? Math.floor(row.requestedAt)
+            : 0;
+        const expiresAt =
+          typeof row.expiresAt === 'number' &&
+          Number.isFinite(row.expiresAt) &&
+          row.expiresAt >= 0
+            ? Math.floor(row.expiresAt)
+            : 0;
+        requests.push({
+          requestId,
+          status,
+          deviceName,
+          ...(approximateLocation ? { approximateLocation } : {}),
+          requestedAt,
+          expiresAt,
+        });
+      }
+      return { requests };
     },
   };
 

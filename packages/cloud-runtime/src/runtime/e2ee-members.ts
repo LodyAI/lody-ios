@@ -9,6 +9,10 @@ import type {
   E2eeInviteJoinResult,
   E2eeInviteListPendingParams,
   E2eeInviteListPendingResult,
+  E2eeInviteRevokeParams,
+  E2eeInviteRevokeResult,
+  E2eeMemberRetireParams,
+  E2eeMemberRetireResult,
   E2eePendingJoinRequest,
   E2eeReplaceCheckpointParams,
   E2eeReplaceCheckpointResult,
@@ -1839,11 +1843,94 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
     };
   }
 
+  async function e2eeInviteRevoke(
+    params: z.output<typeof E2eeInviteRevokeParams>,
+  ): Promise<z.input<typeof E2eeInviteRevokeResult>> {
+    const accountId = deps.getAccountId();
+    if (!accountId) {
+      throw new ContractError('unauthenticated', false);
+    }
+    const material = deps.e2ee.requireUnlocked(params.workspaceId);
+    if (!material.deviceCredential) {
+      throw new ContractError('e2ee_device_credential_missing', false);
+    }
+    const reply = await callConvex<{ revoked?: boolean }>(
+      deps.bridge,
+      'mutation',
+      'e2eeMembers:revoke',
+      {
+        workspaceId: params.workspaceId,
+        credential: material.deviceCredential,
+        token: params.token,
+      },
+      params.workspaceId,
+    );
+    const secrets = await readLinkSecrets(
+      deps.bridge,
+      accountId,
+      params.workspaceId,
+    );
+    if (params.token in secrets) {
+      delete secrets[params.token];
+      await writeLinkSecrets(
+        deps.bridge,
+        accountId,
+        params.workspaceId,
+        secrets,
+      );
+    }
+    return {
+      ok: true,
+      revoked: reply?.revoked !== false,
+    };
+  }
+
+  async function e2eeMemberRetire(
+    params: z.output<typeof E2eeMemberRetireParams>,
+  ): Promise<z.input<typeof E2eeMemberRetireResult>> {
+    const accountId = deps.getAccountId();
+    if (!accountId) {
+      throw new ContractError('unauthenticated', false);
+    }
+    let state = 'cancelled';
+    if (params.token && params.keyPackageHex) {
+      const reply = await callConvex<{ state?: string }>(
+        deps.bridge,
+        'mutation',
+        'e2eeMembers:retire',
+        {
+          token: params.token,
+          keyPackageHex: params.keyPackageHex,
+        },
+        params.workspaceId,
+      );
+      if (typeof reply?.state === 'string' && reply.state.length > 0) {
+        state = reply.state;
+      }
+    }
+    // Clear local custody and in-memory keys while permanently preserving the
+    // non-downgrade `.e2ee` pin (`forgetDeletedWorkspace` never unpins `pinnedEncrypted`).
+    await deps.bridge
+      .custody({
+        operation: 'clearScope',
+        accountId,
+        workspaceId: params.workspaceId,
+      })
+      .catch(() => {});
+    deps.e2ee.forgetDeletedWorkspace(params.workspaceId);
+    return {
+      ok: true,
+      state,
+    };
+  }
+
   return {
     e2eeInviteCreate,
     e2eeInviteJoin,
     e2eeInviteListPending,
     e2eeInviteDecide,
+    e2eeInviteRevoke,
+    e2eeMemberRetire,
     e2eeReplaceCheckpoint,
     acceptMemberJoinCheckpoint,
   };
