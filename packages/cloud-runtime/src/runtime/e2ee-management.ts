@@ -285,6 +285,190 @@ export interface E2eeManagementDeps {
   readonly getAccountId: () => string;
 }
 
+export const EPOCH_STAGING_BATCH_THRESHOLD = 50;
+
+/**
+ * Queries `query e2eeMailbox:batchStatus` (chunked to at most 100 slots per call)
+ * and summarizes delivery health for active devices at `epoch`.
+ */
+export async function queryMailboxBatchDeliverySummary(
+  bridge: E2eeHostBridge,
+  args: {
+    readonly workspaceId: string;
+    readonly credential?: string;
+    readonly genesisHash: string;
+    readonly epoch: number;
+    readonly recipientDeviceIds: readonly string[];
+  },
+): Promise<
+  | {
+      readonly installed: number;
+      readonly pending: number;
+      readonly needsRepair: number;
+    }
+  | undefined
+> {
+  if (!args.credential || args.recipientDeviceIds.length === 0) {
+    return undefined;
+  }
+  const genesis = args.genesisHash.toLowerCase();
+  const uniqueRecipients = [
+    ...new Set(args.recipientDeviceIds.map((d) => d.toLowerCase())),
+  ];
+  let installed = 0;
+  let pending = 0;
+  let needsRepair = 0;
+  let anySucceeded = false;
+
+  for (let offset = 0; offset < uniqueRecipients.length; offset += 100) {
+    const chunk = uniqueRecipients.slice(offset, offset + 100);
+    const slots = chunk.map((recipient) => ({
+      genesis,
+      epoch: args.epoch,
+      recipient,
+    }));
+    const reply = await bridge.cloud({
+      transport: 'convex',
+      kind: 'query',
+      path: 'e2eeMailbox:batchStatus',
+      workspaceId: args.workspaceId,
+      args: {
+        workspaceId: args.workspaceId,
+        credential: args.credential,
+        slots,
+      },
+    });
+    if (!reply.ok || !Array.isArray(reply.value)) {
+      continue;
+    }
+    anySucceeded = true;
+    for (const row of reply.value) {
+      if (!row || typeof row !== 'object') continue;
+      const status = (row as { status?: unknown }).status;
+      if (status === 'InstallationReported') {
+        installed += 1;
+      } else if (status === 'EnvelopeStored') {
+        pending += 1;
+      } else if (status === 'NeedsEnvelope') {
+        needsRepair += 1;
+      }
+    }
+  }
+  return anySucceeded ? { installed, pending, needsRepair } : undefined;
+}
+
+/**
+ * Stages a batch of epoch envelopes for large-workspace rotation using upstream
+ * `ownEpochStagedGroup` + `encodeEpochStagedGroup` via `mutation e2eeEpochStaging:stageGroup`.
+ */
+export async function stageEpochGroupBatch(
+  bridge: E2eeHostBridge,
+  upstream: Awaited<ReturnType<typeof loadUpstreamE2ee>>,
+  args: {
+    readonly workspaceId: string;
+    readonly credential: string;
+    readonly group: unknown;
+    readonly round?: string;
+    readonly includeReadback?: boolean;
+  },
+): Promise<{
+  readonly ok: boolean;
+  readonly group?: unknown;
+  readonly errorCode?: string;
+}> {
+  const { e2eeHost } = upstream;
+  const owned = e2eeHost.ownEpochStagedGroup(args.group);
+  if (owned._tag !== 'Success') {
+    throw new ContractError('e2ee_epoch_staging_invalid_group', false);
+  }
+  const encoded = e2eeHost.encodeEpochStagedGroup(owned.success);
+  const reply = await bridge.cloud({
+    transport: 'convex',
+    kind: 'mutation',
+    path: 'e2eeEpochStaging:stageGroup',
+    workspaceId: args.workspaceId,
+    args: {
+      workspaceId: args.workspaceId,
+      credential: args.credential,
+      group: encoded,
+      ...(args.round !== undefined ? { round: args.round } : {}),
+      ...(args.includeReadback ? { includeReadback: true } : {}),
+    },
+  });
+  if (!reply.ok) {
+    return {
+      ok: false,
+      errorCode: reply.errorCode ?? 'e2ee_epoch_staging_failed',
+    };
+  }
+  const val =
+    reply.value && typeof reply.value === 'object'
+      ? (reply.value as { ok?: unknown; group?: unknown })
+      : undefined;
+  return {
+    ok: val?.ok === true,
+    ...(val?.group !== undefined ? { group: val.group } : {}),
+  };
+}
+
+/**
+ * Releases staging capacity (`e2eeEpochStaging:releaseGroupCapacity`) or deletes
+ * a lost-race staged group (`e2eeEpochStaging:deleteGroup`) so large-workspace
+ * staging quota never leaks on commit failure or epoch contention.
+ */
+export async function cleanupEpochStagedGroup(
+  bridge: E2eeHostBridge,
+  upstream: Awaited<ReturnType<typeof loadUpstreamE2ee>>,
+  args: {
+    readonly workspaceId: string;
+    readonly credential: string;
+    readonly key: unknown;
+    readonly occupied?: { readonly epoch: number; readonly commitment: string };
+  },
+): Promise<boolean> {
+  const { e2eeHost } = upstream;
+  const wireKeyRes = e2eeHost.ownEpochStagedGroupKey(args.key);
+  if (wireKeyRes._tag !== 'Success') return false;
+  const key = wireKeyRes.success;
+
+  if (
+    args.occupied &&
+    args.occupied.epoch === key.epoch &&
+    /^[0-9a-f]{64}$/.test(args.occupied.commitment) &&
+    args.occupied.commitment !== key.commitment
+  ) {
+    const reply = await bridge.cloud({
+      transport: 'convex',
+      kind: 'mutation',
+      path: 'e2eeEpochStaging:deleteGroup',
+      workspaceId: args.workspaceId,
+      args: {
+        workspaceId: args.workspaceId,
+        credential: args.credential,
+        key,
+        occupied: {
+          epoch: args.occupied.epoch,
+          commitment: args.occupied.commitment,
+        },
+      },
+    });
+    return reply.ok;
+  }
+
+  const reply = await bridge.cloud({
+    transport: 'convex',
+    kind: 'mutation',
+    path: 'e2eeEpochStaging:releaseGroupCapacity',
+    workspaceId: args.workspaceId,
+    args: {
+      workspaceId: args.workspaceId,
+      credential: args.credential,
+      key,
+    },
+  });
+  return reply.ok;
+}
+
 export interface E2eeManagementController {
   readonly handlers: Pick<
     E2eeExtensionHandlers,
@@ -450,14 +634,29 @@ export function createE2eeManagementController(
         };
       });
 
+      const currentEpoch = Number(inspected?.epoch?.number ?? material.epoch);
+      const deliverySummary = await queryMailboxBatchDeliverySummary(
+        deps.bridge,
+        {
+          workspaceId,
+          credential: material.deviceCredential,
+          genesisHash: material.genesisHash,
+          epoch: currentEpoch,
+          recipientDeviceIds: devices
+            .filter((d) => !d.revoked)
+            .map((d) => d.deviceId),
+        },
+      ).catch(() => undefined);
+
       return {
         workspaceId,
         genesisHash: material.genesisHash,
-        epoch: Number(inspected?.epoch?.number ?? material.epoch),
+        epoch: currentEpoch,
         ownDeviceId: material.deviceId,
         safetyNumber: material.safetyNumber,
         devices,
         members,
+        ...(deliverySummary ? { deliverySummary } : {}),
       };
     },
 

@@ -53,6 +53,12 @@ import {
   E2eeRecoveryResult,
   E2eeReplaceCheckpointParams,
   E2eeReplaceCheckpointResult,
+  E2eeAutoPairParams,
+  E2eeAutoPairResult,
+  E2eeMachineSharingListParams,
+  E2eeMachineSharingListResult,
+  E2eeMachineSharingUpdateParams,
+  E2eeMachineSharingUpdateResult,
   E2eeStateEvent,
   E2eeStatusParams,
 } from './e2ee.ts';
@@ -626,6 +632,21 @@ export const runtimeCalls = {
     params: E2eeReplaceCheckpointParams,
     result: E2eeReplaceCheckpointResult,
     timeoutMs: 90_000,
+  },
+  e2eeMachineSharingList: {
+    params: E2eeMachineSharingListParams,
+    result: E2eeMachineSharingListResult,
+    timeoutMs: 30_000,
+  },
+  e2eeMachineSharingUpdate: {
+    params: E2eeMachineSharingUpdateParams,
+    result: E2eeMachineSharingUpdateResult,
+    timeoutMs: 60_000,
+  },
+  e2eeAutoPair: {
+    params: E2eeAutoPairParams,
+    result: E2eeAutoPairResult,
+    timeoutMs: 30_000,
   },
 } satisfies Record<string, CallSpec>;
 

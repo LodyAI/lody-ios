@@ -27,6 +27,9 @@ export interface E2eeExtensionHandlers {
   e2eeManageAction?: HandlerOf<'e2eeManageAction'>;
   e2eeRecovery?: HandlerOf<'e2eeRecovery'>;
   e2eeReplaceCheckpoint?: HandlerOf<'e2eeReplaceCheckpoint'>;
+  e2eeMachineSharingList?: HandlerOf<'e2eeMachineSharingList'>;
+  e2eeMachineSharingUpdate?: HandlerOf<'e2eeMachineSharingUpdate'>;
+  e2eeAutoPair?: HandlerOf<'e2eeAutoPair'>;
 }
 
 function failClosed(): never {
@@ -108,5 +111,18 @@ export function registerE2ee(
     resolved.e2eeReplaceCheckpoint
       ? resolved.e2eeReplaceCheckpoint(params)
       : failClosed(),
+  );
+  channel.handle('e2eeMachineSharingList', async (params) =>
+    resolved.e2eeMachineSharingList
+      ? resolved.e2eeMachineSharingList(params)
+      : failClosed(),
+  );
+  channel.handle('e2eeMachineSharingUpdate', async (params) =>
+    resolved.e2eeMachineSharingUpdate
+      ? resolved.e2eeMachineSharingUpdate(params)
+      : failClosed(),
+  );
+  channel.handle('e2eeAutoPair', async (params) =>
+    resolved.e2eeAutoPair ? resolved.e2eeAutoPair(params) : failClosed(),
   );
 }

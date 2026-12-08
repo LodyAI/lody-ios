@@ -5,6 +5,7 @@ import UIKit
 @MainActor
 final class E2EESecuritySettingsModel: ObservableObject {
   @Published var summary: RuntimeContract.E2eeManageListResult?
+  @Published var machineSharingPolicies: [RuntimeContract.E2eeMachineSharingPolicySummary] = []
   @Published var isLoading = false
   @Published var isMutating = false
   @Published var statusBanner: String?
@@ -76,6 +77,12 @@ final class E2EESecuritySettingsModel: ObservableObject {
           RuntimeContract.Calls.E2eeManageList.self,
           RuntimeContract.E2eeManageListParams(workspaceId: workspaceId)
         )
+        if let sharing = try? await runtime.performE2EE(
+          RuntimeContract.Calls.E2eeMachineSharingList.self,
+          RuntimeContract.E2eeMachineSharingListParams(workspaceId: workspaceId)
+        ) {
+          machineSharingPolicies = sharing.policies
+        }
       } catch {
         errorMessage = error.localizedDescription
       }
@@ -242,6 +249,39 @@ final class E2EESecuritySettingsModel: ObservableObject {
     }
   }
 
+  func updateMachineSharing(machineId: String, sharedWithTeam: Bool, projects: [String]) {
+    guard !isMutating else { return }
+    isMutating = true
+    errorMessage = nil
+    statusBanner = nil
+    Task { @MainActor in
+      defer { isMutating = false }
+      if previewMode { return }
+      do {
+        guard let runtime = DataRuntime.current else {
+          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+        }
+        let result = try await runtime.performE2EE(
+          RuntimeContract.Calls.E2eeMachineSharingUpdate.self,
+          RuntimeContract.E2eeMachineSharingUpdateParams(
+            workspaceId: workspaceId,
+            machineId: machineId,
+            sharedWithTeam: sharedWithTeam,
+            projects: projects
+          )
+        )
+        if result.ok {
+          statusBanner = String(localized: "e2ee.security.machineSharingUpdatedBanner", bundle: .lody)
+          load()
+        } else {
+          errorMessage = result.errorCode ?? String(localized: "e2ee.security.machineSharingUpdateFailed", bundle: .lody)
+        }
+      } catch {
+        errorMessage = error.localizedDescription
+      }
+    }
+  }
+
   static func roleDisplayLabel(_ role: RuntimeContract.E2eeMemberSummaryRole) -> String {
     switch role {
     case .owner: return String(localized: "e2ee.role.owner", bundle: .lody)
@@ -304,6 +344,23 @@ private struct E2EESecuritySettingsView: View {
             Text(String(summary.genesisHash.prefix(16)) + "…")
               .font(.system(.caption, design: .monospaced))
               .foregroundColor(.secondary)
+          }
+          if let delivery = summary.deliverySummary {
+            HStack {
+              Text(String(localized: "e2ee.security.keyDeliveryLabel", bundle: .lody))
+              Spacer()
+              Text(
+                String.localizedStringWithFormat(
+                  String(localized: "e2ee.security.keyDeliverySummary", bundle: .lody),
+                  delivery.installed,
+                  delivery.pending,
+                  delivery.needsRepair
+                )
+              )
+              .font(.caption)
+              .foregroundColor(delivery.needsRepair > 0 ? .orange : .secondary)
+              .accessibilityIdentifier("e2ee-security-delivery-summary")
+            }
           }
         }
 
@@ -380,6 +437,55 @@ private struct E2EESecuritySettingsView: View {
             Spacer()
             ProgressView()
             Spacer()
+          }
+        }
+      }
+
+      if !model.machineSharingPolicies.isEmpty {
+        Section(header: Text(String(localized: "e2ee.security.machineSharingHeader", bundle: .lody))) {
+          ForEach(model.machineSharingPolicies, id: \.machineId) { policy in
+            VStack(alignment: .leading, spacing: 4) {
+              HStack {
+                Text(policy.machineId)
+                  .font(.body)
+                Spacer()
+                if policy.removed {
+                  Text(String(localized: "e2ee.security.revokedTag", bundle: .lody))
+                    .font(.caption)
+                    .foregroundColor(.red)
+                } else if policy.isOwner {
+                  Toggle(
+                    "",
+                    isOn: Binding(
+                      get: { policy.sharedWithTeam },
+                      set: { next in
+                        model.updateMachineSharing(
+                          machineId: policy.machineId,
+                          sharedWithTeam: next,
+                          projects: policy.projects
+                        )
+                      }
+                    )
+                  )
+                  .labelsHidden()
+                  .disabled(model.isMutating)
+                } else {
+                  Text(
+                    policy.sharedWithTeam
+                      ? String(localized: "e2ee.security.machineSharedTag", bundle: .lody)
+                      : String(localized: "e2ee.security.machinePrivateTag", bundle: .lody)
+                  )
+                  .font(.caption)
+                  .foregroundColor(.secondary)
+                }
+              }
+              if policy.needsReSign {
+                Text(String(localized: "e2ee.security.machineSharingNeedsReSign", bundle: .lody))
+                  .font(.caption2)
+                  .foregroundColor(.orange)
+              }
+            }
+            .frame(minHeight: 44)
           }
         }
       }

@@ -360,6 +360,14 @@ export const E2eeManageListParams = z
   })
   .meta({ id: 'E2eeManageListParams' });
 
+export const E2eeMailboxDeliverySummary = z
+  .object({
+    installed: z.number().int().nonnegative(),
+    pending: z.number().int().nonnegative(),
+    needsRepair: z.number().int().nonnegative(),
+  })
+  .meta({ id: 'E2eeMailboxDeliverySummary' });
+
 export const E2eeManageListResult = z
   .object({
     workspaceId: z.string().min(1),
@@ -369,6 +377,7 @@ export const E2eeManageListResult = z
     safetyNumber: z.string().min(1),
     devices: z.array(E2eeDeviceSummary),
     members: z.array(E2eeMemberSummary),
+    deliverySummary: E2eeMailboxDeliverySummary.optional(),
   })
   .meta({ id: 'E2eeManageListResult' });
 
@@ -466,3 +475,81 @@ export const E2eeReplaceCheckpointResult = z
     epoch: z.number().int().nonnegative().optional(),
   })
   .meta({ id: 'E2eeReplaceCheckpointResult' });
+
+export const E2eeMachineSharingPolicySummary = z
+  .object({
+    machineId: z.string().min(1),
+    ownerMembershipId: z.string().min(1),
+    isOwner: z.boolean(),
+    generation: z.string().min(1),
+    revision: z.number().int().nonnegative(),
+    sharedWithTeam: z.boolean(),
+    projects: z.array(z.string()),
+    signerRevoked: z.boolean(),
+    needsReSign: z.boolean(),
+    removed: z.boolean(),
+  })
+  .meta({ id: 'E2eeMachineSharingPolicySummary' });
+
+export const E2eeMachineSharingListParams = z
+  .object({
+    workspaceId: z.string().min(1),
+  })
+  .meta({ id: 'E2eeMachineSharingListParams' });
+
+export const E2eeMachineSharingListResult = z
+  .object({
+    workspaceId: z.string().min(1),
+    policies: z.array(E2eeMachineSharingPolicySummary),
+  })
+  .meta({ id: 'E2eeMachineSharingListResult' });
+
+export const E2eeMachineSharingUpdateParams = z
+  .object({
+    workspaceId: z.string().min(1),
+    machineId: z.string().min(1),
+    sharedWithTeam: z.boolean(),
+    projects: z.array(z.string()).optional(),
+  })
+  .meta({ id: 'E2eeMachineSharingUpdateParams' });
+
+export const E2eeMachineSharingUpdateResult = z
+  .object({
+    ok: z.boolean(),
+    status: z.string().min(1),
+    revision: z.number().int().nonnegative().optional(),
+    errorCode: z.string().optional(),
+  })
+  .meta({ id: 'E2eeMachineSharingUpdateResult' });
+
+export const E2eeAutoPairRecord = z
+  .object({
+    id: z.string().min(1),
+    workspaceId: z.string().min(1),
+    genesisHash: z.string().min(1),
+    deviceName: z.string(),
+    expiresAt: z.number().int().nonnegative(),
+    state: z.enum(['pending', 'approved', 'declined', 'cancelled']),
+  })
+  .meta({ id: 'E2eeAutoPairRecord' });
+
+export const E2eeAutoPairParams = z
+  .object({
+    operation: z.enum(['announce', 'pending', 'poll', 'respond']),
+    id: z.string().min(1).optional(),
+    workspaceId: z.string().min(1).optional(),
+    genesisHash: z.string().min(1).optional(),
+    deviceName: z.string().optional(),
+    terminal: z.enum(['approved', 'declined', 'cancelled']).optional(),
+  })
+  .meta({ id: 'E2eeAutoPairParams' });
+
+export const E2eeAutoPairResult = z
+  .object({
+    ok: z.boolean(),
+    id: z.string().optional(),
+    state: z.enum(['pending', 'approved', 'declined', 'cancelled']).optional(),
+    records: z.array(E2eeAutoPairRecord).optional(),
+    errorCode: z.string().optional(),
+  })
+  .meta({ id: 'E2eeAutoPairResult' });

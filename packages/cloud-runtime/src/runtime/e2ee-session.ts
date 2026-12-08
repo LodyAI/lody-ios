@@ -1,3 +1,4 @@
+import { sha256 } from '@noble/hashes/sha2.js';
 import { Effect } from 'effect';
 import type {
   E2eeCloudParams,
@@ -728,6 +729,7 @@ export class E2eeSessionController {
   private deviceProfile: E2eeDeviceProfile = { client: 'mobile', os: 'iOS' };
   private serviceLocator: string | null = null;
   private readonly reportedDeviceProfiles = new Set<string>();
+  private readonly reportedInstallations = new Set<string>();
   private readonly unlockListeners = new Set<(workspaceId: string) => void>();
   private readonly stateListeners = new Set<(event: E2eeStateEvent) => void>();
   private readonly pendingLedgerRefreshes = new Map<
@@ -795,6 +797,11 @@ export class E2eeSessionController {
     for (const key of this.reportedDeviceProfiles) {
       if (key.startsWith(`${workspaceId}:`)) {
         this.reportedDeviceProfiles.delete(key);
+      }
+    }
+    for (const key of this.reportedInstallations) {
+      if (key.startsWith(`${workspaceId}:`)) {
+        this.reportedInstallations.delete(key);
       }
     }
     this.states.delete(workspaceId);
@@ -1464,6 +1471,7 @@ export class E2eeSessionController {
     }
     this.pendingLedgerRefreshes.clear();
     this.reportedDeviceProfiles.clear();
+    this.reportedInstallations.clear();
     this.activeWorkspaceId = '';
     this.activeAccountId = '';
     this.activeMode = 'plaintext';
@@ -1497,6 +1505,40 @@ export class E2eeSessionController {
       });
   }
 
+  private reportInstallationIfNeeded(material: WorkspaceKeyMaterial): void {
+    if (!material.deviceCredential || !material.verifiedLedger) return;
+    const envelope = material.epochEnvelopes?.get(material.epoch);
+    if (!envelope) return;
+    const revision = 0;
+    const dedupKey = `${material.workspaceId}:${material.epoch}:${revision}`;
+    if (this.reportedInstallations.has(dedupKey)) return;
+    this.reportedInstallations.add(dedupKey);
+    void loadUpstreamE2ee()
+      .then((upstream) =>
+        signAndReportEpochInstallation(this.bridge, upstream, {
+          workspaceId: material.workspaceId,
+          credential: material.deviceCredential!,
+          genesisHash: material.genesisHash,
+          epoch: material.epoch,
+          deviceId: material.deviceId,
+          seeds: material.seeds,
+          verifiedLedger: material.verifiedLedger,
+          revision,
+          source: {
+            _tag: 'Envelope',
+            sender: envelope.senderDeviceId.toLowerCase(),
+            frameDigest: bytesToHex(sha256(envelope.frame)),
+          },
+        }),
+      )
+      .then((ok) => {
+        if (!ok) this.reportedInstallations.delete(dedupKey);
+      })
+      .catch(() => {
+        this.reportedInstallations.delete(dedupKey);
+      });
+  }
+
   private publishState(event: E2eeStateEvent): E2eeStateEvent {
     this.states.set(event.workspaceId, event);
     this.bridge.emitState(event);
@@ -1505,6 +1547,7 @@ export class E2eeSessionController {
       this.activeMaterial?.workspaceId === event.workspaceId
     ) {
       this.reportDeviceProfileIfNeeded(this.activeMaterial);
+      this.reportInstallationIfNeeded(this.activeMaterial);
     }
     for (const listener of this.stateListeners) {
       try {
@@ -1575,6 +1618,245 @@ async function verifyAndOpenEpochEnvelope(
   }
 }
 
+/**
+ * Signs an upstream v2 installation report (`encodeInstallationReport`) and
+ * posts it best-effort to `mutation e2eeMailbox:report`.
+ */
+export async function signAndReportEpochInstallation(
+  bridge: E2eeHostBridge,
+  upstream: UpstreamE2eeModule,
+  args: {
+    readonly workspaceId: string;
+    readonly credential: string;
+    readonly genesisHash: string;
+    readonly epoch: number;
+    readonly deviceId: string;
+    readonly seeds: DeviceKeyTriad;
+    readonly verifiedLedger: unknown;
+    readonly revision?: number;
+    readonly source:
+      | {
+          readonly _tag: 'Envelope';
+          readonly sender: string;
+          readonly frameDigest: string;
+        }
+      | { readonly _tag: 'LocalPublication'; readonly recordHash: string };
+    readonly publicationHex?: string;
+  },
+): Promise<boolean> {
+  if (!args.credential) return false;
+  const { e2eeProtocol } = upstream;
+  const ledger = args.verifiedLedger as {
+    inspectState?: () => {
+      epoch?: {
+        number?: number;
+        keyCommitment?: { toBytes?: () => Uint8Array };
+        commitment?: { toBytes?: () => Uint8Array };
+      };
+    };
+  };
+  const epochInfo = ledger?.inspectState?.()?.epoch;
+  const commitmentBytes =
+    epochInfo?.keyCommitment?.toBytes?.() ?? epochInfo?.commitment?.toBytes?.();
+  if (
+    !(commitmentBytes instanceof Uint8Array) ||
+    commitmentBytes.length !== 32
+  ) {
+    return false;
+  }
+  const keySet = e2eeProtocol.deriveDeviceKeySet(args.seeds);
+  if (keySet._tag !== 'Success') return false;
+  const ctx = {
+    genesis: args.genesisHash.toLowerCase(),
+    epoch: args.epoch,
+    recipient: args.deviceId.toLowerCase(),
+    commitment: bytesToHex(commitmentBytes),
+    revision: args.revision ?? 0,
+    source: args.source,
+  };
+  const bodyRes = e2eeProtocol.installationBody(ctx);
+  if (bodyRes._tag !== 'Success') return false;
+  const reportBytes = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const signer = yield* e2eeProtocol.makeDeviceKeySigner({
+          signatureSeed: args.seeds.signatureSeed,
+          encryptionPublicKey: keySet.success.bundle.encryptionPublicKey,
+          transportPublicKey: keySet.success.bundle.transportPublicKey,
+        });
+        const sig = yield* signer.signDevice(
+          e2eeProtocol.INSTALLATION_REPORT_DOMAIN,
+          bodyRes.success,
+        );
+        const encoded = e2eeProtocol.encodeInstallationReport(ctx, sig);
+        if (encoded._tag !== 'Success') {
+          return yield* Effect.fail(
+            new Error('encode_installation_report_failed'),
+          );
+        }
+        return encoded.success as Uint8Array;
+      }),
+    ) as Effect.Effect<Uint8Array, unknown, never>,
+  ).catch(() => undefined);
+  if (!reportBytes) return false;
+  const reply = await bridge.cloud({
+    transport: 'convex',
+    kind: 'mutation',
+    path: 'e2eeMailbox:report',
+    workspaceId: args.workspaceId,
+    args: {
+      workspaceId: args.workspaceId,
+      credential: args.credential,
+      reportHex: bytesToHex(reportBytes),
+      ...(args.publicationHex !== undefined
+        ? { publicationHex: args.publicationHex }
+        : {}),
+    },
+  });
+  return reply.ok;
+}
+
+/**
+ * Requests mailbox repair (`mutation e2eeMailbox:repair`) when a received
+ * epoch envelope fails cryptographic authentication/decryption.
+ */
+export async function requestMailboxRepair(
+  bridge: E2eeHostBridge,
+  args: {
+    readonly workspaceId: string;
+    readonly credential: string;
+    readonly slot: {
+      readonly genesis: string;
+      readonly epoch: number;
+      readonly recipient: string;
+    };
+    readonly id: string;
+    readonly rejectedDigest?: string;
+  },
+): Promise<boolean> {
+  if (!args.credential || !args.id) return false;
+  const reply = await bridge.cloud({
+    transport: 'convex',
+    kind: 'mutation',
+    path: 'e2eeMailbox:repair',
+    workspaceId: args.workspaceId,
+    args: {
+      workspaceId: args.workspaceId,
+      credential: args.credential,
+      slot: {
+        genesis: args.slot.genesis.toLowerCase(),
+        epoch: args.slot.epoch,
+        recipient: args.slot.recipient.toLowerCase(),
+      },
+      id: args.id,
+      ...(args.rejectedDigest !== undefined
+        ? { rejectedDigest: args.rejectedDigest.toLowerCase() }
+        : {}),
+    },
+  });
+  return reply.ok;
+}
+
+/**
+ * Reads and verifies an epoch staged group (`query e2eeEpochStaging:readGroup`)
+ * when a large-workspace rotation staged envelopes in batch groups rather than
+ * direct single-envelope mailbox delivery, returning the verified envelope for
+ * `args.deviceId` if present and cryptographically valid.
+ */
+export async function readEpochKeyFromStagedGroup(
+  bridge: E2eeHostBridge,
+  upstream: UpstreamE2eeModule,
+  args: {
+    readonly workspaceId: string;
+    readonly credential?: string;
+    readonly genesisHash: string;
+    readonly targetEpoch: number;
+    readonly deviceId: string;
+    readonly seeds: DeviceKeyTriad;
+    readonly verifiedLedger: unknown;
+  },
+): Promise<
+  { readonly senderDeviceId: string; readonly frame: Uint8Array } | undefined
+> {
+  if (!args.credential || !args.verifiedLedger) return undefined;
+  const { e2eeHost, e2eeProtocol } = upstream;
+  const keyRes =
+    typeof e2eeHost.getCommittedEpochStagingKey === 'function'
+      ? e2eeHost.getCommittedEpochStagingKey(
+          args.verifiedLedger,
+          args.targetEpoch,
+        )
+      : undefined;
+  if (!keyRes || keyRes._tag !== 'Success') return undefined;
+  const wireKeyRes = e2eeHost.ownEpochStagedGroupKey(keyRes.success);
+  if (wireKeyRes._tag !== 'Success') return undefined;
+  const wireKey = wireKeyRes.success;
+  if (wireKey.genesis !== args.genesisHash.toLowerCase()) return undefined;
+
+  const reply = await bridge.cloud({
+    transport: 'convex',
+    kind: 'query',
+    path: 'e2eeEpochStaging:readGroup',
+    workspaceId: args.workspaceId,
+    args: {
+      workspaceId: args.workspaceId,
+      credential: args.credential,
+      key: wireKey,
+    },
+  });
+  if (!reply.ok || reply.value === null || reply.value === undefined) {
+    return undefined;
+  }
+  const decodedRes = e2eeHost.decodeEpochStagedGroup(reply.value);
+  if (decodedRes._tag !== 'Success') return undefined;
+  const group = decodedRes.success;
+  if (
+    group.genesis !== wireKey.genesis ||
+    group.epoch !== wireKey.epoch ||
+    group.commitment !== wireKey.commitment ||
+    group.recordHash !== wireKey.recordHash
+  ) {
+    return undefined;
+  }
+  if (typeof e2eeProtocol.authenticateEpochStagedGroup === 'function') {
+    const authRes = e2eeProtocol.authenticateEpochStagedGroup(
+      group,
+      args.verifiedLedger,
+    );
+    if (authRes && authRes._tag === 'Failure') {
+      return undefined;
+    }
+  }
+  const ownLower = args.deviceId.toLowerCase();
+  const envelopes: readonly {
+    readonly recipient?: string;
+    readonly sender?: string;
+    readonly frame?: Uint8Array;
+  }[] = Array.isArray(group.envelopes) ? group.envelopes : [];
+  for (const env of envelopes) {
+    if (!env?.frame || !(env.frame instanceof Uint8Array)) continue;
+    const routing = e2eeProtocol.envelopeRouting(env.frame);
+    if (routing._tag !== 'Success') continue;
+    if (routing.success.recipient !== ownLower) continue;
+    const opened = await verifyAndOpenEpochEnvelope(upstream, {
+      genesisHash: args.genesisHash,
+      epoch: args.targetEpoch,
+      senderDeviceId: routing.success.sender,
+      recipientDeviceId: args.deviceId,
+      seeds: args.seeds,
+      frame: env.frame,
+      verifiedLedger: args.verifiedLedger,
+    });
+    if (opened) {
+      return {
+        senderDeviceId: routing.success.sender,
+        frame: new Uint8Array(env.frame),
+      };
+    }
+  }
+  return undefined;
+}
+
 async function hydrateEpochFromMailbox(
   bridge: E2eeHostBridge,
   upstream: UpstreamE2eeModule,
@@ -1618,9 +1900,89 @@ async function hydrateEpochFromMailbox(
     mailboxReply.value &&
     typeof mailboxReply.value === 'object'
       ? (mailboxReply.value as {
-          items?: Array<{ sender?: string; frameHex?: string }>;
+          items?: Array<{ id?: string; sender?: string; frameHex?: string }>;
+          slot?: { revision?: number };
         })
       : undefined;
+  const slotRevision =
+    typeof mailboxValue?.slot?.revision === 'number'
+      ? mailboxValue.slot.revision
+      : 0;
+
+  const persistHydratedEnvelope = async (
+    senderDeviceId: string,
+    frameBytes: Uint8Array,
+  ) => {
+    if (args.isStillActive && !args.isStillActive()) {
+      throw new ContractError('e2ee_workspace_locked', false);
+    }
+    args.epochEnvelopes.set(args.targetEpoch, {
+      senderDeviceId,
+      frame: frameBytes,
+    });
+    const epochKeysBase64: Record<string, string> = {
+      ...(args.existingStored?.epochKeysBase64 ?? {}),
+    };
+    for (const [k, v] of args.epochKeys) {
+      epochKeysBase64[String(k)] = bytesToBase64(v);
+    }
+    const epochEnvelopesRecord: Record<
+      string,
+      { senderDeviceId: string; frameBase64: string }
+    > = {
+      ...(args.existingStored?.epochEnvelopes ?? {}),
+    };
+    for (const [k, v] of args.epochEnvelopes) {
+      epochEnvelopesRecord[String(k)] = {
+        senderDeviceId: v.senderDeviceId,
+        frameBase64: bytesToBase64(v.frame),
+      };
+    }
+    if (args.isStillActive && !args.isStillActive()) {
+      throw new ContractError('e2ee_workspace_locked', false);
+    }
+    await sealCustodySlot(bridge, args.accountId, args.workspaceId, {
+      v: 2,
+      workspaceId: args.workspaceId,
+      genesisHash: args.genesisHash,
+      deviceId: args.deviceId,
+      ...(args.deviceCredential
+        ? { deviceCredential: args.deviceCredential }
+        : args.existingStored?.deviceCredential
+          ? { deviceCredential: args.existingStored.deviceCredential }
+          : {}),
+      safetyNumber: args.safetyNumber,
+      epoch: args.targetEpoch,
+      ledgerPosition: args.ledgerPosition,
+      ledgerHead: args.ledgerHead,
+      signatureSeedBase64: bytesToBase64(args.seeds.signatureSeed),
+      encryptionSeedBase64: bytesToBase64(args.seeds.encryptionSeed),
+      transportSeedBase64: bytesToBase64(args.seeds.transportSeed),
+      epochKeysBase64,
+      epochEnvelopes: epochEnvelopesRecord,
+    }).catch(() => {});
+
+    const effectiveCred =
+      args.deviceCredential ?? args.existingStored?.deviceCredential;
+    if (effectiveCred) {
+      void signAndReportEpochInstallation(bridge, upstream, {
+        workspaceId: args.workspaceId,
+        credential: effectiveCred,
+        genesisHash: args.genesisHash,
+        epoch: args.targetEpoch,
+        deviceId: args.deviceId,
+        seeds: args.seeds,
+        verifiedLedger: args.verifiedLedger,
+        revision: slotRevision,
+        source: {
+          _tag: 'Envelope',
+          sender: senderDeviceId.toLowerCase(),
+          frameDigest: bytesToHex(sha256(frameBytes)),
+        },
+      }).catch(() => {});
+    }
+  };
+
   for (const item of mailboxValue?.items ?? []) {
     if (!item?.sender || !item.frameHex) continue;
     let frameBytes: Uint8Array;
@@ -1639,56 +2001,38 @@ async function hydrateEpochFromMailbox(
       verifiedLedger: args.verifiedLedger,
     });
     if (opened) {
-      if (args.isStillActive && !args.isStillActive()) {
-        throw new ContractError('e2ee_workspace_locked', false);
-      }
-      args.epochEnvelopes.set(args.targetEpoch, {
-        senderDeviceId: item.sender,
-        frame: frameBytes,
-      });
-      const epochKeysBase64: Record<string, string> = {
-        ...(args.existingStored?.epochKeysBase64 ?? {}),
-      };
-      for (const [k, v] of args.epochKeys) {
-        epochKeysBase64[String(k)] = bytesToBase64(v);
-      }
-      const epochEnvelopesRecord: Record<
-        string,
-        { senderDeviceId: string; frameBase64: string }
-      > = {
-        ...(args.existingStored?.epochEnvelopes ?? {}),
-      };
-      for (const [k, v] of args.epochEnvelopes) {
-        epochEnvelopesRecord[String(k)] = {
-          senderDeviceId: v.senderDeviceId,
-          frameBase64: bytesToBase64(v.frame),
-        };
-      }
-      if (args.isStillActive && !args.isStillActive()) {
-        throw new ContractError('e2ee_workspace_locked', false);
-      }
-      await sealCustodySlot(bridge, args.accountId, args.workspaceId, {
-        v: 2,
-        workspaceId: args.workspaceId,
-        genesisHash: args.genesisHash,
-        deviceId: args.deviceId,
-        ...(args.deviceCredential
-          ? { deviceCredential: args.deviceCredential }
-          : args.existingStored?.deviceCredential
-            ? { deviceCredential: args.existingStored.deviceCredential }
-            : {}),
-        safetyNumber: args.safetyNumber,
-        epoch: args.targetEpoch,
-        ledgerPosition: args.ledgerPosition,
-        ledgerHead: args.ledgerHead,
-        signatureSeedBase64: bytesToBase64(args.seeds.signatureSeed),
-        encryptionSeedBase64: bytesToBase64(args.seeds.encryptionSeed),
-        transportSeedBase64: bytesToBase64(args.seeds.transportSeed),
-        epochKeysBase64,
-        epochEnvelopes: epochEnvelopesRecord,
-      }).catch(() => {});
+      await persistHydratedEnvelope(item.sender, frameBytes);
       return true;
     }
+    // Envelope failed cryptographic authentication/decryption: request repair best-effort.
+    if (item.id && args.deviceCredential) {
+      void requestMailboxRepair(bridge, {
+        workspaceId: args.workspaceId,
+        credential: args.deviceCredential,
+        slot: {
+          genesis: args.genesisHash,
+          epoch: args.targetEpoch,
+          recipient: args.deviceId,
+        },
+        id: item.id,
+        rejectedDigest: bytesToHex(sha256(frameBytes)),
+      }).catch(() => {});
+    }
+  }
+
+  // Fallback for large-workspace epoch rotations staged via `e2eeEpochStaging:stageGroup`.
+  const staged = await readEpochKeyFromStagedGroup(bridge, upstream, {
+    workspaceId: args.workspaceId,
+    credential: args.deviceCredential ?? args.existingStored?.deviceCredential,
+    genesisHash: args.genesisHash,
+    targetEpoch: args.targetEpoch,
+    deviceId: args.deviceId,
+    seeds: args.seeds,
+    verifiedLedger: args.verifiedLedger,
+  });
+  if (staged) {
+    await persistHydratedEnvelope(staged.senderDeviceId, staged.frame);
+    return true;
   }
   return false;
 }

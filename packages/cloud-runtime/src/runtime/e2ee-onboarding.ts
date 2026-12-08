@@ -384,6 +384,7 @@ export interface E2eeOnboardingController {
     | 'e2eePairPoll'
     | 'e2eePairApprove'
     | 'e2eeMachineOffer'
+    | 'e2eeAutoPair'
   >;
   /** Wipes all in-memory pairing secrets and remote machine `claimSecret`s. */
   clearPendingSecrets(): void;
@@ -2266,6 +2267,205 @@ export function createE2eeOnboardingController(
         machineId: machineMaterial.machineId,
         ...(remote.machineName ? { machineName: remote.machineName } : {}),
       };
+    },
+
+    async e2eeAutoPair(params) {
+      const accountId = deps.getAccountId();
+      if (!accountId) {
+        throw new ContractError('e2ee_unauthenticated', false);
+      }
+      const isHex32 = (v?: string): v is string =>
+        typeof v === 'string' && /^[0-9a-f]{32}$/.test(v);
+
+      if (params.operation === 'announce') {
+        if (!params.workspaceId || !params.genesisHash) {
+          return { ok: false, errorCode: 'e2ee_auto_pair_invalid_input' };
+        }
+        const id = isHex32(params.id) ? params.id : bytesToHex(randomBytes(16));
+        const expiresAt = Date.now() + 10 * 60 * 1000;
+        const deviceName = (params.deviceName?.trim() || 'iOS Device').slice(
+          0,
+          128,
+        );
+        const context = {
+          version: 1 as const,
+          id,
+          accountId,
+          workspaceId: params.workspaceId,
+          genesisHash: params.genesisHash.toLowerCase(),
+          deviceName,
+          expiresAt,
+        };
+        const reply = await deps.bridge.cloud({
+          transport: 'convex',
+          kind: 'mutation',
+          path: 'e2eeAutomaticPairing:exchange',
+          workspaceId: params.workspaceId,
+          args: { id, context },
+        });
+        if (!reply.ok) {
+          return {
+            ok: false,
+            errorCode: reply.errorCode ?? 'e2ee_auto_pair_failed',
+          };
+        }
+        const stateVal = (reply.value as { state?: string } | undefined)?.state;
+        const state =
+          stateVal === 'approved' ||
+          stateVal === 'declined' ||
+          stateVal === 'cancelled'
+            ? stateVal
+            : 'pending';
+        return { ok: true, id, state };
+      }
+
+      if (params.operation === 'poll') {
+        if (!isHex32(params.id)) {
+          return { ok: false, errorCode: 'e2ee_auto_pair_invalid_id' };
+        }
+        const reply = await deps.bridge.cloud({
+          transport: 'convex',
+          kind: 'query',
+          path: 'e2eeAutomaticPairing:read',
+          args: { id: params.id },
+        });
+        if (!reply.ok) {
+          return {
+            ok: false,
+            errorCode: reply.errorCode ?? 'e2ee_auto_pair_failed',
+          };
+        }
+        if (!reply.value || typeof reply.value !== 'object') {
+          return {
+            ok: false,
+            id: params.id,
+            errorCode: 'e2ee_auto_pair_not_found',
+          };
+        }
+        const rec = reply.value as {
+          context?: {
+            id?: string;
+            accountId?: string;
+            workspaceId?: string;
+            genesisHash?: string;
+            deviceName?: string;
+            expiresAt?: number;
+          };
+          state?: string;
+        };
+        if (rec.context?.accountId && rec.context.accountId !== accountId) {
+          return {
+            ok: false,
+            id: params.id,
+            errorCode: 'e2ee_auto_pair_account_mismatch',
+          };
+        }
+        const state =
+          rec.state === 'approved' ||
+          rec.state === 'declined' ||
+          rec.state === 'cancelled'
+            ? rec.state
+            : 'pending';
+        return { ok: true, id: params.id, state };
+      }
+
+      if (params.operation === 'pending') {
+        const reply = await deps.bridge.cloud({
+          transport: 'convex',
+          kind: 'query',
+          path: 'e2eeAutomaticPairing:pending',
+          args: {},
+        });
+        if (!reply.ok) {
+          return {
+            ok: false,
+            errorCode: reply.errorCode ?? 'e2ee_auto_pair_failed',
+          };
+        }
+        const now = Date.now();
+        const rawList = Array.isArray(reply.value) ? reply.value : [];
+        const expectedGenesis = params.workspaceId
+          ? deps.session
+              .getStatus(params.workspaceId)
+              .genesisHash?.toLowerCase()
+          : params.genesisHash?.toLowerCase();
+        const records: Array<{
+          id: string;
+          workspaceId: string;
+          genesisHash: string;
+          deviceName: string;
+          expiresAt: number;
+          state: 'pending' | 'approved' | 'declined' | 'cancelled';
+        }> = [];
+        for (const item of rawList) {
+          if (!item || typeof item !== 'object') continue;
+          const rec = item as {
+            context?: {
+              version?: unknown;
+              id?: unknown;
+              accountId?: unknown;
+              workspaceId?: unknown;
+              genesisHash?: unknown;
+              deviceName?: unknown;
+              expiresAt?: unknown;
+            };
+            state?: unknown;
+          };
+          const c = rec.context;
+          if (!c || c.version !== 1) continue;
+          if (!isHex32(c.id as string | undefined)) continue;
+          if (c.accountId !== accountId) continue;
+          if (typeof c.workspaceId !== 'string' || !c.workspaceId) continue;
+          if (typeof c.genesisHash !== 'string' || !c.genesisHash) continue;
+          if (typeof c.expiresAt !== 'number' || c.expiresAt <= now) continue;
+          if (rec.state !== 'pending') continue;
+          if (params.workspaceId && c.workspaceId !== params.workspaceId) {
+            continue;
+          }
+          if (
+            expectedGenesis &&
+            c.genesisHash.toLowerCase() !== expectedGenesis
+          ) {
+            continue;
+          }
+          records.push({
+            id: c.id as string,
+            workspaceId: c.workspaceId,
+            genesisHash: c.genesisHash.toLowerCase(),
+            deviceName:
+              typeof c.deviceName === 'string' && c.deviceName.trim()
+                ? c.deviceName.trim()
+                : 'New Device',
+            expiresAt: c.expiresAt,
+            state: 'pending',
+          });
+        }
+        return { ok: true, records };
+      }
+
+      // operation === 'respond': strictly terminal-only exchange (never combines context + terminal).
+      if (
+        !isHex32(params.id) ||
+        (params.terminal !== 'approved' &&
+          params.terminal !== 'declined' &&
+          params.terminal !== 'cancelled')
+      ) {
+        return { ok: false, errorCode: 'e2ee_auto_pair_invalid_input' };
+      }
+      const reply = await deps.bridge.cloud({
+        transport: 'convex',
+        kind: 'mutation',
+        path: 'e2eeAutomaticPairing:exchange',
+        ...(params.workspaceId ? { workspaceId: params.workspaceId } : {}),
+        args: { id: params.id, terminal: params.terminal },
+      });
+      if (!reply.ok) {
+        return {
+          ok: false,
+          errorCode: reply.errorCode ?? 'e2ee_auto_pair_failed',
+        };
+      }
+      return { ok: true, id: params.id, state: params.terminal };
     },
   };
 

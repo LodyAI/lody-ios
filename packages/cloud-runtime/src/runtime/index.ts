@@ -99,6 +99,7 @@ import { registerSharing } from './handlers/sharing.ts';
 import { registerStatusView } from './handlers/status-view.ts';
 import { registerToday } from './handlers/today.ts';
 import { registerE2ee } from './handlers/e2ee.ts';
+import { createE2eeMachineSharingController } from './e2ee-machine-sharing.ts';
 import { createE2eeManagementController } from './e2ee-management.ts';
 import { createRuntimeMemberHandlers } from './e2ee-members.ts';
 import { createE2eeOnboardingController } from './e2ee-onboarding.ts';
@@ -2238,10 +2239,17 @@ const e2eeManagement = createE2eeManagementController({
   bridge: e2eeBridge,
   getAccountId: () => state.userId,
 });
+const e2eeMachineSharing = createE2eeMachineSharingController({
+  session: e2eeSession,
+  bridge: e2eeBridge,
+  getAccountId: () => state.userId,
+});
 registerE2ee(ctx, {
   ...e2eeOnboarding.handlers,
   ...createRuntimeMemberHandlers(ctx),
   ...e2eeManagement.handlers,
+  e2eeMachineSharingList: e2eeMachineSharing.e2eeMachineSharingList,
+  e2eeMachineSharingUpdate: e2eeMachineSharing.e2eeMachineSharingUpdate,
 });
 ctx.closeTodayPages = () => today.closeAll();
 registerContent(ctx);
