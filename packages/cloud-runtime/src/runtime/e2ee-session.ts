@@ -39,6 +39,15 @@ export interface DeviceKeyTriad {
   readonly transportSeed: Uint8Array;
 }
 
+export interface E2eeDeviceProfile {
+  readonly client: 'mobile' | 'desktop' | 'daemon' | 'web';
+  readonly name?: string;
+  readonly model?: string;
+  readonly os?: string;
+  readonly osVersion?: string;
+  readonly appVersion?: string;
+}
+
 export interface VerifiedEpochEnvelopeRecord {
   readonly senderDeviceId: string;
   readonly frame: Uint8Array;
@@ -687,6 +696,8 @@ export class E2eeSessionController {
   private activeWorkspaceId = '';
   private activeAccountId = '';
   private activeMode: 'plaintext' | 'e2ee' = 'plaintext';
+  private deviceProfile: E2eeDeviceProfile = { client: 'mobile', os: 'iOS' };
+  private readonly reportedDeviceProfiles = new Set<string>();
   private readonly unlockListeners = new Set<(workspaceId: string) => void>();
   private readonly stateListeners = new Set<(event: E2eeStateEvent) => void>();
   private readonly pendingLedgerRefreshes = new Map<
@@ -700,6 +711,54 @@ export class E2eeSessionController {
 
   constructor(bridge: E2eeHostBridge) {
     this.bridge = bridge;
+  }
+
+  setDeviceProfile(profile: E2eeDeviceProfile | undefined): void {
+    if (!profile) return;
+    const clean = (v?: string): string | undefined => {
+      const trimmed = v?.trim();
+      return trimmed ? trimmed : undefined;
+    };
+    const name = clean(profile.name);
+    const model = clean(profile.model);
+    const os = clean(profile.os);
+    const osVersion = clean(profile.osVersion);
+    const appVersion = clean(profile.appVersion);
+    this.deviceProfile = {
+      client: profile.client,
+      ...(name ? { name } : {}),
+      ...(model ? { model } : {}),
+      ...(os ? { os } : {}),
+      ...(osVersion ? { osVersion } : {}),
+      ...(appVersion ? { appVersion } : {}),
+    };
+  }
+
+  /**
+   * Clears all in-memory keys, pins, and state for a workspace that was
+   * confirmed deleted on the server (`e2eeWorkspaces:deleteWorkspace`).
+   */
+  forgetDeletedWorkspace(workspaceId: string): void {
+    if (this.activeMaterial?.workspaceId === workspaceId) {
+      wipeKeyMaterial(this.activeMaterial);
+      this.activeMaterial = undefined;
+    }
+    for (const key of this.pendingLedgerRefreshes.keys()) {
+      if (key.endsWith(`:${workspaceId}`)) {
+        this.pendingLedgerRefreshes.delete(key);
+      }
+    }
+    for (const key of this.reportedDeviceProfiles) {
+      if (key.startsWith(`${workspaceId}:`)) {
+        this.reportedDeviceProfiles.delete(key);
+      }
+    }
+    this.states.delete(workspaceId);
+    this.pinnedEncrypted.delete(workspaceId);
+    if (this.activeWorkspaceId === workspaceId) {
+      this.activeWorkspaceId = '';
+      this.activeMode = 'plaintext';
+    }
   }
 
   onUnlocked(listener: (workspaceId: string) => void): () => void {
@@ -1361,14 +1420,50 @@ export class E2eeSessionController {
       this.activeMaterial = undefined;
     }
     this.pendingLedgerRefreshes.clear();
+    this.reportedDeviceProfiles.clear();
     this.activeWorkspaceId = '';
     this.activeAccountId = '';
     this.activeMode = 'plaintext';
   }
 
+  private reportDeviceProfileIfNeeded(material: WorkspaceKeyMaterial): void {
+    const dedupKey = `${material.workspaceId}:${material.deviceId.toLowerCase()}`;
+    if (this.reportedDeviceProfiles.has(dedupKey)) return;
+    this.reportedDeviceProfiles.add(dedupKey);
+    const args: Record<string, unknown> = {
+      workspaceId: material.workspaceId,
+      ...(material.deviceCredential
+        ? { credential: material.deviceCredential }
+        : {}),
+      profile: { ...this.deviceProfile },
+    };
+    void this.bridge
+      .cloud({
+        transport: 'convex',
+        kind: 'mutation',
+        path: 'e2eeWorkspaces:reportDeviceProfile',
+        workspaceId: material.workspaceId,
+        args,
+      })
+      .then((reply) => {
+        if (!reply.ok) {
+          this.reportedDeviceProfiles.delete(dedupKey);
+        }
+      })
+      .catch(() => {
+        this.reportedDeviceProfiles.delete(dedupKey);
+      });
+  }
+
   private publishState(event: E2eeStateEvent): E2eeStateEvent {
     this.states.set(event.workspaceId, event);
     this.bridge.emitState(event);
+    if (
+      event.state === 'unlocked' &&
+      this.activeMaterial?.workspaceId === event.workspaceId
+    ) {
+      this.reportDeviceProfileIfNeeded(this.activeMaterial);
+    }
     for (const listener of this.stateListeners) {
       try {
         listener(event);

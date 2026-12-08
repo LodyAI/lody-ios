@@ -203,6 +203,52 @@ final class E2EESecuritySettingsModel: ObservableObject {
       }
     }
   }
+
+  func deleteWorkspace(onDeleted: @escaping @MainActor () -> Void) {
+    guard !isMutating else { return }
+    isMutating = true
+    errorMessage = nil
+    statusBanner = nil
+    Task { @MainActor in
+      defer { isMutating = false }
+      if previewMode {
+        onDeleted()
+        return
+      }
+      do {
+        guard let runtime = DataRuntime.current else {
+          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+        }
+        let result = try await runtime.performE2EE(
+          RuntimeContract.Calls.E2eeManageAction.self,
+          RuntimeContract.E2eeManageActionParams(
+            workspaceId: workspaceId,
+            action: .deleteWorkspace
+          )
+        )
+        if result.ok {
+          await AuthSession.shared.removeDeletedWorkspace(id: workspaceId)
+          onDeleted()
+        }
+      } catch {
+        let desc = error.localizedDescription
+        if desc.contains("workspace_deletion_in_progress") {
+          errorMessage = String(localized: "e2ee.security.deleteInProgressError", bundle: .lody)
+        } else {
+          errorMessage = desc
+        }
+      }
+    }
+  }
+
+  static func roleDisplayLabel(_ role: RuntimeContract.E2eeMemberSummaryRole) -> String {
+    switch role {
+    case .owner: return String(localized: "e2ee.role.owner", bundle: .lody)
+    case .admin: return String(localized: "e2ee.role.admin", bundle: .lody)
+    case .member: return String(localized: "e2ee.role.member", bundle: .lody)
+    case .guest: return String(localized: "e2ee.role.guest", bundle: .lody)
+    }
+  }
 }
 
 private struct E2EESecuritySettingsView: View {
@@ -210,7 +256,9 @@ private struct E2EESecuritySettingsView: View {
   let onOpenRecovery: () -> Void
   let onOpenMachineOffer: () -> Void
   let onOpenPairing: () -> Void
+  let onWorkspaceDeleted: () -> Void
   @State private var pendingRemoveMember: RuntimeContract.E2eeMemberSummary?
+  @State private var showingDeleteWorkspaceConfirm = false
 
   var body: some View {
     Form {
@@ -298,7 +346,7 @@ private struct E2EESecuritySettingsView: View {
               VStack(alignment: .leading, spacing: 2) {
                 Text(member.name ?? member.email ?? member.accountId)
                   .font(.body)
-                Text(member.role.rawValue.capitalized)
+                Text(E2EESecuritySettingsModel.roleDisplayLabel(member.role))
                   .font(.caption)
                   .foregroundColor(.secondary)
               }
@@ -371,6 +419,37 @@ private struct E2EESecuritySettingsView: View {
           .frame(minHeight: 44)
         }
       }
+
+      if let summary = model.summary,
+         let ownAccountId = summary.devices.first(where: { $0.isCurrent })?.accountId,
+         let currentMember = summary.members.first(where: { $0.accountId == ownAccountId }),
+         currentMember.role == .owner,
+         !currentMember.revoked {
+        Section(header: Text(String(localized: "e2ee.security.dangerZoneHeader", bundle: .lody))) {
+          Button(role: .destructive) {
+            showingDeleteWorkspaceConfirm = true
+          } label: {
+            Label(
+              String(localized: "e2ee.security.deleteWorkspaceButton", bundle: .lody),
+              systemImage: "trash"
+            )
+            .frame(minHeight: 44)
+          }
+          .disabled(model.isMutating)
+          .accessibilityIdentifier("e2ee-security-delete-workspace-button")
+        }
+      }
+    }
+    .alert(
+      String(localized: "e2ee.security.deleteWorkspaceTitle", bundle: .lody),
+      isPresented: $showingDeleteWorkspaceConfirm
+    ) {
+      Button(String(localized: "common.cancel", bundle: .lody), role: .cancel) {}
+      Button(String(localized: "e2ee.security.deleteWorkspaceConfirm", bundle: .lody), role: .destructive) {
+        model.deleteWorkspace(onDeleted: onWorkspaceDeleted)
+      }
+    } message: {
+      Text(String(localized: "e2ee.security.deleteWorkspaceMessage", bundle: .lody))
     }
     .alert(
       String(localized: "e2ee.security.removeMemberTitle", bundle: .lody),
@@ -450,6 +529,10 @@ final class E2EESecuritySettingsController: UIViewController {
             title: String(localized: "e2ee.pairing.title", bundle: .lody),
             from: self
           )
+        },
+        onWorkspaceDeleted: { [weak self] in
+          guard let self else { return }
+          LodyShell.shared.close(from: self)
         }
       )
     )

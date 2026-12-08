@@ -3875,6 +3875,48 @@ extension RuntimeContract {
     }
   }
 
+  public enum E2eeDeviceProfileClient: String, Codable, Sendable, Equatable, CaseIterable {
+    case mobile = "mobile"
+    case desktop = "desktop"
+    case daemon = "daemon"
+    case web = "web"
+  }
+
+  public struct E2eeDeviceProfile: Codable, Sendable, Equatable {
+    public var client: E2eeDeviceProfileClient
+    public var name: String?
+    public var model: String?
+    public var os: String?
+    public var osVersion: String?
+    public var appVersion: String?
+    public init(client: E2eeDeviceProfileClient, name: String? = nil, model: String? = nil, os: String? = nil, osVersion: String? = nil, appVersion: String? = nil) {
+      self.client = client
+      self.name = name
+      self.model = model
+      self.os = os
+      self.osVersion = osVersion
+      self.appVersion = appVersion
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.client = try c.decode(E2eeDeviceProfileClient.self, forKey: Key("client"))
+      self.name = try c.decodeIfPresent(String.self, forKey: Key("name"))
+      self.model = try c.decodeIfPresent(String.self, forKey: Key("model"))
+      self.os = try c.decodeIfPresent(String.self, forKey: Key("os"))
+      self.osVersion = try c.decodeIfPresent(String.self, forKey: Key("osVersion"))
+      self.appVersion = try c.decodeIfPresent(String.self, forKey: Key("appVersion"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.client, forKey: Key("client"))
+      try c.encodeIfPresent(self.name, forKey: Key("name"))
+      try c.encodeIfPresent(self.model, forKey: Key("model"))
+      try c.encodeIfPresent(self.os, forKey: Key("os"))
+      try c.encodeIfPresent(self.osVersion, forKey: Key("osVersion"))
+      try c.encodeIfPresent(self.appVersion, forKey: Key("appVersion"))
+    }
+  }
+
   public enum E2eeDeviceSummaryKind: String, Codable, Sendable, Equatable, CaseIterable {
     case desktop = "desktop"
     case mobile = "mobile"
@@ -4195,6 +4237,7 @@ extension RuntimeContract {
     case revokeDevice = "revoke_device"
     case revokeMember = "revoke_member"
     case rotateEpoch = "rotate_epoch"
+    case deleteWorkspace = "delete_workspace"
   }
 
   public struct E2eeManageActionParams: Codable, Sendable, Equatable {
@@ -4301,6 +4344,7 @@ extension RuntimeContract {
     case owner = "owner"
     case admin = "admin"
     case member = "member"
+    case guest = "guest"
   }
 
   public struct E2eeMemberSummary: Codable, Sendable, Equatable {
@@ -11545,7 +11589,8 @@ extension RuntimeContract {
     public var nativeRepoStorage: Bool?
     public var workspaceMode: StartParamsWorkspaceMode?
     public var genesisHash: String?
-    public init(workspaceId: String, userId: String, active: Bool, knownRepos: [String: String]? = nil, workspaceReadOnly: Bool? = nil, nativeRepoStorage: Bool? = nil, workspaceMode: StartParamsWorkspaceMode? = nil, genesisHash: String? = nil) {
+    public var deviceProfile: E2eeDeviceProfile?
+    public init(workspaceId: String, userId: String, active: Bool, knownRepos: [String: String]? = nil, workspaceReadOnly: Bool? = nil, nativeRepoStorage: Bool? = nil, workspaceMode: StartParamsWorkspaceMode? = nil, genesisHash: String? = nil, deviceProfile: E2eeDeviceProfile? = nil) {
       self.workspaceId = workspaceId
       self.userId = userId
       self.active = active
@@ -11554,6 +11599,7 @@ extension RuntimeContract {
       self.nativeRepoStorage = nativeRepoStorage
       self.workspaceMode = workspaceMode
       self.genesisHash = genesisHash
+      self.deviceProfile = deviceProfile
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -11565,6 +11611,7 @@ extension RuntimeContract {
       self.nativeRepoStorage = try c.decodeIfPresent(Bool.self, forKey: Key("nativeRepoStorage"))
       self.workspaceMode = try c.decodeIfPresent(StartParamsWorkspaceMode.self, forKey: Key("workspaceMode"))
       self.genesisHash = try c.decodeIfPresent(String.self, forKey: Key("genesisHash"))
+      self.deviceProfile = try c.decodeIfPresent(E2eeDeviceProfile.self, forKey: Key("deviceProfile"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -11576,6 +11623,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.nativeRepoStorage, forKey: Key("nativeRepoStorage"))
       try c.encodeIfPresent(self.workspaceMode, forKey: Key("workspaceMode"))
       try c.encodeIfPresent(self.genesisHash, forKey: Key("genesisHash"))
+      try c.encodeIfPresent(self.deviceProfile, forKey: Key("deviceProfile"))
     }
   }
 

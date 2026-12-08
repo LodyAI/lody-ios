@@ -76,6 +76,9 @@ func checkCloudAllowlist() {
   precondition(E2EECloud.isAllowedConvexCall(kind: "mutation", path: "e2eeMembers:revoke"))
   precondition(E2EECloud.isAllowedConvexCall(kind: "mutation", path: "e2eeAccountPairing:publish"))
   precondition(E2EECloud.isAllowedConvexCall(kind: "mutation", path: "e2eeMachinePairing:complete"))
+  precondition(E2EECloud.isAllowedConvexCall(kind: "mutation", path: "e2eeEpochStaging:releaseGroupCapacity"))
+  precondition(E2EECloud.isAllowedConvexCall(kind: "mutation", path: "e2eeWorkspaces:reportDeviceProfile"))
+  precondition(E2EECloud.isAllowedConvexCall(kind: "action", path: "e2eeWorkspaces:deleteWorkspace"))
   precondition(E2EECloud.isAllowedConvexCall(kind: "query", path: "e2eeRecoveryVault:readEntries"))
 
   precondition(!E2EECloud.isAllowedConvexCall(kind: "mutation", path: "e2eeWorkspaces:describe"))
@@ -132,6 +135,12 @@ func checkSessionStoreGates() {
   precondition(store.isUnlocked("ws-e2ee-b"))
   precondition(store.allowsWorkspaceContent("ws-e2ee-b", mode: .e2ee))
   precondition(!store.allowsWorkspaceContent("ws-e2ee-a", mode: .e2ee))
+
+  // Deleting a workspace removes both session state and persisted mode pin.
+  store.clearWorkspace("ws-e2ee-a")
+  pins.removeDeletedWorkspace("ws-e2ee-a")
+  precondition(store.state(for: "ws-e2ee-a") == nil)
+  precondition(pins.mode("ws-e2ee-a") == .unknown)
 
   // Re-observing encryption while already unlocked keeps allowsWorkspaceContent == true,
   // while transitioning to .revoked flips it back to false.

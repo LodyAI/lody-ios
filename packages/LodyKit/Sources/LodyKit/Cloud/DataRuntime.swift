@@ -652,13 +652,28 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     guard mode == .plaintext || mode == .e2ee else { stop(); return }
     let startMode: RuntimeContract.StartParamsWorkspaceMode = mode == .e2ee ? .e2ee : .plaintext
     let genesis = mode == .e2ee ? (workspaceGenesisHash ?? WorkspaceModePins.shared.genesisHash(workspace)) : nil
+    let device = UIDevice.current
+    let deviceName = device.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    let deviceModel = device.model.trimmingCharacters(in: .whitespacesAndNewlines)
+    let osVersion = device.systemVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+    let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)?
+      .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let deviceProfile = RuntimeContract.E2eeDeviceProfile(
+      client: .mobile,
+      name: deviceName.isEmpty ? nil : deviceName,
+      model: deviceModel.isEmpty ? nil : deviceModel,
+      os: "iOS",
+      osVersion: osVersion.isEmpty ? nil : osVersion,
+      appVersion: appVersion.isEmpty ? nil : appVersion
+    )
     // The runtime cannot see the member's role; Home also withdraws actions once the role is read later.
     let params = RuntimeContract.StartParams(
       workspaceId: workspace, userId: userId, active: !backgrounded, knownRepos: knownRepos,
       workspaceReadOnly: WorkspaceMembers.readOnly(userId: userId, workspaceId: workspace),
       nativeRepoStorage: true,
       workspaceMode: startMode,
-      genesisHash: genesis
+      genesisHash: genesis,
+      deviceProfile: deviceProfile
     )
     Task { @MainActor [weak self, weak view] in
       let started = (try? await channel.call(RuntimeContract.Calls.Start.self, params)) != nil

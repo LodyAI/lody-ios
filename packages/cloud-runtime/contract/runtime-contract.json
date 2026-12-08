@@ -2268,6 +2268,21 @@
       },
       "required": ["ok"]
     },
+    "E2eeDeviceProfile": {
+      "type": "object",
+      "properties": {
+        "client": {
+          "type": "string",
+          "enum": ["mobile", "desktop", "daemon", "web"]
+        },
+        "name": { "type": "string", "minLength": 1 },
+        "model": { "type": "string", "minLength": 1 },
+        "os": { "type": "string", "minLength": 1 },
+        "osVersion": { "type": "string", "minLength": 1 },
+        "appVersion": { "type": "string", "minLength": 1 }
+      },
+      "required": ["client"]
+    },
     "E2eeDeviceSummary": {
       "type": "object",
       "properties": {
@@ -2399,7 +2414,12 @@
         "workspaceId": { "type": "string", "minLength": 1 },
         "action": {
           "type": "string",
-          "enum": ["revoke_device", "revoke_member", "rotate_epoch"]
+          "enum": [
+            "revoke_device",
+            "revoke_member",
+            "rotate_epoch",
+            "delete_workspace"
+          ]
         },
         "targetId": { "type": "string", "minLength": 1 }
       },
@@ -2457,7 +2477,10 @@
         "accountId": { "type": "string", "minLength": 1 },
         "name": { "type": "string" },
         "email": { "type": "string" },
-        "role": { "type": "string", "enum": ["owner", "admin", "member"] },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "admin", "member", "guest"]
+        },
         "deviceCount": {
           "type": "integer",
           "minimum": 0,
@@ -5672,7 +5695,8 @@
         "workspaceReadOnly": { "type": "boolean" },
         "nativeRepoStorage": { "type": "boolean" },
         "workspaceMode": { "type": "string", "enum": ["plaintext", "e2ee"] },
-        "genesisHash": { "type": "string", "minLength": 1 }
+        "genesisHash": { "type": "string", "minLength": 1 },
+        "deviceProfile": { "$ref": "E2eeDeviceProfile" }
       },
       "required": ["workspaceId", "userId", "active"]
     },

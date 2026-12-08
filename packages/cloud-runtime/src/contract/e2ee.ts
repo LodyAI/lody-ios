@@ -348,7 +348,7 @@ export const E2eeMemberSummary = z
     accountId: z.string().min(1),
     name: z.string().optional(),
     email: z.string().optional(),
-    role: z.enum(['owner', 'admin', 'member']),
+    role: z.enum(['owner', 'admin', 'member', 'guest']),
     deviceCount: z.number().int().nonnegative(),
     revoked: z.boolean(),
   })
@@ -375,7 +375,12 @@ export const E2eeManageListResult = z
 export const E2eeManageActionParams = z
   .object({
     workspaceId: z.string().min(1),
-    action: z.enum(['revoke_device', 'revoke_member', 'rotate_epoch']),
+    action: z.enum([
+      'revoke_device',
+      'revoke_member',
+      'rotate_epoch',
+      'delete_workspace',
+    ]),
     targetId: z.string().min(1).optional(),
   })
   .meta({ id: 'E2eeManageActionParams' });

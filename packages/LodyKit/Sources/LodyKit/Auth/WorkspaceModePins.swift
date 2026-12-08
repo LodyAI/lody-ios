@@ -105,6 +105,22 @@ final class WorkspaceModePins: @unchecked Sendable {
       return .plaintext
     }
   }
+
+  /// Removes persisted mode pins for a workspace that was confirmed deleted on the server.
+  func removeDeletedWorkspace(_ id: String) {
+    guard !id.isEmpty else { return }
+    Self.lock.withLock {
+      encrypted.remove(id)
+      verifiedPlaintext.remove(id)
+      unconfirmed.remove(id)
+      if var retained = try? load(file), retained.removeValue(forKey: id) != nil {
+        try? write(JSONEncoder().encode(retained), file)
+      }
+      if var cache = try? load(plaintextFile), cache.removeValue(forKey: id) != nil {
+        try? write(JSONEncoder().encode(cache), plaintextFile)
+      }
+    }
+  }
 }
 
 extension Notification.Name {

@@ -265,9 +265,12 @@ function mapDeviceKind(
   return 'unknown';
 }
 
-function mapMemberRole(rawRole: unknown): 'owner' | 'admin' | 'member' {
+function mapMemberRole(
+  rawRole: unknown,
+): 'owner' | 'admin' | 'member' | 'guest' {
   if (rawRole === 'owner') return 'owner';
   if (rawRole === 'admin') return 'admin';
+  if (rawRole === 'guest') return 'guest';
   return 'member';
 }
 
@@ -371,7 +374,7 @@ export function createE2eeManagementController(
         {
           membershipId: string;
           userId: string;
-          role: 'owner' | 'admin' | 'member';
+          role: 'owner' | 'admin' | 'member' | 'guest';
           revoked: boolean;
           deviceCount: number;
         }
@@ -455,9 +458,66 @@ export function createE2eeManagementController(
 
     async e2eeManageAction({ workspaceId, action, targetId }) {
       let material = deps.session.requireUnlocked(workspaceId);
-      // Best-effort refresh to latest ledger head before signing Tag 7/8/12 (prevents stale_head).
+      // Best-effort refresh to latest ledger head before signing Tag 7/8/12 or deleting (prevents stale_head).
       await deps.session.refreshWorkspaceLedger(workspaceId).catch(() => {});
       material = deps.session.requireUnlocked(workspaceId);
+
+      if (action === 'delete_workspace') {
+        const view = material.verifiedLedger as {
+          inspectState?: () => {
+            devices?: Map<string, any>;
+            members?: Map<string, any>;
+          };
+        };
+        const state = view?.inspectState?.();
+        const ownDevice = state?.devices?.get(material.deviceId.toLowerCase());
+        const ownMembershipIdHex = ownDevice?.membershipId?.toBytes
+          ? bytesToHex(ownDevice.membershipId.toBytes())
+          : undefined;
+        const ownMember = ownMembershipIdHex
+          ? state?.members?.get(ownMembershipIdHex)
+          : undefined;
+        if (!ownMember || ownMember.role !== 'owner') {
+          throw new ContractError(
+            'e2ee_delete_owner_only',
+            false,
+            'Only the workspace owner can delete an encrypted workspace',
+          );
+        }
+        const reply = await deps.bridge.cloud({
+          transport: 'convex',
+          kind: 'action',
+          path: 'e2eeWorkspaces:deleteWorkspace',
+          workspaceId,
+          args: { workspaceId },
+        });
+        if (!reply.ok) {
+          if (reply.errorCode === 'workspace_deletion_in_progress') {
+            throw new ContractError('workspace_deletion_in_progress', true);
+          }
+          throw new ContractError(
+            reply.errorCode ?? 'e2ee_delete_workspace_failed',
+            false,
+          );
+        }
+        const value =
+          reply.value && typeof reply.value === 'object'
+            ? (reply.value as { deleted?: unknown })
+            : undefined;
+        if (value?.deleted !== true) {
+          throw new ContractError('e2ee_delete_workspace_failed', false);
+        }
+        await deps.bridge
+          .custody({
+            operation: 'clearScope',
+            accountId: material.accountId,
+            workspaceId,
+          })
+          .catch(() => {});
+        deps.session.forgetDeletedWorkspace(workspaceId);
+        return { ok: true, status: 'deleted' };
+      }
+
       const upstream = await loadUpstreamE2ee();
       const { e2eeProtocol } = upstream;
       assertDistinctDeviceSeeds(material.seeds);

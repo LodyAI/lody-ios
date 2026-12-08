@@ -2370,3 +2370,270 @@ test('E2EE security boundaries: sessionSharing rejects non-plaintext mode and Ro
     'encrypted Roost refusal must never touch network',
   );
 });
+
+test('E2EE guest role preservation, best-effort reportDeviceProfile dedup, and owner-only deleteWorkspace', async () => {
+  // Assumption: (1) e2eeManageList preserves 'guest' role instead of folding to 'member';
+  // (2) unlock reports device profile once per (workspaceId, deviceId) with exact Convex schema
+  //     and failure never blocks unlock;
+  // (3) delete_workspace refuses non-owners, preserves local state on workspace_deletion_in_progress,
+  //     and wipes local custody + in-memory material + pins after { deleted: true }.
+  const accountId = 'k97g8est000001';
+  const env = makeInMemoryCloudEnv(accountId);
+  const bridge = env.makeDeviceBridge();
+  const profileCalls = [];
+  let deleteMode = 'in_progress';
+  let deleteWorkspaceCalls = 0;
+  let custodyDeletes = 0;
+
+  const origCloud = bridge.cloud.bind(bridge);
+  bridge.cloud = async (params) => {
+    if (params.path === 'e2eeWorkspaces:reportDeviceProfile') {
+      profileCalls.push(params.args);
+      return { ok: true, value: { ok: true } };
+    }
+    if (params.path === 'e2eeWorkspaces:deleteWorkspace') {
+      deleteWorkspaceCalls += 1;
+      if (deleteMode === 'in_progress') {
+        return { ok: false, errorCode: 'workspace_deletion_in_progress' };
+      }
+      return {
+        ok: true,
+        value: { workspaceId: params.args.workspaceId, deleted: true },
+      };
+    }
+    return await origCloud(params);
+  };
+  const origCustody = bridge.custody.bind(bridge);
+  bridge.custody = async (params) => {
+    if (
+      params.operation === 'clearScope' ||
+      params.operation === 'deleteSlot'
+    ) {
+      custodyDeletes += 1;
+    }
+    return await origCustody(params);
+  };
+
+  const session = new E2eeSessionController(bridge);
+  session.setDeviceProfile({
+    client: 'mobile',
+    name: 'iPhone 16 Pro',
+    model: 'iPhone',
+    os: 'iOS',
+    osVersion: '18.4',
+    appVersion: '0.111.0',
+  });
+  const onboarding = createE2eeOnboardingController({
+    session,
+    bridge,
+    getAccountId: () => accountId,
+  });
+  const management = createE2eeManagementController({
+    session,
+    bridge,
+    getAccountId: () => accountId,
+  });
+
+  const created = await onboarding.handlers.e2eeCreateWorkspace({
+    name: 'Guest & Delete Vault',
+  });
+  const workspaceId = created.workspaceId;
+
+  // Flush microtasks for non-blocking reportDeviceProfile.
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(
+    profileCalls.length,
+    1,
+    'unlock must report device profile once',
+  );
+  assert.equal(profileCalls[0].workspaceId, workspaceId);
+  assert.ok(
+    typeof profileCalls[0].credential === 'string' &&
+      profileCalls[0].credential.length > 0,
+  );
+  assert.deepEqual(profileCalls[0].profile, {
+    client: 'mobile',
+    name: 'iPhone 16 Pro',
+    model: 'iPhone',
+    os: 'iOS',
+    osVersion: '18.4',
+    appVersion: '0.111.0',
+  });
+
+  // Re-activating same workspace + device deduplicates reportDeviceProfile.
+  await session.activateWorkspace(workspaceId, accountId, created.genesisHash);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(
+    profileCalls.length,
+    1,
+    'same (workspaceId, deviceId) must dedup profile report',
+  );
+
+  // 1. Guest role preservation: inject a guest member in the inspected ledger view.
+  const mat = session.requireUnlocked(workspaceId);
+  const realLedger = mat.verifiedLedger;
+  const realInspect = realLedger.inspectState.bind(realLedger);
+  const origRefresh = session.refreshWorkspaceLedger.bind(session);
+  session.refreshWorkspaceLedger = async () => ({
+    material: mat,
+    records: [],
+    recordsHex: [],
+  });
+  mat.verifiedLedger = {
+    ...realLedger,
+    inspectState: () => {
+      const base = realInspect();
+      const members = new Map(base.members);
+      members.set('guest_membership_hex', {
+        accountId: 'k97guestacc001',
+        role: 'guest',
+        revoked: false,
+      });
+      return { ...base, members };
+    },
+  };
+  const listed = await management.handlers.e2eeManageList({ workspaceId });
+  const guestMember = listed.members.find(
+    (m) => m.accountId === 'guest_membership_hex',
+  );
+  assert.ok(guestMember, 'guest member must appear in e2eeManageList');
+  assert.equal(
+    guestMember.role,
+    'guest',
+    'guest role must not be folded to member',
+  );
+
+  // 2. Non-owner cannot delete workspace.
+  const ownDevice = realInspect().devices.get(mat.deviceId.toLowerCase());
+  const ownMemHex = bytesToHex(ownDevice.membershipId.toBytes());
+  mat.verifiedLedger = {
+    ...realLedger,
+    inspectState: () => {
+      const base = realInspect();
+      const members = new Map(base.members);
+      const own = members.get(ownMemHex);
+      members.set(ownMemHex, { ...own, role: 'admin' });
+      return { ...base, members };
+    },
+  };
+  await assert.rejects(
+    () =>
+      management.handlers.e2eeManageAction({
+        workspaceId,
+        action: 'delete_workspace',
+      }),
+    (err) => err?.code === 'e2ee_delete_owner_only',
+  );
+  assert.equal(deleteWorkspaceCalls, 0);
+  assert.equal(custodyDeletes, 0);
+
+  // Restore real owner ledger & refresh.
+  mat.verifiedLedger = realLedger;
+  session.refreshWorkspaceLedger = origRefresh;
+
+  // 3. workspace_deletion_in_progress is retryable and MUST NOT delete local custody or state.
+  deleteMode = 'in_progress';
+  await assert.rejects(
+    () =>
+      management.handlers.e2eeManageAction({
+        workspaceId,
+        action: 'delete_workspace',
+      }),
+    (err) =>
+      err?.code === 'workspace_deletion_in_progress' && err?.retryable === true,
+  );
+  assert.equal(deleteWorkspaceCalls, 1);
+  assert.equal(
+    custodyDeletes,
+    0,
+    'in-progress deletion must not wipe local custody',
+  );
+  assert.equal(session.getStatus(workspaceId).state, 'unlocked');
+
+  // 4. Confirmed { deleted: true } wipes custody, memory, and workspace state/pins.
+  deleteMode = 'deleted';
+  const deletedRes = await management.handlers.e2eeManageAction({
+    workspaceId,
+    action: 'delete_workspace',
+  });
+  assert.equal(deletedRes.ok, true);
+  assert.equal(deletedRes.status, 'deleted');
+  assert.equal(
+    custodyDeletes,
+    1,
+    'confirmed delete must remove local custody slot',
+  );
+  assert.equal(session.isPinnedEncrypted(workspaceId), false);
+  assert.equal(session.getStatus(workspaceId).state, 'plaintext');
+});
+
+test('subscribeMachineHistory fails closed with e2ee_rpc_unsupported on E2EE workspaces without touching plaintext Streams', async () => {
+  // Assumption: subscribeMachineHistory must never create plaintext :rpc:req:/:rpc:res: streams
+  // for an E2EE workspace or an encrypted grant.
+  const { registerE2eeRpcHandler, subscribeMachineHistory } =
+    await loadBundledModule(
+      'packages/cloud-runtime/src/runtime/machine-rpc.ts',
+    );
+  let fetchCalls = 0;
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    throw new Error('must never make plaintext Streams requests');
+  };
+  try {
+    // Case 1: encrypted grant without handler.
+    registerE2eeRpcHandler(undefined);
+    await assert.rejects(
+      () =>
+        subscribeMachineHistory({
+          workspaceId: 'ws-e2ee-sub',
+          machineId: 'm-1',
+          params: {},
+          closeParams: async () => ({}),
+          getGrant: async () => ({
+            token: 'tok',
+            gatewayBaseUrl: 'http://127.0.0.1:1',
+            encrypted: true,
+          }),
+          signal: AbortSignal.timeout(5_000),
+          timeoutMs: 5_000,
+          onReply: async () => true,
+        }),
+      (err) => err?.code === 'e2ee_rpc_unsupported' && err?.retryable === false,
+    );
+
+    // Case 2: registered E2EE handler reports workspace encrypted (even before grant resolves).
+    registerE2eeRpcHandler({
+      isWorkspaceEncrypted: (ws) => ws === 'ws-e2ee-sub',
+      send: async () => ({}),
+      reset: () => {},
+    });
+    let grantCalls = 0;
+    await assert.rejects(
+      () =>
+        subscribeMachineHistory({
+          workspaceId: 'ws-e2ee-sub',
+          machineId: 'm-1',
+          params: {},
+          closeParams: async () => ({}),
+          getGrant: async () => {
+            grantCalls += 1;
+            return { token: 'tok', gatewayBaseUrl: 'http://127.0.0.1:1' };
+          },
+          signal: AbortSignal.timeout(5_000),
+          timeoutMs: 5_000,
+          onReply: async () => true,
+        }),
+      (err) => err?.code === 'e2ee_rpc_unsupported' && err?.retryable === false,
+    );
+    assert.equal(
+      grantCalls,
+      0,
+      'handler check must short-circuit before fetching grant',
+    );
+    assert.equal(fetchCalls, 0, 'must emit zero plaintext Streams requests');
+  } finally {
+    registerE2eeRpcHandler(undefined);
+    globalThis.fetch = prevFetch;
+  }
+});

@@ -157,6 +157,18 @@ final class AuthSession {
     await save(current, generation: generation)
   }
 
+  /// Cleans local E2EE/pin state and drops a confirmed-deleted workspace from the account list.
+  func removeDeletedWorkspace(id: String) async {
+    E2EESessionStore.shared.clearWorkspace(id)
+    WorkspaceModePins.shared.removeDeletedWorkspace(id)
+    guard var current = self.account else { return }
+    let generation = LocalStore.shared.generation
+    current.workspaces.removeAll { $0.id == id }
+    self.account = current
+    publish()
+    await save(current, generation: generation)
+  }
+
   private func begin(_ work: @escaping @MainActor (Int) async -> Void) async {
     modeRefresh?.cancel(); modeRefresh = nil
     let previous = current

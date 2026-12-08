@@ -637,6 +637,22 @@ export async function subscribeMachineHistory(options: {
   const { workspaceId, machineId, getGrant, signal, timeoutMs, params } =
     options;
   const grant = scopedGrant(getGrant, signal);
+  const failEncrypted = (): never => {
+    const error = new Error('e2ee_rpc_unsupported') as Error & {
+      code?: string;
+      retryable?: boolean;
+    };
+    error.code = 'e2ee_rpc_unsupported';
+    error.retryable = false;
+    throw error;
+  };
+  if (e2eeRpcHandler?.isWorkspaceEncrypted(workspaceId)) {
+    failEncrypted();
+  }
+  const initialGrant = await grant();
+  if (initialGrant?.encrypted) {
+    failEncrypted();
+  }
   const { replyTo, response } = await prepareDedicatedReply(
     workspaceId,
     machineId,

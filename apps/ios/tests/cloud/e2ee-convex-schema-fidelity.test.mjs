@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 import { Effect } from 'effect';
 import { createPersonalCloudConnection } from '../../../../packages/cloud-runtime/src/runtime/e2ee-cloud-adapter.ts';
@@ -60,6 +61,18 @@ const CLOUD_API_ARG_SCHEMAS = {
   'query:e2eeWorkspaces:describe': {
     required: ['workspaceId'],
     optional: [],
+  },
+  'mutation:e2eeWorkspaces:reportDeviceProfile': {
+    required: ['workspaceId', 'profile'],
+    optional: ['credential'],
+  },
+  'action:e2eeWorkspaces:deleteWorkspace': {
+    required: ['workspaceId'],
+    optional: [],
+  },
+  'mutation:e2eeEpochStaging:releaseGroupCapacity': {
+    required: ['workspaceId', 'credential', 'groupId'],
+    optional: ['cliToken'],
   },
   'action:e2eeContent:contentStreamsToken': {
     required: ['workspaceId', 'credential'],
@@ -563,6 +576,7 @@ test('strict @lody/cloud-api schema fidelity across all E2EE Convex endpoints & 
     'action:e2eeWorkspaces:history',
     'action:e2eeWorkspaces:appendRecord',
     'query:e2eeWorkspaces:memberProfiles',
+    'mutation:e2eeWorkspaces:reportDeviceProfile',
     'action:e2eeContent:contentStreamsToken',
     'mutation:e2eeMailbox:put',
     'mutation:e2eeAccountPairing:submit',
@@ -583,4 +597,25 @@ test('strict @lody/cloud-api schema fidelity across all E2EE Convex endpoints & 
       `Expected schema-validated call to ${expected}`,
     );
   }
+});
+
+test('E2EECloud.swift allowlist covers e2eeEpochStaging:releaseGroupCapacity, reportDeviceProfile, and deleteWorkspace', () => {
+  // Assumption: Swift E2EECloud.allowedConvexPaths must mirror all public backend e2ee* endpoints
+  // so no valid 0.21 call is rejected by the native bridge allowlist.
+  const swiftSource = fs.readFileSync(
+    'packages/LodyKit/Sources/LodyKit/Cloud/E2EECloud.swift',
+    'utf8',
+  );
+  assert.ok(
+    swiftSource.includes('"e2eeEpochStaging:releaseGroupCapacity"'),
+    'E2EECloud.swift must allow mutation e2eeEpochStaging:releaseGroupCapacity',
+  );
+  assert.ok(
+    swiftSource.includes('"e2eeWorkspaces:reportDeviceProfile"'),
+    'E2EECloud.swift must allow mutation e2eeWorkspaces:reportDeviceProfile',
+  );
+  assert.ok(
+    swiftSource.includes('"e2eeWorkspaces:deleteWorkspace"'),
+    'E2EECloud.swift must allow action e2eeWorkspaces:deleteWorkspace',
+  );
 });

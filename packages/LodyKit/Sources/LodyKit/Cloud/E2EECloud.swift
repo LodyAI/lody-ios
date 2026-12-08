@@ -49,6 +49,7 @@ import LodyCore
       "e2eeAccountPairing:submit",
       "e2eeAutomaticPairing:exchange",
       "e2eeEpochStaging:deleteGroup",
+      "e2eeEpochStaging:releaseGroupCapacity",
       "e2eeEpochStaging:stageGroup",
       "e2eeJoinMailbox:begin",
       "e2eeJoinMailbox:cancel",

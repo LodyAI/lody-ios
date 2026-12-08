@@ -170,7 +170,11 @@ export function registerLifecycle(ctx: RuntimeContext) {
       nativeRepoStorage,
       workspaceMode,
       genesisHash,
+      deviceProfile,
     }) => {
+      if (deviceProfile) {
+        ctx.e2ee?.setDeviceProfile(deviceProfile);
+      }
       const nextMode = workspaceMode ?? 'plaintext';
       // Enforce no-downgrade invariant before mutating any workspace state.
       ctx.e2ee?.assertModeAllowed(workspaceId, nextMode, genesisHash);
