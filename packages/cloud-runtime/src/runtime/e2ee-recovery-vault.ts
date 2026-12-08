@@ -44,14 +44,6 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
-async function sha256Hex(text: string): Promise<string> {
-  const buf = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(text),
-  );
-  return bytesToHex(new Uint8Array(buf));
-}
-
 function mapRecoveryVaultErrorCode(error: unknown): string {
   if (error instanceof ContractError) return error.code;
   const record =
@@ -2012,7 +2004,6 @@ function buildReplacementWorkspaceOwner(
               workspaceId,
               requestId: reqId,
               recordHex: bytesToHex(record),
-              signerCredential: material.deviceCredential,
               ...(evidence ? { evidenceHex: bytesToHex(evidence) } : {}),
               ...(registration
                 ? {
@@ -2082,16 +2073,13 @@ function buildReplacementWorkspaceOwner(
               epoch,
               ledger: latestLedger,
             });
-            const envelopeId = await sha256Hex(
-              `${workspaceId}:${recipientHex}:${epoch}:${sealed.frameHex}`,
-            );
             const putReply = await deps.bridge.cloud({
               transport: 'convex',
               kind: 'mutation',
               path: 'e2eeMailbox:put',
               workspaceId,
               args: {
-                id: envelopeId,
+                id: sealed.id,
                 workspaceId,
                 credential: latest.material.deviceCredential,
                 frameHex: sealed.frameHex,
@@ -2497,7 +2485,6 @@ export async function handleVaultAbandonReplacement(
                               workspaceId: ws.id,
                               requestId: reqId,
                               recordHex: bytesToHex(record),
-                              signerCredential: material.deviceCredential,
                               ...(evidence
                                 ? { evidenceHex: bytesToHex(evidence) }
                                 : {}),

@@ -690,6 +690,7 @@ test('Vault Replacement (replace, continue, abandon) + Security Events + gracefu
   assert.ok(oldVaultId);
 
   // Replace vault in one step (compromised: false -> new password)
+  const callsBeforeReplace = env.convexCalls.length;
   const replaced = await mgmt.handlers.e2eeRecovery({
     operation: 'vaultReplace',
     workspaceId: created.workspaceId,
@@ -699,6 +700,17 @@ test('Vault Replacement (replace, continue, abandon) + Security Events + gracefu
   });
   assert.equal(replaced.ok, true, JSON.stringify(replaced));
   assert.equal(replaced.replacementOutcome, 'Committed');
+  const replaceAppends = env.convexCalls
+    .slice(callsBeforeReplace)
+    .filter((c) => c.path === 'e2eeWorkspaces:appendRecord');
+  assert.ok(replaceAppends.length > 0);
+  for (const call of replaceAppends) {
+    assert.equal(
+      'signerCredential' in call.args,
+      false,
+      'personal device vaultReplace must not pass signerCredential to appendRecord',
+    );
+  }
   const newVaultId = env.getVaultState().current;
   assert.ok(newVaultId && newVaultId !== oldVaultId);
   assert.equal(env.getVaultState().replacing, null);
@@ -731,6 +743,7 @@ test('Vault Replacement (replace, continue, abandon) + Security Events + gracefu
   env.setSecurityEventsDisabled(false);
 
   // Simulate an unfinished replacement and abandon it
+  const callsBeforeAbandon = env.convexCalls.length;
   env.setReplacingVault('vault-abandoned-123');
   const abandoned = await mgmt.handlers.e2eeRecovery({
     operation: 'vaultAbandonReplacement',
@@ -738,6 +751,15 @@ test('Vault Replacement (replace, continue, abandon) + Security Events + gracefu
   });
   assert.equal(abandoned.ok, true);
   assert.equal(env.getVaultState().replacing, null);
+  for (const call of env.convexCalls
+    .slice(callsBeforeAbandon)
+    .filter((c) => c.path === 'e2eeWorkspaces:appendRecord')) {
+    assert.equal(
+      'signerCredential' in call.args,
+      false,
+      'personal device vaultAbandonReplacement must not pass signerCredential to appendRecord',
+    );
+  }
 });
 
 test('Secondary P2 actions: e2eeInviteRevoke, e2eeMemberRetire (preserves .e2ee pin!), e2eePairListPending', async () => {
