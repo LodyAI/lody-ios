@@ -27,6 +27,8 @@ export const StartParams = z
     genesisHash: z.string().min(1).optional(),
     /** Host device metadata reported best-effort to `e2eeWorkspaces:reportDeviceProfile` on unlock. */
     deviceProfile: E2eeDeviceProfile.optional(),
+    /** Canonical product site origin (e.g. https://lody.ai) used as Recovery Vault serviceLocator. */
+    serviceLocator: z.string().min(1).optional(),
   })
   .meta({ id: 'StartParams' });
 

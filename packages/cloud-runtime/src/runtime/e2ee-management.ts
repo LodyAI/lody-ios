@@ -2,6 +2,11 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { Effect } from 'effect';
 import { ContractError } from './channel.ts';
 import {
+  handleVaultPlan,
+  handleVaultRestore,
+  handleVaultSetup,
+} from './e2ee-recovery-vault.ts';
+import {
   assertDistinctDeviceSeeds,
   base64ToBytes,
   bytesToBase64,
@@ -849,6 +854,57 @@ export function createE2eeManagementController(
       if (!accountId) {
         throw new ContractError('e2ee_unauthenticated', false);
       }
+
+      if (params.operation === 'vaultPlan') {
+        return handleVaultPlan(
+          { session: deps.session, bridge: deps.bridge, accountId },
+          params,
+        );
+      }
+      if (params.operation === 'vaultSetup') {
+        return handleVaultSetup(
+          { session: deps.session, bridge: deps.bridge, accountId },
+          params,
+        );
+      }
+      if (params.operation === 'vaultRestore') {
+        // Auto-detect legacy iOS v2 `.lodykey.json` files passed via `fileBase64`
+        // so a single file picker seamlessly supports both upstream vault-v1
+        // binary recovery files and legacy `.lodykey.json` bundles.
+        if (params.fileBase64 && !params.bundleJson) {
+          try {
+            const rawText = new TextDecoder('utf-8', { fatal: true }).decode(
+              base64ToBytes(params.fileBase64),
+            );
+            const trimmed = rawText.trimStart();
+            if (trimmed.startsWith('{')) {
+              const maybeLegacy = JSON.parse(trimmed) as {
+                v?: unknown;
+                kind?: unknown;
+              };
+              if (
+                maybeLegacy.v === 2 &&
+                maybeLegacy.kind === 'lody-e2ee-recovery-bundle'
+              ) {
+                params = {
+                  ...params,
+                  operation: 'restore',
+                  bundleJson: rawText,
+                };
+              }
+            }
+          } catch {
+            // Not UTF-8 JSON — proceed as upstream binary vault-v1 recovery file.
+          }
+        }
+        if (params.operation === 'vaultRestore') {
+          return handleVaultRestore(
+            { session: deps.session, bridge: deps.bridge, accountId },
+            params,
+          );
+        }
+      }
+
       const upstream = await loadUpstreamE2ee();
       const { e2eeProtocol } = upstream;
 

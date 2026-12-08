@@ -3,53 +3,152 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+enum RecoveryAuthMethod: String, CaseIterable, Identifiable {
+  case password
+  case file
+  var id: String { rawValue }
+}
+
 @MainActor
 final class E2EERecoveryModel: ObservableObject {
-  @Published var exportPassword = ""
-  @Published var importBundleJson = ""
-  @Published var importPassword = ""
-  @Published var importedFileName: String?
+  @Published var vaultPlan: RuntimeContract.E2eeRecoveryVaultPlan?
+  @Published var isLoadingPlan = false
+  @Published var setupMethod: RecoveryAuthMethod = .password
+  @Published var setupPassword = ""
+  @Published var setupFileBase64 = ""
+  @Published var setupFileName: String?
+  @Published var restoreMethod: RecoveryAuthMethod = .password
+  @Published var restorePassword = ""
+  @Published var restoreFileBase64 = ""
+  @Published var restoreFileName: String?
   @Published var isBusy = false
   @Published var statusMessage: String?
   @Published var errorMessage: String?
 
   private let workspaceId: String?
   private let previewMode: Bool
-  let onExportFile: @MainActor (String, String, @escaping @MainActor (Bool) -> Void) -> Void
-  let onPickImportFile: @MainActor (@escaping @MainActor (String, String) -> Void) -> Void
+  let onExportData: @MainActor @Sendable (Data, String, @escaping @MainActor @Sendable (Bool) -> Void) -> Void
+  let onPickImportFile: @MainActor @Sendable (@escaping @MainActor @Sendable (String, Data) -> Void) -> Void
 
   init(
     workspaceId: String?,
     previewMode: Bool = false,
-    onExportFile: @escaping @MainActor (String, String, @escaping @MainActor (Bool) -> Void) -> Void,
-    onPickImportFile: @escaping @MainActor (@escaping @MainActor (String, String) -> Void) -> Void
+    onExportData: @escaping @MainActor @Sendable (Data, String, @escaping @MainActor @Sendable (Bool) -> Void) -> Void,
+    onPickImportFile: @escaping @MainActor @Sendable (@escaping @MainActor @Sendable (String, Data) -> Void) -> Void
   ) {
     self.workspaceId = workspaceId
     self.previewMode = previewMode
-    self.onExportFile = onExportFile
+    self.onExportData = onExportData
     self.onPickImportFile = onPickImportFile
     if previewMode {
-      self.importBundleJson = "{\"v\":2,\"kind\":\"lody-e2ee-recovery-bundle\"}"
-      self.importedFileName = "lody-recovery-preview.lodykey.json"
+      self.vaultPlan = RuntimeContract.E2eeRecoveryVaultPlan(
+        hasVault: true,
+        replacing: false,
+        hasPassword: true,
+        hasFile: false,
+        passkeyCount: 0,
+        vaultId: "preview-vault",
+        workspaces: [
+          RuntimeContract.E2eeRecoveryVaultWorkspaceStatus(
+            workspaceId: workspaceId ?? "ws-preview",
+            name: "Preview Workspace",
+            genesisHash: String(repeating: "a", count: 64),
+            covered: true,
+            backedUp: true
+          ),
+        ]
+      )
     }
   }
 
-  func exportRecovery() {
-    guard !isBusy, !exportPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+  var isCurrentWorkspaceBackedUp: Bool {
+    guard let plan = vaultPlan else { return false }
+    if let workspaceId {
+      return plan.workspaces.first(where: { $0.workspaceId == workspaceId })?.backedUp == true
+    }
+    return plan.workspaces.contains(where: { $0.backedUp })
+  }
+
+  var needsLegacyFilePassword: Bool {
+    guard restoreMethod == .file, let name = restoreFileName?.lowercased() else { return false }
+    return name.hasSuffix(".json")
+  }
+
+  func loadPlan() {
+    guard !previewMode, !isLoadingPlan else { return }
+    isLoadingPlan = true
+    Task { @MainActor in
+      defer { isLoadingPlan = false }
+      guard let runtime = DataRuntime.current else { return }
+      do {
+        let result = try await runtime.performE2EE(
+          RuntimeContract.Calls.E2eeRecovery.self,
+          RuntimeContract.E2eeRecoveryParams(
+            operation: .vaultPlan,
+            workspaceId: workspaceId
+          )
+        )
+        if result.ok, let plan = result.vaultPlan {
+          vaultPlan = plan
+        }
+      } catch {
+        // Non-fatal: keep setup/restore usable even if plan query fails.
+      }
+    }
+  }
+
+  func pickFileForSetup() {
+    onPickImportFile { [weak self] name, data in
+      self?.setupFileName = name
+      self?.setupFileBase64 = data.base64EncodedString()
+      self?.errorMessage = nil
+    }
+  }
+
+  func pickFileForRestore() {
+    onPickImportFile { [weak self] name, data in
+      self?.restoreFileName = name
+      self?.restoreFileBase64 = data.base64EncodedString()
+      self?.errorMessage = nil
+    }
+  }
+
+  var canSubmitSetup: Bool {
+    guard !isBusy else { return false }
+    switch setupMethod {
+    case .password:
+      return !setupPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    case .file:
+      if vaultPlan?.hasVault == true {
+        return !setupFileBase64.isEmpty
+      }
+      return true
+    }
+  }
+
+  func setupCloudVault() {
+    guard canSubmitSetup else { return }
     isBusy = true
     errorMessage = nil
     statusMessage = nil
-    let password = exportPassword
+    let method = setupMethod
+    let password = setupPassword
+    let existingFileBase64 = setupFileBase64
     Task { @MainActor in
       defer {
         isBusy = false
-        exportPassword = ""
+        setupPassword = ""
+        setupFileBase64 = ""
       }
       if previewMode {
-        onExportFile("{\"v\":2,\"kind\":\"lody-e2ee-recovery-bundle\"}", "lody-recovery-preview.lodykey.json") { [weak self] saved in
-          if saved {
-            self?.statusMessage = String(localized: "e2ee.recovery.exportSuccess", bundle: .lody)
+        if method == .file {
+          onExportData(Data("preview-recovery-file".utf8), "lody-recovery-preview.lody-recovery") { [weak self = self] saved in
+            if saved {
+              self?.statusMessage = String(localized: "e2ee.recovery.vaultSetupSuccess", bundle: .lody)
+            }
           }
+        } else {
+          statusMessage = String(localized: "e2ee.recovery.vaultSetupSuccess", bundle: .lody)
         }
         return
       }
@@ -60,20 +159,28 @@ final class E2EERecoveryModel: ObservableObject {
         let result = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eeRecovery.self,
           RuntimeContract.E2eeRecoveryParams(
-            operation: .export,
+            operation: .vaultSetup,
             workspaceId: workspaceId,
-            password: password
+            fileBase64: method == .file && !existingFileBase64.isEmpty ? existingFileBase64 : nil,
+            password: method == .password ? password : nil,
+            method: method == .file ? .file : .password
           )
         )
-        guard result.ok, let json = result.bundleJson else {
+        guard result.ok else {
           errorMessage = result.errorCode ?? String(localized: "e2ee.recovery.exportFailed", bundle: .lody)
           return
         }
-        let fileName = result.fileName ?? "lody-recovery.lodykey.json"
-        onExportFile(json, fileName) { [weak self] saved in
-          if saved {
-            self?.statusMessage = String(localized: "e2ee.recovery.exportSuccess", bundle: .lody)
+        if let fileBase64 = result.fileBase64, let data = Data(base64Encoded: fileBase64) {
+          let fileName = result.fileName ?? "lody-recovery.lody-recovery"
+          onExportData(data, fileName) { [weak self = self] saved in
+            if saved {
+              self?.statusMessage = String(localized: "e2ee.recovery.vaultSetupSuccess", bundle: .lody)
+              self?.loadPlan()
+            }
           }
+        } else {
+          statusMessage = result.summary ?? String(localized: "e2ee.recovery.vaultSetupSuccess", bundle: .lody)
+          loadPlan()
         }
       } catch {
         errorMessage = error.localizedDescription
@@ -81,27 +188,32 @@ final class E2EERecoveryModel: ObservableObject {
     }
   }
 
-  func pickFileForImport() {
-    onPickImportFile { [weak self] name, json in
-      self?.importedFileName = name
-      self?.importBundleJson = json
-      self?.errorMessage = nil
+  var canSubmitRestore: Bool {
+    guard !isBusy else { return false }
+    switch restoreMethod {
+    case .password:
+      return !restorePassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    case .file:
+      if restoreFileBase64.isEmpty { return false }
+      if needsLegacyFilePassword {
+        return !restorePassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      }
+      return true
     }
   }
 
-  func restoreFromRecovery() {
-    guard !isBusy,
-          !importBundleJson.isEmpty,
-          !importPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+  func restoreFromCloudVault() {
+    guard canSubmitRestore else { return }
     isBusy = true
     errorMessage = nil
     statusMessage = nil
-    let json = importBundleJson
-    let password = importPassword
+    let method = restoreMethod
+    let password = restorePassword
+    let fileBase64 = restoreFileBase64
     Task { @MainActor in
       defer {
         isBusy = false
-        importPassword = ""
+        restorePassword = ""
       }
       if previewMode {
         statusMessage = String(localized: "e2ee.recovery.restoreSuccess", bundle: .lody)
@@ -114,15 +226,17 @@ final class E2EERecoveryModel: ObservableObject {
         let result = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eeRecovery.self,
           RuntimeContract.E2eeRecoveryParams(
-            operation: .restore,
+            operation: .vaultRestore,
             workspaceId: workspaceId,
-            bundleJson: json,
-            password: password
+            fileBase64: method == .file ? fileBase64 : nil,
+            password: !password.isEmpty ? password : nil,
+            method: method == .file ? .file : .password
           )
         )
         if result.ok {
-          importBundleJson = ""
+          restoreFileBase64 = ""
           statusMessage = result.summary ?? String(localized: "e2ee.recovery.restoreSuccess", bundle: .lody)
+          loadPlan()
         } else {
           errorMessage = result.errorCode ?? String(localized: "e2ee.recovery.restoreFailed", bundle: .lody)
         }
@@ -154,24 +268,87 @@ private struct E2EERecoveryView: View {
         }
       }
 
+      Section(header: Text(String(localized: "e2ee.recovery.vaultStatusHeader", bundle: .lody))) {
+        if model.isLoadingPlan && model.vaultPlan == nil {
+          HStack {
+            Spacer()
+            ProgressView()
+            Spacer()
+          }
+        } else if let plan = model.vaultPlan {
+          HStack {
+            Text(String(localized: "e2ee.recovery.vaultStateLabel", bundle: .lody))
+            Spacer()
+            Text(
+              plan.hasVault
+                ? String(localized: "e2ee.recovery.vaultStateConfigured", bundle: .lody)
+                : String(localized: "e2ee.recovery.vaultStateNotConfigured", bundle: .lody)
+            )
+            .foregroundColor(plan.hasVault ? .green : .secondary)
+          }
+          if plan.hasVault {
+            HStack {
+              Text(String(localized: "e2ee.recovery.vaultMethodsLabel", bundle: .lody))
+              Spacer()
+              Text(methodsDescription(plan))
+                .foregroundColor(.secondary)
+            }
+            HStack {
+              Text(String(localized: "e2ee.recovery.workspaceBackupLabel", bundle: .lody))
+              Spacer()
+              Text(
+                model.isCurrentWorkspaceBackedUp
+                  ? String(localized: "e2ee.recovery.workspaceBackedUp", bundle: .lody)
+                  : String(localized: "e2ee.recovery.workspaceNotBackedUp", bundle: .lody)
+              )
+              .foregroundColor(model.isCurrentWorkspaceBackedUp ? .green : .orange)
+            }
+          }
+        }
+      }
+
       Section(
         header: Text(String(localized: "e2ee.recovery.exportHeader", bundle: .lody)),
         footer: Text(String(localized: "e2ee.recovery.exportFooter", bundle: .lody))
       ) {
-        SecureField(
-          String(localized: "e2ee.create.passwordPlaceholder", bundle: .lody),
-          text: $model.exportPassword
-        )
-        .accessibilityIdentifier("e2ee-recovery-export-password")
+        Picker(
+          String(localized: "e2ee.recovery.methodLabel", bundle: .lody),
+          selection: $model.setupMethod
+        ) {
+          Text(String(localized: "e2ee.recovery.methodPassword", bundle: .lody))
+            .tag(RecoveryAuthMethod.password)
+          Text(String(localized: "e2ee.recovery.methodFile", bundle: .lody))
+            .tag(RecoveryAuthMethod.file)
+        }
+        .pickerStyle(.segmented)
 
-        Button(action: model.exportRecovery) {
+        if model.setupMethod == .password {
+          SecureField(
+            String(localized: "e2ee.create.passwordPlaceholder", bundle: .lody),
+            text: $model.setupPassword
+          )
+          .accessibilityIdentifier("e2ee-recovery-export-password")
+        } else if model.vaultPlan?.hasVault == true {
+          Button(action: model.pickFileForSetup) {
+            HStack {
+              Label(
+                model.setupFileName ?? String(localized: "e2ee.recovery.pickFileButton", bundle: .lody),
+                systemImage: "doc.badge.plus"
+              )
+              Spacer()
+            }
+            .frame(minHeight: 44)
+          }
+        }
+
+        Button(action: model.setupCloudVault) {
           Label(
             String(localized: "e2ee.recovery.exportButton", bundle: .lody),
-            systemImage: "square.and.arrow.up"
+            systemImage: "icloud.and.arrow.up"
           )
           .frame(minHeight: 44)
         }
-        .disabled(model.isBusy || model.exportPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .disabled(!model.canSubmitSetup)
         .accessibilityIdentifier("e2ee-recovery-export-button")
       }
 
@@ -179,25 +356,40 @@ private struct E2EERecoveryView: View {
         header: Text(String(localized: "e2ee.recovery.importHeader", bundle: .lody)),
         footer: Text(String(localized: "e2ee.recovery.importFooter", bundle: .lody))
       ) {
-        Button(action: model.pickFileForImport) {
-          HStack {
-            Label(
-              model.importedFileName ?? String(localized: "e2ee.recovery.pickFileButton", bundle: .lody),
-              systemImage: "doc.badge.plus"
-            )
-            Spacer()
-          }
-          .frame(minHeight: 44)
+        Picker(
+          String(localized: "e2ee.recovery.methodLabel", bundle: .lody),
+          selection: $model.restoreMethod
+        ) {
+          Text(String(localized: "e2ee.recovery.methodPassword", bundle: .lody))
+            .tag(RecoveryAuthMethod.password)
+          Text(String(localized: "e2ee.recovery.methodFile", bundle: .lody))
+            .tag(RecoveryAuthMethod.file)
         }
-        .accessibilityIdentifier("e2ee-recovery-pick-button")
+        .pickerStyle(.segmented)
 
-        SecureField(
-          String(localized: "e2ee.create.passwordPlaceholder", bundle: .lody),
-          text: $model.importPassword
-        )
-        .accessibilityIdentifier("e2ee-recovery-import-password")
+        if model.restoreMethod == .file {
+          Button(action: model.pickFileForRestore) {
+            HStack {
+              Label(
+                model.restoreFileName ?? String(localized: "e2ee.recovery.pickFileButton", bundle: .lody),
+                systemImage: "doc.badge.plus"
+              )
+              Spacer()
+            }
+            .frame(minHeight: 44)
+          }
+          .accessibilityIdentifier("e2ee-recovery-pick-button")
+        }
 
-        Button(action: model.restoreFromRecovery) {
+        if model.restoreMethod == .password || model.needsLegacyFilePassword {
+          SecureField(
+            String(localized: "e2ee.create.passwordPlaceholder", bundle: .lody),
+            text: $model.restorePassword
+          )
+          .accessibilityIdentifier("e2ee-recovery-import-password")
+        }
+
+        Button(action: model.restoreFromCloudVault) {
           HStack {
             Spacer()
             if model.isBusy { ProgressView().padding(.trailing, 6) }
@@ -207,19 +399,31 @@ private struct E2EERecoveryView: View {
           }
           .frame(minHeight: 44)
         }
-        .disabled(
-          model.isBusy ||
-          model.importBundleJson.isEmpty ||
-          model.importPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        )
+        .disabled(!model.canSubmitRestore)
         .accessibilityIdentifier("e2ee-recovery-restore-button")
       }
     }
   }
+
+  private func methodsDescription(_ plan: RuntimeContract.E2eeRecoveryVaultPlan) -> String {
+    var parts: [String] = []
+    if plan.hasPassword {
+      parts.append(String(localized: "e2ee.recovery.methodPassword", bundle: .lody))
+    }
+    if plan.hasFile {
+      parts.append(String(localized: "e2ee.recovery.methodFile", bundle: .lody))
+    }
+    if plan.passkeyCount > 0 {
+      parts.append(String(localized: "e2ee.recovery.methodPasskey", bundle: .lody))
+    }
+    return parts.isEmpty ? "—" : parts.joined(separator: " · ")
+  }
 }
 
-/// Native iOS 16.4+ recovery bundle export and import/restore screen using
-/// `UIDocumentPickerViewController` (temporary export files deleted immediately).
+/// Native iOS 16.4+ Cloud Recovery Vault screen supporting upstream Argon2id
+/// Recovery Password, binary `vault-v1` Recovery File, and legacy `.lodykey.json`
+/// bundles via `UIDocumentPickerViewController` (temporary export files use
+/// `.completeFileProtection` and are deleted immediately).
 @MainActor
 final class E2EERecoveryController: UIViewController, UIDocumentPickerDelegate {
   private let workspaceId: String?
@@ -227,8 +431,8 @@ final class E2EERecoveryController: UIViewController, UIDocumentPickerDelegate {
   private var model: E2EERecoveryModel!
   private var hostingController: UIHostingController<E2EERecoveryView>?
   private var tempExportURL: URL?
-  private var exportCompletion: (@MainActor (Bool) -> Void)?
-  private var importCompletion: (@MainActor (String, String) -> Void)?
+  private var exportCompletion: (@MainActor @Sendable (Bool) -> Void)?
+  private var importCompletion: (@MainActor @Sendable (String, Data) -> Void)?
 
   init(workspaceId: String? = nil, previewMode: Bool = false) {
     self.workspaceId = workspaceId
@@ -250,8 +454,8 @@ final class E2EERecoveryController: UIViewController, UIDocumentPickerDelegate {
     model = E2EERecoveryModel(
       workspaceId: workspaceId,
       previewMode: previewMode,
-      onExportFile: { [weak self] json, fileName, completion in
-        self?.presentExport(json: json, fileName: fileName, completion: completion)
+      onExportData: { [weak self] data, fileName, completion in
+        self?.presentExport(data: data, fileName: fileName, completion: completion)
       },
       onPickImportFile: { [weak self] completion in
         self?.presentImport(completion: completion)
@@ -270,12 +474,13 @@ final class E2EERecoveryController: UIViewController, UIDocumentPickerDelegate {
     ])
     hosting.didMove(toParent: self)
     hostingController = hosting
+    model.loadPlan()
   }
 
   private func presentExport(
-    json: String,
+    data: Data,
     fileName: String,
-    completion: @escaping @MainActor (Bool) -> Void
+    completion: @escaping @MainActor @Sendable (Bool) -> Void
   ) {
     if previewMode {
       completion(true)
@@ -287,7 +492,7 @@ final class E2EERecoveryController: UIViewController, UIDocumentPickerDelegate {
     do {
       try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
       let url = dir.appendingPathComponent(fileName)
-      try Data(json.utf8).write(to: url, options: [.atomic, .completeFileProtection])
+      try data.write(to: url, options: [.atomic, .completeFileProtection])
       tempExportURL = url
       exportCompletion = completion
       importCompletion = nil
@@ -300,14 +505,17 @@ final class E2EERecoveryController: UIViewController, UIDocumentPickerDelegate {
     }
   }
 
-  private func presentImport(completion: @escaping @MainActor (String, String) -> Void) {
+  private func presentImport(completion: @escaping @MainActor @Sendable (String, Data) -> Void) {
     if previewMode {
-      completion("lody-recovery-preview.lodykey.json", "{\"v\":2,\"kind\":\"lody-e2ee-recovery-bundle\"}")
+      completion("lody-recovery-preview.lody-recovery", Data("preview-recovery-file".utf8))
       return
     }
     importCompletion = completion
     exportCompletion = nil
-    let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.json], asCopy: true)
+    let picker = UIDocumentPickerViewController(
+      forOpeningContentTypes: [.data, .item, .json],
+      asCopy: true
+    )
     picker.delegate = self
     present(picker, animated: true)
   }
@@ -323,8 +531,8 @@ final class E2EERecoveryController: UIViewController, UIDocumentPickerDelegate {
       }
       if let done = self.importCompletion, let url = urls.first {
         self.importCompletion = nil
-        if let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) {
-          done(url.lastPathComponent, text)
+        if let data = try? Data(contentsOf: url) {
+          done(url.lastPathComponent, data)
         }
       }
     }

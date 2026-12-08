@@ -673,7 +673,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       nativeRepoStorage: true,
       workspaceMode: startMode,
       genesisHash: genesis,
-      deviceProfile: deviceProfile
+      deviceProfile: deviceProfile,
+      serviceLocator: BackendEnvironment.site
     )
     Task { @MainActor [weak self, weak view] in
       let started = (try? await channel.call(RuntimeContract.Calls.Start.self, params)) != nil

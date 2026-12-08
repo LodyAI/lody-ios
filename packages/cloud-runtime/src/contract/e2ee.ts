@@ -393,12 +393,44 @@ export const E2eeManageActionResult = z
   })
   .meta({ id: 'E2eeManageActionResult' });
 
+export const E2eeRecoveryVaultWorkspaceStatus = z
+  .object({
+    workspaceId: z.string().min(1),
+    name: z.string(),
+    genesisHash: z.string().optional(),
+    covered: z.boolean(),
+    backedUp: z.boolean(),
+  })
+  .meta({ id: 'E2eeRecoveryVaultWorkspaceStatus' });
+
+export const E2eeRecoveryVaultPlan = z
+  .object({
+    hasVault: z.boolean(),
+    replacing: z.boolean(),
+    hasPassword: z.boolean(),
+    hasFile: z.boolean(),
+    passkeyCount: z.number().int().nonnegative(),
+    vaultId: z.string().optional(),
+    workspaces: z.array(E2eeRecoveryVaultWorkspaceStatus),
+  })
+  .meta({ id: 'E2eeRecoveryVaultPlan' });
+
 export const E2eeRecoveryParams = z
   .object({
-    operation: z.enum(['export', 'verify', 'restore']),
+    operation: z.enum([
+      'export',
+      'verify',
+      'restore',
+      'vaultPlan',
+      'vaultSetup',
+      'vaultRestore',
+    ]),
     workspaceId: z.string().min(1).optional(),
     bundleJson: z.string().optional(),
+    fileBase64: z.string().optional(),
     password: z.string().optional(),
+    method: z.enum(['password', 'file']).optional(),
+    serviceLocator: z.string().min(1).optional(),
   })
   .meta({ id: 'E2eeRecoveryParams' });
 
@@ -408,9 +440,13 @@ export const E2eeRecoveryResult = z
     workspaceId: z.string().optional(),
     genesisHash: z.string().optional(),
     bundleJson: z.string().optional(),
+    fileBase64: z.string().optional(),
     fileName: z.string().optional(),
     summary: z.string().optional(),
     errorCode: z.string().optional(),
+    vaultPlan: E2eeRecoveryVaultPlan.optional(),
+    restoredWorkspaceIds: z.array(z.string()).optional(),
+    backedUpWorkspaceIds: z.array(z.string()).optional(),
   })
   .meta({ id: 'E2eeRecoveryResult' });
 

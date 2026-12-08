@@ -171,9 +171,13 @@ export function registerLifecycle(ctx: RuntimeContext) {
       workspaceMode,
       genesisHash,
       deviceProfile,
+      serviceLocator,
     }) => {
       if (deviceProfile) {
         ctx.e2ee?.setDeviceProfile(deviceProfile);
+      }
+      if (serviceLocator !== undefined) {
+        ctx.e2ee?.setServiceLocator(serviceLocator);
       }
       const nextMode = workspaceMode ?? 'plaintext';
       // Enforce no-downgrade invariant before mutating any workspace state.

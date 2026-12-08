@@ -48,6 +48,35 @@ export interface E2eeDeviceProfile {
   readonly appVersion?: string;
 }
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * Mirrors upstream `@lody/e2ee-client/recovery-locator` (`recoveryServiceLocator`):
+ * canonical origin of the product site URL. HTTPS is required; plain HTTP is
+ * accepted only for loopback dev hosts. Returns `null` on missing, malformed,
+ * credential-bearing, or non-HTTP(S) URLs so recovery fails closed.
+ */
+export function normalizeRecoveryServiceLocator(
+  siteUrl: string | null | undefined,
+): string | null {
+  const value = typeof siteUrl === 'string' ? siteUrl.trim() : '';
+  if (!value || value.length > 2048) return null;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.username || url.password) return null;
+  if (
+    url.protocol !== 'https:' &&
+    !(url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname))
+  ) {
+    return null;
+  }
+  return url.origin;
+}
+
 export interface VerifiedEpochEnvelopeRecord {
   readonly senderDeviceId: string;
   readonly frame: Uint8Array;
@@ -697,6 +726,7 @@ export class E2eeSessionController {
   private activeAccountId = '';
   private activeMode: 'plaintext' | 'e2ee' = 'plaintext';
   private deviceProfile: E2eeDeviceProfile = { client: 'mobile', os: 'iOS' };
+  private serviceLocator: string | null = null;
   private readonly reportedDeviceProfiles = new Set<string>();
   private readonly unlockListeners = new Set<(workspaceId: string) => void>();
   private readonly stateListeners = new Set<(event: E2eeStateEvent) => void>();
@@ -732,6 +762,19 @@ export class E2eeSessionController {
       ...(osVersion ? { osVersion } : {}),
       ...(appVersion ? { appVersion } : {}),
     };
+  }
+
+  /**
+   * Normalizes and stores the product site origin (`serviceLocator`) used by
+   * the upstream Recovery Vault. Only HTTPS (or loopback HTTP for local dev)
+   * without credentials is accepted; invalid values clear to `null` (fail-closed).
+   */
+  setServiceLocator(siteUrl: string | undefined): void {
+    this.serviceLocator = normalizeRecoveryServiceLocator(siteUrl);
+  }
+
+  getServiceLocator(): string | null {
+    return this.serviceLocator;
   }
 
   /**
