@@ -227,6 +227,7 @@ final class E2EESecuritySettingsModel: ObservableObject {
           )
         )
         if result.ok {
+          E2EESessionStore.shared.clearWorkspace(workspaceId)
           await AuthSession.shared.removeDeletedWorkspace(id: workspaceId)
           onDeleted()
         }
