@@ -229,8 +229,6 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var expandedOperations = Set<String>()
   var onOperationOpen: (String) -> Void = { _ in }
   var onOperationReply: (ChatOperationCard, String) -> Void = { _, _ in }
-  /// Builtin DSH only (web `showThoughts`): its thoughts stay in the transcript.
-  var showsThoughts = false
   var processEntryID = ""
   var processStartID = ""
   var stream = ChatStream()

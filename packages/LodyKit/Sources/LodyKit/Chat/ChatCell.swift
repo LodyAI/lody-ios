@@ -396,12 +396,13 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     processDetail.isHidden = !rail || row.detail.isEmpty
     processChevron.isHidden = !(row.actionable && (rail || row.kind == "summary" || row.kind == "tool_call"))
     icon.isHidden = rail
-    guard rail else {
-      processTree.path = nil
-      return
+    // The disclosure turns down when the work or thought is open, with the list's own motion.
+    let turn: CGAffineTransform
+    if (rail || row.kind == "summary") && row.disclosed {
+      turn = CGAffineTransform(rotationAngle: .pi / 2)
+    } else {
+      turn = .identity
     }
-    // The disclosure turns down when the work is open, with the list's own motion.
-    let turn = CGAffineTransform(rotationAngle: row.disclosed ? .pi / 2 : 0)
     if processChevron.transform != turn {
       if window != nil && !UIAccessibility.isReduceMotionEnabled {
         UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0, options: [.beginFromCurrentState]) {
@@ -410,6 +411,10 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
       } else {
         processChevron.transform = turn
       }
+    }
+    guard rail else {
+      processTree.path = nil
+      return
     }
     processGlyph.kind = Self.glyphKind(row)
     processTitle.attributedText = Self.processTitle(row, traits: traitCollection)
@@ -466,7 +471,8 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     let titleUsed = processTitle.attributedText?.boundingRect(
       with: CGSize(width: textWidth, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil
     ).width ?? textWidth
-    processChevron.frame = CGRect(x: min(width - 16, x + ceil(titleUsed) + 2), y: processTitle.frame.midY - 8, width: 16, height: 16)
+    processChevron.bounds = CGRect(x: 0, y: 0, width: 16, height: 16)
+    processChevron.center = CGPoint(x: min(width - 16, x + ceil(titleUsed) + 2) + 8, y: processTitle.frame.midY)
     let path = UIBezierPath()
     if row.treeDown && !processGlyph.isHidden {
       path.move(to: CGPoint(x: Self.railCenter, y: processGlyph.frame.maxY + 3))
@@ -576,6 +582,8 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
   static func leading(_ row: ChatRow) -> CGFloat {
     switch row.kind {
     case "text", "user", "duration", "delivery": return 0
+    // Inline expanded thoughts align with their disclosure label; sheet rows keep the brain gutter.
+    case "thought": return row.symbol.isEmpty ? 0 : 24
     // A process summary starts at the text edge; only a warning mark keeps the rail inset.
     case "summary": return row.symbol.isEmpty ? 0 : LodyDesign.Rail.text - ChatReadingColumn.cellMargin
     default: return 24
@@ -691,7 +699,8 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
         ).width
         chevronX = min(width - 16, inset + ceil(used) + 2)
       }
-      processChevron.frame = CGRect(x: chevronX, y: icon.frame.midY - 8, width: 16, height: 16)
+      processChevron.bounds = CGRect(x: 0, y: 0, width: 16, height: 16)
+      processChevron.center = CGPoint(x: chevronX + 8, y: icon.frame.midY)
     }
   }
 

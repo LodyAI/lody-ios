@@ -1382,3 +1382,61 @@ let shareCardChips = quoteBlueBands(in: quoteChipsView, size: quoteChipsView.bou
 precondition(shareCardChips.rows.isEmpty, "Non-linked expanded quotes (share cards) must not draw a blue link underline")
 quoteContent.removeFromSuperview()
 print("Message quotes: offset underline clears CJK glyphs, respects hard newlines/blank lines, clips when collapsed, and stays off share cards passed")
+
+// Inline expanded thought rows align flush with their disclosure label; sheet thought rows keep the brain gutter.
+let inlineThoughtRow = ChatRow(
+  id: "reply:inline-thought",
+  entryID: "reply",
+  kind: "thought",
+  text: "Inline reasoning body",
+  symbol: ""
+)
+precondition(ChatCell.leading(inlineThoughtRow) == 0, "Inline thought prose must align flush with its disclosure label")
+precondition(ChatCell.leading(thoughtRow) == 24, "Process-sheet thought rows with brain icon keep their 24 pt leading gutter")
+
+// Thought summary disclosure rotates its chevron down when disclosed and resets when collapsed.
+var thoughtDisclosureRow = ChatRow(
+  id: "reply:process",
+  entryID: "reply",
+  kind: "summary",
+  text: "Thought",
+  processStartID: "__thought__",
+  actionable: true
+)
+let thoughtSummaryCell = ChatCell(frame: CGRect(x: 0, y: 0, width: 320, height: 32))
+window.addSubview(thoughtSummaryCell)
+thoughtSummaryCell.configure(thoughtDisclosureRow, text: NSAttributedString(string: thoughtDisclosureRow.text, attributes: [
+  .font: UIFont.systemFont(ofSize: 12.5),
+  .foregroundColor: UIColor.secondaryLabel,
+]))
+thoughtSummaryCell.layoutIfNeeded()
+precondition(!thoughtSummaryCell.processChevron.isHidden, "Thought summary must show a disclosure chevron")
+precondition(thoughtSummaryCell.processChevron.transform == .identity, "Collapsed thought disclosure must keep an unrotated chevron")
+thoughtDisclosureRow.disclosed = true
+thoughtSummaryCell.configure(thoughtDisclosureRow, text: NSAttributedString(string: thoughtDisclosureRow.text, attributes: [
+  .font: UIFont.systemFont(ofSize: 12.5),
+  .foregroundColor: UIColor.secondaryLabel,
+]))
+thoughtSummaryCell.layoutIfNeeded()
+let expectedTurn = CGAffineTransform(rotationAngle: .pi / 2)
+precondition(
+  abs(thoughtSummaryCell.processChevron.transform.a - expectedTurn.a) < 0.01
+    && abs(thoughtSummaryCell.processChevron.transform.b - expectedTurn.b) < 0.01,
+  "Expanded thought disclosure must rotate its chevron down"
+)
+precondition(
+  abs(thoughtSummaryCell.processChevron.bounds.width - 16) < 0.1
+    && abs(thoughtSummaryCell.processChevron.bounds.height - 16) < 0.1,
+  "Rotated chevron must keep intact 16x16 bounds"
+)
+thoughtSummaryCell.removeFromSuperview()
+
+// Semantic secondary ink used for expanded thoughts remains visibly lower-emphasis than primary ink in both light and dark modes.
+for style in [UIUserInterfaceStyle.light, .dark] {
+  let traits = UITraitCollection(userInterfaceStyle: style)
+  precondition(
+    resolved(UIColor.secondaryLabel, traits: traits) != resolved(UIColor.label, traits: traits),
+    "Thought secondary ink must be visibly distinct from primary answer ink in \(style == .dark ? "dark" : "light") mode"
+  )
+}
+print("Chat render: inline thought flush alignment, summary chevron rotation, and light/dark secondary ink passed")

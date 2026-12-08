@@ -75,7 +75,13 @@ extension LodyChatView {
       return
     }
     if row.kind == "summary", row.processStartID == "__thought__" {
-      if !expandedThoughts.insert(row.id).inserted { expandedThoughts.remove(row.id) }
+      if expandedThoughts.insert(row.id).inserted {
+        if transcript.entries.first(where: { $0.id == row.entryID })?.finished == false {
+          expandedWork.insert(row.entryID)
+        }
+      } else {
+        expandedThoughts.remove(row.id)
+      }
       UISelectionFeedbackGenerator().selectionChanged()
       cancelUnreadEntryAnchor()
       toggleAnchor = row.id

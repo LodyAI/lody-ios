@@ -444,7 +444,6 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       chat.agentSignInAvailable = signIn
       chat.applyRows()
     }
-    chat.showsThoughts = session.cliType == "builtin" && session.agentType == "deepseek"
     chat.setNavigationTitle(session.title)
     let tabSessions = draft ? state.catalog.sessions + [session] : state.catalog.sessions
     let tabs = DirectoryTabs.sessions(current: session, all: tabSessions)

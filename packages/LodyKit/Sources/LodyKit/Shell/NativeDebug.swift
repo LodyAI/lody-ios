@@ -49,6 +49,13 @@ enum NativeDebug {
       WorkspaceMembers.learnFixtureViewer()
       return
     }
+    if scenario.hasPrefix("thinking-step-") {
+      NotificationCenter.default.post(
+        name: Notification.Name("LodySessionPreviewThinkingStep"),
+        object: String(scenario.dropFirst("thinking-step-".count))
+      )
+      return
+    }
     if scenario.hasPrefix("schedule-fixture-") {
       ScheduleFixture.shared.control(String(scenario.dropFirst("schedule-fixture-".count)))
       return

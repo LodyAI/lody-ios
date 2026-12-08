@@ -1038,7 +1038,7 @@ let runningHangRows = ChatTranscript(entries: runningHang).rows(now: 30_000)
 assert(runningHangRows.last?.kind == "tasksHeader", "A running turn's task output follows its transcript")
 print("Task output stays below the transcript for finished, held and running turns")
 
-// DSH thoughts are separate disclosures: streaming, toggles and finished work retain their order.
+// Thoughts are separate default-closed disclosures across every provider: streaming, toggles and finished work retain their order.
 let dshThoughtsJSON = #"[{"id":"dsh-fold","role":"assistant","status":"running","finished":false,"items":[{"itemId":"think","type":"thought","text":"Private reasoning"},{"itemId":"tool","type":"tool_call","kind":"read","title":"Read"},{"itemId":"reply","type":"text","text":"Answer"}]}]"#
 var dshThoughts = ChatTranscript(entries: try JSONDecoder().decode([ChatEntry].self, from: Data(dshThoughtsJSON.utf8)))
 let dshClosed = dshThoughts.rows()
@@ -1046,11 +1046,45 @@ assert(!dshClosed.contains { $0.itemID == "think" })
 assert(dshClosed.contains { $0.processStartID == "__thought__" && !$0.disclosed })
 dshThoughts.expandedThoughts.insert("dsh-fold:process")
 let dshOpen = dshThoughts.rows()
-assert(dshOpen.contains { $0.itemID == "think" && $0.text == "Private reasoning" })
+assert(dshOpen.contains { $0.itemID == "think" && $0.text == "Private reasoning" && $0.symbol.isEmpty })
 assert(dshOpen.contains { $0.processStartID == "__thought__" && $0.disclosed })
 dshThoughts.expandedThoughts.removeAll()
 assert(!dshThoughts.rows().contains { $0.itemID == "think" })
 dshThoughts.entries[0].finished = true
 dshThoughts.expandedWork.insert("dsh-fold")
 assert(dshThoughts.rows().contains { $0.processStartID == "__thought__" && !$0.disclosed })
-print("Chat: DSH thoughts default closed and toggle independently")
+dshThoughts.expandedThoughts.insert("dsh-fold:process")
+let dshReopened = dshThoughts.rows()
+assert(dshReopened.contains { $0.itemID == "think" && $0.kind == "thought" && $0.symbol.isEmpty && !$0.streaming })
+print("Chat: thoughts default closed and toggle inline flush under their disclosure")
+
+// Empty/whitespace-only thoughts and hidden think tool calls must not surface empty disclosures or process rows.
+let emptyThoughtJSON = #"[{"id":"empty-think","role":"assistant","status":"completed","finished":true,"items":[{"itemId":"blank","type":"thought","text":"   \n  "},{"itemId":"hidden","type":"tool_call","kind":"think","title":"Thinking"},{"itemId":"reply","type":"text","text":"Only answer"}]}]"#
+let emptyThoughtTranscript = ChatTranscript(entries: try JSONDecoder().decode([ChatEntry].self, from: Data(emptyThoughtJSON.utf8)))
+let emptyThoughtRows = emptyThoughtTranscript.rows()
+assert(!emptyThoughtRows.contains { $0.kind == "summary" || $0.kind == "thought" || $0.kind == "tool_call" })
+assert(emptyThoughtRows.contains { $0.kind == "text" && $0.text == "Only answer" })
+assert(emptyThoughtTranscript.rows(processEntryID: "empty-think").isEmpty, "Process sheet must also omit blank thoughts and hidden think calls")
+
+// Streaming incremental thought updates keep the same disclosure id and stream smoothly until answer arrives.
+var thoughtStream = ChatStream()
+let step1JSON = #"[{"id":"stream-think","role":"assistant","status":"running","finished":false,"items":[{"itemId":"t1","type":"thought","text":"First step"}]}]"#
+let step2JSON = #"[{"id":"stream-think","role":"assistant","status":"running","finished":false,"items":[{"itemId":"t1","type":"thought","text":"First step, then inspect files"}]}]"#
+thoughtStream.receive(try JSONDecoder().decode([ChatEntry].self, from: Data(step1JSON.utf8)), animate: false, initialSnapshot: true, at: 1)
+var streamTranscript = ChatTranscript(entries: thoughtStream.presentation, expandedThoughts: ["stream-think:process"])
+let streamRow1 = streamTranscript.rows().first { $0.kind == "thought" }
+assert(streamRow1?.text == "First step" && streamRow1?.streaming == true && streamRow1?.symbol.isEmpty == true)
+thoughtStream.receive(try JSONDecoder().decode([ChatEntry].self, from: Data(step2JSON.utf8)), animate: false, at: 2)
+streamTranscript.entries = thoughtStream.presentation
+let streamRow2 = streamTranscript.rows().first { $0.kind == "thought" }
+assert(streamRow2?.text == "First step, then inspect files" && streamRow2?.streaming == true)
+
+// Old sessions without thinking remain unchanged.
+let noThoughtJSON = #"[{"id":"legacy","role":"assistant","status":"completed","finished":true,"timestamp":"2026-10-29T10:00:00Z","endedAt":1793268010000,"items":[{"itemId":"cmd","type":"tool_call","kind":"execute","title":"ls","status":"completed"},{"itemId":"reply","type":"text","text":"Done"}]}]"#
+var legacyTranscript = ChatTranscript(entries: try JSONDecoder().decode([ChatEntry].self, from: Data(noThoughtJSON.utf8)))
+assert(legacyTranscript.rows(now: 1793268010000).map(\.kind) == ["duration", "text", "meta"])
+legacyTranscript.expandedWork.insert("legacy")
+let legacyExpanded = legacyTranscript.rows(now: 1793268010000)
+assert(!legacyExpanded.contains { $0.processStartID == "__thought__" || $0.kind == "thought" })
+assert(legacyExpanded.contains { $0.kind == "summary" && $0.processStartID == "cmd" })
+print("Chat: streaming thoughts, empty thought suppression, and legacy no-thought turns passed")

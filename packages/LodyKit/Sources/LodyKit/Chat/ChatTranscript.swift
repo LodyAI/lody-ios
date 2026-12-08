@@ -323,6 +323,9 @@ struct ChatItem: Decodable {
   var isProcess: Bool { operation == nil && proposal == nil && type != "text" && type != "proposed_plan" && !isAttachment && !isNotice && type != "subagent_task" }
   var hidesFromTranscript: Bool {
     if let operation { return operation.cards.isEmpty && operation.notices.isEmpty }
+    if type == "thought" {
+      return (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     if type == "proposed_plan" {
       return !["delta", "completed"].contains(status ?? "") || (markdown ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -796,8 +799,9 @@ struct ChatTranscript {
         if processOnly { return [] }
         visible = Array(entry.items.indices)
       } else if processOnly {
+        func hiddenThink(_ item: ChatItem) -> Bool { item.type == "tool_call" && item.kind == "think" }
         if flatItems {
-          visible = entry.items.indices.filter { !entry.items[$0].hidesFromTranscript }
+          visible = entry.items.indices.filter { !entry.items[$0].hidesFromTranscript && !hiddenThink(entry.items[$0]) }
         } else if !processStartID.isEmpty, let start = entry.items.firstIndex(where: { $0.itemId == processStartID }) {
           let toolGroup = entry.items[start].type == "tool_call"
           let end = entry.items.indices.dropFirst(start + 1).first {
@@ -805,13 +809,22 @@ struct ChatTranscript {
             if toolGroup { return item.type != "tool_call" || item.kind == "switch_mode" || item.isContextCompaction }
             return item.type == "text" || item.type == "proposed_plan" || item.isAttachment
           } ?? entry.items.endIndex
-          visible = Array(start..<end).filter { entry.items[$0].type != "proposed_plan" && !entry.items[$0].isAttachment && !entry.items[$0].isNotice && !entry.items[$0].hidesFromTranscript }
+          visible = Array(start..<end).filter {
+            entry.items[$0].type != "proposed_plan" && !entry.items[$0].isAttachment && !entry.items[$0].isNotice
+              && !entry.items[$0].hidesFromTranscript && !hiddenThink(entry.items[$0])
+          }
         } else {
-          visible = entry.items.indices.filter { !answer.contains($0) && entry.items[$0].type != "proposed_plan" && !entry.items[$0].isAttachment && !entry.items[$0].isNotice && !entry.items[$0].hidesFromTranscript }
+          visible = entry.items.indices.filter {
+            !answer.contains($0) && entry.items[$0].type != "proposed_plan" && !entry.items[$0].isAttachment
+              && !entry.items[$0].isNotice && !entry.items[$0].hidesFromTranscript && !hiddenThink(entry.items[$0])
+          }
         }
       } else if folds && !expandedWork.contains(entry.id) {
         let process = entry.items.indices.filter {
-          !answer.contains($0) && entry.items[$0].type != "proposed_plan" && !entry.items[$0].isAttachment && !entry.items[$0].isNotice && entry.items[$0].type != "subagent_task" && entry.items[$0].operation == nil
+          let item = entry.items[$0]
+          return !answer.contains($0) && item.type != "proposed_plan" && !item.isAttachment && !item.isNotice
+            && item.type != "subagent_task" && item.operation == nil
+            && !(item.type == "tool_call" && item.kind == "think")
         }
         if let first = process.first { groups[first] = process }
         visible = process.first.map { [$0] } ?? []
@@ -948,7 +961,7 @@ struct ChatTranscript {
           if groupRow.disclosed {
             for item in process {
               result.append(ChatRow(id: entry.id + ":" + item.itemId, entryID: entry.id, kind: "thought",
-                text: item.text ?? "", symbol: "brain", itemID: item.itemId,
+                text: item.text ?? "", symbol: "", itemID: item.itemId,
                 streaming: entry.isRunning && item.itemId == entry.textTailID))
             }
           }

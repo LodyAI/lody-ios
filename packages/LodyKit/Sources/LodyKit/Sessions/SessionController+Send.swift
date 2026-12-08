@@ -243,7 +243,6 @@ extension SessionController {
     draft.cliType = agent.cliType
     draft.agentType = agent.agentType
     draftTab = draft
-    chat.showsThoughts = draft.cliType == "builtin" && draft.agentType == "deepseek"
     renderMentions(source.state, draft)
   }
 

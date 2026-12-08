@@ -22,7 +22,9 @@ final class SessionPreviewController: SessionController {
       feed: SessionFeedService(
         watch: { _, receive in fixture.watch(receive) },
         reconnect: { _, _ in fixture.reconnect() },
-        cached: { _, _, _ in SessionPreviewFixture.envelope(status: "syncing", revision: 0, reply: "Cached reply") }
+        cached: { _, _, _ in
+          scenario == "thinking" ? nil : SessionPreviewFixture.envelope(status: "syncing", revision: 0, reply: "Cached reply")
+        }
       ),
       environment: fixture.queueEnvironment,
       itemDetail: ItemDetailService(load: { params in
@@ -208,6 +210,7 @@ final class SessionPreviewController: SessionController {
 @MainActor
 private final class SessionPreviewFixture {
   static let change = Notification.Name("LodySessionPreviewFixture")
+  static let thinkingStep = Notification.Name("LodySessionPreviewThinkingStep")
   static let sessionId = "native-session"
   private(set) var log: [String] = []
   var changed: (() -> Void)?
@@ -217,6 +220,8 @@ private final class SessionPreviewFixture {
   private var catalog: SessionCatalog
   private var receive: (@MainActor (SessionRuntimeEvent) -> Void)?
   private var revision = 1
+  private var thinkingStage = 0
+  nonisolated(unsafe) private var thinkingObserver: NSObjectProtocol?
   private var cardOutcomes: [String: String] = [:]
   private var queuedItems: [[String: Any]] = []
 
@@ -239,11 +244,24 @@ private final class SessionPreviewFixture {
       machineIds: ["preview-mac"], machineNames: ["preview-mac": "Preview Mac"], machineSimulators: ["preview-mac": "available"]
     )
     if bar == "live" { catalog.projects[0].repoFullName = "Innei/lody-ios" }
-    if bar == "queue" {
-      catalog.sessions[0].status = "running"
+    if bar == "queue" || bar == "thinking" {
+      catalog.sessions[0].status = bar == "queue" ? "running" : "idle"
       catalog.sessions[0].cliType = "builtin"
       catalog.sessions[0].agentType = "claude"
       catalog.sessions[0].agentConfigId = "preview-claude"
+    }
+    if bar == "thinking" {
+      thinkingObserver = NotificationCenter.default.addObserver(forName: Self.thinkingStep, object: nil, queue: .main) { [weak self] note in
+        let step = note.object as? String
+        MainActor.assumeIsolated {
+          guard let self else { return }
+          if step == "advance" { self.thinkingStage = max(self.thinkingStage, 1) }
+          else if step == "finish" { self.thinkingStage = 2 }
+          else { return }
+          self.revision += 1
+          self.emit()
+        }
+      }
     }
     if bar == "simulator" { catalog.sessions[0].iosSimulatorPreviewRequestId = "native-fixture" }
     if bar == "archived" { catalog.sessions[0].archived = true }
@@ -261,6 +279,12 @@ private final class SessionPreviewFixture {
       catalog.sessions.append(closed)
     }
     if bar.hasPrefix("bar-") { SessionActionBarPreview.configure(&catalog, scenario: bar) }
+  }
+
+  deinit {
+    if let observer = thinkingObserver {
+      NotificationCenter.default.removeObserver(observer)
+    }
   }
 
   var state: SessionListState {
@@ -565,6 +589,9 @@ private final class SessionPreviewFixture {
       object["entries"] = entries
       session = SessionController.json(object)
     }
+    if bar == "thinking" {
+      session = Self.thinkingEnvelope(revision: revision, stage: thinkingStage)
+    }
     if bar.hasPrefix("cards-") {
       session = Self.cardsEnvelope(scenario: bar, revision: revision, outcomes: cardOutcomes)
     }
@@ -603,6 +630,74 @@ private final class SessionPreviewFixture {
     ]
     return .init(state: state, isOwner: state != .notOwner, currentTitle: "Daily review", currentRule: daily,
       timeZone: "UTC", promptDiff: diff)
+  }
+
+  nonisolated static func thinkingEnvelope(revision: Int, stage: Int) -> String {
+    let liveThoughtText = stage >= 1
+      ? "Tracing live delta chunks and verifying inline expansion survives completion."
+      : "Tracing live delta chunks..."
+    var liveItems: [[String: Any]] = [
+      ["itemId": "live-thought", "type": "thought", "text": liveThoughtText],
+    ]
+    let liveStart = Date().addingTimeInterval(-4)
+    let liveTimestamp = liveStart.ISO8601Format()
+    var liveEntry: [String: Any] = [
+      "id": "live-answer",
+      "role": "assistant",
+      "status": stage >= 2 ? "completed" : "running",
+      "finished": stage >= 2,
+      "timestamp": liveTimestamp,
+      "userTurnId": "live-user",
+      "modelInfo": ["name": "Claude Sonnet 4.5", "thoughtLevel": "High"],
+    ]
+    if stage >= 2 {
+      liveItems.append(["itemId": "live-reply", "type": "text", "text": "Streaming verification complete."])
+      liveEntry["endedAt"] = Int((liveStart.timeIntervalSince1970 + 8) * 1000)
+    }
+    liveEntry["items"] = liveItems
+    let object: [String: Any] = [
+      "v": 1, "status": "live", "revision": revision,
+      "entries": [
+        [
+          "id": "legacy-user", "role": "user", "status": "completed", "finished": true,
+          "timestamp": "2026-10-29T10:00:00Z",
+          "items": [["itemId": "text", "type": "text", "text": "List files in the repo"]],
+        ],
+        [
+          "id": "legacy-answer", "role": "assistant", "status": "completed", "finished": true,
+          "timestamp": "2026-10-29T10:00:00Z", "endedAt": 1_793_268_012_000, "userTurnId": "legacy-user",
+          "items": [
+            ["itemId": "ls", "type": "tool_call", "kind": "execute", "status": "completed", "title": "ls -la", "hasDetail": true],
+            ["itemId": "legacy-reply", "type": "text", "text": "Found 12 files in the workspace."],
+          ],
+        ],
+        [
+          "id": "history-user", "role": "user", "status": "completed", "finished": true,
+          "timestamp": "2026-10-29T10:01:00Z",
+          "items": [["itemId": "text", "type": "text", "text": "Explain how session thinking renders on iOS"]],
+        ],
+        [
+          "id": "history-answer", "role": "assistant", "status": "completed", "finished": true,
+          "timestamp": "2026-10-29T10:01:00Z", "endedAt": 1_793_268_078_000, "userTurnId": "history-user",
+          "modelInfo": ["name": "Claude Sonnet 4.5", "thoughtLevel": "High"],
+          "items": [
+            ["itemId": "hist-thought", "type": "thought",
+             "text": "Check the transcript folding rules and verify that inline thinking uses semantic secondary gray ink with `ChatMarkdownTheme` readability in light and dark mode."],
+            ["itemId": "hist-read", "type": "tool_call", "kind": "read", "path": "ChatTranscript.swift",
+             "title": "Read ChatTranscript.swift", "status": "completed", "hasDetail": true],
+            ["itemId": "hist-reply", "type": "text",
+             "text": "Thinking expands inline in low-emphasis gray prose while preserving tools and final answers."],
+          ],
+        ],
+        [
+          "id": "live-user", "role": "user", "status": "completed", "finished": true,
+          "timestamp": liveTimestamp,
+          "items": [["itemId": "text", "type": "text", "text": "Inspect the streaming path too"]],
+        ],
+        liveEntry,
+      ],
+    ]
+    return String(decoding: try! JSONSerialization.data(withJSONObject: object), as: UTF8.self)
   }
 
   /// Synthetic summaries in the same JSON shape delivered by the cloud runtime.
