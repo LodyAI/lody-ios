@@ -29,7 +29,19 @@ protocol LexicalTextViewDelegate: NSObjectProtocol {
 
   // This is to work around a UIKit issue where, in situations like autocomplete, UIKit changes our selection via
   // private methods, and the first time we find out is when our delegate method is called. @amyworrall
-  internal var interceptNextSelectionChangeAndReplaceWithRange: NSRange?
+  // Scope interception to the current synchronous UIKit turn so an unconsumed range never hijacks a later tap.
+  private var selectionInterceptionGeneration: UInt64 = 0
+  internal var interceptNextSelectionChangeAndReplaceWithRange: NSRange? {
+    didSet {
+      selectionInterceptionGeneration &+= 1
+      guard interceptNextSelectionChangeAndReplaceWithRange != nil else { return }
+      let generation = selectionInterceptionGeneration
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.selectionInterceptionGeneration == generation else { return }
+        self.interceptNextSelectionChangeAndReplaceWithRange = nil
+      }
+    }
+  }
   weak var lexicalDelegate: LexicalTextViewDelegate?
   private var placeholderLabel: UILabel
 
@@ -170,6 +182,7 @@ protocol LexicalTextViewDelegate: NSObjectProtocol {
 
   override open func deleteBackward() {
     editor.log(.UITextView, .verbose, "deleteBackward()")
+    interceptNextSelectionChangeAndReplaceWithRange = nil
 
     let previousSelectedRange = selectedRange
     guard delegateAllowsChange(in: rangeDeletedBackward(from: previousSelectedRange), replacementText: "") else { return }
@@ -222,12 +235,14 @@ protocol LexicalTextViewDelegate: NSObjectProtocol {
   }
 
   override open func cut(_ sender: Any?) {
+    interceptNextSelectionChangeAndReplaceWithRange = nil
     guard delegateAllowsChange(in: selectedRange, replacementText: "") else { return }
     editor.dispatchCommand(type: .cut, payload: pasteboard)
     externalDelegate?.textViewDidChange?(self)
   }
 
   override open func paste(_ sender: Any?) {
+    interceptNextSelectionChangeAndReplaceWithRange = nil
     guard delegateAllowsChange(in: selectedRange, replacementText: pasteboard.string ?? "") else { return }
     editor.dispatchCommand(type: .paste, payload: pasteboard)
     externalDelegate?.textViewDidChange?(self)
@@ -235,6 +250,7 @@ protocol LexicalTextViewDelegate: NSObjectProtocol {
 
   override open func insertText(_ text: String) {
     editor.log(.UITextView, .verbose, "Text view selected range \(String(describing: self.selectedRange))")
+    interceptNextSelectionChangeAndReplaceWithRange = nil
 
     let expectedSelectionLocation = selectedRange.location + text.lengthAsNSString()
     guard delegateAllowsChange(in: editor.getNativeSelection().markedRange ?? selectedRange, replacementText: text) else { return }
@@ -292,8 +308,32 @@ protocol LexicalTextViewDelegate: NSObjectProtocol {
       return
     }
 
-    if markedText.isEmpty, let markedRange = editor.getNativeSelection().markedRange {
-      textStorage.replaceCharacters(in: markedRange, with: "")
+    if markedText.isEmpty {
+      interceptNextSelectionChangeAndReplaceWithRange = nil
+      let markedRange = editor.getNativeSelection().markedRange
+      let oldIsUpdatingNative = isUpdatingNativeSelection
+      isUpdatingNativeSelection = true
+      unmarkTextWithoutUpdate()
+      isUpdatingNativeSelection = oldIsUpdatingNative
+      editor.compositionKey = nil
+      if let markedRange, markedRange.length > 0 {
+        textStorage.mode = TextStorageEditingMode.controllerMode
+        defer {
+          textStorage.mode = TextStorageEditingMode.none
+        }
+        try? editor.update {
+          guard let editorState = getActiveEditorState() else { return }
+          let nativeSelection = NativeSelection(range: markedRange, affinity: .forward)
+          if !(try getSelection() is RangeSelection) {
+            guard let newSelection = RangeSelection(nativeSelection: nativeSelection) else { return }
+            editorState.selection = newSelection
+          }
+          guard let selection = try getSelection() as? RangeSelection else { return }
+          try selection.applyNativeSelection(nativeSelection)
+          try selection.insertText("")
+        }
+        showPlaceholderText()
+      }
       return
     }
 
@@ -343,6 +383,7 @@ protocol LexicalTextViewDelegate: NSObjectProtocol {
 
   override open func unmarkText() {
     editor.log(.UITextView, .verbose)
+    interceptNextSelectionChangeAndReplaceWithRange = nil
     let previousMarkedRange = editor.getNativeSelection().markedRange
     let oldIsUpdatingNative = isUpdatingNativeSelection
     isUpdatingNativeSelection = true
@@ -385,6 +426,7 @@ protocol LexicalTextViewDelegate: NSObjectProtocol {
   }
 
   internal func updateNativeSelection(from selection: RangeSelection) throws {
+    interceptNextSelectionChangeAndReplaceWithRange = nil
     isUpdatingNativeSelection = true
     defer { isUpdatingNativeSelection = false }
     let nativeSelection = try createNativeSelection(from: selection, editor: editor)
@@ -395,6 +437,7 @@ protocol LexicalTextViewDelegate: NSObjectProtocol {
   }
 
   internal func resetSelectedRange() {
+    interceptNextSelectionChangeAndReplaceWithRange = nil
     selectedRange = NSRange(location: 0, length: 0)
   }
 
@@ -447,6 +490,7 @@ protocol LexicalTextViewDelegate: NSObjectProtocol {
   }
 
   override open func becomeFirstResponder() -> Bool {
+    interceptNextSelectionChangeAndReplaceWithRange = nil
     let r = super.becomeFirstResponder()
     if r == true {
       onSelectionChange(editor: editor)
@@ -476,7 +520,10 @@ private final class TextViewDelegate: NSObject, UITextViewDelegate {
 
     if let interception = textView.interceptNextSelectionChangeAndReplaceWithRange {
       textView.interceptNextSelectionChangeAndReplaceWithRange = nil
-      textView.selectedRange = interception
+      let length = (textView.text as NSString).length
+      let location = min(interception.location, length)
+      let clampedLength = min(interception.length, length - location)
+      textView.selectedRange = NSRange(location: location, length: clampedLength)
       return
     }
 

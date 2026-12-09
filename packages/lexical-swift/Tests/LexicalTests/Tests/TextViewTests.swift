@@ -383,4 +383,101 @@ final class TextViewTests: XCTestCase {
     textView.insertText("…")
     XCTAssertEqual(textView.text, "He…")
   }
+
+  func testFirstCursorMoveAfterEmptyMarkedTextAndInsertDoesNotJumpToStart() throws {
+    let view = LexicalView(editorConfig: EditorConfig(theme: Theme(), plugins: []), featureFlags: FeatureFlags())
+    let textView = view.textView
+
+    // Simulate a Chinese IME starting marked composition at offset 0, clearing it with empty marked text,
+    // then committing the candidate and inserting predictive continuations via insertText.
+    textView.setMarkedText("xiandi", selectedRange: NSRange(location: 6, length: 0))
+    XCTAssertNotNil(textView.markedTextRange)
+    textView.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
+    XCTAssertNil(textView.markedTextRange)
+    XCTAssertEqual(textView.text, "")
+    XCTAssertNil(textView.interceptNextSelectionChangeAndReplaceWithRange)
+
+    let first = "先帝创业未半而中道崩殂，"
+    let second = "今天下三分，益州疲弊，此诚危急存亡之秋也。"
+    textView.insertText(first)
+    textView.insertText(second)
+    XCTAssertEqual(textView.text, first + second)
+
+    // First cursor move into the middle must stay at the target offset instead of snapping to 0.
+    let target = (first as NSString).length
+    textView.selectedRange = NSRange(location: target, length: 0)
+    XCTAssertEqual(textView.selectedRange, NSRange(location: target, length: 0))
+
+    textView.insertText("！")
+    XCTAssertEqual(textView.text, first + "！" + second)
+
+    // Subsequent cursor move also lands accurately.
+    let secondTarget = target + 4
+    textView.selectedRange = NSRange(location: secondTarget, length: 0)
+    XCTAssertEqual(textView.selectedRange, NSRange(location: secondTarget, length: 0))
+    textView.insertText("？")
+    XCTAssertEqual(textView.text, first + "！" + "今天下" + "？" + "三分，益州疲弊，此诚危急存亡之秋也。")
+  }
+
+  func testFirstCursorMoveAfterMidSentenceEmptyMarkedTextDoesNotSnapBack() throws {
+    let view = LexicalView(editorConfig: EditorConfig(theme: Theme(), plugins: []), featureFlags: FeatureFlags())
+    let textView = view.textView
+
+    textView.insertText("前缀")
+    textView.setMarkedText("ceshi", selectedRange: NSRange(location: 5, length: 0))
+    textView.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
+    textView.insertText("测试内容后续文本")
+
+    let target = 5
+    textView.selectedRange = NSRange(location: target, length: 0)
+    XCTAssertEqual(textView.selectedRange, NSRange(location: target, length: 0))
+    textView.insertText("X")
+    XCTAssertEqual(textView.text, "前缀测试内X容后续文本")
+  }
+
+  func testReplaceCharactersSynchronousOverrideStillInterceptsAndExpiresAfterTurn() throws {
+    let view = LexicalView(editorConfig: EditorConfig(theme: Theme(), plugins: []), featureFlags: FeatureFlags())
+    let textView = view.textView
+    guard let textStorage = textView.textStorage as? TextStorage else {
+      XCTFail()
+      return
+    }
+
+    textView.insertText("helo world")
+    // Synchronous UIKit autocomplete override in the same turn still restores the post-replacement caret.
+    textStorage.replaceCharacters(in: NSRange(location: 0, length: 4), with: "hello")
+    textView.selectedRange = NSRange(location: 0, length: 0)
+    XCTAssertEqual(textView.selectedRange, NSRange(location: 5, length: 0))
+
+    // If UIKit does not emit a synchronous override, the pending interception expires after the current turn
+    // so a later tap moves the caret on the very first attempt.
+    textStorage.replaceCharacters(in: NSRange(location: 6, length: 5), with: "there")
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    XCTAssertNil(textView.interceptNextSelectionChangeAndReplaceWithRange)
+    textView.selectedRange = NSRange(location: 2, length: 0)
+    XCTAssertEqual(textView.selectedRange, NSRange(location: 2, length: 0))
+    textView.insertText("!")
+    XCTAssertEqual(textView.text, "he!llo there")
+  }
+
+  func testInsertTextAfterReplaceCharactersClearsPendingSelectionInterception() throws {
+    let view = LexicalView(editorConfig: EditorConfig(theme: Theme(), plugins: []), featureFlags: FeatureFlags())
+    let textView = view.textView
+    guard let textStorage = textView.textStorage as? TextStorage else {
+      XCTFail()
+      return
+    }
+
+    textView.insertText("He..")
+    textStorage.replaceCharacters(in: NSRange(location: 3, length: 1), with: NSAttributedString(string: ""))
+    textStorage.replaceCharacters(in: NSRange(location: 2, length: 1), with: NSAttributedString(string: ""))
+    textView.insertText("… more text")
+    XCTAssertNil(textView.interceptNextSelectionChangeAndReplaceWithRange)
+
+    // Even synchronously in the same runloop turn, moving the caret must not snap back to offset 2.
+    textView.selectedRange = NSRange(location: 7, length: 0)
+    XCTAssertEqual(textView.selectedRange, NSRange(location: 7, length: 0))
+    textView.insertText("!")
+    XCTAssertEqual(textView.text, "He… mor!e text")
+  }
 }

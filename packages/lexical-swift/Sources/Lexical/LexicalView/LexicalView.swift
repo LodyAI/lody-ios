@@ -147,6 +147,7 @@ public extension LexicalViewDelegate {
   }
 
   func moveNativeSelection(type: NativeSelectionModificationType, direction: UITextStorageDirection, granularity: UITextGranularity) {
+    textView.interceptNextSelectionChangeAndReplaceWithRange = nil
     textView.isUpdatingNativeSelection = true
 
     let selection = nativeSelection
