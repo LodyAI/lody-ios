@@ -15,6 +15,7 @@ final class PushNotifications: NSObject, OSNotificationClickListener, OSNotifica
   var visibleRoute = ""
   private let activityTokens = ActivityPushTokens()
   private var oneSignalActivityTasks: [String: Task<Void, Never>] = [:]
+  private var oneSignalEnteredTokens: [String: String] = [:]
   private var registered = false
   private var sdkStarted = false
   private var sdkDelegate: (any UNUserNotificationCenterDelegate)?
@@ -154,7 +155,7 @@ final class PushNotifications: NSObject, OSNotificationClickListener, OSNotifica
       }
     }
     if let token = activity.pushToken {
-      OneSignal.LiveActivities.enter(attributes.activityId, withToken: token.map { String(format: "%02x", $0) }.joined())
+      enterOneSignalLiveActivity(activityId: attributes.activityId, nativeId: activity.id, token: token)
     }
     guard oneSignalActivityTasks[activity.id] == nil else { return }
     oneSignalActivityTasks[activity.id] = Task { [weak self] in
@@ -165,15 +166,26 @@ final class PushNotifications: NSObject, OSNotificationClickListener, OSNotifica
       for await token in activity.pushTokenUpdates {
         guard !Task.isCancelled, let self, self.identityEpoch == currentEpoch,
               self.registration.provider == .oneSignal, self.registration.authorized else { return }
-        OneSignal.LiveActivities.enter(attributes.activityId, withToken: token.map { String(format: "%02x", $0) }.joined())
+        self.enterOneSignalLiveActivity(activityId: attributes.activityId, nativeId: activity.id, token: token)
       }
-      if !Task.isCancelled { self?.oneSignalActivityTasks.removeValue(forKey: activity.id) }
+      if !Task.isCancelled {
+        self?.oneSignalActivityTasks.removeValue(forKey: activity.id)
+        self?.oneSignalEnteredTokens.removeValue(forKey: activity.id)
+      }
     }
+  }
+
+  private func enterOneSignalLiveActivity(activityId: String, nativeId: String, token: Data) {
+    let hex = token.map { String(format: "%02x", $0) }.joined()
+    guard oneSignalEnteredTokens[nativeId] != hex else { return }
+    oneSignalEnteredTokens[nativeId] = hex
+    OneSignal.LiveActivities.enter(activityId, withToken: hex)
   }
 
   private func cancelOneSignalActivitySync() {
     oneSignalActivityTasks.values.forEach { $0.cancel() }
     oneSignalActivityTasks.removeAll()
+    oneSignalEnteredTokens.removeAll()
   }
 
   nonisolated func onPushSubscriptionDidChange(state: OSPushSubscriptionChangedState) {

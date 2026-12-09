@@ -10,6 +10,7 @@ struct SessionListState: Equatable, Sendable {
   var workspaces: [AuthWorkspace] = []
   var catalog = SessionCatalog()
   var catalogRevision: Int?
+  var syncedAt: Int?
   var pendingSessionIds: [String] = []
 
   var workspace: AuthWorkspace? { workspaces.first { $0.id == workspaceId } }
@@ -219,6 +220,7 @@ enum SessionPublished {
       var workspaceId: String?
       var loading: Bool?
       var connected: Bool?
+      var syncedAt: Int?
       var catalogRevision: Int?
       var presence: Lossy<Scoped>?
       var pendingSessions: [Lossy<SessionItem>]?
@@ -248,6 +250,7 @@ enum SessionPublished {
     }
     state.catalog = base
     state.catalogRevision = published.catalogRevision
+    state.syncedAt = published.syncedAt
     let pending = (published.pendingSessions ?? []).compactMap(\.value).map(SessionItem.markedPending)
     state.pendingSessionIds = pending.map(\.id)
     state.catalog.sessions += pending

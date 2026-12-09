@@ -21,7 +21,9 @@ public enum LodyPermissionResponseState: String, Codable, Hashable, Sendable {
 
 @available(iOS 16.1, *)
 public struct LodyConversationLiveActivityAttributes: OneSignalLiveActivityAttributes, Sendable {
-    public static let defaultStaleInterval: TimeInterval = 1800
+    /// Two-hour stale horizon stays well below Apple's 8-hour active limit while
+    /// avoiding frequent timer-only ActivityKit refreshes during long streaming turns.
+    public static let defaultStaleInterval: TimeInterval = 7200
 
     public struct ConversationItem: Codable, Hashable, Sendable {
         public var id: String

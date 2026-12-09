@@ -108,13 +108,14 @@ private struct LodyLockScreenActivityView: View {
                 LodyActivityBrand(compact: false)
             }
 
-            LodyConversationRows(items: Array(context.state.items.prefix(4)))
+            let visibleItems = Array(context.state.items.prefix(4))
+            LodyConversationRows(items: visibleItems)
 
-            if context.state.totalCount > context.state.items.prefix(4).count {
+            if context.state.totalCount > visibleItems.count {
                 Text(
                     String(
                         format: lodyLiveActivityLocalized("liveActivity.more"),
-                        context.state.totalCount - context.state.items.prefix(4).count
+                        context.state.totalCount - visibleItems.count
                     )
                 )
                     .font(.caption2.weight(.medium))
@@ -148,7 +149,7 @@ private struct LodyWatchSmallActivityView: View {
                 Spacer(minLength: 4)
 
                 HStack(spacing: 4) {
-                    LodyStatusDot(status: .running, size: 6)
+                    LodyStatusDot(status: .running, size: 6, glow: false)
                     Text("\(counts.running)")
                         .font(.system(size: 12, weight: .bold, design: .rounded))
                         .monospacedDigit()
@@ -158,7 +159,7 @@ private struct LodyWatchSmallActivityView: View {
 
             if let featuredItem {
                 HStack(spacing: 4) {
-                    LodyStatusDot(status: featuredItem.status, size: 6)
+                    LodyStatusDot(status: featuredItem.status, size: 6, glow: false)
                     Text(lodyLiveActivityConversationLabel(featuredItem))
                         .font(.system(size: 10, weight: .semibold, design: .rounded))
                         .foregroundStyle(statusColor(featuredItem.status))
@@ -531,33 +532,6 @@ private struct LodyPermissionActionLink: View {
     }
 }
 
-private struct LodyMiniConversationRow: View {
-    let item: LodyConversationLiveActivityAttributes.ConversationItem
-
-    var body: some View {
-        HStack(spacing: 6) {
-            LodyStatusDot(status: item.status, size: 6)
-            Text(lodyLiveActivityConversationLabel(item))
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(statusColor(item.status))
-                .lineLimit(1)
-
-            Text(item.title)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.white.opacity(0.74))
-                .lineLimit(1)
-                .truncationMode(.tail)
-
-            Spacer(minLength: 6)
-
-            Text(item.updatedAtLabel)
-                .font(.caption2.monospacedDigit().weight(.medium))
-                .foregroundStyle(.white.opacity(0.46))
-                .lineLimit(1)
-        }
-    }
-}
-
 private struct LodyActivityBrand: View {
     let compact: Bool
 
@@ -579,7 +553,7 @@ private struct LodyCompactIslandMark: View {
         ZStack(alignment: .bottomTrailing) {
             LodyLogoMark(size: 17)
 
-            LodyStatusDot(status: status, size: 5)
+            LodyStatusDot(status: status, size: 5, glow: false)
                 .background(Circle().fill(.black))
                 .offset(x: -1, y: -1)
         }
@@ -661,12 +635,21 @@ private struct LodyConversationRow: View {
 private struct LodyStatusDot: View {
     let status: LodyConversationActivityStatus
     var size: CGFloat = 8
+    var glow: Bool = true
 
     var body: some View {
+        let color = statusColor(status)
         Circle()
-            .fill(statusColor(status))
+            .fill(color)
             .frame(width: size, height: size)
-            .shadow(color: statusColor(status).opacity(0.55), radius: 4, x: 0, y: 0)
+            .background {
+                if glow {
+                    // Pure vector halo avoids offscreen Gaussian blur passes in WidgetKit archives.
+                    Circle()
+                        .fill(color.opacity(0.26))
+                        .frame(width: size + 4, height: size + 4)
+                }
+            }
     }
 }
 

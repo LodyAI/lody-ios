@@ -5,7 +5,7 @@
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
-	<true/>
+	<false/>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array/>
 	<key>CADisableMinimumFrameDurationOnPhone</key>

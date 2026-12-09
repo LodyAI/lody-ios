@@ -325,3 +325,247 @@ precondition(
   "clearing all unread items immediately dismisses the Live Activity"
 )
 print("PASS: Live Activity loading/mode preservation, E2EE fencing, proactive stale refresh, and completion summary policy")
+
+// Semantic diffing, sticky same-tier ordering, host/push race protection, and coalescing.
+let baseCounts = ConversationActivityPolicy.StatusCountsSnapshot(permission: 0, question: 0, running: 2, unread: 1)
+let runningA = ConversationActivityPolicy.ItemSnapshot(
+  id: "s-a", status: "running", agentLogoKind: "claude", agentLogoText: "CL", title: "Refactor auth", updatedAt: 1_700_000_000_000
+)
+let runningB = ConversationActivityPolicy.ItemSnapshot(
+  id: "s-b", status: "running", agentLogoKind: "antigravity", agentLogoText: "AN", title: "Fix battery", updatedAt: 1_699_999_990_000
+)
+let unreadC = ConversationActivityPolicy.ItemSnapshot(
+  id: "s-c", status: "unread", agentLogoKind: "codex", agentLogoText: "CX", title: "Release notes", updatedAt: 1_699_999_000_000
+)
+let existingRunning = ConversationActivityPolicy.ContentSnapshot(
+  totalCount: 3, statusCounts: baseCounts, items: [runningA, runningB, unreadC], updatedAt: 1_700_000_000_000
+)
+
+// 1. Streaming timestamp churn and CLI-vs-host wire formatting differences must not trigger updates.
+let streamingChurnNext = ConversationActivityPolicy.ContentSnapshot(
+  totalCount: 3,
+  statusCounts: baseCounts,
+  items: [
+    ConversationActivityPolicy.ItemSnapshot(
+      id: "s-a", status: "running", agentLogoKind: "claude-code", agentLogoText: "CC", title: "Refactor auth", updatedAt: 1_700_000_045_123
+    ),
+    ConversationActivityPolicy.ItemSnapshot(
+      id: "s-b", status: "running", agentLogoKind: "antigravity-acp", agentLogoText: "AG", title: "Fix battery", updatedAt: 1_700_000_046_987
+    ),
+    unreadC,
+  ],
+  updatedAt: 1_700_000_046_987
+)
+precondition(
+  ConversationActivityPolicy.classifyChange(existing: existingRunning, next: streamingChurnNext) == .none,
+  "timestamp churn, logo alias, and known-brand abbreviation differences must not register as a visual change"
+)
+let freshStale = now.addingTimeInterval(6000)
+precondition(
+  ConversationActivityPolicy.decideUpdate(
+    existing: existingRunning,
+    next: streamingChurnNext,
+    existingLifecycle: .active,
+    staleDate: freshStale,
+    now: now,
+    lastUpdateAt: now.addingTimeInterval(-3),
+    inBackground: false,
+    flushingForBackground: false
+  ) == .skip,
+  "steady-state streaming chunk updates must skip ActivityKit writes"
+)
+
+// 2. CLI remote push using generic "agent" icon for non-enumerated brands must not cause host/push ping-pong.
+let cliPushExisting = ConversationActivityPolicy.ContentSnapshot(
+  totalCount: 3,
+  statusCounts: baseCounts,
+  items: [
+    ConversationActivityPolicy.ItemSnapshot(
+      id: "s-a", status: "running", agentLogoKind: "claude", agentLogoText: "CC", title: "Refactor auth", updatedAt: 1_700_000_000_000
+    ),
+    ConversationActivityPolicy.ItemSnapshot(
+      id: "s-b", status: "running", agentLogoKind: "agent", agentLogoText: "AG", title: "Fix battery", updatedAt: 1_699_999_990_000
+    ),
+    unreadC,
+  ],
+  updatedAt: 1_700_000_000_000
+)
+precondition(
+  ConversationActivityPolicy.classifyChange(existing: cliPushExisting, next: existingRunning) == .none,
+  "host must not fight a CLI remote push solely over generic 'agent' logo fallback"
+)
+
+// 3. Sticky same-tier ordering prevents [A, B] <-> [B, A] oscillation across parallel streaming agents.
+let alternatingOrder = ConversationActivityPolicy.stabilizeOrder(
+  candidates: [
+    .init(id: "s-b", status: "running", priority: 2, activityAt: 1_700_000_050_000),
+    .init(id: "s-a", status: "running", priority: 2, activityAt: 1_700_000_040_000),
+    .init(id: "s-d", status: "running", priority: 2, activityAt: 1_700_000_060_000),
+    .init(id: "s-c", status: "unread", priority: 3, activityAt: 1_699_999_000_000),
+  ],
+  existingItems: [runningA, runningB, unreadC],
+  limit: 4
+)
+precondition(
+  alternatingOrder.map(\.id) == ["s-a", "s-b", "s-d", "s-c"],
+  "already-displayed running sessions keep their slot order while new running sessions append behind them"
+)
+
+// Higher-priority permission request still jumps to the top immediately.
+let permissionJump = ConversationActivityPolicy.stabilizeOrder(
+  candidates: [
+    .init(id: "s-a", status: "running", priority: 2, activityAt: 1_700_000_050_000),
+    .init(id: "s-b", status: "permission", priority: 1, activityAt: 1_700_000_040_000),
+  ],
+  existingItems: [runningA, runningB],
+  limit: 4
+)
+precondition(
+  permissionJump.map(\.id) == ["s-b", "s-a"],
+  "higher-priority permission transition must jump above running sessions"
+)
+
+// 4. Remote-push & AppIntent permission metadata preservation across host reconciles.
+let existingPermItem = ConversationActivityPolicy.ItemSnapshot(
+  id: "s-b", status: "permission", agentLogoKind: "antigravity", agentLogoText: "AN", title: "Fix battery",
+  permissionRequestId: "req-42", permissionCommand: "git push", permissionResponseState: "sending"
+)
+let hostRawPermItem = ConversationActivityPolicy.ItemSnapshot(
+  id: "s-b", status: "permission", agentLogoKind: "antigravity", agentLogoText: "AN", title: "Fix battery"
+)
+let mergedPerm = ConversationActivityPolicy.preservingPermissionMetadata(
+  into: [hostRawPermItem, runningA],
+  from: [existingPermItem, runningA]
+)
+precondition(
+  mergedPerm[0].permissionRequestId == "req-42"
+    && mergedPerm[0].permissionCommand == "git push"
+    && mergedPerm[0].permissionResponseState == "sending",
+  "host reconcile must preserve remote-push and AppIntent permission metadata while still waiting for permission"
+)
+let resolvedRunning = ConversationActivityPolicy.preservingPermissionMetadata(
+  into: [runningB, runningA],
+  from: [existingPermItem, runningA]
+)
+precondition(
+  resolvedRunning[0].permissionRequestId == nil && resolvedRunning[0].permissionResponseState == nil,
+  "permission metadata clears once the session leaves permission status"
+)
+
+// 5. Urgent transitions update immediately; non-urgent title/unread updates coalesce and flush on background.
+let titleRefined = ConversationActivityPolicy.ContentSnapshot(
+  totalCount: 3,
+  statusCounts: baseCounts,
+  items: [
+    ConversationActivityPolicy.ItemSnapshot(
+      id: "s-a", status: "running", agentLogoKind: "claude", agentLogoText: "CL", title: "Refactor OAuth flow", updatedAt: 1_700_000_005_000
+    ),
+    runningB,
+    unreadC,
+  ],
+  updatedAt: 1_700_000_005_000
+)
+let titleDecision = ConversationActivityPolicy.decideUpdate(
+  existing: existingRunning,
+  next: titleRefined,
+  existingLifecycle: .active,
+  staleDate: freshStale,
+  now: now,
+  lastUpdateAt: now.addingTimeInterval(-3),
+  inBackground: false,
+  flushingForBackground: false
+)
+precondition(
+  titleDecision == .deferUpdate(after: 12),
+  "non-urgent title change inside foreground coalesce window defers instead of thrashing ActivityKit"
+)
+precondition(
+  ConversationActivityPolicy.decideUpdate(
+    existing: existingRunning,
+    next: titleRefined,
+    existingLifecycle: .active,
+    staleDate: freshStale,
+    now: now,
+    lastUpdateAt: now.addingTimeInterval(-3),
+    inBackground: true,
+    flushingForBackground: true
+  ) == .updateNow,
+  "entering background flushes pending coalesced Live Activity state once"
+)
+precondition(
+  ConversationActivityPolicy.decideUpdate(
+    existing: existingRunning,
+    next: titleRefined,
+    existingLifecycle: .active,
+    staleDate: freshStale,
+    now: now,
+    lastUpdateAt: now.addingTimeInterval(-60),
+    inBackground: true,
+    flushingForBackground: false
+  ) == .skip,
+  "low-priority updates do not fire from host while already backgrounded"
+)
+
+let permissionTransition = ConversationActivityPolicy.ContentSnapshot(
+  totalCount: 3,
+  statusCounts: .init(permission: 1, question: 0, running: 1, unread: 1),
+  items: [existingPermItem, runningA, unreadC],
+  updatedAt: 1_700_000_005_000
+)
+precondition(
+  ConversationActivityPolicy.decideUpdate(
+    existing: existingRunning,
+    next: permissionTransition,
+    existingLifecycle: .active,
+    staleDate: freshStale,
+    now: now,
+    lastUpdateAt: now.addingTimeInterval(-1),
+    inBackground: false,
+    flushingForBackground: false
+  ) == .updateNow,
+  "permission transition bypasses foreground coalescing and updates immediately"
+)
+
+// 6. Stale-catalog / remote-push race fence.
+let nowMs = 1_700_000_100_000.0
+precondition(
+  ConversationActivityPolicy.isCatalogStaleRelativeToExisting(
+    existingUpdatedAtMs: nowMs - 1_000,
+    catalogSyncedAtMs: nowMs - 60_000,
+    connected: true,
+    nowMs: nowMs,
+    waitingForPostResumeCatalogSync: false
+  ),
+  "newer remote push must not be overwritten by an older local catalog snapshot"
+)
+precondition(
+  !ConversationActivityPolicy.isCatalogStaleRelativeToExisting(
+    existingUpdatedAtMs: nowMs - 60_000,
+    catalogSyncedAtMs: nowMs - 1_000,
+    connected: true,
+    nowMs: nowMs,
+    waitingForPostResumeCatalogSync: false
+  ),
+  "freshly synced catalog reconciles normally"
+)
+precondition(
+  ConversationActivityPolicy.isCatalogStaleRelativeToExisting(
+    existingUpdatedAtMs: nowMs - 10_000,
+    catalogSyncedAtMs: nowMs - 1_000,
+    connected: false,
+    nowMs: nowMs,
+    waitingForPostResumeCatalogSync: false
+  ),
+  "offline local cache must not overwrite an active Live Activity"
+)
+precondition(
+  !ConversationActivityPolicy.isCatalogStaleRelativeToExisting(
+    existingUpdatedAtMs: nowMs + 120_000,
+    catalogSyncedAtMs: nowMs - 1_000,
+    connected: true,
+    nowMs: nowMs,
+    waitingForPostResumeCatalogSync: false
+  ),
+  "far-future device/server clock skew outside the 30s window must not permanently freeze host reconciliation"
+)
+print("PASS: Live Activity semantic diff, sticky parallel ordering, permission preservation, coalescing, and push-race fence")

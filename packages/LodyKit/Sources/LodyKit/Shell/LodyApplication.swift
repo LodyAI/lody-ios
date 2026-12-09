@@ -22,10 +22,18 @@ public final class LodyApplication {
     _ = accent.application(application, didFinishLaunchingWithOptions: options)
     _ = push.application(application, didFinishLaunchingWithOptions: options)
   }
-  public func active() { accent.applicationDidBecomeActive(.shared); push.applicationDidBecomeActive(.shared); shares.wake() }
+  public func active() {
+    accent.applicationDidBecomeActive(.shared)
+    push.applicationDidBecomeActive(.shared)
+    shares.wake()
+    if !LodyUIVerify.enabled { activities.handleDidBecomeActive() }
+  }
   public func pushToken(_ data: Data) { PushNotifications.shared.deviceToken(data) }
   public func pushRegistrationFailed() { DiagnosticsStore.shared.record("notification", "apns_registration_failed") }
-  public func background() { push.applicationDidEnterBackground(.shared) }
+  public func background() {
+    push.applicationDidEnterBackground(.shared)
+    if !LodyUIVerify.enabled { activities.handleDidEnterBackground() }
+  }
   public func geometryChanged(in scene: UIWindowScene) { HomeController.current?.geometryChanged(in: scene) }
 
   private let runtime = DataRuntime(localStore: .shared)

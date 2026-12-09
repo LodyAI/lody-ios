@@ -9,6 +9,7 @@ final class ActivityPushTokens {
   private let sync = ActivityTokenSync()
   private var observers: [Task<Void, Never>] = []
   private var updates: [String: Task<Void, Never>] = [:]
+  private var uploadedTokens: [String: String] = [:]
 
   func reconcile(
     provider: PushRegistration.Provider?,
@@ -57,6 +58,7 @@ final class ActivityPushTokens {
     updates.values.forEach { $0.cancel() }
     observers.removeAll()
     updates.removeAll()
+    uploadedTokens.removeAll()
   }
 
   private func observe(_ activity: Live, target: ActivityTokenSync.Target) {
@@ -69,14 +71,20 @@ final class ActivityPushTokens {
         guard !Task.isCancelled else { return }
         await upload(token, target: target, activity: activity)
       }
-      if !Task.isCancelled { updates.removeValue(forKey: activity.id) }
+      if !Task.isCancelled {
+        updates.removeValue(forKey: activity.id)
+        uploadedTokens.removeValue(forKey: activity.id)
+      }
     }
   }
 
   private func upload(_ token: Data, target: ActivityTokenSync.Target, activity: Live? = nil) async {
     guard sync.active == target, !Task.isCancelled, let site = URL(string: BackendEnvironment.site) else { return }
+    let hex = token.map { String(format: "%02x", $0) }.joined()
+    let dedupKey = activity?.id ?? "__push_to_start__"
+    guard uploadedTokens[dedupKey] != hex else { return }
     var body = ["installationId": target.session.installation, "purpose": activity == nil ? "activity-start" : "activity",
-                "language": Locale.preferredLanguages.first ?? "en", "token": token.map { String(format: "%02x", $0) }.joined()]
+                "language": Locale.preferredLanguages.first ?? "en", "token": hex]
     if let activity {
       body["activityId"] = activity.attributes.activityId
       body["workspaceId"] = activity.attributes.workspaceId
@@ -100,6 +108,7 @@ final class ActivityPushTokens {
       do {
         let (_, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        uploadedTokens[dedupKey] = hex
         return
       } catch {
         guard !Task.isCancelled, sync.active == target else { return }
