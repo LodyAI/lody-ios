@@ -15,6 +15,40 @@ enum SessionRemotePreview {
     errorCode == "port_not_listening" || errorCode == "local_server_unreachable"
   }
 
+  private static let browserRuntimeErrorMatchers: [(token: String, key: String)] = [
+    ("metadata_not_ready", "native.runtime.sessionNotSyncedRetry"),
+    ("session_not_ready", "native.runtime.sessionNotSyncedRetry"),
+    ("workspace_changed", "native.runtime.sessionNotSyncedRetry"),
+    ("not_ready", "native.runtime.sessionNotSyncedRetry"),
+    ("machine_unavailable", "session.remotePreview.machineOffline"),
+    ("machine_offline", "session.remotePreview.machineOffline"),
+    ("not_connected", "session.remotePreview.machineOffline"),
+    ("disconnected", "session.remotePreview.machineOffline"),
+    ("offline", "session.remotePreview.machineOffline"),
+  ]
+
+  static func browserErrorMessage(for error: Error, bundle: Bundle = .lody) -> String {
+    if let settingsError = error as? SettingsError {
+      return settingsError.description
+    }
+    if let outboxError = error as? OutboxError, outboxError == .scopeExpired {
+      return String(localized: "native.runtime.sessionNotSyncedRetry", bundle: bundle)
+    }
+    let nsError = error as NSError
+    let haystack = "\(error.localizedDescription) \(String(describing: error))".lowercased()
+    for matcher in browserRuntimeErrorMatchers where AutoRefreshClassifier.containsToken(matcher.token, in: haystack) {
+      return String(localized: String.LocalizationValue(matcher.key), bundle: bundle)
+    }
+    if nsError.domain == "LodyKit.DataRuntime" {
+      return String(localized: "session.preview.generic", bundle: bundle)
+    }
+    let localized = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !localized.isEmpty {
+      return localized
+    }
+    return String(localized: "session.preview.generic", bundle: bundle)
+  }
+
   static func evaluate(
     _ target: RemotePreviewTarget,
     sessionUserId: String?,
