@@ -978,8 +978,9 @@ struct ChatMachinePanel: View {
         Text(name).fontWeight(.medium).lineLimit(1)
         Spacer(minLength: 8)
         Label(String(localized: String.LocalizationValue("devices." + machine.status), bundle: .lody),
-          systemImage: machine.status == "online" ? "circle.fill" : "circle")
-          .font(.caption).foregroundStyle(.secondary)
+          systemImage: statusSymbol)
+          .font(.caption)
+          .foregroundStyle(isOffline ? LodyColor.warningDefault : LodyColor.textSecondary)
       }
       HStack(spacing: 8) {
         if let owner {
@@ -1012,6 +1013,16 @@ struct ChatMachinePanel: View {
       } catch {
         // Unknown is not private; never infer visibility from ownership or connectivity.
       }
+    }
+  }
+
+  private var isOffline: Bool { machine.status == "offline" }
+
+  private var statusSymbol: String {
+    switch machine.status {
+    case "online": "circle.fill"
+    case "offline": "exclamationmark.triangle.fill"
+    default: "circle"
     }
   }
 

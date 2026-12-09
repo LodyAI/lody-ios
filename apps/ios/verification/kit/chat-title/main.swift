@@ -1,3 +1,4 @@
+import LodyDesignSystem
 import UIKit
 
 func texts(_ view: UIView) -> [String] {
@@ -328,16 +329,104 @@ precondition(
 // Device liveness stays with the computer, preserving the existing caption order.
 ChatNavigationTitle.configureButton(button, title: "Session", subtitle: "Project", machine: "Studio", branch: "feature/a-very-long-branch-name", machineState: "online")
 let onlineSubtitle = subtitleText(button)
+let offlineWord = String(localized: "devices.offline", bundle: .lody)
 precondition(onlineSubtitle.range(of: "Studio")!.lowerBound > onlineSubtitle.range(of: "feature/")!.lowerBound,
   "Device status must not reorder the conversation context")
+precondition(!onlineSubtitle.contains(offlineWord), "Online state must not display offline text")
 precondition(button.captionLabel.lineBreakMode == .byTruncatingMiddle,
   "A long branch still leaves the trailing device state visible")
 precondition(button.accessibilityLabel!.contains(String(localized: "devices.online", bundle: .lody)), "VoiceOver states device liveness")
+let onlineAttributed = button.captionLabel.attributedText!
+let onlineStudioLocation = (onlineAttributed.string as NSString).range(of: "Studio").location
+let onlineStudioColor = onlineAttributed.attribute(.foregroundColor, at: onlineStudioLocation, effectiveRange: nil) as? UIColor
+precondition(onlineStudioColor == UIColor.secondaryLabel, "Online machine stays secondary ink")
+
 ChatNavigationTitle.configureButton(button, title: "Session", subtitle: "Project", machine: "Studio", branch: "feature/a-very-long-branch-name", machineState: "offline")
-precondition(button.accessibilityLabel!.contains(String(localized: "devices.offline", bundle: .lody)), "Offline state is accessible")
+let offlineSubtitle = subtitleText(button)
+precondition(offlineSubtitle.contains("Studio") && offlineSubtitle.contains(offlineWord),
+  "Offline state surfaces explicit offline copy beside the computer name")
+precondition(button.accessibilityLabel!.contains(offlineWord), "Offline state is accessible")
 precondition(!button.accessibilityLabel!.contains(String(localized: "devices.online", bundle: .lody)), "VoiceOver does not retain the previous state")
 precondition(button.sizeThatFits(CGSize(width: 220, height: 44)).height == 44, "Device status adds no navigation row")
-print("PASS: chat navigation subtitle shows project and computer names")
+let offlineAttributed = button.captionLabel.attributedText!
+let offlineBranchLocation = (offlineAttributed.string as NSString).range(of: "feature/").location
+let offlineStudioLocation = (offlineAttributed.string as NSString).range(of: "Studio").location
+let offlineWordLocation = (offlineAttributed.string as NSString).range(of: offlineWord).location
+let offlineBranchColor = offlineAttributed.attribute(.foregroundColor, at: offlineBranchLocation, effectiveRange: nil) as? UIColor
+let offlineStudioColor = offlineAttributed.attribute(.foregroundColor, at: offlineStudioLocation, effectiveRange: nil) as? UIColor
+let offlineWordColor = offlineAttributed.attribute(.foregroundColor, at: offlineWordLocation, effectiveRange: nil) as? UIColor
+precondition(offlineBranchColor == UIColor.secondaryLabel, "Preceding context stays secondary ink when machine is offline")
+precondition(offlineStudioColor == LodyUIColor.warningDefault, "Offline machine name uses design-system warning ink")
+precondition(offlineWordColor == LodyUIColor.warningDefault, "Offline status label uses design-system warning ink")
+var offlineMachineAttachmentColor: UIColor?
+var offlineMachineAttachmentTemplate = false
+offlineAttributed.enumerateAttributes(in: NSRange(location: 0, length: offlineStudioLocation)) { attrs, _, _ in
+  if let attachment = attrs[.attachment] as? NSTextAttachment {
+    offlineMachineAttachmentColor = attrs[.foregroundColor] as? UIColor
+    offlineMachineAttachmentTemplate = attachment.image?.renderingMode == .alwaysTemplate
+  }
+}
+precondition(offlineMachineAttachmentColor == LodyUIColor.warningDefault && offlineMachineAttachmentTemplate,
+  "Offline machine glyph uses template rendering tinted with dynamic warning ink")
+
+// Verify light and dark trait adaptation renders distinct warm warning pixels (icon + text).
+@MainActor
+func warmWarningPixels(_ view: UIView, style: UIUserInterfaceStyle, background: UIColor) -> (count: Int, peakRed: Int) {
+  let prev = view.overrideUserInterfaceStyle
+  view.overrideUserInterfaceStyle = style
+  let size = CGSize(width: max(1, view.bounds.width), height: max(1, view.bounds.height))
+  let image = UIGraphicsImageRenderer(size: size).image { context in
+    background.setFill()
+    context.fill(CGRect(origin: .zero, size: size))
+    view.layer.render(in: context.cgContext)
+  }
+  view.overrideUserInterfaceStyle = prev
+  guard let cgImage = image.cgImage else { return (0, 0) }
+  let w = cgImage.width
+  let h = cgImage.height
+  var pixels = [UInt8](repeating: 0, count: w * h * 4)
+  guard let ctx = CGContext(
+    data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+  ) else { return (0, 0) }
+  ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+  var count = 0
+  var bestChroma = 0
+  var peakRed = 0
+  for i in stride(from: 0, to: pixels.count, by: 4) {
+    let r = Int(pixels[i])
+    let g = Int(pixels[i + 1])
+    let b = Int(pixels[i + 2])
+    let chroma = r - b
+    // Warm amber/warning pixels have R substantially greater than B and R > G.
+    if chroma >= 40 && r > g {
+      count += 1
+      if chroma > bestChroma {
+        bestChroma = chroma
+        peakRed = r
+      }
+    }
+  }
+  return (count, peakRed)
+}
+ChatNavigationTitle.configureButton(button, title: "Conversation", subtitle: "", machine: "Studio", machineState: "offline")
+button.bounds = CGRect(x: 0, y: 0, width: 220, height: 44)
+button.setNeedsLayout()
+button.layoutIfNeeded()
+let lightWarn = warmWarningPixels(button.captionLabel, style: .light, background: .white)
+let darkWarn = warmWarningPixels(button.captionLabel, style: .dark, background: UIColor(white: 0.07, alpha: 1))
+precondition(lightWarn.count > 20, "Light theme offline header must render visible warning ink (pixels=\(lightWarn.count))")
+precondition(darkWarn.count > 20 && darkWarn.peakRed > lightWarn.peakRed + 40,
+  "Dark theme offline header must adapt to brighter dark warning ink (lightPeakR=\(lightWarn.peakRed) darkPeakR=\(darkWarn.peakRed))")
+
+ChatNavigationTitle.configureButton(button, title: "Conversation", subtitle: "", machine: "Studio", machineState: "unknown")
+let unknownAttributed = button.captionLabel.attributedText!
+let unknownStudioLocation = (unknownAttributed.string as NSString).range(of: "Studio").location
+let unknownStudioColor = unknownAttributed.attribute(.foregroundColor, at: unknownStudioLocation, effectiveRange: nil) as? UIColor
+precondition(unknownStudioColor == UIColor.secondaryLabel, "Unknown machine stays secondary ink")
+precondition(!subtitleText(button).contains(offlineWord), "Unknown state must not claim offline")
+precondition(button.accessibilityLabel!.contains(String(localized: "devices.unknown", bundle: .lody)), "Unknown state stays accessible")
+print("PASS: chat navigation subtitle shows project and computer names, with light/dark warning styling for offline machines")
 
 ChatNavigationTitle.configureButton(button, title: "Conversation", subtitle: "", machine: "Studio", machineState: "online")
 let machineCaption = button.captionLabel.attributedText!

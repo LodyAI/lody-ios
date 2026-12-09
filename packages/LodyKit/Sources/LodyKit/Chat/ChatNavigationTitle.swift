@@ -238,11 +238,15 @@ enum ChatNavigationTitle {
       let font = UIFont.preferredFont(forTextStyle: .caption1)
       let text = NSMutableAttributedString(string: subtitle + " ", attributes: [.font: font, .foregroundColor: UIColor.secondaryLabel])
       let tint: UIColor = tabSymbol == "exclamationmark.circle" ? .systemRed : .systemBlue
-      if let icon = symbolAttachment(tabSymbol, font: font, color: tint) { text.append(NSAttributedString(attachment: icon)) }
+      if let icon = symbolAttachment(tabSymbol, font: font) {
+        let attachment = NSMutableAttributedString(attachment: icon)
+        attachment.addAttribute(.foregroundColor, value: tint, range: NSRange(location: 0, length: attachment.length))
+        text.append(attachment)
+      }
       button.captionLabel.attributedText = text
       button.captionLabel.isHidden = false
     } else if let attributed = attributedSubtitle(project: subtitle, machine: machine, branch: branch, machineState: machineState) {
-      button.captionLabel.attributedText = NSAttributedString(attributed)
+      button.captionLabel.attributedText = attributed
       button.captionLabel.isHidden = false
     } else {
       button.captionLabel.attributedText = nil
@@ -277,44 +281,70 @@ enum ChatNavigationTitle {
     }
   }
 
-  private static func attributedSubtitle(project: String, machine: String, branch: String, machineState: String) -> AttributedString? {
+  private static func attributedSubtitle(project: String, machine: String, branch: String, machineState: String) -> NSAttributedString? {
     let font = UIFont.preferredFont(forTextStyle: .caption1)
-    let color = UIColor.secondaryLabel
-    let attributes: [NSAttributedString.Key: Any] = [
+    let secondaryColor = UIColor.secondaryLabel
+    let secondaryAttributes: [NSAttributedString.Key: Any] = [
       .font: font,
-      .foregroundColor: color,
+      .foregroundColor: secondaryColor,
     ]
     let text = NSMutableAttributedString()
-    func append(_ name: String, symbol: String) {
+    func append(_ name: String, symbol: String, color: UIColor = secondaryColor) {
       guard !name.isEmpty else { return }
       if text.length > 0 {
-        text.append(NSAttributedString(string: " · ", attributes: attributes))
+        text.append(NSAttributedString(string: " · ", attributes: secondaryAttributes))
       }
-      if let attachment = symbolAttachment(symbol, font: font, color: color) {
-        text.append(NSAttributedString(attachment: attachment))
-        text.append(NSAttributedString(string: " ", attributes: attributes))
+      let segmentAttributes: [NSAttributedString.Key: Any] = [
+        .font: font,
+        .foregroundColor: color,
+      ]
+      if let attachment = symbolAttachment(symbol, font: font) {
+        let icon = NSMutableAttributedString(attachment: attachment)
+        icon.addAttribute(.foregroundColor, value: color, range: NSRange(location: 0, length: icon.length))
+        text.append(icon)
+        text.append(NSAttributedString(string: " ", attributes: segmentAttributes))
       }
-      text.append(NSAttributedString(string: name, attributes: attributes))
+      text.append(NSAttributedString(string: name, attributes: segmentAttributes))
     }
     append(branch, symbol: "arrow.triangle.branch")
     append(project, symbol: "folder")
     if !machine.isEmpty {
-      let symbol = machineState == "online" ? "checkmark.circle" : machineState == "offline" ? "circle.slash" : "questionmark.circle"
-      append(machine, symbol: symbol)
+      let symbol: String
+      let color: UIColor
+      let displayName: String
+      switch machineState {
+      case "online":
+        symbol = "checkmark.circle"
+        color = secondaryColor
+        displayName = machine
+      case "offline":
+        symbol = "exclamationmark.triangle.fill"
+        color = LodyUIColor.warningDefault
+        displayName = machine + " · " + String(localized: "devices.offline", bundle: .lody)
+      default:
+        symbol = "questionmark.circle"
+        color = secondaryColor
+        displayName = machine
+      }
+      append(displayName, symbol: symbol, color: color)
     }
-    return text.length == 0 ? nil : AttributedString(text)
+    return text.length == 0 ? nil : text
   }
 
-  private static func symbolAttachment(_ name: String, font: UIFont, color: UIColor) -> NSTextAttachment? {
+  private static func symbolAttachment(_ name: String, font: UIFont) -> NSTextAttachment? {
     let size = max(1, font.pointSize - 3)
     let image = UIImage(
       systemName: name,
       withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: .regular, scale: .small)
-    )?.withTintColor(color, renderingMode: .alwaysOriginal)
+    )
     guard let image else { return nil }
-    let drawn = UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { _ in
-      image.draw(in: CGRect(origin: .zero, size: CGSize(width: size, height: size)))
-    }
+    let box = CGSize(width: size, height: size)
+    let scale = min(box.width / max(1, image.size.width), box.height / max(1, image.size.height))
+    let drawSize = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+    let drawOrigin = CGPoint(x: (box.width - drawSize.width) / 2, y: (box.height - drawSize.height) / 2)
+    let drawn = UIGraphicsImageRenderer(size: box).image { _ in
+      image.draw(in: CGRect(origin: drawOrigin, size: drawSize))
+    }.withRenderingMode(.alwaysTemplate)
     let attachment = NSTextAttachment()
     attachment.image = drawn
     attachment.bounds = CGRect(x: 0, y: (font.capHeight - size) / 2, width: size, height: size)
