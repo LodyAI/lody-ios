@@ -2963,6 +2963,7 @@ test('syncSessionDocOnce avoids rewriting full doc snapshots on subsequent incre
       }
       chunks.push(Buffer.from(`--${boundary}--\r\n`));
       res.writeHead(200, {
+        Connection: 'close',
         'Content-Type': `multipart/mixed; boundary=${boundary}`,
         'Stream-Snapshot-Offset': '-1',
         'Stream-Next-Offset': tailOffset,
@@ -2974,6 +2975,7 @@ test('syncSessionDocOnce avoids rewriting full doc snapshots on subsequent incre
     if (tail === 'w1:s:s-once') {
       if (req.method === 'HEAD') {
         res.writeHead(200, {
+          Connection: 'close',
           'Stream-Snapshot-Offset': '-1',
           'Stream-Next-Offset': tailOffset,
         });
@@ -2988,6 +2990,7 @@ test('syncSessionDocOnce avoids rewriting full doc snapshots on subsequent incre
         cursor += frame.byteLength;
       }
       res.writeHead(200, {
+        Connection: 'close',
         'Content-Type': 'application/octet-stream',
         'Stream-Next-Offset': tailOffset,
         'Stream-Up-To-Date': 'true',
@@ -2995,11 +2998,12 @@ test('syncSessionDocOnce avoids rewriting full doc snapshots on subsequent incre
       res.end(Buffer.concat(pending.map((f) => Buffer.from(f))));
       return;
     }
-    res.writeHead(404);
+    res.writeHead(404, { Connection: 'close' });
     res.end();
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
+    server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
     doc.free();
   });
@@ -3061,14 +3065,26 @@ test('syncSessionDocOnce avoids rewriting full doc snapshots on subsequent incre
     'incremental update persisted as doc-update',
   );
 
-  // Reopen persisted doc to confirm both initial and incremental entries survived unload.
-  const reopened = await repo.joinSessionDoc('s-once');
+  // Rehydrate directly from SQLite storage to confirm both initial and incremental entries survived unload.
+  const persisted = await host.callHost({
+    operation: 'loadDoc',
+    workspaceId: 'w1',
+    accountId: 'acc-once',
+    docId: 'session-s-once',
+  });
+  const hydrated = new LoroDoc();
   try {
-    assert.deepEqual(reopened.doc.getList('history').toJSON(), [
+    if (persisted.snapshot) {
+      hydrated.import(Buffer.from(persisted.snapshot, 'base64'));
+    }
+    for (const upd of persisted.updates ?? []) {
+      hydrated.import(Buffer.from(upd.data, 'base64'));
+    }
+    assert.deepEqual(hydrated.getList('history').toJSON(), [
       { id: 'u1', role: 'user', content: 'first' },
       { id: 'a1', role: 'assistant', content: 'next' },
     ]);
   } finally {
-    reopened.subscription.unsubscribe();
+    hydrated.free();
   }
 });
