@@ -102,4 +102,79 @@ final class ComposerCursorTests: XCTestCase {
     input.insertText("★")
     XCTAssertEqual(input.text, "第一行内容\n第二★行测试文本\n第三行结尾")
   }
+
+  private func adjustSelection(_ textView: UITextView, byCharacterOffset offset: Int) {
+    guard let current = textView.selectedTextRange?.end,
+      let moved = textView.position(from: current, offset: offset),
+      let range = textView.textRange(from: moved, to: moved)
+    else {
+      XCTFail("Failed to adjust selection by \(offset)")
+      return
+    }
+    textView.selectedTextRange = range
+  }
+
+  func testPairedPunctuationAndQuotesStayInsidePairAfterIMECommitAndMidText() {
+    let (_, input) = makeComposer()
+    let baseline = UITextView(frame: CGRect(x: 0, y: 0, width: 320, height: 120))
+    window.addSubview(baseline)
+
+    // Matches the WeType recording: IME marked text -> empty marked text clear -> commit ->
+    // paired Chinese/English brackets and quotes with UITextDocumentProxy.adjustTextPosition(-1).
+    for tv in [baseline, input] as [UITextView] {
+      tv.setMarkedText("wwxbuurufa", selectedRange: NSRange(location: 10, length: 0))
+      tv.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
+      tv.insertText("微信输入法兼容")
+
+      tv.insertText("（）")
+      adjustSelection(tv, byCharacterOffset: -1)
+      XCTAssertEqual(tv.selectedRange, NSRange(location: 8, length: 0))
+      tv.insertText("哈")
+      XCTAssertEqual(tv.text, "微信输入法兼容（哈）")
+
+      adjustSelection(tv, byCharacterOffset: 1)
+      tv.insertText("“”")
+      adjustSelection(tv, byCharacterOffset: -1)
+      XCTAssertEqual(tv.selectedRange, NSRange(location: 11, length: 0))
+      tv.insertText("测")
+      XCTAssertEqual(tv.text, "微信输入法兼容（哈）“测”")
+
+      // Mid-text paired ASCII brackets and quotes
+      tv.selectedRange = NSRange(location: 4, length: 0)
+      tv.insertText("()")
+      adjustSelection(tv, byCharacterOffset: -1)
+      XCTAssertEqual(tv.selectedRange, NSRange(location: 5, length: 0))
+      tv.insertText("a")
+      XCTAssertEqual(tv.text, "微信输入(a)法兼容（哈）“测”")
+
+      tv.selectedRange = NSRange(location: 7, length: 0)
+      tv.insertText("\"\"")
+      adjustSelection(tv, byCharacterOffset: -1)
+      XCTAssertEqual(tv.selectedRange, NSRange(location: 8, length: 0))
+      tv.insertText("b")
+      XCTAssertEqual(tv.text, "微信输入(a)\"b\"法兼容（哈）“测”")
+    }
+
+    XCTAssertEqual(input.text, baseline.text)
+    XCTAssertEqual(input.selectedRange, baseline.selectedRange)
+  }
+
+  func testUITextInputReplacePairedQuotesAndSynchronousCaretBackstepMatchesUITextView() {
+    let (_, input) = makeComposer()
+    let baseline = UITextView(frame: CGRect(x: 0, y: 0, width: 320, height: 120))
+    window.addSubview(baseline)
+
+    for tv in [baseline, input] as [UITextView] {
+      tv.insertText("前缀后缀")
+      let start = tv.position(from: tv.beginningOfDocument, offset: 2)!
+      let range = tv.textRange(from: start, to: start)!
+      tv.replace(range, withText: "“”")
+      adjustSelection(tv, byCharacterOffset: -1)
+      tv.insertText("中")
+    }
+
+    XCTAssertEqual(baseline.text, "前缀“中”后缀")
+    XCTAssertEqual(input.text, baseline.text)
+    XCTAssertEqual(input.selectedRange, baseline.selectedRange)
+  }
 }

@@ -480,4 +480,100 @@ final class TextViewTests: XCTestCase {
     textView.insertText("!")
     XCTAssertEqual(textView.text, "He… mor!e text")
   }
+
+  private func adjustSelection(_ textView: UITextView, byCharacterOffset offset: Int) {
+    guard let current = textView.selectedTextRange?.end,
+      let moved = textView.position(from: current, offset: offset),
+      let range = textView.textRange(from: moved, to: moved)
+    else {
+      XCTFail("Failed to adjust selection by \(offset)")
+      return
+    }
+    textView.selectedTextRange = range
+  }
+
+  func testPairedPunctuationAdjustTextPositionMatchesStandardUITextView() throws {
+    let lexicalView = LexicalView(editorConfig: EditorConfig(theme: Theme(), plugins: []), featureFlags: FeatureFlags())
+    let lexical = lexicalView.textView
+    let baseline = UITextView()
+
+    // Mirrors WeType / third-party Chinese IME flow: marked text -> empty marked text clear -> commit ->
+    // paired brackets/quotes via insertText + UITextDocumentProxy.adjustTextPosition(-1).
+    for tv in [baseline, lexical] as [UITextView] {
+      tv.setMarkedText("wwxbuurufa", selectedRange: NSRange(location: 10, length: 0))
+      tv.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
+      tv.insertText("微信输入法兼容")
+
+      // Chinese parentheses at end
+      tv.insertText("（）")
+      adjustSelection(tv, byCharacterOffset: -1)
+      XCTAssertEqual(tv.selectedRange, NSRange(location: 8, length: 0))
+      tv.insertText("哈")
+      XCTAssertEqual(tv.text, "微信输入法兼容（哈）")
+      XCTAssertEqual(tv.selectedRange, NSRange(location: 9, length: 0))
+
+      // Chinese double quotes at end
+      adjustSelection(tv, byCharacterOffset: 1)
+      tv.insertText("“”")
+      adjustSelection(tv, byCharacterOffset: -1)
+      XCTAssertEqual(tv.selectedRange, NSRange(location: 11, length: 0))
+      tv.insertText("测")
+      XCTAssertEqual(tv.text, "微信输入法兼容（哈）“测”")
+
+      // English parentheses & double quotes in the middle of existing text
+      tv.selectedRange = NSRange(location: 4, length: 0)
+      tv.insertText("()")
+      adjustSelection(tv, byCharacterOffset: -1)
+      XCTAssertEqual(tv.selectedRange, NSRange(location: 5, length: 0))
+      tv.insertText("a")
+      XCTAssertEqual(tv.text, "微信输入(a)法兼容（哈）“测”")
+
+      tv.selectedRange = NSRange(location: 7, length: 0)
+      tv.insertText("\"\"")
+      adjustSelection(tv, byCharacterOffset: -1)
+      XCTAssertEqual(tv.selectedRange, NSRange(location: 8, length: 0))
+      tv.insertText("b")
+      XCTAssertEqual(tv.text, "微信输入(a)\"b\"法兼容（哈）“测”")
+    }
+
+    XCTAssertEqual(lexical.text, baseline.text)
+    XCTAssertEqual(lexical.selectedRange, baseline.selectedRange)
+  }
+
+  func testDirectInsertCommitFromMarkedTextAndPairedPunctuation() throws {
+    let view = LexicalView(editorConfig: EditorConfig(theme: Theme(), plugins: []), featureFlags: FeatureFlags())
+    let textView = view.textView
+
+    // Keyboard commits marked text directly via insertText without calling setMarkedText("", ...) first.
+    textView.setMarkedText("weixin", selectedRange: NSRange(location: 6, length: 0))
+    XCTAssertNotNil(textView.markedTextRange)
+    textView.insertText("微信")
+    XCTAssertEqual(textView.text, "微信")
+    XCTAssertNil(textView.markedTextRange)
+
+    textView.insertText("（）")
+    adjustSelection(textView, byCharacterOffset: -1)
+    XCTAssertEqual(textView.selectedRange, NSRange(location: 3, length: 0))
+    textView.insertText("好")
+    XCTAssertEqual(textView.text, "微信（好）")
+  }
+
+  func testUITextInputReplaceWithPairedQuotesAndSynchronousCaretBackstep() throws {
+    let view = LexicalView(editorConfig: EditorConfig(theme: Theme(), plugins: []), featureFlags: FeatureFlags())
+    let textView = view.textView
+    let baseline = UITextView()
+
+    for tv in [baseline, textView] as [UITextView] {
+      tv.insertText("前缀后缀")
+      let start = tv.position(from: tv.beginningOfDocument, offset: 2)!
+      let range = tv.textRange(from: start, to: start)!
+      tv.replace(range, withText: "“”")
+      adjustSelection(tv, byCharacterOffset: -1)
+      tv.insertText("中")
+    }
+
+    XCTAssertEqual(baseline.text, "前缀“中”后缀")
+    XCTAssertEqual(textView.text, baseline.text)
+    XCTAssertEqual(textView.selectedRange, baseline.selectedRange)
+  }
 }

@@ -277,6 +277,69 @@ protocol LexicalTextViewDelegate: NSObjectProtocol {
     }
   }
 
+  override open func replace(_ range: UITextRange, withText text: String) {
+    editor.log(.UITextView, .verbose, "replace(_:withText:)")
+    interceptNextSelectionChangeAndReplaceWithRange = nil
+
+    let location = offset(from: beginningOfDocument, to: range.start)
+    let length = offset(from: range.start, to: range.end)
+    guard location != NSNotFound, length != NSNotFound else {
+      super.replace(range, withText: text)
+      return
+    }
+    let nsRange = NSRange(location: location, length: max(0, length))
+    guard delegateAllowsChange(in: nsRange, replacementText: text) else { return }
+    defer { externalDelegate?.textViewDidChange?(self) }
+
+    guard let textStorage = textStorage as? TextStorage else {
+      editor.log(.TextView, .error, "Missing custom text storage")
+      super.replace(range, withText: text)
+      return
+    }
+
+    inputDelegateProxy.isSuspended = true
+    defer {
+      inputDelegateProxy.isSuspended = false
+    }
+
+    if markedTextRange != nil {
+      let oldIsUpdatingNative = isUpdatingNativeSelection
+      isUpdatingNativeSelection = true
+      unmarkTextWithoutUpdate()
+      isUpdatingNativeSelection = oldIsUpdatingNative
+      editor.compositionKey = nil
+    }
+
+    let expectedSelectionLocation = nsRange.location + text.lengthAsNSString()
+    textStorage.mode = TextStorageEditingMode.controllerMode
+    defer {
+      textStorage.mode = TextStorageEditingMode.none
+    }
+
+    try? editor.update {
+      guard let editorState = getActiveEditorState() else { return }
+      let nativeSelection = NativeSelection(range: nsRange, affinity: .forward)
+      if !(try getSelection() is RangeSelection) {
+        guard let newSelection = RangeSelection(nativeSelection: nativeSelection) else { return }
+        editorState.selection = newSelection
+      }
+      guard let selection = try getSelection() as? RangeSelection else { return }
+      try selection.applyNativeSelection(nativeSelection)
+      if text == "\n" || text == "\u{2029}" {
+        try selection.insertParagraph()
+      } else if text == "\u{2028}" {
+        try selection.insertLineBreak(selectStart: false)
+      } else {
+        try selection.insertText(text)
+      }
+    }
+    showPlaceholderText()
+
+    if selectedRange.length != 0 || selectedRange.location != expectedSelectionLocation {
+      inputDelegateProxy.sendSelectionChangedIgnoringSuspended(self)
+    }
+  }
+
   // MARK: Marked text
 
   override open func setAttributedMarkedText(_ markedText: NSAttributedString?, selectedRange: NSRange) {
