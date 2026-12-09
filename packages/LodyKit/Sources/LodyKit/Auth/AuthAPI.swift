@@ -360,6 +360,33 @@ struct AuthAPI: Sendable {
     return result
   }
 
+  static func makeWorkspaceSlug(name: String, randomSuffix: (() -> String)? = nil) -> String {
+    let normalized = name
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+      .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
+      .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+    let prefix = String(normalized.prefix(40))
+    let base = prefix.isEmpty ? "workspace" : prefix
+    let suffix = randomSuffix?() ?? String(format: "%08x", UInt32.random(in: UInt32.min...UInt32.max))
+    return "\(base)-\(suffix)"
+  }
+
+  func createWorkspace(token: String, name: String, slug: String? = nil) async throws -> AuthWorkspace {
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      throw AuthFailure(message: String(localized: "auth.error.missingFields", bundle: .lody))
+    }
+    let explicit = slug?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let resolvedSlug: String
+    if let explicit, !explicit.isEmpty {
+      resolvedSlug = explicit
+    } else {
+      resolvedSlug = Self.makeWorkspaceSlug(name: trimmed)
+    }
+    return try Self.workspace(await request("/organization/create", token: token, body: ["name": trimmed, "slug": resolvedSlug]))
+  }
+
   func updateWorkspace(token: String, id: String, name: String) async throws -> AuthWorkspace {
     try Self.workspace(await request("/organization/update", token: token, body: ["organizationId": id, "data": ["name": name]]))
   }

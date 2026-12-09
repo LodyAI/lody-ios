@@ -20,7 +20,9 @@ def open_menu(label):
     ui.axe('tap', '--label', label, '--post-delay', '.5')
     menu_row(workspace_name)
     menu_row("preview@example.test")
-    texts = {i.get('AXLabel') for i in ui.state()}
+    state = ui.state()
+    assert any(i.get('AXUniqueId') == 'workspace-create-row' for i in state), 'Missing New Workspace action in switcher'
+    texts = {i.get('AXLabel') for i in state}
     assert catalog.text('workspace.edit.action') not in texts
     assert catalog.text('devices.title') not in texts
 

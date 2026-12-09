@@ -123,6 +123,30 @@ final class AuthSession {
     await begin { id in await self.performLogout(id, token: token) }
   }
 
+  func createWorkspace(name: String) async throws -> AuthWorkspace {
+    guard let account, let credential else {
+      throw AuthFailure(message: String(localized: "workspace.edit.signedOut", bundle: .lody))
+    }
+    let generation = LocalStore.shared.generation
+    var created = try await api.createWorkspace(token: credential, name: name)
+    if let classified = try? await api.workspaceModes(token: credential, workspaces: [created]),
+       let matched = classified.first(where: { $0.id == created.id }) {
+      created = matched
+    }
+    guard self.credential == credential, var current = self.account, current.user.id == account.user.id else {
+      return created
+    }
+    if let existingIndex = current.workspaces.firstIndex(where: { $0.id == created.id }) {
+      current.workspaces[existingIndex] = created
+    } else {
+      current.workspaces.append(created)
+    }
+    self.account = current
+    publish(force: true)
+    await save(current, generation: generation)
+    return created
+  }
+
   func updateWorkspace(id: String, name: String) async throws {
     guard let account, let credential else { throw AuthFailure(message: String(localized: "workspace.edit.signedOut", bundle: .lody)) }
     let generation = LocalStore.shared.generation

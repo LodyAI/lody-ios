@@ -14,6 +14,8 @@ final class WorkspaceSwitcherPanel: UIViewController {
   private static let headerHeight: CGFloat = 40
   private static let avatarSide: CGFloat = 28
   private static let inset: CGFloat = 8
+  private static let footerGap: CGFloat = 4
+  private static let separatorHeight: CGFloat = 0.5
   private static let rowPillInsetX: CGFloat = 8
   private static let rowPillInsetY: CGFloat = 2
   private static let rowPillCornerRadius: CGFloat = 18
@@ -23,16 +25,26 @@ final class WorkspaceSwitcherPanel: UIViewController {
   private var items: [LodyMenuItem]
   private var accountEmail: String
   private var maxWidth: CGFloat
+  private let onCreateWorkspace: (() -> Void)?
   private let picked: (String) -> Void
   private let card = UIVisualEffectView(effect: LodyGlass.effect())
   private let scroll = UIScrollView()
   private let stack = UIStackView()
+  private let footerSeparator = UIView()
+  private var createRow: WorkspaceSwitcherActionRow?
   private var menuTransition: WorkspaceSwitcherTransition?
 
-  init(items: [LodyMenuItem], accountEmail: String, maxWidth: CGFloat, picked: @escaping (String) -> Void) {
+  init(
+    items: [LodyMenuItem],
+    accountEmail: String,
+    maxWidth: CGFloat,
+    onCreateWorkspace: (() -> Void)? = nil,
+    picked: @escaping (String) -> Void
+  ) {
     self.items = items
     self.accountEmail = accountEmail
     self.maxWidth = maxWidth
+    self.onCreateWorkspace = onCreateWorkspace
     self.picked = picked
     super.init(nibName: nil, bundle: nil)
   }
@@ -72,7 +84,7 @@ final class WorkspaceSwitcherPanel: UIViewController {
     stack.axis = .vertical
     stack.translatesAutoresizingMaskIntoConstraints = false
     scroll.addSubview(stack)
-    NSLayoutConstraint.activate([
+    var constraints = [
       card.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       card.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       card.topAnchor.constraint(equalTo: view.topAnchor),
@@ -80,13 +92,47 @@ final class WorkspaceSwitcherPanel: UIViewController {
       scroll.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor),
       scroll.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor),
       scroll.topAnchor.constraint(equalTo: card.contentView.topAnchor),
-      scroll.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor),
       stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
       stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
       stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: Self.inset),
-      stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -Self.inset),
+      stack.bottomAnchor.constraint(
+        equalTo: scroll.contentLayoutGuide.bottomAnchor,
+        constant: onCreateWorkspace == nil ? -Self.inset : -Self.footerGap
+      ),
       stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
-    ])
+    ]
+    if onCreateWorkspace != nil {
+      footerSeparator.translatesAutoresizingMaskIntoConstraints = false
+      footerSeparator.backgroundColor = .separator
+      card.contentView.addSubview(footerSeparator)
+      let actionRow = WorkspaceSwitcherActionRow(
+        title: String(localized: "workspace.create.title", bundle: .lody),
+        symbol: "plus",
+        avatarSide: Self.avatarSide,
+        pillInsetX: Self.rowPillInsetX,
+        pillInsetY: Self.rowPillInsetY,
+        pillCornerRadius: Self.rowPillCornerRadius
+      )
+      actionRow.translatesAutoresizingMaskIntoConstraints = false
+      actionRow.accessibilityIdentifier = "workspace-create-row"
+      actionRow.addAction(UIAction { [weak self] _ in self?.triggerCreate() }, for: .touchUpInside)
+      card.contentView.addSubview(actionRow)
+      createRow = actionRow
+      constraints += [
+        scroll.bottomAnchor.constraint(equalTo: footerSeparator.topAnchor),
+        footerSeparator.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 16),
+        footerSeparator.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -16),
+        footerSeparator.heightAnchor.constraint(equalToConstant: Self.separatorHeight),
+        actionRow.topAnchor.constraint(equalTo: footerSeparator.bottomAnchor, constant: Self.footerGap),
+        actionRow.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor),
+        actionRow.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor),
+        actionRow.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor, constant: -Self.inset),
+        actionRow.heightAnchor.constraint(equalToConstant: Self.rowHeight),
+      ]
+    } else {
+      constraints.append(scroll.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor))
+    }
+    NSLayoutConstraint.activate(constraints)
     rebuild()
   }
 
@@ -183,16 +229,28 @@ final class WorkspaceSwitcherPanel: UIViewController {
   private func resize() {
     let regularFont = LodyDesign.font(.body, size: 17, weight: .regular)
     let selectedFont = LodyDesign.font(.body, size: 17, weight: .semibold)
-    let names = items.map { item -> CGFloat in
+    var names = items.map { item -> CGFloat in
       let font = item.selected ? selectedFont : regularFont
       return ceil((item.title as NSString).size(withAttributes: [.font: font]).width)
+    }
+    if onCreateWorkspace != nil {
+      let createTitle = String(localized: "workspace.create.title", bundle: .lody)
+      names.append(ceil((createTitle as NSString).size(withAttributes: [.font: regularFont]).width))
     }
     // Leading margin, logo, gap, name, trailing margin.
     let natural = (names.max() ?? 0) + 16 + Self.avatarSide + 12 + 16
     let width = min(max(natural, 200), max(200, min(260, maxWidth)))
     let header = accountEmail.isEmpty ? 0 : Self.headerHeight
     let rows = min(CGFloat(items.count), Self.maxVisibleRows) * Self.rowHeight
-    preferredContentSize = CGSize(width: width, height: header + rows + Self.inset * 2)
+    let height: CGFloat
+    if onCreateWorkspace != nil {
+      height = ceil(
+        Self.inset + header + rows + Self.footerGap + Self.separatorHeight + Self.footerGap + Self.rowHeight + Self.inset
+      )
+    } else {
+      height = header + rows + Self.inset * 2
+    }
+    preferredContentSize = CGSize(width: width, height: height)
   }
 
   private func choose(_ id: String) {
@@ -201,6 +259,13 @@ final class WorkspaceSwitcherPanel: UIViewController {
     let current = item?.selected == true
     dismiss(animated: true) {
       if !current || item?.retrySelection == true { picked(id) }
+    }
+  }
+
+  private func triggerCreate() {
+    guard let onCreateWorkspace else { return }
+    dismiss(animated: true) {
+      onCreateWorkspace()
     }
   }
 }
@@ -506,6 +571,80 @@ private final class WorkspaceSwitcherRow: UIControl {
       return photo
     }
     return LodyListPhoto.monogram(item.monogram, side: side)
+  }
+}
+
+/// Pinned action row at the bottom of `WorkspaceSwitcherPanel` (e.g., New Workspace).
+@MainActor
+private final class WorkspaceSwitcherActionRow: UIControl {
+  private static let pressedFill = UIColor { traits in
+    traits.userInterfaceStyle == .dark
+      ? UIColor(white: 1, alpha: 0.18)
+      : UIColor(white: 0, alpha: 0.12)
+  }
+  private let selectionPill = UIView()
+  private let badge = UIView()
+  private let icon = UIImageView()
+  private let label = LodyFadingLabel()
+
+  init(
+    title: String,
+    symbol: String,
+    avatarSide: CGFloat,
+    pillInsetX: CGFloat,
+    pillInsetY: CGFloat,
+    pillCornerRadius: CGFloat
+  ) {
+    super.init(frame: .zero)
+    selectionPill.lodySetCorners(.fixed(pillCornerRadius))
+    badge.backgroundColor = LodyUIColor.fillSelected
+    badge.layer.cornerRadius = avatarSide / 2
+    badge.clipsToBounds = true
+    icon.image = UIImage(
+      systemName: symbol,
+      withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+    )
+    icon.tintColor = .lodyInk
+    icon.contentMode = .scaleAspectFit
+    label.text = title
+    label.font = LodyDesign.font(.body, size: 17, weight: .regular)
+    for view in [selectionPill, badge, label] as [UIView] {
+      view.translatesAutoresizingMaskIntoConstraints = false
+      view.isUserInteractionEnabled = false
+      addSubview(view)
+    }
+    icon.translatesAutoresizingMaskIntoConstraints = false
+    icon.isUserInteractionEnabled = false
+    badge.addSubview(icon)
+    NSLayoutConstraint.activate([
+      selectionPill.leadingAnchor.constraint(equalTo: leadingAnchor, constant: pillInsetX),
+      selectionPill.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -pillInsetX),
+      selectionPill.topAnchor.constraint(equalTo: topAnchor, constant: pillInsetY),
+      selectionPill.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -pillInsetY),
+      badge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+      badge.centerYAnchor.constraint(equalTo: centerYAnchor),
+      badge.widthAnchor.constraint(equalToConstant: avatarSide),
+      badge.heightAnchor.constraint(equalToConstant: avatarSide),
+      icon.centerXAnchor.constraint(equalTo: badge.centerXAnchor),
+      icon.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+      label.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 12),
+      label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+      label.topAnchor.constraint(equalTo: topAnchor),
+      label.bottomAnchor.constraint(equalTo: bottomAnchor),
+    ])
+    selectionPill.backgroundColor = .clear
+    isAccessibilityElement = true
+    accessibilityLabel = title
+    accessibilityTraits = [.button]
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError() }
+
+  override var isHighlighted: Bool {
+    didSet {
+      selectionPill.backgroundColor = isHighlighted ? Self.pressedFill : .clear
+    }
   }
 }
 

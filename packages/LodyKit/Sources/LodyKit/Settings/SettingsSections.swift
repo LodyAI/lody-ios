@@ -52,12 +52,15 @@ enum SettingsSections {
     rows += [
       github,
       row("ai-usage", text("aiUsage.title"), image: "chart.bar.xaxis"),
-      row("e2ee-create-workspace", String(localized: "e2ee.create.title", bundle: .lody), image: "lock.shield"),
-      row("e2ee-security-settings", String(localized: "e2ee.security.title", bundle: .lody), image: "checkmark.shield"),
-      row("e2ee-recovery", String(localized: "e2ee.recovery.title", bundle: .lody), image: "key.fill"),
-      row("e2ee-pairing", String(localized: "e2ee.pairing.title", bundle: .lody), image: "qrcode"),
-      row("e2ee-machine-offer", String(localized: "e2ee.machineOffer.title", bundle: .lody), image: "desktopcomputer.and.arrow.down"),
     ]
+    if workspace.resolvedMode == .e2ee {
+      rows += [
+        row("e2ee-security-settings", String(localized: "e2ee.security.title", bundle: .lody), image: "checkmark.shield"),
+        row("e2ee-recovery", String(localized: "e2ee.recovery.title", bundle: .lody), image: "key.fill"),
+        row("e2ee-pairing", String(localized: "e2ee.pairing.title", bundle: .lody), image: "qrcode"),
+        row("e2ee-machine-offer", String(localized: "e2ee.machineOffer.title", bundle: .lody), image: "desktopcomputer.and.arrow.down"),
+      ]
+    }
     // Only trouble needs a footer; a live workspace stays quiet.
     var footer = ""
     if connection.state == "offline" {

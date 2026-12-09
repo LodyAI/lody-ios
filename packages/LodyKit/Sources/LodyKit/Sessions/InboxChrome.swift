@@ -21,6 +21,9 @@ final class InboxChrome {
   }
 
   var selectWorkspace: ((String) -> Void)?
+  var createWorkspace: (() -> Void)? {
+    didSet { workspace.createWorkspace = createWorkspace }
+  }
   var openSettings: (() -> Void)?
   var openDebug: (() -> Void)?
   var newSession: (() -> Void)?

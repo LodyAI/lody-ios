@@ -22,6 +22,7 @@ struct LodyMenuAvatar {
 @MainActor
 final class LodyMenuButton: UIView {
   var selected: ((String) -> Void)?
+  var createWorkspace: (() -> Void)?
   var sized: ((CGFloat) -> Void)?
   private let button = UIButton(type: .system)
   /// Drawn outside the button at a fixed place: the name's cross-fade snapshots the button while the capsule
@@ -130,14 +131,17 @@ final class LodyMenuButton: UIView {
 
   private func updateMenu() {
     panel?.update(items: items, accountEmail: accountEmail)
-    if items.isEmpty { panel?.dismiss(animated: true) }
+    if items.isEmpty && createWorkspace == nil { panel?.dismiss(animated: true) }
   }
 
   private func presentPanel() {
-    guard !items.isEmpty, panel == nil, var presenter = owningController() else { return }
+    guard (!items.isEmpty || createWorkspace != nil), panel == nil, var presenter = owningController() else { return }
     while let presented = presenter.presentedViewController, !presented.isBeingDismissed { presenter = presented }
     let next = WorkspaceSwitcherPanel(
-      items: items, accountEmail: accountEmail, maxWidth: (window?.bounds.width ?? 375) - 32
+      items: items,
+      accountEmail: accountEmail,
+      maxWidth: (window?.bounds.width ?? 375) - 32,
+      onCreateWorkspace: createWorkspace
     ) { [weak self] id in self?.selected?(id) }
     next.configureAnchoredPresentation(from: button)
     panel = next

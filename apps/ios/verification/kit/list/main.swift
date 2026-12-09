@@ -710,6 +710,7 @@ let switcher = WorkspaceSwitcherPanel(items: [
 ], accountEmail: "preview@example.test", maxWidth: 280) { _ in }
 switcher.view.frame = CGRect(origin: .zero, size: switcher.preferredContentSize)
 switcher.view.layoutIfNeeded()
+let switcherHeightWithoutCreate = switcher.preferredContentSize.height
 assert(switcher.preferredContentSize.width <= 280, "The panel never grows past the available width")
 let switcherLabels = switcherViews(switcher.view, UILabel.self)
 assert(switcherLabels.contains { $0.text == "preview@example.test" }, "The account email heads the panel")
@@ -759,6 +760,20 @@ let flippedAbove = WorkspaceSwitcherPanel.panelFrame(
   rtl: false
 )
 assert(!flippedAbove.opensDownward && flippedAbove.frame.maxY == 732 && flippedAbove.frame.height == 320, "Panel flips above the anchor when bottom space is insufficient")
+let switcherWithCreate = WorkspaceSwitcherPanel(
+  items: [
+    LodyMenuItem(id: "current", title: longWorkspace, selected: true, monogram: "W"),
+    LodyMenuItem(id: "other", title: "Other", monogram: "O"),
+  ],
+  accountEmail: "preview@example.test",
+  maxWidth: 280,
+  onCreateWorkspace: {}
+) { _ in }
+switcherWithCreate.view.frame = CGRect(origin: .zero, size: switcherWithCreate.preferredContentSize)
+switcherWithCreate.view.layoutIfNeeded()
+let createRow = switcherViews(switcherWithCreate.view, UIControl.self).first { $0.accessibilityIdentifier == "workspace-create-row" }
+assert(createRow != nil && createRow!.frame.height >= 44, "Switcher footer renders a tappable New Workspace row")
+assert(switcherWithCreate.preferredContentSize.height > switcherHeightWithoutCreate, "Pinned New Workspace footer expands panel height")
 print("PASS: the workspace switcher keeps names on one line with a trailing fade, full VoiceOver names, anchored Liquid Glass layout and selection")
 
 // Chat renders this shared cached photo at 36 pt. A 3x display needs 108 real pixels.

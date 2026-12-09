@@ -105,6 +105,14 @@ final class ProjectsListController: UIViewController, UICollectionViewDelegate {
   private func wireChrome() {
     chrome.compactMenu = { ProjectsListController.viewMenu() }
     chrome.selectWorkspace = { id in CatalogSession.shared.selectWorkspace(id) }
+    chrome.createWorkspace = {
+      LodyShell.shared.presentNative(
+        CreateWorkspaceController(previewMode: NativeHomeFixture.active),
+        title: String(localized: "workspace.create.title", bundle: .lody),
+        detents: [0.9],
+        grabber: true
+      )
+    }
     chrome.openSettings = { [weak self] in LodyShell.shared.openPage("settings", options: ["present": true], from: self?.parent) }
     chrome.openDebug = { [weak self] in LodyShell.shared.openPage("debug", from: self?.parent) }
     chrome.searchChanged = { [weak self] text in

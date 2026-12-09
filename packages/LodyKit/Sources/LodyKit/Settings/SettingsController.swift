@@ -84,23 +84,19 @@ class SettingsController: UIViewController {
       )
     } else if id == "workspace-members", let workspace {
       LodyShell.shared.pushNative(WorkspaceMembersController(workspaceId: workspace.id), title: String(localized: "workspace.members.title", bundle: .lody), from: self)
-    } else if id == "e2ee-create-workspace" {
-      LodyShell.shared.presentNative(
-        E2EECreateWorkspaceController(), title: String(localized: "e2ee.create.title", bundle: .lody), detents: [0.9]
-      )
-    } else if id == "e2ee-security-settings", let workspace {
+    } else if id == "e2ee-security-settings", let workspace, workspace.resolvedMode == .e2ee {
       LodyShell.shared.pushNative(
         E2EESecuritySettingsController(workspaceId: workspace.id), title: String(localized: "e2ee.security.title", bundle: .lody), from: self
       )
-    } else if id == "e2ee-recovery" {
+    } else if id == "e2ee-recovery", let workspace, workspace.resolvedMode == .e2ee {
       LodyShell.shared.pushNative(
-        E2EERecoveryController(workspaceId: workspace?.id), title: String(localized: "e2ee.recovery.title", bundle: .lody), from: self
+        E2EERecoveryController(workspaceId: workspace.id), title: String(localized: "e2ee.recovery.title", bundle: .lody), from: self
       )
-    } else if id == "e2ee-pairing" {
+    } else if id == "e2ee-pairing", let workspace, workspace.resolvedMode == .e2ee {
       LodyShell.shared.pushNative(
-        E2EEPairingController(workspaceId: workspace?.id), title: String(localized: "e2ee.pairing.title", bundle: .lody), from: self
+        E2EEPairingController(workspaceId: workspace.id), title: String(localized: "e2ee.pairing.title", bundle: .lody), from: self
       )
-    } else if id == "e2ee-machine-offer", let workspace {
+    } else if id == "e2ee-machine-offer", let workspace, workspace.resolvedMode == .e2ee {
       LodyShell.shared.pushNative(
         E2EEMachineOfferController(workspaceId: workspace.id), title: String(localized: "e2ee.machineOffer.title", bundle: .lody), from: self
       )

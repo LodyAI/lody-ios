@@ -136,6 +136,21 @@ enum LodyNativePages {
     "today-e2ee-preview": { _ in TodayPreviewController.make(scenario: "e2ee") },
     "e2ee-create-workspace": { _ in E2EECreateWorkspaceController() },
     "e2ee-create-workspace-preview": { _ in E2EECreateWorkspaceController(previewMode: true) },
+    "workspace-create": { _ in CreateWorkspaceController() },
+    "workspace-create-preview": { params in
+      let scenario = params["scenario"] as? String ?? "standard"
+      if scenario == "limit" {
+        return CreateWorkspaceController(
+          initialKind: .standard,
+          previewMode: true,
+          previewAvailability: WorkspaceCreationAvailability(canCreateFree: false, current: 2, limit: 2, hasPendingWorkspace: false)
+        )
+      }
+      if scenario == "encrypted" {
+        return CreateWorkspaceController(initialKind: .encrypted, previewMode: true)
+      }
+      return CreateWorkspaceController(initialKind: .standard, previewMode: true)
+    },
     "e2ee-pairing": { params in
       let mode: E2EEPairingModel.Mode = (params["mode"] as? String) == "approver" ? .approver : .requester
       return E2EEPairingController(

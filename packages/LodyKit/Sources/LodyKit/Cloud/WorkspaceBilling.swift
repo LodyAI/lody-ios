@@ -1,8 +1,45 @@
 import Foundation
 
+struct WorkspaceCreationAvailability: Equatable, Sendable {
+  let canCreateFree: Bool
+  let current: Int
+  let limit: Int
+  let hasPendingWorkspace: Bool
+
+  static func parse(_ value: Any) -> WorkspaceCreationAvailability? {
+    guard let dict = value as? [String: Any],
+          let canCreateFree = dict["canCreateFree"] as? Bool,
+          let current = (dict["current"] as? NSNumber)?.intValue,
+          let limit = (dict["limit"] as? NSNumber)?.intValue else {
+      return nil
+    }
+    let hasPendingWorkspace = (dict["pendingWorkspace"] as? [String: Any]) != nil
+    return WorkspaceCreationAvailability(
+      canCreateFree: canCreateFree,
+      current: current,
+      limit: limit,
+      hasPendingWorkspace: hasPendingWorkspace
+    )
+  }
+}
+
 /// Only the small plan projection enters the bundled data runtime. The Better
 /// Auth credential and short-lived Convex JWT remain in native memory.
 @MainActor final class WorkspaceBilling {
+  static func workspaceCreationAvailability() async -> WorkspaceCreationAvailability? {
+    guard !LodyUIVerify.enabled else { return nil }
+    do {
+      let value = try await ConvexCloud.call(
+        "query",
+        path: "billing:getWorkspaceCreationAvailability",
+        args: [:]
+      )
+      return WorkspaceCreationAvailability.parse(value)
+    } catch {
+      return nil
+    }
+  }
+
   private struct Entitlement: Sendable {
     let effectivePlanTier: String
     let checkoutPending: Bool

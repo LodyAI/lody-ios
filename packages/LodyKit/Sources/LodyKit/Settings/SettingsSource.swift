@@ -43,7 +43,7 @@ final class SettingsSource {
   func logout() async { await logoutAction() }
 
   static let live = SettingsSource(
-    changes: [.lodyAuthDidChange, .lodyCatalogDidChange, .lodySettingsPreviewDidChange],
+    changes: [.lodyAuthDidChange, .lodyCatalogDidChange, .lodyWorkspaceEncryptionObserved, .lodySettingsPreviewDidChange],
     read: { SettingsPreview.state ?? SettingsSource.published() },
     refresh: { CatalogSession.shared.refresh() },
     logout: { await AuthSession.shared.logout() }
