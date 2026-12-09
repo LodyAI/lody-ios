@@ -249,7 +249,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var preparedEntries: PreparedChatEntries?
   var workDurationTimer: Timer?
   var workDurationBaselines: [String: (projectedAt: Double, durationMs: Int)] = [:]
-  let preparation = DispatchQueue(label: "ai.lody.mobile.chat", qos: .userInitiated)
+  let preparation = DispatchQueue(label: "ai.lody.mobile.chat", qos: .default)
   var decoding = false
   var onDisplayError: ((String?) -> Void)?
   var displayError: String? {

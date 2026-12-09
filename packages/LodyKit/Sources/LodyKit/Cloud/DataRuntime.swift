@@ -39,6 +39,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private var pendingSessionWrites: [SessionCacheKey: PendingSessionWrite] = [:]
   private var syncedSessions: Set<SessionCacheKey> = []
   private var activeWorkSessions: Set<SessionCacheKey> = []
+  private var lastDispatchedSession: [SessionCacheKey: String] = [:]
   private(set) var sessionWriteDispatchCount = 0
   let billing = WorkspaceBilling()
   private var cacheErrorShown = false
@@ -83,7 +84,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   var knownRepos: [String: String] = [:]
   private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
-  init(localStore: LocalStore, sessionCacheDebounceNanoseconds: UInt64 = 4_000_000_000) {
+  init(localStore: LocalStore, sessionCacheDebounceNanoseconds: UInt64 = 15_000_000_000) {
     self.localStore = localStore
     self.sessionCacheDebounceNanoseconds = sessionCacheDebounceNanoseconds
     super.init()
@@ -495,6 +496,10 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     emitStatus(["sessionId": id, "session": payload])
   }
   private func enqueueSessionWrite(_ session: String, for key: SessionCacheKey, immediate: Bool) {
+    if lastDispatchedSession[key] == session {
+      pendingSessionWrites.removeValue(forKey: key)?.task?.cancel()
+      return
+    }
     pendingSessionWrites[key]?.task?.cancel()
     let pending = PendingSessionWrite(
       key: key,
@@ -540,6 +545,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     pendingSessionWrites.removeAll()
     syncedSessions.removeAll()
     activeWorkSessions.removeAll()
+    lastDispatchedSession.removeAll()
   }
   private func dispatchSessionWrite(_ pending: PendingSessionWrite) {
     guard pending.key.workspace == workspace,
@@ -547,6 +553,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
           pending.generation == generation,
           !pending.key.userId.isEmpty,
           WorkspaceModePins.shared.allowsPlaintextOnlyFeature(pending.key.workspace) else { return }
+    guard lastDispatchedSession[pending.key] != pending.session else { return }
+    lastDispatchedSession[pending.key] = pending.session
     sessionWriteDispatchCount += 1
     let generation = pending.generation
     let storeGeneration = pending.storeGeneration

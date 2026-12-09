@@ -1530,6 +1530,7 @@ export async function openWorkspaceRepo(options: {
         if (syncSignal?.aborted || isDestroyed || repo.destroyed) {
           throw syncSignal?.reason ?? new Error('aborted');
         }
+        const versionBefore = handle.doc.oplogVersion().encode();
         const result = await transport.syncDoc(docId, handle.doc, {
           signal: syncSignal,
           ...(syncOptions?.timeoutMs !== undefined
@@ -1542,7 +1543,14 @@ export async function openWorkspaceRepo(options: {
           !isDestroyed &&
           !repo.destroyed
         ) {
-          await repo.persistDocNow(docId, handle.doc);
+          const versionAfter = handle.doc.oplogVersion().encode();
+          const changed =
+            versionBefore.byteLength !== versionAfter.byteLength ||
+            versionBefore.some((byte, idx) => byte !== versionAfter[idx]);
+          if (changed) {
+            await repo.persistDocNow(docId, handle.doc);
+          }
+          await flushRoom(`doc:${docId}`);
         }
         return result;
       } finally {

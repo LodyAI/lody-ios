@@ -227,7 +227,8 @@ extension DataRuntime {
       channel.fail(id: id, method: Call.method, code: "workspace_changed")
       return
     }
-    RepoSqliteStore.queue.async { [weak self] in
+    let qos: DispatchQoS = Self.isReadOnlyRepoStorage(params) ? .default : .utility
+    RepoSqliteStore.queue.async(qos: qos) { [weak self] in
       let outcome: Result<RuntimeContract.RepoStorageResult, RepoSqliteError>
       do {
         outcome = .success(try RepoSqliteStore.shared.execute(params))
@@ -270,6 +271,15 @@ extension DataRuntime {
     case .loadRecovery(let p): return (p.accountId, p.workspaceId)
     case .saveRecovery(let p): return (p.accountId, p.workspaceId)
     case .deleteRecovery(let p): return (p.accountId, p.workspaceId)
+    }
+  }
+  private static func isReadOnlyRepoStorage(_ params: RuntimeContract.RepoStorageParams) -> Bool {
+    switch params {
+    case .loadDoc, .captureReplica, .docCursorIndexLoad, .loadCursor, .loadRecovery:
+      return true
+    case .saveDocSnapshot, .deleteDoc, .compactFlock, .deleteFlockDoc, .writeCheckpoint, .saveMany,
+         .docCursorIndexAdd, .docCursorIndexDelete, .saveCursor, .deleteCursor, .saveRecovery, .deleteRecovery:
+      return false
     }
   }
   private func githubMentions(_ id: String, _ params: RuntimeContract.GitHubMentionsParams) {

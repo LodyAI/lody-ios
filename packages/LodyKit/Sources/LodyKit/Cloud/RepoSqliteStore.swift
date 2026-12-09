@@ -12,7 +12,9 @@ struct RepoSqliteError: Error, Sendable {
 /// Native SQLite persistence backing `LoroRepo` on iOS.
 /// Access only on `RepoSqliteStore.queue` (or an isolated test instance).
 final class RepoSqliteStore: @unchecked Sendable {
-  static let queue = DispatchQueue(label: "ai.lody.mobile.repo-store", qos: .userInitiated)
+  /// Default to `.utility` so background persistence/compaction runs on efficiency cores;
+  /// foreground read calls opt into `.default` per work item.
+  static let queue = DispatchQueue(label: "ai.lody.mobile.repo-store", qos: .utility)
   static let shared = RepoSqliteStore()
 
   private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -20,6 +22,8 @@ final class RepoSqliteStore: @unchecked Sendable {
 
   private var db: OpaquePointer?
   private let url: URL
+  private(set) var snapshotBlobWriteCount = 0
+  private(set) var cursorWriteCount = 0
 
   init(
     url: URL = FileManager.default
@@ -310,19 +314,30 @@ final class RepoSqliteStore: @unchecked Sendable {
     let data = try decodeBase64(snapshotBase64)
     let digest = Self.sha256Hex(data)
     let now = Self.nowMs()
+    let maxId = deleteUpdatesUpTo ?? 0
+    let existingDigest = try queryOne(
+      "SELECT snapshot_digest FROM docs WHERE scope = ? AND doc_id = ?",
+      [.text(scope), .text(docId)]
+    ) { stmt in readText(stmt, 0) }
+    if existingDigest == digest && maxId <= 0 {
+      return .init(snapshotDigest: digest)
+    }
     try transaction(immediate: true) {
-      try run(
-        """
-        INSERT INTO docs (scope, doc_id, snapshot, updated_at, snapshot_digest)
-        VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(scope, doc_id) DO UPDATE SET
-          snapshot = excluded.snapshot,
-          updated_at = excluded.updated_at,
-          snapshot_digest = excluded.snapshot_digest
-        """,
-        [.text(scope), .text(docId), .blob(data), .int64(now), .text(digest)]
-      )
-      if let maxId = deleteUpdatesUpTo, maxId > 0 {
+      if existingDigest != digest {
+        try run(
+          """
+          INSERT INTO docs (scope, doc_id, snapshot, updated_at, snapshot_digest)
+          VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(scope, doc_id) DO UPDATE SET
+            snapshot = excluded.snapshot,
+            updated_at = excluded.updated_at,
+            snapshot_digest = excluded.snapshot_digest
+          """,
+          [.text(scope), .text(docId), .blob(data), .int64(now), .text(digest)]
+        )
+        snapshotBlobWriteCount += 1
+      }
+      if maxId > 0 {
         try run(
           "DELETE FROM doc_updates WHERE scope = ? AND doc_id = ? AND id <= ?",
           [.text(scope), .text(docId), .int64(Int64(maxId))]
@@ -559,17 +574,24 @@ final class RepoSqliteStore: @unchecked Sendable {
         case .docSnapshot(let item):
           let data = try decodeBase64(item.data)
           let digest = Self.sha256Hex(data)
-          try run(
-            """
-            INSERT INTO docs (scope, doc_id, snapshot, updated_at, snapshot_digest)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(scope, doc_id) DO UPDATE SET
-              snapshot = excluded.snapshot,
-              updated_at = excluded.updated_at,
-              snapshot_digest = excluded.snapshot_digest
-            """,
-            [.text(scope), .text(item.docId), .blob(data), .int64(now), .text(digest)]
-          )
+          let existingDigest = try queryOne(
+            "SELECT snapshot_digest FROM docs WHERE scope = ? AND doc_id = ?",
+            [.text(scope), .text(item.docId)]
+          ) { stmt in readText(stmt, 0) }
+          if existingDigest != digest {
+            try run(
+              """
+              INSERT INTO docs (scope, doc_id, snapshot, updated_at, snapshot_digest)
+              VALUES (?, ?, ?, ?, ?)
+              ON CONFLICT(scope, doc_id) DO UPDATE SET
+                snapshot = excluded.snapshot,
+                updated_at = excluded.updated_at,
+                snapshot_digest = excluded.snapshot_digest
+              """,
+              [.text(scope), .text(item.docId), .blob(data), .int64(now), .text(digest)]
+            )
+            snapshotBlobWriteCount += 1
+          }
           digests["doc:\(item.docId)"] = digest
 
         case .docUpdate(let item):
@@ -686,6 +708,9 @@ final class RepoSqliteStore: @unchecked Sendable {
   }
 
   private func saveCursor(scope: String, streamUrl: String, cursorJson: String) throws {
+    if try loadCursor(scope: scope, streamUrl: streamUrl) == cursorJson {
+      return
+    }
     try transaction(immediate: true) {
       try run(
         """
@@ -697,6 +722,7 @@ final class RepoSqliteStore: @unchecked Sendable {
         """,
         [.text(scope), .text(streamUrl), .text(cursorJson), .int64(Self.nowMs())]
       )
+      cursorWriteCount += 1
     }
   }
 
@@ -714,6 +740,9 @@ final class RepoSqliteStore: @unchecked Sendable {
   }
 
   private func saveRecovery(scope: String, streamUrl: String, recordJson: String) throws {
+    if try loadRecovery(scope: scope, streamUrl: streamUrl) == recordJson {
+      return
+    }
     try transaction(immediate: true) {
       try run(
         """

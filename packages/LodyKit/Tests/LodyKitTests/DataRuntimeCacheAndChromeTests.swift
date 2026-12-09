@@ -454,4 +454,38 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     let expectedSearchMaxY = list.collection.adjustedContentInset.top + LodySpacing.xxxl
     XCTAssertEqual(topFade.frame.maxY, expectedSearchMaxY, accuracy: 0.5)
   }
+
+  func testIdenticalSessionPayloadSkipsDuplicateDispatch() async throws {
+    let (store, dir) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let ws = "ws-dedup-\(UUID().uuidString)"
+    try WorkspaceModePins.shared.observe(ws, mode: .plaintext)
+
+    let runtime = DataRuntime(localStore: store, sessionCacheDebounceNanoseconds: 60_000_000)
+    runtime.workspace = ws
+    runtime.userId = "user-1"
+    runtime.generation = 1
+
+    let payloadA = #"{"v":1,"rev":10,"entries":[]}"#
+    runtime.receiveSession("s1", session: payloadA, synced: true, work: nil, active: true)
+    XCTAssertEqual(runtime.sessionWriteDispatchCount, 1)
+    XCTAssertEqual(runtime.pendingSessionWriteCount, 0)
+
+    // Repeating the exact same payload does not schedule or dispatch another write.
+    runtime.receiveSession("s1", session: payloadA, synced: true, work: ("w1", "receiving"), active: true)
+    runtime.receiveSession("s1", session: payloadA, synced: true, work: nil, active: true)
+    XCTAssertEqual(runtime.sessionWriteDispatchCount, 1)
+    XCTAssertEqual(runtime.pendingSessionWriteCount, 0)
+
+    // A changed payload still schedules and flushes cleanly.
+    let payloadB = #"{"v":1,"rev":11,"entries":[]}"#
+    runtime.receiveSession("s1", session: payloadB, synced: true, work: ("w2", "receiving"), active: true)
+    XCTAssertEqual(runtime.pendingSessionWriteCount, 1)
+    try await Task.sleep(nanoseconds: 100_000_000)
+    XCTAssertEqual(runtime.sessionWriteDispatchCount, 2)
+    await drainLocalStoreQueue()
+    XCTAssertEqual(try store.read(sessionKey(workspace: ws, id: "s1")), payloadB)
+    runtime.stop()
+  }
 }

@@ -39,7 +39,7 @@ extension OutboxPersistence {
         return nil
       }
       return await withCheckedContinuation { continuation in
-        LocalStore.queue.async { continuation.resume(returning: (try? LocalStore.shared.read(key)) ?? nil) }
+        LocalStore.asyncInteractive { continuation.resume(returning: (try? LocalStore.shared.read(key)) ?? nil) }
       }
     },
     write: { key, value, generation in
@@ -48,7 +48,7 @@ extension OutboxPersistence {
         return
       }
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-        LocalStore.queue.async {
+        LocalStore.asyncInteractive {
           continuation.resume(with: Result { try LocalStore.shared.write(key, value, generation: generation) })
         }
       }

@@ -34,7 +34,9 @@ export class NativeSqliteStorageError extends Error {
 const BASE64_CHUNK_SIZE = 8192;
 const DIGEST_CACHE_LIMIT = 1024;
 const WARM_LOAD_COMPACTION_UPDATE_COUNT_THRESHOLD = 32;
-const WARM_LOAD_COMPACTION_UPDATE_BYTES_THRESHOLD = 64 * 1024;
+// Align warm-load byte threshold with flock compaction (1 MiB) so single-turn deltas
+// do not trigger multi-MB full-snapshot rewrites on every warm start or prefetch open.
+const WARM_LOAD_COMPACTION_UPDATE_BYTES_THRESHOLD = 1024 * 1024;
 const FLOCK_FILE_MAGIC_V1 = [70, 76, 79, 75] as const;
 const FLOCK_FILE_MAGIC_V2 = [70, 76, 75, 50] as const;
 const DEFAULT_FLOCK_FILE_EXPORT_BUDGET_MS = 8;

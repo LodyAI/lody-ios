@@ -88,7 +88,8 @@ final class SessionFeed {
   private var unwatch: (@MainActor () -> Void)?
   private var starting = false
   private var token = 0
-  private static let parsing = DispatchQueue(label: "ai.lody.mobile.session-feed", qos: .userInitiated)
+  /// Use `.default` so steady-state streaming parses do not pin P-cores while opening stays responsive.
+  private static let parsing = DispatchQueue(label: "ai.lody.mobile.session-feed", qos: .default)
 
   init(
     sessionId: String,

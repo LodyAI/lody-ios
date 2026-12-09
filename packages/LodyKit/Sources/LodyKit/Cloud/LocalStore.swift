@@ -1,15 +1,29 @@
+import Compression
+import CryptoKit
 import Foundation
 import SQLite3
 
 /// Access only on queue. Display projections, never credentials or CRDT state.
 final class LocalStore: @unchecked Sendable {
-  static let queue = DispatchQueue(label: "ai.lody.mobile.local-store", qos: .userInitiated)
+  /// Default to `.utility` so background catalog/session cache writes run on efficiency cores;
+  /// startup, search, and Outbox writes opt into `.userInitiated` via `asyncInteractive`.
+  static let queue = DispatchQueue(label: "ai.lody.mobile.local-store", qos: .utility)
   static let shared = LocalStore()
+
+  static func asyncInteractive(_ block: @escaping @Sendable () -> Void) {
+    queue.async(qos: .userInitiated, execute: block)
+  }
+
+  private static let lzfseMagic: [UInt8] = [0x4C, 0x5A, 0x46, 0x53] // "LZFS"
+  private static let compressionMinBytes = 4096
+
   private var db: OpaquePointer?
   private let url: URL
   private let generationLock = NSLock()
   private var currentGeneration = 0
+  private var writtenDigests: [String: Data] = [:]
   private(set) var proseIndexMutationCount = 0
+  private(set) var cacheWriteCount = 0
 
   var generation: Int { generationLock.withLock { currentGeneration } }
 
@@ -24,7 +38,7 @@ final class LocalStore: @unchecked Sendable {
     do {
       guard sqlite3_open(url.path, &db) == SQLITE_OK else { throw failure() }
       // WAL + NORMAL avoids full rollback-journal fsyncs stalling serial store writes (e.g. outbox behind catalog).
-      _ = sqlite3_exec(db, "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;", nil, nil, nil)
+      _ = sqlite3_exec(db, "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA wal_autocheckpoint = 1000; PRAGMA journal_size_limit = 8388608;", nil, nil, nil)
       try execute("CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
       try execute("CREATE TABLE IF NOT EXISTS session_prose (user_id TEXT NOT NULL, workspace_id TEXT NOT NULL, session_id TEXT NOT NULL, entry_id TEXT NOT NULL, item_id TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY (user_id, workspace_id, session_id, entry_id, item_id))")
       try execute("CREATE TABLE IF NOT EXISTS today_docs (user_id TEXT NOT NULL, workspace_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, date TEXT NOT NULL, snapshot BLOB NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY (user_id, workspace_id, owner_user_id, date))")
@@ -59,8 +73,8 @@ final class LocalStore: @unchecked Sendable {
     defer { sqlite3_finalize(statement) }
     let result = sqlite3_step(statement)
     if result == SQLITE_DONE { return nil }
-    guard result == SQLITE_ROW, let value = sqlite3_column_text(statement, 0) else { throw failure() }
-    return String(cString: value)
+    guard result == SQLITE_ROW else { throw failure() }
+    return decodeCacheColumn(statement, index: 0)
   }
   private static func workspaceId(forPlaintextCacheKey key: String) -> String? {
     if key.hasPrefix("catalog:") {
@@ -88,10 +102,92 @@ final class LocalStore: @unchecked Sendable {
       throw NSError(domain: "Lody.LocalStoreLimit", code: 1)
     }
     try open()
+    let rawData = Data(value.utf8)
+    let digest = Data(SHA256.hash(data: rawData))
+    if writtenDigests[key] == digest {
+      return
+    }
+    let compressedBlob = Self.compressCacheBlobIfSmaller(rawData)
     try transaction {
-      try execute("INSERT INTO cache VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [key, value])
+      try writeCacheRow(key: key, text: value, compressedBlob: compressedBlob)
       try indexSession(key, value)
     }
+    writtenDigests[key] = digest
+    cacheWriteCount += 1
+  }
+
+  private func writeCacheRow(key: String, text: String, compressedBlob: Data?) throws {
+    let sql = "INSERT INTO cache VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    var statement: OpaquePointer?
+    guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw failure() }
+    defer { sqlite3_finalize(statement) }
+    let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    sqlite3_bind_text(statement, 1, key, -1, transient)
+    if let compressedBlob {
+      _ = compressedBlob.withUnsafeBytes { buffer in
+        sqlite3_bind_blob(statement, 2, buffer.baseAddress, Int32(compressedBlob.count), transient)
+      }
+    } else {
+      sqlite3_bind_text(statement, 2, text, -1, transient)
+    }
+    guard sqlite3_step(statement) == SQLITE_DONE else { throw failure() }
+  }
+
+  private func decodeCacheColumn(_ statement: OpaquePointer, index: Int32) -> String? {
+    if sqlite3_column_type(statement, index) == SQLITE_BLOB {
+      guard let ptr = sqlite3_column_blob(statement, index) else { return nil }
+      let count = Int(sqlite3_column_bytes(statement, index))
+      guard count > 0 else { return "" }
+      let data = Data(bytes: ptr, count: count)
+      if let decompressed = Self.decompressCacheBlob(data) {
+        return String(decoding: decompressed, as: UTF8.self)
+      }
+      return String(decoding: data, as: UTF8.self)
+    }
+    guard let value = sqlite3_column_text(statement, index) else { return nil }
+    return String(cString: value)
+  }
+
+  private static func compressCacheBlobIfSmaller(_ raw: Data) -> Data? {
+    guard raw.count >= compressionMinBytes, raw.count <= Int(UInt32.max) else { return nil }
+    let maxOut = raw.count
+    var out = Data(count: 8 + maxOut)
+    let encodedCount = raw.withUnsafeBytes { src in
+      out.withUnsafeMutableBytes { dst -> Int in
+        guard let srcBase = src.bindMemory(to: UInt8.self).baseAddress,
+              let dstBase = dst.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+        return compression_encode_buffer(dstBase + 8, maxOut, srcBase, raw.count, nil, COMPRESSION_LZFSE)
+      }
+    }
+    // Require at least 30% reduction so small/incompressible strings stay plain UTF-8 TEXT.
+    guard encodedCount > 0, (8 + encodedCount) < (raw.count * 7) / 10 else { return nil }
+    out.replaceSubrange(0..<4, with: lzfseMagic)
+    var lengthLE = UInt32(raw.count).littleEndian
+    withUnsafeBytes(of: &lengthLE) { out.replaceSubrange(4..<8, with: $0) }
+    out.count = 8 + encodedCount
+    return out
+  }
+
+  private static func decompressCacheBlob(_ blob: Data) -> Data? {
+    guard blob.count > 8,
+          blob[0] == lzfseMagic[0], blob[1] == lzfseMagic[1],
+          blob[2] == lzfseMagic[2], blob[3] == lzfseMagic[3] else { return nil }
+    let expected = UInt32(blob[4])
+      | (UInt32(blob[5]) << 8)
+      | (UInt32(blob[6]) << 16)
+      | (UInt32(blob[7]) << 24)
+    let expectedCount = Int(expected)
+    guard expectedCount > 0, expectedCount <= 12 * 1024 * 1024 else { return nil }
+    var out = Data(count: expectedCount)
+    let decodedCount = blob.withUnsafeBytes { src in
+      out.withUnsafeMutableBytes { dst -> Int in
+        guard let srcBase = src.bindMemory(to: UInt8.self).baseAddress,
+              let dstBase = dst.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+        return compression_decode_buffer(dstBase, expectedCount, srcBase + 8, blob.count - 8, nil, COMPRESSION_LZFSE)
+      }
+    }
+    guard decodedCount == expectedCount else { return nil }
+    return out
   }
 
   func write(_ key: String, _ value: String, generation expected: Int?) throws {
@@ -167,7 +263,9 @@ final class LocalStore: @unchecked Sendable {
         let status = sqlite3_step(statement)
         if status == SQLITE_DONE { break }
         guard status == SQLITE_ROW else { throw failure() }
-        try indexSession(String(cString: sqlite3_column_text(statement, 0)), String(cString: sqlite3_column_text(statement, 1)))
+        let key = String(cString: sqlite3_column_text(statement, 0))
+        guard let value = decodeCacheColumn(statement, index: 1) else { continue }
+        try indexSession(key, value)
       }
       try execute("INSERT OR REPLACE INTO cache VALUES ('session-prose-version', '1')")
     }
@@ -322,6 +420,7 @@ final class LocalStore: @unchecked Sendable {
       try execute("DELETE FROM session_prose")
       try execute("DELETE FROM today_docs")
     }
+    writtenDigests.removeAll()
     MarkdownPlainText.clearCache()
   }
 }

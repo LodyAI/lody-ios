@@ -2297,6 +2297,41 @@ test('NativeSqliteRepoStore skips warm-load compaction below threshold and compa
   assert.equal(ops.includes('saveDocSnapshot'), false);
   doc.free();
 
+  // Moderate updates (~128 KiB, well below the 1 MiB threshold and < 32 updates) should also skip warm-load compaction.
+  const dModerate = new LoroDoc();
+  const baseMod = dModerate.export({ mode: 'snapshot' });
+  const beforeMod = dModerate.version();
+  dModerate.getText('content').insert(0, 'x'.repeat(160 * 1024));
+  dModerate.commit();
+  const modUpdate = dModerate.export({ mode: 'update', from: beforeMod });
+  await host.callHost({
+    operation: 'saveMany',
+    workspaceId: 'w1',
+    accountId: 'acc-thresh',
+    payloads: [
+      {
+        type: 'doc-snapshot',
+        docId: 'session-moderate',
+        data: Buffer.from(baseMod).toString('base64'),
+      },
+      {
+        type: 'doc-update',
+        docId: 'session-moderate',
+        data: Buffer.from(modUpdate).toString('base64'),
+      },
+    ],
+  });
+  ops.length = 0;
+  const loadedModerate = await store.storage.loadDoc('session-moderate');
+  assert.equal(loadedModerate.getText('content').length, 160 * 1024);
+  assert.equal(
+    ops.includes('saveDocSnapshot'),
+    false,
+    'moderate update below 1 MiB should not trigger warm-load snapshot compaction',
+  );
+  loadedModerate.free();
+  dModerate.free();
+
   // Now seed 35 small updates on a doc + V1 FLOK snapshot on a flock doc -> warm load DOES compact!
   const v1Flock = new Flock('v1-flock');
   v1Flock.set(['v1'], true);
@@ -2878,4 +2913,162 @@ test('wrapAdapterPersistence defers cursor-only advance while pendingPersist is 
     'persist:3',
     'cursor:0004',
   ]);
+});
+
+test('syncSessionDocOnce avoids rewriting full doc snapshots on subsequent incremental or no-op syncs', async (t) => {
+  const host = createSqliteRepoHost();
+  t.after(() => host.close());
+
+  let docSnapshotWrites = 0;
+  let docUpdateWrites = 0;
+  const countedHost = async (params) => {
+    if (params.operation === 'saveDocSnapshot') {
+      docSnapshotWrites += 1;
+    } else if (params.operation === 'saveMany') {
+      for (const item of params.payloads ?? []) {
+        if (item.type === 'doc-snapshot') docSnapshotWrites += 1;
+        if (item.type === 'doc-update') docUpdateWrites += 1;
+      }
+    }
+    return host.callHost(params);
+  };
+
+  const doc = new LoroDoc();
+  doc.getList('history').push({ id: 'u1', role: 'user', content: 'first' });
+  doc.commit();
+  const frames = [encodeFrame(doc.export({ mode: 'update' }))];
+
+  const server = http.createServer((req, res) => {
+    const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const tail = decodeURIComponent(
+      parsed.pathname.split('/ds/lody/')[1] ?? '',
+    );
+    const totalLen = frames.reduce((sum, f) => sum + f.byteLength, 0);
+    const tailOffset = String(totalLen).padStart(20, '0');
+    if (tail === 'w1:s:s-once/bootstrap') {
+      const boundary = 'b';
+      const chunks = [
+        Buffer.from(
+          `--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n\r\n`,
+        ),
+      ];
+      for (const frame of frames) {
+        chunks.push(
+          Buffer.from(
+            `--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`,
+          ),
+        );
+        chunks.push(Buffer.from(frame));
+        chunks.push(Buffer.from('\r\n'));
+      }
+      chunks.push(Buffer.from(`--${boundary}--\r\n`));
+      res.writeHead(200, {
+        'Content-Type': `multipart/mixed; boundary=${boundary}`,
+        'Stream-Snapshot-Offset': '-1',
+        'Stream-Next-Offset': tailOffset,
+        'Stream-Up-To-Date': 'true',
+      });
+      res.end(Buffer.concat(chunks));
+      return;
+    }
+    if (tail === 'w1:s:s-once') {
+      if (req.method === 'HEAD') {
+        res.writeHead(200, {
+          'Stream-Snapshot-Offset': '-1',
+          'Stream-Next-Offset': tailOffset,
+        });
+        res.end();
+        return;
+      }
+      const requestedOffset = Number(parsed.searchParams.get('offset') ?? '0');
+      let cursor = 0;
+      const pending = [];
+      for (const frame of frames) {
+        if (cursor >= requestedOffset) pending.push(frame);
+        cursor += frame.byteLength;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Stream-Next-Offset': tailOffset,
+        'Stream-Up-To-Date': 'true',
+      });
+      res.end(Buffer.concat(pending.map((f) => Buffer.from(f))));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    doc.free();
+  });
+
+  const mod = await loadWorkspaceRepoModules();
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const repo = await mod.openWorkspaceRepo({
+    accountId: 'acc-once',
+    workspaceId: 'w1',
+    getGrant: async () => ({
+      token: 'tok-once',
+      gatewayBaseUrl: baseUrl,
+      expiresIn: 3600,
+    }),
+    nativeStorage: countedHost,
+    webSocketEnabled: false,
+  });
+  t.after(() => repo.destroy());
+
+  // 1. Initial hydration persists incremental updates without rewriting full snapshots.
+  const first = await repo.syncSessionDocOnce('s-once');
+  assert.equal(first.ok, true);
+  assert.ok(
+    docUpdateWrites + docSnapshotWrites >= 1,
+    'initial hydration persists doc data',
+  );
+  const snapshotsAfterFirst = docSnapshotWrites;
+  const updatesAfterFirst = docUpdateWrites;
+
+  // 2. Subsequent no-op sync must NOT rewrite snapshot or append redundant updates.
+  const second = await repo.syncSessionDocOnce('s-once');
+  assert.equal(second.ok, true);
+  assert.equal(
+    docSnapshotWrites,
+    snapshotsAfterFirst,
+    'no-op syncSessionDocOnce must not rewrite full doc snapshot',
+  );
+  assert.equal(
+    docUpdateWrites,
+    updatesAfterFirst,
+    'no-op syncSessionDocOnce must not append redundant doc updates',
+  );
+
+  // 3. Incremental remote update persists incrementally without rewriting full snapshot.
+  const beforeInc = doc.version();
+  doc.getList('history').push({ id: 'a1', role: 'assistant', content: 'next' });
+  doc.commit();
+  frames.push(encodeFrame(doc.export({ mode: 'update', from: beforeInc })));
+
+  const third = await repo.syncSessionDocOnce('s-once');
+  assert.equal(third.ok, true);
+  assert.equal(
+    docSnapshotWrites,
+    snapshotsAfterFirst,
+    'incremental syncSessionDocOnce must not rewrite full doc snapshot',
+  );
+  assert.ok(
+    docUpdateWrites > updatesAfterFirst,
+    'incremental update persisted as doc-update',
+  );
+
+  // Reopen persisted doc to confirm both initial and incremental entries survived unload.
+  const reopened = await repo.joinSessionDoc('s-once');
+  try {
+    assert.deepEqual(reopened.doc.getList('history').toJSON(), [
+      { id: 'u1', role: 'user', content: 'first' },
+      { id: 'a1', role: 'assistant', content: 'next' },
+    ]);
+  } finally {
+    reopened.subscription.unsubscribe();
+  }
 });

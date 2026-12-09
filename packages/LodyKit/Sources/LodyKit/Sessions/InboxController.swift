@@ -462,7 +462,7 @@ final class InboxController: UIViewController {
 
   private nonisolated static func localSearch(userId: String, workspaceId: String, query: String) async throws -> InboxSearchHits {
     try await withCheckedThrowingContinuation { done in
-      LocalStore.queue.async {
+      LocalStore.asyncInteractive {
         done.resume(with: Result {
           Self.hits(try LocalStore.shared.searchInbox(userID: userId, workspaceID: workspaceId, query: query))
         })

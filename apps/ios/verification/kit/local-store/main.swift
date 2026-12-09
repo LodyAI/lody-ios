@@ -203,3 +203,50 @@ let unknownBoot = try reopened.startup()
 assert(unknownBoot["workspace"] == "unknown-ws")
 assert(unknownBoot["catalog"] == "null", "startup() must fail closed for .unknown workspace mode")
 print("PASS: .unknown workspace mode fails closed on cache reads/writes, session_prose indexing, searchInbox, and startup catalog restore")
+
+// Transparent LZFSE BLOB compression for >=4 KiB cache entries, SHA256 write dedup, and backfillProse decompression.
+try reopened.clear()
+let largeBody = String(repeating: "Lody streaming output with repeated structured context and searchable beacon. ", count: 320)
+let largeSession = envelope(largeBody)
+assert(largeSession.utf8.count > 20_000)
+let largeKey = #"session:["a","w","compressed"]"#
+let writesBefore = reopened.cacheWriteCount
+let proseBefore = reopened.proseIndexMutationCount
+try reopened.writeSession(largeSession, userId: "a", workspace: "w", id: "compressed")
+assert(reopened.cacheWriteCount == writesBefore + 1)
+assert(reopened.proseIndexMutationCount == proseBefore + 1)
+let roundTrippedLarge = try reopened.read(largeKey)
+assert(roundTrippedLarge == largeSession, "Compressed cache row must round-trip losslessly")
+// Identical rewrite must skip both SQLite cache write and prose index mutation.
+try reopened.writeSession(largeSession, userId: "a", workspace: "w", id: "compressed")
+assert(reopened.cacheWriteCount == writesBefore + 1, "Duplicate write must be skipped by SHA256 digest dedup")
+assert(reopened.proseIndexMutationCount == proseBefore + 1)
+// Inspect raw SQLite storage type and compressed size.
+do {
+  var stmt: OpaquePointer?
+  assert(sqlite3_prepare_v2(database, "SELECT value FROM cache WHERE key = ?", -1, &stmt, nil) == SQLITE_OK)
+  defer { sqlite3_finalize(stmt) }
+  sqlite3_bind_text(stmt, 1, largeKey, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+  assert(sqlite3_step(stmt) == SQLITE_ROW)
+  assert(sqlite3_column_type(stmt, 0) == SQLITE_BLOB, "Large compressible value must be stored as LZFSE SQLITE_BLOB")
+  let storedBytes = Int(sqlite3_column_bytes(stmt, 0))
+  assert(storedBytes < largeSession.utf8.count / 4, "LZFSE BLOB should shrink repetitive JSON dramatically: \(storedBytes) vs \(largeSession.utf8.count)")
+}
+// Small values stay SQLITE_TEXT.
+try reopened.write("small-key", "hello")
+do {
+  var stmt: OpaquePointer?
+  assert(sqlite3_prepare_v2(database, "SELECT value FROM cache WHERE key = ?", -1, &stmt, nil) == SQLITE_OK)
+  defer { sqlite3_finalize(stmt) }
+  sqlite3_bind_text(stmt, 1, "small-key", -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+  assert(sqlite3_step(stmt) == SQLITE_ROW)
+  assert(sqlite3_column_type(stmt, 0) == SQLITE_TEXT, "Small value must remain SQLITE_TEXT")
+}
+// Reopen and verify backfillProse reads compressed BLOB rows transparently.
+sql("DELETE FROM session_prose")
+sql("DELETE FROM cache WHERE key = 'session-prose-version'")
+let freshAfterCompress = LocalStore(url: url)
+let freshReadLarge = try freshAfterCompress.read(largeKey)
+assert(freshReadLarge == largeSession)
+try check(try sessions(freshAfterCompress, "searchable beacon").count == 1)
+print("PASS: LZFSE BLOB compression, SHA256 write dedup, small TEXT preservation, and compressed prose backfill")

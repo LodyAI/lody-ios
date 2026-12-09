@@ -256,4 +256,67 @@ final class RepoSqliteStoreTests: XCTestCase {
     XCTAssertEqual(capMeta.updates?.count, 1)
     XCTAssertEqual(capMeta.updates?.first?.data, metaUpd2.base64EncodedString())
   }
+
+  func testUnchangedSnapshotAndCursorSkipRedundantWrites() throws {
+    let (store, dir) = makeTempStore()
+    defer { store.close(); try? FileManager.default.removeItem(at: dir) }
+
+    let snapData = Data(repeating: 0xAB, count: 4096)
+    let snapBase64 = snapData.base64EncodedString()
+    let first = try store.execute(.saveDocSnapshot(.init(
+      workspaceId: "w1",
+      accountId: "a1",
+      docId: "session-dedup",
+      snapshot: snapBase64
+    )))
+    XCTAssertNotNil(first.snapshotDigest)
+    XCTAssertEqual(store.snapshotBlobWriteCount, 1)
+
+    // Saving identical snapshot bytes again skips the BLOB rewrite.
+    let second = try store.execute(.saveDocSnapshot(.init(
+      workspaceId: "w1",
+      accountId: "a1",
+      docId: "session-dedup",
+      snapshot: snapBase64
+    )))
+    XCTAssertEqual(second.snapshotDigest, first.snapshotDigest)
+    XCTAssertEqual(store.snapshotBlobWriteCount, 1)
+
+    // Identical docSnapshot inside saveMany also skips the BLOB rewrite.
+    _ = try store.execute(.saveMany(.init(
+      workspaceId: "w1",
+      accountId: "a1",
+      payloads: [
+        .docSnapshot(.init(docId: "session-dedup", data: snapBase64)),
+        .docUpdate(.init(docId: "session-dedup", data: Data([9, 8, 7]).base64EncodedString())),
+      ]
+    )))
+    XCTAssertEqual(store.snapshotBlobWriteCount, 1)
+
+    let loadedBeforeDelete = try store.execute(.loadDoc(.init(workspaceId: "w1", accountId: "a1", docId: "session-dedup")))
+    let updateId = try XCTUnwrap(loadedBeforeDelete.updates?.last?.id)
+
+    // Same snapshot with deleteUpdatesUpTo still trims doc_updates without rewriting the snapshot BLOB.
+    _ = try store.execute(.saveDocSnapshot(.init(
+      workspaceId: "w1",
+      accountId: "a1",
+      docId: "session-dedup",
+      snapshot: snapBase64,
+      deleteUpdatesUpTo: updateId
+    )))
+    XCTAssertEqual(store.snapshotBlobWriteCount, 1)
+    let loadedAfterDelete = try store.execute(.loadDoc(.init(workspaceId: "w1", accountId: "a1", docId: "session-dedup")))
+    XCTAssertEqual(loadedAfterDelete.updates, [])
+    XCTAssertEqual(loadedAfterDelete.snapshot, snapBase64)
+
+    // Cursor dedup: identical JSON skips write, changed JSON writes.
+    let cursor1 = #"{"streamUrl":"https://example.test/s1","nextOffset":"00000000000000000001","serverLowerBoundVersion":{},"updatedAtMs":1}"#
+    let cursor2 = #"{"streamUrl":"https://example.test/s1","nextOffset":"00000000000000000002","serverLowerBoundVersion":{},"updatedAtMs":2}"#
+    _ = try store.execute(.saveCursor(.init(workspaceId: "w1", accountId: "a1", streamUrl: "https://example.test/s1", cursorJson: cursor1)))
+    XCTAssertEqual(store.cursorWriteCount, 1)
+    _ = try store.execute(.saveCursor(.init(workspaceId: "w1", accountId: "a1", streamUrl: "https://example.test/s1", cursorJson: cursor1)))
+    XCTAssertEqual(store.cursorWriteCount, 1)
+    _ = try store.execute(.saveCursor(.init(workspaceId: "w1", accountId: "a1", streamUrl: "https://example.test/s1", cursorJson: cursor2)))
+    XCTAssertEqual(store.cursorWriteCount, 2)
+  }
 }

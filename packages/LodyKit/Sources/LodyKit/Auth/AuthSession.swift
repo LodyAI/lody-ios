@@ -389,7 +389,7 @@ final class AuthSession {
 
   private nonisolated static func onStore<T: Sendable>(_ body: @escaping @Sendable (LocalStore) throws -> T) async throws -> T {
     try await withCheckedThrowingContinuation { continuation in
-      LocalStore.queue.async { continuation.resume(with: Result { try body(LocalStore.shared) }) }
+      LocalStore.asyncInteractive { continuation.resume(with: Result { try body(LocalStore.shared) }) }
     }
   }
 }

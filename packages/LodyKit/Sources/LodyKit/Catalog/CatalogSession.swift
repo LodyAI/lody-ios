@@ -60,7 +60,9 @@ final class CatalogSession {
   private var snapshot = CatalogSnapshot()
   private var raw = "null"
   private var latestUserMessages: [String: String] = [:]
-  private static let decodeQueue = DispatchQueue(label: "ai.lody.mobile.catalog-decode", qos: .userInitiated)
+  /// Background catalog decodes run on `.utility` (efficiency cores); the initial
+  /// workspace decode elevates per work item so cold startup remains responsive.
+  private static let decodeQueue = DispatchQueue(label: "ai.lody.mobile.catalog-decode", qos: .utility)
   private var pendingPersist: PendingPersist?
   private var persistTask: Task<Void, Never>?
 
@@ -229,7 +231,8 @@ final class CatalogSession {
       let saved = #"{"catalog":"# + catalog + #","syncedAt":\#(syncedAt)}"#
       // Decode multi-MB catalog payloads once off the main actor and pre-seed SessionPublished
       // so neither catalog metadata extraction nor SessionCatalog blocks UI/outbox main-thread work.
-      Self.decodeQueue.async {
+      let decodeQoS: DispatchQoS = watch.received ? .utility : .userInitiated
+      Self.decodeQueue.async(qos: decodeQoS) {
         let decoded = SessionCatalog.decode(saved: Data(saved.utf8))
         DispatchQueue.main.async {
           MainActor.assumeIsolated {
@@ -306,7 +309,7 @@ final class CatalogSession {
       generation: watch.generation, owner: watch.owner
     )
     if hadPending { return }
-    let delayNanoseconds: UInt64 = watch.persistedOnce ? 15_000_000_000 : 2_000_000_000
+    let delayNanoseconds: UInt64 = watch.persistedOnce ? 60_000_000_000 : 2_000_000_000
     persistTask = Task { @MainActor [weak self] in
       do {
         try await Task.sleep(nanoseconds: delayNanoseconds)
