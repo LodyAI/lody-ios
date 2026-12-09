@@ -1,13 +1,13 @@
 import UIKit
 import MetalKit
 
-struct ChatComposerOption: Decodable {
+struct ChatComposerOption: Codable {
   let id: String
   let title: String
   var description: String?
 }
 
-struct ChatComposerOptions: Decodable {
+struct ChatComposerOptions: Codable {
   var modelId = ""
   var effort = ""
   var displayModelId: String?
@@ -27,19 +27,38 @@ struct ChatComposerOptions: Decodable {
 }
 
 extension ChatComposerOptions {
+  var activeModelId: String {
+    displayModelId.flatMap { $0.isEmpty ? nil : $0 } ?? modelId
+  }
+  var activeEffort: String {
+    displayEffort.flatMap { $0.isEmpty ? nil : $0 } ?? effort
+  }
   var modelTitle: String {
-    models.first { $0.id == modelId }?.title
-      ?? (modelId.isEmpty ? String(localized: "native.chat.composer.defaultModel", bundle: .lody) : modelId)
+    let active = activeModelId
+    if !active.isEmpty, active.lowercased() != "default" || models.contains(where: { $0.id == active }) {
+      return models.first { $0.id == active }?.title ?? active
+    }
+    return agentName.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "model.title", bundle: .lody)
+  }
+  /// Effort label for the composer chip; nil when empty or a legacy non-provider `"default"` sentinel.
+  var chipEffortTitle: String? {
+    let active = activeEffort
+    guard !active.isEmpty, active.lowercased() != "default" || efforts.contains(where: { $0.id == active }) else {
+      return nil
+    }
+    return effortTitle(for: active)
   }
   var effortTitle: String {
-    effortTitle(for: effort)
+    effortTitle(for: activeEffort)
   }
   func effortTitle(for effort: String) -> String {
-    let title = efforts.first { $0.id == effort }?.title ?? effort
-    switch title.lowercased() {
-    case "": return String(localized: "native.chat.composer.defaultEffort", bundle: .lody)
+    guard !effort.isEmpty else { return String(localized: "create.runConfig.notSet", bundle: .lody) }
+    if let matched = efforts.first(where: { $0.id == effort })?.title, !matched.isEmpty {
+      return matched.lowercased() == "xhigh" ? "Extra High" : matched
+    }
+    switch effort.lowercased() {
     case "xhigh": return "Extra High"
-    default: return title.replacingOccurrences(of: "_", with: " ").capitalized
+    default: return effort.replacingOccurrences(of: "_", with: " ").capitalized
     }
   }
 
@@ -376,8 +395,10 @@ final class ChatComposerModelPanel: UIViewController, UIPopoverPresentationContr
     fast.accessibilityTraits = enabled ? [.button, .selected] : [.button]
     fast.accessibilityValue = String(localized: String.LocalizationValue(enabled ? "native.chat.composer.fastOn" : "native.chat.composer.fastOff"), bundle: .lody)
     preferredContentSize = CGSize(width: 320, height: options.efforts.isEmpty ? 76 : 132)
+    let activeModel = options.activeModelId
+    let activeEffort = options.activeEffort
     var configuration = UIButton.Configuration.plain()
-    configuration.baseForegroundColor = options.effort.lowercased() == "ultra" ? ChatEffortHeat.violet : .lodyAccent
+    configuration.baseForegroundColor = activeEffort.lowercased() == "ultra" ? ChatEffortHeat.violet : .lodyAccent
     configuration.title = options.effortTitle + " ›"
     configuration.subtitle = options.modelTitle
     configuration.titleAlignment = .center
@@ -396,18 +417,21 @@ final class ChatComposerModelPanel: UIViewController, UIPopoverPresentationContr
     }
     model.configuration = configuration
     model.accessibilityLabel = String.localizedStringWithFormat(String(localized: "native.chat.composer.modelPicker", bundle: .lody), String(describing: options.effortTitle), String(describing: options.modelTitle))
-    model.menu = UIMenu(children: [
-      UIAction(title: String(localized: "native.chat.composer.defaultModel", bundle: .lody), state: options.modelId.isEmpty ? .on : .off) { [weak self] _ in self?.onModel?("") },
-    ] + options.models.map { option in
-      UIAction(title: option.title, state: option.id == options.modelId ? .on : .off) { [weak self] _ in self?.onModel?(option.id) }
+    model.menu = UIMenu(children: options.models.map { option in
+      UIAction(title: option.title, state: option.id == activeModel ? .on : .off) { [weak self] _ in self?.onModel?(option.id) }
     })
     let efforts = options.orderedEfforts
     slider.isHidden = efforts.isEmpty
-    slider.steps = max(1, efforts.count)
-    slider.value = Float(efforts.firstIndex { $0.id == options.effort }.map { $0 + 1 } ?? 0) / Float(max(1, efforts.count))
+    let span = max(1, efforts.count - 1)
+    slider.steps = span
+    if let index = efforts.firstIndex(where: { $0.id == activeEffort }) {
+      slider.value = efforts.count == 1 ? 1 : Float(index) / Float(span)
+    } else {
+      slider.value = 0
+    }
     slider.accessibilityValue = options.effortTitle
     slider.isFast = options.fast == true
-    slider.isUltra = options.effort.lowercased() == "ultra" && !efforts.isEmpty
+    slider.isUltra = activeEffort.lowercased() == "ultra" && !efforts.isEmpty
   }
 
   @objc private func toggleFast() {
@@ -418,10 +442,12 @@ final class ChatComposerModelPanel: UIViewController, UIPopoverPresentationContr
 
   @objc private func changeEffort() {
     let efforts = options.orderedEfforts
-    let index = min(efforts.count, max(0, Int((slider.value * Float(efforts.count)).rounded())))
-    slider.value = Float(index) / Float(max(1, efforts.count))
-    let effort = index == 0 ? "" : efforts[index - 1].id
-    guard effort != options.effort else { return }
+    guard !efforts.isEmpty else { return }
+    let span = max(1, efforts.count - 1)
+    let index = efforts.count == 1 ? 0 : min(efforts.count - 1, max(0, Int((slider.value * Float(span)).rounded())))
+    slider.value = efforts.count == 1 ? 1 : Float(index) / Float(span)
+    let effort = efforts[index].id
+    guard effort != options.activeEffort else { return }
     UISelectionFeedbackGenerator().selectionChanged()
     onEffort?(effort)
   }

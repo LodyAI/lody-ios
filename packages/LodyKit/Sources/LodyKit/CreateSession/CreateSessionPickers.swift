@@ -110,8 +110,7 @@ final class CreateModelController: CreateListController {
       if let next = CreateModelOptions.pressed(capability, choice, tab: selectedTab, id: id) {
         apply(next)
       } else {
-        let modelId = id == CreateModelOptions.defaultId ? nil : id
-        apply(choiceForModel?(modelId) ?? ModelChoice(modelId: modelId))
+        apply(choiceForModel?(id) ?? ModelChoice(modelId: id))
       }
     default: break
     }

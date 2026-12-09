@@ -83,7 +83,7 @@ final class SleepGate: @unchecked Sendable {
   var reconnects: [Bool] = []
   nonisolated static func envelope(_ revision: Int, _ text: String, syncing: Bool = false) -> String {
     let state = syncing ? #""status":"syncing","controlReady":true,"sendReady":false"# : #""status":"live""#
-    return #"{"v":1,\#(state),"revision":\#(revision),"usage":{"context":{"used":84000,"size":200000},"isContextCompacting":false},"preview":{"label":"localhost:5173","active":true},"entries":[{"id":"reply","role":"assistant","finished":true,"items":[{"type":"text","text":"\#(text)"}]}]}"#
+    return #"{"v":1,\#(state),"revision":\#(revision),"composer":{"modelId":"gpt-5","effort":"medium"},"composerTurnKey":"turn:t1","usage":{"context":{"used":84000,"size":200000},"isContextCompacting":false},"preview":{"label":"localhost:5173","active":true},"entries":[{"id":"reply","role":"assistant","finished":true,"items":[{"type":"text","text":"\#(text)"}]}]}"#
   }
   var service: SessionFeedService {
     .init(
@@ -121,6 +121,7 @@ final class SleepGate: @unchecked Sendable {
     precondition(fixture.watched == 1 && feed.state.status == "syncing")
     precondition(!feed.state.sendReady && !feed.state.controlReady)
     precondition(!feed.state.isLiveUpdate, "Cached content must establish a static baseline")
+    precondition(feed.state.composerLoaded && feed.state.composerTurnKey == "turn:t1" && feed.state.composerJSON?.contains("medium") == true, "Cached reopen must restore composer projection immediately")
     fixture.send(1, 3, "live")
     try await wait { feed.state.status == "live" }
     precondition(feed.state.preview?.label == "localhost:5173")

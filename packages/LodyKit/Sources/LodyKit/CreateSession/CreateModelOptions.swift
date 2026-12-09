@@ -2,13 +2,7 @@ import LodyCore
 import Foundation
 
 enum CreateModelOptions {
-  static let defaultId = "lody:default"
-
   private static func text(_ key: String) -> String { String(localized: String.LocalizationValue(key), bundle: .lody) }
-
-  static func isPermission(_ option: ConfigOption) -> Bool {
-    option.category == "_permission" || option.id == "permission_mode"
-  }
 
   static func configRowId(_ id: String, _ value: String) -> String { "config:\(id):\(value)" }
 
@@ -21,7 +15,7 @@ enum CreateModelOptions {
   }
 
   static func configValueTitle(_ option: ConfigOption, _ id: String) -> String {
-    if isPermission(option) {
+    if CreateLogic.isPermissionOption(option) {
       let labels = [
         "ask": "model.permission.ask", "auto": "model.permission.auto",
         "always-approve": "model.permission.alwaysApprove",
@@ -36,72 +30,72 @@ enum CreateModelOptions {
       || !CreateLogic.effortsFor(capability).isEmpty || !CreateLogic.extraConfigOptions(capability).isEmpty
   }
 
-  static func modelTitle(_ capability: Capability, _ value: ModelChoice) -> String {
-    if let id = CreateLogic.chosenModelId(capability, value) {
-      if let matched = capability.models.first(where: { $0.id == id }) { return matched.name }
-      if id.lowercased() != "default" { return id }
+  static func modelTitle(_ capability: Capability, _ resolved: ResolvedRunConfig) -> String {
+    guard let id = resolved.resolvedModelId else {
+      return capability.models.isEmpty ? text("model.unavailable") : text("create.runConfig.notSet")
     }
-    if let id = CreateLogic.selectedModelOptionId(capability, value),
-       let matched = capability.models.first(where: { $0.id == id }) {
-      return matched.name
-    }
-    guard let id = CreateLogic.resolvedModelId(capability, value) else { return text("model.unavailable") }
     return capability.models.first { $0.id == id }?.name ?? id
   }
 
+  static func modelTitle(_ capability: Capability, _ value: ModelChoice) -> String {
+    modelTitle(capability, CreateLogic.resolveRunConfig(capability, value))
+  }
+
+  static func effortTitle(_ resolved: ResolvedRunConfig) -> String {
+    if let name = resolved.resolvedEffortName { return name }
+    return resolved.efforts.isEmpty ? text("model.effortUnavailable") : text("create.runConfig.notSet")
+  }
+
   static func effortTitle(_ capability: Capability, _ value: ModelChoice) -> String {
-    if let effort = CreateLogic.chosenEffort(capability, value), effort.lowercased() != "default" { return effort }
-    if let effort = CreateLogic.resolvedEffort(capability, value) { return effort }
-    if let option = capability.configOptions?.first(where: CreateLogic.isThoughtLevel) {
-      var candidate = CreateLogic.chosenEffort(capability, value)
-      if candidate == nil, case .string(let current)? = option.currentValue { candidate = current }
-      if let candidate, let matched = option.options.first(where: { $0.id == candidate }) { return matched.name }
-    }
-    return text("model.effortUnavailable")
+    effortTitle(CreateLogic.resolveRunConfig(capability, value))
   }
 
   static func summary(_ capability: Capability, _ value: ModelChoice) -> String {
-    let modelId = CreateLogic.resolvedModelId(capability, value)
-    let model = modelId.map { id in capability.models.first { $0.id == id }?.name ?? id } ?? text("model.unavailable")
+    let resolved = CreateLogic.resolveRunConfig(capability, value)
+    let model = modelTitle(capability, resolved)
     let mode = capability.modes.first { $0.id == value.modeId }
-    let extras = CreateLogic.extraConfigOptions(capability).compactMap { option -> String? in
+    let extras = CreateLogic.extraConfigOptions(capability, modelId: resolved.resolvedModelId).compactMap { option -> String? in
       switch value.configOptionValues?[option.id] {
       case .bool(let flag): "\(configTitle(option)): \(text(flag ? "model.config.on" : "model.config.off"))"
       case .string(let id): configValueTitle(option, id)
       case nil: nil
       }
     }
-    return ([model, CreateLogic.resolvedEffort(capability, value), mode?.name] + extras)
+    return ([model, resolved.resolvedEffortName, mode?.name] + extras)
       .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
   }
 
   static func tabs(_ capability: Capability, _ value: ModelChoice) -> [(id: String, title: String)] {
-    let extras = CreateLogic.extraConfigOptions(capability)
+    let resolved = CreateLogic.resolveRunConfig(capability, value)
+    let extras = CreateLogic.extraConfigOptions(capability, modelId: resolved.resolvedModelId)
     var tabs = [("model", text("model.tab.model"))]
-    if !CreateLogic.effortsFor(capability, modelId: value.modelId).isEmpty { tabs.append(("effort", text("model.tab.effort"))) }
+    if !resolved.efforts.isEmpty { tabs.append(("effort", text("model.tab.effort"))) }
     if !capability.modes.isEmpty { tabs.append(("mode", text("model.tab.mode"))) }
-    if extras.contains(where: isPermission) { tabs.append(("permission", text("model.tab.permission"))) }
-    if extras.contains(where: { !isPermission($0) }) { tabs.append(("more", text("model.tab.more"))) }
+    if extras.contains(where: CreateLogic.isPermissionOption) { tabs.append(("permission", text("model.tab.permission"))) }
+    if extras.contains(where: { !CreateLogic.isPermissionOption($0) }) { tabs.append(("more", text("model.tab.more"))) }
     return tabs
   }
 
-  private static func visibleOptions(_ capability: Capability, tab: String) -> [ConfigOption] {
-    CreateLogic.extraConfigOptions(capability).filter { tab == "permission" ? isPermission($0) : !isPermission($0) }
+  private static func visibleOptions(_ capability: Capability, _ value: ModelChoice, tab: String) -> [ConfigOption] {
+    let modelId = CreateLogic.resolvedModelId(capability, value)
+    return CreateLogic.extraConfigOptions(capability, modelId: modelId).filter {
+      tab == "permission" ? CreateLogic.isPermissionOption($0) : !CreateLogic.isPermissionOption($0)
+    }
   }
 
   static func sections(_ capability: Capability, _ value: ModelChoice, tab: String) -> [LodyListSection] {
+    let resolved = CreateLogic.resolveRunConfig(capability, value)
     if tab == "permission" || tab == "more" {
-      return visibleOptions(capability, tab: tab).map { option in
-        let selected = value.configOptionValues?[option.id]
-        var rows: [LodyListRow] = [.item(
-          configRowId(option.id, defaultId), text("model.useDefault"), image: selected == nil ? "checkmark" : "")]
+      return visibleOptions(capability, value, tab: tab).map { option in
+        let current = CreateLogic.resolvedConfigValue(capability, value, option: option)
+        var rows: [LodyListRow] = []
         if option.type == "boolean" {
-          rows.append(.item(option.id, configTitle(option), toggle: (selected ?? option.currentValue) == .bool(true)))
+          rows.append(.item(option.id, configTitle(option), toggle: current == .bool(true)))
         } else {
           rows += option.options.map { item in
             .item(
               configRowId(option.id, item.id), configValueTitle(option, item.id), subtitle: item.description ?? "",
-              image: selected == .string(item.id) ? "checkmark" : "")
+              image: current == .string(item.id) ? "checkmark" : "")
           }
         }
         return .group(option.id, header: configTitle(option), footer: option.description ?? "", rows)
@@ -110,14 +104,12 @@ enum CreateModelOptions {
     let rows: [(id: String, title: String, subtitle: String, selected: Bool)]
     switch tab {
     case "effort":
-      rows = [(defaultId, text("model.useDefault"), "", value.effort == nil)]
-        + CreateLogic.effortsFor(capability, modelId: value.modelId).map { ($0, $0, "", $0 == value.effort) }
+      rows = resolved.efforts.map { ($0.id, $0.name, "", $0.id == resolved.resolvedEffort) }
     case "mode":
-      rows = [(defaultId, text("model.useDefault"), "", value.modeId == nil)]
-        + capability.modes.map { ($0.id, $0.name, $0.description ?? "", $0.id == value.modeId) }
+      let selectedMode = resolved.permission?.value ?? value.modeId
+      rows = capability.modes.map { ($0.id, $0.name, $0.description ?? "", $0.id == selectedMode) }
     default:
-      rows = [(defaultId, text("model.useDefault"), "", value.modelId == nil)]
-        + capability.models.map { ($0.id, $0.name, "", $0.id == value.modelId) }
+      rows = capability.models.map { ($0.id, $0.name, "", $0.id == resolved.selectedModelOptionId) }
     }
     let footers = ["effort": "model.footer.effort", "mode": "model.footer.mode"]
     return [.group(tab, footer: text(footers[tab] ?? "model.footer.model"), rows.map {
@@ -126,35 +118,25 @@ enum CreateModelOptions {
   }
 
   static func toggled(_ value: ModelChoice, id: String, on: Bool) -> ModelChoice {
-    setConfig(value, id: id, to: .bool(on))
+    CreateLogic.withConfigOption(value, id: id, value: .bool(on))
   }
 
   // Returns nil for a model pick: switching models restores that model's remembered choice.
   static func pressed(_ capability: Capability, _ value: ModelChoice, tab: String, id: String) -> ModelChoice? {
     if tab == "permission" || tab == "more" {
-      for option in visibleOptions(capability, tab: tab) {
-        if id == configRowId(option.id, defaultId) { return setConfig(value, id: option.id, to: nil) }
+      for option in visibleOptions(capability, value, tab: tab) {
         if let item = option.options.first(where: { id == configRowId(option.id, $0.id) }) {
-          return setConfig(value, id: option.id, to: .string(item.id))
+          return CreateLogic.withConfigOption(value, id: option.id, value: .string(item.id))
         }
       }
       return value
     }
-    let picked = id == defaultId ? nil : id
     var next = value
     switch tab {
-    case "effort": next.effort = picked
-    case "mode": next.modeId = picked
+    case "effort": next.effort = id
+    case "mode": next.modeId = id
     default: return nil
     }
-    return next
-  }
-
-  private static func setConfig(_ value: ModelChoice, id: String, to selected: ConfigValue?) -> ModelChoice {
-    var next = value
-    var values = value.configOptionValues ?? [:]
-    values[id] = selected
-    next.configOptionValues = values
     return next
   }
 }

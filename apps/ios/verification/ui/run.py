@@ -21,7 +21,7 @@ CHAT = ROOT / 'apps/ios/verification/kit/chat'
 # Each retained scene owns its services in Swift and exercises production controllers.
 BATCHES = {
     'pages': ['onboarding', 'home', 'home-grouping-crash', 'home-settings', 'home-workspace', 'schedules', 'home-states', 'navigation', 'licenses', 'create-parity', 'model-memory', 'project-picker', 'branch-picker', 'directory', 'project', 'activity', 'notifications', 'diagnostics', 'settings-baseline', 'preferences', 'queued-message-behavior'],
-    'send': ['send', 'send-queue', 'send-guide', 'send-interrupt', 'send-rounds', 'send-scroll-guide', 'send-scroll-queue', 'send-scroll-normal', 'session-native', 'proposal-cards', 'session-simulator', 'permission-native', 'item-details', 'edit-message', 'message-quote', 'session-share', 'agent-error', 'native-diff', 'native-workspace-changes', 'native-file-content', 'dictation', 'run-config-late'],
+    'send': ['send', 'send-queue', 'send-guide', 'send-interrupt', 'send-rounds', 'send-scroll-guide', 'send-scroll-queue', 'send-scroll-normal', 'session-native', 'proposal-cards', 'session-simulator', 'permission-native', 'item-details', 'edit-message', 'message-quote', 'session-share', 'agent-error', 'native-diff', 'native-workspace-changes', 'native-file-content', 'dictation', 'run-config-late', 'run-config-desktop-medium'],
     'settings': ['agents-settings', 'agents-presets', 'agents-pi', 'agents-auth-methods', 'prompt-shortcuts', 'project-visibility', 'github-settings', 'ai-usage', 'agent-roles', 'workspace-members', 'e2ee-approval'],
 }
 SUITES = {
@@ -44,6 +44,7 @@ PREVIEW = {
     'markdown-links': 'session-preview-markdown-links',
     'message-quote': 'session-preview-quote',
     'run-config-late': 'send-run-config-late',
+    'run-config-desktop-medium': 'send-run-config-desktop-medium',
     'role-mention-chat': 'mention-chat',
     'role-mention-sheet': 'mention-sheet',
     'agent-roles': 'agent-roles-preview',
@@ -173,6 +174,7 @@ READY = {
     'markdown-links': 'session-preview-probe',
     'message-quote': 'quote-comment',
     'run-config-late': 'send-status',
+    'run-config-desktop-medium': 'send-status',
     'role-mention-sheet': 'create-session-input',
     'session-native': 'session-preview-probe',
     'proposal-cards': 'session-preview-probe',
@@ -593,7 +595,7 @@ try:
                     script = Path(__file__).with_name('paste-plain.py')
                 if case in ['rich-paste-sheet', 'rich-paste-chat']:
                     script = Path(__file__).with_name('rich-paste.py')
-                if case in ('composer-rest-draft', 'run-config-late'):
+                if case in ('composer-rest-draft', 'run-config-late', 'run-config-desktop-medium'):
                     script = Path(__file__).with_name(f'{case}.py')
                 if case == 'composer-glass-chat':
                     script = Path(__file__).with_name('composer-glass.py')

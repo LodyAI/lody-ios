@@ -22,6 +22,26 @@ struct SessionRuntimeEvent: Sendable {
   }
 }
 
+enum SessionComposerFeedState: Equatable, Sendable {
+  case unloaded
+  case loaded(json: String?, turnKey: String?)
+
+  var isLoaded: Bool {
+    if case .loaded = self { return true }
+    return false
+  }
+
+  var json: String? {
+    if case .loaded(let json, _) = self { return json }
+    return nil
+  }
+
+  var turnKey: String? {
+    if case .loaded(_, let turnKey) = self { return turnKey }
+    return nil
+  }
+}
+
 struct SessionFeedState: Equatable, Sendable {
   var status = "syncing"
   var liveStatus: SessionLiveStatus?
@@ -34,12 +54,15 @@ struct SessionFeedState: Equatable, Sendable {
   var billableTurnCount: Int?
   var historyHasMore = false
   var historyLoading = false
-  var composerJSON: String?
-  var composerTurnKey: String?
+  var composer: SessionComposerFeedState = .unloaded
   var usageJSON: String?
   var preview: SessionBrowserPreview?
   var transcript = SessionTranscriptFacts()
   var isLiveUpdate = false
+
+  var composerJSON: String? { composer.json }
+  var composerTurnKey: String? { composer.turnKey }
+  var composerLoaded: Bool { composer.isLoaded }
 }
 
 @MainActor
@@ -157,6 +180,12 @@ final class SessionFeed {
           self.state.transcript = saved.transcript
           self.state.preview = saved.preview
           self.state.historyHasMore = saved.historyHasMore
+          // Legacy conversational caches predating `composerJSON` stay `.unloaded` until a live
+          // snapshot arrives so probed defaults never masquerade as the session's persisted settings.
+          // Empty (non-conversational) cached sessions have no prior turns and resolve immediately.
+          self.state.composer = (saved.composerJSON != nil || !saved.transcript.conversational)
+            ? .loaded(json: saved.composerJSON, turnKey: saved.composerTurnKey)
+            : .unloaded
           self.changed?()
         }
       }
@@ -288,8 +317,8 @@ final class SessionFeed {
         status: envelope.status, liveStatus: envelope.liveStatus, revision: revision, sendReady: sendReady, controlReady: controlReady,
         entriesJSON: envelope.entriesJSON, queuedMessages: envelope.queuedMessages,
         billableTurnCount: envelope.billableTurnCount, historyHasMore: envelope.historyHasMore,
-        historyLoading: envelope.historyLoading, composerJSON: envelope.composerJSON,
-        composerTurnKey: envelope.composerTurnKey,
+        historyLoading: envelope.historyLoading,
+        composer: .loaded(json: envelope.composerJSON, turnKey: envelope.composerTurnKey),
         usageJSON: envelope.usageJSON, preview: envelope.preview, transcript: envelope.transcript
       )
       state.isLiveUpdate = isLiveUpdate

@@ -24,21 +24,9 @@ export type ResolvedSessionComposerState = {
   sendBaseline: SessionComposerSendBaseline;
 };
 
-const SENSITIVE_OPTION_KEY =
-  /(?:api[_-]?key|auth|bearer|credential|password|passwd|secret|token)/i;
+import { sanitizeConfigOptionValues } from './config-options.ts';
 
-function sanitizeConfigOptions(raw: unknown): Record<string, string | boolean> {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const entries = Object.entries(raw as Record<string, unknown>).filter(
-    ([key, value]) =>
-      key.length > 0 &&
-      key.length <= 128 &&
-      !SENSITIVE_OPTION_KEY.test(key) &&
-      (typeof value === 'boolean' ||
-        (typeof value === 'string' && value.length > 0 && value.length <= 512)),
-  ) as [string, string | boolean][];
-  return Object.fromEntries(entries.slice(0, 64));
-}
+const sanitizeConfigOptions = sanitizeConfigOptionValues;
 
 const trimmedString = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() ? value.trim() : undefined;

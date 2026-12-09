@@ -15,7 +15,7 @@ let model = panel.view.subviews.first { $0.accessibilityIdentifier == "composer-
 precondition(model.configuration?.subtitle == "GPT" && model.configuration?.title == "Medium ›")
 panel.render(ChatComposerOptions())
 precondition(slider.isHidden, "Models without effort choices must hide the slider")
-precondition(model.menu?.children.count == 1, "Replacing options must clear stale model choices")
+precondition(model.menu?.children.isEmpty == true, "Replacing options must clear stale model choices without artificial Default entry")
 print("PASS: extracted model panel renders choices and clears unavailable controls")
 let fast = panel.view.subviews.first { $0.accessibilityIdentifier == "composer-fast" } as! UIButton
 precondition(fast.isHidden, "Unsupported agents must not show Fast")
@@ -54,9 +54,13 @@ let effortSlider = slider as! ChatEffortSlider
 var picked = ""
 panel.onEffort = { picked = $0 }
 panel.render(grok)
-effortSlider.value = 0.25
+precondition(model.menu?.children.count == 1, "Model menu must list only real provider models without artificial Default")
+effortSlider.value = 0
 panel.perform(NSSelectorFromString("changeEffort"))
-precondition(picked == "low", "The first filled step must be the lowest effort, got \(picked)")
+precondition(picked == "low", "The lowest step must select the lowest real effort, got \(picked)")
+effortSlider.value = 1 / 3
+panel.perform(NSSelectorFromString("changeEffort"))
+precondition(picked == "medium", "Second step must select medium, got \(picked)")
 effortSlider.value = 1
 panel.perform(NSSelectorFromString("changeEffort"))
 precondition(picked == "xhigh", "A full slider must be the highest effort, got \(picked)")
@@ -67,7 +71,7 @@ precondition(model.configuration?.title == "Extra High ›")
 precondition(effortSlider.value == 1, "Highest effort must sit at the full end of the slider")
 panel.perform(NSSelectorFromString("changeEffort"))
 precondition(picked == "unchanged", "Highest effort is already the full slider")
-print("PASS: Grok menu-order efforts still fill the slider from low to extra high")
+print("PASS: Grok menu-order efforts still fill the slider from low to extra high without synthetic Default")
 
 var deepseek = ChatComposerOptions()
 deepseek.modelId = "deepseek"
@@ -76,16 +80,13 @@ deepseek.efforts = [
   ChatComposerOption(id: "off", title: "Off"),
 ]
 panel.render(deepseek)
-effortSlider.value = 0.5
+effortSlider.value = 0
 panel.perform(NSSelectorFromString("changeEffort"))
-precondition(picked == "off", "The first step after Default must select Off")
+precondition(picked == "off", "Lowest real step must select Off")
 deepseek.effort = picked
 panel.render(deepseek)
-precondition(effortSlider.value == 0.5 && model.configuration?.title == "Off ›", "Off must restore at the lowest explicit effort")
+precondition(effortSlider.value == 0 && model.configuration?.title == "Off ›", "Off must restore at the lowest explicit effort")
 effortSlider.value = 1
 panel.perform(NSSelectorFromString("changeEffort"))
 precondition(picked == "high", "Increasing from Off must select the higher effort")
-effortSlider.value = 0
-panel.perform(NSSelectorFromString("changeEffort"))
-precondition(picked == "", "Default must remain distinct from Off")
-print("PASS: DeepSeek Off selection, restored position, higher effort and Default")
+print("PASS: DeepSeek Off selection, restored position and higher effort without synthetic Default")

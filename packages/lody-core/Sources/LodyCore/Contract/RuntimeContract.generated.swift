@@ -1637,6 +1637,33 @@ extension RuntimeContract {
     }
   }
 
+  public struct AgentSessionDefaults: Codable, Sendable, Equatable {
+    public var modelId: String?
+    public var modeId: String?
+    public var configOptionValues: [String: JSONValue]?
+    public var modelConfigOptionValues: [String: [String: JSONValue]]?
+    public init(modelId: String? = nil, modeId: String? = nil, configOptionValues: [String: JSONValue]? = nil, modelConfigOptionValues: [String: [String: JSONValue]]? = nil) {
+      self.modelId = modelId
+      self.modeId = modeId
+      self.configOptionValues = configOptionValues
+      self.modelConfigOptionValues = modelConfigOptionValues
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.modelId = try c.decodeIfPresent(String.self, forKey: Key("modelId"))
+      self.modeId = try c.decodeIfPresent(String.self, forKey: Key("modeId"))
+      self.configOptionValues = try c.decodeIfPresent([String: JSONValue].self, forKey: Key("configOptionValues"))
+      self.modelConfigOptionValues = try c.decodeIfPresent([String: [String: JSONValue]].self, forKey: Key("modelConfigOptionValues"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encodeIfPresent(self.modelId, forKey: Key("modelId"))
+      try c.encodeIfPresent(self.modeId, forKey: Key("modeId"))
+      try c.encodeIfPresent(self.configOptionValues, forKey: Key("configOptionValues"))
+      try c.encodeIfPresent(self.modelConfigOptionValues, forKey: Key("modelConfigOptionValues"))
+    }
+  }
+
   public struct AndroidEmulatorControlParamsCommandList: Codable, Sendable, Equatable {
     public init() {
     }
@@ -1974,8 +2001,10 @@ extension RuntimeContract {
     public var reasoningEfforts: [String: [String]]
     public var reasoningEffortConfigId: String?
     public var configOptions: [ConfigOption]?
+    public var modelConfigOptions: [String: [ConfigOption]]?
+    public var sessionDefaults: AgentSessionDefaults?
     public var steer: Bool
-    public init(machineId: String, agentConfigId: String? = nil, cliType: String, agentType: String, models: [CapabilityChoice], modes: [CapabilityChoice], legacyModes: [CapabilityChoice]? = nil, fastModes: [String: Bool]? = nil, reasoningEfforts: [String: [String]], reasoningEffortConfigId: String? = nil, configOptions: [ConfigOption]? = nil, steer: Bool) {
+    public init(machineId: String, agentConfigId: String? = nil, cliType: String, agentType: String, models: [CapabilityChoice], modes: [CapabilityChoice], legacyModes: [CapabilityChoice]? = nil, fastModes: [String: Bool]? = nil, reasoningEfforts: [String: [String]], reasoningEffortConfigId: String? = nil, configOptions: [ConfigOption]? = nil, modelConfigOptions: [String: [ConfigOption]]? = nil, sessionDefaults: AgentSessionDefaults? = nil, steer: Bool) {
       self.machineId = machineId
       self.agentConfigId = agentConfigId
       self.cliType = cliType
@@ -1987,6 +2016,8 @@ extension RuntimeContract {
       self.reasoningEfforts = reasoningEfforts
       self.reasoningEffortConfigId = reasoningEffortConfigId
       self.configOptions = configOptions
+      self.modelConfigOptions = modelConfigOptions
+      self.sessionDefaults = sessionDefaults
       self.steer = steer
     }
     public init(from decoder: any Decoder) throws {
@@ -2002,6 +2033,8 @@ extension RuntimeContract {
       self.reasoningEfforts = try c.decode([String: [String]].self, forKey: Key("reasoningEfforts"))
       self.reasoningEffortConfigId = try c.decodeIfPresent(String.self, forKey: Key("reasoningEffortConfigId"))
       self.configOptions = try c.decodeIfPresent([ConfigOption].self, forKey: Key("configOptions"))
+      self.modelConfigOptions = try c.decodeIfPresent([String: [ConfigOption]].self, forKey: Key("modelConfigOptions"))
+      self.sessionDefaults = try c.decodeIfPresent(AgentSessionDefaults.self, forKey: Key("sessionDefaults"))
       self.steer = try c.decode(Bool.self, forKey: Key("steer"))
     }
     public func encode(to encoder: any Encoder) throws {
@@ -2017,6 +2050,8 @@ extension RuntimeContract {
       try c.encode(self.reasoningEfforts, forKey: Key("reasoningEfforts"))
       try c.encodeIfPresent(self.reasoningEffortConfigId, forKey: Key("reasoningEffortConfigId"))
       try c.encodeIfPresent(self.configOptions, forKey: Key("configOptions"))
+      try c.encodeIfPresent(self.modelConfigOptions, forKey: Key("modelConfigOptions"))
+      try c.encodeIfPresent(self.sessionDefaults, forKey: Key("sessionDefaults"))
       try c.encode(self.steer, forKey: Key("steer"))
     }
   }

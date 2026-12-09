@@ -67,18 +67,15 @@ time.sleep(1)
 shot('ultra-flow')
 frame = element('composer-effort-slider')['frame']
 axe('swipe', '--start-x', str(frame['x'] + frame['width'] - 16), '--start-y', str(frame['y'] + 22), '--end-x', str(frame['x'] + 16), '--end-y', str(frame['y'] + 22), '--duration', '0.6')
-assert catalog.text('native.chat.composer.defaultEffort') in element('composer-model-menu')['AXLabel']
+assert 'Low' in element('composer-model-menu')['AXLabel']
 time.sleep(1)
 recording.send_signal(signal.SIGINT)
 recording.wait(timeout=10)
-slide(1 / 5)
-assert 'Low' in element('composer-model-menu')['AXLabel']
 axe('tap', '--id', 'composer-model-menu')
 shot('models')
 axe('tap', '--label', 'GPT-6 Astra', '--element-type', 'Button')
 time.sleep(0.5)
-assert catalog.text('native.chat.composer.modelPicker', model='GPT-6 Astra', effort=catalog.text('native.chat.composer.defaultEffort')) == element('composer-model-menu')['AXLabel'], 'Model switch must reset effort'
-slide(2 / 5)
+slide(1 / 4)
 assert 'Medium' in element('composer-model-menu')['AXLabel']
 shot('panel')
 # Dismiss outside the popover, then confirm the native selection survives reopening.
@@ -88,4 +85,4 @@ assert 'GPT-6 Astra Medium' in element('session-model')['AXLabel']
 axe('tap', '--id', 'session-model', '--post-delay', '0.5')
 assert catalog.text('native.chat.composer.modelPicker', model='GPT-6 Astra', effort='Medium') == element('composer-model-menu')['AXLabel']
 shot('reopened')
-print('PASS: combined entry, effort endpoints, drag to default, model switch, native selection and reopen')
+print('PASS: combined entry, effort endpoints, model switch, native selection and reopen without synthetic default')

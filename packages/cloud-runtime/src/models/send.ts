@@ -16,6 +16,13 @@ export type ConfigOption = {
   options: CapabilityChoice[];
 };
 
+export type AgentSessionDefaults = {
+  modelId?: string;
+  modeId?: string;
+  configOptionValues?: Record<string, string | boolean>;
+  modelConfigOptionValues?: Record<string, Record<string, string | boolean>>;
+};
+
 export type Capability = {
   machineId: string;
   /** The agent config (ACP provider) this was probed for; capabilities are per config, as web. */
@@ -30,6 +37,10 @@ export type Capability = {
   fastModes?: Record<string, boolean>;
   reasoningEffortConfigId?: string;
   configOptions?: ConfigOption[];
+  /** Per-model observed config options (from desktop capability refresh), preserving each model's own currentValue and labels. */
+  modelConfigOptions?: Record<string, ConfigOption[]>;
+  /** Provider conversation defaults from `agentConfig.sessionDefaults` (display/effective fallback only, never auto-sent as overrides). */
+  sessionDefaults?: AgentSessionDefaults;
   steer: boolean;
 };
 

@@ -10,6 +10,8 @@ final class SendPreviewFixture {
     var longContext = false
     /// The first options read misses the computer's capability, as before its stream caught up.
     var lateOptions = false
+    /// Reproduces a Desktop-created session with medium thinking while the machine probe defaults to low.
+    var desktopMedium = false
   }
 
   static let sessionId = "offline-send-preview"
@@ -42,6 +44,10 @@ final class SendPreviewFixture {
     let mode = try! WorkspaceModePins.shared.observe(Self.workspace, mode: .plaintext)
     precondition(mode == .plaintext, "Send fixtures must retain plaintext admission")
     store = OutboxSession.shared.outboxStore(user: Self.user, workspace: Self.workspace)
+    if options.desktopMedium {
+      connected = true
+      status = "live"
+    }
     entries = Self.initialEntries(options)
     // Each scene starts independently of the previous scene's unconfirmed send.
     store?.remove(Self.sessionId)
@@ -59,9 +65,12 @@ final class SendPreviewFixture {
 
   var session: SessionItem {
     let running = entries.contains { $0["role"] as? String == "assistant" && $0["finished"] as? Bool != true }
+    let agentType = (options.lateOptions || options.desktopMedium) ? "codex" : "fixture"
     return SessionItem(
-      id: Self.sessionId, title: "Send handoff check", status: running ? "running" : "idle", projectId: "fixture:local:project",
-      createdAt: "2026-09-07T00:00:00Z", machineId: "fixture", cliType: "builtin", agentType: options.lateOptions ? "codex" : "fixture"
+      id: Self.sessionId, title: options.desktopMedium ? "Desktop medium thinking" : "Send handoff check",
+      status: running ? "running" : "idle", agentConfigId: options.desktopMedium ? "a1" : nil,
+      projectId: "fixture:local:project",
+      createdAt: "2026-09-07T00:00:00Z", machineId: "fixture", cliType: "builtin", agentType: agentType
     )
   }
 
@@ -96,7 +105,52 @@ final class SendPreviewFixture {
       },
       composer: SessionComposerService(
         options: { [weak self, steer = options.steer] _, _ in
-          guard let self, self.options.lateOptions else {
+          guard let self else {
+            return CreationOptions(sessionId: Self.sessionId, agents: [], capabilities: [
+              Capability(machineId: "fixture", cliType: "builtin", agentType: "fixture", steer: steer),
+            ])
+          }
+          if self.options.desktopMedium {
+            let models = [
+              CapabilityChoice(id: "gpt-5-mini", name: "GPT-5 mini"),
+              CapabilityChoice(id: "gpt-5", name: "GPT-5"),
+            ]
+            return CreationOptions(sessionId: Self.sessionId, agents: [], capabilities: [
+              Capability(
+                machineId: "fixture", agentConfigId: "a1", cliType: "builtin", agentType: "codex",
+                models: models,
+                modes: [
+                  CapabilityChoice(id: "agent-auto-review", name: "Auto"),
+                  CapabilityChoice(id: "agent-full-access", name: "Full Access"),
+                ],
+                reasoningEfforts: [
+                  "gpt-5-mini": ["low", "medium", "high"],
+                  "gpt-5": ["low", "medium", "high"],
+                ],
+                configOptions: [
+                  ConfigOption(id: "model", name: "Model", category: "model", type: "select", currentValue: .string("gpt-5-mini"), options: models),
+                  ConfigOption(
+                    id: "reasoning_effort", name: "Reasoning", category: "thought_level", type: "select",
+                    currentValue: .string("low"),
+                    options: [
+                      CapabilityChoice(id: "low", name: "Low"),
+                      CapabilityChoice(id: "medium", name: "Medium"),
+                      CapabilityChoice(id: "high", name: "High"),
+                    ]
+                  ),
+                  ConfigOption(
+                    id: "agent_preset", name: "Preset", type: "select",
+                    options: [
+                      CapabilityChoice(id: "balanced", name: "Balanced"),
+                      CapabilityChoice(id: "coder", name: "Coder"),
+                    ]
+                  ),
+                ],
+                steer: steer
+              ),
+            ])
+          }
+          guard self.options.lateOptions else {
             return CreationOptions(sessionId: Self.sessionId, agents: [], capabilities: [
               Capability(machineId: "fixture", cliType: "builtin", agentType: "fixture", steer: steer),
             ])
@@ -364,6 +418,15 @@ final class SendPreviewFixture {
     }
     var object: [String: Any] = ["v": 1, "status": status, "revision": revision, "entries": entries]
     if !queuedMessages.isEmpty { object["queuedMessages"] = queuedMessages }
+    if options.desktopMedium {
+      object["composer"] = [
+        "modelId": "gpt-5",
+        "effort": "medium",
+        "modeId": "agent-auto-review",
+        "configOptionValues": ["agent_preset": "coder"],
+      ]
+      object["composerTurnKey"] = "turn:desktop-1"
+    }
     return (try? JSONSerialization.data(withJSONObject: object)).map { String(decoding: $0, as: UTF8.self) }
   }
 
@@ -385,6 +448,14 @@ final class SendPreviewFixture {
 
   private static func initialEntries(_ options: Options) -> [[String: Any]] {
     var entries: [[String: Any]] = []
+    if options.desktopMedium {
+      entries.append(user("desktop-turn-1", "Created on Desktop with medium thinking", status: "handled"))
+      entries.append([
+        "id": "desktop-turn-1:reply", "role": "assistant", "userTurnId": "desktop-turn-1",
+        "status": "completed", "finished": true, "rev": 0,
+        "items": [["itemId": "text", "type": "text", "text": "Desktop session initialized with GPT-5 and medium reasoning.", "rev": 0]],
+      ])
+    }
     if options.longContext {
       for (index, pair) in SendPreviewText.context.enumerated() {
         entries.append(user("send-context-\(index)-user", pair.user, status: "handled"))

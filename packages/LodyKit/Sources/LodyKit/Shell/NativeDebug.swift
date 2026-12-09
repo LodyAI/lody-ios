@@ -165,6 +165,10 @@ enum NativeDebug {
       id = "send-preview"
       fields["lateOptions"] = true
     }
+    if scenario == "send-run-config-desktop-medium" {
+      id = "send-preview"
+      fields["desktopMedium"] = true
+    }
     let aliases = ["pull-request-preview": "pull-request-native-preview", "permission-native-waiting": "permission-native-preview",
       "diagnostics-settings-preview": "settings",
       "preferences-preview": "preferences", "queued-message-behavior-preview": "preferences",

@@ -2136,14 +2136,15 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     permissionButton.isHidden = !composerExpanded || permissions.isEmpty || cardStyle
     permissionButton.isEnabled = state.editable && !state.sending && pendingDraft == nil
     permissionButton.accessibilityValue = permissions.first { $0.id == composerOptions.permissionId }?.title
-      ?? String(localized: "model.useDefault", bundle: .lody)
+      ?? String(localized: "create.runConfig.notSet", bundle: .lody)
     permissionButton.menu = UIMenu(title: String(localized: "model.tab.permission", bundle: .lody), children: permissions.map { option in
       UIAction(title: option.title, subtitle: option.description, state: option.id == composerOptions.permissionId ? .on : .off) { [weak self] _ in
         guard let self, self.permissionButton.isEnabled,
           self.composerOptions.permissions?.contains(where: { $0.id == option.id }) == true else { return }
         self.composerOptions.permissionId = option.id
         self.updateComposerOptions()
-        self.onComposerOptionChange?(["modelId": self.composerOptions.modelId, "effort": self.composerOptions.effort, "permissionId": option.id])
+        // Emit only the changed field so inherited model/effort are never overwritten or cleared.
+        self.onComposerOptionChange?(["permissionId": option.id])
       }
     })
     // Whenever the collapsed mark opens the run config, the expanded chip must too.
@@ -2154,18 +2155,10 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     // Web's run-config chip: assistant mark, model · effort, and a fast bolt, in one line.
     let font = LodyTextStyle.subhead.uiFont
     let dot = NSAttributedString(string: "  ·  ", attributes: [.foregroundColor: UIColor.tertiaryLabel])
-    let modelId = composerOptions.displayModelId ?? composerOptions.modelId
-    let modelTitle: String
-    if !modelId.isEmpty && modelId.lowercased() != "default" {
-      modelTitle = composerOptions.models.first { $0.id == modelId }?.title ?? modelId
-    } else {
-      modelTitle = composerOptions.agentName.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "model.title", bundle: .lody)
-    }
-    let title = NSMutableAttributedString(string: modelTitle, attributes: [.foregroundColor: UIColor.label])
-    let effort = composerOptions.displayEffort ?? composerOptions.effort
-    if !effort.isEmpty && effort.lowercased() != "default" {
+    let title = NSMutableAttributedString(string: composerOptions.modelTitle, attributes: [.foregroundColor: UIColor.label])
+    if let effortLabel = composerOptions.chipEffortTitle {
       title.append(dot)
-      title.append(NSAttributedString(string: composerOptions.effortTitle(for: effort), attributes: [.foregroundColor: UIColor.label]))
+      title.append(NSAttributedString(string: effortLabel, attributes: [.foregroundColor: UIColor.label]))
     }
     var summary = title.string
     if cardStyle, let mode = composerOptions.permissions?.first(where: { $0.id == composerOptions.permissionId }) {
@@ -2316,7 +2309,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       guard let self else { return }
       self.composerOptions.fast = enabled
       self.updateComposerOptions()
-      self.onComposerOptionChange?(["modelId": self.composerOptions.modelId, "effort": self.composerOptions.effort, "fast": enabled])
+      // Emit only the changed field so inherited model/effort are never overwritten or cleared.
+      self.onComposerOptionChange?(["fast": enabled])
     }
     panel.loadViewIfNeeded()
     panel.render(composerOptions)
@@ -2331,21 +2325,19 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     controller.present(panel, animated: true)
   }
   private func selectModel(_ id: String) {
-    guard composerOptions.modelId != id else { return }
+    guard composerOptions.activeModelId != id else { return }
     composerOptions.displayModelId = nil
     composerOptions.displayEffort = nil
     composerOptions.modelId = id
-    composerOptions.effort = ""
-    composerOptions.efforts = []
     updateComposerOptions()
-    onComposerOptionChange?(["modelId": id, "effort": ""])
+    onComposerOptionChange?(["modelId": id])
   }
   private func selectEffort(_ id: String) {
-    guard composerOptions.effort != id else { return }
+    guard composerOptions.activeEffort != id else { return }
     composerOptions.displayEffort = nil
     composerOptions.effort = id
     updateComposerOptions()
-    onComposerOptionChange?(["modelId": composerOptions.modelId, "effort": id])
+    onComposerOptionChange?(["effort": id])
   }
   func setMentionResult(_ json: String) {
     struct Result: Decodable { let id: String; var path: String?; var item: ChatMentionItem? }

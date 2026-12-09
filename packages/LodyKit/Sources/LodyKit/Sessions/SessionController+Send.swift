@@ -330,7 +330,8 @@ extension SessionController {
       snapshot: feed.composerJSON.flatMap { CreateJSON.decode(ModelChoice.self, $0) },
       role: Self.composerRole(feed.composerJSON),
       mcpServerIds: Self.composerMcpIds(feed.composerJSON),
-      turnKey: feed.composerTurnKey
+      turnKey: feed.composerTurnKey,
+      resolved: feed.composerLoaded
     )
     let project = state.catalog.projects.first { $0.id == session.projectId }
     // Draft Tabs and multi-repository projects read workspace-wide options, as a plain chat.
