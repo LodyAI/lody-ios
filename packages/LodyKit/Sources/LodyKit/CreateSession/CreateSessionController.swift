@@ -355,17 +355,6 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       guard form.current.branches?.names.contains(option) == true else { return }
       form.selectBranch(option)
       changed()
-    case ("model", _):
-      composerOptionChanged(["modelId": option, "effort": form.current.choice.effort ?? ""])
-    case ("effort", _):
-      composerOptionChanged(["modelId": form.current.choice.modelId ?? "", "effort": option])
-    case ("permission", _):
-      composerOptionChanged(["permissionId": option])
-    case ("fast", _):
-      composerOptionChanged(["fast": option == CreateSessionContext.toggleOn])
-    case ("plan", _):
-      form.updateChoice(CreateLogic.withPlanMode(form.current.capability, form.current.choice, enabled: option == CreateSessionContext.toggleOn))
-      changed()
     case ("project", _):
       guard let project = form.projects.first(where: { $0.id == option }) else { return pickProject() }
       apply(project)
@@ -383,35 +372,24 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       // A recent entry is a terminal "run it like this" choice (web closes its menu).
       dismissRunConfigSheet()
     default:
-      break
+      if let mutation = CreateSessionContext.runConfigMutation(
+        row: id, option: option, capability: form.current.capability, choice: form.current.choice
+      ) {
+        applyRunConfigMutation(mutation)
+        changed()
+      }
     }
   }
 
   private func renderComposer() {
     let page = form.current
-    let capability = page.capability
-    let fast = CreateLogic.fastMode(capability, page.choice)
-    let chosenModel = CreateLogic.chosenModelId(capability, page.choice)
-    let chosenEffort = CreateLogic.chosenEffort(capability, page.choice)
-    var options: [String: Any] = [
-      "modelId": chosenModel ?? "", "effort": chosenEffort ?? "",
-      "displayModelId": CreateLogic.resolvedModelId(capability, page.choice) ?? "",
-      "displayEffort": CreateLogic.resolvedEffort(capability, page.choice) ?? "",
-      "models": (capability?.models ?? []).map { ["id": $0.id, "title": $0.name] },
-      "efforts": CreateLogic.effortsFor(capability, modelId: chosenModel).map { ["id": $0, "title": $0] },
-    ]
-    if let permission = CreateLogic.permissionMode(capability, page.choice) {
-      options["permissionId"] = permission.value ?? ""
-      options["permissions"] = permission.options.map { ["id": $0.id, "title": $0.name, "description": $0.description ?? ""] }
-    }
-    if let fast { options["fast"] = fast.enabled }
-    if let agent = page.agent { options["agentName"] = agent.name }
-    if let asset = LodyAgentIcon.asset(cliType: page.agent?.cliType, agentType: page.agent?.agentType) { options["agentAsset"] = asset }
-    if let role = form.activeRole {
-      options["roleEmoji"] = role.glyph
-      options["roleName"] = role.role.name
-    }
-    composer.setComposerOptions(Self.json(options))
+    composer.setComposerOptions(CreateSessionContext.composerOptionsJSON(
+      capability: page.capability,
+      choice: page.choice,
+      agentAsset: LodyAgentIcon.asset(cliType: page.agent?.cliType, agentType: page.agent?.agentType),
+      agentName: page.agent?.name,
+      role: form.activeRole
+    ))
     if let catalog = form.mcpCatalog, !catalog.servers.isEmpty {
       composer.mcpState = ChatComposerMcpState(
         servers: catalog.servers,
@@ -727,21 +705,18 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     push(picker)
   }
 
-  func composerOptionChanged(_ body: [String: Any]) {
+  private func applyRunConfigMutation(_ mutation: RunConfigMutation) {
     let page = form.current
-    if let permission = body["permissionId"] as? String {
-      form.updateChoice(CreateLogic.withPermissionMode(page.capability, page.choice, value: permission))
-    } else if let fast = body["fast"] as? Bool {
-      form.updateChoice(CreateLogic.withFastMode(page.capability, page.choice, enabled: fast))
+    if case .model(let modelId) = mutation, modelId != page.choice.modelId {
+      form.selectModel(modelId)
     } else {
-      let modelId = (body["modelId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-      if modelId != page.choice.modelId {
-        form.selectModel(modelId)
-      } else {
-        var next = page.choice
-        next.effort = (body["effort"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        form.updateChoice(next)
-      }
+      form.updateChoice(CreateLogic.applying(mutation, to: page.choice, capability: page.capability).choice)
+    }
+  }
+
+  func composerOptionChanged(_ body: [String: Any]) {
+    for mutation in CreateLogic.composerMutations(from: body) {
+      applyRunConfigMutation(mutation)
     }
     changed()
   }

@@ -28,6 +28,7 @@ import {
   readString,
 } from './loro-history.ts';
 import { resolveSessionComposerState } from '../protocol/session-composer.ts';
+import { applyReasoningEffortOption } from '../protocol/config-options.ts';
 import type { SteerReceipt } from './execution';
 import { machineRpc, prepareRpcReply, type RpcReply } from './machine-rpc';
 import { getE2eeRpcSession } from './e2ee-rpc.ts';
@@ -3371,19 +3372,11 @@ export async function sendTurn(
       ...composerBaseline.configOptionValues,
       ...args.configOptionValues,
     };
-    if (args.reasoningEffort !== undefined) {
-      const id = args.reasoningEffortConfigId || 'reasoning_effort';
-      if (args.reasoningEffort === null) {
-        delete configOptionValues[id];
-        delete configOptionValues.reasoning_effort;
-        delete configOptionValues.effort;
-      } else {
-        if (id !== 'reasoning_effort')
-          delete configOptionValues.reasoning_effort;
-        if (id !== 'effort') delete configOptionValues.effort;
-        configOptionValues[id] = args.reasoningEffort;
-      }
-    }
+    applyReasoningEffortOption(
+      configOptionValues,
+      args.reasoningEffort,
+      args.reasoningEffortConfigId,
+    );
     // A Role runs a turn only while every value it pins is what will run (web). Any turn
     // may pick one, but its prompt prefix only ever starts the conversation.
     let role: TurnRole | undefined;
@@ -5819,19 +5812,11 @@ export async function manageMessageQueue(
           ...baseOptions,
           ...args.configOptionValues,
         };
-        if (args.reasoningEffort !== undefined) {
-          const effortKey = args.reasoningEffortConfigId || 'reasoning_effort';
-          if (args.reasoningEffort === null) {
-            delete nextOptions[effortKey];
-            delete nextOptions.reasoning_effort;
-            delete nextOptions.effort;
-          } else {
-            if (effortKey !== 'reasoning_effort')
-              delete nextOptions.reasoning_effort;
-            if (effortKey !== 'effort') delete nextOptions.effort;
-            nextOptions[effortKey] = args.reasoningEffort;
-          }
-        }
+        applyReasoningEffortOption(
+          nextOptions,
+          args.reasoningEffort,
+          args.reasoningEffortConfigId,
+        );
         const nextModeId = args.modeId ?? origConfig.modeId;
         const nextModelId =
           args.modelId === null

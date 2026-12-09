@@ -94,6 +94,25 @@ public struct ConfigOption: Codable, Equatable, Sendable {
   }
 }
 
+public struct AgentSessionDefaults: Codable, Equatable, Sendable {
+  public var modelId: String?
+  public var modeId: String?
+  public var configOptionValues: [String: ConfigValue]?
+  public var modelConfigOptionValues: [String: [String: ConfigValue]]?
+
+  public init(
+    modelId: String? = nil,
+    modeId: String? = nil,
+    configOptionValues: [String: ConfigValue]? = nil,
+    modelConfigOptionValues: [String: [String: ConfigValue]]? = nil
+  ) {
+    self.modelId = modelId
+    self.modeId = modeId
+    self.configOptionValues = configOptionValues
+    self.modelConfigOptionValues = modelConfigOptionValues
+  }
+}
+
 public struct Capability: Codable, Equatable, Sendable {
   public var machineId: String
   /// The agent config (ACP provider) this was probed for. Capabilities are per config, as web:
@@ -108,9 +127,28 @@ public struct Capability: Codable, Equatable, Sendable {
   public var fastModes: [String: Bool]?
   public var reasoningEffortConfigId: String?
   public var configOptions: [ConfigOption]?
+  /// Per-model observed config options (from desktop capability refresh), preserving each model's own currentValue and labels.
+  public var modelConfigOptions: [String: [ConfigOption]]?
+  /// Provider conversation defaults from `agentConfig.sessionDefaults` (display/effective fallback only).
+  public var sessionDefaults: AgentSessionDefaults?
   public var steer: Bool?
 
-  public init(machineId: String, agentConfigId: String? = nil, cliType: String, agentType: String, models: [CapabilityChoice] = [], modes: [CapabilityChoice] = [], legacyModes: [CapabilityChoice]? = nil, reasoningEfforts: [String: [String]] = [:], reasoningEffortConfigId: String? = nil, fastModes: [String: Bool]? = nil, configOptions: [ConfigOption]? = nil, steer: Bool? = nil) {
+  public init(
+    machineId: String,
+    agentConfigId: String? = nil,
+    cliType: String,
+    agentType: String,
+    models: [CapabilityChoice] = [],
+    modes: [CapabilityChoice] = [],
+    legacyModes: [CapabilityChoice]? = nil,
+    reasoningEfforts: [String: [String]] = [:],
+    reasoningEffortConfigId: String? = nil,
+    fastModes: [String: Bool]? = nil,
+    configOptions: [ConfigOption]? = nil,
+    modelConfigOptions: [String: [ConfigOption]]? = nil,
+    sessionDefaults: AgentSessionDefaults? = nil,
+    steer: Bool? = nil
+  ) {
     self.machineId = machineId
     self.agentConfigId = agentConfigId
     self.cliType = cliType
@@ -122,6 +160,8 @@ public struct Capability: Codable, Equatable, Sendable {
     self.fastModes = fastModes
     self.reasoningEffortConfigId = reasoningEffortConfigId
     self.configOptions = configOptions
+    self.modelConfigOptions = modelConfigOptions
+    self.sessionDefaults = sessionDefaults
     self.steer = steer
   }
 }

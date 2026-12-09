@@ -888,6 +888,84 @@ final class SessionComposerModelTests: XCTestCase {
     XCTAssertEqual(composer.matchedAgentConfigId, "a2", "locked session must ignore agent picks")
   }
 
+  func testSyncSuppressionPreSyncEditMergeAndModelSwitchEffortCompatibility() async throws {
+    let options = Options()
+    let models = [
+      CapabilityChoice(id: "gpt-5-mini", name: "GPT-5 Mini"),
+      CapabilityChoice(id: "gpt-5", name: "GPT-5"),
+      CapabilityChoice(id: "no-effort", name: "No Effort"),
+    ]
+    let efforts = [
+      CapabilityChoice(id: "low", name: "Low"),
+      CapabilityChoice(id: "medium", name: "Medium"),
+      CapabilityChoice(id: "high", name: "High"),
+    ]
+    options.replies = [.success(CreationOptions(
+      sessionId: "s-sync",
+      agents: complete.agents,
+      capabilities: [Capability(
+        machineId: "m1", agentConfigId: "a1", cliType: "builtin", agentType: "codex",
+        models: models,
+        modes: [
+          CapabilityChoice(id: "agent-auto-review", name: "Auto"),
+          CapabilityChoice(id: "agent-full-access", name: "Full Access"),
+        ],
+        reasoningEfforts: ["gpt-5-mini": ["low", "medium"], "gpt-5": ["low", "medium", "high"], "no-effort": []],
+        reasoningEffortConfigId: "reasoning_effort",
+        configOptions: [
+          ConfigOption(id: "model", name: "Model", category: "model", type: "select", currentValue: .string("gpt-5-mini"), options: models),
+          ConfigOption(id: "reasoning_effort", name: "Reasoning", category: "thought_level", type: "select", currentValue: .string("low"), options: efforts),
+          ConfigOption(id: "fast", name: "Fast", type: "boolean", currentValue: .bool(false)),
+        ]
+      )]
+    ))]
+    let composer = model(options)
+    await settle(composer) { composer.load(workspaceId: "w1", projectId: nil, session: session) }
+
+    // 1. Before initial sync lands: probed "low" is suppressed (chip empty, effort row placeholder & unselected).
+    composer.hydrate(pending: nil, ready: false, snapshot: nil, role: nil, turnKey: nil, resolved: false)
+    XCTAssertTrue(composer.isComposerUnresolved)
+    let syncingOptions = try JSONDecoder().decode(ChatComposerOptions.self, from: Data(composer.optionsJSON.utf8))
+    XCTAssertEqual(syncingOptions.displayModelId, "")
+    XCTAssertEqual(syncingOptions.displayEffort, "")
+    let syncingEffortRow = try XCTUnwrap(composer.runConfig.first { $0.id == "effort" })
+    XCTAssertTrue(syncingEffortRow.placeholder)
+    XCTAssertFalse(syncingEffortRow.options.contains(where: \.selected))
+
+    // 2. Explicit edit before initial sync survives late hydration while untouched fields merge from snapshot.
+    composer.pick("effort", "high")
+    composer.hydrate(
+      pending: nil, ready: true,
+      snapshot: ModelChoice(modelId: "gpt-5", effort: "medium", modeId: "agent-auto-review"),
+      role: nil, turnKey: "turn:t1", resolved: true
+    )
+    XCTAssertFalse(composer.isComposerUnresolved)
+    XCTAssertEqual(composer.active.effort, "high")
+    XCTAssertEqual(composer.active.modelId, "gpt-5")
+    XCTAssertEqual(composer.active.modeId, "agent-auto-review")
+    XCTAssertEqual(composer.sendChoice["effort"], .string("high"))
+    XCTAssertEqual(composer.sendChoice["modelId"], .string("gpt-5"))
+
+    // 3. Single-field Fast/Permission change never fabricates a model/effort clear.
+    composer.hydrate(
+      pending: nil, ready: true,
+      snapshot: ModelChoice(modelId: "gpt-5", effort: "medium", modeId: "agent-auto-review"),
+      role: nil, turnKey: "turn:t2", resolved: true
+    )
+    XCTAssertTrue(composer.sendChoice.isEmpty, "untouched session keeps inheriting without synthetic overrides")
+    composer.change(["fast": true])
+    XCTAssertEqual(composer.sendChoice["effort"], .string("medium"))
+    XCTAssertEqual(composer.sendChoice["modelId"], .string("gpt-5"))
+
+    // 4. Switching to a model that supports the active effort preserves it; switching to one without clears it.
+    composer.pick("model", "gpt-5-mini")
+    XCTAssertEqual(composer.active.modelId, "gpt-5-mini")
+    XCTAssertEqual(composer.sendChoice["effort"], .string("medium"))
+    composer.pick("model", "no-effort")
+    XCTAssertNil(composer.active.effort)
+    XCTAssertEqual(composer.sendChoice["effort"], .null)
+  }
+
   private static func descendantScrollViews(in root: UIView) -> [UIScrollView] {
     var result: [UIScrollView] = []
     if let scroll = root as? UIScrollView { result.append(scroll) }

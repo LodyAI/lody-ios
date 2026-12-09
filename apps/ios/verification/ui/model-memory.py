@@ -97,8 +97,8 @@ tap_id('model')
 tap_id('b')
 tab('more')
 assert ui.element('fast-mode:toggle').get('AXValue') == '0'
-tap_id('config:fast-mode:lody:default')
-tap_id('config:collaboration_mode:lody:default')
+assert not any('lody:default' in (i.get('AXUniqueId') or '') for i in ui.state()), 'Artificial default row must not exist'
+tap_id('config:collaboration_mode:default')
 back()
 summary('Model B · low · Full Access')
 

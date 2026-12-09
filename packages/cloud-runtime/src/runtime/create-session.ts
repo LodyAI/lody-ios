@@ -2,6 +2,7 @@ import { type Value, Flock } from '@loro-dev/flock-wasm/base64';
 import type { StreamsClient } from '@loro-dev/streams-client';
 import type { Session } from '../models/catalog.ts';
 import type {
+  AgentSessionDefaults,
   Capability,
   CapabilityChoice,
   ConfigOption,
@@ -15,6 +16,10 @@ import {
   type WorkspaceProject,
 } from '../protocol/project-groups.ts';
 import { isThoughtLevel, validConfigValue } from '../protocol/capability';
+import {
+  isSensitiveConfigOptionKey,
+  sanitizeConfigOptionValues,
+} from '../protocol/config-options';
 import { encodeFrame } from '../frames';
 import type { CreateSessionResult } from '../contract/methods.ts';
 import { clientFor } from './session';
@@ -131,6 +136,55 @@ const choices = (
       })
     : [];
 
+function sanitizeOptionRecord(
+  raw: unknown,
+): Record<string, string | boolean> | undefined {
+  const sanitized = sanitizeConfigOptionValues(raw);
+  return Object.keys(sanitized).length > 0 ? sanitized : undefined;
+}
+
+function projectSessionDefaults(
+  raw: unknown,
+): AgentSessionDefaults | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const record = raw as Record<string, unknown>;
+  const modelId =
+    typeof record.modelId === 'string' && record.modelId.trim()
+      ? record.modelId.trim()
+      : undefined;
+  const modeId =
+    typeof record.modeId === 'string' && record.modeId.trim()
+      ? record.modeId.trim()
+      : undefined;
+  const configOptionValues = sanitizeOptionRecord(record.configOptionValues);
+  let modelConfigOptionValues:
+    Record<string, Record<string, string | boolean>> | undefined;
+  if (
+    record.modelConfigOptionValues &&
+    typeof record.modelConfigOptionValues === 'object' &&
+    !Array.isArray(record.modelConfigOptionValues)
+  ) {
+    const models: Record<string, Record<string, string | boolean>> = {};
+    for (const [entryModelId, modelRaw] of Object.entries(
+      record.modelConfigOptionValues as Record<string, unknown>,
+    )) {
+      if (!entryModelId) continue;
+      const sanitized = sanitizeOptionRecord(modelRaw);
+      if (sanitized) models[entryModelId] = sanitized;
+    }
+    if (Object.keys(models).length > 0) modelConfigOptionValues = models;
+  }
+  if (!modelId && !modeId && !configOptionValues && !modelConfigOptionValues) {
+    return undefined;
+  }
+  return {
+    ...(modelId ? { modelId } : {}),
+    ...(modeId ? { modeId } : {}),
+    ...(configOptionValues ? { configOptionValues } : {}),
+    ...(modelConfigOptionValues ? { modelConfigOptionValues } : {}),
+  };
+}
+
 /** Selector metadata safe for the UI: select/boolean only, no secret-looking ids. */
 function projectConfigOptions(raw: unknown): ConfigOption[] {
   return (Array.isArray(raw) ? raw : []).flatMap((item) => {
@@ -139,9 +193,7 @@ function projectConfigOptions(raw: unknown): ConfigOption[] {
     if (
       typeof option.id !== 'string' ||
       !option.id ||
-      /(?:api[_-]?key|auth|bearer|credential|password|passwd|secret|token)/i.test(
-        option.id,
-      ) ||
+      isSensitiveConfigOptionKey(option.id) ||
       typeof option.name !== 'string' ||
       !['select', 'boolean'].includes(String(option.type))
     )
@@ -282,6 +334,7 @@ export function creationOptions(
       throw new Error('project_unavailable');
   }
   const capabilities = new Map<string, Capability & { fetchedAt: number }>();
+  const sessionDefaultsByAgent = new Map<string, AgentSessionDefaults>();
 
   const agents = new Map<string, CreationOptions['agents'][number]>();
   const legacyAgents = metadataAgents(meta);
@@ -395,6 +448,7 @@ export function creationOptions(
                 {
                   codex: ['reasoning_effort', 'fast-mode'],
                   claude: ['effort', 'fast'],
+                  pi: ['thinking'],
                 } as Record<string, string[]>
               )[agentType]
             : undefined;
@@ -415,6 +469,7 @@ export function creationOptions(
         }
         if (
           binding &&
+          binding[1] &&
           Object.values(fastModes).includes(true) &&
           !configOptions.some((o) => o.id === binding[1])
         ) {
@@ -442,6 +497,9 @@ export function creationOptions(
           modes: modeOption?.options ?? choices(value.modes, 'id'),
           legacyModes: choices(value.modes, 'id'),
           configOptions,
+          ...(Object.keys(recorded).length
+            ? { modelConfigOptions: recorded }
+            : {}),
           ...(Object.keys(fastModes).length ? { fastModes } : {}),
           reasoningEfforts: {
             ...recordedEfforts,
@@ -482,6 +540,13 @@ export function creationOptions(
         !['builtin', 'registry', 'custom'].includes(String(value.cliType))
       )
         continue;
+      const defaults = projectSessionDefaults(value.sessionDefaults);
+      if (defaults) {
+        sessionDefaultsByAgent.set(`${machineId}:${value.id}`, defaults);
+      } else {
+        // Machine-authoritative config without sessionDefaults clears any legacy meta fallback.
+        sessionDefaultsByAgent.delete(`${machineId}:${value.id}`);
+      }
       // Project only labels and IDs; never send launch environment or secrets to the UI.
       agents.set(`${machineId}:${value.id}`, {
         id: value.id,
@@ -506,7 +571,16 @@ export function creationOptions(
     ...(project ? { project } : {}),
     agents: [...agents.values()],
     capabilities: [...capabilities.values()].map(
-      ({ fetchedAt: _fetchedAt, ...capability }) => capability,
+      ({ fetchedAt: _fetchedAt, ...capability }) => {
+        const defaults = capability.agentConfigId
+          ? sessionDefaultsByAgent.get(
+              `${capability.machineId}:${capability.agentConfigId}`,
+            )
+          : undefined;
+        return defaults
+          ? { ...capability, sessionDefaults: defaults }
+          : capability;
+      },
     ),
   };
 }

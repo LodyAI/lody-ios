@@ -1338,6 +1338,27 @@
         }
       ]
     },
+    "AgentSessionDefaults": {
+      "type": "object",
+      "properties": {
+        "modelId": { "type": "string" },
+        "modeId": { "type": "string" },
+        "configOptionValues": {
+          "type": "object",
+          "propertyNames": { "type": "string" },
+          "additionalProperties": {}
+        },
+        "modelConfigOptionValues": {
+          "type": "object",
+          "propertyNames": { "type": "string" },
+          "additionalProperties": {
+            "type": "object",
+            "propertyNames": { "type": "string" },
+            "additionalProperties": {}
+          }
+        }
+      }
+    },
     "AndroidEmulatorControlParams": {
       "type": "object",
       "properties": {
@@ -1513,6 +1534,15 @@
           "type": "array",
           "items": { "$ref": "ConfigOption" }
         },
+        "modelConfigOptions": {
+          "type": "object",
+          "propertyNames": { "type": "string" },
+          "additionalProperties": {
+            "type": "array",
+            "items": { "$ref": "ConfigOption" }
+          }
+        },
+        "sessionDefaults": { "$ref": "AgentSessionDefaults" },
         "steer": { "type": "boolean" }
       },
       "required": [

@@ -1,5 +1,83 @@
 import Foundation
 
+/// Deep read projection of a conversation's or draft's effective run configuration.
+///
+/// Computed in a single pass over `capability` + `choice` so UI surfaces (composer chip,
+/// run-config sheet, model picker) never recompute per-model option resolution or drift.
+public struct ResolvedRunConfig: Equatable, Sendable {
+  public struct PermissionState: Equatable, Sendable {
+    public let options: [CapabilityChoice]
+    public let value: String?
+    public let configId: String?
+
+    public init(options: [CapabilityChoice], value: String?, configId: String?) {
+      self.options = options
+      self.value = value
+      self.configId = configId
+    }
+  }
+
+  public struct ToggleState: Equatable, Sendable {
+    public let id: String
+    public let enabled: Bool
+
+    public init(id: String, enabled: Bool) {
+      self.id = id
+      self.enabled = enabled
+    }
+  }
+
+  public struct DynamicOption: Equatable, Sendable {
+    public let option: ConfigOption
+    public let value: ConfigValue?
+
+    public init(option: ConfigOption, value: ConfigValue?) {
+      self.option = option
+      self.value = value
+    }
+  }
+
+  public let chosenModelId: String?
+  public let resolvedModelId: String?
+  /// Model ID that should show a checkmark in `capability.models` (never falls back to `models.first`).
+  public let selectedModelOptionId: String?
+  public let chosenEffort: String?
+  /// Effective effort ID (explicit choice -> `sessionDefaults` -> model's own `currentValue` -> `nil`).
+  /// Provider-supported `"default"` values (e.g. Claude) are preserved when present in `efforts`.
+  public let resolvedEffort: String?
+  /// Display-ready effort choices (`name` already resolved from the model's thought-level option).
+  public let efforts: [CapabilityChoice]
+  public let permission: PermissionState?
+  public let plan: ToggleState?
+  public let fast: ToggleState?
+  /// Dynamic ACP options not already owned by Model, Effort, Mode/Permission, Plan, or Fast.
+  public let extraDynamicOptions: [DynamicOption]
+
+  public var resolvedEffortName: String? {
+    guard let resolvedEffort else { return nil }
+    return efforts.first(where: { $0.id == resolvedEffort })?.name ?? resolvedEffort
+  }
+}
+
+/// Typed single-field mutation for run configuration controls.
+public enum RunConfigMutation: Equatable, Sendable {
+  case model(String?)
+  /// `nil` explicitly clears reasoning effort (e.g. switching to a model that does not support it).
+  case effort(String?)
+  case permission(String)
+  case plan(Bool)
+  case fast(Bool)
+  case configOption(id: String, value: ConfigValue)
+}
+
+public struct RunConfigEditResult: Equatable, Sendable {
+  public let choice: ModelChoice
+  /// True when switching models invalidated and cleared the previously active effort.
+  public let clearedEffort: Bool
+  /// The config option ID written by `.permission`, `.plan`, `.fast`, or `.configOption`, if any.
+  public let touchedConfigId: String?
+}
+
 public enum CreateLogic {
   public static let chatTarget = "chat"
   public static let fullAccessModes = ["agent-full-access", "danger-full-access", "bypassPermissions", "yolo", "always-approve"]
@@ -12,22 +90,102 @@ public enum CreateLogic {
     "deepseek": "workspace-write",
   ]
 
+  private static let effortAliasIds = ["reasoning_effort", "effort", "thought_level", "thinking"]
+  private static let fastModeOptionIds = ["fast-mode", "fast"]
+  private static let modelScopedSessionDefaultIds: Set<String> = Set(effortAliasIds + fastModeOptionIds)
+
   public static func builtinDefaultModeId(cliType: String?, agentType: String?) -> String? {
     guard cliType == "builtin", let agentType else { return nil }
     return builtinDefaultModeIds[agentType]
   }
 
   public static func isThoughtLevel(_ option: ConfigOption) -> Bool {
-    option.type == "select" && (option.category == "thought_level" || option.id == "reasoning_effort")
+    option.type == "select" && (option.category == "thought_level" || option.id == "reasoning_effort" || option.id == "thought_level")
   }
 
-  public static func extraConfigOptions(_ capability: Capability?) -> [ConfigOption] {
-    (capability?.configOptions ?? []).filter { option in
-      !(option.type == "select" && ["model", "mode"].contains(option.category ?? "")) && !isThoughtLevel(option)
+  public static func isPermissionOption(_ option: ConfigOption) -> Bool {
+    option.category == "_permission" || option.id == "permission_mode"
+  }
+
+  private static func isModelOption(_ option: ConfigOption) -> Bool {
+    option.type == "select" && option.category == "model"
+  }
+
+  private static func modelOption(in options: [ConfigOption]?) -> ConfigOption? {
+    options?.first(where: isModelOption)
+  }
+
+  private static func thoughtOptionIds(for capability: Capability?, options: [ConfigOption]) -> [String] {
+    var ids: [String] = []
+    if let id = capability?.reasoningEffortConfigId, !id.isEmpty { ids.append(id) }
+    if let id = options.first(where: isThoughtLevel)?.id, !ids.contains(id) { ids.append(id) }
+    for alias in effortAliasIds where !ids.contains(alias) { ids.append(alias) }
+    return ids
+  }
+
+  /// Matches upstream `resolveSessionDefaultConfigOptionValues`: session-wide defaults apply to
+  /// every model; flat model-scoped keys apply ONLY when `targetModelId` matches `defaults.modelId`;
+  /// per-model `modelConfigOptionValues[targetModelId]` overlays on top.
+  private static func sessionDefaultValues(_ defaults: AgentSessionDefaults?, targetModelId: String?) -> [String: ConfigValue] {
+    guard let defaults else { return [:] }
+    let raw = defaults.configOptionValues ?? [:]
+    var defaultsModelId = defaults.modelId
+    if defaultsModelId == nil, case .string(let id)? = raw["model"], !id.isEmpty {
+      defaultsModelId = id
     }
+    let matchesDefaultsModel = defaultsModelId == nil || targetModelId == nil || targetModelId == defaultsModelId
+    var resolved: [String: ConfigValue] = [:]
+    for (id, value) in raw {
+      if !matchesDefaultsModel && modelScopedSessionDefaultIds.contains(id) { continue }
+      resolved[id] = value
+    }
+    if let targetModelId, let perModel = defaults.modelConfigOptionValues?[targetModelId] {
+      for (id, value) in perModel { resolved[id] = value }
+    }
+    return resolved
   }
 
-  public static func validConfigValue(_ option: ConfigOption, _ value: ConfigValue?) -> Bool {
+  /// Composes the model's own config options when observed on desktop, matching upstream
+  /// `resolveAcpConfigOptionsForModel`.
+  ///
+  /// Invariant: `describesModel` is `false` when falling back to a different probed model's
+  /// snapshot. Callers may read option shape/choices, but must NEVER borrow `option.currentValue`
+  /// as a fake default for `modelId` (e.g. probed `mini`'s `"low"` leaking onto `gpt-5`).
+  private static func resolvedConfigOptions(_ capability: Capability?, modelId: String?) -> (options: [ConfigOption], describesModel: Bool) {
+    let snapshot = capability?.configOptions ?? []
+    var snapshotModelId: String?
+    if case .string(let current)? = modelOption(in: snapshot)?.currentValue, !current.isEmpty {
+      snapshotModelId = current
+    }
+    guard let modelId, !modelId.isEmpty else {
+      return (snapshot, true)
+    }
+    if snapshotModelId == nil || modelId == snapshotModelId {
+      return (snapshot, true)
+    }
+    guard let observed = capability?.modelConfigOptions?[modelId] else {
+      return (snapshot, false)
+    }
+    let observedById = Dictionary(observed.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var composed: [ConfigOption] = []
+    var used = Set<String>()
+    for option in snapshot {
+      if isModelOption(option) {
+        composed.append(option)
+        continue
+      }
+      if let replacement = observedById[option.id] {
+        composed.append(replacement)
+        used.insert(option.id)
+      }
+    }
+    for option in observed where !used.contains(option.id) && !isModelOption(option) {
+      composed.append(option)
+    }
+    return (composed, true)
+  }
+
+  private static func validConfigValue(_ option: ConfigOption, _ value: ConfigValue?) -> Bool {
     switch value {
     case .bool: option.type == "boolean"
     case .string(let id): option.type != "boolean" && option.options.contains { $0.id == id }
@@ -35,42 +193,293 @@ public enum CreateLogic {
     }
   }
 
-  public static func effortsFor(_ capability: Capability?, modelId: String? = nil) -> [String] {
-    var model = modelId
-    if model == nil, case .string(let current)? = capability?.configOptions?.first(where: { $0.category == "model" })?.currentValue {
-      model = current
-    }
-    if let model, let efforts = capability?.reasoningEfforts[model] { return efforts }
-    return capability?.configOptions?.first(where: isThoughtLevel)?.options.map(\.id) ?? []
+  private static func isAcceptableModelValue(_ id: String, in capability: Capability?) -> Bool {
+    guard !id.isEmpty else { return false }
+    if id.lowercased() != "default" { return true }
+    return capability?.models.contains(where: { $0.id == id }) == true
   }
 
-  public static func chosenModelId(_ capability: Capability?, _ choice: ModelChoice) -> String? {
-    if let modelId = choice.modelId, !modelId.isEmpty { return modelId }
-    if let option = capability?.configOptions?.first(where: { $0.type == "select" && $0.category == "model" }),
-       let selected = choice.configOptionValues?[option.id],
-       validConfigValue(option, selected),
-       case .string(let id) = selected, !id.isEmpty {
-      return id
+  private static func resolvedConfigValue(
+    option: ConfigOption,
+    choice: ModelChoice,
+    defaults: [String: ConfigValue],
+    describesModel: Bool
+  ) -> ConfigValue? {
+    if let selected = choice.configOptionValues?[option.id] {
+      switch selected {
+      case .bool:
+        if option.type == "boolean" { return selected }
+      case .string(let text):
+        if option.type != "boolean" && !text.isEmpty { return selected }
+      }
     }
-    return nil
-  }
-
-  public static func selectedModelOptionId(_ capability: Capability, _ choice: ModelChoice) -> String? {
-    if let chosen = chosenModelId(capability, choice) { return chosen }
-    if let option = capability.configOptions?.first(where: { $0.type == "select" && $0.category == "model" }),
-       case .string(let current)? = option.currentValue,
-       capability.models.contains(where: { $0.id == current }) {
+    if let defaultValue = defaults[option.id], validConfigValue(option, defaultValue) {
+      return defaultValue
+    }
+    if describesModel, let current = option.currentValue, validConfigValue(option, current) {
       return current
     }
     return nil
   }
 
+  // MARK: - Single-pass run configuration resolution
+
+  /// Computes every effective display value and option list for `capability` + `choice` in one pass.
+  ///
+  /// Precedence for every field (display-only; inherited values never become turn overrides):
+  /// 1. Explicit `choice` value (persisted from the session or edited by the user)
+  /// 2. Provider `sessionDefaults` (model-scoped for effort/fast, overlays `modelConfigOptionValues`)
+  /// 3. Target model's own `configOption.currentValue` (ONLY when `describesModel == true`)
+  /// 4. `nil` (never falls back to `options.first` and never invents an artificial `"default"` value)
+  public static func resolveRunConfig(_ capability: Capability?, _ choice: ModelChoice) -> ResolvedRunConfig {
+    let chosenModel = chosenModelId(capability, choice)
+    let resolvedModel = resolvedModelId(capability, modelId: chosenModel)
+    let selectedModel: String?
+    if let chosenModel {
+      selectedModel = chosenModel
+    } else if let resolvedModel, capability?.models.contains(where: { $0.id == resolvedModel }) == true {
+      selectedModel = resolvedModel
+    } else {
+      selectedModel = nil
+    }
+
+    let resolvedOptions = resolvedConfigOptions(capability, modelId: resolvedModel)
+    let options = resolvedOptions.options
+    let describesModel = resolvedOptions.describesModel
+    let defaults = sessionDefaultValues(capability?.sessionDefaults, targetModelId: resolvedModel)
+
+    let thoughtOption = options.first(where: isThoughtLevel)
+    let effortIds: [String]
+    if let resolvedModel, let perModel = capability?.reasoningEfforts[resolvedModel] {
+      effortIds = perModel
+    } else {
+      effortIds = thoughtOption?.options.map(\.id) ?? []
+    }
+    let effortNamesById = Dictionary(
+      (thoughtOption?.options ?? []).map { ($0.id, $0.name) },
+      uniquingKeysWith: { first, _ in first }
+    )
+    let efforts = effortIds.map { id in
+      CapabilityChoice(id: id, name: effortNamesById[id] ?? id)
+    }
+
+    let chosenEff = chosenEffort(capability, choice, resolvedOptions: options)
+    let resolvedEff = resolveEffort(
+      capability: capability,
+      chosenEffort: chosenEff,
+      efforts: effortIds,
+      thoughtOption: thoughtOption,
+      options: options,
+      defaults: defaults,
+      describesModel: describesModel
+    )
+
+    let permission = resolvePermission(
+      capability: capability,
+      choice: choice,
+      options: options,
+      defaults: defaults,
+      describesModel: describesModel
+    )
+    let plan = resolvePlan(choice: choice, options: options, defaults: defaults, describesModel: describesModel)
+    let fast = resolveFast(
+      capability: capability,
+      choice: choice,
+      resolvedModel: resolvedModel,
+      options: options,
+      defaults: defaults,
+      describesModel: describesModel
+    )
+
+    let extraDynamic: [ResolvedRunConfig.DynamicOption] = options.compactMap { option in
+      if isModelOption(option) || isThoughtLevel(option) { return nil }
+      if let permissionId = permission?.configId, option.id == permissionId { return nil }
+      if permission != nil && permission?.configId == nil
+        && option.type == "select" && option.category == "mode" && option.id != "interaction_mode" {
+        return nil
+      }
+      if let planId = plan?.id, option.id == planId { return nil }
+      if let fastId = fast?.id, option.id == fastId { return nil }
+      if option.type == "select" && option.options.isEmpty { return nil }
+      let value = resolvedConfigValue(option: option, choice: choice, defaults: defaults, describesModel: describesModel)
+      return ResolvedRunConfig.DynamicOption(option: option, value: value)
+    }
+
+    return ResolvedRunConfig(
+      chosenModelId: chosenModel,
+      resolvedModelId: resolvedModel,
+      selectedModelOptionId: selectedModel,
+      chosenEffort: chosenEff,
+      resolvedEffort: resolvedEff,
+      efforts: efforts,
+      permission: permission,
+      plan: plan,
+      fast: fast,
+      extraDynamicOptions: extraDynamic
+    )
+  }
+
+  private static func resolveEffort(
+    capability: Capability?,
+    chosenEffort: String?,
+    efforts: [String],
+    thoughtOption: ConfigOption?,
+    options: [ConfigOption],
+    defaults: [String: ConfigValue],
+    describesModel: Bool
+  ) -> String? {
+    if let chosenEffort, chosenEffort.lowercased() != "default" || efforts.contains(chosenEffort) {
+      return chosenEffort
+    }
+    for key in thoughtOptionIds(for: capability, options: options) {
+      if case .string(let value)? = defaults[key], !value.isEmpty, efforts.contains(value) {
+        return value
+      }
+    }
+    guard describesModel,
+          case .string(let current)? = thoughtOption?.currentValue,
+          !current.isEmpty,
+          efforts.contains(current) else { return nil }
+    return current
+  }
+
+  private static func resolveFast(
+    capability: Capability?,
+    choice: ModelChoice,
+    resolvedModel: String?,
+    options: [ConfigOption],
+    defaults: [String: ConfigValue],
+    describesModel: Bool
+  ) -> ResolvedRunConfig.ToggleState? {
+    if let resolvedModel, capability?.fastModes?[resolvedModel] == false { return nil }
+    guard let option = options.first(where: { fastModeOptionIds.contains($0.id) && $0.type == "boolean" }) else { return nil }
+    let fallback = describesModel ? option.currentValue : nil
+    let value = choice.configOptionValues?[option.id] ?? defaults[option.id] ?? fallback
+    return ResolvedRunConfig.ToggleState(id: option.id, enabled: value == .bool(true))
+  }
+
+  private static func resolvePlan(
+    choice: ModelChoice,
+    options: [ConfigOption],
+    defaults: [String: ConfigValue],
+    describesModel: Bool
+  ) -> ResolvedRunConfig.ToggleState? {
+    guard let option = options.first(where: { option in
+      (option.id == "plan_mode" && option.type == "boolean")
+        || ((option.id == "collaboration_mode" || option.category == "collaboration_mode") && option.type == "select"
+          && option.options.contains { $0.id == "plan" })
+    }) else { return nil }
+    let fallback = describesModel ? option.currentValue : nil
+    let value = choice.configOptionValues?[option.id] ?? defaults[option.id] ?? fallback
+    return ResolvedRunConfig.ToggleState(id: option.id, enabled: value == .bool(true) || value == .string("plan"))
+  }
+
+  private static func resolvePermission(
+    capability: Capability?,
+    choice: ModelChoice,
+    options: [ConfigOption],
+    defaults: [String: ConfigValue],
+    describesModel: Bool
+  ) -> ResolvedRunConfig.PermissionState? {
+    let selectors = options.filter { $0.type == "select" }
+    let explicitOption = selectors.first(where: isPermissionOption)
+    let modeOption = selectors.first { $0.category == "mode" && $0.id != "interaction_mode" && !isThoughtLevel($0) }
+    let builtinDefault = builtinDefaultModeId(cliType: capability?.cliType, agentType: capability?.agentType)
+    if explicitOption == nil, let modes = capability?.legacyModes ?? capability?.modes, !modes.isEmpty {
+      func validMode(_ candidate: String?) -> String? {
+        guard let candidate, modes.contains(where: { $0.id == candidate }) else { return nil }
+        return candidate
+      }
+      var modeFromConfig: String?
+      if let modeOption, case .string(let id)? = choice.configOptionValues?[modeOption.id] {
+        modeFromConfig = validMode(id)
+      }
+      var modeFromDefaults = validMode(capability?.sessionDefaults?.modeId)
+      if modeFromDefaults == nil, let modeOption, case .string(let id)? = defaults[modeOption.id] {
+        modeFromDefaults = validMode(id)
+      }
+      var modeFromCurrent: String?
+      if describesModel, let modeOption, case .string(let id)? = modeOption.currentValue {
+        modeFromCurrent = validMode(id)
+      }
+      let resolved = validMode(choice.modeId) ?? modeFromConfig ?? modeFromDefaults ?? validMode(builtinDefault) ?? modeFromCurrent
+      return ResolvedRunConfig.PermissionState(options: modes, value: resolved, configId: nil)
+    }
+    guard let option = explicitOption ?? modeOption, !option.options.isEmpty else { return nil }
+    let selected = choice.configOptionValues?[option.id]
+    var current: ConfigValue?
+    if validConfigValue(option, selected) {
+      current = selected
+    } else if explicitOption == nil, let modeId = choice.modeId, validConfigValue(option, .string(modeId)) {
+      current = .string(modeId)
+    } else if let defaultValue = defaults[option.id], validConfigValue(option, defaultValue) {
+      current = defaultValue
+    } else if explicitOption == nil, let defaultMode = capability?.sessionDefaults?.modeId, validConfigValue(option, .string(defaultMode)) {
+      current = .string(defaultMode)
+    } else if let builtinDefault, validConfigValue(option, .string(builtinDefault)) {
+      current = .string(builtinDefault)
+    } else if describesModel, validConfigValue(option, option.currentValue) {
+      current = option.currentValue
+    }
+    var value: String?
+    if case .string(let id) = current { value = id }
+    return ResolvedRunConfig.PermissionState(options: option.options, value: value, configId: option.id)
+  }
+
+  // MARK: - Focused read accessors (backed by the same core logic)
+
+  public static func extraConfigOptions(_ capability: Capability?, modelId: String? = nil) -> [ConfigOption] {
+    resolvedConfigOptions(capability, modelId: modelId).options.filter { option in
+      !(option.type == "select" && ["model", "mode"].contains(option.category ?? "")) && !isThoughtLevel(option)
+    }
+  }
+
+  public static func resolvedConfigValue(_ capability: Capability?, _ choice: ModelChoice, option: ConfigOption) -> ConfigValue? {
+    let targetModel = resolvedModelId(capability, choice)
+    let defaults = sessionDefaultValues(capability?.sessionDefaults, targetModelId: targetModel)
+    let describesModel = resolvedConfigOptions(capability, modelId: targetModel).describesModel
+    return resolvedConfigValue(option: option, choice: choice, defaults: defaults, describesModel: describesModel)
+  }
+
+  public static func effortsFor(_ capability: Capability?, modelId: String? = nil) -> [String] {
+    let model = modelId ?? resolvedModelId(capability)
+    if let model, let efforts = capability?.reasoningEfforts[model] { return efforts }
+    return resolvedConfigOptions(capability, modelId: model).options.first(where: isThoughtLevel)?.options.map(\.id) ?? []
+  }
+
+  public static func chosenModelId(_ capability: Capability?, _ choice: ModelChoice) -> String? {
+    if let modelId = choice.modelId, !modelId.isEmpty { return modelId }
+    if let option = modelOption(in: capability?.configOptions),
+       case .string(let id)? = choice.configOptionValues?[option.id], !id.isEmpty {
+      return id
+    }
+    if capability == nil, case .string(let id)? = choice.configOptionValues?["model"], !id.isEmpty {
+      return id
+    }
+    return nil
+  }
+
   public static func chosenEffort(_ capability: Capability?, _ choice: ModelChoice) -> String? {
+    let modelId = chosenModelId(capability, choice)
+    let options = resolvedConfigOptions(capability, modelId: modelId).options
+    return chosenEffort(capability, choice, resolvedOptions: options)
+  }
+
+  private static func chosenEffort(_ capability: Capability?, _ choice: ModelChoice, resolvedOptions: [ConfigOption]) -> String? {
     if let effort = choice.effort, !effort.isEmpty { return effort }
-    if let option = capability?.configOptions?.first(where: isThoughtLevel),
-       let selected = choice.configOptionValues?[option.id],
-       validConfigValue(option, selected),
-       case .string(let effort) = selected, !effort.isEmpty {
+    var explicitIds: [String] = []
+    if let id = capability?.reasoningEffortConfigId, !id.isEmpty { explicitIds.append(id) }
+    if let id = resolvedOptions.first(where: isThoughtLevel)?.id, !explicitIds.contains(id) {
+      explicitIds.append(id)
+    }
+    for id in explicitIds {
+      if case .string(let effort)? = choice.configOptionValues?[id], !effort.isEmpty { return effort }
+    }
+    for key in ["reasoning_effort", "effort", "thought_level"] {
+      if case .string(let effort)? = choice.configOptionValues?[key], !effort.isEmpty { return effort }
+    }
+    if explicitIds.isEmpty, capability == nil || capability?.agentType == "pi",
+       case .string(let effort)? = choice.configOptionValues?["thinking"], !effort.isEmpty {
       return effort
     }
     return nil
@@ -78,9 +487,16 @@ public enum CreateLogic {
 
   // Display-only: an inherited Agent value must never be persisted or sent as an override.
   public static func resolvedModelId(_ capability: Capability?, modelId: String? = nil) -> String? {
-    if let modelId, !modelId.isEmpty, modelId.lowercased() != "default" { return modelId }
-    if case .string(let current)? = capability?.configOptions?.first(where: { $0.type == "select" && $0.category == "model" })?.currentValue,
-       !current.isEmpty, current.lowercased() != "default" { return current }
+    if let modelId, isAcceptableModelValue(modelId, in: capability) { return modelId }
+    if let defaultModel = capability?.sessionDefaults?.modelId, isAcceptableModelValue(defaultModel, in: capability) {
+      return defaultModel
+    }
+    if case .string(let defaultModel)? = capability?.sessionDefaults?.configOptionValues?["model"],
+       isAcceptableModelValue(defaultModel, in: capability) {
+      return defaultModel
+    }
+    if case .string(let current)? = modelOption(in: capability?.configOptions)?.currentValue,
+       isAcceptableModelValue(current, in: capability) { return current }
     return nil
   }
 
@@ -89,12 +505,209 @@ public enum CreateLogic {
   }
 
   public static func resolvedEffort(_ capability: Capability?, _ choice: ModelChoice) -> String? {
-    if let effort = chosenEffort(capability, choice), effort.lowercased() != "default" { return effort }
-    guard case .string(let current)? = capability?.configOptions?.first(where: isThoughtLevel)?.currentValue,
-          current.lowercased() != "default",
-          effortsFor(capability, modelId: resolvedModelId(capability, choice)).contains(current) else { return nil }
-    return current
+    resolveRunConfig(capability, choice).resolvedEffort
   }
+
+  public static func effortOptionName(_ capability: Capability?, modelId: String?, effort: String) -> String? {
+    resolvedConfigOptions(capability, modelId: modelId).options
+      .first(where: isThoughtLevel)?
+      .options.first(where: { $0.id == effort })?.name
+  }
+
+  public static func fastMode(_ capability: Capability?, _ choice: ModelChoice) -> (id: String, enabled: Bool)? {
+    resolveRunConfig(capability, choice).fast.map { ($0.id, $0.enabled) }
+  }
+
+  public static func planMode(_ capability: Capability?, _ choice: ModelChoice) -> (id: String, enabled: Bool)? {
+    resolveRunConfig(capability, choice).plan.map { ($0.id, $0.enabled) }
+  }
+
+  public static func permissionMode(_ capability: Capability?, _ choice: ModelChoice)
+    -> (options: [CapabilityChoice], value: String?, configId: String?)?
+  {
+    resolveRunConfig(capability, choice).permission.map { ($0.options, $0.value, $0.configId) }
+  }
+
+  // MARK: - Typed mutations & late-sync merging
+
+  public static func withConfigOption(_ choice: ModelChoice, id: String, value: ConfigValue) -> ModelChoice {
+    var next = choice
+    next.configOptionValues = (choice.configOptionValues ?? [:]).merging([id: value]) { $1 }
+    return next
+  }
+
+  public static func withFastMode(_ capability: Capability?, _ choice: ModelChoice, enabled: Bool) -> ModelChoice {
+    guard let mode = fastMode(capability, choice) else { return choice }
+    return withConfigOption(choice, id: mode.id, value: .bool(enabled))
+  }
+
+  public static func withPlanMode(_ capability: Capability?, _ choice: ModelChoice, enabled: Bool) -> ModelChoice {
+    let model = resolvedModelId(capability, choice)
+    guard let mode = planMode(capability, choice),
+          let option = resolvedConfigOptions(capability, modelId: model).options.first(where: { $0.id == mode.id })
+    else { return choice }
+    let value: ConfigValue = option.type == "boolean" ? .bool(enabled) : .string(enabled ? "plan" : "default")
+    return withConfigOption(choice, id: mode.id, value: value)
+  }
+
+  public static func withPermissionMode(_ capability: Capability?, _ choice: ModelChoice, value: String) -> ModelChoice {
+    guard let permission = permissionMode(capability, choice),
+          permission.options.contains(where: { $0.id == value }) else { return choice }
+    if let id = permission.configId {
+      return withConfigOption(choice, id: id, value: .string(value))
+    }
+    var next = choice
+    next.modeId = value
+    return next
+  }
+
+  /// Applies a single typed run-config mutation cleanly.
+  ///
+  /// When switching models:
+  /// - Strips stale `model` config keys and unsupported `fast`/`fast-mode` keys.
+  /// - Preserves the current effort if valid for the new model; clears it (returning
+  ///   `clearedEffort: true`) when the new model does not support that effort.
+  public static func applying(
+    _ mutation: RunConfigMutation,
+    to choice: ModelChoice,
+    capability: Capability?
+  ) -> RunConfigEditResult {
+    switch mutation {
+    case .permission(let value):
+      let permission = permissionMode(capability, choice)
+      let next = withPermissionMode(capability, choice, value: value)
+      return RunConfigEditResult(choice: next, clearedEffort: false, touchedConfigId: permission?.configId)
+    case .plan(let enabled):
+      let mode = planMode(capability, choice)
+      let next = withPlanMode(capability, choice, enabled: enabled)
+      return RunConfigEditResult(choice: next, clearedEffort: false, touchedConfigId: mode?.id)
+    case .fast(let enabled):
+      let mode = fastMode(capability, choice)
+      let next = withFastMode(capability, choice, enabled: enabled)
+      return RunConfigEditResult(choice: next, clearedEffort: false, touchedConfigId: mode?.id)
+    case .configOption(let id, let value):
+      return RunConfigEditResult(choice: withConfigOption(choice, id: id, value: value), clearedEffort: false, touchedConfigId: id)
+    case .model(let rawModel):
+      let newModel = rawModel.flatMap { $0.isEmpty ? nil : $0 }
+      var next = choice
+      next.modelId = newModel
+      if let modelOpt = modelOption(in: capability?.configOptions) {
+        next.configOptionValues?.removeValue(forKey: modelOpt.id)
+      }
+      next.configOptionValues?.removeValue(forKey: "model")
+      if let newModel, capability?.fastModes?[newModel] == false {
+        for key in fastModeOptionIds { next.configOptionValues?.removeValue(forKey: key) }
+      }
+      var clearedEffort = false
+      let currentEffort = chosenEffort(capability, next)
+      if let currentEffort, let newModel {
+        let allowed = effortsFor(capability, modelId: newModel)
+        if !allowed.contains(currentEffort) {
+          next = clearingEffort(next, capability: capability, modelId: newModel)
+          clearedEffort = true
+        }
+      }
+      if next.configOptionValues?.isEmpty == true { next.configOptionValues = nil }
+      return RunConfigEditResult(choice: next, clearedEffort: clearedEffort, touchedConfigId: nil)
+    case .effort(let rawEffort):
+      let newEffort = rawEffort.flatMap { $0.isEmpty ? nil : $0 }
+      let targetModel = resolvedModelId(capability, choice)
+      var next = clearingEffort(choice, capability: capability, modelId: targetModel)
+      next.effort = newEffort
+      if next.configOptionValues?.isEmpty == true { next.configOptionValues = nil }
+      return RunConfigEditResult(choice: next, clearedEffort: newEffort == nil, touchedConfigId: nil)
+    }
+  }
+
+  private static func clearingEffort(_ choice: ModelChoice, capability: Capability?, modelId: String?) -> ModelChoice {
+    var next = choice
+    next.effort = nil
+    let options = resolvedConfigOptions(capability, modelId: modelId).options
+    for key in thoughtOptionIds(for: capability, options: options) {
+      next.configOptionValues?.removeValue(forKey: key)
+    }
+    if next.configOptionValues?.isEmpty == true { next.configOptionValues = nil }
+    return next
+  }
+
+  /// Parses a composer UI callback dictionary into typed `RunConfigMutation`s.
+  /// Callers should emit only the field that changed so toggling Fast/Permission never clears model/effort.
+  public static func composerMutations(from body: [String: Any]) -> [RunConfigMutation] {
+    if let permission = body["permissionId"] as? String {
+      return [.permission(permission)]
+    }
+    if let configId = body["configOptionId"] as? String, !configId.isEmpty {
+      if let flag = body["configOptionValue"] as? Bool {
+        return [.configOption(id: configId, value: .bool(flag))]
+      }
+      if let text = body["configOptionValue"] as? String, !text.isEmpty {
+        return [.configOption(id: configId, value: .string(text))]
+      }
+      return []
+    }
+    var mutations: [RunConfigMutation] = []
+    if let fast = body["fast"] as? Bool {
+      mutations.append(.fast(fast))
+    }
+    if body["modelId"] != nil {
+      let model = (body["modelId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+      mutations.append(.model(model))
+    }
+    if body["effort"] != nil {
+      let effort = (body["effort"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+      mutations.append(.effort(effort))
+    }
+    return mutations
+  }
+
+  /// Adapter for legacy callers applying a raw composer callback dictionary directly.
+  public static func applyingComposerChange(_ capability: Capability?, _ choice: ModelChoice, body: [String: Any]) -> ModelChoice {
+    composerMutations(from: body).reduce(choice) { current, mutation in
+      applying(mutation, to: current, capability: capability).choice
+    }
+  }
+
+  /// Merges untouched fields from a late-arriving synced snapshot into edits made before initial sync.
+  public static func mergingUntouchedFields(
+    from snapshot: ModelChoice,
+    into edited: ModelChoice,
+    capability: Capability?,
+    editedModel: Bool,
+    editedEffort: Bool,
+    editedMode: Bool,
+    editedConfigOptionIds: Set<String>
+  ) -> ModelChoice {
+    var merged = edited
+    if !editedModel, let modelId = chosenModelId(capability, snapshot) {
+      merged.modelId = modelId
+    }
+    if !editedMode, let modeId = snapshot.modeId, !modeId.isEmpty {
+      merged.modeId = modeId
+    }
+    let targetModel = resolvedModelId(capability, merged)
+    let options = resolvedConfigOptions(capability, modelId: targetModel).options
+    if !editedEffort, let effort = chosenEffort(capability, snapshot, resolvedOptions: options) {
+      let allowed = effortsFor(capability, modelId: targetModel)
+      if allowed.isEmpty || allowed.contains(effort) {
+        merged.effort = effort
+      }
+    }
+    if let snapOptions = snapshot.configOptionValues {
+      let modelOptId = modelOption(in: capability?.configOptions)?.id
+      let thoughtIds = Set(thoughtOptionIds(for: capability, options: options))
+      var combined = merged.configOptionValues ?? [:]
+      for (key, val) in snapOptions {
+        if editedConfigOptionIds.contains(key) { continue }
+        if editedModel && (key == "model" || key == modelOptId) { continue }
+        if editedEffort && thoughtIds.contains(key) { continue }
+        if combined[key] == nil { combined[key] = val }
+      }
+      merged.configOptionValues = combined.isEmpty ? nil : combined
+    }
+    return merged
+  }
+
+  // MARK: - Capability matching & preferences
 
   public static func capabilityFor(_ options: CreationOptions?, _ agent: CreationAgent?) -> Capability? {
     guard let options, let agent else { return nil }
@@ -113,118 +726,6 @@ public enum CreateLogic {
     return capabilities.first {
       $0.machineId == machineId && $0.agentConfigId == nil && $0.cliType == cliType && $0.agentType == agentType
     }
-  }
-
-  public static func fastMode(_ capability: Capability?, _ choice: ModelChoice) -> (id: String, enabled: Bool)? {
-    var model = choice.modelId
-    if model == nil, case .string(let current)? = capability?.configOptions?.first(where: { $0.category == "model" })?.currentValue { model = current }
-    if let model, capability?.fastModes?[model] == false { return nil }
-    guard let option = capability?.configOptions?.first(where: { ["fast-mode", "fast"].contains($0.id) && $0.type == "boolean" })
-    else { return nil }
-    let value = choice.configOptionValues?[option.id] ?? option.currentValue
-    return (option.id, value == .bool(true))
-  }
-
-  public static func withFastMode(_ capability: Capability?, _ choice: ModelChoice, enabled: Bool) -> ModelChoice {
-    guard let mode = fastMode(capability, choice) else { return choice }
-    var next = choice
-    next.configOptionValues = (choice.configOptionValues ?? [:]).merging([mode.id: .bool(enabled)]) { $1 }
-    return next
-  }
-
-  /// A combined reset is one change; a Fast-only toggle preserves model and effort.
-  public static func applyingComposerChange(_ capability: Capability?, _ choice: ModelChoice, body: [String: Any]) -> ModelChoice {
-    if let permission = body["permissionId"] as? String {
-      return withPermissionMode(capability, choice, value: permission)
-    }
-    var next = choice
-    let fast = body["fast"] as? Bool
-    if let fast { next = withFastMode(capability, next, enabled: fast) }
-    if fast == nil || body["modelId"] != nil || body["effort"] != nil {
-      next.modelId = (body["modelId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-      next.effort = (body["effort"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-      if let thoughtOption = capability?.configOptions?.first(where: isThoughtLevel) {
-        next.configOptionValues?.removeValue(forKey: thoughtOption.id)
-      }
-      if let modelOption = capability?.configOptions?.first(where: { $0.type == "select" && $0.category == "model" }), body["modelId"] != nil {
-        next.configOptionValues?.removeValue(forKey: modelOption.id)
-      }
-      if next.configOptionValues?.isEmpty == true { next.configOptionValues = nil }
-    }
-    return next
-  }
-
-  /// Web's Plan switch (`isAcpPlanModeConfigOption`): Lody's boolean `plan_mode`, or a
-  /// collaboration mode whose `plan` value turns it on and `default` off.
-  public static func planMode(_ capability: Capability?, _ choice: ModelChoice) -> (id: String, enabled: Bool)? {
-    guard let option = capability?.configOptions?.first(where: { option in
-      (option.id == "plan_mode" && option.type == "boolean")
-        || ((option.id == "collaboration_mode" || option.category == "collaboration_mode") && option.type == "select"
-          && option.options.contains { $0.id == "plan" })
-    }) else { return nil }
-    let value = choice.configOptionValues?[option.id] ?? option.currentValue
-    return (option.id, value == .bool(true) || value == .string("plan"))
-  }
-
-  public static func withPlanMode(_ capability: Capability?, _ choice: ModelChoice, enabled: Bool) -> ModelChoice {
-    guard let mode = planMode(capability, choice),
-          let option = capability?.configOptions?.first(where: { $0.id == mode.id }) else { return choice }
-    let value: ConfigValue = option.type == "boolean" ? .bool(enabled) : .string(enabled ? "plan" : "default")
-    var next = choice
-    next.configOptionValues = (choice.configOptionValues ?? [:]).merging([mode.id: value]) { $1 }
-    return next
-  }
-
-  // Same precedence as OSS resolvePermissionModeFace and the chat projection.
-  public static func permissionMode(_ capability: Capability?, _ choice: ModelChoice)
-    -> (options: [CapabilityChoice], value: String?, configId: String?)?
-  {
-    let selectors = (capability?.configOptions ?? []).filter { $0.type == "select" }
-    let explicitOption = selectors.first { $0.id == "permission_mode" || $0.category == "_permission" }
-    let modeOption = selectors.first { $0.category == "mode" && $0.id != "interaction_mode" && !isThoughtLevel($0) }
-    let builtinDefault = builtinDefaultModeId(cliType: capability?.cliType, agentType: capability?.agentType)
-    if explicitOption == nil, let modes = capability?.legacyModes ?? capability?.modes, !modes.isEmpty {
-      func validMode(_ candidate: String?) -> String? {
-        guard let candidate, modes.contains(where: { $0.id == candidate }) else { return nil }
-        return candidate
-      }
-      var modeFromConfig: String?
-      if let modeOption, case .string(let id)? = choice.configOptionValues?[modeOption.id] {
-        modeFromConfig = validMode(id)
-      }
-      var modeFromCurrent: String?
-      if let modeOption, case .string(let id)? = modeOption.currentValue {
-        modeFromCurrent = validMode(id)
-      }
-      let resolved = validMode(choice.modeId) ?? modeFromConfig ?? validMode(builtinDefault) ?? modeFromCurrent
-      return (modes, resolved, nil)
-    }
-    guard let option = explicitOption ?? modeOption, !option.options.isEmpty else { return nil }
-    let selected = choice.configOptionValues?[option.id]
-    var current: ConfigValue?
-    if validConfigValue(option, selected) {
-      current = selected
-    } else if explicitOption == nil, let modeId = choice.modeId, validConfigValue(option, .string(modeId)) {
-      current = .string(modeId)
-    } else if let builtinDefault, validConfigValue(option, .string(builtinDefault)) {
-      current = .string(builtinDefault)
-    } else if validConfigValue(option, option.currentValue) {
-      current = option.currentValue
-    }
-    var value: String?
-    if case .string(let id) = current { value = id }
-    return (option.options, value, option.id)
-  }
-
-  public static func withPermissionMode(_ capability: Capability?, _ choice: ModelChoice, value: String) -> ModelChoice {
-    guard let permission = permissionMode(capability, choice), permission.options.contains(where: { $0.id == value }) else { return choice }
-    var next = choice
-    if let id = permission.configId {
-      next.configOptionValues = (choice.configOptionValues ?? [:]).merging([id: .string(value)]) { $1 }
-    } else {
-      next.modeId = value
-    }
-    return next
   }
 
   public static func rememberedProject(_ prefs: CreatePrefs?, _ projects: [CreateProject]) -> String? {

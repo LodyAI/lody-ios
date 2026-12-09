@@ -75,14 +75,62 @@ final class SessionComposerModel {
   private(set) var tier: String?
   /// The session's provider mark; the composer's model chip leads with it (web's run-config chip).
   private(set) var agentAsset: String?
+  private enum SyncProjection: Equatable {
+    case unresolved
+    case resolved(choice: ModelChoice?, turnKey: String?)
+
+    var isResolved: Bool {
+      if case .resolved = self { return true }
+      return false
+    }
+
+    var choice: ModelChoice? {
+      if case .resolved(let choice, _) = self { return choice }
+      return nil
+    }
+
+    var turnKey: String? {
+      if case .resolved(_, let turnKey) = self { return turnKey }
+      return nil
+    }
+  }
+
+  private struct EditedFields: Equatable {
+    enum EffortEdit: Equatable { case untouched, set, cleared }
+    var model = false
+    var effort: EffortEdit = .untouched
+    var mode = false
+    var configOptionIds: Set<String> = []
+  }
+
+  private enum LocalChoiceState: Equatable {
+    case inherited
+    case initial(ModelChoice)
+    case pendingOutbox(choice: ModelChoice)
+    case edited(choice: ModelChoice, fields: EditedFields, awaitingInitialSync: Bool)
+
+    var isUserEdited: Bool {
+      if case .edited = self { return true }
+      return false
+    }
+
+    var effortCleared: Bool {
+      if case .edited(_, let fields, _) = self { return fields.effort == .cleared }
+      return false
+    }
+  }
+
+  private struct QueueEditScope {
+    let savedLocal: LocalChoiceState
+    let savedPickedRole: String??
+    var originalChoice: ModelChoice
+    var originalRole: String??
+  }
+
   private let service: SessionComposerService
-  private var choice: ModelChoice
-  private var hasInitialChoice: Bool
-  private var userEdited = false
-  private var restored = ""
-  private var restoredPending: ModelChoice?
-  private var snapshotChoice: ModelChoice?
-  private var latestTurnKey: String?
+  private var syncProjection: SyncProjection = .unresolved
+  private var localState: LocalChoiceState
+  private var lastOutboxSendId = ""
   private var capabilityKey: String?
   private(set) var capabilityTask: Task<Void, Never>?
   /// The last options read failed, or the runtime listed this conversation's computer before
@@ -131,19 +179,11 @@ final class SessionComposerModel {
   private var isDraftTab = false
   private var sessionProjectId: String?
 
-  private struct QueueEditRunConfigStash {
-    var choice: ModelChoice
-    var userEdited: Bool
-    var pickedRole: String??
-    var originalChoice: ModelChoice
-    var originalRole: String??
-  }
-  private var queueEditStash: QueueEditRunConfigStash?
-  var isQueueEditing: Bool { queueEditStash != nil }
+  private var queueEditScope: QueueEditScope?
+  var isQueueEditing: Bool { queueEditScope != nil }
 
   init(choice: ModelChoice?, service: SessionComposerService = .live) {
-    self.choice = choice ?? ModelChoice()
-    hasInitialChoice = choice != nil
+    self.localState = choice.map(LocalChoiceState.initial) ?? .inherited
     self.service = service
   }
 
@@ -155,42 +195,87 @@ final class SessionComposerModel {
     tierTimer?.invalidate()
   }
 
+  /// Existing conversation whose session composer projection (cached or live) has not arrived
+  /// yet and has no local edit, pending Outbox choice, or initial choice.
+  var isComposerUnresolved: Bool {
+    !isDraftTab && !syncProjection.isResolved && localState == .inherited
+  }
+
   var active: ModelChoice {
-    if userEdited { return choice }
-    if let restoredPending { return restoredPending }
-    if let snapshotChoice { return snapshotChoice }
-    return choice
+    switch localState {
+    case .edited(let choice, _, _), .pendingOutbox(let choice):
+      return choice
+    case .initial(let choice):
+      return syncProjection.choice ?? choice
+    case .inherited:
+      return syncProjection.choice ?? ModelChoice()
+    }
   }
   var steerable: Bool { capability?.steer == true }
 
+  /// Hydrates composer state from the session feed and durable outbox.
+  ///
+  /// Lifecycle invariants (this model is 1:1 with a `SessionController`):
+  /// - Once `.resolved`, transient offline/reconnect states keep the last resolved projection.
+  /// - Edits made before initial sync (`awaitingInitialSync == true`) survive first hydration;
+  ///   untouched fields merge from the synced snapshot via `CreateLogic.mergingUntouchedFields`.
+  /// - After initial sync, any `turnKey` change (including `nil -> turnKey` when another client
+  ///   sends the first turn) supersedes unsent local edits.
   func hydrate(
     pending: OutboxRecord?,
     ready: Bool,
     snapshot: ModelChoice?,
     role: String??,
     mcpServerIds: [String]? = nil,
-    turnKey: String? = nil
+    turnKey: String? = nil,
+    resolved: Bool? = nil
   ) {
-    snapshotChoice = snapshot
+    let previousProjection = syncProjection
+    let isResolved = resolved ?? (snapshot != nil || turnKey != nil || ready)
+    let nextProjection: SyncProjection
+    if isResolved {
+      nextProjection = .resolved(choice: snapshot, turnKey: turnKey)
+    } else if case .resolved = previousProjection {
+      nextProjection = .resolved(choice: snapshot ?? previousProjection.choice, turnKey: turnKey ?? previousProjection.turnKey)
+    } else {
+      nextProjection = .unresolved
+    }
+    syncProjection = nextProjection
+
     // While editing a queued row in the composer, preserve the edit's own run-config scope.
-    if queueEditStash != nil {
-      if turnKey != latestTurnKey { latestTurnKey = turnKey }
+    if queueEditScope != nil {
       if role != durableRole { durableRole = role }
       if mcpServerIds != durableMcpIds { durableMcpIds = mcpServerIds }
       return
     }
-    if turnKey != latestTurnKey {
-      if latestTurnKey != nil || (userEdited && turnKey != nil) {
-        userEdited = false
-        hasInitialChoice = false
+
+    if !previousProjection.isResolved, nextProjection.isResolved,
+       case .edited(let editedChoice, let fields, awaitingInitialSync: true) = localState {
+      // Initial sync arrived after the user made an explicit edit before history loaded:
+      // preserve explicit changes and fill untouched fields from the synced snapshot.
+      let merged = snapshot.map {
+        CreateLogic.mergingUntouchedFields(
+          from: $0,
+          into: editedChoice,
+          capability: capability,
+          editedModel: fields.model,
+          editedEffort: fields.effort != .untouched,
+          editedMode: fields.mode,
+          editedConfigOptionIds: fields.configOptionIds
+        )
+      } ?? editedChoice
+      localState = .edited(choice: merged, fields: fields, awaitingInitialSync: false)
+    } else if turnKey != previousProjection.turnKey {
+      if previousProjection.turnKey != nil || (previousProjection.isResolved && localState.isUserEdited && turnKey != nil) {
+        localState = .inherited
         pickedRole = nil
         pickedMcpIds = nil
       }
-      latestTurnKey = turnKey
     }
+
     if role != durableRole {
       durableRole = role
-      if !userEdited { pickedRole = nil }
+      if !localState.isUserEdited { pickedRole = nil }
     }
     if mcpServerIds != durableMcpIds {
       durableMcpIds = mcpServerIds
@@ -198,14 +283,13 @@ final class SessionComposerModel {
     }
     guard ready else { return }
     if let pending, !["accepted", "queued"].contains(pending.phase) {
-      if restored != pending.sendId {
-        restored = pending.sendId
-        userEdited = false
-        hasInitialChoice = false
-        if let rawChoice = pending.send["choice"], rawChoice.object?.isEmpty == false {
-          restoredPending = Self.choice(rawChoice)
+      if lastOutboxSendId != pending.sendId {
+        lastOutboxSendId = pending.sendId
+        if let rawChoice = pending.send["choice"], rawChoice.object?.isEmpty == false,
+           let restoredChoice = Self.choice(rawChoice) {
+          localState = .pendingOutbox(choice: restoredChoice)
         } else {
-          restoredPending = nil
+          localState = .inherited
         }
         switch pending.send["agentRoleId"] {
         case .string(let id)?: pickedRole = .some(id)
@@ -217,13 +301,13 @@ final class SessionComposerModel {
         }
       }
     } else {
-      if let pending, restored != pending.sendId {
-        restored = pending.sendId
-        userEdited = false
-        hasInitialChoice = false
+      if let pending, lastOutboxSendId != pending.sendId {
+        lastOutboxSendId = pending.sendId
+        localState = .inherited
         pickedMcpIds = nil
+      } else if case .pendingOutbox = localState {
+        localState = .inherited
       }
-      restoredPending = nil
     }
   }
 
@@ -479,10 +563,8 @@ final class SessionComposerModel {
       probeTask = Task { await service.probe(read.workspaceId, read.projectId, agent.id) }
     }
     if resetChoice {
-      choice = ModelChoice()
-      userEdited = false
-      hasInitialChoice = false
-      snapshotChoice = nil
+      localState = .inherited
+      syncProjection = .unresolved
       pickedRole = nil
     }
     draftAgentChanged?(agent)
@@ -503,16 +585,36 @@ final class SessionComposerModel {
       if agent.id != currentId || agent.cliType != agentKind.cliType || agent.agentType != agentKind.agentType {
         applyDraftAgent(agent, resetChoice: false)
       }
-      choice = CreateSessionForm.choice(item.target.runConfig, effortId: capability?.reasoningEffortConfigId)
-      userEdited = true
-      hasInitialChoice = false
-      snapshotChoice = nil
+      // Compute after `applyDraftAgent` so the new agent's `reasoningEffortConfigId` is used.
+      let pinned = CreateSessionForm.choice(item.target.runConfig, effortId: capability?.reasoningEffortConfigId)
+      let fields = EditedFields(
+        model: pinned.modelId != nil,
+        effort: pinned.effort != nil ? .set : .untouched,
+        mode: pinned.modeId != nil,
+        configOptionIds: Set(pinned.configOptionValues?.keys ?? Dictionary<String, ConfigValue>().keys)
+      )
+      localState = .edited(choice: pinned, fields: fields, awaitingInitialSync: false)
+      syncProjection = .unresolved
       pickedRole = .some(id)
       changed?()
       return
     }
-    choice = SessionRoles.choice(applying: item, to: active, capability: capability)
-    userEdited = true
+    let pinned = CreateSessionForm.choice(item.target.runConfig, effortId: capability?.reasoningEffortConfigId)
+    var fields: EditedFields
+    var awaitingInitialSync: Bool
+    if case .edited(_, let existingFields, let existingAwaiting) = localState {
+      fields = existingFields
+      awaitingInitialSync = existingAwaiting
+    } else {
+      fields = EditedFields()
+      awaitingInitialSync = !syncProjection.isResolved && !isDraftTab && queueEditScope == nil
+    }
+    if pinned.modelId != nil { fields.model = true }
+    if pinned.effort != nil { fields.effort = .set }
+    if pinned.modeId != nil { fields.mode = true }
+    if let pinnedOpts = pinned.configOptionValues { fields.configOptionIds.formUnion(pinnedOpts.keys) }
+    let nextChoice = SessionRoles.choice(applying: item, to: active, capability: capability)
+    localState = .edited(choice: nextChoice, fields: fields, awaitingInitialSync: awaitingInitialSync)
     pickedRole = .some(id)
     changed?()
   }
@@ -528,82 +630,45 @@ final class SessionComposerModel {
 
   /// Web's mobile run-config sheet in a conversation: Role, Agent (locked once a chat has history,
   /// switchable across the computer's online agents on an unsent draft Tab), Model, Reasoning,
-  /// Mode, then the Plan and Fast switches when the agent offers them.
+  /// Mode, Plan, Fast, and any dynamic ACP `config:<id>` options.
   var runConfig: [CreatePicker] {
-    let value = active
     var rows: [CreatePicker] = []
     let text = { (key: String) in String(localized: String.LocalizationValue(key), bundle: .lody) }
     if roles != nil {
-      let current = activeRole
-      let none = CreateOption(id: CreateSessionContext.roleNoneOption, title: text("create.role.none"), glyph: .emoji(""), selected: current == nil)
-      rows.append(CreatePicker(
-        id: "role", glyph: current.map { CreateGlyph.emoji($0.glyph) } ?? .lody(.user), title: current?.role.name ?? text("create.role.none"),
-        placeholder: current == nil,
-        options: [none] + roleItems.map { item in
-          CreateOption(
-            id: item.role.id, title: item.role.name, subtitle: item.unavailable.map(text) ?? "",
-            glyph: .emoji(item.glyph), selected: item.role.id == current?.role.id, disabled: item.unavailable != nil)
-        }))
+      rows.append(CreateSessionContext.roleRow(active: activeRole, items: roleItems))
     }
     if isDraftTab && !machineAgents.isEmpty {
       let currentAgentId = agentConfigId ?? matchedAgentConfigId
       rows.append(CreatePicker(
-        id: "agent", glyph: Self.agentGlyph(agentKind.cliType, agentKind.agentType),
+        id: "agent", glyph: CreateSessionContext.agentGlyph(agentKind.cliType, agentKind.agentType),
         title: displayAgentName ?? text("create.row.selectAgent"), placeholder: displayAgentName == nil,
         options: machineAgents.map {
-          CreateOption(id: $0.id, title: $0.name, glyph: Self.agentGlyph($0.cliType, $0.agentType), selected: $0.id == currentAgentId)
+          CreateOption(id: $0.id, title: $0.name, glyph: CreateSessionContext.agentGlyph($0.cliType, $0.agentType), selected: $0.id == currentAgentId)
         }))
     } else {
       // No options: the row shows the conversation's agent and cannot be opened.
       rows.append(CreatePicker(
-        id: "agent", glyph: Self.agentGlyph(agentKind.cliType, agentKind.agentType),
+        id: "agent", glyph: CreateSessionContext.agentGlyph(agentKind.cliType, agentKind.agentType),
         title: displayAgentName ?? text("create.row.selectAgent"), placeholder: displayAgentName == nil))
     }
     guard let capability else { return rows }
-    let selectedModelId = CreateLogic.selectedModelOptionId(capability, value)
-    let chosenEffort = CreateLogic.chosenEffort(capability, value)
-    if !capability.models.isEmpty {
-      let current = capability.models.first { $0.id == selectedModelId }
-      rows.append(CreatePicker(
-        id: "model", glyph: .symbol("cpu"), title: CreateModelOptions.modelTitle(capability, value), placeholder: current == nil,
-        options: capability.models.map { CreateOption(id: $0.id, title: $0.name, selected: $0.id == selectedModelId) },
-        searchPlaceholder: text("create.context.searchModels")))
-    }
-    let efforts = CreateLogic.effortsFor(capability, modelId: CreateLogic.chosenModelId(capability, value))
-    if !efforts.isEmpty {
-      rows.append(CreatePicker(
-        id: "effort", glyph: .symbol("brain"), title: CreateModelOptions.effortTitle(capability, value), placeholder: chosenEffort == nil,
-        options: efforts.map { CreateOption(id: $0, title: $0, selected: $0 == chosenEffort) }))
-    }
-    if let permission = CreateLogic.permissionMode(capability, value), !permission.options.isEmpty {
-      let current = permission.options.first { $0.id == permission.value }
-      rows.append(CreatePicker(
-        id: "permission", glyph: .symbol("checkmark.shield"), title: current?.name ?? text("model.default"), placeholder: current == nil,
-        options: permission.options.map { CreateOption(id: $0.id, title: $0.name, subtitle: $0.description ?? "", selected: $0.id == permission.value) }))
-    }
-    if let plan = CreateLogic.planMode(capability, value) {
-      rows.append(CreatePicker(id: "plan", glyph: .symbol("checklist"), title: "", toggle: plan.enabled))
-    }
-    if let fast = CreateLogic.fastMode(capability, value) {
-      rows.append(CreatePicker(id: "fast", glyph: .symbol("bolt"), title: "", toggle: fast.enabled))
-    }
+    rows += CreateSessionContext.capabilityRunConfigRows(capability: capability, choice: active, unresolved: isComposerUnresolved)
     return rows
   }
 
   /// A row picked in the run-config sheet.
   func pick(_ row: String, _ option: String) {
     switch row {
-    case "role": selectRole(option == CreateSessionContext.roleNoneOption ? nil : option)
-    case "agent": selectAgent(option)
-    case "model": change(["modelId": option, "effort": ""])
-    case "effort": change(["modelId": CreateLogic.chosenModelId(capability, active) ?? "", "effort": option])
-    case "permission": change(["permissionId": option])
-    case "fast": change(["fast": option == CreateSessionContext.toggleOn])
-    case "plan":
-      choice = CreateLogic.withPlanMode(capability, active, enabled: option == CreateSessionContext.toggleOn)
-      userEdited = true
-      changed?()
-    default: break
+    case "role":
+      selectRole(option == CreateSessionContext.roleNoneOption ? nil : option)
+    case "agent":
+      selectAgent(option)
+    default:
+      if let mutation = CreateSessionContext.runConfigMutation(
+        row: row, option: option, capability: capability, choice: active
+      ) {
+        apply([mutation])
+      }
     }
   }
 
@@ -614,14 +679,6 @@ final class SessionComposerModel {
     if let configuredName, !configuredName.isEmpty { return configuredName }
     if agentKind.cliType == "custom" { return String(localized: "settings.providers.custom", bundle: .lody) }
     return agentKind.agentType.isEmpty ? nil : RemoteSettingsSections.agentName(agentKind.agentType)
-  }
-
-  private static func agentGlyph(_ cliType: String, _ agentType: String) -> CreateGlyph {
-    switch LodyAgentIcon.mark(cliType: cliType, agentType: agentType) {
-    case .asset(let name): .asset(name)
-    case .terminal: .lody(.terminal)
-    case .generic: .lody(.agent)
-    }
   }
 
   func watchTier(workspaceId: String, userId: String, watch: Bool) {
@@ -649,49 +706,73 @@ final class SessionComposerModel {
   }
 
   var optionsJSON: String {
-    let value = active
-    let permission = CreateLogic.permissionMode(capability, value)
-    let chosenModel = CreateLogic.chosenModelId(capability, value)
-    let chosenEffort = CreateLogic.chosenEffort(capability, value)
-    var options: [String: Any] = [
-      "permissionId": permission?.value ?? "",
-      "permissions": (permission?.options ?? []).map { ["id": $0.id, "title": $0.name, "description": $0.description ?? ""] },
-      "modelId": chosenModel ?? "",
-      "effort": chosenEffort ?? "",
-      "displayModelId": CreateLogic.resolvedModelId(capability, value) ?? "",
-      "displayEffort": CreateLogic.resolvedEffort(capability, value) ?? "",
-      "models": (capability?.models ?? []).map { ["id": $0.id, "title": $0.name] },
-      "efforts": CreateLogic.effortsFor(capability, modelId: chosenModel).map { ["id": $0, "title": $0] },
-    ]
-    options["fast"] = CreateLogic.fastMode(capability, value)?.enabled
-    options["agentAsset"] = agentAsset
-    options["agentName"] = displayAgentName
-    if let role = activeRole {
-      options["roleEmoji"] = role.glyph
-      options["roleName"] = role.role.name
-    }
-    return SessionController.json(options)
+    CreateSessionContext.composerOptionsJSON(
+      capability: capability,
+      choice: active,
+      unresolved: isComposerUnresolved,
+      agentAsset: agentAsset,
+      agentName: displayAgentName,
+      role: activeRole
+    )
   }
 
   func change(_ body: [String: Any]) {
-    choice = CreateLogic.applyingComposerChange(capability, active, body: body)
-    userEdited = true
+    apply(CreateLogic.composerMutations(from: body))
+  }
+
+  private func apply(_ mutations: [RunConfigMutation]) {
+    guard !mutations.isEmpty else { return }
+    var nextChoice = active
+    var fields: EditedFields
+    var awaitingInitialSync: Bool
+    if case .edited(_, let existingFields, let existingAwaiting) = localState {
+      fields = existingFields
+      awaitingInitialSync = existingAwaiting
+    } else {
+      fields = EditedFields()
+      awaitingInitialSync = !syncProjection.isResolved && !isDraftTab && queueEditScope == nil
+    }
+    for mutation in mutations {
+      let result = CreateLogic.applying(mutation, to: nextChoice, capability: capability)
+      nextChoice = result.choice
+      switch mutation {
+      case .model:
+        fields.model = true
+        if result.clearedEffort { fields.effort = .cleared }
+      case .effort(let raw):
+        fields.effort = raw == nil ? .cleared : .set
+      case .permission:
+        if let id = result.touchedConfigId { fields.configOptionIds.insert(id) }
+        else { fields.mode = true }
+      case .plan, .fast, .configOption:
+        if let id = result.touchedConfigId { fields.configOptionIds.insert(id) }
+      }
+    }
+    localState = .edited(choice: nextChoice, fields: fields, awaitingInitialSync: awaitingInitialSync)
     changed?()
   }
 
   var sendChoice: [String: OutboxValue] {
-    guard userEdited || hasInitialChoice else { return [:] }
-    return explicitSendChoice
+    switch localState {
+    case .edited, .initial:
+      return explicitSendChoice
+    case .inherited, .pendingOutbox:
+      return [:]
+    }
   }
 
   var explicitSendChoice: [String: OutboxValue] {
     let value = active
     var result: [String: OutboxValue] = [:]
-    let explicit = capability != nil
     let chosenModel = CreateLogic.chosenModelId(capability, value)
     let chosenEffort = CreateLogic.chosenEffort(capability, value)
-    for (key, field) in [("modelId", chosenModel), ("effort", chosenEffort)] {
-      if let field { result[key] = .string(field) } else if explicit { result[key] = .null }
+    if let chosenModel {
+      result["modelId"] = .string(chosenModel)
+    }
+    if let chosenEffort {
+      result["effort"] = .string(chosenEffort)
+    } else if localState.effortCleared && capability != nil {
+      result["effort"] = .null
     }
     if let mode = value.modeId { result["modeId"] = .string(mode) }
     if let values = value.configOptionValues {
@@ -721,37 +802,34 @@ final class SessionComposerModel {
     } else {
       baseRole = pickedRole ?? durableRole
     }
-    if queueEditStash == nil {
-      queueEditStash = QueueEditRunConfigStash(
-        choice: choice,
-        userEdited: userEdited,
-        pickedRole: pickedRole,
+    if queueEditScope == nil {
+      queueEditScope = QueueEditScope(
+        savedLocal: localState,
+        savedPickedRole: pickedRole,
         originalChoice: baseChoice,
         originalRole: baseRole
       )
     } else {
-      queueEditStash?.originalChoice = baseChoice
-      queueEditStash?.originalRole = baseRole
+      queueEditScope?.originalChoice = baseChoice
+      queueEditScope?.originalRole = baseRole
     }
-    choice = baseChoice
-    userEdited = true
+    localState = .edited(choice: baseChoice, fields: EditedFields(), awaitingInitialSync: false)
     pickedRole = baseRole
     changed?()
   }
 
   func endQueueEdit() {
-    guard let stash = queueEditStash else { return }
-    queueEditStash = nil
-    choice = stash.choice
-    userEdited = stash.userEdited
-    pickedRole = stash.pickedRole
+    guard let scope = queueEditScope else { return }
+    queueEditScope = nil
+    localState = scope.savedLocal
+    pickedRole = scope.savedPickedRole
     changed?()
   }
 
   var queueEditConfigChanged: Bool {
-    guard let stash = queueEditStash else { return false }
-    if choice != stash.originalChoice { return true }
-    let origRole = stash.originalRole.flatMap { $0 }
+    guard let scope = queueEditScope else { return false }
+    if active != scope.originalChoice { return true }
+    let origRole = scope.originalRole.flatMap { $0 }
     let curRole = pickedRole.flatMap { $0 }
     return origRole != curRole
   }
@@ -762,9 +840,8 @@ final class SessionComposerModel {
     let chosenModel = CreateLogic.chosenModelId(capability, value)
     let chosenEffort = CreateLogic.chosenEffort(capability, value)
     if let chosenModel { payload["modelId"] = chosenModel }
-    else if capability != nil { payload["modelId"] = NSNull() }
     if let chosenEffort { payload["reasoningEffort"] = chosenEffort }
-    else if capability != nil { payload["reasoningEffort"] = NSNull() }
+    else if localState.effortCleared && capability != nil { payload["reasoningEffort"] = NSNull() }
     if let effortId = capability?.reasoningEffortConfigId {
       payload["reasoningEffortConfigId"] = effortId
     }
@@ -789,22 +866,13 @@ final class SessionComposerModel {
 
   func describeQueuedRunConfig(_ runConfig: QueuedMessageRunConfig?) -> DescribedQueuedRunConfig {
     let frozenChoice = Self.modelChoice(from: runConfig, fallback: active)
-    let modelId = CreateLogic.resolvedModelId(capability, frozenChoice) ?? runConfig?.modelId
-    let modelLabel: String?
-    if let modelId, let matched = capability?.models.first(where: { $0.id == modelId }) {
-      modelLabel = matched.name
-    } else {
-      modelLabel = modelId
-    }
-    let reasoningLabel = CreateLogic.resolvedEffort(capability, frozenChoice) ?? runConfig?.effort
+    let resolved = CreateLogic.resolveRunConfig(capability, frozenChoice)
+    let modelId = resolved.resolvedModelId ?? runConfig?.modelId
+    let modelLabel = modelId.flatMap { id in capability?.models.first(where: { $0.id == id })?.name } ?? modelId
+    let reasoningLabel = resolved.resolvedEffortName ?? runConfig?.effort
     let modeLabel: String?
     if let modeId = runConfig?.modeId {
-      if let permission = CreateLogic.permissionMode(capability, frozenChoice),
-         let option = permission.options.first(where: { $0.id == modeId }) {
-        modeLabel = option.name
-      } else {
-        modeLabel = modeId
-      }
+      modeLabel = resolved.permission?.options.first(where: { $0.id == modeId })?.name ?? modeId
     } else {
       modeLabel = nil
     }
@@ -817,16 +885,14 @@ final class SessionComposerModel {
     } else {
       roleName = nil
     }
-    let planOn = CreateLogic.planMode(capability, frozenChoice)?.enabled == true
-    let fastOn = CreateLogic.fastMode(capability, frozenChoice)?.enabled == true
     return DescribedQueuedRunConfig(
       agentLabel: displayAgentName,
       roleName: roleName,
       modelLabel: modelLabel,
       reasoningLabel: reasoningLabel,
       modeLabel: modeLabel,
-      planOn: planOn,
-      fastOn: fastOn
+      planOn: resolved.plan?.enabled == true,
+      fastOn: resolved.fast?.enabled == true
     )
   }
 

@@ -218,6 +218,23 @@ test('creation follows each model’s recorded options from a refresh that read 
     currentValue: false,
     options: [],
   };
+  machine.set(['agentConfig', 'dim'], {
+    id: 'dim',
+    name: 'Dimcode',
+    machineId: 'online',
+    cliType: 'builtin',
+    agentType: 'dimcode',
+    sessionDefaults: {
+      modelId: 'flash',
+      configOptionValues: {
+        thought_level: 'low',
+        api_key: 'secret-never-project',
+      },
+      modelConfigOptionValues: {
+        plain: { auth_token: 'secret-never-project' },
+      },
+    },
+  });
   // Dimcode probed on mimo: its snapshot ladder alone would serve every model.
   machine.set(['acpCapability', 'dim'], {
     cliType: 'builtin',
@@ -271,6 +288,16 @@ test('creation follows each model’s recorded options from a refresh that read 
   assert.deepEqual(result.reasoningEfforts.plain, []);
   assert.equal(result.reasoningEfforts.qwen, undefined);
   assert.deepEqual(result.fastModes, { flash: true, plain: false });
+  assert.deepEqual(result.sessionDefaults, {
+    modelId: 'flash',
+    configOptionValues: { thought_level: 'low' },
+  });
+  assert.equal(
+    result.modelConfigOptions?.flash?.find((o) => o.id === 'thought_level')
+      ?.currentValue,
+    'auto',
+  );
+  assert.equal(JSON.stringify(result).includes('secret-never-project'), false);
   // Fast exists only on a recorded model, so the control is offered and
   // hidden per model through fastModes.
   assert.ok(result.configOptions.some((option) => option.id === 'fast'));

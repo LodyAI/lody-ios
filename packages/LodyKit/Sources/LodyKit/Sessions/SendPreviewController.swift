@@ -15,7 +15,8 @@ final class SendPreviewController: SessionController {
       queue: params["queue"] as? Bool == true, steer: params["steer"] as? Bool != false,
       behavior: params["queuedMessageBehavior"] as? String == "guide" ? "guide" : "queue",
       longContext: params["longContext"] as? Bool == true,
-      lateOptions: params["lateOptions"] as? Bool == true
+      lateOptions: params["lateOptions"] as? Bool == true,
+      desktopMedium: params["desktopMedium"] as? Bool == true
     ))
     self.fixture = fixture
     let headerPreview = params["headerPreview"] as? Bool == true
@@ -72,7 +73,7 @@ final class SendPreviewController: SessionController {
     super.viewDidLoad()
     fixture.presenter = self
     let options = fixture.options
-    if fixture.record == nil, !options.queue, !options.longContext {
+    if fixture.record == nil, !options.queue, !options.longContext, !options.desktopMedium {
       chat.setInitialAttachments(#"[{"id":"fixture-file","name":"fixture.txt","uri":"file:///tmp/lody-ui-fixture.txt","kind":"file"}]"#)
     }
     if headerPreview { return }

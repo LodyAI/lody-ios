@@ -43,6 +43,22 @@ export const ConfigOption = z
   ])
   .meta({ id: 'ConfigOption' });
 
+/**
+ * Sanitized provider-level conversation defaults (display/fallback only — never auto-sent
+ * as turn overrides). Secret-looking keys are stripped before crossing the host bridge;
+ * values stay `z.unknown()` because Swift contract codegen maps them to `JSONValue`.
+ */
+export const AgentSessionDefaults = z
+  .object({
+    modelId: z.string().optional(),
+    modeId: z.string().optional(),
+    configOptionValues: z.record(z.string(), z.unknown()).optional(),
+    modelConfigOptionValues: z
+      .record(z.string(), z.record(z.string(), z.unknown()))
+      .optional(),
+  })
+  .meta({ id: 'AgentSessionDefaults' });
+
 export const Capability = z
   .object({
     machineId: z.string(),
@@ -57,6 +73,8 @@ export const Capability = z
     reasoningEfforts: z.record(z.string(), z.array(z.string())),
     reasoningEffortConfigId: z.string().optional(),
     configOptions: z.array(ConfigOption).optional(),
+    modelConfigOptions: z.record(z.string(), z.array(ConfigOption)).optional(),
+    sessionDefaults: AgentSessionDefaults.optional(),
     steer: z.boolean(),
   })
   .meta({ id: 'Capability' });

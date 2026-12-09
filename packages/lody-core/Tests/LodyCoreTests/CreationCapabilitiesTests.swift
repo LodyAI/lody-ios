@@ -50,4 +50,102 @@ final class CreationCapabilitiesTests: XCTestCase {
     XCTAssertEqual(CreateLogic.permissionMode(deepseekMode, ModelChoice(modeId: "read-only"))?.value, "read-only")
     XCTAssertEqual(CreateLogic.permissionMode(deepseekMode, ModelChoice())?.value, "workspace-write")
   }
+
+  func testPerModelDefaultsAndObservedOptionsPreventBorrowingProbedLowEffort() throws {
+    let modelChoices = [
+      CapabilityChoice(id: "mini", name: "Mini"),
+      CapabilityChoice(id: "gpt-5.4", name: "GPT-5.4"),
+      CapabilityChoice(id: "gpt-5.4-pro", name: "GPT-5.4 Pro"),
+      CapabilityChoice(id: "other", name: "Other"),
+    ]
+    let effortChoices = [
+      CapabilityChoice(id: "low", name: "Low"),
+      CapabilityChoice(id: "medium", name: "Medium"),
+      CapabilityChoice(id: "high", name: "High"),
+    ]
+    let presetChoices = [
+      CapabilityChoice(id: "balanced", name: "Balanced"),
+      CapabilityChoice(id: "coder", name: "Coder"),
+    ]
+    let capability = Capability(
+      machineId: "m1", agentConfigId: "a1", cliType: "builtin", agentType: "codex",
+      models: modelChoices,
+      modes: [CapabilityChoice(id: "agent-auto-review", name: "Auto"), CapabilityChoice(id: "agent-full-access", name: "Full")],
+      reasoningEfforts: [
+        "mini": ["low", "medium"],
+        "gpt-5.4": ["low", "medium", "high"],
+        "gpt-5.4-pro": ["low", "medium", "high"],
+        "other": ["low", "medium", "high"],
+      ],
+      reasoningEffortConfigId: "reasoning_effort",
+      configOptions: [
+        ConfigOption(id: "model", name: "Model", category: "model", type: "select", currentValue: .string("mini"), options: modelChoices),
+        ConfigOption(id: "reasoning_effort", name: "Reasoning", category: "thought_level", type: "select", currentValue: .string("low"), options: effortChoices),
+        ConfigOption(id: "agent_preset", name: "Agent preset", type: "select", currentValue: .string("balanced"), options: presetChoices),
+      ],
+      modelConfigOptions: [
+        "gpt-5.4": [
+          ConfigOption(id: "reasoning_effort", name: "Reasoning", category: "thought_level", type: "select", currentValue: .string("medium"), options: effortChoices),
+          ConfigOption(id: "agent_preset", name: "Agent preset", type: "select", currentValue: nil, options: presetChoices),
+        ],
+      ],
+      sessionDefaults: AgentSessionDefaults(
+        modelId: "gpt-5.4",
+        modeId: "agent-full-access",
+        configOptionValues: ["reasoning_effort": .string("medium")],
+        modelConfigOptionValues: ["gpt-5.4-pro": ["reasoning_effort": .string("high")]]
+      )
+    )
+
+    // Session defaults resolve model & effort without borrowing probed mini's "low" or dynamic options[0].
+    let defaultResolved = CreateLogic.resolveRunConfig(capability, ModelChoice())
+    XCTAssertEqual(defaultResolved.resolvedModelId, "gpt-5.4")
+    XCTAssertEqual(defaultResolved.resolvedEffort, "medium")
+    XCTAssertEqual(defaultResolved.permission?.value, "agent-full-access")
+    XCTAssertEqual(defaultResolved.extraDynamicOptions.map(\.option.id), ["agent_preset"])
+    XCTAssertNil(defaultResolved.extraDynamicOptions.first?.value)
+
+    // Per-model sessionDefaults apply to gpt-5.4-pro.
+    XCTAssertEqual(CreateLogic.resolvedEffort(capability, ModelChoice(modelId: "gpt-5.4-pro")), "high")
+
+    // Another model without observed configOptions or defaults must NOT borrow probed mini's "low" or "balanced".
+    let otherResolved = CreateLogic.resolveRunConfig(capability, ModelChoice(modelId: "other"))
+    XCTAssertNil(otherResolved.resolvedEffort)
+    XCTAssertNil(otherResolved.extraDynamicOptions.first?.value)
+
+    // Provider-supported "default" effort option (e.g. Claude) stays valid and selectable.
+    let claude = Capability(
+      machineId: "m1", cliType: "builtin", agentType: "claude",
+      models: [CapabilityChoice(id: "sonnet", name: "Sonnet")],
+      reasoningEfforts: ["sonnet": ["default", "low", "medium", "high"]],
+      reasoningEffortConfigId: "effort",
+      configOptions: [
+        ConfigOption(id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: .string("default"), options: [
+          CapabilityChoice(id: "default", name: "Default"),
+        ] + effortChoices),
+      ]
+    )
+    XCTAssertEqual(CreateLogic.resolveRunConfig(claude, ModelChoice()).resolvedEffort, "default")
+    XCTAssertEqual(CreateLogic.resolvedEffort(claude, ModelChoice(effort: "default")), "default")
+
+    // Custom thought_level value persisted from desktop is not dropped even if probed model options omitted it.
+    let customThought = Capability(
+      machineId: "m1", cliType: "builtin", agentType: "antigravity",
+      models: [CapabilityChoice(id: "a", name: "A"), CapabilityChoice(id: "b", name: "B")],
+      reasoningEfforts: ["a": ["low"], "b": ["low", "medium", "high"]],
+      reasoningEffortConfigId: "thought_level",
+      configOptions: [
+        ConfigOption(id: "model", name: "Model", category: "model", type: "select", currentValue: .string("a"), options: [
+          CapabilityChoice(id: "a", name: "A"),
+          CapabilityChoice(id: "b", name: "B"),
+        ]),
+        ConfigOption(id: "thought_level", name: "Thinking", category: "thought_level", type: "select", currentValue: .string("low"), options: [
+          CapabilityChoice(id: "low", name: "Low"),
+        ]),
+      ]
+    )
+    let persisted = ModelChoice(modelId: "b", configOptionValues: ["thought_level": .string("medium")])
+    XCTAssertEqual(CreateLogic.chosenEffort(customThought, persisted), "medium")
+    XCTAssertEqual(CreateLogic.resolvedEffort(customThought, persisted), "medium")
+  }
 }

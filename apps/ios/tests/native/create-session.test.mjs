@@ -1,4 +1,5 @@
 import {
+  fastModeFor,
   permissionModeFor,
   withPermissionMode,
 } from '../../../../packages/cloud-runtime/src/protocol/capability.ts';
@@ -226,6 +227,49 @@ test('create a project session, open its empty history and dispatch the first tu
     withPermissionMode(generic, {}, 'agent').configOptionValues.approval,
     'agent',
     'config-only mode sends its config ID, not legacy modeId',
+  );
+  // Borrowed snapshot from probed model must never supply currentValue for another model.
+  const probedFastCap = {
+    ...grok,
+    configOptions: [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'probed',
+        options: [
+          { id: 'probed', name: 'Probed' },
+          { id: 'other', name: 'Other' },
+        ],
+      },
+      {
+        id: 'fast',
+        name: 'Fast',
+        type: 'boolean',
+        currentValue: true,
+        options: [],
+      },
+      {
+        id: 'permission_mode',
+        name: 'Permission',
+        category: '_permission',
+        type: 'select',
+        currentValue: 'auto',
+        options: [
+          { id: 'ask', name: 'Ask' },
+          { id: 'auto', name: 'Auto' },
+        ],
+      },
+    ],
+  };
+  assert.equal(
+    fastModeFor(probedFastCap, { modelId: 'other' })?.enabled,
+    false,
+  );
+  assert.equal(
+    permissionModeFor(probedFastCap, { modelId: 'other' })?.value,
+    undefined,
   );
   assert.equal(
     grok.configOptions.some((item) => item.id === 'invalid'),

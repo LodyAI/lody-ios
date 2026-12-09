@@ -233,17 +233,7 @@ enum CreateSessionContext {
     // Role sits above Agent because a Role answers every row under it (web). Shown whenever the
     // Roles are listed, even with none to pick: then it reads None.
     if form.roles != nil, !page.agents.isEmpty {
-      let active = form.activeRole
-      // An empty glyph keeps None's title in line with the Roles' emoji.
-      let none = CreateOption(id: roleNoneOption, title: text("create.role.none"), glyph: .emoji(""), selected: active == nil)
-      rows.append(CreatePicker(
-        id: "role", glyph: active.map { CreateGlyph.emoji($0.glyph) } ?? .lody(.user), title: active?.role.name ?? text("create.role.none"),
-        placeholder: active == nil,
-        options: [none] + form.roleItems.map { item in
-          CreateOption(
-            id: item.role.id, title: item.role.name, subtitle: item.unavailable.map(text) ?? "",
-            glyph: .emoji(item.glyph), selected: item.role.id == active?.role.id, disabled: item.unavailable != nil)
-        }))
+      rows.append(roleRow(active: form.activeRole, items: form.roleItems))
     }
     if !page.agents.isEmpty {
       rows.append(CreatePicker(
@@ -252,34 +242,165 @@ enum CreateSessionContext {
         options: page.agents.map { CreateOption(id: $0.key, title: $0.name, glyph: agentGlyph($0.cliType, $0.agentType), selected: $0.key == page.agentKey) }))
     }
     guard let capability = page.capability else { return rows }
-    let selectedModelId = CreateLogic.selectedModelOptionId(capability, page.choice)
-    let chosenEffort = CreateLogic.chosenEffort(capability, page.choice)
+    rows += capabilityRunConfigRows(capability: capability, choice: page.choice)
+    return rows
+  }
+
+  /// Shared Role row for both New Session and in-conversation run-config sheets.
+  static func roleRow(active: CreateRoleItem?, items: [CreateRoleItem]) -> CreatePicker {
+    // An empty glyph keeps None's title in line with the Roles' emoji.
+    let none = CreateOption(id: roleNoneOption, title: text("create.role.none"), glyph: .emoji(""), selected: active == nil)
+    return CreatePicker(
+      id: "role", glyph: active.map { CreateGlyph.emoji($0.glyph) } ?? .lody(.user),
+      title: active?.role.name ?? text("create.role.none"),
+      placeholder: active == nil,
+      options: [none] + items.map { item in
+        CreateOption(
+          id: item.role.id, title: item.role.name, subtitle: item.unavailable.map(text) ?? "",
+          glyph: .emoji(item.glyph), selected: item.role.id == active?.role.id, disabled: item.unavailable != nil)
+      })
+  }
+
+  /// Shared Model, Reasoning, Mode, Plan, Fast, and dynamic `config:<id>` rows for both New Session
+  /// and in-conversation run-config sheets. When `unresolved` is true (existing conversation still
+  /// syncing), every selector shows a neutral loading placeholder with no checkmarks and boolean
+  /// toggles are hidden so probed values never masquerade as the conversation's persisted settings.
+  static func capabilityRunConfigRows(
+    capability: Capability,
+    choice: ModelChoice,
+    unresolved: Bool = false
+  ) -> [CreatePicker] {
+    let resolved = CreateLogic.resolveRunConfig(capability, choice)
+    let selectedModelId = unresolved ? nil : resolved.selectedModelOptionId
+    let selectedEffortId = unresolved ? nil : resolved.resolvedEffort
+    var rows: [CreatePicker] = []
+
     if !capability.models.isEmpty {
-      let current = capability.models.first { $0.id == selectedModelId }
+      let title = unresolved ? text("common.reading") : CreateModelOptions.modelTitle(capability, resolved)
       rows.append(CreatePicker(
-        id: "model", glyph: .symbol("cpu"), title: CreateModelOptions.modelTitle(capability, page.choice), placeholder: current == nil,
+        id: "model", glyph: .symbol("cpu"), title: title, placeholder: unresolved || selectedModelId == nil,
         options: capability.models.map { CreateOption(id: $0.id, title: $0.name, selected: $0.id == selectedModelId) },
         searchPlaceholder: text("create.context.searchModels")))
     }
-    let efforts = CreateLogic.effortsFor(capability, modelId: CreateLogic.chosenModelId(capability, page.choice))
-    if !efforts.isEmpty {
+
+    if !resolved.efforts.isEmpty {
+      let title = unresolved ? text("common.reading") : CreateModelOptions.effortTitle(resolved)
       rows.append(CreatePicker(
-        id: "effort", glyph: .symbol("brain"), title: CreateModelOptions.effortTitle(capability, page.choice), placeholder: chosenEffort == nil,
-        options: efforts.map { CreateOption(id: $0, title: $0, selected: $0 == chosenEffort) }))
+        id: "effort", glyph: .symbol("brain"), title: title, placeholder: unresolved || selectedEffortId == nil,
+        options: resolved.efforts.map { effort in
+          CreateOption(id: effort.id, title: effort.name, selected: effort.id == selectedEffortId)
+        }))
     }
-    if let permission = CreateLogic.permissionMode(capability, page.choice), !permission.options.isEmpty {
-      let current = permission.options.first { $0.id == permission.value }
+
+    if let permission = resolved.permission, !permission.options.isEmpty {
+      let currentId = unresolved ? nil : permission.value
+      let current = currentId.flatMap { id in permission.options.first { $0.id == id } }
+      let title = unresolved ? text("common.reading") : (current?.name ?? text("create.runConfig.notSet"))
       rows.append(CreatePicker(
-        id: "permission", glyph: .symbol("checkmark.shield"), title: current?.name ?? text("model.default"), placeholder: current == nil,
-        options: permission.options.map { CreateOption(id: $0.id, title: $0.name, subtitle: $0.description ?? "", selected: $0.id == permission.value) }))
+        id: "permission", glyph: .symbol("checkmark.shield"), title: title, placeholder: current == nil,
+        options: permission.options.map { CreateOption(id: $0.id, title: $0.name, subtitle: $0.description ?? "", selected: $0.id == currentId) }))
     }
-    if let plan = CreateLogic.planMode(capability, page.choice) {
-      rows.append(CreatePicker(id: "plan", glyph: .symbol("checklist"), title: "", toggle: plan.enabled))
+
+    if !unresolved {
+      if let plan = resolved.plan {
+        rows.append(CreatePicker(id: "plan", glyph: .symbol("checklist"), title: "", toggle: plan.enabled))
+      }
+      if let fast = resolved.fast {
+        rows.append(CreatePicker(id: "fast", glyph: .symbol("bolt"), title: "", toggle: fast.enabled))
+      }
     }
-    if let fast = CreateLogic.fastMode(capability, page.choice) {
-      rows.append(CreatePicker(id: "fast", glyph: .symbol("bolt"), title: "", toggle: fast.enabled))
+
+    for dynamic in resolved.extraDynamicOptions {
+      let option = dynamic.option
+      let rowId = "config:" + option.id
+      let label = CreateModelOptions.configTitle(option)
+      if option.type == "boolean" {
+        if !unresolved {
+          rows.append(CreatePicker(id: rowId, glyph: .symbol("slider.horizontal.3"), title: "", label: label, toggle: dynamic.value == .bool(true)))
+        }
+      } else {
+        var currentId: String?
+        if !unresolved, case .string(let id)? = dynamic.value { currentId = id }
+        let matched = currentId.flatMap { id in option.options.first { $0.id == id } }
+        let title: String
+        if unresolved {
+          title = text("common.reading")
+        } else if let matched {
+          title = CreateModelOptions.configValueTitle(option, matched.id)
+        } else if let currentId {
+          title = currentId
+        } else {
+          title = text("create.runConfig.notSet")
+        }
+        rows.append(CreatePicker(
+          id: rowId, glyph: .symbol("slider.horizontal.3"), title: title, label: label,
+          placeholder: unresolved || currentId == nil,
+          options: option.options.map { item in
+            CreateOption(
+              id: item.id, title: CreateModelOptions.configValueTitle(option, item.id),
+              subtitle: item.description ?? "", selected: item.id == currentId)
+          }))
+      }
     }
     return rows
+  }
+
+  /// Parses a run-config sheet pick (`model`, `effort`, `permission`, `plan`, `fast`, or `config:<id>`)
+  /// into a typed `RunConfigMutation`.
+  static func runConfigMutation(
+    row: String,
+    option: String,
+    capability: Capability?,
+    choice: ModelChoice
+  ) -> RunConfigMutation? {
+    switch row {
+    case "model": return .model(option)
+    case "effort": return .effort(option)
+    case "permission": return .permission(option)
+    case "plan": return .plan(option == toggleOn)
+    case "fast": return .fast(option == toggleOn)
+    case let id where id.hasPrefix("config:"):
+      let configId = String(id.dropFirst("config:".count))
+      let configOption = CreateLogic.resolveRunConfig(capability, choice).extraDynamicOptions.first { $0.option.id == configId }?.option
+      if configOption?.type == "boolean" {
+        return .configOption(id: configId, value: .bool(option == toggleOn))
+      }
+      return .configOption(id: configId, value: .string(option))
+    default:
+      return nil
+    }
+  }
+
+  /// Serializes `ChatComposerOptions` JSON for both New Session and existing conversation composers.
+  static func composerOptionsJSON(
+    capability: Capability?,
+    choice: ModelChoice,
+    unresolved: Bool = false,
+    agentAsset: String?,
+    agentName: String?,
+    role: CreateRoleItem?
+  ) -> String {
+    let resolved = CreateLogic.resolveRunConfig(capability, choice)
+    let permission = unresolved ? nil : resolved.permission
+    let options = ChatComposerOptions(
+      modelId: unresolved ? "" : (resolved.chosenModelId ?? ""),
+      effort: unresolved ? "" : (resolved.chosenEffort ?? ""),
+      displayModelId: unresolved ? "" : (resolved.resolvedModelId ?? ""),
+      displayEffort: unresolved ? "" : (resolved.resolvedEffort ?? ""),
+      permissionId: permission?.value ?? "",
+      permissions: permission.map { state in
+        state.options.map { ChatComposerOption(id: $0.id, title: $0.name, description: $0.description ?? "") }
+      },
+      fast: unresolved ? nil : resolved.fast?.enabled,
+      models: (capability?.models ?? []).map { ChatComposerOption(id: $0.id, title: $0.name) },
+      efforts: resolved.efforts.map { ChatComposerOption(id: $0.id, title: $0.name) },
+      agentAsset: agentAsset,
+      agentName: agentName,
+      roleEmoji: unresolved ? nil : role?.glyph,
+      roleName: unresolved ? nil : role?.role.name
+    )
+    guard let data = try? JSONEncoder().encode(options) else { return "{}" }
+    return String(decoding: data, as: UTF8.self)
   }
 
   /// Web's "Recently used" group atop the run-config menu: whole configurations a chat was
@@ -319,7 +440,7 @@ enum CreateSessionContext {
 
   static func runConfigLabel(_ id: String) -> String { text(runConfigLabels[id] ?? "create.runConfig.mode") }
 
-  private static func agentGlyph(_ cliType: String?, _ agentType: String?) -> CreateGlyph {
+  static func agentGlyph(_ cliType: String?, _ agentType: String?) -> CreateGlyph {
     switch LodyAgentIcon.mark(cliType: cliType, agentType: agentType) {
     case .asset(let name): .asset(name)
     case .terminal: .lody(.terminal)
