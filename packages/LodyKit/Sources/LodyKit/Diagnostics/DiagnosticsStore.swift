@@ -307,7 +307,7 @@ final class DiagnosticsStore: @unchecked Sendable {
       case "syncStatus", "runtimePhase":
         return ["starting", "syncing", "live", "offline", "background", "failed", "stopped"].contains(value)
       case "syncCode", "runtimeReason", "diagnosticStage", "fileErrorCode": return Self.syncCode(value) == value
-      case "streamKind": return ["meta", "workspace", "machine", "session", "repo"].contains(value)
+      case "streamKind": return ["meta", "workspace", "machine", "session", "repo", "roost", "other"].contains(value)
       case "permission": return ["notDetermined", "denied", "authorized", "provisional", "ephemeral"].contains(value)
       case "reason":
         return ["start", "background", "foreground", "catalog_inactive", "create_cancelled", "toggle_off",

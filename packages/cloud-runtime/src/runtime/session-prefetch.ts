@@ -24,13 +24,13 @@ export type SessionPrefetchPolicy = {
 };
 
 export const MOBILE_SESSION_PREFETCH_POLICY: SessionPrefetchPolicy = {
-  candidateWindow: 20,
-  initialDelayMs: 3_000,
-  burstDebounceMs: 1_500,
-  batchCooldownMs: 10_000,
+  candidateWindow: 10,
+  initialDelayMs: 5_000,
+  burstDebounceMs: 2_000,
+  batchCooldownMs: 20_000,
   prefetchTimeoutMs: 20_000,
   failedCooldownMs: 60_000,
-  runningRePrefetchCooldownMs: 5 * 60_000,
+  runningRePrefetchCooldownMs: 10 * 60_000,
 };
 
 export type SessionPrefetchHighWaterStore = {

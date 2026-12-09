@@ -6,7 +6,13 @@ import {
   createLocalStorageHighWaterStore,
   createSessionPrefetchCoordinator,
   isSessionUnreadForPrefetch,
+  MOBILE_SESSION_PREFETCH_POLICY,
 } from '../../../../packages/cloud-runtime/src/runtime/session-prefetch.ts';
+import {
+  classifyStreamsIngressUrl,
+  installFetchIngressMeter,
+  NetworkIngressMeter,
+} from '../../../../packages/cloud-runtime/src/runtime/network-ingress.ts';
 import { openWorkspaceRepo } from '../../../../packages/cloud-runtime/src/runtime/workspace-repo.ts';
 
 function createFakeScheduler() {
@@ -613,5 +619,80 @@ test('WorkspaceRepoSession.syncSessionDocOnce persists synced updates, unloads m
     await session?.destroy();
     globalThis.fetch = previousFetch;
     sourceDoc.free();
+  }
+});
+
+test('MOBILE_SESSION_PREFETCH_POLICY uses conservative mobile window and cooldowns', () => {
+  assert.equal(MOBILE_SESSION_PREFETCH_POLICY.candidateWindow, 10);
+  assert.ok(MOBILE_SESSION_PREFETCH_POLICY.initialDelayMs >= 5_000);
+  assert.ok(MOBILE_SESSION_PREFETCH_POLICY.batchCooldownMs >= 20_000);
+  assert.ok(
+    MOBILE_SESSION_PREFETCH_POLICY.runningRePrefetchCooldownMs >= 10 * 60_000,
+  );
+});
+
+test('NetworkIngressMeter classifies Streams URLs into coarse buckets and meters fetch content-length', async () => {
+  assert.equal(
+    classifyStreamsIngressUrl(
+      'https://streams.example.invalid/ds/lody/ws-1%3Ameta/bootstrap',
+    ),
+    'meta',
+  );
+  assert.equal(
+    classifyStreamsIngressUrl(
+      'https://streams.example.invalid/ds/lody/ws-1%3Awf%3Aworkspace',
+    ),
+    'workspace',
+  );
+  assert.equal(
+    classifyStreamsIngressUrl(
+      'https://streams.example.invalid/ds/lody/ws-1%3Amf%3Amachine-1',
+    ),
+    'machine',
+  );
+  assert.equal(
+    classifyStreamsIngressUrl(
+      'https://streams.example.invalid/ds/lody/ws-1%3Ash%3Asess-1',
+    ),
+    'roost',
+  );
+  assert.equal(
+    classifyStreamsIngressUrl(
+      'https://streams.example.invalid/ds/lody/ws-1%3As%3Asess-1',
+    ),
+    'session',
+  );
+  assert.equal(
+    classifyStreamsIngressUrl('https://convex.example.invalid/api/query'),
+    'other',
+  );
+
+  const meter = new NetworkIngressMeter();
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(new Uint8Array(100), {
+      status: 200,
+      headers: { 'content-length': String(128 * 1024) },
+    });
+  const uninstall = installFetchIngressMeter(meter);
+  try {
+    await globalThis.fetch(
+      'https://streams.example.invalid/ds/lody/ws-1%3Ash%3Asess-42',
+    );
+    await globalThis.fetch(
+      'https://streams.example.invalid/ds/lody/ws-1%3Ameta',
+    );
+    const drained = meter.drain(64 * 1024);
+    assert.deepEqual(
+      drained.sort((a, b) => a.bucket.localeCompare(b.bucket)),
+      [
+        { bucket: 'meta', bytes: 128 * 1024 },
+        { bucket: 'roost', bytes: 128 * 1024 },
+      ],
+    );
+    assert.deepEqual(meter.drain(1), []);
+  } finally {
+    uninstall();
+    globalThis.fetch = previousFetch;
   }
 });

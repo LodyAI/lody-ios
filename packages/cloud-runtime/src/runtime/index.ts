@@ -124,6 +124,10 @@ import {
   streamsWebSocketEnabled,
   streamsWebSocketFor,
 } from './live-read.ts';
+import {
+  installFetchIngressMeter,
+  NetworkIngressMeter,
+} from './network-ingress.ts';
 const host = (globalThis as any).webkit.messageHandlers.dataRuntime;
 const send = (message: object) => host.postMessage(message);
 const channel = createChannel(
@@ -137,6 +141,32 @@ const channel = createChannel(
   },
 );
 setSessionTraceSink((event) => channel.emit('sessionTrace', event));
+const networkIngress = new NetworkIngressMeter();
+installFetchIngressMeter(networkIngress);
+let networkIngressTimer: ReturnType<typeof setInterval> | undefined;
+function flushNetworkIngress(minBytesPerBucket = 64 * 1024) {
+  for (const item of networkIngress.drain(minBytesPerBucket)) {
+    const kb = Math.max(1, Math.round(item.bytes / 1024));
+    channel.emit('diagnostic', {
+      stage: 'network_ingress',
+      stream: item.bucket,
+      code: `kb_${kb}`,
+    });
+  }
+}
+function updateNetworkIngressTimer(active: boolean) {
+  if (networkIngressTimer !== undefined) {
+    clearInterval(networkIngressTimer);
+    networkIngressTimer = undefined;
+  }
+  if (active) {
+    networkIngressTimer = setInterval(() => {
+      flushNetworkIngress(64 * 1024);
+    }, 60_000);
+  } else {
+    flushNetworkIngress(16 * 1024);
+  }
+}
 function emitSession(event: SessionRuntimeEvent) {
   if (event.type === 'session') {
     const { type, ...payload } = event;
@@ -2057,7 +2087,19 @@ async function prefetchSessionOnce(
     ) {
       return 'skipped';
     }
-    const repo = canUseWorkspaceRepo() ? currentWorkspaceRepo() : undefined;
+    // Roost transcript history lives in the Roost stream (`:sh:<id>`). Only warm the
+    // Loro control doc (`:s:<id>`) during prefetch while the session is actively running
+    // or requesting permission; idle unread Roost sessions join `:s:<id>` on demand.
+    const statusType =
+      meta.status && typeof meta.status === 'object'
+        ? (meta.status as { type?: unknown }).type
+        : undefined;
+    const isActiveRoost =
+      statusType === 'running' || statusType === 'requestPermission';
+    const repo =
+      isActiveRoost && canUseWorkspaceRepo()
+        ? currentWorkspaceRepo()
+        : undefined;
     if (repo && repo.workspaceId === workspaceId && !repo.destroyed()) {
       await repo
         .syncSessionDocOnce(sessionId, {
@@ -2199,6 +2241,7 @@ const ctx: RuntimeContext = {
   setForeground(active) {
     foreground = active;
     if (!active) scheduleStatusRefresh(null);
+    updateNetworkIngressTimer(active);
     sessionPrefetch?.coordinator.refresh();
   },
   cancelSessionPrefetch(sessionId) {

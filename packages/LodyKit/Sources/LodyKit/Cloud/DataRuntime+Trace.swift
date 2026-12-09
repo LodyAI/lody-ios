@@ -34,11 +34,12 @@ extension DataRuntime {
       "repo_room_disconnected",
       "repo_room_recovered",
       "repo_open_failed",
+      "network_ingress",
     ]
     guard tracked.contains(value.stage) else { return }
     let streamKind: String
     switch value.stream {
-    case "meta", "workspace", "session", "repo":
+    case "meta", "workspace", "session", "repo", "roost", "other":
       streamKind = value.stream
     default:
       streamKind = "machine"
@@ -48,7 +49,10 @@ extension DataRuntime {
       "streamKind": streamKind,
       "generation": String(generation),
     ]
-    if let code = value.code, DiagnosticsStore.syncCode(code) == code {
+    if value.stage == "network_ingress", let code = value.code, code.hasPrefix("kb_"),
+       let kb = Int(code.dropFirst(3)), kb > 0 {
+      fields["responseBytes"] = String(kb * 1024)
+    } else if let code = value.code, DiagnosticsStore.syncCode(code) == code {
       fields["syncCode"] = code
     }
     DiagnosticsStore.shared.record("runtime", "runtime_diagnostic", fields: fields)
