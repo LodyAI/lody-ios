@@ -51,6 +51,20 @@ export function registerSharing(ctx: RuntimeContext) {
     progress: (progress) => channel.emit('shareProgress', progress),
     broker: ctx.broker,
   });
+  async function waitMetaCatchUp(workspaceId: string) {
+    if (!workspaceId || workspaceId !== state.workspace) return;
+    if (state.metaReplica && !state.unhealthy.has('meta')) return;
+    const wait = state.catchingUp?.get('meta');
+    if (!wait) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      wait,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 3000);
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+  }
   function previewControl(sessionId: string, userId: string) {
     const { workspaceId, machineId, getGrant } = machineFor(
       ctx,
@@ -84,13 +98,18 @@ export function registerSharing(ctx: RuntimeContext) {
     return shared ? { outcome: 'state', ...shared } : { outcome: 'closed' };
   });
   channel.handle('sessionPreview', async (args) => {
+    const workspace = state.workspace;
     const doc = sessionDoc(args.sessionId);
     const target = doc && previewTarget(doc);
     if (args.action === 'status') {
+      await waitMetaCatchUp(workspace);
+      if (state.workspace !== workspace) throw new Error('workspace_changed');
       const control = previewControl(args.sessionId, args.userId);
       return statusPreview({ ...control, target });
     }
     if (args.action === 'revoke') {
+      await waitMetaCatchUp(workspace);
+      if (state.workspace !== workspace) throw new Error('workspace_changed');
       const control = previewControl(args.sessionId, args.userId);
       const stopProcess = args.stopProcess === true;
       if (stopProcess) {
@@ -105,6 +124,8 @@ export function registerSharing(ctx: RuntimeContext) {
       });
     }
     if (!target) return { error: 'unavailable' };
+    await waitMetaCatchUp(workspace);
+    if (state.workspace !== workspace) throw new Error('workspace_changed');
     const control = previewControl(args.sessionId, args.userId);
     return createPreview({ ...control, target, restart: args.restart });
   });
@@ -116,6 +137,9 @@ export function registerSharing(ctx: RuntimeContext) {
         ?.protocolCapabilities) as Record<string, number> | undefined;
   }
   channel.handle('iosSimulatorControl', async (args) => {
+    if (args.workspaceId !== state.workspace)
+      throw new Error('metadata_not_ready');
+    await waitMetaCatchUp(args.workspaceId);
     if (args.workspaceId !== state.workspace)
       throw new Error('metadata_not_ready');
     const control = previewControl(args.sessionId, args.userId);
@@ -137,6 +161,9 @@ export function registerSharing(ctx: RuntimeContext) {
     return iosSimulatorControl({ ...control, command });
   });
   channel.handle('androidEmulatorControl', async (args) => {
+    if (args.workspaceId !== state.workspace)
+      throw new Error('metadata_not_ready');
+    await waitMetaCatchUp(args.workspaceId);
     if (args.workspaceId !== state.workspace)
       throw new Error('metadata_not_ready');
     const control = previewControl(args.sessionId, args.userId);

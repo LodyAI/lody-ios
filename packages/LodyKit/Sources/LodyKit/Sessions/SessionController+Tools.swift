@@ -468,13 +468,17 @@ extension SessionController {
       } catch {
         entry.controller.linkStatus = .needsRegenerate
         if viewIfLoaded?.window != nil { presentBrowserError(error) }
-        else { LodyToastOverlay.shared.show(message: error.localizedDescription, kind: .error) }
+        else { LodyToastOverlay.shared.show(message: SessionRemotePreview.browserErrorMessage(for: error), kind: .error) }
       }
     }
   }
 
   private func presentBrowserError(_ error: Error) {
-    let alert = UIAlertController(title: String(localized: "session.preview.failed", bundle: .lody), message: String(describing: error), preferredStyle: .alert)
+    let alert = UIAlertController(
+      title: String(localized: "session.preview.failed", bundle: .lody),
+      message: SessionRemotePreview.browserErrorMessage(for: error),
+      preferredStyle: .alert
+    )
     alert.addAction(UIAlertAction(title: String(localized: "common.ok", bundle: .lody), style: .default))
     present(alert, animated: true)
   }

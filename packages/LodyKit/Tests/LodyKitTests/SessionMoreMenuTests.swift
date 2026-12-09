@@ -382,6 +382,30 @@ final class SessionMoreMenuTests: XCTestCase {
     XCTAssertTrue(SessionRemotePreview.isBrowserServerStoppedError("port_not_listening"))
     XCTAssertTrue(SessionRemotePreview.isBrowserServerStoppedError("local_server_unreachable"))
     XCTAssertFalse(SessionRemotePreview.isBrowserServerStoppedError("tunnel_creation_failed"))
+
+    XCTAssertEqual(
+      SessionRemotePreview.browserErrorMessage(for: SettingsError("Preview tunnel failed: rate limited")),
+      "Preview tunnel failed: rate limited"
+    )
+    let notReadyMessage = SessionRemotePreview.browserErrorMessage(
+      for: DataRuntime.failure("command_failed", "metadata_not_ready")
+    )
+    XCTAssertEqual(notReadyMessage, String(localized: "native.runtime.sessionNotSyncedRetry", bundle: .lody))
+    XCTAssertFalse(notReadyMessage.contains("LodyKit.DataRuntime"))
+
+    let offlineMessage = SessionRemotePreview.browserErrorMessage(
+      for: DataRuntime.failure("command_failed", "machine_unavailable")
+    )
+    XCTAssertEqual(offlineMessage, String(localized: "session.remotePreview.machineOffline", bundle: .lody))
+
+    let scopeExpiredMessage = SessionRemotePreview.browserErrorMessage(for: OutboxError.scopeExpired)
+    XCTAssertEqual(scopeExpiredMessage, String(localized: "native.runtime.sessionNotSyncedRetry", bundle: .lody))
+
+    let genericRuntimeMessage = SessionRemotePreview.browserErrorMessage(
+      for: DataRuntime.failure("command_failed", "unexpected_internal_code")
+    )
+    XCTAssertEqual(genericRuntimeMessage, String(localized: "session.preview.generic", bundle: .lody))
+    XCTAssertFalse(genericRuntimeMessage.contains("LodyKit.DataRuntime"))
   }
 
   func testSideRailMovesBackTabsAndMoreAndLiftsHeaderInDuoPortrait() throws {

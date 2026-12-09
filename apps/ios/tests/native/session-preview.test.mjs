@@ -444,3 +444,167 @@ test('device control reuses key for secretless list/stop and mints fresh keys fo
   assert.notEqual(keys[2], keys[0]);
   assert.notEqual(keys[2], keys[3]);
 });
+
+const sharingBundle = await build({
+  stdin: {
+    contents: "export { registerSharing } from './handlers/sharing.ts';",
+    resolveDir: new URL(
+      '../../../../packages/cloud-runtime/src/runtime/',
+      import.meta.url,
+    ).pathname,
+    loader: 'ts',
+  },
+  bundle: true,
+  format: 'esm',
+  platform: 'browser',
+  write: false,
+  plugins: [
+    {
+      name: 'sharing-handler-stubs',
+      setup(b) {
+        b.onResolve({ filter: /^\.\.\/machine-rpc$/ }, () => ({
+          path: 'machine-rpc',
+          namespace: 'stub',
+        }));
+        b.onLoad({ filter: /^machine-rpc$/, namespace: 'stub' }, () => ({
+          contents: `
+            export const rpcCalls = [];
+            export let rpcHandler = async () => ({ result: { success: true } });
+            export function setRpcHandler(fn) { rpcHandler = fn; }
+            export async function machineRpc(workspaceId, machineId, method, params) {
+              rpcCalls.push({ workspaceId, machineId, method, params });
+              return rpcHandler({ workspaceId, machineId, method, params });
+            }
+          `,
+        }));
+        b.onResolve({ filter: /^\.\.\/session$/ }, () => ({
+          path: 'session',
+          namespace: 'stub',
+        }));
+        b.onLoad({ filter: /^session$/, namespace: 'stub' }, () => ({
+          contents: `
+            let docs = new Map();
+            export function setSessionDoc(id, doc) { docs.set(id, doc); }
+            export function sessionDoc(id) { return docs.get(id); }
+          `,
+        }));
+        b.onResolve(
+          { filter: /^\.\.\/(sharing\/history\.ts|upstream-roost-history)$/ },
+          (args) => ({
+            path: args.path,
+            namespace: 'stub',
+          }),
+        );
+        b.onLoad(
+          {
+            filter: /^\.\.\/(sharing\/history\.ts|upstream-roost-history)$/,
+            namespace: 'stub',
+          },
+          () => ({
+            contents: `
+              export async function readShareHistory() { return []; }
+              export async function readMobileRoostSnapshot() { return []; }
+            `,
+          }),
+        );
+      },
+    },
+  ],
+});
+const { registerSharing } = await import(
+  `data:text/javascript;base64,${Buffer.from(sharingBundle.outputFiles[0].text).toString('base64')}`
+);
+
+test('sessionPreview and simulator control wait for active meta catch-up and fail fast when unhealthy without catch-up', async () => {
+  const handlers = new Map();
+  const metaFlock = {
+    get(key) {
+      if (
+        key[0] === 'm' &&
+        key[1] === 'machine-m1' &&
+        key[2] === 'protocolCapabilities'
+      )
+        return { iosSimulator: 0 };
+      return undefined;
+    },
+    scan() {
+      return [];
+    },
+  };
+  const state = {
+    workspace: 'w1',
+    userId: 'u1',
+    metaReplica: undefined,
+    unhealthy: new Set(['meta']),
+    catchingUp: new Map(),
+    catalogs: new Map([
+      ['meta', { sessions: [{ id: 's1', machineId: 'm1', projectId: 'p1' }] }],
+    ]),
+  };
+  registerSharing({
+    state,
+    channel: { handle: (name, fn) => handlers.set(name, fn), emit() {} },
+    getGrant: async () => 'grant',
+    broker: async () => 'signed',
+  });
+
+  // Unhealthy meta without an active catch-up fails immediately with metadata_not_ready.
+  await assert.rejects(
+    () =>
+      handlers.get('sessionPreview')({
+        action: 'status',
+        sessionId: 's1',
+        userId: 'u1',
+      }),
+    /metadata_not_ready/,
+  );
+
+  // Active meta catch-up resolves before previewControl throws metadata_not_ready.
+  let finishCatchUp;
+  state.catchingUp.set(
+    'meta',
+    new Promise((resolve) => {
+      finishCatchUp = () => {
+        state.metaReplica = { flock: metaFlock };
+        state.unhealthy.delete('meta');
+        state.catchingUp.delete('meta');
+        resolve();
+      };
+    }),
+  );
+  const simPending = handlers.get('iosSimulatorControl')({
+    workspaceId: 'w1',
+    sessionId: 's1',
+    userId: 'u1',
+    command: { action: 'list' },
+  });
+  queueMicrotask(finishCatchUp);
+  assert.deepEqual(await simPending, {
+    error: 'unsupported',
+    capabilities: { iosSimulator: 0 },
+  });
+
+  // Switching workspace mid catch-up rejects with workspace_changed instead of crossing scopes.
+  state.metaReplica = undefined;
+  state.unhealthy.add('meta');
+  let finishSwitch;
+  state.catchingUp.set(
+    'meta',
+    new Promise((resolve) => {
+      finishSwitch = () => {
+        state.workspace = 'w2';
+        state.metaReplica = { flock: metaFlock };
+        state.unhealthy.delete('meta');
+        state.catchingUp.delete('meta');
+        resolve();
+      };
+    }),
+  );
+  const switched = handlers.get('sessionPreview')({
+    action: 'status',
+    sessionId: 's1',
+    userId: 'u1',
+  });
+  queueMicrotask(finishSwitch);
+  await assert.rejects(() => switched, /workspace_changed/);
+});
