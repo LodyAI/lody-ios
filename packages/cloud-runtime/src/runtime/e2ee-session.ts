@@ -190,6 +190,7 @@ export function hexToBytes(hex: string): Uint8Array {
 
 const REVOKED_CODES = new Set([
   'e2ee_device_revoked',
+  'e2ee_member_removed',
   'e2ee_member_revoked',
   'e2ee_credential_revoked',
 ]);

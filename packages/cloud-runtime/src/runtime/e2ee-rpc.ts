@@ -283,6 +283,7 @@ function isTerminalE2eeError(
     return (
       error.code === 'e2ee_workspace_locked' ||
       error.code === 'e2ee_device_revoked' ||
+      error.code === 'e2ee_member_removed' ||
       error.code === 'e2ee_upgrade_required' ||
       error.code === 'e2ee_rpc_method_not_allowed'
     );

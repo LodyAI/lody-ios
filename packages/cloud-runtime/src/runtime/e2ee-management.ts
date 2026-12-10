@@ -297,6 +297,8 @@ export interface E2eeManagementDeps {
 
 /** Above this many other devices a rotation sends no extra mailbox copies. */
 const MAILBOX_COPY_LIMIT = 50;
+/** The native host refuses a call while 16 are running; leave room for others. */
+const MAILBOX_COPY_BATCH = 8;
 
 /**
  * Queries `query e2eeMailbox:batchStatus` (chunked to at most 100 slots per call)
@@ -1091,24 +1093,26 @@ export function createE2eeManagementController(
           (row) => row.recipient !== material.deviceId.toLowerCase(),
         );
         if (peers.length <= MAILBOX_COPY_LIMIT) {
-          await Promise.all(
-            peers.map((row) =>
-              deps.bridge
-                .cloud({
-                  transport: 'convex',
-                  kind: 'mutation',
-                  path: 'e2eeMailbox:put',
-                  workspaceId,
-                  args: {
+          for (let at = 0; at < peers.length; at += MAILBOX_COPY_BATCH) {
+            await Promise.all(
+              peers.slice(at, at + MAILBOX_COPY_BATCH).map((row) =>
+                deps.bridge
+                  .cloud({
+                    transport: 'convex',
+                    kind: 'mutation',
+                    path: 'e2eeMailbox:put',
                     workspaceId,
-                    credential,
-                    id: bytesToHex(randomBytes(16)),
-                    frameHex: bytesToHex(row.frame),
-                  },
-                })
-                .catch(() => undefined),
-            ),
-          );
+                    args: {
+                      workspaceId,
+                      credential,
+                      id: bytesToHex(randomBytes(16)),
+                      frameHex: bytesToHex(row.frame),
+                    },
+                  })
+                  .catch(() => undefined),
+              ),
+            );
+          }
         }
         if (isActive()) deps.session.installUnlockedMaterial(material);
       } finally {

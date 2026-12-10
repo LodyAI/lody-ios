@@ -327,6 +327,22 @@ test('a revoked phone stays revoked, is never retried and gets no key', async (t
   assert.equal(session.isRetryable(WORKSPACE), false);
 });
 
+test('an open phone locks as soon as the server says its member was removed', async (t) => {
+  const { server, phone } = await makeWorkspace();
+  const session = server.session(phone, [5]);
+  t.after(() => session.dispose());
+  session.setForeground(true);
+  assert.equal((await server.activate(session)).state, 'unlocked');
+  // The content token is the first thing an open workspace asks for again.
+  server.before = () => ({ ok: false, errorCode: 'e2ee_member_removed' });
+  await assert.rejects(session.fetchContentStreamsToken(WORKSPACE), {
+    code: 'e2ee_member_removed',
+  });
+  assert.equal(stateOf(session), 'revoked');
+  assert.throws(() => session.requireUnlocked(WORKSPACE));
+  assert.equal(session.isRetryable(WORKSPACE), false);
+});
+
 test('an attempt overtaken by a revocation cannot unlock', async () => {
   const { server, phone } = await makeWorkspace();
   const session = server.session(phone);
@@ -488,4 +504,33 @@ test('iOS rotates after a phone was revoked and authorized again', async () => {
   await assertHoldsCurrentKey(server, session, 1);
   for (const device of [paired, other, phone])
     await assertReceives(server, device, 1);
+});
+
+test('mailbox copies of a new key stay within the native call limit', async () => {
+  const { server, desktop, old, phone, manage } = await rotatingPhone();
+  for (let i = 0; i < 24; i += 1)
+    await server.admit(desktop, server.identity());
+  // `DataRuntime.e2eeCloud` refuses a call while 16 others are running.
+  const cloud = phone.bridge.cloud;
+  let running = 0;
+  let most = 0;
+  phone.bridge.cloud = async (params) => {
+    if (running >= 16) return { ok: false, errorCode: 'e2ee_cloud_busy' };
+    running += 1;
+    most = Math.max(most, running);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      return await cloud(params);
+    } finally {
+      running -= 1;
+    }
+  };
+  await manage('revoke_device', old.id);
+  const peers = [...server.view.inspectState().devices.keys()].filter(
+    (id) => id !== phone.id,
+  );
+  assert.equal(peers.length, 26);
+  for (const id of peers)
+    assert.equal((await server.status(id)).status, 'EnvelopeStored');
+  assert.ok(most <= 8, `${most} calls at once`);
 });

@@ -263,6 +263,7 @@ export function mapRoomToResource(
 
 const TERMINAL_WORKSPACE_HALT_CODES = new Set([
   'e2ee_device_revoked',
+  'e2ee_member_removed',
   'e2ee_upgrade_required',
   'e2ee_workspace_locked',
   'e2ee_workspace_awaiting_approval',
