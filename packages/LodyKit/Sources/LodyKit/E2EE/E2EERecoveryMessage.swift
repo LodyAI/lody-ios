@@ -2,15 +2,19 @@ import Foundation
 
 /// Turns recovery and passkey error codes into text that says what to do next.
 enum E2EERecoveryMessage {
-  /// `nil` when there is nothing to explain: the user closed the system passkey sheet.
+  /// `nil` when there is nothing to explain: the user closed the system passkey or save sheet.
   static func text(for error: Error) -> String? {
     text(code: (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String)
   }
 
   static func text(code: String?) -> String? {
     switch code {
-    case "e2ee_passkey_cancelled":
+    case "e2ee_passkey_cancelled", "e2ee_recovery_file_cancelled":
       return nil
+    case "e2ee_recovery_file_unreadable":
+      return String(localized: "e2ee.recovery.error.fileUnreadable", bundle: .lody)
+    case "e2ee_recovery_file_failed":
+      return String(localized: "e2ee.recovery.error.fileNotSaved", bundle: .lody)
     case "e2ee_passkey_busy":
       return String(localized: "e2ee.recovery.error.passkeyBusy", bundle: .lody)
     case "e2ee_passkey_exists":

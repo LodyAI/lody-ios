@@ -7,6 +7,8 @@ import type {
   E2eeCustodyResult,
   E2eePasskeyParams,
   E2eePasskeyResult,
+  E2eeSaveFileParams,
+  E2eeSaveFileResult,
   E2eeStateEvent,
   E2eeWorkspaceStateKind,
 } from '../contract/e2ee.ts';
@@ -30,6 +32,7 @@ export interface E2eeHostBridge {
   custody(params: E2eeCustodyParams): Promise<E2eeCustodyResult>;
   cloud(params: E2eeCloudParams): Promise<E2eeCloudResult>;
   passkey?(params: E2eePasskeyParams): Promise<E2eePasskeyResult>;
+  saveFile?(params: E2eeSaveFileParams): Promise<E2eeSaveFileResult>;
   emitState(event: E2eeStateEvent): void;
 }
 
