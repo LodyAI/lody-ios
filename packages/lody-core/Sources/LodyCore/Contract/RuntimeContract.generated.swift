@@ -3,7 +3,7 @@ import Foundation
 
 extension RuntimeContract {
   public static let version = 1
-  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","ping","pinSession","probeSchema","projectGroups","promptShortcuts","readFile","releaseReserve","remoteSettings","renameSession","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","turnDiff","unlinkPullRequest","workspaceChanges"]
+  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","ping","pinSession","probeSchema","projectGroups","promptShortcuts","readFile","releaseReserve","remoteSettings","renameSession","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","turnDiff","unlinkPullRequest","workspaceChanges"]
 
   public struct AgentProviderAuthParamsStart: Codable, Sendable, Equatable {
     public var workspaceId: String
@@ -14707,6 +14707,16 @@ extension RuntimeContract {
         return nil
       }
     }
+    public enum E2eeRefresh: RuntimeCall {
+      public typealias Params = RuntimeContract.E2eeStatusParams
+      public typealias Result = RuntimeContract.E2eeStateEvent
+      public static let method = "e2eeRefresh"
+      public static let timeout: Double = 60
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .e2eeRefresh(let result) = value { return result }
+        return nil
+      }
+    }
     public enum E2eeReplaceCheckpoint: RuntimeCall {
       public typealias Params = RuntimeContract.E2eeReplaceCheckpointParams
       public typealias Result = RuntimeContract.E2eeReplaceCheckpointResult
@@ -15377,6 +15387,7 @@ extension RuntimeContract {
     case e2eePairPoll(RuntimeContract.E2eePairPollResult)
     case e2eePairStart(RuntimeContract.E2eePairStartResult)
     case e2eeRecovery(RuntimeContract.E2eeRecoveryResult)
+    case e2eeRefresh(RuntimeContract.E2eeStateEvent)
     case e2eeReplaceCheckpoint(RuntimeContract.E2eeReplaceCheckpointResult)
     case e2eeStatus(RuntimeContract.E2eeStateEvent)
     case editSession(RuntimeContract.EditSessionResult)
@@ -15553,6 +15564,7 @@ extension RuntimeContract {
         case "e2eePairPoll": message = .result(id: id, .e2eePairPoll(try c.decode(RuntimeContract.E2eePairPollResult.self, forKey: Key("payload"))))
         case "e2eePairStart": message = .result(id: id, .e2eePairStart(try c.decode(RuntimeContract.E2eePairStartResult.self, forKey: Key("payload"))))
         case "e2eeRecovery": message = .result(id: id, .e2eeRecovery(try c.decode(RuntimeContract.E2eeRecoveryResult.self, forKey: Key("payload"))))
+        case "e2eeRefresh": message = .result(id: id, .e2eeRefresh(try c.decode(RuntimeContract.E2eeStateEvent.self, forKey: Key("payload"))))
         case "e2eeReplaceCheckpoint": message = .result(id: id, .e2eeReplaceCheckpoint(try c.decode(RuntimeContract.E2eeReplaceCheckpointResult.self, forKey: Key("payload"))))
         case "e2eeStatus": message = .result(id: id, .e2eeStatus(try c.decode(RuntimeContract.E2eeStateEvent.self, forKey: Key("payload"))))
         case "editSession": message = .result(id: id, .editSession(try c.decode(RuntimeContract.EditSessionResult.self, forKey: Key("payload"))))

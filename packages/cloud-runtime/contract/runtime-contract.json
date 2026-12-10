@@ -181,6 +181,11 @@
       "result": "E2eeRecoveryResult",
       "timeoutMs": 90000
     },
+    "e2eeRefresh": {
+      "params": "E2eeStatusParams",
+      "result": "E2eeStateEvent",
+      "timeoutMs": 60000
+    },
     "e2eeReplaceCheckpoint": {
       "params": "E2eeReplaceCheckpointParams",
       "result": "E2eeReplaceCheckpointResult",

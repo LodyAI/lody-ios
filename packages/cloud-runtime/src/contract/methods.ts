@@ -576,6 +576,12 @@ export const runtimeCalls = {
     result: E2eeStateEvent,
     timeoutMs: 15_000,
   },
+  /** Tries again to unlock a waiting or failed workspace and returns the outcome. */
+  e2eeRefresh: {
+    params: E2eeStatusParams,
+    result: E2eeStateEvent,
+    timeoutMs: 60_000,
+  },
   e2eeCreateWorkspace: {
     params: E2eeCreateWorkspaceParams,
     result: E2eeCreateWorkspaceResult,
