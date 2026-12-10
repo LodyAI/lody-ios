@@ -887,6 +887,69 @@ test('cancelling on the phone withdraws its request from the computer', async ()
   );
 });
 
+test('a second phone on the same code cannot withdraw the first one', async () => {
+  const { env, devices } = pairingDevices('k97tw0acc00001', ['pc', 'a', 'b']);
+  const [computer, phone, other] = devices;
+  const { workspaceId } = await computer.pairing.e2eeCreateWorkspace({
+    name: 'Two phones',
+  });
+  const { qrPayload: pairingCode, pairingSessionId } =
+    await computer.pairing.e2eePairStart({ mode: 'approver', workspaceId });
+  const request = { mode: 'requester', pairingCode };
+  await phone.pairing.e2eePairStart(request);
+  await assert.rejects(other.pairing.e2eePairStart(request));
+  await assert.rejects(
+    other.pairing.e2eePairApprove({ pairingSessionId, approve: false }),
+    { code: 'e2ee_pairing_session_missing' },
+  );
+  assert.equal(env.pairingSessions.get(pairingSessionId).status, 'pending');
+});
+
+test('only the request that was shown can be approved', async () => {
+  const { env, devices } = pairingDevices('k97shwnacc0001', ['pc', 'a', 'b']);
+  const [approver, shownPhone, otherPhone] = devices;
+  const { workspaceId } = await approver.pairing.e2eeCreateWorkspace({
+    name: 'Shown',
+  });
+  const recordCount = () => env.workspaces.get(workspaceId).recordsHex.length;
+  const before = recordCount();
+  for (const change of ['poll', 'approve', 'withdraw']) {
+    const { qrPayload: pairingCode, pairingSessionId } =
+      await approver.pairing.e2eePairStart({ mode: 'approver', workspaceId });
+    const request = { mode: 'requester', pairingCode };
+    await shownPhone.pairing.e2eePairStart(request);
+    const poll = () => approver.pairing.e2eePairPoll({ pairingSessionId });
+    assert.equal((await poll()).status, 'request_received');
+    assert.equal((await poll()).status, 'request_received');
+
+    // Another holder of the code gets its own valid request in under the same request id.
+    const relayed = env.pairingSessions.get(pairingSessionId);
+    const { requestId } = relayed;
+    env.pairingSessions.delete(pairingSessionId);
+    if (change !== 'withdraw') {
+      await otherPhone.pairing.e2eePairStart(request);
+      env.pairingSessions.get(pairingSessionId).requestId = requestId;
+    }
+    if (change === 'poll') {
+      assert.equal((await poll()).errorCode, 'e2ee_pairing_tampered');
+    }
+    const code = {
+      poll: 'e2ee_pairing_session_missing',
+      approve: 'e2ee_pairing_tampered',
+      withdraw: 'e2ee_pairing_expired',
+    }[change];
+    await assert.rejects(
+      approver.pairing.e2eePairApprove({
+        pairingSessionId,
+        workspaceId,
+        approve: true,
+      }),
+      { code },
+    );
+    assert.equal(recordCount(), before, 'No device may be admitted');
+  }
+});
+
 test('a cancel during the install never stores a wiped identity', async () => {
   const accountId = 'k97raceacc0001';
   const { devices } = pairingDevices(accountId, ['pc', 'phone']);

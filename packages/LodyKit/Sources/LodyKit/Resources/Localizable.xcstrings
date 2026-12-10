@@ -123408,6 +123408,59 @@
         }
       }
     },
+    "e2ee.pairing.error.requestChanged": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The request changed after it was shown, so the device was not approved. Show a new code and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求在显示后发生了变化，因此没有批准该设备。请显示新的配对码后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請求在顯示後發生了變化，因此沒有批准該裝置。請顯示新的配對碼後重試。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表示後にリクエストが変わったため、デバイスは承認されませんでした。新しいコードを表示してやり直してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "표시된 뒤 요청이 변경되어 기기를 승인하지 않았습니다. 새 코드를 표시하고 다시 시도하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La solicitud cambió después de mostrarse, así que no se aprobó el dispositivo. Muestra un código nuevo e inténtalo otra vez."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La demande a changé après son affichage ; l’appareil n’a donc pas été approuvé. Affichez un nouveau code et réessayez."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запрос изменился после показа, поэтому устройство не одобрено. Покажите новый код и повторите попытку."
+          }
+        }
+      }
+    },
     "e2ee.pairing.partlyJoined": {
       "extractionState": "manual",
       "localizations": {

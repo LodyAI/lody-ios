@@ -187,7 +187,10 @@ interface PendingPairingState {
   requestId?: string;
   requestDigest?: Uint8Array;
   decodedRequest?: any;
+  /** The first verified request of an approver session: the one shown to the person. */
+  requestHex?: string;
   requestTagHex?: string;
+  shownSafetyNumber?: string;
   targetWorkspaces?: Array<{ workspaceId: string; genesisHash: string }>;
   /** Approved workspaces whose new identity is already in custody. */
   installedWorkspaceIds?: Set<string>;
@@ -225,6 +228,7 @@ function authenticateIncomingPairingRequest(
       readonly requestId?: string;
       readonly decoded: any;
       readonly requestDigest: Uint8Array;
+      readonly requestHex: string;
       readonly requestTagHex: string;
       readonly safetyNumber?: string;
       readonly deviceLabel?: string;
@@ -357,6 +361,7 @@ function authenticateIncomingPairingRequest(
       requestId: val.requestId,
       decoded,
       requestDigest,
+      requestHex: val.requestHex,
       requestTagHex: val.requestTagHex,
       safetyNumber,
       deviceLabel: decoded.deviceName ?? val.deviceName,
@@ -423,6 +428,34 @@ export function createE2eeOnboardingController(
       entry.seeds.transportSeed.fill(0);
     }
     pendingPairings.delete(id);
+  }
+
+  /** Keeps the request that is about to be shown, so nothing else can be approved. */
+  function keepShownRequest(
+    pending: PendingPairingState,
+    auth: Extract<
+      ReturnType<typeof authenticateIncomingPairingRequest>,
+      { ok: true }
+    >,
+  ) {
+    pending.requestId = auth.requestId;
+    pending.requestDigest = auth.requestDigest;
+    pending.decodedRequest = auth.decoded;
+    pending.requestHex = auth.requestHex;
+    pending.requestTagHex = auth.requestTagHex;
+    pending.shownSafetyNumber = auth.safetyNumber;
+  }
+
+  /** True when the relay now holds another request than the one already shown. */
+  function differsFromShown(
+    pending: PendingPairingState,
+    relayed: { requestHex?: string; requestTagHex?: string },
+  ) {
+    return (
+      pending.requestHex !== undefined &&
+      (relayed.requestHex !== pending.requestHex ||
+        relayed.requestTagHex !== pending.requestTagHex)
+    );
   }
 
   /** True when this device is still admitted to the workspace and holds keys for it. */
@@ -843,10 +876,7 @@ export function createE2eeOnboardingController(
                 wipePairing(sessionIdHex);
                 throw new ContractError(auth.errorCode, false);
               }
-              if (auth.requestId) pending.requestId = auth.requestId;
-              pending.requestDigest = auth.requestDigest;
-              pending.decodedRequest = auth.decoded;
-              pending.requestTagHex = auth.requestTagHex;
+              keepShownRequest(pending, auth);
               return {
                 pairingSessionId: sessionIdHex,
                 status: 'request_received',
@@ -1252,6 +1282,14 @@ export function createE2eeOnboardingController(
             status: val.status ?? 'awaiting_requester',
           };
         }
+        if (differsFromShown(pending, val)) {
+          wipePairing(pending.pairingSessionId);
+          return {
+            pairingSessionId: pending.pairingSessionId,
+            status: 'rejected',
+            errorCode: 'e2ee_pairing_tampered',
+          };
+        }
         const expectedGenesisHex = pending.workspaceId
           ? deps.session.pinnedGenesisHash(pending.workspaceId)
           : undefined;
@@ -1269,12 +1307,7 @@ export function createE2eeOnboardingController(
             errorCode: auth.errorCode,
           };
         }
-        if (auth.requestId) {
-          pending.requestId = auth.requestId;
-        }
-        pending.requestDigest = auth.requestDigest;
-        pending.decodedRequest = auth.decoded;
-        pending.requestTagHex = auth.requestTagHex;
+        keepShownRequest(pending, auth);
         return {
           pairingSessionId: pending.pairingSessionId,
           status: 'request_received',
@@ -1532,17 +1565,20 @@ export function createE2eeOnboardingController(
         throw new ContractError('e2ee_pairing_session_missing', false);
       }
       if (!params.approve) {
-        const declineRequestId = pending.requestId ?? pending.pairingSessionId;
+        // For a join request this is the id the service gave this device's own request, never
+        // one looked up by the code, which another device may have used.
+        const { requestId } = pending;
         const joined = (pending.installedWorkspaceIds?.size ?? 0) > 0;
         wipePairing(pending.pairingSessionId);
         // An approval this device already used cannot be withdrawn.
         if (joined) return { ok: true, status: 'completed' };
+        if (!requestId) return { ok: true, status: 'rejected' };
         await deps.bridge.cloud({
           transport: 'convex',
           kind: 'mutation',
           path: 'e2eeAccountPairing:decline',
           ...(pending.workspaceId ? { workspaceId: pending.workspaceId } : {}),
-          args: { requestId: declineRequestId },
+          args: { requestId },
         });
         return { ok: true, status: 'rejected' };
       }
@@ -1565,6 +1601,29 @@ export function createE2eeOnboardingController(
       // Refresh unlocked workspace's verified ledger to latest head before signing Tag 4.
       const { material, records } =
         await deps.session.refreshWorkspaceLedger(workspaceId);
+
+      // The relay must still hold exactly the request that was shown. One that is gone was
+      // withdrawn, declined or has expired.
+      const current = await deps.bridge.cloud({
+        transport: 'convex',
+        kind: 'query',
+        path: 'e2eeAccountPairing:read',
+        workspaceId,
+        args: { lookupId: pending.pairingSessionId },
+      });
+      if (!current.ok) {
+        throw new ContractError(current.errorCode ?? 'e2ee_cloud_failed', true);
+      }
+      if (
+        !current.value ||
+        differsFromShown(pending, current.value as { requestHex?: string })
+      ) {
+        wipePairing(pending.pairingSessionId);
+        throw new ContractError(
+          current.value ? 'e2ee_pairing_tampered' : 'e2ee_pairing_expired',
+          false,
+        );
+      }
 
       // Re-verify request tag and lifetime right before signing (upstream invariant).
       const recheckKeysRes = e2eeProtocol.derivePairingKeys(pending.secret);
@@ -1623,6 +1682,13 @@ export function createE2eeOnboardingController(
         throw new ContractError('e2ee_pairing_evidence_invalid', false);
       }
       const keyBundle = keyBundleRes.success;
+      // Each row names its own device, so this one must be the device that was shown.
+      if (
+        formatSafetyNumber(e2eeProtocol.deviceIdOf(keyBundle)) !==
+        pending.shownSafetyNumber
+      ) {
+        throw new ContractError('e2ee_pairing_tampered', false);
+      }
       const possessionDigest = e2eeProtocol.possessionDigestOf(
         row.possessionEvidence,
       );

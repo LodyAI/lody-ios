@@ -47,6 +47,8 @@ enum E2EEPairingMessage {
     case "e2ee_workspace_locked", "e2ee_workspace_required", "e2ee_approver_unauthorized", "e2ee_device_revoked",
          "e2ee_device_not_admitted":
       return String(localized: "e2ee.pairing.error.cannotApprove", bundle: .lody)
+    case "e2ee_pairing_tampered":
+      return String(localized: "e2ee.pairing.error.requestChanged", bundle: .lody)
     case "e2ee_account_pairing_conflict":
       return String(localized: "e2ee.pairing.error.codeUsed", bundle: .lody)
     case "e2ee_pairing_already_joined":
@@ -246,12 +248,14 @@ final class E2EEPairingModel: ObservableObject {
     if isClosed, let openRequestId { withdrawRequest(openRequestId) }
   }
 
-  /// A used code never works again, so it is cleared and the page asks for a new one.
-  func startFailed(_ error: Error) {
+  /// Some failures end the attempt: the code was used, or the request is gone or was replaced.
+  /// Trying again cannot work then, so the page drops the code and asks for a new one.
+  func attemptFailed(_ error: Error) {
     let text = E2EEPairingMessage.text(for: error)
-    if (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String == "e2ee_account_pairing_conflict" {
+    switch (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String {
+    case "e2ee_account_pairing_conflict", "e2ee_pairing_tampered", "e2ee_pairing_expired", "e2ee_pairing_session_missing":
       finish(.failed(text, canCheckAgain: false))
-    } else {
+    default:
       errorMessage = text
     }
   }
@@ -383,7 +387,7 @@ final class E2EEPairingModel: ObservableObject {
         status = result.status
         startPollLoop()
       } catch {
-        startFailed(error)
+        attemptFailed(error)
       }
     }
   }
@@ -424,7 +428,7 @@ final class E2EEPairingModel: ObservableObject {
         status = result.status
         startPollLoop()
       } catch {
-        startFailed(error)
+        attemptFailed(error)
       }
     }
   }
@@ -463,7 +467,7 @@ final class E2EEPairingModel: ObservableObject {
           startPollLoop()
         }
       } catch {
-        errorMessage = E2EEPairingMessage.text(for: error)
+        attemptFailed(error)
       }
     }
   }
@@ -541,7 +545,7 @@ final class E2EEPairingModel: ObservableObject {
           pendingAutoPairId = nil
         }
       } catch {
-        errorMessage = E2EEPairingMessage.text(for: error)
+        attemptFailed(error)
       }
     }
   }
