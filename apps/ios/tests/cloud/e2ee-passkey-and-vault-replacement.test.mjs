@@ -50,6 +50,11 @@ function makePasskeySimulator({
         return { ok: false, errorCode: 'e2ee_passkey_cancelled' };
       }
       assert.equal(params.rpId, 'lody.ai');
+      // Existing vaults depend on this exact 29-byte input, whatever its length.
+      assert.equal(
+        Buffer.from(params.prfInputBase64, 'base64').toString('utf8'),
+        'lody-e2ee/vault-v1/prf-input\0',
+      );
       if (params.operation === 'register') {
         counter += 1;
         const credentialId = Buffer.from(
@@ -665,6 +670,35 @@ test('Passkey PRF bidirectional interop (iOS <-> Web/Desktop), UV rejection, can
     bridge: bridgeB,
     getAccountId: () => accountId,
   });
+  // This device has no local summary: with no file and no password on the vault, a
+  // passkey is the only way it can have been created (web reads it the same way).
+  const planB = await mgmtB.handlers.e2eeRecovery({ operation: 'vaultPlan' });
+  assert.equal(planB.vaultPlan?.hasVault, true);
+  assert.equal(planB.vaultPlan?.hasPassword, false);
+  assert.equal(planB.vaultPlan?.hasFile, false);
+  assert.equal(planB.vaultPlan?.passkeyCount, 1);
+
+  // A method the vault was never given reports `missing`, which the app explains.
+  const wrongMethod = await mgmtB.handlers.e2eeRecovery({
+    operation: 'vaultRestore',
+    method: 'password',
+    password: 'never set on this vault',
+  });
+  assert.equal(wrongMethod.ok, false);
+  assert.equal(wrongMethod.errorCode, 'e2ee_recovery_missing');
+
+  // The vault opens but holds no backup of the requested workspace.
+  const other = await onboardingA.handlers.e2eeCreateWorkspace({
+    name: 'Never backed up',
+  });
+  const notBackedUp = await mgmtB.handlers.e2eeRecovery({
+    operation: 'vaultRestore',
+    workspaceId: other.workspaceId,
+    method: 'passkey',
+  });
+  assert.equal(notBackedUp.ok, false);
+  assert.equal(notBackedUp.errorCode, 'e2ee_recovery_workspace_not_backed_up');
+
   const restoreRes = await mgmtB.handlers.e2eeRecovery({
     operation: 'vaultRestore',
     method: 'passkey',

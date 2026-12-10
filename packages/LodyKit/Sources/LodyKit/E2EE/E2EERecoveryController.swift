@@ -10,6 +10,17 @@ enum RecoveryAuthMethod: String, CaseIterable, Identifiable {
   var id: String { rawValue }
 }
 
+extension DataRuntime {
+  /// Recovery work gets its full contract deadline. Passkey work adds up to three system
+  /// prompts (unlock, register, prove), each of which waits for a person for up to 120 s.
+  func performRecovery(_ params: RuntimeContract.E2eeRecoveryParams) async throws -> RuntimeContract.E2eeRecoveryResult {
+    typealias Call = RuntimeContract.Calls.E2eeRecovery
+    let usesPasskey = params.method == .passkey || params.operation == .vaultAddPasskey
+    let prompts = usesPasskey ? 3 * RuntimeContract.HostCalls.E2eePasskey.timeout : 0
+    return try await performE2EE(Call.self, params, timeout: Call.timeout + prompts)
+  }
+}
+
 @MainActor
 final class E2EERecoveryModel: ObservableObject {
   @Published var vaultPlan: RuntimeContract.E2eeRecoveryVaultPlan?
@@ -76,6 +87,8 @@ final class E2EERecoveryModel: ObservableObject {
     vaultPlan?.passkeySupported == true
   }
 
+  /// Whether this device has confirmed the backup. `false` is not "no backup": the plan reads
+  /// this device's own journal, so a backup made elsewhere is simply unverified here.
   var isCurrentWorkspaceBackedUp: Bool {
     guard let plan = vaultPlan else { return false }
     if let workspaceId {
@@ -102,8 +115,7 @@ final class E2EERecoveryModel: ObservableObject {
       defer { isLoadingPlan = false }
       guard let runtime = DataRuntime.current else { return }
       do {
-        let result = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeRecovery.self,
+        let result = try await runtime.performRecovery(
           RuntimeContract.E2eeRecoveryParams(
             operation: .vaultPlan,
             workspaceId: workspaceId
@@ -117,8 +129,7 @@ final class E2EERecoveryModel: ObservableObject {
             if replaceMethod == .passkey { replaceMethod = .password }
           }
         }
-        let eventsResult = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeRecovery.self,
+        let eventsResult = try await runtime.performRecovery(
           RuntimeContract.E2eeRecoveryParams(operation: .vaultSecurityEvents)
         )
         if eventsResult.ok, let events = eventsResult.securityEvents {
@@ -207,8 +218,7 @@ final class E2EERecoveryModel: ObservableObject {
         guard let runtime = DataRuntime.current else {
           throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
         }
-        let result = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeRecovery.self,
+        let result = try await runtime.performRecovery(
           RuntimeContract.E2eeRecoveryParams(
             operation: .vaultSetup,
             workspaceId: workspaceId,
@@ -219,7 +229,7 @@ final class E2EERecoveryModel: ObservableObject {
           )
         )
         guard result.ok else {
-          errorMessage = result.errorCode ?? String(localized: "e2ee.recovery.exportFailed", bundle: .lody)
+          errorMessage = E2EERecoveryMessage.text(code: result.errorCode)
           return
         }
         if let fileBase64 = result.fileBase64, let data = Data(base64Encoded: fileBase64) {
@@ -235,7 +245,7 @@ final class E2EERecoveryModel: ObservableObject {
           loadPlan()
         }
       } catch {
-        errorMessage = error.localizedDescription
+        errorMessage = E2EERecoveryMessage.text(for: error)
       }
     }
   }
@@ -277,8 +287,7 @@ final class E2EERecoveryModel: ObservableObject {
         guard let runtime = DataRuntime.current else {
           throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
         }
-        let result = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeRecovery.self,
+        let result = try await runtime.performRecovery(
           RuntimeContract.E2eeRecoveryParams(
             operation: .vaultRestore,
             workspaceId: workspaceId,
@@ -292,10 +301,10 @@ final class E2EERecoveryModel: ObservableObject {
           statusMessage = result.summary ?? String(localized: "e2ee.recovery.restoreSuccess", bundle: .lody)
           loadPlan()
         } else {
-          errorMessage = result.errorCode ?? String(localized: "e2ee.recovery.restoreFailed", bundle: .lody)
+          errorMessage = E2EERecoveryMessage.text(code: result.errorCode)
         }
       } catch {
-        errorMessage = error.localizedDescription
+        errorMessage = E2EERecoveryMessage.text(for: error)
       }
     }
   }
@@ -319,8 +328,7 @@ final class E2EERecoveryModel: ObservableObject {
         guard let runtime = DataRuntime.current else {
           throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
         }
-        let result = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeRecovery.self,
+        let result = try await runtime.performRecovery(
           RuntimeContract.E2eeRecoveryParams(
             operation: .vaultAddPasskey,
             fileBase64: unlockMethod == .file && !fileBase64.isEmpty ? fileBase64 : nil,
@@ -334,10 +342,10 @@ final class E2EERecoveryModel: ObservableObject {
           statusMessage = String(localized: "e2ee.recovery.passkeyAdded", bundle: .lody)
           loadPlan()
         } else {
-          errorMessage = result.errorCode ?? String(localized: "e2ee.recovery.exportFailed", bundle: .lody)
+          errorMessage = E2EERecoveryMessage.text(code: result.errorCode)
         }
       } catch {
-        errorMessage = error.localizedDescription
+        errorMessage = E2EERecoveryMessage.text(for: error)
       }
     }
   }
@@ -357,8 +365,7 @@ final class E2EERecoveryModel: ObservableObject {
         guard let runtime = DataRuntime.current else {
           throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
         }
-        let result = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeRecovery.self,
+        let result = try await runtime.performRecovery(
           RuntimeContract.E2eeRecoveryParams(
             operation: .vaultRemovePasskey,
             fileBase64: unlockMethod == .file && !fileBase64.isEmpty ? fileBase64 : nil,
@@ -372,10 +379,10 @@ final class E2EERecoveryModel: ObservableObject {
           statusMessage = String(localized: "e2ee.recovery.passkeyRemoved", bundle: .lody)
           loadPlan()
         } else {
-          errorMessage = result.errorCode ?? String(localized: "e2ee.recovery.exportFailed", bundle: .lody)
+          errorMessage = E2EERecoveryMessage.text(code: result.errorCode)
         }
       } catch {
-        errorMessage = error.localizedDescription
+        errorMessage = E2EERecoveryMessage.text(for: error)
       }
     }
   }
@@ -411,8 +418,7 @@ final class E2EERecoveryModel: ObservableObject {
         guard let runtime = DataRuntime.current else {
           throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
         }
-        let result = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeRecovery.self,
+        let result = try await runtime.performRecovery(
           RuntimeContract.E2eeRecoveryParams(
             operation: isReplacing ? .vaultContinueReplacement : .vaultReplace,
             workspaceId: workspaceId,
@@ -433,11 +439,11 @@ final class E2EERecoveryModel: ObservableObject {
           statusMessage = result.summary ?? String(localized: "e2ee.recovery.replaceSuccess", bundle: .lody)
           loadPlan()
         } else {
-          errorMessage = result.errorCode ?? String(localized: "e2ee.recovery.exportFailed", bundle: .lody)
+          errorMessage = E2EERecoveryMessage.text(code: result.errorCode)
           loadPlan()
         }
       } catch {
-        errorMessage = error.localizedDescription
+        errorMessage = E2EERecoveryMessage.text(for: error)
       }
     }
   }
@@ -454,8 +460,7 @@ final class E2EERecoveryModel: ObservableObject {
         guard let runtime = DataRuntime.current else {
           throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
         }
-        let result = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeRecovery.self,
+        let result = try await runtime.performRecovery(
           RuntimeContract.E2eeRecoveryParams(
             operation: .vaultAbandonReplacement,
             workspaceId: workspaceId
@@ -465,10 +470,10 @@ final class E2EERecoveryModel: ObservableObject {
           statusMessage = result.summary ?? String(localized: "e2ee.recovery.replaceAbandoned", bundle: .lody)
           loadPlan()
         } else {
-          errorMessage = result.errorCode ?? String(localized: "e2ee.recovery.exportFailed", bundle: .lody)
+          errorMessage = E2EERecoveryMessage.text(code: result.errorCode)
         }
       } catch {
-        errorMessage = error.localizedDescription
+        errorMessage = E2EERecoveryMessage.text(for: error)
       }
     }
   }
@@ -526,9 +531,9 @@ private struct E2EERecoveryView: View {
               Text(
                 model.isCurrentWorkspaceBackedUp
                   ? String(localized: "e2ee.recovery.workspaceBackedUp", bundle: .lody)
-                  : String(localized: "e2ee.recovery.workspaceNotBackedUp", bundle: .lody)
+                  : String(localized: "e2ee.recovery.workspaceUnverified", bundle: .lody)
               )
-              .foregroundColor(model.isCurrentWorkspaceBackedUp ? .green : .orange)
+              .foregroundColor(model.isCurrentWorkspaceBackedUp ? .green : .secondary)
             }
           }
         }

@@ -1,3 +1,4 @@
+import AuthenticationServices
 import Foundation
 import LodyCore
 import XCTest
@@ -115,5 +116,49 @@ final class E2EEFoundationTests: XCTestCase {
     XCTAssertNil(E2EECloud.snapshotURL(origin: "https://backend.lody.ai", workspaceId: "ws_1", stateDigest: digest, target: .chunk, chunkIndex: nil))
     XCTAssertNil(E2EECloud.snapshotURL(origin: "https://backend.lody.ai", workspaceId: "ws_1", stateDigest: digest, target: .chunk, chunkIndex: -1))
     XCTAssertNil(E2EECloud.snapshotURL(origin: "http://backend.lody.ai", workspaceId: "ws_1", stateDigest: digest, target: .manifest, chunkIndex: nil))
+  }
+
+  func testPasskeyAcceptsTheVaultPRFInputUnchanged() throws {
+    // The protocol constant is 29 bytes. Web passes it to the authenticator as it is.
+    let constant = Data("lody-e2ee/vault-v1/prf-input\0".utf8)
+    XCTAssertEqual(constant.count, 29)
+    XCTAssertEqual(E2EEPasskey.prfInput(base64: constant.base64EncodedString()), constant)
+    XCTAssertNil(E2EEPasskey.prfInput(base64: ""))
+    XCTAssertNil(E2EEPasskey.prfInput(base64: "not base64!"))
+  }
+
+  func testPasskeyErrorsSeparateCancellationFromFailure() {
+    XCTAssertEqual(E2EEPasskey.errorCode(for: ASAuthorizationError(.canceled)), "e2ee_passkey_cancelled")
+    XCTAssertEqual(E2EEPasskey.errorCode(for: ASAuthorizationError(.failed)), "e2ee_passkey_failed")
+    XCTAssertEqual(E2EEPasskey.errorCode(for: URLError(.timedOut)), "e2ee_passkey_failed")
+    if #available(iOS 18.0, *) {
+      XCTAssertEqual(E2EEPasskey.errorCode(for: ASAuthorizationError(.matchedExcludedCredential)), "e2ee_passkey_exists")
+    }
+  }
+
+  @MainActor
+  func testRecoveryErrorsNeverShowAReachableCodeRaw() throws {
+    XCTAssertNil(E2EERecoveryMessage.text(code: "e2ee_passkey_cancelled"))
+    let codes = [
+      "e2ee_passkey_busy", "e2ee_passkey_exists", "e2ee_passkey_failed", "e2ee_passkey_invalid_args",
+      "e2ee_passkey_invalid_rp", "e2ee_recovery_prf-unavailable", "e2ee_recovery_missing",
+      "e2ee_recovery_workspace_not_backed_up", "e2ee_recovery_authentication", "e2ee_recovery_decrypt_failed",
+      "e2ee_recovery_invalid_input", "e2ee_recovery_pending", "e2ee_recovery_replacing", "e2ee_recovery_conflict",
+      "e2ee_recovery_rollback", "e2ee_recovery_storage", "e2ee_workspace_locked", "timeout",
+    ]
+    for code in codes {
+      let text = try XCTUnwrap(E2EERecoveryMessage.text(code: code))
+      XCTAssertFalse(text.contains(code), code)
+      XCTAssertFalse(text.hasPrefix("e2ee."), "missing string for \(code)")
+    }
+    XCTAssertNotEqual(
+      E2EERecoveryMessage.text(code: "e2ee_recovery_missing"),
+      E2EERecoveryMessage.text(code: "e2ee_recovery_workspace_not_backed_up")
+    )
+    // A thrown runtime failure carries its code apart from its "code: detail" description.
+    XCTAssertEqual(
+      E2EERecoveryMessage.text(for: DataRuntime.failure("timeout", "e2eeRecovery")),
+      E2EERecoveryMessage.text(code: "timeout")
+    )
   }
 }

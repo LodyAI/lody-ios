@@ -658,7 +658,11 @@ export async function handleVaultPlan(
     };
     hasFile = methods.hasFile === true;
     hasPassword = methods.hasPassword === true;
-    passkeyCount = methods.hasPasskey === true ? 1 : 0;
+    // `null` means no local summary. A vault is always created with one method, so
+    // with no file and no password it has a passkey; web reads it the same way.
+    const onlyPasskeyPossible =
+      methods.hasPasskey === null && !hasFile && !hasPassword;
+    passkeyCount = methods.hasPasskey === true || onlyPasskeyPossible ? 1 : 0;
 
     const progressList = (await Effect.runPromise(
       upstream.e2eeCore.readWorkspaceRecoveryProgress(
@@ -1256,8 +1260,9 @@ export async function handleVaultRestore(
 
           const references: readonly any[] =
             yield* e2eeRecoveryRestore.listVaultWorkspaces(vault);
+          // The vault opened, so this is not a wrong unlock method (`missing`).
           if (references.length === 0) {
-            return yield* Effect.fail({ code: 'missing' });
+            return yield* Effect.fail({ code: 'workspace-not-backed-up' });
           }
 
           // Map each vault entry reference to a workspaceId.
@@ -1312,7 +1317,7 @@ export async function handleVaultRestore(
           }
 
           if (targets.length === 0) {
-            return yield* Effect.fail({ code: 'missing' });
+            return yield* Effect.fail({ code: 'workspace-not-backed-up' });
           }
 
           for (const { workspaceId, reference } of targets) {
