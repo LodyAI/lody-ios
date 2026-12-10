@@ -110,6 +110,8 @@ import {
   AgentProvidersResult,
   AgentRoleSnapshot,
   AgentRolesParams,
+  MachineSettingsParams,
+  MachineSettingsResult,
   McpCatalogParams,
   McpCatalogResult,
   RemoteSettingsParams,
@@ -273,6 +275,11 @@ export const runtimeCalls = {
   remoteSettings: {
     params: RemoteSettingsParams,
     result: RemoteSettingsResult,
+    timeoutMs: 45_000,
+  },
+  machineSettings: {
+    params: MachineSettingsParams,
+    result: MachineSettingsResult,
     timeoutMs: 45_000,
   },
   agentProviderOperation: {

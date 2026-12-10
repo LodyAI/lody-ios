@@ -35,13 +35,19 @@ enum SettingsSections {
       )
       unavailable.wrapSubtitle = true
       unavailable.disclosure = false
-      return section("remote", header: text("section.workspace"), rows: [unavailable])
+      var create = row(
+        "workspace-create", String(localized: "workspace.create.title", bundle: .lody),
+        image: "plus.circle", navigates: false
+      )
+      create.disclosure = false
+      return section("remote", header: text("section.workspace"), rows: [unavailable, create])
     }
     var general = row("workspace-general", text("workspace.general"), image: "building.2")
     general.navigates = false
     var rows = [
       general,
       row("workspace-members", String(localized: "workspace.members.title", bundle: .lody), image: "person.2"),
+      row("workspace-machines", MachinesProjection.text("title"), image: "desktopcomputer"),
       row("remote-agent", text("remote.agent"), image: "sparkles"),
       row("agent-roles", text("roles.title"), image: "person.crop.square"),
       row("prompt-shortcuts", text("shortcuts.title"), image: "doc.text"),
