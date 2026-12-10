@@ -58,7 +58,7 @@ assert ui.element('e2ee-recovery-submit-button').get('enabled') is False, 'A pas
 ui.element('e2ee-recovery-open-password')
 ui.capture('e2ee-recovery-add-passkey')
 # A secure field reports bullets, so the enabled button is what shows that the text landed.
-tap('e2ee-recovery-open-password', '.4')
+tap('e2ee-recovery-open-password-field', '.4')
 ui.axe('type', 'preview-password')
 ui.wait(lambda items: any(i.get('AXUniqueId') == 'e2ee-recovery-submit-button' and i.get('enabled') is True for i in items),
         'Add Passkey stays disabled after typing the password')

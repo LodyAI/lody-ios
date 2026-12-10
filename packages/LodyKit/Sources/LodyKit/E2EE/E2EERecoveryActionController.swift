@@ -238,7 +238,7 @@ private struct E2EERecoveryActionView: View {
         )
         .textContentType(.password)
         .frame(minHeight: 44)
-        .accessibilityIdentifier("e2ee-recovery-open-password")
+        .accessibilityIdentifier("e2ee-recovery-open-password-field")
       }
     } header: {
       Text(String(localized: "e2ee.recovery.openHeader", bundle: .lody))

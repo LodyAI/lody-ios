@@ -23,7 +23,9 @@ assert not present(ui.state(), 'e2ee-pairing-mode-picker'), 'Scan to join offers
 ui.capture('e2ee-scan-join')
 
 # 3. The request waits for "Allow" on the computer, then reports success.
-ui.type_into('e2ee-pairing-code-field', '7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8')
+# The driver keeps Shift down after a capital, which turns the digits into symbols.
+# Codes are read in any case, so type it in lowercase.
+ui.type_into('e2ee-pairing-code-field', '7h4k9m2pq8r5s3t6v1w4x9y2z5a8')
 ui.axe('tap', '--id', 'e2ee-pairing-submit-button', '--post-delay', '.2')
 ui.element('e2ee-pairing-waiting')
 ui.capture('e2ee-scan-waiting')
