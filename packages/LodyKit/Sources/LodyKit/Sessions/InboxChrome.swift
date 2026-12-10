@@ -70,6 +70,7 @@ final class InboxChrome {
     syncPill.isUserInteractionEnabled = false
     syncPill.accessibilityIdentifier = "home-sync-status"
     workspace.accessibilityIdentifier = "workspace-menu"
+    workspace.createWorkspace = { CreateWorkspaceController.present() }
     workspace.selected = { [weak self] id in self?.selected(id) }
     workspace.sized = { [weak self] width in
       self?.naturalWidth = width

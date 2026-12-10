@@ -583,6 +583,11 @@ extension AuthAPI {
     _ = try await request("/organization/leave", token: token, body: ["organizationId": workspaceId])
   }
 
+  func deleteWorkspace(token: String, workspaceId: String) async throws {
+    try Self.validateWorkspace(workspaceId)
+    _ = try await request("/organization/delete", token: token, body: ["organizationId": workspaceId])
+  }
+
   private static func date(_ value: String) -> Date? {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
