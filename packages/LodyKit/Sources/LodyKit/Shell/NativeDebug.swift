@@ -480,6 +480,24 @@ enum NativeHomeFixture {
         HomeScope.store(.team)
         HomeGrouping.store(.project)
       }
+    case "createWorkspace":
+      let id = fields["workspaceId"] as! String
+      let name = fields["name"] as! String
+      _ = try? WorkspaceModePins.shared.observe(id, mode: .plaintext)
+      workspaces.append([
+        "id": id,
+        "name": name,
+        "slug": AuthAPI.makeWorkspaceSlug(name: name, randomSuffix: { "fixture" }),
+        "admission": "legacy-unclassified",
+      ])
+      selected = id
+    case "deleteWorkspace":
+      let id = fields["workspaceId"] as! String
+      workspaces.removeAll { $0["id"] as? String == id }
+      extraWorkspaces.removeAll { $0["id"] as? String == id }
+      if selected == id {
+        selected = ((workspaces + extraWorkspaces).first?["id"] as? String) ?? ""
+      }
     case "updateWorkspace", "updateWorkspaceIcon":
       let id = fields["workspaceId"] as! String
       guard let index = workspaces.firstIndex(where: { $0["id"] as? String == id }) else { preconditionFailure("Unknown fixture workspace") }

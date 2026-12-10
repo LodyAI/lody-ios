@@ -52,4 +52,11 @@ final class SettingsSectionsTests: XCTestCase {
       XCTAssertTrue(rowIDs.contains(id), "Encrypted workspace must show \(id)")
     }
   }
+
+  func testEmptyWorkspaceStateOffersActionableCreateEntry() {
+    let sections = SettingsSections.make(makeState(workspace: nil), developer: false)
+    let workspaceSection = sections.first { $0.id == "remote" }
+    XCTAssertEqual(workspaceSection?.rows.map(\.id), ["workspace-unavailable", "workspace-create"])
+    XCTAssertEqual(workspaceSection?.rows.last?.action, true)
+  }
 }

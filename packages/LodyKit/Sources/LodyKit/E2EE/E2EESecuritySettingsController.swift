@@ -236,21 +236,12 @@ final class E2EESecuritySettingsModel: ObservableObject {
         return
       }
       do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+        if case .activeSubscription = await WorkspaceBilling.deleteBillingGuard(workspaceId: workspaceId) {
+          errorMessage = String(localized: "workspace.delete.blockedMessage", bundle: .lody)
+          return
         }
-        let result = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeManageAction.self,
-          RuntimeContract.E2eeManageActionParams(
-            workspaceId: workspaceId,
-            action: .deleteWorkspace
-          )
-        )
-        if result.ok {
-          E2EESessionStore.shared.clearWorkspace(workspaceId)
-          await AuthSession.shared.removeDeletedWorkspace(id: workspaceId)
-          onDeleted()
-        }
+        try await AuthSession.shared.deleteWorkspace(id: workspaceId, encrypted: true)
+        onDeleted()
       } catch {
         let desc = error.localizedDescription
         if desc.contains("workspace_deletion_in_progress") {

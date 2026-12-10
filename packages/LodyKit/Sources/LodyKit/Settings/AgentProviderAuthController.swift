@@ -76,7 +76,9 @@ final class AgentProviderAuthController: LodyFormController {
 
   override func didMove(toParent parent: UIViewController?) {
     super.didMove(toParent: parent)
-    header?.leftBarButtonItem = Self.barButton(symbol: "xmark", label: String(localized: "common.cancel", bundle: .lody)) { [weak self] in self?.cancel() }
+    if !isPushedInNavigation {
+      header?.leftBarButtonItem = Self.barButton(symbol: "xmark", label: String(localized: "common.cancel", bundle: .lody)) { [weak self] in self?.cancel() }
+    }
   }
 
   private func text(_ key: String) -> String { AgentProviderSections.text(key) }

@@ -38,9 +38,20 @@ class LodyFormController: UIViewController {
 
   var header: UINavigationItem? { parent?.navigationItem }
 
+  /// True when this form was pushed onto a navigation stack rather than presented as a root sheet.
+  var isPushedInNavigation: Bool {
+    let page = parent ?? self
+    guard let nav = page.navigationController else { return false }
+    return nav.viewControllers.first !== page
+  }
+
   func closeForm() {
     view.endEditing(true)
-    dismiss(animated: true)
+    if isPushedInNavigation {
+      LodyShell.shared.close(from: self)
+    } else {
+      dismiss(animated: true)
+    }
   }
 
   static func barButton(

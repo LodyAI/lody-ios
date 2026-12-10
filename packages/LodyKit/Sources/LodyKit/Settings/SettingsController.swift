@@ -75,15 +75,22 @@ class SettingsController: UIViewController {
     } else if let kind = remote[id], workspace != nil {
       push("\(kind)-settings", title: text("remote.\(kind)"), params: state.scope)
     } else if id == "workspace-general", let workspace {
-      var params: [String: Any] = [
-        "workspaceId": workspace.id, "name": workspace.name, "color": LodyAccent.hex(.lodyAccent.resolvedColor(with: traitCollection)),
-      ]
-      params["image"] = workspace.image
-      LodyShell.shared.presentNative(
-        WorkspaceEditorController(params: params), title: text("workspace.general"), detents: [0.5]
+      let target = WorkspaceEditorTarget(
+        workspaceId: workspace.id,
+        name: workspace.name,
+        image: workspace.image,
+        encrypted: workspace.resolvedMode == .e2ee,
+        color: .lodyAccent
       )
+      LodyShell.shared.presentNative(
+        WorkspaceEditorController(target: target), title: text("workspace.general"), detents: [0.68]
+      )
+    } else if id == "workspace-create", state.account != nil {
+      CreateWorkspaceController.present()
     } else if id == "workspace-members", let workspace {
       LodyShell.shared.pushNative(WorkspaceMembersController(workspaceId: workspace.id), title: String(localized: "workspace.members.title", bundle: .lody), from: self)
+    } else if id == "workspace-machines", workspace != nil {
+      LodyShell.shared.pushNative(MachinesController(), title: MachinesProjection.text("title"), from: self)
     } else if id == "e2ee-security-settings", let workspace, workspace.resolvedMode == .e2ee {
       LodyShell.shared.pushNative(
         E2EESecuritySettingsController(workspaceId: workspace.id), title: String(localized: "e2ee.security.title", bundle: .lody), from: self
