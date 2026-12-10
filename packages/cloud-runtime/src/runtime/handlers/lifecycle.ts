@@ -231,7 +231,9 @@ export function registerLifecycle(ctx: RuntimeContext) {
         // it gives up. A later unlock starts the catalog through `onUnlocked`.
         let timer: ReturnType<typeof setTimeout> | undefined;
         const e2eeState = await Promise.race([
-          ctx.e2ee?.activateWorkspace(workspaceId, userId, genesisHash),
+          ctx.e2ee?.activateWorkspace(workspaceId, userId, genesisHash, {
+            localFirst: true,
+          }),
           new Promise<undefined>((resolve) => {
             timer = setTimeout(resolve, E2EE_START_WAIT_MS, undefined);
           }),

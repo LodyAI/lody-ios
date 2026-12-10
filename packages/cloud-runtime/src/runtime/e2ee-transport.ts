@@ -232,10 +232,15 @@ function resolveMaterialLedger(material: WorkspaceKeyMaterial): unknown {
   return material.verifiedLedger;
 }
 
+/** Public keys of unlocked material. Deriving them costs more than opening a frame. */
+const keyBundles = new WeakMap<WorkspaceKeyMaterial, any>();
+
 function deriveKeyBundleForMaterial(
   upstream: UpstreamE2eeModule,
   material: WorkspaceKeyMaterial,
 ) {
+  const known = keyBundles.get(material);
+  if (known) return { bundle: known };
   assertDistinctDeviceSeeds(material.seeds);
   const keySet = upstream.e2eeProtocol.deriveDeviceKeySet({
     signatureSeed: material.seeds.signatureSeed,
@@ -245,7 +250,8 @@ function deriveKeyBundleForMaterial(
   if (keySet._tag !== 'Success' || !keySet.success?.bundle) {
     throw new ContractError('e2ee_signing_key_invalid', false);
   }
-  return keySet.success;
+  keyBundles.set(material, keySet.success.bundle);
+  return { bundle: keySet.success.bundle };
 }
 
 export function mapRoomToResource(

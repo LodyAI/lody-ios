@@ -283,6 +283,13 @@ const e2eeBridge: E2eeHostBridge = {
   custody: (params) => channel.request('e2eeCustody', params),
   cloud: (params) => channel.request('e2eeCloud', params),
   passkey: (params) => channel.request('e2eePasskey', params),
+  repoStorage: (params) => channel.request('repoStorage', params),
+  trace: (stage, milliseconds) =>
+    channel.emit('diagnostic', {
+      stage: 'e2ee_open',
+      stream: stage,
+      code: `ms_${Math.round(milliseconds)}`,
+    }),
   emitState: (event) => {
     invalidateGrant();
     channel.emit('e2eeStateChanged', event);
