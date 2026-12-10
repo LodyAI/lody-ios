@@ -39,6 +39,7 @@ LODY_KIT_SUITES = {
     'chat-snapshot-reentrancy': 'ChatSnapshotReentrancyTests',
     'data-runtime-cache-chrome': 'DataRuntimeCacheAndChromeTests',
     'e2ee-foundation': 'E2EEFoundationTests',
+    'encrypted-local-store': 'EncryptedLocalStoreTests',
     'file-read-errors': 'FileReadErrorMapperTests',
     'image-pipeline': 'ImagePipelineTests',
     'markdown-links': 'MarkdownLinkTests',
