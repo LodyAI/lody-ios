@@ -158,8 +158,13 @@ import Foundation
         return "convex_argument_validation"
       }
       for token in message.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "_" && $0 != "-" }) {
-        let candidate = String(token)
-        if candidate.hasPrefix("e2ee_"), let code = sanitizeCode(candidate) { return code }
+        let candidate = String(token).lowercased()
+        let knownWorkspaceCode = candidate == "workspace_deletion_in_progress"
+          || candidate == "active_subscription"
+          || candidate == "workspace_active_subscription"
+        if (candidate.hasPrefix("e2ee_") || knownWorkspaceCode), let code = sanitizeCode(candidate) {
+          return code
+        }
       }
     }
     return nil

@@ -365,6 +365,15 @@ struct CreateWorkspaceView: View {
 /// Sheet controller presenting unified workspace creation (standard or encrypted).
 @MainActor
 final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegate {
+  static func present(initialKind: WorkspaceCreationKind = .standard) {
+    LodyShell.shared.presentNative(
+      CreateWorkspaceController(initialKind: initialKind),
+      title: String(localized: "workspace.create.title", bundle: .lody),
+      detents: [0.9],
+      grabber: true
+    )
+  }
+
   private let initialKind: WorkspaceCreationKind
   private let previewMode: Bool
   private let previewAvailability: WorkspaceCreationAvailability?
@@ -372,6 +381,8 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
   private var hostingController: UIHostingController<CreateWorkspaceView>?
   private var tempExportURL: URL?
   private var exportCompletion: (@MainActor (Bool) -> Void)?
+  private var initialAccountId: String?
+  private var authObserver: NSObjectProtocol?
   private lazy var cancelItem = LodyFormController.barButton(
     symbol: "xmark",
     label: String(localized: "common.cancel", bundle: .lody)
@@ -395,6 +406,7 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
   required init?(coder: NSCoder) { fatalError() }
 
   isolated deinit {
+    if let authObserver { NotificationCenter.default.removeObserver(authObserver) }
     cleanupTempExportFile()
   }
 
@@ -403,14 +415,16 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
     view.backgroundColor = .systemGroupedBackground
 
     let isPreview = previewMode
+    let isHomeFixture = !isPreview && NativeHomeFixture.active
+    initialAccountId = AuthSession.shared.snapshot.account?.user.id
     let resolvedPreviewAvailability = previewAvailability
       ?? WorkspaceCreationAvailability(canCreateFree: true, current: 1, limit: 2, hasPendingWorkspace: false)
 
     model = CreateWorkspaceModel(
       initialKind: initialKind,
-      initialAvailability: isPreview ? resolvedPreviewAvailability : nil,
+      initialAvailability: (isPreview || isHomeFixture) ? resolvedPreviewAvailability : nil,
       checkAvailability: {
-        if isPreview {
+        if isPreview || isHomeFixture {
           return resolvedPreviewAvailability
         }
         return await WorkspaceBilling.workspaceCreationAvailability()
@@ -425,10 +439,21 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
             contentMode: .plaintext
           )
         }
+        if isHomeFixture {
+          let createdId = "ws-fixture-\(UUID().uuidString.prefix(8).lowercased())"
+          try await NativeHomeFixture.request("createWorkspace", ["workspaceId": createdId, "name": name])
+          return AuthWorkspace(
+            id: createdId,
+            name: name,
+            slug: AuthAPI.makeWorkspaceSlug(name: name, randomSuffix: { "fixture" }),
+            image: nil,
+            contentMode: .plaintext
+          )
+        }
         return try await AuthSession.shared.createWorkspace(name: name)
       },
       createEncryptedAction: { name, password in
-        if isPreview {
+        if isPreview || isHomeFixture {
           return RuntimeContract.E2eeCreateWorkspaceResult(
             workspaceId: "ws-e2ee-preview",
             genesisHash: String(repeating: "a1b2c3d4", count: 8),
@@ -450,18 +475,24 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
         self?.presentRecoveryExport(json: json, fileName: fileName, completion: completion)
       },
       onStandardComplete: { [weak self] created in
-        if !isPreview {
-          CatalogSession.shared.selectWorkspace(created.id)
+        if !isPreview && !isHomeFixture {
+          if let initial = self?.initialAccountId,
+             AuthSession.shared.snapshot.account?.user.id == initial {
+            CatalogSession.shared.selectWorkspace(created.id)
+          }
         }
         self?.close()
       },
       onEncryptedComplete: { [weak self] result in
         self?.cleanupTempExportFile()
-        if !isPreview {
+        if !isPreview && !isHomeFixture {
           let createdWorkspaceId = result.workspaceId
+          let initial = self?.initialAccountId
           Task { @MainActor in
             await AuthSession.shared.restore()
-            CatalogSession.shared.selectWorkspace(createdWorkspaceId)
+            if let initial, AuthSession.shared.snapshot.account?.user.id == initial {
+              CatalogSession.shared.selectWorkspace(createdWorkspaceId)
+            }
           }
         }
         self?.close()
@@ -469,6 +500,17 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
     )
     model.onStepChanged = { [weak self] _ in
       self?.syncNavigationChrome()
+    }
+
+    if !isPreview && !isHomeFixture {
+      authObserver = NotificationCenter.default.addObserver(forName: .lodyAuthDidChange, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated {
+          guard let self, let initial = self.initialAccountId else { return }
+          if AuthSession.shared.snapshot.account?.user.id != initial {
+            self.close()
+          }
+        }
+      }
     }
 
     if previewMode {
@@ -490,7 +532,7 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
     hostingController = hosting
     syncNavigationChrome()
 
-    if !previewMode {
+    if !previewMode && !isHomeFixture {
       Task { @MainActor [weak self] in
         await self?.model.loadAvailability()
       }
