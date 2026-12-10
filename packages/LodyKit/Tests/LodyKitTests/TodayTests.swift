@@ -1075,9 +1075,11 @@ final class TodayTests: XCTestCase {
     var opened = 0
     var commands = 0
     var lostReplies = 1
+    var rows: [TodayNodeRow] = []
+    var onLost: @MainActor () -> Void = {}
     func page(_ workspace: String, _ user: String) -> TodayPageModel {
       TodayPageModel(
-        workspaceId: workspace, userId: user, date: date, visible: [], isEmpty: true,
+        workspaceId: workspace, userId: user, date: date, visible: rows, isEmpty: rows.isEmpty,
         canUndo: false, canRedo: false, syncState: .live, revision: 1
       )
     }
@@ -1094,6 +1096,7 @@ final class TodayTests: XCTestCase {
         commands += 1
         if lostReplies > 0 {
           lostReplies -= 1
+          onLost()
           throw DataRuntime.failure("command_failed", "today_page_not_open")
         }
         return (true, page(workspace, user), nil)
@@ -1122,5 +1125,29 @@ final class TodayTests: XCTestCase {
     let lost = await store.runCommand(date: date, command: .insertFirst(.init(text: "typed")))
     XCTAssertNil(lost)
     XCTAssertEqual(commands, 4)
+
+    // Not repeated on a page that came back without the rows the user saw.
+    lostReplies = 0
+    rows = [TodayNodeRow(
+      id: "n-1", parentId: nil, depth: 0, text: "seen", mentions: [],
+      collapsed: false, hasChildren: false, descendantCount: 0, todo: nil
+    )]
+    _ = await store.runCommand(date: date, command: .insertFirst(.init(text: "seen")))
+    XCTAssertNotNil(store.row(date: date, nodeId: "n-1"))
+    lostReplies = 1
+    rows = []
+    commands = 0
+    let missing = await store.runCommand(date: date, command: .deleteNodes(.init(ids: ["n-1"])))
+    XCTAssertNil(missing)
+    XCTAssertEqual(commands, 1)
+
+    // Not reopened for a screen that was left meanwhile.
+    lostReplies = 1
+    opened = 0
+    onLost = { store.dispose() }
+    let left = await store.runCommand(date: date, command: .insertFirst(.init(text: "typed")))
+    onLost = {}
+    XCTAssertNil(left)
+    XCTAssertEqual(opened, 0)
   }
 }

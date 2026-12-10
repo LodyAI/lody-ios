@@ -109,8 +109,9 @@ function makeServer(t) {
       },
       close: () => running.closePage(SCOPE),
       show: () => running.openPage(SCOPE),
-      reopen: () =>
-        running.openPage({ ...SCOPE, cachedSnapshotBase64: cached }),
+      copy: () => cached,
+      reopen: (copy) =>
+        running.openPage({ ...SCOPE, cachedSnapshotBase64: copy }),
       rows: () => running.openPage(SCOPE).visible,
       stop: () => running.closeAll(),
     };
@@ -280,12 +281,12 @@ for (const closedAgain of [false, true]) {
   test(`a page closed, reopened from the old copy${closedAgain ? ', edited and closed again' : ' and edited'} while a session is added keeps everything`, async (t) => {
     const { server, phone } = await withUnsentEdit(t);
     server.online = false;
+    const oldCopy = phone.copy();
     const adding = phone.addSession('session-1');
     phone.show();
     await phone.add('before closing');
     phone.close();
-    // The app still has the copy from before the addition.
-    phone.reopen();
+    phone.reopen(oldCopy);
     await phone.add('after reopening');
     if (closedAgain) phone.close();
     await adding;
