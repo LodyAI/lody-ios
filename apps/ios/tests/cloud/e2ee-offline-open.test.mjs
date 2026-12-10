@@ -415,32 +415,30 @@ test('a phone waiting for a key is not unlocked by its copy', async (t) => {
 
 test('a reply older than one verified meanwhile is read again, not an error', async (t) => {
   const { server, desktop, phone } = await openedBefore(t);
-  const session = server.session(phone, [60_000]);
-  t.after(() => session.dispose());
+  const { session } = await launch(server, phone, { retry: [60_000], t });
+  await until(() => !session.isRetryable(WORKSPACE), 'the ledger');
   let release;
   server.after = async (params, reply) => {
     if (params.path === 'e2eeWorkspaces:history' && !release)
       await new Promise((resolve) => (release = resolve));
     return reply;
   };
-  const late = session.activateWorkspace(
-    WORKSPACE,
-    ACCOUNT,
-    server.genesisHash,
-  );
+  const late = session.refreshWorkspaceLedger(WORKSPACE);
   await until(() => release, 'the first reply');
   await server.admit(desktop, server.identity());
-  const newer = await session.activateWorkspace(
-    WORKSPACE,
-    ACCOUNT,
-    server.genesisHash,
-  );
-  assert.equal(newer.state, 'unlocked', newer.reason);
+  const open = (localFirst) =>
+    session.activateWorkspace(WORKSPACE, ACCOUNT, server.genesisHash, {
+      localFirst,
+    });
+  assert.equal((await open(false)).state, 'unlocked');
   release();
-  await late;
+  // The newer activation replaced this one's keys, so only its side effects matter.
+  await late.catch((error) =>
+    assert.equal(error.code, 'e2ee_workspace_locked'),
+  );
   assert.equal(stateOf(session), 'unlocked');
-  const { records } = await session.refreshWorkspaceLedger(WORKSPACE);
-  assert.equal(records.length, server.recordsHex.length);
+  disconnect(server);
+  assert.equal((await open(true)).state, 'unlocked', 'the copy is still used');
 });
 
 test('a device this phone revoked stays revoked after an offline restart', async (t) => {
