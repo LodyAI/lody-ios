@@ -1,7 +1,7 @@
 import LodyCore
 import UIKit
 
-struct RemoteSettingsContext {
+struct RemoteSettingsContext: Equatable {
   var connected = true
   var presence = SettingsMachinePresence.unknown
   var agentUsage: [String: AgentUsage] = [:]
@@ -100,7 +100,9 @@ class RemoteSettingsController: UIViewController {
   }
 
   func contextDidChange() {
-    context = contextSource()
+    let next = contextSource()
+    guard next != context else { return }
+    context = next
     render()
   }
 
