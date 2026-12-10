@@ -403,12 +403,8 @@ export type TodayManagerEnv = {
 type VersionCounters = ReadonlyMap<PeerID, number>;
 
 type OpenTodayPage = {
-  /** The app opened this page; otherwise it is only held by `appending`. */
+  /** The app opened this page; otherwise it is only held by `additions`. */
   hostOpen: boolean;
-  /** Additions to this page that are still running. */
-  appending: number;
-  /** The page as it was closed, for an addition that outlived it. */
-  closedSnapshot?: Uint8Array;
   key: string;
   workspaceId: string;
   userId: string;
@@ -491,6 +487,8 @@ type OpenPageArgs = {
 
 export function createTodayManager(env: TodayManagerEnv) {
   const pages = new Map<string, OpenTodayPage>();
+  /** Running additions per page key, with the page as it was last closed during them. */
+  const additions = new Map<string, { running: number; closed?: Uint8Array }>();
   const linked = createTodayLinkedHistory<OpenTodayPage>();
   const watchedUsers = new Map<string, string>(); // userId -> last dates signature
   let stopMetaWatch: (() => void) | undefined;
@@ -1024,6 +1022,12 @@ export function createTodayManager(env: TodayManagerEnv) {
         // Ignore corrupt local cache; server bootstrap will recover.
       }
     }
+    const closed = additions.get(key)?.closed;
+    if (closed) {
+      // The app's copy is older: it gets this one only when the addition returns.
+      doc.import(closed);
+      hasCachedSnapshot = true;
+    }
     const outline = openTodayOutline(doc);
     const undo = createTodayPageUndo(doc, {
       setTimer: (cb, ms) => {
@@ -1041,7 +1045,6 @@ export function createTodayManager(env: TodayManagerEnv) {
     });
     const page: OpenTodayPage = {
       hostOpen: false,
-      appending: 0,
       key,
       workspaceId: args.workspaceId,
       userId: args.userId,
@@ -1126,9 +1129,8 @@ export function createTodayManager(env: TodayManagerEnv) {
   }
 
   function disposePage(page: OpenTodayPage) {
-    if (page.appending > 0) {
-      page.closedSnapshot = page.doc.export({ mode: 'snapshot' });
-    }
+    const addition = additions.get(page.key);
+    if (addition) addition.closed = page.doc.export({ mode: 'snapshot' });
     page.controller.abort();
     page.resolveInitialSync();
     clearTimeout(page.uploadRetryTimer);
@@ -1648,7 +1650,6 @@ export function createTodayManager(env: TodayManagerEnv) {
   }) {
     const page = loadPage(args);
     const wasOpen = page.hostOpen;
-    page.appending += 1;
     const rootCount = page.outline.childIds(null).length;
     const intent = page.undo.structural(() =>
       page.outline.insertMentionNode(
@@ -1660,6 +1661,9 @@ export function createTodayManager(env: TodayManagerEnv) {
       intent && 'nodeId' in intent
         ? intent.nodeId
         : (page.outline.childIds(null).at(-1) ?? '');
+    const addition = additions.get(page.key) ?? { running: 0 };
+    additions.set(page.key, addition);
+    addition.running += 1;
     if (!wasOpen) {
       // The cached page may hold unsent edits, which are found once the server was read.
       await Promise.race([
@@ -1670,14 +1674,17 @@ export function createTodayManager(env: TodayManagerEnv) {
     await page.uploadQueue;
     // Allow registration microtask to run before closing.
     if (!wasOpen) await new Promise((r) => setTimeout(r, 50));
-    page.appending -= 1;
+    addition.running -= 1;
+    if (addition.running === 0) additions.delete(page.key);
+    // The page may have been closed, or closed and opened again, meanwhile.
+    const current = pages.get(page.key);
     const exported =
-      page.closedSnapshot ?? page.doc.export({ mode: 'snapshot' });
+      current?.doc.export({ mode: 'snapshot' }) ?? addition.closed;
     const snapshotBase64 =
-      exported.length <= MAX_TODAY_DOC_BYTES
+      exported && exported.length <= MAX_TODAY_DOC_BYTES
         ? bytesToBase64(exported)
         : undefined;
-    if (!page.closedSnapshot && !page.hostOpen && page.appending === 0) {
+    if (current && !current.hostOpen && addition.running === 0) {
       closePage(args);
     }
     return {

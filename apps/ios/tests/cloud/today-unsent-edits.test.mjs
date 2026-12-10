@@ -109,6 +109,8 @@ function makeServer(t) {
       },
       close: () => running.closePage(SCOPE),
       show: () => running.openPage(SCOPE),
+      reopen: () =>
+        running.openPage({ ...SCOPE, cachedSnapshotBase64: cached }),
       rows: () => running.openPage(SCOPE).visible,
       stop: () => running.closeAll(),
     };
@@ -273,3 +275,33 @@ test('a page edited and closed while a session is being added keeps the edit', a
     'while adding',
   ]);
 });
+
+for (const closedAgain of [false, true]) {
+  test(`a page closed, reopened from the old copy${closedAgain ? ', edited and closed again' : ' and edited'} while a session is added keeps everything`, async (t) => {
+    const { server, phone } = await withUnsentEdit(t);
+    server.online = false;
+    const adding = phone.addSession('session-1');
+    phone.show();
+    await phone.add('before closing');
+    phone.close();
+    // The app still has the copy from before the addition.
+    phone.reopen();
+    await phone.add('after reopening');
+    if (closedAgain) phone.close();
+    await adding;
+    const texts = [
+      'after reopening',
+      'before closing',
+      'offline',
+      'online',
+      'session-1',
+    ];
+    if (!closedAgain) assert.equal(phone.rows().length, texts.length);
+    // Only what the addition returned is left on the phone.
+    phone.stop();
+    server.online = true;
+    phone.open();
+    await settle();
+    assert.deepEqual(server.texts(), texts);
+  });
+}
