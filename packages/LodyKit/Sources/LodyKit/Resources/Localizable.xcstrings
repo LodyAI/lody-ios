@@ -123355,6 +123355,218 @@
         }
       }
     },
+    "e2ee.pairing.error.codeUsed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This code was already used. Show a new one on the computer, then scan it."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个配对码已经用过了。请在电脑上显示新的二维码，再扫描它。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這個配對碼已經用過了。請在電腦上顯示新的 QR Code，再掃描它。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このコードはすでに使用されています。コンピューターで新しいコードを表示して、スキャンしてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이미 사용된 코드입니다. 컴퓨터에 새 코드를 표시한 다음 스캔하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este código ya se usó. Muestra uno nuevo en la computadora y escanéalo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ce code a déjà été utilisé. Affichez-en un nouveau sur l’ordinateur, puis scannez-le."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этот код уже использован. Покажите на компьютере новый и отсканируйте его."
+          }
+        }
+      }
+    },
+    "e2ee.pairing.partlyJoined": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This device joined, but this did not finish: %@. Show a new code on the computer and scan it to try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备已加入，但以下工作区未能完成：%@。要重试，请在电脑上显示新的二维码并扫描。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此裝置已加入，但以下工作區未能完成：%@。要重試，請在電腦上顯示新的 QR Code 並掃描。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このデバイスは参加しましたが、次のワークスペースは完了しませんでした：%@。やり直すには、コンピューターで新しいコードを表示してスキャンしてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기가 참여했지만 다음 워크스페이스는 완료되지 않았습니다: %@. 다시 시도하려면 컴퓨터에 새 코드를 표시하고 스캔하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este dispositivo se unió, pero esto no terminó: %@. Para reintentar, muestra un código nuevo en la computadora y escanéalo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cet appareil a rejoint, mais ceci n’a pas abouti : %@. Pour réessayer, affichez un nouveau code sur l’ordinateur et scannez-le."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Устройство присоединилось, но не завершено: %@. Чтобы повторить, покажите на компьютере новый код и отсканируйте его."
+          }
+        }
+      }
+    },
+    "e2ee.pairing.stillAdding": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approved. Still adding: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已允许，仍在加入：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已允許，仍在加入：%@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "許可されました。追加中：%@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "허용되었습니다. 추가하는 중: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permitido. Aún se está agregando: %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Autorisé. Ajout en cours : %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разрешено. Ещё добавляется: %@"
+          }
+        }
+      }
+    },
+    "e2ee.pairing.openJoinedButton": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Joined Workspace"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开已加入的工作区"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打開已加入的工作區"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "参加したワークスペースを開く"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "참여한 워크스페이스 열기"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir el espacio al que te uniste"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvrir l’espace rejoint"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть доступное пространство"
+          }
+        }
+      }
+    },
     "e2ee.pairing.cameraUnavailable": {
       "extractionState": "manual",
       "localizations": {
