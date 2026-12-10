@@ -114,6 +114,8 @@ function makeFullCloudEnv(accountId, upstream) {
   const convexCalls = [];
   const memberOffers = new Map(); // token -> offer
   const memberRequests = new Map(); // requestId -> request
+  const appendRequests = new Map(); // workspace:requestId -> exact original
+  let appendFault = null;
   let historyOverride = null;
   let securityEventsDisabled = false;
   let currentVaultId = null;
@@ -366,22 +368,36 @@ function makeFullCloudEnv(accountId, upstream) {
         if (path === 'e2eeWorkspaces:appendRecord') {
           const ws = workspaces.get(args.workspaceId);
           if (!ws) return { ok: false, errorCode: 'not_found' };
+          const fault = appendFault;
+          appendFault = null;
+          if (fault === 'not-sent') {
+            return { ok: false, errorCode: 'e2ee_cloud_unavailable' };
+          }
+          // The service answers an exact resend with the outcome it stored, and
+          // refuses the same request with another credential.
+          const { signerCredential: _signer, ...original } = args;
+          const requestKey = `${args.workspaceId}:${args.requestId}`;
+          const prior = appendRequests.get(requestKey);
+          if (prior) {
+            return prior === JSON.stringify(original)
+              ? { ok: true, value: { status: 'committed' } }
+              : { ok: false, errorCode: 'e2ee_request_conflict' };
+          }
           // Enforce strict head continuity just like real Convex!
           const decoded = upstream.e2eeProtocol.decodeRecord(
             hexToBytes(args.recordHex),
           );
           if (decoded._tag === 'Success') {
-            const currentHeadHex = hashRecord(ws.records.at(-1)).toLowerCase();
-            const prevHex =
-              decoded.success.prevHash &&
-              typeof decoded.success.prevHash.toBytes === 'function'
-                ? bytesToHex(decoded.success.prevHash.toBytes()).toLowerCase()
-                : undefined;
-            if (prevHex && prevHex !== currentHeadHex) {
+            const parent = decoded.success.body.previousHash;
+            if (
+              parent &&
+              bytesToHex(parent.toBytes()) !== hashRecord(ws.records.at(-1))
+            ) {
               return { ok: false, errorCode: 'e2ee_unauthorized_transition' };
             }
           }
           ws.records.push(args.recordHex);
+          appendRequests.set(requestKey, JSON.stringify(original));
           if (args.credentialHash) {
             let admittedDev = 'admitted-device';
             if (
@@ -408,6 +424,9 @@ function makeFullCloudEnv(accountId, upstream) {
               `${ws.id}:${args.credentialHash}`,
               admittedDev,
             );
+          }
+          if (fault === 'reply-lost') {
+            return { ok: false, errorCode: 'e2ee_cloud_unavailable' };
           }
           return {
             ok: true,
@@ -564,6 +583,10 @@ function makeFullCloudEnv(accountId, upstream) {
     },
     setReplacingVault(vaultId) {
       replacingVaultId = vaultId;
+    },
+    /** The next ledger record: 'not-sent' or 'reply-lost'. */
+    failNextAppend(kind) {
+      appendFault = kind;
     },
     setHistoryOverride(fn) {
       historyOverride = fn;
@@ -861,6 +884,262 @@ test('a revoked device rejoins from the recovery vault as a new device', async (
   assert.equal(partial.ok, true, JSON.stringify(partial));
   assert.equal(phone.session.getStatus(workspaceId).state, 'awaiting_keys');
   assert.throws(() => phone.session.requireUnlocked(workspaceId));
+});
+
+const PENDING_RESTORE_SLOT = 'recovery_restore.sealed.v1';
+
+/** An owner with a passkey backup, and a phone that has lost everything. */
+async function makeRestoreScene(accountId) {
+  const upstream = await loadUpstreamE2ee();
+  const env = makeFullCloudEnv(accountId, upstream);
+  const passkeySim = makePasskeySimulator();
+  const open = (bridge) => {
+    const session = new E2eeSessionController(bridge);
+    session.setServiceLocator('https://lody.ai');
+    const deps = { session, bridge, getAccountId: () => accountId };
+    return {
+      bridge,
+      session,
+      onboarding: createE2eeOnboardingController(deps).handlers,
+      management: createE2eeManagementController(deps).handlers,
+    };
+  };
+  const owner = open(env.makeDeviceBridge(passkeySim));
+  const { workspaceId, genesisHash } =
+    await owner.onboarding.e2eeCreateWorkspace({ name: 'Restore' });
+  const setup = await owner.management.e2eeRecovery({
+    operation: 'vaultSetup',
+    workspaceId,
+    method: 'passkey',
+    passkeyLabel: 'iPhone',
+  });
+  assert.equal(setup.ok, true, JSON.stringify(setup));
+  const scene = {
+    env,
+    owner,
+    workspaceId,
+    genesisHash,
+    phone: open(env.makeDeviceBridge(passkeySim)),
+    /** The app was closed: only what the Keychain holds survives. */
+    restart() {
+      scene.phone = open(scene.phone.bridge);
+    },
+    restore: () =>
+      scene.phone.management.e2eeRecovery({
+        operation: 'vaultRestore',
+        workspaceId,
+        method: 'passkey',
+      }),
+    restoreOnAnotherPhone: () =>
+      open(env.makeDeviceBridge(passkeySim)).management.e2eeRecovery({
+        operation: 'vaultRestore',
+        workspaceId,
+        method: 'passkey',
+      }),
+    slots: () =>
+      [...scene.phone.bridge.rawCustody.keys()].filter((key) =>
+        key.includes(`:${workspaceId}:`),
+      ),
+    async personalDevices() {
+      const { material } =
+        await owner.session.refreshWorkspaceLedger(workspaceId);
+      return [...material.verifiedLedger.inspectState().devices]
+        .filter(([, device]) => device.kind === 'personal')
+        .map(([id]) => id);
+    },
+    async assertRestored({ devices }) {
+      const result = await scene.restore();
+      assert.equal(result.ok, true, JSON.stringify(result));
+      const { deviceId } = scene.phone.session.requireUnlocked(workspaceId);
+      const personal = await scene.personalDevices();
+      assert.ok(personal.includes(deviceId));
+      assert.equal(personal.length, devices, 'devices in the ledger');
+      assert.deepEqual(
+        scene.slots().filter((key) => key.endsWith(PENDING_RESTORE_SLOT)),
+        [],
+        'nothing is kept once the device is saved',
+      );
+      scene.restart();
+      const reopened = await scene.phone.session.activateWorkspace(
+        workspaceId,
+        accountId,
+        genesisHash,
+      );
+      assert.equal(reopened.state, 'unlocked');
+      return deviceId;
+    },
+  };
+  return scene;
+}
+
+test('a restore whose request never arrived can be repeated, also after a restart', async () => {
+  const scene = await makeRestoreScene('k97rstnsend0001');
+  for (const restart of [false, true]) {
+    scene.env.failNextAppend('not-sent');
+    const failed = await scene.restore();
+    assert.equal(failed.ok, false);
+    if (restart) scene.restart();
+  }
+  await scene.assertRestored({ devices: 2 });
+});
+
+test('a request that never arrived is signed again when the ledger has moved on', async () => {
+  const scene = await makeRestoreScene('k97rstmved00001');
+  scene.env.failNextAppend('not-sent');
+  assert.equal((await scene.restore()).ok, false);
+  // Another device changes the workspace, so the saved record no longer fits.
+  const other = await scene.restoreOnAnotherPhone();
+  assert.equal(other.ok, true, JSON.stringify(other));
+  scene.restart();
+  await scene.assertRestored({ devices: 3 });
+});
+
+test('a restore admitted with a lost reply continues as the same device', async () => {
+  const scene = await makeRestoreScene('k97rstrepy00001');
+  scene.env.failNextAppend('reply-lost');
+  assert.equal((await scene.restore()).ok, false);
+  scene.restart();
+  const admitted = (await scene.personalDevices()).length;
+  assert.equal(admitted, 2);
+  await scene.assertRestored({ devices: 2 });
+});
+
+test('a restore survives a failed ledger read after the admission', async () => {
+  const scene = await makeRestoreScene('k97rsthedg00001');
+  // Only the new device reads with its own credential.
+  const { cloud } = scene.phone.bridge;
+  let failures = 1;
+  scene.phone.bridge.cloud = (params) => {
+    if (
+      params.path === 'e2eeWorkspaces:history' &&
+      params.args.credential &&
+      failures-- > 0
+    ) {
+      return Promise.resolve({
+        ok: false,
+        errorCode: 'e2ee_cloud_unavailable',
+      });
+    }
+    return cloud(params);
+  };
+  assert.equal((await scene.restore()).ok, false);
+  scene.restart();
+  await scene.assertRestored({ devices: 2 });
+});
+
+test('a restore survives a Keychain that refuses to save the device', async () => {
+  const scene = await makeRestoreScene('k97rstkeyc00001');
+  const { custody } = scene.phone.bridge;
+  let refuse = true;
+  scene.phone.bridge.custody = (params) =>
+    refuse &&
+    params.operation === 'writeSlot' &&
+    params.slot === 'device.sealed.v2'
+      ? Promise.resolve({ ok: false, errorCode: 'e2ee_custody_error' })
+      : custody(params);
+  assert.equal((await scene.restore()).ok, false);
+  refuse = false;
+  scene.restart();
+  await scene.assertRestored({ devices: 2 });
+});
+
+test('nothing is sent when the new device cannot be saved first', async () => {
+  const scene = await makeRestoreScene('k97rstpend00001');
+  const { custody } = scene.phone.bridge;
+  scene.phone.bridge.custody = (params) =>
+    params.operation === 'writeSlot' && params.slot === PENDING_RESTORE_SLOT
+      ? Promise.resolve({ ok: false, errorCode: 'e2ee_custody_error' })
+      : custody(params);
+  const sent = () =>
+    scene.env.convexCalls.filter(
+      (call) =>
+        call.path === 'e2eeWorkspaces:appendRecord' &&
+        call.args.signerCredential,
+    ).length;
+  assert.equal((await scene.restore()).ok, false);
+  assert.equal(sent(), 0);
+});
+
+for (const [name, kind, devices] of [
+  ['never arrived', 'not-sent', 2],
+  // The admitted device's keys are gone, so it stays listed until it is removed.
+  ['was admitted', 'reply-lost', 3],
+]) {
+  test(`a phone left stuck by an older build recovers when its request ${name}`, async () => {
+    const scene = await makeRestoreScene(
+      kind === 'not-sent' ? 'k97rststck00001' : 'k97rststck00002',
+    );
+    scene.env.failNextAppend(kind);
+    assert.equal((await scene.restore()).ok, false);
+    // Older builds kept the request in the journal, but not the keys it names.
+    for (const key of scene.slots()) scene.phone.bridge.rawCustody.delete(key);
+    scene.restart();
+    await scene.assertRestored({ devices });
+  });
+}
+
+test('a new backup whose request never arrived is signed again when the ledger has moved on', async () => {
+  const scene = await makeRestoreScene('k97bkpmved00001');
+  const phoneDevice = await scene.assertRestored({ devices: 2 });
+  const { e2eeRecovery, e2eeManageAction } = scene.owner.management;
+  const password = 'a-long-recovery-password';
+  scene.env.failNextAppend('not-sent');
+  const replaced = await e2eeRecovery({
+    operation: 'vaultReplace',
+    method: 'password',
+    password,
+  });
+  assert.equal(replaced.ok, false);
+  const revoked = await e2eeManageAction({
+    workspaceId: scene.workspaceId,
+    action: 'revoke_device',
+    targetId: phoneDevice,
+  });
+  assert.equal(revoked.ok, true, JSON.stringify(revoked));
+  const carryOn = () =>
+    e2eeRecovery({
+      operation: 'vaultContinueReplacement',
+      method: 'password',
+      password,
+    });
+  const refused = await carryOn();
+  assert.equal(refused.errorCode, 'e2ee_recovery_pending');
+  const finished = await carryOn();
+  assert.equal(finished.ok, true, JSON.stringify(finished));
+});
+
+test('a saved restore identity that was removed meanwhile is not used again', async () => {
+  const scene = await makeRestoreScene('k97rstrvkd00001');
+  const before = await scene.personalDevices();
+  scene.env.failNextAppend('reply-lost');
+  assert.equal((await scene.restore()).ok, false);
+  const removed = (await scene.personalDevices()).find(
+    (id) => !before.includes(id),
+  );
+  const revoked = await scene.owner.management.e2eeManageAction({
+    workspaceId: scene.workspaceId,
+    action: 'revoke_device',
+    targetId: removed,
+  });
+  assert.equal(revoked.ok, true, JSON.stringify(revoked));
+  scene.restart();
+  assert.notEqual(await scene.assertRestored({ devices: 2 }), removed);
+});
+
+test('restoring again on a phone that already has a device keeps that device', async () => {
+  const scene = await makeRestoreScene('k97rstagan00001');
+  const first = await scene.assertRestored({ devices: 2 });
+  assert.equal(await scene.assertRestored({ devices: 2 }), first);
+});
+
+test('two restores at once admit one device', async () => {
+  const scene = await makeRestoreScene('k97rsttwce00001');
+  const results = await Promise.all([scene.restore(), scene.restore()]);
+  assert.deepEqual(
+    results.map((result) => result.ok),
+    [true, true],
+  );
+  assert.equal((await scene.personalDevices()).length, 2);
 });
 
 test('Vault Replacement (replace, continue, abandon) + Security Events + graceful degrade', async () => {

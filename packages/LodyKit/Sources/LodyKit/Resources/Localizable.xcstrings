@@ -134321,49 +134321,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Another device just changed the recovery vault. Try again."
+            "value": "The recovery vault or this workspace changed while this was running. Try again."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "另一台设备刚刚更改了恢复库。请重试。"
+            "value": "操作期间恢复库或此工作区发生了变化。请重试。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "另一台裝置剛剛更改了恢復庫。請重試。"
+            "value": "操作期間恢復庫或此工作區發生了變化。請重試。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "別のデバイスがリカバリー保管庫を変更しました。もう一度お試しください。"
+            "value": "処理中にリカバリー保管庫またはこのワークスペースが変更されました。もう一度お試しください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "다른 기기에서 방금 복구 보관소를 변경했습니다. 다시 시도하세요."
+            "value": "진행하는 동안 복구 보관소 또는 이 워크스페이스가 변경되었습니다. 다시 시도하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Otro dispositivo acaba de cambiar la bóveda. Inténtalo de nuevo."
+            "value": "La bóveda de recuperación o este espacio de trabajo cambió durante la operación. Inténtalo de nuevo."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Un autre appareil vient de modifier le coffre. Réessayez."
+            "value": "Le coffre de récupération ou cet espace de travail a changé pendant l’opération. Réessayez."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Другое устройство только что изменило хранилище. Повторите попытку."
+            "value": "Во время операции хранилище восстановления или это рабочее пространство изменилось. Повторите попытку."
           }
         }
       }
