@@ -136,6 +136,107 @@ final class EncryptedLocalStoreTests: XCTestCase {
     XCTAssertNil(try store.read(catalogKey))
   }
 
+  private var cacheKeys: [String] {
+    [
+      #"schedules:v1:["user-a","\#(workspace)"]"#, "settings-snapshot:v1:agent-roles:user-a:\(workspace)",
+      "remote-settings:user-a:\(workspace):agent",
+    ]
+  }
+  private var textKeys: [String] {
+    [
+      "draft:user-a:\(workspace):s", "create:user-a:\(workspace)", #"create-draft:v1:["user-a","\#(workspace)"]"#,
+      "pending-sends:user-a:\(workspace)",
+    ]
+  }
+
+  private func assertNotOnDisk(_ text: String, line: UInt = #line) throws {
+    for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+      XCTAssertNil(try Data(contentsOf: file).range(of: Data(text.utf8)), file.lastPathComponent, line: line)
+    }
+  }
+
+  /// Rows as the previous version wrote them, with an overwritten one left in the free pages.
+  private func plantOldRows() throws {
+    _ = try store.read("account")
+    for key in cacheKeys + textKeys {
+      sql("INSERT INTO cache VALUES ('\(key)', '\(String(repeating: "lighthouse ", count: 2000))')")
+      sql("UPDATE cache SET value = 'lighthouse \(key)' WHERE key = '\(key)'")
+    }
+  }
+
+  func testSchedulesSettingsAndDraftsAreSealed() throws {
+    report(.unlocked)
+    for key in cacheKeys + textKeys { try store.write(key, "lighthouse") }
+    try assertNotOnDisk("lighthouse")
+    for key in cacheKeys + textKeys { XCTAssertEqual(try store.read(key), "lighthouse", key) }
+
+    relaunch()
+    for key in cacheKeys + textKeys { XCTAssertNil(try store.read(key), key) }
+    report(.unlocked)
+    for key in cacheKeys + textKeys { XCTAssertEqual(try store.read(key), "lighthouse", key) }
+    report(.revoked)
+    for key in cacheKeys + textKeys { XCTAssertNil(try store.read(key), key) }
+  }
+
+  func testOldPlaintextRowsAreSealedOrRemoved() throws {
+    let standard = "standard-\(UUID().uuidString)"
+    try WorkspaceModePins.shared.observe(standard, mode: .plaintext)
+    try store.write("draft:user-a:\(standard):s", "kept")
+    try store.write("settings-snapshot:v1:agent-roles:user-a:\(standard)", "kept")
+    try plantOldRows()
+
+    // Sealing needs only the account key, so it does not wait for the unlock.
+    try store.sealOldRows()
+    try assertNotOnDisk("lighthouse")
+    for key in textKeys { XCTAssertNil(try store.read(key), key) }
+    report(.unlocked)
+    for key in textKeys { XCTAssertEqual(try store.read(key), "lighthouse \(key)", key) }
+    for key in cacheKeys { XCTAssertNil(try store.read(key), key) }
+    XCTAssertEqual(try store.read("draft:user-a:\(standard):s"), "kept")
+    XCTAssertEqual(try store.read("settings-snapshot:v1:agent-roles:user-a:\(standard)"), "kept")
+
+    try store.sealOldRows()
+    for key in textKeys { XCTAssertEqual(try store.read(key), "lighthouse \(key)", key) }
+  }
+
+  func testOldDraftsSurviveUntilTheyCanBeSealed() throws {
+    try plantOldRows()
+    keychain.clearAll()
+    try store.sealOldRows()
+    for key in textKeys { XCTAssertNil(try store.read(key), "Locked: \(key)") }
+
+    _ = try keychain.getOrCreateKek(accountId: "user-a")
+    report(.unlocked)
+    for key in textKeys { XCTAssertEqual(try store.read(key), "lighthouse \(key)", "Read before it is sealed: \(key)") }
+    try store.sealOldRows()
+    try assertNotOnDisk("lighthouse")
+    for key in textKeys { XCTAssertEqual(try store.read(key), "lighthouse \(key)", key) }
+  }
+
+  func testALockedDraftIsNotReplacedByAnEmptyComposer() async throws {
+    let key = textKeys[0]
+    report(.unlocked)
+    try store.write(key, "unsent")
+
+    relaunch()
+    @MainActor final class Shown { var texts: [String] = [] }
+    let shown = Shown()
+    let draft = StoredDraft(key: key, store: store)
+    let restore = draft.restore { shown.texts.append($0) }
+    draft.save("")
+    try await Task.sleep(nanoseconds: 100_000_000)
+    XCTAssertEqual(shown.texts, [])
+
+    report(.unlocked)
+    await restore.value
+    XCTAssertEqual(shown.texts, ["unsent"])
+    XCTAssertEqual(try store.read(key), "unsent")
+
+    draft.save("edited")
+    let saved = await store.readWhenUnlocked(key)
+    XCTAssertEqual(saved, "edited")
+  }
+
   func testUnsentMessagesWaitForTheUnlock() async throws {
     report(.unlocked)
     let key = OutboxStores.key(user: "user-a", workspace: workspace)
@@ -149,7 +250,7 @@ final class EncryptedLocalStoreTests: XCTestCase {
     try store.write(key, saved)
 
     relaunch()
-    let outbox = OutboxStore(key: key, generation: store.generation, persistence: .stored(in: store, vault: vault), awaitingConfirmation: "")
+    let outbox = OutboxStore(key: key, generation: store.generation, persistence: .stored(in: store), awaitingConfirmation: "")
     let write = outbox.put(record("second"))
     try await Task.sleep(nanoseconds: 100_000_000)
     XCTAssertFalse(outbox.snapshot.ready)

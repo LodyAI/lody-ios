@@ -8,6 +8,8 @@ final class WorkspaceCacheVault: @unchecked Sendable {
   static let shared = WorkspaceCacheVault()
   private static let magic = Data("LSC1".utf8)
 
+  static func isSealed(_ value: Data) -> Bool { value.starts(with: magic) }
+
   private let keychain: E2EEKeychain
   private let lock = NSLock()
   private var unlocked: Set<String> = []
