@@ -390,3 +390,31 @@ do {
   check(reset.configOptionValues?["fast"] == .bool(false), "Combined reset also resets Fast")
   check(reset.modeId == "ask" && reset.configOptionValues?["verbosity"] == .string("detailed"), "Unrelated options survive a reset")
 }
+
+// Share / recovery seeded selection must survive cached and live options hydration without old LocalStore prefs clobbering it.
+do {
+  let oldPrefs = CreatePrefs(
+    projectId: "m1:local:old", context: "project",
+    projects: ["github:Owner/Repo": ProjectPrefs(modelId: "a", effort: "low", modeId: "read-only", machineId: "m1", agentKey: codex.key)],
+    modelChoices: [claude.key: ModelChoice(modelId: "sonnet", effort: "low", modeId: "ask")]
+  )
+  let seeded = ShareSelectionSnapshot(
+    machineId: "m2", projectId: "github:Owner/Repo", context: "project", branch: "feature/share",
+    agentKey: claude.key, agentConfigId: claude.id,
+    choice: ModelChoice(modelId: "opus", effort: "high", modeId: "plan"),
+    agentRoleId: "reviewer", agentRoleRevision: 4
+  )
+  var form = CreateSessionForm(userId: "u", workspaceId: "w", projects: [], machineIds: ["m1", "m2"], prefs: oldPrefs)
+  form.open(projectId: seeded.projectId, context: seeded.context, seeded: seeded)
+  form.applyCachedOptions(options)
+  check(form.current.machineId == "m2" && form.current.agent == claude && form.current.branch == "feature/share",
+        "seeded machine, agent and branch survive cached options")
+  check(form.current.choice.modelId == "opus" && form.current.choice.effort == "high" && form.current.choice.modeId == "plan",
+        "seeded choice survives cached options without LocalStore prefs clobbering it")
+  form.applyOptions(options)
+  check(form.current.machineId == "m2" && form.current.agent == claude && form.current.choice.modelId == "opus"
+        && form.current.choice.effort == "high" && form.current.choice.modeId == "plan" && form.current.roleId == "reviewer",
+        "seeded selection survives live options hydration")
+  form.applyBranches(CreateBranches(names: ["main", "feature/share"], defaultBranch: "main"), replacing: true)
+  check(form.current.branch == "feature/share", "seeded branch survives branch list hydration")
+}

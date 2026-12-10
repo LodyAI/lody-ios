@@ -25,7 +25,8 @@ public final class LodyApplication {
   public func active() {
     accent.applicationDidBecomeActive(.shared)
     push.applicationDidBecomeActive(.shared)
-    shares.wake()
+    let auth = AuthSession.shared.snapshot
+    shares.requestWake(ready: auth.localReady && !auth.busy)
     if !LodyUIVerify.enabled { activities.handleDidBecomeActive() }
   }
   public func pushToken(_ data: Data) { PushNotifications.shared.deviceToken(data) }
@@ -69,7 +70,9 @@ public final class LodyApplication {
     OutboxSession.shared.presenter = { LodyShell.shared.presenter }
     OutboxSession.shared.attach(runtime)
     shares.prepareDelivery = { [weak self] workspaceId, userId in
-      guard let self, self.runtime.workspace == workspaceId else { return }
+      guard let self else { return }
+      self.runtime.recoverIfRestartLimitReached()
+      guard self.runtime.workspace == workspaceId else { return }
       self.runtime.billing.warm(workspace: workspaceId, user: userId)
     }
     CatalogSession.shared.attach(runtime)
@@ -78,6 +81,21 @@ public final class LodyApplication {
         MainActor.assumeIsolated { self?.reconcile() }
       })
     }
+    observers.append(NotificationCenter.default.addObserver(forName: .lodyDataRuntimeEvent, object: nil, queue: .main) { [weak self] note in
+      let optionsChanged = note.userInfo?["creationOptionsChanged"] as? Bool == true
+      let live = note.userInfo?["state"] as? String == "live"
+      guard optionsChanged || live else { return }
+      MainActor.assumeIsolated {
+        guard !LodyUIVerify.enabled else { return }
+        self?.shares.refreshSnapshot()
+      }
+    })
+    observers.append(NotificationCenter.default.addObserver(forName: .lodyRolesChanged, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard !LodyUIVerify.enabled else { return }
+        self?.shares.refreshSnapshot()
+      }
+    })
     // The in-app switch only starts or ends the conversation Live Activity.
     observers.append(NotificationCenter.default.addObserver(forName: .lodyPreferencesDidChange, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated {
@@ -113,7 +131,9 @@ public final class LodyApplication {
     if GIDSignIn.sharedInstance.handle(url) { return }
     guard let destination = AppLink.parse(url.absoluteString) else { return }
     switch destination {
-    case .share: shares.wake()
+    case .share:
+      let auth = AuthSession.shared.snapshot
+      shares.requestWake(ready: auth.localReady && !auth.busy)
     case .session(let workspace, let session):
       let fallback = url.scheme?.lowercased() == "https" ? url : nil
       acceptSessionLink(workspace: workspace, session: session, fallbackURL: fallback)

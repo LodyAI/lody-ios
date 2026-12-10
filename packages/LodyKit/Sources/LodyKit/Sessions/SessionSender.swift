@@ -76,7 +76,15 @@ final class SessionSender {
     if phase == "sending" { send["uploadProgress"] = .object(progress) }
     let queued = phase == "queued" || !["accepted", "uploaded", "failed"].contains(phase)
     send["queue"] = .bool(record.send["queue"] == .bool(true) && queued)
-    send["status"] = .string(String(localized: String.LocalizationValue(OutboxForeground.statusKey(record.send, live: live)), bundle: .lody))
+    let status: String
+    if phase == "failed", record.creation != nil,
+       let reason = record.send["reason"]?.string, !reason.isEmpty {
+      status = String.localizedStringWithFormat(
+        String(localized: "send.status.creationFailedEdit", bundle: .lody), reason)
+    } else {
+      status = String(localized: String.LocalizationValue(OutboxForeground.statusKey(record.send, live: live)), bundle: .lody)
+    }
+    send["status"] = .string(status)
     send["reconnect"] = .bool(phase == "waiting" && !live)
     send["failed"] = .bool(phase == "failed")
     send["reconciling"] = .bool(inflight.isReconciling(sessionId))
@@ -170,7 +178,13 @@ final class SessionSender {
     guard let store, let record, record.sendId == id, record.phase == "failed", canSend else { return }
     var next = record.with(phase: "waiting")
     next.send["reason"] = nil
+    next.send["reasonCode"] = nil
     store.put(next)
+  }
+
+  func discardFailedCreation(_ id: String) {
+    guard let store, let record, record.sendId == id, record.phase == "failed", record.creation != nil, !dispatching else { return }
+    store.remove(sessionId)
   }
 
   private func storeChanged() {

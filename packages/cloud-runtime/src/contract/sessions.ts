@@ -28,6 +28,11 @@ export const CreateSessionRejectReason = z
     'metadata_not_ready',
     'machine_not_ready',
     'connection_switched',
+    'machine_unavailable',
+    'agent_unavailable',
+    'project_unavailable',
+    'project_group_unavailable',
+    'branch_required',
   ])
   .meta({ id: 'CreateSessionRejectReason' });
 

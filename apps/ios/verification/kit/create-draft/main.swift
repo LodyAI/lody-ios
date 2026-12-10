@@ -23,5 +23,7 @@ for item in cases {
   precondition(built.recordJSON == golden[name]!["record"], "\(name) record differs from JS:\n\(built.recordJSON)")
   precondition(built.createdJSON == golden[name]!["created"], "\(name) created differs from JS:\n\(built.createdJSON)")
   precondition(built.record?.sessionId == draft.sessionId, "\(name) record does not decode for the outbox")
+  let recovered = built.record.flatMap(CreateDraftRecord.selectionSnapshot(from:))
+  precondition(recovered == ShareSelectionSnapshot(draft: draft), "\(name) selectionSnapshot does not round-trip draft")
 }
-print("PASS: CreateDraftRecord matches createDraft.ts byte for byte")
+print("PASS: CreateDraftRecord matches createDraft.ts byte for byte and round-trips ShareSelectionSnapshot")

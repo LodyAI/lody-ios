@@ -5,8 +5,13 @@ struct ShareCatalog: Codable, Equatable {
   var userId: String
   var workspaceId: String
   var projects: [CreateProject]
+  var machineIds: [String]?
   var machineNames: [String: String]?
   var machineOs: [String: String]?
+
+  var knownMachineIds: Set<String> {
+    Set((machineIds ?? []) + Array((machineNames ?? [:]).keys)).filter { !$0.isEmpty }
+  }
 }
 
 struct ShareAttachment: Codable, Equatable {
@@ -16,8 +21,14 @@ struct ShareAttachment: Codable, Equatable {
   var kind: String
 }
 
-// `draft` is nil when the extension had no cached options for the selection;
-// the app then opens the creation form pre-filled instead of sending.
+/// Typed delivery mode for a Share inbox entry. Making `.send` carry its `CreateSessionDraft`
+/// ensures an invalid "confirmed send with no draft" state is unrepresentable in memory while
+/// preserving backward-compatible on-disk JSON (`intent`, `draft`, `selection`).
+enum ShareDelivery: Equatable {
+  case send(CreateSessionDraft)
+  case edit(ShareSelectionSnapshot?)
+}
+
 struct ShareManifest: Codable, Equatable {
   var id: String
   var createdAt: Double
@@ -27,7 +38,90 @@ struct ShareManifest: Codable, Equatable {
   var context: String
   var text: String
   var attachments: [ShareAttachment]
-  var draft: CreateSessionDraft?
+  var delivery: ShareDelivery
+  var displayText: String?
+  var referencesJSON: String?
+
+  private enum CodingKeys: String, CodingKey {
+    case id, createdAt, userId, workspaceId, projectId, context, text, attachments
+    case draft, intent, selection, displayText, referencesJSON
+  }
+
+  private enum WireIntent: String, Codable {
+    case send
+    case edit
+  }
+
+  init(
+    id: String,
+    createdAt: Double,
+    userId: String,
+    workspaceId: String,
+    projectId: String?,
+    context: String,
+    text: String,
+    attachments: [ShareAttachment],
+    delivery: ShareDelivery,
+    displayText: String? = nil,
+    referencesJSON: String? = nil
+  ) {
+    self.id = id
+    self.createdAt = createdAt
+    self.userId = userId
+    self.workspaceId = workspaceId
+    self.projectId = projectId
+    self.context = context
+    self.text = text
+    self.attachments = attachments
+    self.delivery = delivery
+    self.displayText = displayText
+    self.referencesJSON = referencesJSON
+  }
+
+  init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    id = try container.decode(String.self, forKey: .id)
+    createdAt = try container.decode(Double.self, forKey: .createdAt)
+    userId = try container.decode(String.self, forKey: .userId)
+    workspaceId = try container.decode(String.self, forKey: .workspaceId)
+    projectId = try container.decodeIfPresent(String.self, forKey: .projectId)
+    context = try container.decode(String.self, forKey: .context)
+    text = try container.decode(String.self, forKey: .text)
+    attachments = try container.decode([ShareAttachment].self, forKey: .attachments)
+    displayText = try container.decodeIfPresent(String.self, forKey: .displayText)
+    referencesJSON = try container.decodeIfPresent(String.self, forKey: .referencesJSON)
+    let draft = try container.decodeIfPresent(CreateSessionDraft.self, forKey: .draft)
+    let wireIntent = try container.decodeIfPresent(WireIntent.self, forKey: .intent)
+    let selection = try container.decodeIfPresent(ShareSelectionSnapshot.self, forKey: .selection)
+    if wireIntent != .edit, let draft {
+      delivery = .send(draft)
+    } else {
+      delivery = .edit(selection ?? draft.map(ShareSelectionSnapshot.init(draft:)))
+    }
+  }
+
+  func encode(to encoder: any Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(id, forKey: .id)
+    try container.encode(createdAt, forKey: .createdAt)
+    try container.encode(userId, forKey: .userId)
+    try container.encode(workspaceId, forKey: .workspaceId)
+    try container.encodeIfPresent(projectId, forKey: .projectId)
+    try container.encode(context, forKey: .context)
+    try container.encode(text, forKey: .text)
+    try container.encode(attachments, forKey: .attachments)
+    try container.encodeIfPresent(displayText, forKey: .displayText)
+    try container.encodeIfPresent(referencesJSON, forKey: .referencesJSON)
+    switch delivery {
+    case .send(let draft):
+      try container.encode(WireIntent.send, forKey: .intent)
+      try container.encode(draft, forKey: .draft)
+      try container.encode(ShareSelectionSnapshot(draft: draft), forKey: .selection)
+    case .edit(let selection):
+      try container.encode(WireIntent.edit, forKey: .intent)
+      try container.encodeIfPresent(selection, forKey: .selection)
+    }
+  }
 }
 
 // Never holds credentials or grants.
@@ -79,8 +173,30 @@ enum ShareStore {
     try write(Data(CreateJSON.encode(catalog).utf8), to: "catalog.json")
   }
 
-  static func writeOptions(_ options: CreationOptions, target: String) throws {
-    try write(Data(CreateJSON.encode(options).utf8), to: optionsPath(target))
+  /// Writes cached creation options into the App Group snapshot.
+  /// Pass `merge: true` when incoming options come from an online-only refresh (such as in-app
+  /// creation) so currently offline known machines in `ShareCatalog` are preserved rather than wiped.
+  static func writeOptions(_ incoming: CreationOptions, target: String, merge: Bool = false) throws {
+    guard merge, let existing = options(target) else {
+      try write(Data(CreateJSON.encode(incoming).utf8), to: optionsPath(target))
+      return
+    }
+    let knownMachines = catalog()?.knownMachineIds
+    let incomingMachines = Set(incoming.agents.map(\.machineId))
+    var agents = incoming.agents
+    for agent in existing.agents where !incomingMachines.contains(agent.machineId) {
+      if let knownMachines, !knownMachines.contains(agent.machineId) { continue }
+      agents.append(agent)
+    }
+    var capabilities = incoming.capabilities
+    for cap in existing.capabilities where !incomingMachines.contains(cap.machineId) {
+      if let knownMachines, !knownMachines.contains(cap.machineId) { continue }
+      capabilities.append(cap)
+    }
+    var merged = incoming
+    merged.agents = agents
+    merged.capabilities = capabilities
+    try write(Data(CreateJSON.encode(merged).utf8), to: optionsPath(target))
   }
 
   static func writeRoles(_ roles: [RuntimeContract.AgentRoleItem], userId: String, workspaceId: String) throws {
@@ -158,15 +274,51 @@ enum ShareStore {
   static func adopt(_ id: String) throws -> ShareManifest {
     guard isEntry(id), var manifest = read(ShareManifest.self, "inbox/\(id)/manifest.json"),
       let folder = url("inbox/\(id)/files") else { throw CocoaError(.fileNoSuchFile) }
-    manifest.attachments = try manifest.attachments.map { attachment in
-      let destination = FileManager.default.temporaryDirectory
-        .appendingPathComponent(UUID().uuidString + "-" + fileName(attachment.name))
-      try FileManager.default.copyItem(at: folder.appendingPathComponent(fileName(attachment.uri)), to: destination)
-      var copy = attachment
-      copy.uri = destination.absoluteString
-      return copy
+    var copied: [URL] = []
+    do {
+      manifest.attachments = try manifest.attachments.map { attachment in
+        let destination = FileManager.default.temporaryDirectory
+          .appendingPathComponent(UUID().uuidString + "-" + fileName(attachment.name))
+        try FileManager.default.copyItem(at: folder.appendingPathComponent(fileName(attachment.uri)), to: destination)
+        copied.append(destination)
+        var copy = attachment
+        copy.uri = destination.absoluteString
+        return copy
+      }
+      return manifest
+    } catch {
+      for url in copied { try? FileManager.default.removeItem(at: url) }
+      throw error
     }
-    return manifest
+  }
+
+  /// Adopts an inbox entry into temporary storage for the duration of `body`.
+  /// Return `true` from `body` once ownership of the temp files transfers (to Outbox or an open
+  /// form); returning `false` or throwing automatically deletes the adopted temp copies.
+  @discardableResult
+  static func withAdopted(
+    _ id: String,
+    isolation: isolated (any Actor)? = #isolation,
+    body: (ShareManifest) async throws -> Bool
+  ) async throws -> Bool {
+    let adopted = try adopt(id)
+    do {
+      let keepFiles = try await body(adopted)
+      if !keepFiles { cleanupAdopted(adopted.attachments) }
+      return keepFiles
+    } catch {
+      cleanupAdopted(adopted.attachments)
+      throw error
+    }
+  }
+
+  static func cleanupAdopted(_ attachments: [ShareAttachment]) {
+    let tempRoot = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"
+    for attachment in attachments {
+      guard let url = URL(string: attachment.uri), url.isFileURL,
+            url.resolvingSymlinksInPath().path.hasPrefix(tempRoot) else { continue }
+      try? FileManager.default.removeItem(at: url)
+    }
   }
 
   static func remove(_ id: String) {

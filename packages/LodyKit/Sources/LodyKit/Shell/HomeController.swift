@@ -206,6 +206,16 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     layoutColumns()
     if split.isCollapsed { split.show(.primary) }
   }
+  func isShowingSession(_ id: String) -> Bool {
+    guard session?.sessionId == id, detailDestination == nil, !listInPopover, !panelOpen,
+          secondary.viewControllers.count == 1 else { return false }
+    if split.isCollapsed {
+      let top = compactTabsInstalled ? compactNavigation.topViewController : primary.topViewController
+      return top === detailColumn || top === detailHost || top === secondary
+    }
+    return true
+  }
+
   func openSession(_ id: String, query: String = "", choice: ModelChoice? = nil) {
     guard source.state.catalog.session(id) != nil else { return }
     if listInPopover {

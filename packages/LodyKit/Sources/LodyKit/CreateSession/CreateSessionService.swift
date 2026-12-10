@@ -4,6 +4,10 @@ import Foundation
 @MainActor
 struct CreateSessionService {
   var options: (_ workspaceId: String, _ projectId: String?) async throws -> CreationOptions
+  /// Full workspace options snapshot including offline machines, for the offline Share Extension.
+  var shareOptions: (_ workspaceId: String) async throws -> CreationOptions = { _ in
+    throw CocoaError(.featureUnsupported)
+  }
   var repositories: (_ workspaceId: String) async throws -> [String]
   var branches: (_ workspaceId: String, _ repo: String, _ page: Int) async throws -> CreateBranches
   var readPrefs: (_ key: String) async -> CreatePrefs?
@@ -68,6 +72,15 @@ struct CreateSessionService {
           LocalStore.queue.async { try? LocalStore.shared.write(cacheKey, value, generation: generation) }
         }
         return options
+      },
+      shareOptions: { workspaceId in
+        guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
+          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+        }
+        let result = try await runtime.workspaceCall(RuntimeContract.Calls.CreationOptions.self) { workspace, _ in
+          RuntimeContract.CreationOptionsParams(workspaceId: workspace, projectId: nil, includeOffline: true)
+        }
+        return try JSONDecoder().decode(CreationOptions.self, from: JSONEncoder().encode(result))
       },
       repositories: { workspaceId in
         if workspaceId == "ui-home", LodyUIVerify.mentions { return ["LodyAI/FreshProject"] }

@@ -265,4 +265,15 @@ final class AppRoutingTests: XCTestCase {
       entryUser: "alice", entryWorkspace: "w"), .deliver)
   }
 
+  func testShareInboxRoutingEnforcesWorkspaceAdmissionAndDeliveryKind() {
+    XCTAssertEqual(ShareInboxRouting.resolve(user: "alice", workspaces: ["w"], selected: "w", loading: true,
+      entryUser: "alice", entryWorkspace: "w", workspaceAdmission: .encrypted, delivery: .directOutbox), .discardUnsupported)
+    XCTAssertEqual(ShareInboxRouting.resolve(user: "alice", workspaces: ["w"], selected: "w", loading: true,
+      entryUser: "alice", entryWorkspace: "w", workspaceAdmission: .unknown, delivery: .directOutbox), .skip)
+    XCTAssertEqual(ShareInboxRouting.resolve(user: "alice", workspaces: ["w"], selected: "w", loading: true,
+      entryUser: "alice", entryWorkspace: "w", workspaceAdmission: .plaintext, delivery: .directOutbox), .deliver)
+    XCTAssertEqual(ShareInboxRouting.resolve(user: "alice", workspaces: ["w"], selected: "w", loading: true,
+      entryUser: "alice", entryWorkspace: "w", workspaceAdmission: .plaintext, delivery: .editForm), .wait)
+  }
+
 }

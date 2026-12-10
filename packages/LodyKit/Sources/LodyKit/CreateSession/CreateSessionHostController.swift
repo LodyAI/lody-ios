@@ -5,12 +5,14 @@ struct CreateSessionHostParams: Decodable {
   var userId = ""
   var workspaceId = ""
   var projects: [CreateProject] = []
+  var machineIds: [String] = []
   var machineNames: [String: String] = [:]
   var machineOs: [String: String] = [:]
   var projectId: String?
   var context: String?
   var initialText: String?
   var initialAttachmentsJSON: String?
+  var initialSelection: ShareSelectionSnapshot?
   var sendHandoff: Bool?
   var relay: Bool?
   /// Pushed full screen (iPhone Home) rather than presented: the form leads with a back button.
@@ -23,19 +25,21 @@ struct CreateSessionHostParams: Decodable {
     userId = try values.decodeIfPresent(String.self, forKey: .userId) ?? ""
     workspaceId = try values.decodeIfPresent(String.self, forKey: .workspaceId) ?? ""
     projects = try values.decodeIfPresent([CreateProject].self, forKey: .projects) ?? []
+    machineIds = try values.decodeIfPresent([String].self, forKey: .machineIds) ?? []
     machineNames = try values.decodeIfPresent([String: String].self, forKey: .machineNames) ?? [:]
     machineOs = try values.decodeIfPresent([String: String].self, forKey: .machineOs) ?? [:]
     projectId = try values.decodeIfPresent(String.self, forKey: .projectId)
     context = try values.decodeIfPresent(String.self, forKey: .context)
     initialText = try values.decodeIfPresent(String.self, forKey: .initialText)
     initialAttachmentsJSON = try values.decodeIfPresent(String.self, forKey: .initialAttachmentsJSON)
+    initialSelection = try values.decodeIfPresent(ShareSelectionSnapshot.self, forKey: .initialSelection)
     sendHandoff = try values.decodeIfPresent(Bool.self, forKey: .sendHandoff)
     relay = try values.decodeIfPresent(Bool.self, forKey: .relay)
     pushed = try values.decodeIfPresent(Bool.self, forKey: .pushed)
   }
 
   private enum CodingKeys: String, CodingKey {
-    case userId, workspaceId, projects, machineNames, machineOs, projectId, context, initialText, initialAttachmentsJSON, sendHandoff, relay, pushed
+    case userId, workspaceId, projects, machineIds, machineNames, machineOs, projectId, context, initialText, initialAttachmentsJSON, initialSelection, sendHandoff, relay, pushed
   }
 }
 
@@ -64,6 +68,8 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
   /// the page dismisses does not write it back as the next new-chat draft.
   private var draftSubmitted = false
   var onCreated: (@MainActor ([String: Any]) async throws -> Void)?
+  /// Invoked after the Outbox accepts a new submission (e.g. to retire a replaced failed creation).
+  var onSubmitted: (@MainActor () -> Void)?
   /// The form and its composer, for a page built on this one (Today's Convert to Task).
   var form: CreateSessionController { controller }
   var composer: ChatComposerView { input.composer }
@@ -258,7 +264,7 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
       guard let self else { throw CancellationError() }
       let options = try await service.options(workspaceId, nil)
       if service.persistShare, service.workspaceMode(workspaceId) == .plaintext {
-        try? ShareStore.writeOptions(options, target: CreateLogic.chatTarget)
+        try? ShareStore.writeOptions(options, target: CreateLogic.chatTarget, merge: true)
       }
       return options
     }
@@ -311,8 +317,8 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     let prefs = await service.readPrefs(CreateSessionService.prefsKey(userId: params.userId, workspaceId: params.workspaceId))
     controller.form = CreateSessionForm(
       userId: params.userId, workspaceId: params.workspaceId, projects: params.projects,
-      machineNames: params.machineNames, machineOs: params.machineOs, prefs: prefs)
-    controller.form.open(projectId: params.projectId, context: params.context)
+      machineIds: params.machineIds, machineNames: params.machineNames, machineOs: params.machineOs, prefs: prefs)
+    controller.form.open(projectId: params.projectId, context: params.context, seeded: params.initialSelection)
     if let text = params.initialText, !text.isEmpty { input.composer.setInitialDraft(text) }
     if let attachments = params.initialAttachmentsJSON, !attachments.isEmpty { input.composer.setInitialAttachments(attachments) }
     persistDraft()
@@ -414,6 +420,7 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     do { task = try service.submit(user: userId, workspace: workspaceId, json: built.recordJSON) }
     catch { controller.submissionFailed(); return }
     clearStoredDraft()
+    onSubmitted?()
     Task { [service] in
       guard (try? await task.value) == nil, let failed else { return }
       _ = try? await service.submit(user: userId, workspace: workspaceId, json: String(decoding: (try? JSONEncoder().encode(failed)) ?? Data(), as: UTF8.self)).value

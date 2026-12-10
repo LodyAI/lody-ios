@@ -28,6 +28,8 @@ final class OutboxStore {
   private var durable: [OutboxRecord] = []
   private var touched = Set<String>()
   private var writes: Task<Void, Never>
+  private var restoreFinished = false
+  private var readyWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
 
   init(key: String, generation: Int, persistence: OutboxPersistence, awaitingConfirmation: String, admit: @escaping () throws -> Void = {}) {
     self.key = key
@@ -37,11 +39,53 @@ final class OutboxStore {
     writes = Task {}
     writes = Task { @MainActor [weak self] in
       let saved = await persistence.read(key)
-      guard let self, generation == persistence.generation() else { return }
+      guard let self else { return }
+      guard generation == persistence.generation() else {
+        self.finishRestore(ready: false)
+        return
+      }
       self.durable = OutboxRecord.restore(saved, awaitingConfirmation: awaitingConfirmation)
       let restored = self.durable.filter { !self.touched.contains($0.sessionId) }
       self.publish(restored + self.snapshot.records, ready: true)
+      self.finishRestore(ready: true)
     }
+  }
+
+  /// Waits until initial SQLite restoration settles (or returns `nil` if cancelled or scope
+  /// expired during restore), then looks up any existing record matching `sessionId` or `sendId`.
+  func existingRecord(sessionId: String, sendId: String) async -> OutboxRecord? {
+    if !snapshot.ready && !restoreFinished {
+      let token = UUID()
+      let becameReady = await withTaskCancellationHandler {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+          if snapshot.ready {
+            continuation.resume(returning: true)
+          } else if restoreFinished || Task.isCancelled {
+            continuation.resume(returning: false)
+          } else {
+            readyWaiters[token] = continuation
+          }
+        }
+      } onCancel: {
+        Task { @MainActor [weak self] in
+          self?.cancelReadyWaiter(token)
+        }
+      }
+      guard becameReady else { return nil }
+    }
+    guard !Task.isCancelled, snapshot.ready else { return nil }
+    return snapshot.records.first { $0.sessionId == sessionId || $0.sendId == sendId }
+  }
+
+  private func finishRestore(ready: Bool) {
+    restoreFinished = true
+    let waiters = readyWaiters.values
+    readyWaiters.removeAll()
+    for waiter in waiters { waiter.resume(returning: ready) }
+  }
+
+  private func cancelReadyWaiter(_ token: UUID) {
+    readyWaiters.removeValue(forKey: token)?.resume(returning: false)
   }
 
   var json: String {
