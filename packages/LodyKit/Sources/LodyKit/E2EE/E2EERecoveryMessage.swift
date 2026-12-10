@@ -49,7 +49,7 @@ enum E2EERecoveryMessage {
       return String(localized: "e2ee.recovery.error.workspaceLocked", bundle: .lody)
     case "timeout":
       return String(localized: "e2ee.recovery.error.timeout", bundle: .lody)
-    case "e2ee_recovery_storage", "e2ee_cloud_failed", "e2ee_cloud_busy", "convex_unavailable", "not_ready",
+    case "e2ee_recovery_storage", "e2ee_cloud_failed", "e2ee_cloud_unavailable", "e2ee_cloud_busy", "convex_unavailable", "not_ready",
          "runtime_replaced":
       return String(localized: "e2ee.recovery.error.connection", bundle: .lody)
     case let code?:

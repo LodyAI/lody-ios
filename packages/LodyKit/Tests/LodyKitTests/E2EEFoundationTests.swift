@@ -141,7 +141,7 @@ final class E2EEFoundationTests: XCTestCase {
     XCTAssertNil(E2EERecoveryMessage.text(code: "e2ee_passkey_cancelled"))
     XCTAssertNil(E2EERecoveryMessage.text(code: "e2ee_recovery_file_cancelled"))
     let codes = [
-      "e2ee_recovery_file_failed", "e2ee_recovery_file_unreadable",
+      "e2ee_recovery_file_failed", "e2ee_recovery_file_unreadable", "e2ee_cloud_unavailable",
       "e2ee_passkey_busy", "e2ee_passkey_exists", "e2ee_passkey_failed", "e2ee_passkey_invalid_args",
       "e2ee_passkey_invalid_rp", "e2ee_recovery_prf-unavailable", "e2ee_recovery_missing",
       "e2ee_recovery_workspace_not_backed_up", "e2ee_recovery_authentication", "e2ee_recovery_decrypt_failed",
