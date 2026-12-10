@@ -1713,6 +1713,392 @@ test('Vault Replacement (replace, continue, abandon) + Security Events + gracefu
   }
 });
 
+const OLD_PASSWORD = 'the-old-recovery-password';
+const NEW_PASSWORD = 'the-new-recovery-password';
+
+/** Workspaces A and B, both backed up with one password from the same phone. */
+async function makeTwoWorkspaceScene(accountId) {
+  const upstream = await loadUpstreamE2ee();
+  const env = makeFullCloudEnv(accountId, upstream);
+  const open = (bridge = env.makeDeviceBridge()) => {
+    const session = new E2eeSessionController(bridge);
+    session.setServiceLocator('https://lody.ai');
+    const deps = { session, bridge, getAccountId: () => accountId };
+    return {
+      bridge,
+      session,
+      onboarding: createE2eeOnboardingController(deps).handlers,
+      recover: createE2eeManagementController(deps).handlers.e2eeRecovery,
+      show: async (workspaceId) => {
+        const status = await session.activateWorkspace(workspaceId, accountId);
+        assert.equal(status.state, 'unlocked');
+      },
+    };
+  };
+  const phone = open();
+  const ids = [];
+  for (const name of ['A', 'B']) {
+    const created = await phone.onboarding.e2eeCreateWorkspace({ name });
+    ids.push(created.workspaceId);
+    const saved = await phone.recover({
+      operation: 'vaultSetup',
+      workspaceId: created.workspaceId,
+      method: 'password',
+      password: OLD_PASSWORD,
+    });
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+  }
+  const [a, b] = ids;
+  return {
+    env,
+    phone,
+    open,
+    a,
+    b,
+    /** The app is started again and shows only `workspaceId`. */
+    relaunch: async (workspaceId) => {
+      const next = open(phone.bridge);
+      await next.show(workspaceId);
+      return next;
+    },
+    restores: async (workspaceId, password) =>
+      (
+        await open().recover({
+          operation: 'vaultRestore',
+          workspaceId,
+          method: 'password',
+          password,
+        })
+      ).ok,
+    /** An unfinished replacement: the service never hears about the last step. */
+    interruptFinish: async (device, extra = {}) => {
+      const { cloud } = device.bridge;
+      device.bridge.cloud = async (params) =>
+        params.path === 'e2eeRecoveryVault:finishReplacement'
+          ? { ok: false, errorCode: 'e2ee_cloud_unavailable' }
+          : cloud(params);
+      const result = await device.recover({
+        operation: 'vaultReplace',
+        method: 'password',
+        password: NEW_PASSWORD,
+        ...extra,
+      });
+      device.bridge.cloud = cloud;
+      assert.equal(result.ok, false);
+      assert.ok(env.getVaultState().replacing);
+    },
+  };
+}
+
+const replaceWith = (password, extra = {}) => ({
+  operation: 'vaultReplace',
+  method: 'password',
+  password,
+  ...extra,
+});
+const statusOf = async (device, workspaceId) =>
+  (
+    await device.recover({ operation: 'vaultPlan', workspaceId })
+  ).vaultPlan.workspaces.find((row) => row.workspaceId === workspaceId);
+
+test('replacing after a relaunch keeps the backup of a workspace that was not opened', async () => {
+  const scene = await makeTwoWorkspaceScene('k97twrepa000001');
+  const phone = await scene.relaunch(scene.b);
+  const result = await phone.recover(replaceWith(NEW_PASSWORD));
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(phone.session.currentWorkspaceId, scene.b);
+  assert.ok(phone.session.requireUnlocked(scene.b));
+  assert.ok(await scene.restores(scene.b, NEW_PASSWORD));
+  assert.ok(await scene.restores(scene.a, NEW_PASSWORD));
+});
+
+test('replacing works after switching between workspaces', async () => {
+  const scene = await makeTwoWorkspaceScene('k97twrepb000001');
+  const result = await scene.phone.recover(replaceWith(NEW_PASSWORD));
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.ok(await scene.restores(scene.a, NEW_PASSWORD));
+  assert.ok(await scene.restores(scene.b, NEW_PASSWORD));
+});
+
+test('continuing a replacement keeps every backup, also after a relaunch', async () => {
+  const scene = await makeTwoWorkspaceScene('k97twcnta000001');
+  await scene.interruptFinish(scene.phone);
+  const phone = await scene.relaunch(scene.b);
+  const result = await phone.recover({
+    operation: 'vaultContinueReplacement',
+    method: 'password',
+    password: NEW_PASSWORD,
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.ok(await scene.restores(scene.a, NEW_PASSWORD));
+  assert.ok(await scene.restores(scene.b, NEW_PASSWORD));
+});
+
+test('abandoning a replacement works after switching and keeps the old backup', async () => {
+  const scene = await makeTwoWorkspaceScene('k97twabna000001');
+  const { current } = scene.env.getVaultState();
+  await scene.phone.show(scene.a);
+  await scene.phone.show(scene.b);
+  // Both new recovery devices are admitted, then the network goes away.
+  let admitted = 0;
+  const { cloud } = scene.phone.bridge;
+  scene.phone.bridge.cloud = async (params) => {
+    if (params.path === 'e2eeWorkspaces:appendRecord') {
+      if (admitted === 2) {
+        return { ok: false, errorCode: 'e2ee_cloud_unavailable' };
+      }
+      if (params.args.credentialHash) admitted += 1;
+    }
+    return cloud(params);
+  };
+  assert.equal(
+    (await scene.phone.recover(replaceWith(NEW_PASSWORD))).ok,
+    false,
+  );
+  scene.phone.bridge.cloud = cloud;
+  assert.equal(admitted, 2);
+  assert.ok(scene.env.getVaultState().replacing);
+
+  const result = await scene.phone.recover({
+    operation: 'vaultAbandonReplacement',
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(scene.env.getVaultState(), { current, replacing: null });
+  for (const id of [scene.a, scene.b]) {
+    assert.equal((await statusOf(scene.phone, id)).backedUp, true);
+    assert.ok(await scene.restores(id, OLD_PASSWORD));
+  }
+});
+
+test('a backed up workspace that is not on this phone stops a replacement before it starts', async () => {
+  const scene = await makeTwoWorkspaceScene('k97twrefa000001');
+  // This phone has only B: A was set up on the first phone.
+  const other = scene.open();
+  const joined = await other.recover({
+    operation: 'vaultRestore',
+    workspaceId: scene.b,
+    method: 'password',
+    password: OLD_PASSWORD,
+  });
+  assert.equal(joined.ok, true, JSON.stringify(joined));
+  other.bridge.rawCustody.forEach((_, key) => {
+    if (key.includes(`:${scene.a}:`)) other.bridge.rawCustody.delete(key);
+  });
+  const only = scene.open(other.bridge);
+  await only.show(scene.b);
+  const before = vaultWrites(scene.env);
+  const refused = await only.recover(replaceWith(NEW_PASSWORD));
+  assert.equal(refused.ok, false);
+  assert.equal(refused.errorCode, 'e2ee_recovery_workspace_missing');
+  assert.deepEqual(refused.missingWorkspaceNames, ['A']);
+  assert.equal(vaultWrites(scene.env), before);
+
+  // The same for a replacement that the first phone left unfinished.
+  await scene.interruptFinish(scene.phone);
+  const writes = vaultWrites(scene.env);
+  const stopped = await only.recover({
+    operation: 'vaultContinueReplacement',
+    method: 'password',
+    password: NEW_PASSWORD,
+  });
+  assert.equal(stopped.errorCode, 'e2ee_recovery_workspace_missing');
+  assert.deepEqual(stopped.missingWorkspaceNames, ['A']);
+  assert.equal(vaultWrites(scene.env), writes);
+});
+
+test('losing access to a workspace during a replacement stops it', async () => {
+  const scene = await makeTwoWorkspaceScene('k97twmdwy000001');
+  const { current } = scene.env.getVaultState();
+  const { cloud } = scene.phone.bridge;
+  let revoked = false;
+  scene.phone.bridge.cloud = async (params) => {
+    if (params.path === 'e2eeWorkspaces:appendRecord') revoked = true;
+    return revoked &&
+      params.path === 'e2eeWorkspaces:history' &&
+      params.args.workspaceId === scene.a
+      ? { ok: false, errorCode: 'e2ee_device_revoked' }
+      : cloud(params);
+  };
+  const stopped = await scene.phone.recover(replaceWith(NEW_PASSWORD));
+  scene.phone.bridge.cloud = cloud;
+  assert.equal(stopped.errorCode, 'e2ee_recovery_workspace_missing');
+  assert.deepEqual(stopped.missingWorkspaceNames, ['A']);
+  assert.equal(scene.env.getVaultState().current, current);
+  assert.ok(await scene.restores(scene.a, OLD_PASSWORD));
+});
+
+test('a replacement can be continued after giving it up stopped halfway', async () => {
+  const scene = await makeTwoWorkspaceScene('k97twhafw000001');
+  await scene.interruptFinish(scene.phone);
+  const { cloud } = scene.phone.bridge;
+  scene.phone.bridge.cloud = async (params) =>
+    params.path === 'e2eeRecoveryVault:abandonReplacement'
+      ? { ok: false, errorCode: 'e2ee_cloud_unavailable' }
+      : cloud(params);
+  const stopped = await scene.phone.recover({
+    operation: 'vaultAbandonReplacement',
+  });
+  scene.phone.bridge.cloud = cloud;
+  assert.equal(stopped.ok, false);
+  const result = await scene.phone.recover({
+    operation: 'vaultContinueReplacement',
+    method: 'password',
+    password: NEW_PASSWORD,
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.ok(await scene.restores(scene.a, NEW_PASSWORD));
+  assert.ok(await scene.restores(scene.b, NEW_PASSWORD));
+});
+
+test('a workspace without a backup does not stop a replacement', async () => {
+  const scene = await makeTwoWorkspaceScene('k97twnbka000001');
+  const created = await scene.phone.onboarding.e2eeCreateWorkspace({
+    name: 'C',
+  });
+  scene.phone.bridge.rawCustody.forEach((_, key) => {
+    if (key.includes(`:${created.workspaceId}:`)) {
+      scene.phone.bridge.rawCustody.delete(key);
+    }
+  });
+  const phone = await scene.relaunch(scene.b);
+  const result = await phone.recover(replaceWith(NEW_PASSWORD));
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.ok(await scene.restores(scene.a, NEW_PASSWORD));
+});
+
+test('an unreadable workspace list or ledger stops a replacement before it starts', async () => {
+  const scene = await makeTwoWorkspaceScene('k97twnet0000001');
+  const { cloud } = scene.phone.bridge;
+  const fail = (match) => {
+    scene.phone.bridge.cloud = async (params) =>
+      match(params)
+        ? { ok: false, errorCode: 'e2ee_cloud_unavailable' }
+        : cloud(params);
+  };
+  const before = vaultWrites(scene.env);
+  fail(({ path }) => path === 'e2eeMembers:workspaces');
+  const refused = await scene.phone.recover(replaceWith(NEW_PASSWORD));
+  assert.equal(refused.errorCode, 'e2ee_cloud_unavailable');
+  fail(
+    ({ path, args }) =>
+      path === 'e2eeWorkspaces:history' && args.workspaceId === scene.a,
+  );
+  const unread = await scene.phone.recover(replaceWith(NEW_PASSWORD));
+  assert.equal(unread.errorCode, 'e2ee_recovery_workspace_missing');
+  assert.deepEqual(unread.missingWorkspaceNames, ['A']);
+  assert.equal(vaultWrites(scene.env), before);
+  // Nothing says "backed up" either while the ledger cannot be read.
+  const row = await statusOf(scene.phone, scene.a);
+  assert.equal(row.backedUp, false);
+  assert.notEqual(row.backupMissing, true);
+
+  scene.phone.bridge.cloud = cloud;
+  await scene.interruptFinish(scene.phone);
+  const writes = vaultWrites(scene.env);
+  fail(({ path }) => path === 'e2eeMembers:workspaces');
+  for (const operation of [
+    'vaultContinueReplacement',
+    'vaultAbandonReplacement',
+  ]) {
+    const stopped = await scene.phone.recover({
+      operation,
+      method: 'password',
+      password: NEW_PASSWORD,
+    });
+    assert.equal(stopped.errorCode, 'e2ee_cloud_unavailable', operation);
+  }
+  assert.equal(vaultWrites(scene.env), writes);
+});
+
+/** The old recovery device is revoked, the network fails, the user gives up. */
+async function makeLostBackupScene(accountId) {
+  const scene = await makeTwoWorkspaceScene(accountId);
+  const { cloud } = scene.phone.bridge;
+  let appended = 0;
+  scene.phone.bridge.cloud = async (params) => {
+    if (params.path === 'e2eeWorkspaces:appendRecord') {
+      if (params.args.credentialHash) {
+        return { ok: false, errorCode: 'e2ee_cloud_unavailable' };
+      }
+      appended += 1;
+    }
+    return cloud(params);
+  };
+  const stopped = await scene.phone.recover(
+    replaceWith(NEW_PASSWORD, { compromised: true }),
+  );
+  scene.phone.bridge.cloud = cloud;
+  assert.equal(stopped.ok, false);
+  assert.ok(appended >= 2);
+  assert.ok(scene.env.getVaultState().replacing);
+  const abandoned = await scene.phone.recover({
+    operation: 'vaultAbandonReplacement',
+  });
+  assert.equal(abandoned.ok, true, JSON.stringify(abandoned));
+  return { ...scene, abandoned };
+}
+
+test('a backup whose recovery device was revoked is not shown as backed up', async () => {
+  const scene = await makeLostBackupScene('k97twcmpa000001');
+  assert.equal(await scene.restores(scene.a, OLD_PASSWORD), false);
+  for (const id of [scene.a, scene.b]) {
+    const row = await statusOf(scene.phone, id);
+    assert.equal(row.backedUp, false);
+    assert.equal(row.backupMissing, true);
+  }
+  // Backing up again puts a new recovery device into the same backup.
+  for (const id of [scene.a, scene.b]) {
+    await scene.phone.show(id);
+    const again = await scene.phone.recover({
+      operation: 'vaultSetup',
+      workspaceId: id,
+      method: 'password',
+      password: OLD_PASSWORD,
+    });
+    assert.equal(again.ok, true, JSON.stringify(again));
+    assert.equal((await statusOf(scene.phone, id)).backedUp, true);
+    assert.ok(await scene.restores(id, OLD_PASSWORD));
+  }
+});
+
+test('replacing again after a lost backup makes a backup that restores', async () => {
+  const scene = await makeLostBackupScene('k97twcmpb000001');
+  const result = await scene.phone.recover(
+    replaceWith('a-third-recovery-password', { compromised: true }),
+  );
+  assert.equal(result.ok, true, JSON.stringify(result));
+  for (const id of [scene.a, scene.b]) {
+    assert.equal((await statusOf(scene.phone, id)).backedUp, true);
+    assert.ok(await scene.restores(id, 'a-third-recovery-password'));
+  }
+});
+
+test('backing up again after a lost backup can be interrupted', async () => {
+  const scene = await makeLostBackupScene('k97twcmpc000001');
+  await scene.phone.show(scene.a);
+  const backUp = () =>
+    scene.phone.recover({
+      operation: 'vaultSetup',
+      workspaceId: scene.a,
+      method: 'password',
+      password: OLD_PASSWORD,
+    });
+  // The new recovery device is admitted, but the backup never points to it.
+  const { cloud } = scene.phone.bridge;
+  scene.phone.bridge.cloud = async (params) =>
+    params.path === 'e2eeRecoveryVault:compareAndSwapIndex'
+      ? { ok: false, errorCode: 'e2ee_cloud_unavailable' }
+      : cloud(params);
+  assert.equal((await backUp()).ok, false);
+  scene.phone.bridge.cloud = cloud;
+  assert.equal((await statusOf(scene.phone, scene.a)).backedUp, false);
+  assert.equal(await scene.restores(scene.a, OLD_PASSWORD), false);
+  const result = await backUp();
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal((await statusOf(scene.phone, scene.a)).backedUp, true);
+  assert.ok(await scene.restores(scene.a, OLD_PASSWORD));
+});
+
 test('Secondary P2 actions: e2eeInviteRevoke, e2eeMemberRetire (preserves .e2ee pin!), e2eePairListPending', async () => {
   const upstream = await loadUpstreamE2ee();
   const accountId = 'k97p2actns00001';

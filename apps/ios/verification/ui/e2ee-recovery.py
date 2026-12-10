@@ -67,4 +67,15 @@ ui.capture('e2ee-recovery-save-file')
 tap('e2ee-recovery-submit-button')
 has_status('e2ee.recovery.workspaceBackedUp')
 ui.capture('e2ee-recovery-backed-up')
+
+# 6. After giving up a replacement the page names the workspaces that need a new backup.
+ui.open_case('e2ee-recovery-replacing-preview')
+assert not present('e2ee-recovery-back-up-button'), 'A backup can be started during a replacement'
+ui.capture('e2ee-recovery-replacing')
+tap('e2ee-recovery-abandon-replace-button')
+banner = label('e2ee-recovery-status-banner')
+assert 'Design Team' in banner and 'Research' in banner and 'Family' not in banner, banner
+has_status('e2ee.recovery.workspaceNotBackedUp')
+assert present('e2ee-recovery-back-up-button')
+ui.capture('e2ee-recovery-abandoned')
 print('PASS: e2ee-recovery UI verification')

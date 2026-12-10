@@ -40,10 +40,11 @@ enum E2EEBackupStatus: CaseIterable {
   case unconfirmed
   case notBackedUp
 
-  /// The plan reads this device's own journal. Once the account has a backup, a workspace this
-  /// device has not tested is unconfirmed: another device may have backed it up.
+  /// The plan calls a workspace backed up only when this device tested its backup and the
+  /// workspace's ledger still accepts it. Otherwise another device may have backed it up, unless
+  /// the ledger shows that nothing can restore it.
   init(_ workspace: RuntimeContract.E2eeRecoveryVaultWorkspaceStatus?, in plan: RuntimeContract.E2eeRecoveryVaultPlan) {
-    if !plan.hasVault {
+    if !plan.hasVault || workspace?.backupMissing == true {
       self = .notBackedUp
     } else if workspace?.backedUp == true {
       self = .backedUp

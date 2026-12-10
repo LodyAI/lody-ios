@@ -146,7 +146,7 @@ final class E2EEFoundationTests: XCTestCase {
       "e2ee_passkey_invalid_rp", "e2ee_recovery_prf-unavailable", "e2ee_recovery_missing",
       "e2ee_recovery_workspace_not_backed_up", "e2ee_recovery_authentication", "e2ee_recovery_decrypt_failed",
       "e2ee_recovery_invalid_input", "e2ee_recovery_pending", "e2ee_recovery_replacing", "e2ee_recovery_conflict",
-      "e2ee_recovery_rollback", "e2ee_recovery_storage", "e2ee_recovery_last_method", "e2ee_workspace_locked", "timeout",
+      "e2ee_recovery_rollback", "e2ee_recovery_storage", "e2ee_recovery_last_method", "e2ee_recovery_workspace_missing", "e2ee_workspace_locked", "timeout",
     ]
     for code in codes {
       let text = try XCTUnwrap(E2EERecoveryMessage.text(code: code))

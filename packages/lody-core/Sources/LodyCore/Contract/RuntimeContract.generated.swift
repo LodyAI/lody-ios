@@ -5345,7 +5345,8 @@ extension RuntimeContract {
     public var securityEvents: [E2eeSecurityEventSummary]?
     public var securityEventsDisabled: Bool?
     public var replacementOutcome: String?
-    public init(ok: Bool, workspaceId: String? = nil, genesisHash: String? = nil, bundleJson: String? = nil, fileName: String? = nil, summary: String? = nil, errorCode: String? = nil, vaultPlan: E2eeRecoveryVaultPlan? = nil, restoredWorkspaceIds: [String]? = nil, backedUpWorkspaceIds: [String]? = nil, passkeys: [E2eeRecoveryPasskeySummary]? = nil, pendingPasskeyRemovals: [E2eeRecoveryPasskeySummary]? = nil, securityEvents: [E2eeSecurityEventSummary]? = nil, securityEventsDisabled: Bool? = nil, replacementOutcome: String? = nil) {
+    public var missingWorkspaceNames: [String]?
+    public init(ok: Bool, workspaceId: String? = nil, genesisHash: String? = nil, bundleJson: String? = nil, fileName: String? = nil, summary: String? = nil, errorCode: String? = nil, vaultPlan: E2eeRecoveryVaultPlan? = nil, restoredWorkspaceIds: [String]? = nil, backedUpWorkspaceIds: [String]? = nil, passkeys: [E2eeRecoveryPasskeySummary]? = nil, pendingPasskeyRemovals: [E2eeRecoveryPasskeySummary]? = nil, securityEvents: [E2eeSecurityEventSummary]? = nil, securityEventsDisabled: Bool? = nil, replacementOutcome: String? = nil, missingWorkspaceNames: [String]? = nil) {
       self.ok = ok
       self.workspaceId = workspaceId
       self.genesisHash = genesisHash
@@ -5361,6 +5362,7 @@ extension RuntimeContract {
       self.securityEvents = securityEvents
       self.securityEventsDisabled = securityEventsDisabled
       self.replacementOutcome = replacementOutcome
+      self.missingWorkspaceNames = missingWorkspaceNames
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -5379,6 +5381,7 @@ extension RuntimeContract {
       self.securityEvents = try c.decodeIfPresent([E2eeSecurityEventSummary].self, forKey: Key("securityEvents"))
       self.securityEventsDisabled = try c.decodeIfPresent(Bool.self, forKey: Key("securityEventsDisabled"))
       self.replacementOutcome = try c.decodeIfPresent(String.self, forKey: Key("replacementOutcome"))
+      self.missingWorkspaceNames = try c.decodeIfPresent([String].self, forKey: Key("missingWorkspaceNames"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -5397,6 +5400,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.securityEvents, forKey: Key("securityEvents"))
       try c.encodeIfPresent(self.securityEventsDisabled, forKey: Key("securityEventsDisabled"))
       try c.encodeIfPresent(self.replacementOutcome, forKey: Key("replacementOutcome"))
+      try c.encodeIfPresent(self.missingWorkspaceNames, forKey: Key("missingWorkspaceNames"))
     }
   }
 
@@ -5453,12 +5457,14 @@ extension RuntimeContract {
     public var genesisHash: String?
     public var covered: Bool
     public var backedUp: Bool
-    public init(workspaceId: String, name: String, genesisHash: String? = nil, covered: Bool, backedUp: Bool) {
+    public var backupMissing: Bool?
+    public init(workspaceId: String, name: String, genesisHash: String? = nil, covered: Bool, backedUp: Bool, backupMissing: Bool? = nil) {
       self.workspaceId = workspaceId
       self.name = name
       self.genesisHash = genesisHash
       self.covered = covered
       self.backedUp = backedUp
+      self.backupMissing = backupMissing
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -5467,6 +5473,7 @@ extension RuntimeContract {
       self.genesisHash = try c.decodeIfPresent(String.self, forKey: Key("genesisHash"))
       self.covered = try c.decode(Bool.self, forKey: Key("covered"))
       self.backedUp = try c.decode(Bool.self, forKey: Key("backedUp"))
+      self.backupMissing = try c.decodeIfPresent(Bool.self, forKey: Key("backupMissing"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -5475,6 +5482,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.genesisHash, forKey: Key("genesisHash"))
       try c.encode(self.covered, forKey: Key("covered"))
       try c.encode(self.backedUp, forKey: Key("backedUp"))
+      try c.encodeIfPresent(self.backupMissing, forKey: Key("backupMissing"))
     }
   }
 

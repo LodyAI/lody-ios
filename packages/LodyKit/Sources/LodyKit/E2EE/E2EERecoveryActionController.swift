@@ -45,7 +45,7 @@ final class E2EERecoveryActionModel: ObservableObject {
       } else if result.ok {
         finish(E2EERecoveryModel.Notice(text: draft.action.success))
       } else {
-        fail(code: result.errorCode)
+        fail(code: result.errorCode, message: E2EERecoveryMessage.text(result: result))
       }
     }
   }
@@ -59,7 +59,7 @@ final class E2EERecoveryActionModel: ObservableObject {
       if result.ok {
         finish(E2EERecoveryModel.Notice(text: String(localized: "e2ee.recovery.passkeyRemoved", bundle: .lody)))
       } else {
-        fail(code: result.errorCode)
+        fail(code: result.errorCode, message: E2EERecoveryMessage.text(result: result))
       }
     }
   }
@@ -75,15 +75,14 @@ final class E2EERecoveryActionModel: ObservableObject {
     do {
       then(try await perform(params))
     } catch {
-      fail(code: (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String)
+      fail(code: (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String, message: E2EERecoveryMessage.text(for: error))
     }
   }
 
   /// A lost reply can hide a change that went through, so the page behind reads the backup again.
   /// Once the file of a new backup is saved, that backup may exist, and only the page behind can
   /// offer to open it with the file.
-  private func fail(code: String?) {
-    let message = E2EERecoveryMessage.text(code: code)
+  private func fail(code: String?, message: String?) {
     if draft.settingUp == .file, code?.hasPrefix("e2ee_recovery_file_") != true {
       finish(message.map { E2EERecoveryModel.Notice(text: $0, isError: true) })
     } else {

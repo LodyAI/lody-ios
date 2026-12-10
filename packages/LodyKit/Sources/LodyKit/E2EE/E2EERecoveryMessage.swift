@@ -1,10 +1,20 @@
 import Foundation
+import LodyCore
 
 /// Turns recovery and passkey error codes into text that says what to do next.
 enum E2EERecoveryMessage {
   /// `nil` when there is nothing to explain: the user closed the system passkey or save sheet.
   static func text(for error: Error) -> String? {
     text(code: (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String)
+  }
+
+  /// Names the workspaces that stopped a replacement.
+  static func text(result: RuntimeContract.E2eeRecoveryResult) -> String? {
+    guard let names = result.missingWorkspaceNames, !names.isEmpty else { return text(code: result.errorCode) }
+    return String(
+      format: String(localized: "e2ee.recovery.error.workspacesMissing", bundle: .lody),
+      ListFormatter.localizedString(byJoining: names)
+    )
   }
 
   static func text(code: String?) -> String? {
@@ -51,7 +61,7 @@ enum E2EERecoveryMessage {
     case "e2ee_recovery_rollback":
       return String(localized: "e2ee.recovery.error.rollback", bundle: .lody)
     case "e2ee_workspace_locked", "e2ee_device_not_admitted", "e2ee_device_revoked", "e2ee_recovery_unauthorized",
-         "e2ee_workspace_required":
+         "e2ee_workspace_required", "e2ee_recovery_workspace_missing":
       return String(localized: "e2ee.recovery.error.workspaceLocked", bundle: .lody)
     case "timeout":
       return String(localized: "e2ee.recovery.error.timeout", bundle: .lody)

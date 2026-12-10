@@ -3040,7 +3040,11 @@
           "items": { "$ref": "E2eeSecurityEventSummary" }
         },
         "securityEventsDisabled": { "type": "boolean" },
-        "replacementOutcome": { "type": "string" }
+        "replacementOutcome": { "type": "string" },
+        "missingWorkspaceNames": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
       },
       "required": ["ok"]
     },
@@ -3080,7 +3084,8 @@
         "name": { "type": "string" },
         "genesisHash": { "type": "string" },
         "covered": { "type": "boolean" },
-        "backedUp": { "type": "boolean" }
+        "backedUp": { "type": "boolean" },
+        "backupMissing": { "type": "boolean" }
       },
       "required": ["workspaceId", "name", "covered", "backedUp"]
     },

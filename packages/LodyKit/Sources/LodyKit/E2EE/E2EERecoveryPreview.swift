@@ -10,6 +10,8 @@ final class E2EERecoveryPreview {
     case existing
     case empty
     case locked
+    /// A replacement that stopped after the old backup was turned off for two workspaces.
+    case replacing
   }
 
   static let workspaceId = "ws-e2ee-preview"
@@ -21,7 +23,7 @@ final class E2EERecoveryPreview {
     opened = scenario != .locked
     plan = RuntimeContract.E2eeRecoveryVaultPlan(
       hasVault: hasVault,
-      replacing: false,
+      replacing: scenario == .replacing,
       hasPassword: hasVault,
       hasFile: false,
       passkeyCount: 0,
@@ -53,6 +55,13 @@ final class E2EERecoveryPreview {
         plan.hasFile = params.method == .file
       }
       plan.workspaces[0].backedUp = true
+      plan.workspaces[0].backupMissing = nil
+    case .vaultAbandonReplacement:
+      plan.replacing = false
+      for index in 0 ... 1 {
+        plan.workspaces[index].backedUp = false
+        plan.workspaces[index].backupMissing = true
+      }
     case .vaultRestore:
       opened = true
     case .vaultAddPasskey:

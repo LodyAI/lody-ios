@@ -131258,49 +131258,102 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Replacement stopped. Your old backup still works."
+            "value": "Replacement stopped. Check below which workspaces are backed up."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已放弃更换，旧备份仍然可用。"
+            "value": "已放弃更换。请在下方查看各工作区的备份状态。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已放棄更換，舊備份仍然可用。"
+            "value": "已放棄更換。請在下方查看各工作區的備份狀態。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "交換を中止しました。古いバックアップは引き続き使えます。"
+            "value": "交換を中止しました。各ワークスペースのバックアップ状態を下で確認してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "교체를 중단했습니다. 이전 백업을 계속 사용할 수 있습니다."
+            "value": "교체를 중단했습니다. 아래에서 각 워크스페이스의 백업 상태를 확인하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Reemplazo abandonado. Tu copia anterior sigue funcionando."
+            "value": "Reemplazo abandonado. Comprueba abajo qué espacios de trabajo tienen copia."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Remplacement abandonné. Votre ancienne sauvegarde fonctionne toujours."
+            "value": "Remplacement abandonné. Vérifiez ci-dessous quels espaces sont sauvegardés."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Замена отменена. Старая копия продолжает работать."
+            "value": "Замена отменена. Проверьте ниже, у каких пространств есть копия."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.replaceAbandonedLost": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replacement stopped. These workspaces have no backup now: %@. Open each one and back it up again. If someone else may have the old backup, replace the backup instead."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已放弃更换。这些工作区现在没有备份：%@。请逐个打开并重新备份；如果旧备份可能已泄露，请改为再次更换备份。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已放棄更換。這些工作區現在沒有備份：%@。請逐一開啟並重新備份；如果舊備份可能已外洩，請改為再次更換備份。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "交換を中止しました。次のワークスペースには現在バックアップがありません：%@。それぞれ開いてもう一度バックアップしてください。古いバックアップが漏れた可能性がある場合は、代わりにバックアップを交換してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "교체를 중단했습니다. 다음 워크스페이스에는 현재 백업이 없습니다: %@. 하나씩 열어 다시 백업하세요. 이전 백업이 유출되었을 수 있다면 대신 백업을 다시 교체하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reemplazo abandonado. Estos espacios de trabajo no tienen copia ahora: %@. Abre cada uno y haz otra copia. Si alguien más puede tener la copia anterior, reemplázala en su lugar."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remplacement abandonné. Ces espaces n’ont plus de sauvegarde : %@. Ouvrez chacun d’eux et sauvegardez-le à nouveau. Si quelqu’un d’autre peut avoir l’ancienne sauvegarde, remplacez-la plutôt."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Замена отменена. Сейчас нет копии у этих пространств: %@. Откройте каждое и создайте копию снова. Если старая копия могла попасть к другим, вместо этого замените её."
           }
         }
       }
@@ -131417,49 +131470,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Makes a new backup for the workspaces open on this device, then retires the old one. Workspaces this device hasn’t opened are not moved over."
+            "value": "Makes a new backup for every encrypted workspace this device can open, then retires the old one. It won’t start while another workspace has a backup and can’t be opened on this device."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "为此设备已打开的工作区建立新备份，然后停用旧备份。此设备没有打开的工作区不会移到新备份中。"
+            "value": "为此设备能打开的所有加密工作区建立新备份，然后停用旧备份。如果还有已备份的工作区在此设备上打不开，就不会开始更换。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "為此裝置已開啟的工作區建立新備份，然後停用舊備份。此裝置沒有開啟的工作區不會移到新備份中。"
+            "value": "為此裝置能開啟的所有加密工作區建立新備份，然後停用舊備份。如果還有已備份的工作區在此裝置上無法開啟，就不會開始更換。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このデバイスで開いているワークスペースの新しいバックアップを作り、古いものを無効にします。開いていないワークスペースは移されません。"
+            "value": "このデバイスで開けるすべての暗号化ワークスペースの新しいバックアップを作り、古いものを無効にします。バックアップ済みでもこのデバイスで開けないワークスペースがある間は、交換を始めません。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 기기에서 연 워크스페이스의 새 백업을 만든 다음 이전 백업을 폐기합니다. 이 기기에서 열지 않은 워크스페이스는 옮겨지지 않습니다."
+            "value": "이 기기에서 열 수 있는 모든 암호화 워크스페이스의 새 백업을 만든 다음 이전 백업을 폐기합니다. 백업이 있지만 이 기기에서 열 수 없는 워크스페이스가 있으면 교체를 시작하지 않습니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Crea una copia nueva para los espacios de trabajo abiertos en este dispositivo y retira la anterior. Los que no estén abiertos aquí no se trasladan."
+            "value": "Crea una copia nueva para todos los espacios de trabajo cifrados que este dispositivo puede abrir y retira la anterior. No empieza si otro espacio con copia no se puede abrir en este dispositivo."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Crée une nouvelle sauvegarde pour les espaces ouverts sur cet appareil, puis retire l’ancienne. Les espaces non ouverts ici ne sont pas transférés."
+            "value": "Crée une nouvelle sauvegarde pour tous les espaces chiffrés que cet appareil peut ouvrir, puis retire l’ancienne. Le remplacement ne commence pas si un autre espace sauvegardé ne peut pas être ouvert ici."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Создаёт новую копию для пространств, открытых на этом устройстве, и отключает старую. Пространства, которые здесь не открыты, не переносятся."
+            "value": "Создаёт новую копию для всех зашифрованных пространств, которые это устройство может открыть, и отключает старую. Замена не начнётся, если другое пространство с копией нельзя открыть на этом устройстве."
           }
         }
       }
@@ -134305,6 +134358,59 @@
           "stringUnit": {
             "state": "translated",
             "value": "Копия открыта, но этого рабочего пространства в ней нет. Выполните сопряжение с устройством, на котором оно открывается."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.workspacesMissing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Can’t go on yet. This device can’t open or check these workspaces, which may depend on your backup: %@. Check your connection, or join or restore them on this device, then try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法继续。这些工作区可能依赖你的备份，但此设备无法打开或检查它们：%@。请检查网络，或先在此设备上加入或恢复它们，再重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暫時無法繼續。這些工作區可能依賴你的備份，但此裝置無法開啟或檢查它們：%@。請檢查網路，或先在此裝置上加入或復原它們，再重試。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "まだ続けられません。バックアップに依存している可能性がある次のワークスペースを、このデバイスで開くことも確認することもできません：%@。接続を確認するか、このデバイスで参加または復元してから、もう一度お試しください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "아직 계속할 수 없습니다. 백업에 의존할 수 있는 다음 워크스페이스를 이 기기에서 열거나 확인할 수 없습니다: %@. 연결을 확인하거나 이 기기에서 참가 또는 복구한 후 다시 시도하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aún no se puede continuar. Este dispositivo no puede abrir ni comprobar estos espacios de trabajo, que pueden depender de tu copia: %@. Comprueba la conexión, o únete a ellos o restáuralos aquí, e inténtalo de nuevo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible de continuer pour l’instant. Cet appareil ne peut ni ouvrir ni vérifier ces espaces, qui dépendent peut-être de votre sauvegarde : %@. Vérifiez la connexion, ou rejoignez-les ou restaurez-les ici, puis réessayez."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пока нельзя продолжить. Это устройство не может открыть или проверить пространства, которые могут зависеть от вашей копии: %@. Проверьте подключение либо присоединитесь к ним или восстановите их здесь и повторите попытку."
           }
         }
       }
@@ -137177,49 +137283,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your backup is being replaced. Continue or stop before changing anything else. Until it finishes, the old backup keeps working."
+            "value": "Your backup is being replaced. The old backup may already have stopped working for some workspaces, so it’s best to continue. If you stop, check which workspaces need a new backup."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在更换备份。请先继续或放弃，再做其他更改。完成之前，旧备份仍然可用。"
+            "value": "正在更换备份。部分工作区的旧备份可能已经停用，建议继续完成更换。如果放弃，请查看哪些工作区需要重新备份。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在更換備份。請先繼續或放棄，再做其他變更。完成之前，舊備份仍然可用。"
+            "value": "正在更換備份。部分工作區的舊備份可能已經停用，建議繼續完成更換。如果放棄，請查看哪些工作區需要重新備份。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "バックアップを交換中です。ほかの変更をする前に、続けるか中止してください。完了するまで古いバックアップを使えます。"
+            "value": "バックアップを交換中です。一部のワークスペースでは古いバックアップがすでに使えない可能性があるため、続けることをおすすめします。中止する場合は、どのワークスペースに新しいバックアップが必要か確認してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "백업을 교체하는 중입니다. 다른 변경을 하기 전에 계속하거나 중단하세요. 완료될 때까지 이전 백업을 사용할 수 있습니다."
+            "value": "백업을 교체하는 중입니다. 일부 워크스페이스에서는 이전 백업이 이미 작동하지 않을 수 있으므로 계속하는 것이 좋습니다. 중단하면 새 백업이 필요한 워크스페이스를 확인하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tu copia se está reemplazando. Continúa o abandona antes de cambiar otra cosa. Hasta que termine, la copia anterior sigue funcionando."
+            "value": "Tu copia se está reemplazando. Puede que la anterior ya no funcione para algunos espacios de trabajo, así que es mejor continuar. Si abandonas, comprueba cuáles necesitan una copia nueva."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Votre sauvegarde est en cours de remplacement. Poursuivez ou abandonnez avant toute autre modification. D’ici là, l’ancienne reste utilisable."
+            "value": "Votre sauvegarde est en cours de remplacement. L’ancienne ne fonctionne peut-être déjà plus pour certains espaces : mieux vaut poursuivre. Si vous abandonnez, vérifiez lesquels ont besoin d’une nouvelle sauvegarde."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Копия заменяется. Продолжите или отмените замену, прежде чем менять что-то ещё. До её завершения работает старая копия."
+            "value": "Копия заменяется. Для некоторых пространств старая копия могла уже перестать работать, поэтому лучше продолжить. Если отмените замену, проверьте, каким пространствам нужна новая копия."
           }
         }
       }

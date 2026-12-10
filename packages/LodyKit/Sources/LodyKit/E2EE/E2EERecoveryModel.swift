@@ -31,7 +31,6 @@ final class E2EERecoveryModel: ObservableObject {
   @Published private(set) var plan: RuntimeContract.E2eeRecoveryVaultPlan?
   @Published private(set) var events: [RuntimeContract.E2eeSecurityEventSummary] = []
   @Published private(set) var canOpenWorkspace: Bool
-  @Published private(set) var isLoading = false
   @Published private(set) var isAbandoning = false
   @Published private(set) var loadError: String?
   @Published private(set) var notice: Notice?
@@ -40,6 +39,7 @@ final class E2EERecoveryModel: ObservableObject {
   private let perform: Perform
   private let canOpen: @MainActor () -> Bool
   private var needsReload = false
+  private var reading: Task<Void, Never>?
 
   init(workspaceId: String?, canOpen: @escaping @MainActor () -> Bool, perform: @escaping Perform) {
     self.workspaceId = workspaceId
@@ -92,15 +92,16 @@ final class E2EERecoveryModel: ObservableObject {
     canOpenWorkspace && plan?.hasVault == true && plan?.replacing == false
   }
 
+  /// Returns once the page shows a read that started after this call.
   func load() async {
-    // A change that lands during a read needs one more read.
-    guard !isLoading else {
-      needsReload = true
-      return
-    }
-    isLoading = true
-    defer { isLoading = false }
-    repeat {
+    needsReload = true
+    let current = reading ?? Task { await self.readUntilCurrent() }
+    reading = current
+    await current.value
+  }
+
+  private func readUntilCurrent() async {
+    while needsReload {
       needsReload = false
       do {
         let result = try await perform(.init(operation: .vaultPlan, workspaceId: workspaceId))
@@ -109,8 +110,9 @@ final class E2EERecoveryModel: ObservableObject {
       } catch {
         loadError = E2EERecoveryMessage.text(for: error)
       }
-    } while needsReload
-    if let recent = try? await perform(.init(operation: .vaultSecurityEvents)).securityEvents { events = recent }
+      if let recent = try? await perform(.init(operation: .vaultSecurityEvents)).securityEvents { events = recent }
+    }
+    reading = nil
   }
 
   func refreshAccess() async {
@@ -140,16 +142,29 @@ final class E2EERecoveryModel: ObservableObject {
     isAbandoning = true
     notice = nil
     defer { isAbandoning = false }
+    var failure: String?
+    var stopped = false
     do {
       let result = try await perform(.init(operation: .vaultAbandonReplacement, workspaceId: workspaceId))
-      if result.ok {
-        notice = Notice(text: String(localized: "e2ee.recovery.replaceAbandoned", bundle: .lody))
-      } else if let text = E2EERecoveryMessage.text(code: result.errorCode) {
-        notice = Notice(text: text, isError: true)
-      }
+      stopped = result.ok
+      failure = result.ok ? nil : E2EERecoveryMessage.text(result: result)
     } catch {
-      if let text = E2EERecoveryMessage.text(for: error) { notice = Notice(text: text, isError: true) }
+      failure = E2EERecoveryMessage.text(for: error)
     }
     await load()
+    notice = stopped ? abandonedNotice : failure.map { Notice(text: $0, isError: true) }
+  }
+
+  /// The old backup may have been turned off before the replacement stopped, so only the plan read
+  /// afterwards tells which workspaces need a new one.
+  private var abandonedNotice: Notice {
+    let lost = plan.map { plan in
+      plan.workspaces.filter { E2EEBackupStatus($0, in: plan) == .notBackedUp }.map(\.name)
+    } ?? []
+    guard loadError == nil, !lost.isEmpty else {
+      return Notice(text: String(localized: "e2ee.recovery.replaceAbandoned", bundle: .lody))
+    }
+    let text = String(localized: "e2ee.recovery.replaceAbandonedLost", bundle: .lody)
+    return Notice(text: String(format: text, ListFormatter.localizedString(byJoining: lost)), isError: true)
   }
 }

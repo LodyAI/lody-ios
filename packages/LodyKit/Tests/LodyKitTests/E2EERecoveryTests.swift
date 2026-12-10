@@ -13,6 +13,7 @@ final class E2EERecoveryTests: XCTestCase {
     var opened = false
     var closed = false
     var results: [Result] = []
+    var plan: RuntimeContract.E2eeRecoveryVaultPlan?
   }
 
   private func plan(
@@ -39,6 +40,44 @@ final class E2EERecoveryTests: XCTestCase {
     XCTAssertEqual(existing.workspaces.map { E2EEBackupStatus($0, in: existing) }, [.unconfirmed, .backedUp, .unconfirmed])
     XCTAssertEqual(E2EEBackupStatus(none.workspaces[0], in: none), .notBackedUp)
     XCTAssertEqual(E2EEBackupStatus(nil, in: existing), .unconfirmed)
+    var lost = existing.workspaces[2]
+    lost.backupMissing = true
+    XCTAssertEqual(E2EEBackupStatus(lost, in: existing), .notBackedUp)
+  }
+
+  func testAReplacementNamesTheWorkspacesThatStopIt() async throws {
+    let refused = Result(ok: false, errorCode: "e2ee_recovery_workspace_missing", missingWorkspaceNames: ["Research"])
+    var replace = draft(.replace, plan())
+    replace.newMethod = .password
+    replace.newPassword = "twelve chars"
+    replace.confirmPassword = "twelve chars"
+    let action = E2EERecoveryActionModel(draft: replace, workspaceId: "this", perform: { _ in refused }, finished: { _ in })
+    await action.submit()
+    XCTAssertTrue(try XCTUnwrap(action.error).contains("Research"))
+  }
+
+  func testGivingUpAReplacementTellsWhichWorkspacesLostTheirBackup() async throws {
+    for lost in [true, false] {
+      let observed = Observed()
+      observed.plan = plan(replacing: true)
+      let model = E2EERecoveryModel(workspaceId: "this", canOpen: { true }, perform: { params in
+        if params.operation == .vaultAbandonReplacement {
+          observed.plan?.replacing = false
+          observed.plan?.workspaces[1].backedUp = !lost
+          observed.plan?.workspaces[1].backupMissing = lost
+        }
+        return Result(ok: true, vaultPlan: observed.plan)
+      })
+      await model.load()
+      await model.abandonReplacement()
+      let notice = try XCTUnwrap(model.notice)
+      XCTAssertEqual(notice.isError, lost)
+      if lost {
+        XCTAssertEqual(notice.text, String(format: String(localized: "e2ee.recovery.replaceAbandonedLost", bundle: .lody), "A"))
+      } else {
+        XCTAssertEqual(notice.text, String(localized: "e2ee.recovery.replaceAbandoned", bundle: .lody))
+      }
+    }
   }
 
   func testTheFirstBackupCreatesAndLaterOnesOpen() {
