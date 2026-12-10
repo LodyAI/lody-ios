@@ -6,6 +6,8 @@ import UIKit
 /// How a pairing attempt ended. While it is `nil` the attempt is still running or waits for a decision.
 enum E2EEPairingOutcome: Equatable {
   case joined
+  /// Joined, except for the approved workspaces named here.
+  case partlyJoined(unfinished: String)
   case approved
   case declined
   case failed(String, canCheckAgain: Bool)
@@ -45,6 +47,8 @@ enum E2EEPairingMessage {
     case "e2ee_workspace_locked", "e2ee_workspace_required", "e2ee_approver_unauthorized", "e2ee_device_revoked",
          "e2ee_device_not_admitted":
       return String(localized: "e2ee.pairing.error.cannotApprove", bundle: .lody)
+    case "e2ee_account_pairing_conflict":
+      return String(localized: "e2ee.pairing.error.codeUsed", bundle: .lody)
     case "e2ee_pairing_already_joined":
       return String(localized: "e2ee.pairing.error.alreadyJoined", bundle: .lody)
     case "timeout":
@@ -83,6 +87,8 @@ final class E2EEPairingModel: ObservableObject {
   @Published private(set) var sessionMode: Mode?
   @Published private(set) var outcome: E2EEPairingOutcome?
   @Published private(set) var isRevoked: Bool
+  /// Approved workspaces that are still being added after another one was.
+  @Published private(set) var unfinished: String?
   @Published var safetyNumber: String?
   @Published var peerDeviceLabel: String?
   @Published var isBusy = false
@@ -101,9 +107,13 @@ final class E2EEPairingModel: ObservableObject {
 
   var openRecovery: () -> Void = {}
   var openWorkspace: (String) -> Void = { _ in }
+  var withdrawRequest: @MainActor (String) -> Void
 
   private let previewMode: Bool
   private var isVisible = false
+  private var isClosed = false
+  private var replacedRequestId: String?
+  private var joinedWorkspaceId: String?
   private var pollTask: Task<Void, Never>?
   private var pendingTask: Task<Void, Never>?
 
@@ -115,6 +125,7 @@ final class E2EEPairingModel: ObservableObject {
     self.mode = initialMode
     self.workspaceId = workspaceId
     self.previewMode = previewMode
+    withdrawRequest = previewMode ? { _ in } : Self.withdraw
     if let initialCode, !initialCode.isEmpty {
       self.codeInput = initialCode
     }
@@ -143,6 +154,36 @@ final class E2EEPairingModel: ObservableObject {
     isVisible = false
     stopPolling()
     updatePendingRefresh()
+  }
+
+  /// The page is gone for good, so the computer must not go on offering to allow this device.
+  func closed() {
+    isClosed = true
+    stopPolling()
+    if let openRequestId { withdrawRequest(openRequestId) }
+  }
+
+  /// A join request this device sent and could still finish.
+  private var openRequestId: String? {
+    guard sessionMode == .requester else { return nil }
+    switch outcome {
+    case nil, .failed(_, canCheckAgain: true)?: return pairingSessionId
+    default: return nil
+    }
+  }
+
+  private static func withdraw(_ id: String) {
+    Task { @MainActor in
+      _ = try? await DataRuntime.current?.performE2EE(
+        RuntimeContract.Calls.E2eePairApprove.self,
+        RuntimeContract.E2eePairApproveParams(pairingSessionId: id, approve: false),
+        timeout: RuntimeContract.Calls.E2eePairApprove.timeout
+      )
+    }
+  }
+
+  func openJoinedWorkspace() {
+    if let joinedWorkspaceId { openWorkspace(joinedWorkspaceId) }
   }
 
   private func refreshRevoked() {
@@ -178,9 +219,11 @@ final class E2EEPairingModel: ObservableObject {
   /// A new attempt replaces the old one, so a late reply for another device cannot be shown.
   private func begin(_ mode: Mode) {
     stopPolling()
+    replacedRequestId = openRequestId
     isBusy = true
     errorMessage = nil
     outcome = nil
+    unfinished = nil
     sessionMode = mode
     pairingSessionId = nil
     safetyNumber = nil
@@ -195,9 +238,28 @@ final class E2EEPairingModel: ObservableObject {
     }
   }
 
+  /// The new attempt has its answer. Scanning the same code again goes on with the same request.
+  private func started() {
+    isBusy = false
+    if let replacedRequestId, replacedRequestId != pairingSessionId { withdrawRequest(replacedRequestId) }
+    replacedRequestId = nil
+    if isClosed, let openRequestId { withdrawRequest(openRequestId) }
+  }
+
+  /// A used code never works again, so it is cleared and the page asks for a new one.
+  func startFailed(_ error: Error) {
+    let text = E2EEPairingMessage.text(for: error)
+    if (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String == "e2ee_account_pairing_conflict" {
+      finish(.failed(text, canCheckAgain: false))
+    } else {
+      errorMessage = text
+    }
+  }
+
   private func finish(_ outcome: E2EEPairingOutcome) {
     stopPolling()
     self.outcome = outcome
+    unfinished = nil
     if case .failed(_, canCheckAgain: true) = outcome { return }
     codeInput = ""
     approverCodeInput = ""
@@ -205,7 +267,10 @@ final class E2EEPairingModel: ObservableObject {
     qrPayload = nil
     requesterGeneratedCode = nil
     requesterQrPayload = nil
-    if outcome == .joined { isRevoked = false }
+    switch outcome {
+    case .joined, .partlyJoined: isRevoked = false
+    case .approved, .declined, .failed: break
+    }
   }
 
   func stopPolling() {
@@ -291,7 +356,7 @@ final class E2EEPairingModel: ObservableObject {
     guard !trimmed.isEmpty, !isBusy else { return }
     begin(.requester)
     Task { @MainActor in
-      defer { isBusy = false }
+      defer { started() }
       if previewMode {
         pairingSessionId = "preview-m1"
         safetyNumber = "48291 03745 91824 65012 37489 10293"
@@ -318,7 +383,7 @@ final class E2EEPairingModel: ObservableObject {
         status = result.status
         startPollLoop()
       } catch {
-        errorMessage = E2EEPairingMessage.text(for: error)
+        startFailed(error)
       }
     }
   }
@@ -328,7 +393,7 @@ final class E2EEPairingModel: ObservableObject {
     begin(.requester)
     copiedRequesterCode = false
     Task { @MainActor in
-      defer { isBusy = false }
+      defer { started() }
       if previewMode {
         requesterGeneratedCode = "7H4K-9M2P-Q8R5-S3T6-V1W4-X9Y2-Z5A8"
         requesterQrPayload = "lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
@@ -359,7 +424,7 @@ final class E2EEPairingModel: ObservableObject {
         status = result.status
         startPollLoop()
       } catch {
-        errorMessage = E2EEPairingMessage.text(for: error)
+        startFailed(error)
       }
     }
   }
@@ -369,7 +434,7 @@ final class E2EEPairingModel: ObservableObject {
     guard !trimmed.isEmpty, !isBusy else { return }
     begin(.approver)
     Task { @MainActor in
-      defer { isBusy = false }
+      defer { started() }
       if previewMode {
         pairingSessionId = "preview-approver-code"
         safetyNumber = "48291 03745 91824 65012 37489 10293"
@@ -413,7 +478,7 @@ final class E2EEPairingModel: ObservableObject {
     guard !isBusy else { return }
     begin(.approver)
     Task { @MainActor in
-      defer { isBusy = false }
+      defer { started() }
       if previewMode {
         let sample = "7H4K-9M2P-Q8R5-S3T6-V1W4-X9Y2-Z5A8"
         generatedCode = sample
@@ -487,6 +552,14 @@ final class E2EEPairingModel: ObservableObject {
     copiedCode = true
   }
 
+  private func names(of workspaceIds: [String]) -> String? {
+    guard !workspaceIds.isEmpty else { return nil }
+    let workspaces = AuthSession.shared.snapshot.account?.workspaces ?? []
+    return ListFormatter.localizedString(byJoining: workspaceIds.map { id in
+      workspaces.first { $0.id == id }?.name ?? id
+    })
+  }
+
   private func startPollLoop() {
     stopPolling()
     guard isVisible || previewMode, let sessionId = pairingSessionId, let mode = sessionMode else { return }
@@ -509,11 +582,18 @@ final class E2EEPairingModel: ObservableObject {
         self.status = reply.status
         if let sn = reply.safetyNumber { self.safetyNumber = sn }
         if let label = reply.deviceLabel { self.peerDeviceLabel = label }
+        let unfinished = self.names(of: reply.unfinishedWorkspaceIds ?? [])
         if let outcome = E2EEPairingOutcome.of(mode, status: reply.status, errorCode: reply.errorCode) {
-          self.finish(outcome)
-          if outcome == .joined, let joined = reply.completedWorkspaceId ?? self.workspaceId { self.openWorkspace(joined) }
+          self.joinedWorkspaceId = reply.completedWorkspaceId ?? self.workspaceId
+          if outcome == .joined, let unfinished {
+            self.finish(.partlyJoined(unfinished: unfinished))
+          } else {
+            self.finish(outcome)
+            if outcome == .joined { self.openJoinedWorkspace() }
+          }
           return
         }
+        self.unfinished = unfinished
         if reply.status == "request_received" {
           self.stopPolling()
           return
@@ -599,6 +679,17 @@ private struct E2EEPairingView: View {
       switch outcome {
       case .joined:
         outcomeLabel("checkmark.circle.fill", String(localized: "e2ee.pairing.joined", bundle: .lody), .systemGreen)
+      case .partlyJoined(let unfinished):
+        outcomeLabel(
+          "exclamationmark.triangle",
+          String.localizedStringWithFormat(String(localized: "e2ee.pairing.partlyJoined", bundle: .lody), unfinished),
+          .systemOrange
+        )
+        Button(action: model.openJoinedWorkspace) {
+          Text(String(localized: "e2ee.pairing.openJoinedButton", bundle: .lody))
+            .frame(minHeight: 44)
+        }
+        .accessibilityIdentifier("e2ee-pairing-open-joined-button")
       case .approved:
         outcomeLabel("checkmark.circle.fill", String(localized: "e2ee.pairing.approved", bundle: .lody), .systemGreen)
       case .declined:
@@ -655,6 +746,9 @@ private struct E2EEPairingView: View {
 
   private var waitingTitle: String {
     if model.pairingSessionId == nil { return String(localized: "e2ee.pairing.sending", bundle: .lody) }
+    if let unfinished = model.unfinished {
+      return String.localizedStringWithFormat(String(localized: "e2ee.pairing.stillAdding", bundle: .lody), unfinished)
+    }
     if model.status == "awaiting_keys" { return String(localized: "e2ee.pairing.awaitingKeys", bundle: .lody) }
     if model.requesterGeneratedCode != nil { return String(localized: "e2ee.pairing.awaitingApproval", bundle: .lody) }
     return String(localized: "e2ee.pairing.allowOnComputer", bundle: .lody)
@@ -968,6 +1062,8 @@ final class E2EEPairingController: UIViewController {
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
+
+  isolated deinit { model.closed() }
 
   /// Without a workspace the request covers every encrypted workspace this device cannot open yet.
   static func presentScanner(workspaceId: String? = nil) {

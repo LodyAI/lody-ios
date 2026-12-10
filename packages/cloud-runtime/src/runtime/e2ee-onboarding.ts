@@ -191,14 +191,13 @@ interface PendingPairingState {
   targetWorkspaces?: Array<{ workspaceId: string; genesisHash: string }>;
   /** Approved workspaces whose new identity is already in custody. */
   installedWorkspaceIds?: Set<string>;
-  /** Polls since the approval arrived. */
-  approvalPolls?: number;
+  /** Every requested workspace the approval covers. */
+  approvedWorkspaceIds?: string[];
+  /** The account that sent a join request. */
+  readonly accountId?: string;
   readonly createdAtMs: number;
   readonly expiresAtMs: number;
 }
-
-/** How many polls wait for the other workspaces of one approval. */
-const APPROVED_ROW_POLLS = 5;
 
 function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
@@ -504,6 +503,57 @@ export function createE2eeOnboardingController(
       return 'approver_mismatch';
     }
     return fetched;
+  }
+
+  /** Ends a join whose approved workspaces are installed, or whose time is up. */
+  async function settleJoin(pending: PendingPairingState) {
+    const { pairingSessionId, safetyNumber } = pending;
+    const installed = [...(pending.installedWorkspaceIds ?? [])].flatMap(
+      (id) =>
+        pending.targetWorkspaces?.find((item) => item.workspaceId === id) ?? [],
+    );
+    const unfinished = unfinishedWorkspaces(pending);
+    const openWorkspaceId = deps.session.currentWorkspaceId;
+    const { workspaceId: completedWorkspaceId, genesisHash } =
+      installed.find((item) => item.workspaceId === openWorkspaceId) ??
+      installed[0]!;
+    // Activating would close the workspace on screen. The identity is stored, so the app
+    // opens the joined workspace itself, and that fetches its keys.
+    if (!openWorkspaceId || openWorkspaceId === completedWorkspaceId) {
+      const activated = await deps.session.activateWorkspace(
+        completedWorkspaceId,
+        deps.getAccountId(),
+        genesisHash,
+      );
+      if (activated.state !== 'unlocked') {
+        // Keep the request so the caller can poll until the keys arrive, or check again.
+        const late =
+          activated.state === 'awaiting_keys' &&
+          Date.now() >= pending.expiresAtMs;
+        return {
+          pairingSessionId,
+          status: late ? 'error' : activated.state,
+          safetyNumber,
+          ...unfinished,
+          ...(activated.reason ? { errorCode: activated.reason } : {}),
+        };
+      }
+    }
+    wipePairing(pairingSessionId);
+    return {
+      pairingSessionId,
+      status: 'completed',
+      safetyNumber,
+      completedWorkspaceId,
+      ...unfinished,
+    };
+  }
+
+  function unfinishedWorkspaces(pending: PendingPairingState) {
+    const ids = (pending.approvedWorkspaceIds ?? []).filter(
+      (id) => !pending.installedWorkspaceIds?.has(id),
+    );
+    return ids.length > 0 ? { unfinishedWorkspaceIds: ids } : {};
   }
 
   function wipeMachineOffer(offerId: string) {
@@ -884,6 +934,26 @@ export function createE2eeOnboardingController(
       }
       const pairingKeys = keysRes.success;
       const sessionIdHex = bytesToHex(pairingKeys.lookupId);
+      // The service takes one request per code, so scanning the same code again goes on
+      // with the request this device already sent.
+      const sent = pendingPairings.get(sessionIdHex);
+      if (
+        sent?.mode === 'requester' &&
+        sent.accountId === accountId &&
+        now < sent.expiresAtMs &&
+        (!params.workspaceId ||
+          sent.targetWorkspaces?.some(
+            (item) => item.workspaceId === params.workspaceId,
+          ))
+      ) {
+        e2eeProtocol.disposePairingKeys(pairingKeys);
+        secret.fill(0);
+        return {
+          pairingSessionId: sessionIdHex,
+          status: 'awaiting_approval',
+          safetyNumber: sent.safetyNumber,
+        };
+      }
       const seeds = generateDistinctDeviceSeeds();
       const { credentialBytes, credential, credentialHash } =
         generateDeviceCredential();
@@ -1106,12 +1176,15 @@ export function createE2eeOnboardingController(
         seeds.transportSeed.fill(0);
         throw new ContractError(
           submitReply.errorCode ?? 'e2ee_pairing_submit_failed',
-          true,
+          submitReply.errorCode !== 'e2ee_account_pairing_conflict',
         );
       }
+      const { requestId } = (submitReply.value ?? {}) as { requestId?: string };
 
       pendingPairings.set(sessionIdHex, {
         mode: 'requester',
+        accountId,
+        requestId,
         direction,
         pairingSessionId: sessionIdHex,
         workspaceId: params.workspaceId ?? workspaces[0]?.workspaceId,
@@ -1213,10 +1286,8 @@ export function createE2eeOnboardingController(
       // Requester mode: poll `e2eeAccountPairing:claim({ lookupId })` for approval,
       // verify approval tag + requestDigest + ledger admission record + mailbox key delivery.
       // An approval counts only until this request's own expiry.
-      if (
-        !pending.installedWorkspaceIds?.size &&
-        Date.now() >= pending.expiresAtMs
-      ) {
+      if (Date.now() >= pending.expiresAtMs) {
+        if (pending.installedWorkspaceIds?.size) return settleJoin(pending);
         wipePairing(pending.pairingSessionId);
         return {
           pairingSessionId: pending.pairingSessionId,
@@ -1230,6 +1301,14 @@ export function createE2eeOnboardingController(
         ...(pending.workspaceId ? { workspaceId: pending.workspaceId } : {}),
         args: { lookupId: pending.pairingSessionId },
       });
+      // A cancel wipes the request's secrets while a poll waits for the network.
+      const cancelled = () =>
+        pendingPairings.get(pending.pairingSessionId) !== pending;
+      const cancelledReply = {
+        pairingSessionId: pending.pairingSessionId,
+        status: 'cancelled',
+      };
+      if (cancelled()) return cancelledReply;
       if (
         !pollReply.ok ||
         !pollReply.value ||
@@ -1259,6 +1338,7 @@ export function createE2eeOnboardingController(
         val.status === 'cancelled' ||
         val.status === 'expired'
       ) {
+        if (pending.installedWorkspaceIds?.size) return settleJoin(pending);
         wipePairing(pending.pairingSessionId);
         return {
           pairingSessionId: pending.pairingSessionId,
@@ -1365,8 +1445,9 @@ export function createE2eeOnboardingController(
         };
       }
       const installedIds = (pending.installedWorkspaceIds ??= new Set());
-      pending.approvalPolls = (pending.approvalPolls ?? 0) + 1;
-      let missing = 0;
+      pending.approvedWorkspaceIds = approved.flatMap(({ target }) =>
+        target ? [target.workspaceId] : [],
+      );
       for (const [index, { row, target }] of approved.entries()) {
         if (!target || installedIds.has(target.workspaceId)) continue;
         const verified = await verifyApprovedRow(
@@ -1376,11 +1457,9 @@ export function createE2eeOnboardingController(
           row.admissionRecordHash,
           index === 0 ? decodedApproval.approverDeviceId : undefined,
         );
+        if (cancelled()) return cancelledReply;
         if (typeof verified === 'string') {
-          if (index > 0) {
-            missing += 1;
-            continue;
-          }
+          if (index > 0) continue;
           return verified === 'waiting'
             ? {
                 pairingSessionId: pending.pairingSessionId,
@@ -1398,17 +1477,9 @@ export function createE2eeOnboardingController(
           'e2ee',
           target.genesisHash,
         );
-        // Remove any stale/revoked custody slot before installing the newly admitted device.
-        await deps.bridge
-          .custody({
-            operation: 'deleteSlot',
-            accountId,
-            workspaceId: target.workspaceId,
-            slot: 'device.sealed.v2',
-          })
-          .catch(() => {});
-        await sealCustodySlot(deps.bridge, accountId, target.workspaceId, {
-          v: 2,
+        // Copied now, because a cancel wipes the seeds.
+        const identity = {
+          v: 2 as const,
           workspaceId: target.workspaceId,
           genesisHash: target.genesisHash,
           deviceId: deviceIdHex,
@@ -1423,77 +1494,49 @@ export function createE2eeOnboardingController(
           encryptionSeedBase64: bytesToBase64(seeds.encryptionSeed),
           transportSeedBase64: bytesToBase64(seeds.transportSeed),
           epochKeysBase64: {},
-        });
+        };
+        // Remove any stale/revoked custody slot before installing the newly admitted device.
+        await deps.bridge
+          .custody({
+            operation: 'deleteSlot',
+            accountId,
+            workspaceId: target.workspaceId,
+            slot: 'device.sealed.v2',
+          })
+          .catch(() => {});
+        await sealCustodySlot(
+          deps.bridge,
+          accountId,
+          target.workspaceId,
+          identity,
+        );
         installedIds.add(target.workspaceId);
       }
-      // This request holds the only copy of the new identity, so give the other approved
-      // workspaces a few tries, without letting one that never loads block the rest.
-      if (missing > 0 && pending.approvalPolls < APPROVED_ROW_POLLS) {
+      // This request holds the only copy of the new identity, so it keeps trying the other
+      // approved workspaces until it expires.
+      const unfinished = unfinishedWorkspaces(pending);
+      if (unfinished.unfinishedWorkspaceIds) {
         return {
           pairingSessionId: pending.pairingSessionId,
           status: 'awaiting_keys',
           safetyNumber: pending.safetyNumber,
+          ...unfinished,
         };
       }
-
-      const installed = approved.flatMap(({ target }) =>
-        target && installedIds.has(target.workspaceId) ? [target] : [],
-      );
-      const openWorkspaceId = deps.session.currentWorkspaceId;
-      const { workspaceId: completedWorkspaceId, genesisHash } =
-        installed.find((item) => item.workspaceId === openWorkspaceId) ??
-        installed[0]!;
-      // Activating would close the workspace on screen. The identity is stored, so the app
-      // opens the joined workspace itself, and that fetches its keys.
-      if (openWorkspaceId && openWorkspaceId !== completedWorkspaceId) {
-        wipePairing(pending.pairingSessionId);
-        return {
-          pairingSessionId: pending.pairingSessionId,
-          status: 'completed',
-          safetyNumber: pending.safetyNumber,
-          completedWorkspaceId,
-        };
-      }
-
-      const activated = await deps.session.activateWorkspace(
-        completedWorkspaceId,
-        accountId,
-        genesisHash,
-      );
-      if (activated.state === 'awaiting_keys') {
-        // Keep pending pairing alive so the caller keeps polling until mailbox delivery lands.
-        return {
-          pairingSessionId: pending.pairingSessionId,
-          status: 'awaiting_keys',
-          safetyNumber: pending.safetyNumber,
-        };
-      }
-      if (activated.state !== 'unlocked') {
-        return {
-          pairingSessionId: pending.pairingSessionId,
-          status: activated.state,
-          safetyNumber: pending.safetyNumber,
-          ...(activated.reason ? { errorCode: activated.reason } : {}),
-        };
-      }
-
-      wipePairing(pending.pairingSessionId);
-      return {
-        pairingSessionId: pending.pairingSessionId,
-        status: 'completed',
-        safetyNumber: pending.safetyNumber,
-        completedWorkspaceId,
-      };
+      return settleJoin(pending);
     },
 
     async e2eePairApprove(params) {
       const pending = pendingPairings.get(params.pairingSessionId);
-      if (!pending || pending.mode !== 'approver') {
+      if (!pending || (params.approve && pending.mode !== 'approver')) {
         throw new ContractError('e2ee_pairing_session_missing', false);
       }
       if (!params.approve) {
         const declineRequestId = pending.requestId ?? pending.pairingSessionId;
+        const joined = (pending.installedWorkspaceIds?.size ?? 0) > 0;
         wipePairing(pending.pairingSessionId);
+        // An approval this device already used cannot be withdrawn.
+        if (joined) return { ok: true, status: 'completed' };
         await deps.bridge.cloud({
           transport: 'convex',
           kind: 'mutation',

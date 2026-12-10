@@ -206,6 +206,48 @@ final class E2EEFoundationTests: XCTestCase {
     XCTAssertEqual(approver.outcome, .approved)
   }
 
+  @MainActor
+  func testAUsedPairingCodeAsksForANewOneInsteadOfARetry() {
+    let model = E2EEPairingModel(previewMode: true)
+    model.codeInput = "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
+    model.startFailed(DataRuntime.failure("timeout", ""))
+    XCTAssertNotNil(model.errorMessage)
+    XCTAssertFalse(model.codeInput.isEmpty, "A lost connection can be tried again with the same code")
+    model.startFailed(DataRuntime.failure("e2ee_account_pairing_conflict", ""))
+    guard case .failed(let text, canCheckAgain: false)? = model.outcome else { return XCTFail("The used code has no result") }
+    XCTAssertFalse(text.contains("conflict"))
+    XCTAssertEqual(model.codeInput, "")
+    XCTAssertFalse(model.isJoining)
+  }
+
+  @MainActor
+  func testLeavingAJoinWithdrawsItsRequestOnce() async {
+    final class Withdrawn { var ids: [String] = [] }
+    let code = "lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
+    let withdrawn = Withdrawn()
+    let model = E2EEPairingModel(previewMode: true)
+    model.withdrawRequest = { withdrawn.ids.append($0) }
+    XCTAssertTrue(model.scanned(code))
+    await waitUntilIdle(model)
+    XCTAssertTrue(model.scanned(code))
+    await waitUntilIdle(model)
+    XCTAssertEqual(withdrawn.ids, [], "Scanning the same code again goes on with the same request")
+    model.startRequesterShowingCode()
+    await waitUntilIdle(model)
+    XCTAssertEqual(withdrawn.ids, ["preview-m1"])
+    model.closed()
+    XCTAssertEqual(withdrawn.ids, ["preview-m1", "preview-req-shows"])
+
+    // Closed while the request was still being sent.
+    let sending = E2EEPairingModel(previewMode: true)
+    sending.withdrawRequest = { withdrawn.ids.append($0) }
+    withdrawn.ids = []
+    XCTAssertTrue(sending.scanned(code))
+    sending.closed()
+    await waitUntilIdle(sending)
+    XCTAssertEqual(withdrawn.ids, ["preview-m1"])
+  }
+
   func testOnlyALodyPairingQRCodeIsRead() {
     let code = "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
     XCTAssertEqual(E2EEPairingQRPayload.code(in: "lody://pair/" + code), code)

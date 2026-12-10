@@ -249,6 +249,8 @@ export const E2eePairPollResult = z
     safetyNumber: z.string().optional(),
     deviceLabel: z.string().optional(),
     completedWorkspaceId: z.string().optional(),
+    /** Approved workspaces this device has not installed, once it has installed another one. */
+    unfinishedWorkspaceIds: z.array(z.string()).optional(),
     errorCode: z.string().optional(),
   })
   .meta({ id: 'E2eePairPollResult' });
@@ -257,6 +259,7 @@ export const E2eePairApproveParams = z
   .object({
     pairingSessionId: z.string().min(1),
     workspaceId: z.string().min(1).optional(),
+    /** `false` declines a request, or withdraws the one this device sent. */
     approve: z.boolean(),
     /** Optional 32-hex `e2eeAutomaticPairing` discovery id to mark `'approved'` ONLY after cryptographic admission succeeds. */
     autoPairId: z.string().min(1).optional(),

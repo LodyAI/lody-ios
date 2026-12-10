@@ -4935,13 +4935,15 @@ extension RuntimeContract {
     public var safetyNumber: String?
     public var deviceLabel: String?
     public var completedWorkspaceId: String?
+    public var unfinishedWorkspaceIds: [String]?
     public var errorCode: String?
-    public init(pairingSessionId: String, status: String, safetyNumber: String? = nil, deviceLabel: String? = nil, completedWorkspaceId: String? = nil, errorCode: String? = nil) {
+    public init(pairingSessionId: String, status: String, safetyNumber: String? = nil, deviceLabel: String? = nil, completedWorkspaceId: String? = nil, unfinishedWorkspaceIds: [String]? = nil, errorCode: String? = nil) {
       self.pairingSessionId = pairingSessionId
       self.status = status
       self.safetyNumber = safetyNumber
       self.deviceLabel = deviceLabel
       self.completedWorkspaceId = completedWorkspaceId
+      self.unfinishedWorkspaceIds = unfinishedWorkspaceIds
       self.errorCode = errorCode
     }
     public init(from decoder: any Decoder) throws {
@@ -4951,6 +4953,7 @@ extension RuntimeContract {
       self.safetyNumber = try c.decodeIfPresent(String.self, forKey: Key("safetyNumber"))
       self.deviceLabel = try c.decodeIfPresent(String.self, forKey: Key("deviceLabel"))
       self.completedWorkspaceId = try c.decodeIfPresent(String.self, forKey: Key("completedWorkspaceId"))
+      self.unfinishedWorkspaceIds = try c.decodeIfPresent([String].self, forKey: Key("unfinishedWorkspaceIds"))
       self.errorCode = try c.decodeIfPresent(String.self, forKey: Key("errorCode"))
     }
     public func encode(to encoder: any Encoder) throws {
@@ -4960,6 +4963,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.safetyNumber, forKey: Key("safetyNumber"))
       try c.encodeIfPresent(self.deviceLabel, forKey: Key("deviceLabel"))
       try c.encodeIfPresent(self.completedWorkspaceId, forKey: Key("completedWorkspaceId"))
+      try c.encodeIfPresent(self.unfinishedWorkspaceIds, forKey: Key("unfinishedWorkspaceIds"))
       try c.encodeIfPresent(self.errorCode, forKey: Key("errorCode"))
     }
   }
