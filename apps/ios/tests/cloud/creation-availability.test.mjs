@@ -486,18 +486,61 @@ test('createSession waits for active meta and target machine catch-ups and class
     { state: 'rejected', reason: 'machine_not_ready' },
   );
 
-  // A removed/unknown computer still returns a plain rejection.
+  // A removed/unknown computer returns a typed permanent machine_unavailable rejection.
   assert.deepEqual(
     await handlers.get('createSession')({
       ...args,
       sessionId: crypto.randomUUID(),
       machineId: 'missing-machine',
     }),
-    { state: 'rejected' },
+    { state: 'rejected', reason: 'machine_unavailable' },
+  );
+
+  // A removed agent config on a synced machine returns agent_unavailable.
+  state.machineReplicas.set('online', machine);
+  assert.deepEqual(
+    await handlers.get('createSession')({
+      ...args,
+      sessionId: crypto.randomUUID(),
+      agentConfigId: 'removed-agent',
+    }),
+    { state: 'rejected', reason: 'agent_unavailable' },
+  );
+
+  // A missing local project on a synced machine returns project_unavailable.
+  assert.deepEqual(
+    await handlers.get('createSession')({
+      ...args,
+      sessionId: crypto.randomUUID(),
+      projectId: 'online:local:deleted',
+    }),
+    { state: 'rejected', reason: 'project_unavailable' },
+  );
+
+  // A missing project group returns project_group_unavailable.
+  state.workspaceReplica = { flock: new Flock('ws') };
+  assert.deepEqual(
+    await handlers.get('createSession')({
+      ...args,
+      sessionId: crypto.randomUUID(),
+      projectGroupId: 'missing-group',
+    }),
+    { state: 'rejected', reason: 'project_group_unavailable' },
+  );
+  delete state.workspaceReplica;
+
+  // A GitHub project without a branch returns branch_required.
+  assert.deepEqual(
+    await handlers.get('createSession')({
+      ...args,
+      sessionId: crypto.randomUUID(),
+      projectId: 'github:Owner/Repo',
+      branch: '',
+    }),
+    { state: 'rejected', reason: 'branch_required' },
   );
 
   // Unhealthy meta without an active catch-up returns metadata_not_ready.
-  state.machineReplicas.set('online', machine);
   state.unhealthy.add('meta');
   assert.deepEqual(
     await handlers.get('createSession')({

@@ -79,17 +79,31 @@ enum CreateSessionContext {
     let page = form.current
     var panel = CreatePanel()
 
-    // Computer: every known computer; ones without an online assistant are disabled, as web.
+    // Computer: every known computer; in the live app ones without an online assistant are
+    // disabled, as web. In the offline Share Extension (`deferUnresolved`), presence is not live,
+    // so every known computer stays visible and selectable; unsynced ones read as not yet synced.
     let machines = allMachines(form)
-    let online = onlineMachines(form)
-    let machineName = page.machine?.name ?? form.machineNames[page.machineId]
+    let online = form.deferUnresolved ? nil : onlineMachines(form)
+    let cachedMachines = form.deferUnresolved ? onlineMachines(form) : nil
     let selectedMachine = page.machine?.id ?? (page.machineId.isEmpty ? nil : page.machineId)
+    let machineName = page.machine?.name ?? selectedMachine.flatMap { id in
+      machines.first(where: { $0.id == id })?.name ?? form.machineNames[id]
+    }
     var machineOptions: [CreateOption] = []
-    if !form.locked && machines.count > 1 {
+    if !form.locked && (machines.count > 1 || (machines.count == 1 && selectedMachine == nil)) {
       machineOptions = machines.map { machine in
         let offline = online.map { !$0.contains(machine.id) } ?? false
+        let unsynced = cachedMachines.map { !$0.contains(machine.id) } ?? false
+        let subtitle: String
+        if offline {
+          subtitle = text("create.context.offline")
+        } else if unsynced {
+          subtitle = text("create.context.notSynced")
+        } else {
+          subtitle = ""
+        }
         return CreateOption(
-          id: machine.id, title: machine.name, subtitle: offline ? text("create.context.offline") : "",
+          id: machine.id, title: machine.name, subtitle: subtitle,
           glyph: machineGlyph(form, machine.id, name: machine.name), selected: machine.id == selectedMachine, disabled: offline)
       }
     }
@@ -133,7 +147,9 @@ enum CreateSessionContext {
     if title.isEmpty {
       placeholder = true
       if page.branchesLoading { title = text("create.context.branchLoading") }
-      else if page.branchesFailed { title = text("create.branch.unavailable") }
+      else if page.branchesFailed {
+        title = text(form.deferUnresolved ? "create.branch.notSynced" : "create.branch.unavailable")
+      }
       else { title = text("create.branch.placeholder") }
     }
     let names = (page.branches?.names ?? []).map { CreateOption(id: $0, title: $0, selected: $0 == page.branch) }
@@ -211,10 +227,18 @@ enum CreateSessionContext {
     return recent
   }
 
-  /// Computers with assistants online plus every computer the workspace knows.
+  /// Computers with assistants online plus every computer the workspace knows (including unnamed ones).
   static func allMachines(_ form: CreateSessionForm) -> [(id: String, name: String)] {
     var seen = Set<String>()
-    let known = form.machineNames.sorted { $0.value.localizedCompare($1.value) == .orderedAscending }.map { (id: $0.key, name: $0.value) }
+    let fallbackName = text("create.machine.unnamed")
+    let known = form.knownMachineIds.map { id -> (id: String, name: String) in
+      let raw = form.machineNames[id]
+      let name = (raw?.isEmpty == false) ? raw! : fallbackName
+      return (id: id, name: name)
+    }.sorted { lhs, rhs in
+      let order = lhs.name.localizedCompare(rhs.name)
+      return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
+    }
     return (form.current.machines + known).filter { seen.insert($0.id).inserted }
   }
 

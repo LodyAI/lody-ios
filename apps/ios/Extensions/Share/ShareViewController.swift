@@ -62,10 +62,16 @@ final class ShareViewController: UIViewController {
     }
     var state = CreateSessionForm(
       userId: catalog.userId, workspaceId: catalog.workspaceId, projects: catalog.projects,
-      machineNames: catalog.machineNames ?? [:], machineOs: catalog.machineOs ?? [:], prefs: ShareStore.prefs())
+      machineIds: catalog.machineIds ?? [], machineNames: catalog.machineNames ?? [:],
+      machineOs: catalog.machineOs ?? [:], prefs: ShareStore.prefs())
     state.deferUnresolved = true
     state.open(projectId: nil, context: nil)
     form.form = state
+    let editInApp = UIBarButtonItem(
+      title: String(localized: "native.share.editInApp", bundle: .lody),
+      primaryAction: UIAction { [weak self] _ in self?.editInApp() })
+    editInApp.accessibilityIdentifier = "share-edit-in-app"
+    form.navigationItem.leftBarButtonItem = editInApp
     form.loadOptions = {
       guard let options = ShareStore.options(CreateLogic.chatTarget) else { throw CocoaError(.fileNoSuchFile) }
       return options
@@ -105,24 +111,53 @@ final class ShareViewController: UIViewController {
     ShareAttachment(id: item.id, name: item.name, uri: item.url.absoluteString, kind: item.isImage ? "image" : "file")
   }
 
+  private func editInApp() {
+    guard !form.sending, !form.form.signedOut else { return }
+    let payload = composer.draftSnapshot()
+    enqueue(delivery: .edit(form.form.selectionSnapshot), payload: payload, allowEmpty: true)
+  }
+
   private func send(_ draft: CreateSessionDraft?, _ payload: [String: Any]) {
+    let delivery: ShareDelivery
+    if var fresh = draft {
+      fresh.sessionId = UUID().uuidString.lowercased()
+      delivery = .send(fresh)
+    } else {
+      delivery = .edit(form.form.selectionSnapshot)
+    }
+    enqueue(delivery: delivery, payload: payload, allowEmpty: false)
+  }
+
+  private func enqueue(delivery: ShareDelivery, payload: [String: Any], allowEmpty: Bool) {
     let page = form.form.current
     let pairs = (payload["attachments"] as? [[String: Any]] ?? []).compactMap { item -> (ShareAttachment, URL)? in
       guard let id = item["id"] as? String, let name = item["name"] as? String, let uri = item["uri"] as? String,
         let kind = item["kind"] as? String, let file = URL(string: uri), file.isFileURL else { return nil }
       return (ShareAttachment(id: id, name: name, uri: uri, kind: kind), file)
     }
-    var fresh = draft
-    fresh?.sessionId = UUID().uuidString.lowercased()
+    let text = payload["text"] as? String ?? ""
+    if !allowEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pairs.isEmpty {
+      form.submissionFailed()
+      return
+    }
+    let displayText = (payload["displayText"] as? String).flatMap { $0.isEmpty || $0 == text ? nil : $0 }
+    let referencesJSON: String?
+    if let references = payload["references"] as? [Any], !references.isEmpty,
+       let data = try? JSONSerialization.data(withJSONObject: references, options: [.sortedKeys, .withoutEscapingSlashes]) {
+      referencesJSON = String(decoding: data, as: UTF8.self)
+    } else {
+      referencesJSON = nil
+    }
     let manifest = ShareManifest(
       id: UUID().uuidString.lowercased(), createdAt: Date().timeIntervalSince1970 * 1000,
       userId: form.form.userId, workspaceId: form.form.workspaceId,
       projectId: page.chat || page.projectId.isEmpty ? nil : page.projectId, context: page.chat ? "chat" : "project",
-      text: payload["text"] as? String ?? "", attachments: pairs.map(\.0), draft: fresh)
+      text: text, attachments: pairs.map(\.0), delivery: delivery,
+      displayText: displayText, referencesJSON: referencesJSON)
     do {
       try ShareStore.enqueue(manifest, files: pairs.map(\.1))
     } catch {
-      form.submissionFailed()
+      if case .send = delivery { form.submissionFailed() }
       show(String(localized: "native.share.sendFailed", bundle: .lody))
       return
     }

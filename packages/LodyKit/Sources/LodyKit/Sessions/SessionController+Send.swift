@@ -94,7 +94,14 @@ extension SessionController {
     chat.onRetrySend = { [weak self] body in
       if body["pendingActions"] as? Bool == true { self?.presentPendingActions(body["id"] as? String) }
       else if body["forget"] as? Bool == true { self?.confirmForgetPendingInput(body["id"] as? String) }
-      else if let id = body["id"] as? String { self?.sender?.retry(id) }
+      else if let id = body["id"] as? String {
+        guard let self else { return }
+        if let record = self.sender?.record, record.sendId == id, record.phase == "failed", record.creation != nil {
+          self.presentFailedCreationActions(record)
+        } else {
+          self.sender?.retry(id)
+        }
+      }
     }
     chat.onComposerOptionChange = { [weak self] body in self?.composerModel.change(body) }
     // The conversation composer is the new-chat composer (web's mobile session page): a card
@@ -180,6 +187,58 @@ extension SessionController {
         guard self.source.state.workspaceId == workspace, self.source.state.userId == user else { return }
         LodyToastOverlay.shared.show(message: String(localized: "send.recover.failed", bundle: .lody), kind: .error)
       }
+    }
+  }
+
+  private func presentFailedCreationActions(_ record: OutboxRecord) {
+    let sendId = record.sendId
+    let reason = record.send["reason"]?.string
+    let alert = UIAlertController(
+      title: String(localized: "send.alert.title", bundle: .lody),
+      message: reason,
+      preferredStyle: .alert
+    )
+    alert.addAction(UIAlertAction(title: String(localized: "send.creation.editAction", bundle: .lody), style: .default) { [weak self] _ in
+      MainActor.assumeIsolated { self?.recoverFailedCreation(record) }
+    })
+    if !record.isPermanentCreationFailure {
+      alert.addAction(UIAlertAction(title: String(localized: "common.retry", bundle: .lody), style: .default) { [weak self] _ in
+        MainActor.assumeIsolated { self?.sender?.retry(sendId) }
+      })
+    }
+    alert.addAction(UIAlertAction(title: String(localized: "send.creation.discardAction", bundle: .lody), style: .destructive) { [weak self] _ in
+      MainActor.assumeIsolated { self?.sender?.discardFailedCreation(sendId) }
+    })
+    alert.addAction(UIAlertAction(title: String(localized: "common.cancel", bundle: .lody), style: .cancel))
+    present(alert, animated: true)
+  }
+
+  private func recoverFailedCreation(_ record: OutboxRecord) {
+    guard let selection = CreateDraftRecord.selectionSnapshot(from: record) else { return }
+    let attachmentsJSON: String
+    if let value = record.send["attachments"],
+       let data = try? JSONEncoder().encode(value) {
+      attachmentsJSON = String(decoding: data, as: UTF8.self)
+    } else {
+      attachmentsJSON = "[]"
+    }
+    let sendId = record.sendId
+    let request = CreateNavigationRequest(
+      workspaceId: source.state.workspaceId,
+      projectId: selection.projectId,
+      context: selection.context ?? (selection.projectId == nil ? "chat" : "project"),
+      initialText: record.send["text"]?.string ?? "",
+      initialAttachmentsJSON: attachmentsJSON,
+      initialSelection: selection,
+      sheet: true,
+      onSubmitted: { [weak self] in
+        self?.sender?.discardFailedCreation(sendId)
+      }
+    )
+    do {
+      _ = try SessionNavigation.openCreate(request)
+    } catch {
+      LodyToastOverlay.shared.show(message: String(localized: "session.toast.openFailed", bundle: .lody), kind: .error)
     }
   }
 

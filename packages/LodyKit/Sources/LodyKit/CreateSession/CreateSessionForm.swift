@@ -77,10 +77,86 @@ struct CreateSessionDraft: Codable, Equatable {
   var mcpServerIds: [String]?
 }
 
+/// Preserves every user choice made in the Share Extension even when cached options/branches
+/// were incomplete or when recovering from a permanent creation failure.
+struct ShareSelectionSnapshot: Codable, Equatable {
+  var machineId: String?
+  var projectId: String?
+  var context: String?
+  var branch: String?
+  var agentKey: String?
+  var agentConfigId: String?
+  var choice: ModelChoice?
+  var agentRoleId: String?
+  var agentRoleRevision: Int?
+  var useWorktree: Bool?
+  var mcpServerIds: [String]?
+
+  init(
+    machineId: String? = nil,
+    projectId: String? = nil,
+    context: String? = nil,
+    branch: String? = nil,
+    agentKey: String? = nil,
+    agentConfigId: String? = nil,
+    choice: ModelChoice? = nil,
+    agentRoleId: String? = nil,
+    agentRoleRevision: Int? = nil,
+    useWorktree: Bool? = nil,
+    mcpServerIds: [String]? = nil
+  ) {
+    self.machineId = machineId
+    self.projectId = projectId
+    self.context = context
+    self.branch = branch
+    self.agentKey = agentKey
+    self.agentConfigId = agentConfigId
+    self.choice = choice
+    self.agentRoleId = agentRoleId
+    self.agentRoleRevision = agentRoleRevision
+    self.useWorktree = useWorktree
+    self.mcpServerIds = mcpServerIds
+  }
+
+  init(draft: CreateSessionDraft) {
+    self.init(
+      machineId: draft.agent.machineId,
+      projectId: draft.projectId,
+      context: draft.projectId == nil ? "chat" : "project",
+      branch: draft.branch,
+      agentKey: draft.agent.key,
+      agentConfigId: draft.agent.id,
+      choice: draft.choice,
+      agentRoleId: draft.agentRoleId,
+      agentRoleRevision: draft.agentRoleRevision,
+      useWorktree: draft.useWorktree,
+      mcpServerIds: draft.mcpServerIds
+    )
+  }
+}
+
+/// Typed handoff request for presenting the in-app New Session screen from Swift callers
+/// (Share Extension edit handoff, permanent-creation failure recovery, etc.), avoiding untyped
+/// dictionary assembly and closure smuggling through `SessionNavigation.handle`.
+struct CreateNavigationRequest {
+  var workspaceId: String?
+  var userId: String?
+  var projectId: String?
+  var context: String?
+  var initialText: String?
+  var initialAttachmentsJSON: String?
+  var initialSelection: ShareSelectionSnapshot?
+  var sheet: Bool = false
+  var zoomSourceLabel: String?
+  var onSubmitted: (@MainActor () -> Void)?
+}
+
 struct CreateSessionForm {
   var userId = ""
   var workspaceId = ""
   var projects: [CreateProject] = []
+  /// All known computer ids in the workspace (including ones without a custom name yet).
+  var machineIds: [String] = []
   var machineNames: [String: String] = [:]
   /// Computer id to OS, for the computer's icon.
   var machineOs: [String: String] = [:]
@@ -98,8 +174,22 @@ struct CreateSessionForm {
   var deferUnresolved = false
   var signedOut = false
   var current = CreateSessionSelection()
+  /// Preserves an explicit model choice seeded from Share Extension or failure recovery across
+  /// async cached/live options loads so in-app `LocalStore` prefs never clobber it. Cleared once
+  /// live options hydrate or the user explicitly changes any selection knob.
+  private var pendingSeededChoice: ModelChoice?
 
   var prefsTarget: String { current.target }
+
+  /// Canonical deduplicated list of known computer ids in the workspace (from both `machineIds`
+  /// and `machineNames`).
+  var knownMachineIds: [String] {
+    var seen = Set<String>()
+    var ids: [String] = []
+    for id in machineIds where !id.isEmpty && seen.insert(id).inserted { ids.append(id) }
+    for id in machineNames.keys.sorted() where !id.isEmpty && seen.insert(id).inserted { ids.append(id) }
+    return ids
+  }
 
   /// Shared by recent, search and the full picker. Unbound groups and GitHub repositories
   /// can run on any computer; local projects and bound groups stay on their own computer.
@@ -111,22 +201,135 @@ struct CreateSessionForm {
     }
   }
 
-  mutating func open(projectId: String?, context: String?) {
+  mutating func open(projectId: String?, context: String?, seeded: ShareSelectionSnapshot? = nil) {
     let selected = context == "chat" ? nil : (projectId
       ?? CreateLogic.rememberedProject(prefs, projects)
       ?? projects.first?.id)
     locked = projectId != nil && context != "chat"
     current = CreateSessionSelection(projectId: selected ?? "")
-    if current.local { current.machineId = projects.first { $0.id == selected }?.machineId ?? "" }
+    if let seeded {
+      applySeededSelection(seeded)
+      return
+    }
+    if current.local {
+      current.machineId = projects.first { $0.id == selected }?.machineId ?? ""
+    } else if deferUnresolved {
+      let targetMachine = prefs?.projects?[current.target]?.machineId
+      let recentMachine = prefs?.recents?.first?.machineId
+      if let targetMachine, !targetMachine.isEmpty {
+        current.machineId = targetMachine
+      } else if let recentMachine, !recentMachine.isEmpty {
+        current.machineId = recentMachine
+      } else if knownMachineIds.count == 1 {
+        current.machineId = knownMachineIds[0]
+      }
+    }
+  }
+
+  /// Applies an explicit handoff/recovery selection (from Share Extension or a failed creation)
+  /// so the form restores the user's exact machine, project, branch, agent, model, role, worktree,
+  /// and MCP choices instead of reverting to unrelated in-app `LocalStore` preferences.
+  mutating func applySeededSelection(_ selection: ShareSelectionSnapshot) {
+    locked = false
+    if let projectId = selection.projectId, !projectId.isEmpty {
+      if projectId.hasPrefix("github:"), !projects.contains(where: { $0.id == projectId }) {
+        let repo = String(projectId.dropFirst(7))
+        projects.append(CreateProject(id: projectId, machineId: "", name: repo))
+      }
+      current.projectId = projectId
+    } else if selection.context == "chat" {
+      current.projectId = ""
+    }
+    if let machineId = selection.machineId, !machineId.isEmpty {
+      current.machineId = machineId
+    } else if current.local, let localMachine = projects.first(where: { $0.id == current.projectId })?.machineId, !localMachine.isEmpty {
+      current.machineId = localMachine
+    }
+    if let agentKey = selection.agentKey, !agentKey.isEmpty {
+      current.agentKey = agentKey
+    } else if let machineId = selection.machineId, !machineId.isEmpty,
+              let configId = selection.agentConfigId, !configId.isEmpty {
+      current.agentKey = "\(machineId):\(configId)"
+    }
+    if let choice = selection.choice {
+      current.choice = choice
+      pendingSeededChoice = choice
+    }
+    if let roleId = selection.agentRoleId, !roleId.isEmpty {
+      current.roleId = roleId
+    }
+    if let branch = selection.branch, !branch.isEmpty {
+      current.branch = branch
+    }
+    if let worktree = selection.useWorktree {
+      current.worktree = worktree
+    }
+    if let mcpServerIds = selection.mcpServerIds {
+      mcpOverride = (mcpProjectKey, mcpServerIds)
+    }
+  }
+
+  var selectionSnapshot: ShareSelectionSnapshot {
+    let page = current
+    let resolvedMachineId: String?
+    if let id = page.machine?.id, !id.isEmpty {
+      resolvedMachineId = id
+    } else if !page.machineId.isEmpty {
+      resolvedMachineId = page.machineId
+    } else {
+      resolvedMachineId = nil
+    }
+    let resolvedAgentKey: String?
+    if let key = page.agent?.key, !key.isEmpty {
+      resolvedAgentKey = key
+    } else if !page.agentKey.isEmpty {
+      resolvedAgentKey = page.agentKey
+    } else {
+      resolvedAgentKey = nil
+    }
+    let resolvedAgentConfigId: String?
+    if let id = page.agent?.id {
+      resolvedAgentConfigId = id
+    } else if let key = resolvedAgentKey {
+      let parts = key.split(separator: ":", maxSplits: 1)
+      resolvedAgentConfigId = parts.count == 2 ? String(parts[1]) : nil
+    } else {
+      resolvedAgentConfigId = nil
+    }
+    let trimmedBranch = page.branch.trimmingCharacters(in: .whitespaces)
+    let resolvedBranch: String? = page.github && !trimmedBranch.isEmpty ? trimmedBranch : nil
+    let role = activeRole?.role
+    let resolvedRoleId: String?
+    if let id = role?.id {
+      resolvedRoleId = id
+    } else if !page.roleId.isEmpty {
+      resolvedRoleId = page.roleId
+    } else {
+      resolvedRoleId = nil
+    }
+    let resolvedProjectId: String? = (page.chat || page.projectId.isEmpty) ? nil : page.projectId
+    return ShareSelectionSnapshot(
+      machineId: resolvedMachineId,
+      projectId: resolvedProjectId,
+      context: page.chat ? "chat" : "project",
+      branch: resolvedBranch,
+      agentKey: resolvedAgentKey,
+      agentConfigId: resolvedAgentConfigId,
+      choice: page.choice,
+      agentRoleId: resolvedRoleId,
+      agentRoleRevision: role?.revision,
+      useWorktree: page.local && page.worktree ? true : nil,
+      mcpServerIds: mcpCatalog != nil ? selectedMcpIds : nil
+    )
   }
 
   mutating func applyCachedOptions(_ options: CreationOptions) {
-    applyOptions(options)
+    applyOptions(options, live: false)
     // Cache is for display only; live validation still controls Send.
     current.loading = true
   }
 
-  mutating func applyOptions(_ options: CreationOptions) {
+  mutating func applyOptions(_ options: CreationOptions, live: Bool = true) {
     let previous = current
     current.options = options
     current.loading = false
@@ -153,8 +356,13 @@ struct CreateSessionForm {
       }
       current.choice = previous.choice
       if let agent = current.agent {
-        current.choice = CreateLogic.rememberedModelChoice(
-          prefs, agentKey: agent.key, capability: current.capability, modelId: previous.choice.modelId)
+        if let seeded = pendingSeededChoice {
+          current.choice = CreateLogic.applicableChoice(seeded, capability: current.capability)
+          if live { pendingSeededChoice = nil }
+        } else {
+          current.choice = CreateLogic.rememberedModelChoice(
+            prefs, agentKey: agent.key, capability: current.capability, modelId: previous.choice.modelId)
+        }
       }
     }
   }
@@ -223,6 +431,7 @@ struct CreateSessionForm {
   }
 
   mutating func selectMachine(_ id: String) {
+    pendingSeededChoice = nil
     // A Role binds one machine's agent exactly, so another computer clears it (web).
     current.roleId = ""
     // A group pinned to another computer cannot run here.
@@ -237,6 +446,7 @@ struct CreateSessionForm {
   }
 
   mutating func selectAgent(_ key: String) {
+    pendingSeededChoice = nil
     current.agentKey = key
     let selected = current.options?.agents.first { $0.key == key }
     updateChoice(CreateLogic.rememberedModelChoice(
@@ -249,6 +459,7 @@ struct CreateSessionForm {
   }
 
   mutating func updateChoice(_ next: ModelChoice) {
+    pendingSeededChoice = nil
     current.choice = next
     guard let agent = current.agent else { return }
     prefs = CreateLogic.withSelection(prefs, target: prefsTarget, selection: ProjectPrefs(
@@ -289,6 +500,7 @@ struct CreateSessionForm {
   /// Applies one recent configuration whole. One recorded as a Role re-applies the Role,
   /// whose instruction and provenance ride with it, not just the values it set.
   mutating func selectRecent(_ key: String) {
+    pendingSeededChoice = nil
     guard let record = recentRunConfigs.first(where: { $0.key == key })?.record else { return }
     if let role = record.agentRoleId { return selectRole(role) }
     guard let agent = current.agents.first(where: { $0.key == record.agentKey }) else { return }
@@ -401,6 +613,7 @@ extension CreateSessionForm {
   /// Picking a Role sets exactly what it says: its agent, then the values it pins. None clears
   /// only the name; the values it seeded stay the user's own (web).
   mutating func selectRole(_ id: String?) {
+    pendingSeededChoice = nil
     guard let id else { current.roleId = ""; return }
     guard let item = roleItems.first(where: { $0.role.id == id }), item.unavailable == nil,
           let agent = current.agents.first(where: { $0.id == item.target.agentConfigId }) else { return }

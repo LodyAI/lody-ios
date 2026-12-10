@@ -33,6 +33,12 @@ struct OutboxRecord: Codable, Sendable, Equatable {
   var sendId: String { send["id"]?.string ?? "" }
   var phase: String { send["phase"]?.string ?? "" }
   var creation: String? { send["creation"]?.truthy == true ? send["creation"]?.string : nil }
+  var creationRejectReason: RuntimeContract.CreateSessionRejectReason? {
+    send["reasonCode"]?.string.flatMap(RuntimeContract.CreateSessionRejectReason.init(rawValue:))
+  }
+  var isPermanentCreationFailure: Bool {
+    creationRejectReason?.isPermanentCreationTarget == true
+  }
 
   func with(phase: String, reason: String? = nil, dropCreation: Bool = false) -> OutboxRecord {
     var next = self
@@ -68,5 +74,33 @@ struct OutboxRecord: Codable, Sendable, Equatable {
 
   static func decode(_ json: String) -> OutboxRecord? {
     try? JSONDecoder().decode(OutboxRecord.self, from: Data(json.utf8))
+  }
+}
+
+extension RuntimeContract.CreateSessionRejectReason {
+  /// Transient reasons mean metadata or machine sync has not caught up yet and no session write
+  /// happened; `OutboxDispatcher` retries them with bounded backoff.
+  var isRetryableCreation: Bool {
+    switch self {
+    case .metadataNotReady, .machineNotReady, .connectionSwitched:
+      return true
+    case .workspacePaymentRequired, .freeSessionLimitReached, .freeSessionTurnLimitReached,
+         .machineUnavailable, .agentUnavailable, .projectUnavailable,
+         .projectGroupUnavailable, .branchRequired:
+      return false
+    }
+  }
+
+  /// Permanent target-configuration reasons mean retrying the same creation payload cannot succeed;
+  /// the UI steers the user to edit configuration or discard instead of offering Retry.
+  var isPermanentCreationTarget: Bool {
+    switch self {
+    case .machineUnavailable, .agentUnavailable, .projectUnavailable,
+         .projectGroupUnavailable, .branchRequired:
+      return true
+    case .workspacePaymentRequired, .freeSessionLimitReached, .freeSessionTurnLimitReached,
+         .metadataNotReady, .machineNotReady, .connectionSwitched:
+      return false
+    }
   }
 }

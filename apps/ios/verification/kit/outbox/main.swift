@@ -1001,7 +1001,45 @@ func record(_ id: String, phase: String = "waiting", sendId: String? = nil, extr
     precondition(network.sent.count == 1 && network.reconciled.count == 1 && network.reconciled[0] == ("s1", "UNCERTAIN-1"))
     precondition(network.sleeps.isEmpty && network.alerts.isEmpty)
 
-    print("PASS: transient sync errors return to waiting with bounded retry, preserve identity across reconnect/handoff/creation, and never replay uncertain writes")
+    // 10. Permanent creation failure fails immediately with zero retries, persists typed reasonCode + localized reason, and alerts once.
+    network = Network()
+    network.create = { _ in #"{"state":"rejected","reason":"machine_unavailable"}"# }
+    (dispatcher, store, _) = await harness(
+      [record("s-perm", sendId: "PERM-1", extra: ["creation": .string(#"{"id":"s-perm","title":"x"}"#)])],
+      network
+    )
+    try await waitUntil { phases(store) == ["failed"] }
+    precondition(network.created.count == 1 && network.sleeps.isEmpty, "Permanent rejection must not retry")
+    precondition(store.snapshot.records[0].creationRejectReason == .machineUnavailable)
+    precondition(store.snapshot.records[0].isPermanentCreationFailure)
+    precondition(store.snapshot.records[0].send["reason"] == .string("send.error.machineUnavailable"))
+    precondition(network.alerts.count == 1 && network.alerts[0].1 == "send.error.machineUnavailable")
+
+    // 11. OutboxStore.existingRecord waits for SQLite restore and exits cleanly on generation expiry (logout).
+    let restoredDisk = Disk()
+    let restoredSeed = record("s-restored", sendId: "send-restored")
+    restoredDisk.values["pending-sends:u1:w1"] = OutboxRecord.encode([restoredSeed])
+    let restoreGate = Gate()
+    restoredDisk.hydration["pending-sends:u1:w1"] = restoreGate
+    let delayedStore = OutboxStore(key: "pending-sends:u1:w1", generation: restoredDisk.generation, persistence: restoredDisk.persistence, awaitingConfirmation: "waiting")
+    let lookupTask = Task { await delayedStore.existingRecord(sessionId: "other", sendId: "send-restored") }
+    await Task.yield()
+    restoreGate.open()
+    let found = await lookupTask.value
+    precondition(found?.sessionId == "s-restored", "existingRecord must wait for initial SQLite restore before deduplicating")
+
+    let expiringDisk = Disk()
+    let expiringGate = Gate()
+    expiringDisk.hydration["pending-sends:u1:w1"] = expiringGate
+    let expiringStore = OutboxStore(key: "pending-sends:u1:w1", generation: expiringDisk.generation, persistence: expiringDisk.persistence, awaitingConfirmation: "waiting")
+    let expiringLookup = Task { await expiringStore.existingRecord(sessionId: "s-restored", sendId: "send-restored") }
+    await Task.yield()
+    expiringDisk.generation += 1
+    expiringGate.open()
+    let expiredResult = await expiringLookup.value
+    precondition(expiredResult == nil, "existingRecord must settle with nil (not hang) when generation expires during restore")
+
+    print("PASS: transient sync errors return to waiting with bounded retry, permanent creation rejections fail cleanly without retrying, OutboxStore.existingRecord waits safely for restore/expiry, and uncertain writes are never replayed")
     _ = dispatcher
   }
 }

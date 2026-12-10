@@ -84,6 +84,57 @@ struct CreateDraftRecord {
     ] + choiceFields)
   }
 
+  /// Inverse of `init(draft:payload:)`: reconstructs a `ShareSelectionSnapshot` from a failed
+  /// creation `OutboxRecord` so Edit-configuration recovery stays in lockstep with encoding.
+  static func selectionSnapshot(from record: OutboxRecord) -> ShareSelectionSnapshot? {
+    guard let creationRaw = record.creation,
+          let creation = (try? JSONSerialization.jsonObject(with: Data(creationRaw.utf8))) as? [String: Any] else {
+      return nil
+    }
+    let machineId = creation["machineId"] as? String
+    let agentConfigId = creation["agentConfigId"] as? String
+    let projectId: String?
+    if let group = creation["projectGroupId"] as? String, !group.isEmpty {
+      projectId = CreateSessionSelection.groupPrefix + group
+    } else if let rawProject = creation["projectId"] as? String, !rawProject.isEmpty {
+      projectId = rawProject
+    } else {
+      projectId = nil
+    }
+    let choice: ModelChoice?
+    if let choiceValue = record.send["choice"],
+       let data = try? JSONEncoder().encode(choiceValue) {
+      choice = try? JSONDecoder().decode(ModelChoice.self, from: data)
+    } else {
+      choice = nil
+    }
+    let mcpServerIds: [String]?
+    if case .array(let items)? = record.send["mcpServerIds"] {
+      mcpServerIds = items.compactMap(\.string)
+    } else {
+      mcpServerIds = nil
+    }
+    let agentKey: String?
+    if let machineId, !machineId.isEmpty, let agentConfigId, !agentConfigId.isEmpty {
+      agentKey = "\(machineId):\(agentConfigId)"
+    } else {
+      agentKey = nil
+    }
+    return ShareSelectionSnapshot(
+      machineId: machineId,
+      projectId: projectId,
+      context: projectId == nil ? "chat" : "project",
+      branch: creation["branch"] as? String,
+      agentKey: agentKey,
+      agentConfigId: agentConfigId,
+      choice: choice,
+      agentRoleId: (creation["agentRoleId"] as? String) ?? record.send["agentRoleId"]?.string,
+      agentRoleRevision: creation["agentRoleRevision"] as? Int,
+      useWorktree: creation["useWorktree"] as? Bool,
+      mcpServerIds: mcpServerIds
+    )
+  }
+
   static func title(_ draft: String, fallback: String) -> String {
     let line = draft.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n")
       .first { !$0.isEmpty }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

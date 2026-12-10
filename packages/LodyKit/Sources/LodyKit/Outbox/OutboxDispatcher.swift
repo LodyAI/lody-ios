@@ -234,11 +234,6 @@ final class OutboxDispatcher {
   static let sendSyncRetryBackoffMs = [500, 1_500, 3_000]
   static let maxSendSyncRetries = sendSyncRetryBackoffMs.count
 
-  private static let retryableCreationReasons: Set<String> = [
-    "metadata_not_ready",
-    "machine_not_ready",
-    "connection_switched",
-  ]
   private static let retryableSendReasons: Set<String> = [
     "session_not_ready",
     "metadata_not_ready",
@@ -639,7 +634,8 @@ final class OutboxDispatcher {
       }
     case "rejected":
       let reason = result["reason"]?.string
-      if let reason, Self.retryableCreationReasons.contains(reason) {
+      let typedReason = reason.flatMap(RuntimeContract.CreateSessionRejectReason.init(rawValue:))
+      if typedReason?.isRetryableCreation == true {
         do {
           if try await retryTransient(record, store: store, tracker: creationRetries, isReady: { self.inputs.connected }) {
             return
@@ -651,7 +647,7 @@ final class OutboxDispatcher {
         }
       }
       creationRetries.clear(id)
-      await fail(record, store: store, reason: quotaError(reason, fallback: "send.error.sessionNotCreated"))
+      await fail(record, store: store, reason: quotaError(reason, fallback: "send.error.sessionNotCreated"), reasonCode: reason)
     default:
       creationRetries.clear(id)
       _ = await store.put(record.with(phase: "unknown")).result
@@ -763,8 +759,14 @@ final class OutboxDispatcher {
     return true
   }
 
-  private func fail(_ record: OutboxRecord, store: OutboxStore, reason: String) async {
-    _ = await store.put(record.with(phase: "failed", reason: reason)).result
+  private func fail(_ record: OutboxRecord, store: OutboxStore, reason: String, reasonCode: String? = nil) async {
+    var failed = record.with(phase: "failed", reason: reason)
+    if let reasonCode, !reasonCode.isEmpty {
+      failed.send["reasonCode"] = .string(reasonCode)
+    } else {
+      failed.send["reasonCode"] = nil
+    }
+    _ = await store.put(failed).result
     services.alert(text("send.alert.title"), reason == "mention_expansion_failed" ? text("send.error.mentions") : reason)
   }
 
@@ -774,6 +776,11 @@ final class OutboxDispatcher {
       "metadata_not_ready": "native.runtime.sessionNotSyncedRetry",
       "machine_not_ready": "native.runtime.sessionNotSyncedRetry",
       "connection_switched": "native.runtime.sessionNotSyncedRetry",
+      "machine_unavailable": "send.error.machineUnavailable",
+      "agent_unavailable": "send.error.agentUnavailable",
+      "project_unavailable": "send.error.projectUnavailable",
+      "project_group_unavailable": "send.error.projectGroupUnavailable",
+      "branch_required": "create.toast.branchRequired",
       "invalid_params": "send.error.notSent",
       "roost_input_unsupported": "send.error.notSent",
       "workspace_read_only": "send.error.notSent",
