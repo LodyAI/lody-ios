@@ -23,6 +23,11 @@ struct WorkspaceCreationAvailability: Equatable, Sendable {
   }
 }
 
+enum WorkspaceDeleteBillingGuard: Equatable, Sendable {
+  case activeSubscription
+  case cancelScheduled(endDate: Date?)
+}
+
 /// Only the small plan projection enters the bundled data runtime. The Better
 /// Auth credential and short-lived Convex JWT remain in native memory.
 @MainActor final class WorkspaceBilling {
@@ -35,6 +40,49 @@ struct WorkspaceCreationAvailability: Equatable, Sendable {
         args: [:]
       )
       return WorkspaceCreationAvailability.parse(value)
+    } catch {
+      return nil
+    }
+  }
+
+  /// Mirrors Web `deriveWorkspaceDeleteBillingGuard`: a live paid subscription blocks deletion
+  /// on mobile; a cancel-scheduled one warns that the scheduled end and accrued charges remain.
+  nonisolated static func parseDeleteBillingGuard(_ value: Any, now: Date = Date()) -> WorkspaceDeleteBillingGuard? {
+    guard let dict = value as? [String: Any],
+          let tier = dict["effectivePlanTier"] as? String else {
+      return nil
+    }
+    let source = dict["entitlementSource"] as? String ?? ""
+    let autoRenewAfterGift = dict["autoRenewAfterGift"] as? Bool ?? false
+    if tier == "free" || (source == "stripe_gift" && !autoRenewAfterGift) {
+      return nil
+    }
+    let cancelAtPeriodEnd = dict["cancelAtPeriodEnd"] as? Bool ?? false
+    if !cancelAtPeriodEnd {
+      return .activeSubscription
+    }
+    let nowMs = now.timeIntervalSince1970 * 1000
+    let giftEndsAt = (dict["giftEndsAt"] as? NSNumber)?.doubleValue
+    let currentPeriodEnd = (dict["currentPeriodEnd"] as? NSNumber)?.doubleValue
+    let endMs: Double?
+    if let giftEndsAt, giftEndsAt > nowMs {
+      endMs = giftEndsAt
+    } else {
+      endMs = currentPeriodEnd
+    }
+    let endDate = endMs.map { Date(timeIntervalSince1970: $0 / 1000) }
+    return .cancelScheduled(endDate: endDate)
+  }
+
+  static func deleteBillingGuard(workspaceId: String) async -> WorkspaceDeleteBillingGuard? {
+    guard !LodyUIVerify.enabled, !workspaceId.isEmpty else { return nil }
+    do {
+      let value = try await ConvexCloud.call(
+        "query",
+        path: "billing:getBillingOverview",
+        args: ["workspaceId": workspaceId]
+      )
+      return parseDeleteBillingGuard(value)
     } catch {
       return nil
     }

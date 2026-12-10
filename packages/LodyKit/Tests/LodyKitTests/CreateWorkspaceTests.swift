@@ -213,4 +213,196 @@ final class CreateWorkspaceTests: XCTestCase {
     XCTAssertGreaterThanOrEqual(createRow?.frame.height ?? 0, 44)
     XCTAssertGreaterThan(withCreate.preferredContentSize.height, withoutCreate.preferredContentSize.height)
   }
+
+  func testAuthAPIDeleteWorkspaceCallsOrganizationDeleteAndValidatesId() async throws {
+    final class Capture: @unchecked Sendable {
+      var lastPath: String?
+      var lastMethod: String?
+      var lastAuth: String?
+      var lastBody: [String: Any]?
+    }
+    let capture = Capture()
+    var api = AuthAPI()
+    api.transport = { request in
+      capture.lastPath = request.url?.path
+      capture.lastMethod = request.httpMethod
+      capture.lastAuth = request.value(forHTTPHeaderField: "Authorization")
+      if let body = request.httpBody {
+        capture.lastBody = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+      }
+      return (Data("{\"id\":\"org_123\"}".utf8), 200)
+    }
+
+    try await api.deleteWorkspace(token: "tok-del", workspaceId: "org_123")
+    XCTAssertEqual(capture.lastPath, "/api/auth/organization/delete")
+    XCTAssertEqual(capture.lastMethod, "POST")
+    XCTAssertEqual(capture.lastAuth, "Bearer tok-del")
+    XCTAssertEqual(capture.lastBody?["organizationId"] as? String, "org_123")
+
+    do {
+      try await api.deleteWorkspace(token: "tok-del", workspaceId: "../bad")
+      XCTFail("Invalid workspace ID should be rejected")
+    } catch {}
+
+    api.transport = { _ in
+      let err: [String: Any] = ["code": "workspace_deletion_in_progress", "message": "Busy"]
+      return (try JSONSerialization.data(withJSONObject: err), 409)
+    }
+    do {
+      try await api.deleteWorkspace(token: "tok-del", workspaceId: "org_123")
+      XCTFail("Expected server error")
+    } catch let failure as AuthFailure {
+      XCTAssertEqual(failure.code, "workspace_deletion_in_progress")
+    }
+  }
+
+  func testDeleteBillingGuardRulesMatchWeb() {
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    // Free workspace: no guard.
+    XCTAssertNil(WorkspaceBilling.parseDeleteBillingGuard(["effectivePlanTier": "free", "cancelAtPeriodEnd": false], now: now))
+    // Non-renewing gift: no guard.
+    XCTAssertNil(WorkspaceBilling.parseDeleteBillingGuard([
+      "effectivePlanTier": "plus",
+      "entitlementSource": "stripe_gift",
+      "autoRenewAfterGift": false,
+      "cancelAtPeriodEnd": false,
+    ], now: now))
+    // Active paid subscription: blocked.
+    XCTAssertEqual(
+      WorkspaceBilling.parseDeleteBillingGuard([
+        "effectivePlanTier": "plus",
+        "entitlementSource": "stripe_subscription",
+        "autoRenewAfterGift": false,
+        "cancelAtPeriodEnd": false,
+      ], now: now),
+      .activeSubscription
+    )
+    // Cancel-scheduled subscription: prefers future giftEndsAt, else currentPeriodEnd.
+    let futureGiftMs = (now.timeIntervalSince1970 + 86_400) * 1000
+    let periodEndMs = (now.timeIntervalSince1970 + 3600) * 1000
+    XCTAssertEqual(
+      WorkspaceBilling.parseDeleteBillingGuard([
+        "effectivePlanTier": "plus",
+        "entitlementSource": "stripe_gift",
+        "autoRenewAfterGift": true,
+        "cancelAtPeriodEnd": true,
+        "giftEndsAt": futureGiftMs,
+        "currentPeriodEnd": periodEndMs,
+      ], now: now),
+      .cancelScheduled(endDate: Date(timeIntervalSince1970: futureGiftMs / 1000))
+    )
+    XCTAssertEqual(
+      WorkspaceBilling.parseDeleteBillingGuard([
+        "effectivePlanTier": "plus",
+        "cancelAtPeriodEnd": true,
+        "giftEndsAt": (now.timeIntervalSince1970 - 10) * 1000,
+        "currentPeriodEnd": periodEndMs,
+      ], now: now),
+      .cancelScheduled(endDate: Date(timeIntervalSince1970: periodEndMs / 1000))
+    )
+  }
+
+  @MainActor
+  func testWorkspaceEditorRoleGatingAndDeleteButtonVisibility() async {
+    func findView(_ root: UIView, id: String) -> UIView? {
+      if root.accessibilityIdentifier == id { return root }
+      for child in root.subviews {
+        if let found = findView(child, id: id) { return found }
+      }
+      return nil
+    }
+
+    let ownerEditor = WorkspaceEditorController(
+      params: ["workspaceId": "ws-1", "name": "Alpha", "encrypted": false],
+      service: WorkspaceEditorService(
+        rename: { _, _ in },
+        upload: { _, _ in "" },
+        pick: { _ in nil },
+        role: { _ in .owner },
+        deleteBillingGuard: { _ in nil },
+        delete: { _, _ in }
+      )
+    )
+    ownerEditor.loadViewIfNeeded()
+    for _ in 0..<20 { await Task.yield() }
+    let ownerDelete = findView(ownerEditor.view, id: "workspace-delete-button") as? UIButton
+    let ownerNameField = findView(ownerEditor.view, id: "workspace-name") as? UITextField
+    XCTAssertNotNil(ownerDelete)
+    XCTAssertEqual(ownerDelete?.superview?.isHidden, false)
+    XCTAssertEqual(ownerDelete?.isEnabled, true)
+    XCTAssertEqual(ownerNameField?.isEnabled, true)
+
+    let memberEditor = WorkspaceEditorController(
+      params: ["workspaceId": "ws-1", "name": "Alpha", "encrypted": false],
+      service: WorkspaceEditorService(
+        rename: { _, _ in },
+        upload: { _, _ in "" },
+        pick: { _ in nil },
+        role: { _ in .member },
+        deleteBillingGuard: { _ in nil },
+        delete: { _, _ in }
+      )
+    )
+    memberEditor.loadViewIfNeeded()
+    for _ in 0..<20 { await Task.yield() }
+    let memberDelete = findView(memberEditor.view, id: "workspace-delete-button") as? UIButton
+    let memberNameField = findView(memberEditor.view, id: "workspace-name") as? UITextField
+    XCTAssertNotNil(memberDelete)
+    XCTAssertEqual(memberDelete?.superview?.isHidden, true)
+    XCTAssertEqual(memberNameField?.isEnabled, false)
+  }
+
+  @MainActor
+  func testDeleteWorkspaceConfirmRequiresExactNameAndHandlesErrors() async {
+    func findView(_ root: UIView, id: String) -> UIView? {
+      if root.accessibilityIdentifier == id { return root }
+      for child in root.subviews {
+        if let found = findView(child, id: id) { return found }
+      }
+      return nil
+    }
+
+    var attempts = 0
+    var deletedCallbacks = 0
+    let confirm = DeleteWorkspaceConfirmController(
+      workspaceName: "Alpha Team",
+      encrypted: true,
+      billingGuard: .cancelScheduled(endDate: Date(timeIntervalSince1970: 1_893_456_000)),
+      onConfirm: {
+        attempts += 1
+        throw AuthFailure(message: "In progress", code: "workspace_deletion_in_progress")
+      },
+      onDeleted: { deletedCallbacks += 1 }
+    )
+    confirm.loadViewIfNeeded()
+    let field = findView(confirm.view, id: "workspace-delete-confirm-field") as? UITextField
+    let button = findView(confirm.view, id: "workspace-delete-confirm-button") as? UIButton
+    let errorLabel = findView(confirm.view, id: "workspace-delete-error") as? UILabel
+    XCTAssertNotNil(findView(confirm.view, id: "workspace-delete-encrypted-warning"))
+    XCTAssertNotNil(findView(confirm.view, id: "workspace-delete-billing-warning"))
+    XCTAssertEqual(button?.isEnabled, false)
+
+    field?.text = "Alpha"
+    field?.sendActions(for: .editingChanged)
+    XCTAssertEqual(button?.isEnabled, false)
+
+    field?.text = "Alpha Team"
+    field?.sendActions(for: .editingChanged)
+    XCTAssertEqual(button?.isEnabled, true)
+
+    button?.sendActions(for: .primaryActionTriggered)
+    for _ in 0..<20 { await Task.yield() }
+    XCTAssertEqual(attempts, 1)
+    XCTAssertEqual(deletedCallbacks, 0)
+    XCTAssertEqual(errorLabel?.isHidden, false)
+    XCTAssertEqual(errorLabel?.text, String(localized: "e2ee.security.deleteInProgressError", bundle: .lody))
+  }
+
+  func testSettingsEmptyWorkspaceIncludesCreateAction() {
+    let account = AuthAccount(user: AuthUser(id: "u1", name: "Alice", email: "a@lody.ai", image: nil), workspaces: [])
+    let sections = SettingsSections.make(SettingsState(account: account, workspace: nil), developer: false)
+    let workspaceSection = sections.first { $0.id == "remote" }
+    XCTAssertEqual(workspaceSection?.rows.map(\.id), ["workspace-unavailable", "workspace-create"])
+    XCTAssertEqual(workspaceSection?.rows.last?.action, true)
+  }
 }

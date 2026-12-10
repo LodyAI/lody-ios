@@ -175,9 +175,29 @@ final class AuthSession {
     let generation = LocalStore.shared.generation
     try await api.leave(token: credential, workspaceId: id)
     guard self.credential == credential, var current = self.account, current.user.id == account.user.id else { return }
+    StreamsGrantKeychain.clear()
     current.workspaces.removeAll { $0.id == id }
     self.account = current
-    publish()
+    publish(force: true)
+    await save(current, generation: generation)
+  }
+
+  /// Deletes on the server (Better Auth for plaintext, Convex `e2eeWorkspaces:deleteWorkspace` for E2EE),
+  /// then drops the workspace from the account so the catalog falls back to another workspace.
+  func deleteWorkspace(id: String, encrypted: Bool) async throws {
+    guard let account, let credential else { throw AuthFailure(message: String(localized: "workspace.edit.signedOut", bundle: .lody)) }
+    let generation = LocalStore.shared.generation
+    if encrypted {
+      _ = try await ConvexCloud.call("action", path: "e2eeWorkspaces:deleteWorkspace", args: ["workspaceId": id])
+      E2EESessionStore.shared.clearWorkspace(id)
+    } else {
+      try await api.deleteWorkspace(token: credential, workspaceId: id)
+    }
+    guard self.credential == credential, var current = self.account, current.user.id == account.user.id else { return }
+    StreamsGrantKeychain.clear()
+    current.workspaces.removeAll { $0.id == id }
+    self.account = current
+    publish(force: true)
     await save(current, generation: generation)
   }
 
@@ -187,9 +207,10 @@ final class AuthSession {
   func removeDeletedWorkspace(id: String) async {
     guard var current = self.account else { return }
     let generation = LocalStore.shared.generation
+    StreamsGrantKeychain.clear()
     current.workspaces.removeAll { $0.id == id }
     self.account = current
-    publish()
+    publish(force: true)
     await save(current, generation: generation)
   }
 
@@ -357,12 +378,18 @@ final class AuthSession {
   }
 
   private func persist(_ updated: AuthWorkspace, account: AuthAccount, credential: String, generation: Int) async {
-    let workspaces = account.workspaces.map { $0.id == updated.id ? updated : $0 }
-    await save(AuthAccount(user: account.user, workspaces: workspaces), generation: generation)
-    guard self.credential == credential, var current = self.account else { return }
+    guard self.credential == credential, var current = self.account, current.user.id == account.user.id else { return }
+    let workspaces = current.workspaces.map { existing -> AuthWorkspace in
+      guard existing.id == updated.id else { return existing }
+      var merged = updated
+      if merged.contentMode == nil { merged.contentMode = existing.contentMode }
+      if merged.genesisHash == nil { merged.genesisHash = existing.genesisHash }
+      return merged
+    }
     current.workspaces = workspaces
     self.account = current
-    publish()
+    publish(force: true)
+    await save(current, generation: generation)
   }
 
   private func toast(_ key: String) {

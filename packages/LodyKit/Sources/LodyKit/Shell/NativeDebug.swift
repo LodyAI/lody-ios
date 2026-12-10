@@ -470,6 +470,24 @@ enum NativeHomeFixture {
     }
   }
 
+  static func workspaceRole(_ id: String) -> WorkspaceGeneralRole {
+    if let match = (workspaces + extraWorkspaces).first(where: { $0["id"] as? String == id }),
+       let raw = match["fixtureRole"] as? String {
+      if raw == "member" { return .member }
+      if raw == "admin" { return .admin }
+    }
+    return .owner
+  }
+
+  static func workspaceDeleteBillingGuard(_ id: String) -> WorkspaceDeleteBillingGuard? {
+    if let match = (workspaces + extraWorkspaces).first(where: { $0["id"] as? String == id }),
+       let raw = match["fixtureBillingGuard"] as? String {
+      if raw == "active-subscription" { return .activeSubscription }
+      if raw == "cancel-scheduled" { return .cancelScheduled(endDate: Date(timeIntervalSince1970: 1_893_456_000)) }
+    }
+    return nil
+  }
+
   static func apply(_ action: String, _ fields: [String: Any]) throws {
     switch action {
     case "selectWorkspace":
@@ -479,6 +497,24 @@ enum NativeHomeFixture {
         // whole workspace under project headings, independently of saved preferences.
         HomeScope.store(.team)
         HomeGrouping.store(.project)
+      }
+    case "createWorkspace":
+      let id = fields["workspaceId"] as! String
+      let name = fields["name"] as! String
+      _ = try? WorkspaceModePins.shared.observe(id, mode: .plaintext)
+      workspaces.append([
+        "id": id,
+        "name": name,
+        "slug": AuthAPI.makeWorkspaceSlug(name: name, randomSuffix: { "fixture" }),
+        "admission": "legacy-unclassified",
+      ])
+      selected = id
+    case "deleteWorkspace":
+      let id = fields["workspaceId"] as! String
+      workspaces.removeAll { $0["id"] as? String == id }
+      extraWorkspaces.removeAll { $0["id"] as? String == id }
+      if selected == id {
+        selected = ((workspaces + extraWorkspaces).first?["id"] as? String) ?? ""
       }
     case "updateWorkspace", "updateWorkspaceIcon":
       let id = fields["workspaceId"] as! String

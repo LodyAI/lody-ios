@@ -35,7 +35,12 @@ enum SettingsSections {
       )
       unavailable.wrapSubtitle = true
       unavailable.disclosure = false
-      return section("remote", header: text("section.workspace"), rows: [unavailable])
+      var create = row(
+        "workspace-create", String(localized: "workspace.create.title", bundle: .lody),
+        image: "plus.circle", navigates: false
+      )
+      create.disclosure = false
+      return section("remote", header: text("section.workspace"), rows: [unavailable, create])
     }
     var general = row("workspace-general", text("workspace.general"), image: "building.2")
     general.navigates = false

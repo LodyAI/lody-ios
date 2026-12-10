@@ -107,7 +107,7 @@ final class ProjectsListController: UIViewController, UICollectionViewDelegate {
     chrome.selectWorkspace = { id in CatalogSession.shared.selectWorkspace(id) }
     chrome.createWorkspace = {
       LodyShell.shared.presentNative(
-        CreateWorkspaceController(previewMode: NativeHomeFixture.active),
+        CreateWorkspaceController(),
         title: String(localized: "workspace.create.title", bundle: .lody),
         detents: [0.9],
         grabber: true
