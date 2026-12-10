@@ -534,3 +534,61 @@ test('mailbox copies of a new key stay within the native call limit', async () =
     assert.equal((await server.status(id)).status, 'EnvelopeStored');
   assert.ok(most <= 8, `${most} calls at once`);
 });
+
+test('a ledger reply older than a rotation on this phone cannot undo it', async () => {
+  const { server, old, session, manage } = await rotatingPhone();
+  let release;
+  let late;
+  let answered = false;
+  server.before = async (params) => {
+    if (params.path === 'e2eeWorkspaces:appendRecord' && !late) {
+      late = session.refreshWorkspaceLedger(WORKSPACE);
+      await until(() => answered, 'the reply from before the rotation');
+    }
+    return undefined;
+  };
+  server.after = async (params, reply) => {
+    if (params.path === 'e2eeWorkspaces:history' && late && !answered) {
+      answered = true;
+      await new Promise((resolve) => (release = resolve));
+    }
+    return reply;
+  };
+  await manage('revoke_device', old.id);
+  const rotated = session.requireUnlocked(WORKSPACE).ledgerPosition;
+  release();
+  const { material, records } = await late;
+  assert.equal(material.epoch, 1);
+  assert.equal(material.ledgerPosition, rotated);
+  assert.equal(records.length, server.recordsHex.length);
+  assert.equal(
+    material.verifiedLedger.inspectState().devices.has(old.id),
+    false,
+  );
+  await assertHoldsCurrentKey(server, session, 1);
+});
+
+for (const [kind, code] of [
+  ['shorter', 'e2ee_ledger_rollback'],
+  ['different', 'e2ee_ledger_fork'],
+])
+  test(
+    `a ${kind} ledger from the server locks an open phone`,
+    {
+      skip: Boolean(process.env.LODY_E2EE_BACKEND) && 'the server refuses this',
+    },
+    async () => {
+      const { server, desktop, phone } = await makeWorkspace();
+      const records = [...server.recordsHex];
+      const view = server.view;
+      await server.admit(desktop, server.identity());
+      const session = server.session(phone);
+      assert.equal((await server.activate(session)).state, 'unlocked');
+      server.recordsHex.splice(0, Infinity, ...records);
+      server.view = view;
+      if (kind === 'different') await server.admit(desktop, server.identity());
+      await assert.rejects(session.refreshWorkspaceLedger(WORKSPACE), { code });
+      assert.equal(stateOf(session), 'error');
+      assert.throws(() => session.requireUnlocked(WORKSPACE));
+    },
+  );

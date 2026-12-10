@@ -433,6 +433,22 @@ export type VerifiedLedgerFetchResult =
       readonly unavailable?: true;
     };
 
+export type LedgerRelation =
+  'continues' | 'e2ee_ledger_rollback' | 'e2ee_ledger_fork';
+
+/** Whether the verified `next` contains everything in the verified `held`. */
+export function compareLedgers(
+  upstream: UpstreamE2eeModule,
+  held: any,
+  next: any,
+): LedgerRelation {
+  const continues = (from: any, to: any) =>
+    upstream.e2eeProtocol.requireLedgerContinuation(from, to)._tag ===
+    'Success';
+  if (!held || continues(held, next)) return 'continues';
+  return continues(next, held) ? 'e2ee_ledger_rollback' : 'e2ee_ledger_fork';
+}
+
 /**
  * Fetches all pages of `action e2eeWorkspaces:history` via cursor pagination
  * and cryptographically verifies the full ledger via `e2eeProtocol.verifyLedger`.
@@ -1169,17 +1185,38 @@ export class E2eeSessionController {
       this.states.get(workspaceId)?.state === 'unlocked';
     const refreshPromise = (async () => {
       const upstream = await loadUpstreamE2ee();
-      const fetched = await fetchAndVerifyWorkspaceLedger(
-        this.bridge,
-        upstream,
-        {
+      const read = () =>
+        fetchAndVerifyWorkspaceLedger(this.bridge, upstream, {
           workspaceId,
           credential: material.deviceCredential,
           expectedGenesisHash: material.genesisHash,
-        },
+        });
+      let held: unknown;
+      let fetched: VerifiedLedgerFetchResult;
+      let relation: LedgerRelation = 'continues';
+      do {
+        held = material.verifiedLedger;
+        fetched = await read();
+        if (!isStillActive()) {
+          throw new ContractError('e2ee_workspace_locked', false);
+        }
+        if (fetched.ok) {
+          relation = compareLedgers(
+            upstream,
+            material.verifiedLedger,
+            fetched.verifiedLedger,
+          );
+        }
+        // This phone may have added a record, such as a rotation, after the server
+        // answered. Only then is an older ledger a late reply: read again.
+      } while (
+        fetched.ok &&
+        relation === 'e2ee_ledger_rollback' &&
+        held !== material.verifiedLedger
       );
-      if (!isStillActive()) {
-        throw new ContractError('e2ee_workspace_locked', false);
+      if (fetched.ok && relation !== 'continues') {
+        this.haltWorkspace(workspaceId, 'error', relation);
+        throw new ContractError(relation, false);
       }
       if (!fetched.ok) {
         if (
