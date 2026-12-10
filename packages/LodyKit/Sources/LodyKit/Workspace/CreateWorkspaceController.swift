@@ -365,6 +365,15 @@ struct CreateWorkspaceView: View {
 /// Sheet controller presenting unified workspace creation (standard or encrypted).
 @MainActor
 final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegate {
+  static func present(initialKind: WorkspaceCreationKind = .standard) {
+    LodyShell.shared.presentNative(
+      CreateWorkspaceController(initialKind: initialKind),
+      title: String(localized: "workspace.create.title", bundle: .lody),
+      detents: [0.9],
+      grabber: true
+    )
+  }
+
   private let initialKind: WorkspaceCreationKind
   private let previewMode: Bool
   private let previewAvailability: WorkspaceCreationAvailability?
@@ -481,7 +490,7 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
           let initial = self?.initialAccountId
           Task { @MainActor in
             await AuthSession.shared.restore()
-            if initial == nil || AuthSession.shared.snapshot.account?.user.id == initial {
+            if let initial, AuthSession.shared.snapshot.account?.user.id == initial {
               CatalogSession.shared.selectWorkspace(createdWorkspaceId)
             }
           }

@@ -10,8 +10,8 @@ created = 'Lifecycle Team'
 
 
 def tap_id(identifier, delay='.6'):
-    ui.element(identifier)
-    ui.axe('tap', '--id', identifier, '--post-delay', delay)
+    node = ui.element(identifier)
+    ui.tap_frame(node['frame'], post_delay=delay)
 
 
 def tap_label(label, delay='.6'):
@@ -31,13 +31,15 @@ tap_id('workspace-create-row', '.8')
 ui.element('workspace-create-name-field')
 ui.capture('create-form-empty')
 ui.type_into('workspace-create-name-field', created)
+actual = (ui.element('workspace-create-name-field').get('AXValue') or '').strip()
+assert actual.casefold() == created.casefold(), f'Unexpected created name: {actual!r}'
 ui.capture('create-form-filled')
 tap_id('workspace-create-submit-button', '1.0')
 
 # 3. Verify switcher capsule updated and switched to the created workspace.
 ui.wait(
     lambda items: any(
-        item.get('AXUniqueId') == 'workspace-menu' and created in (item.get('AXLabel') or '')
+        item.get('AXUniqueId') == 'workspace-menu' and actual in (item.get('AXLabel') or '')
         for item in items
     ),
     'Created workspace did not become active in Home capsule',
@@ -45,9 +47,9 @@ ui.wait(
 ui.capture('home-switched-to-created')
 
 # 4. Open Settings -> General -> Delete Workspace (owner) with type-to-confirm.
-tap_id('home-tab-settings', '.6')
+tap_label(catalog.text('tabs.settings'), '.6')
 ui.wait(
-    lambda items: any(catalog.text('settings.section.workspaceNamed', name=created) in (item.get('AXLabel') or '') for item in items),
+    lambda items: any(catalog.text('settings.section.workspaceNamed', name=actual) in (item.get('AXLabel') or '') for item in items),
     'Settings did not reflect newly created workspace',
 )
 tap_id('workspace-general', '.8')
@@ -67,7 +69,7 @@ assert btn.get('enabled') is False, f'Delete button should stay disabled on mism
 # Clear and type the exact workspace name to enable deletion.
 tap_id('workspace-delete-confirm-field', '.3')
 tap_label(catalog.system('clear'), '.3')
-ui.type_into('workspace-delete-confirm-field', created)
+ui.type_into('workspace-delete-confirm-field', actual)
 btn = ui.element('workspace-delete-confirm-button')
 assert btn.get('enabled') is True, f'Delete button should enable on exact match: {btn}'
 ui.capture('delete-confirm-ready')
@@ -92,6 +94,6 @@ ui.capture('home-after-delete-fallback')
 
 tap_id('workspace-menu', '.5')
 state = ui.state()
-assert not any(item.get('AXLabel') == created for item in state), 'Deleted workspace still appears in switcher'
+assert not any(item.get('AXLabel') == actual for item in state), 'Deleted workspace still appears in switcher'
 ui.capture('switcher-after-delete')
 print('PASS: Created workspace from switcher, switched immediately, verified owner type-to-confirm deletion, and fell back to remaining workspace.')

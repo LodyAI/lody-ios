@@ -75,23 +75,18 @@ class SettingsController: UIViewController {
     } else if let kind = remote[id], workspace != nil {
       push("\(kind)-settings", title: text("remote.\(kind)"), params: state.scope)
     } else if id == "workspace-general", let workspace {
-      var params: [String: Any] = [
-        "workspaceId": workspace.id,
-        "name": workspace.name,
-        "encrypted": workspace.resolvedMode == .e2ee,
-        "color": LodyAccent.hex(.lodyAccent.resolvedColor(with: traitCollection)),
-      ]
-      params["image"] = workspace.image
+      let target = WorkspaceEditorTarget(
+        workspaceId: workspace.id,
+        name: workspace.name,
+        image: workspace.image,
+        encrypted: workspace.resolvedMode == .e2ee,
+        color: .lodyAccent
+      )
       LodyShell.shared.presentNative(
-        WorkspaceEditorController(params: params), title: text("workspace.general"), detents: [0.68]
+        WorkspaceEditorController(target: target), title: text("workspace.general"), detents: [0.68]
       )
     } else if id == "workspace-create", state.account != nil {
-      LodyShell.shared.presentNative(
-        CreateWorkspaceController(),
-        title: String(localized: "workspace.create.title", bundle: .lody),
-        detents: [0.9],
-        grabber: true
-      )
+      CreateWorkspaceController.present()
     } else if id == "workspace-members", let workspace {
       LodyShell.shared.pushNative(WorkspaceMembersController(workspaceId: workspace.id), title: String(localized: "workspace.members.title", bundle: .lody), from: self)
     } else if id == "e2ee-security-settings", let workspace, workspace.resolvedMode == .e2ee {

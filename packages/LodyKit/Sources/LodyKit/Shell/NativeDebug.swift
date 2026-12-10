@@ -470,24 +470,6 @@ enum NativeHomeFixture {
     }
   }
 
-  static func workspaceRole(_ id: String) -> WorkspaceGeneralRole {
-    if let match = (workspaces + extraWorkspaces).first(where: { $0["id"] as? String == id }),
-       let raw = match["fixtureRole"] as? String {
-      if raw == "member" { return .member }
-      if raw == "admin" { return .admin }
-    }
-    return .owner
-  }
-
-  static func workspaceDeleteBillingGuard(_ id: String) -> WorkspaceDeleteBillingGuard? {
-    if let match = (workspaces + extraWorkspaces).first(where: { $0["id"] as? String == id }),
-       let raw = match["fixtureBillingGuard"] as? String {
-      if raw == "active-subscription" { return .activeSubscription }
-      if raw == "cancel-scheduled" { return .cancelScheduled(endDate: Date(timeIntervalSince1970: 1_893_456_000)) }
-    }
-    return nil
-  }
-
   static func apply(_ action: String, _ fields: [String: Any]) throws {
     switch action {
     case "selectWorkspace":

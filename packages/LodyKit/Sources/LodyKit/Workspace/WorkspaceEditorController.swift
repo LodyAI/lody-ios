@@ -1,13 +1,56 @@
 import Kingfisher
 import UIKit
 
-enum WorkspaceGeneralRole: Equatable, Sendable {
-  case owner
-  case admin
-  case member
+enum WorkspaceDeletePolicy: Equatable, Sendable {
+  case forbidden
+  case blockedActiveSubscription
+  case allowed(cancelScheduledEnd: Date?)
 
-  var canEdit: Bool { self == .owner || self == .admin }
-  var canDelete: Bool { self == .owner }
+  static func resolve(role: WorkspaceRole, billingGuard: WorkspaceDeleteBillingGuard?) -> WorkspaceDeletePolicy {
+    guard role.canDeleteWorkspace else { return .forbidden }
+    switch billingGuard {
+    case .activeSubscription:
+      return .blockedActiveSubscription
+    case .cancelScheduled(let endDate):
+      return .allowed(cancelScheduledEnd: endDate)
+    case nil:
+      return .allowed(cancelScheduledEnd: nil)
+    }
+  }
+}
+
+struct WorkspaceEditorAccess: Equatable, Sendable {
+  let role: WorkspaceRole
+  let deletePolicy: WorkspaceDeletePolicy
+
+  var canEdit: Bool { role.canEditWorkspace }
+  var canShowDelete: Bool { deletePolicy != .forbidden }
+}
+
+struct WorkspaceEditorTarget: Equatable, Sendable {
+  let workspaceId: String
+  let name: String
+  let image: String?
+  let encrypted: Bool
+  let color: UIColor
+
+  init(workspaceId: String, name: String, image: String? = nil, encrypted: Bool = false, color: UIColor = .lodyAccent) {
+    self.workspaceId = workspaceId
+    self.name = name
+    self.image = image
+    self.encrypted = encrypted
+    self.color = color
+  }
+
+  init(params: [String: Any]) {
+    self.init(
+      workspaceId: params["workspaceId"] as? String ?? "",
+      name: params["name"] as? String ?? "",
+      image: params["image"] as? String,
+      encrypted: params["encrypted"] as? Bool ?? false,
+      color: lodyTint(params["color"] as? String ?? "") ?? .lodyAccent
+    )
+  }
 }
 
 @MainActor
@@ -15,9 +58,10 @@ struct WorkspaceEditorService {
   var rename: @MainActor (String, String) async throws -> Void
   var upload: @MainActor (String, WorkspaceIconFile) async throws -> String
   var pick: @MainActor (UIViewController) async throws -> WorkspaceIconFile?
-  var role: @MainActor (String) async -> WorkspaceGeneralRole? = { _ in nil }
-  var deleteBillingGuard: @MainActor (String) async -> WorkspaceDeleteBillingGuard? = { _ in nil }
-  var delete: @MainActor (String, Bool) async throws -> Void = { _, _ in }
+  /// Resolves live role and delete billing guard atomically so Delete Workspace is never enabled
+  /// before an active-subscription block is known.
+  var loadAccess: @MainActor (String) async -> WorkspaceEditorAccess?
+  var delete: @MainActor (String, Bool) async throws -> Void
 
   static var live: WorkspaceEditorService {
     WorkspaceEditorService(
@@ -32,24 +76,23 @@ struct WorkspaceEditorService {
         return uri
       },
       pick: { try await WorkspaceIconPicker().pick(from: $0) },
-      role: { id in
+      loadAccess: { id in
         if NativeHomeFixture.active {
-          return NativeHomeFixture.workspaceRole(id)
+          return WorkspaceEditorAccess(role: .owner, deletePolicy: .allowed(cancelScheduledEnd: nil))
         }
         guard let userId = AuthSession.shared.snapshot.account?.user.id else { return nil }
         guard let team = try? await AuthSession.shared.team({ try await $0.team(token: $1, workspaceId: id) }),
               let me = team.me(userId) else {
           return nil
         }
-        if me.isOwner { return .owner }
-        if me.isAdmin { return .admin }
-        return .member
-      },
-      deleteBillingGuard: { id in
-        if NativeHomeFixture.active {
-          return NativeHomeFixture.workspaceDeleteBillingGuard(id)
-        }
-        return await WorkspaceBilling.deleteBillingGuard(workspaceId: id)
+        let role = me.resolvedRole
+        let billingGuard: WorkspaceDeleteBillingGuard? = role.canDeleteWorkspace
+          ? await WorkspaceBilling.deleteBillingGuard(workspaceId: id)
+          : nil
+        return WorkspaceEditorAccess(
+          role: role,
+          deletePolicy: WorkspaceDeletePolicy.resolve(role: role, billingGuard: billingGuard)
+        )
       },
       delete: { id, encrypted in
         if NativeHomeFixture.active {
@@ -64,30 +107,45 @@ struct WorkspaceEditorService {
 
 @MainActor
 final class WorkspaceEditorController: LodyFormController {
-  private let workspaceId: String
-  private let original: String
-  private let encrypted: Bool
-  private let color: UIColor
+  private enum MetadataState: Equatable {
+    case loading
+    case loaded(WorkspaceEditorAccess)
+    case failed
+  }
+
+  private enum Activity: Equatable {
+    case idle
+    case pickingIcon
+    case uploadingIcon
+    case saving
+    case deleting
+  }
+
+  private let target: WorkspaceEditorTarget
   private let service: WorkspaceEditorService
-  private var busy = false
-  private var saving = false
+  private var activity: Activity = .idle
+  private var metadata: MetadataState = .loading
   /// The icon uploads as soon as it is picked, so it alone makes the form confirmable.
   private var iconChanged = false
-  private var resolvedRole: WorkspaceGeneralRole?
-  private var deleteGuard: WorkspaceDeleteBillingGuard?
   private var metadataTask: Task<Void, Never>?
   private var authObserver: NSObjectProtocol?
-  private lazy var name = LodyFormField(id: "workspace-name", label: text("name"), text: original, limit: 120)
+  private lazy var name = LodyFormField(id: "workspace-name", label: text("name"), text: target.name, limit: 120)
   private let avatar = UIImageView()
   private let letter = UILabel()
   private let spinner = UIActivityIndicatorView(style: .medium)
   private let overlay = UIView()
   private let changeLabel = UILabel()
   private let iconButton = UIButton(type: .custom)
-  private let deleteButton = UIButton(type: .system)
+  private lazy var deleteButton = LodyFormButton.make(
+    id: "workspace-delete-button",
+    title: deleteText("button"),
+    destructive: true
+  ) { [weak self] in
+    self?.requestDelete()
+  }
   private lazy var deleteGroup = LodyFormGroup(
     header: deleteText("section"),
-    footer: deleteText(encrypted ? "encryptedDescription" : "description"),
+    footer: deleteText(target.encrypted ? "encryptedDescription" : "description"),
     deleteButton
   )
   private lazy var cancelItem = Self.barButton(symbol: "xmark", label: String(localized: "common.cancel", bundle: .lody)) { [weak self] in
@@ -97,14 +155,15 @@ final class WorkspaceEditorController: LodyFormController {
     self?.save()
   }
 
-  init(params: [String: Any], service: WorkspaceEditorService = .live) {
-    workspaceId = params["workspaceId"] as? String ?? ""
-    original = params["name"] as? String ?? ""
-    encrypted = params["encrypted"] as? Bool ?? false
-    color = lodyTint(params["color"] as? String ?? "") ?? .lodyAccent
+  init(target: WorkspaceEditorTarget, service: WorkspaceEditorService = .live) {
+    self.target = target
     self.service = service
     super.init(nibName: nil, bundle: nil)
-    setImage(params["image"] as? String)
+    setImage(target.image)
+  }
+
+  convenience init(params: [String: Any], service: WorkspaceEditorService = .live) {
+    self.init(target: WorkspaceEditorTarget(params: params), service: service)
   }
 
   @available(*, unavailable)
@@ -127,14 +186,7 @@ final class WorkspaceEditorController: LodyFormController {
       DispatchQueue.main.async { self?.name.selectAll(nil) }
     }, for: .editingDidBegin)
 
-    var deleteConfig = UIButton.Configuration.plain()
-    deleteConfig.title = deleteText("button")
-    deleteConfig.baseForegroundColor = .systemRed
-    deleteButton.configuration = deleteConfig
-    deleteButton.accessibilityIdentifier = "workspace-delete-button"
-    deleteButton.addAction(UIAction { [weak self] _ in self?.requestDelete() }, for: .primaryActionTriggered)
     deleteGroup.isHidden = true
-
     stack.addArrangedSubview(iconRow())
     stack.addArrangedSubview(LodyFormGroup(footer: text("nameFooter"), name))
     stack.addArrangedSubview(deleteGroup)
@@ -155,34 +207,39 @@ final class WorkspaceEditorController: LodyFormController {
 
   private func loadMetadata() {
     metadataTask?.cancel()
-    metadataTask = Task { @MainActor [weak self, service, workspaceId] in
-      let role = await service.role(workspaceId)
+    metadata = .loading
+    let workspaceId = target.workspaceId
+    metadataTask = Task { @MainActor [weak self, service] in
+      let access = await service.loadAccess(workspaceId)
       guard !Task.isCancelled, let self else { return }
-      self.resolvedRole = role
+      self.metadata = access.map(MetadataState.loaded) ?? .failed
       self.render()
-      guard role?.canDelete == true else { return }
-      let billingGuard = await service.deleteBillingGuard(workspaceId)
-      guard !Task.isCancelled else { return }
-      self.deleteGuard = billingGuard
     }
   }
 
+  /// Suppresses auto-close while `.deleting` owns the confirmation sheet dismissal + toast,
+  /// preventing `.lodyAuthDidChange` emitted inside `AuthSession.deleteWorkspace` from racing it.
   private func handleAuthChange() {
-    guard !NativeHomeFixture.active else { return }
-    let stillPresent = AuthSession.shared.snapshot.account?.workspaces.contains { $0.id == workspaceId } == true
+    guard !NativeHomeFixture.active, activity != .deleting else { return }
+    let stillPresent = AuthSession.shared.snapshot.account?.workspaces.contains { $0.id == target.workspaceId } == true
     if !stillPresent {
       closeForm()
     }
   }
 
+  private var loadedAccess: WorkspaceEditorAccess? {
+    guard case .loaded(let access) = metadata else { return nil }
+    return access
+  }
+
   private var canEditWorkspace: Bool {
-    resolvedRole?.canEdit ?? true
+    loadedAccess?.canEdit == true
   }
 
   private func iconRow() -> UIView {
     let size: CGFloat = 96
     let circle = UIView()
-    circle.backgroundColor = color
+    circle.backgroundColor = target.color
     circle.layer.cornerRadius = size / 2
     circle.clipsToBounds = true
     circle.isUserInteractionEnabled = false
@@ -239,64 +296,72 @@ final class WorkspaceEditorController: LodyFormController {
   }
 
   private func render() {
+    let busy = activity != .idle
     let trimmed = name.trimmed
     let editable = !busy && canEditWorkspace
-    letter.text = String((trimmed.isEmpty ? original : name.text ?? "").prefix(1))
-    saveItem.isEnabled = editable && !trimmed.isEmpty && (trimmed != original || iconChanged)
+    letter.text = String((trimmed.isEmpty ? target.name : name.text ?? "").prefix(1))
+    saveItem.isEnabled = editable && !trimmed.isEmpty && (trimmed != target.name || iconChanged)
     cancelItem.isEnabled = !busy
     name.isEnabled = editable
     iconButton.isEnabled = editable
     changeLabel.isHidden = !canEditWorkspace
-    changeLabel.textColor = editable ? color : .tertiaryLabel
-    let canDelete = resolvedRole?.canDelete == true
-    deleteGroup.isHidden = !canDelete
-    deleteButton.isEnabled = !busy && canDelete
+    changeLabel.textColor = editable ? target.color : .tertiaryLabel
+    let showDelete = loadedAccess?.canShowDelete == true
+    deleteGroup.isHidden = !showDelete
+    deleteButton.isEnabled = !busy && showDelete
   }
 
   private func save() {
     let trimmed = name.trimmed
-    let renamed = trimmed != original
-    guard !saving, canEditWorkspace, !trimmed.isEmpty, renamed || iconChanged else { return }
-    saving = true
-    busy = true
+    let renamed = trimmed != target.name
+    guard activity == .idle, canEditWorkspace, !trimmed.isEmpty, renamed || iconChanged else { return }
+    activity = .saving
     render()
     Task {
       do {
-        if renamed { try await service.rename(workspaceId, trimmed) }
+        if renamed { try await service.rename(target.workspaceId, trimmed) }
         LodyShell.shared.finish(from: self, value: nil)
         closeForm()
       } catch {
         LodyToastOverlay.shared.show(message: error.localizedDescription, kind: .error)
       }
-      saving = false
-      busy = false
+      activity = .idle
       render()
     }
   }
 
   private func changeIcon() {
-    guard !busy, canEditWorkspace else { return }
+    guard activity == .idle, canEditWorkspace else { return }
+    activity = .pickingIcon
+    render()
     Task {
       do {
-        guard let file = try await service.pick(self) else { return }
-        busy = true
+        guard let file = try await service.pick(self) else {
+          activity = .idle
+          render()
+          return
+        }
+        activity = .uploadingIcon
         uploading(true)
         render()
-        setImage(try await service.upload(workspaceId, file))
+        setImage(try await service.upload(target.workspaceId, file))
         iconChanged = true
       } catch {
         LodyToastOverlay.shared.show(message: error.localizedDescription, kind: .error)
       }
-      busy = false
+      activity = .idle
       uploading(false)
       render()
     }
   }
 
   private func requestDelete() {
-    guard !busy, resolvedRole?.canDelete == true else { return }
+    guard activity == .idle, let policy = loadedAccess?.deletePolicy else { return }
     view.endEditing(true)
-    if case .activeSubscription = deleteGuard {
+    switch policy {
+    case .forbidden:
+      return
+    case .blockedActiveSubscription:
       let alert = UIAlertController(
         title: deleteText("blockedTitle"),
         message: deleteText("blockedMessage"),
@@ -304,29 +369,39 @@ final class WorkspaceEditorController: LodyFormController {
       )
       alert.addAction(UIAlertAction(title: String(localized: "common.ok", bundle: .lody), style: .default))
       present(alert, animated: true)
-      return
-    }
-    let confirm = DeleteWorkspaceConfirmController(
-      workspaceName: original,
-      encrypted: encrypted,
-      billingGuard: deleteGuard,
-      onConfirm: { [service, workspaceId, encrypted] in
-        try await service.delete(workspaceId, encrypted)
-      },
-      onDeleted: { [weak self] in
-        guard let self else { return }
-        LodyToastOverlay.shared.show(message: self.deleteText("success"), kind: .neutral)
-        LodyShell.shared.finish(from: self, value: nil)
-        self.closeForm()
+    case .allowed(let cancelScheduledEnd):
+      activity = .deleting
+      render()
+      let workspaceId = target.workspaceId
+      let encrypted = target.encrypted
+      let confirm = DeleteWorkspaceConfirmController(
+        workspaceName: target.name,
+        encrypted: encrypted,
+        cancelScheduledEnd: cancelScheduledEnd,
+        onConfirm: { [service] in
+          try await service.delete(workspaceId, encrypted)
+        },
+        onDeleted: { [weak self] in
+          guard let self else { return }
+          LodyToastOverlay.shared.show(message: self.deleteText("success"), kind: .neutral)
+          LodyShell.shared.finish(from: self, value: nil)
+          self.activity = .idle
+          self.closeForm()
+        },
+        onCancelled: { [weak self] in
+          guard let self, self.activity == .deleting else { return }
+          self.activity = .idle
+          self.render()
+        }
+      )
+      let nav = UINavigationController(rootViewController: confirm)
+      nav.modalPresentationStyle = .pageSheet
+      if let sheet = nav.sheetPresentationController {
+        sheet.detents = [.medium(), .large()]
+        sheet.prefersGrabberVisible = true
       }
-    )
-    let nav = UINavigationController(rootViewController: confirm)
-    nav.modalPresentationStyle = .pageSheet
-    if let sheet = nav.sheetPresentationController {
-      sheet.detents = [.medium(), .large()]
-      sheet.prefersGrabberVisible = true
+      present(nav, animated: true)
     }
-    present(nav, animated: true)
   }
 
   private func uploading(_ value: Bool) {
@@ -351,14 +426,18 @@ final class WorkspaceEditorController: LodyFormController {
 }
 
 /// Type-to-confirm destructive sheet mirroring Web `MobileDeleteWorkspaceSheet`.
+/// Constructible only for `.allowed(cancelScheduledEnd:)` policies so forbidden or
+/// active-subscription states cannot open this confirmation flow.
 @MainActor
 final class DeleteWorkspaceConfirmController: LodyFormController {
   private let workspaceName: String
   private let encrypted: Bool
-  private let billingGuard: WorkspaceDeleteBillingGuard?
+  private let cancelScheduledEnd: Date?
   private let onConfirm: @MainActor () async throws -> Void
   private let onDeleted: @MainActor () -> Void
+  private let onCancelled: @MainActor () -> Void
   private var deleting = false
+  private var completed = false
   private var errorMessage: String?
 
   private lazy var confirmField = LodyFormField(
@@ -377,15 +456,17 @@ final class DeleteWorkspaceConfirmController: LodyFormController {
   init(
     workspaceName: String,
     encrypted: Bool,
-    billingGuard: WorkspaceDeleteBillingGuard?,
+    cancelScheduledEnd: Date?,
     onConfirm: @escaping @MainActor () async throws -> Void,
-    onDeleted: @escaping @MainActor () -> Void
+    onDeleted: @escaping @MainActor () -> Void,
+    onCancelled: @escaping @MainActor () -> Void = {}
   ) {
     self.workspaceName = workspaceName
     self.encrypted = encrypted
-    self.billingGuard = billingGuard
+    self.cancelScheduledEnd = cancelScheduledEnd
     self.onConfirm = onConfirm
     self.onDeleted = onDeleted
+    self.onCancelled = onCancelled
     super.init(nibName: nil, bundle: nil)
     title = text("confirmTitle")
   }
@@ -399,7 +480,7 @@ final class DeleteWorkspaceConfirmController: LodyFormController {
 
     let description = LodyFormGroup.caption(color: .lodySecondary, size: 14)
     description.text = String.localizedStringWithFormat(text("confirmDescription"), workspaceName)
-    stack.addArrangedSubview(Self.padded(description))
+    stack.addArrangedSubview(LodyFormGroup.inset(description))
 
     if encrypted {
       let notice = Self.banner(
@@ -407,17 +488,17 @@ final class DeleteWorkspaceConfirmController: LodyFormController {
         tint: .systemRed
       )
       notice.accessibilityIdentifier = "workspace-delete-encrypted-warning"
-      stack.addArrangedSubview(Self.padded(notice))
+      stack.addArrangedSubview(LodyFormGroup.inset(notice))
     }
 
-    if case .cancelScheduled(let endDate) = billingGuard {
-      let formatted = endDate.map { DateFormatter.localizedString(from: $0, dateStyle: .medium, timeStyle: .none) } ?? ""
+    if let endDate = cancelScheduledEnd {
+      let formatted = DateFormatter.localizedString(from: endDate, dateStyle: .medium, timeStyle: .none)
       let notice = Self.banner(
         text: String.localizedStringWithFormat(text("cancelingWarning"), formatted),
         tint: .systemOrange
       )
       notice.accessibilityIdentifier = "workspace-delete-billing-warning"
-      stack.addArrangedSubview(Self.padded(notice))
+      stack.addArrangedSubview(LodyFormGroup.inset(notice))
     }
 
     confirmField.autocapitalizationType = .none
@@ -436,7 +517,7 @@ final class DeleteWorkspaceConfirmController: LodyFormController {
 
     errorLabel.isHidden = true
     errorLabel.accessibilityIdentifier = "workspace-delete-error"
-    stack.addArrangedSubview(Self.padded(errorLabel))
+    stack.addArrangedSubview(LodyFormGroup.inset(errorLabel))
 
     var config = UIButton.Configuration.filled()
     config.baseBackgroundColor = .systemRed
@@ -447,9 +528,16 @@ final class DeleteWorkspaceConfirmController: LodyFormController {
     confirmButton.accessibilityIdentifier = "workspace-delete-confirm-button"
     confirmButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
     confirmButton.addAction(UIAction { [weak self] _ in self?.submit() }, for: .primaryActionTriggered)
-    stack.addArrangedSubview(Self.padded(confirmButton))
+    stack.addArrangedSubview(LodyFormGroup.inset(confirmButton))
 
     render()
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    if (isBeingDismissed || navigationController?.isBeingDismissed == true) && !completed {
+      onCancelled()
+    }
   }
 
   private var matchesName: Bool {
@@ -480,6 +568,7 @@ final class DeleteWorkspaceConfirmController: LodyFormController {
       do {
         try await onConfirm()
         guard let self else { return }
+        self.completed = true
         self.dismiss(animated: true) {
           onDeleted()
         }
@@ -492,28 +581,15 @@ final class DeleteWorkspaceConfirmController: LodyFormController {
     }
   }
 
-  private static func mapError(_ error: any Error) -> String {
-    let raw = ((error as? AuthFailure)?.code ?? error.localizedDescription).lowercased()
-    if raw.contains("workspace_deletion_in_progress") {
+  static func mapError(_ error: any Error) -> String {
+    let code = ((error as? AuthFailure)?.code ?? error.localizedDescription).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if code == "workspace_deletion_in_progress" || code.contains("workspace_deletion_in_progress") {
       return String(localized: "e2ee.security.deleteInProgressError", bundle: .lody)
     }
-    if raw.contains("active_subscription") || raw.contains("subscription") {
+    if code == "active_subscription" || code == "workspace_active_subscription" {
       return String(localized: "workspace.delete.blockedMessage", bundle: .lody)
     }
     return error.localizedDescription
-  }
-
-  private static func padded(_ child: UIView) -> UIView {
-    let box = UIView()
-    child.translatesAutoresizingMaskIntoConstraints = false
-    box.addSubview(child)
-    NSLayoutConstraint.activate([
-      child.topAnchor.constraint(equalTo: box.topAnchor),
-      child.bottomAnchor.constraint(equalTo: box.bottomAnchor),
-      child.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: LodyFormGroup.margin),
-      child.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -LodyFormGroup.margin),
-    ])
-    return box
   }
 
   private static func banner(text: String, tint: UIColor) -> UIView {

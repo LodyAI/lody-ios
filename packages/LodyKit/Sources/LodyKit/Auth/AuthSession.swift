@@ -123,95 +123,113 @@ final class AuthSession {
     await begin { id in await self.performLogout(id, token: token) }
   }
 
-  func createWorkspace(name: String) async throws -> AuthWorkspace {
+  private func requireSignedIn() throws -> (account: AuthAccount, credential: String, generation: Int) {
     guard let account, let credential else {
       throw AuthFailure(message: String(localized: "workspace.edit.signedOut", bundle: .lody))
     }
-    let generation = LocalStore.shared.generation
+    return (account, credential, LocalStore.shared.generation)
+  }
+
+  /// Single authoritative mutation boundary for `account.workspaces`: fences by credential and
+  /// account id so late completions after sign-out or account switch never corrupt the next account.
+  private func commitWorkspaceChange(
+    accountId: String,
+    credential: String,
+    generation: Int,
+    clearStreamsGrant: Bool = false,
+    _ mutate: (inout [AuthWorkspace]) -> Void
+  ) async {
+    guard self.credential == credential, var current = self.account, current.user.id == accountId else { return }
+    if clearStreamsGrant { StreamsGrantKeychain.clear() }
+    mutate(&current.workspaces)
+    self.account = current
+    publish(force: true)
+    await save(current, generation: generation)
+  }
+
+  func createWorkspace(name: String) async throws -> AuthWorkspace {
+    let (account, credential, generation) = try requireSignedIn()
     var created = try await api.createWorkspace(token: credential, name: name)
     if let classified = try? await api.workspaceModes(token: credential, workspaces: [created]),
        let matched = classified.first(where: { $0.id == created.id }) {
       created = matched
     }
-    guard self.credential == credential, var current = self.account, current.user.id == account.user.id else {
-      return created
+    await commitWorkspaceChange(accountId: account.user.id, credential: credential, generation: generation) { workspaces in
+      if let existingIndex = workspaces.firstIndex(where: { $0.id == created.id }) {
+        workspaces[existingIndex] = created
+      } else {
+        workspaces.append(created)
+      }
     }
-    if let existingIndex = current.workspaces.firstIndex(where: { $0.id == created.id }) {
-      current.workspaces[existingIndex] = created
-    } else {
-      current.workspaces.append(created)
-    }
-    self.account = current
-    publish(force: true)
-    await save(current, generation: generation)
     return created
   }
 
   func updateWorkspace(id: String, name: String) async throws {
-    guard let account, let credential else { throw AuthFailure(message: String(localized: "workspace.edit.signedOut", bundle: .lody)) }
-    let generation = LocalStore.shared.generation
+    let (account, credential, generation) = try requireSignedIn()
     let updated = try await api.updateWorkspace(token: credential, id: id, name: name)
-    await persist(updated, account: account, credential: credential, generation: generation)
+    await commitWorkspaceChange(accountId: account.user.id, credential: credential, generation: generation) { workspaces in
+      workspaces = workspaces.map { Self.mergeWorkspaceMetadata(existing: $0, updated: updated) }
+    }
   }
 
   func updateWorkspaceIcon(id: String, file: WorkspaceIconFile) async throws -> String {
-    guard let account, let credential else { throw AuthFailure(message: String(localized: "workspace.edit.signedOut", bundle: .lody)) }
-    let generation = LocalStore.shared.generation
+    let (account, credential, generation) = try requireSignedIn()
     let image = try await api.uploadWorkspaceIcon(token: credential, id: id, file: file)
     let updated = try await api.updateWorkspaceIcon(token: credential, id: id, image: image)
-    await persist(updated, account: account, credential: credential, generation: generation)
+    await commitWorkspaceChange(accountId: account.user.id, credential: credential, generation: generation) { workspaces in
+      workspaces = workspaces.map { Self.mergeWorkspaceMetadata(existing: $0, updated: updated) }
+    }
     return image
   }
 
   /// Member management with the signed-in credential (Settings › Members). Only `leaveWorkspace` changes the account.
   func team<T: Sendable>(_ body: @Sendable (AuthAPI, String) async throws -> T) async throws -> T {
-    guard account != nil, let credential else { throw AuthFailure(message: String(localized: "workspace.edit.signedOut", bundle: .lody)) }
+    let (_, credential, _) = try requireSignedIn()
     return try await body(api, credential)
   }
 
   /// Leaves on the server, then drops the workspace from the account; the catalog falls back to another workspace.
   func leaveWorkspace(id: String) async throws {
-    guard let account, let credential else { throw AuthFailure(message: String(localized: "workspace.edit.signedOut", bundle: .lody)) }
-    let generation = LocalStore.shared.generation
+    let (account, credential, generation) = try requireSignedIn()
     try await api.leave(token: credential, workspaceId: id)
-    guard self.credential == credential, var current = self.account, current.user.id == account.user.id else { return }
-    StreamsGrantKeychain.clear()
-    current.workspaces.removeAll { $0.id == id }
-    self.account = current
-    publish(force: true)
-    await save(current, generation: generation)
+    await commitWorkspaceChange(accountId: account.user.id, credential: credential, generation: generation, clearStreamsGrant: true) { workspaces in
+      workspaces.removeAll { $0.id == id }
+    }
   }
 
-  /// Deletes on the server (Better Auth for plaintext, Convex `e2eeWorkspaces:deleteWorkspace` for E2EE),
-  /// then drops the workspace from the account so the catalog falls back to another workspace.
+  /// Single deletion entry for both plaintext (Better Auth `/organization/delete`) and E2EE
+  /// (Convex `e2eeWorkspaces:deleteWorkspace`).
+  ///
+  /// Invariants:
+  /// - E2EE deletion verifies `deleted == true` before wiping `E2EEKeychain` custody scope and `E2EESessionStore`.
+  /// - `WorkspaceModePins` `.e2ee` pins are intentionally preserved so a deleted E2EE workspace ID can never downgrade.
+  /// - Removing the workspace triggers `CatalogSession.reconcile()` to fall back to the next available workspace.
   func deleteWorkspace(id: String, encrypted: Bool) async throws {
-    guard let account, let credential else { throw AuthFailure(message: String(localized: "workspace.edit.signedOut", bundle: .lody)) }
-    let generation = LocalStore.shared.generation
+    guard E2EECloud.isValidWorkspaceId(id) else {
+      throw AuthFailure(message: String(localized: "auth.error.invalidResponse", bundle: .lody))
+    }
+    let (account, credential, generation) = try requireSignedIn()
     if encrypted {
-      _ = try await ConvexCloud.call("action", path: "e2eeWorkspaces:deleteWorkspace", args: ["workspaceId": id])
+      let result = try await ConvexCloud.call("action", path: "e2eeWorkspaces:deleteWorkspace", args: ["workspaceId": id])
+      guard (result as? [String: Any])?["deleted"] as? Bool == true else {
+        throw AuthFailure(message: String(localized: "auth.error.invalidResponse", bundle: .lody))
+      }
+      try? E2EEKeychain.shared.clearScope(accountId: account.user.id, workspaceId: id)
       E2EESessionStore.shared.clearWorkspace(id)
     } else {
       try await api.deleteWorkspace(token: credential, workspaceId: id)
     }
-    guard self.credential == credential, var current = self.account, current.user.id == account.user.id else { return }
-    StreamsGrantKeychain.clear()
-    current.workspaces.removeAll { $0.id == id }
-    self.account = current
-    publish(force: true)
-    await save(current, generation: generation)
+    await commitWorkspaceChange(accountId: account.user.id, credential: credential, generation: generation, clearStreamsGrant: true) { workspaces in
+      workspaces.removeAll { $0.id == id }
+    }
   }
 
-  /// Drops a deleted workspace from the account list.
-  /// Callers in E2EE flows clear `E2EESessionStore` separately; `WorkspaceModePins`
-  /// `.e2ee` pins are intentionally preserved so the workspace ID can never be downgraded.
-  func removeDeletedWorkspace(id: String) async {
-    guard var current = self.account else { return }
-    let generation = LocalStore.shared.generation
-    StreamsGrantKeychain.clear()
-    current.workspaces.removeAll { $0.id == id }
-    self.account = current
-    publish(force: true)
-    await save(current, generation: generation)
+  private static func mergeWorkspaceMetadata(existing: AuthWorkspace, updated: AuthWorkspace) -> AuthWorkspace {
+    guard existing.id == updated.id else { return existing }
+    var merged = updated
+    if merged.contentMode == nil { merged.contentMode = existing.contentMode }
+    if merged.genesisHash == nil { merged.genesisHash = existing.genesisHash }
+    return merged
   }
 
   private func begin(_ work: @escaping @MainActor (Int) async -> Void) async {
@@ -375,21 +393,6 @@ final class AuthSession {
     let json = account.json
     do { try await Self.onStore { try $0.write("account", json, generation: generation) } }
     catch { toast("auth.toast.accountSaveFailed") }
-  }
-
-  private func persist(_ updated: AuthWorkspace, account: AuthAccount, credential: String, generation: Int) async {
-    guard self.credential == credential, var current = self.account, current.user.id == account.user.id else { return }
-    let workspaces = current.workspaces.map { existing -> AuthWorkspace in
-      guard existing.id == updated.id else { return existing }
-      var merged = updated
-      if merged.contentMode == nil { merged.contentMode = existing.contentMode }
-      if merged.genesisHash == nil { merged.genesisHash = existing.genesisHash }
-      return merged
-    }
-    current.workspaces = workspaces
-    self.account = current
-    publish(force: true)
-    await save(current, generation: generation)
   }
 
   private func toast(_ key: String) {
