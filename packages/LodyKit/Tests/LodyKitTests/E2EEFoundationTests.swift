@@ -183,7 +183,7 @@ final class E2EEFoundationTests: XCTestCase {
 
   @MainActor
   func testPairingPollStopsOnEveryFinalStatusAndNeverApproves() {
-    for status in ["pending", "awaiting_approval", "awaiting_keys", "approved"] {
+    for status in ["sending", "pending", "awaiting_approval", "awaiting_keys", "approved"] {
       XCTAssertNil(E2EEPairingOutcome.of(.requester, status: status, errorCode: nil), status)
     }
     for status in ["awaiting_requester", "request_received", "approved", "completed"] {
