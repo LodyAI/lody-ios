@@ -94,6 +94,21 @@ function makeServer(t) {
         });
         cached = result.snapshotBase64;
       },
+      async addSessions(...ids) {
+        running = manager();
+        const results = await Promise.all(
+          ids.map((sessionId) =>
+            running.appendSessionToToday({
+              ...SCOPE,
+              sessionId,
+              cachedSnapshotBase64: cached,
+            }),
+          ),
+        );
+        cached = results.at(-1).snapshotBase64;
+      },
+      close: () => running.closePage(SCOPE),
+      show: () => running.openPage(SCOPE),
       rows: () => running.openPage(SCOPE).visible,
       stop: () => running.closeAll(),
     };
@@ -207,4 +222,54 @@ test('adding a session to a closed page also sends its unsent edits', async (t) 
   const { server, phone } = await withUnsentEdit(t);
   await phone.addSession('session-1');
   assert.deepEqual(server.texts(), ['offline', 'online', 'session-1']);
+});
+
+test('a page opened while a session is being added stays open', async (t) => {
+  const { server, phone } = await withUnsentEdit(t);
+  const adding = phone.addSession('session-1');
+  phone.show();
+  await phone.add('while adding');
+  await adding;
+  await phone.add('after adding');
+  await settle();
+  const texts = [
+    'after adding',
+    'offline',
+    'online',
+    'session-1',
+    'while adding',
+  ];
+  assert.deepEqual(server.texts(), texts);
+  assert.equal(phone.rows().length, texts.length);
+});
+
+test('adding two sessions at once to a closed page adds both, then closes it', async (t) => {
+  const { server, phone } = await withUnsentEdit(t);
+  await phone.addSessions('session-1', 'session-2');
+  assert.deepEqual(server.texts(), [
+    'offline',
+    'online',
+    'session-1',
+    'session-2',
+  ]);
+  await assert.rejects(phone.add('not open'), /today_page_not_open/);
+});
+
+test('a page edited and closed while a session is being added keeps the edit', async (t) => {
+  const { server, phone } = await withUnsentEdit(t);
+  server.online = false;
+  const adding = phone.addSession('session-1');
+  phone.show();
+  await phone.add('while adding');
+  phone.close();
+  await adding;
+  server.online = true;
+  phone.open();
+  await settle();
+  assert.deepEqual(server.texts(), [
+    'offline',
+    'online',
+    'session-1',
+    'while adding',
+  ]);
 });

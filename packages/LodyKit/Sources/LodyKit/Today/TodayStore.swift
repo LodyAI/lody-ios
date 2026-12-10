@@ -387,7 +387,7 @@ final class TodayStore {
     }
     let owner = ownerUserId
     do {
-      let result = try await service.runCommand(workspaceId, owner, date, command)
+      let result = try await runReopening(date: date, owner: owner, command: command)
       guard owner == ownerUserId, openDates.contains(date) else { return nil }
       if let other = result.otherPage {
         linkedDates = [date, other.date]
@@ -402,8 +402,31 @@ final class TodayStore {
       }
       return result
     } catch {
+      if owner == ownerUserId, Self.isPageNotOpen(error) {
+        LodyToastOverlay.shared.show(message: String(localized: "today.toast.editFailed", bundle: .lody), kind: .error)
+      }
       return nil
     }
+  }
+
+  /// The runtime can lose a page this store still counts as open. Opens it again from the
+  /// saved copy and repeats the command, which was not applied.
+  private func runReopening(
+    date: String, owner: String, command: RuntimeContract.TodayCommand
+  ) async throws -> (changed: Bool, page: TodayPageModel, otherPage: TodayPageModel?) {
+    do {
+      return try await service.runCommand(workspaceId, owner, date, command)
+    } catch {
+      guard owner == ownerUserId, Self.isPageNotOpen(error) else { throw error }
+      openDates.remove(date)
+      await ensureLoadedNow(dates: [date])
+      guard owner == ownerUserId, openDates.contains(date) else { throw error }
+      return try await service.runCommand(workspaceId, owner, date, command)
+    }
+  }
+
+  static func isPageNotOpen(_ error: Error) -> Bool {
+    error.localizedDescription.contains("today_page_not_open")
   }
 
   func moveAcross(date: String, targetDate: String, ids: [String], parentId: String? = nil, index: Int? = nil, within: String? = nil, sourceRows: [TodayNodeRow]? = nil) async -> TodayPageModel? {
