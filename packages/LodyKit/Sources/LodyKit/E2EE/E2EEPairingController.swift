@@ -128,7 +128,9 @@ final class E2EEPairingModel: ObservableObject {
     self.mode = initialMode
     self.workspaceId = workspaceId
     self.previewMode = previewMode
-    withdrawRequest = previewMode ? { _ in } : Self.withdraw
+    withdrawRequest = { sessionId in
+      if !previewMode { Self.withdraw(sessionId) }
+    }
     if let initialCode, !initialCode.isEmpty {
       self.codeInput = initialCode
     }
