@@ -497,6 +497,14 @@ function makeFullCloudEnv(accountId, upstream) {
             : { ok: false, errorCode: 'not_found' };
         }
 
+        // A rotation that stages its keys first; the recovery vault is what delivers them here.
+        if (path === 'e2eeEpochStaging:stageGroup') {
+          return { ok: true, value: { ok: true, group: args.group } };
+        }
+        if (path === 'e2eeEpochStaging:readGroup') {
+          return { ok: true, value: null };
+        }
+
         // ---- Secondary P2 endpoints ----
         if (path === 'e2eeMembers:revoke') {
           assert.equal(typeof args.workspaceId, 'string');
