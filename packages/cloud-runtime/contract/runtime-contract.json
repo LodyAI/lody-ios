@@ -1896,7 +1896,12 @@
         "free_session_turn_limit_reached",
         "metadata_not_ready",
         "machine_not_ready",
-        "connection_switched"
+        "connection_switched",
+        "machine_unavailable",
+        "agent_unavailable",
+        "project_unavailable",
+        "project_group_unavailable",
+        "branch_required"
       ]
     },
     "CreateSessionResult": {

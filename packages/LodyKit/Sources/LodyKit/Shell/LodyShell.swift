@@ -181,12 +181,16 @@ final class LodyShell {
     target.pushViewController(page, animated: page.spec.animation != "none")
   }
 
-  func openSessionFromExternal(_ id: String) {
+  func openSessionFromExternal(_ id: String, choice: ModelChoice? = nil) {
     guard let navigation else { preconditionFailure("Application navigation has not started") }
+    if navigation.viewControllers.count == 1, navigation.presentedViewController == nil,
+       HomeController.current?.isShowingSession(id) == true {
+      return
+    }
     let open = {
       HomeController.current?.reset()
       navigation.popToRootViewController(animated: false)
-      HomeController.current?.openSession(id)
+      HomeController.current?.openSession(id, choice: choice)
     }
     if navigation.presentedViewController != nil { navigation.dismiss(animated: true, completion: open) }
     else { open() }

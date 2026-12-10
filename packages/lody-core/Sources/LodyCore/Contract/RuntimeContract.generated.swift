@@ -2863,6 +2863,11 @@ extension RuntimeContract {
     case metadataNotReady = "metadata_not_ready"
     case machineNotReady = "machine_not_ready"
     case connectionSwitched = "connection_switched"
+    case machineUnavailable = "machine_unavailable"
+    case agentUnavailable = "agent_unavailable"
+    case projectUnavailable = "project_unavailable"
+    case projectGroupUnavailable = "project_group_unavailable"
+    case branchRequired = "branch_required"
   }
 
   public struct CreateSessionResultCreated: Codable, Sendable, Equatable {

@@ -15,13 +15,18 @@ let options = CreationOptions(sessionId: "cached", project: project, agents: [
 ], capabilities: [])
 
 // Snapshot: catalog, options and prefs round-trip; nothing but catalog fields is stored.
-try ShareStore.writeCatalog(#"{"userId":"u1","workspaceId":"w1","projects":[{"id":"p1","machineId":"m1","name":"Alpha","rootPath":"/tmp/alpha"}],"machineNames":{"m1":"Mac"},"token":"secret"}"#)
+try ShareStore.writeCatalog(#"{"userId":"u1","workspaceId":"w1","projects":[{"id":"p1","machineId":"m1","name":"Alpha","rootPath":"/tmp/alpha"}],"machineIds":["m1","m2"],"machineNames":{"m1":"Mac"},"token":"secret"}"#)
 let catalogText = try String(contentsOf: root.appendingPathComponent("catalog.json"), encoding: .utf8)
 check(!catalogText.contains("secret") && !catalogText.contains("token"), "unknown fields such as tokens are dropped")
 check(ShareStore.catalog()?.projects == [project], "catalog round-trip")
 try ShareStore.writeOptions(options, target: "p1")
-try ShareStore.writeOptions(options, target: "chat")
-check(ShareStore.options("p1") == options && ShareStore.options("chat") == options, "options round-trip")
+let m2Agent = CreationAgent(id: "c2", name: "Claude", machineId: "m2", machineName: "Mac Two", cliType: "builtin", agentType: "claude")
+let removedAgent = CreationAgent(id: "c3", name: "Gone", machineId: "m3", machineName: "Removed", cliType: "builtin", agentType: "codex")
+try ShareStore.writeOptions(CreationOptions(sessionId: "all", agents: [options.agents[0], m2Agent, removedAgent], capabilities: []), target: "chat")
+try ShareStore.writeOptions(options, target: "chat", merge: true)
+check(Set(ShareStore.options("chat")?.agents.map(\.machineId) ?? []) == ["m1", "m2"],
+  "merge writeOptions preserves offline known machines and drops machines removed from catalog")
+check(ShareStore.options("p1") == options, "options round-trip")
 check(ShareStore.optionsPath("github:o/r") == "options/github%3Ao%2Fr.json", "targets are file-safe")
 try ShareStore.writePrefs(CreatePrefs(projectId: "p1", context: "project"))
 check(ShareStore.prefs()?.projectId == "p1", "prefs round-trip")
@@ -41,7 +46,7 @@ try Data("hello".utf8).write(to: source)
 defer { try? FileManager.default.removeItem(at: source) }
 func manifest(_ createdAt: Double, attachments: [ShareAttachment] = []) -> ShareManifest {
   ShareManifest(id: UUID().uuidString.lowercased(), createdAt: createdAt, userId: "u1", workspaceId: "w1",
-    projectId: "p1", context: "project", text: "Look", attachments: attachments, draft: nil)
+    projectId: "p1", context: "project", text: "Look", attachments: attachments, delivery: .edit(nil))
 }
 let later = manifest(2)
 let first = manifest(1, attachments: [ShareAttachment(id: "a1", name: "../note.txt", uri: source.absoluteString, kind: "file")])
@@ -50,20 +55,33 @@ try ShareStore.enqueue(first, files: [source])
 check(ShareStore.pending().map(\.id) == [first.id, later.id], "inbox drains oldest first")
 let stored = ShareStore.pending()[0].attachments[0]
 check(!stored.uri.contains("/") && stored.uri.hasSuffix("-note.txt"), "stored attachment stays inside its entry")
-let adopted = try ShareStore.adopt(first.id)
-let adoptedURL = URL(string: adopted.attachments[0].uri)!
-check(adoptedURL.path.hasPrefix(FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path)
-  || adoptedURL.path.hasPrefix(FileManager.default.temporaryDirectory.path), "adopted attachment is in the app tmp")
-check(try String(contentsOf: adoptedURL, encoding: .utf8) == "hello", "adopted content")
-try? FileManager.default.removeItem(at: adoptedURL)
+var adoptedURL: URL?
+_ = try await ShareStore.withAdopted(first.id) { adopted in
+  let url = URL(string: adopted.attachments[0].uri)!
+  adoptedURL = url
+  check(url.path.hasPrefix(FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path)
+    || url.path.hasPrefix(FileManager.default.temporaryDirectory.path), "adopted attachment is in the app tmp")
+  check(try String(contentsOf: url, encoding: .utf8) == "hello", "adopted content")
+  return false
+}
+check(adoptedURL.map { !FileManager.default.fileExists(atPath: $0.path) } == true, "withAdopted cleans up temp files when ownership is not kept")
 ShareStore.remove(first.id)
 check(ShareStore.pending().map(\.id) == [later.id], "removed entry leaves the queue")
+
+// Legacy manifest JSON without `intent` decodes cleanly into ShareDelivery.
+let legacySendJSON = #"{"id":"11111111-1111-1111-1111-111111111111","createdAt":1,"userId":"u1","workspaceId":"w1","context":"chat","text":"hi","attachments":[],"draft":{"sessionId":"s1","userId":"u1","workspaceId":"w1","projectName":"Chat","agent":{"id":"c","name":"Codex","machineId":"m1","machineName":"Mac","cliType":"builtin","agentType":"codex"},"choice":{}}}"#
+let decodedLegacy = CreateJSON.decode(ShareManifest.self, legacySendJSON)
+if case .send(let legacyDraft)? = decodedLegacy?.delivery {
+  check(legacyDraft.sessionId == "s1", "legacy manifest with draft decodes as .send")
+} else {
+  fatalError("Expected legacy manifest with draft to decode as .send")
+}
 
 // Ids from outside are never paths.
 check((try? ShareStore.adopt("../catalog")) == nil, "traversal id rejected")
 ShareStore.remove("..")
 check(FileManager.default.fileExists(atPath: root.path), "traversal remove ignored")
-check((try? ShareStore.enqueue(ShareManifest(id: "../x", createdAt: 0, userId: "u1", workspaceId: "w1", context: "chat", text: "", attachments: []), files: [])) == nil,
+check((try? ShareStore.enqueue(ShareManifest(id: "../x", createdAt: 0, userId: "u1", workspaceId: "w1", projectId: nil, context: "chat", text: "", attachments: [], delivery: .edit(nil)), files: [])) == nil,
   "enqueue refuses non-uuid ids")
 
 // A failed attachment copy leaves no partial entry behind.
@@ -108,29 +126,69 @@ struct ShareCheckAccount {
 @MainActor final class LodyPageController { var onClose: (() -> Void)? }
 @MainActor enum LodyShell {
   static var shared: LodyShell.Type { Self.self }
-  static func close(from: LodyPageController) { fatalError("Unexpected form") }
+  static func close(from: LodyPageController) {}
   static var onOpen: ((String) -> Void)?
-  static func openSessionFromExternal(_ id: String) { onOpen?(id) }
+  static var openedChoices: [String: ModelChoice?] = [:]
+  static func openSessionFromExternal(_ id: String, choice: ModelChoice? = nil) {
+    openedChoices[id] = choice
+    onOpen?(id)
+  }
 }
 @MainActor enum SessionNavigation {
-  static func handle(_ name: String, _ fields: [String: Any]) throws -> LodyPageController? { fatalError("Unexpected form") }
+  static var createHandler: ((CreateNavigationRequest) throws -> LodyPageController?)?
+  static func openCreate(_ request: CreateNavigationRequest) throws -> LodyPageController? {
+    if let createHandler { return try createHandler(request) }
+    fatalError("Unexpected form")
+  }
 }
 @MainActor enum CreateSessionService {
   static var live: CreateSessionService.Type { Self.self }
   static var response: CreationOptions?
+  static var shareResponse: CreationOptions?
+  static var shareError: Error?
+  static var optionsError: Error?
+  static var cachedBranchMap: [String: CreateBranches] = [:]
+  static var liveBranchMap: [String: CreateBranches] = [:]
   static func prefsKey(userId: String, workspaceId: String) -> String { "create:\(userId):\(workspaceId)" }
   static func readPrefs(_ key: String) async -> CreatePrefs? { nil }
   static func options(_ workspace: String, _ project: String?) async throws -> CreationOptions {
+    if let optionsError { throw optionsError }
     guard let response else { fatalError("Unexpected network") }
     return response
   }
+  static func shareOptions(_ workspace: String) async throws -> CreationOptions {
+    if let shareError { throw shareError }
+    if let shareResponse { return shareResponse }
+    guard let response else { throw CocoaError(.fileNoSuchFile) }
+    return response
+  }
+  static func cachedBranches(_ userId: String, _ workspaceId: String, _ repo: String) async -> CreateBranches? {
+    cachedBranchMap[repo]
+  }
+  static func branches(_ workspaceId: String, _ repo: String, _ page: Int) async throws -> CreateBranches {
+    guard let found = liveBranchMap[repo] else { throw CocoaError(.fileNoSuchFile) }
+    return found
+  }
+  static func persistBranches(_ userId: String, _ workspaceId: String, _ repo: String, _ branches: CreateBranches) {}
   static func roles(_ workspace: String) async throws -> [RuntimeContract.AgentRoleItem] { [] }
   static func projectGroups(_ workspace: String) async throws -> [RuntimeContract.ProjectGroupItem] { [] }
 }
 @MainActor enum OutboxSession {
   static var shared: OutboxSession.Type { Self.self }
+  static var records: [OutboxRecord] = []
+  static var putCount = 0
+  static var failPut = false
+  static func existingRecord(user: String, workspace: String, sessionId: String, sendId: String) async -> OutboxRecord? {
+    records.first { $0.sessionId == sessionId || $0.sendId == sendId }
+  }
   static func put(user: String, workspace: String, json: String) throws -> Task<Void, Error> {
     guard let record = OutboxRecord.decode(json) else { fatalError("Invalid delivered draft") }
+    if failPut {
+      return Task { throw CocoaError(.fileWriteUnknown) }
+    }
+    putCount += 1
+    records.removeAll { $0.sessionId == record.sessionId }
+    records.append(record)
     return Task {
       let file = root.appendingPathComponent("delivered-" + record.sessionId + ".json")
       try Data(json.utf8).write(to: file, options: .atomic)
@@ -243,7 +301,7 @@ func queued(_ workspace: String, time: Double, user: String = "share-user") -> S
   let draft = CreateSessionDraft(sessionId: "session-" + workspace, userId: user, workspaceId: workspace,
     projectId: "p1", projectName: "Alpha", agent: options.agents[0], choice: ModelChoice())
   return ShareManifest(id: UUID().uuidString.lowercased(), createdAt: time, userId: user, workspaceId: workspace,
-    projectId: "p1", context: "project", text: "Share to " + workspace, attachments: [], draft: draft)
+    projectId: "p1", context: "project", text: "Share to " + workspace, attachments: [], delivery: .send(draft))
 }
 let foreign = queued("encrypted", time: 0, user: "different-account")
 let unknown = queued("waiting", time: 1)
@@ -284,3 +342,148 @@ CatalogSession.onSelect = nil; LodyShell.onOpen = nil
 check(retryOutcome == "session-waiting" && ShareStore.pending().isEmpty, "Confirmed plaintext admission releases the retained share")
 check(CatalogSession.selections == ["waiting"], "Only a now-admitted workspace can trigger an automatic switch")
 print("PASS: a retained unknown Share entry delivers after explicit plaintext classification")
+
+// Cold start / syncing confirmed send: hands off directly to Outbox while loading == true,
+// preserves full config & attachments without popping a New Session sheet, and deduplicates repeat handoff.
+ShareStore.clear()
+OutboxSession.records = []
+OutboxSession.putCount = 0
+OutboxSession.failPut = false
+LodyShell.openedChoices = [:]
+let coldCoordinator = NativeShareCoordinator()
+defer { coldCoordinator.stop() }
+coldCoordinator.workspaceMode = { _ in .plaintext }
+AuthSession.snapshot = .init(account: ShareCheckAccount(user: .init(id: "u1"), workspaces: [.init(id: "w1")]))
+SessionSource.live.state = SessionListState(
+  key: "u1:w1", userId: "u1", workspaceId: "w1",
+  catalog: SessionCatalog(machineIds: ["m1", "m2"], machineNames: ["m1": "Studio Mac"]),
+  loading: true, connected: true
+)
+let coldAttachmentFile = FileManager.default.temporaryDirectory.appendingPathComponent("share-cold-\(UUID().uuidString).txt")
+try Data("cold-body".utf8).write(to: coldAttachmentFile)
+defer { try? FileManager.default.removeItem(at: coldAttachmentFile) }
+let fullChoice = ModelChoice(modelId: "gpt-5", effort: "high", modeId: "agent-full-access", configOptionValues: ["fast-mode": .bool(true)])
+let fullDraft = CreateSessionDraft(
+  sessionId: "session-cold-1", userId: "u1", workspaceId: "w1",
+  projectId: "github:Owner/Repo", projectName: "Owner/Repo", branch: "feature/share",
+  agent: options.agents[0], choice: fullChoice, reasoningEffortConfigId: "reasoning_effort",
+  agentRoleId: "role-1", agentRoleRevision: 3, useWorktree: nil, mcpServerIds: ["mcp-1"]
+)
+let coldManifest = ShareManifest(
+  id: UUID().uuidString.lowercased(), createdAt: 10, userId: "u1", workspaceId: "w1",
+  projectId: "github:Owner/Repo", context: "project", text: "Fix share handoff",
+  attachments: [ShareAttachment(id: "att-1", name: "spec.txt", uri: coldAttachmentFile.absoluteString, kind: "file")],
+  delivery: .send(fullDraft)
+)
+try ShareStore.enqueue(coldManifest, files: [coldAttachmentFile])
+
+// Persist failure must keep inbox entry queued for retry and clean up adopted temp files.
+OutboxSession.failPut = true
+coldCoordinator.reconcile()
+for _ in 0..<20 where LodyToastOverlay.messages.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+check(ShareStore.pending().map(\.id) == [coldManifest.id] && OutboxSession.putCount == 0,
+  "Failed Outbox persistence leaves Share entry queued for retry")
+OutboxSession.failPut = false
+
+// Cold start wake: requestWake(ready: false) defers until reconcile(), then hands off directly to Outbox while loading == true.
+coldCoordinator.requestWake(ready: false)
+let coldOpened = await withCheckedContinuation { (done: CheckedContinuation<String, Never>) in
+  LodyShell.onOpen = { done.resume(returning: $0) }
+  coldCoordinator.reconcile()
+}
+LodyShell.onOpen = nil
+check(coldOpened == "session-cold-1", "Confirmed send opens pending session immediately while catalog is still syncing")
+check(LodyShell.openedChoices["session-cold-1"] == fullChoice, "External open preserves chosen model/effort/mode")
+check(OutboxSession.putCount == 1 && ShareStore.pending().isEmpty, "Confirmed send persists once to Outbox and clears inbox")
+let savedRecord = OutboxSession.records.first { $0.sessionId == "session-cold-1" }
+check(savedRecord?.sendId == coldManifest.id.lowercased(), "Outbox sendId matches manifest id for deduplication")
+if case .array(let savedAttachments)? = savedRecord?.send["attachments"],
+   let firstUri = savedAttachments.first?.object?["uri"]?.string,
+   let firstURL = URL(string: firstUri) {
+  check(try String(contentsOf: firstURL, encoding: .utf8) == "cold-body", "Adopted attachment survives handoff")
+  try? FileManager.default.removeItem(at: firstURL)
+} else {
+  fatalError("Expected adopted attachment in Outbox record")
+}
+
+// Repeat handoff of the exact same manifest must deduplicate and never overwrite Outbox.
+try ShareStore.enqueue(coldManifest, files: [coldAttachmentFile])
+let dedupOpened = await withCheckedContinuation { (done: CheckedContinuation<String, Never>) in
+  LodyShell.onOpen = { done.resume(returning: $0) }
+  coldCoordinator.wake()
+}
+LodyShell.onOpen = nil
+check(dedupOpened == "session-cold-1" && OutboxSession.putCount == 1 && ShareStore.pending().isEmpty,
+  "Duplicate handoff deduplicates against existing Outbox record without overwriting or re-sending")
+print("PASS: cold-launch confirmed send retries failed persistence, hands off directly to Outbox with attachments, and deduplicates repeat handoff")
+
+// Explicit Edit-in-App (`delivery: .edit`) waits for catalog sync and opens the typed CreateNavigationRequest without touching Outbox.
+let editSelection = ShareSelectionSnapshot(
+  machineId: "m1", projectId: "github:Owner/Repo", context: "project", branch: "feature/share",
+  agentKey: "m1:c", agentConfigId: "c", choice: fullChoice, agentRoleId: "role-1", agentRoleRevision: 3
+)
+let editManifest = ShareManifest(
+  id: UUID().uuidString.lowercased(), createdAt: 20, userId: "u1", workspaceId: "w1",
+  projectId: "github:Owner/Repo", context: "project", text: "Edit me in app",
+  attachments: [], delivery: .edit(editSelection)
+)
+try ShareStore.enqueue(editManifest, files: [])
+var openedRequest: CreateNavigationRequest?
+SessionNavigation.createHandler = { request in
+  openedRequest = request
+  let page = LodyPageController()
+  DispatchQueue.main.async { page.onClose?() }
+  return page
+}
+coldCoordinator.reconcile()
+await Task.yield()
+check(openedRequest == nil && ShareStore.pending().count == 1, "Edit-in-app waits while catalog is loading")
+SessionSource.live.state.loading = false
+coldCoordinator.reconcile()
+for _ in 0..<40 where openedRequest == nil { try await Task.sleep(for: .milliseconds(25)) }
+SessionNavigation.createHandler = nil
+check(OutboxSession.putCount == 1 && ShareStore.pending().isEmpty, "Edit-in-app never auto-sends to Outbox")
+check(openedRequest?.initialSelection == editSelection, "Edit-in-app preserves full machine/project/branch/agent/choice/role selection")
+print("PASS: explicit Edit-in-App preserves full selection and never auto-sends")
+
+// Snapshot prefetch: failed options fetch must not latch completedOptionsKey, and retry fills includeOffline options + GitHub branches.
+ShareStore.clear()
+let prefetchCoordinator = NativeShareCoordinator()
+defer { prefetchCoordinator.stop() }
+prefetchCoordinator.workspaceMode = { _ in .plaintext }
+let m1Agent = CreationAgent(id: "c1", name: "Codex", machineId: "m1", machineName: "Mac One", cliType: "builtin", agentType: "codex")
+let offlineCap = CreationOptions(sessionId: "all", agents: [m1Agent, m2Agent], capabilities: [])
+CreateSessionService.shareError = CocoaError(.fileReadUnknown)
+CreateSessionService.optionsError = CocoaError(.fileReadUnknown)
+CreateSessionService.cachedBranchMap = ["Owner/Cached": CreateBranches(names: ["main", "dev"], defaultBranch: "main")]
+CreateSessionService.liveBranchMap = ["Owner/Live": CreateBranches(names: ["trunk"], defaultBranch: "trunk")]
+SessionSource.live.state = SessionListState(
+  key: "u1:w1", userId: "u1", workspaceId: "w1",
+  catalog: SessionCatalog(
+    projects: [
+      SessionProject(id: "github:Owner/Cached", name: "Owner/Cached"),
+      SessionProject(id: "github:Owner/Live", name: "Owner/Live"),
+    ],
+    machineIds: ["m1", "m2"],
+    machineNames: ["m1": "Mac One"]
+  ),
+  loading: false, connected: true
+)
+// First pass fails options: branches still mirror/prefetch, and completedOptionsKey must NOT latch.
+prefetchCoordinator.reconcile()
+for _ in 0..<40 where ShareStore.branches("Owner/Live") == nil { try await Task.sleep(for: .milliseconds(25)) }
+check(ShareStore.options(CreateLogic.chatTarget) == nil, "failed options prefetch writes no stale options")
+check(ShareStore.branches("Owner/Cached")?.names == ["main", "dev"], "Coordinator mirrors LocalStore cached branches into ShareStore")
+check(ShareStore.branches("Owner/Live")?.names == ["trunk"], "Coordinator prefetches GitHub branches into ShareStore")
+// Second pass succeeds via plain reconcile() (proving completedOptionsKey did not latch on failure).
+CreateSessionService.shareError = nil
+CreateSessionService.optionsError = nil
+CreateSessionService.shareResponse = offlineCap
+prefetchCoordinator.reconcile()
+for _ in 0..<40 where ShareStore.options(CreateLogic.chatTarget)?.agents.count != 2 {
+  try await Task.sleep(for: .milliseconds(25))
+}
+check(ShareStore.catalog()?.machineIds == ["m1", "m2"], "Catalog snapshot carries all machineIds including unnamed ones")
+check(Set(ShareStore.options(CreateLogic.chatTarget)?.agents.map(\.machineId) ?? []) == ["m1", "m2"],
+  "Coordinator retries unlatched options and writes includeOffline snapshot covering all machines")
+print("PASS: Share snapshot preserves machineIds, retries after failed options fetch, and syncs GitHub branches")

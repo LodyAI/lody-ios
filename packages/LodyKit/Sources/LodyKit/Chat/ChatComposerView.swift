@@ -1234,6 +1234,23 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     attachments = drafts.map { ChatAttachment(id: $0.id, name: $0.name, url: $0.uri, isImage: $0.kind == "image") }
     updateComposer()
   }
+
+  /// Non-destructive snapshot of the current draft text and attachments (for Share "Edit in App").
+  func draftSnapshot() -> [String: Any] {
+    let body = input.markdown
+    let shown = input.text ?? body
+    let refs = input.text == nil ? [] : input.chipReferences
+    var payload: [String: Any] = [
+      "text": body,
+      "displayText": shown,
+      "references": refs,
+      "attachments": attachments.map {
+        ["id": $0.id, "name": $0.name, "uri": $0.url.absoluteString, "kind": $0.isImage ? "image" : "file"]
+      },
+    ]
+    if !quotes.isEmpty { payload["quotes"] = quotes.map(\.json) }
+    return payload
+  }
   func clearDraft(token: Int) {
     guard token > lastClearToken else { return }
     lastClearToken = token

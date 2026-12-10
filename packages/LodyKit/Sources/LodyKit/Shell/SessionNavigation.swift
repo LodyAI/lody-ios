@@ -34,62 +34,87 @@ enum SessionNavigation {
       let content = LodyNativePages.make("session-share", params: SessionController.json(["workspaceId": state.workspaceId, "sessionId": id]))!
       LodyShell.shared.presentNative(content, title: String(localized: "share.title", bundle: .lody), grabber: true)
     case "create":
-      let mode = state.workspace?.resolvedMode ?? .unknown
-      guard mode == .plaintext || (mode == .e2ee && E2EESessionStore.shared.isUnlocked(state.workspaceId)) else {
-        throw WorkspaceContentError.blocked
-      }
-      if fields["draft"] == nil, let existing = activeCreatePage, !existing.closed,
-         !existing.isBeingDismissed, existing.navigationController?.isBeingDismissed != true,
-         !existing.isMovingFromParent {
-        return existing
-      }
-      var params = CreateSessionHostParams()
-      params.userId = state.userId; params.workspaceId = state.workspaceId
-      // Most recently active first: the new-session project menu offers the first five.
-      params.projects = InboxSections.sortProjects(state.catalog.projects, sessions: state.catalog.sessions, sort: .activity).filter { !SessionRows.isChat($0.id) }.map {
-        CreateProject(id: $0.id, machineId: $0.machineId, name: $0.name, rootPath: $0.rootPath)
-      }
-      params.machineNames = state.catalog.machineNames
-      params.machineOs = state.catalog.machineOs
-      params.projectId = fields["projectId"] as? String; params.context = fields["context"] as? String
       let draft = fields["draft"] as? [String: Any]
-      params.initialText = draft?["text"] as? String
-      params.initialAttachmentsJSON = draft?["attachmentsJSON"] as? String
-      params.relay = true
-      let regular = HomeController.current?.traitCollection.horizontalSizeClass == .regular
-      // iPhone: like web, new session is its own full screen, pushed over Home (back returns).
-      // The form brings its own navigation bar for its pickers, so the shell page hides its own.
-      // Shared content keeps the sheet it is handed off in.
-      params.pushed = !regular && fields["sheet"] as? Bool != true
-      let content = CreateSessionHostController(params: params)
-      content.onCreated = { created in
-        guard source.state.key == state.key else { throw OutboxError.scopeExpired }
-        let session = created["session"] as! [String: Any]
-        guard source.state.catalog.session(session["id"] as! String) != nil else { throw OutboxError.scopeExpired }
-        let choice = ModelChoice(modelId: created["modelId"] as? String, effort: created["effort"] as? String, modeId: created["modeId"] as? String)
-        if params.pushed == true {
-          // Prepare Home's destination beneath the form without a second split-view animation.
-          UIView.performWithoutAnimation {
-            open(session["id"] as! String, choice: choice, source: source)
-            HomeController.current?.view.layoutIfNeeded()
-          }
-        } else {
-          open(session["id"] as! String, choice: choice, source: source)
-        }
-      }
-      if params.pushed == true,
-        let page = LodyShell.shared.pushRootNative(content, title: String(localized: "create.title", bundle: .lody), headerShown: false) {
-        activeCreatePage = page
-        return page
-      }
-      if !regular, let label = fields["zoomSourceLabel"] as? String { LodySheetZoom.prepare(sourceLabel: label) }
-      let page = LodyShell.shared.presentNative(content, title: String(localized: "create.title", bundle: .lody),
-        detents: regular ? [1] : [0.62, 1], grabber: !regular, headerShown: false)
-      activeCreatePage = page
-      return page
+      let selection = (fields["selectionJSON"] as? String).flatMap { CreateJSON.decode(ShareSelectionSnapshot.self, $0) }
+      return try openCreate(CreateNavigationRequest(
+        workspaceId: fields["workspaceId"] as? String,
+        userId: fields["userId"] as? String,
+        projectId: fields["projectId"] as? String,
+        context: fields["context"] as? String,
+        initialText: draft?["text"] as? String,
+        initialAttachmentsJSON: draft?["attachmentsJSON"] as? String,
+        initialSelection: selection,
+        sheet: fields["sheet"] as? Bool == true,
+        zoomSourceLabel: fields["zoomSourceLabel"] as? String,
+        onSubmitted: fields["onSubmitted"] as? (@MainActor () -> Void)
+      ))
     default: preconditionFailure("Unknown session navigation: \(action)")
     }
     return nil
+  }
+
+  @discardableResult
+  static func openCreate(_ request: CreateNavigationRequest) throws -> LodyPageController? {
+    let source = HomeController.current?.source ?? .live
+    let state = source.state
+    if let workspace = request.workspaceId, workspace != state.workspaceId { throw OutboxError.scopeExpired }
+    if let user = request.userId, user != state.userId { throw OutboxError.scopeExpired }
+    let mode = state.workspace?.resolvedMode ?? .unknown
+    guard mode == .plaintext || (mode == .e2ee && E2EESessionStore.shared.isUnlocked(state.workspaceId)) else {
+      throw WorkspaceContentError.blocked
+    }
+    let hasInitialDraft = request.initialText != nil || request.initialAttachmentsJSON != nil
+    if !hasInitialDraft, let existing = activeCreatePage, !existing.closed,
+       !existing.isBeingDismissed, existing.navigationController?.isBeingDismissed != true,
+       !existing.isMovingFromParent {
+      return existing
+    }
+    var params = CreateSessionHostParams()
+    params.userId = state.userId; params.workspaceId = state.workspaceId
+    // Most recently active first: the new-session project menu offers the first five.
+    params.projects = InboxSections.sortProjects(state.catalog.projects, sessions: state.catalog.sessions, sort: .activity).filter { !SessionRows.isChat($0.id) }.map {
+      CreateProject(id: $0.id, machineId: $0.machineId, name: $0.name, rootPath: $0.rootPath)
+    }
+    params.machineIds = state.catalog.machineIds
+    params.machineNames = state.catalog.machineNames
+    params.machineOs = state.catalog.machineOs
+    params.projectId = request.projectId; params.context = request.context
+    params.initialText = request.initialText
+    params.initialAttachmentsJSON = request.initialAttachmentsJSON
+    params.initialSelection = request.initialSelection
+    params.relay = true
+    let regular = HomeController.current?.traitCollection.horizontalSizeClass == .regular
+    // iPhone: like web, new session is its own full screen, pushed over Home (back returns).
+    // The form brings its own navigation bar for its pickers, so the shell page hides its own.
+    // Shared content keeps the sheet it is handed off in.
+    params.pushed = !regular && !request.sheet
+    let content = CreateSessionHostController(params: params)
+    content.onSubmitted = request.onSubmitted
+    content.onCreated = { created in
+      guard source.state.key == state.key else { throw OutboxError.scopeExpired }
+      let session = created["session"] as! [String: Any]
+      guard source.state.catalog.session(session["id"] as! String) != nil else { throw OutboxError.scopeExpired }
+      let choice = ModelChoice(modelId: created["modelId"] as? String, effort: created["effort"] as? String, modeId: created["modeId"] as? String)
+      if params.pushed == true {
+        // Prepare Home's destination beneath the form without a second split-view animation.
+        UIView.performWithoutAnimation {
+          open(session["id"] as! String, choice: choice, source: source)
+          HomeController.current?.view.layoutIfNeeded()
+        }
+      } else {
+        open(session["id"] as! String, choice: choice, source: source)
+      }
+    }
+    if params.pushed == true,
+      let page = LodyShell.shared.pushRootNative(content, title: String(localized: "create.title", bundle: .lody), headerShown: false) {
+      activeCreatePage = page
+      return page
+    }
+    if !regular, let label = request.zoomSourceLabel { LodySheetZoom.prepare(sourceLabel: label) }
+    let page = LodyShell.shared.presentNative(content, title: String(localized: "create.title", bundle: .lody),
+      detents: regular ? [1] : [0.62, 1], grabber: !regular, headerShown: false)
+    activeCreatePage = page
+    return page
   }
 
   private static func open(_ id: String, query: String = "", choice: ModelChoice? = nil, source: SessionSource) {

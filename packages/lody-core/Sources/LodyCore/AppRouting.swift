@@ -435,14 +435,41 @@ public enum NotificationNavigation {
   }
 }
 
+public enum ShareWorkspaceAdmission: Equatable, Sendable {
+  case plaintext
+  case encrypted
+  case unknown
+}
+
+public enum ShareDeliveryKind: Equatable, Sendable {
+  /// Confirmed Send with a complete draft: enters Outbox immediately without waiting on catalog sync.
+  case directOutbox
+  /// Explicit Edit in App or incomplete configuration: waits for catalog load before opening the form.
+  case editForm
+}
+
 public enum ShareInboxRouting {
-  public enum Step: Equatable, Sendable { case discard, workspace(String), wait, deliver }
+  public enum Step: Equatable, Sendable {
+    case discard
+    case discardUnsupported
+    case skip
+    case workspace(String)
+    case wait
+    case deliver
+  }
 
   public static func resolve(user: String, workspaces: [String], selected: String, loading: Bool,
-                             entryUser: String, entryWorkspace: String) -> Step {
+                             entryUser: String, entryWorkspace: String,
+                             workspaceAdmission: ShareWorkspaceAdmission = .plaintext,
+                             delivery: ShareDeliveryKind = .editForm) -> Step {
     guard user == entryUser, workspaces.contains(entryWorkspace) else { return .discard }
+    switch workspaceAdmission {
+    case .encrypted: return .discardUnsupported
+    case .unknown: return .skip
+    case .plaintext: break
+    }
     if selected != entryWorkspace { return .workspace(entryWorkspace) }
-    if loading { return .wait }
+    if delivery == .editForm && loading { return .wait }
     return .deliver
   }
 }

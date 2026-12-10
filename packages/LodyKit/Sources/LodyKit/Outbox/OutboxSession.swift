@@ -140,6 +140,12 @@ final class OutboxSession {
 
   func outboxStore(user: String, workspace: String) -> OutboxStore? { store(user: user, workspace: workspace) }
 
+  /// Delegates to `OutboxStore.existingRecord` so Share handoff waits for SQLite restore before deduplicating.
+  func existingRecord(user: String, workspace: String, sessionId: String, sendId: String) async -> OutboxRecord? {
+    guard let store = store(user: user, workspace: workspace) else { return nil }
+    return await store.existingRecord(sessionId: sessionId, sendId: sendId)
+  }
+
   func pendingSessions(user: String, workspace: String, excluding server: [String: String]) -> [OutboxValue] {
     guard let store = store(user: user, workspace: workspace) else { return [] }
     return store.snapshot.records.filter { server[$0.sessionId] == nil }.map { .object($0.session) }

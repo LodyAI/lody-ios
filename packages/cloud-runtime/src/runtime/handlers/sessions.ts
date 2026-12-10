@@ -422,6 +422,31 @@ export function registerSessions(
   const transientCreateError = (error: unknown) =>
     error instanceof Error &&
     ['network_error', 'timeout', 'rate_limited'].includes(error.message);
+  const mapCreateError = (error: unknown) => {
+    if (error instanceof Error) {
+      if (error.message === 'session_already_exists')
+        return { state: 'unknown' as const };
+      if (error.message === 'project_unavailable')
+        return {
+          state: 'rejected' as const,
+          reason: 'project_unavailable' as const,
+        };
+      if (
+        error.message === 'project_machine_mismatch' ||
+        error.message === 'multi_repo_unsupported'
+      )
+        return {
+          state: 'rejected' as const,
+          reason: 'project_group_unavailable' as const,
+        };
+    }
+    if (transientCreateError(error))
+      return {
+        state: 'rejected' as const,
+        reason: 'metadata_not_ready' as const,
+      };
+    return { state: 'rejected' as const };
+  };
   channel.handle('createTab', async (args) => {
     const first = await readyMeta(args.workspaceId, {
       wait: true,
@@ -487,11 +512,7 @@ export function registerSessions(
       }
       return result;
     } catch (error) {
-      if (error instanceof Error && error.message === 'session_already_exists')
-        return { state: 'unknown' };
-      if (transientCreateError(error))
-        return { state: 'rejected', reason: 'metadata_not_ready' };
-      return { state: 'rejected' };
+      return mapCreateError(error);
     } finally {
       creating = false;
     }
@@ -510,6 +531,8 @@ export function registerSessions(
     const replica = rechecked.replica;
     if (!isMachineReady(replica, args.machineId))
       return { state: 'rejected', reason: 'machine_not_ready' };
+    if (replica.flock.get(['e', `machine-${args.machineId}`]) !== true)
+      return { state: 'rejected', reason: 'machine_unavailable' };
     creating = true;
     try {
       const resolvedTab = args.parentSessionId
@@ -537,17 +560,30 @@ export function registerSessions(
               )
             ).find((project) => project.id === args.projectGroupId)
           : undefined;
-      if (
-        !tabContext &&
-        args.projectGroupId &&
-        (!group || state.workspace !== workspace)
-      )
-        return { state: 'rejected' };
+      if (!tabContext && args.projectGroupId && state.workspace !== workspace)
+        return { state: 'rejected', reason: 'connection_switched' };
+      if (!tabContext && args.projectGroupId && !group)
+        return { state: 'rejected', reason: 'project_group_unavailable' };
       const options = creationOptions(
         tabContext || group ? undefined : args.projectId,
         replica.flock,
         state.machineReplicas,
       );
+      if (
+        !options.agents.some(
+          (a) => a.id === args.agentConfigId && a.machineId === args.machineId,
+        )
+      )
+        return { state: 'rejected', reason: 'agent_unavailable' };
+      if (
+        !tabContext &&
+        !group &&
+        options.project?.id.startsWith('github:') === true &&
+        (typeof args.branch !== 'string' ||
+          !args.branch.trim() ||
+          args.branch.length > 255)
+      )
+        return { state: 'rejected', reason: 'branch_required' };
       const sources = tabContext ? undefined : ctx.statusSources?.();
       const [order] = sources
         ? planCommand(sources, {
@@ -595,11 +631,7 @@ export function registerSessions(
       }
       return result;
     } catch (error) {
-      if (error instanceof Error && error.message === 'session_already_exists')
-        return { state: 'unknown' };
-      if (transientCreateError(error))
-        return { state: 'rejected', reason: 'metadata_not_ready' };
-      return { state: 'rejected' };
+      return mapCreateError(error);
     } finally {
       creating = false;
     }
