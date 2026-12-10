@@ -84,6 +84,8 @@ class SettingsController: UIViewController {
       )
     } else if id == "workspace-members", let workspace {
       LodyShell.shared.pushNative(WorkspaceMembersController(workspaceId: workspace.id), title: String(localized: "workspace.members.title", bundle: .lody), from: self)
+    } else if id == "workspace-machines", workspace != nil {
+      LodyShell.shared.pushNative(MachinesController(), title: MachinesProjection.text("title"), from: self)
     } else if id == "e2ee-security-settings", let workspace, workspace.resolvedMode == .e2ee {
       LodyShell.shared.pushNative(
         E2EESecuritySettingsController(workspaceId: workspace.id), title: String(localized: "e2ee.security.title", bundle: .lody), from: self

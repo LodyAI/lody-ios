@@ -302,7 +302,9 @@ final class AgentProviderUsageController: LodyFormController {
 
   override func didMove(toParent parent: UIViewController?) {
     super.didMove(toParent: parent)
-    header?.leftBarButtonItems = [doneItem]
+    if !isPushedInNavigation {
+      header?.leftBarButtonItems = [doneItem]
+    }
   }
 
   private var windows: [LodyListVisualItem] {
