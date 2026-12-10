@@ -1,6 +1,5 @@
 import LodyCore
 import LodyDesignSystem
-import SwiftUI
 import UIKit
 
 struct AgentProviderFields: Encodable, Sendable {
@@ -21,532 +20,972 @@ struct AgentProviderFields: Encodable, Sendable {
   var presetEndpoint: String?
 }
 
-/// The provider editor: a header card (with the quota line and operation status), then Basics, Command
-/// (custom only), Account, Conversation defaults, Environment variables and Delete. Every value is a row
-/// that opens a sheet or a menu; sheets edit the draft and only Save persists it. More (…) holds
-/// Refresh capabilities, Save and test and Delete for saved providers.
+/// Level 2B: Clean, icon-led provider configuration screen pushed onto the Settings navigation stack.
+/// Short text values use direct inline inputs; deeper settings push focused Level 3 subpages.
 @MainActor
 final class AgentProviderEditorController: LodyFormController {
   var saved: ((AgentProviderSnapshot) -> Void)?
-  /// The provisional row, shown in the list while the save is in flight.
   var willSave: ((AgentProviderItem) -> Void)?
   var saveFailed: (() -> Void)?
   var deleteRequested: ((AgentProviderItem) -> Void)?
-  private let providerHeader = AgentProviderHeaderView()
-  private let quotaLine = AgentProviderQuotaLine()
-  private let quotaContainer = UIView()
-  private lazy var deleteButton = LodyFormButton.make(id: "provider-delete", title: text("delete"), destructive: true) { [weak self] in
-    self?.confirmDelete()
-  }
-  private let machine: AgentProviderMachine
-  private var item: AgentProviderItem?
-  private let catalog: [AgentProviderCatalogItem]
+  /// Target view controller to pop back to after creating a new provider (skips the Level 2A type picker).
+  weak var returnTarget: UIViewController?
+
+  private let draft: AgentProviderDraft
   private let scope: SettingsActor
   private let scopeKey: String
   private let service: AgentProviderService
   private let details: ProviderDetailService
-  private let presets: [ProviderPreset]
-  private let advanced = AgentProviderAdvanced()
-  private let operationStatus = LodyFormGroup.caption()
-  private let operationSpinner = UIActivityIndicatorView(style: .medium)
-  private var statusContainer: UIView?
-  private var refreshObserver: NSObjectProtocol?
-  private var activeOperation: String?
-  private var detailLoading = false
-  private var detailFailed = false
-  private let newID = UUID().uuidString.lowercased()
-  private var selected: AgentProviderCatalogItem?
-  private var busy = false
-  private var invalid = false
-  private var uncertain = false
-  private let provider = UIButton.lodyFormPicker("provider-type")
+
+  private let headerCard = AgentProviderHeaderCard()
+  private let nameField = LodyFormInlineFieldRow(
+    id: "provider-name",
+    title: AgentProviderSections.text("name"),
+    symbol: "tag",
+    placeholder: AgentProviderSections.text("namePlaceholder"),
+    limit: 200
+  )
+  private let commandField = LodyFormInlineFieldRow(
+    id: "provider-command",
+    title: AgentProviderSections.text("command"),
+    symbol: "terminal",
+    placeholder: "npx -y my-acp-agent --flag",
+    limit: 4096,
+    monospace: true
+  )
+
+  // Connection & Account controls
+  private let presetModeSegment = LodyFormSegmentedRow(
+    id: "provider-credential-mode",
+    title: AgentProviderSections.text("mode"),
+    symbol: "slider.horizontal.3"
+  )
+  private let deepSeekModeSegment = LodyFormSegmentedRow(
+    id: "provider-deepseek-mode",
+    title: AgentProviderSections.text("endpoint"),
+    symbol: "globe"
+  )
+  private let codexModeSegment = LodyFormSegmentedRow(
+    id: "provider-codex-mode",
+    title: AgentProviderSections.text("credentials"),
+    symbol: "key"
+  )
+  private let codexLockedRow = LodyFormBadgeRow(
+    id: "provider-codex-locked",
+    title: AgentProviderSections.text("credentials"),
+    symbol: "key"
+  )
+  private let apiKeyField = LodyFormInlineFieldRow(
+    id: "provider-credential",
+    title: AgentProviderSections.text("apiKey"),
+    symbol: "key.fill",
+    placeholder: "••••••••",
+    limit: 32000,
+    monospace: true,
+    secure: true
+  )
+  private let endpointChoiceButton = UIButton.lodyFormPicker("provider-endpoint-choice")
+  private lazy var endpointChoiceRow = LodyFormRow(
+    label: AgentProviderSections.text("endpoint"),
+    content: endpointChoiceButton,
+    picker: true
+  )
+  private let endpointField = LodyFormInlineFieldRow(
+    id: "provider-endpoint",
+    title: AgentProviderSections.text("endpointURL"),
+    symbol: "link",
+    placeholder: "https://",
+    limit: 2048,
+    monospace: true,
+    url: true
+  )
+  private let signInRow = LodyFormValueRow(
+    id: "provider-sign-in",
+    title: AgentProviderSections.text("account"),
+    symbol: "person.badge.key"
+  )
+
+  // Level 3 navigation rows
+  private let titleGenRow = LodyFormValueRow(
+    id: "provider-title-generation",
+    title: AgentProviderSections.text("titleGeneration"),
+    symbol: "sparkles"
+  )
+  private let promptRow = LodyFormValueRow(
+    id: "provider-custom-prompt",
+    title: AgentProviderSections.text("customPrompt"),
+    symbol: "text.alignleft"
+  )
+  private let envRow = LodyFormValueRow(
+    id: "provider-environment",
+    title: AgentProviderSections.text("environment"),
+    symbol: "slider.horizontal.3"
+  )
+  private let deleteRow = LodyFormValueRow(
+    id: "provider-delete",
+    title: AgentProviderSections.text("delete"),
+    symbol: "trash",
+    destructive: true
+  )
+
   private var commandGroup: LodyFormGroup?
   private var accountGroup: LodyFormGroup?
-  private var titleGroup: LodyFormGroup?
-  private weak var titleConfigSheet: CreateRunConfigSheetController?
-  private var nameValue: String
-  private let promptValue: String
-  private var commandValue: String
-  private var argsValue: String
-  private let nameRow = LodyFormValueRow(id: "provider-name", title: AgentProviderSections.text("name"))
-  private let commandRow = LodyFormValueRow(id: "provider-command", title: AgentProviderSections.text("command"))
-  private let argsRow = LodyFormValueRow(id: "provider-args", title: AgentProviderSections.text("args"))
-  private lazy var cancelItem = Self.barButton(symbol: "xmark", label: String(localized: "common.cancel", bundle: .lody)) { [weak self] in self?.closeForm() }
-  private lazy var saveItem = Self.barButton(symbol: "checkmark", label: RemoteSettingsSections.remote("save"), prominent: true) { [weak self] in self?.save() }
-  private lazy var moreItem: UIBarButtonItem = {
-    let button = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: nil)
-    button.accessibilityLabel = AgentProviderSections.text("more")
-    button.accessibilityIdentifier = "provider-more"
-    return button
-  }()
+  private var deleteGroup: LodyFormGroup?
+  private let errorNotice = LodyFormGroup.caption(color: .systemRed, size: 13.5)
+  private var errorContainer: UIView?
 
-  init(machine: AgentProviderMachine, item: AgentProviderItem?, catalog: [AgentProviderCatalogItem], scope: SettingsActor,
-       service: @escaping AgentProviderService, details: ProviderDetailService = .cloud, presets: [ProviderPreset] = []) {
-    self.machine = machine
-    self.item = item
-    self.catalog = catalog
+  private var saving = false
+  private var invalid = false
+  private var uncertain = false
+  private var draftObserverID: UUID?
+  private var refreshObserver: NSObjectProtocol?
+  private var detailRetryTask: Task<Void, Never>?
+
+  private lazy var saveItem = Self.barButton(
+    symbol: "checkmark",
+    label: RemoteSettingsSections.remote("save"),
+    prominent: true
+  ) { [weak self] in self?.save() }
+
+  init(
+    machine: AgentProviderMachine,
+    item: AgentProviderItem?,
+    catalog: [AgentProviderCatalogItem],
+    selectedOption: AgentProviderCatalogItem? = nil,
+    scope: SettingsActor,
+    service: @escaping AgentProviderService,
+    details: ProviderDetailService = .cloud,
+    presets: [ProviderPreset] = []
+  ) {
     self.scope = scope
-    scopeKey = scope.key
+    self.scopeKey = scope.key
     self.service = service
     self.details = details
-    self.presets = presets
-    nameValue = item?.name ?? ""
-    promptValue = item?.prompt ?? ""
-    commandValue = item?.command ?? ""
-    argsValue = (item?.args ?? []).joined(separator: "\n")
-    super.init(nibName: nil, bundle: nil)
-    if let item {
-      selected = catalog.first { $0.cliType == item.cliType && $0.agentType == item.agentType }
-        ?? AgentProviderCatalogItem(id: item.agentType, name: RemoteSettingsSections.agentName(item.agentType), cliType: item.cliType, agentType: item.agentType)
+    let resolved: AgentProviderCatalogItem?
+    if let selectedOption {
+      resolved = selectedOption
+    } else if let item {
+      resolved = catalog.first { $0.cliType == item.cliType && $0.agentType == item.agentType && $0.presetId == nil }
+        ?? AgentProviderCatalogItem(
+          id: item.agentType,
+          name: RemoteSettingsSections.agentName(item.agentType),
+          cliType: item.cliType,
+          agentType: item.agentType
+        )
     } else {
-      selected = catalog.first
+      resolved = catalog.first
     }
+    self.draft = AgentProviderDraft(machine: machine, item: item, selected: resolved, presets: presets)
+    super.init(nibName: nil, bundle: nil)
+    title = item?.name.isEmpty == false ? item?.name : (resolved?.name ?? AgentProviderSections.text("provider"))
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
+
+  isolated deinit {
+    detailRetryTask?.cancel()
+    if let draftObserverID { draft.removeObserver(draftObserverID) }
+    if let refreshObserver { NotificationCenter.default.removeObserver(refreshObserver) }
+  }
 
   override func viewDidLoad() {
     super.viewDidLoad()
     scope.watch(self) { [weak self] in
       guard let self else { return }
       self.invalid = self.scope.key != self.scopeKey
+      if self.invalid { self.draft.clearSecrets() }
       self.render()
     }
-    stack.addArrangedSubview(makeHeader())
-    stack.addArrangedSubview(LodyFormGroup(header: text("basics"), LodyFormRow(label: text("type"), content: provider, picker: true), nameRow))
-    let custom = LodyFormGroup(header: text("custom"), commandRow, argsRow)
-    commandGroup = custom
-    stack.addArrangedSubview(custom)
-    let account = LodyFormGroup(header: text("account"), rows: [
-      advanced.credentialModeRow, advanced.credentialRow, advanced.endpointChoiceRow, advanced.endpointRow,
-      advanced.codexModeRow, advanced.codexEndpointRow,
+
+    // Header card
+    headerCard.onRefresh = { [weak self] in self?.refreshModels() }
+    headerCard.onStatusTap = { [weak self] in
+      guard let self else { return }
+      if self.draft.authRequired && self.draft.supportsAuthentication { self.openSignIn() }
+    }
+    headerCard.onQuotaTap = { [weak self] in self?.openUsage() }
+    stack.addArrangedSubview(headerCard)
+
+    // Inline error container (hidden unless an error occurs)
+    errorNotice.accessibilityIdentifier = "provider-editor-notice"
+    let errBox = LodyFormGroup.inset(errorNotice)
+    errBox.isHidden = true
+    errorContainer = errBox
+    stack.addArrangedSubview(errBox)
+
+    // Group 1: Basics
+    nameField.text = draft.name
+    nameField.onChanged = { [weak self] value in
+      guard let self else { return }
+      self.draft.name = value
+      self.render()
+    }
+    stack.addArrangedSubview(LodyFormGroup(nameField))
+
+    // Group 1B: Custom Launch Command (Custom ACP only, single-line matching Web)
+    commandField.text = draft.commandLine
+    commandField.onChanged = { [weak self] value in
+      guard let self else { return }
+      self.draft.commandLine = value
+      self.render()
+    }
+    let cmdGroup = LodyFormGroup(header: AgentProviderSections.text("custom"), commandField)
+    commandGroup = cmdGroup
+    stack.addArrangedSubview(cmdGroup)
+
+    // Group 2: Connection & Account
+    presetModeSegment.onSelect = { [weak self] id in
+      guard let self else { return }
+      self.draft.presetModeID = id
+      self.draft.endpointValue = nil
+      self.draft.credentialDraft = ""
+      self.apiKeyField.text = ""
+      self.draft.presetChanged = true
+      self.render()
+    }
+    deepSeekModeSegment.onSelect = { [weak self] id in
+      guard let self else { return }
+      self.draft.deepSeekCustomEndpoint = (id == "custom")
+      self.draft.deepSeekEndpointChanged = true
+      if !self.draft.deepSeekCustomEndpoint {
+        self.draft.endpointValue = AgentProviderDraft.deepSeekOfficialURL
+      } else if self.draft.endpointValue == AgentProviderDraft.deepSeekOfficialURL {
+        self.draft.endpointValue = ""
+      }
+      self.render()
+    }
+    codexModeSegment.onSelect = { [weak self] id in
+      guard let self else { return }
+      self.draft.codexMode = id
+      self.render()
+    }
+    apiKeyField.onChanged = { [weak self] value in
+      guard let self else { return }
+      self.draft.credentialDraft = value
+      self.render()
+    }
+    endpointField.onChanged = { [weak self] value in
+      guard let self else { return }
+      if self.draft.showsCodex {
+        self.draft.codexURL = value
+      } else {
+        self.draft.endpointValue = value
+        if self.draft.isDeepSeek { self.draft.deepSeekEndpointChanged = true }
+        else { self.draft.presetChanged = true }
+      }
+      self.render()
+    }
+    signInRow.addAction(UIAction { [weak self] _ in self?.openSignIn() }, for: .touchUpInside)
+    let accGroup = LodyFormGroup(header: AgentProviderSections.text("account"), rows: [
+      presetModeSegment,
+      deepSeekModeSegment,
+      codexModeSegment,
+      codexLockedRow,
+      apiKeyField,
+      endpointChoiceRow,
+      endpointField,
+      signInRow,
     ])
-    accountGroup = account
-    stack.addArrangedSubview(account)
-    stack.addArrangedSubview(LodyFormGroup.inset(advanced.unavailable))
-    let title = LodyFormGroup(footer: text("titleGenerationHint"), advanced.titleRow)
-    titleGroup = title
-    stack.addArrangedSubview(title)
-    stack.addArrangedSubview(LodyFormGroup.inset(advanced.extensions))
-    stack.addArrangedSubview(advanced.environment)
-    if item != nil, !isReadOnly { stack.addArrangedSubview(LodyFormGroup(deleteButton)) }
+    accountGroup = accGroup
+    stack.addArrangedSubview(accGroup)
 
-    nameRow.addAction(UIAction { [weak self] _ in self?.editName() }, for: .touchUpInside)
-    commandRow.addAction(UIAction { [weak self] _ in self?.editCommand() }, for: .touchUpInside)
-    argsRow.addAction(UIAction { [weak self] _ in self?.editArgs() }, for: .touchUpInside)
-    advanced.titleRow.addAction(UIAction { [weak self] _ in self?.presentTitleConfig() }, for: .touchUpInside)
-    quotaLine.addAction(UIAction { [weak self] _ in self?.showUsage() }, for: .touchUpInside)
+    // Group 3: Configuration (Level 3 subpages)
+    titleGenRow.addAction(UIAction { [weak self] _ in self?.openTitleGen() }, for: .touchUpInside)
+    promptRow.addAction(UIAction { [weak self] _ in self?.openPrompt() }, for: .touchUpInside)
+    envRow.addAction(UIAction { [weak self] _ in self?.openEnvironment() }, for: .touchUpInside)
+    stack.addArrangedSubview(LodyFormGroup(header: AgentProviderSections.text("configuration"), rows: [
+      titleGenRow,
+      promptRow,
+      envRow,
+    ]))
 
-    advanced.configure(machine: machine)
-    advanced.select(selected, presets: presets)
-    advanced.changed = { [weak self] in self?.render() }
-    refreshObserver = NotificationCenter.default.addObserver(forName: .lodyProviderRefreshProgress, object: nil, queue: .main) { [weak self] notification in
+    // Group 4: Delete
+    deleteRow.update(chevron: false)
+    deleteRow.addAction(UIAction { [weak self] _ in self?.confirmDelete() }, for: .touchUpInside)
+    let delGroup = LodyFormGroup(deleteRow)
+    deleteGroup = delGroup
+    stack.addArrangedSubview(delGroup)
+
+    draftObserverID = draft.observe { [weak self] in self?.render() }
+    refreshObserver = NotificationCenter.default.addObserver(
+      forName: .lodyProviderRefreshProgress,
+      object: nil,
+      queue: .main
+    ) { [weak self] notification in
       guard let progress = notification.object as? RuntimeContract.AgentProviderRefreshProgress else { return }
       let eventScope = notification.userInfo?["scopeKey"] as? String
       MainActor.assumeIsolated {
         guard let self, self.scope.key == self.scopeKey, eventScope == self.scopeKey,
-              self.activeOperation == "refresh-models", self.item?.id == progress.id,
-              self.machine.id == progress.machineId else { return }
-        self.operationStatus.text = String.localizedStringWithFormat(
-          self.text("readingModelOptions"), progress.modelName, progress.index, progress.total)
-        self.render()
+              self.draft.refreshingModels, self.draft.providerID == progress.id,
+              self.draft.machine.id == progress.machineId else { return }
+        self.draft.refreshModelName = progress.modelName
+        self.draft.refreshIndex = progress.index
+        self.draft.refreshTotal = progress.total
+        self.draft.notifyChanged()
       }
     }
-    render()
-    if item != nil { loadDetail() }
-  }
 
-  /// The card, the quota line under it and the operation status line.
-  private func makeHeader() -> UIView {
-    quotaLine.translatesAutoresizingMaskIntoConstraints = false
-    quotaContainer.addSubview(quotaLine)
-    NSLayoutConstraint.activate([
-      // Under the name, past the 56 pt mark and its 14 pt gap.
-      quotaLine.leadingAnchor.constraint(equalTo: quotaContainer.leadingAnchor, constant: LodyFormGroup.margin + 70),
-      quotaLine.trailingAnchor.constraint(lessThanOrEqualTo: quotaContainer.trailingAnchor, constant: -LodyFormGroup.margin),
-      quotaLine.topAnchor.constraint(equalTo: quotaContainer.topAnchor),
-      quotaLine.bottomAnchor.constraint(equalTo: quotaContainer.bottomAnchor),
-    ])
-    operationSpinner.hidesWhenStopped = true
-    operationStatus.accessibilityIdentifier = "provider-operation-status"
-    let status = UIStackView(arrangedSubviews: [operationSpinner, operationStatus])
-    status.spacing = 8
-    status.alignment = .center
-    let statusContainer = LodyFormGroup.inset(status)
-    self.statusContainer = statusContainer
-    let card = UIStackView(arrangedSubviews: [providerHeader, quotaContainer, statusContainer])
-    card.axis = .vertical
-    card.spacing = 6
-    return card
+    render()
+    if !draft.isNew { loadDetail(attempt: 0) }
   }
 
   override func didMove(toParent parent: UIViewController?) {
     super.didMove(toParent: parent)
-    header?.leftBarButtonItems = [cancelItem]
-    render()
+    if !isPushedInNavigation {
+      let cancel = Self.barButton(symbol: "xmark", label: String(localized: "common.cancel", bundle: .lody)) { [weak self] in
+        self?.closeForm()
+      }
+      header?.leftBarButtonItems = [cancel]
+    }
+    renderBarItems()
   }
 
-  private var isReadOnly: Bool { machine.readOnly || item?.readOnly == true }
-  private var editable: Bool { !busy && !detailLoading && !detailFailed && !invalid && !uncertain && !isReadOnly }
-  private var name: String { nameValue.trimmingCharacters(in: .whitespacesAndNewlines) }
-  private var command: String { commandValue.trimmingCharacters(in: .whitespacesAndNewlines) }
-  private var canRefreshModels: Bool { editable && machine.online && item != nil }
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    if SettingsPage.leaving(self) {
+      detailRetryTask?.cancel()
+      draft.clearSecrets()
+    }
+  }
+
+  private var editable: Bool {
+    !saving && !draft.detailLoading && !draft.detailFailed && !invalid && !uncertain && !draft.isReadOnly
+  }
+
+  private var canOperate: Bool {
+    editable && draft.machine.online && !draft.isNew
+  }
+
+  private var target: ProviderTarget {
+    ProviderTarget(workspaceId: scope.workspaceId, machineId: draft.machine.id, id: draft.providerID)
+  }
+
+  private func renderBarItems() {
+    if draft.isReadOnly {
+      header?.rightBarButtonItems = []
+      return
+    }
+    saveItem.isEnabled = editable && draft.isValid && draft.hasChanges && (draft.isNew || draft.detail != nil)
+    if header?.rightBarButtonItems?.count != 1 {
+      header?.rightBarButtonItems = [saveItem]
+    }
+  }
 
   private func render() {
     guard isViewLoaded else { return }
     let canEdit = editable
-    provider.isEnabled = canEdit && item == nil
-    provider.configuration?.title = selected?.name ?? text("type")
-    provider.menu = UIMenu(children: catalog.map { option in
-      UIAction(title: option.name, state: option.id == selected?.id ? .on : .off) { [weak self] _ in
-        guard let self else { return }
-        let prior = self.selected?.name
-        self.selected = option
-        self.advanced.select(option, presets: self.presets)
-        if self.name.isEmpty || self.name == prior { self.nameValue = option.name }
-        self.render()
-      }
-    })
-    display(nameRow, value: name)
-    display(commandRow, value: command)
-    display(argsRow, value: argsValue.components(separatedBy: .newlines).filter { !$0.isEmpty }.joined(separator: " "))
-    for row in [nameRow, commandRow, argsRow] { row.isEnabled = canEdit }
-    commandGroup?.isHidden = selected?.cliType != "custom"
+    renderBarItems()
 
-    providerHeader.update(
-      name: name.isEmpty ? (selected?.name ?? text("provider")) : name,
-      detail: [selected?.name ?? "", machine.name.isEmpty ? machine.id : machine.name].filter { !$0.isEmpty }.joined(separator: " · "),
-      asset: LodyAgentIcon.asset(cliType: selected?.cliType ?? "builtin", agentType: selected?.agentType ?? "") ?? "",
-      custom: selected?.cliType == "custom", online: machine.online
+    // Header Card
+    let displayTitle = draft.trimmedName.isEmpty ? (draft.selected?.name ?? AgentProviderSections.text("provider")) : draft.trimmedName
+    let typeBadge = draft.selected?.name ?? ""
+    headerCard.update(
+      name: displayTitle,
+      typeBadge: typeBadge == displayTitle ? nil : typeBadge,
+      machine: draft.machine,
+      asset: LodyAgentIcon.asset(cliType: draft.selected?.cliType ?? "builtin", agentType: draft.selected?.agentType ?? "") ?? "",
+      custom: draft.isCustom,
+      draft: draft,
+      canRefresh: canOperate && !draft.refreshingModels,
+      quotas: usageWindows()
     )
-    quotaLine.update(usageWindows())
-    quotaContainer.isHidden = quotaLine.isHidden
-    if activeOperation != nil { operationSpinner.startAnimating() } else { operationSpinner.stopAnimating() }
-    statusContainer?.isHidden = activeOperation == nil && (operationStatus.text ?? "").isEmpty
 
-    advanced.setEditable(canEdit)
-    accountGroup?.isHidden = !advanced.hasCredentials && !advanced.showsCodex
-    titleGroup?.isHidden = !advanced.showsTitle
-    if (!canEdit || !advanced.showsTitle), let sheet = titleConfigSheet {
-      titleConfigSheet = nil
-      sheet.dismissCleanly()
+    // Error Notice
+    if invalid || uncertain || draft.detailFailed {
+      errorContainer?.isHidden = false
+      if invalid { errorNotice.text = AgentProviderSections.text("scopeChanged") }
+      else if uncertain { errorNotice.text = AgentProviderSections.text("writeFailed") }
+      else { errorNotice.text = AgentProviderSections.text("detailFailed") }
+    } else {
+      errorContainer?.isHidden = true
     }
 
-    saveItem.isEnabled = canEdit && advanced.isValid && selected != nil && !name.isEmpty
-      && (selected?.cliType != "custom" || !command.isEmpty)
-    cancelItem.isEnabled = !busy
-    deleteButton.isEnabled = !busy && !invalid && !uncertain
-    moreItem.menu = UIMenu(children: moreActions())
-    var items: [UIBarButtonItem] = []
-    if !isReadOnly { items = item == nil ? [saveItem] : [saveItem, moreItem] }
-    if header?.rightBarButtonItems?.count ?? 0 != items.count { header?.rightBarButtonItems = items }
-    isModalInPresentation = busy
-    if invalid { advanced.clearSecrets() }
-    if invalid || uncertain || detailFailed {
-      let notice = LodyFormGroup.caption(color: .systemRed, size: 15)
-      notice.numberOfLines = 0
-      var message = "scopeChanged"
-      if uncertain { message = "writeFailed" }
-      if detailFailed { message = "detailFailed" }
-      notice.text = text(message)
-      let container = LodyFormGroup.inset(notice)
-      container.accessibilityIdentifier = "provider-editor-notice"
-      // Under the header, where it is seen before any field it disables.
-      if !stack.arrangedSubviews.contains(where: { $0.accessibilityIdentifier == "provider-editor-notice" }) {
-        stack.insertArrangedSubview(container, at: min(1, stack.arrangedSubviews.count))
+    // Basics
+    nameField.isEnabled = canEdit
+    if nameField.text != draft.name { nameField.text = draft.name }
+    commandGroup?.isHidden = !draft.isCustom
+    commandField.isEnabled = canEdit
+    if commandField.text != draft.commandLine { commandField.text = draft.commandLine }
+
+    // Connection & Account
+    let showPresetModes = (draft.preset?.modes.count ?? 0) >= 2
+    LodyFormGroup.setRow(presetModeSegment, hidden: !showPresetModes)
+    if showPresetModes, let preset = draft.preset {
+      presetModeSegment.update(
+        options: preset.modes.map { ($0.id, $0.name) },
+        selectedID: draft.activePresetMode?.id
+      )
+      presetModeSegment.isEnabled = canEdit
+    }
+
+    LodyFormGroup.setRow(deepSeekModeSegment, hidden: !draft.isDeepSeek)
+    if draft.isDeepSeek {
+      deepSeekModeSegment.update(
+        options: [
+          ("official", AgentProviderSections.text("endpointOfficial")),
+          ("custom", AgentProviderSections.text("endpointCustom")),
+        ],
+        selectedID: draft.deepSeekCustomEndpoint ? "custom" : "official"
+      )
+      deepSeekModeSegment.isEnabled = canEdit
+    }
+
+    let showCodexCreate = draft.showsCodex && draft.isNew
+    let showCodexLocked = draft.showsCodex && !draft.isNew && draft.hasIsolatedCodex
+    LodyFormGroup.setRow(codexModeSegment, hidden: !showCodexCreate)
+    if showCodexCreate {
+      codexModeSegment.update(
+        options: [
+          ("chatgpt", "ChatGPT"),
+          ("api-key", AgentProviderSections.text("customAPI")),
+        ],
+        selectedID: draft.codexMode
+      )
+      codexModeSegment.isEnabled = canEdit
+    }
+    LodyFormGroup.setRow(codexLockedRow, hidden: !showCodexLocked)
+    if showCodexLocked {
+      codexLockedRow.update(
+        badge: draft.codexMode == "api-key" ? AgentProviderSections.text("customAPI") : "ChatGPT",
+        badgeSymbol: "lock.fill",
+        tone: .neutral
+      )
+    }
+
+    LodyFormGroup.setRow(apiKeyField, hidden: !draft.hasCredentials)
+    if draft.hasCredentials {
+      apiKeyField.isEnabled = canEdit
+      if !draft.credentialDraft.isEmpty {
+        apiKeyField.setBadge(text: AgentProviderSections.text("credentialNew"), symbol: "pencil", tone: .accent)
+      } else if draft.hasSavedCredential {
+        apiKeyField.setBadge(text: AgentProviderSections.text("credentialSet"), symbol: "lock.fill", tone: .success)
+      } else {
+        apiKeyField.setBadge(text: AgentProviderSections.text("required"), tone: .warning)
+      }
+      if let prefix = draft.activePresetMode?.tokenPrefix {
+        apiKeyField.setPlaceholder("\(prefix)…")
+      } else {
+        apiKeyField.setPlaceholder("sk-…")
       }
     }
-  }
 
-  private func display(_ row: LodyFormValueRow, value: String) {
-    if value.isEmpty { row.update(value: text("notSet"), placeholder: true) } else { row.update(value: value) }
-  }
-
-  private func moreActions() -> [UIMenuElement] {
-    guard !isReadOnly, item != nil else { return [] }
-    let refresh = UIAction(title: text("refresh"), image: UIImage(systemName: "arrow.clockwise"),
-                           attributes: canRefreshModels ? [] : .disabled) { [weak self] _ in self?.refreshModels() }
-    let test = UIAction(title: text("saveAndTest"), image: UIImage(systemName: "checkmark.seal"),
-                        attributes: saveItem.isEnabled ? [] : .disabled) { [weak self] _ in self?.save(probe: true) }
-    let delete = UIAction(title: text("delete"), image: UIImage(systemName: "trash"),
-                          attributes: deleteButton.isEnabled ? .destructive : [.destructive, .disabled]) { [weak self] _ in self?.confirmDelete() }
-    return [UIMenu(options: .displayInline, children: [refresh, test]), delete]
-  }
-
-  // MARK: Draft sheets
-
-  private func editText(_ id: String, title key: String, value: String, limit: Int,
-                        options: AgentProviderTextSheet.Options = AgentProviderTextSheet.Options(), detents: [Double] = [0.5, 1],
-                        apply: @escaping @MainActor (AgentProviderEditorController, String) -> Void) {
-    guard editable else { return }
-    let sheet = AgentProviderTextSheet(id: id, label: text(key), text: value, limit: limit, options: options) { [weak self] next in
-      guard let self, self.scope.key == self.scopeKey else { return }
-      apply(self, next)
-      self.render()
+    let clusterEndpoints = draft.activePresetMode?.endpoints ?? []
+    LodyFormGroup.setRow(endpointChoiceRow, hidden: !draft.hasCredentials || clusterEndpoints.isEmpty)
+    if !clusterEndpoints.isEmpty {
+      let currentURL = draft.currentEndpointText
+      endpointChoiceButton.isEnabled = canEdit
+      endpointChoiceButton.configuration?.title = clusterEndpoints.first { $0.url == currentURL }?.name
+        ?? AgentProviderSections.text("chooseEndpoint")
+      endpointChoiceButton.menu = UIMenu(children: clusterEndpoints.map { endpoint in
+        UIAction(title: endpoint.name, state: endpoint.url == currentURL ? .on : .off) { [weak self] _ in
+          guard let self else { return }
+          self.draft.presetChanged = true
+          self.draft.endpointValue = endpoint.url
+          self.render()
+        }
+      })
     }
-    LodyShell.shared.presentNative(sheet, title: text(key), detents: detents)
-  }
 
-  private func editName() {
-    editText("provider-name", title: "name", value: nameValue, limit: 200) { $0.nameValue = $1 }
-  }
+    let showEndpointInput = (draft.isDeepSeek && draft.deepSeekCustomEndpoint)
+      || (draft.activePresetMode?.customEndpoint == true)
+      || (draft.showsCodex && draft.isNew && draft.codexMode == "api-key")
+    LodyFormGroup.setRow(endpointField, hidden: !showEndpointInput)
+    if showEndpointInput {
+      let expected = draft.showsCodex ? draft.codexURL : draft.currentEndpointText
+      if endpointField.text != expected { endpointField.text = expected }
+      endpointField.isEnabled = canEdit
+    }
 
-  private func editCommand() {
-    var options = AgentProviderTextSheet.Options()
-    options.footer = text("commandHint")
-    editText("provider-command", title: "command", value: commandValue, limit: 4096, options: options) { $0.commandValue = $1 }
-  }
+    let showSignIn = draft.supportsAuthentication
+    LodyFormGroup.setRow(signInRow, hidden: !showSignIn)
+    if showSignIn {
+      signInRow.isEnabled = canOperate
+      if draft.authRequired {
+        signInRow.update(
+          badge: AgentProviderSections.text("signIn"),
+          badgeSymbol: "key.fill",
+          badgeTone: .warning,
+          chevron: true
+        )
+      } else {
+        signInRow.update(
+          value: AgentProviderSections.text("reauthenticate"),
+          chevron: true
+        )
+      }
+    }
 
-  private func editArgs() {
-    var options = AgentProviderTextSheet.Options()
-    options.multiline = true
-    options.minHeight = 200
-    options.footer = text("argsHint")
-    editText("provider-args", title: "args", value: argsValue, limit: 32000, options: options, detents: [1]) { $0.argsValue = $1 }
-  }
+    let hasAnyAccountRow = showPresetModes || draft.isDeepSeek || showCodexCreate || showCodexLocked
+      || draft.hasCredentials || showSignIn
+    accountGroup?.isHidden = !hasAnyAccountRow
 
-  private func presentTitleConfig() {
-    guard editable, advanced.showsTitle, presentedViewController == nil,
-          titleConfigSheet?.isActive != true else { return }
-    view.endEditing(true)
-    let state = advanced.makeTitleConfigState()
-    guard !state.runConfig.isEmpty else { return }
-    let sheet = CreateRunConfigSheetController(
-      state: state,
-      title: text("titleGeneration"),
-      detentIdentifier: "titleConfigContent"
+    // Configuration rows (unset values stay blank — no default labels)
+    LodyFormGroup.setRow(titleGenRow, hidden: !draft.showsTitleGeneration)
+    if draft.showsTitleGeneration {
+      let summary = draft.titleSummary()
+      titleGenRow.isEnabled = canEdit || summary != nil
+      titleGenRow.update(
+        value: summary ?? "",
+        chevron: true
+      )
+    }
+
+    let promptTrimmed = draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    promptRow.isEnabled = canEdit || !promptTrimmed.isEmpty
+    if promptTrimmed.isEmpty {
+      promptRow.update(value: "", chevron: true)
+    } else {
+      promptRow.update(badge: AgentProviderSections.text("set"), badgeTone: .neutral, chevron: true)
+    }
+
+    let envCount = draft.effectiveEnvCount
+    envRow.isEnabled = canEdit || envCount > 0
+    envRow.update(
+      badge: envCount > 0 ? "\(envCount)" : nil,
+      badgeSymbol: draft.envHasPendingChanges ? "circle.fill" : nil,
+      badgeTone: draft.envHasPendingChanges ? .accent : .neutral,
+      chevron: true
     )
-    titleConfigSheet = sheet
-    present(sheet, animated: UIView.areAnimationsEnabled)
+
+    // Delete
+    deleteGroup?.isHidden = draft.isNew || draft.isReadOnly
+    deleteRow.isEnabled = !saving && !invalid && !uncertain
+    isModalInPresentation = saving
   }
 
-  private func showUsage() {
-    guard let item else { return }
-    let supported = advanced.detail.map { detail in
+  // MARK: Level 3 Navigation
+
+  private func openTitleGen() {
+    guard draft.showsTitleGeneration else { return }
+    let page = AgentProviderTitleGenController(draft: draft, editable: editable)
+    LodyShell.shared.pushNative(page, title: page.title ?? "", from: self)
+  }
+
+  private func openPrompt() {
+    let page = AgentProviderPromptController(draft: draft, editable: editable)
+    LodyShell.shared.pushNative(page, title: page.title ?? "", from: self)
+  }
+
+  private func openEnvironment() {
+    let page = AgentProviderEnvListController(draft: draft, editable: editable)
+    LodyShell.shared.pushNative(page, title: page.title ?? "", from: self)
+  }
+
+  private func openSignIn() {
+    guard canOperate else { return }
+    let controller = AgentProviderAuthController(
+      target: target,
+      methods: draft.capabilities.authMethods,
+      scope: scope,
+      service: details
+    )
+    controller.authenticated = { [weak self] in
+      guard let self else { return }
+      self.draft.authRequired = false
+      self.loadDetail(attempt: 0)
+      self.refreshModels()
+    }
+    LodyShell.shared.pushNative(controller, title: AgentProviderSections.text("signIn"), from: self)
+  }
+
+  private func openUsage() {
+    guard let item = draft.item else { return }
+    let supported = draft.detail.map { detail in
       detail.supportsRateLimitsRefresh != false && !detail.unavailableActions.contains { $0.action == "rate-limits-refresh" }
     }
-    let controller = AgentProviderUsageController(machine: machine, item: item, scope: scope, details: details,
-                                                  canRefresh: !isReadOnly && machine.online && !invalid, supported: supported)
-    LodyShell.shared.presentNative(controller, title: AgentProviderUsageController.sheetTitle(item), detents: [0.6, 1])
+    let controller = AgentProviderUsageController(
+      machine: draft.machine,
+      item: item,
+      scope: scope,
+      details: details,
+      canRefresh: !draft.isReadOnly && draft.machine.online && !invalid,
+      supported: supported
+    )
+    LodyShell.shared.pushNative(controller, title: AgentProviderUsageController.sheetTitle(item), from: self)
   }
 
-  // MARK: Save and operations
+  // MARK: Load, Refresh, Test, Save & Delete
 
-  private func save(probe: Bool = false) {
-    guard saveItem.isEnabled, scope.key == scopeKey, let selected else { return }
-    busy = true
-    render()
-    let customArgs = argsValue == (item?.args ?? []).joined(separator: "\n") ? item?.args ?? [] :
-      (argsValue.isEmpty ? [] : argsValue.components(separatedBy: .newlines))
-    var fields = AgentProviderFields(name: name, prompt: promptValue, cliType: selected.cliType,
-                                     agentType: selected.agentType, command: selected.cliType == "custom" ? command : "",
-                                     args: selected.cliType == "custom" ? customArgs : [])
-    advanced.apply(to: &fields)
-    let request = AgentProviderRequest(workspaceId: scope.workspaceId, action: "save", machineId: machine.id,
-                                       id: item?.id ?? newID, base: item, fields: fields)
-    if !probe {
-      willSave?(AgentProviderItem(id: request.id ?? newID, machineId: machine.id, name: fields.name, cliType: fields.cliType,
-                                  agentType: fields.agentType, prompt: fields.prompt, readOnly: false,
-                                  command: fields.command, args: fields.args))
-    }
-    Task { [weak self, service] in
-      do {
-        let next = try await service(request)
-        guard let self, self.scope.key == self.scopeKey else { return }
-        self.busy = false
-        self.saved?(next)
-        self.advanced.clearSecrets()
-        if probe, let item = next.providers.first(where: { $0.id == request.id }) {
-          self.item = item
-          await self.runProbe()
-        } else {
-          self.closeForm()
-        }
-      } catch {
-        guard let self else { return }
-        self.busy = false
-        // A lost reply may have saved or scheduled the provider. Reopen after a fresh list instead of replaying.
-        self.uncertain = true
-        self.saveFailed?()
-        LodyToastOverlay.shared.show(message: self.text("writeFailed"), kind: .error)
-        self.render()
-      }
-    }
-  }
-
-  private var target: ProviderTarget {
-    ProviderTarget(workspaceId: scope.workspaceId, machineId: machine.id, id: item?.id ?? newID)
-  }
-
-  private func loadDetail() {
-    detailLoading = true
+  private func loadDetail(attempt: Int) {
+    detailRetryTask?.cancel()
+    draft.detailLoading = true
+    draft.detailFailed = false
     render()
     Task { [weak self, details, target] in
       do {
         let detail = try await details.detail(target)
         guard let self, self.scope.key == self.scopeKey else { return }
-        self.detailLoading = false
-        if let preset = self.presets.first(where: { $0.id == detail.presetId }) {
-          self.selected = AgentProviderCatalogItem(id: preset.id, name: preset.name, cliType: preset.cliType, agentType: preset.agentType, presetId: preset.id)
-          self.advanced.select(self.selected, presets: self.presets)
-        }
-        self.advanced.load(detail)
-        self.render()
+        self.draft.detailLoading = false
+        self.draft.detailFailed = false
+        self.draft.load(detail)
       } catch {
         guard let self, self.scope.key == self.scopeKey else { return }
-        self.detailLoading = false
-        self.detailFailed = true
-        self.render()
+        self.draft.detailLoading = false
+        let delays = [1, 2, 4]
+        if attempt < delays.count {
+          let wait = delays[attempt]
+          self.detailRetryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.loadDetail(attempt: attempt + 1)
+          }
+        } else {
+          self.draft.detailFailed = true
+          self.render()
+        }
       }
     }
   }
 
-  private func runProbe() async {
-    busy = true
-    render()
-    do {
-      let result = try await details.probe(target)
-      guard scope.key == scopeKey else { return }
-      advanced.updateCapabilities(result.capabilities)
-      busy = false
-      var message = result.success ? "testPassed" : "testFailed"
-      if result.authRequired { message = "authRequired" }
-      LodyToastOverlay.shared.show(message: text(message), kind: result.success ? .success : .warning)
-      loadDetail()
-    } catch {
-      guard scope.key == scopeKey else { return }
-      busy = false
-      LodyToastOverlay.shared.show(message: text("testFailed"), kind: .error)
-      loadDetail()
-    }
-  }
-
-  /// Starts the agent again and switches it through every model, naming each one as its
-  /// options are read. Without the machine capability this is an ordinary refresh.
   private func refreshModels() {
-    guard canRefreshModels, scope.key == scopeKey else { return }
-    busy = true
-    activeOperation = "refresh-models"
-    operationStatus.text = text("refreshing")
-    render()
+    guard canOperate, !draft.refreshingModels, scope.key == scopeKey else { return }
+    draft.refreshingModels = true
+    draft.refreshModelName = ""
+    draft.refreshIndex = 0
+    draft.refreshTotal = 0
+    draft.refreshError = nil
+    draft.notifyChanged()
     var request = target
     request.readModelOptions = true
     Task { [weak self, details] in
       do {
         let result = try await details.probe(request)
         guard let self, self.scope.key == self.scopeKey else { return }
-        self.advanced.updateCapabilities(result.capabilities)
-        var message = result.success ? "refreshDone" : "operationFailed"
-        if result.authRequired { message = "authRequired" }
-        self.finishRefresh(self.text(message))
+        self.draft.refreshingModels = false
+        self.draft.updateCapabilities(result.capabilities, authRequired: result.authRequired)
+        if result.authRequired {
+          LodyToastOverlay.shared.show(message: AgentProviderSections.text("authRequired"), kind: .warning)
+        } else if result.success {
+          LodyToastOverlay.shared.show(message: AgentProviderSections.text("refreshDone"), kind: .success)
+        } else {
+          self.draft.refreshError = AgentProviderSections.text("operationFailed")
+        }
+        self.draft.notifyChanged()
+        self.loadDetail(attempt: 0)
       } catch {
         guard let self, self.scope.key == self.scopeKey else { return }
-        self.finishRefresh(self.text("operationUnknown"))
+        self.draft.refreshingModels = false
+        self.draft.refreshError = AgentProviderSections.text("operationUnknown")
+        self.draft.notifyChanged()
       }
     }
   }
 
-  private func finishRefresh(_ message: String) {
-    busy = false
-    activeOperation = nil
-    operationStatus.text = message
+  private func save() {
+    guard saveItem.isEnabled, scope.key == scopeKey, let fields = draft.buildFields() else { return }
+    view.endEditing(true)
+    saving = true
     render()
-    loadDetail()
-  }
-
-  isolated deinit {
-    if let refreshObserver { NotificationCenter.default.removeObserver(refreshObserver) }
-  }
-
-  override func viewDidDisappear(_ animated: Bool) {
-    super.viewDidDisappear(animated)
-    if isBeingDismissed || navigationController?.isBeingDismissed == true { advanced.clearSecrets() }
-  }
-
-  private func usageWindows() -> [LodyListVisualItem] {
-    guard let item, let reported = RemoteSettingsContext.current().agentUsage[machine.id] else { return [] }
-    let setting = RemoteSetting(kind: "agent", id: item.id, name: item.name, machineId: machine.id, detail: item.agentType)
-    return RemoteSettingsSections.rings(setting, reported, now: LodyRelativeTime.now())
-  }
-
-  private func confirmDelete() {
-    guard let item, !busy else { return }
-    SettingsPage.confirm(from: self, title: text("delete"), message: String.localizedStringWithFormat(text("deleteConfirm"), item.name),
-                         action: text("delete"), destructive: true) { [weak self] in
-      guard let self, self.scope.key == self.scopeKey else { return }
-      self.deleteRequested?(item)
-      self.closeForm()
+    let request = AgentProviderRequest(
+      workspaceId: scope.workspaceId,
+      action: "save",
+      machineId: draft.machine.id,
+      id: draft.providerID,
+      base: draft.item,
+      fields: fields
+    )
+    willSave?(AgentProviderItem(
+      id: draft.providerID,
+      machineId: draft.machine.id,
+      name: fields.name,
+      cliType: fields.cliType,
+      agentType: fields.agentType,
+      prompt: fields.prompt,
+      readOnly: false,
+      command: fields.command,
+      args: fields.args
+    ))
+    Task { [weak self, service] in
+      do {
+        let next = try await service(request)
+        guard let self, self.scope.key == self.scopeKey else { return }
+        self.saving = false
+        self.saved?(next)
+        self.draft.clearSecrets()
+        self.finishAndReturn()
+      } catch {
+        guard let self else { return }
+        self.saving = false
+        self.uncertain = true
+        self.saveFailed?()
+        LodyToastOverlay.shared.show(message: AgentProviderSections.text("writeFailed"), kind: .error)
+        self.render()
+      }
     }
   }
 
-  private func text(_ key: String) -> String { AgentProviderSections.text(key) }
+  private func finishAndReturn() {
+    if let target = returnTarget,
+       let targetPage = target.parent,
+       let nav = (parent ?? self).navigationController,
+       nav.viewControllers.contains(targetPage) {
+      nav.popToViewController(targetPage, animated: true)
+      return
+    }
+    closeForm()
+  }
+
+  private func confirmDelete() {
+    guard let item = draft.item, !saving else { return }
+    SettingsPage.confirm(
+      from: self,
+      title: AgentProviderSections.text("delete"),
+      message: String.localizedStringWithFormat(AgentProviderSections.text("deleteConfirm"), item.name),
+      action: AgentProviderSections.text("delete"),
+      destructive: true
+    ) { [weak self] in
+      guard let self, self.scope.key == self.scopeKey else { return }
+      self.deleteRequested?(item)
+      self.finishAndReturn()
+    }
+  }
+
+  private func usageWindows() -> [LodyListVisualItem] {
+    guard let item = draft.item, let reported = RemoteSettingsContext.current().agentUsage[draft.machine.id] else { return [] }
+    let setting = RemoteSetting(kind: "agent", id: item.id, name: item.name, machineId: draft.machine.id, detail: item.agentType)
+    return RemoteSettingsSections.rings(setting, reported, now: LodyRelativeTime.now())
+  }
 }
 
-/// The editor's opening card: the provider's mark, its name and where it runs.
-@MainActor
-final class AgentProviderHeaderView: UIView {
-  private let mark = UIImageView()
-  private let markBackground = UIView()
-  private let title = UILabel()
-  private let detail = UILabel()
-  private let dot = UIView()
+// MARK: - Header Card (Identity + Machine Chip + Non-blocking Capability & Refresh Bar + Quota)
 
-  init() {
-    super.init(frame: .zero)
-    markBackground.backgroundColor = .lodyOpaqueCard
-    markBackground.layer.cornerRadius = 16
+@MainActor
+final class AgentProviderHeaderCard: UIView {
+  var onRefresh: (() -> Void)?
+  var onStatusTap: (() -> Void)?
+  var onQuotaTap: (() -> Void)?
+
+  private let card = UIView()
+  private let markBackground = UIView()
+  private let mark = UIImageView()
+  private let titleLabel = UILabel()
+  private let typePill = LodyFormPill()
+  private let presenceDot = UIView()
+  private let machineIcon = UIImageView()
+  private let machineLabel = UILabel()
+  private let lockIcon = UIImageView()
+
+  private let statusDivider = UIView()
+  private let statusRow = UIStackView()
+  private let statusButton = UIControl()
+  private let statusIcon = UIImageView()
+  private let statusSpinner = UIActivityIndicatorView(style: .medium)
+  private let statusText = UILabel()
+  private let refreshButton = UIButton(type: .system)
+  private let progressBar = UIProgressView(progressViewStyle: .default)
+  private let quotaLine = AgentProviderQuotaLine()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    card.backgroundColor = .tertiarySystemFill
+    card.layer.cornerRadius = 16
+    card.layer.cornerCurve = .continuous
+    card.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(card)
+
+    markBackground.backgroundColor = .lodyGround
+    markBackground.layer.cornerRadius = 12
     markBackground.layer.cornerCurve = .continuous
     mark.contentMode = .scaleAspectFit
-    mark.tintColor = .label
+    mark.tintColor = .lodyInk
     mark.translatesAutoresizingMaskIntoConstraints = false
     markBackground.addSubview(mark)
-    title.font = .preferredFont(forTextStyle: .title3).withWeight(.semibold)
-    title.adjustsFontForContentSizeCategory = true
-    title.numberOfLines = 2
-    detail.font = .preferredFont(forTextStyle: .subheadline)
-    detail.textColor = .secondaryLabel
-    detail.adjustsFontForContentSizeCategory = true
-    detail.numberOfLines = 2
-    dot.layer.cornerRadius = 4
-    let detailRow = UIStackView(arrangedSubviews: [dot, detail])
-    detailRow.spacing = 6
-    detailRow.alignment = .center
-    let text = UIStackView(arrangedSubviews: [title, detailRow])
-    text.axis = .vertical
-    text.spacing = 3
-    let row = UIStackView(arrangedSubviews: [markBackground, text])
-    row.spacing = 14
-    row.alignment = .center
-    row.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(row)
+
+    titleLabel.font = .dynamic(of: 18, weight: .semibold)
+    titleLabel.textColor = .lodyInk
+    titleLabel.numberOfLines = 1
+    titleLabel.lineBreakMode = .byTruncatingTail
+
+    let titleLine = UIStackView(arrangedSubviews: [titleLabel, typePill, UIView()])
+    titleLine.axis = .horizontal
+    titleLine.alignment = .center
+    titleLine.spacing = 8
+
+    presenceDot.layer.cornerRadius = 3.5
+    machineIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+    machineIcon.tintColor = .lodySecondary
+    machineLabel.font = .dynamic(of: 13)
+    machineLabel.textColor = .lodySecondary
+    machineLabel.lineBreakMode = .byTruncatingTail
+    lockIcon.image = UIImage(systemName: "lock.fill")
+    lockIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+    lockIcon.tintColor = .lodyTertiary
+
+    let metaRow = UIStackView(arrangedSubviews: [presenceDot, machineIcon, machineLabel, lockIcon, UIView()])
+    metaRow.axis = .horizontal
+    metaRow.alignment = .center
+    metaRow.spacing = 5
+
+    let identityText = UIStackView(arrangedSubviews: [titleLine, metaRow])
+    identityText.axis = .vertical
+    identityText.spacing = 4
+
+    let topRow = UIStackView(arrangedSubviews: [markBackground, identityText])
+    topRow.axis = .horizontal
+    topRow.alignment = .center
+    topRow.spacing = 12
+
+    // Capability & Refresh bar
+    statusDivider.backgroundColor = .lodyLine
+    statusIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
+    statusSpinner.hidesWhenStopped = true
+    statusSpinner.transform = CGAffineTransform(scaleX: 0.75, y: 0.75)
+    statusText.font = .dynamic(of: 13, weight: .medium)
+    statusText.textColor = .lodySecondary
+    statusText.lineBreakMode = .byTruncatingTail
+
+    let statusContent = UIStackView(arrangedSubviews: [statusSpinner, statusIcon, statusText])
+    statusContent.axis = .horizontal
+    statusContent.alignment = .center
+    statusContent.spacing = 6
+    statusContent.isUserInteractionEnabled = false
+    statusContent.translatesAutoresizingMaskIntoConstraints = false
+    statusButton.addSubview(statusContent)
+    statusButton.addAction(UIAction { [weak self] _ in self?.onStatusTap?() }, for: .touchUpInside)
+
+    var refreshConfig = UIButton.Configuration.tinted()
+    refreshConfig.image = UIImage(systemName: "arrow.clockwise")
+    refreshConfig.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+    refreshConfig.cornerStyle = .capsule
+    refreshConfig.baseForegroundColor = .lodyAccent
+    refreshConfig.baseBackgroundColor = UIColor.lodyAccent.withAlphaComponent(0.12)
+    refreshConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
+    refreshButton.configuration = refreshConfig
+    refreshButton.accessibilityIdentifier = "provider-header-refresh"
+    refreshButton.accessibilityLabel = AgentProviderSections.text("refresh")
+    refreshButton.setContentHuggingPriority(.required, for: .horizontal)
+    refreshButton.addAction(UIAction { [weak self] _ in self?.onRefresh?() }, for: .touchUpInside)
+
+    statusRow.axis = .horizontal
+    statusRow.alignment = .center
+    statusRow.spacing = 8
+    statusRow.addArrangedSubview(statusButton)
+    statusRow.addArrangedSubview(UIView())
+    statusRow.addArrangedSubview(refreshButton)
+
+    progressBar.progressTintColor = .lodyAccent
+    progressBar.trackTintColor = .tertiarySystemFill
+    progressBar.isHidden = true
+
+    quotaLine.addAction(UIAction { [weak self] _ in self?.onQuotaTap?() }, for: .touchUpInside)
+
+    let mainStack = UIStackView(arrangedSubviews: [topRow, quotaLine, statusDivider, statusRow, progressBar])
+    mainStack.axis = .vertical
+    mainStack.spacing = 10
+    mainStack.translatesAutoresizingMaskIntoConstraints = false
+    card.addSubview(mainStack)
+
+    let margin = LodyFormGroup.margin
     NSLayoutConstraint.activate([
-      markBackground.widthAnchor.constraint(equalToConstant: 56),
-      markBackground.heightAnchor.constraint(equalToConstant: 56),
+      card.leadingAnchor.constraint(equalTo: leadingAnchor, constant: margin),
+      card.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -margin),
+      card.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+      card.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+      markBackground.widthAnchor.constraint(equalToConstant: 48),
+      markBackground.heightAnchor.constraint(equalToConstant: 48),
       mark.centerXAnchor.constraint(equalTo: markBackground.centerXAnchor),
       mark.centerYAnchor.constraint(equalTo: markBackground.centerYAnchor),
-      mark.widthAnchor.constraint(equalToConstant: 30),
-      mark.heightAnchor.constraint(equalToConstant: 30),
-      dot.widthAnchor.constraint(equalToConstant: 8),
-      dot.heightAnchor.constraint(equalToConstant: 8),
-      row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: LodyFormGroup.margin),
-      row.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -LodyFormGroup.margin),
-      row.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-      row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+      mark.widthAnchor.constraint(equalToConstant: 26),
+      mark.heightAnchor.constraint(equalToConstant: 26),
+
+      presenceDot.widthAnchor.constraint(equalToConstant: 7),
+      presenceDot.heightAnchor.constraint(equalToConstant: 7),
+      statusDivider.heightAnchor.constraint(equalToConstant: 0.5),
+
+      statusContent.leadingAnchor.constraint(equalTo: statusButton.leadingAnchor),
+      statusContent.trailingAnchor.constraint(equalTo: statusButton.trailingAnchor),
+      statusContent.topAnchor.constraint(equalTo: statusButton.topAnchor, constant: 4),
+      statusContent.bottomAnchor.constraint(equalTo: statusButton.bottomAnchor, constant: -4),
+
+      mainStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+      mainStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+      mainStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 14),
+      mainStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -14),
     ])
-    isAccessibilityElement = true
-    accessibilityTraits = .header
   }
 
   @available(*, unavailable)
-  required init(coder: NSCoder) { fatalError() }
+  required init?(coder: NSCoder) { fatalError() }
 
-  func update(name: String, detail: String, asset: String, custom: Bool, online: Bool) {
-    title.text = name
-    self.detail.text = detail
+  func update(
+    name: String,
+    typeBadge: String?,
+    machine: AgentProviderMachine,
+    asset: String,
+    custom: Bool,
+    draft: AgentProviderDraft,
+    canRefresh: Bool,
+    quotas: [LodyListVisualItem]
+  ) {
+    titleLabel.text = name
+    typePill.update(text: typeBadge, tone: .neutral)
     let image = asset.isEmpty ? nil : UIImage(named: asset, in: .main, compatibleWith: nil)
     mark.image = (image ?? UIImage(systemName: custom ? "terminal" : "sparkles"))?.withRenderingMode(.alwaysTemplate)
-    dot.backgroundColor = online ? .systemGreen : .tertiaryLabel
-    accessibilityLabel = [name, detail].joined(separator: ", ")
+
+    presenceDot.backgroundColor = machine.online ? .systemGreen : .tertiaryLabel
+    machineIcon.image = UIImage(systemName: AgentProviderSections.machineSymbol(machine))
+    machineLabel.text = machine.name.isEmpty ? machine.id : machine.name
+    lockIcon.isHidden = !machine.readOnly
+
+    quotaLine.update(quotas)
+
+    let showStatus = !draft.isNew
+    statusDivider.isHidden = !showStatus
+    statusRow.isHidden = !showStatus
+    refreshButton.isHidden = draft.isReadOnly || !machine.online
+    refreshButton.isEnabled = canRefresh
+
+    if !showStatus {
+      progressBar.isHidden = true
+      return
+    }
+
+    if draft.refreshingModels {
+      statusSpinner.startAnimating()
+      statusIcon.isHidden = true
+      statusText.textColor = .lodySecondary
+      if draft.refreshTotal > 0 {
+        statusText.text = "\(draft.refreshIndex)/\(draft.refreshTotal) · \(draft.refreshModelName)"
+        progressBar.isHidden = false
+        progressBar.setProgress(Float(draft.refreshIndex) / Float(max(1, draft.refreshTotal)), animated: true)
+      } else {
+        statusText.text = AgentProviderSections.text("refreshing")
+        progressBar.isHidden = true
+      }
+    } else if draft.authRequired {
+      statusSpinner.stopAnimating()
+      statusIcon.isHidden = false
+      statusIcon.image = UIImage(systemName: "key.fill")
+      statusIcon.tintColor = .systemOrange
+      statusText.text = AgentProviderSections.text("signIn")
+      statusText.textColor = .systemOrange
+      progressBar.isHidden = true
+    } else if let error = draft.refreshError, !error.isEmpty {
+      statusSpinner.stopAnimating()
+      statusIcon.isHidden = false
+      statusIcon.image = UIImage(systemName: "exclamationmark.triangle.fill")
+      statusIcon.tintColor = .systemRed
+      statusText.text = error
+      statusText.textColor = .systemRed
+      progressBar.isHidden = true
+    } else {
+      statusSpinner.stopAnimating()
+      statusIcon.isHidden = false
+      let modelCount = draft.capabilities.models.count
+      if modelCount > 0 {
+        statusIcon.image = UIImage(systemName: "checkmark.circle.fill")
+        statusIcon.tintColor = .systemGreen
+        statusText.text = String.localizedStringWithFormat(AgentProviderSections.text("modelsCount"), modelCount)
+        statusText.textColor = .lodySecondary
+      } else {
+        statusIcon.image = UIImage(systemName: "sparkles")
+        statusIcon.tintColor = .lodyTertiary
+        statusText.text = AgentProviderSections.text("tapToRefresh")
+        statusText.textColor = .lodyTertiary
+      }
+      progressBar.isHidden = true
+    }
   }
 }
