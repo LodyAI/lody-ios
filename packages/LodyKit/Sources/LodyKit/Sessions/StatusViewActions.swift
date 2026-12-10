@@ -495,7 +495,7 @@ private struct StatusLaterSheet: View {
       } label: {
         Text(String(localized: "home.status.later.confirm", bundle: .lody)).frame(maxWidth: .infinity)
       }
-      .buttonStyle(.borderedProminent)
+      .buttonStyle(LodyProminentButtonStyle())
       .accessibilityIdentifier("later-custom-confirm")
     }
   }

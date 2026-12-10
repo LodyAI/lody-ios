@@ -462,7 +462,7 @@ struct AgentRoleEmojiGrid: View {
             .submitLabel(.done)
             .onSubmit(useCustom)
           Button(String(localized: "settings.roles.emojiUse", bundle: .lody), action: useCustom)
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(LodyProminentButtonStyle())
             .disabled(Self.glyph(custom) == nil)
         }
       }

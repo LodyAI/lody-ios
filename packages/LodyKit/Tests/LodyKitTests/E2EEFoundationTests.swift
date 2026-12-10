@@ -161,4 +161,68 @@ final class E2EEFoundationTests: XCTestCase {
       E2EERecoveryMessage.text(code: "timeout")
     )
   }
+
+  @MainActor
+  func testPairingPollStopsOnEveryFinalStatusAndNeverApproves() {
+    for status in ["pending", "awaiting_approval", "awaiting_keys", "approved"] {
+      XCTAssertNil(E2EEPairingOutcome.of(.requester, status: status, errorCode: nil), status)
+    }
+    for status in ["awaiting_requester", "request_received", "approved", "completed"] {
+      XCTAssertNil(E2EEPairingOutcome.of(.approver, status: status, errorCode: nil), status)
+    }
+    XCTAssertEqual(E2EEPairingOutcome.of(.requester, status: "completed", errorCode: nil), .joined)
+    XCTAssertEqual(E2EEPairingOutcome.of(.requester, status: "rejected", errorCode: nil), .declined)
+    for status in ["locked", "revoked", "error", "upgrade_required", "expired", "cancelled"] {
+      guard case .failed(let text, _) = E2EEPairingOutcome.of(.requester, status: status, errorCode: "missing_key") else {
+        XCTFail("\(status) kept polling")
+        continue
+      }
+      XCTAssertFalse(text.contains("missing_key"))
+      XCTAssertFalse(text.hasPrefix("e2ee."))
+    }
+  }
+
+  @MainActor
+  func testScanningSubmitsAJoinRequestButDoesNotApproveADevice() async {
+    let requester = E2EEPairingModel(previewMode: true)
+    requester.scanned("lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8")
+    await waitUntilIdle(requester)
+    XCTAssertEqual(requester.status, "awaiting_approval")
+
+    let approver = E2EEPairingModel(initialMode: .approver, previewMode: true)
+    approver.scannerTarget = .approver
+    approver.scanned("lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8")
+    await waitUntilIdle(approver)
+    XCTAssertEqual(approver.status, "request_received")
+    XCTAssertNil(approver.outcome)
+    approver.decideApprover(approve: true)
+    await waitUntilIdle(approver)
+    XCTAssertEqual(approver.outcome, .approved)
+  }
+
+  @MainActor
+  func testAPairingLinkOnlyFillsTheCode() async throws {
+    let model = E2EEPairingModel(initialCode: "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8", previewMode: true)
+    model.appeared()
+    try await Task.sleep(nanoseconds: 50_000_000)
+    XCTAssertEqual(model.codeInput, "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8")
+    XCTAssertEqual(model.status, "idle")
+    XCTAssertNil(model.pairingSessionId)
+  }
+
+  @MainActor
+  func testMembersOffersRejoinOnlyToARevokedDevice() {
+    let team = WorkspaceTeam(members: [], invitations: [])
+    func ids(revoked: Bool) -> [String] {
+      WorkspaceMembersSections.make(team, userId: "u", encrypted: true, busy: false, revoked: revoked).flatMap(\.rows).map(\.id)
+    }
+    XCTAssertFalse(ids(revoked: false).contains("e2ee-rejoin"))
+    XCTAssertTrue(ids(revoked: true).contains("e2ee-rejoin"))
+  }
+
+  @MainActor
+  private func waitUntilIdle(_ model: E2EEPairingModel) async {
+    for _ in 0..<100 where model.isBusy { await Task.yield() }
+    XCTAssertFalse(model.isBusy)
+  }
 }

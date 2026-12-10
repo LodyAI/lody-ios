@@ -495,6 +495,79 @@ test('bidirectional requester-shows device pairing + real Tag 4 AdmitDevice + ma
   void upstream;
 });
 
+test('a revoked device rejoins through ordinary pairing as a new device', async () => {
+  const accountId = 'k97rejnacc0001';
+  const env = makeInMemoryCloudEnv(accountId);
+  const device = () => {
+    const bridge = env.makeDeviceBridge();
+    const session = new E2eeSessionController(bridge);
+    const deps = { session, bridge, getAccountId: () => accountId };
+    return {
+      session,
+      pairing: createE2eeOnboardingController(deps).handlers,
+      management: createE2eeManagementController(deps).handlers,
+    };
+  };
+  const owner = device();
+  const phone = device();
+  const { workspaceId, genesisHash } = await owner.pairing.e2eeCreateWorkspace({
+    name: 'Rejoin',
+  });
+
+  const pair = async () => {
+    const request = await phone.pairing.e2eePairStart({
+      mode: 'requester',
+      workspaceId,
+      deviceLabel: 'iPhone',
+    });
+    const incoming = await owner.pairing.e2eePairStart({
+      mode: 'approver',
+      workspaceId,
+      pairingCode: request.pairingCode,
+    });
+    const before = await phone.pairing.e2eePairPoll({
+      pairingSessionId: request.pairingSessionId,
+      workspaceId,
+    });
+    assert.notEqual(before.status, 'completed', 'approval must be explicit');
+    await owner.pairing.e2eePairApprove({
+      pairingSessionId: incoming.pairingSessionId,
+      workspaceId,
+      approve: true,
+    });
+    const done = await phone.pairing.e2eePairPoll({
+      pairingSessionId: request.pairingSessionId,
+      workspaceId,
+    });
+    assert.equal(done.status, 'completed');
+    return phone.session.requireUnlocked(workspaceId).deviceId;
+  };
+
+  const first = await pair();
+  const revoked = await owner.management.e2eeManageAction({
+    workspaceId,
+    action: 'revoke_device',
+    targetId: first,
+  });
+  assert.equal(revoked.ok, true);
+  const halted = await phone.session.activateWorkspace(
+    workspaceId,
+    accountId,
+    genesisHash,
+  );
+  assert.equal(halted.state, 'revoked');
+
+  const second = await pair();
+  assert.notEqual(second, first, 'the revoked identity must not come back');
+  const reopened = await phone.session.activateWorkspace(
+    workspaceId,
+    accountId,
+    genesisHash,
+  );
+  assert.equal(reopened.state, 'unlocked');
+  assert.equal(reopened.epoch, revoked.epoch);
+});
+
 test('remote machine --offer verifies offerV2 + claimMac + bindingV2 + Tag 4 AdmitDevice(kind:machine) + mailbox put without calling complete', async () => {
   const upstream = await loadUpstreamE2ee();
   const { e2eeProtocol, e2eeRemotePairing, e2eeDeviceSignature } = upstream;
