@@ -183,9 +183,9 @@ enum LodyNativePages {
     "e2ee-recovery": { params in
       E2EERecoveryController(workspaceId: params["workspaceId"] as? String)
     },
-    "e2ee-recovery-preview": { _ in
-      E2EERecoveryController(workspaceId: "ws-e2ee-preview", previewMode: true)
-    },
+    "e2ee-recovery-preview": { _ in E2EERecoveryController(preview: .existing) },
+    "e2ee-recovery-empty-preview": { _ in E2EERecoveryController(preview: .empty) },
+    "e2ee-recovery-locked-preview": { _ in E2EERecoveryController(preview: .locked) },
     "e2ee-gate-preview": { params in
       E2EEGatePreviewController(scenario: params["scenario"] as? String ?? "locked")
     },

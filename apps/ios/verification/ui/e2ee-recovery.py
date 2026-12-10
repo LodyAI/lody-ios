@@ -1,0 +1,72 @@
+"""Recovery page: this workspace, the shared ways to open the backup, the other workspaces, and restore only where it is needed."""
+import sys
+import catalog
+from driver import UI
+
+ui = UI(sys.argv[1], sys.argv[2])
+
+
+def label(identifier):
+    return ui.element(identifier).get('AXLabel') or ''
+
+
+def present(identifier):
+    return any(i.get('AXUniqueId') == identifier for i in ui.state())
+
+
+def tap(identifier, delay='.8'):
+    ui.axe('tap', '--id', identifier, '--post-delay', delay)
+
+
+def has_status(key):
+    text = catalog.text(key)
+    ui.wait(lambda items: any(i.get('AXUniqueId') == 'e2ee-recovery-workspace-status' and text in (i.get('AXLabel') or '') for i in items),
+            f'The workspace status is not "{text}"')
+
+
+# 1. A backup made elsewhere: unconfirmed, never "not backed up", and no restore for a workspace that opens.
+has_status('e2ee.recovery.workspaceUnverified')
+assert ui.element('e2ee-recovery-back-up-button')['frame']['height'] >= 44
+assert not present('e2ee-recovery-restore-button'), 'Restore is offered for a workspace this device can open'
+ui.capture('e2ee-recovery-page')
+
+# 2. The other workspaces are one line of counts that expands to names.
+summary = label('e2ee-recovery-others-summary')
+assert '2' in summary and catalog.text('e2ee.recovery.countBackedUp').replace('%lld', '2') in summary, summary
+tap('e2ee-recovery-others-summary')
+assert 'Research' in label('e2ee-recovery-other-ws-research')
+ui.capture('e2ee-recovery-others')
+
+# 3. Adding a passkey asks how to open the backup instead of reusing anything.
+tap('e2ee-recovery-add-passkey')
+assert ui.element('e2ee-recovery-submit-button').get('enabled') is False, 'A passkey can be added without opening the backup'
+ui.element('e2ee-recovery-open-password')
+ui.capture('e2ee-recovery-add-passkey')
+# A secure field reports bullets, so the enabled button is what shows that the text landed.
+tap('e2ee-recovery-open-password', '.4')
+ui.axe('type', 'preview-password')
+ui.wait(lambda items: any(i.get('AXUniqueId') == 'e2ee-recovery-submit-button' and i.get('enabled') is True for i in items),
+        'Add Passkey stays disabled after typing the password')
+ui.restore_software_keyboard()
+tap('e2ee-recovery-submit-button')
+assert catalog.text('e2ee.recovery.passkeyAdded') in label('e2ee-recovery-status-banner')
+
+# 4. A phone without access gets restore, and no way to change the backup.
+ui.open_case('e2ee-recovery-locked-preview')
+assert ui.element('e2ee-recovery-restore-button')['frame']['height'] >= 44
+assert not present('e2ee-recovery-back-up-button') and not present('e2ee-recovery-add-passkey')
+ui.capture('e2ee-recovery-locked')
+
+# 5. The first backup: a file is made only when chosen, and must be saved before leaving.
+ui.open_case('e2ee-recovery-empty-preview')
+has_status('e2ee.recovery.workspaceNotBackedUp')
+tap('e2ee-recovery-back-up-button')
+ui.capture('e2ee-recovery-choose-method')
+tap('e2ee-recovery-new-file', '.3')
+tap('e2ee-recovery-submit-button')
+assert ui.element('e2ee-recovery-save-file-button')['frame']['height'] >= 44
+ui.capture('e2ee-recovery-save-file')
+tap('e2ee-recovery-save-file-button')
+has_status('e2ee.recovery.workspaceBackedUp')
+ui.capture('e2ee-recovery-backed-up')
+print('PASS: e2ee-recovery UI verification')

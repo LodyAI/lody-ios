@@ -39,6 +39,7 @@ LODY_KIT_SUITES = {
     'chat-snapshot-reentrancy': 'ChatSnapshotReentrancyTests',
     'data-runtime-cache-chrome': 'DataRuntimeCacheAndChromeTests',
     'e2ee-foundation': 'E2EEFoundationTests',
+    'e2ee-recovery': 'E2EERecoveryTests',
     'file-read-errors': 'FileReadErrorMapperTests',
     'image-pipeline': 'ImagePipelineTests',
     'markdown-links': 'MarkdownLinkTests',
@@ -48,6 +49,7 @@ LODY_KIT_SUITES = {
     'session-more-menu': 'SessionMoreMenuTests',
     'permission-question': 'PermissionQuestionViewTests',
     'repo-store': 'RepoSqliteStoreTests',
+    'settings-sections': 'SettingsSectionsTests',
     'subagent-task-formatting': 'SubagentTaskFormattingTests',
     'today': 'TodayTests',
 }

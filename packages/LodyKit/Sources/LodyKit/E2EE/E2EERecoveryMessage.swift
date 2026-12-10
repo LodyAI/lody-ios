@@ -36,6 +36,8 @@ enum E2EERecoveryMessage {
       return String(localized: "e2ee.recovery.error.pending", bundle: .lody)
     case "e2ee_recovery_replacing":
       return String(localized: "e2ee.recovery.error.replacing", bundle: .lody)
+    case "e2ee_recovery_last_method":
+      return String(localized: "e2ee.recovery.error.lastMethod", bundle: .lody)
     case "e2ee_recovery_conflict":
       return String(localized: "e2ee.recovery.error.conflict", bundle: .lody)
     case "e2ee_recovery_rollback":

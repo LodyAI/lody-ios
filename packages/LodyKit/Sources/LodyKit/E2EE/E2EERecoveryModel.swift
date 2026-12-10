@@ -1,0 +1,151 @@
+import Foundation
+import LodyCore
+import UIKit
+
+extension DataRuntime {
+  /// Recovery work gets its full contract deadline. Passkey work adds up to three system
+  /// prompts (unlock, register, prove), each of which waits for a person for up to 120 s.
+  func performRecovery(_ params: RuntimeContract.E2eeRecoveryParams) async throws -> RuntimeContract.E2eeRecoveryResult {
+    typealias Call = RuntimeContract.Calls.E2eeRecovery
+    let usesPasskey = params.method == .passkey || params.operation == .vaultAddPasskey
+    let prompts = usesPasskey ? 3 * RuntimeContract.HostCalls.E2eePasskey.timeout : 0
+    return try await performE2EE(Call.self, params, timeout: Call.timeout + prompts)
+  }
+}
+
+/// What the recovery page shows: this workspace, the ways to open the backup they share, and the
+/// account's other encrypted workspaces.
+@MainActor
+final class E2EERecoveryModel: ObservableObject {
+  typealias Perform = @MainActor (RuntimeContract.E2eeRecoveryParams) async throws -> RuntimeContract.E2eeRecoveryResult
+
+  struct Notice: Equatable {
+    var text: String
+    var isError = false
+  }
+
+  @Published private(set) var plan: RuntimeContract.E2eeRecoveryVaultPlan?
+  @Published private(set) var events: [RuntimeContract.E2eeSecurityEventSummary] = []
+  @Published private(set) var canOpenWorkspace: Bool
+  @Published private(set) var isLoading = false
+  @Published private(set) var isAbandoning = false
+  @Published private(set) var loadError: String?
+  @Published private(set) var notice: Notice?
+
+  let workspaceId: String?
+  private let perform: Perform
+  private let canOpen: @MainActor () -> Bool
+  private var needsReload = false
+
+  init(workspaceId: String?, canOpen: @escaping @MainActor () -> Bool, perform: @escaping Perform) {
+    self.workspaceId = workspaceId
+    self.canOpen = canOpen
+    self.perform = perform
+    canOpenWorkspace = canOpen()
+  }
+
+  static func live(workspaceId: String?) -> E2EERecoveryModel {
+    E2EERecoveryModel(
+      workspaceId: workspaceId,
+      canOpen: {
+        guard let workspaceId else { return false }
+        return E2EESessionStore.shared.isUnlocked(workspaceId)
+      },
+      perform: { params in
+        guard let runtime = DataRuntime.current else {
+          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+        }
+        return try await runtime.performRecovery(params)
+      }
+    )
+  }
+
+  var status: E2EEBackupStatus? {
+    plan.map { plan in
+      E2EEBackupStatus(plan.workspaces.first { $0.workspaceId == workspaceId }, in: plan)
+    }
+  }
+
+  var otherWorkspaces: [(workspace: RuntimeContract.E2eeRecoveryVaultWorkspaceStatus, status: E2EEBackupStatus)] {
+    guard let plan else { return [] }
+    return plan.workspaces.filter { $0.workspaceId != workspaceId }.map { ($0, E2EEBackupStatus($0, in: plan)) }
+  }
+
+  /// `nil` when this device cannot tell whether the backup has the method.
+  func isSet(_ method: RecoveryAuthMethod) -> Bool? {
+    guard let plan, plan.hasVault else { return false }
+    switch method {
+    case .passkey:
+      if plan.passkeyCount > 0 { return true }
+      return plan.passkeyUnconfirmed == true ? nil : false
+    case .password: return plan.hasPassword
+    case .file: return plan.hasFile
+    }
+  }
+
+  /// Methods change only while this phone can open the workspace and nothing is being replaced.
+  var canChangeMethods: Bool {
+    canOpenWorkspace && plan?.hasVault == true && plan?.replacing == false
+  }
+
+  func load() async {
+    // A change that lands during a read needs one more read.
+    guard !isLoading else {
+      needsReload = true
+      return
+    }
+    isLoading = true
+    defer { isLoading = false }
+    repeat {
+      needsReload = false
+      do {
+        let result = try await perform(.init(operation: .vaultPlan, workspaceId: workspaceId))
+        if let plan = result.vaultPlan { self.plan = plan }
+        loadError = result.ok ? nil : E2EERecoveryMessage.text(code: result.errorCode)
+      } catch {
+        loadError = E2EERecoveryMessage.text(for: error)
+      }
+    } while needsReload
+    if let recent = try? await perform(.init(operation: .vaultSecurityEvents)).securityEvents { events = recent }
+  }
+
+  func refreshAccess() async {
+    let opened = canOpen()
+    guard opened != canOpenWorkspace else { return }
+    canOpenWorkspace = opened
+    await load()
+  }
+
+  func makeAction(_ action: E2EERecoveryDraft.Action) -> E2EERecoveryActionModel {
+    notice = nil
+    return E2EERecoveryActionModel(
+      draft: E2EERecoveryDraft(action: action, plan: plan, deviceName: UIDevice.current.name),
+      workspaceId: workspaceId,
+      perform: perform,
+      finished: { [weak self] notice in
+        guard let self else { return }
+        self.notice = notice
+        self.canOpenWorkspace = self.canOpen()
+        Task { await self.load() }
+      }
+    )
+  }
+
+  func abandonReplacement() async {
+    guard !isAbandoning else { return }
+    isAbandoning = true
+    notice = nil
+    defer { isAbandoning = false }
+    do {
+      let result = try await perform(.init(operation: .vaultAbandonReplacement, workspaceId: workspaceId))
+      if result.ok {
+        notice = Notice(text: String(localized: "e2ee.recovery.replaceAbandoned", bundle: .lody))
+      } else if let text = E2EERecoveryMessage.text(code: result.errorCode) {
+        notice = Notice(text: text, isError: true)
+      }
+    } catch {
+      if let text = E2EERecoveryMessage.text(for: error) { notice = Notice(text: text, isError: true) }
+    }
+    await load()
+  }
+}
