@@ -775,6 +775,177 @@ test('Passkey PRF bidirectional interop (iOS <-> Web/Desktop), UV rejection, can
   assert.equal(oldRestore.errorCode, 'e2ee_recovery_prf-unavailable');
 });
 
+test('every unlock method can be added to an existing backup, and each one opens it', async () => {
+  const upstream = await loadUpstreamE2ee();
+  const accountId = 'k97methds000001';
+  const env = makeFullCloudEnv(accountId, upstream);
+  const passkeySim = makePasskeySimulator({ available: true });
+  const makeDevice = () => {
+    const bridge = env.makeDeviceBridge(passkeySim);
+    const session = new E2eeSessionController(bridge);
+    session.setServiceLocator('https://lody.ai');
+    const deps = { session, bridge, getAccountId: () => accountId };
+    return {
+      session,
+      onboarding: createE2eeOnboardingController(deps).handlers,
+      recover: createE2eeManagementController(deps).handlers.e2eeRecovery,
+    };
+  };
+  const phone = makeDevice();
+  const { workspaceId } = await phone.onboarding.e2eeCreateWorkspace({
+    name: 'Methods WS',
+  });
+  const password = 'first-password-1234';
+  const setup = await phone.recover({
+    operation: 'vaultSetup',
+    workspaceId,
+    method: 'password',
+    password,
+  });
+  assert.equal(setup.ok, true, JSON.stringify(setup));
+  assert.equal(
+    setup.fileBase64,
+    undefined,
+    'only the file method makes a file',
+  );
+
+  // The only method cannot be removed.
+  const unlock = { method: 'password', password };
+  const onlyMethod = await phone.recover({
+    operation: 'vaultRemovePassword',
+    ...unlock,
+  });
+  assert.equal(onlyMethod.ok, false);
+  assert.equal(onlyMethod.errorCode, 'e2ee_recovery_last_method');
+
+  // A file is saved once; a second one would need a replacement.
+  const saved = await phone.recover({ operation: 'vaultSaveFile', ...unlock });
+  assert.equal(saved.ok, true, JSON.stringify(saved));
+  assert.match(saved.fileName, /\.lody-recovery$/);
+  const again = await phone.recover({ operation: 'vaultSaveFile', ...unlock });
+  assert.equal(again.ok, false);
+  assert.equal(again.fileBase64, undefined);
+
+  // The file proves ownership for changing a password, and the old one stops working.
+  const file = { method: 'file', fileBase64: saved.fileBase64 };
+  const short = await phone.recover({
+    operation: 'vaultSetPassword',
+    ...file,
+    newPassword: 'short',
+  });
+  assert.equal(short.errorCode, 'e2ee_recovery_invalid_input');
+  const changed = await phone.recover({
+    operation: 'vaultSetPassword',
+    ...file,
+    newPassword: 'second-password-1234',
+  });
+  assert.equal(changed.ok, true, JSON.stringify(changed));
+  const oldPassword = await phone.recover({
+    operation: 'vaultListPasskeys',
+    ...unlock,
+  });
+  assert.equal(oldPassword.ok, false);
+
+  // Another device has no local record: neither the workspace nor a passkey is confirmed.
+  const other = makeDevice();
+  const unseen = (await other.recover({ operation: 'vaultPlan' })).vaultPlan;
+  assert.equal(unseen.hasFile, true);
+  assert.equal(unseen.hasPassword, true);
+  assert.equal(unseen.passkeyCount, 0);
+  assert.equal(unseen.passkeyUnconfirmed, true);
+  assert.equal(unseen.workspaces[0].backedUp, false);
+
+  const own = (await phone.recover({ operation: 'vaultPlan', workspaceId }))
+    .vaultPlan;
+  assert.equal(own.passkeyUnconfirmed, false);
+  assert.equal(own.workspaces[0].backedUp, true);
+
+  const removed = await phone.recover({
+    operation: 'vaultRemovePassword',
+    ...file,
+  });
+  assert.equal(removed.ok, true, JSON.stringify(removed));
+  const after = (await phone.recover({ operation: 'vaultPlan' })).vaultPlan;
+  assert.equal(after.hasPassword, false);
+  assert.equal(after.hasFile, true);
+
+  // The saved file restores the workspace on the other device.
+  const restored = await other.recover({
+    operation: 'vaultRestore',
+    workspaceId,
+    ...file,
+  });
+  assert.equal(restored.ok, true, JSON.stringify(restored));
+  assert.equal(other.session.getStatus(workspaceId).state, 'unlocked');
+
+  // While the backup is being replaced its methods do not change.
+  env.setReplacingVault('vault-replacing-1');
+  for (const operation of [
+    'vaultSetPassword',
+    'vaultRemovePassword',
+    'vaultSaveFile',
+    'vaultAddPasskey',
+    'vaultRemovePasskey',
+  ]) {
+    const blocked = await phone.recover({
+      operation,
+      ...file,
+      newPassword: 'third-password-1234',
+      passkeyLabel: 'iPhone',
+      entryId: 'any',
+    });
+    assert.equal(blocked.errorCode, 'e2ee_recovery_replacing', operation);
+  }
+});
+
+test('a workspace whose backup was started but never tested is not shown as backed up', async () => {
+  const upstream = await loadUpstreamE2ee();
+  const accountId = 'k97ntested00001';
+  const env = makeFullCloudEnv(accountId, upstream);
+  const bridge = env.makeDeviceBridge(
+    makePasskeySimulator({ available: true }),
+  );
+  const session = new E2eeSessionController(bridge);
+  session.setServiceLocator('https://lody.ai');
+  const deps = { session, bridge, getAccountId: () => accountId };
+  const { workspaceId } = await createE2eeOnboardingController(
+    deps,
+  ).handlers.e2eeCreateWorkspace({ name: 'Untested WS' });
+  const recover = createE2eeManagementController(deps).handlers.e2eeRecovery;
+
+  // The backup is created, then the key it should be tested with cannot be delivered.
+  const cloud = bridge.cloud;
+  bridge.cloud = (params) =>
+    params.path === 'e2eeMailbox:put'
+      ? { ok: false, errorCode: 'e2ee_cloud_failed' }
+      : cloud(params);
+  const failed = await recover({
+    operation: 'vaultSetup',
+    workspaceId,
+    method: 'file',
+  });
+  bridge.cloud = cloud;
+  assert.equal(failed.ok, false);
+  // The file is the only way into the backup that now exists, so it must reach the user.
+  assert.equal(typeof failed.fileBase64, 'string');
+
+  const plan = (await recover({ operation: 'vaultPlan', workspaceId }))
+    .vaultPlan;
+  assert.equal(plan.hasVault, true);
+  assert.equal(plan.workspaces[0].backedUp, false);
+
+  const retried = await recover({
+    operation: 'vaultSetup',
+    workspaceId,
+    method: 'file',
+    fileBase64: failed.fileBase64,
+  });
+  assert.equal(retried.ok, true, JSON.stringify(retried));
+  const done = (await recover({ operation: 'vaultPlan', workspaceId }))
+    .vaultPlan;
+  assert.equal(done.workspaces[0].backedUp, true);
+});
+
 test('a revoked device rejoins from the recovery vault as a new device', async () => {
   const upstream = await loadUpstreamE2ee();
   const accountId = 'k97rejnva000001';

@@ -641,6 +641,7 @@ export async function handleVaultPlan(
   let hasPassword = false;
   let hasFile = false;
   let passkeyCount = 0;
+  let passkeyUnconfirmed = false;
   const backedUpGenesises = new Set<string>();
 
   if (vaultId) {
@@ -663,6 +664,7 @@ export async function handleVaultPlan(
     const onlyPasskeyPossible =
       methods.hasPasskey === null && !hasFile && !hasPassword;
     passkeyCount = methods.hasPasskey === true || onlyPasskeyPossible ? 1 : 0;
+    passkeyUnconfirmed = methods.hasPasskey === null && !onlyPasskeyPossible;
 
     const progressList = (await Effect.runPromise(
       upstream.e2eeCore.readWorkspaceRecoveryProgress(
@@ -672,14 +674,15 @@ export async function handleVaultPlan(
     ).catch(() => [])) as readonly {
       readonly genesis?: string;
       readonly stage?: string;
+      readonly testedEpoch?: number | null;
     }[];
     if (Array.isArray(progressList)) {
       for (const entry of progressList) {
+        // Same rule as web and desktop: a backup counts once it has been tested.
         if (
           entry?.genesis &&
-          (entry.stage === 'recoverable' ||
-            entry.stage === 'enveloped' ||
-            entry.stage === 'registered')
+          entry.stage === 'recoverable' &&
+          typeof entry.testedEpoch === 'number'
         ) {
           backedUpGenesises.add(entry.genesis.toLowerCase());
         }
@@ -735,6 +738,7 @@ export async function handleVaultPlan(
       hasPassword,
       hasFile,
       passkeyCount,
+      passkeyUnconfirmed,
       passkeySupported,
       ...(vaultId ? { vaultId } : {}),
       workspaces: [...workspaceRows.values()],
@@ -813,6 +817,12 @@ export async function handleVaultSetup(
   const method = params.method ?? (params.fileBase64 ? 'file' : 'password');
   let generatedFileBytes: Uint8Array | undefined;
   let usedVaultId = '';
+  // Once the vault exists its new file is the only way into it, so the file is returned
+  // even when backing up the workspace then fails.
+  const createdFile = () =>
+    generatedFileBytes && usedVaultId
+      ? recoveryFileResult(generatedFileBytes, usedVaultId)
+      : {};
   const borrowedPrfs = new Set<Uint8Array>();
   const passkeyPort = makeHostPasskeyPort(deps.bridge, upstream, (bytes) =>
     borrowedPrfs.add(bytes),
@@ -1143,39 +1153,31 @@ export async function handleVaultSetup(
       setupOutcome?.outcome !== 'Committed' ||
       setupOutcome?.status?.recoverable !== true
     ) {
-      generatedFileBytes?.fill(0);
       return {
         ok: false,
         workspaceId,
         genesisHash: material.genesisHash,
+        ...createdFile(),
         errorCode: 'e2ee_recovery_pending',
       };
     }
-
-    const fileBase64 = generatedFileBytes
-      ? bytesToBase64(generatedFileBytes)
-      : undefined;
-    const fileName = generatedFileBytes
-      ? `lody-recovery-${usedVaultId.slice(0, 8)}.lody-recovery`
-      : undefined;
-    generatedFileBytes?.fill(0);
 
     return {
       ok: true,
       workspaceId,
       genesisHash: material.genesisHash,
-      ...(fileBase64 ? { fileBase64, fileName } : {}),
+      ...createdFile(),
       backedUpWorkspaceIds: [workspaceId],
-      summary: `Vault backed up · Epoch ${material.epoch}`,
     };
   } catch (err) {
-    generatedFileBytes?.fill(0);
     return {
       ok: false,
       workspaceId,
+      ...createdFile(),
       errorCode: mapRecoveryVaultErrorCode(err),
     };
   } finally {
+    generatedFileBytes?.fill(0);
     for (const bytes of borrowedPrfs) bytes.fill(0);
     borrowedPrfs.clear();
   }
@@ -1722,6 +1724,13 @@ interface VaultUnlockParams {
   readonly serviceLocator?: string;
 }
 
+function recoveryFileResult(file: Uint8Array, vaultId: string) {
+  return {
+    fileBase64: bytesToBase64(file),
+    fileName: `lody-recovery-${vaultId.slice(0, 8)}.lody-recovery`,
+  };
+}
+
 function mapPasskeyRows(rows: readonly any[]) {
   return rows.map((row) => ({
     entryId: String(row.entryId ?? ''),
@@ -1772,9 +1781,19 @@ function openExistingVaultEffect(
   });
 }
 
-export async function handleVaultListPasskeys(
+/**
+ * Opens the account's vault with the method the user just gave and runs `work` on it.
+ * A change needs the account's current vault, and waits while that one is being replaced.
+ */
+async function withOpenVault(
   deps: RecoveryVaultDeps,
   params: VaultUnlockParams,
+  access: 'read' | 'change',
+  work: (context: {
+    readonly vault: any;
+    readonly upstream: UpstreamE2eeModule;
+    readonly passkeyPort: ReturnType<typeof makeHostPasskeyPort>;
+  }) => Effect.Effect<Record<string, unknown>, unknown, any>,
 ) {
   const locator = resolveServiceLocator(deps.session, params.serviceLocator);
   const upstream = await loadUpstreamE2ee();
@@ -1790,8 +1809,11 @@ export async function handleVaultListPasskeys(
   );
 
   try {
-    const repState = await queryReplacementState(deps.bridge);
-    const rows = (await Effect.runPromise(
+    const { current, replacing } = await queryReplacementState(deps.bridge);
+    if (access === 'change' && replacing !== null) {
+      return { ok: false, errorCode: 'e2ee_recovery_replacing' };
+    }
+    const result = await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
           const vaults = yield* upstream.e2eeCore.RecoveryVaults;
@@ -1800,150 +1822,142 @@ export async function handleVaultListPasskeys(
             upstream,
             passkeyPort,
             locator,
-            repState.current,
+            current,
             params,
           );
-          const list = yield* vault.listPasskeys();
+          if (access === 'change' && vault.vaultId !== current) {
+            return yield* Effect.fail({ code: 'authentication' });
+          }
+          const value = yield* work({ vault, upstream, passkeyPort });
           yield* Effect.ignore(
             upstream.e2eeVaultReplacement.syncVaultMethodsSummary(vault),
           );
-          return list;
+          return value;
         }).pipe(Effect.provide(vaultLayer)),
-      ) as Effect.Effect<readonly any[], unknown, never>,
-    )) as readonly any[];
-    return {
-      ok: true,
-      passkeys: mapPasskeyRows(rows),
-    };
+      ) as Effect.Effect<Record<string, unknown>, unknown, never>,
+    );
+    return { ok: true, ...result };
   } catch (err) {
-    return {
-      ok: false,
-      errorCode: mapRecoveryVaultErrorCode(err),
-    };
+    return { ok: false, errorCode: mapRecoveryVaultErrorCode(err) };
   } finally {
     for (const bytes of borrowedPrfs) bytes.fill(0);
     borrowedPrfs.clear();
   }
+}
+
+const listedPasskeys = (vault: any) =>
+  Effect.map(
+    vault.listPasskeys() as Effect.Effect<readonly any[], unknown, never>,
+    (rows) => ({ passkeys: mapPasskeyRows(rows) }),
+  );
+
+export async function handleVaultListPasskeys(
+  deps: RecoveryVaultDeps,
+  params: VaultUnlockParams,
+) {
+  return withOpenVault(deps, params, 'read', ({ vault }) =>
+    listedPasskeys(vault),
+  );
 }
 
 export async function handleVaultAddPasskey(
   deps: RecoveryVaultDeps,
   params: VaultUnlockParams & { readonly passkeyLabel?: string },
 ) {
-  const locator = resolveServiceLocator(deps.session, params.serviceLocator);
   const label = normalizePasskeyLabel(params.passkeyLabel);
   if (!label) {
     return { ok: false, errorCode: 'e2ee_recovery_invalid_input' };
   }
-  const upstream = await loadUpstreamE2ee();
-  const store = createCloudRecoveryVaultStore(deps.bridge, upstream);
-  const local = createCustodyRecoveryVaultLocalStore(
-    deps.bridge,
-    deps.accountId,
+  return withOpenVault(
+    deps,
+    params,
+    'change',
+    ({ vault, upstream, passkeyPort }) =>
+      Effect.flatMap(
+        upstream.e2eePasskeyUnlock.enrollVaultPasskey({
+          port: passkeyPort,
+          vault,
+          label,
+        }) as Effect.Effect<unknown, unknown, never>,
+        () => listedPasskeys(vault),
+      ),
   );
-  const vaultLayer = makeVaultLayer(upstream, store, local);
-  const borrowedPrfs = new Set<Uint8Array>();
-  const passkeyPort = makeHostPasskeyPort(deps.bridge, upstream, (bytes) =>
-    borrowedPrfs.add(bytes),
-  );
-
-  try {
-    const repState = await queryReplacementState(deps.bridge);
-    const rows = (await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const vaults = yield* upstream.e2eeCore.RecoveryVaults;
-          const vault = yield* openExistingVaultEffect(
-            vaults,
-            upstream,
-            passkeyPort,
-            locator,
-            repState.current,
-            params,
-          );
-          yield* upstream.e2eePasskeyUnlock.enrollVaultPasskey({
-            port: passkeyPort,
-            vault,
-            label,
-          });
-          yield* Effect.ignore(
-            upstream.e2eeVaultReplacement.syncVaultMethodsSummary(vault),
-          );
-          return yield* vault.listPasskeys();
-        }).pipe(Effect.provide(vaultLayer)),
-      ) as Effect.Effect<readonly any[], unknown, never>,
-    )) as readonly any[];
-    return {
-      ok: true,
-      passkeys: mapPasskeyRows(rows),
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      errorCode: mapRecoveryVaultErrorCode(err),
-    };
-  } finally {
-    for (const bytes of borrowedPrfs) bytes.fill(0);
-    borrowedPrfs.clear();
-  }
 }
 
 export async function handleVaultRemovePasskey(
   deps: RecoveryVaultDeps,
   params: VaultUnlockParams & { readonly entryId?: string },
 ) {
-  const locator = resolveServiceLocator(deps.session, params.serviceLocator);
   const entryId = (params.entryId ?? '').trim();
   if (!entryId) {
     return { ok: false, errorCode: 'e2ee_recovery_invalid_input' };
   }
-  const upstream = await loadUpstreamE2ee();
-  const store = createCloudRecoveryVaultStore(deps.bridge, upstream);
-  const local = createCustodyRecoveryVaultLocalStore(
-    deps.bridge,
-    deps.accountId,
+  return withOpenVault(deps, params, 'change', ({ vault }) =>
+    Effect.flatMap(
+      vault.removePasskey(entryId) as Effect.Effect<unknown, unknown, never>,
+      () => listedPasskeys(vault),
+    ),
   );
-  const vaultLayer = makeVaultLayer(upstream, store, local);
-  const borrowedPrfs = new Set<Uint8Array>();
-  const passkeyPort = makeHostPasskeyPort(deps.bridge, upstream, (bytes) =>
-    borrowedPrfs.add(bytes),
-  );
+}
 
-  try {
-    const repState = await queryReplacementState(deps.bridge);
-    const rows = (await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const vaults = yield* upstream.e2eeCore.RecoveryVaults;
-          const vault = yield* openExistingVaultEffect(
-            vaults,
-            upstream,
-            passkeyPort,
-            locator,
-            repState.current,
-            params,
-          );
-          yield* vault.removePasskey(entryId);
-          yield* Effect.ignore(
-            upstream.e2eeVaultReplacement.syncVaultMethodsSummary(vault),
-          );
-          return yield* vault.listPasskeys();
-        }).pipe(Effect.provide(vaultLayer)),
-      ) as Effect.Effect<readonly any[], unknown, never>,
-    )) as readonly any[];
-    return {
-      ok: true,
-      passkeys: mapPasskeyRows(rows),
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      errorCode: mapRecoveryVaultErrorCode(err),
-    };
-  } finally {
-    for (const bytes of borrowedPrfs) bytes.fill(0);
-    borrowedPrfs.clear();
+/** Sets or changes the recovery password, then proves that it opens the vault. */
+export async function handleVaultSetPassword(
+  deps: RecoveryVaultDeps,
+  params: VaultUnlockParams & { readonly newPassword?: string },
+) {
+  const password = params.newPassword ?? '';
+  if (!password) {
+    return { ok: false, errorCode: 'e2ee_recovery_invalid_input' };
   }
+  return withOpenVault(deps, params, 'change', ({ vault, upstream }) =>
+    Effect.as(
+      upstream.e2eeRecoveryPassword.setVaultPasswordVerified(vault, {
+        password,
+      }) as Effect.Effect<unknown, unknown, any>,
+      {},
+    ),
+  );
+}
+
+/** Removes the recovery password while a file or passkey still opens the vault. */
+export async function handleVaultRemovePassword(
+  deps: RecoveryVaultDeps,
+  params: VaultUnlockParams,
+) {
+  return withOpenVault(deps, params, 'change', ({ vault, upstream }) =>
+    Effect.gen(function* () {
+      const hasFile = yield* vault.hasRecoveryFile();
+      const passkeys = yield* vault.listPasskeys();
+      if (!hasFile && passkeys.length === 0) {
+        return yield* Effect.fail({ code: 'last-method' });
+      }
+      const outcome =
+        yield* upstream.e2eeRecoveryPassword.removeVaultPasswordGuarded(vault);
+      if (!outcome.removed) return yield* Effect.fail({ code: 'pending' });
+      return {};
+    }),
+  );
+}
+
+/** Adds a recovery file to a vault that has none. */
+export async function handleVaultSaveFile(
+  deps: RecoveryVaultDeps,
+  params: VaultUnlockParams,
+) {
+  return withOpenVault(deps, params, 'change', ({ vault }) =>
+    Effect.map(
+      vault.createRecoveryFile() as Effect.Effect<
+        { readonly recoveryFile: Uint8Array },
+        unknown,
+        never
+      >,
+      ({ recoveryFile }) => {
+        const file = recoveryFileResult(recoveryFile, vault.vaultId);
+        recoveryFile.fill(0);
+        return file;
+      },
+    ),
+  );
 }
 
 function buildReplacementWorkspaceOwner(
