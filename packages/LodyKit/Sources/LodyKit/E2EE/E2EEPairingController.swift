@@ -816,7 +816,7 @@ private struct E2EEPairingView: View {
         )
         .font(.system(.callout, design: .monospaced))
         .autocorrectionDisabled()
-        .textInputAutocapitalization(.characters)
+        .textInputAutocapitalization(.never)
         .accessibilityIdentifier("e2ee-pairing-code-field")
 
         Button(action: model.startRequester) {
@@ -955,7 +955,7 @@ private struct E2EEPairingView: View {
       )
       .font(.system(.callout, design: .monospaced))
       .autocorrectionDisabled()
-      .textInputAutocapitalization(.characters)
+      .textInputAutocapitalization(.never)
       .accessibilityIdentifier("e2ee-pairing-approver-code-field")
 
       Button { model.scan(.approver) } label: {

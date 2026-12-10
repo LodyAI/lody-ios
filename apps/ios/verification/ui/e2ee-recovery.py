@@ -18,6 +18,21 @@ def tap(identifier, delay='.8'):
     ui.axe('tap', '--id', identifier, '--post-delay', delay)
 
 
+def scroll_to(identifier):
+    """Brings a row fully on screen and returns its frame."""
+    for _ in range(4):
+        items = ui.state()
+        node = next((i for i in items if i.get('AXUniqueId') == identifier), None)
+        height = items[0]['frame']['height']
+        if node and 120 < node['frame']['y'] and node['frame']['y'] + node['frame']['height'] < height - 40:
+            return node['frame']
+        # A row above the visible part needs the list pulled down, one below it pushed up.
+        start, end = (.35, .7) if node and node['frame']['y'] <= 120 else (.7, .35)
+        ui.axe('drag', '--start-x', '80', '--start-y', str(height * start), '--end-x', '80', '--end-y', str(height * end),
+               '--duration', '.4', '--post-delay', '.3')
+    raise AssertionError('Not visible: ' + identifier)
+
+
 def has_status(key):
     text = catalog.text(key)
     ui.wait(lambda items: any(i.get('AXUniqueId') == 'e2ee-recovery-workspace-status' and text in (i.get('AXLabel') or '') for i in items),
@@ -33,12 +48,12 @@ ui.capture('e2ee-recovery-page')
 # 2. The other workspaces are one line of counts that expands to names.
 summary = label('e2ee-recovery-others-summary')
 assert '2' in summary and catalog.text('e2ee.recovery.countBackedUp').replace('%lld', '2') in summary, summary
-tap('e2ee-recovery-others-summary')
+ui.tap_frame(scroll_to('e2ee-recovery-others-summary'), '.8')
 assert 'Research' in label('e2ee-recovery-other-ws-research')
 ui.capture('e2ee-recovery-others')
 
 # 3. Adding a passkey asks how to open the backup instead of reusing anything.
-tap('e2ee-recovery-add-passkey')
+ui.tap_frame(scroll_to('e2ee-recovery-add-passkey'), '.8')
 assert ui.element('e2ee-recovery-submit-button').get('enabled') is False, 'A passkey can be added without opening the backup'
 ui.element('e2ee-recovery-open-password')
 ui.capture('e2ee-recovery-add-passkey')
