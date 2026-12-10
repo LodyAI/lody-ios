@@ -1,0 +1,210 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { LoroDoc } from 'loro-crdt';
+import {
+  configureTodayTextStyles,
+  openTodayOutline,
+} from '../../../../packages/cloud-runtime/src/protocol/lody-shared/today-outline.ts';
+import { createTodayManager } from '../../../../packages/cloud-runtime/src/runtime/today.ts';
+import { decodeFrames } from '../../../../packages/cloud-runtime/src/frames.ts';
+
+const SCOPE = { workspaceId: 'ws', userId: 'u', date: '2026-12-10' };
+
+/** One page on a server, and devices that can lose their connection or stop. */
+function makeServer(t) {
+  const server = { frames: [], online: true };
+  const managers = new Set();
+  const requireOnline = () => {
+    if (!server.online) throw new Error('offline');
+  };
+  const manager = () => {
+    const created = createTodayManager({
+      getWorkspace: () => SCOPE.workspaceId,
+      getMetaReplica: () => undefined,
+      isMetaHealthy: () => false,
+      getGrant: async () => {
+        requireOnline();
+        return {
+          token: 't',
+          gatewayBaseUrl: 'https://streams.lody.test',
+          expiresIn: 300,
+        };
+      },
+      resolveSessionTitle: () => undefined,
+      discardMetaReplica: () => {},
+      observeMeta: () => () => {},
+      emitPageUpdated: () => {},
+      emitDatesChanged: () => {},
+      createClient: () => ({
+        async bootstrap() {
+          requireOnline();
+          if (!server.frames.length)
+            return { ok: false, result: { code: 'not_found' } };
+          return {
+            ok: true,
+            result: {
+              snapshotOffset: '-1',
+              snapshot: null,
+              updates: server.frames.map((body) => ({ body })),
+              nextOffset: String(server.frames.length),
+              cursor: 'c',
+              upToDate: true,
+            },
+          };
+        },
+        readOnce: ({ signal }) =>
+          new Promise((_, reject) =>
+            signal.addEventListener('abort', () => reject(new Error('x'))),
+          ),
+        async create() {
+          requireOnline();
+          return { ok: true, result: {} };
+        },
+        async append({ part }) {
+          requireOnline();
+          server.frames.push(part.body);
+          return { ok: true, result: {} };
+        },
+      }),
+    });
+    managers.add(created);
+    return created;
+  };
+  t.after(() => managers.forEach((each) => each.closeAll()));
+  /** Opens the page as a fresh app start does, from its last saved snapshot. */
+  server.device = () => {
+    let cached;
+    let running;
+    const self = {
+      open() {
+        running = manager();
+        running.openPage({ ...SCOPE, cachedSnapshotBase64: cached });
+      },
+      async add(text) {
+        const command = { type: 'insertFirst', text };
+        const result = await running.runCommand({ ...SCOPE, command });
+        cached = result.page.snapshotBase64;
+      },
+      async addSession(sessionId) {
+        running = manager();
+        const result = await running.appendSessionToToday({
+          ...SCOPE,
+          sessionId,
+          cachedSnapshotBase64: cached,
+        });
+        cached = result.snapshotBase64;
+      },
+      rows: () => running.openPage(SCOPE).visible,
+      stop: () => running.closeAll(),
+    };
+    return self;
+  };
+  /** What a device that never saw the page reads from the server alone. */
+  server.texts = () => {
+    const doc = new LoroDoc();
+    configureTodayTextStyles(doc);
+    for (const body of server.frames)
+      for (const frame of decodeFrames(body)) doc.import(frame);
+    const outline = openTodayOutline(doc);
+    return outline
+      .getSnapshot()
+      .visible.map((row) => row.mentions[0]?.id ?? row.text)
+      .sort();
+  };
+  return server;
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 80));
+
+async function withUnsentEdit(t) {
+  const server = makeServer(t);
+  const phone = server.device();
+  phone.open();
+  await settle();
+  await phone.add('online');
+  await settle();
+  phone.stop();
+  server.online = false;
+  phone.open();
+  await phone.add('offline');
+  await settle();
+  phone.stop();
+  server.online = true;
+  assert.deepEqual(server.texts(), ['online']);
+  return { server, phone };
+}
+
+test('an offline edit is sent after the page was closed and opened again', async (t) => {
+  const { server, phone } = await withUnsentEdit(t);
+  phone.open();
+  await settle();
+  assert.deepEqual(server.texts(), ['offline', 'online']);
+  await phone.add('later');
+  await settle();
+  assert.deepEqual(server.texts(), ['later', 'offline', 'online']);
+});
+
+test('a second device shows the offline edit and one made right after reopening', async (t) => {
+  const { server, phone } = await withUnsentEdit(t);
+  phone.open();
+  await phone.add('later');
+  await settle();
+  const other = server.device();
+  other.open();
+  await settle();
+  assert.deepEqual(
+    other
+      .rows()
+      .map((row) => row.text)
+      .sort(),
+    ['later', 'offline', 'online'],
+  );
+});
+
+test('an edit stuck by an older version is sent, with the later edits that need it', async (t) => {
+  const { server, phone } = await withUnsentEdit(t);
+  const before = server.frames.length;
+  phone.open();
+  await phone.add('later');
+  await settle();
+  phone.stop();
+  // The older version sent only the new edit, never the cached one it builds on.
+  server.frames.length = before + 1;
+  assert.deepEqual(server.texts(), ['online'], 'the later edit waits for it');
+  phone.open();
+  await settle();
+  assert.deepEqual(server.texts(), ['later', 'offline', 'online']);
+});
+
+test('a page first written offline is created on the server', async (t) => {
+  const server = makeServer(t);
+  const phone = server.device();
+  server.online = false;
+  phone.open();
+  await phone.add('offline');
+  phone.stop();
+  server.online = true;
+  phone.open();
+  await settle();
+  assert.deepEqual(server.texts(), ['offline']);
+});
+
+test('opening a page with nothing unsent sends nothing', async (t) => {
+  const { server, phone } = await withUnsentEdit(t);
+  phone.open();
+  await settle();
+  phone.stop();
+  const sent = server.frames.length;
+  for (let i = 0; i < 2; i += 1) {
+    phone.open();
+    await settle();
+    phone.stop();
+  }
+  assert.equal(server.frames.length, sent);
+});
+
+test('adding a session to a closed page also sends its unsent edits', async (t) => {
+  const { server, phone } = await withUnsentEdit(t);
+  await phone.addSession('session-1');
+  assert.deepEqual(server.texts(), ['offline', 'online', 'session-1']);
+});
