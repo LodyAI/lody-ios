@@ -497,6 +497,22 @@ export type VerifiedLedgerFetchResult =
       readonly unavailable?: true;
     };
 
+export type LedgerRelation =
+  'continues' | 'e2ee_ledger_rollback' | 'e2ee_ledger_fork';
+
+/** Whether the verified `next` contains everything in the verified `held`. */
+export function compareLedgers(
+  upstream: UpstreamE2eeModule,
+  held: any,
+  next: any,
+): LedgerRelation {
+  const continues = (from: any, to: any) =>
+    upstream.e2eeProtocol.requireLedgerContinuation(from, to)._tag ===
+    'Success';
+  if (!held || continues(held, next)) return 'continues';
+  return continues(next, held) ? 'e2ee_ledger_rollback' : 'e2ee_ledger_fork';
+}
+
 /**
  * Reads `action e2eeWorkspaces:history` page by page and cryptographically verifies every
  * record. With `base`, an already verified ledger, only newer records are read and they
@@ -1338,14 +1354,40 @@ export class E2eeSessionController {
       this.states.get(workspaceId)?.state === 'unlocked';
     const refreshPromise = (async () => {
       const upstream = await loadUpstreamE2ee();
-      const fetched = await this.readLedger(upstream, {
-        accountId: material.accountId,
-        workspaceId,
-        credential: material.deviceCredential,
-        genesisHash: material.genesisHash,
-      });
-      if (!isStillActive()) {
-        throw new ContractError('e2ee_workspace_locked', false);
+      const read = () =>
+        this.readLedger(upstream, {
+          accountId: material.accountId,
+          workspaceId,
+          credential: material.deviceCredential,
+          genesisHash: material.genesisHash,
+        });
+      let held: unknown;
+      let fetched: VerifiedLedgerFetchResult;
+      let relation: LedgerRelation = 'continues';
+      do {
+        held = material.verifiedLedger;
+        fetched = await read();
+        if (!isStillActive()) {
+          throw new ContractError('e2ee_workspace_locked', false);
+        }
+        if (fetched.ok) {
+          relation = compareLedgers(
+            upstream,
+            material.verifiedLedger,
+            fetched.verifiedLedger,
+          );
+        }
+        // This phone may have added a record, such as a rotation, after the server
+        // answered. Only then is an older ledger a late reply: read again.
+      } while (
+        fetched.ok &&
+        relation === 'e2ee_ledger_rollback' &&
+        held !== material.verifiedLedger
+      );
+      if (fetched.ok && relation !== 'continues') {
+        this.diverged.add(refreshKey);
+        this.haltWorkspace(workspaceId, 'error', relation);
+        throw new ContractError(relation, false);
       }
       if (!fetched.ok) {
         if (
