@@ -143,6 +143,13 @@ struct E2EEKeychain: Sendable {
     return bytes.base64EncodedString()
   }
 
+  /// Never creates one, so nothing can be sealed or opened after sign-out removed the key.
+  func existingKek(accountId: String) throws -> Data? {
+    guard let key = try backend.read(service: service, account: kekAccount(accountId: accountId)),
+          key.count == Self.kekBytes else { return nil }
+    return key
+  }
+
   func readSlot(accountId: String, workspaceId: String?, slot: String) throws -> String? {
     let key = try slotAccount(accountId: accountId, workspaceId: workspaceId, slot: slot)
     guard let data = try backend.read(service: service, account: key) else { return nil }

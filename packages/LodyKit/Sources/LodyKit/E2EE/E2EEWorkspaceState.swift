@@ -95,7 +95,9 @@ public struct E2EEPendingPairing: Equatable, Sendable, CustomStringConvertible, 
 public final class E2EESessionStore {
   public static let shared = E2EESessionStore()
 
-  public private(set) var states: [String: E2EEWorkspaceState] = [:]
+  public private(set) var states: [String: E2EEWorkspaceState] = [:] {
+    didSet { vault.setUnlocked(unlockedWorkspaceIds) }
+  }
   public private(set) var pendingInvite: E2EEPendingInvite?
   public private(set) var pendingPairing: E2EEPendingPairing?
   public private(set) var pendingUnlockWorkspaceId: String?
@@ -109,9 +111,11 @@ public final class E2EESessionStore {
   public var attachmentTokenRefresher: (@MainActor (_ workspaceId: String) async -> String?)?
 
   private let pins: WorkspaceModePins
+  private let vault: WorkspaceCacheVault
 
-  init(pins: WorkspaceModePins = .shared) {
+  init(pins: WorkspaceModePins = .shared, vault: WorkspaceCacheVault = .shared) {
     self.pins = pins
+    self.vault = vault
   }
 
   public func state(for workspaceId: String) -> E2EEWorkspaceState? {

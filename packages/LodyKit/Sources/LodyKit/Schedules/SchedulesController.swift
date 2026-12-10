@@ -454,7 +454,7 @@ final class SchedulesController: UIViewController, UICollectionViewDelegate {
         open(nil)
       } else {
         E2EESessionStore.shared.requestUnlock(workspaceId: state.workspaceId)
-        LodyToastOverlay.shared.show(message: String(localized: "e2ee.gate.locked.title", bundle: .lody), kind: .warning)
+        LodyToastOverlay.shared.show(message: E2EEGateStateView.statusTitle(workspaceId: state.workspaceId), kind: .warning)
       }
     case .unknown:
       if source === SessionSource.live { Task { await AuthSession.shared.refreshWorkspaceModes() } }

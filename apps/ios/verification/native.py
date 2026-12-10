@@ -186,6 +186,10 @@ for files in checks.values():
     if 'Auth/AuthAPI.swift' in files or 'Cloud/LocalStore.swift' in files:
         if 'Auth/WorkspaceModePins.swift' not in files:
             files.append('Auth/WorkspaceModePins.swift')
+    if 'Cloud/LocalStore.swift' in files or 'E2EE/E2EEWorkspaceState.swift' in files:
+        for dependency in ['Auth/WorkspaceCacheVault.swift', 'Auth/E2EEKeychain.swift']:
+            if dependency not in files:
+                files.append(dependency)
     if 'Auth/AuthAPI.swift' in files:
         files.append('Workspace/WorkspaceTeam.swift')
     if 'Cloud/BackendEnvironment.swift' not in files:

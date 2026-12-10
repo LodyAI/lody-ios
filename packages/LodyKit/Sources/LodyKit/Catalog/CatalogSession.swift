@@ -13,6 +13,7 @@ final class CatalogSession {
     let owner: String
     let key: String
     let workspaceId: String
+    let mode: WorkspaceContentMode
     let generation: Int
     var received = false
     var saveErrorShown = false
@@ -21,12 +22,14 @@ final class CatalogSession {
     var syncedAt: Int?
     var decodeSeq = 0
     var persistedOnce = false
+    var readLocal = false
     var lastPersistedCatalog: String?
 
-    init(owner: String, key: String, workspaceId: String, generation: Int) {
+    init(owner: String, key: String, workspaceId: String, mode: WorkspaceContentMode, generation: Int) {
       self.owner = owner
       self.key = key
       self.workspaceId = workspaceId
+      self.mode = mode
       self.generation = generation
     }
   }
@@ -42,6 +45,7 @@ final class CatalogSession {
   private struct PendingPersist {
     let key: String
     let workspaceId: String
+    let mode: WorkspaceContentMode
     let value: String
     let rawCatalog: String
     let generation: Int
@@ -51,6 +55,7 @@ final class CatalogSession {
   private weak var runtime: DataRuntime?
   private var observer: NSObjectProtocol?
   private var modeObserver: NSObjectProtocol?
+  private var e2eeObserver: NSObjectProtocol?
   private var lifecycleObservers: [NSObjectProtocol] = []
   private var choice = (user: "", workspace: "")
   private var trigger: Trigger?
@@ -87,6 +92,11 @@ final class CatalogSession {
     if modeObserver == nil {
       modeObserver = NotificationCenter.default.addObserver(forName: .lodyWorkspaceEncryptionObserved, object: nil, queue: .main) { _ in
         MainActor.assumeIsolated { CatalogSession.shared.reconcile() }
+      }
+    }
+    if e2eeObserver == nil {
+      e2eeObserver = NotificationCenter.default.addObserver(forName: .lodyE2EESessionStoreDidChange, object: nil, queue: .main) { _ in
+        MainActor.assumeIsolated { CatalogSession.shared.readLocalIfAllowed() }
       }
     }
     #if canImport(UIKit)
@@ -168,14 +178,15 @@ final class CatalogSession {
       return
     }
     let allowsPlaintextCache = resolvedMode == .plaintext && WorkspaceModePins.shared.allowsPlaintextOnlyFeature(selected.id)
+    let allowsCache = Self.allowsCache(selected.id, mode: resolvedMode)
     owners += 1
-    let watch = Watch(owner: "catalog-\(owners)", key: key, workspaceId: selected.id, generation: LocalStore.shared.generation)
+    let watch = Watch(owner: "catalog-\(owners)", key: key, workspaceId: selected.id, mode: resolvedMode, generation: LocalStore.shared.generation)
     self.watch = watch
     let seed = allowsPlaintextCache && selected.id == scope.initialWorkspace ? SavedCatalogDigest.decode(scope.initialCatalog) : nil
     watch.syncedAt = seed?.syncedAt
     watch.machines = seed?.catalog.machineIds.count ?? 0
     runtime.knownRepos = seed?.catalog.repos ?? [:]
-    if snapshot.key != key || !allowsPlaintextCache {
+    if snapshot.key != key || !allowsCache {
       let initialRaw = seed == nil ? "null" : (scope.initialCatalog ?? "null")
       setCatalog(initialRaw, sessions: seed?.catalog.latestUserMessages ?? [:])
       snapshot.syncedAt = watch.syncedAt
@@ -185,15 +196,25 @@ final class CatalogSession {
     snapshot.connected = true
     snapshot.connection = CatalogConnection(state: watch.state, machines: watch.machines, syncedAt: watch.syncedAt)
     publish()
-    if allowsPlaintextCache {
-      readLocal(key: key, owner: watch.owner)
-    }
+    readLocalIfAllowed()
     runtime.start(
       workspace: selected.id,
       owner: watch.owner,
       userId: account.user.id,
       genesisHash: selected.genesisHash
     )
+  }
+
+  private static func allowsCache(_ workspaceId: String, mode: WorkspaceContentMode) -> Bool {
+    WorkspaceModePins.shared.mode(workspaceId) == mode
+      && E2EESessionStore.shared.allowsWorkspaceContent(workspaceId, mode: mode)
+  }
+
+  /// A standard workspace reads its saved list at once, an encrypted one as soon as it is unlocked.
+  private func readLocalIfAllowed() {
+    guard let watch, !watch.readLocal, !watch.received, Self.allowsCache(watch.workspaceId, mode: watch.mode) else { return }
+    watch.readLocal = true
+    readLocal(key: watch.key, owner: watch.owner)
   }
 
   private func readLocal(key: String, owner: String) {
@@ -207,7 +228,7 @@ final class CatalogSession {
   }
 
   private func restore(owner: String, raw: String?, saved: SavedCatalogDigest?) {
-    guard let watch, watch.owner == owner, !watch.received, let raw, let saved else { return }
+    guard let watch, watch.owner == owner, !watch.received, Self.allowsCache(watch.workspaceId, mode: watch.mode), let raw, let saved else { return }
     runtime?.knownRepos = saved.catalog.repos
     watch.syncedAt = saved.syncedAt
     watch.machines = saved.catalog.machineIds.count
@@ -299,13 +320,13 @@ final class CatalogSession {
   }
 
   private func persist(_ value: String, rawCatalog: String, watch: Watch) {
-    guard WorkspaceModePins.shared.allowsPlaintextOnlyFeature(watch.workspaceId) else { return }
+    guard Self.allowsCache(watch.workspaceId, mode: watch.mode) else { return }
     // Coalesce bursty foreground catalog updates into bounded SQLite writes while flushing
     // immediately on app resign/background so multi-MB catalog blobs do not thrash flash I/O.
     guard watch.lastPersistedCatalog != rawCatalog else { return }
     let hadPending = persistTask != nil
     pendingPersist = PendingPersist(
-      key: watch.key, workspaceId: watch.workspaceId, value: value, rawCatalog: rawCatalog,
+      key: watch.key, workspaceId: watch.workspaceId, mode: watch.mode, value: value, rawCatalog: rawCatalog,
       generation: watch.generation, owner: watch.owner
     )
     if hadPending { return }
@@ -325,7 +346,7 @@ final class CatalogSession {
     persistTask = nil
     guard let pending = pendingPersist else { return }
     pendingPersist = nil
-    guard WorkspaceModePins.shared.allowsPlaintextOnlyFeature(pending.workspaceId) else { return }
+    guard Self.allowsCache(pending.workspaceId, mode: pending.mode) else { return }
     if let watch, watch.owner == pending.owner {
       watch.persistedOnce = true
       watch.lastPersistedCatalog = pending.rawCatalog

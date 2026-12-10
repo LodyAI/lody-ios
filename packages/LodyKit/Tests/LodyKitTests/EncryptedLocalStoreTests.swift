@@ -1,0 +1,176 @@
+import Foundation
+import LodyCore
+import SQLite3
+import XCTest
+@testable import LodyKit
+
+@MainActor
+final class EncryptedLocalStoreTests: XCTestCase {
+  private final class MemoryKeychain: E2EEKeychain.Backend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String: Data] = [:]
+    func read(service: String, account: String) throws -> Data? { lock.withLock { storage[account] } }
+    func write(service: String, account: String, data: Data) throws { lock.withLock { storage[account] = data } }
+    func delete(service: String, account: String) throws { lock.withLock { _ = storage.removeValue(forKey: account) } }
+    func deleteMatching(service: String, accountPrefix: String?) throws {
+      lock.withLock { storage = storage.filter { !$0.key.hasPrefix(accountPrefix ?? "") } }
+    }
+  }
+
+  private var folder: URL!
+  private var workspace = ""
+  private var keychain: E2EEKeychain!
+  private var vault: WorkspaceCacheVault!
+  private var states: E2EESessionStore!
+  private var store: LocalStore!
+  private var database: URL { folder.appendingPathComponent("catalog.sqlite") }
+  private var catalogKey: String { "catalog:user-a:\(workspace)" }
+
+  override func setUp() async throws {
+    folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    workspace = "encrypted-\(UUID().uuidString)"
+    try WorkspaceModePins.shared.observe(workspace, mode: .e2ee)
+    keychain = E2EEKeychain(service: "ai.lody.test.local-store", backend: MemoryKeychain())
+    _ = try keychain.getOrCreateKek(accountId: "user-a")
+    _ = try keychain.getOrCreateKek(accountId: "user-b")
+    relaunch()
+  }
+
+  override func tearDown() async throws {
+    store = nil
+    try? FileManager.default.removeItem(at: folder)
+  }
+
+  private func relaunch() {
+    vault = WorkspaceCacheVault(keychain: keychain)
+    states = E2EESessionStore(pins: .shared, vault: vault)
+    store = LocalStore(url: database, vault: vault)
+  }
+
+  private func report(_ state: RuntimeContract.E2eeWorkspaceStateKind) {
+    states.apply(.init(workspaceId: workspace, state: state))
+  }
+
+  private func sql(_ statement: String) {
+    var handle: OpaquePointer?
+    XCTAssertEqual(sqlite3_open(database.path, &handle), SQLITE_OK)
+    XCTAssertEqual(sqlite3_exec(handle, statement, nil, nil, nil), SQLITE_OK)
+    sqlite3_close(handle)
+  }
+
+  func testCachesOpenOnlyWhileUnlocked() throws {
+    report(.unlocked)
+    let large = String(repeating: "secret catalog ", count: 1000)
+    try store.write(catalogKey, large)
+    try store.writeTodaySnapshot(Data("secret note".utf8), accountUserId: "user-a", workspaceId: workspace,
+                                 ownerUserId: "user-a", date: "2026-12-10", generation: nil)
+    func today() throws -> Data? {
+      try store.readTodaySnapshot(accountUserId: "user-a", workspaceId: workspace, ownerUserId: "user-a", date: "2026-12-10")
+    }
+    func dates() throws -> [String] {
+      try store.listCachedTodayDates(accountUserId: "user-a", workspaceId: workspace, ownerUserId: "user-a")
+    }
+
+    relaunch()
+    XCTAssertNil(try store.read(catalogKey))
+    XCTAssertNil(try today())
+    XCTAssertEqual(try dates(), [])
+
+    report(.unlocked)
+    XCTAssertEqual(try store.read(catalogKey), large)
+    XCTAssertEqual(try today(), Data("secret note".utf8))
+    XCTAssertEqual(try dates(), ["2026-12-10"])
+
+    for state in [RuntimeContract.E2eeWorkspaceStateKind.revoked, .locked, .awaitingKeys, .error] {
+      report(state)
+      XCTAssertNil(try store.read(catalogKey), state.rawValue)
+      XCTAssertNil(try today(), state.rawValue)
+    }
+  }
+
+  func testNothingReadableReachesTheDisk() throws {
+    report(.unlocked)
+    let session = #"{"v":1,"entries":[{"id":"e","role":"assistant","items":[{"itemId":"i","type":"text","text":"lighthouse"}]}]}"#
+    try store.writeSession(session, userId: "user-a", workspace: workspace, id: "s")
+    try store.write("pending-sends:user-a:\(workspace)", #"[{"text":"lighthouse"}]"#)
+    XCTAssertEqual(try store.read(#"session:["user-a","\#(workspace)","s"]"#), session)
+    XCTAssertEqual(store.proseIndexMutationCount, 0)
+    for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+      XCTAssertNil(try Data(contentsOf: file).range(of: Data("lighthouse".utf8)), file.lastPathComponent)
+    }
+  }
+
+  func testAnotherAccountCannotOpenTheCache() throws {
+    report(.unlocked)
+    try store.write(catalogKey, "secret")
+    let other = "catalog:user-b:\(workspace)"
+    XCTAssertNil(try store.read(other))
+    sql("INSERT INTO cache SELECT '\(other)', value FROM cache WHERE key = '\(catalogKey)'")
+    XCTAssertNil(try store.read(other))
+    XCTAssertEqual(try store.read(catalogKey), "secret")
+  }
+
+  func testSignOutLeavesNothingToOpen() throws {
+    report(.unlocked)
+    try store.write(catalogKey, "secret")
+    keychain.clearAll()
+    XCTAssertNil(try store.read(catalogKey))
+    XCTAssertThrowsError(try store.write(catalogKey, "late write"))
+    XCTAssertNil(try keychain.existingKek(accountId: "user-a"))
+
+    // A new sign-in has a new key, even if the rows had survived.
+    _ = try keychain.getOrCreateKek(accountId: "user-a")
+    XCTAssertNil(try store.read(catalogKey))
+
+    try store.write(catalogKey, "new")
+    try store.clear()
+    XCTAssertNil(try store.read(catalogKey))
+    states.clearAll()
+    XCTAssertFalse(vault.isUnlocked(workspace))
+  }
+
+  func testPlaintextRowsAreNotTrusted() throws {
+    report(.unlocked)
+    XCTAssertNil(try store.read(catalogKey))
+    sql("INSERT INTO cache VALUES ('\(catalogKey)', 'planted')")
+    XCTAssertNil(try store.read(catalogKey))
+  }
+
+  func testUnsentMessagesWaitForTheUnlock() async throws {
+    report(.unlocked)
+    let key = OutboxStores.key(user: "user-a", workspace: workspace)
+    func record(_ id: String) -> OutboxRecord {
+      OutboxRecord(session: ["id": .string(id)], send: [
+        "id": .string("send-\(id)"), "text": .string("hello"), "phase": .string("waiting"), "attachments": .array([]), "choice": .object([:]),
+      ])
+    }
+    let saved = OutboxRecord.encode([record("first")])
+    XCTAssertEqual(OutboxRecord.restore(saved, awaitingConfirmation: "").map(\.sessionId), ["first"])
+    try store.write(key, saved)
+
+    relaunch()
+    let outbox = OutboxStore(key: key, generation: store.generation, persistence: .stored(in: store, vault: vault), awaitingConfirmation: "")
+    let write = outbox.put(record("second"))
+    try await Task.sleep(nanoseconds: 100_000_000)
+    XCTAssertFalse(outbox.snapshot.ready)
+
+    report(.unlocked)
+    try await write.value
+    XCTAssertTrue(outbox.snapshot.ready)
+    let stored = try store.read(key)
+    XCTAssertEqual(OutboxRecord.restore(stored, awaitingConfirmation: "").map(\.sessionId), ["first", "second"])
+  }
+
+  func testGateShowsUnlockingUntilTheRuntimeReports() {
+    let unlocking = E2EEGateStateView.unlockingConfiguration()
+    XCTAssertTrue(unlocking.loading)
+    XCTAssertNil(unlocking.button.title)
+    XCTAssertNil(unlocking.secondaryButton.title)
+
+    let gate = E2EEGateStateView()
+    gate.applyUnreported(workspaceId: workspace, running: true)
+    XCTAssertEqual(gate.accessibilityIdentifier, "e2ee-gate-unlocking")
+    gate.applyUnreported(workspaceId: workspace, running: false)
+    XCTAssertEqual(gate.accessibilityIdentifier, "e2ee-gate-error")
+  }
+}
