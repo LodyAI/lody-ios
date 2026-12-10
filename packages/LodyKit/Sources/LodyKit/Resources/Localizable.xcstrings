@@ -128761,6 +128761,112 @@
         }
       }
     },
+    "e2ee.security.rotationNotRequiredBanner": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The encryption key is current. A new one is needed only after a device or member is removed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前密钥无需轮换。只有移除设备或成员后才需要换新密钥。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前的金鑰無需輪替。只有移除裝置或成員後才需要更換新金鑰。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暗号鍵は最新です。新しい鍵が必要になるのは、デバイスまたはメンバーを削除した後だけです。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "암호화 키가 최신 상태입니다. 기기나 멤버를 제거한 후에만 새 키가 필요합니다."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La clave de cifrado está al día. Solo se necesita una nueva tras quitar un dispositivo o miembro."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La clé de chiffrement est à jour. Une nouvelle clé n’est nécessaire qu’après le retrait d’un appareil ou d’un membre."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ключ шифрования актуален. Новый нужен только после удаления устройства или участника."
+          }
+        }
+      }
+    },
+    "e2ee.security.rotationFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The change couldn’t be confirmed. Check your connection, refresh this page, and try again if it’s still needed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能确认更改是否完成。请检查网络并刷新此页；若仍需要，请重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能確認變更是否完成。請檢查網路並重新整理此頁；若仍需要，請重試。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "変更を確認できませんでした。接続を確認してこのページを更新し、必要であればもう一度お試しください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "변경을 확인하지 못했습니다. 연결을 확인하고 이 페이지를 새로 고친 다음 필요하면 다시 시도하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo confirmar el cambio. Comprueba la conexión, actualiza esta página e inténtalo de nuevo si aún hace falta."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La modification n’a pas pu être confirmée. Vérifiez votre connexion, actualisez cette page et réessayez si nécessaire."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось подтвердить изменение. Проверьте подключение, обновите страницу и при необходимости повторите попытку."
+          }
+        }
+      }
+    },
     "e2ee.security.rotatedBanner": {
       "extractionState": "manual",
       "localizations": {

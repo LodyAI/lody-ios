@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { requireRotation } from './e2ee-rotation-helper.mjs';
 import { Effect } from 'effect';
 import { createE2eeManagementController } from '../../../../packages/cloud-runtime/src/runtime/e2ee-management.ts';
 import { createRuntimeMemberHandlers } from '../../../../packages/cloud-runtime/src/runtime/e2ee-members.ts';
@@ -167,6 +168,9 @@ test('e2eeManageList, Tag 7 manual rotation, and Tag 12 atomic device revocation
           },
         };
       }
+      if (params.path === 'e2eeEpochStaging:stageGroup') {
+        return { ok: true, value: { ok: true, group: params.args.group } };
+      }
       if (params.path === 'e2eeWorkspaces:appendRecord') {
         recordsHex.push(params.args.recordHex);
         return {
@@ -195,6 +199,7 @@ test('e2eeManageList, Tag 7 manual rotation, and Tag 12 atomic device revocation
   assert.equal(listed0.devices[0].revoked, false);
 
   // 2. Manual epoch rotation (Tag 7): epoch 0 -> 1.
+  await requireRotation(session, bridge, wsId);
   const rotated = await management.handlers.e2eeManageAction({
     workspaceId: wsId,
     action: 'rotate_epoch',
@@ -202,7 +207,8 @@ test('e2eeManageList, Tag 7 manual rotation, and Tag 12 atomic device revocation
   assert.equal(rotated.ok, true);
   assert.equal(rotated.epoch, 1);
   assert.equal(rotated.status, 'epoch_rotated');
-  assert.equal(recordsHex.length, 3); // genesis + position-1 capabilities prefix + Tag 7 publishEpoch
+  // genesis + capabilities prefix + admit and revoke + Tag 7 publishEpoch
+  assert.equal(recordsHex.length, 5);
 
   // Decode the appended record with upstream `decodeRecord` and verify it's Tag 7 `publishEpoch`.
   const decodedRot = e2eeProtocol.decodeRecord(

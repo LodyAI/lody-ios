@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
+import { requireRotation } from './e2ee-rotation-helper.mjs';
 import { Effect } from 'effect';
 import { createPersonalCloudConnection } from '../../../../packages/cloud-runtime/src/runtime/e2ee-cloud-adapter.ts';
 import { createE2eeManagementController } from '../../../../packages/cloud-runtime/src/runtime/e2ee-management.ts';
@@ -70,8 +71,12 @@ const CLOUD_API_ARG_SCHEMAS = {
     required: ['workspaceId'],
     optional: [],
   },
+  'mutation:e2eeEpochStaging:stageGroup': {
+    required: ['workspaceId', 'credential', 'group'],
+    optional: ['cliToken', 'round', 'includeReadback'],
+  },
   'mutation:e2eeEpochStaging:releaseGroupCapacity': {
-    required: ['workspaceId', 'credential', 'groupId'],
+    required: ['workspaceId', 'credential', 'key'],
     optional: ['cliToken'],
   },
   'action:e2eeContent:contentStreamsToken': {
@@ -226,6 +231,9 @@ test('strict @lody/cloud-api schema fidelity across all E2EE Convex endpoints & 
       assertExactCloudApiArgs(params.kind, params.path, params.args);
       observedEndpoints.add(`${params.kind}:${params.path}`);
 
+      if (params.path === 'e2eeEpochStaging:stageGroup') {
+        return { ok: true, value: { ok: true, group: params.args.group } };
+      }
       if (params.path === 'e2eeWorkspaces:create') {
         assert.equal(params.args.accountId, accountId);
         assert.equal(params.args.developerMode, true);
@@ -475,6 +483,7 @@ test('strict @lody/cloud-api schema fidelity across all E2EE Convex endpoints & 
   await management.handlers.e2eeManageList({
     workspaceId: created.workspaceId,
   });
+  await requireRotation(session, bridge, created.workspaceId);
   await management.handlers.e2eeManageAction({
     workspaceId: created.workspaceId,
     action: 'rotate_epoch',

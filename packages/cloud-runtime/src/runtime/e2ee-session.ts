@@ -654,6 +654,12 @@ export async function appendDueWriterPrefixes(
         true,
       );
     }
+    if (
+      (appendReply.value as { status?: string } | undefined)?.status ===
+      'conflict'
+    ) {
+      throw new ContractError('e2ee_append_record_conflict', true);
+    }
     const nextHead = upstream.e2eeProtocol.hashRecordBytes(prefixRecord);
     const nextLength = Number((material.verifiedLedger as any).length) + 1;
     const extended = upstream.e2eeProtocol.extendLedger(

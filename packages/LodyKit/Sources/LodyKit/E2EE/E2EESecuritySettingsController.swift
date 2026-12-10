@@ -120,14 +120,15 @@ final class E2EESecuritySettingsModel: ObservableObject {
             workspaceId: workspaceId,
             action: .revokeDevice,
             targetId: deviceId
-          )
+          ),
+          timeout: RuntimeContract.Calls.E2eeManageAction.timeout
         )
         if result.ok {
           statusBanner = String(localized: "e2ee.security.revokedAndRotatedBanner", bundle: .lody)
           load()
         }
       } catch {
-        errorMessage = error.localizedDescription
+        errorMessage = Self.rotationMessage(error)
       }
     }
   }
@@ -163,14 +164,15 @@ final class E2EESecuritySettingsModel: ObservableObject {
             workspaceId: workspaceId,
             action: .revokeMember,
             targetId: membershipId
-          )
+          ),
+          timeout: RuntimeContract.Calls.E2eeManageAction.timeout
         )
         if result.ok {
           statusBanner = String(localized: "e2ee.security.memberRemovedAndRotatedBanner", bundle: .lody)
           load()
         }
       } catch {
-        errorMessage = error.localizedDescription
+        errorMessage = Self.rotationMessage(error)
       }
     }
   }
@@ -199,16 +201,27 @@ final class E2EESecuritySettingsModel: ObservableObject {
           RuntimeContract.E2eeManageActionParams(
             workspaceId: workspaceId,
             action: .rotateEpoch
-          )
+          ),
+          timeout: RuntimeContract.Calls.E2eeManageAction.timeout
         )
         if result.ok {
-          statusBanner = String(localized: "e2ee.security.rotatedBanner", bundle: .lody)
+          statusBanner = result.status == "rotation_not_required"
+            ? String(localized: "e2ee.security.rotationNotRequiredBanner", bundle: .lody)
+            : String(localized: "e2ee.security.rotatedBanner", bundle: .lody)
           load()
         }
       } catch {
-        errorMessage = error.localizedDescription
+        errorMessage = Self.rotationMessage(error)
       }
     }
+  }
+
+  /// Runtime failures carry a code, which is not copy.
+  static func rotationMessage(_ error: Error) -> String {
+    let message = error.localizedDescription
+    return message.hasPrefix("e2ee_") || message == "timeout"
+      ? String(localized: "e2ee.security.rotationFailed", bundle: .lody)
+      : message
   }
 
   func deleteWorkspace(onDeleted: @escaping @MainActor () -> Void) {
