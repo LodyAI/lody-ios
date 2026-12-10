@@ -1,4 +1,9 @@
-import { LoroDoc, type VersionVector } from 'loro-crdt';
+import {
+  LoroDoc,
+  VersionVector,
+  decodeImportBlobMeta,
+  type PeerID,
+} from 'loro-crdt';
 import { StreamsClient } from '@loro-dev/streams-client';
 import { decompress } from 'fzstd';
 import type { Flock } from '@loro-dev/flock-wasm/base64';
@@ -395,6 +400,8 @@ export type TodayManagerEnv = {
   createClient?: (streamId: string, gatewayBaseUrl: string) => StreamsClient;
 };
 
+type VersionCounters = ReadonlyMap<PeerID, number>;
+
 type OpenTodayPage = {
   key: string;
   workspaceId: string;
@@ -412,7 +419,12 @@ type OpenTodayPage = {
   hasCachedSnapshot: boolean;
   streamExists: boolean;
   registeredInMeta: boolean;
-  lastUploadedVersion: VersionVector;
+  /** Edits in the cached page, which may not have been sent before it was closed. */
+  openedVersion: VersionCounters;
+  /** Edits known to be on the server, from what it returned and what it accepted. */
+  serverVersion: Map<PeerID, number>;
+  /** The server's page was read to its end once, so `serverVersion` is complete. */
+  serverRead: boolean;
   revision: number;
   importing: boolean;
   importDirty: boolean;
@@ -689,17 +701,55 @@ export function createTodayManager(env: TodayManagerEnv) {
     void run();
   }
 
+  function recordOnServer(
+    page: OpenTodayPage,
+    bytes: Uint8Array,
+    isSnapshot: boolean,
+  ) {
+    const meta = decodeImportBlobMeta(bytes, false);
+    const start = meta.partialStartVersionVector.toJSON();
+    for (const [peer, end] of meta.partialEndVersionVector.toJSON()) {
+      const known = page.serverVersion.get(peer) ?? 0;
+      // An update past a gap does not prove that the server has the edits before it.
+      if (end > known && (isSnapshot || (start.get(peer) ?? 0) <= known)) {
+        page.serverVersion.set(peer, end);
+      }
+    }
+  }
+
+  function uploadedVersion(page: OpenTodayPage): Map<PeerID, number> {
+    const version = new Map(page.serverVersion);
+    if (!page.serverRead) {
+      // Until the server was read, send new edits only, not the whole cached page.
+      for (const [peer, counter] of page.openedVersion) {
+        version.set(peer, Math.max(counter, version.get(peer) ?? 0));
+      }
+    }
+    return version;
+  }
+
+  const hasNewerEdits = (page: OpenTodayPage, than: VersionCounters) =>
+    [...page.doc.version().toJSON()].some(
+      ([peer, counter]) => counter > (than.get(peer) ?? 0),
+    );
+
+  /** Sends what the server lacks, such as edits made offline before the page was closed. */
+  function serverCaughtUp(page: OpenTodayPage) {
+    page.serverRead = true;
+    if (hasNewerEdits(page, page.serverVersion)) queueUpload(page);
+  }
+
   function queueUpload(page: OpenTodayPage) {
     if (page.controller.signal.aborted) return;
     page.uploadQueue = page.uploadQueue
       .then(async () => {
         if (page.controller.signal.aborted) return;
+        const from = uploadedVersion(page);
+        if (!hasNewerEdits(page, from)) return;
         const delta = page.doc.export({
           mode: 'update',
-          from: page.lastUploadedVersion,
+          from: new VersionVector(from),
         });
-        if (!delta.length) return;
-        const targetVersion = page.doc.version();
         const client = await ensureClient(page);
         if (!page.streamExists) {
           const created = await client.create({
@@ -717,7 +767,7 @@ export function createTodayManager(env: TodayManagerEnv) {
           },
         });
         if (!appended.ok) throw new Error(appended.result.code);
-        page.lastUploadedVersion = targetVersion;
+        recordOnServer(page, delta, false);
         page.uploadFailures = 0;
       })
       .catch(() => {
@@ -763,6 +813,7 @@ export function createTodayManager(env: TodayManagerEnv) {
                 ? decompress(entry.bytes)
                 : entry.bytes;
             page.doc.import(raw);
+            recordOnServer(page, raw, true);
             importedAny = true;
           } else {
             for (const frame of decodeFrames(entry.bytes)) {
@@ -776,6 +827,7 @@ export function createTodayManager(env: TodayManagerEnv) {
                 sliceStart = performance.now();
               }
               page.doc.import(frame);
+              recordOnServer(page, frame, false);
               importedAny = true;
             }
           }
@@ -816,6 +868,7 @@ export function createTodayManager(env: TodayManagerEnv) {
             if (!initial.ok) {
               if (initial.result.code === 'not_found') {
                 page.streamExists = false;
+                serverCaughtUp(page);
                 const wasLive = page.syncState === 'live';
                 page.syncState = 'live';
                 failures = 0;
@@ -856,7 +909,7 @@ export function createTodayManager(env: TodayManagerEnv) {
           if (upToDate) {
             page.syncState = 'live';
             failures = 0;
-            // Any local edits present in cached snapshot that aren't uploaded yet get synced.
+            serverCaughtUp(page);
             if (!page.outline.getSnapshot().isEmpty) {
               scheduleRegistration(page, true);
             }
@@ -890,6 +943,7 @@ export function createTodayManager(env: TodayManagerEnv) {
             const becameLive = upToDate && page.syncState !== 'live';
             if (becameLive) {
               page.syncState = 'live';
+              serverCaughtUp(page);
               if (!page.outline.getSnapshot().isEmpty) {
                 scheduleRegistration(page, true);
               }
@@ -990,7 +1044,9 @@ export function createTodayManager(env: TodayManagerEnv) {
       hasCachedSnapshot,
       streamExists: false,
       registeredInMeta,
-      lastUploadedVersion: doc.version(),
+      openedVersion: doc.version().toJSON(),
+      serverVersion: new Map(),
+      serverRead: false,
       revision: 0,
       importing: false,
       importDirty: false,
@@ -1595,8 +1651,18 @@ export function createTodayManager(env: TodayManagerEnv) {
       intent && 'nodeId' in intent
         ? intent.nodeId
         : (page.outline.childIds(null).at(-1) ?? '');
+    let exported = page.doc.export({ mode: 'snapshot' });
+    if (!wasOpen) {
+      // The cached page may hold unsent edits, which are found once the server was read.
+      await Promise.race([
+        page.initialSync,
+        delay(12_000, page.controller.signal).catch(() => {}),
+      ]);
+    }
     await page.uploadQueue;
-    const exported = page.doc.export({ mode: 'snapshot' });
+    if (!page.controller.signal.aborted) {
+      exported = page.doc.export({ mode: 'snapshot' });
+    }
     const snapshotBase64 =
       exported.length <= MAX_TODAY_DOC_BYTES
         ? bytesToBase64(exported)
