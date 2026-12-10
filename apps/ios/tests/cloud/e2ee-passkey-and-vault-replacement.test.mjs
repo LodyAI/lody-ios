@@ -642,6 +642,15 @@ test('Passkey PRF bidirectional interop (iOS <-> Web/Desktop), UV rejection, can
   assert.equal(removed.ok, true);
   assert.equal(removed.passkeys?.length, 1);
 
+  // Removing the last way in would lock the backup for good.
+  const lastPasskey = await mgmtA.handlers.e2eeRecovery({
+    operation: 'vaultRemovePasskey',
+    method: 'passkey',
+    entryId: removed.passkeys?.[0]?.entryId,
+  });
+  assert.equal(lastPasskey.ok, false);
+  assert.equal(lastPasskey.errorCode, 'e2ee_recovery_last_method');
+
   // Web/Desktop restores the iOS-created Passkey vault directly via upstream primitives.
   const webBridge = env.makeDeviceBridge(passkeySim);
   const webStore = createCloudRecoveryVaultStore(webBridge, upstream);

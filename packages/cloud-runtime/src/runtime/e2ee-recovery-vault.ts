@@ -1884,6 +1884,7 @@ export async function handleVaultAddPasskey(
   );
 }
 
+/** Removes a passkey while another method still opens the vault. */
 export async function handleVaultRemovePasskey(
   deps: RecoveryVaultDeps,
   params: VaultUnlockParams & { readonly entryId?: string },
@@ -1893,10 +1894,20 @@ export async function handleVaultRemovePasskey(
     return { ok: false, errorCode: 'e2ee_recovery_invalid_input' };
   }
   return withOpenVault(deps, params, 'change', ({ vault }) =>
-    Effect.flatMap(
-      vault.removePasskey(entryId) as Effect.Effect<unknown, unknown, never>,
-      () => listedPasskeys(vault),
-    ),
+    Effect.gen(function* () {
+      const others = (yield* vault.listPasskeys()).filter(
+        (row: { entryId: string }) => row.entryId !== entryId,
+      );
+      if (
+        others.length === 0 &&
+        !(yield* vault.hasRecoveryFile()) &&
+        !(yield* vault.hasPassword())
+      ) {
+        return yield* Effect.fail({ code: 'last-method' });
+      }
+      yield* vault.removePasskey(entryId);
+      return yield* listedPasskeys(vault);
+    }),
   );
 }
 
