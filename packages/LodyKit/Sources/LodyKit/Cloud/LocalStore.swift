@@ -468,6 +468,23 @@ final class LocalStore: @unchecked Sendable {
     return dates
   }
 
+  /// Removes every row of one workspace. Keys name it as `:user:workspace` or `["user","workspace"`.
+  func removeWorkspace(userId: String, workspaceId: String) throws {
+    guard !userId.isEmpty, !workspaceId.isEmpty else { return }
+    let scope = [userId, workspaceId]
+    let json = try JSONSerialization.data(withJSONObject: scope, options: [.withoutEscapingSlashes])
+    try open()
+    try transaction {
+      try execute(
+        "DELETE FROM cache WHERE instr(key || ':', ?) > 0 OR instr(key, ?) > 0",
+        [":\(userId):\(workspaceId):", String(decoding: json.dropLast(), as: UTF8.self)]
+      )
+      try execute("DELETE FROM session_prose WHERE user_id = ? AND workspace_id = ?", scope)
+      try execute("DELETE FROM today_docs WHERE user_id = ? AND workspace_id = ?", scope)
+    }
+    writtenDigests.removeAll()
+  }
+
   func clear() throws {
     generationLock.withLock { currentGeneration += 1 }
     try open()

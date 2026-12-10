@@ -161,6 +161,66 @@ final class EncryptedLocalStoreTests: XCTestCase {
     XCTAssertEqual(OutboxRecord.restore(stored, awaitingConfirmation: "").map(\.sessionId), ["first", "second"])
   }
 
+  func testARefusalClosesAnOpenedWorkspaceOnce() {
+    final class Counter: @unchecked Sendable { var value = 0 }
+    let closed = Counter()
+    let observer = NotificationCenter.default.addObserver(forName: .lodyE2EEWorkspaceDidClose, object: states, queue: nil) { _ in
+      closed.value += 1
+    }
+    defer { NotificationCenter.default.removeObserver(observer) }
+    report(.revoked)
+    XCTAssertEqual(closed.value, 0, "Nothing was open")
+
+    report(.unlocked)
+    report(.awaitingKeys)
+    states.apply(.init(workspaceId: workspace, state: .error, reason: "e2ee_network_offline"))
+    XCTAssertEqual(closed.value, 0, "A wait keeps the page")
+    report(.revoked)
+    report(.revoked)
+    XCTAssertEqual(closed.value, 1)
+
+    report(.unlocked)
+    states.apply(.init(workspaceId: workspace, state: .error, reason: "e2ee_ledger_fork"))
+    XCTAssertEqual(closed.value, 2)
+
+    report(.unlocked)
+    states.clearWorkspace(workspace)
+    report(.revoked)
+    XCTAssertEqual(closed.value, 2, "Deletion already leaves the workspace")
+  }
+
+  func testDeletingAWorkspaceRemovesOnlyItsRows() throws {
+    report(.unlocked)
+    let other = workspace + "-2"
+    try WorkspaceModePins.shared.observe(other, mode: .e2ee)
+    states.apply(.init(workspaceId: other, state: .unlocked))
+    func keys(_ id: String) -> [String] {
+      [
+        "catalog:user-a:\(id)", "pending-sends:user-a:\(id)", "draft:user-a:\(id):s",
+        #"session:["user-a","\#(id)","s"]"#, #"creation-roles:v1:["user-a","\#(id)"]"#,
+      ]
+    }
+    func dates(_ id: String) throws -> [String] {
+      try store.listCachedTodayDates(accountUserId: "user-a", workspaceId: id, ownerUserId: "user-a")
+    }
+    for id in [workspace, other] {
+      for key in keys(id) { try store.write(key, "saved") }
+      try store.writeTodaySnapshot(Data("note".utf8), accountUserId: "user-a", workspaceId: id,
+                                   ownerUserId: "user-a", date: "2026-12-10", generation: nil)
+    }
+    try store.write("account", "saved")
+
+    try store.removeWorkspace(userId: "user-a", workspaceId: workspace)
+    for key in keys(workspace) { XCTAssertNil(try store.read(key), key) }
+    XCTAssertEqual(try dates(workspace), [])
+    for key in keys(other) + ["account"] { XCTAssertEqual(try store.read(key), "saved", key) }
+    XCTAssertEqual(try dates(other), ["2026-12-10"])
+
+    // The write cache forgets the removed rows too.
+    try store.write(catalogKey, "saved")
+    XCTAssertEqual(try store.read(catalogKey), "saved")
+  }
+
   func testGateShowsUnlockingUntilTheRuntimeReports() {
     let unlocking = E2EEGateStateView.unlockingConfiguration()
     XCTAssertTrue(unlocking.loading)

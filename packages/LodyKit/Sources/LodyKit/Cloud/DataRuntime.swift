@@ -289,6 +289,24 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     }
   }
 
+  /// Removes one deleted workspace's rows; sign-out clears everything.
+  static func removeWorkspaceStorage(accountId: String, workspaceId: String) async {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      LocalStore.queue.async {
+        do { try LocalStore.shared.removeWorkspace(userId: accountId, workspaceId: workspaceId) }
+        catch { DiagnosticsStore.shared.record("runtime", "workspace_cache_remove_failed") }
+        continuation.resume()
+      }
+    }
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      RepoSqliteStore.queue.async {
+        do { try RepoSqliteStore.shared.removeWorkspace(accountId: accountId, workspaceId: workspaceId) }
+        catch { DiagnosticsStore.shared.record("runtime", "workspace_repo_remove_failed") }
+        continuation.resume()
+      }
+    }
+  }
+
   private static func removeIndexedDBData(timeoutSeconds: TimeInterval) async -> Bool {
     await withCheckedContinuation { continuation in
       @MainActor final class Gate {

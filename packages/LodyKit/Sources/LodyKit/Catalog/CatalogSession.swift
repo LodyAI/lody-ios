@@ -56,6 +56,7 @@ final class CatalogSession {
   private var observer: NSObjectProtocol?
   private var modeObserver: NSObjectProtocol?
   private var e2eeObserver: NSObjectProtocol?
+  private var closeObserver: NSObjectProtocol?
   private var lifecycleObservers: [NSObjectProtocol] = []
   private var choice = (user: "", workspace: "")
   private var trigger: Trigger?
@@ -97,6 +98,12 @@ final class CatalogSession {
     if e2eeObserver == nil {
       e2eeObserver = NotificationCenter.default.addObserver(forName: .lodyE2EESessionStoreDidChange, object: nil, queue: .main) { _ in
         MainActor.assumeIsolated { CatalogSession.shared.readLocalIfAllowed() }
+      }
+    }
+    if closeObserver == nil {
+      closeObserver = NotificationCenter.default.addObserver(forName: .lodyE2EEWorkspaceDidClose, object: nil, queue: .main) { note in
+        guard let id = note.userInfo?["workspaceId"] as? String else { return }
+        MainActor.assumeIsolated { CatalogSession.shared.closeContent(id) }
       }
     }
     #if canImport(UIKit)
@@ -215,6 +222,25 @@ final class CatalogSession {
     guard let watch, !watch.readLocal, !watch.received, Self.allowsCache(watch.workspaceId, mode: watch.mode) else { return }
     watch.readLocal = true
     readLocal(key: watch.key, owner: watch.owner)
+  }
+
+  /// Drops the list from memory. A later unlock reads the saved copy again.
+  private func closeContent(_ workspaceId: String) {
+    guard let watch, watch.workspaceId == workspaceId else { return }
+    persistTask?.cancel()
+    persistTask = nil
+    pendingPersist = nil
+    watch.decodeSeq += 1
+    watch.received = false
+    watch.readLocal = false
+    watch.machines = 0
+    watch.syncedAt = nil
+    runtime?.knownRepos = [:]
+    setCatalog("null", sessions: [:])
+    snapshot.syncedAt = nil
+    snapshot.presence = CatalogPresence(workspaceId: workspaceId)
+    snapshot.connection = CatalogConnection(state: watch.state, machines: 0)
+    publish()
   }
 
   private func readLocal(key: String, owner: String) {
