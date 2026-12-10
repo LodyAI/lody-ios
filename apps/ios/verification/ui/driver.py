@@ -91,6 +91,13 @@ class UI:
         self._axe_ready = False
         self._last_raw_state = None
 
+    def _record_axe(self, command, started, outcome):
+        """Separate a slow runner from a stuck accessibility session when a case times out."""
+        entry = {'command': command, 'seconds': round(time.monotonic() - started, 2),
+                 'outcome': outcome, 'load': round(os.getloadavg()[0], 1)}
+        with (self.output / 'axe-timing.jsonl').open('a') as log:
+            log.write(json.dumps(entry) + '\n')
+
     def axe(self, *args, timeout=20, recover=True):
         if args and args[0] != 'describe-ui':
             self._last_raw_state = None
@@ -110,15 +117,18 @@ class UI:
         deadline = time.monotonic() + (90 if recover else timeout)
         last = None
         while True:
+            started = time.monotonic()
             try:
                 bound = 30 if not self._axe_ready else timeout
                 output = subprocess.check_output(['axe', *args, '--udid', self.udid], text=True, stderr=subprocess.STDOUT, timeout=bound)
                 if output.startswith('Error:'):
                     raise RuntimeError(output.strip())
                 self._axe_ready = True
+                self._record_axe(args[0], started, 'ok')
                 return output
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError) as error:
                 last = error
+                self._record_axe(args[0], started, type(error).__name__)
                 if not recover or not axe_session_dead(error) or time.monotonic() >= deadline:
                     raise
                 self._axe_ready = False

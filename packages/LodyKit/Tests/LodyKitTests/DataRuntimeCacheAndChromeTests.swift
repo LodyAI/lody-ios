@@ -23,6 +23,14 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     }
   }
 
+  /// The debounce shares the main thread with WebKit, whose cold launch in an earlier test can block it for seconds.
+  private func waitForDispatches(_ count: Int, _ runtime: DataRuntime) async throws {
+    let deadline = ContinuousClock.now + .seconds(30)
+    while runtime.sessionWriteDispatchCount < count, ContinuousClock.now < deadline {
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+  }
+
   private func makeEnvelope(entries: [[String: Any]]) throws -> String {
     let object: [String: Any] = ["v": 1, "entries": entries]
     let data = try JSONSerialization.data(withJSONObject: object)
@@ -61,7 +69,7 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     XCTAssertEqual(runtime.sessionWriteDispatchCount, 1)
     XCTAssertEqual(runtime.pendingSessionWriteCount, 1)
 
-    try await Task.sleep(nanoseconds: 140_000_000)
+    try await waitForDispatches(2, runtime)
     XCTAssertEqual(runtime.sessionWriteDispatchCount, 2)
     XCTAssertEqual(runtime.pendingSessionWriteCount, 0)
     await drainLocalStoreQueue()
@@ -482,7 +490,7 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     let payloadB = #"{"v":1,"rev":11,"entries":[]}"#
     runtime.receiveSession("s1", session: payloadB, synced: true, work: ("w2", "receiving"), active: true)
     XCTAssertEqual(runtime.pendingSessionWriteCount, 1)
-    try await Task.sleep(nanoseconds: 100_000_000)
+    try await waitForDispatches(2, runtime)
     XCTAssertEqual(runtime.sessionWriteDispatchCount, 2)
     await drainLocalStoreQueue()
     XCTAssertEqual(try store.read(sessionKey(workspace: ws, id: "s1")), payloadB)
