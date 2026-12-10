@@ -185,19 +185,54 @@ final class E2EEFoundationTests: XCTestCase {
   @MainActor
   func testScanningSubmitsAJoinRequestButDoesNotApproveADevice() async {
     let requester = E2EEPairingModel(previewMode: true)
-    requester.scanned("lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8")
+    requester.scan(.requester)
+    XCTAssertFalse(requester.scanned("https://example.com"))
+    XCTAssertTrue(requester.showScanner, "Another QR code must not close the scanner")
+    XCTAssertFalse(requester.isJoining)
+    XCTAssertTrue(requester.scanned("lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"))
+    XCTAssertFalse(requester.showScanner)
     await waitUntilIdle(requester)
     XCTAssertEqual(requester.status, "awaiting_approval")
+    XCTAssertTrue(requester.isJoining)
 
     let approver = E2EEPairingModel(initialMode: .approver, previewMode: true)
     approver.scannerTarget = .approver
-    approver.scanned("lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8")
+    XCTAssertTrue(approver.scanned("lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"))
     await waitUntilIdle(approver)
     XCTAssertEqual(approver.status, "request_received")
     XCTAssertNil(approver.outcome)
     approver.decideApprover(approve: true)
     await waitUntilIdle(approver)
     XCTAssertEqual(approver.outcome, .approved)
+  }
+
+  func testOnlyALodyPairingQRCodeIsRead() {
+    let code = "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
+    XCTAssertEqual(E2EEPairingQRPayload.code(in: "lody://pair/" + code), code)
+    XCTAssertEqual(E2EEPairingQRPayload.code(in: "LODY://PAIR/7h4k-9m2p-q8r5-s3t6-v1w4-x9y2-z5a8\n"), code)
+    for other in ["", code, "https://lody.ai/pair/" + code, "lody://session/" + code, "lody://pair/", "lody://pair/7H4K",
+                  "lody://pair/" + code + "0", "lody://pair/" + code.replacingOccurrences(of: "7", with: "U")] {
+      XCTAssertNil(E2EEPairingQRPayload.code(in: other), other)
+    }
+  }
+
+  func testScannerExplainsEveryMissingCamera() {
+    XCTAssertEqual(E2EEScannerAccess.of(.authorized, hasCamera: true), .allowed)
+    XCTAssertEqual(E2EEScannerAccess.of(.notDetermined, hasCamera: true), .asking)
+    XCTAssertEqual(E2EEScannerAccess.of(.denied, hasCamera: true), .denied)
+    XCTAssertEqual(E2EEScannerAccess.of(.restricted, hasCamera: true), .restricted)
+    XCTAssertEqual(E2EEScannerAccess.of(.authorized, hasCamera: false), .unavailable)
+    for access in [E2EEScannerAccess.denied, .restricted, .unavailable] {
+      XCTAssertFalse((access.message ?? "").isEmpty)
+    }
+  }
+
+  @MainActor
+  func testScanToJoinLeavesACodeFromASystemLinkAlone() {
+    E2EESessionStore.shared.receivePendingPairing(code: "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8")
+    defer { _ = E2EESessionStore.shared.consumePendingPairing() }
+    _ = E2EEPairingController(scansToJoin: true, previewMode: true)
+    XCTAssertNotNil(E2EESessionStore.shared.pendingPairing)
   }
 
   @MainActor

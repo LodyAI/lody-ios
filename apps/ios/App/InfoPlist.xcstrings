@@ -72,37 +72,37 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "拍攝照片以附加至你的訊息。"
+            "value": "拍攝照片以附加至你的訊息，並掃描 QR Code 以配對加密裝置。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "メッセージに添付する写真を撮影します。"
+            "value": "メッセージに添付する写真を撮影し、QRコードをスキャンして暗号化デバイスをペアリングします。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "메시지에 첨부할 사진을 촬영합니다."
+            "value": "메시지에 첨부할 사진을 촬영하고 QR 코드를 스캔하여 암호화 기기를 페어링합니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Toma fotos para adjuntarlas a tus mensajes."
+            "value": "Toma fotos para adjuntarlas a tus mensajes y escanea códigos QR para vincular dispositivos cifrados."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Prendre des photos pour les joindre à vos messages."
+            "value": "Prendre des photos pour les joindre à vos messages et scanner des codes QR pour associer des appareils chiffrés."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Делайте фото, чтобы прикреплять их к сообщениям."
+            "value": "Делайте фото, чтобы прикреплять их к сообщениям, и сканируйте QR-коды для сопряжения зашифрованных устройств."
           }
         }
       }

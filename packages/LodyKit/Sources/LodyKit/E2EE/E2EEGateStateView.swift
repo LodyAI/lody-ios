@@ -111,14 +111,7 @@ final class E2EEGateStateView: UIView {
 
   /// Wires default native shell actions for a live workspace gate.
   func wireDefaultNavigation(workspaceId: String, from presenter: UIViewController) {
-    onPairDevice = { [weak presenter] in
-      guard let presenter else { return }
-      LodyShell.shared.pushNative(
-        E2EEPairingController(initialMode: .requester, workspaceId: workspaceId),
-        title: String(localized: "e2ee.pairing.title", bundle: .lody),
-        from: presenter
-      )
-    }
+    onPairDevice = { E2EEPairingController.presentScanner(workspaceId: workspaceId) }
     onImportRecovery = { [weak presenter] in
       guard let presenter else { return }
       LodyShell.shared.pushNative(
