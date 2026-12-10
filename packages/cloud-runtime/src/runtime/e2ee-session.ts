@@ -1545,6 +1545,16 @@ export class E2eeSessionController {
     return event;
   }
 
+  /** Keeps a record this phone has just committed, so a restart cannot forget it. */
+  rememberCommitted(material: WorkspaceKeyMaterial, record: Uint8Array): void {
+    void this.ledgers.extend(
+      material.accountId,
+      material.workspaceId,
+      material.verifiedLedger,
+      record,
+    );
+  }
+
   /**
    * Reads the server's ledger, only the new records when this phone holds a verified one.
    * The result must contain everything verified here before: a shorter or different
@@ -1568,21 +1578,24 @@ export class E2eeSessionController {
         expectedGenesisHash: scope.genesisHash,
         ...(base ? { base } : {}),
       });
-    const base = await this.ledgers.load(
-      upstream,
-      accountId,
-      workspaceId,
-      scope.genesisHash,
-    );
-    let fetched = await read(base);
-    if (!fetched.ok && fetched.conflict) fetched = await read();
-    if (!fetched.ok) return fetched;
-    const relation = await this.ledgers.compare(
-      upstream,
-      accountId,
-      workspaceId,
-      fetched.verifiedLedger,
-    );
+    const known = () =>
+      this.ledgers.load(upstream, accountId, workspaceId, scope.genesisHash);
+    let base: KnownLedger | undefined;
+    let fetched: VerifiedLedgerFetchResult;
+    let relation: LedgerRelation;
+    do {
+      base = await known();
+      fetched = await read(base);
+      if (!fetched.ok && fetched.conflict) fetched = await read();
+      if (!fetched.ok) return fetched;
+      relation = await this.ledgers.compare(
+        upstream,
+        accountId,
+        workspaceId,
+        fetched.verifiedLedger,
+      );
+      // Older than a ledger verified while this reply was on its way: read again.
+    } while (relation === 'e2ee_ledger_rollback' && (await known()) !== base);
     if (relation !== 'continues') {
       this.diverged.add(key);
       return {
@@ -1900,9 +1913,14 @@ export class E2eeSessionController {
     refusal?: Pick<LedgerRefusal, 'state' | 'reason'>,
   ): E2eeStateEvent {
     if (state === 'error' && refusal) {
-      return this.haltWorkspace(workspaceId, refusal.state, refusal.reason, {
-        deviceId,
-      });
+      return this.haltWorkspace(
+        workspaceId,
+        refusal.state,
+        refusal.reason,
+        { deviceId },
+        // The app may have been updated since, which only the server's ledger can show.
+        refusal.state === 'upgrade_required' && unavailable,
+      );
     }
     const known = this.states.get(workspaceId);
     if (

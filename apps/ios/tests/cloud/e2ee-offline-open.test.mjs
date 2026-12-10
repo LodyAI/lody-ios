@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createE2eeManagementController } from '../../../../packages/cloud-runtime/src/runtime/e2ee-management.ts';
 import {
   base64ToBytes,
   bytesToBase64,
@@ -410,4 +411,78 @@ test('a phone waiting for a key is not unlocked by its copy', async (t) => {
     (await launch(server, phone, { t })).opened.state,
     'awaiting_keys',
   );
+});
+
+test('a reply older than one verified meanwhile is read again, not an error', async (t) => {
+  const { server, desktop, phone } = await openedBefore(t);
+  const session = server.session(phone, [60_000]);
+  t.after(() => session.dispose());
+  let release;
+  server.after = async (params, reply) => {
+    if (params.path === 'e2eeWorkspaces:history' && !release)
+      await new Promise((resolve) => (release = resolve));
+    return reply;
+  };
+  const late = session.activateWorkspace(
+    WORKSPACE,
+    ACCOUNT,
+    server.genesisHash,
+  );
+  await until(() => release, 'the first reply');
+  await server.admit(desktop, server.identity());
+  const newer = await session.activateWorkspace(
+    WORKSPACE,
+    ACCOUNT,
+    server.genesisHash,
+  );
+  assert.equal(newer.state, 'unlocked', newer.reason);
+  release();
+  await late;
+  assert.equal(stateOf(session), 'unlocked');
+  const { records } = await session.refreshWorkspaceLedger(WORKSPACE);
+  assert.equal(records.length, server.recordsHex.length);
+});
+
+test('a device this phone revoked stays revoked after an offline restart', async (t) => {
+  const { server, old, phone } = await openedBefore(t);
+  const { session } = await launch(server, phone, { t });
+  await until(() => !session.isRetryable(WORKSPACE), 'the ledger');
+  const before = mark(phone);
+  await createE2eeManagementController({
+    session,
+    bridge: phone.bridge,
+    getAccountId: () => ACCOUNT,
+  }).handlers.e2eeManageAction({
+    workspaceId: WORKSPACE,
+    action: 'revoke_device',
+    targetId: old.id,
+  });
+  await saved(phone, before);
+  session.dispose();
+  disconnect(server);
+  const next = await launch(server, phone, { t });
+  assert.equal(next.opened.state, 'unlocked', next.opened.reason);
+  const material = next.session.requireUnlocked(WORKSPACE);
+  assert.equal(material.epoch, 1);
+  assert.equal(
+    material.verifiedLedger.inspectState().devices.has(old.id),
+    false,
+  );
+});
+
+test('an update first opened offline unlocks by itself once connected', async (t) => {
+  const { server, phone } = await openedBefore(t);
+  const outdated = await launch(server, phone, { t });
+  await until(() => !outdated.session.isRetryable(WORKSPACE), 'the ledger');
+  const before = mark(phone);
+  outdated.session.haltWorkspace(WORKSPACE, 'upgrade_required', 'newer_record');
+  await saved(phone, before);
+  outdated.session.dispose();
+
+  disconnect(server);
+  const updated = await launch(server, phone, { t });
+  assert.equal(updated.opened.state, 'upgrade_required');
+  assert.throws(() => updated.session.requireUnlocked(WORKSPACE));
+  reconnect(server);
+  await until(() => stateOf(updated.session) === 'unlocked', 'the unlock');
 });

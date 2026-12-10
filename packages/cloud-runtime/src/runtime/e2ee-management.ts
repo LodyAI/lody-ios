@@ -1082,6 +1082,7 @@ export function createE2eeManagementController(
             material.epoch = nextEpoch;
             material.ledgerPosition = rotation.position;
             material.ledgerHead = recordHash;
+            deps.session.rememberCommitted(material, record);
           }
           material.epochKeys.set(nextEpoch, nextKey);
           keepKey = true;

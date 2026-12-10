@@ -260,6 +260,25 @@ export class E2eeLedgerCache {
     });
   }
 
+  /** Adds one record that `view` verified on top of the ledger held here. */
+  extend(
+    accountId: string,
+    workspaceId: string,
+    view: any,
+    record: Uint8Array,
+  ): Promise<void> {
+    const held = this.known.get(scopeKey(accountId, workspaceId));
+    if (!held || Number(view.length) !== held.records.length + 1) {
+      return this.writes;
+    }
+    return this.remember(accountId, workspaceId, {
+      genesisHash: held.genesisHash,
+      view,
+      records: [...held.records, record],
+      recordsHex: [...held.recordsHex, bytesToHex(record)],
+    });
+  }
+
   /** The refusal last reported for this device, also after a restart without a connection. */
   async refusal(
     accountId: string,
