@@ -206,10 +206,14 @@ export function base64ToBytes(encoded: string): Uint8Array {
   return out;
 }
 
+const HEX_BYTES = Array.from({ length: 256 }, (_, byte) =>
+  byte.toString(16).padStart(2, '0'),
+);
+
 export function bytesToHex(bytes: Uint8Array): string {
   let out = '';
   for (let i = 0; i < bytes.length; i += 1) {
-    out += bytes[i]!.toString(16).padStart(2, '0');
+    out += HEX_BYTES[bytes[i]!];
   }
   return out;
 }
