@@ -264,7 +264,11 @@ final class TodayTests: XCTestCase {
     try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
-    let store = LocalStore(url: tempDir.appendingPathComponent("today-test.sqlite"))
+    let keychain = E2EEKeychain(service: "ai.lody.test.today", backend: EncryptedLocalStoreTests.MemoryKeychain())
+    _ = try keychain.getOrCreateKek(accountId: "u-1")
+    let store = LocalStore(
+      url: tempDir.appendingPathComponent("today-test.sqlite"), vault: WorkspaceCacheVault(keychain: keychain)
+    )
     let wsPlain = "ws-plain-\(UUID().uuidString)"
     let wsE2EE = "ws-e2ee-\(UUID().uuidString)"
     _ = try WorkspaceModePins.shared.observe(wsPlain, mode: .plaintext)
@@ -272,7 +276,7 @@ final class TodayTests: XCTestCase {
 
     let payload = Data([1, 2, 3, 4])
 
-    // E2EE workspace remains blocked; plaintext works without any experimental switch.
+    // A locked E2EE workspace cannot be read; plaintext works without any experimental switch.
     try store.writeTodaySnapshot(payload, accountUserId: "u-1", workspaceId: wsE2EE, ownerUserId: "u-1", date: "2026-11-29", generation: store.generation)
     XCTAssertNil(try store.readTodaySnapshot(accountUserId: "u-1", workspaceId: wsE2EE, ownerUserId: "u-1", date: "2026-11-29"))
 

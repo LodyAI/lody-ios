@@ -6,10 +6,18 @@ import XCTest
 
 @MainActor
 final class EncryptedLocalStoreTests: XCTestCase {
-  private final class MemoryKeychain: E2EEKeychain.Backend, @unchecked Sendable {
+  final class MemoryKeychain: E2EEKeychain.Backend, @unchecked Sendable {
     private let lock = NSLock()
     private var storage: [String: Data] = [:]
-    func read(service: String, account: String) throws -> Data? { lock.withLock { storage[account] } }
+    private var refusing = false
+    /// As the system does with `errSecMissingEntitlement` or before the first unlock after a restart.
+    func refuse(_ value: Bool) { lock.withLock { refusing = value } }
+    func read(service: String, account: String) throws -> Data? {
+      try lock.withLock {
+        if refusing { throw E2EEKeychain.CustodyError.keychainStatus(-34018) }
+        return storage[account]
+      }
+    }
     func write(service: String, account: String, data: Data) throws { lock.withLock { storage[account] = data } }
     func delete(service: String, account: String) throws { lock.withLock { _ = storage.removeValue(forKey: account) } }
     func deleteMatching(service: String, accountPrefix: String?) throws {
@@ -127,6 +135,49 @@ final class EncryptedLocalStoreTests: XCTestCase {
     XCTAssertNil(try store.read(catalogKey))
     states.clearAll()
     XCTAssertFalse(vault.isUnlocked(workspace))
+  }
+
+  func testARefusingKeychainLosesNothing() throws {
+    let backend = MemoryKeychain()
+    keychain = E2EEKeychain(service: "ai.lody.test.local-store", backend: backend)
+    _ = try keychain.getOrCreateKek(accountId: "user-a")
+    relaunch()
+    report(.unlocked)
+    let unsent = OutboxStores.key(user: "user-a", workspace: workspace)
+    func writeToday(_ text: String, in workspaceId: String) throws {
+      try store.writeTodaySnapshot(Data(text.utf8), accountUserId: "user-a", workspaceId: workspaceId,
+                                   ownerUserId: "user-a", date: "2026-12-10", generation: nil)
+    }
+    func today(in workspaceId: String) throws -> String? {
+      try store.readTodaySnapshot(accountUserId: "user-a", workspaceId: workspaceId, ownerUserId: "user-a", date: "2026-12-10")
+        .map { String(decoding: $0, as: UTF8.self) }
+    }
+    try store.write(unsent, "first")
+    try writeToday("first", in: workspace)
+
+    // The runtime read the key to unlock the workspace, so a later refusal changes nothing.
+    backend.refuse(true)
+    XCTAssertEqual(try store.read(unsent), "first")
+    XCTAssertEqual(try today(in: workspace), "first")
+    try store.write(unsent, "second")
+    try writeToday("second", in: workspace)
+
+    // Refused from the start: nothing encrypted is replaced, and a standard workspace works.
+    keychain = E2EEKeychain(service: "ai.lody.test.local-store", backend: backend)
+    relaunch()
+    XCTAssertThrowsError(try store.write(unsent, "lost"))
+    XCTAssertThrowsError(try writeToday("lost", in: workspace))
+    let standard = "standard-\(UUID().uuidString)"
+    try WorkspaceModePins.shared.observe(standard, mode: .plaintext)
+    try store.write("catalog:user-a:\(standard)", "catalog")
+    XCTAssertEqual(try store.read("catalog:user-a:\(standard)"), "catalog")
+    try writeToday("note", in: standard)
+    XCTAssertEqual(try today(in: standard), "note")
+
+    backend.refuse(false)
+    report(.unlocked)
+    XCTAssertEqual(try store.read(unsent), "second")
+    XCTAssertEqual(try today(in: workspace), "second")
   }
 
   func testPlaintextRowsAreNotTrusted() throws {
