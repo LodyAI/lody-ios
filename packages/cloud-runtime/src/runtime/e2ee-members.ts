@@ -36,6 +36,8 @@ import {
   type E2eeSessionController,
   type UpstreamE2eeModule,
   type WorkspaceKeyMaterial,
+  appendLedgerRecord,
+  retryLedgerConflict,
 } from './e2ee-session.ts';
 
 type SealedDeviceStatePayload = Parameters<typeof sealCustodySlot>[3];
@@ -1448,25 +1450,21 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
     );
 
     for (const prefixHex of prefixRecordsHex) {
-      await callConvex(
+      await appendLedgerRecord(
         deps.bridge,
-        'action',
-        'e2eeWorkspaces:appendRecord',
         {
           workspaceId: params.workspaceId,
           requestId: randomHex(16),
           recordHex: prefixHex,
         },
-        params.workspaceId,
+        'e2ee_cloud_failed',
       );
     }
 
     // Exact `@lody/cloud-api` `E2eeAppendRecordRequest` for Tag 1 `AdmitMember`:
     // `{ workspaceId, requestId, recordHex, evidenceHex, credentialHash }`.
-    await callConvex(
+    await appendLedgerRecord(
       deps.bridge,
-      'action',
-      'e2eeWorkspaces:appendRecord',
       {
         workspaceId: params.workspaceId,
         requestId: randomHex(16),
@@ -1474,7 +1472,7 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
         evidenceHex: decodedPkg.evidenceHex,
         credentialHash: decodedPkg.credentialHash,
       },
-      params.workspaceId,
+      'e2ee_cloud_failed',
     );
 
     // Advance verified ledger state locally and upload the sealed epoch key via `e2eeMailbox:put`.
@@ -1935,7 +1933,8 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
     e2eeInviteCreate,
     e2eeInviteJoin,
     e2eeInviteListPending,
-    e2eeInviteDecide,
+    e2eeInviteDecide: (params: z.output<typeof E2eeInviteDecideParams>) =>
+      retryLedgerConflict(() => e2eeInviteDecide(params)),
     e2eeInviteRevoke,
     e2eeMemberRetire,
     e2eeReplaceCheckpoint,
