@@ -7807,49 +7807,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Manage this workspace on the web before deleting it."
+            "value": "This workspace has an active subscription. Cancel it on the web before deleting this workspace."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请先在 Web 端管理该 workspace，然后再尝试删除。"
+            "value": "此工作区当前有生效中的订阅，请先在网页端取消订阅后再删除。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請先於網頁版管理此工作區，再進行刪除。"
+            "value": "此工作區目前有生效中的訂閱，請先在網頁端取消訂閱後再刪除。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "削除する前に Web でこのワークスペースを管理してください。"
+            "value": "このワークスペースには有効なサブスクリプションがあります。削除する前に Web で解約してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "삭제하기 전에 웹에서 이 워크스페이스를 관리해 주세요."
+            "value": "이 워크스페이스에 활성 구독이 있습니다. 삭제하기 전에 웹에서 구독을 취소하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Administra este espacio de trabajo en la web antes de eliminarlo."
+            "value": "Este espacio de trabajo tiene una suscripción activa. Cancélala en la web antes de eliminarlo."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Gérez cet espace de travail sur le Web avant de le supprimer."
+            "value": "Cet espace de travail dispose d’un abonnement actif. Annulez-le sur le web avant de le supprimer."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Откройте настройки этого рабочего пространства в веб-версии перед удалением."
+            "value": "В этом рабочем пространстве есть активная подписка. Отмените её в веб-версии перед удалением."
           }
         }
       }
@@ -7860,49 +7860,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Workspace cannot be deleted here"
+            "value": "Active Subscription"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法在此删除 workspace"
+            "value": "存在生效中的订阅"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "無法在此刪除工作區"
+            "value": "存在生效中的訂閱"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ここではワークスペースを削除できません"
+            "value": "有効なサブスクリプションがあります"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "여기서는 워크스페이스를 삭제할 수 없습니다"
+            "value": "활성 구독이 있습니다"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "El espacio de trabajo no se puede eliminar aquí"
+            "value": "Suscripción activa"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Impossible de supprimer l'espace de travail ici"
+            "value": "Abonnement actif"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Нельзя удалить рабочее пространство здесь"
+            "value": "Активная подписка"
           }
         }
       }
