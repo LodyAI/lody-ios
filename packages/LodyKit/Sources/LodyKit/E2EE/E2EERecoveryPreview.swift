@@ -50,7 +50,7 @@ final class E2EERecoveryPreview {
         plan.hasVault = true
         plan.hasPassword = params.method == .password
         plan.passkeyCount = params.method == .passkey ? 1 : 0
-        if params.method == .file { addFile(to: &result) }
+        plan.hasFile = params.method == .file
       }
       plan.workspaces[0].backedUp = true
     case .vaultRestore:
@@ -60,10 +60,12 @@ final class E2EERecoveryPreview {
     case .vaultSetPassword:
       plan.hasPassword = true
     case .vaultRemovePassword:
-      guard plan.hasFile || plan.passkeyCount > 0 else { return .init(ok: false, errorCode: "e2ee_recovery_last_method") }
+      guard plan.passkeyCount > 0 || params.method == .file else {
+        return .init(ok: false, errorCode: plan.hasFile ? "e2ee_recovery_file_unproven" : "e2ee_recovery_last_method")
+      }
       plan.hasPassword = false
     case .vaultSaveFile:
-      addFile(to: &result)
+      plan.hasFile = true
     case .vaultListPasskeys:
       result.passkeys = (0 ..< plan.passkeyCount).map {
         RuntimeContract.E2eeRecoveryPasskeySummary(entryId: "passkey-\($0)", label: "iPhone \($0 + 1)")
@@ -74,11 +76,5 @@ final class E2EERecoveryPreview {
       break
     }
     return result
-  }
-
-  private func addFile(to result: inout RuntimeContract.E2eeRecoveryResult) {
-    plan.hasFile = true
-    result.fileBase64 = Data("preview".utf8).base64EncodedString()
-    result.fileName = "lody-recovery-preview.lody-recovery"
   }
 }

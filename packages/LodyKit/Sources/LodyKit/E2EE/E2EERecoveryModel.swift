@@ -4,12 +4,16 @@ import UIKit
 
 extension DataRuntime {
   /// Recovery work gets its full contract deadline. Passkey work adds up to three system
-  /// prompts (unlock, register, prove), each of which waits for a person for up to 120 s.
+  /// prompts (unlock, register, prove), each of which waits for a person for up to 120 s, and a
+  /// new recovery file adds the time to save it.
   func performRecovery(_ params: RuntimeContract.E2eeRecoveryParams) async throws -> RuntimeContract.E2eeRecoveryResult {
     typealias Call = RuntimeContract.Calls.E2eeRecovery
     let usesPasskey = params.method == .passkey || params.operation == .vaultAddPasskey
     let prompts = usesPasskey ? 3 * RuntimeContract.HostCalls.E2eePasskey.timeout : 0
-    return try await performE2EE(Call.self, params, timeout: Call.timeout + prompts)
+    let createsBackup = params.operation == .vaultSetup || params.operation == .vaultReplace
+    let makesFile = params.operation == .vaultSaveFile || (createsBackup && params.method == .file && params.fileBase64 == nil)
+    let saving = makesFile ? RuntimeContract.HostCalls.E2eeSaveFile.timeout : 0
+    return try await performE2EE(Call.self, params, timeout: Call.timeout + prompts + saving)
   }
 }
 

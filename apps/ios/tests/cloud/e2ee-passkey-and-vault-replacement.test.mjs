@@ -114,6 +114,8 @@ function makeFullCloudEnv(accountId, upstream) {
   const convexCalls = [];
   const memberOffers = new Map(); // token -> offer
   const memberRequests = new Map(); // requestId -> request
+  const appendRequests = new Map(); // workspace:requestId -> exact original
+  let appendFault = null;
   let historyOverride = null;
   let securityEventsDisabled = false;
   let currentVaultId = null;
@@ -366,22 +368,36 @@ function makeFullCloudEnv(accountId, upstream) {
         if (path === 'e2eeWorkspaces:appendRecord') {
           const ws = workspaces.get(args.workspaceId);
           if (!ws) return { ok: false, errorCode: 'not_found' };
+          const fault = appendFault;
+          appendFault = null;
+          if (fault === 'not-sent') {
+            return { ok: false, errorCode: 'e2ee_cloud_unavailable' };
+          }
+          // The service answers an exact resend with the outcome it stored, and
+          // refuses the same request with another credential.
+          const { signerCredential: _signer, ...original } = args;
+          const requestKey = `${args.workspaceId}:${args.requestId}`;
+          const prior = appendRequests.get(requestKey);
+          if (prior) {
+            return prior === JSON.stringify(original)
+              ? { ok: true, value: { status: 'committed' } }
+              : { ok: false, errorCode: 'e2ee_request_conflict' };
+          }
           // Enforce strict head continuity just like real Convex!
           const decoded = upstream.e2eeProtocol.decodeRecord(
             hexToBytes(args.recordHex),
           );
           if (decoded._tag === 'Success') {
-            const currentHeadHex = hashRecord(ws.records.at(-1)).toLowerCase();
-            const prevHex =
-              decoded.success.prevHash &&
-              typeof decoded.success.prevHash.toBytes === 'function'
-                ? bytesToHex(decoded.success.prevHash.toBytes()).toLowerCase()
-                : undefined;
-            if (prevHex && prevHex !== currentHeadHex) {
+            const parent = decoded.success.body.previousHash;
+            if (
+              parent &&
+              bytesToHex(parent.toBytes()) !== hashRecord(ws.records.at(-1))
+            ) {
               return { ok: false, errorCode: 'e2ee_unauthorized_transition' };
             }
           }
           ws.records.push(args.recordHex);
+          appendRequests.set(requestKey, JSON.stringify(original));
           if (args.credentialHash) {
             let admittedDev = 'admitted-device';
             if (
@@ -408,6 +424,9 @@ function makeFullCloudEnv(accountId, upstream) {
               `${ws.id}:${args.credentialHash}`,
               admittedDev,
             );
+          }
+          if (fault === 'reply-lost') {
+            return { ok: false, errorCode: 'e2ee_cloud_unavailable' };
           }
           return {
             ok: true,
@@ -564,6 +583,10 @@ function makeFullCloudEnv(accountId, upstream) {
     },
     setReplacingVault(vaultId) {
       replacingVaultId = vaultId;
+    },
+    /** The next ledger record: 'not-sent' or 'reply-lost'. */
+    failNextAppend(kind) {
+      appendFault = kind;
     },
     setHistoryOverride(fn) {
       historyOverride = fn;
@@ -795,6 +818,7 @@ test('every unlock method can be added to an existing backup, and each one opens
     session.setServiceLocator('https://lody.ai');
     const deps = { session, bridge, getAccountId: () => accountId };
     return {
+      bridge,
       session,
       onboarding: createE2eeOnboardingController(deps).handlers,
       recover: createE2eeManagementController(deps).handlers.e2eeRecovery,
@@ -812,11 +836,6 @@ test('every unlock method can be added to an existing backup, and each one opens
     password,
   });
   assert.equal(setup.ok, true, JSON.stringify(setup));
-  assert.equal(
-    setup.fileBase64,
-    undefined,
-    'only the file method makes a file',
-  );
 
   // The only method cannot be removed.
   const unlock = { method: 'password', password };
@@ -828,15 +847,20 @@ test('every unlock method can be added to an existing backup, and each one opens
   assert.equal(onlyMethod.errorCode, 'e2ee_recovery_last_method');
 
   // A file is saved once; a second one would need a replacement.
+  const files = [];
+  phone.bridge.saveFile = async (saving) => {
+    files.push(saving);
+    return { ok: true };
+  };
   const saved = await phone.recover({ operation: 'vaultSaveFile', ...unlock });
-  assert.equal(saved.ok, true, JSON.stringify(saved));
-  assert.match(saved.fileName, /\.lody-recovery$/);
+  assert.deepEqual(saved, { ok: true });
+  assert.match(files[0].fileName, /\.lody-recovery$/);
   const again = await phone.recover({ operation: 'vaultSaveFile', ...unlock });
-  assert.equal(again.ok, false);
-  assert.equal(again.fileBase64, undefined);
+  assert.equal(again.errorCode, 'e2ee_recovery_file_exists');
+  assert.equal(files.length, 1);
 
   // The file proves ownership for changing a password, and the old one stops working.
-  const file = { method: 'file', fileBase64: saved.fileBase64 };
+  const file = { method: 'file', fileBase64: files[0].dataBase64 };
   const short = await phone.recover({
     operation: 'vaultSetPassword',
     ...file,
@@ -922,6 +946,11 @@ test('a workspace whose backup was started but never tested is not shown as back
   ).handlers.e2eeCreateWorkspace({ name: 'Untested WS' });
   const recover = createE2eeManagementController(deps).handlers.e2eeRecovery;
 
+  let fileBase64;
+  bridge.saveFile = async (saving) => {
+    fileBase64 = saving.dataBase64;
+    return { ok: true };
+  };
   // The backup is created, then the key it should be tested with cannot be delivered.
   const cloud = bridge.cloud;
   bridge.cloud = (params) =>
@@ -935,8 +964,6 @@ test('a workspace whose backup was started but never tested is not shown as back
   });
   bridge.cloud = cloud;
   assert.equal(failed.ok, false);
-  // The file is the only way into the backup that now exists, so it must reach the user.
-  assert.equal(typeof failed.fileBase64, 'string');
 
   const plan = (await recover({ operation: 'vaultPlan', workspaceId }))
     .vaultPlan;
@@ -947,7 +974,7 @@ test('a workspace whose backup was started but never tested is not shown as back
     operation: 'vaultSetup',
     workspaceId,
     method: 'file',
-    fileBase64: failed.fileBase64,
+    fileBase64,
   });
   assert.equal(retried.ok, true, JSON.stringify(retried));
   const done = (await recover({ operation: 'vaultPlan', workspaceId }))
@@ -1041,6 +1068,541 @@ test('a revoked device rejoins from the recovery vault as a new device', async (
   assert.equal(partial.ok, true, JSON.stringify(partial));
   assert.equal(phone.session.getStatus(workspaceId).state, 'awaiting_keys');
   assert.throws(() => phone.session.requireUnlocked(workspaceId));
+});
+
+const PENDING_RESTORE_SLOT = 'recovery_restore.sealed.v1';
+
+/** An owner with a passkey backup, and a phone that has lost everything. */
+async function makeRestoreScene(accountId) {
+  const upstream = await loadUpstreamE2ee();
+  const env = makeFullCloudEnv(accountId, upstream);
+  const passkeySim = makePasskeySimulator();
+  const open = (bridge) => {
+    const session = new E2eeSessionController(bridge);
+    session.setServiceLocator('https://lody.ai');
+    const deps = { session, bridge, getAccountId: () => accountId };
+    return {
+      bridge,
+      session,
+      onboarding: createE2eeOnboardingController(deps).handlers,
+      management: createE2eeManagementController(deps).handlers,
+    };
+  };
+  const owner = open(env.makeDeviceBridge(passkeySim));
+  const { workspaceId, genesisHash } =
+    await owner.onboarding.e2eeCreateWorkspace({ name: 'Restore' });
+  const setup = await owner.management.e2eeRecovery({
+    operation: 'vaultSetup',
+    workspaceId,
+    method: 'passkey',
+    passkeyLabel: 'iPhone',
+  });
+  assert.equal(setup.ok, true, JSON.stringify(setup));
+  const scene = {
+    env,
+    owner,
+    workspaceId,
+    genesisHash,
+    phone: open(env.makeDeviceBridge(passkeySim)),
+    /** The app was closed: only what the Keychain holds survives. */
+    restart() {
+      scene.phone = open(scene.phone.bridge);
+    },
+    restore: () =>
+      scene.phone.management.e2eeRecovery({
+        operation: 'vaultRestore',
+        workspaceId,
+        method: 'passkey',
+      }),
+    restoreOnAnotherPhone: () =>
+      open(env.makeDeviceBridge(passkeySim)).management.e2eeRecovery({
+        operation: 'vaultRestore',
+        workspaceId,
+        method: 'passkey',
+      }),
+    slots: () =>
+      [...scene.phone.bridge.rawCustody.keys()].filter((key) =>
+        key.includes(`:${workspaceId}:`),
+      ),
+    async personalDevices() {
+      const { material } =
+        await owner.session.refreshWorkspaceLedger(workspaceId);
+      return [...material.verifiedLedger.inspectState().devices]
+        .filter(([, device]) => device.kind === 'personal')
+        .map(([id]) => id);
+    },
+    async assertRestored({ devices }) {
+      const result = await scene.restore();
+      assert.equal(result.ok, true, JSON.stringify(result));
+      const { deviceId } = scene.phone.session.requireUnlocked(workspaceId);
+      const personal = await scene.personalDevices();
+      assert.ok(personal.includes(deviceId));
+      assert.equal(personal.length, devices, 'devices in the ledger');
+      assert.deepEqual(
+        scene.slots().filter((key) => key.endsWith(PENDING_RESTORE_SLOT)),
+        [],
+        'nothing is kept once the device is saved',
+      );
+      scene.restart();
+      const reopened = await scene.phone.session.activateWorkspace(
+        workspaceId,
+        accountId,
+        genesisHash,
+      );
+      assert.equal(reopened.state, 'unlocked');
+      return deviceId;
+    },
+  };
+  return scene;
+}
+
+test('a restore whose request never arrived can be repeated, also after a restart', async () => {
+  const scene = await makeRestoreScene('k97rstnsend0001');
+  for (const restart of [false, true]) {
+    scene.env.failNextAppend('not-sent');
+    const failed = await scene.restore();
+    assert.equal(failed.ok, false);
+    if (restart) scene.restart();
+  }
+  await scene.assertRestored({ devices: 2 });
+});
+
+test('a request that never arrived is signed again when the ledger has moved on', async () => {
+  const scene = await makeRestoreScene('k97rstmved00001');
+  scene.env.failNextAppend('not-sent');
+  assert.equal((await scene.restore()).ok, false);
+  // Another device changes the workspace, so the saved record no longer fits.
+  const other = await scene.restoreOnAnotherPhone();
+  assert.equal(other.ok, true, JSON.stringify(other));
+  scene.restart();
+  await scene.assertRestored({ devices: 3 });
+});
+
+test('a restore admitted with a lost reply continues as the same device', async () => {
+  const scene = await makeRestoreScene('k97rstrepy00001');
+  scene.env.failNextAppend('reply-lost');
+  assert.equal((await scene.restore()).ok, false);
+  scene.restart();
+  const admitted = (await scene.personalDevices()).length;
+  assert.equal(admitted, 2);
+  await scene.assertRestored({ devices: 2 });
+});
+
+test('a restore survives a failed ledger read after the admission', async () => {
+  const scene = await makeRestoreScene('k97rsthedg00001');
+  // Only the new device reads with its own credential.
+  const { cloud } = scene.phone.bridge;
+  let failures = 1;
+  scene.phone.bridge.cloud = (params) => {
+    if (
+      params.path === 'e2eeWorkspaces:history' &&
+      params.args.credential &&
+      failures-- > 0
+    ) {
+      return Promise.resolve({
+        ok: false,
+        errorCode: 'e2ee_cloud_unavailable',
+      });
+    }
+    return cloud(params);
+  };
+  assert.equal((await scene.restore()).ok, false);
+  scene.restart();
+  await scene.assertRestored({ devices: 2 });
+});
+
+test('a restore survives a Keychain that refuses to save the device', async () => {
+  const scene = await makeRestoreScene('k97rstkeyc00001');
+  const { custody } = scene.phone.bridge;
+  let refuse = true;
+  scene.phone.bridge.custody = (params) =>
+    refuse &&
+    params.operation === 'writeSlot' &&
+    params.slot === 'device.sealed.v2'
+      ? Promise.resolve({ ok: false, errorCode: 'e2ee_custody_error' })
+      : custody(params);
+  assert.equal((await scene.restore()).ok, false);
+  refuse = false;
+  scene.restart();
+  await scene.assertRestored({ devices: 2 });
+});
+
+test('nothing is sent when the new device cannot be saved first', async () => {
+  const scene = await makeRestoreScene('k97rstpend00001');
+  const { custody } = scene.phone.bridge;
+  scene.phone.bridge.custody = (params) =>
+    params.operation === 'writeSlot' && params.slot === PENDING_RESTORE_SLOT
+      ? Promise.resolve({ ok: false, errorCode: 'e2ee_custody_error' })
+      : custody(params);
+  const sent = () =>
+    scene.env.convexCalls.filter(
+      (call) =>
+        call.path === 'e2eeWorkspaces:appendRecord' &&
+        call.args.signerCredential,
+    ).length;
+  assert.equal((await scene.restore()).ok, false);
+  assert.equal(sent(), 0);
+});
+
+for (const [name, kind, devices] of [
+  ['never arrived', 'not-sent', 2],
+  // The admitted device's keys are gone, so it stays listed until it is removed.
+  ['was admitted', 'reply-lost', 3],
+]) {
+  test(`a phone left stuck by an older build recovers when its request ${name}`, async () => {
+    const scene = await makeRestoreScene(
+      kind === 'not-sent' ? 'k97rststck00001' : 'k97rststck00002',
+    );
+    scene.env.failNextAppend(kind);
+    assert.equal((await scene.restore()).ok, false);
+    // Older builds kept the request in the journal, but not the keys it names.
+    for (const key of scene.slots()) scene.phone.bridge.rawCustody.delete(key);
+    scene.restart();
+    await scene.assertRestored({ devices });
+  });
+}
+
+test('a new backup whose request never arrived is signed again when the ledger has moved on', async () => {
+  const scene = await makeRestoreScene('k97bkpmved00001');
+  const phoneDevice = await scene.assertRestored({ devices: 2 });
+  const { e2eeRecovery, e2eeManageAction } = scene.owner.management;
+  const password = 'a-long-recovery-password';
+  scene.env.failNextAppend('not-sent');
+  const replaced = await e2eeRecovery({
+    operation: 'vaultReplace',
+    method: 'password',
+    password,
+  });
+  assert.equal(replaced.ok, false);
+  const revoked = await e2eeManageAction({
+    workspaceId: scene.workspaceId,
+    action: 'revoke_device',
+    targetId: phoneDevice,
+  });
+  assert.equal(revoked.ok, true, JSON.stringify(revoked));
+  const carryOn = () =>
+    e2eeRecovery({
+      operation: 'vaultContinueReplacement',
+      method: 'password',
+      password,
+    });
+  const refused = await carryOn();
+  assert.equal(refused.errorCode, 'e2ee_recovery_pending');
+  const finished = await carryOn();
+  assert.equal(finished.ok, true, JSON.stringify(finished));
+});
+
+test('a saved restore identity that was removed meanwhile is not used again', async () => {
+  const scene = await makeRestoreScene('k97rstrvkd00001');
+  const before = await scene.personalDevices();
+  scene.env.failNextAppend('reply-lost');
+  assert.equal((await scene.restore()).ok, false);
+  const removed = (await scene.personalDevices()).find(
+    (id) => !before.includes(id),
+  );
+  const revoked = await scene.owner.management.e2eeManageAction({
+    workspaceId: scene.workspaceId,
+    action: 'revoke_device',
+    targetId: removed,
+  });
+  assert.equal(revoked.ok, true, JSON.stringify(revoked));
+  scene.restart();
+  assert.notEqual(await scene.assertRestored({ devices: 2 }), removed);
+});
+
+test('restoring again on a phone that already has a device keeps that device', async () => {
+  const scene = await makeRestoreScene('k97rstagan00001');
+  const first = await scene.assertRestored({ devices: 2 });
+  assert.equal(await scene.assertRestored({ devices: 2 }), first);
+});
+
+test('two restores at once admit one device', async () => {
+  const scene = await makeRestoreScene('k97rsttwce00001');
+  const results = await Promise.all([scene.restore(), scene.restore()]);
+  assert.deepEqual(
+    results.map((result) => result.ok),
+    [true, true],
+  );
+  assert.equal((await scene.personalDevices()).length, 2);
+});
+
+/** Server calls that make a vault, or make one the account's current vault. */
+const vaultWrites = (env) =>
+  env.convexCalls.filter(
+    ({ path }) =>
+      path.startsWith('e2eeRecoveryVault:') &&
+      !/:(read|hasAccountVault|replacementState)/.test(path),
+  ).length;
+
+async function makeFileScene(accountId, passkeys) {
+  const upstream = await loadUpstreamE2ee();
+  const env = makeFullCloudEnv(accountId, upstream);
+  const open = (bridge = env.makeDeviceBridge(passkeys)) => {
+    const session = new E2eeSessionController(bridge);
+    session.setServiceLocator('https://lody.ai');
+    const deps = { session, bridge, getAccountId: () => accountId };
+    return {
+      bridge,
+      onboarding: createE2eeOnboardingController(deps).handlers,
+      recover: createE2eeManagementController(deps).handlers.e2eeRecovery,
+    };
+  };
+  const owner = open();
+  const { workspaceId } = await owner.onboarding.e2eeCreateWorkspace({
+    name: 'File',
+  });
+  const opensWith = async (unlock) => {
+    const result = await open().recover({
+      operation: 'vaultRestore',
+      workspaceId,
+      ...unlock,
+    });
+    return result.ok;
+  };
+  return { env, owner, open, workspaceId, opensWith };
+}
+
+test('a first backup uploads nothing until the recovery file is saved', async () => {
+  const { env, owner, workspaceId, opensWith } =
+    await makeFileScene('k97fstfre000001');
+  const backUp = () =>
+    owner.recover({ operation: 'vaultSetup', workspaceId, method: 'file' });
+  const refuse = async (errorCode) => {
+    owner.bridge.saveFile = async () => ({ ok: false, errorCode });
+    assert.deepEqual(await backUp(), { ok: false, workspaceId, errorCode });
+    assert.equal(vaultWrites(env), 0);
+  };
+  await refuse('e2ee_recovery_file_cancelled');
+  await refuse('e2ee_recovery_file_unreadable');
+  owner.bridge.saveFile = undefined;
+  assert.equal((await backUp()).errorCode, 'e2ee_recovery_file_failed');
+
+  // The app is closed while the save sheet is open: the call never returns.
+  await new Promise((shown) => {
+    owner.bridge.saveFile = () => {
+      shown();
+      return new Promise(() => {});
+    };
+    void backUp();
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(vaultWrites(env), 0);
+  assert.equal(env.getVaultState().current, null);
+
+  let file;
+  owner.bridge.saveFile = async (saving) => {
+    assert.equal(vaultWrites(env), 0);
+    file = saving;
+    return { ok: true };
+  };
+  const result = await backUp();
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.ok(
+    file.fileName.includes(env.getVaultState().current.slice(0, 8)),
+    'the name tells which backup the file opens',
+  );
+  assert.ok(await opensWith({ method: 'file', fileBase64: file.dataBase64 }));
+});
+
+test('replacing the backup keeps the old one until the new file is saved', async () => {
+  const { env, owner, workspaceId, opensWith } =
+    await makeFileScene('k97rpcfre000001');
+  const password = 'the-old-recovery-password';
+  const first = await owner.recover({
+    operation: 'vaultSetup',
+    workspaceId,
+    method: 'password',
+    password,
+  });
+  assert.equal(first.ok, true, JSON.stringify(first));
+  const before = { state: env.getVaultState(), writes: vaultWrites(env) };
+  const replace = () =>
+    owner.recover({ operation: 'vaultReplace', method: 'file' });
+
+  owner.bridge.saveFile = async () => ({
+    ok: false,
+    errorCode: 'e2ee_recovery_file_cancelled',
+  });
+  assert.equal((await replace()).errorCode, 'e2ee_recovery_file_cancelled');
+  assert.deepEqual(env.getVaultState(), before.state);
+  assert.equal(vaultWrites(env), before.writes);
+  assert.ok(await opensWith({ method: 'password', password }));
+
+  // The reply to the last step is lost. The user already has the file.
+  let file;
+  owner.bridge.saveFile = async (saving) => {
+    assert.equal(vaultWrites(env), before.writes);
+    file = saving;
+    return { ok: true };
+  };
+  const { cloud } = owner.bridge;
+  owner.bridge.cloud = async (params) => {
+    const reply = await cloud(params);
+    return params.path === 'e2eeRecoveryVault:finishReplacement'
+      ? { ok: false, errorCode: 'e2ee_cloud_failed' }
+      : reply;
+  };
+  assert.equal((await replace()).ok, false);
+  assert.notEqual(env.getVaultState().current, before.state.current);
+  assert.ok(await opensWith({ method: 'file', fileBase64: file.dataBase64 }));
+});
+
+test('a file added later counts only once it is saved, and as the last way in only when shown', async () => {
+  const { env, owner, workspaceId, opensWith } =
+    await makeFileScene('k97addfre000001');
+  const unlock = { method: 'password', password: 'the-recovery-password' };
+  const first = await owner.recover({
+    operation: 'vaultSetup',
+    workspaceId,
+    ...unlock,
+  });
+  assert.equal(first.ok, true, JSON.stringify(first));
+  const writes = vaultWrites(env);
+  const addFile = () =>
+    owner.recover({ operation: 'vaultSaveFile', ...unlock });
+  const removePassword = async (method) =>
+    (await owner.recover({ operation: 'vaultRemovePassword', ...method }))
+      .errorCode;
+  const nothingChanged = async () => {
+    assert.equal(vaultWrites(env), writes);
+    const { vaultPlan } = await owner.recover({ operation: 'vaultPlan' });
+    assert.equal(vaultPlan.hasFile, false);
+    assert.equal(await removePassword(unlock), 'e2ee_recovery_last_method');
+  };
+
+  for (const errorCode of [
+    'e2ee_recovery_file_cancelled',
+    'e2ee_recovery_file_unreadable',
+  ]) {
+    owner.bridge.saveFile = async () => ({ ok: false, errorCode });
+    assert.deepEqual(await addFile(), { ok: false, errorCode });
+    await nothingChanged();
+  }
+
+  // The app is closed while the save sheet is open: the call never returns.
+  await new Promise((shown) => {
+    owner.bridge.saveFile = () => {
+      shown();
+      return new Promise(() => {});
+    };
+    void addFile();
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await nothingChanged();
+
+  // The entry arrives, but its reply is lost.
+  let file;
+  owner.bridge.saveFile = async (saving) => {
+    assert.equal(vaultWrites(env), writes);
+    file = { method: 'file', fileBase64: saving.dataBase64 };
+    return { ok: true };
+  };
+  const { cloud } = owner.bridge;
+  owner.bridge.cloud = async (params) => {
+    const reply = await cloud(params);
+    return params.path === 'e2eeRecoveryVault:putImmutable'
+      ? { ok: false, errorCode: 'e2ee_cloud_failed' }
+      : reply;
+  };
+  const lost = await addFile();
+  assert.deepEqual(lost, { ok: false, errorCode: 'e2ee_cloud_failed' });
+  owner.bridge.cloud = cloud;
+
+  // An entry alone does not show that anyone has the file. The file itself does.
+  assert.equal(await removePassword(unlock), 'e2ee_recovery_file_unproven');
+  assert.ok(await opensWith(unlock));
+  assert.equal(await removePassword(file), undefined);
+  assert.ok(await opensWith(file));
+});
+
+test('the last passkey goes only when the remaining recovery file is shown', async () => {
+  const passkeys = makePasskeySimulator({ available: true });
+  const { owner, workspaceId, opensWith } = await makeFileScene(
+    'k97pkyfre000001',
+    passkeys,
+  );
+  const passkey = { method: 'passkey' };
+  const first = await owner.recover({
+    operation: 'vaultSetup',
+    workspaceId,
+    ...passkey,
+    passkeyLabel: 'iPhone',
+  });
+  assert.equal(first.ok, true, JSON.stringify(first));
+  let file;
+  owner.bridge.saveFile = async (saving) => {
+    file = { method: 'file', fileBase64: saving.dataBase64 };
+    return { ok: true };
+  };
+  const saved = await owner.recover({ operation: 'vaultSaveFile', ...passkey });
+  assert.equal(saved.ok, true, JSON.stringify(saved));
+  const listed = await owner.recover({
+    operation: 'vaultListPasskeys',
+    ...passkey,
+  });
+  const remove = (unlock) =>
+    owner.recover({
+      operation: 'vaultRemovePasskey',
+      entryId: listed.passkeys[0].entryId,
+      ...unlock,
+    });
+  assert.equal(
+    (await remove(passkey)).errorCode,
+    'e2ee_recovery_file_unproven',
+  );
+  assert.deepEqual(await remove(file), { ok: true, passkeys: [] });
+  assert.ok(await opensWith(file));
+});
+
+test('two devices that each remove a method at the same time cannot close the backup', async () => {
+  const password = { method: 'password', password: 'the-recovery-password' };
+  const passkey = { method: 'passkey' };
+  let refused = 0;
+  // The other device removes the passkey right after this one's nth index read.
+  for (let nth = 1; nth <= 4; nth += 1) {
+    const { owner, open, workspaceId, opensWith } = await makeFileScene(
+      `k97racefre0000${nth}`,
+      makePasskeySimulator({ available: true }),
+    );
+    for (const step of [
+      { operation: 'vaultSetup', workspaceId, passkeyLabel: 'iPhone' },
+      { operation: 'vaultSetPassword', newPassword: password.password },
+    ]) {
+      const result = await owner.recover({ ...step, ...passkey });
+      assert.equal(result.ok, true, JSON.stringify(result));
+    }
+    const { passkeys } = await owner.recover({
+      operation: 'vaultListPasskeys',
+      ...passkey,
+    });
+    const { cloud } = owner.bridge;
+    let reads = 0;
+    let other;
+    owner.bridge.cloud = async (params) => {
+      const reply = await cloud(params);
+      if (params.path !== 'e2eeRecoveryVault:readIndex') return reply;
+      reads += 1;
+      if (reads === nth) {
+        other = await open().recover({
+          operation: 'vaultRemovePasskey',
+          entryId: passkeys[0].entryId,
+          ...passkey,
+        });
+      }
+      return reply;
+    };
+    const own = await owner.recover({
+      operation: 'vaultRemovePassword',
+      ...passkey,
+    });
+    owner.bridge.cloud = cloud;
+    if (other?.ok && !own.ok) refused += 1;
+    assert.ok(
+      (await opensWith(passkey)) || (await opensWith(password)),
+      `after read ${nth}: ${JSON.stringify({ own, other })}`,
+    );
+  }
+  assert.ok(refused > 0, 'the race was never reached');
 });
 
 test('Vault Replacement (replace, continue, abandon) + Security Events + graceful degrade', async () => {

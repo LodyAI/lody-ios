@@ -545,6 +545,11 @@ test('iOS <-> Web/Desktop Cloud Recovery Vault interop via binary vault-v1 Recov
     await Effect.runPromise(readFreshEpochKey(upstream, matA, matA.epoch)),
   ).success;
 
+  let saved;
+  bridgeA.saveFile = async (file) => {
+    saved = file;
+    return { ok: true };
+  };
   const setupRes = await managementA.handlers.e2eeRecovery({
     operation: 'vaultSetup',
     workspaceId,
@@ -555,11 +560,8 @@ test('iOS <-> Web/Desktop Cloud Recovery Vault interop via binary vault-v1 Recov
     true,
     `file vaultSetup failed: ${setupRes.errorCode}`,
   );
-  assert.ok(
-    setupRes.fileBase64,
-    'file vaultSetup must return binary recovery fileBase64',
-  );
-  assert.ok(setupRes.fileName?.endsWith('.lody-recovery'));
+  assert.equal(setupRes.fileBase64, undefined, 'the host already has the file');
+  assert.ok(saved.fileName.endsWith('.lody-recovery'));
 
   // ---- Security check 1: missing serviceLocator fails closed with e2ee_recovery_disabled ----
   const bridgeNoLoc = env.makeDeviceBridge();
@@ -591,7 +593,7 @@ test('iOS <-> Web/Desktop Cloud Recovery Vault interop via binary vault-v1 Recov
     operation: 'vaultRestore',
     workspaceId,
     method: 'file',
-    fileBase64: setupRes.fileBase64,
+    fileBase64: saved.dataBase64,
   });
   assert.equal(wrongLocRes.ok, false);
   assert.equal(wrongLocRes.errorCode, 'e2ee_recovery_authentication');
@@ -615,7 +617,7 @@ test('iOS <-> Web/Desktop Cloud Recovery Vault interop via binary vault-v1 Recov
     operation: 'vaultRestore',
     workspaceId,
     method: 'file',
-    fileBase64: setupRes.fileBase64,
+    fileBase64: saved.dataBase64,
   });
   assert.equal(
     restoreRes.ok,
@@ -653,7 +655,7 @@ test('iOS <-> Web/Desktop Cloud Recovery Vault interop via binary vault-v1 Recov
     operation: 'vaultRestore',
     workspaceId,
     method: 'file',
-    fileBase64: setupRes.fileBase64,
+    fileBase64: saved.dataBase64,
   });
   assert.equal(tamperRes.ok, false);
   assert.equal(

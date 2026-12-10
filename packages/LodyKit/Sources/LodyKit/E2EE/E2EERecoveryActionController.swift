@@ -1,27 +1,22 @@
-import Combine
 import LodyCore
 import SwiftUI
 import UIKit
 
-/// One recovery action from asking to its result. A recovery file it produces stays here until it
-/// is saved, because the file cannot be produced a second time.
+/// One recovery action from asking to its result. A recovery file it makes is saved by
+/// `E2EERecoveryFileSaver` while the runtime waits, so it never passes through here.
 @MainActor
 final class E2EERecoveryActionModel: ObservableObject {
   @Published var draft: E2EERecoveryDraft
   @Published private(set) var isBusy = false
   @Published private(set) var error: String?
   @Published private(set) var passkeys: [RuntimeContract.E2eeRecoveryPasskeySummary]?
-  @Published private(set) var unsavedFile: E2EERecoveryDraft.File?
 
   var chooseFile: (@MainActor (@escaping @MainActor (E2EERecoveryDraft.File) -> Void) -> Void)?
-  var saveFile: (@MainActor (E2EERecoveryDraft.File, @escaping @MainActor (Bool) -> Void) -> Void)?
   var close: (@MainActor () -> Void)?
 
   private let workspaceId: String?
   private let perform: E2EERecoveryModel.Perform
   private let finished: @MainActor (E2EERecoveryModel.Notice?) -> Void
-  /// What to report once the file is saved.
-  private var outcome: E2EERecoveryModel.Notice?
 
   init(
     draft: E2EERecoveryDraft,
@@ -33,11 +28,6 @@ final class E2EERecoveryActionModel: ObservableObject {
     self.workspaceId = workspaceId
     self.perform = perform
     self.finished = finished
-  }
-
-  /// Closing now would lose a recovery file that is being made or is not saved yet.
-  var holdsFile: Bool {
-    unsavedFile != nil || (isBusy && (draft.action == .saveFile || draft.settingUp == .file))
   }
 
   func pickFile() {
@@ -52,18 +42,10 @@ final class E2EERecoveryActionModel: ObservableObject {
     await run(draft.request(workspaceId: workspaceId)) { [self] result in
       if draft.action == .managePasskeys, result.ok {
         passkeys = result.passkeys ?? []
-        return
-      }
-      let failure = result.ok ? nil : E2EERecoveryMessage.text(code: result.errorCode)
-      if let base64 = result.fileBase64, let data = Data(base64Encoded: base64) {
-        unsavedFile = E2EERecoveryDraft.File(name: result.fileName ?? "lody-recovery.lody-recovery", data: data)
-        outcome = result.ok
-          ? E2EERecoveryModel.Notice(text: draft.action.success)
-          : failure.map { E2EERecoveryModel.Notice(text: $0, isError: true) }
       } else if result.ok {
         finish(E2EERecoveryModel.Notice(text: draft.action.success))
       } else {
-        error = failure
+        fail(code: result.errorCode)
       }
     }
   }
@@ -77,17 +59,8 @@ final class E2EERecoveryActionModel: ObservableObject {
       if result.ok {
         finish(E2EERecoveryModel.Notice(text: String(localized: "e2ee.recovery.passkeyRemoved", bundle: .lody)))
       } else {
-        error = E2EERecoveryMessage.text(code: result.errorCode)
+        fail(code: result.errorCode)
       }
-    }
-  }
-
-  func saveUnsavedFile() {
-    guard let unsavedFile else { return }
-    saveFile?(unsavedFile) { [weak self] saved in
-      guard saved, let self else { return }
-      self.unsavedFile = nil
-      self.finish(self.outcome)
     }
   }
 
@@ -102,7 +75,20 @@ final class E2EERecoveryActionModel: ObservableObject {
     do {
       then(try await perform(params))
     } catch {
-      self.error = E2EERecoveryMessage.text(for: error)
+      fail(code: (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String)
+    }
+  }
+
+  /// A lost reply can hide a change that went through, so the page behind reads the backup again.
+  /// Once the file of a new backup is saved, that backup may exist, and only the page behind can
+  /// offer to open it with the file.
+  private func fail(code: String?) {
+    let message = E2EERecoveryMessage.text(code: code)
+    if draft.settingUp == .file, code?.hasPrefix("e2ee_recovery_file_") != true {
+      finish(message.map { E2EERecoveryModel.Notice(text: $0, isError: true) })
+    } else {
+      error = message
+      finished(nil)
     }
   }
 
@@ -165,9 +151,7 @@ private struct E2EERecoveryActionView: View {
 
   var body: some View {
     Form {
-      if let file = model.unsavedFile {
-        unsaved(file)
-      } else if let passkeys = model.passkeys {
+      if let passkeys = model.passkeys {
         list(passkeys)
       } else {
         fields
@@ -185,18 +169,6 @@ private struct E2EERecoveryActionView: View {
       }
     } message: { passkey in
       Text(String.localizedStringWithFormat(String(localized: "e2ee.recovery.removePasskeyBody", bundle: .lody), passkey.label))
-    }
-  }
-
-  private func unsaved(_ file: E2EERecoveryDraft.File) -> some View {
-    Section {
-      Label(file.name, systemImage: RecoveryAuthMethod.file.symbol)
-        .accessibilityIdentifier("e2ee-recovery-unsaved-file")
-      primaryButton(String(localized: "e2ee.recovery.saveFileButton", bundle: .lody), id: "e2ee-recovery-save-file-button", enabled: true) {
-        model.saveUnsavedFile()
-      }
-    } footer: {
-      Text(String(localized: "e2ee.recovery.fileBody", bundle: .lody))
     }
   }
 
@@ -353,13 +325,13 @@ private struct E2EERecoveryActionView: View {
 @MainActor
 final class E2EERecoveryActionController: UIViewController {
   private let model: E2EERecoveryActionModel
-  private let files: E2EERecoveryFiles
-  private var changes: AnyCancellable?
-  private var closeItems: [UIBarButtonItem]?
+  private let picker: E2EERecoveryFilePicker
+  private let previewMode: Bool
 
   init(model: E2EERecoveryActionModel, previewMode: Bool) {
     self.model = model
-    files = E2EERecoveryFiles(previewMode: previewMode)
+    self.previewMode = previewMode
+    picker = E2EERecoveryFilePicker(previewMode: previewMode)
     super.init(nibName: nil, bundle: nil)
     title = model.draft.action.title
   }
@@ -373,28 +345,13 @@ final class E2EERecoveryActionController: UIViewController {
     lodyEmbed(UIHostingController(rootView: E2EERecoveryActionView(model: model)))
     model.chooseFile = { [weak self] completion in
       guard let self else { return }
-      self.files.choose(from: self, completion: completion)
-    }
-    model.saveFile = { [weak self] file, completion in
-      guard let self else { return }
-      self.files.save(file, from: self, completion: completion)
+      self.picker.choose(from: self, completion: completion)
     }
     model.close = { [weak self] in LodyShell.shared.close(from: self) }
-    changes = model.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
-      MainActor.assumeIsolated { self?.updateClosing() }
-    }
   }
 
-  private func updateClosing() {
-    let held = model.holdsFile
-    navigationController?.isModalInPresentation = held
-    guard let page = parent?.navigationItem else { return }
-    if held, closeItems == nil {
-      closeItems = page.rightBarButtonItems ?? []
-      page.rightBarButtonItems = []
-    } else if !held, let items = closeItems {
-      closeItems = nil
-      page.rightBarButtonItems = items
-    }
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    if !previewMode { E2EERecoveryFileSaver.shared.presenter = self }
   }
 }

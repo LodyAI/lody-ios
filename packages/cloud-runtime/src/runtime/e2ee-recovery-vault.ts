@@ -1,9 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Effect, Layer } from 'effect';
 import { ContractError } from './channel.ts';
-import { generateDeviceCredential } from './e2ee-cloud-adapter.ts';
 import {
-  assertDistinctDeviceSeeds,
   base64ToBytes,
   bytesToBase64,
   bytesToHex,
@@ -14,11 +12,15 @@ import {
   readFreshEpochKey,
   sealCustodySlot,
   sealEpochEnvelopeForRecipient,
-  type DeviceKeyTriad,
   type E2eeHostBridge,
   type E2eeSessionController,
   type UpstreamE2eeModule,
 } from './e2ee-session.ts';
+import {
+  forgetRestoreIdentity,
+  oneRestoreAtATime,
+  prepareRestoreIdentity,
+} from './e2ee-restore-identity.ts';
 
 function formatSafetyNumber(deviceIdBytes: Uint8Array): string {
   const digest = sha256(deviceIdBytes);
@@ -78,6 +80,25 @@ function mapRecoveryVaultErrorCode(error: unknown): string {
     }
   }
   return 'e2ee_recovery_failed';
+}
+
+/** The service throws, instead of answering `conflict`, when a record no longer fits the
+ * end of the ledger. Core needs to hear Conflict: it then checks the ledger itself and
+ * signs the record again if the original can no longer land. */
+function readAppendOutcome(reply: {
+  readonly ok: boolean;
+  readonly value?: unknown;
+  readonly errorCode?: string;
+}): 'Committed' | 'Conflict' {
+  if (!reply.ok && reply.errorCode === 'e2ee_unauthorized_transition') {
+    return 'Conflict';
+  }
+  if (!reply.ok || !reply.value || typeof reply.value !== 'object') {
+    throw new ContractError(reply.errorCode ?? 'e2ee_append_failed', false);
+  }
+  return (reply.value as { status?: string }).status === 'committed'
+    ? 'Committed'
+    : 'Conflict';
 }
 
 function normalizePasskeyLabel(raw: string | undefined): string {
@@ -180,6 +201,40 @@ export function makeHostPasskeyPort(
         prfFirst,
       };
     },
+  };
+}
+
+/**
+ * Gives a new recovery file to the user before core uploads the entry that it opens. Core
+ * turns any failure here into `storage` and uploads nothing; `failure` keeps the reason.
+ */
+function makeRecoveryFileSaver(
+  bridge: E2eeHostBridge,
+  upstream: UpstreamE2eeModule,
+) {
+  let failure: string | undefined;
+  return {
+    failure: () => failure,
+    save: (file: Uint8Array) =>
+      Effect.tryPromise({
+        try: async () => {
+          failure = 'e2ee_recovery_file_failed';
+          if (!bridge.saveFile) throw new ContractError(failure, false);
+          const parsed = upstream.e2eeProtocol.parseRecoveryFile(file);
+          parsed.unlock.fill(0);
+          const reply = await bridge.saveFile({
+            fileName: `lody-recovery-${parsed.vaultId.slice(0, 8)}.lody-recovery`,
+            dataBase64: bytesToBase64(file),
+          });
+          if (!reply.ok) {
+            failure = reply.errorCode ?? failure;
+            throw new ContractError(failure, false);
+          }
+          failure = undefined;
+          return new Uint8Array(file);
+        },
+        catch: (err) => err,
+      }),
   };
 }
 
@@ -815,14 +870,7 @@ export async function handleVaultSetup(
   }
 
   const method = params.method ?? (params.fileBase64 ? 'file' : 'password');
-  let generatedFileBytes: Uint8Array | undefined;
-  let usedVaultId = '';
-  // Once the vault exists its new file is the only way into it, so the file is returned
-  // even when backing up the workspace then fails.
-  const createdFile = () =>
-    generatedFileBytes && usedVaultId
-      ? recoveryFileResult(generatedFileBytes, usedVaultId)
-      : {};
+  const recoveryFile = makeRecoveryFileSaver(deps.bridge, upstream);
   const borrowedPrfs = new Set<Uint8Array>();
   const passkeyPort = makeHostPasskeyPort(deps.bridge, upstream, (bytes) =>
     borrowedPrfs.add(bytes),
@@ -838,15 +886,9 @@ export async function handleVaultSetup(
             if (method === 'file') {
               const created = yield* vaults.create({
                 locator,
-                persistFile: (file: Uint8Array) =>
-                  Effect.sync(() => {
-                    generatedFileBytes = new Uint8Array(file);
-                  }),
+                persistFile: recoveryFile.save,
               });
               vault = created.vault;
-              if (!generatedFileBytes && created.recoveryFile) {
-                generatedFileBytes = new Uint8Array(created.recoveryFile);
-              }
               created.recoveryFile?.fill?.(0);
             } else if (method === 'passkey') {
               const label =
@@ -919,7 +961,6 @@ export async function handleVaultSetup(
             }
           }
 
-          usedVaultId = vault.vaultId;
           const personalSigner = yield* e2eeProtocol.makeDeviceKeySigner({
             signatureSeed: material.seeds.signatureSeed,
             encryptionPublicKey: keySetRes.success.bundle.encryptionPublicKey,
@@ -937,6 +978,8 @@ export async function handleVaultSetup(
               },
               catch: (err) => err,
             });
+          // A system sheet may have been open for minutes since the first read.
+          if (method !== 'password') yield* refreshLedger();
 
           const deliverToRecoveryDevices = (
             recipientDeviceIdHex: string,
@@ -1091,23 +1134,10 @@ export async function handleVaultSetup(
                         : {}),
                     },
                   });
-                  if (
-                    !reply.ok ||
-                    !reply.value ||
-                    typeof reply.value !== 'object'
-                  ) {
-                    throw new ContractError(
-                      reply.errorCode ?? 'e2ee_append_failed',
-                      false,
-                    );
-                  }
-                  const status = (reply.value as { status?: string }).status;
+                  const outcome = readAppendOutcome(reply);
                   await Effect.runPromise(refreshLedger());
                   return {
-                    outcome:
-                      status === 'committed'
-                        ? ('Committed' as const)
-                        : ('Conflict' as const),
+                    outcome,
                     record: new Uint8Array(record),
                   };
                 },
@@ -1157,7 +1187,6 @@ export async function handleVaultSetup(
         ok: false,
         workspaceId,
         genesisHash: material.genesisHash,
-        ...createdFile(),
         errorCode: 'e2ee_recovery_pending',
       };
     }
@@ -1166,18 +1195,15 @@ export async function handleVaultSetup(
       ok: true,
       workspaceId,
       genesisHash: material.genesisHash,
-      ...createdFile(),
       backedUpWorkspaceIds: [workspaceId],
     };
   } catch (err) {
     return {
       ok: false,
       workspaceId,
-      ...createdFile(),
-      errorCode: mapRecoveryVaultErrorCode(err),
+      errorCode: recoveryFile.failure() ?? mapRecoveryVaultErrorCode(err),
     };
   } finally {
-    generatedFileBytes?.fill(0);
     for (const bytes of borrowedPrfs) bytes.fill(0);
     borrowedPrfs.clear();
   }
@@ -1185,20 +1211,21 @@ export async function handleVaultSetup(
 
 /**
  * Unlocks an existing cloud Recovery Vault (created on Web, Desktop, CLI, or iOS)
- * with either a Recovery Password or a binary `vault-v1` Recovery File, admits a
- * fresh 3-seed iOS personal device via upstream `prepareVaultRestore` +
+ * with either a Recovery Password or a binary `vault-v1` Recovery File, admits the
+ * device that `prepareRestoreIdentity` saved beforehand via upstream `prepareVaultRestore` +
  * `makeWorkspaceRecovery.restoreFromRecovery`, installs recovered epoch keys into
  * Keychain custody, and unlocks the workspace(s).
  */
-export async function handleVaultRestore(
+export function handleVaultRestore(
   deps: RecoveryVaultDeps,
-  params: {
-    readonly workspaceId?: string;
-    readonly method?: 'password' | 'file' | 'passkey';
-    readonly password?: string;
-    readonly fileBase64?: string;
-    readonly serviceLocator?: string;
-  },
+  params: VaultUnlockParams & { readonly workspaceId?: string },
+) {
+  return oneRestoreAtATime(deps.bridge, () => restoreFromVault(deps, params));
+}
+
+async function restoreFromVault(
+  deps: RecoveryVaultDeps,
+  params: VaultUnlockParams & { readonly workspaceId?: string },
 ) {
   const locator = resolveServiceLocator(deps.session, params.serviceLocator);
   const upstream = await loadUpstreamE2ee();
@@ -1323,25 +1350,25 @@ export async function handleVaultRestore(
           }
 
           for (const { workspaceId, reference } of targets) {
-            const seeds: DeviceKeyTriad = {
-              signatureSeed: crypto.getRandomValues(new Uint8Array(32)),
-              encryptionSeed: crypto.getRandomValues(new Uint8Array(32)),
-              transportSeed: crypto.getRandomValues(new Uint8Array(32)),
-            };
-            assertDistinctDeviceSeeds(seeds);
-            const keySetRes = e2eeProtocol.deriveDeviceKeySet(seeds);
-            if (keySetRes._tag !== 'Success') {
-              seeds.signatureSeed.fill(0);
-              seeds.encryptionSeed.fill(0);
-              seeds.transportSeed.fill(0);
-              return yield* Effect.fail({ code: 'invalid-input' });
-            }
+            const identity = yield* Effect.tryPromise({
+              try: () =>
+                prepareRestoreIdentity({
+                  bridge: deps.bridge,
+                  accountId: deps.accountId,
+                  workspaceId,
+                  upstream,
+                  vaultId: vault.vaultId,
+                  reference,
+                  local,
+                }),
+              catch: (err) => err,
+            });
             const {
-              credentialBytes: newCredBytes,
+              seeds,
+              keySet,
               credential: newDeviceCredential,
               credentialHash: newDeviceCredentialHash,
-            } = generateDeviceCredential();
-            newCredBytes.fill(0);
+            } = identity;
             const recoveredKeys = e2eeCore.memoryRecoveryEpochKeys();
             let installed = false;
 
@@ -1391,19 +1418,17 @@ export async function handleVaultRestore(
                     const personalSigner =
                       yield* e2eeProtocol.makeDeviceKeySigner({
                         signatureSeed: seeds.signatureSeed,
-                        encryptionPublicKey:
-                          keySetRes.success.bundle.encryptionPublicKey,
-                        transportPublicKey:
-                          keySetRes.success.bundle.transportPublicKey,
+                        encryptionPublicKey: keySet.bundle.encryptionPublicKey,
+                        transportPublicKey: keySet.bundle.transportPublicKey,
                       });
                     const pubKey = yield* Effect.fromResult(
                       e2eeProtocol.Bytes.signingPublicKey(
-                        keySetRes.success.bundle.transportPublicKey,
+                        keySet.bundle.transportPublicKey,
                       ),
                     );
                     const encPubKey = yield* Effect.fromResult(
                       e2eeProtocol.Bytes.encryptionPublicKey(
-                        keySetRes.success.bundle.encryptionPublicKey,
+                        keySet.bundle.encryptionPublicKey,
                       ),
                     );
                     personalDevice = {
@@ -1511,23 +1536,9 @@ export async function handleVaultRestore(
                                   : {}),
                               },
                             });
-                            if (
-                              !reply.ok ||
-                              !reply.value ||
-                              typeof reply.value !== 'object'
-                            ) {
-                              throw new ContractError(
-                                reply.errorCode ?? 'e2ee_append_failed',
-                                false,
-                              );
-                            }
-                            const status = (reply.value as { status?: string })
-                              .status;
+                            const outcome = readAppendOutcome(reply);
                             return {
-                              outcome:
-                                status === 'committed'
-                                  ? ('Committed' as const)
-                                  : ('Conflict' as const),
+                              outcome,
                               record: new Uint8Array(record),
                             };
                           },
@@ -1545,17 +1556,21 @@ export async function handleVaultRestore(
               const workflow = yield* e2eeCore.makeWorkspaceRecovery(
                 plan.workflow,
               );
-              const result = yield* workflow.restoreFromRecovery({
-                personal: personalDevice!,
-                submitOriginalAsRecovery: plan.submitOriginalAsRecovery,
-              });
-
-              if (result.outcome !== 'Committed') {
-                seeds.signatureSeed.fill(0);
-                seeds.encryptionSeed.fill(0);
-                seeds.transportSeed.fill(0);
-                continue;
+              const admit = () =>
+                workflow.restoreFromRecovery({
+                  personal: personalDevice!,
+                  submitOriginalAsRecovery: plan.submitOriginalAsRecovery,
+                });
+              let result = yield* admit();
+              // Another record took the position. Core has signed this one again.
+              for (
+                let retries = 2;
+                result.outcome === 'Conflict' && retries > 0;
+                retries -= 1
+              ) {
+                result = yield* admit();
               }
+              if (result.outcome !== 'Committed') continue;
 
               // Fetch final verified ledger including our newly admitted personal device.
               const finalLedger = yield* Effect.tryPromise({
@@ -1569,17 +1584,10 @@ export async function handleVaultRestore(
                   }),
                 catch: (err) => err,
               });
-              if (!finalLedger.ok) {
-                seeds.signatureSeed.fill(0);
-                seeds.encryptionSeed.fill(0);
-                seeds.transportSeed.fill(0);
-                continue;
-              }
+              if (!finalLedger.ok) continue;
 
-              const newDeviceIdHex = bytesToHex(keySetRes.success.deviceId);
-              const safetyNumber = formatSafetyNumber(
-                keySetRes.success.deviceId,
-              );
+              const newDeviceIdHex = bytesToHex(keySet.deviceId);
+              const safetyNumber = formatSafetyNumber(keySet.deviceId);
 
               // Self-seal the current opaque EpochKey into a signed X-Wing HPKE
               // envelope for this newly admitted device so custody stores only
@@ -1650,18 +1658,30 @@ export async function handleVaultRestore(
                     signatureSeedBase64: bytesToBase64(seeds.signatureSeed),
                     encryptionSeedBase64: bytesToBase64(seeds.encryptionSeed),
                     transportSeedBase64: bytesToBase64(seeds.transportSeed),
-                    epochKeysBase64: {},
-                    ...(Object.keys(epochEnvelopesRecord).length > 0
-                      ? { epochEnvelopes: epochEnvelopesRecord }
-                      : {}),
+                    // This phone's own device may hold keys that the vault does not.
+                    epochKeysBase64: identity.installed?.epochKeysBase64 ?? {},
+                    epochEnvelopes: {
+                      ...identity.installed?.epochEnvelopes,
+                      ...epochEnvelopesRecord,
+                    },
                   }),
                 catch: (err) => err,
               });
+              yield* Effect.promise(() =>
+                forgetRestoreIdentity({
+                  bridge: deps.bridge,
+                  accountId: deps.accountId,
+                  workspaceId,
+                }),
+              );
 
               if (epochEnvelopes.has(finalLedger.epoch)) {
                 deps.session.installUnlockedMaterial(baseMaterial);
                 installed = true;
-              } else {
+              } else if (
+                !identity.installed ||
+                deps.session.getStatus(workspaceId).state !== 'unlocked'
+              ) {
                 // Admitted, but the vault held no key for the current epoch. The
                 // saved identity waits for a member device to deliver it.
                 deps.session.haltWorkspace(
@@ -1724,13 +1744,6 @@ interface VaultUnlockParams {
   readonly serviceLocator?: string;
 }
 
-function recoveryFileResult(file: Uint8Array, vaultId: string) {
-  return {
-    fileBase64: bytesToBase64(file),
-    fileName: `lody-recovery-${vaultId.slice(0, 8)}.lody-recovery`,
-  };
-}
-
 function mapPasskeyRows(rows: readonly any[]) {
   return rows.map((row) => ({
     entryId: String(row.entryId ?? ''),
@@ -1782,6 +1795,51 @@ function openExistingVaultEffect(
 }
 
 /**
+ * Keeps a removal from closing the vault for good. `require` fails unless a method other than
+ * the removed one is left, and `store` then commits only on the index that `require` read, so
+ * another device cannot remove that method in between. A file's entry on the service does not
+ * show that anyone has the file: it counts only when the file opened the vault in this call.
+ */
+function makeMethodGuard(
+  store: ReturnType<typeof createCloudRecoveryVaultStore>,
+  openedWithFile: boolean,
+) {
+  let checkedRevision: number | undefined;
+  const guarded: typeof store = {
+    ...store,
+    compareAndSwapIndex: (vaultId, expected, next, referencedEntryIds) =>
+      checkedRevision !== undefined && expected?.revision !== checkedRevision
+        ? Effect.succeed('Conflict' as const)
+        : store.compareAndSwapIndex(
+            vaultId,
+            expected,
+            next,
+            referencedEntryIds,
+          ),
+  };
+  return {
+    store: guarded,
+    require: (vault: any, removed: { readonly entryId: string } | 'password') =>
+      Effect.gen(function* () {
+        const { header, value } = yield* vault.readIndex();
+        checkedRevision = header?.revision;
+        const passkeyLeft = (value.passkeys ?? []).some(
+          (row: { entryId: string }) =>
+            removed === 'password' || row.entryId !== removed.entryId,
+        );
+        const passwordLeft =
+          removed !== 'password' && value.password !== undefined;
+        if (passkeyLeft || passwordLeft || openedWithFile) return;
+        return yield* Effect.fail({
+          code: (yield* vault.hasRecoveryFile())
+            ? 'file-unproven'
+            : 'last-method',
+        });
+      }),
+  };
+}
+
+/**
  * Opens the account's vault with the method the user just gave and runs `work` on it.
  * A change needs the account's current vault, and waits while that one is being replaced.
  */
@@ -1793,16 +1851,20 @@ async function withOpenVault(
     readonly vault: any;
     readonly upstream: UpstreamE2eeModule;
     readonly passkeyPort: ReturnType<typeof makeHostPasskeyPort>;
+    readonly requireOtherMethod: ReturnType<typeof makeMethodGuard>['require'];
   }) => Effect.Effect<Record<string, unknown>, unknown, any>,
 ) {
   const locator = resolveServiceLocator(deps.session, params.serviceLocator);
   const upstream = await loadUpstreamE2ee();
-  const store = createCloudRecoveryVaultStore(deps.bridge, upstream);
+  const guard = makeMethodGuard(
+    createCloudRecoveryVaultStore(deps.bridge, upstream),
+    params.fileBase64 !== undefined,
+  );
   const local = createCustodyRecoveryVaultLocalStore(
     deps.bridge,
     deps.accountId,
   );
-  const vaultLayer = makeVaultLayer(upstream, store, local);
+  const vaultLayer = makeVaultLayer(upstream, guard.store, local);
   const borrowedPrfs = new Set<Uint8Array>();
   const passkeyPort = makeHostPasskeyPort(deps.bridge, upstream, (bytes) =>
     borrowedPrfs.add(bytes),
@@ -1828,7 +1890,12 @@ async function withOpenVault(
           if (access === 'change' && vault.vaultId !== current) {
             return yield* Effect.fail({ code: 'authentication' });
           }
-          const value = yield* work({ vault, upstream, passkeyPort });
+          const value = yield* work({
+            vault,
+            upstream,
+            passkeyPort,
+            requireOtherMethod: guard.require,
+          });
           yield* Effect.ignore(
             upstream.e2eeVaultReplacement.syncVaultMethodsSummary(vault),
           );
@@ -1893,21 +1960,16 @@ export async function handleVaultRemovePasskey(
   if (!entryId) {
     return { ok: false, errorCode: 'e2ee_recovery_invalid_input' };
   }
-  return withOpenVault(deps, params, 'change', ({ vault }) =>
-    Effect.gen(function* () {
-      const others = (yield* vault.listPasskeys()).filter(
-        (row: { entryId: string }) => row.entryId !== entryId,
-      );
-      if (
-        others.length === 0 &&
-        !(yield* vault.hasRecoveryFile()) &&
-        !(yield* vault.hasPassword())
-      ) {
-        return yield* Effect.fail({ code: 'last-method' });
-      }
-      yield* vault.removePasskey(entryId);
-      return yield* listedPasskeys(vault);
-    }),
+  return withOpenVault(
+    deps,
+    params,
+    'change',
+    ({ vault, requireOtherMethod }) =>
+      Effect.gen(function* () {
+        yield* requireOtherMethod(vault, { entryId });
+        yield* vault.removePasskey(entryId);
+        return yield* listedPasskeys(vault);
+      }),
   );
 }
 
@@ -1935,40 +1997,46 @@ export async function handleVaultRemovePassword(
   deps: RecoveryVaultDeps,
   params: VaultUnlockParams,
 ) {
-  return withOpenVault(deps, params, 'change', ({ vault, upstream }) =>
-    Effect.gen(function* () {
-      const hasFile = yield* vault.hasRecoveryFile();
-      const passkeys = yield* vault.listPasskeys();
-      if (!hasFile && passkeys.length === 0) {
-        return yield* Effect.fail({ code: 'last-method' });
-      }
-      const outcome =
-        yield* upstream.e2eeRecoveryPassword.removeVaultPasswordGuarded(vault);
-      if (!outcome.removed) return yield* Effect.fail({ code: 'pending' });
-      return {};
-    }),
+  return withOpenVault(
+    deps,
+    params,
+    'change',
+    ({ vault, upstream, requireOtherMethod }) =>
+      Effect.gen(function* () {
+        yield* requireOtherMethod(vault, 'password');
+        const outcome =
+          yield* upstream.e2eeRecoveryPassword.removeVaultPasswordGuarded(
+            vault,
+          );
+        if (!outcome.removed) return yield* Effect.fail({ code: 'pending' });
+        return {};
+      }),
   );
 }
 
-/** Adds a recovery file to a vault that has none. */
+/** Adds a recovery file to a vault that has none, once the user has saved that file. */
 export async function handleVaultSaveFile(
   deps: RecoveryVaultDeps,
   params: VaultUnlockParams,
 ) {
-  return withOpenVault(deps, params, 'change', ({ vault }) =>
-    Effect.map(
-      vault.createRecoveryFile() as Effect.Effect<
-        { readonly recoveryFile: Uint8Array },
-        unknown,
-        never
-      >,
-      ({ recoveryFile }) => {
-        const file = recoveryFileResult(recoveryFile, vault.vaultId);
-        recoveryFile.fill(0);
-        return file;
-      },
-    ),
+  const recoveryFile = makeRecoveryFileSaver(
+    deps.bridge,
+    await loadUpstreamE2ee(),
   );
+  const result = await withOpenVault(deps, params, 'change', ({ vault }) =>
+    Effect.gen(function* () {
+      if (yield* vault.hasRecoveryFile()) {
+        return yield* Effect.fail({ code: 'file-exists' });
+      }
+      const created = yield* vault.createRecoveryFile({
+        persistFile: recoveryFile.save,
+      });
+      created.recoveryFile.fill(0);
+      return {};
+    }),
+  );
+  const errorCode = recoveryFile.failure();
+  return errorCode ? { ok: false, errorCode } : result;
 }
 
 function buildReplacementWorkspaceOwner(
@@ -2058,19 +2126,10 @@ function buildReplacementWorkspaceOwner(
                 : {}),
             },
           });
-          if (!reply.ok || !reply.value || typeof reply.value !== 'object') {
-            throw new ContractError(
-              reply.errorCode ?? 'e2ee_append_failed',
-              false,
-            );
-          }
-          const status = (reply.value as { status?: string }).status;
+          const outcome = readAppendOutcome(reply);
           await Effect.runPromise(refreshLedger());
           return {
-            outcome:
-              status === 'committed'
-                ? ('Committed' as const)
-                : ('Conflict' as const),
+            outcome,
             record: new Uint8Array(record),
           };
         },
@@ -2247,7 +2306,7 @@ export async function handleVaultReplace(
     borrowedPrfs.add(bytes),
   );
 
-  let generatedFileBytes: Uint8Array | undefined;
+  const recoveryFile = makeRecoveryFileSaver(deps.bridge, upstream);
   try {
     const remoteWorkspaces = await queryE2eeWorkspaces(deps.bridge);
     const unlocked = collectUnlockedWorkspaces(
@@ -2260,11 +2319,7 @@ export async function handleVaultReplace(
       method === 'file'
         ? {
             method: 'file' as const,
-            persist: (file: Uint8Array) =>
-              Effect.sync(() => {
-                generatedFileBytes = new Uint8Array(file);
-                return new Uint8Array(file);
-              }),
+            persist: recoveryFile.save,
           }
         : method === 'passkey'
           ? {
@@ -2304,27 +2359,17 @@ export async function handleVaultReplace(
         .pipe(Effect.provide(vaultLayer)) as Effect.Effect<any, unknown, never>,
     )) as { outcome: string; step?: string; workspace?: string };
 
-    const fileBase64 = generatedFileBytes
-      ? bytesToBase64(generatedFileBytes)
-      : undefined;
-    const fileName = generatedFileBytes
-      ? 'lody-recovery-replacement.lody-recovery'
-      : undefined;
-    generatedFileBytes?.fill(0);
-
     return {
       ok: outcome.outcome === 'Committed',
       replacementOutcome: outcome.outcome,
-      ...(fileBase64 ? { fileBase64, fileName } : {}),
       ...(outcome.outcome !== 'Committed'
         ? { errorCode: 'e2ee_recovery_pending' }
         : { summary: 'Recovery vault replaced' }),
     };
   } catch (err) {
-    generatedFileBytes?.fill(0);
     return {
       ok: false,
-      errorCode: mapRecoveryVaultErrorCode(err),
+      errorCode: recoveryFile.failure() ?? mapRecoveryVaultErrorCode(err),
     };
   } finally {
     for (const bytes of borrowedPrfs) bytes.fill(0);
@@ -2541,24 +2586,10 @@ export async function handleVaultAbandonReplacement(
                                 : {}),
                             },
                           });
-                          if (
-                            !reply.ok ||
-                            !reply.value ||
-                            typeof reply.value !== 'object'
-                          ) {
-                            throw new ContractError(
-                              reply.errorCode ?? 'e2ee_append_failed',
-                              false,
-                            );
-                          }
-                          const status = (reply.value as { status?: string })
-                            .status;
+                          const outcome = readAppendOutcome(reply);
                           await deps.session.refreshWorkspaceLedger(ws.id);
                           return {
-                            outcome:
-                              status === 'committed'
-                                ? ('Committed' as const)
-                                : ('Conflict' as const),
+                            outcome,
                             record: new Uint8Array(record),
                           };
                         },

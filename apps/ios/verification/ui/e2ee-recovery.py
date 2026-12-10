@@ -57,16 +57,14 @@ assert ui.element('e2ee-recovery-restore-button')['frame']['height'] >= 44
 assert not present('e2ee-recovery-back-up-button') and not present('e2ee-recovery-add-passkey')
 ui.capture('e2ee-recovery-locked')
 
-# 5. The first backup: a file is made only when chosen, and must be saved before leaving.
+# 5. The first backup: a file is made only when chosen. The preview skips the system save sheet.
 ui.open_case('e2ee-recovery-empty-preview')
 has_status('e2ee.recovery.workspaceNotBackedUp')
 tap('e2ee-recovery-back-up-button')
 ui.capture('e2ee-recovery-choose-method')
 tap('e2ee-recovery-new-file', '.3')
-tap('e2ee-recovery-submit-button')
-assert ui.element('e2ee-recovery-save-file-button')['frame']['height'] >= 44
 ui.capture('e2ee-recovery-save-file')
-tap('e2ee-recovery-save-file-button')
+tap('e2ee-recovery-submit-button')
 has_status('e2ee.recovery.workspaceBackedUp')
 ui.capture('e2ee-recovery-backed-up')
 print('PASS: e2ee-recovery UI verification')

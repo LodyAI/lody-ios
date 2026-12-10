@@ -55,7 +55,8 @@ enum E2EEPairingMessage {
       return String(localized: "e2ee.pairing.error.alreadyJoined", bundle: .lody)
     case "timeout":
       return String(localized: "e2ee.recovery.error.timeout", bundle: .lody)
-    case nil, "e2ee_cloud_failed", "e2ee_cloud_busy", "convex_unavailable", "not_ready", "runtime_replaced":
+    case nil, "e2ee_cloud_failed", "e2ee_cloud_unavailable", "e2ee_cloud_busy", "convex_unavailable", "not_ready",
+         "runtime_replaced":
       return String(localized: "e2ee.pairing.error.connection", bundle: .lody)
     case let code? where code.hasPrefix("e2ee_pairing_code_"):
       return String(localized: "e2ee.pairing.error.invalidCode", bundle: .lody)
@@ -749,7 +750,7 @@ private struct E2EEPairingView: View {
   }
 
   private var waitingTitle: String {
-    if model.pairingSessionId == nil { return String(localized: "e2ee.pairing.sending", bundle: .lody) }
+    if model.pairingSessionId == nil || model.status == "sending" { return String(localized: "e2ee.pairing.sending", bundle: .lody) }
     if let unfinished = model.unfinished {
       return String.localizedStringWithFormat(String(localized: "e2ee.pairing.stillAdding", bundle: .lody), unfinished)
     }

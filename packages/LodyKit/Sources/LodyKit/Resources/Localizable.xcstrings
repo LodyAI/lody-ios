@@ -134580,49 +134580,261 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Another device just changed your backup. Try again."
+            "value": "Your backup or this workspace changed while this was running. Try again."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "另一台设备刚刚更改了备份。请重试。"
+            "value": "操作期间备份或此工作区发生了变化。请重试。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "另一台裝置剛剛更改了備份。請重試。"
+            "value": "操作期間備份或此工作區發生了變化。請重試。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "別のデバイスがバックアップを変更しました。もう一度お試しください。"
+            "value": "処理中にバックアップまたはこのワークスペースが変更されました。もう一度お試しください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "다른 기기에서 방금 백업을 변경했습니다. 다시 시도하세요."
+            "value": "진행하는 동안 백업 또는 이 워크스페이스가 변경되었습니다. 다시 시도하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Otro dispositivo acaba de cambiar tu copia. Inténtalo de nuevo."
+            "value": "Tu copia o este espacio de trabajo cambió durante la operación. Inténtalo de nuevo."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Un autre appareil vient de modifier votre sauvegarde. Réessayez."
+            "value": "Votre sauvegarde ou cet espace de travail a changé pendant l’opération. Réessayez."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Другое устройство только что изменило копию. Повторите попытку."
+            "value": "Во время операции копия или это рабочее пространство изменились. Повторите попытку."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.fileExists": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your backup already has a recovery file. If you don’t have that file, replace the backup under More."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的备份已经有一个恢复文件。如果你手上没有这个文件，请在“更多”里更换备份。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的備份已經有一個復原檔案。如果你手上沒有這個檔案，請在「更多」裡更換備份。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バックアップにはすでにリカバリファイルがあります。そのファイルが手元にない場合は、「その他」からバックアップを交換してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "백업에 이미 복구 파일이 있습니다. 그 파일이 없다면 ‘더 보기’에서 백업을 교체하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu copia ya tiene un archivo de recuperación. Si no lo tienes, reemplaza la copia en Más."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Votre sauvegarde a déjà un fichier de récupération. Si vous ne l’avez pas, remplacez la sauvegarde dans Plus."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У копии уже есть файл восстановления. Если его у вас нет, замените копию в разделе «Ещё»."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.fileUnproven": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only your recovery file would be left. Choose the file as the way to open the backup, to show that you still have it."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除后就只剩恢复文件了。请改用恢复文件打开备份，以确认你仍持有它。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除後就只剩復原檔案了。請改用復原檔案開啟備份，以確認你仍持有它。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "残る方法がリカバリファイルだけになります。ファイルをまだ持っていることを確認するため、そのファイルでバックアップを開いてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "제거하면 복구 파일만 남습니다. 파일을 아직 가지고 있는지 확인할 수 있도록 복구 파일로 백업을 여세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo quedaría tu archivo de recuperación. Abre la copia con ese archivo para confirmar que aún lo tienes."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il ne resterait que votre fichier de récupération. Ouvrez la sauvegarde avec ce fichier pour confirmer que vous l’avez encore."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Останется только файл восстановления. Откройте копию этим файлом, чтобы подтвердить, что он у вас есть."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.fileUnreadable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody couldn’t read the saved recovery file back, so nothing was changed. Try again and save it somewhere else, such as On My iPhone. The file you just saved can’t be used."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody 无法读回刚保存的恢复文件，因此没有做任何更改。请重试并换一个位置保存，例如“我的 iPhone”。刚才保存的那个文件无法使用。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody 無法讀回剛儲存的復原檔案，因此沒有做任何更改。請重試並換一個位置儲存，例如「我的 iPhone」。剛才儲存的那個檔案無法使用。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存したリカバリファイルを読み戻せなかったため、何も変更していません。「この iPhone 内」など別の場所に保存し直してください。今保存したファイルは使えません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장한 복구 파일을 다시 읽을 수 없어 아무것도 변경하지 않았습니다. ‘나의 iPhone’ 등 다른 위치에 다시 저장하세요. 방금 저장한 파일은 사용할 수 없습니다."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody no pudo volver a leer el archivo de recuperación guardado, así que no se cambió nada. Inténtalo de nuevo y guárdalo en otro lugar, como En mi iPhone. El archivo que acabas de guardar no sirve."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody n’a pas pu relire le fichier de récupération enregistré ; rien n’a été modifié. Réessayez en l’enregistrant ailleurs, par exemple Sur mon iPhone. Le fichier que vous venez d’enregistrer est inutilisable."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody не удалось прочитать сохранённый файл восстановления, поэтому ничего не изменено. Повторите попытку и сохраните его в другом месте, например «На iPhone». Только что сохранённый файл использовать нельзя."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.fileNotSaved": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The recovery file wasn’t saved, so nothing was changed. Keep this page open and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复文件没有保存，因此没有做任何更改。请保持此页面打开并重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "復原檔案沒有儲存，因此沒有做任何更改。請保持此頁面開啟並重試。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リカバリファイルが保存されなかったため、何も変更していません。このページを開いたまま、もう一度お試しください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "복구 파일이 저장되지 않아 아무것도 변경하지 않았습니다. 이 페이지를 열어 둔 채로 다시 시도하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El archivo de recuperación no se guardó, así que no se cambió nada. Mantén esta página abierta e inténtalo de nuevo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le fichier de récupération n’a pas été enregistré ; rien n’a été modifié. Gardez cette page ouverte et réessayez."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файл восстановления не сохранён, поэтому ничего не изменено. Не закрывайте эту страницу и повторите попытку."
           }
         }
       }
@@ -136535,108 +136747,55 @@
         }
       }
     },
-    "e2ee.recovery.saveFileButton": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Save Recovery File"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保存恢复文件"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "儲存復原檔案"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "リカバリファイルを保存"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "복구 파일 저장"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Guardar archivo de recuperación"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enregistrer le fichier de récupération"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Сохранить файл восстановления"
-          }
-        }
-      }
-    },
     "e2ee.recovery.fileBody": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Keep the recovery file offline and private. It is made only once, so save it before leaving this page."
+            "value": "You choose where to save the file, and nothing changes until it is saved. Keep it offline and private."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请离线妥善保管恢复文件。文件只生成一次，离开此页前请先保存。"
+            "value": "接下来由你选择文件的保存位置，保存成功之前不会做任何更改。请离线妥善保管。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請離線妥善保管復原檔案。檔案只會產生一次，離開此頁前請先儲存。"
+            "value": "接下來由你選擇檔案的儲存位置，儲存成功之前不會做任何更改。請離線妥善保管。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "リカバリファイルはオフラインで安全に保管してください。作成は一度だけなので、このページを離れる前に保存してください。"
+            "value": "次にファイルの保存先を選びます。保存されるまで何も変更されません。オフラインで安全に保管してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "복구 파일은 오프라인에 안전하게 보관하세요. 한 번만 만들어지므로 이 페이지를 나가기 전에 저장하세요."
+            "value": "다음 단계에서 파일을 저장할 위치를 선택합니다. 저장되기 전에는 아무것도 변경되지 않습니다. 오프라인에 안전하게 보관하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Guarda el archivo de recuperación sin conexión y en privado. Solo se crea una vez: guárdalo antes de salir de esta página."
+            "value": "A continuación eliges dónde guardar el archivo; no cambia nada hasta que se guarde. Consérvalo sin conexión y en privado."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Conservez le fichier de récupération hors ligne et en lieu sûr. Il n’est créé qu’une fois : enregistrez-le avant de quitter cette page."
+            "value": "Vous choisissez ensuite où enregistrer le fichier ; rien ne change tant qu’il n’est pas enregistré. Conservez-le hors ligne et en lieu sûr."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Храните файл восстановления офлайн и никому не показывайте. Он создаётся один раз, поэтому сохраните его, прежде чем закрыть страницу."
+            "value": "Далее вы выберете, где сохранить файл; до сохранения ничего не изменится. Храните его офлайн и никому не показывайте."
           }
         }
       }

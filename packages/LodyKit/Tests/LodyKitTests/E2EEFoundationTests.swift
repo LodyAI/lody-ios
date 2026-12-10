@@ -139,7 +139,9 @@ final class E2EEFoundationTests: XCTestCase {
   @MainActor
   func testRecoveryErrorsNeverShowAReachableCodeRaw() throws {
     XCTAssertNil(E2EERecoveryMessage.text(code: "e2ee_passkey_cancelled"))
+    XCTAssertNil(E2EERecoveryMessage.text(code: "e2ee_recovery_file_cancelled"))
     let codes = [
+      "e2ee_recovery_file_failed", "e2ee_recovery_file_unreadable", "e2ee_recovery_file_unproven", "e2ee_recovery_file_exists", "e2ee_cloud_unavailable",
       "e2ee_passkey_busy", "e2ee_passkey_exists", "e2ee_passkey_failed", "e2ee_passkey_invalid_args",
       "e2ee_passkey_invalid_rp", "e2ee_recovery_prf-unavailable", "e2ee_recovery_missing",
       "e2ee_recovery_workspace_not_backed_up", "e2ee_recovery_authentication", "e2ee_recovery_decrypt_failed",
@@ -163,8 +165,25 @@ final class E2EEFoundationTests: XCTestCase {
   }
 
   @MainActor
+  func testARecoveryFileCountsOnlyWhenTheSavedCopyIsIdentical() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).lody-recovery")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let file = Data("recovery".utf8)
+    XCTAssertFalse(E2EERecoveryFileSaver.holds(file, at: url), "nothing was saved")
+    try Data("recover".utf8).write(to: url)
+    XCTAssertFalse(E2EERecoveryFileSaver.holds(file, at: url), "cut short")
+    try file.write(to: url)
+    XCTAssertTrue(E2EERecoveryFileSaver.holds(file, at: url))
+
+    let withoutPage = await E2EERecoveryFileSaver().execute(
+      .init(fileName: "a.lody-recovery", dataBase64: file.base64EncodedString())
+    )
+    XCTAssertEqual(withoutPage, .init(ok: false, errorCode: "e2ee_recovery_file_failed"))
+  }
+
+  @MainActor
   func testPairingPollStopsOnEveryFinalStatusAndNeverApproves() {
-    for status in ["pending", "awaiting_approval", "awaiting_keys", "approved"] {
+    for status in ["sending", "pending", "awaiting_approval", "awaiting_keys", "approved"] {
       XCTAssertNil(E2EEPairingOutcome.of(.requester, status: status, errorCode: nil), status)
     }
     for status in ["awaiting_requester", "request_received", "approved", "completed"] {

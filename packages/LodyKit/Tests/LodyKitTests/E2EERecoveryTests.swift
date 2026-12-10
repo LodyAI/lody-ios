@@ -11,6 +11,8 @@ final class E2EERecoveryTests: XCTestCase {
   private final class Observed {
     var notices: [E2EERecoveryModel.Notice?] = []
     var opened = false
+    var closed = false
+    var results: [Result] = []
   }
 
   private func plan(
@@ -109,29 +111,44 @@ final class E2EERecoveryTests: XCTestCase {
     XCTAssertTrue(restore.canSubmit)
   }
 
-  func testANewFileIsKeptUntilItIsSavedEvenWhenTheBackupFails() async {
+  func testAFailedActionStaysOpenAndReadsTheBackupAgain() async {
+    let observed = Observed()
+    var first = draft(.backUp, plan(hasVault: false, hasPassword: false))
+    first.newMethod = .file
+    observed.results = [
+      Result(ok: false, errorCode: "e2ee_recovery_file_cancelled"), Result(ok: false, errorCode: "e2ee_recovery_file_unreadable"),
+      Result(ok: true),
+    ]
+    let action = E2EERecoveryActionModel(
+      draft: first, workspaceId: "this", perform: { _ in observed.results.removeFirst() }, finished: { observed.notices.append($0) }
+    )
+    action.close = { observed.closed = true }
+    await action.submit()
+    XCTAssertNil(action.error, "Closing the save sheet needs no explanation")
+    await action.submit()
+    XCTAssertEqual(action.error, E2EERecoveryMessage.text(code: "e2ee_recovery_file_unreadable"))
+    XCTAssertFalse(observed.closed)
+    XCTAssertEqual(observed.notices, [nil, nil])
+
+    await action.submit()
+    XCTAssertNil(action.error)
+    XCTAssertTrue(observed.closed)
+    XCTAssertEqual(observed.notices.compactMap { $0 }, [E2EERecoveryModel.Notice(text: Draft.Action.backUp.success)])
+  }
+
+  func testABackupThatFailsAfterItsFileIsSavedReturnsToThePage() async {
     let observed = Observed()
     var first = draft(.backUp, plan(hasVault: false, hasPassword: false))
     first.newMethod = .file
     let action = E2EERecoveryActionModel(
-      draft: first, workspaceId: "this",
-      perform: { _ in Result(ok: false, fileBase64: "AQI=", fileName: "a.lody-recovery", errorCode: "e2ee_recovery_pending") },
+      draft: first, workspaceId: "this", perform: { _ in Result(ok: false, errorCode: "e2ee_recovery_pending") },
       finished: { observed.notices.append($0) }
     )
+    action.close = { observed.closed = true }
     await action.submit()
-    XCTAssertEqual(action.unsavedFile, .init(name: "a.lody-recovery", data: Data([1, 2])))
-    XCTAssertTrue(action.holdsFile)
-
-    action.saveFile = { _, done in done(false) }
-    action.saveUnsavedFile()
-    XCTAssertTrue(action.holdsFile, "Cancelling the file picker must not lose the file")
-    XCTAssertTrue(observed.notices.isEmpty)
-
-    action.saveFile = { _, done in done(true) }
-    action.saveUnsavedFile()
-    XCTAssertFalse(action.holdsFile)
+    XCTAssertTrue(observed.closed, "The same request cannot open the backup that now exists")
     XCTAssertEqual(observed.notices.count, 1)
-    XCTAssertEqual(observed.notices.first??.isError, true, "A saved file does not make the workspace backed up")
+    XCTAssertEqual(observed.notices.first??.isError, true)
   }
 
   func testThePageOffersRestoreOnlyWhileTheWorkspaceIsClosed() async {
