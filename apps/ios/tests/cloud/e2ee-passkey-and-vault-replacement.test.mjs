@@ -17,6 +17,7 @@ import {
   bytesToHex,
   hexToBytes,
   loadUpstreamE2ee,
+  readFreshEpochKey,
 } from '../../../../packages/cloud-runtime/src/runtime/e2ee-session.ts';
 
 function sha256Hex(str) {
@@ -559,6 +560,10 @@ function makeFullCloudEnv(accountId, upstream) {
     setHistoryOverride(fn) {
       historyOverride = fn;
     },
+    dropDeliveredKeys(epoch) {
+      for (const key of mailboxes.keys())
+        if (key.endsWith(`:${epoch}`)) mailboxes.delete(key);
+    },
   };
 }
 
@@ -760,6 +765,94 @@ test('Passkey PRF bidirectional interop (iOS <-> Web/Desktop), UV rejection, can
   });
   assert.equal(oldRestore.ok, false);
   assert.equal(oldRestore.errorCode, 'e2ee_recovery_prf-unavailable');
+});
+
+test('a revoked device rejoins from the recovery vault as a new device', async () => {
+  const upstream = await loadUpstreamE2ee();
+  const accountId = 'k97rejnva000001';
+  const env = makeFullCloudEnv(accountId, upstream);
+  const passkeySim = makePasskeySimulator();
+  const device = () => {
+    const bridge = env.makeDeviceBridge(passkeySim);
+    const session = new E2eeSessionController(bridge);
+    session.setServiceLocator('https://lody.ai');
+    const deps = { session, bridge, getAccountId: () => accountId };
+    return {
+      session,
+      onboarding: createE2eeOnboardingController(deps).handlers,
+      management: createE2eeManagementController(deps).handlers,
+    };
+  };
+  const owner = device();
+  const phone = device();
+  const { workspaceId, genesisHash } =
+    await owner.onboarding.e2eeCreateWorkspace({ name: 'Rejoin' });
+  const setup = await owner.management.e2eeRecovery({
+    operation: 'vaultSetup',
+    workspaceId,
+    method: 'passkey',
+    passkeyLabel: 'iPhone',
+  });
+  assert.equal(setup.ok, true, JSON.stringify(setup));
+
+  const restore = async () => {
+    const result = await phone.management.e2eeRecovery({
+      operation: 'vaultRestore',
+      workspaceId,
+      method: 'passkey',
+    });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    return phone.session.requireUnlocked(workspaceId).deviceId;
+  };
+  const first = await restore();
+  const revoked = await owner.management.e2eeManageAction({
+    workspaceId,
+    action: 'revoke_device',
+    targetId: first,
+  });
+  assert.equal(revoked.ok, true);
+  const halted = await phone.session.activateWorkspace(
+    workspaceId,
+    accountId,
+    genesisHash,
+  );
+  assert.equal(halted.state, 'revoked');
+
+  const second = await restore();
+  assert.notEqual(second, first, 'the revoked identity must not come back');
+  const reopened = await phone.session.activateWorkspace(
+    workspaceId,
+    accountId,
+    genesisHash,
+  );
+  assert.equal(reopened.state, 'unlocked');
+  assert.equal(reopened.epoch, revoked.epoch);
+  for (let epoch = 0; epoch <= revoked.epoch; epoch++) {
+    const key = await Effect.runPromise(
+      readFreshEpochKey(
+        upstream,
+        phone.session.requireUnlocked(workspaceId),
+        epoch,
+      ),
+    );
+    assert.ok(key, `epoch ${epoch} stays readable`);
+  }
+
+  // A rotation whose key never reached the vault must not look unlocked.
+  const rotated = await owner.management.e2eeManageAction({
+    workspaceId,
+    action: 'revoke_device',
+    targetId: second,
+  });
+  env.dropDeliveredKeys(rotated.epoch);
+  const partial = await phone.management.e2eeRecovery({
+    operation: 'vaultRestore',
+    workspaceId,
+    method: 'passkey',
+  });
+  assert.equal(partial.ok, true, JSON.stringify(partial));
+  assert.equal(phone.session.getStatus(workspaceId).state, 'awaiting_keys');
+  assert.throws(() => phone.session.requireUnlocked(workspaceId));
 });
 
 test('Vault Replacement (replace, continue, abandon) + Security Events + graceful degrade', async () => {

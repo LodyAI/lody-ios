@@ -1579,9 +1579,11 @@ export async function handleVaultRestore(
                 keySetRes.success.deviceId,
               );
 
-              // Self-seal each recovered opaque EpochKey into a signed X-Wing HPKE
+              // Self-seal the current opaque EpochKey into a signed X-Wing HPKE
               // envelope for this newly admitted device so custody stores only
               // authenticated envelopes (zero raw EpochKey bytes exposed in JS).
+              // The ledger accepts envelopes for its current epoch only; earlier
+              // keys are read back from it through the signed history chain.
               const epochKeys = new Map<number, Uint8Array>();
               const epochEnvelopes = new Map<
                 number,
@@ -1608,6 +1610,7 @@ export async function handleVaultRestore(
               };
 
               for (const [ep, keyObj] of recoveredKeys.entries()) {
+                if (ep !== finalLedger.epoch) continue;
                 const sealed = yield* Effect.tryPromise({
                   try: () =>
                     sealEpochEnvelopeForRecipient(upstream, {
@@ -1653,8 +1656,19 @@ export async function handleVaultRestore(
                 catch: (err) => err,
               });
 
-              deps.session.installUnlockedMaterial(baseMaterial);
-              installed = true;
+              if (epochEnvelopes.has(finalLedger.epoch)) {
+                deps.session.installUnlockedMaterial(baseMaterial);
+                installed = true;
+              } else {
+                // Admitted, but the vault held no key for the current epoch. The
+                // saved identity waits for a member device to deliver it.
+                deps.session.haltWorkspace(
+                  workspaceId,
+                  'awaiting_keys',
+                  'missing_active_epoch_key',
+                  { safetyNumber, deviceId: newDeviceIdHex },
+                );
+              }
 
               restoredIds.push(workspaceId);
               if (!primaryWorkspaceId) primaryWorkspaceId = workspaceId;
