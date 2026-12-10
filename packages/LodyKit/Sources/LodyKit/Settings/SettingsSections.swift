@@ -42,6 +42,7 @@ enum SettingsSections {
     var rows = [
       general,
       row("workspace-members", String(localized: "workspace.members.title", bundle: .lody), image: "person.2"),
+      row("workspace-machines", MachinesProjection.text("title"), image: "desktopcomputer"),
       row("remote-agent", text("remote.agent"), image: "sparkles"),
       row("agent-roles", text("roles.title"), image: "person.crop.square"),
       row("prompt-shortcuts", text("shortcuts.title"), image: "doc.text"),

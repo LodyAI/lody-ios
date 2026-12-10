@@ -31,7 +31,29 @@ enum AgentProvidersPreview {
     private var runtimes: [String: [String: ProviderJSON]] = [:]
     private var titles: [String: ProviderJSON] = [:]
     var capabilities: ProviderCapabilities {
-      ProviderCapabilities(models: [.init(id: "fixture-model", name: "Fixture model")], modes: [], sessionTitle: false, options: [], authMethods: [.init(id: "fixture-sign-in", name: "Fixture sign-in")])
+      ProviderCapabilities(
+        models: [
+          .init(id: "fixture-model", name: "Fixture model"),
+          .init(id: "gpt-6-astra", name: "GPT-6 Astra"),
+          .init(id: "o4-mini", name: "o4-mini"),
+        ],
+        modes: [],
+        sessionTitle: false,
+        options: [
+          .init(
+            id: "reasoning_effort",
+            name: "Reasoning effort",
+            type: "select",
+            value: .string("high"),
+            choices: [
+              .init(id: "low", name: "Low"),
+              .init(id: "medium", name: "Medium"),
+              .init(id: "high", name: "High"),
+            ]
+          ),
+        ],
+        authMethods: [.init(id: "fixture-sign-in", name: "Fixture sign-in")]
+      )
     }
     func detail(_ target: ProviderTarget) throws -> ProviderDetail {
       guard snapshot.providers.contains(where: { $0.id == target.id && $0.machineId == target.machineId }) || snapshot.setups.contains(where: { $0.id == target.id && $0.machineId == target.machineId }) else { throw SettingsError("provider_not_found") }
@@ -56,6 +78,11 @@ enum AgentProvidersPreview {
       catalog: [
         AgentProviderCatalogItem(id: "codex", name: "Codex", cliType: "builtin", agentType: "codex"),
         AgentProviderCatalogItem(id: "claude", name: "Claude Code", cliType: "builtin", agentType: "claude"),
+        AgentProviderCatalogItem(id: "deepseek", name: "DeepSeek Harness", cliType: "builtin", agentType: "deepseek"),
+        AgentProviderCatalogItem(id: "kimi", name: "Kimi Code", cliType: "builtin", agentType: "kimi"),
+        AgentProviderCatalogItem(id: "registry:gemini", name: "Gemini CLI", cliType: "registry", agentType: "gemini"),
+        AgentProviderCatalogItem(id: "registry:opencode", name: "OpenCode", cliType: "registry", agentType: "opencode"),
+        AgentProviderCatalogItem(id: "custom", name: "Custom ACP", cliType: "custom", agentType: "custom"),
       ]
     )
 

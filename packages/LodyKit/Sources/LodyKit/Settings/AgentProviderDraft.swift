@@ -1,0 +1,388 @@
+import Foundation
+import LodyCore
+
+/// Shared mutable draft for a provider being created or edited across Level 2 and Level 3 pages.
+/// Untouched server-owned fields remain omitted on save so stored values are preserved verbatim.
+@MainActor
+final class AgentProviderDraft {
+  static let deepSeekOfficialURL = "https://api.deepseek.com/anthropic"
+  static let codexDefaultURL = "https://api.openai.com/v1"
+
+  let machine: AgentProviderMachine
+  var item: AgentProviderItem?
+  let presets: [ProviderPreset]
+  let newID: String
+
+  var selected: AgentProviderCatalogItem?
+  var detail: ProviderDetail?
+  var capabilities = ProviderCapabilities()
+
+  // Basics
+  var name: String
+  var prompt: String
+  /// Single-line launch command for Custom ACP (command + args combined, matching Web).
+  var commandLine: String
+
+  // Account & Connection
+  var presetModeID: String?
+  var endpointValue: String?
+  var presetChanged = false
+  var deepSeekCustomEndpoint = false
+  var deepSeekEndpointChanged = false
+  var credentialDraft = ""
+  var codexSupported = false
+  var codexMode = "chatgpt"
+  var codexURL = AgentProviderDraft.codexDefaultURL
+  private let codexProfileID = UUID().uuidString.lowercased()
+
+  // Title generation (explicit user choices only; unset stays empty)
+  var titleValues: [String: ProviderJSON] = [:]
+  var titleChanged = false
+
+  // Environment (write-only patch: absent = keep, nil = remove, string = replace)
+  var envKeys: [String] = []
+  var envPatch: [String: String?] = [:]
+
+  // Live refresh & load status (non-blocking)
+  var detailLoading = false
+  var detailFailed = false
+  var refreshingModels = false
+  var refreshModelName = ""
+  var refreshIndex = 0
+  var refreshTotal = 0
+  var refreshError: String?
+  var authRequired = false
+
+  private var observers: [(id: UUID, handler: @MainActor () -> Void)] = []
+
+  init(machine: AgentProviderMachine, item: AgentProviderItem?, selected: AgentProviderCatalogItem?, presets: [ProviderPreset]) {
+    self.machine = machine
+    self.item = item
+    self.selected = selected
+    self.presets = presets
+    self.newID = item?.id ?? UUID().uuidString.lowercased()
+    self.name = item?.name ?? selected?.name ?? ""
+    self.prompt = item?.prompt ?? ""
+    self.commandLine = Self.formatCommandLine(command: item?.command ?? "", args: item?.args ?? [])
+    self.codexSupported = machine.supportsCodexProfiles == true
+    if let preset = self.preset {
+      self.presetModeID = preset.modes.first?.id
+    }
+  }
+
+  @discardableResult
+  func observe(_ handler: @escaping @MainActor () -> Void) -> UUID {
+    let id = UUID()
+    observers.append((id, handler))
+    return id
+  }
+
+  func removeObserver(_ id: UUID) {
+    observers.removeAll { $0.id == id }
+  }
+
+  func notifyChanged() {
+    for entry in observers { entry.handler() }
+  }
+
+  var isNew: Bool { item == nil }
+  var isReadOnly: Bool { machine.readOnly || item?.readOnly == true }
+  var providerID: String { item?.id ?? newID }
+
+  var preset: ProviderPreset? {
+    guard let id = selected?.presetId else { return nil }
+    return presets.first { $0.id == id }
+  }
+
+  var activePresetMode: ProviderPreset.Mode? {
+    guard let preset else { return nil }
+    return preset.modes.first { $0.id == presetModeID } ?? preset.modes.first
+  }
+
+  var isDeepSeek: Bool { selected?.cliType == "builtin" && selected?.agentType == "deepseek" }
+  var isCustom: Bool { selected?.cliType == "custom" }
+  var hasIsolatedCodex: Bool { detail?.codexAuth != nil }
+  var showsCodex: Bool { selected?.cliType == "builtin" && selected?.agentType == "codex" && codexSupported }
+  var hasCredentials: Bool { preset != nil || isDeepSeek }
+
+  var supportsAuthentication: Bool {
+    guard !isNew, !isReadOnly, machine.online, let detail else { return false }
+    return detail.supportsAuthentication
+  }
+
+  var protectedEnvKeys: Set<String> {
+    if let preset { return Set(preset.protectedEnvKeys).union([preset.tokenEnvKey]) }
+    if isDeepSeek { return ["DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL"] }
+    return []
+  }
+
+  var tokenEnvKey: String? {
+    if let preset { return preset.tokenEnvKey }
+    if isDeepSeek { return "DEEPSEEK_API_KEY" }
+    return nil
+  }
+
+  var hasSavedCredential: Bool {
+    guard let key = tokenEnvKey else { return false }
+    return detail?.env.contains { $0.key == key && $0.hasValue } == true
+  }
+
+  var currentEndpointText: String {
+    if isDeepSeek {
+      if let endpointValue { return endpointValue }
+      return detail?.endpoints.first { $0.key == "DEEPSEEK_BASE_URL" }?.value ?? Self.deepSeekOfficialURL
+    }
+    if let endpointValue { return endpointValue }
+    if let saved = detail?.endpoints.first(where: { $0.key == "ANTHROPIC_BASE_URL" })?.value { return saved }
+    return activePresetMode?.endpoint ?? activePresetMode?.endpoints.first?.url ?? ""
+  }
+
+  var titleOptions: [ProviderCapabilities.Option] {
+    var options = capabilities.options
+    if !capabilities.models.isEmpty && !options.contains(where: { $0.id == "model" }) {
+      options.insert(.init(id: "model", name: AgentProviderSections.text("titleModel"), type: "select", choices: capabilities.models), at: 0)
+    }
+    if !capabilities.modes.isEmpty && !options.contains(where: { $0.id == "mode" }) {
+      options.append(.init(id: "mode", name: AgentProviderSections.text("titleMode"), type: "select", choices: capabilities.modes))
+    }
+    return options
+  }
+
+  var showsTitleGeneration: Bool {
+    preset == nil && !capabilities.sessionTitle && !titleOptions.isEmpty
+  }
+
+  var visibleEnvKeys: [String] {
+    Set(envKeys).union(envPatch.keys).subtracting(protectedEnvKeys).sorted()
+  }
+
+  var effectiveEnvCount: Int {
+    visibleEnvKeys.filter { key in
+      if let change = envPatch[key] { return change != nil }
+      return envKeys.contains(key)
+    }.count
+  }
+
+  var envHasPendingChanges: Bool {
+    envPatch.keys.contains { !protectedEnvKeys.contains($0) }
+  }
+
+  var parsedCustomCommand: (command: String, args: [String])? {
+    Self.parseCommandLine(commandLine)
+  }
+
+  var hasChanges: Bool {
+    if isNew { return true }
+    guard let item else { return true }
+    if trimmedName != item.name { return true }
+    if prompt != item.prompt { return true }
+    if isCustom {
+      let parsed = parsedCustomCommand
+      if (parsed?.command ?? "") != item.command || (parsed?.args ?? []) != item.args { return true }
+    }
+    if !credentialDraft.isEmpty || presetChanged || deepSeekEndpointChanged { return true }
+    if titleChanged || envHasPendingChanges { return true }
+    return false
+  }
+
+  var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+  var isValid: Bool {
+    guard selected != nil, !trimmedName.isEmpty else { return false }
+    if isCustom, parsedCustomCommand == nil { return false }
+    if isNew, hasCredentials, credentialDraft.isEmpty { return false }
+    if let prefix = activePresetMode?.tokenPrefix, !credentialDraft.isEmpty, !credentialDraft.hasPrefix(prefix) { return false }
+    if isDeepSeek, deepSeekCustomEndpoint, currentEndpointText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
+    return true
+  }
+
+  func load(_ detail: ProviderDetail) {
+    self.detail = detail
+    capabilities = detail.capabilities
+    codexSupported = detail.supportsCodexProfiles
+    envKeys = detail.env.map(\.key)
+    titleValues.removeAll()
+    titleChanged = false
+    if case .object(let generation) = detail.titleGeneration,
+       case .object(let values) = generation["configOptionValues"] {
+      titleValues = values
+    }
+    if let presetID = detail.presetId, let preset = presets.first(where: { $0.id == presetID }) {
+      selected = AgentProviderCatalogItem(id: preset.id, name: preset.name, cliType: preset.cliType, agentType: preset.agentType, presetId: preset.id)
+    }
+    if case .object(let profile) = detail.codexAuth {
+      if case .string(let mode) = profile["mode"] { codexMode = mode }
+      if case .string(let url) = profile["baseUrl"] { codexURL = url }
+    }
+    if let current = detail.endpoints.first?.value {
+      endpointValue = current
+      if isDeepSeek {
+        deepSeekCustomEndpoint = current.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != Self.deepSeekOfficialURL
+      } else if let preset {
+        presetModeID = preset.modes.first(where: { $0.endpoint == current || $0.endpoints.contains(where: { $0.url == current }) })?.id
+          ?? preset.modes.first(where: { $0.customEndpoint })?.id
+          ?? presetModeID
+      }
+    } else if isDeepSeek {
+      deepSeekCustomEndpoint = false
+    }
+    presetChanged = false
+    deepSeekEndpointChanged = false
+    notifyChanged()
+  }
+
+  func updateCapabilities(_ next: ProviderCapabilities, authRequired: Bool = false) {
+    capabilities = next
+    self.authRequired = authRequired
+    notifyChanged()
+  }
+
+  func clearSecrets() {
+    credentialDraft = ""
+    envPatch.removeAll()
+    notifyChanged()
+  }
+
+  func titleChoices(for option: ProviderCapabilities.Option) -> [(id: String, name: String, value: ProviderJSON)] {
+    if option.type == "boolean" {
+      return [
+        ("true", AgentProviderSections.text("enabled"), .bool(true)),
+        ("false", AgentProviderSections.text("disabled"), .bool(false)),
+      ]
+    }
+    return option.choices.map { ($0.id, $0.name, ProviderJSON.string($0.id)) }
+  }
+
+  func titleSummary() -> String? {
+    guard showsTitleGeneration else { return nil }
+    var parts: [String] = []
+    for option in titleOptions {
+      guard let override = titleValues[option.id] else { continue }
+      let choices = titleChoices(for: option)
+      if let match = choices.first(where: { $0.value == override }) {
+        if option.type == "boolean" { parts.append("\(option.name): \(match.name)") }
+        else { parts.append(match.name) }
+      } else if case .string(let raw) = override, !raw.isEmpty {
+        parts.append(raw)
+      }
+    }
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+  }
+
+  func buildFields() -> AgentProviderFields? {
+    guard let selected else { return nil }
+    let parsedCustom = isCustom ? parsedCustomCommand : nil
+    var fields = AgentProviderFields(
+      name: trimmedName,
+      prompt: prompt,
+      cliType: selected.cliType,
+      agentType: selected.agentType,
+      command: parsedCustom?.command ?? "",
+      args: parsedCustom?.args ?? []
+    )
+    fields.detailRevision = detail?.revision
+    if isNew, showsCodex {
+      var profile: [String: ProviderJSON] = ["mode": .string(codexMode), "profileId": .string(codexProfileID)]
+      if codexMode == "api-key" {
+        profile["baseUrl"] = .string(codexURL.trimmingCharacters(in: .whitespacesAndNewlines))
+      }
+      fields.codexAuth = .object(profile)
+    }
+    var patch = envPatch.filter { !protectedEnvKeys.contains($0.key) }
+    let endpoint = currentEndpointText.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let preset {
+      if detail == nil || presetChanged || !credentialDraft.isEmpty || detail?.presetId != preset.id {
+        fields.presetId = preset.id
+        fields.presetModeId = activePresetMode?.id
+        fields.presetEndpoint = endpoint.isEmpty ? nil : endpoint
+      }
+      if !credentialDraft.isEmpty {
+        patch.updateValue(credentialDraft, forKey: preset.tokenEnvKey)
+      }
+    } else if isDeepSeek {
+      if !credentialDraft.isEmpty {
+        patch.updateValue(credentialDraft, forKey: "DEEPSEEK_API_KEY")
+      }
+      if isNew || deepSeekEndpointChanged {
+        let targetURL = deepSeekCustomEndpoint ? endpoint : Self.deepSeekOfficialURL
+        patch.updateValue(targetURL.isEmpty ? nil : targetURL, forKey: "DEEPSEEK_BASE_URL")
+      }
+    }
+    if !patch.isEmpty { fields.envPatch = patch }
+
+    if titleChanged {
+      if titleValues.isEmpty {
+        fields.titleGeneration = .object(["action": .string("clear")])
+      } else {
+        fields.titleGeneration = .object([
+          "action": .string("set"),
+          "value": .object(["configOptionValues": .object(titleValues)]),
+        ])
+      }
+    }
+
+    return fields
+  }
+
+  // MARK: - Command line formatting / parsing (matches Web Custom ACP single-line command)
+
+  static func formatCommandLine(command: String, args: [String]) -> String {
+    let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    let tokens = [trimmed] + args
+    return tokens.map { token -> String in
+      guard token.contains(where: { $0.isWhitespace || $0 == "\"" || $0 == "'" || $0 == "\\" }) else { return token }
+      let escaped = token.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+      return "\"\(escaped)\""
+    }.joined(separator: " ")
+  }
+
+  static func parseCommandLine(_ line: String) -> (command: String, args: [String])? {
+    var tokens: [String] = []
+    var current = ""
+    var inToken = false
+    var quote: Character?
+    var escaping = false
+
+    for ch in line {
+      if escaping {
+        current.append(ch)
+        inToken = true
+        escaping = false
+        continue
+      }
+      if ch == "\\", quote != "'" {
+        escaping = true
+        inToken = true
+        continue
+      }
+      if let active = quote {
+        if ch == active {
+          quote = nil
+        } else {
+          current.append(ch)
+        }
+        continue
+      }
+      if ch == "\"" || ch == "'" {
+        quote = ch
+        inToken = true
+        continue
+      }
+      if ch.isWhitespace {
+        if inToken {
+          tokens.append(current)
+          current = ""
+          inToken = false
+        }
+        continue
+      }
+      current.append(ch)
+      inToken = true
+    }
+    if quote != nil || escaping { return nil }
+    if inToken { tokens.append(current) }
+    guard let first = tokens.first, !first.isEmpty else { return nil }
+    return (first, Array(tokens.dropFirst()))
+  }
+}
