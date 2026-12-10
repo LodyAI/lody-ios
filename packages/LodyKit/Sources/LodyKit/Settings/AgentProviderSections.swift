@@ -90,7 +90,7 @@ enum AgentProviderSections {
     providers.id = "providers"
     providers.header = text("title")
     let locked = machine.readOnly
-    providers.rows = snapshot.setups.filter { $0.machineId == machine.id }.map { setup in
+    providers.rows = snapshot.setups.filter { $0.machineId == machine.id && $0.agentType != "sorbet" }.map { setup in
       var row = LodyListRow()
       row.id = "provider-setup:\(setup.id)"
       row.title = setup.name
@@ -109,7 +109,7 @@ enum AgentProviderSections {
       return row
     }
     let windows = usageWindows(snapshot, machine: machine, usage: usage, now: now)
-    providers.rows += snapshot.providers.filter { $0.machineId == machine.id }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }.map { provider in
+    providers.rows += snapshot.providers.filter { $0.machineId == machine.id && !($0.cliType == "builtin" && $0.agentType == "sorbet") }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }.map { provider in
       var row = LodyListRow()
       row.id = "provider:\(provider.id)"
       row.title = provider.name.isEmpty ? RemoteSettingsSections.agentName(provider.agentType) : provider.name
@@ -132,15 +132,13 @@ enum AgentProviderSections {
       row.actions = row.menuActions
       return row
     }
-    if locked {
-      providers.footer = text("ownerOnlyFooter")
-    } else if !machine.online {
-      providers.footer = text("offline")
-    }
     if providers.rows.isEmpty {
       var empty = LodyListRow()
       empty.id = "providers-empty"
       empty.title = text(locked || !machine.online ? "empty" : "emptyAdd")
+      if locked { empty.image = "lock" }
+      else if machine.online { empty.image = "plus.circle" }
+      else { empty.image = "wifi.slash" }
       empty.wrapSubtitle = true
       providers.rows = [empty]
     }
@@ -238,8 +236,10 @@ enum AgentProviderSections {
     row.title = machine.name.isEmpty ? machine.id : machine.name
     row.image = machineSymbol(machine)
     row.status = machine.online ? "online" : "offline"
-    let state = String(localized: String.LocalizationValue("devices." + row.status), bundle: .lody)
-    row.subtitle = [state, text(machine.readOnly ? "teammateMachine" : "ownMachine")].joined(separator: " · ")
+    if machine.readOnly {
+      row.trailingSymbol = "lock.fill"
+      row.trailingSymbolLabel = text("teammateMachine")
+    }
     return row
   }
 

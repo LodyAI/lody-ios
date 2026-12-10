@@ -213,4 +213,152 @@ final class CreateWorkspaceTests: XCTestCase {
     XCTAssertGreaterThanOrEqual(createRow?.frame.height ?? 0, 44)
     XCTAssertGreaterThan(withCreate.preferredContentSize.height, withoutCreate.preferredContentSize.height)
   }
+
+  func testAuthAPIDeleteWorkspaceCallsOrganizationDeleteAndValidatesId() async throws {
+    final class Capture: @unchecked Sendable {
+      var lastPath: String?
+      var lastMethod: String?
+      var lastAuth: String?
+      var lastBody: [String: Any]?
+    }
+    let capture = Capture()
+    var api = AuthAPI()
+    api.transport = { request in
+      capture.lastPath = request.url?.path
+      capture.lastMethod = request.httpMethod
+      capture.lastAuth = request.value(forHTTPHeaderField: "Authorization")
+      if let body = request.httpBody {
+        capture.lastBody = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+      }
+      return (Data("{\"id\":\"org_123\"}".utf8), 200)
+    }
+
+    try await api.deleteWorkspace(token: "tok-del", workspaceId: "org_123")
+    XCTAssertEqual(capture.lastPath, "/api/auth/organization/delete")
+    XCTAssertEqual(capture.lastMethod, "POST")
+    XCTAssertEqual(capture.lastAuth, "Bearer tok-del")
+    XCTAssertEqual(capture.lastBody?["organizationId"] as? String, "org_123")
+
+    do {
+      try await api.deleteWorkspace(token: "tok-del", workspaceId: "../bad")
+      XCTFail("Invalid workspace ID should be rejected")
+    } catch {}
+
+    api.transport = { _ in
+      let err: [String: Any] = ["code": "workspace_deletion_in_progress", "message": "Busy"]
+      return (try JSONSerialization.data(withJSONObject: err), 409)
+    }
+    do {
+      try await api.deleteWorkspace(token: "tok-del", workspaceId: "org_123")
+      XCTFail("Expected server error")
+    } catch let failure as AuthFailure {
+      XCTAssertEqual(failure.code, "workspace_deletion_in_progress")
+    }
+  }
+
+  func testDeleteBillingGuardRulesMatchWeb() {
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+    // Free workspace and non-renewing gift: no guard.
+    XCTAssertNil(WorkspaceDeleteBillingGuard.parse(["effectivePlanTier": "free", "cancelAtPeriodEnd": false], now: now))
+    XCTAssertNil(WorkspaceDeleteBillingGuard.parse([
+      "effectivePlanTier": "plus",
+      "entitlementSource": "stripe_gift",
+      "autoRenewAfterGift": false,
+      "cancelAtPeriodEnd": false,
+    ], now: now))
+    // Missing/malformed tier fails open.
+    XCTAssertNil(WorkspaceDeleteBillingGuard.parse(["cancelAtPeriodEnd": false], now: now))
+    // Active paid subscription and renewing gift without cancelAtPeriodEnd: blocked.
+    XCTAssertEqual(
+      WorkspaceDeleteBillingGuard.parse([
+        "effectivePlanTier": "plus",
+        "entitlementSource": "stripe_subscription",
+        "autoRenewAfterGift": false,
+        "cancelAtPeriodEnd": false,
+      ], now: now),
+      .activeSubscription
+    )
+    XCTAssertEqual(
+      WorkspaceDeleteBillingGuard.parse([
+        "effectivePlanTier": "plus",
+        "entitlementSource": "stripe_gift",
+        "autoRenewAfterGift": true,
+        "cancelAtPeriodEnd": false,
+      ], now: now),
+      .activeSubscription
+    )
+    // Cancel-scheduled subscription prefers future giftEndsAt, else currentPeriodEnd, and ignores Bool-bridged numbers.
+    let futureGiftMs = (now.timeIntervalSince1970 + 86_400) * 1000
+    let periodEndMs = (now.timeIntervalSince1970 + 3600) * 1000
+    XCTAssertEqual(
+      WorkspaceDeleteBillingGuard.parse([
+        "effectivePlanTier": "plus",
+        "entitlementSource": "stripe_gift",
+        "autoRenewAfterGift": true,
+        "cancelAtPeriodEnd": true,
+        "giftEndsAt": futureGiftMs,
+        "currentPeriodEnd": periodEndMs,
+      ], now: now),
+      .cancelScheduled(endDate: Date(timeIntervalSince1970: futureGiftMs / 1000))
+    )
+    XCTAssertEqual(
+      WorkspaceDeleteBillingGuard.parse([
+        "effectivePlanTier": "plus",
+        "cancelAtPeriodEnd": true,
+        "giftEndsAt": (now.timeIntervalSince1970 - 10) * 1000,
+        "currentPeriodEnd": periodEndMs,
+      ], now: now),
+      .cancelScheduled(endDate: Date(timeIntervalSince1970: periodEndMs / 1000))
+    )
+    XCTAssertEqual(
+      WorkspaceDeleteBillingGuard.parse([
+        "effectivePlanTier": "plus",
+        "cancelAtPeriodEnd": true,
+        "giftEndsAt": true,
+        "currentPeriodEnd": false,
+      ], now: now),
+      .cancelScheduled(endDate: nil)
+    )
+  }
+
+  @MainActor
+  func testWorkspaceRoleDeletePolicyAndErrorMappingInvariants() {
+    XCTAssertEqual(WorkspaceRole(rawRole: "owner,admin"), .owner)
+    XCTAssertEqual(WorkspaceRole(rawRole: " admin "), .admin)
+    XCTAssertEqual(WorkspaceRole(rawRole: "member"), .member)
+
+    XCTAssertTrue(WorkspaceRole.owner.canEditWorkspace)
+    XCTAssertTrue(WorkspaceRole.owner.canDeleteWorkspace)
+    XCTAssertTrue(WorkspaceRole.admin.canEditWorkspace)
+    XCTAssertFalse(WorkspaceRole.admin.canDeleteWorkspace)
+    XCTAssertFalse(WorkspaceRole.member.canEditWorkspace)
+    XCTAssertFalse(WorkspaceRole.member.canDeleteWorkspace)
+
+    let endDate = Date(timeIntervalSince1970: 1_893_456_000)
+    XCTAssertEqual(WorkspaceDeletePolicy.resolve(role: .member, billingGuard: nil), .forbidden)
+    XCTAssertEqual(WorkspaceDeletePolicy.resolve(role: .admin, billingGuard: .activeSubscription), .forbidden)
+    XCTAssertEqual(WorkspaceDeletePolicy.resolve(role: .owner, billingGuard: .activeSubscription), .blockedActiveSubscription)
+    XCTAssertEqual(
+      WorkspaceDeletePolicy.resolve(role: .owner, billingGuard: .cancelScheduled(endDate: endDate)),
+      .allowed(cancelScheduledEnd: endDate)
+    )
+    XCTAssertEqual(
+      WorkspaceDeletePolicy.resolve(role: .owner, billingGuard: nil),
+      .allowed(cancelScheduledEnd: nil)
+    )
+
+    XCTAssertEqual(
+      DeleteWorkspaceConfirmController.mapError(AuthFailure(message: "Busy", code: "workspace_deletion_in_progress")),
+      String(localized: "e2ee.security.deleteInProgressError", bundle: .lody)
+    )
+    XCTAssertEqual(
+      DeleteWorkspaceConfirmController.mapError(AuthFailure(message: "Paid", code: "active_subscription")),
+      String(localized: "workspace.delete.blockedMessage", bundle: .lody)
+    )
+    // Unrelated errors containing the word "subscription" must not be misclassified as billing blocks.
+    XCTAssertEqual(
+      DeleteWorkspaceConfirmController.mapError(AuthFailure(message: "realtime_subscription_dropped", code: "realtime_subscription_dropped")),
+      "realtime_subscription_dropped"
+    )
+  }
 }

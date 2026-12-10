@@ -1,5 +1,16 @@
 import Foundation
 
+private func jsonInt(_ value: Any?) -> Int? {
+  if value is Bool { return nil }
+  return (value as? NSNumber)?.intValue
+}
+
+private func jsonFiniteDouble(_ value: Any?) -> Double? {
+  if value is Bool { return nil }
+  guard let number = (value as? NSNumber)?.doubleValue, number.isFinite else { return nil }
+  return number
+}
+
 struct WorkspaceCreationAvailability: Equatable, Sendable {
   let canCreateFree: Bool
   let current: Int
@@ -9,8 +20,8 @@ struct WorkspaceCreationAvailability: Equatable, Sendable {
   static func parse(_ value: Any) -> WorkspaceCreationAvailability? {
     guard let dict = value as? [String: Any],
           let canCreateFree = dict["canCreateFree"] as? Bool,
-          let current = (dict["current"] as? NSNumber)?.intValue,
-          let limit = (dict["limit"] as? NSNumber)?.intValue else {
+          let current = jsonInt(dict["current"]),
+          let limit = jsonInt(dict["limit"]) else {
       return nil
     }
     let hasPendingWorkspace = (dict["pendingWorkspace"] as? [String: Any]) != nil
@@ -23,9 +34,45 @@ struct WorkspaceCreationAvailability: Equatable, Sendable {
   }
 }
 
+enum WorkspaceDeleteBillingGuard: Equatable, Sendable {
+  case activeSubscription
+  case cancelScheduled(endDate: Date?)
+
+  /// Mirrors Web `deriveWorkspaceDeleteBillingGuard`: a live paid subscription blocks deletion
+  /// on mobile; a cancel-scheduled one warns that the scheduled end and accrued charges remain.
+  /// Prefers a future `giftEndsAt` over `currentPeriodEnd`, matching Web.
+  static func parse(_ value: Any, now: Date = Date()) -> WorkspaceDeleteBillingGuard? {
+    guard let dict = value as? [String: Any],
+          let tier = dict["effectivePlanTier"] as? String else {
+      return nil
+    }
+    let source = dict["entitlementSource"] as? String ?? ""
+    let autoRenewAfterGift = dict["autoRenewAfterGift"] as? Bool ?? false
+    if tier == "free" || (source == "stripe_gift" && !autoRenewAfterGift) {
+      return nil
+    }
+    let cancelAtPeriodEnd = dict["cancelAtPeriodEnd"] as? Bool ?? false
+    if !cancelAtPeriodEnd {
+      return .activeSubscription
+    }
+    let nowMs = now.timeIntervalSince1970 * 1000
+    let giftEndsAt = jsonFiniteDouble(dict["giftEndsAt"])
+    let currentPeriodEnd = jsonFiniteDouble(dict["currentPeriodEnd"])
+    let endMs: Double?
+    if let giftEndsAt, giftEndsAt > nowMs {
+      endMs = giftEndsAt
+    } else {
+      endMs = currentPeriodEnd
+    }
+    let endDate = endMs.map { Date(timeIntervalSince1970: $0 / 1000) }
+    return .cancelScheduled(endDate: endDate)
+  }
+}
+
 /// Only the small plan projection enters the bundled data runtime. The Better
 /// Auth credential and short-lived Convex JWT remain in native memory.
 @MainActor final class WorkspaceBilling {
+  /// Fails open on unavailable billing read; backend remains authoritative on creation limits.
   static func workspaceCreationAvailability() async -> WorkspaceCreationAvailability? {
     guard !LodyUIVerify.enabled else { return nil }
     do {
@@ -35,6 +82,21 @@ struct WorkspaceCreationAvailability: Equatable, Sendable {
         args: [:]
       )
       return WorkspaceCreationAvailability.parse(value)
+    } catch {
+      return nil
+    }
+  }
+
+  /// Fails open on unavailable billing read, matching Web; backend still enforces active subscription refusal.
+  static func deleteBillingGuard(workspaceId: String) async -> WorkspaceDeleteBillingGuard? {
+    guard !LodyUIVerify.enabled, !workspaceId.isEmpty else { return nil }
+    do {
+      let value = try await ConvexCloud.call(
+        "query",
+        path: "billing:getBillingOverview",
+        args: ["workspaceId": workspaceId]
+      )
+      return WorkspaceDeleteBillingGuard.parse(value)
     } catch {
       return nil
     }
@@ -79,7 +141,7 @@ struct WorkspaceCreationAvailability: Equatable, Sendable {
     let gen = generation
     let task = Task<Entitlement?, Never> { @MainActor [weak self] in
       do {
-        guard let value = try await GitHubCloud.call(
+        guard let value = try await ConvexCloud.call(
           "query", path: "billing:getWorkspaceBillingEntitlement",
           args: ["workspaceId": workspace]
         ) as? [String: Any],

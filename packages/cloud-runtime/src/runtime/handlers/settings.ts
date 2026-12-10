@@ -7,6 +7,13 @@ import { promptShortcuts } from '../prompt-shortcuts';
 import { readMcpCatalog } from '../mcp';
 import { roleSettings } from '../role-settings';
 import { remoteSettings } from '../settings';
+import {
+  listMachinesFromMeta,
+  pingWorkspaceMachine,
+  removeMachineMeta,
+  renameMachineMeta,
+} from '../machine-settings';
+import { machineRpc } from '../machine-rpc';
 import { agentProviders } from '../provider-settings';
 import {
   providerDetail,
@@ -62,6 +69,87 @@ export function registerSettings(ctx: RuntimeContext) {
         scopedGrant,
         AbortSignal.timeout(35000),
       ),
+    };
+  });
+  channel.handle('machineSettings', async (args) => {
+    if (args.action === 'list' && args.workspaceId === state.workspace) {
+      await waitCatchUp(['meta']);
+      if (args.workspaceId === state.workspace) {
+        const machineModes = new Set<string>([
+          ...state.machineReplicas.keys(),
+          ...(state.catalogs.get('meta')?.machineIds ?? []),
+          ...(state.catchingUp?.keys() ?? []),
+        ]);
+        machineModes.delete('meta');
+        await waitCatchUp([...machineModes]);
+      }
+    }
+    const { check, scopedGrant } = replicaScope(args);
+    const replica = state.metaReplica!;
+    const machineFlocks = new Map(
+      [...state.machineReplicas].filter(([id]) => !state.unhealthy.has(id)),
+    );
+    const presence = {
+      state:
+        state.presence.state === 'live'
+          ? ('live' as const)
+          : ('unknown' as const),
+      onlineMachineIds: state.presence.onlineMachineIds,
+    };
+    const republishMeta = () => {
+      if (state.metaReplica !== replica) return;
+      if (ctx.projectMeta) {
+        ctx.projectMeta(replica.flock);
+      } else {
+        state.catalogs.set(
+          'meta',
+          projectRows(replica.flock.scan({ includeRaw: false }), 'meta'),
+        );
+      }
+      ctx.publish();
+    };
+    if (args.action === 'rename') {
+      await renameMachineMeta(
+        {
+          machineId: args.machineId,
+          expectedName: args.expectedName,
+          name: args.name,
+          userId: args.userId,
+        },
+        replica,
+      );
+      check();
+      republishMeta();
+    } else if (args.action === 'remove') {
+      await removeMachineMeta(
+        {
+          machineId: args.machineId,
+          userId: args.userId,
+          allowAdmin: args.allowAdmin === true,
+          presence,
+        },
+        replica,
+      );
+      check();
+      republishMeta();
+    } else if (args.action === 'ping') {
+      const latencyMs = await pingWorkspaceMachine(
+        { workspaceId: args.workspaceId, machineId: args.machineId },
+        scopedGrant,
+        AbortSignal.timeout(30_000),
+        presence,
+        machineRpc,
+        check,
+      );
+      return {
+        machines: listMachinesFromMeta(replica.flock, machineFlocks, presence),
+        presenceState: presence.state,
+        latencyMs,
+      };
+    }
+    return {
+      machines: listMachinesFromMeta(replica.flock, machineFlocks, presence),
+      presenceState: presence.state,
     };
   });
   const replicaScope = (args: { workspaceId: string; userId: string }) => {

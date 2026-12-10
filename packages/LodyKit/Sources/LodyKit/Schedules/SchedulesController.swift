@@ -252,14 +252,6 @@ final class SchedulesController: UIViewController, UICollectionViewDelegate {
       }
       Task { try? await NativeHomeFixture.request("selectWorkspace", ["workspaceId": id]) }
     }
-    chrome.createWorkspace = {
-      LodyShell.shared.presentNative(
-        CreateWorkspaceController(previewMode: NativeHomeFixture.active),
-        title: String(localized: "workspace.create.title", bundle: .lody),
-        detents: [0.9],
-        grabber: true
-      )
-    }
     chrome.openSettings = { [weak self] in LodyShell.shared.openPage("settings", options: ["present": true], from: self?.parent) }
     chrome.openDebug = { [weak self] in LodyShell.shared.openPage("debug", from: self?.parent) }
     chrome.newSession = { [weak self] in self?.newSchedule() }

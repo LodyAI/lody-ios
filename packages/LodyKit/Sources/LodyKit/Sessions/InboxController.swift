@@ -393,14 +393,6 @@ final class InboxController: UIViewController {
 
   private func wireChrome() {
     chrome.selectWorkspace = { [weak self] id in self?.selectWorkspace(id) }
-    chrome.createWorkspace = {
-      LodyShell.shared.presentNative(
-        CreateWorkspaceController(previewMode: NativeHomeFixture.active),
-        title: String(localized: "workspace.create.title", bundle: .lody),
-        detents: [0.9],
-        grabber: true
-      )
-    }
     // The application shell owns these presentations so external links can dismiss them.
     chrome.openSettings = { [weak self] in
       LodyShell.shared.openPage("settings", options: ["present": true], from: self?.parent)

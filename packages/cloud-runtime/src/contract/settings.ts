@@ -258,3 +258,67 @@ export const McpCatalogResult = z
     synced: z.boolean(),
   })
   .meta({ id: 'McpCatalogResult' });
+
+export const MachineSettingsProject = z
+  .object({
+    id: z.string().min(1),
+    localProjectId: z.string().min(1),
+    name: z.string(),
+    rootPath: z.string(),
+  })
+  .meta({ id: 'MachineSettingsProject' });
+
+export const MachineSettingsAgent = z
+  .object({
+    id: z.string().min(1),
+    name: z.string(),
+    cliType: z.string().optional(),
+    agentType: z.string().optional(),
+  })
+  .meta({ id: 'MachineSettingsAgent' });
+
+export const MachineSettingsItem = z
+  .object({
+    id: z.string().min(1),
+    name: z.string(),
+    os: z.string(),
+    cliVersion: z.string(),
+    ownerUserId: z.string(),
+    hostType: z.enum(['personal', 'cloud']),
+    online: z.boolean(),
+    projects: z.array(MachineSettingsProject),
+    agents: z.array(MachineSettingsAgent),
+  })
+  .meta({ id: 'MachineSettingsItem' });
+
+export const MachineSettingsParams = z
+  .discriminatedUnion('action', [
+    z.object({ ...settingsScope, action: z.literal('list') }),
+    z.object({
+      ...settingsScope,
+      action: z.literal('rename'),
+      machineId: z.string().min(1),
+      expectedName: z.string(),
+      name: z.string().min(1).max(200),
+    }),
+    z.object({
+      ...settingsScope,
+      action: z.literal('remove'),
+      machineId: z.string().min(1),
+      allowAdmin: z.boolean().optional(),
+    }),
+    z.object({
+      ...settingsScope,
+      action: z.literal('ping'),
+      machineId: z.string().min(1),
+    }),
+  ])
+  .meta({ id: 'MachineSettingsParams' });
+
+export const MachineSettingsResult = z
+  .object({
+    machines: z.array(MachineSettingsItem),
+    presenceState: z.enum(['live', 'unknown']),
+    latencyMs: z.number().int().min(0).optional(),
+  })
+  .meta({ id: 'MachineSettingsResult' });

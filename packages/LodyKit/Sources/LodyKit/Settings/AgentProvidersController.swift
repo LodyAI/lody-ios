@@ -42,16 +42,24 @@ final class AgentProvidersController: UIViewController {
   private var observer: NSObjectProtocol?
   private var providersObserver: NSObjectProtocol?
   private var refreshObserver: NSObjectProtocol?
-  /// The provider whose models are being read, with its current progress line.
+  private var retryTask: Task<Void, Never>?
   private var refreshing: (id: String, text: String)?
   private var pendingMachines: Set<String> = []
-  /// Whether the shown list came from a live read this session; a cached list never authorizes writes.
   private var live = false
-  /// Provider rows with a quota line; registered before the first cell is asked for.
+
   private lazy var quotaRowRegistration = UICollectionView.CellRegistration<UICollectionViewListCell, AgentProviderRowContent> { cell, _, content in
     cell.contentConfiguration = content
     cell.accessories = [.disclosureIndicator(options: .init(tintColor: .lodyTertiary))]
   }
+
+  private lazy var machineStripRegistration = UICollectionView.CellRegistration<UICollectionViewListCell, AgentMachineStripContent> { cell, _, content in
+    cell.contentConfiguration = content
+    cell.accessories = []
+    var bg = UIBackgroundConfiguration.clear()
+    bg.backgroundColor = .clear
+    cell.backgroundConfiguration = bg
+  }
+
   private var store: SettingsSnapshotStore<AgentProviderSnapshot> {
     SettingsSnapshotStore(kind: "agent-providers", userId: scope.userId, workspaceId: scope.workspaceId)
   }
@@ -68,6 +76,7 @@ final class AgentProvidersController: UIViewController {
   required init?(coder: NSCoder) { fatalError() }
 
   isolated deinit {
+    retryTask?.cancel()
     if let observer { NotificationCenter.default.removeObserver(observer) }
     if let providersObserver { NotificationCenter.default.removeObserver(providersObserver) }
     if let refreshObserver { NotificationCenter.default.removeObserver(refreshObserver) }
@@ -77,9 +86,11 @@ final class AgentProvidersController: UIViewController {
     super.viewDidLoad()
     SettingsPage.host(list, in: self) { [weak self] name, body in self?.event(name, body) }
     _ = quotaRowRegistration
+    _ = machineStripRegistration
     list.setRefreshEnabled(true)
     scope.watch(self) { [weak self] in
       guard let self else { return }
+      self.retryTask?.cancel()
       self.generation += 1
       self.pendingMachines.removeAll()
       self.snapshot = nil
@@ -104,8 +115,7 @@ final class AgentProvidersController: UIViewController {
       let eventScope = notification.userInfo?["scopeKey"] as? String
       MainActor.assumeIsolated {
         guard let self, self.scope.valid, eventScope == self.scope.key, self.refreshing?.id == progress.id else { return }
-        self.refreshing = (progress.id, String.localizedStringWithFormat(
-          AgentProviderSections.text("readingModelOptions"), progress.modelName, progress.index, progress.total))
+        self.refreshing = (progress.id, "\(progress.index)/\(progress.total) · \(progress.modelName)")
         self.render()
       }
     }
@@ -123,7 +133,6 @@ final class AgentProvidersController: UIViewController {
     renderHeader()
   }
 
-  /// Shows the last accepted list at once, then reads the live one behind it.
   private func restoreThenRefresh() {
     let key = scope.key, store = store, version = generation
     guard scope.valid else { return refresh() }
@@ -142,8 +151,9 @@ final class AgentProvidersController: UIViewController {
     snapshot.flatMap { AgentProviderSections.selected($0, id: selectedID) }
   }
 
-  private func refresh(machineID: String? = nil) {
+  private func refresh(machineID: String? = nil, retryAttempt: Int = 0) {
     guard !busy else { return }
+    retryTask?.cancel()
     generation += 1
     let version = generation, key = scope.key
     guard scope.valid else {
@@ -167,8 +177,18 @@ final class AgentProvidersController: UIViewController {
       } catch {
         guard let self, self.generation == version, self.scope.key == key else { return }
         self.loading = false
-        self.failed = true
-        self.render()
+        let delays = [1, 2, 4]
+        if retryAttempt < delays.count {
+          let wait = delays[retryAttempt]
+          self.retryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.refresh(machineID: machineID, retryAttempt: retryAttempt + 1)
+          }
+        } else {
+          self.failed = true
+          self.render()
+        }
       }
     }
   }
@@ -201,14 +221,46 @@ final class AgentProvidersController: UIViewController {
       let usage = RemoteSettingsContext.current().agentUsage
       let sections = AgentProviderSections.make(snapshot, selectedID: selectedID, busy: busy || !live, usage: usage, refreshing: refreshing)
       guard let machine else { return sections }
-      return withQuotaLines(sections, snapshot: snapshot, machine: machine,
+      let withStrip = withMachineStrip(sections, snapshot: snapshot, selectedMachine: machine)
+      return withQuotaLines(withStrip, snapshot: snapshot, machine: machine,
                             windows: AgentProviderSections.usageWindows(snapshot, machine: machine, usage: usage, now: LodyRelativeTime.now()))
     } ?? [])
     renderHeader()
   }
 
-  /// Draws each provider's quota windows as a compact line under its name; tapping it opens the
-  /// provider's usage sheet. Rows keep their ids, menus and navigation.
+  /// Replaces the computer selector row with an interactive horizontal pill strip showing online
+  /// presence, device icon and lock state so switching computers takes one tap with zero prose.
+  private func withMachineStrip(_ sections: [LodyListSection], snapshot: AgentProviderSnapshot, selectedMachine: AgentProviderMachine) -> [LodyListSection] {
+    let key = scope.key
+    let registration = machineStripRegistration
+    let content = AgentMachineStripContent(
+      machines: snapshot.machines,
+      selectedID: selectedMachine.id,
+      onSelect: { [weak self] id in
+        guard let self, self.scope.key == key, self.selectedID != id else { return }
+        self.selectedID = id
+        self.render()
+      }
+    )
+    return sections.map { section in
+      guard section.id == "provider-machine" else { return section }
+      var next = section
+      next.rows = section.rows.map { row in
+        guard row.id == "provider-machine-picker" else { return row }
+        var row = row
+        row.action = false
+        row.disclosure = false
+        row.customCell = { collection, index in
+          let cell = collection.dequeueConfiguredReusableCell(using: registration, for: index, item: content)
+          cell.accessibilityIdentifier = "provider-machine-picker"
+          return cell
+        }
+        return row
+      }
+      return next
+    }
+  }
+
   private func withQuotaLines(_ sections: [LodyListSection], snapshot: AgentProviderSnapshot, machine: AgentProviderMachine,
                               windows: [String: [LodyListVisualItem]]) -> [LodyListSection] {
     sections.map { section in
@@ -247,14 +299,19 @@ final class AgentProvidersController: UIViewController {
 
   private func showUsage(_ provider: AgentProviderItem) {
     guard let machine, machine.id == provider.machineId else { return }
-    let controller = AgentProviderUsageController(machine: machine, item: provider, scope: scope, details: details,
-                                                  canRefresh: live && !busy)
-    LodyShell.shared.presentNative(controller, title: AgentProviderUsageController.sheetTitle(provider), detents: [0.6, 1])
+    let controller = AgentProviderUsageController(
+      machine: machine,
+      item: provider,
+      scope: scope,
+      details: details,
+      canRefresh: live && !busy
+    )
+    LodyShell.shared.pushNative(controller, title: AgentProviderUsageController.sheetTitle(provider), from: self)
   }
 
   private func renderHeader() {
     let add = LodyFormController.barButton(symbol: "plus", label: AgentProviderSections.text("add")) { [weak self] in
-      self?.edit(nil)
+      self?.startAddFlow()
     }
     add.accessibilityIdentifier = "provider-add"
     add.isEnabled = live && !busy && machine.map { !$0.readOnly && $0.online } == true
@@ -264,12 +321,15 @@ final class AgentProvidersController: UIViewController {
   private func event(_ name: String, _ body: [String: Any]) {
     if ["refresh", "noticeAction", "unavailableAction"].contains(name) { refresh(); return }
     guard let id = body["id"] as? String else { return }
-    if name == "rowPress", id == "provider-machine-picker" { pickMachine(); return }
     guard !busy, let machine else { return }
+    if id == "providers-empty", live, !machine.readOnly, machine.online {
+      startAddFlow()
+      return
+    }
     if let item = snapshot?.providers.first(where: { "provider:\($0.id)" == id && $0.machineId == machine.id }) {
       let action = name == "rowAction" ? body["actionId"] as? String : "edit"
       switch action {
-      case "edit": edit(item)
+      case "edit": pushEditor(for: item, selectedOption: nil, from: self)
       case "delete" where live && !item.readOnly && !machine.readOnly:
         confirmDelete(name: item.name) { [weak self] in self?.mutate("delete", item: item) }
       case "refresh" where live && machine.online && !item.readOnly && !machine.readOnly:
@@ -283,30 +343,52 @@ final class AgentProvidersController: UIViewController {
         let target = ProviderTarget(workspaceId: scope.workspaceId, machineId: machine.id, id: setup.id)
         let controller = AgentProviderAuthController(target: target, methods: [], scope: scope, service: details)
         controller.authenticated = { [weak self] in self?.refresh() }
-        LodyShell.shared.presentNative(controller, title: setup.name, detents: [1])
-      } else if setup.canRetry { mutate("retrySetup", setup: setup) }
+        LodyShell.shared.pushNative(controller, title: setup.name, from: self)
+      } else if setup.canRetry {
+        mutate("retrySetup", setup: setup)
+      }
     }
   }
 
-  private func pickMachine() {
-    guard let snapshot else { return }
-    let key = scope.key
-    let picker = AgentProviderMachinePicker(machines: snapshot.machines, selectedID: machine?.id) { [weak self] id in
-      guard let self, self.scope.key == key, self.snapshot?.machines.contains(where: { $0.id == id }) == true else { return }
-      self.selectedID = id
-      self.render()
+  private func availableCatalog(for machine: AgentProviderMachine) -> [AgentProviderCatalogItem] {
+    let filtered = (snapshot?.catalog ?? []).filter {
+      $0.cliType != "custom" && (machine.supportsSetup || $0.cliType != "builtin" || $0.agentType == "deepseek")
     }
-    LodyShell.shared.presentNative(picker, title: AgentProviderSections.text("machines"), detents: [0.5, 1])
+    return filtered + [
+      AgentProviderCatalogItem(id: "custom", name: AgentProviderSections.text("custom"), cliType: "custom", agentType: "custom"),
+    ]
   }
 
-  private func edit(_ item: AgentProviderItem?) {
+  /// Level 1 -> Level 2A (Type Picker) -> Level 2B (Configure), popping straight back to Level 1 on Create.
+  private func startAddFlow() {
+    guard let machine, !busy, live, !machine.readOnly, machine.online else { return }
+    let options = availableCatalog(for: machine)
+    var pickerRef: AgentProviderTypePickerController?
+    let picker = AgentProviderTypePickerController(options: options) { [weak self] chosen in
+      guard let self, let source = pickerRef else { return }
+      self.pushEditor(for: nil, selectedOption: chosen, from: source)
+    }
+    pickerRef = picker
+    LodyShell.shared.pushNative(picker, title: AgentProviderSections.text("chooseType"), from: self)
+  }
+
+  private func pushEditor(for item: AgentProviderItem?, selectedOption: AgentProviderCatalogItem?, from source: UIViewController) {
     guard let machine, !busy else { return }
     if item == nil && (!live || machine.readOnly || !machine.online) { return }
     let key = scope.key
-    let editor = AgentProviderEditorController(machine: machine, item: item, catalog: (snapshot?.catalog ?? []).filter { $0.cliType != "custom" && (machine.supportsSetup || $0.cliType != "builtin" || $0.agentType == "deepseek") } + [AgentProviderCatalogItem(id: "custom", name: AgentProviderSections.text("custom"), cliType: "custom", agentType: "custom")], scope: scope, service: service, details: details, presets: snapshot?.presets ?? [])
+    let editor = AgentProviderEditorController(
+      machine: machine,
+      item: item,
+      catalog: availableCatalog(for: machine),
+      selectedOption: selectedOption,
+      scope: scope,
+      service: service,
+      details: details,
+      presets: snapshot?.presets ?? []
+    )
+    editor.returnTarget = self
     editor.willSave = { [weak self] provisional in
       guard let self, self.scope.key == key, var current = self.snapshot else { return }
-      // Shown at once; the editor's reply (or a fresh read after a failure) replaces it.
       current.providers.removeAll { $0.id == provisional.id && $0.machineId == provisional.machineId }
       current.providers.append(provisional)
       self.snapshot = current
@@ -326,7 +408,11 @@ final class AgentProvidersController: UIViewController {
       self.accept(AgentProviderSections.merging(next, into: self.snapshot, machineID: machine.id))
       self.render()
     }
-    LodyShell.shared.presentNative(editor, title: AgentProviderSections.text(item == nil ? "add" : "edit"), detents: [1])
+    let pageTitle: String
+    if let item, !item.name.isEmpty { pageTitle = item.name }
+    else if let selectedOption { pageTitle = selectedOption.name }
+    else { pageTitle = AgentProviderSections.text("add") }
+    LodyShell.shared.pushNative(editor, title: pageTitle, from: source)
   }
 
   private func confirmDelete(name: String, perform: @escaping @MainActor () -> Void) {
@@ -368,7 +454,6 @@ final class AgentProvidersController: UIViewController {
       } catch {
         guard let self, self.generation == version, self.scope.key == key else { return }
         self.busy = false
-        // Roll the optimistic change back, then read again: the write may still have landed.
         self.snapshot = previous
         LodyToastOverlay.shared.show(message: AgentProviderSections.text("writeFailed"), kind: .error)
         self.render()
@@ -377,7 +462,6 @@ final class AgentProvidersController: UIViewController {
     }
   }
 
-  /// Refreshes one provider and reads every model's options, naming each model in its row.
   private func refreshModels(_ item: AgentProviderItem, machine: AgentProviderMachine) {
     guard !busy, live else { return }
     generation += 1
@@ -409,31 +493,134 @@ final class AgentProvidersController: UIViewController {
   }
 }
 
-@MainActor
-private final class AgentProviderMachinePicker: UIViewController {
-  private let machines: [AgentProviderMachine]
-  private let selectedID: String?
-  private let choose: (String) -> Void
+// MARK: - Horizontal Machine Pill Strip
 
-  init(machines: [AgentProviderMachine], selectedID: String?, choose: @escaping (String) -> Void) {
-    self.machines = machines
-    self.selectedID = selectedID
-    self.choose = choose
-    super.init(nibName: nil, bundle: nil)
+private struct AgentMachineStripContent: UIContentConfiguration {
+  var machines: [AgentProviderMachine]
+  var selectedID: String
+  var onSelect: @MainActor (String) -> Void
+
+  func makeContentView() -> UIView & UIContentView { AgentMachineStripView(self) }
+  func updated(for state: UIConfigurationState) -> AgentMachineStripContent { self }
+}
+
+private final class AgentMachineStripView: UIView, UIContentView {
+  private let scroll = UIScrollView()
+  private let stack = UIStackView()
+
+  var configuration: UIContentConfiguration {
+    didSet { apply() }
+  }
+
+  init(_ configuration: AgentMachineStripContent) {
+    self.configuration = configuration
+    super.init(frame: .zero)
+    scroll.showsHorizontalScrollIndicator = false
+    scroll.alwaysBounceHorizontal = true
+    scroll.contentInset = UIEdgeInsets(top: 6, left: LodyFormGroup.margin, bottom: 6, right: LodyFormGroup.margin)
+    scroll.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(scroll)
+
+    stack.axis = .horizontal
+    stack.alignment = .center
+    stack.spacing = 8
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    scroll.addSubview(stack)
+
+    NSLayoutConstraint.activate([
+      scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+      scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+      scroll.topAnchor.constraint(equalTo: topAnchor),
+      scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+      scroll.heightAnchor.constraint(equalToConstant: 48),
+      stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+      stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+      stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+      stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+      stack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor, constant: -12),
+    ])
+    apply()
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
 
-  override func viewDidLoad() {
-    super.viewDidLoad()
-    let list = LodyGroupedList(frame: .zero)
-    SettingsPage.host(list, in: self) { [weak self] name, body in
-      guard let self, name == "rowPress", let id = body["id"] as? String,
-            let machine = self.machines.first(where: { "provider-machine:\($0.id)" == id }) else { return }
-      self.choose(machine.id)
-      self.dismiss(animated: true)
+  private func apply() {
+    guard let content = configuration as? AgentMachineStripContent else { return }
+    stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    for machine in content.machines {
+      let selected = machine.id == content.selectedID
+      let pill = AgentMachineChip(machine: machine, selected: selected) {
+        content.onSelect(machine.id)
+      }
+      stack.addArrangedSubview(pill)
     }
-    list.setSections(AgentProviderSections.picker(machines, selectedID: selectedID))
+    setNeedsLayout()
+    layoutIfNeeded()
+  }
+}
+
+@MainActor
+private final class AgentMachineChip: UIControl {
+  private let dot = UIView()
+  private let icon = UIImageView()
+  private let label = UILabel()
+  private let lockIcon = UIImageView()
+
+  init(machine: AgentProviderMachine, selected: Bool, onTap: @escaping @MainActor () -> Void) {
+    super.init(frame: .zero)
+    layer.cornerRadius = 18
+    layer.cornerCurve = .continuous
+    backgroundColor = selected ? .lodyAccent : .tertiarySystemFill
+    accessibilityIdentifier = "provider-machine-chip:\(machine.id)"
+    isAccessibilityElement = true
+    accessibilityTraits = selected ? [.button, .selected] : .button
+    let name = machine.name.isEmpty ? machine.id : machine.name
+    let status = String(localized: String.LocalizationValue(machine.online ? "devices.online" : "devices.offline"), bundle: .lody)
+    accessibilityLabel = [name, status, machine.readOnly ? AgentProviderSections.text("teammateMachine") : ""].filter { !$0.isEmpty }.joined(separator: ", ")
+
+    dot.layer.cornerRadius = 3.5
+    dot.backgroundColor = machine.online ? .systemGreen : .tertiaryLabel
+
+    let fg: UIColor = selected ? .systemBackground : .lodyInk
+    let subtleFg: UIColor = selected ? UIColor.systemBackground.withAlphaComponent(0.75) : .lodySecondary
+
+    icon.image = UIImage(systemName: AgentProviderSections.machineSymbol(machine))
+    icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+    icon.tintColor = subtleFg
+
+    label.text = name
+    label.font = .dynamic(of: 14, weight: selected ? .semibold : .medium)
+    label.textColor = fg
+
+    lockIcon.image = UIImage(systemName: "lock.fill")
+    lockIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+    lockIcon.tintColor = subtleFg
+    lockIcon.isHidden = !machine.readOnly
+
+    let row = UIStackView(arrangedSubviews: [dot, icon, label, lockIcon])
+    row.axis = .horizontal
+    row.alignment = .center
+    row.spacing = 6
+    row.isUserInteractionEnabled = false
+    row.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(row)
+
+    NSLayoutConstraint.activate([
+      heightAnchor.constraint(equalToConstant: 36),
+      dot.widthAnchor.constraint(equalToConstant: 7),
+      dot.heightAnchor.constraint(equalToConstant: 7),
+      row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+      row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+      row.centerYAnchor.constraint(equalTo: centerYAnchor),
+    ])
+    addAction(UIAction { _ in onTap() }, for: .touchUpInside)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError() }
+
+  override var isHighlighted: Bool {
+    didSet { alpha = isHighlighted ? 0.65 : 1 }
   }
 }
