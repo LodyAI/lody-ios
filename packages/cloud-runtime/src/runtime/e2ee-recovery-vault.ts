@@ -204,6 +204,40 @@ export function makeHostPasskeyPort(
   };
 }
 
+/**
+ * Gives a new recovery file to the user before core uploads the entry that it opens. Core
+ * turns any failure here into `storage` and uploads nothing; `failure` keeps the reason.
+ */
+function makeRecoveryFileSaver(
+  bridge: E2eeHostBridge,
+  upstream: UpstreamE2eeModule,
+) {
+  let failure: string | undefined;
+  return {
+    failure: () => failure,
+    save: (file: Uint8Array) =>
+      Effect.tryPromise({
+        try: async () => {
+          failure = 'e2ee_recovery_file_failed';
+          if (!bridge.saveFile) throw new ContractError(failure, false);
+          const parsed = upstream.e2eeProtocol.parseRecoveryFile(file);
+          parsed.unlock.fill(0);
+          const reply = await bridge.saveFile({
+            fileName: `lody-recovery-${parsed.vaultId.slice(0, 8)}.lody-recovery`,
+            dataBase64: bytesToBase64(file),
+          });
+          if (!reply.ok) {
+            failure = reply.errorCode ?? failure;
+            throw new ContractError(failure, false);
+          }
+          failure = undefined;
+          return new Uint8Array(file);
+        },
+        catch: (err) => err,
+      }),
+  };
+}
+
 function createRecoveryVaultReplacementPort(bridge: E2eeHostBridge) {
   const callMutation = (path: string, args: Record<string, unknown>) =>
     Effect.tryPromise({
@@ -832,8 +866,7 @@ export async function handleVaultSetup(
   }
 
   const method = params.method ?? (params.fileBase64 ? 'file' : 'password');
-  let generatedFileBytes: Uint8Array | undefined;
-  let usedVaultId = '';
+  const recoveryFile = makeRecoveryFileSaver(deps.bridge, upstream);
   const borrowedPrfs = new Set<Uint8Array>();
   const passkeyPort = makeHostPasskeyPort(deps.bridge, upstream, (bytes) =>
     borrowedPrfs.add(bytes),
@@ -849,15 +882,9 @@ export async function handleVaultSetup(
             if (method === 'file') {
               const created = yield* vaults.create({
                 locator,
-                persistFile: (file: Uint8Array) =>
-                  Effect.sync(() => {
-                    generatedFileBytes = new Uint8Array(file);
-                  }),
+                persistFile: recoveryFile.save,
               });
               vault = created.vault;
-              if (!generatedFileBytes && created.recoveryFile) {
-                generatedFileBytes = new Uint8Array(created.recoveryFile);
-              }
               created.recoveryFile?.fill?.(0);
             } else if (method === 'passkey') {
               const label =
@@ -930,7 +957,6 @@ export async function handleVaultSetup(
             }
           }
 
-          usedVaultId = vault.vaultId;
           const personalSigner = yield* e2eeProtocol.makeDeviceKeySigner({
             signatureSeed: material.seeds.signatureSeed,
             encryptionPublicKey: keySetRes.success.bundle.encryptionPublicKey,
@@ -948,6 +974,8 @@ export async function handleVaultSetup(
               },
               catch: (err) => err,
             });
+          // A system sheet may have been open for minutes since the first read.
+          if (method !== 'password') yield* refreshLedger();
 
           const deliverToRecoveryDevices = (
             recipientDeviceIdHex: string,
@@ -1151,7 +1179,6 @@ export async function handleVaultSetup(
       setupOutcome?.outcome !== 'Committed' ||
       setupOutcome?.status?.recoverable !== true
     ) {
-      generatedFileBytes?.fill(0);
       return {
         ok: false,
         workspaceId,
@@ -1160,28 +1187,18 @@ export async function handleVaultSetup(
       };
     }
 
-    const fileBase64 = generatedFileBytes
-      ? bytesToBase64(generatedFileBytes)
-      : undefined;
-    const fileName = generatedFileBytes
-      ? `lody-recovery-${usedVaultId.slice(0, 8)}.lody-recovery`
-      : undefined;
-    generatedFileBytes?.fill(0);
-
     return {
       ok: true,
       workspaceId,
       genesisHash: material.genesisHash,
-      ...(fileBase64 ? { fileBase64, fileName } : {}),
       backedUpWorkspaceIds: [workspaceId],
       summary: `Vault backed up · Epoch ${material.epoch}`,
     };
   } catch (err) {
-    generatedFileBytes?.fill(0);
     return {
       ok: false,
       workspaceId,
-      errorCode: mapRecoveryVaultErrorCode(err),
+      errorCode: recoveryFile.failure() ?? mapRecoveryVaultErrorCode(err),
     };
   } finally {
     for (const bytes of borrowedPrfs) bytes.fill(0);
@@ -2215,7 +2232,7 @@ export async function handleVaultReplace(
     borrowedPrfs.add(bytes),
   );
 
-  let generatedFileBytes: Uint8Array | undefined;
+  const recoveryFile = makeRecoveryFileSaver(deps.bridge, upstream);
   try {
     const remoteWorkspaces = await queryE2eeWorkspaces(deps.bridge);
     const unlocked = collectUnlockedWorkspaces(
@@ -2228,11 +2245,7 @@ export async function handleVaultReplace(
       method === 'file'
         ? {
             method: 'file' as const,
-            persist: (file: Uint8Array) =>
-              Effect.sync(() => {
-                generatedFileBytes = new Uint8Array(file);
-                return new Uint8Array(file);
-              }),
+            persist: recoveryFile.save,
           }
         : method === 'passkey'
           ? {
@@ -2272,27 +2285,17 @@ export async function handleVaultReplace(
         .pipe(Effect.provide(vaultLayer)) as Effect.Effect<any, unknown, never>,
     )) as { outcome: string; step?: string; workspace?: string };
 
-    const fileBase64 = generatedFileBytes
-      ? bytesToBase64(generatedFileBytes)
-      : undefined;
-    const fileName = generatedFileBytes
-      ? 'lody-recovery-replacement.lody-recovery'
-      : undefined;
-    generatedFileBytes?.fill(0);
-
     return {
       ok: outcome.outcome === 'Committed',
       replacementOutcome: outcome.outcome,
-      ...(fileBase64 ? { fileBase64, fileName } : {}),
       ...(outcome.outcome !== 'Committed'
         ? { errorCode: 'e2ee_recovery_pending' }
         : { summary: 'Recovery vault replaced' }),
     };
   } catch (err) {
-    generatedFileBytes?.fill(0);
     return {
       ok: false,
-      errorCode: mapRecoveryVaultErrorCode(err),
+      errorCode: recoveryFile.failure() ?? mapRecoveryVaultErrorCode(err),
     };
   } finally {
     for (const bytes of borrowedPrfs) bytes.fill(0);

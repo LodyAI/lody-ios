@@ -1142,6 +1142,127 @@ test('two restores at once admit one device', async () => {
   assert.equal((await scene.personalDevices()).length, 2);
 });
 
+/** Server calls that make a vault, or make one the account's current vault. */
+const vaultWrites = (env) =>
+  env.convexCalls.filter(
+    ({ path }) =>
+      path.startsWith('e2eeRecoveryVault:') &&
+      !/:(read|hasAccountVault|replacementState)/.test(path),
+  ).length;
+
+async function makeFileScene(accountId) {
+  const upstream = await loadUpstreamE2ee();
+  const env = makeFullCloudEnv(accountId, upstream);
+  const open = (bridge = env.makeDeviceBridge()) => {
+    const session = new E2eeSessionController(bridge);
+    session.setServiceLocator('https://lody.ai');
+    const deps = { session, bridge, getAccountId: () => accountId };
+    return {
+      bridge,
+      onboarding: createE2eeOnboardingController(deps).handlers,
+      recover: createE2eeManagementController(deps).handlers.e2eeRecovery,
+    };
+  };
+  const owner = open();
+  const { workspaceId } = await owner.onboarding.e2eeCreateWorkspace({
+    name: 'File',
+  });
+  const opensWith = async (unlock) => {
+    const result = await open().recover({
+      operation: 'vaultRestore',
+      workspaceId,
+      ...unlock,
+    });
+    return result.ok;
+  };
+  return { env, owner, workspaceId, opensWith };
+}
+
+test('a first backup uploads nothing until the recovery file is saved', async () => {
+  const { env, owner, workspaceId, opensWith } =
+    await makeFileScene('k97fstfre000001');
+  const backUp = () =>
+    owner.recover({ operation: 'vaultSetup', workspaceId, method: 'file' });
+  const refuse = async (errorCode) => {
+    owner.bridge.saveFile = async () => ({ ok: false, errorCode });
+    assert.deepEqual(await backUp(), { ok: false, workspaceId, errorCode });
+    assert.equal(vaultWrites(env), 0);
+  };
+  await refuse('e2ee_recovery_file_cancelled');
+  await refuse('e2ee_recovery_file_unreadable');
+  owner.bridge.saveFile = undefined;
+  assert.equal((await backUp()).errorCode, 'e2ee_recovery_file_failed');
+
+  // The app is closed while the save sheet is open: the call never returns.
+  await new Promise((shown) => {
+    owner.bridge.saveFile = () => {
+      shown();
+      return new Promise(() => {});
+    };
+    void backUp();
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(vaultWrites(env), 0);
+  assert.equal(env.getVaultState().current, null);
+
+  let file;
+  owner.bridge.saveFile = async (saving) => {
+    assert.equal(vaultWrites(env), 0);
+    file = saving;
+    return { ok: true };
+  };
+  const result = await backUp();
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.ok(
+    file.fileName.includes(env.getVaultState().current.slice(0, 8)),
+    'the name tells which backup the file opens',
+  );
+  assert.ok(await opensWith({ method: 'file', fileBase64: file.dataBase64 }));
+});
+
+test('replacing the backup keeps the old one until the new file is saved', async () => {
+  const { env, owner, workspaceId, opensWith } =
+    await makeFileScene('k97rpcfre000001');
+  const password = 'the-old-recovery-password';
+  const first = await owner.recover({
+    operation: 'vaultSetup',
+    workspaceId,
+    method: 'password',
+    password,
+  });
+  assert.equal(first.ok, true, JSON.stringify(first));
+  const before = { state: env.getVaultState(), writes: vaultWrites(env) };
+  const replace = () =>
+    owner.recover({ operation: 'vaultReplace', method: 'file' });
+
+  owner.bridge.saveFile = async () => ({
+    ok: false,
+    errorCode: 'e2ee_recovery_file_cancelled',
+  });
+  assert.equal((await replace()).errorCode, 'e2ee_recovery_file_cancelled');
+  assert.deepEqual(env.getVaultState(), before.state);
+  assert.equal(vaultWrites(env), before.writes);
+  assert.ok(await opensWith({ method: 'password', password }));
+
+  // The reply to the last step is lost. The user already has the file.
+  let file;
+  owner.bridge.saveFile = async (saving) => {
+    assert.equal(vaultWrites(env), before.writes);
+    file = saving;
+    return { ok: true };
+  };
+  const { cloud } = owner.bridge;
+  owner.bridge.cloud = async (params) => {
+    const reply = await cloud(params);
+    return params.path === 'e2eeRecoveryVault:finishReplacement'
+      ? { ok: false, errorCode: 'e2ee_cloud_failed' }
+      : reply;
+  };
+  assert.equal((await replace()).ok, false);
+  assert.notEqual(env.getVaultState().current, before.state.current);
+  assert.ok(await opensWith({ method: 'file', fileBase64: file.dataBase64 }));
+});
+
 test('Vault Replacement (replace, continue, abandon) + Security Events + graceful degrade', async () => {
   const upstream = await loadUpstreamE2ee();
   const accountId = 'k97rvrep0000001';
