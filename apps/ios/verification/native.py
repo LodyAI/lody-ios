@@ -43,6 +43,7 @@ LODY_KIT_SUITES = {
     'image-pipeline': 'ImagePipelineTests',
     'markdown-links': 'MarkdownLinkTests',
     'home-create': 'HomeCreateButtonTests',
+    'machines': 'MachinesSettingsTests',
     'session-composer': 'SessionComposerModelTests',
     'session-more-menu': 'SessionMoreMenuTests',
     'permission-question': 'PermissionQuestionViewTests',
