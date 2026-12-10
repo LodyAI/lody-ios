@@ -24,6 +24,7 @@ extension DataRuntime {
     case .e2eeCustody(let params): e2eeCustody(id, params)
     case .e2eeCloud(let params): e2eeCloud(id, params)
     case .e2eePasskey(let params): e2eePasskey(id, params)
+    case .e2eeSaveFile(let params): e2eeSaveFile(id, params)
     case .e2eeAttachmentBlob(let params): e2eeAttachmentBlob(id, params)
     }
   }
@@ -129,6 +130,24 @@ extension DataRuntime {
     }
     Task { @MainActor [weak self] in
       let result = await E2EEPasskey.shared.execute(params)
+      guard let self, self.channel === channel else { return }
+      guard self.userId == user else {
+        channel.fail(id: id, method: Call.method, code: "account_changed")
+        return
+      }
+      channel.reply(Call.self, id: id, result)
+    }
+  }
+  private func e2eeSaveFile(_ id: String, _ params: RuntimeContract.E2eeSaveFileParams) {
+    typealias Call = RuntimeContract.HostCalls.E2eeSaveFile
+    guard let channel else { return }
+    let user = userId
+    guard !user.isEmpty else {
+      channel.fail(id: id, method: Call.method, code: "account_changed")
+      return
+    }
+    Task { @MainActor [weak self] in
+      let result = await E2EERecoveryFileSaver.shared.execute(params)
       guard let self, self.channel === channel else { return }
       guard self.userId == user else {
         channel.fail(id: id, method: Call.method, code: "account_changed")

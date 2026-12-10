@@ -139,7 +139,9 @@ final class E2EEFoundationTests: XCTestCase {
   @MainActor
   func testRecoveryErrorsNeverShowAReachableCodeRaw() throws {
     XCTAssertNil(E2EERecoveryMessage.text(code: "e2ee_passkey_cancelled"))
+    XCTAssertNil(E2EERecoveryMessage.text(code: "e2ee_recovery_file_cancelled"))
     let codes = [
+      "e2ee_recovery_file_failed", "e2ee_recovery_file_unreadable",
       "e2ee_passkey_busy", "e2ee_passkey_exists", "e2ee_passkey_failed", "e2ee_passkey_invalid_args",
       "e2ee_passkey_invalid_rp", "e2ee_recovery_prf-unavailable", "e2ee_recovery_missing",
       "e2ee_recovery_workspace_not_backed_up", "e2ee_recovery_authentication", "e2ee_recovery_decrypt_failed",
@@ -160,6 +162,23 @@ final class E2EEFoundationTests: XCTestCase {
       E2EERecoveryMessage.text(for: DataRuntime.failure("timeout", "e2eeRecovery")),
       E2EERecoveryMessage.text(code: "timeout")
     )
+  }
+
+  @MainActor
+  func testARecoveryFileCountsOnlyWhenTheSavedCopyIsIdentical() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).lody-recovery")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let file = Data("recovery".utf8)
+    XCTAssertFalse(E2EERecoveryFileSaver.holds(file, at: url), "nothing was saved")
+    try Data("recover".utf8).write(to: url)
+    XCTAssertFalse(E2EERecoveryFileSaver.holds(file, at: url), "cut short")
+    try file.write(to: url)
+    XCTAssertTrue(E2EERecoveryFileSaver.holds(file, at: url))
+
+    let withoutPage = await E2EERecoveryFileSaver().execute(
+      .init(fileName: "a.lody-recovery", dataBase64: file.base64EncodedString())
+    )
+    XCTAssertEqual(withoutPage, .init(ok: false, errorCode: "e2ee_recovery_file_failed"))
   }
 
   @MainActor
