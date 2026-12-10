@@ -1957,19 +1957,11 @@ export function createE2eeOnboardingController(
         machineId?: string;
         machineName?: string;
       };
-      if (remote.status === 'admitted' || remote.status === 'ready') {
-        wipeMachineOffer(offerId);
-        return {
-          offerId,
-          status: 'approved',
-          autoApproved: true,
-          ...((remote.material?.machineId ?? remote.machineId)
-            ? { machineId: remote.material?.machineId ?? remote.machineId }
-            : {}),
-          ...(remote.machineName ? { machineName: remote.machineName } : {}),
-        };
-      }
-      if (remote.status !== 'claimed' || !remote.material) {
+      // Admitted while this phone still holds the offer: the append or the key delivery lost
+      // its reply. The checks below run again, then only the key is sent.
+      const admitted =
+        remote.status === 'admitted' || remote.status === 'ready';
+      if ((remote.status !== 'claimed' && !admitted) || !remote.material) {
         if (
           remote.status === 'expired' ||
           remote.status === 'cancelled' ||
@@ -2092,6 +2084,7 @@ export function createE2eeOnboardingController(
         existingMachineDevice.machineId === machineMaterial.machineId &&
         existingMachineDevice.membershipId.equals(ownDevice.membershipId)
       ) {
+        // Returns the session unchanged when it is already admitted.
         const authReply = await deps.bridge.cloud({
           transport: 'convex',
           kind: 'mutation',
@@ -2109,6 +2102,9 @@ export function createE2eeOnboardingController(
             true,
           );
         }
+      } else if (admitted) {
+        // Only the verified ledger decides who receives a key.
+        throw new ContractError('e2ee_machine_not_in_ledger', true);
       } else {
         await appendDueWriterPrefixes(deps.bridge, upstream, freshMaterial);
         const latestState = (
@@ -2259,13 +2255,14 @@ export function createE2eeOnboardingController(
           frameHex: envelope.frameHex,
         },
       });
-      wipeMachineOffer(offerId);
       if (!mailboxReply.ok) {
+        // The offer stays, so the next poll sends the key again.
         throw new ContractError(
           mailboxReply.errorCode ?? 'e2ee_machine_mailbox_failed',
           true,
         );
       }
+      wipeMachineOffer(offerId);
 
       return {
         offerId,

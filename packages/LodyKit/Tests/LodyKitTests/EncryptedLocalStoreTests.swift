@@ -237,6 +237,56 @@ final class EncryptedLocalStoreTests: XCTestCase {
     XCTAssertEqual(saved, "edited")
   }
 
+  func testTextTypedWhileLockedSurvivesAKillAndKeepsTheStoredDraft() async throws {
+    @MainActor final class Shown { var texts: [String] = [] }
+    let key = textKeys[0]
+    report(.unlocked)
+    try store.write(key, "stored")
+
+    // Two launches end while the workspace is still locked.
+    for (index, text) in ["lighthouse one", "lighthouse two"].enumerated() {
+      relaunch()
+      let draft = StoredDraft(key: key, store: store, now: Date(timeIntervalSince1970: Double(index + 1)))
+      draft.save(text)
+      LocalStore.queue.sync {}
+    }
+    try assertNotOnDisk("lighthouse")
+
+    relaunch()
+    let shown = Shown()
+    let draft = StoredDraft(key: key, store: store)
+    let restore = draft.restore { shown.texts.append($0) }
+    draft.save("typed now")
+    report(.unlocked)
+    await restore.value
+    LocalStore.queue.sync {}
+
+    let composer = ChatComposerView(frame: CGRect(x: 0, y: 0, width: 390, height: 220))
+    composer.setStoredDraft(try XCTUnwrap(shown.texts.first))
+    XCTAssertEqual(shown.texts.count, 1)
+    XCTAssertEqual(composer.draftSnapshot()["displayText"] as? String, "stored\n\nlighthouse one\n\nlighthouse two")
+
+    // The stored draft also holds what was typed in this launch, and the extra rows are gone.
+    let saved = ChatComposerView(frame: CGRect(x: 0, y: 0, width: 390, height: 220))
+    saved.setStoredDraft(try XCTUnwrap(store.read(key)))
+    XCTAssertEqual(
+      saved.draftSnapshot()["displayText"] as? String, "stored\n\nlighthouse one\n\nlighthouse two\n\ntyped now"
+    )
+    XCTAssertEqual(try store.keys(withPrefix: key), [key])
+  }
+
+  func testAStoredDraftGoesBeforeTypedText() {
+    let composer = ChatComposerView(frame: CGRect(x: 0, y: 0, width: 390, height: 220))
+    composer.setStoredDraft("typed")
+    composer.prependStoredDraft("first\nsecond")
+    XCTAssertEqual(composer.draftSnapshot()["displayText"] as? String, "first\nsecond\n\ntyped")
+
+    let quote = #"{"v":1,"text":"with quote","quotes":[{"id":"q","text":"quoted","comment":""}]}"#
+    composer.prependStoredDraft(quote)
+    XCTAssertEqual(composer.draftSnapshot()["displayText"] as? String, "with quote\n\nfirst\nsecond\n\ntyped")
+    XCTAssertEqual((composer.draftSnapshot()["quotes"] as? [Any])?.count, 1)
+  }
+
   func testUnsentMessagesWaitForTheUnlock() async throws {
     report(.unlocked)
     let key = OutboxStores.key(user: "user-a", workspace: workspace)

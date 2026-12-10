@@ -59,6 +59,8 @@ export async function makeKeyServer() {
   const repairs = new Map();
   const groups = new Map();
   const pairings = new Map();
+  /** `e2eeMachinePairingSessions`, by pairing session id. */
+  const machineSessions = new Map();
   const calls = [];
   const server = {
     upstream,
@@ -212,6 +214,28 @@ export async function makeKeyServer() {
       });
       return { status: 'published', deliveredWorkspaces };
     },
+    'e2eeMachinePairing:begin': (args) => {
+      const row = { offer: args.offer, status: 'pending', material: null };
+      machineSessions.set(args.offer.pairingSessionId, row);
+      return { ...row };
+    },
+    'e2eeMachinePairing:inspect': (args) => {
+      deviceOf(args);
+      return { ...machineSessions.get(args.pairingSessionId) };
+    },
+    'e2eeMachinePairing:authorizeExisting': (args) => {
+      deviceOf(args);
+      const row = machineSessions.get(args.pairingSessionId);
+      if (row.status !== 'admitted' && row.status !== 'ready') {
+        if (
+          row.status !== 'claimed' ||
+          !state().devices.has(row.material.deviceId)
+        )
+          refuse('e2ee_machine_pairing_unauthorized');
+        row.status = 'admitted';
+      }
+      return { ...row };
+    },
     'e2eeWorkspaces:appendRecord': async (args) => {
       if (!/^[a-zA-Z0-9_-]{16,128}$/.test(args.requestId))
         refuse('e2ee_invalid_record');
@@ -220,6 +244,10 @@ export async function makeKeyServer() {
         if (prior.recordHex !== args.recordHex) refuse('e2ee_request_conflict');
         return { status: prior.status, recordHash: prior.recordHash };
       }
+      // `reserveMachineAdmission`: one admission per session, only while it is claimed.
+      const machine = machineSessions.get(args.machinePairingSessionId);
+      if (args.machinePairingSessionId && machine?.status !== 'claimed')
+        refuse('e2ee_machine_pairing_conflict');
       const record = hexToBytes(args.recordHex);
       const recordHash = bytesToHex(protocol.hashRecordBytes(record).toBytes());
       const extended = protocol.extendLedger(server.view, [record], {
@@ -253,6 +281,9 @@ export async function makeKeyServer() {
         }
         await real?.sync(server.genesisHash, server.recordsHex);
       }
+      // `settleMachineAdmission`: a lost race ends the session for good.
+      if (machine)
+        machine.status = reply.status === 'committed' ? 'admitted' : 'conflict';
       requests.set(args.requestId, { ...reply, recordHex: args.recordHex });
       return reply;
     },
@@ -438,6 +469,7 @@ export async function makeKeyServer() {
       credential: server.founder.credential,
       slot: { genesis: server.genesisHash, epoch: number, recipient: id },
     });
+  server.machineSession = (id) => machineSessions.get(id);
   server.dropGroups = () => {
     groups.clear();
     real?.dropGroups();
@@ -616,15 +648,7 @@ export async function makeKeyServer() {
       (recordHex) => commit(hexToBytes(recordHex)),
       command,
     );
-  /** Web and desktop can revoke without rotating; the ledger then requires a rotation. */
-  server.revokeOnly = async (by, id, key) => {
-    if (real) {
-      await desktopCommand(by, key, {
-        type: 'revoke',
-        target: transportKeyOf(id),
-      });
-      return;
-    }
+  const sign = async (by, command) => {
     await prefix(by);
     await commit(
       await run(function* () {
@@ -632,10 +656,7 @@ export async function makeKeyServer() {
           protocol.prepareLedgerCommand(
             server.view,
             ok(protocol.Bytes.deviceId(hexToBytes(by.id))),
-            {
-              _tag: 'RevokeDevice',
-              target: ok(protocol.Bytes.deviceId(hexToBytes(id))),
-            },
+            command,
           ),
         );
         return yield* protocol.signLedgerRecord(
@@ -645,6 +666,26 @@ export async function makeKeyServer() {
       }),
     );
   };
+  /** Web and desktop can revoke without rotating; the ledger then requires a rotation. */
+  server.revokeOnly = async (by, id, key) => {
+    if (real) {
+      await desktopCommand(by, key, {
+        type: 'revoke',
+        target: transportKeyOf(id),
+      });
+      return;
+    }
+    await sign(by, {
+      _tag: 'RevokeDevice',
+      target: ok(protocol.Bytes.deviceId(hexToBytes(id))),
+    });
+  };
+  /** Removes a member without rotating. */
+  server.removeMember = (by, membershipId) =>
+    sign(by, {
+      _tag: 'RemoveMember',
+      membershipId: ok(protocol.Bytes.membershipId(hexToBytes(membershipId))),
+    });
   const seal = (by, recipient, number, key, ledger) =>
     run(function* () {
       return yield* protocol.prepareEpochEnvelope({

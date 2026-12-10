@@ -1092,7 +1092,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     composer.onDraftChange = { draft.save($0) }
     draft.restore { [weak self] text in
       guard let self, self.storedDraft === draft else { return }
-      self.composer.setStoredDraft(text)
+      self.composer.prependStoredDraft(text)
     }
   }
 

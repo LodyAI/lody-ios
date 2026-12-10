@@ -123620,6 +123620,59 @@
         }
       }
     },
+    "e2ee.machineOffer.statusUnusable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The computer was not added, and this command no longer works. Create a new one."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑未添加，这条命令已失效，请生成新命令。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "電腦未新增，這條命令已失效，請產生新命令。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コンピュータは追加されませんでした。このコマンドは使えなくなったため、新しいコマンドを作成してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "컴퓨터가 추가되지 않았으며 이 명령은 더 이상 사용할 수 없습니다. 새 명령을 만드세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El ordenador no se añadió y este comando ya no funciona. Crea uno nuevo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’ordinateur n’a pas été ajouté et cette commande ne fonctionne plus. Créez-en une nouvelle."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Компьютер не добавлен, и эта команда больше не работает. Создайте новую."
+          }
+        }
+      }
+    },
     "e2ee.machineOffer.regenerateButton": {
       "extractionState": "manual",
       "localizations": {

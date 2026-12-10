@@ -42,16 +42,9 @@ const approvals = {
       });
   },
 
-  async machine({ server, desktop, session, extra }) {
+  async machine({ server, desktop, session }) {
     const { e2eeProtocol, e2eeRemotePairing, e2eeDeviceSignature } =
       server.upstream;
-    let offer;
-    let claim;
-    extra['e2eeMachinePairing:begin'] = (args) => {
-      offer = args.offer;
-      return { status: 'pending' };
-    };
-    extra['e2eeMachinePairing:inspect'] = () => claim;
     const handlers = onboarding(desktop, session);
     const created = await handlers.e2eeMachineOffer({
       operation: 'create',
@@ -60,6 +53,7 @@ const approvals = {
       deploymentUrl: 'https://convex.example.test/',
       ingressUrl: 'https://worker.example.test/',
     });
+    const pairing = server.machineSession(created.offerId);
     const { seeds } = server.identity();
     const keys = e2eeProtocol.deriveDeviceKeySet(seeds).success;
     const { credentialHash } = generateDeviceCredential();
@@ -74,7 +68,7 @@ const approvals = {
           const admission = yield* e2eeProtocol.prepareDeviceAdmission({
             genesis: server.view.genesis,
             membershipId: e2eeProtocol.Bytes.membershipId(
-              hexToBytes(offer.membershipId),
+              hexToBytes(pairing.offer.membershipId),
             ).success,
             kind: 'machine',
             machineId: 'machine-1',
@@ -102,7 +96,7 @@ const approvals = {
         }),
       ),
     );
-    claim = {
+    Object.assign(pairing, {
       status: 'claimed',
       material,
       claimMac: await e2eeRemotePairing.remoteMachineClaimMacV1({
@@ -111,7 +105,7 @@ const approvals = {
         genesisHash: server.genesisHash,
         material,
       }),
-    };
+    });
     return () =>
       handlers.e2eeMachineOffer({
         operation: 'poll',
@@ -185,7 +179,7 @@ async function prepare(t, kind) {
   };
   const approve = await approvals[kind]({ server, desktop, session, extra });
   const size = () => server.view.inspectState().devices.size;
-  return { server, session, approve, race, size };
+  return { server, desktop, session, approve, race, size };
 }
 
 async function assertStillOpen(server, session) {
@@ -194,7 +188,8 @@ async function assertStillOpen(server, session) {
   assert.equal(session.getStatus(WORKSPACE).state, 'unlocked');
 }
 
-for (const kind of Object.keys(approvals)) {
+// A machine's pairing session ends with the lost race, so it has its own test.
+for (const kind of ['device', 'member']) {
   test(`${kind} approval that loses a race is signed again`, async (t) => {
     const { server, session, approve, race, size } = await prepare(t, kind);
     const before = size();
@@ -229,3 +224,78 @@ for (const kind of Object.keys(approvals)) {
     assert.equal(size(), before + 4);
   });
 }
+
+test('a machine approval that loses a race asks for a new command', async (t) => {
+  const { server, session, approve, race, size } = await prepare(t, 'machine');
+  const before = size();
+  race.left = 1;
+  const result = await approve();
+  assert.equal(result.status, 'conflict');
+  assert.equal(result.autoApproved, false);
+  assert.equal(size(), before + 1, 'only the other device');
+  assert.equal(server.paths().includes('e2eeMailbox:put'), false);
+  await assertStillOpen(server, session);
+});
+
+for (const kind of Object.keys(approvals)) {
+  for (const lost of kind === 'device' ? ['append'] : ['append', 'delivery']) {
+    test(`${kind} approval whose ${lost} reply is lost still delivers the key`, async (t) => {
+      const { server, session, approve, size } = await prepare(t, kind);
+      const before = size();
+      const existing = new Set(server.view.inspectState().devices.keys());
+      let left = 1;
+      const { after } = server;
+      server.after = (params, reply) => {
+        const hit =
+          lost === 'append' &&
+          params.path === APPEND &&
+          params.args.evidenceHex;
+        if (hit && left > 0) {
+          left -= 1;
+          return { ok: false, status: 0, errorCode: 'network_error' };
+        }
+        return after(params, reply);
+      };
+      const send = server.before;
+      server.before = async (params) => {
+        if (
+          lost === 'delivery' &&
+          left > 0 &&
+          params.path === 'e2eeMailbox:put'
+        ) {
+          left -= 1;
+          return { ok: false, status: 0, errorCode: 'network_error' };
+        }
+        return send(params);
+      };
+      const result = await approve().catch(() => approve());
+      assert.equal(result.status, 'approved');
+      assert.equal(left, 0);
+      assert.equal(size(), before + 1, 'admitted once');
+      const [added] = [...server.view.inspectState().devices.keys()].filter(
+        (id) => !existing.has(id),
+      );
+      assert.equal((await server.status(added)).status, 'EnvelopeStored');
+      await assertStillOpen(server, session);
+    });
+  }
+}
+
+test('a removed member never receives a key through a repeated approval', async (t) => {
+  const { server, desktop, approve } = await prepare(t, 'member');
+  // Admitted, but the key was not delivered, so the approval can still be repeated.
+  const { before } = server;
+  server.before = (params) =>
+    params.path === 'e2eeMailbox:put'
+      ? { ok: false, status: 0, errorCode: 'network_error' }
+      : before(params);
+  await assert.rejects(approve());
+  server.before = before;
+  const { members, devices } = server.view.inspectState();
+  const own = bytesToHex(devices.get(desktop.id).membershipId.toBytes());
+  const membership = [...members.keys()].find((id) => id !== own);
+  await server.removeMember(desktop, membership);
+  const sent = server.paths().length;
+  await assert.rejects(approve(), /replay/);
+  assert.equal(server.paths().slice(sent).includes('e2eeMailbox:put'), false);
+});
