@@ -1,5 +1,23 @@
 import Foundation
 
+enum WorkspaceRole: String, Equatable, Sendable {
+  case owner, admin, member
+
+  init(rawRole: String) {
+    let roles = Set(rawRole.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() })
+    if roles.contains("owner") {
+      self = .owner
+    } else if roles.contains("admin") {
+      self = .admin
+    } else {
+      self = .member
+    }
+  }
+
+  var canEditWorkspace: Bool { self == .owner || self == .admin }
+  var canDeleteWorkspace: Bool { self == .owner }
+}
+
 enum WorkspaceTeamRole: String, CaseIterable, Sendable {
   case member, admin
 }
@@ -14,14 +32,11 @@ struct WorkspaceTeamMember: Equatable, Sendable {
   /// Better Auth role list (`owner`, `admin`, `member`, comma separated).
   let role: String
 
-  var roles: Set<String> { Set(role.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }) }
-  var isOwner: Bool { roles.contains("owner") }
-  var isAdmin: Bool { isOwner || roles.contains("admin") }
+  var resolvedRole: WorkspaceRole { WorkspaceRole(rawRole: role) }
+  var isOwner: Bool { resolvedRole == .owner }
+  var isAdmin: Bool { resolvedRole.canEditWorkspace }
   /// The role shown on the row; web `organization.role.*`.
-  var displayRole: String {
-    if isOwner { return "owner" }
-    return roles.contains("admin") ? "admin" : "member"
-  }
+  var displayRole: String { resolvedRole.rawValue }
 }
 
 struct WorkspaceInvitation: Equatable, Sendable {
