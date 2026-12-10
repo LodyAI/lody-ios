@@ -6,7 +6,7 @@ import XCTest
 
 @MainActor
 final class EncryptedLocalStoreTests: XCTestCase {
-  private final class MemoryKeychain: E2EEKeychain.Backend, @unchecked Sendable {
+  final class MemoryKeychain: E2EEKeychain.Backend, @unchecked Sendable {
     private let lock = NSLock()
     private var storage: [String: Data] = [:]
     func read(service: String, account: String) throws -> Data? { lock.withLock { storage[account] } }
