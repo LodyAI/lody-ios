@@ -108,6 +108,25 @@ final class LocalStore: @unchecked Sendable {
     }
   }
 
+  func keys(withPrefix prefix: String) throws -> [String] {
+    try open()
+    let statement = try prepare("SELECT key FROM cache WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key", [prefix])
+    defer { sqlite3_finalize(statement) }
+    var keys: [String] = []
+    while true {
+      let status = sqlite3_step(statement)
+      if status == SQLITE_DONE { return keys }
+      guard status == SQLITE_ROW, let text = sqlite3_column_text(statement, 0) else { throw failure() }
+      keys.append(String(cString: text))
+    }
+  }
+
+  func remove(_ key: String) throws {
+    try open()
+    try execute("DELETE FROM cache WHERE key = ?", [key])
+    writtenDigests[key] = nil
+  }
+
   /// Seals or removes what an earlier version left readable, at launch and once a workspace is known to be encrypted.
   private func sealOldRowsWhenNeeded() {
     // Startup reads share this queue and go first.
@@ -126,19 +145,8 @@ final class LocalStore: @unchecked Sendable {
   /// Text the user has not sent is sealed in place and kept until that works; every other old row can be fetched again.
   func sealOldRows(observed: String? = nil) throws {
     try open()
-    var keys: [String] = []
-    do {
-      let statement = try prepare("SELECT key FROM cache", [])
-      defer { sqlite3_finalize(statement) }
-      while true {
-        let status = sqlite3_step(statement)
-        if status == SQLITE_DONE { break }
-        guard status == SQLITE_ROW, let text = sqlite3_column_text(statement, 0) else { throw failure() }
-        keys.append(String(cString: text))
-      }
-    }
     var finished = Set([observed].compactMap { $0 }), unfinished: Set<String> = []
-    for key in keys {
+    for key in try keys(withPrefix: "") {
       guard case .sealed(let scope) = Self.protection(forCacheKey: key) else { continue }
       do {
         try sealOldRow(key, scope)
