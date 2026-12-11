@@ -907,15 +907,22 @@ export function createE2eeOnboardingController(
       );
       if (activated.state !== 'unlocked') {
         // Keep the request so the caller can poll until the keys arrive, or check again.
-        const late =
-          activated.state === 'awaiting_keys' &&
-          Date.now() >= pending.expiresAtMs;
+        // A failure the session retries by itself waits too: the page stops on `error`.
+        const retried =
+          activated.state === 'error' &&
+          deps.session.isRetryable(completedWorkspaceId);
+        const waiting = retried || activated.state === 'awaiting_keys';
+        let status: string = activated.state;
+        if (waiting && Date.now() >= pending.expiresAtMs) status = 'error';
+        else if (waiting) status = 'awaiting_keys';
         return {
           pairingSessionId,
-          status: late ? 'error' : activated.state,
+          status,
           safetyNumber,
           ...unfinished,
-          ...(activated.reason ? { errorCode: activated.reason } : {}),
+          ...(activated.reason && !(retried && status === 'awaiting_keys')
+            ? { errorCode: activated.reason }
+            : {}),
         };
       }
     }

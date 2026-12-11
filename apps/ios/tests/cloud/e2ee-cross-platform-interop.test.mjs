@@ -611,6 +611,63 @@ test('a revoked device rejoins through ordinary pairing as a new device', async 
   assert.equal(reopened.epoch, revoked.epoch);
 });
 
+test('a join keeps waiting when opening the workspace fails in a way that is retried', async () => {
+  const accountId = 'k97retryacc001';
+  const env = makeInMemoryCloudEnv(accountId);
+  const device = () => {
+    const bridge = env.makeDeviceBridge();
+    const session = new E2eeSessionController(bridge);
+    const deps = { session, bridge, getAccountId: () => accountId };
+    return { session, pairing: createE2eeOnboardingController(deps).handlers };
+  };
+  const owner = device();
+  const phone = device();
+  const { workspaceId } = await owner.pairing.e2eeCreateWorkspace({
+    name: 'Retry',
+  });
+  const request = await phone.pairing.e2eePairStart({
+    mode: 'requester',
+    workspaceId,
+    deviceLabel: 'iPhone',
+  });
+  const incoming = await owner.pairing.e2eePairStart({
+    mode: 'approver',
+    workspaceId,
+    pairingCode: request.pairingCode,
+  });
+  await phone.pairing.e2eePairPoll({
+    pairingSessionId: request.pairingSessionId,
+    workspaceId,
+  });
+  await owner.pairing.e2eePairApprove({
+    pairingSessionId: incoming.pairingSessionId,
+    workspaceId,
+    approve: true,
+  });
+
+  // The identity is installed, but opening the workspace fails for now (offline).
+  const { activateWorkspace, isRetryable } = phone.session;
+  phone.session.activateWorkspace = async () => ({
+    state: 'error',
+    reason: 'e2ee_network_offline',
+  });
+  phone.session.isRetryable = () => true;
+  const waiting = await phone.pairing.e2eePairPoll({
+    pairingSessionId: request.pairingSessionId,
+    workspaceId,
+  });
+  assert.equal(waiting.status, 'awaiting_keys', 'iOS stops polling on error');
+  assert.equal(waiting.errorCode, undefined);
+
+  phone.session.activateWorkspace = activateWorkspace;
+  phone.session.isRetryable = isRetryable;
+  const done = await phone.pairing.e2eePairPoll({
+    pairingSessionId: request.pairingSessionId,
+    workspaceId,
+  });
+  assert.equal(done.status, 'completed');
+});
+
 const joinsEveryApprovedWorkspace = async (t, { stalls }) => {
   const { e2eeProtocol } = await loadUpstreamE2ee();
   const accountId = 'k97scanacc0001';
