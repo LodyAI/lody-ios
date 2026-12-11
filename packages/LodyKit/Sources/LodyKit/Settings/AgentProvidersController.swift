@@ -471,7 +471,7 @@ final class AgentProvidersController: UIViewController {
         guard let self, self.generation == version, self.scope.key == key else { return }
         self.busy = false
         self.snapshot = previous
-        LodyToastOverlay.shared.show(message: AgentProviderSections.text("writeFailed"), kind: .error)
+        LodyToastOverlay.shared.show(message: AgentProviderSections.writeMessage(error), kind: .error)
         self.render()
         self.refresh()
       }
@@ -615,7 +615,7 @@ private final class AgentMachineChip: UIControl {
     isAccessibilityElement = true
     let name = machine.name.isEmpty ? machine.id : machine.name
     let status = String(localized: String.LocalizationValue(machine.online ? "devices.online" : "devices.offline"), bundle: .lody)
-    accessibilityLabel = [name, status, machine.readOnly ? AgentProviderSections.text("teammateMachine") : ""].filter { !$0.isEmpty }.joined(separator: ", ")
+    accessibilityLabel = [name, status, (machine.readOnly && (machine.agentBlock ?? "not-owner") == "not-owner") ? AgentProviderSections.text("teammateMachine") : ""].filter { !$0.isEmpty }.joined(separator: ", ")
 
     dot.layer.cornerRadius = 3.5
     dot.backgroundColor = machine.online ? .systemGreen : .tertiaryLabel

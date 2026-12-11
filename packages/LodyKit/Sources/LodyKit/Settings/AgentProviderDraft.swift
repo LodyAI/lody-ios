@@ -189,7 +189,8 @@ final class AgentProviderDraft {
 
   var isValid: Bool {
     guard selected != nil, !trimmedName.isEmpty else { return false }
-    if isCustom, parsedCustomCommand == nil { return false }
+    // The machine does not publish a launch command, so an existing Agent may leave it blank to keep it.
+    if isCustom, parsedCustomCommand == nil, isNew || !commandLine.trimmingCharacters(in: .whitespaces).isEmpty { return false }
     if isNew, hasCredentials, credentialDraft.isEmpty { return false }
     if let prefix = activePresetMode?.tokenPrefix, !credentialDraft.isEmpty, !credentialDraft.hasPrefix(prefix) { return false }
     if isDeepSeek, deepSeekCustomEndpoint, currentEndpointText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }

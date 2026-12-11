@@ -1,0 +1,314 @@
+import type { z } from 'zod/v4';
+import type {
+  AgentProvidersParams,
+  ProviderItem,
+  ProviderSetup,
+} from '../contract/settings.ts';
+import { registryProviderCatalog } from '../protocol/provider-catalog';
+import {
+  outcomeError,
+  requestAgentConfig,
+  saveAnswered,
+  saveOperation,
+  type AgentConfigOperation,
+  type AgentConfigSender,
+  type AgentConfigOutcome,
+  type AgentConfigView,
+} from './agent-config';
+import { applyProviderAdvanced } from './provider-detail';
+
+type Request = z.infer<typeof AgentProvidersParams>;
+type Item = z.infer<typeof ProviderItem>;
+type Setup = z.infer<typeof ProviderSetup>;
+type Obj = Record<string, unknown>;
+const object = (value: unknown): Obj =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Obj)
+    : {};
+const text = (value: unknown) => (typeof value === 'string' ? value : '');
+const builtinTypes = new Set([
+  'deepseek',
+  'sorbet',
+  'claude',
+  'codex',
+  'kimi',
+  'grok',
+  'devin',
+  'pi',
+  'bub',
+  'dimcode',
+]);
+
+/** What the shared document will show once the machine republishes; applied to the reply now. */
+export type AgentChange = {
+  provider?: Item;
+  setup?: Setup;
+  removeProvider?: string;
+  removeSetup?: string;
+};
+
+type Args = {
+  request: Exclude<Request, { action: 'list' | 'refresh' }>;
+  machine: { id: string; online: boolean; supportsSetup: boolean };
+  /** Display rows of the shared document, used only to tell what the user was looking at. */
+  rows: { providers: Item[]; setups: Setup[] };
+  /** Whether the machine's published capability entry reports a managed session title. */
+  titleManaged: boolean;
+  protocol: Obj;
+  grant: Parameters<typeof requestAgentConfig>[2];
+  signal: AbortSignal;
+  check: () => void;
+  /** Replaces the sealed exchange; for tests. */
+  send?: AgentConfigSender;
+};
+
+/**
+ * Add, edit and remove Agents through `machine/agent-config`. Nothing here writes the workspace
+ * document: launch fields live only on the machine, and keys are write-only (an unchanged value
+ * is sent as `null`, which keeps the stored one).
+ */
+export async function changeThroughMachine(args: Args): Promise<AgentChange> {
+  const { request, machine, signal, check } = args;
+  if (!machine.online) throw new Error('machine_unavailable');
+  const scope = {
+    workspaceId: request.workspaceId,
+    machineId: machine.id,
+  };
+  const call = async (operation: AgentConfigOperation) => {
+    const outcome = await (
+      args.send ?? ((op) => requestAgentConfig(scope, op, args.grant, signal))
+    )(operation);
+    check();
+    return outcome;
+  };
+  const accept = (
+    outcome: AgentConfigOutcome,
+  ): Extract<AgentConfigOutcome, { ok: true }> => {
+    if (!outcome.ok) throw outcomeError(outcome);
+    return outcome;
+  };
+  const operationId = () => crypto.randomUUID();
+  const find = async (id: string): Promise<AgentConfigView> => {
+    const listed = accept(await call({ action: 'list' }));
+    const view = listed.configs?.find((item) => item.id === id);
+    // Gone from the machine, or changed since the user looked: either way nothing is overwritten.
+    if (!view) throw new Error('provider_conflict');
+    return view;
+  };
+
+  if (request.action === 'retrySetup' || request.action === 'deleteSetup') {
+    if (!machine.supportsSetup) throw new Error('provider_setup_unsupported');
+    const { setup } = request;
+    if (request.action === 'retrySetup') {
+      const current = args.rows.setups.find((item) => item.id === setup.id);
+      if (
+        !current ||
+        !current.canRetry ||
+        current.attempt !== setup.attempt ||
+        current.status !== setup.status
+      )
+        throw new Error('provider_conflict');
+      accept(
+        await call({
+          action: 'setup-retry',
+          operationId: operationId(),
+          id: setup.id,
+        }),
+      );
+      const { failureCode: _failure, ...kept } = current;
+      return {
+        setup: {
+          ...kept,
+          status: 'queued',
+          attempt: current.attempt + 1,
+          canRetry: false,
+        },
+      };
+    }
+    accept(
+      await call({
+        action: 'setup-cancel',
+        operationId: operationId(),
+        id: setup.id,
+      }),
+    );
+    return { removeSetup: setup.id, removeProvider: setup.id };
+  }
+
+  if (request.action === 'delete') {
+    const view = await find(request.base.id);
+    sameProvider(view, request.base);
+    accept(
+      await call({
+        action: 'delete',
+        operationId: operationId(),
+        id: view.id,
+        expectedRevision: view.revision,
+      }),
+    );
+    return { removeProvider: view.id };
+  }
+
+  const { fields, id, base } = request;
+  if (
+    Object.values(fields).some(
+      (value) => typeof value === 'string' && value.includes('\0'),
+    ) ||
+    fields.args.some((value) => value.includes('\0')) ||
+    !fields.name.trim()
+  )
+    throw new Error('invalid_provider');
+  let view: AgentConfigView | undefined;
+  let config: Obj;
+  const hidden = new Set<string>();
+  if (base) {
+    if (base.machineId !== machine.id || base.id !== id)
+      throw new Error('provider_conflict');
+    view = await find(id);
+    sameProvider(view, base);
+    if (fields.cliType !== base.cliType || fields.agentType !== base.agentType)
+      throw new Error('provider_identity_immutable');
+    const { revision: _revision, env, ...rest } = view;
+    const readable: Record<string, string> = {};
+    for (const [name, entry] of Object.entries(env)) {
+      if (typeof entry.value === 'string') readable[name] = entry.value;
+      else hidden.add(name);
+    }
+    config = { ...rest, env: readable };
+  } else {
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        id,
+      )
+    )
+      throw new Error('invalid_provider');
+    if (!['builtin', 'registry', 'custom'].includes(fields.cliType))
+      throw new Error('provider_not_supported');
+    if (
+      fields.cliType === 'registry' &&
+      !registryProviderCatalog.some(
+        (item) => item.agentType === fields.agentType,
+      )
+    )
+      throw new Error('provider_not_supported');
+    if (fields.cliType === 'builtin' && !builtinTypes.has(fields.agentType))
+      throw new Error('provider_setup_unsupported');
+    config = {
+      id,
+      machineId: machine.id,
+      cliType: fields.cliType,
+      agentType:
+        fields.cliType === 'custom' ? `custom-${id}` : fields.agentType,
+      env: {},
+    };
+  }
+  if (
+    fields.titleGeneration?.action === 'set' &&
+    args.titleManaged &&
+    !(config.cliType === 'builtin' && config.agentType === 'codex')
+  )
+    throw new Error('provider_title_managed');
+  applyProviderAdvanced(
+    config,
+    fields,
+    !!base,
+    String(view?.revision ?? ''),
+    args.protocol,
+  );
+  config.name = fields.name.trim();
+  config.prompt = fields.prompt;
+  if (fields.cliType === 'custom') {
+    const command = fields.command.trim();
+    if (command)
+      config.customAcp = {
+        ...object(config.customAcp),
+        command,
+        args: fields.args,
+      };
+    // The machine does not publish a launch command; leaving it blank keeps the stored one.
+    else if (!base || !text(object(config.customAcp).command))
+      throw new Error('invalid_provider_command');
+  } else if (fields.command || fields.args.length)
+    throw new Error('invalid_provider_command');
+
+  const patch = object(fields.envPatch);
+  const env: Record<string, string | null> = {};
+  for (const [name, value] of Object.entries(object(config.env)))
+    env[name] = text(value);
+  for (const name of hidden)
+    if (!Object.hasOwn(env, name) && patch[name] !== null) env[name] = null;
+  const draft = JSON.parse(JSON.stringify({ ...config, env })) as Obj;
+
+  const hasOverride = Object.values(object(config.runtimeOverrides)).some(
+    (value) => (Array.isArray(value) ? value.length : !!value),
+  );
+  const setup =
+    !base &&
+    fields.cliType === 'builtin' &&
+    machine.supportsSetup &&
+    fields.agentType !== 'deepseek' &&
+    (!hasOverride || !!config.codexAuth);
+  const detailRevision = Number(fields.detailRevision);
+  const expectedRevision = base
+    ? Number.isInteger(detailRevision) && detailRevision > 0
+      ? detailRevision
+      : view!.revision
+    : null;
+  const key = `${request.workspaceId}:${machine.id}:${id}`;
+  const operation = saveOperation(key, {
+    action: 'save',
+    expectedRevision,
+    config: draft,
+    ...(setup ? { setup: true } : {}),
+  });
+  // A lost answer keeps `operation`: pressing Save again repeats it instead of conflicting.
+  const outcome = await call(operation);
+  saveAnswered(key, !outcome.ok && outcome.code === 'unavailable');
+  accept(outcome);
+  const launch = object(config.customAcp);
+  const provider: Item = {
+    id,
+    machineId: machine.id,
+    name: text(config.name),
+    prompt: text(config.prompt),
+    cliType: fields.cliType,
+    agentType: text(config.agentType),
+    command: text(launch.command),
+    args: Array.isArray(launch.args)
+      ? launch.args.filter((item): item is string => typeof item === 'string')
+      : [],
+    readOnly: false,
+  };
+  if (setup)
+    return {
+      setup: {
+        id,
+        machineId: machine.id,
+        name: provider.name,
+        agentType: provider.agentType,
+        status: 'queued',
+        attempt: 1,
+        canRetry: false,
+        canDelete: true,
+      },
+    };
+  return { provider };
+}
+
+/** The user's edit started from `base`; a field the machine now holds differently is a conflict. */
+function sameProvider(view: AgentConfigView, base: Item) {
+  const launch = object(view.customAcp);
+  if (
+    view.id !== base.id ||
+    view.machineId !== base.machineId ||
+    text(view.name) !== base.name ||
+    text(view.prompt) !== base.prompt ||
+    view.cliType !== base.cliType ||
+    view.agentType !== base.agentType ||
+    // Published rows carry no launch command; only a base that shows one can be compared.
+    (base.command !== '' &&
+      (text(launch.command) !== base.command ||
+        JSON.stringify(launch.args ?? []) !== JSON.stringify(base.args)))
+  )
+    throw new Error('provider_conflict');
+}

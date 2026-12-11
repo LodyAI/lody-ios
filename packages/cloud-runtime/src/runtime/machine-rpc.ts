@@ -35,6 +35,24 @@ export function registerE2eeRpcHandler(
   e2eeRpcHandler = handler;
 }
 
+/** Synchronous: only a workspace whose encrypted channel is already registered. */
+export function isEncryptedWorkspaceKnown(workspaceId: string): boolean {
+  return !!e2eeRpcHandler?.isWorkspaceEncrypted(workspaceId);
+}
+
+/** Whether requests to this workspace's machines go through the encrypted feature channel. */
+export async function isEncryptedWorkspace(
+  workspaceId: string,
+  getGrant: Grant,
+): Promise<boolean> {
+  if (e2eeRpcHandler?.isWorkspaceEncrypted(workspaceId)) return true;
+  try {
+    return (await getGrant())?.encrypted === true;
+  } catch {
+    return false;
+  }
+}
+
 export type RpcReply = {
   result?: unknown;
   error?: { code?: string; message?: string; data?: unknown };

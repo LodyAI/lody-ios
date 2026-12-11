@@ -11,6 +11,8 @@ struct AgentProviderMachine: Codable, Equatable, Sendable {
   var supportsCodexProfiles: Bool?
   var supportsAuthentication: Bool?
   var supportsPiExtensions: Bool?
+  /// Why this device cannot manage the machine's Agents: `not-owner`, `outdated` or `encrypted`.
+  var agentBlock: String?
 }
 
 struct AgentProviderItem: Codable, Equatable, Sendable {
@@ -90,6 +92,15 @@ enum AgentProviderSections {
     providers.id = "providers"
     providers.header = text("title")
     let locked = machine.readOnly
+    var blocked: [LodyListRow] = []
+    if let message = blockedMessage(machine) {
+      var notice = LodyListRow()
+      notice.id = "providers-blocked"
+      notice.title = message
+      notice.image = "lock"
+      notice.wrapSubtitle = true
+      blocked = [notice]
+    }
     providers.rows = snapshot.setups.filter { $0.machineId == machine.id && $0.agentType != "sorbet" }.map { setup in
       var row = LodyListRow()
       row.id = "provider-setup:\(setup.id)"
@@ -132,6 +143,7 @@ enum AgentProviderSections {
       row.actions = row.menuActions
       return row
     }
+    providers.rows = blocked + providers.rows
     if providers.rows.isEmpty {
       var empty = LodyListRow()
       empty.id = "providers-empty"
@@ -260,6 +272,32 @@ enum AgentProviderSections {
 
   static func text(_ key: String) -> String {
     String(localized: String.LocalizationValue("settings.providers." + key), bundle: .lody)
+  }
+
+  /// The machine keeps every launch field itself; this says why this device may not change them.
+  static func blockedMessage(_ machine: AgentProviderMachine) -> String? {
+    switch machine.agentBlock {
+    case "not-owner": return text("notOwner")
+    case "outdated": return text("blockedOutdated")
+    case "encrypted": return text("blockedEncrypted")
+    default: return nil
+    }
+  }
+
+  /// The message for a failed Agent change, from the code the runtime reports.
+  static func writeMessage(_ error: Error) -> String {
+    let described = "\(error) \((error as NSError).localizedDescription)"
+    let mapping: [(String, String)] = [
+      ("provider_conflict", "conflict"),
+      ("provider_not_found", "conflict"),
+      ("agent_config_channel_unavailable", "blockedEncrypted"),
+      ("machine_outdated", "blockedOutdated"),
+      ("setting_read_only", "notOwner"),
+      ("machine_unavailable", "offlineWrite"),
+      ("invalid_provider", "invalidSettings"),
+    ]
+    if let key = mapping.first(where: { described.contains($0.0) })?.1 { return text(key) }
+    return text("writeFailed")
   }
 }
 

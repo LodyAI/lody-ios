@@ -8,7 +8,12 @@ import type {
 import { providerPresets } from '../protocol/provider-presets';
 import { isSubscriptionQuotaEligible } from '../protocol/subscription-quota';
 import { openSettings } from './settings';
-import { machineRpc } from './machine-rpc';
+import { isEncryptedWorkspaceKnown, machineRpc } from './machine-rpc';
+import {
+  machineOwnsAgentConfig,
+  requestAgentConfig,
+  type AgentConfigSender,
+} from './agent-config';
 export const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -175,13 +180,46 @@ export async function providerDetail(
   grant: ProviderGrant,
   signal: AbortSignal,
   check: () => void,
+  send?: AgentConfigSender,
 ): Promise<z.infer<typeof AgentProviderDetail>> {
-  const { flock, config, protocol } = await readProvider(
-    args,
-    grant,
-    signal,
-    check,
-  );
+  const read = await readProvider(args, grant, signal, check);
+  const { flock, protocol } = read;
+  let config = read.config;
+  let revision = providerRevision(flock);
+  // The document row is display data only; the machine holds the rest. An offline, older or
+  // encrypted machine keeps showing the row.
+  let envKeys: { key: string; hasValue: boolean }[] | undefined;
+  if (
+    machineOwnsAgentConfig(protocol) &&
+    !isEncryptedWorkspaceKnown(args.workspaceId)
+  ) {
+    try {
+      const list = { action: 'list' };
+      const outcome = await (send
+        ? send(list)
+        : requestAgentConfig(
+            { workspaceId: args.workspaceId, machineId: args.machineId },
+            list,
+            grant,
+            signal,
+          ));
+      check();
+      const view = outcome.ok
+        ? outcome.configs?.find((item) => item.id === args.id)
+        : undefined;
+      if (view) {
+        const { revision: stored, env: names, ...rest } = view;
+        const readable: Record<string, string> = {};
+        for (const [name, entry] of Object.entries(names))
+          if (typeof entry.value === 'string') readable[name] = entry.value;
+        config = { ...rest, env: readable };
+        revision = String(stored);
+        envKeys = Object.keys(names).map((key) => ({ key, hasValue: true }));
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message === 'cancelled') throw error;
+    }
+  }
   const env = record(config.env),
     runtime = record(config.runtimeOverrides),
     title = record(config.titleGeneration);
@@ -264,12 +302,14 @@ export async function providerDetail(
   return {
     id: args.id,
     machineId: args.machineId,
-    revision: providerRevision(flock),
+    revision,
     description: text(config.description),
-    env: Object.entries(env).map(([key, value]) => ({
-      key,
-      hasValue: !!text(value),
-    })),
+    env:
+      envKeys ??
+      Object.entries(env).map(([key, value]) => ({
+        key,
+        hasValue: !!text(value),
+      })),
     endpoints,
     runtimeOverrides,
     titleGeneration: config.titleGeneration
