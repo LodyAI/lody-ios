@@ -399,6 +399,39 @@ final class ChatShareImageTests: XCTestCase {
     // Rendered Markdown must not print raw asterisks or Markdown link syntax.
     XCTAssertFalse(fragments.contains("**Important**"))
     XCTAssertFalse(fragments.contains("](https://example.com)"))
+
+    // Older projections with raw <message-quote> wire text and quote == nil decode cleanly.
+    let wireBlock = "<message-quote>\nQuoted message (context):\n> **Wire** `check`\n</message-quote>"
+    let wireText = "\(wireBlock)\n\nFollow up"
+    let wireRange = (wireText as NSString).range(of: wireBlock)
+    let wireCard = ChatShareCardView(frame: .zero)
+    _ = wireCard.configure(
+      ChatShareConfiguration(
+        messages: [
+          .init(
+            id: "u-wire-quote",
+            role: .user,
+            text: wireText,
+            references: [
+              .init(start: wireRange.location, end: NSMaxRange(wireRange), kind: "message_quote", label: "[Wire check]", quote: nil),
+            ],
+            estimatedTokens: 32
+          ),
+        ],
+        title: "Wire quote",
+        destination: .post,
+        mat: 0,
+        theme: .light,
+        backdrop: .none,
+        meta: ChatShareCardMeta(name: "Claude Code", cliType: "builtin", agentType: "claude", params: [], date: "2026-12-11")
+      )
+    )
+    let wireFragments = wireCard.renderedTextFragments().joined(separator: "\n")
+    XCTAssertTrue(wireFragments.contains("Wire"))
+    XCTAssertTrue(wireFragments.contains("check"))
+    XCTAssertTrue(wireFragments.contains("Follow up"))
+    XCTAssertFalse(wireFragments.contains("<message-quote>"))
+    XCTAssertFalse(wireFragments.contains("</message-quote>"))
   }
 
   func testQuoteJumpScrollsHighlightsExpandsAndFallsBackToViewer() throws {
@@ -417,6 +450,11 @@ final class ChatShareImageTests: XCTestCase {
       "Paragraph 1: Opening overview of the iOS transcript architecture.",
       "Paragraph 2: Final visible answer with **bold emphasis**, `inlineCode`, and [a guide](https://example.com).",
     ].joined(separator: "\n\n")
+    let longPlan = (1...18).map { index in
+      index == 16
+        ? "TARGET_COLLAPSED_PLAN_STEP: Verify collapsed plan expands on quote jump."
+        : "Plan step #\(index): prepare the next migration checkpoint carefully."
+    }.joined(separator: "\n\n")
     let longUser = (1...12).map { index in
       index == 11
         ? "TARGET_COLLAPSED_USER_LINE: Verify collapsed bubble expands on jump."
@@ -435,6 +473,7 @@ final class ChatShareImageTests: XCTestCase {
           ["itemId": "t-early", "type": "text", "text": earlyWork],
           ["itemId": "tool-1", "type": "tool_call", "kind": "read", "status": "completed", "title": "Read LodyChatView.swift"],
           ["itemId": "t-final", "type": "text", "text": finalAnswer],
+          ["itemId": "plan-1", "type": "proposed_plan", "status": "completed", "markdown": longPlan, "isLatest": true],
         ],
       ],
       [
@@ -543,6 +582,20 @@ final class ChatShareImageTests: XCTestCase {
     let userHighlight = try XCTUnwrap(quoteHighlightMatch(in: view.collection))
     let userCell = try XCTUnwrap(view.collection.visibleCells.first { userHighlight.host.isDescendant(of: $0.contentView) })
     XCTAssertTrue(userHighlight.host !== userCell.contentView, "Expected exact text highlight on expanded user bubble")
+
+    // 3b. Jump to collapsed proposed_plan -> expands plan card and highlights exact text.
+    let qPlan = "TARGET_COLLAPSED_PLAN_STEP: Verify collapsed plan expands on quote jump."
+    view.openUserMessageLink(ChatQuoteLink.prefix + qPlan, fromRowID: quoteRow.id, fromEntryID: quoteRow.entryID)
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
+    XCTAssertNil(host.presentedViewController)
+    XCTAssertFalse(view.expandedPlans.isEmpty, "Collapsed proposed_plan must expand for quote target")
+    let planHighlight = try XCTUnwrap(quoteHighlightMatch(in: view.collection))
+    let planCell = try XCTUnwrap(view.collection.visibleCells.first { planHighlight.host.isDescendant(of: $0.contentView) })
+    XCTAssertTrue(planHighlight.host !== planCell.contentView, "Expected exact text highlight inside expanded plan card")
+
+    // Clearing highlights removes every highlight layer cleanly.
+    view.clearQuoteHighlights()
+    XCTAssertNil(quoteHighlightMatch(in: view.collection))
 
     // 4. Absent source -> falls back to ChatQuoteViewerController sheet.
     view.openUserMessageLink(ChatQuoteLink.prefix + q4, fromRowID: quoteRow.id, fromEntryID: quoteRow.entryID)

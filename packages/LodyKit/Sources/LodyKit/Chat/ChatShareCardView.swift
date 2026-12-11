@@ -822,7 +822,8 @@ final class ChatShareCardView: UIView {
         let end = max(start, min(ref.end, ns.length))
         guard end > start else { continue }
         appendPlain(from: cursor, to: start, followsQuote: lastWasQuote)
-        let snapshot = ref.quote ?? ns.substring(with: NSRange(location: start, length: end - start))
+        let slice = ns.substring(with: NSRange(location: start, length: end - start))
+        let snapshot = ref.quote ?? Self.decodeWireQuoteBlock(slice) ?? slice
         segments.append(.quote(snapshot))
         cursor = end
         lastWasQuote = true
@@ -1193,6 +1194,18 @@ final class ChatShareCardView: UIView {
       overflow = max(overflow, horizontalOverflow(subview))
     }
     return overflow
+  }
+
+  private static func decodeWireQuoteBlock(_ block: String) -> String? {
+    let header = "<message-quote>\nQuoted message (context):\n"
+    let footer = "\n</message-quote>"
+    guard block.hasPrefix(header), block.hasSuffix(footer),
+          block.count > header.count + footer.count else { return nil }
+    let innerStart = block.index(block.startIndex, offsetBy: header.count)
+    let innerEnd = block.index(block.endIndex, offsetBy: -footer.count)
+    let lines = block[innerStart..<innerEnd].split(separator: "\n", omittingEmptySubsequences: false)
+    guard lines.allSatisfy({ $0.hasPrefix("> ") }) else { return nil }
+    return lines.map { String($0.dropFirst(2)) }.joined(separator: "\n")
   }
 
   private static func sliceAttributedString(_ text: NSAttributedString, maxCharsPerSlice: Int) -> [NSAttributedString] {

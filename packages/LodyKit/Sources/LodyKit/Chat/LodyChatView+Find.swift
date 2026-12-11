@@ -318,6 +318,9 @@ extension LodyChatView {
       return
     }
 
+    cell.setNeedsLayout()
+    cell.layoutIfNeeded()
+    cell.contentView.layoutIfNeeded()
     quoteHighlightedViews.add(cell.contentView)
     if let rect = ChatQuoteHighlight.apply(to: cell.contentView, snapshot: snapshot, reveal: true) {
       collection.scrollRectToVisible(cell.contentView.convert(rect, to: collection).insetBy(dx: 0, dy: -24), animated: false)
