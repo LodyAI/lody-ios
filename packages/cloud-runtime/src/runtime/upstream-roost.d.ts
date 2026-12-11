@@ -1,3 +1,17 @@
+import type { IndexedDbStorage as RoostIndexedDbStorage } from '@loro-dev/roost';
+import type { PayloadProtectionProvider } from '@loro-dev/streams-crdt';
+
+export type RoostStorage = Pick<
+  RoostIndexedDbStorage,
+  'closed' | 'transact' | 'close'
+>;
+
+export type RoostStorageOpener = (dbName: string) => Promise<RoostStorage>;
+
+export const IndexedDbStorage: {
+  open(name: string): Promise<RoostIndexedDbStorage & { db: IDBDatabase }>;
+};
+
 export type RoostDirectoryRow = {
   readonly position?: number;
   readonly state: string;
@@ -26,8 +40,17 @@ export type RoostTurn = {
 };
 
 export type RoostCloudSyncState = {
-  readonly phase: 'idle' | 'syncing' | 'ready' | 'retrying' | 'refused';
+  readonly phase:
+    | 'idle'
+    | 'checking'
+    | 'pending'
+    | 'owner-required'
+    | 'syncing'
+    | 'ready'
+    | 'retrying'
+    | 'refused';
   readonly httpStatus?: number;
+  readonly newerVersionPending?: boolean;
   readonly writeBlocked?: boolean;
 };
 
@@ -86,7 +109,6 @@ export type RoostHistoryReader = {
 export type RoostHistoryReplica = {
   readonly history: RoostHistoryReader;
   syncStatus(): RoostCloudSyncState;
-  ownerReadAllowed(): boolean;
   watchSyncStatus(listener: () => void): () => void;
   prepareLatestWindow(): Promise<void>;
   readPublishedSnapshot(): Promise<RoostTurn[]>;
@@ -111,6 +133,7 @@ export type RoostHistoryReplica = {
       }
   >;
   lookupUserTurnById(turnId: string): Promise<RoostUserTurnLookupResult>;
+  replaceTurn(turnId: string, turn: RoostTurn): Promise<void>;
   respondPermission(
     requestId: string,
     outcome: Record<string, unknown>,
@@ -128,11 +151,21 @@ export type RoostHistoryReplica = {
   ): Promise<boolean>;
   suspendSync(): Promise<void>;
   refresh(): void;
+  close(): Promise<void>;
   dispose(): void;
 };
 
+export const LORO_STREAMS_BUCKET_ID: string;
 export const ROOST_HISTORY_REPLICA_DB_PREFIX: string;
 export const SESSION_HISTORY_PROTOCOL_VERSION: number;
+export const E2EE_ROOST_STREAMS_PROTOCOL_VERSION: number;
+
+export function encryptedRoostReplicaDbName(instance: string): string;
+
+export function roostReplicaDbName(
+  accountId: string | null | undefined,
+  workspaceId: string,
+): string;
 
 export function resetRoostDeviceIdentityCacheForTests(): void;
 
@@ -150,16 +183,29 @@ export function createRoostHistoryReplica(options: {
     readonly previousToken?: string;
     readonly signal?: AbortSignal;
   }) => Promise<RoostStreamsTransportAccess>;
+  readonly bucketId?: string;
+  readonly resolveBucketId?: () => string | null | undefined;
+  readonly e2ee?: {
+    readonly provider: PayloadProtectionProvider;
+    readonly readPolicy?: 'encrypted-only';
+    readonly writePolicy?: 'encrypt';
+  };
+  readonly canWrite?: () => boolean;
   readonly isSyncAllowed?: () => boolean;
   readonly webSocketEnabled?: boolean;
   readonly wsAuthPoolKey?: string;
   readonly webSocketAuth?: RoostWebSocketAuth;
   readonly fetch?: typeof fetch;
   readonly dbName?: string;
+  readonly openStorage?: RoostStorageOpener;
   readonly deviceSeed?: Uint8Array;
   readonly disableWebLocks?: boolean;
   readonly onSyncState?: (state: { readonly checkpoint: string }) => void;
 }): RoostHistoryReplica;
+
+export class RoostLocalReadOnlyError extends Error {
+  constructor();
+}
 
 export class RoostCloudHistoryRequestError extends Error {
   constructor(status: number);
@@ -201,6 +247,10 @@ type CapabilityCarrier =
   | undefined;
 
 export function machineSupportsSessionHistoryProtocol(
+  machine: CapabilityCarrier,
+): boolean;
+
+export function machineSupportsE2eeRoostStreams(
   machine: CapabilityCarrier,
 ): boolean;
 

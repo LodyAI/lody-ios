@@ -2,15 +2,22 @@
 
 The browser Roost 0.4.0 replica (`packages/components/src/lib/roost-history-replica.ts`,
 `packages/components/src/lib/roost-replica/*`, `json-value-equal.ts`) and shared
-session-data / Streams routing support files are copied from public Lody commit
-[`0450059f8459732116e5f6f8df4342d5bfd6f475`](https://github.com/LodyAI/Lody/commit/0450059f8459732116e5f6f8df4342d5bfd6f475)
-(Milestone 4 Parts 1–3: `#3675`, `#3676`, `#3677`).
+session-data / Streams routing / E2EE intent support files are copied from public Lody commit
+[`51de2974105b9daf35f4f11052fa980a903eb749`](https://github.com/LodyAI/Lody/commit/51de2974105b9daf35f4f11052fa980a903eb749).
 
-Mobile adds three thin direct-write/reconciliation methods on `RoostHistoryReplica`
+Mobile preserves three thin direct-write/reconciliation methods on `RoostHistoryReplica`
 (`lookupUserTurnById`, `writeNoticeState`, and `waitForUploadAck`) in
-`roost-replica/direct-writes.ts` and `roost-history-replica.ts` so mobile Outbox
-reconciliation and proposal-notice decisions run directly over `{workspaceId}:sh:{sessionId}`
-without legacy owner history RPC tokens.
+`roost-replica/direct-writes.ts`, `roost-replica/leader-runtime.ts`, and
+`roost-history-replica.ts` so mobile Outbox reconciliation and proposal-notice decisions
+run directly over `{workspaceId}:sh:{sessionId}` without legacy owner history RPC tokens.
+In encrypted mode, `writeNoticeState` enforces `assertWritable()`, rejects unsafe
+prototype/`__proto__` payloads, and validates both `preservesImmutableEncryptedUserFields`
+and `isValidEncryptedProposalOutcomeUpdate` against the authoritative primary entry.
+
+Mobile also adds an optional `openStorage?: (dbName: string) => Promise<IndexedDbStorage>`
+hook in `roost-replica/storage.ts` and `roost-history-replica.ts`. Custom storages bypass
+the shared plaintext `databases` cache, own their lifecycle per replica, coordinate close
+completion per database name, and close deterministically via `close()` / `dispose()`.
 
 `packages/acp-extension-dsh/src/capabilities.ts` is from its upstream submodule
 commit `b1b0735fd8c38d191c87d6fbd14f7a27c0f0421e`, with its
