@@ -21,6 +21,18 @@ final class NotificationService: UNNotificationServiceExtension {
       return
     }
     self.content = content
+    // Encrypted workspace: the relay supplied generic text and a sealed frame. Decrypt locally;
+    // any failure (or the lock-screen setting off) leaves the generic text untouched.
+    if request.content.userInfo["lodySealed"] != nil {
+      if let opened = SealedPush.resolve(userInfo: request.content.userInfo) {
+        content.title = opened.title
+        content.body = opened.body
+      }
+      DiagnosticsStore.shared.record("notification", "extension_sealed", fields: diagnosticFields)
+      DiagnosticsStore.shared.flush()
+      contentHandler(content)
+      return
+    }
     let fields = diagnosticFields
     OneSignalExtension.didReceiveNotificationExtensionRequest(request, with: content, withContentHandler: { content in
       DiagnosticsStore.shared.record("notification", "extension_completed", fields: fields)

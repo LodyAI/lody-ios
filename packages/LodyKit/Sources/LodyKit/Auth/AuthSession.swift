@@ -382,6 +382,7 @@ final class AuthSession {
     // Stop producers before clearing their queued writes, including background Sessions.
     stopRuntime?()
     ShareStore.clear()
+    SealedNotificationKeys.clear()
     try await Self.onStore { try $0.clear() }
     await clearRuntimeStorage?()
   }
