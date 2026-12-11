@@ -25,3 +25,25 @@ rotated = ui.wait(
     'Missing status banner after manual epoch rotation',
 )
 ui.capture('e2ee-security-rotated', reuse_state=True)
+
+# 3. The gate's refresh button shows progress and returns; a connection failure shows copy, not a code.
+ui.open_case('e2ee-gate-preview')
+ui.wait(lambda rows: any(i.get('AXLabel') == 'Keys' for i in rows), 'Missing E2EE gate preview')
+
+
+def labelled(items, label):
+    return next((i for i in items if i.get('AXLabel') == label), None)
+
+
+for segment, title in (('Keys', 'Waiting for Encryption Keys'), ('Offline', 'Can\u2019t Connect')):
+    rows = ui.wait(lambda rows: rows if labelled(rows, segment) else None, f'Missing {segment} segment')
+    ui.tap_frame(labelled(rows, segment)['frame'])
+    rows = ui.wait(
+        lambda rows: rows if labelled(rows, title) and labelled(rows, 'Refresh Status') else None,
+        f'Missing {title} gate',
+    )
+    assert not any('e2ee_' in (i.get('AXLabel') or '') for i in rows), rows
+    ui.capture(f'e2ee-gate-{segment.lower()}', reuse_state=True)
+    ui.tap_frame(labelled(rows, 'Refresh Status')['frame'])
+    ui.wait(lambda rows: any('Refreshing' in (i.get('AXLabel') or '') for i in rows), 'Refresh shows no progress')
+    ui.wait(lambda rows: labelled(rows, 'Refresh Status'), 'Refresh progress never ended')

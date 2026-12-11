@@ -349,10 +349,7 @@ elif core_suite:
     appearances = ['light']
 else:
     appearances = ['light', 'dark']
-if args.fail_fast:
-    fail_fast = True
-else:
-    fail_fast = core_suite
+fail_fast = args.fail_fast
 if args.require_video is None:
     require_video = not core_suite
 else:

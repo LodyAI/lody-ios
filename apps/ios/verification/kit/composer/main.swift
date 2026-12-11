@@ -4,6 +4,8 @@ import AVFoundation
 import UIKit
 import UniformTypeIdentifiers
 
+// Mention loading belongs to the data runtime; the composer only asks for files when its panel opens.
+@MainActor final class MentionCatalogStore { func ensureFileCatalogLoaded() {} }
 // Keep the standalone composer host offline; shortcut service behavior has its own suite.
 @MainActor enum PromptShortcutsController {
   static func body(id: String) async throws -> RuntimeContract.PromptShortcut {

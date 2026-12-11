@@ -12,6 +12,7 @@ struct LodyEmptyConfiguration {
   var textFont: UIFont?
   var textColor: UIColor?
   var button = Self.defaultButton(secondary: false)
+  var buttonEnabled = true
   var secondaryButton = Self.defaultButton(secondary: true)
   var buttonAction: (@MainActor () -> Void)?
   var secondaryButtonAction: (@MainActor () -> Void)?
@@ -37,6 +38,7 @@ struct LodyEmptyConfiguration {
     if let textFont { configuration.textProperties.font = textFont }
     if let textColor { configuration.textProperties.color = textColor }
     configuration.button = button
+    configuration.buttonProperties.isEnabled = buttonEnabled
     configuration.secondaryButton = secondaryButton
     if let buttonAction {
       configuration.buttonProperties.primaryAction = UIAction { _ in
@@ -160,6 +162,7 @@ final class LodyEmptyStateView: UIView {
     message.text = configuration.secondaryText
     action.isHidden = (configuration.button.title ?? "").isEmpty
     action.configuration = configuration.button
+    action.isEnabled = configuration.buttonEnabled
     secondaryAction.isHidden = (configuration.secondaryButton.title ?? "").isEmpty
     secondaryAction.configuration = configuration.secondaryButton
   }

@@ -1362,7 +1362,11 @@ export function createE2eeOnboardingController(
         accountId,
         genesisHash,
       );
-      if (activated.state === 'awaiting_keys') {
+      if (
+        activated.state === 'awaiting_keys' ||
+        (activated.state === 'error' &&
+          deps.session.isRetryable(completedWorkspaceId))
+      ) {
         // Keep pending pairing alive so the caller keeps polling until mailbox delivery lands.
         return {
           pairingSessionId: pending.pairingSessionId,

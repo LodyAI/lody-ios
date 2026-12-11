@@ -89,6 +89,8 @@ import {
   LocalProjectsResult,
   ProjectGroupsParams,
   ProjectGroupsResult,
+  ProjectSettingsParams,
+  ProjectSettingsResult,
 } from './projects.ts';
 import {
   ScheduleCommandParams,
@@ -361,6 +363,11 @@ export const runtimeCalls = {
     result: LocalProjectsResult,
     timeoutMs: 130_000,
   },
+  projectSettings: {
+    params: ProjectSettingsParams,
+    result: ProjectSettingsResult,
+    timeoutMs: 360_000,
+  },
   sessionSharing: {
     params: SessionSharingParams,
     result: SessionSharingResult,
@@ -584,6 +591,12 @@ export const runtimeCalls = {
     params: E2eeStatusParams,
     result: E2eeStateEvent,
     timeoutMs: 15_000,
+  },
+  /** Tries again to unlock a waiting or failed workspace and returns the outcome. */
+  e2eeRefresh: {
+    params: E2eeStatusParams,
+    result: E2eeStateEvent,
+    timeoutMs: 60_000,
   },
   e2eeCreateWorkspace: {
     params: E2eeCreateWorkspaceParams,

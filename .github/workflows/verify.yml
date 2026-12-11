@@ -39,9 +39,9 @@ jobs:
   native:
     name: Native behavior
     runs-on: xcode-27
-    # Hosted cold runs spent up to 11 minutes on Core and 31 on native checks
-    # before reaching the remaining standalone Swift compiles.
-    timeout-minutes: 65
+    # The last complete hosted pass took 64 minutes. Every check now runs even
+    # after a failure, so leave room for the whole list plus a slow runner.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
         with:
@@ -57,14 +57,18 @@ jobs:
         with:
           node-version: 22
       - run: pnpm install --frozen-lockfile
+        id: install
       - name: Core routing and protocol policies
         run: swift test --package-path packages/lody-core
+      # A Core failure still fails the job, but must not hide the native results.
       - name: Create clean Simulator
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           udid="$(xcrun simctl create 'Lody Offline UI' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro com.apple.CoreSimulator.SimRuntime.iOS-27-0)"
           echo "UI_UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$udid" -b
       - name: Native behavior checks
+        if: ${{ !cancelled() && env.UI_UDID != '' }}
         run: |
           host_core_products="$(swift build --package-path packages/lody-core --show-bin-path)"
           pnpm verify:native --udid "$UI_UDID" --host-core-products "$host_core_products"
@@ -170,6 +174,11 @@ jobs:
           echo "UI_UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
+      # UI cases have started at load averages of 400 to 680; record what is running.
+      - name: Record runner load
+        run: |
+          mkdir -p .artifacts/ui
+          { sysctl -n hw.ncpu vm.loadavg; ps -Ao pcpu,pmem,etime,comm -r | head -30; } | tee .artifacts/ui/runner-load-start.txt
       - name: Core offline UI regression
         run: python3 apps/ios/verification/ui/run.py --udid "$UI_UDID" --app "$RUNNER_TEMP/lody-app/Lody.app" --suite "${{ matrix.suite }}" --embedded
       - name: Capture failed Simulator screen
@@ -177,6 +186,7 @@ jobs:
         run: |
           mkdir -p .artifacts/ui-failure
           xcrun simctl io "$UI_UDID" screenshot ".artifacts/ui-failure/${{ matrix.suite }}-device.png" || true
+          { sysctl -n vm.loadavg; ps -Ao pcpu,pmem,etime,comm -r | head -30; } > .artifacts/ui-failure/runner-load-failure.txt || true
       - name: Upload failure screenshots
         if: failure()
         uses: actions/upload-artifact@v4

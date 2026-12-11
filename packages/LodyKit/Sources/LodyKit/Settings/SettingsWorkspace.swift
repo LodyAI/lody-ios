@@ -22,26 +22,50 @@ struct SettingsProject: Decodable, Equatable, Sendable {
 struct SettingsCatalog: Decodable, Equatable, Sendable {
   var projects: [SettingsProject] = []
   var machineNames: [String: String] = [:]
+  var machineOs: [String: String] = [:]
+  var machineOwners: [String: String] = [:]
+  var sessionCounts: [String: Int] = [:]
 
-  init(projects: [SettingsProject] = [], machineNames: [String: String] = [:]) {
+  init(
+    projects: [SettingsProject] = [],
+    machineNames: [String: String] = [:],
+    machineOs: [String: String] = [:],
+    machineOwners: [String: String] = [:],
+    sessionCounts: [String: Int] = [:]
+  ) {
     // Machine catalog entries carry a root path. A session can reference a local project
     // after its folder was removed, which supplies only an ID and a display label.
     self.projects = projects.filter { $0.id.hasPrefix("\($0.machineId):local:") && !$0.rootPath.isEmpty }
     self.machineNames = machineNames
+    self.machineOs = machineOs
+    self.machineOwners = machineOwners
+    self.sessionCounts = sessionCounts
   }
 
-  private enum CodingKeys: String, CodingKey { case projects, sessions, machineIds, machineNames }
+  private enum CodingKeys: String, CodingKey { case projects, sessions, machineIds, machineNames, machineOs, machineOwners }
   private struct Opaque: Decodable {
     init(from decoder: any Decoder) throws {}
+  }
+  private struct SessionRef: Decodable {
+    var projectId: String?
+    var archived: Bool?
   }
 
   init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
-    _ = try container.decode([Opaque].self, forKey: .sessions)
+    let sessions = (try? container.decode([SessionRef].self, forKey: .sessions)) ?? []
+    var counts: [String: Int] = [:]
+    for session in sessions where session.archived != true {
+      guard let projectId = session.projectId, !projectId.isEmpty else { continue }
+      counts[projectId, default: 0] += 1
+    }
     _ = try container.decode([Opaque].self, forKey: .machineIds)
     self.init(
       projects: try container.decode([SettingsProject].self, forKey: .projects),
-      machineNames: (try? container.decodeIfPresent([String: String].self, forKey: .machineNames)) ?? [:]
+      machineNames: (try? container.decodeIfPresent([String: String].self, forKey: .machineNames)) ?? [:],
+      machineOs: (try? container.decodeIfPresent([String: String].self, forKey: .machineOs)) ?? [:],
+      machineOwners: (try? container.decodeIfPresent([String: String].self, forKey: .machineOwners)) ?? [:],
+      sessionCounts: counts
     )
   }
 }
