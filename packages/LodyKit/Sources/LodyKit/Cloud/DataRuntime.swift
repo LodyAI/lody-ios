@@ -289,6 +289,24 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     }
   }
 
+  /// Removes one deleted workspace's rows; sign-out clears everything.
+  static func removeWorkspaceStorage(accountId: String, workspaceId: String) async {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      LocalStore.queue.async {
+        do { try LocalStore.shared.removeWorkspace(userId: accountId, workspaceId: workspaceId) }
+        catch { DiagnosticsStore.shared.record("runtime", "workspace_cache_remove_failed") }
+        continuation.resume()
+      }
+    }
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      RepoSqliteStore.queue.async {
+        do { try RepoSqliteStore.shared.removeWorkspace(accountId: accountId, workspaceId: workspaceId) }
+        catch { DiagnosticsStore.shared.record("runtime", "workspace_repo_remove_failed") }
+        continuation.resume()
+      }
+    }
+  }
+
   private static func removeIndexedDBData(timeoutSeconds: TimeInterval) async -> Bool {
     await withCheckedContinuation { continuation in
       @MainActor final class Gate {
@@ -497,7 +515,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       return
     }
     let fits = session.utf8.count <= 12 * 1024 * 1024
-    if fits, synced == true, let key, WorkspaceModePins.shared.allowsPlaintextOnlyFeature(key.workspace) {
+    if fits, synced == true, let key, allowsSessionCache(key.workspace) {
       let isInitialSync = syncedSessions.insert(key).inserted
       enqueueSessionWrite(session, for: key, immediate: isInitialSync || workFinished)
     } else if workFinished, let key {
@@ -514,6 +532,9 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     }
     let payload = fits ? session : #"{"v":1,"overflow":true}"#
     emitStatus(["sessionId": id, "session": payload])
+  }
+  private func allowsSessionCache(_ workspace: String) -> Bool {
+    E2EESessionStore.shared.allowsWorkspaceContent(workspace, mode: WorkspaceModePins.shared.mode(workspace))
   }
   private func enqueueSessionWrite(_ session: String, for key: SessionCacheKey, immediate: Bool) {
     if lastDispatchedSession[key] == session {
@@ -572,7 +593,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
           pending.key.userId == userId,
           pending.generation == generation,
           !pending.key.userId.isEmpty,
-          WorkspaceModePins.shared.allowsPlaintextOnlyFeature(pending.key.workspace) else { return }
+          allowsSessionCache(pending.key.workspace) else { return }
     guard lastDispatchedSession[pending.key] != pending.session else { return }
     lastDispatchedSession[pending.key] = pending.session
     sessionWriteDispatchCount += 1

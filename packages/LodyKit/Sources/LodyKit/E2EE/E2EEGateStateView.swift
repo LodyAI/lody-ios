@@ -59,6 +59,31 @@ final class E2EEGateStateView: UIView {
     )
   }
 
+  /// The runtime has not reported yet: it is still unlocking, or it stopped before it could.
+  func applyUnreported(workspaceId: String, running: Bool) {
+    guard running else {
+      apply(state: E2EEWorkspaceState(workspaceId: workspaceId, kind: .error, reason: "e2ee_cloud_unavailable"))
+      return
+    }
+    state = nil
+    accessibilityIdentifier = "e2ee-gate-unlocking"
+    emptyView.accessibilityIdentifier = "e2ee-gate-empty-unlocking"
+    emptyView.configuration = Self.unlockingConfiguration()
+  }
+
+  static func unlockingConfiguration() -> LodyEmptyConfiguration {
+    var config = LodyEmptyConfiguration()
+    config.loading = true
+    config.text = String(localized: "e2ee.gate.unlocking.title", bundle: .lody)
+    return config
+  }
+
+  /// One line for places that cannot show the gate itself.
+  static func statusTitle(workspaceId: String) -> String {
+    let state = E2EESessionStore.shared.state(for: workspaceId)
+    return state.map { configuration(for: $0, handlers: nil) }?.text ?? unlockingConfiguration().text ?? ""
+  }
+
   static func configuration(
     for state: E2EEWorkspaceState,
     handlers: E2EEGateStateView?,
@@ -164,12 +189,12 @@ final class E2EEGateStateView: UIView {
 
 /// Offline Debug / UI-verification preview controller exercising every non-unlocked
 /// E2EE gate state (`locked`, `awaiting_approval`, `awaiting_keys`, `revoked`,
-/// `upgrade_required`, and `error` without a connection) while keeping a top bar switcher visible.
+/// `upgrade_required`, `error` without a connection, and still unlocking) while keeping a top bar switcher visible.
 @MainActor
 final class E2EEGatePreviewController: UIViewController {
   private static let workspaceId = "ws-e2ee-preview"
   private let initialKind: RuntimeContract.E2eeWorkspaceStateKind
-  private let segmented = UISegmentedControl(items: ["Locked", "Approval", "Keys", "Revoked", "Upgrade", "Offline"])
+  private let segmented = UISegmentedControl(items: ["Locked", "Approval", "Keys", "Revoked", "Upgrade", "Offline", "Unlocking"])
   private let gateView = E2EEGateStateView()
   private let kinds: [RuntimeContract.E2eeWorkspaceStateKind] = [
     .locked, .awaitingApproval, .awaitingKeys, .revoked, .upgradeRequired, .error,
@@ -227,7 +252,11 @@ final class E2EEGatePreviewController: UIViewController {
   }
 
   private func renderSelected() {
-    let idx = max(0, min(segmented.selectedSegmentIndex, kinds.count - 1))
+    guard segmented.selectedSegmentIndex < kinds.count else {
+      gateView.applyUnreported(workspaceId: Self.workspaceId, running: true)
+      return
+    }
+    let idx = max(0, segmented.selectedSegmentIndex)
     let kind = kinds[idx]
     gateView.apply(
       state: E2EEWorkspaceState(

@@ -31,28 +31,31 @@ extension OutboxPersistence {
     return parts.count == 3 ? String(parts[2]) : nil
   }
 
-  static let local = OutboxPersistence(
-    generation: { LocalStore.shared.generation },
-    read: { key in
-      if let workspace = workspaceId(forOutboxKey: key),
-         WorkspaceModePins.shared.mode(workspace) == .e2ee {
-        return nil
-      }
-      return await withCheckedContinuation { continuation in
-        LocalStore.asyncInteractive { continuation.resume(returning: (try? LocalStore.shared.read(key)) ?? nil) }
-      }
-    },
-    write: { key, value, generation in
-      if let workspace = workspaceId(forOutboxKey: key),
-         WorkspaceModePins.shared.mode(workspace) == .e2ee {
-        return
-      }
-      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-        LocalStore.asyncInteractive {
-          continuation.resume(with: Result { try LocalStore.shared.write(key, value, generation: generation) })
+  static let local = stored(in: .shared, vault: .shared)
+
+  static func stored(in store: LocalStore, vault: WorkspaceCacheVault) -> OutboxPersistence {
+    OutboxPersistence(
+      generation: { store.generation },
+      read: { key in
+        let encrypted = workspaceId(forOutboxKey: key).flatMap { WorkspaceModePins.shared.mode($0) == .e2ee ? $0 : nil }
+        let generation = store.generation
+        while true {
+          // A locked workspace cannot be read yet. Treating it as empty would overwrite its unsent messages.
+          if let encrypted { await vault.waitUntilUnlocked(encrypted) }
+          let saved: String? = await withCheckedContinuation { continuation in
+            LocalStore.asyncInteractive { continuation.resume(returning: (try? store.read(key)) ?? nil) }
+          }
+          guard saved == nil, let encrypted, !vault.isUnlocked(encrypted), store.generation == generation else { return saved }
         }
-      }
-    })
+      },
+      write: { key, value, generation in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+          LocalStore.asyncInteractive {
+            continuation.resume(with: Result { try store.write(key, value, generation: generation) })
+          }
+        }
+      })
+  }
 }
 
 @MainActor

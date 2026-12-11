@@ -198,7 +198,7 @@ function makeInMemoryCloudEnv(accountId) {
             value: {
               genesisHash: w.genesisHash,
               checkpoint: { headHash, length: w.recordsHex.length },
-              recordsHex: [...w.recordsHex],
+              recordsHex: w.recordsHex.slice(params.args.fromIndex),
               nextCursor: null,
             },
           };
