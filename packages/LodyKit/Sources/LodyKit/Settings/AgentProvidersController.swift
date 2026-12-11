@@ -9,8 +9,10 @@ struct AgentProviderRequest: Encodable, Sendable {
   var setup: AgentProviderSetup?
   var base: AgentProviderItem?
   var fields: AgentProviderFields?
+  var revision: Int?
+  var decision: String?
 
-  private enum CodingKeys: String, CodingKey { case workspaceId, action, machineId, id, setup, base, fields }
+  private enum CodingKeys: String, CodingKey { case workspaceId, action, machineId, id, setup, base, fields, revision, decision }
   func encode(to encoder: Encoder) throws {
     var values = encoder.container(keyedBy: CodingKeys.self)
     try values.encode(workspaceId, forKey: .workspaceId)
@@ -21,6 +23,8 @@ struct AgentProviderRequest: Encodable, Sendable {
     if let base { try values.encode(base, forKey: .base) }
     else if action == "save" { try values.encodeNil(forKey: .base) }
     try values.encodeIfPresent(fields, forKey: .fields)
+    try values.encodeIfPresent(revision, forKey: .revision)
+    try values.encodeIfPresent(decision, forKey: .decision)
   }
 }
 
@@ -345,6 +349,8 @@ final class AgentProvidersController: UIViewController {
     if let item = snapshot?.providers.first(where: { "provider:\($0.id)" == id && $0.machineId == machine.id }) {
       let action = name == "rowAction" ? body["actionId"] as? String : "edit"
       switch action {
+      case "edit" where item.needsReview == true:
+        if live, machine.canManage { pushReview(item, machine: machine) }
       case "edit": pushEditor(for: item, selectedOption: nil, from: self)
       case "delete" where live && !item.readOnly && machine.canManage:
         confirmDelete(name: item.name) { [weak self] in self?.mutate("delete", item: item) }
@@ -364,6 +370,16 @@ final class AgentProvidersController: UIViewController {
         mutate("retrySetup", setup: setup)
       }
     }
+  }
+
+  private func pushReview(_ item: AgentProviderItem, machine: AgentProviderMachine) {
+    let controller = AgentProviderReviewController(machine: machine, item: item, scope: scope, service: service)
+    controller.decided = { [weak self] next in
+      guard let self else { return }
+      self.accept(AgentProviderSections.merging(next, into: self.snapshot, machineID: machine.id))
+      self.render()
+    }
+    LodyShell.shared.pushNative(controller, title: AgentProviderReviewController.title(item), from: self)
   }
 
   private func availableCatalog(for machine: AgentProviderMachine) -> [AgentProviderCatalogItem] {

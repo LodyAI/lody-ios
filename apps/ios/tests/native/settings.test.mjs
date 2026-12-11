@@ -276,6 +276,7 @@ test('remote machine writes require the authenticated machine owner and agent ed
 function fakeMachine(machineId, display) {
   const configs = new Map();
   const setups = new Map();
+  const pending = new Map();
   const answered = new Map();
   const ops = [];
   let revision = 0;
@@ -294,6 +295,11 @@ function fakeMachine(machineId, display) {
     });
     for (const { config } of configs.values())
       display.set(['agentConfig', config.id], shown(config));
+    for (const { config } of pending.values())
+      display.set(['agentConfig', config.id], {
+        ...shown(config),
+        needsReview: true,
+      });
     for (const [id, item] of setups)
       display.set(['providerSetup', id], {
         v: 1,
@@ -326,7 +332,18 @@ function fakeMachine(machineId, display) {
   const conflict = { ok: false, code: 'conflict', error: 'changed elsewhere' };
   const apply = (op) => {
     if (op.action === 'list')
-      return { ok: true, configs: [...configs.values()].map(viewOf) };
+      return {
+        ok: true,
+        configs: [...configs.values()].map(viewOf),
+        pendingReview: [...pending.values()].map(viewOf),
+      };
+    if (op.action === 'review') {
+      const found = pending.get(op.id);
+      if (found?.revision !== op.expectedRevision) return conflict;
+      pending.delete(op.id);
+      if (op.decision === 'keep') configs.set(op.id, found);
+      return { ok: true };
+    }
     if (op.action === 'save') {
       const current = configs.get(op.config.id);
       if (
@@ -371,6 +388,8 @@ function fakeMachine(machineId, display) {
     ops,
     configs,
     setups,
+    pending,
+    republish: publish,
     failSetup(id) {
       Object.assign(setups.get(id), {
         status: 'failed',
@@ -698,6 +717,68 @@ test('a conflict is shown and nothing is overwritten', async () => {
   );
   assert.equal(store.configs.get(providerId).config.name, 'Renamed elsewhere');
   assert.deepEqual(writes, []);
+});
+
+test('an Agent waiting for review shows what it would run and is decided with its revision', async () => {
+  const { store, run, writes } = providerFixture();
+  store.pending.set(providerId, {
+    revision: 3,
+    config: {
+      id: providerId,
+      machineId: 'm1',
+      ...providerFields,
+      cliType: 'custom',
+      agentType: `custom-${providerId}`,
+      customAcp: { command: '/bin/agent', args: ['--acp'] },
+      env: {
+        API_KEY: 'synthetic-private-key',
+        ANTHROPIC_BASE_URL: 'https://api.example.com',
+      },
+    },
+  });
+  store.republish();
+  const listed = await run({ ...providerScope, action: 'list' });
+  assert.equal(listed.providers[0].needsReview, true);
+  const read = await run({
+    ...providerScope,
+    action: 'reviewRead',
+    machineId: 'm1',
+    id: providerId,
+  });
+  assert.equal(read.review.command, '/bin/agent --acp');
+  assert.equal(read.review.revision, 3);
+  assert.deepEqual(
+    read.review.env.map((item) => [item.name, item.value]),
+    [
+      ['API_KEY', undefined],
+      ['ANTHROPIC_BASE_URL', 'https://api.example.com'],
+    ],
+  );
+  assert.equal(leaks(read), false);
+  const stale = {
+    ...providerScope,
+    action: 'review',
+    machineId: 'm1',
+    id: providerId,
+    decision: 'keep',
+  };
+  await assert.rejects(run({ ...stale, revision: 2 }), /provider_conflict/);
+  assert.equal(store.pending.size, 1);
+  const kept = await run({ ...stale, revision: 3 });
+  assert.equal(
+    kept.providers.find((item) => item.id === providerId).needsReview,
+    undefined,
+  );
+  assert.equal(store.configs.has(providerId), true);
+  assert.deepEqual(writes, []);
+  store.pending.set(providerId, {
+    revision: 5,
+    config: store.configs.get(providerId).config,
+  });
+  store.configs.delete(providerId);
+  const removed = await run({ ...stale, decision: 'remove', revision: 5 });
+  assert.equal(removed.providers.length, 0);
+  assert.equal(store.configs.size + store.pending.size, 0);
 });
 
 test('removing an Agent and managing its setup use the machine request only', async () => {

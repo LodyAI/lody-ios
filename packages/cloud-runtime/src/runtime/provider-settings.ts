@@ -105,6 +105,7 @@ export function providerRows(
         command: text(launch.command),
         args: strings(launch.args),
         readOnly,
+        ...(value.needsReview === true ? { needsReview: true } : {}),
       });
     } else if (
       row.key[0] === 'providerSetup' &&
@@ -222,6 +223,8 @@ export async function agentProviders(
     selected = request.machineId;
   else if (request.action === 'delete' || request.action === 'refresh')
     selected = request.base.machineId;
+  else if (request.action === 'review' || request.action === 'reviewRead')
+    selected = request.machineId;
   else selected = request.setup.machineId;
   if (selected && !machines.some((item) => item.id === selected))
     throw new Error('machine_unavailable');
@@ -346,11 +349,18 @@ export async function agentProviders(
         send,
       });
       const rows = displayed;
+      if (change.review) result.review = change.review;
       const removed = new Set(
         [change.removeProvider, change.provider?.id].filter(Boolean),
       );
       result.providers.push(
-        ...rows.providers.filter((item) => !removed.has(item.id)),
+        ...rows.providers
+          .filter((item) => !removed.has(item.id))
+          .map((item) => {
+            if (item.id !== change.kept) return item;
+            const { needsReview: _review, ...kept } = item;
+            return kept;
+          }),
         ...(change.provider ? [change.provider] : []),
       );
       result.setups.push(

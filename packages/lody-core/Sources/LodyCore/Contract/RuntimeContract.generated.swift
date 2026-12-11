@@ -1066,6 +1066,73 @@ extension RuntimeContract {
     }
   }
 
+  public struct AgentProvidersParamsReviewRead: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var machineId: String
+    public var id: String
+    public init(workspaceId: String, userId: String, machineId: String, id: String) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.machineId = machineId
+      self.id = id
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+      self.id = try c.decode(String.self, forKey: Key("id"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.id, forKey: Key("id"))
+    }
+  }
+
+  public enum AgentProvidersParamsReviewDecision: String, Codable, Sendable, Equatable, CaseIterable {
+    case keep = "keep"
+    case remove = "remove"
+  }
+
+  public struct AgentProvidersParamsReview: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var machineId: String
+    public var id: String
+    public var revision: Int
+    public var decision: AgentProvidersParamsReviewDecision
+    public init(workspaceId: String, userId: String, machineId: String, id: String, revision: Int, decision: AgentProvidersParamsReviewDecision) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.machineId = machineId
+      self.id = id
+      self.revision = revision
+      self.decision = decision
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+      self.id = try c.decode(String.self, forKey: Key("id"))
+      self.revision = try c.decode(Int.self, forKey: Key("revision"))
+      self.decision = try c.decode(AgentProvidersParamsReviewDecision.self, forKey: Key("decision"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.id, forKey: Key("id"))
+      try c.encode(self.revision, forKey: Key("revision"))
+      try c.encode(self.decision, forKey: Key("decision"))
+    }
+  }
+
   public struct AgentProvidersParamsRetrySetup: Codable, Sendable, Equatable {
     public var workspaceId: String
     public var userId: String
@@ -1117,6 +1184,8 @@ extension RuntimeContract {
     case save(AgentProvidersParamsSave)
     case delete(AgentProvidersParamsDelete)
     case refresh(AgentProvidersParamsRefresh)
+    case reviewRead(AgentProvidersParamsReviewRead)
+    case review(AgentProvidersParamsReview)
     case retrySetup(AgentProvidersParamsRetrySetup)
     case deleteSetup(AgentProvidersParamsDeleteSetup)
     public init(from decoder: any Decoder) throws {
@@ -1127,6 +1196,8 @@ extension RuntimeContract {
       case "save": self = .save(try AgentProvidersParamsSave(from: decoder))
       case "delete": self = .delete(try AgentProvidersParamsDelete(from: decoder))
       case "refresh": self = .refresh(try AgentProvidersParamsRefresh(from: decoder))
+      case "reviewRead": self = .reviewRead(try AgentProvidersParamsReviewRead(from: decoder))
+      case "review": self = .review(try AgentProvidersParamsReview(from: decoder))
       case "retrySetup": self = .retrySetup(try AgentProvidersParamsRetrySetup(from: decoder))
       case "deleteSetup": self = .deleteSetup(try AgentProvidersParamsDeleteSetup(from: decoder))
       default: throw DecodingError.dataCorruptedError(forKey: Key("action"), in: c, debugDescription: "Unknown action \(tag)")
@@ -1146,6 +1217,12 @@ extension RuntimeContract {
         try value.encode(to: encoder)
       case .refresh(let value):
         try c.encode("refresh", forKey: Key("action"))
+        try value.encode(to: encoder)
+      case .reviewRead(let value):
+        try c.encode("reviewRead", forKey: Key("action"))
+        try value.encode(to: encoder)
+      case .review(let value):
+        try c.encode("review", forKey: Key("action"))
         try value.encode(to: encoder)
       case .retrySetup(let value):
         try c.encode("retrySetup", forKey: Key("action"))
@@ -1251,13 +1328,15 @@ extension RuntimeContract {
     public var catalog: [AgentProvidersResultCatalogItem]
     public var presets: [ProviderPreset]?
     public var authRequired: Bool?
-    public init(machines: [AgentProvidersResultMachinesItem], providers: [ProviderItem], setups: [ProviderSetup], catalog: [AgentProvidersResultCatalogItem], presets: [ProviderPreset]? = nil, authRequired: Bool? = nil) {
+    public var review: ProviderReview?
+    public init(machines: [AgentProvidersResultMachinesItem], providers: [ProviderItem], setups: [ProviderSetup], catalog: [AgentProvidersResultCatalogItem], presets: [ProviderPreset]? = nil, authRequired: Bool? = nil, review: ProviderReview? = nil) {
       self.machines = machines
       self.providers = providers
       self.setups = setups
       self.catalog = catalog
       self.presets = presets
       self.authRequired = authRequired
+      self.review = review
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -1267,6 +1346,7 @@ extension RuntimeContract {
       self.catalog = try c.decode([AgentProvidersResultCatalogItem].self, forKey: Key("catalog"))
       self.presets = try c.decodeIfPresent([ProviderPreset].self, forKey: Key("presets"))
       self.authRequired = try c.decodeIfPresent(Bool.self, forKey: Key("authRequired"))
+      self.review = try c.decodeIfPresent(ProviderReview.self, forKey: Key("review"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -1276,6 +1356,7 @@ extension RuntimeContract {
       try c.encode(self.catalog, forKey: Key("catalog"))
       try c.encodeIfPresent(self.presets, forKey: Key("presets"))
       try c.encodeIfPresent(self.authRequired, forKey: Key("authRequired"))
+      try c.encodeIfPresent(self.review, forKey: Key("review"))
     }
   }
 
@@ -10296,7 +10377,8 @@ extension RuntimeContract {
     public var command: String
     public var args: [String]
     public var readOnly: Bool
-    public init(id: String, machineId: String, name: String, prompt: String, cliType: String, agentType: String, command: String, args: [String], readOnly: Bool) {
+    public var needsReview: Bool?
+    public init(id: String, machineId: String, name: String, prompt: String, cliType: String, agentType: String, command: String, args: [String], readOnly: Bool, needsReview: Bool? = nil) {
       self.id = id
       self.machineId = machineId
       self.name = name
@@ -10306,6 +10388,7 @@ extension RuntimeContract {
       self.command = command
       self.args = args
       self.readOnly = readOnly
+      self.needsReview = needsReview
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -10318,6 +10401,7 @@ extension RuntimeContract {
       self.command = try c.decode(String.self, forKey: Key("command"))
       self.args = try c.decode([String].self, forKey: Key("args"))
       self.readOnly = try c.decode(Bool.self, forKey: Key("readOnly"))
+      self.needsReview = try c.decodeIfPresent(Bool.self, forKey: Key("needsReview"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -10330,6 +10414,7 @@ extension RuntimeContract {
       try c.encode(self.command, forKey: Key("command"))
       try c.encode(self.args, forKey: Key("args"))
       try c.encode(self.readOnly, forKey: Key("readOnly"))
+      try c.encodeIfPresent(self.needsReview, forKey: Key("needsReview"))
     }
   }
 
@@ -10427,6 +10512,80 @@ extension RuntimeContract {
       try c.encode(self.tokenEnvKey, forKey: Key("tokenEnvKey"))
       try c.encode(self.protectedEnvKeys, forKey: Key("protectedEnvKeys"))
       try c.encode(self.modes, forKey: Key("modes"))
+    }
+  }
+
+  public struct ProviderReviewEnvItem: Codable, Sendable, Equatable {
+    public var name: String
+    public var value: String?
+    public init(name: String, value: String? = nil) {
+      self.name = name
+      self.value = value
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.name = try c.decode(String.self, forKey: Key("name"))
+      self.value = try c.decodeIfPresent(String.self, forKey: Key("value"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.name, forKey: Key("name"))
+      try c.encodeIfPresent(self.value, forKey: Key("value"))
+    }
+  }
+
+  public struct ProviderReview: Codable, Sendable, Equatable {
+    public var id: String
+    public var name: String
+    public var revision: Int
+    public var cliType: String
+    public var agentType: String
+    public var command: String?
+    public var runtime: [String]
+    public var endpoint: String?
+    public var gateway: String?
+    public var env: [ProviderReviewEnvItem]
+    public var prompt: String?
+    public init(id: String, name: String, revision: Int, cliType: String, agentType: String, command: String? = nil, runtime: [String], endpoint: String? = nil, gateway: String? = nil, env: [ProviderReviewEnvItem], prompt: String? = nil) {
+      self.id = id
+      self.name = name
+      self.revision = revision
+      self.cliType = cliType
+      self.agentType = agentType
+      self.command = command
+      self.runtime = runtime
+      self.endpoint = endpoint
+      self.gateway = gateway
+      self.env = env
+      self.prompt = prompt
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.id = try c.decode(String.self, forKey: Key("id"))
+      self.name = try c.decode(String.self, forKey: Key("name"))
+      self.revision = try c.decode(Int.self, forKey: Key("revision"))
+      self.cliType = try c.decode(String.self, forKey: Key("cliType"))
+      self.agentType = try c.decode(String.self, forKey: Key("agentType"))
+      self.command = try c.decodeIfPresent(String.self, forKey: Key("command"))
+      self.runtime = try c.decode([String].self, forKey: Key("runtime"))
+      self.endpoint = try c.decodeIfPresent(String.self, forKey: Key("endpoint"))
+      self.gateway = try c.decodeIfPresent(String.self, forKey: Key("gateway"))
+      self.env = try c.decode([ProviderReviewEnvItem].self, forKey: Key("env"))
+      self.prompt = try c.decodeIfPresent(String.self, forKey: Key("prompt"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.id, forKey: Key("id"))
+      try c.encode(self.name, forKey: Key("name"))
+      try c.encode(self.revision, forKey: Key("revision"))
+      try c.encode(self.cliType, forKey: Key("cliType"))
+      try c.encode(self.agentType, forKey: Key("agentType"))
+      try c.encodeIfPresent(self.command, forKey: Key("command"))
+      try c.encode(self.runtime, forKey: Key("runtime"))
+      try c.encodeIfPresent(self.endpoint, forKey: Key("endpoint"))
+      try c.encodeIfPresent(self.gateway, forKey: Key("gateway"))
+      try c.encode(self.env, forKey: Key("env"))
+      try c.encodeIfPresent(self.prompt, forKey: Key("prompt"))
     }
   }
 

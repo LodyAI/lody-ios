@@ -28,6 +28,8 @@ struct AgentProviderItem: Codable, Equatable, Sendable {
   var readOnly: Bool = false
   var command: String = ""
   var args: [String] = []
+  /// Saved in the workspace before its machine stored Agents; it cannot run until its owner keeps it.
+  var needsReview: Bool?
 }
 
 struct AgentProviderSetup: Codable, Equatable, Sendable {
@@ -57,6 +59,7 @@ struct AgentProviderSnapshot: Codable, Equatable, Sendable {
   var catalog: [AgentProviderCatalogItem]
   var authRequired: Bool?
   var presets: [ProviderPreset]?
+  var review: AgentProviderReview?
 }
 
 enum AgentProviderSections {
@@ -130,7 +133,7 @@ enum AgentProviderSections {
       row.title = provider.name.isEmpty ? RemoteSettingsSections.agentName(provider.agentType) : provider.name
       row.image = provider.cliType == "custom" ? "terminal" : "sparkles"
       row.imageAsset = LodyAgentIcon.asset(cliType: provider.cliType, agentType: provider.agentType) ?? ""
-      row.subtitle = subtitle(provider)
+      row.subtitle = provider.needsReview == true ? text("needsReview") : subtitle(provider)
       row.accessibilityValue = quotaSummary(windows[provider.id] ?? [])
       if let refreshing, refreshing.id == provider.id {
         row.subtitle = refreshing.text
@@ -140,9 +143,9 @@ enum AgentProviderSections {
       row.disclosure = true
       row.navigates = true
       if !busy, !locked, !provider.readOnly {
-        if manage { row.menuActions = [action("edit", "edit", "pencil")] }
-        if machine.online { row.menuActions.append(action("refresh", "refresh", "arrow.clockwise")) }
-        if manage { row.menuActions.append(action("delete", "delete", "trash", destructive: true)) }
+        if manage && provider.needsReview != true { row.menuActions = [action("edit", "edit", "pencil")] }
+        if machine.online && provider.needsReview != true { row.menuActions.append(action("refresh", "refresh", "arrow.clockwise")) }
+        if manage && provider.needsReview != true { row.menuActions.append(action("delete", "delete", "trash", destructive: true)) }
       }
       row.actions = row.menuActions
       return row

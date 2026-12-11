@@ -2,6 +2,7 @@ import type { z } from 'zod/v4';
 import type {
   AgentProvidersParams,
   ProviderItem,
+  ProviderReview,
   ProviderSetup,
 } from '../contract/settings.ts';
 import { registryProviderCatalog } from '../protocol/provider-catalog';
@@ -19,6 +20,7 @@ import { applyProviderAdvanced } from './provider-detail';
 
 type Request = z.infer<typeof AgentProvidersParams>;
 type Item = z.infer<typeof ProviderItem>;
+type Review = z.infer<typeof ProviderReview>;
 type Setup = z.infer<typeof ProviderSetup>;
 type Obj = Record<string, unknown>;
 const object = (value: unknown): Obj =>
@@ -45,6 +47,9 @@ export type AgentChange = {
   setup?: Setup;
   removeProvider?: string;
   removeSetup?: string;
+  /** The Agent was kept after review: it no longer waits for it. */
+  kept?: string;
+  review?: Review;
 };
 
 type Args = {
@@ -96,6 +101,27 @@ export async function changeThroughMachine(args: Args): Promise<AgentChange> {
     return view;
   };
 
+  if (request.action === 'reviewRead') {
+    const listed = accept(await call({ action: 'list' }));
+    const view = listed.pendingReview?.find((item) => item.id === request.id);
+    // Decided on another device meanwhile.
+    if (!view) throw new Error('provider_conflict');
+    return { review: reviewOf(view) };
+  }
+  if (request.action === 'review') {
+    accept(
+      await call({
+        action: 'review',
+        operationId: operationId(),
+        id: request.id,
+        expectedRevision: request.revision,
+        decision: request.decision,
+      }),
+    );
+    return request.decision === 'keep'
+      ? { kept: request.id }
+      : { removeProvider: request.id };
+  }
   if (request.action === 'retrySetup' || request.action === 'deleteSetup') {
     if (!machine.supportsSetup) throw new Error('provider_setup_unsupported');
     const { setup } = request;
@@ -311,4 +337,45 @@ function sameProvider(view: AgentConfigView, base: Item) {
         JSON.stringify(launch.args ?? []) !== JSON.stringify(base.args)))
   )
     throw new Error('provider_conflict');
+}
+
+/** What the Agent would run, for the owner's decision. Values of environment variables stay hidden. */
+function reviewOf(view: AgentConfigView): Review {
+  const launch = object(view.customAcp);
+  const codex = object(view.codexAuth);
+  const runtime = Object.entries(object(view.runtimeOverrides)).map(
+    ([name, value]) =>
+      typeof value === 'string'
+        ? `${name}: ${value}`
+        : `${name}: ${JSON.stringify(value)}`,
+  );
+  return {
+    id: view.id,
+    name: view.name,
+    revision: view.revision,
+    cliType: view.cliType,
+    agentType: view.agentType,
+    ...(text(launch.command)
+      ? {
+          command: [
+            text(launch.command),
+            ...(Array.isArray(launch.args)
+              ? launch.args.filter((item) => typeof item === 'string')
+              : []),
+          ].join(' '),
+        }
+      : {}),
+    runtime,
+    ...(codex.mode === 'api-key' && text(codex.baseUrl)
+      ? { endpoint: text(codex.baseUrl) }
+      : {}),
+    ...(text(view.magpieGatewayUrl)
+      ? { gateway: text(view.magpieGatewayUrl) }
+      : {}),
+    env: Object.entries(view.env).map(([name, entry]) => ({
+      name,
+      ...(typeof entry.value === 'string' ? { value: entry.value } : {}),
+    })),
+    ...(text(view.prompt) ? { prompt: text(view.prompt) } : {}),
+  };
 }

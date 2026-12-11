@@ -39,6 +39,8 @@ export type AgentConfigOutcome =
   | {
       ok: true;
       configs?: AgentConfigView[];
+      /** Found in the shared document before the machine owned its Agents; cannot run yet. */
+      pendingReview?: AgentConfigView[];
       revision?: number;
       id?: string;
     }
@@ -229,22 +231,27 @@ const CODES = new Set(['conflict', 'not-found', 'invalid', 'unavailable']);
 export function parseOutcome(value: unknown): AgentConfigOutcome {
   const outcome = object(value);
   if (outcome.ok === true) {
-    const configs = Array.isArray(outcome.configs)
-      ? (outcome.configs.map(object) as AgentConfigView[])
-      : undefined;
-    if (
-      configs?.some(
-        (item) =>
-          !text(item.id) ||
-          !text(item.machineId) ||
-          typeof item.revision !== 'number' ||
-          !object(item.env),
+    const views = (value: unknown) => {
+      if (!Array.isArray(value)) return undefined;
+      const list = value.map(object) as AgentConfigView[];
+      if (
+        list.some(
+          (item) =>
+            !text(item.id) ||
+            !text(item.machineId) ||
+            typeof item.revision !== 'number' ||
+            !object(item.env),
+        )
       )
-    )
-      throw new Error('agent_config_unanswered');
+        throw new Error('agent_config_unanswered');
+      return list;
+    };
+    const configs = views(outcome.configs);
+    const pendingReview = views(outcome.pendingReview);
     return {
       ok: true,
       ...(configs ? { configs } : {}),
+      ...(pendingReview ? { pendingReview } : {}),
       ...(typeof outcome.revision === 'number'
         ? { revision: outcome.revision }
         : {}),
