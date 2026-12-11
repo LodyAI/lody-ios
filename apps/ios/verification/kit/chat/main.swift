@@ -447,6 +447,9 @@ assert(previewKinds.contains("text"))
 assert(!previewKinds.contains("meta"), "Read-only context-menu peeks omit message actions")
 assert(previewRows.contains { $0.kind == "summary" && !$0.attention })
 assert(ChatTranscript.previewRows(from: "{}").isEmpty)
+let previewTail = ChatTranscript.previewTailRows(from: previewCache, limit: 1)
+assert(previewTail.count == 1 && previewTail.first == previewRows.last, "Tail preview returns the newest visible rows in order")
+assert(ChatTranscript.previewTailRows(from: previewCache, limit: 0).isEmpty)
 assert(
   ChatTranscriptPreviewMetrics.itemWidth(collectionWidth: 0) == 288,
   "A context-menu preview must not measure rows against a zero collection"

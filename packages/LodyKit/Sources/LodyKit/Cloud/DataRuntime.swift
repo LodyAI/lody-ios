@@ -33,6 +33,12 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private var retainedSessions: [String] = []
   private var sessionWatchers = SessionSubscriptions()
   var reservedSessions: [String] = []
+  var externalReserveCounts: [String: Int] = [:]
+  var previewWatchers: [String: [UUID: @MainActor (String) -> Void]] = [:]
+  var previewReserved: Set<String> = []
+  private var recentPreviewPayloads: [SessionCacheKey: String] = [:]
+  private var recentPreviewOrder: [SessionCacheKey] = []
+  private static let maxRecentPreviewPayloads = 16
   var userId = ""
   private let localStore: LocalStore
   private let sessionCacheDebounceNanoseconds: UInt64
@@ -140,7 +146,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       cachedE2EEContentTokenCredential = nil
       for task in attachmentTokenRefreshTasks.values { task.cancel() }
       attachmentTokenRefreshTasks.removeAll()
-      sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; sessionSnapshot = nil; retainedSessions = []; reservedSessions = []; billing.clear()
+      sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; sessionSnapshot = nil; retainedSessions = []; reservedSessions = []; externalReserveCounts = [:]; previewWatchers = [:]; previewReserved = []; recentPreviewPayloads = [:]; recentPreviewOrder = []; billing.clear()
     }
     disposeView()
     self.userId = userId; cacheErrorShown = false
@@ -165,7 +171,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     cachedE2EEContentTokenCredential = nil
     for task in attachmentTokenRefreshTasks.values { task.cancel() }
     attachmentTokenRefreshTasks.removeAll()
-    workspace = nil; workspaceGenesisHash = nil; sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; retainedSessions = []; reservedSessions = []; userId = ""; billing.clear(); disposeView(); publish("stopped", reason: "unsubscribe")
+    workspace = nil; workspaceGenesisHash = nil; sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; retainedSessions = []; reservedSessions = []; externalReserveCounts = [:]; previewWatchers = [:]; previewReserved = []; recentPreviewPayloads = [:]; recentPreviewOrder = []; userId = ""; billing.clear(); disposeView(); publish("stopped", reason: "unsubscribe")
   }
 
   /// Asks the runtime to try unlocking again, first rebuilding one that gave up restarting.
@@ -515,6 +521,14 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       return
     }
     let fits = session.utf8.count <= 12 * 1024 * 1024
+    if fits {
+      if let key {
+        recordPreviewPayload(session, for: key)
+      }
+      if let watchers = previewWatchers[id], !watchers.isEmpty {
+        for watcher in watchers.values { watcher(session) }
+      }
+    }
     if fits, synced == true, let key, allowsSessionCache(key.workspace) {
       let isInitialSync = syncedSessions.insert(key).inserted
       enqueueSessionWrite(session, for: key, immediate: isInitialSync || workFinished)
@@ -663,7 +677,79 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
           health.ready, contractReady, let channel else {
       throw RuntimeFailure(code: "not_ready", retryable: true)
     }
-    _ = try await channel.call(RuntimeContract.Calls.EnsureSession.self, .init(sessionId: id))
+    externalReserveCounts[id, default: 0] += 1
+    do {
+      _ = try await channel.call(RuntimeContract.Calls.EnsureSession.self, .init(sessionId: id))
+    } catch {
+      let next = (externalReserveCounts[id] ?? 1) - 1
+      if next > 0 { externalReserveCounts[id] = next } else { externalReserveCounts.removeValue(forKey: id) }
+      throw error
+    }
+  }
+
+  /// Latest in-memory session envelope JSON for a quick context-menu tail preview.
+  func cachedPreviewJSON(userId: String, workspaceId: String, sessionId: String) -> String? {
+    guard !userId.isEmpty, !workspaceId.isEmpty, !sessionId.isEmpty else { return nil }
+    return recentPreviewPayloads[SessionCacheKey(userId: userId, workspace: workspaceId, id: sessionId)]
+  }
+
+  /// Non-disruptively loads a session's latest window for context-menu preview without replacing
+  /// the foreground session or sending read receipts. Returns a cancel closure to release the peek.
+  func peekSession(_ id: String, onUpdate: @escaping @MainActor (String) -> Void) -> @MainActor () -> Void {
+    guard let workspace, !userId.isEmpty, !id.isEmpty, WorkspaceModePins.shared.allowsRuntime(workspace) else {
+      return {}
+    }
+    let token = UUID()
+    previewWatchers[id, default: [:]][token] = onUpdate
+    let key = SessionCacheKey(userId: userId, workspace: workspace, id: id)
+    if let cached = recentPreviewPayloads[key] {
+      onUpdate(cached)
+    }
+    let needsFetch = sessionId != id && !previewReserved.contains(id)
+    var fetchTask: Task<Void, Never>?
+    if needsFetch, health.ready, contractReady, let channel {
+      previewReserved.insert(id)
+      let scopeWorkspace = workspace
+      let scopeGeneration = generation
+      fetchTask = Task { @MainActor [weak self] in
+        guard let self else { return }
+        do {
+          _ = try await channel.call(RuntimeContract.Calls.EnsureSession.self, .init(sessionId: id))
+        } catch {
+          // Preview falls back gracefully to cached or empty state on failure.
+        }
+        guard self.workspace == scopeWorkspace, self.generation == scopeGeneration else { return }
+        if self.previewWatchers[id]?.isEmpty ?? true {
+          self.releasePreviewReserve(id)
+        }
+      }
+    }
+    return { [weak self] in
+      fetchTask?.cancel()
+      guard let self else { return }
+      self.previewWatchers[id]?.removeValue(forKey: token)
+      if self.previewWatchers[id]?.isEmpty == true {
+        self.previewWatchers.removeValue(forKey: id)
+        self.releasePreviewReserve(id)
+      }
+    }
+  }
+
+  private func releasePreviewReserve(_ id: String) {
+    guard previewReserved.remove(id) != nil else { return }
+    guard (externalReserveCounts[id] ?? 0) == 0 else { return }
+    reservedSessions.removeAll { $0 == id }
+    dispatch(RuntimeContract.Calls.ReleaseReserve.self, .init(sessionId: id))
+  }
+
+  private func recordPreviewPayload(_ session: String, for key: SessionCacheKey) {
+    recentPreviewPayloads[key] = session
+    recentPreviewOrder.removeAll { $0 == key }
+    recentPreviewOrder.append(key)
+    while recentPreviewOrder.count > Self.maxRecentPreviewPayloads {
+      let evicted = recentPreviewOrder.removeFirst()
+      recentPreviewPayloads.removeValue(forKey: evicted)
+    }
   }
   private func handshake(_ view: WKWebView) {
     self.channel?.close("runtime_replaced")

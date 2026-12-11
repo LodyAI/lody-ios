@@ -588,6 +588,19 @@ struct ChatTranscript {
     return []
   }
 
+  /// The most recent visible tail of a conversation for context-menu peek previews.
+  static func previewTailRows(from cache: String, limit: Int = 8) -> [ChatRow] {
+    guard limit > 0 else { return [] }
+    let visible = previewRows(from: cache).filter { row in
+      if row.kind == "delivery" { return false }
+      let text = [row.text, row.detail].joined().trimmingCharacters(in: .whitespacesAndNewlines)
+      if !text.isEmpty { return true }
+      return row.kind == "image" || row.kind == "imageStack" || row.kind == "file" || row.kind == "attachments"
+    }
+    guard visible.count > limit else { return visible }
+    return Array(visible.suffix(limit))
+  }
+
   /// Provider-proven continuation groups retain original row identities. Only
   /// the finished presentation moves user bubbles above the combined process.
   func rows(
