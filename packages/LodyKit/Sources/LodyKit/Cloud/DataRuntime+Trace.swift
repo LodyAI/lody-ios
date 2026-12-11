@@ -25,6 +25,13 @@ extension DataRuntime {
   }
 
   func recordRuntimeDiagnostic(_ value: RuntimeContract.DiagnosticEvent) {
+    if value.stage == "e2ee_open" {
+      guard let code = value.code, code.hasPrefix("ms_") else { return }
+      DiagnosticsStore.shared.record("e2ee", "workspace_open", fields: [
+        "openStage": value.stream, "elapsedMs": String(code.dropFirst(3)),
+      ])
+      return
+    }
     let tracked: Set<String> = [
       "repo_storage_backend",
       "repo_storage_fallback",
@@ -35,6 +42,11 @@ extension DataRuntime {
       "repo_room_recovered",
       "repo_open_failed",
       "network_ingress",
+      "e2ee_rpc_prepare",
+      "e2ee_rpc_grant",
+      "e2ee_rpc_channel",
+      "e2ee_rpc_send",
+      "e2ee_rpc_reply",
     ]
     guard tracked.contains(value.stage) else { return }
     let streamKind: String
@@ -52,6 +64,9 @@ extension DataRuntime {
     if value.stage == "network_ingress", let code = value.code, code.hasPrefix("kb_"),
        let kb = Int(code.dropFirst(3)), kb > 0 {
       fields["responseBytes"] = String(kb * 1024)
+    } else if value.stage.hasPrefix("e2ee_rpc_"), let code = value.code, code.hasPrefix("ms_"),
+              let elapsed = Int(code.dropFirst(3)), elapsed >= 0 {
+      fields["elapsedMs"] = String(elapsed)
     } else if let code = value.code, DiagnosticsStore.syncCode(code) == code {
       fields["syncCode"] = code
     }

@@ -182,6 +182,56 @@ final class E2EEFoundationTests: XCTestCase {
   }
 
   @MainActor
+  func testTransportFailuresKeepTheirCategoryWithoutTheAddress() {
+    func code(_ error: URLError.Code) -> String? {
+      E2EECloud.networkCode(URLError(error, userInfo: [NSLocalizedDescriptionKey: "https://secret.example"]) as NSError)
+    }
+    XCTAssertEqual(code(.notConnectedToInternet), "e2ee_network_offline")
+    XCTAssertEqual(code(.timedOut), "e2ee_network_timeout")
+    XCTAssertEqual(code(.cannotFindHost), "e2ee_network_dns")
+    XCTAssertEqual(code(.networkConnectionLost), "e2ee_network_connection_lost")
+    XCTAssertEqual(code(.secureConnectionFailed), "e2ee_network_tls")
+    XCTAssertEqual(code(.badServerResponse), "e2ee_network_failed")
+    XCTAssertNil(E2EECloud.networkCode(ConvexCloud.failure(code: 401, message: "unauthenticated")))
+  }
+
+  @MainActor
+  func testGateShowsCopyInsteadOfErrorCodes() {
+    func gate(_ reason: String, refreshing: Bool = false) -> LodyEmptyConfiguration {
+      E2EEGateStateView.configuration(
+        for: .init(workspaceId: "ws", kind: .error, reason: reason), handlers: nil, refreshing: refreshing
+      )
+    }
+    let offline = gate("e2ee_network_offline")
+    XCTAssertEqual(offline.text, gate("e2ee_cloud_unavailable").text)
+    XCTAssertNotEqual(offline.text, gate("e2ee_genesis_mismatch").text)
+    for reason in ["e2ee_network_offline", "e2ee_cloud_unavailable", "e2ee_genesis_mismatch"] {
+      XCTAssertFalse(gate(reason).secondaryText?.contains(reason) ?? true)
+    }
+    XCTAssertTrue(offline.buttonEnabled)
+    XCTAssertFalse(gate("e2ee_network_offline", refreshing: true).buttonEnabled)
+    XCTAssertTrue(gate("e2ee_network_offline", refreshing: true).button.showsActivityIndicator)
+  }
+
+  @MainActor
+  func testRefreshRunsOneAttemptAtATime() async {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let store = E2EESessionStore(pins: WorkspaceModePins(file: directory.appendingPathComponent("pins.json")))
+    store.minimumRefreshNanoseconds = 0
+    var attempts = 0
+    store.workspaceRefresher = { workspaceId in
+      attempts += 1
+      XCTAssertEqual(store.refreshingWorkspaceIds, [workspaceId])
+      await store.refresh(workspaceId: workspaceId)
+    }
+    await store.refresh(workspaceId: "ws")
+    XCTAssertEqual(attempts, 1)
+    XCTAssertTrue(store.refreshingWorkspaceIds.isEmpty)
+    await store.refresh(workspaceId: "ws")
+    XCTAssertEqual(attempts, 2)
+  }
+
+  @MainActor
   func testPairingPollStopsOnEveryFinalStatusAndNeverApproves() {
     for status in ["sending", "pending", "awaiting_approval", "awaiting_keys", "approved"] {
       XCTAssertNil(E2EEPairingOutcome.of(.requester, status: status, errorCode: nil), status)

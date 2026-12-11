@@ -79,6 +79,11 @@ extension DataRuntime {
       let result = await E2EECloud.execute(params)
       guard !Task.isCancelled, let self, self.channel === channel else { return }
       self.e2eeCloudTasks.removeValue(forKey: id)
+      if !result.ok, case .convex(let convex) = params {
+        DiagnosticsStore.shared.record("e2ee", "cloud_failed", fields: [
+          "e2eePath": convex.path, "e2eeCode": result.errorCode ?? "",
+        ])
+      }
       guard self.userId == user else {
         channel.fail(id: id, method: Call.method, code: "account_changed")
         return

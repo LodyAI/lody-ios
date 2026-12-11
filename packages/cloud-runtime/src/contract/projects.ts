@@ -197,3 +197,201 @@ export const ProjectGroupItem = z
 export const ProjectGroupsResult = z
   .object({ groups: z.array(ProjectGroupItem) })
   .meta({ id: 'ProjectGroupsResult' });
+
+export const WorktreeScriptConfig = z
+  .object({
+    bash: z.string().optional(),
+    powershell: z.string().optional(),
+    timeoutMs: z.number().int().positive().optional(),
+  })
+  .meta({ id: 'WorktreeScriptConfig' });
+
+export const ProjectHistoryProviderRef = z
+  .object({
+    cliType: z.string().min(1),
+    agentType: z.string().min(1),
+    agentConfigId: z.string().min(1).optional(),
+  })
+  .meta({ id: 'ProjectHistoryProviderRef' });
+
+export const ProjectHistoryItem = z
+  .object({
+    acpSessionId: z.string().min(1),
+    title: z.string(),
+    updatedAt: z.string().optional(),
+    importedSessionId: z.string().optional(),
+    status: z.enum(['available', 'imported', 'sync_conflict']),
+  })
+  .meta({ id: 'ProjectHistoryItem' });
+
+export const ProjectHistoryProviderState = z
+  .object({
+    providerKey: z.string().min(1),
+    provider: ProjectHistoryProviderRef,
+    label: z.string(),
+    canSync: z.boolean(),
+    lastListedAt: z.number().optional(),
+    sessions: z.array(ProjectHistoryItem),
+  })
+  .meta({ id: 'ProjectHistoryProviderState' });
+
+export const ProjectHistorySyncSummary = z
+  .object({
+    listed: z.number().int(),
+    imported: z.number().int(),
+    refreshed: z.number().int(),
+    skipped: z.number().int(),
+    conflicted: z.number().int(),
+    failed: z.number().int(),
+    failures: z.array(
+      z.object({
+        acpSessionId: z.string(),
+        message: z.string(),
+      }),
+    ),
+  })
+  .meta({ id: 'ProjectHistorySyncSummary' });
+
+export const ProjectDefaultMcpServer = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    transport: z.enum(['stdio', 'http']),
+    description: z.string().optional(),
+    connectionSummary: z.string().optional(),
+    enabledByDefault: z.boolean(),
+    configured: z.boolean(),
+  })
+  .meta({ id: 'ProjectDefaultMcpServer' });
+
+export const ProjectDefaultMcpState = z
+  .object({
+    servers: z.array(ProjectDefaultMcpServer),
+    selectedIds: z.array(z.string()),
+    customized: z.boolean(),
+    inheritingMachineDefault: z.boolean(),
+    canManage: z.boolean(),
+    readOnlyReason: z
+      .enum(['signed_out', 'not_owner', 'not_in_workspace', 'no_project'])
+      .optional(),
+  })
+  .meta({ id: 'ProjectDefaultMcpState' });
+
+const projectSettingsScope = {
+  workspaceId: z.string().min(1),
+  userId: z.string(),
+};
+
+export const ProjectSettingsParams = z
+  .discriminatedUnion('action', [
+    z.object({
+      ...projectSettingsScope,
+      action: z.literal('getWorktree'),
+      machineId: z.string().min(1),
+      localProjectId: z.string().min(1),
+    }),
+    z.object({
+      ...projectSettingsScope,
+      action: z.literal('setWorktree'),
+      machineId: z.string().min(1),
+      localProjectId: z.string().min(1),
+      phase: z.enum(['setup', 'cleanup']),
+      config: WorktreeScriptConfig,
+    }),
+    z.object({
+      ...projectSettingsScope,
+      action: z.literal('getDefaultMcp'),
+      projectKind: z.enum(['local', 'github']),
+      machineId: z.string().optional(),
+      localProjectId: z.string().optional(),
+      repoFullName: z.string().optional(),
+    }),
+    z.object({
+      ...projectSettingsScope,
+      action: z.literal('setDefaultMcp'),
+      projectKind: z.enum(['local', 'github']),
+      machineId: z.string().optional(),
+      localProjectId: z.string().optional(),
+      repoFullName: z.string().optional(),
+      serverIds: z.array(z.string()),
+    }),
+    z.object({
+      ...projectSettingsScope,
+      action: z.literal('getHistory'),
+      machineId: z.string().min(1),
+      localProjectId: z.string().min(1),
+    }),
+    z.object({
+      ...projectSettingsScope,
+      action: z.literal('syncHistory'),
+      machineId: z.string().min(1),
+      localProjectId: z.string().min(1),
+      provider: ProjectHistoryProviderRef,
+    }),
+    z.object({
+      ...projectSettingsScope,
+      action: z.literal('importHistory'),
+      machineId: z.string().min(1),
+      localProjectId: z.string().min(1),
+      provider: ProjectHistoryProviderRef,
+      acpSessionIds: z.array(z.string().min(1)).max(500),
+    }),
+    z.object({
+      ...projectSettingsScope,
+      action: z.literal('resolveHistoryConflict'),
+      machineId: z.string().min(1),
+      localProjectId: z.string().min(1),
+      provider: ProjectHistoryProviderRef,
+      sessionId: z.string().min(1),
+      acpSessionId: z.string().min(1),
+    }),
+    z.object({
+      ...projectSettingsScope,
+      action: z.literal('deleteLocalProject'),
+      machineId: z.string().min(1),
+      localProjectId: z.string().min(1),
+      projectName: z.string().optional(),
+      originalRootPath: z.string().optional(),
+    }),
+  ])
+  .meta({ id: 'ProjectSettingsParams' });
+
+export const ProjectSettingsResult = z
+  .discriminatedUnion('outcome', [
+    z.object({
+      outcome: z.literal('worktree'),
+      shell: z.enum(['bash', 'powershell']),
+      setup: WorktreeScriptConfig,
+      cleanup: WorktreeScriptConfig,
+    }),
+    z.object({
+      outcome: z.literal('worktreeSaved'),
+      phase: z.enum(['setup', 'cleanup']),
+      config: WorktreeScriptConfig,
+    }),
+    z.object({
+      outcome: z.literal('defaultMcp'),
+      state: ProjectDefaultMcpState,
+    }),
+    z.object({
+      outcome: z.literal('history'),
+      providers: z.array(ProjectHistoryProviderState),
+    }),
+    z.object({
+      outcome: z.literal('historySynced'),
+      provider: ProjectHistoryProviderState,
+    }),
+    z.object({
+      outcome: z.literal('historyImported'),
+      provider: ProjectHistoryProviderState,
+      summary: ProjectHistorySyncSummary,
+    }),
+    z.object({
+      outcome: z.literal('historyConflictResolved'),
+      provider: ProjectHistoryProviderState,
+    }),
+    z.object({
+      outcome: z.literal('deleted'),
+    }),
+  ])
+  .meta({ id: 'ProjectSettingsResult' });

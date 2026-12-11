@@ -46,6 +46,14 @@ final class AgentProvidersController: UIViewController {
   private var refreshing: (id: String, text: String)?
   private var pendingMachines: Set<String> = []
   private var live = false
+  private var lastContext = RemoteSettingsContext()
+  private lazy var addItem: UIBarButtonItem = {
+    let item = LodyFormController.barButton(symbol: "plus", label: AgentProviderSections.text("add")) { [weak self] in
+      self?.startAddFlow()
+    }
+    item.accessibilityIdentifier = "provider-add"
+    return item
+  }()
 
   private lazy var quotaRowRegistration = UICollectionView.CellRegistration<UICollectionViewListCell, AgentProviderRowContent> { cell, _, content in
     cell.contentConfiguration = content
@@ -119,10 +127,20 @@ final class AgentProvidersController: UIViewController {
         self.render()
       }
     }
+    lastContext = RemoteSettingsContext.current()
     observer = NotificationCenter.default.addObserver(forName: .lodyCatalogDidChange, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated {
-        guard let self, self.viewIfLoaded?.window != nil, !self.loading, !self.busy else { return }
-        self.refresh()
+        guard let self, self.viewIfLoaded?.window != nil else { return }
+        let next = RemoteSettingsContext.current()
+        guard next != self.lastContext else { return }
+        let presenceChanged = next.presence != self.lastContext.presence || next.connected != self.lastContext.connected
+        self.lastContext = next
+        if presenceChanged {
+          guard !self.loading, !self.busy else { return }
+          self.refresh()
+        } else {
+          self.render()
+        }
       }
     }
     restoreThenRefresh()
@@ -164,7 +182,7 @@ final class AgentProvidersController: UIViewController {
     }
     loading = true
     failed = false
-    render()
+    if snapshot == nil { render() }
     let request = AgentProviderRequest(workspaceId: scope.workspaceId, action: "list", machineId: machineID)
     Task { [weak self, service] in
       do {
@@ -224,7 +242,7 @@ final class AgentProvidersController: UIViewController {
       let withStrip = withMachineStrip(sections, snapshot: snapshot, selectedMachine: machine)
       return withQuotaLines(withStrip, snapshot: snapshot, machine: machine,
                             windows: AgentProviderSections.usageWindows(snapshot, machine: machine, usage: usage, now: LodyRelativeTime.now()))
-    } ?? [])
+    } ?? [], animated: false)
     renderHeader()
   }
 
@@ -310,12 +328,10 @@ final class AgentProvidersController: UIViewController {
   }
 
   private func renderHeader() {
-    let add = LodyFormController.barButton(symbol: "plus", label: AgentProviderSections.text("add")) { [weak self] in
-      self?.startAddFlow()
+    addItem.isEnabled = live && !busy && machine.map { !$0.readOnly && $0.online } == true
+    if parent?.navigationItem.rightBarButtonItems?.first !== addItem {
+      parent?.navigationItem.rightBarButtonItems = [addItem]
     }
-    add.accessibilityIdentifier = "provider-add"
-    add.isEnabled = live && !busy && machine.map { !$0.readOnly && $0.online } == true
-    parent?.navigationItem.rightBarButtonItems = [add]
   }
 
   private func event(_ name: String, _ body: [String: Any]) {
@@ -505,11 +521,21 @@ private struct AgentMachineStripContent: UIContentConfiguration {
 }
 
 private final class AgentMachineStripView: UIView, UIContentView {
+  private static let stripHeight: CGFloat = 48
+
   private let scroll = UIScrollView()
   private let stack = UIStackView()
+  private var lastMachines: [AgentProviderMachine] = []
+  private var lastSelectedID = ""
+  private var chips: [String: AgentMachineChip] = [:]
+  private var onSelect: (@MainActor (String) -> Void)?
 
   var configuration: UIContentConfiguration {
     didSet { apply() }
+  }
+
+  override var intrinsicContentSize: CGSize {
+    CGSize(width: UIView.noIntrinsicMetric, height: Self.stripHeight)
   }
 
   init(_ configuration: AgentMachineStripContent) {
@@ -527,12 +553,14 @@ private final class AgentMachineStripView: UIView, UIContentView {
     stack.translatesAutoresizingMaskIntoConstraints = false
     scroll.addSubview(stack)
 
+    let height = heightAnchor.constraint(equalToConstant: Self.stripHeight)
+    height.priority = .required
     NSLayoutConstraint.activate([
+      height,
       scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
       scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
       scroll.topAnchor.constraint(equalTo: topAnchor),
       scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
-      scroll.heightAnchor.constraint(equalToConstant: 48),
       stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
       stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
       stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
@@ -547,16 +575,28 @@ private final class AgentMachineStripView: UIView, UIContentView {
 
   private func apply() {
     guard let content = configuration as? AgentMachineStripContent else { return }
+    onSelect = content.onSelect
+    if content.machines == lastMachines {
+      guard content.selectedID != lastSelectedID else { return }
+      lastSelectedID = content.selectedID
+      for (id, chip) in chips {
+        chip.setSelected(id == content.selectedID)
+      }
+      return
+    }
+    lastMachines = content.machines
+    lastSelectedID = content.selectedID
+    chips.removeAll(keepingCapacity: true)
     stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
     for machine in content.machines {
       let selected = machine.id == content.selectedID
-      let pill = AgentMachineChip(machine: machine, selected: selected) {
-        content.onSelect(machine.id)
+      let machineID = machine.id
+      let pill = AgentMachineChip(machine: machine, selected: selected) { [weak self] in
+        self?.onSelect?(machineID)
       }
+      chips[machineID] = pill
       stack.addArrangedSubview(pill)
     }
-    setNeedsLayout()
-    layoutIfNeeded()
   }
 }
 
@@ -571,10 +611,8 @@ private final class AgentMachineChip: UIControl {
     super.init(frame: .zero)
     layer.cornerRadius = 18
     layer.cornerCurve = .continuous
-    backgroundColor = selected ? .lodyAccent : .tertiarySystemFill
     accessibilityIdentifier = "provider-machine-chip:\(machine.id)"
     isAccessibilityElement = true
-    accessibilityTraits = selected ? [.button, .selected] : .button
     let name = machine.name.isEmpty ? machine.id : machine.name
     let status = String(localized: String.LocalizationValue(machine.online ? "devices.online" : "devices.offline"), bundle: .lody)
     accessibilityLabel = [name, status, machine.readOnly ? AgentProviderSections.text("teammateMachine") : ""].filter { !$0.isEmpty }.joined(separator: ", ")
@@ -582,21 +620,16 @@ private final class AgentMachineChip: UIControl {
     dot.layer.cornerRadius = 3.5
     dot.backgroundColor = machine.online ? .systemGreen : .tertiaryLabel
 
-    let fg: UIColor = selected ? .systemBackground : .lodyInk
-    let subtleFg: UIColor = selected ? UIColor.systemBackground.withAlphaComponent(0.75) : .lodySecondary
-
     icon.image = UIImage(systemName: AgentProviderSections.machineSymbol(machine))
     icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
-    icon.tintColor = subtleFg
 
     label.text = name
-    label.font = .dynamic(of: 14, weight: selected ? .semibold : .medium)
-    label.textColor = fg
 
     lockIcon.image = UIImage(systemName: "lock.fill")
     lockIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 11, weight: .medium)
-    lockIcon.tintColor = subtleFg
     lockIcon.isHidden = !machine.readOnly
+
+    setSelected(selected)
 
     let row = UIStackView(arrangedSubviews: [dot, icon, label, lockIcon])
     row.axis = .horizontal
@@ -619,6 +652,17 @@ private final class AgentMachineChip: UIControl {
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
+
+  func setSelected(_ selected: Bool) {
+    backgroundColor = selected ? .lodyAccent : .tertiarySystemFill
+    accessibilityTraits = selected ? [.button, .selected] : .button
+    let fg: UIColor = selected ? .systemBackground : .lodyInk
+    let subtleFg: UIColor = selected ? UIColor.systemBackground.withAlphaComponent(0.75) : .lodySecondary
+    icon.tintColor = subtleFg
+    label.font = .dynamic(of: 14, weight: selected ? .semibold : .medium)
+    label.textColor = fg
+    lockIcon.tintColor = subtleFg
+  }
 
   override var isHighlighted: Bool {
     didSet { alpha = isHighlighted ? 0.65 : 1 }

@@ -109,7 +109,7 @@ struct LodyListVisual {
   var items: [LodyListVisualItem] = []
 }
 
-struct LodyListNotice {
+struct LodyListNotice: Equatable {
   var symbol: String = ""
   var text: String = ""
   var tint: String = ""

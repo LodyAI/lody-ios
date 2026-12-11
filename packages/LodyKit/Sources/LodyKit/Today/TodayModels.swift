@@ -534,8 +534,7 @@ struct TodayService {
       return (result.nodeId, result.snapshotBase64)
     },
     readLocalSnapshot: { accountUserId, workspaceId, ownerUserId, date in
-      guard WorkspaceModePins.shared.mode(workspaceId) == .plaintext else { return nil }
-      return await withCheckedContinuation { done in
+      await withCheckedContinuation { done in
         LocalStore.queue.async {
           let data = (try? LocalStore.shared.readTodaySnapshot(
             accountUserId: accountUserId, workspaceId: workspaceId, ownerUserId: ownerUserId, date: date
@@ -545,7 +544,7 @@ struct TodayService {
       }
     },
     writeLocalSnapshot: { base64, accountUserId, workspaceId, ownerUserId, date, generation in
-      guard WorkspaceModePins.shared.mode(workspaceId) == .plaintext, !base64.isEmpty else { return }
+      guard !base64.isEmpty else { return }
       LocalStore.queue.async {
         guard let data = Data(base64Encoded: base64) else { return }
         try? LocalStore.shared.writeTodaySnapshot(
@@ -554,8 +553,7 @@ struct TodayService {
       }
     },
     listLocalDates: { accountUserId, workspaceId, ownerUserId in
-      guard WorkspaceModePins.shared.mode(workspaceId) == .plaintext else { return [] }
-      return await withCheckedContinuation { done in
+      await withCheckedContinuation { done in
         LocalStore.queue.async {
           let dates = (try? LocalStore.shared.listCachedTodayDates(
             accountUserId: accountUserId, workspaceId: workspaceId, ownerUserId: ownerUserId

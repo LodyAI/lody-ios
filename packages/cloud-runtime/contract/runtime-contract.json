@@ -181,6 +181,11 @@
       "result": "E2eeRecoveryResult",
       "timeoutMs": 90000
     },
+    "e2eeRefresh": {
+      "params": "E2eeStatusParams",
+      "result": "E2eeStateEvent",
+      "timeoutMs": 60000
+    },
     "e2eeReplaceCheckpoint": {
       "params": "E2eeReplaceCheckpointParams",
       "result": "E2eeReplaceCheckpointResult",
@@ -306,6 +311,11 @@
       "params": "ProjectGroupsParams",
       "result": "ProjectGroupsResult",
       "timeoutMs": 45000
+    },
+    "projectSettings": {
+      "params": "ProjectSettingsParams",
+      "result": "ProjectSettingsResult",
+      "timeoutMs": 360000
     },
     "promptShortcuts": {
       "params": "PromptShortcutsParams",
@@ -4348,6 +4358,43 @@
       },
       "required": ["id", "machineId", "name", "rootPath"]
     },
+    "ProjectDefaultMcpServer": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "transport": { "type": "string", "enum": ["stdio", "http"] },
+        "description": { "type": "string" },
+        "connectionSummary": { "type": "string" },
+        "enabledByDefault": { "type": "boolean" },
+        "configured": { "type": "boolean" }
+      },
+      "required": ["id", "name", "transport", "enabledByDefault", "configured"]
+    },
+    "ProjectDefaultMcpState": {
+      "type": "object",
+      "properties": {
+        "servers": {
+          "type": "array",
+          "items": { "$ref": "ProjectDefaultMcpServer" }
+        },
+        "selectedIds": { "type": "array", "items": { "type": "string" } },
+        "customized": { "type": "boolean" },
+        "inheritingMachineDefault": { "type": "boolean" },
+        "canManage": { "type": "boolean" },
+        "readOnlyReason": {
+          "type": "string",
+          "enum": ["signed_out", "not_owner", "not_in_workspace", "no_project"]
+        }
+      },
+      "required": [
+        "servers",
+        "selectedIds",
+        "customized",
+        "inheritingMachineDefault",
+        "canManage"
+      ]
+    },
     "ProjectGroupItem": {
       "type": "object",
       "properties": {
@@ -4397,6 +4444,349 @@
         "groups": { "type": "array", "items": { "$ref": "ProjectGroupItem" } }
       },
       "required": ["groups"]
+    },
+    "ProjectHistoryItem": {
+      "type": "object",
+      "properties": {
+        "acpSessionId": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "importedSessionId": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["available", "imported", "sync_conflict"]
+        }
+      },
+      "required": ["acpSessionId", "title", "status"]
+    },
+    "ProjectHistoryProviderRef": {
+      "type": "object",
+      "properties": {
+        "cliType": { "type": "string", "minLength": 1 },
+        "agentType": { "type": "string", "minLength": 1 },
+        "agentConfigId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["cliType", "agentType"]
+    },
+    "ProjectHistoryProviderState": {
+      "type": "object",
+      "properties": {
+        "providerKey": { "type": "string", "minLength": 1 },
+        "provider": { "$ref": "ProjectHistoryProviderRef" },
+        "label": { "type": "string" },
+        "canSync": { "type": "boolean" },
+        "lastListedAt": { "type": "number" },
+        "sessions": {
+          "type": "array",
+          "items": { "$ref": "ProjectHistoryItem" }
+        }
+      },
+      "required": ["providerKey", "provider", "label", "canSync", "sessions"]
+    },
+    "ProjectHistorySyncSummary": {
+      "type": "object",
+      "properties": {
+        "listed": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "imported": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "refreshed": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "skipped": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "conflicted": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "failures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "acpSessionId": { "type": "string" },
+              "message": { "type": "string" }
+            },
+            "required": ["acpSessionId", "message"]
+          }
+        }
+      },
+      "required": [
+        "listed",
+        "imported",
+        "refreshed",
+        "skipped",
+        "conflicted",
+        "failed",
+        "failures"
+      ]
+    },
+    "ProjectSettingsParams": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "getWorktree" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "localProjectId": { "type": "string", "minLength": 1 }
+          },
+          "required": [
+            "workspaceId",
+            "userId",
+            "action",
+            "machineId",
+            "localProjectId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "setWorktree" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "localProjectId": { "type": "string", "minLength": 1 },
+            "phase": { "type": "string", "enum": ["setup", "cleanup"] },
+            "config": { "$ref": "WorktreeScriptConfig" }
+          },
+          "required": [
+            "workspaceId",
+            "userId",
+            "action",
+            "machineId",
+            "localProjectId",
+            "phase",
+            "config"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "getDefaultMcp" },
+            "projectKind": { "type": "string", "enum": ["local", "github"] },
+            "machineId": { "type": "string" },
+            "localProjectId": { "type": "string" },
+            "repoFullName": { "type": "string" }
+          },
+          "required": ["workspaceId", "userId", "action", "projectKind"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "setDefaultMcp" },
+            "projectKind": { "type": "string", "enum": ["local", "github"] },
+            "machineId": { "type": "string" },
+            "localProjectId": { "type": "string" },
+            "repoFullName": { "type": "string" },
+            "serverIds": { "type": "array", "items": { "type": "string" } }
+          },
+          "required": [
+            "workspaceId",
+            "userId",
+            "action",
+            "projectKind",
+            "serverIds"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "getHistory" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "localProjectId": { "type": "string", "minLength": 1 }
+          },
+          "required": [
+            "workspaceId",
+            "userId",
+            "action",
+            "machineId",
+            "localProjectId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "syncHistory" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "localProjectId": { "type": "string", "minLength": 1 },
+            "provider": { "$ref": "ProjectHistoryProviderRef" }
+          },
+          "required": [
+            "workspaceId",
+            "userId",
+            "action",
+            "machineId",
+            "localProjectId",
+            "provider"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "importHistory" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "localProjectId": { "type": "string", "minLength": 1 },
+            "provider": { "$ref": "ProjectHistoryProviderRef" },
+            "acpSessionIds": {
+              "maxItems": 500,
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
+          },
+          "required": [
+            "workspaceId",
+            "userId",
+            "action",
+            "machineId",
+            "localProjectId",
+            "provider",
+            "acpSessionIds"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "resolveHistoryConflict" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "localProjectId": { "type": "string", "minLength": 1 },
+            "provider": { "$ref": "ProjectHistoryProviderRef" },
+            "sessionId": { "type": "string", "minLength": 1 },
+            "acpSessionId": { "type": "string", "minLength": 1 }
+          },
+          "required": [
+            "workspaceId",
+            "userId",
+            "action",
+            "machineId",
+            "localProjectId",
+            "provider",
+            "sessionId",
+            "acpSessionId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "deleteLocalProject" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "localProjectId": { "type": "string", "minLength": 1 },
+            "projectName": { "type": "string" },
+            "originalRootPath": { "type": "string" }
+          },
+          "required": [
+            "workspaceId",
+            "userId",
+            "action",
+            "machineId",
+            "localProjectId"
+          ]
+        }
+      ]
+    },
+    "ProjectSettingsResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "outcome": { "type": "string", "const": "worktree" },
+            "shell": { "type": "string", "enum": ["bash", "powershell"] },
+            "setup": { "$ref": "WorktreeScriptConfig" },
+            "cleanup": { "$ref": "WorktreeScriptConfig" }
+          },
+          "required": ["outcome", "shell", "setup", "cleanup"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "outcome": { "type": "string", "const": "worktreeSaved" },
+            "phase": { "type": "string", "enum": ["setup", "cleanup"] },
+            "config": { "$ref": "WorktreeScriptConfig" }
+          },
+          "required": ["outcome", "phase", "config"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "outcome": { "type": "string", "const": "defaultMcp" },
+            "state": { "$ref": "ProjectDefaultMcpState" }
+          },
+          "required": ["outcome", "state"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "outcome": { "type": "string", "const": "history" },
+            "providers": {
+              "type": "array",
+              "items": { "$ref": "ProjectHistoryProviderState" }
+            }
+          },
+          "required": ["outcome", "providers"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "outcome": { "type": "string", "const": "historySynced" },
+            "provider": { "$ref": "ProjectHistoryProviderState" }
+          },
+          "required": ["outcome", "provider"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "outcome": { "type": "string", "const": "historyImported" },
+            "provider": { "$ref": "ProjectHistoryProviderState" },
+            "summary": { "$ref": "ProjectHistorySyncSummary" }
+          },
+          "required": ["outcome", "provider", "summary"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "outcome": { "type": "string", "const": "historyConflictResolved" },
+            "provider": { "$ref": "ProjectHistoryProviderState" }
+          },
+          "required": ["outcome", "provider"]
+        },
+        {
+          "type": "object",
+          "properties": { "outcome": { "type": "string", "const": "deleted" } },
+          "required": ["outcome"]
+        }
+      ]
     },
     "PromptDiffLine": {
       "type": "object",
@@ -7246,6 +7636,18 @@
         "scope": { "$ref": "DiffScope" }
       },
       "required": ["sessionId"]
+    },
+    "WorktreeScriptConfig": {
+      "type": "object",
+      "properties": {
+        "bash": { "type": "string" },
+        "powershell": { "type": "string" },
+        "timeoutMs": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
     }
   }
 }

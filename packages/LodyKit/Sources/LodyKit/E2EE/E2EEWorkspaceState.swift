@@ -14,6 +14,21 @@ public struct E2EEWorkspaceState: Equatable, Sendable {
 
   public var isUnlocked: Bool { kind == .unlocked }
 
+  /// The server could not be reached, as opposed to a refusal or failed verification.
+  var isConnectionFailure: Bool {
+    guard kind == .error, let reason else { return false }
+    return reason.hasPrefix("e2ee_network_") || reason.hasPrefix("http_5")
+      || ["e2ee_cloud_unavailable", "e2ee_cloud_busy", "convex_token_failed", "timeout"].contains(reason)
+  }
+
+  /// Content already on screen must go. Waiting for a key or a connection keeps it.
+  var closesContent: Bool {
+    switch kind {
+    case .unlocked, .plaintext, .awaitingKeys: return false
+    default: return !isConnectionFailure
+    }
+  }
+
   public init(
     workspaceId: String,
     kind: RuntimeContract.E2eeWorkspaceStateKind,
@@ -88,17 +103,29 @@ public struct E2EEPendingPairing: Equatable, Sendable, CustomStringConvertible, 
 public final class E2EESessionStore {
   public static let shared = E2EESessionStore()
 
-  public private(set) var states: [String: E2EEWorkspaceState] = [:]
+  public private(set) var states: [String: E2EEWorkspaceState] = [:] {
+    didSet { vault.setUnlocked(unlockedWorkspaceIds) }
+  }
   public private(set) var pendingInvite: E2EEPendingInvite?
   public private(set) var pendingPairing: E2EEPendingPairing?
   public private(set) var pendingUnlockWorkspaceId: String?
   private var attachmentTokens: [String: (token: String, expiresAt: Date)] = [:]
+  /// Workspaces unlocked since their content was last closed.
+  private var openedWorkspaceIds: Set<String> = []
+  /// Workspaces whose user-requested refresh is running.
+  public private(set) var refreshingWorkspaceIds: Set<String> = []
+  /// Installed by `DataRuntime`; tries to unlock again and returns when that attempt ends.
+  public var workspaceRefresher: (@MainActor (_ workspaceId: String) async -> Void)?
+  /// Keeps the progress visible when an attempt ends at once.
+  var minimumRefreshNanoseconds: UInt64 = 600_000_000
   public var attachmentTokenRefresher: (@MainActor (_ workspaceId: String) async -> String?)?
 
   private let pins: WorkspaceModePins
+  private let vault: WorkspaceCacheVault
 
-  init(pins: WorkspaceModePins = .shared) {
+  init(pins: WorkspaceModePins = .shared, vault: WorkspaceCacheVault = .shared) {
     self.pins = pins
+    self.vault = vault
   }
 
   public func state(for workspaceId: String) -> E2EEWorkspaceState? {
@@ -146,6 +173,13 @@ public final class E2EESessionStore {
         userInfo: ["workspaceId": event.workspaceId]
       )
     }
+    if next.isUnlocked {
+      openedWorkspaceIds.insert(event.workspaceId)
+    } else if next.closesContent, openedWorkspaceIds.remove(event.workspaceId) != nil {
+      NotificationCenter.default.post(
+        name: .lodyE2EEWorkspaceDidClose, object: self, userInfo: ["workspaceId": event.workspaceId]
+      )
+    }
   }
 
   public func receivePendingInvite(workspace: String?, inviteId: String, offerJson: String?, secret: String?) {
@@ -182,6 +216,26 @@ public final class E2EESessionStore {
       name: .lodyE2EEPendingActionDidChange,
       object: self,
       userInfo: ["workspaceId": workspaceId]
+    )
+    Task { await refresh(workspaceId: workspaceId) }
+  }
+
+  /// Runs one attempt per workspace at a time. The outcome arrives through `apply`.
+  func refresh(workspaceId: String) async {
+    guard let workspaceRefresher, !isUnlocked(workspaceId),
+          refreshingWorkspaceIds.insert(workspaceId).inserted else { return }
+    postRefreshChange(workspaceId)
+    let minimum = minimumRefreshNanoseconds
+    async let shown: Void? = try? Task.sleep(nanoseconds: minimum)
+    await workspaceRefresher(workspaceId)
+    _ = await shown
+    refreshingWorkspaceIds.remove(workspaceId)
+    postRefreshChange(workspaceId)
+  }
+
+  private func postRefreshChange(_ workspaceId: String) {
+    NotificationCenter.default.post(
+      name: .lodyE2EERefreshDidChange, object: self, userInfo: ["workspaceId": workspaceId]
     )
   }
 
@@ -227,6 +281,7 @@ public final class E2EESessionStore {
 
   public func clearWorkspace(_ workspaceId: String) {
     let hadState = states.removeValue(forKey: workspaceId) != nil
+    openedWorkspaceIds.remove(workspaceId)
     attachmentTokens.removeValue(forKey: workspaceId)
     if pendingUnlockWorkspaceId == workspaceId {
       pendingUnlockWorkspaceId = nil
@@ -243,6 +298,7 @@ public final class E2EESessionStore {
   public func clearAll() {
     let hadStates = !states.isEmpty
     states.removeAll()
+    openedWorkspaceIds.removeAll()
     attachmentTokens.removeAll()
     pendingInvite = nil
     pendingPairing = nil
@@ -255,5 +311,9 @@ public final class E2EESessionStore {
 
 public extension Notification.Name {
   static let lodyE2EESessionStoreDidChange = Notification.Name("LodyE2EESessionStoreDidChange")
+  /// An opened workspace was refused, such as after a removal: clear what is on screen.
+  static let lodyE2EEWorkspaceDidClose = Notification.Name("LodyE2EEWorkspaceDidClose")
+  /// Progress only. Separate from the state change, which also drives link routing.
+  static let lodyE2EERefreshDidChange = Notification.Name("LodyE2EERefreshDidChange")
   static let lodyE2EEPendingActionDidChange = Notification.Name("LodyE2EEPendingActionDidChange")
 }

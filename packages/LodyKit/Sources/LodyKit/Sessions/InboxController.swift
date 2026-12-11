@@ -230,9 +230,11 @@ final class InboxController: UIViewController {
         workspace.resolvedMode == .e2ee,
         !E2EESessionStore.shared.isUnlocked(state.workspaceId)
       else { return false }
-      let gateState = E2EESessionStore.shared.state(for: state.workspaceId)
-        ?? E2EEWorkspaceState(workspaceId: state.workspaceId, kind: .locked, requiresRecovery: true)
-      e2eeGateView.apply(state: gateState)
+      if let gateState = E2EESessionStore.shared.state(for: state.workspaceId) {
+        e2eeGateView.apply(state: gateState)
+      } else {
+        e2eeGateView.applyUnreported(workspaceId: state.workspaceId, running: state.connected || state.loading)
+      }
       e2eeGateView.wireDefaultNavigation(workspaceId: state.workspaceId, from: self)
       return true
     }()
@@ -495,10 +497,7 @@ final class InboxController: UIViewController {
       switch workspace.resolvedMode {
       case .e2ee:
         if !E2EESessionStore.shared.isUnlocked(state.workspaceId) {
-          let gateState = E2EESessionStore.shared.state(for: state.workspaceId)
-            ?? E2EEWorkspaceState(workspaceId: state.workspaceId, kind: .locked, requiresRecovery: true)
-          return E2EEGateStateView.configuration(for: gateState, handlers: nil).text
-            ?? String(localized: "e2ee.gate.locked.title", bundle: .lody)
+          return E2EEGateStateView.statusTitle(workspaceId: state.workspaceId)
         }
       case .unknown: return String(localized: "workspace.mode.unknown", bundle: .lody)
       case .plaintext: break
@@ -586,7 +585,7 @@ final class InboxController: UIViewController {
         SessionActions.create(["workspaceId": state.workspaceId, "zoomSourceLabel": String(localized: "tabs.newSession", bundle: .lody)])
       } else {
         E2EESessionStore.shared.requestUnlock(workspaceId: state.workspaceId)
-        LodyToastOverlay.shared.show(message: String(localized: "e2ee.gate.locked.title", bundle: .lody), kind: .warning)
+        LodyToastOverlay.shared.show(message: E2EEGateStateView.statusTitle(workspaceId: state.workspaceId), kind: .warning)
       }
     case .unknown:
       if source === SessionSource.live { Task { await AuthSession.shared.refreshWorkspaceModes() } }
