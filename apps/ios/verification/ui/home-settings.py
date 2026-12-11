@@ -1,6 +1,5 @@
 """Native Home Settings tab, Debug return and a nested settings page."""
 import sys
-import subprocess
 from driver import UI
 import catalog
 
@@ -50,7 +49,7 @@ today_items = ui.wait(
 assert_bottom_tabs(today_items, 'home-tab-today')
 ui.tap_frame(find_id(today_items, 'home-tab-settings')['frame'])
 ui.element('account')
-subprocess.run(['xcrun', 'simctl', 'openurl', ui.udid, 'lody:///debug'], check=True, timeout=30)
+ui.simctl('openurl', ui.udid, 'lody:///debug')
 ui.element('permission-native-preview')
 debug_items = ui.capture('debug', reuse_state=True)
 assert not find_id(debug_items, 'account')

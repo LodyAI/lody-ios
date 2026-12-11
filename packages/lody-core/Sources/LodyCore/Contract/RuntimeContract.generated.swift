@@ -4233,7 +4233,9 @@ extension RuntimeContract {
     public var isCurrent: Bool
     public var revoked: Bool
     public var safetyNumber: String
-    public init(deviceId: String, accountId: String, label: String, kind: E2eeDeviceSummaryKind, isCurrent: Bool, revoked: Bool, safetyNumber: String) {
+    public var labelFromNote: Bool?
+    public var approvedAt: Int?
+    public init(deviceId: String, accountId: String, label: String, kind: E2eeDeviceSummaryKind, isCurrent: Bool, revoked: Bool, safetyNumber: String, labelFromNote: Bool? = nil, approvedAt: Int? = nil) {
       self.deviceId = deviceId
       self.accountId = accountId
       self.label = label
@@ -4241,6 +4243,8 @@ extension RuntimeContract {
       self.isCurrent = isCurrent
       self.revoked = revoked
       self.safetyNumber = safetyNumber
+      self.labelFromNote = labelFromNote
+      self.approvedAt = approvedAt
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -4251,6 +4255,8 @@ extension RuntimeContract {
       self.isCurrent = try c.decode(Bool.self, forKey: Key("isCurrent"))
       self.revoked = try c.decode(Bool.self, forKey: Key("revoked"))
       self.safetyNumber = try c.decode(String.self, forKey: Key("safetyNumber"))
+      self.labelFromNote = try c.decodeIfPresent(Bool.self, forKey: Key("labelFromNote"))
+      self.approvedAt = try c.decodeIfPresent(Int.self, forKey: Key("approvedAt"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -4261,6 +4267,8 @@ extension RuntimeContract {
       try c.encode(self.isCurrent, forKey: Key("isCurrent"))
       try c.encode(self.revoked, forKey: Key("revoked"))
       try c.encode(self.safetyNumber, forKey: Key("safetyNumber"))
+      try c.encodeIfPresent(self.labelFromNote, forKey: Key("labelFromNote"))
+      try c.encodeIfPresent(self.approvedAt, forKey: Key("approvedAt"))
     }
   }
 
@@ -4929,26 +4937,34 @@ extension RuntimeContract {
   }
 
   public struct E2eePairApproveParams: Codable, Sendable, Equatable {
-    public var pairingSessionId: String
+    public var pairingSessionId: String?
+    public var pairingCode: String?
+    public var attemptId: String?
     public var workspaceId: String?
     public var approve: Bool
     public var autoPairId: String?
-    public init(pairingSessionId: String, workspaceId: String? = nil, approve: Bool, autoPairId: String? = nil) {
+    public init(pairingSessionId: String? = nil, pairingCode: String? = nil, attemptId: String? = nil, workspaceId: String? = nil, approve: Bool, autoPairId: String? = nil) {
       self.pairingSessionId = pairingSessionId
+      self.pairingCode = pairingCode
+      self.attemptId = attemptId
       self.workspaceId = workspaceId
       self.approve = approve
       self.autoPairId = autoPairId
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
-      self.pairingSessionId = try c.decode(String.self, forKey: Key("pairingSessionId"))
+      self.pairingSessionId = try c.decodeIfPresent(String.self, forKey: Key("pairingSessionId"))
+      self.pairingCode = try c.decodeIfPresent(String.self, forKey: Key("pairingCode"))
+      self.attemptId = try c.decodeIfPresent(String.self, forKey: Key("attemptId"))
       self.workspaceId = try c.decodeIfPresent(String.self, forKey: Key("workspaceId"))
       self.approve = try c.decode(Bool.self, forKey: Key("approve"))
       self.autoPairId = try c.decodeIfPresent(String.self, forKey: Key("autoPairId"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
-      try c.encode(self.pairingSessionId, forKey: Key("pairingSessionId"))
+      try c.encodeIfPresent(self.pairingSessionId, forKey: Key("pairingSessionId"))
+      try c.encodeIfPresent(self.pairingCode, forKey: Key("pairingCode"))
+      try c.encodeIfPresent(self.attemptId, forKey: Key("attemptId"))
       try c.encodeIfPresent(self.workspaceId, forKey: Key("workspaceId"))
       try c.encode(self.approve, forKey: Key("approve"))
       try c.encodeIfPresent(self.autoPairId, forKey: Key("autoPairId"))
@@ -5068,11 +5084,13 @@ extension RuntimeContract {
     public var workspaceId: String?
     public var pairingCode: String?
     public var deviceLabel: String?
-    public init(mode: E2eePairStartParamsMode, workspaceId: String? = nil, pairingCode: String? = nil, deviceLabel: String? = nil) {
+    public var attemptId: String?
+    public init(mode: E2eePairStartParamsMode, workspaceId: String? = nil, pairingCode: String? = nil, deviceLabel: String? = nil, attemptId: String? = nil) {
       self.mode = mode
       self.workspaceId = workspaceId
       self.pairingCode = pairingCode
       self.deviceLabel = deviceLabel
+      self.attemptId = attemptId
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -5080,6 +5098,7 @@ extension RuntimeContract {
       self.workspaceId = try c.decodeIfPresent(String.self, forKey: Key("workspaceId"))
       self.pairingCode = try c.decodeIfPresent(String.self, forKey: Key("pairingCode"))
       self.deviceLabel = try c.decodeIfPresent(String.self, forKey: Key("deviceLabel"))
+      self.attemptId = try c.decodeIfPresent(String.self, forKey: Key("attemptId"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -5087,6 +5106,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.workspaceId, forKey: Key("workspaceId"))
       try c.encodeIfPresent(self.pairingCode, forKey: Key("pairingCode"))
       try c.encodeIfPresent(self.deviceLabel, forKey: Key("deviceLabel"))
+      try c.encodeIfPresent(self.attemptId, forKey: Key("attemptId"))
     }
   }
 

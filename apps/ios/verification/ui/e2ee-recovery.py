@@ -19,18 +19,65 @@ def tap(identifier, delay='.8'):
 
 
 def scroll_to(identifier):
-    """Brings a row fully on screen and returns its frame."""
-    for _ in range(4):
+    """Brings a row fully on screen above any visible keyboard and returns its frame."""
+    for _ in range(6):
         items = ui.state()
         node = next((i for i in items if i.get('AXUniqueId') == identifier), None)
         height = items[0]['frame']['height']
-        if node and 120 < node['frame']['y'] and node['frame']['y'] + node['frame']['height'] < height - 40:
+        keyboard = ui.visible_keyboard(items)
+        bottom = keyboard['y'] - 8 if keyboard else height - 40
+        if node and 120 < node['frame']['y'] and node['frame']['y'] + node['frame']['height'] < bottom:
             return node['frame']
         # A row above the visible part needs the list pulled down, one below it pushed up.
         start, end = (.35, .7) if node and node['frame']['y'] <= 120 else (.7, .35)
-        ui.axe('drag', '--start-x', '80', '--start-y', str(height * start), '--end-x', '80', '--end-y', str(height * end),
+        ui.axe('drag', '--start-x', '80', '--start-y', str(bottom * start), '--end-x', '80', '--end-y', str(bottom * end),
                '--duration', '.4', '--post-delay', '.3')
     raise AssertionError('Not visible: ' + identifier)
+
+
+def dismiss_keyboard():
+    """End editing so the submit button is never covered by the keyboard."""
+    ui.axe('key', '40')
+    ui.restore_software_keyboard()
+    for attempt in range(3):
+        items = ui.state()
+        keyboard = ui.visible_keyboard(items)
+        if keyboard is None:
+            return
+        return_key = next(
+            (
+                i for i in items
+                if i.get('type') == 'Button'
+                and i.get('enabled') is not False
+                and (i.get('AXLabel') or '').casefold() in ('return', 'done', 'go')
+                and keyboard['y'] <= i.get('frame', {}).get('y', -1) < keyboard['y'] + keyboard['height']
+            ),
+            None,
+        )
+        if return_key is not None:
+            ui.tap_frame(return_key['frame'], '.4')
+        else:
+            ui.axe('key', '40')
+        try:
+            ui.wait(lambda current: ui.visible_keyboard(current) is None, 'The keyboard stayed up after Return', timeout=8)
+            return
+        except AssertionError:
+            if attempt == 2:
+                raise
+
+
+def close_sheet():
+    """Dismiss the current Recovery sheet so the next preview does not stack above it."""
+    close_label = f'Close {catalog.text("e2ee.recovery.title")}'
+    button = ui.wait(
+        lambda items: next((i for i in items if i.get('type') == 'Button' and i.get('AXLabel') == close_label), None),
+        f'Missing {close_label} button',
+    )
+    ui.tap_frame(button['frame'], '.4')
+    ui.wait(
+        lambda items: not any((i.get('AXUniqueId') or '').startswith('e2ee-recovery-') for i in items),
+        'Recovery sheet did not dismiss',
+    )
 
 
 def has_status(key):
@@ -63,20 +110,12 @@ ui.axe('type', 'preview-password')
 ui.wait(lambda items: any(i.get('AXUniqueId') == 'e2ee-recovery-submit-button' and i.get('enabled') is True for i in items),
         'Add Passkey stays disabled after typing the password')
 # Return ends editing; the button sits under the keyboard, where a tap would type a letter.
-# The key event is sometimes dropped, so press it again while the keyboard stays.
-ui.restore_software_keyboard()
-for attempt in range(3):
-    ui.axe('key', '40')
-    try:
-        ui.wait(lambda items: ui.visible_keyboard(items) is None, 'The keyboard stayed up after Return', timeout=8)
-        break
-    except AssertionError:
-        if attempt == 2:
-            raise
+dismiss_keyboard()
 ui.tap_frame(scroll_to('e2ee-recovery-submit-button'), '.8')
 assert catalog.text('e2ee.recovery.passkeyAdded') in label('e2ee-recovery-status-banner')
 
 # 4. A phone without access gets restore, and no way to change the backup.
+close_sheet()
 ui.open_case('e2ee-recovery-locked-preview')
 # The page slides in as a sheet; measure the button once it has its full size.
 ui.wait(lambda items: any(i.get('AXUniqueId') == 'e2ee-recovery-restore-button' and i['frame']['height'] >= 44 for i in items),
@@ -85,6 +124,7 @@ assert not present('e2ee-recovery-back-up-button') and not present('e2ee-recover
 ui.capture('e2ee-recovery-locked')
 
 # 5. The first backup: a file is made only when chosen. The preview skips the system save sheet.
+close_sheet()
 ui.open_case('e2ee-recovery-empty-preview')
 has_status('e2ee.recovery.workspaceNotBackedUp')
 tap('e2ee-recovery-back-up-button')
@@ -96,7 +136,9 @@ has_status('e2ee.recovery.workspaceBackedUp')
 ui.capture('e2ee-recovery-backed-up')
 
 # 6. After giving up a replacement the page names the workspaces that need a new backup.
+close_sheet()
 ui.open_case('e2ee-recovery-replacing-preview')
+ui.element('e2ee-recovery-abandon-replace-button')
 assert not present('e2ee-recovery-back-up-button'), 'A backup can be started during a replacement'
 ui.capture('e2ee-recovery-replacing')
 tap('e2ee-recovery-abandon-replace-button')

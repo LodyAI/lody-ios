@@ -108,14 +108,25 @@ final class E2EEPairingModel: ObservableObject {
     sessionMode == .requester && outcome == nil && (isBusy || pairingSessionId != nil)
   }
 
+  struct PairingWithdrawal: Equatable {
+    var pairingSessionId: String?
+    var attemptId: String?
+    var pairingCode: String?
+  }
+
   var openRecovery: () -> Void = {}
   var openWorkspace: (String) -> Void = { _ in }
   var withdrawRequest: @MainActor (String) -> Void
+  var withdrawUnstarted: @MainActor (_ attemptId: String?, _ pairingCode: String?) -> Void
+  var performPairStart: @MainActor (RuntimeContract.E2eePairStartParams) async throws -> RuntimeContract.E2eePairStartResult
 
   private let previewMode: Bool
   private var isVisible = false
   private var isClosed = false
-  private var replacedRequestId: String?
+  private var replacedWithdrawal: PairingWithdrawal?
+  private var activeAttempt: (id: String, pairingCode: String?)?
+  private var activePairingCode: String?
+  private var inFlightWithdrawnAttemptId: String?
   private var joinedWorkspaceId: String?
   private var pollTask: Task<Void, Never>?
   private var pendingTask: Task<Void, Never>?
@@ -129,7 +140,20 @@ final class E2EEPairingModel: ObservableObject {
     self.workspaceId = workspaceId
     self.previewMode = previewMode
     withdrawRequest = { sessionId in
-      if !previewMode { Self.withdraw(sessionId) }
+      if !previewMode { Self.withdraw(pairingSessionId: sessionId) }
+    }
+    withdrawUnstarted = { attemptId, pairingCode in
+      if !previewMode { Self.withdraw(attemptId: attemptId, pairingCode: pairingCode) }
+    }
+    performPairStart = { params in
+      guard let runtime = DataRuntime.current else {
+        throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+      }
+      return try await runtime.performE2EE(
+        RuntimeContract.Calls.E2eePairStart.self,
+        params,
+        timeout: RuntimeContract.Calls.E2eePairStart.timeout
+      )
     }
     if let initialCode, !initialCode.isEmpty {
       self.codeInput = initialCode
@@ -165,23 +189,53 @@ final class E2EEPairingModel: ObservableObject {
   func closed() {
     isClosed = true
     stopPolling()
-    if let openRequestId { withdrawRequest(openRequestId) }
+    guard let target = openWithdrawal else { return }
+    if isBusy, target.pairingSessionId == nil, let attemptId = target.attemptId {
+      inFlightWithdrawnAttemptId = attemptId
+      if !previewMode { withdrawUnstarted(attemptId, target.pairingCode) }
+    } else {
+      activeAttempt = nil
+      activePairingCode = nil
+      performWithdrawal(target)
+    }
   }
 
-  /// A join request this device sent and could still finish.
-  private var openRequestId: String? {
+  /// A join request this device sent and could still finish or time out while unconfirmed.
+  private var openWithdrawal: PairingWithdrawal? {
     guard sessionMode == .requester else { return nil }
     switch outcome {
-    case nil, .failed(_, canCheckAgain: true)?: return pairingSessionId
+    case nil, .failed(_, canCheckAgain: true)?:
+      if let pairingSessionId { return PairingWithdrawal(pairingSessionId: pairingSessionId) }
+      if let activeAttempt {
+        return PairingWithdrawal(attemptId: activeAttempt.id, pairingCode: activeAttempt.pairingCode)
+      }
+      return nil
     default: return nil
     }
   }
 
-  private static func withdraw(_ id: String) {
+  private func performWithdrawal(_ target: PairingWithdrawal) {
+    if let id = target.pairingSessionId {
+      withdrawRequest(id)
+    } else if target.attemptId != nil || target.pairingCode != nil {
+      withdrawUnstarted(target.attemptId, target.pairingCode)
+    }
+  }
+
+  private static func withdraw(
+    pairingSessionId: String? = nil,
+    attemptId: String? = nil,
+    pairingCode: String? = nil
+  ) {
     Task { @MainActor in
       _ = try? await DataRuntime.current?.performE2EE(
         RuntimeContract.Calls.E2eePairApprove.self,
-        RuntimeContract.E2eePairApproveParams(pairingSessionId: id, approve: false),
+        RuntimeContract.E2eePairApproveParams(
+          pairingSessionId: pairingSessionId,
+          pairingCode: pairingCode,
+          attemptId: attemptId,
+          approve: false
+        ),
         timeout: RuntimeContract.Calls.E2eePairApprove.timeout
       )
     }
@@ -221,10 +275,30 @@ final class E2EEPairingModel: ObservableObject {
     startPollLoop()
   }
 
+  private static func normalizedPairingCode(_ raw: String?) -> String? {
+    guard let raw else { return nil }
+    if let extracted = E2EEPairingQRPayload.code(in: raw) { return extracted }
+    let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      .replacingOccurrences(of: "-", with: "")
+      .uppercased()
+    return cleaned.isEmpty ? nil : cleaned
+  }
+
+  private func sameAttempt(_ previous: PairingWithdrawal, mode: Mode, pairingCode: String?) -> Bool {
+    guard mode == .requester, let newCode = Self.normalizedPairingCode(pairingCode) else { return false }
+    let previousCode = Self.normalizedPairingCode(previous.pairingCode ?? activePairingCode)
+    return previousCode != nil && previousCode == newCode
+  }
+
   /// A new attempt replaces the old one, so a late reply for another device cannot be shown.
-  private func begin(_ mode: Mode) {
+  private func begin(_ mode: Mode, pairingCode: String? = nil) {
     stopPolling()
-    replacedRequestId = openRequestId
+    if let previous = openWithdrawal, !sameAttempt(previous, mode: mode, pairingCode: pairingCode) {
+      replacedWithdrawal = previous
+    } else {
+      replacedWithdrawal = nil
+    }
+    inFlightWithdrawnAttemptId = nil
     isBusy = true
     errorMessage = nil
     outcome = nil
@@ -235,9 +309,13 @@ final class E2EEPairingModel: ObservableObject {
     peerDeviceLabel = nil
     status = "idle"
     if mode == .requester {
+      activeAttempt = (UUID().uuidString, pairingCode)
+      activePairingCode = pairingCode
       requesterGeneratedCode = nil
       requesterQrPayload = nil
     } else {
+      activeAttempt = nil
+      activePairingCode = nil
       generatedCode = nil
       qrPayload = nil
     }
@@ -246,18 +324,43 @@ final class E2EEPairingModel: ObservableObject {
   /// The new attempt has its answer. Scanning the same code again goes on with the same request.
   private func started() {
     isBusy = false
-    if let replacedRequestId, replacedRequestId != pairingSessionId { withdrawRequest(replacedRequestId) }
-    replacedRequestId = nil
-    if isClosed, let openRequestId { withdrawRequest(openRequestId) }
+    if let replaced = replacedWithdrawal,
+       replaced.pairingSessionId == nil || replaced.pairingSessionId != pairingSessionId {
+      performWithdrawal(replaced)
+    }
+    replacedWithdrawal = nil
+    if isClosed {
+      if let pairingSessionId {
+        if inFlightWithdrawnAttemptId == nil || previewMode {
+          withdrawRequest(pairingSessionId)
+        }
+      } else if let attempt = activeAttempt, attempt.id != inFlightWithdrawnAttemptId {
+        withdrawUnstarted(attempt.id, attempt.pairingCode)
+      }
+      activeAttempt = nil
+      activePairingCode = nil
+    }
   }
 
   /// Some failures end the attempt: the code was used, or the request is gone or was replaced.
   /// Trying again cannot work then, so the page drops the code and asks for a new one.
   func attemptFailed(_ error: Error) {
-    let text = E2EEPairingMessage.text(for: error)
-    switch (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String {
+    let code = (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String
+    let text = E2EEPairingMessage.text(code: code)
+    switch code {
     case "e2ee_account_pairing_conflict", "e2ee_pairing_tampered", "e2ee_pairing_expired", "e2ee_pairing_session_missing":
+      activeAttempt = nil
+      activePairingCode = nil
       finish(.failed(text, canCheckAgain: false))
+    case let c? where c.hasPrefix("e2ee_pairing_code_"):
+      activeAttempt = nil
+      activePairingCode = nil
+      errorMessage = text
+    case "not_ready", "e2ee_unauthenticated", "e2ee_no_encrypted_workspaces", "e2ee_membership_not_found",
+         "e2ee_pairing_already_joined", "e2ee_pairing_cancelled":
+      activeAttempt = nil
+      activePairingCode = nil
+      errorMessage = text
     default:
       errorMessage = text
     }
@@ -361,31 +464,29 @@ final class E2EEPairingModel: ObservableObject {
   func startRequester() {
     let trimmed = codeInput.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, !isBusy else { return }
-    begin(.requester)
+    begin(.requester, pairingCode: trimmed)
+    let attemptId = activeAttempt?.id
     Task { @MainActor in
       defer { started() }
       if previewMode {
         pairingSessionId = "preview-m1"
+        activeAttempt = nil
         safetyNumber = "48291 03745 91824 65012 37489 10293"
         status = "awaiting_approval"
         startPollLoop()
         return
       }
       do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
-        let result = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eePairStart.self,
+        let result = try await performPairStart(
           RuntimeContract.E2eePairStartParams(
             mode: .requester,
             workspaceId: workspaceId,
             pairingCode: trimmed,
-            deviceLabel: UIDevice.current.name
-          ),
-          timeout: RuntimeContract.Calls.E2eePairStart.timeout
+            attemptId: attemptId
+          )
         )
         pairingSessionId = result.pairingSessionId
+        activeAttempt = nil
         safetyNumber = result.safetyNumber
         status = result.status
         startPollLoop()
@@ -398,6 +499,7 @@ final class E2EEPairingModel: ObservableObject {
   func startRequesterShowingCode() {
     guard !isBusy else { return }
     begin(.requester)
+    let attemptId = activeAttempt?.id
     copiedRequesterCode = false
     Task { @MainActor in
       defer { started() }
@@ -405,26 +507,23 @@ final class E2EEPairingModel: ObservableObject {
         requesterGeneratedCode = "7H4K-9M2P-Q8R5-S3T6-V1W4-X9Y2-Z5A8"
         requesterQrPayload = "lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
         pairingSessionId = "preview-req-shows"
+        activeAttempt = nil
         safetyNumber = "48291 03745 91824 65012 37489 10293"
         status = "awaiting_approval"
         startPollLoop()
         return
       }
       do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
-        let result = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eePairStart.self,
+        let result = try await performPairStart(
           RuntimeContract.E2eePairStartParams(
             mode: .requester,
             workspaceId: workspaceId,
             pairingCode: nil,
-            deviceLabel: UIDevice.current.name
-          ),
-          timeout: RuntimeContract.Calls.E2eePairStart.timeout
+            attemptId: attemptId
+          )
         )
         pairingSessionId = result.pairingSessionId
+        activeAttempt = nil
         requesterGeneratedCode = result.pairingCode
         requesterQrPayload = result.qrPayload
         safetyNumber = result.safetyNumber
@@ -764,7 +863,12 @@ private struct E2EEPairingView: View {
   private var incomingRequestSection: some View {
     Section(header: Text(String(localized: "e2ee.pairing.incomingRequestHeader", bundle: .lody))) {
       if let label = model.peerDeviceLabel {
-        Text(label).font(.headline)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(label).font(.headline)
+          Text(String(localized: "e2ee.pairing.deviceClaimCaption", bundle: .lody))
+            .font(.caption)
+            .foregroundColor(.secondary)
+        }
       }
       if let safety = model.safetyNumber {
         Text(safety)
@@ -987,7 +1091,7 @@ private struct E2EEPairingView: View {
       Section(header: Text(String(localized: "e2ee.pairing.autoPairPendingHeader", bundle: .lody))) {
         ForEach(model.pendingAutoPairRequests, id: \.id) { req in
           VStack(alignment: .leading, spacing: 6) {
-            Text(req.deviceName)
+            Text(String(localized: "e2ee.pairing.newDevice", bundle: .lody))
               .font(.headline)
             Text(String(req.id.prefix(12)) + "…")
               .font(.system(.caption, design: .monospaced))
@@ -1018,8 +1122,14 @@ private struct E2EEPairingView: View {
       Section(header: Text(String(localized: "e2ee.pairing.manualPendingHeader", bundle: .lody))) {
         ForEach(model.pendingManualPairRequests, id: \.requestId) { req in
           VStack(alignment: .leading, spacing: 4) {
-            Text(req.deviceName)
+            Text(String(localized: "e2ee.pairing.newDevice", bundle: .lody))
               .font(.headline)
+            if req.requestedAt > 0 {
+              Text(Date(timeIntervalSince1970: TimeInterval(req.requestedAt) / 1000)
+                .formatted(date: .abbreviated, time: .shortened))
+                .font(.caption)
+                .foregroundColor(.secondary)
+            }
             if let location = req.approximateLocation, !location.isEmpty {
               Text(location)
                 .font(.caption)

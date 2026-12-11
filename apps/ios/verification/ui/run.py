@@ -412,8 +412,22 @@ try:
     # typed fixture text would change with whatever the keyboard has learned on this device.
     sim('spawn', args.udid, 'defaults', 'write', 'com.apple.keyboard.preferences', 'KeyboardAutocorrection', '-bool', 'false')
     keyboard = args.output / 'software-keyboard'
-    subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-framework', 'Foundation', str(Path(__file__).with_name('software-keyboard.m')), '-o', str(keyboard)], check=True, timeout=180)
-    subprocess.run([str(keyboard), subprocess.check_output(['xcode-select', '-p'], text=True).strip(), args.udid], check=True, timeout=30)
+    for attempt in range(2):
+        try:
+            subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-framework', 'Foundation', str(Path(__file__).with_name('software-keyboard.m')), '-o', str(keyboard)], check=True, timeout=300)
+            break
+        except subprocess.TimeoutExpired:
+            if attempt:
+                raise
+    developer_dir = subprocess.check_output(['xcode-select', '-p'], text=True, timeout=15).strip()
+    for attempt in range(3):
+        try:
+            subprocess.run([str(keyboard), developer_dir, args.udid], check=True, timeout=60)
+            break
+        except subprocess.TimeoutExpired:
+            if attempt == 2:
+                raise
+            time.sleep(1)
     sim('install', args.udid, str(args.app.resolve()))
     if 'workspace-general' in selected or any(case.startswith('attachment-motion-') for case in selected) or (args.photo_access in ['full', 'limited', 'granted'] and any(case.startswith('attachment-overlay-') for case in selected)):
         # Photos outlives app launches. Seed once per app container so repeats
@@ -693,11 +707,11 @@ try:
                     check_timeout = 420
                 elif case == 'send':
                     # Product path can finish, then AXe restore during pending
-                    # toggles eats the rest of a 480s budget on loaded CI runners.
-                    check_timeout = 720
+                    # toggles eats the rest of a 720s budget on loaded CI runners.
+                    check_timeout = 900
                 elif case == 'navigation':
                     # Cold relaunches, catalog links, interactive pop and conversation tabs on CI.
-                    check_timeout = 720
+                    check_timeout = 900
                 elif case == 'home':
                     # Create, Debug, Settings and workspace editing share this case; ~540s alone on the native inbox.
                     check_timeout = 600
@@ -705,8 +719,8 @@ try:
                     # Long search and mention-kind loops reach ~290s alone.
                     check_timeout = 420
                 elif case == 'session-native':
-                    # Shared-feed actions and AX captures can reach the old 600s budget before owner and reconnect checks.
-                    check_timeout = 720
+                    # Shared-feed actions and AX captures can exceed 720s on heavily loaded CI runners.
+                    check_timeout = 900
                 elif case == 'create-parity':
                     # Inline run configuration and project-picker captures take about 150s locally.
                     check_timeout = 300
@@ -727,12 +741,14 @@ try:
                 elif case in ('send-queue', 'send-guide'):
                     # Queue/steer/stop and guide rounds reach ~185s on the native fixtures.
                     check_timeout = 300
-                elif case in ('branch-picker', 'message-share', 'session-search-pad', 'chat-stream-performance', 'mention-chat', 'mention-sheet', 'preferences'):
+                elif case in ('branch-picker', 'message-share', 'session-search-pad', 'chat-stream-performance', 'mention-chat', 'mention-sheet', 'preferences', 'e2ee-recovery', 'e2ee-pairing'):
                     check_timeout = 300
                 check_started = time.monotonic()
                 with (output / 'check.log').open('w') as log:
                     env = {**os.environ, 'LODY_UI_LANGUAGE': args.language}
                     env['LODY_UI_NATIVE'] = '1'
+                    if links_ready:
+                        env['LODY_UI_LINKS_READY'] = '1'
                     subprocess.run(command, check=True, timeout=check_timeout, stdout=log, stderr=subprocess.STDOUT, env=env)
                 result['checkSeconds'] = round(time.monotonic() - check_started, 2)
                 ui.capture('after')

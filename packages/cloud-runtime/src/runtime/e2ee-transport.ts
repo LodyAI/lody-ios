@@ -201,6 +201,7 @@ export function streamIdToStreamsRoomIdentity(
     streamId === `${workspaceId}:wf:workspace` ||
     streamId === `${workspaceId}:sr` ||
     streamId === `${workspaceId}:shortcut-index` ||
+    streamId === `${workspaceId}:dn` ||
     (streamId.startsWith(`${workspaceId}:mf:`) &&
       streamId.length > `${workspaceId}:mf:`.length) ||
     (streamId.startsWith(`${workspaceId}:cc:`) &&
