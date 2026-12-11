@@ -8,16 +8,42 @@ import UIKit
 @MainActor
 public final class E2EEPasskey {
   public static let shared = E2EEPasskey()
-  public static let allowedRpId = "lody.ai"
+  public nonisolated static let allowedRpId = "lody.ai"
+  nonisolated static let minimumSupportedPRFVersion = OperatingSystemVersion(
+    majorVersion: 18,
+    minorVersion: 4,
+    patchVersion: 0
+  )
 
+  private let prfSupportedOverride: (@Sendable () -> Bool)?
   private var activeCoordinator: PasskeyCoordinator?
 
-  private init() {}
+  init(prfSupportedOverride: (@Sendable () -> Bool)? = nil) {
+    self.prfSupportedOverride = prfSupportedOverride
+  }
+
+  nonisolated static func supportsPRF(osVersion: OperatingSystemVersion) -> Bool {
+    if osVersion.majorVersion != minimumSupportedPRFVersion.majorVersion {
+      return osVersion.majorVersion > minimumSupportedPRFVersion.majorVersion
+    }
+    return osVersion.minorVersion >= minimumSupportedPRFVersion.minorVersion
+  }
+
+  private var isPRFAvailableOnCurrentOS: Bool {
+    if let prfSupportedOverride {
+      return prfSupportedOverride()
+    }
+    if #available(iOS 18.4, *) {
+      return true
+    } else {
+      return false
+    }
+  }
 
   public func execute(_ params: RuntimeContract.E2eePasskeyParams) async -> RuntimeContract.E2eePasskeyResult {
     switch params {
     case .available:
-      if #available(iOS 18.0, *) {
+      if #available(iOS 18.4, *), isPRFAvailableOnCurrentOS {
         return .init(ok: true, available: true)
       } else {
         return .init(ok: true, available: false)
@@ -27,7 +53,8 @@ public final class E2EEPasskey {
       guard p.rpId == Self.allowedRpId else {
         return .init(ok: false, errorCode: "e2ee_passkey_invalid_rp")
       }
-      guard #available(iOS 18.0, *) else {
+      // iOS 18.0-18.3 has a cross-device WebAuthn PRF bug; require 18.4+.
+      guard #available(iOS 18.4, *), isPRFAvailableOnCurrentOS else {
         return .init(ok: false, errorCode: "e2ee_recovery_prf-unavailable")
       }
       guard let userHandle = Data(base64Encoded: p.userHandleBase64), !userHandle.isEmpty,
@@ -49,7 +76,7 @@ public final class E2EEPasskey {
       guard p.rpId == Self.allowedRpId else {
         return .init(ok: false, errorCode: "e2ee_passkey_invalid_rp")
       }
-      guard #available(iOS 18.0, *) else {
+      guard #available(iOS 18.4, *), isPRFAvailableOnCurrentOS else {
         return .init(ok: false, errorCode: "e2ee_recovery_prf-unavailable")
       }
       guard let prfInput = Self.prfInput(base64: p.prfInputBase64) else {
@@ -65,6 +92,47 @@ public final class E2EEPasskey {
         allowCredentialIds: p.allowCredentialIds
       )
     }
+  }
+
+  func registerCredentialForBridge(challenge: Data, rpId: String, userId: String) async throws -> Data {
+    guard rpId == Self.allowedRpId else {
+      throw MobileClientError.failed(code: "invalid_input", message: "e2ee_passkey_invalid_rp")
+    }
+    guard #available(iOS 18.4, *), isPRFAvailableOnCurrentOS else {
+      throw MobileClientError.failed(code: "capability_unavailable", message: "e2ee_recovery_prf-unavailable")
+    }
+    let userHandle = Data(userId.utf8)
+    let result = await performRegister(
+      rpId: rpId,
+      challenge: challenge,
+      userName: userId,
+      userHandle: userHandle,
+      excludeCredentialIds: []
+    )
+    guard result.ok, let encoded = try? JSONEncoder().encode(result) else {
+      throw MobileClientError.failed(code: "command_failed", message: result.errorCode ?? "e2ee_passkey_failed")
+    }
+    return encoded
+  }
+
+  func getAssertionForBridge(challenge: Data, rpId: String, allowCredentialIds: [Data]) async throws -> Data {
+    guard rpId == Self.allowedRpId else {
+      throw MobileClientError.failed(code: "invalid_input", message: "e2ee_passkey_invalid_rp")
+    }
+    guard #available(iOS 18.4, *), isPRFAvailableOnCurrentOS else {
+      throw MobileClientError.failed(code: "capability_unavailable", message: "e2ee_recovery_prf-unavailable")
+    }
+    let encodedAllowIds = allowCredentialIds.map(Self.base64URLEncode)
+    let result = await performAuthenticate(
+      rpId: rpId,
+      challenge: challenge,
+      prfInput: challenge.isEmpty ? Data([0]) : challenge,
+      allowCredentialIds: encodedAllowIds
+    )
+    guard result.ok, let encoded = try? JSONEncoder().encode(result) else {
+      throw MobileClientError.failed(code: "command_failed", message: result.errorCode ?? "e2ee_passkey_failed")
+    }
+    return encoded
   }
 
   /// The WebAuthn PRF input, unchanged. It may be any length (the vault constant is 29 bytes):
@@ -113,7 +181,7 @@ public final class E2EEPasskey {
     return Data(bytes)
   }
 
-  @available(iOS 18.0, *)
+  @available(iOS 18.4, *)
   private func performRegister(
     rpId: String,
     challenge: Data,
@@ -155,7 +223,7 @@ public final class E2EEPasskey {
     }
   }
 
-  @available(iOS 18.0, *)
+  @available(iOS 18.4, *)
   private func performAuthenticate(
     rpId: String,
     challenge: Data,

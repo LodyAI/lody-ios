@@ -55,6 +55,9 @@ public final class LodyApplication {
     runtime.hostWindow = window
     DataRuntime.current = runtime
     AuthSession.shared.presenter = { LodyShell.shared.presenter }
+    AuthSession.shared.lockRuntime = { [weak self] reason in
+      self?.runtime.lockE2EE(reason: reason)
+    }
     AuthSession.shared.stopRuntime = { [weak self] in
       self?.clearPendingLinkTimeout()
       if self?.link?.user != nil { self?.link = nil }

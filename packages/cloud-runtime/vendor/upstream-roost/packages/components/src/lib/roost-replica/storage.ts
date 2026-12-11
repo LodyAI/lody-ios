@@ -4,7 +4,9 @@ import { LodyHistory, toApplicationJson } from '@loro-dev/roost/lody-history';
 import { ExplicitSync, type WorkScope } from '@loro-dev/roost/sync';
 import type { WorkspaceId } from '@lody/shared';
 
-export const ROOST_HISTORY_REPLICA_DB_PREFIX = 'lody-roost-replica-v2:';
+import { ROOST_HISTORY_REPLICA_DB_PREFIX, encryptedRoostReplicaDbName } from './db-names';
+
+export { ROOST_HISTORY_REPLICA_DB_PREFIX, encryptedRoostReplicaDbName };
 const ROOST_DEVICE_IDENTITY_STORAGE_KEY = 'lody:roost-device-identity-v1';
 
 export const EXPLICIT_CURSOR_TABLE = 'lody_streams_explicit_cursor_v1';
@@ -101,35 +103,132 @@ type Database = {
 
 export type DatabaseLease = Database & { release(): Promise<void> };
 
+export type RoostStorageOpener = (dbName: string) => Promise<IndexedDbStorage>;
+
 export type OpenedLocalReplica = {
   readonly lease: DatabaseLease;
   readonly stream: Stream;
   readonly history: LodyHistory;
   readonly explicitSync: ExplicitSync;
   readonly scope: WorkScope;
+  readonly bucketId: string;
+  readonly encrypted: boolean;
+  readonly localOwnerHex: string;
   readonly remoteId: Uint8Array;
   readonly physicalStreamId: string;
 };
 
 const databases = new Map<string, { refs: number; ready: Promise<Database> }>();
-const closingDatabases = new Map<string, Promise<void>>();
+const closingDatabases = new Map<string, Set<Promise<void>>>();
 
-export async function acquireDatabase(name: string): Promise<DatabaseLease> {
+async function waitForPendingCloses(name: string): Promise<void> {
   for (;;) {
+    const pending = closingDatabases.get(name);
+    if (!pending || pending.size === 0) return;
+    await Promise.all([...pending]);
+  }
+}
+
+function trackDatabaseClose(name: string, closing: Promise<void>): Promise<void> {
+  const settled = closing.then(
+    () => undefined,
+    () => undefined
+  );
+  let set = closingDatabases.get(name);
+  if (!set) {
+    set = new Set();
+    closingDatabases.set(name, set);
+  }
+  set.add(settled);
+  void settled.then(() => {
+    const current = closingDatabases.get(name);
+    if (!current) return;
+    current.delete(settled);
+    if (current.size === 0) closingDatabases.delete(name);
+  });
+  return closing;
+}
+
+function buildDatabase(storage: IndexedDbStorage): Database {
+  const store = new Store(storage, () => true, {
+    clock: () => BigInt(Date.now()),
+    randomBytes: () => globalThis.crypto.getRandomValues(new Uint8Array(16)),
+  });
+  const explicitSync = new ExplicitSync(storage);
+  return { storage, store, explicitSync };
+}
+
+async function closeDatabase(database: Database): Promise<void> {
+  try {
+    await database.store.close();
+  } finally {
+    await database.storage.close();
+  }
+}
+
+async function acquireOwnedDatabase(
+  name: string,
+  openStorage: RoostStorageOpener,
+  signal?: AbortSignal
+): Promise<DatabaseLease> {
+  await waitForPendingCloses(name);
+  if (signal?.aborted) {
+    throw new Error('Roost history replica is disposed');
+  }
+  const storage = await openStorage(name);
+  if (signal?.aborted) {
+    await trackDatabaseClose(name, storage.close()).catch(() => {});
+    throw new Error('Roost history replica is disposed');
+  }
+  if (storage.closed) {
+    await trackDatabaseClose(name, storage.close()).catch(() => {});
+    throw new DOMException('storage is closed', 'InvalidStateError');
+  }
+  let database: Database;
+  try {
+    database = buildDatabase(storage);
+  } catch (error) {
+    await trackDatabaseClose(name, storage.close()).catch(() => {});
+    throw error;
+  }
+  let released = false;
+  let releasePromise: Promise<void> | undefined;
+  return {
+    ...database,
+    release() {
+      if (released) return releasePromise ?? Promise.resolve();
+      released = true;
+      releasePromise = trackDatabaseClose(name, closeDatabase(database));
+      return releasePromise;
+    },
+  };
+}
+
+export async function acquireDatabase(
+  name: string,
+  openStorage?: RoostStorageOpener,
+  signal?: AbortSignal
+): Promise<DatabaseLease> {
+  if (openStorage) {
+    return acquireOwnedDatabase(name, openStorage, signal);
+  }
+  for (;;) {
+    if (signal?.aborted) {
+      throw new Error('Roost history replica is disposed');
+    }
     let entry = databases.get(name);
     if (!entry) {
-      const pendingClose = closingDatabases.get(name);
       entry = {
         refs: 0,
         ready: (async () => {
-          await pendingClose?.catch(() => undefined);
+          await waitForPendingCloses(name);
           const storage = await IndexedDbStorage.open(name);
-          const store = new Store(storage, () => true, {
-            clock: () => BigInt(Date.now()),
-            randomBytes: () => globalThis.crypto.getRandomValues(new Uint8Array(16)),
-          });
-          const explicitSync = new ExplicitSync(storage);
-          return { storage, store, explicitSync };
+          try {
+            return buildDatabase(storage);
+          } catch (error) {
+            await trackDatabaseClose(name, storage.close()).catch(() => {});
+            throw error;
+          }
         })(),
       };
       databases.set(name, entry);
@@ -150,26 +249,16 @@ export async function acquireDatabase(name: string): Promise<DatabaseLease> {
       continue;
     }
     let released = false;
+    let releasePromise: Promise<void> | undefined;
     return {
       ...database,
-      async release() {
-        if (released) return;
+      release() {
+        if (released) return releasePromise ?? Promise.resolve();
         released = true;
-        if (--acquired.refs > 0) return;
+        if (--acquired.refs > 0) return Promise.resolve();
         if (databases.get(name) === acquired) databases.delete(name);
-        const closing = (async () => {
-          try {
-            await database.store.close();
-          } finally {
-            await database.storage.close();
-          }
-        })();
-        closingDatabases.set(name, closing);
-        try {
-          await closing;
-        } finally {
-          if (closingDatabases.get(name) === closing) closingDatabases.delete(name);
-        }
+        releasePromise = trackDatabaseClose(name, closeDatabase(database));
+        return releasePromise;
       },
     };
   }

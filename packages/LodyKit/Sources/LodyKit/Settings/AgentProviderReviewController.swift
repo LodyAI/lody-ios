@@ -1,25 +1,6 @@
 import Foundation
 import UIKit
 
-struct AgentProviderReview: Codable, Equatable, Sendable {
-  struct Variable: Codable, Equatable, Sendable {
-    var name: String
-    var value: String?
-  }
-
-  var id: String
-  var name: String
-  var revision: Int
-  var cliType: String
-  var agentType: String
-  var command: String?
-  var runtime: [String] = []
-  var endpoint: String?
-  var gateway: String?
-  var env: [Variable] = []
-  var prompt: String?
-}
-
 /// One question about an Agent that the shared workspace document held before its machine stored
 /// Agents itself: what it would run, then Keep or Remove. It does not run until the owner keeps it.
 @MainActor

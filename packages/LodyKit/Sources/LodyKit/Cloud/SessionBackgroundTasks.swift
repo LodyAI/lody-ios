@@ -50,6 +50,9 @@ final class SessionBackgroundTasks {
     guard let current = work.removeValue(forKey: id) else { return }
     UIApplication.shared.endBackgroundTask(current.task)
     debugState = success ? "completed" : "stopped"
+    if work.isEmpty {
+      DataRuntime.current?.notifySendFinished()
+    }
   }
 
   func finishAll(owner: String) {

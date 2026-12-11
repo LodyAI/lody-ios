@@ -239,6 +239,7 @@ export const E2eePairStartParams = z
     workspaceId: z.string().min(1).optional(),
     pairingCode: z.string().optional(),
     deviceLabel: z.string().optional(),
+    attemptId: z.string().min(1).optional(),
   })
   .meta({ id: 'E2eePairStartParams' });
 
@@ -275,7 +276,9 @@ export const E2eePairPollResult = z
 
 export const E2eePairApproveParams = z
   .object({
-    pairingSessionId: z.string().min(1),
+    pairingSessionId: z.string().min(1).optional(),
+    pairingCode: z.string().min(1).optional(),
+    attemptId: z.string().min(1).optional(),
     workspaceId: z.string().min(1).optional(),
     /** `false` declines a request, or withdraws the one this device sent. */
     approve: z.boolean(),

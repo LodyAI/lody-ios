@@ -144,12 +144,13 @@ final class RepoSqliteStore: @unchecked Sendable {
   private func open(allowCorruptRecovery: Bool = true) throws {
     if db != nil { return }
     do {
-      try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try StorageProtection.ensureProtectedDirectory(at: url.deletingLastPathComponent())
     } catch {
       throw RepoSqliteError(code: "sqlite_ioerr", sqliteCode: SQLITE_IOERR, retryable: false)
     }
     do {
       try openRaw()
+      try? StorageProtection.protectItem(at: url)
     } catch let error as RepoSqliteError
       where allowCorruptRecovery && (error.code == "sqlite_corrupt" || error.code == "sqlite_notadb")
     {

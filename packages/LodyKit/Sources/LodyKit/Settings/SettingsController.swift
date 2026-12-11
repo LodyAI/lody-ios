@@ -17,6 +17,8 @@ class SettingsController: UIViewController {
     var developer: Bool
     var developerModeEnabled: Bool
     var roostHistoryEnabled: Bool
+    var rustRuntimeEnabled: Bool
+    var legacyWebViewFallbackEnabled: Bool
   }
 
   init(source: SettingsSource = .live) {
@@ -43,6 +45,8 @@ class SettingsController: UIViewController {
         switch id {
         case "developer-mode": LodyPreferences.saveDeveloperMode(value)
         case "roost-history": LodyPreferences.saveRoostHistoryExperiment(value)
+        case "rust-runtime": LodyPreferences.saveRustRuntimeExperiment(value)
+        case "legacy-webview-runtime": LodyPreferences.saveLegacyWebViewFallbackExperiment(value)
         default: return
         }
         // Render now so the switch keeps the requested value instead of flicking back until the change notification.
@@ -76,7 +80,9 @@ class SettingsController: UIViewController {
       hasSynced: state.connection.syncedAt != nil,
       developer: developer,
       developerModeEnabled: LodyPreferences.developerModeEnabled,
-      roostHistoryEnabled: LodyPreferences.roostHistoryExperimentEnabled
+      roostHistoryEnabled: LodyPreferences.roostHistoryExperimentEnabled,
+      rustRuntimeEnabled: LodyPreferences.rustRuntimeExperimentEnabled,
+      legacyWebViewFallbackEnabled: LodyPreferences.legacyWebViewFallbackExperimentEnabled
     )
     guard key != lastRenderKey else { return }
     lastRenderKey = key

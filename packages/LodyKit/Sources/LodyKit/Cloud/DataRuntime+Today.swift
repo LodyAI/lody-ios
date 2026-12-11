@@ -11,7 +11,7 @@ extension DataRuntime {
     guard let workspace,
           E2EESessionStore.shared.allowsWorkspaceContent(
             workspace,
-            mode: WorkspaceModePins.shared.mode(workspace)
+            mode: modePins.mode(workspace)
           ) else {
       throw WorkspaceContentError.blocked
     }

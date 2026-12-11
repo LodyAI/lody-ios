@@ -1140,7 +1140,90 @@ test('a second phone on the same code cannot withdraw the first one', async () =
     other.pairing.e2eePairApprove({ pairingSessionId, approve: false }),
     { code: 'e2ee_pairing_session_missing' },
   );
+  await other.pairing.e2eePairApprove({ pairingCode, approve: false });
   assert.equal(env.pairingSessions.get(pairingSessionId).status, 'pending');
+});
+
+test('withdrawing by pairingCode or attemptId cancels slow or timed-out e2eePairStart', async () => {
+  const { env, devices } = pairingDevices('k97tm0tacc0001', [
+    'pc',
+    'phone',
+    'shown',
+  ]);
+  const [computer, phone, shownPhone] = devices;
+  const { workspaceId } = await computer.pairing.e2eeCreateWorkspace({
+    name: 'Timeout Withdraw',
+  });
+
+  // Case 1: submit is still in flight when the caller times out and closes the page.
+  const shown = await computer.pairing.e2eePairStart({
+    mode: 'approver',
+    workspaceId,
+  });
+  let releaseSubmit;
+  const submitStarted = new Promise((resolve) => {
+    const { cloud } = phone.bridge;
+    phone.bridge.cloud = async (params) => {
+      if (params.path === 'e2eeAccountPairing:submit') {
+        resolve();
+        await new Promise((r) => {
+          releaseSubmit = r;
+        });
+        phone.bridge.cloud = cloud;
+      }
+      return cloud(params);
+    };
+  });
+  const startPromise = phone.pairing.e2eePairStart({
+    mode: 'requester',
+    pairingCode: shown.qrPayload,
+    attemptId: 'attempt-slow-submit',
+  });
+  await submitStarted;
+  await phone.pairing.e2eePairApprove({
+    pairingCode: shown.qrPayload,
+    attemptId: 'attempt-slow-submit',
+    approve: false,
+  });
+  releaseSubmit();
+  await assert.rejects(startPromise, { code: 'e2ee_pairing_cancelled' });
+  assert.equal(
+    env.pairingSessions.get(shown.pairingSessionId).status,
+    'declined',
+  );
+
+  // Case 2: ledger verification is still in flight when requester-shows is closed.
+  let releaseHistory;
+  const historyStarted = new Promise((resolve) => {
+    const { cloud } = shownPhone.bridge;
+    shownPhone.bridge.cloud = async (params) => {
+      if (params.path === 'e2eeWorkspaces:history') {
+        resolve();
+        await new Promise((r) => {
+          releaseHistory = r;
+        });
+        shownPhone.bridge.cloud = cloud;
+      }
+      return cloud(params);
+    };
+  });
+  const beforeSessions = env.pairingSessions.size;
+  const ownCodeStart = shownPhone.pairing.e2eePairStart({
+    mode: 'requester',
+    attemptId: 'attempt-slow-history',
+  });
+  await historyStarted;
+  await shownPhone.pairing.e2eePairApprove({
+    attemptId: 'attempt-slow-history',
+    approve: false,
+  });
+  releaseHistory();
+  await assert.rejects(ownCodeStart, { code: 'e2ee_pairing_cancelled' });
+  assert.equal(
+    env.pairingSessions.size,
+    beforeSessions,
+    'aborted start must not submit a request afterwards',
+  );
 });
 
 test('only the request that was shown can be approved', async () => {

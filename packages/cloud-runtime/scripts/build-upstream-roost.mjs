@@ -22,6 +22,7 @@ export async function buildUpstreamRoost(check = true) {
       'i18next',
       'acp-extension-core',
       'effect',
+      '@noble/hashes/*',
       '@loro-dev/streams-client',
       '@loro-dev/streams-crdt',
       '@loro-dev/streams-crdt/effect',
@@ -36,6 +37,15 @@ export async function buildUpstreamRoost(check = true) {
           builder.onResolve(
             { filter: /^@lody\/shared\/session-data$/ },
             () => ({ path: path.join(root, 'session-data.ts') }),
+          );
+          builder.onResolve(
+            { filter: /^@lody\/shared\/e2ee-execution-intent$/ },
+            () => ({
+              path: path.join(
+                root,
+                'packages/shared/src/e2ee-execution-intent.ts',
+              ),
+            }),
           );
           builder.onResolve(
             { filter: /^acp-extension-dsh\/capabilities$/ },
@@ -66,7 +76,11 @@ export async function buildUpstreamRoost(check = true) {
             sideEffects: false,
           }));
           builder.onResolve({ filter: /^\.\/schedule-registry$/ }, (args) => {
-            if (!args.importer.endsWith('/loro-streams-routing.ts')) return;
+            if (
+              !args.importer.endsWith('/loro-streams-routing.ts') &&
+              !args.importer.endsWith('/e2ee-execution-intent.ts')
+            )
+              return;
             return {
               path: 'schedule-registry-unused',
               external: true,
@@ -78,12 +92,13 @@ export async function buildUpstreamRoost(check = true) {
     ],
   });
   const code = `// Generated from the pinned upstream snapshot; see vendor/upstream-roost/README.md.\n${result.outputFiles[0].text}`;
-  if (
-    /from\s*["'](electron-ipc-client|loro-mirror|schedule-registry-unused|croner)["']/.test(
-      code,
-    )
-  )
-    throw new Error('Disallowed dependency leaked into the browser bundle');
+  const leaked = code.match(
+    /from\s*["'](node:[^"']+|(?:better-sqlite3|electron-ipc-client|loro-mirror|schedule-registry-unused|croner|fs|path|crypto|os|worker_threads)(?:\/[^"']*)?)["']/,
+  );
+  if (leaked)
+    throw new Error(
+      `Disallowed dependency leaked into the browser bundle: ${leaked[0]}`,
+    );
   if (check) {
     if ((await readFile(output, 'utf8')) !== code)
       throw new Error('Upstream Roost bundle differs from its pinned source');
