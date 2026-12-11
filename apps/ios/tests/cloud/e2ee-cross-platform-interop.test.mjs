@@ -504,6 +504,79 @@ test('bidirectional requester-shows device pairing + real Tag 4 AdmitDevice + ma
   void upstream;
 });
 
+test('a revoked device rejoins through ordinary pairing as a new device', async () => {
+  const accountId = 'k97rejnacc0001';
+  const env = makeInMemoryCloudEnv(accountId);
+  const device = () => {
+    const bridge = env.makeDeviceBridge();
+    const session = new E2eeSessionController(bridge);
+    const deps = { session, bridge, getAccountId: () => accountId };
+    return {
+      session,
+      pairing: createE2eeOnboardingController(deps).handlers,
+      management: createE2eeManagementController(deps).handlers,
+    };
+  };
+  const owner = device();
+  const phone = device();
+  const { workspaceId, genesisHash } = await owner.pairing.e2eeCreateWorkspace({
+    name: 'Rejoin',
+  });
+
+  const pair = async () => {
+    const request = await phone.pairing.e2eePairStart({
+      mode: 'requester',
+      workspaceId,
+      deviceLabel: 'iPhone',
+    });
+    const incoming = await owner.pairing.e2eePairStart({
+      mode: 'approver',
+      workspaceId,
+      pairingCode: request.pairingCode,
+    });
+    const before = await phone.pairing.e2eePairPoll({
+      pairingSessionId: request.pairingSessionId,
+      workspaceId,
+    });
+    assert.notEqual(before.status, 'completed', 'approval must be explicit');
+    await owner.pairing.e2eePairApprove({
+      pairingSessionId: incoming.pairingSessionId,
+      workspaceId,
+      approve: true,
+    });
+    const done = await phone.pairing.e2eePairPoll({
+      pairingSessionId: request.pairingSessionId,
+      workspaceId,
+    });
+    assert.equal(done.status, 'completed');
+    return phone.session.requireUnlocked(workspaceId).deviceId;
+  };
+
+  const first = await pair();
+  const revoked = await owner.management.e2eeManageAction({
+    workspaceId,
+    action: 'revoke_device',
+    targetId: first,
+  });
+  assert.equal(revoked.ok, true);
+  const halted = await phone.session.activateWorkspace(
+    workspaceId,
+    accountId,
+    genesisHash,
+  );
+  assert.equal(halted.state, 'revoked');
+
+  const second = await pair();
+  assert.notEqual(second, first, 'the revoked identity must not come back');
+  const reopened = await phone.session.activateWorkspace(
+    workspaceId,
+    accountId,
+    genesisHash,
+  );
+  assert.equal(reopened.state, 'unlocked');
+  assert.equal(reopened.epoch, revoked.epoch);
+});
+
 test('remote machine --offer verifies offerV2 + claimMac + bindingV2 + Tag 4 AdmitDevice(kind:machine) + mailbox put without calling complete', async () => {
   const upstream = await loadUpstreamE2ee();
   const { e2eeProtocol, e2eeRemotePairing, e2eeDeviceSignature } = upstream;
@@ -927,11 +1000,12 @@ async function startEncryptedStreamsTestServer(bucketId, hooks = {}) {
       isBootstrap ? rest.slice(0, -'/bootstrap'.length) : rest,
     );
     if (req.method === 'PUT') {
-      if (!streams.has(streamId)) streams.set(streamId, []);
+      const existed = streams.has(streamId);
+      if (!existed) streams.set(streamId, []);
       if (req.headers['content-type']) {
         contentTypes.set(streamId, String(req.headers['content-type']));
       }
-      res.writeHead(201, {
+      res.writeHead(existed ? 200 : 201, {
         'Stream-Next-Offset': padOffset(0),
       });
       res.end();
@@ -971,6 +1045,10 @@ async function startEncryptedStreamsTestServer(bucketId, hooks = {}) {
       ? list.length
       : list.reduce((s, b) => s + b.byteLength, 0);
     const tailOffset = padOffset(total);
+    if (hooks.onRead?.(streamId, req.method, parsed.searchParams) === false) {
+      res.destroy();
+      return;
+    }
     if (req.method === 'HEAD') {
       res.writeHead(200, {
         'Stream-Next-Offset': tailOffset,
@@ -1994,8 +2072,15 @@ test('E2EE machineRpc routes admitted feature RPCs (including session/edit-and-r
     bytesToHex(bundleA.transportPublicKey),
   );
   const openedMethods = [];
+  const replyReads = [];
+  let failReplyReads = '';
 
   const server = await startEncryptedStreamsTestServer(bucketId, {
+    onRead: (streamId, httpMethod, query) => {
+      if (streamId !== expectedResStream) return true;
+      if (httpMethod === 'GET') replyReads.push(query.get('offset'));
+      return httpMethod !== failReplyReads;
+    },
     onAppend: async (streamId, body, { streams, contentTypes }) => {
       if (streamId !== expectedReqStream) return;
       const envJson = JSON.parse(new TextDecoder().decode(body));
@@ -2096,6 +2181,65 @@ test('E2EE machineRpc routes admitted feature RPCs (including session/edit-and-r
       (err) => err?.code === 'e2ee_rpc_method_not_allowed',
     );
     assert.equal(machineDeviceIdHex.length, 64);
+
+    // 3. A fresh launch must not download the day of replies the stream still holds.
+    const replies = server.streams.get(expectedResStream);
+    const call = (onTiming) =>
+      sendE2eeMachineRpc({
+        session: sessionA,
+        workspaceId,
+        machineId,
+        method: 'session/edit-and-resend',
+        params: {
+          sessionId: 'sess-e2ee-1',
+          expectedUserTurnId: 'turn-old-1',
+          replacementUserTurnId: 'turn-new-2',
+          requestedByUserId: accountId,
+          timestamp: new Date().toISOString(),
+          inputConfig: {
+            prompt: 'edited prompt',
+            inputBlocks: [{ type: 'text', text: 'edited prompt' }],
+          },
+        },
+        getGrant: grant,
+        signal: AbortSignal.timeout(15_000),
+        onTiming,
+      });
+    const relaunch = () => {
+      resetE2eeRpcState();
+      replyReads.length = 0;
+      return replies.length;
+    };
+    const old = { id: 'ab'.repeat(16), frame: 'cd'.repeat(200) };
+    for (let i = 0; i < 50; i++) {
+      replies.push(new TextEncoder().encode(JSON.stringify(old)));
+    }
+    let end = relaunch();
+    const stages = [];
+    const first = await call((stage, ms) => stages.push([stage, ms]));
+    assert.equal(first.result?.success, true);
+    assert.equal(Number(replyReads[0]), end);
+    assert.deepEqual(
+      stages.map(([stage]) => stage),
+      ['prepare', 'grant', 'channel', 'send', 'reply'],
+    );
+    assert.ok(stages.every(([, ms]) => Number.isInteger(ms) && ms >= 0));
+
+    // 4. When the end is unknown, read everything rather than miss the reply.
+    relaunch();
+    failReplyReads = 'HEAD';
+    assert.equal((await call()).result?.success, true);
+    assert.equal(replyReads[0], '-1');
+
+    // 5. After a failed read, continue where it stopped: the reply may already be there.
+    end = relaunch();
+    failReplyReads = 'GET';
+    await assert.rejects(() => call());
+    assert.ok(replies.length > end, 'the unread reply is in the stream');
+    failReplyReads = '';
+    replyReads.length = 0;
+    assert.equal((await call()).result?.success, true);
+    assert.equal(Number(replyReads[0]), end);
   } finally {
     setE2eeRpcSession(undefined);
     resetE2eeRpcState();

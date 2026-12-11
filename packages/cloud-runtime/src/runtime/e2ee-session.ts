@@ -7,6 +7,8 @@ import type {
   E2eeCustodyResult,
   E2eePasskeyParams,
   E2eePasskeyResult,
+  E2eeSaveFileParams,
+  E2eeSaveFileResult,
   E2eeStateEvent,
   E2eeWorkspaceStateKind,
 } from '../contract/e2ee.ts';
@@ -44,6 +46,7 @@ export interface E2eeHostBridge {
   repoStorage?(params: RepoStorageParams): Promise<RepoStorageResult>;
   /** Duration of one opening stage, for diagnostics. Never carries content or identifiers. */
   trace?(stage: E2eeOpenStage, milliseconds: number): void;
+  saveFile?(params: E2eeSaveFileParams): Promise<E2eeSaveFileResult>;
   emitState(event: E2eeStateEvent): void;
 }
 

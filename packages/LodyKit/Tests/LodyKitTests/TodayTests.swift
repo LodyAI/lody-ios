@@ -1073,4 +1073,85 @@ final class TodayTests: XCTestCase {
     RunLoop.main.run(until: Date().addingTimeInterval(0.05))
     XCTAssertFalse(store.isPlaintext, "Revoked .e2ee workspace must dispose and block TodayStore")
   }
+
+  func testACommandReopensAPageTheRuntimeLost() async throws {
+    let date = "2026-12-07"
+    var opened = 0
+    var commands = 0
+    var lostReplies = 1
+    var rows: [TodayNodeRow] = []
+    var onLost: @MainActor () -> Void = {}
+    func page(_ workspace: String, _ user: String) -> TodayPageModel {
+      TodayPageModel(
+        workspaceId: workspace, userId: user, date: date, visible: rows, isEmpty: rows.isEmpty,
+        canUndo: false, canRedo: false, syncState: .live, revision: 1
+      )
+    }
+    let service = TodayService(
+      listDates: { _, _ in [date] },
+      openPage: { workspace, user, _, _ in
+        opened += 1
+        return page(workspace, user)
+      },
+      closePage: { _, _, _ in },
+      closeAll: {},
+      getSubtree: { _, _, _, _ in fatalError("unused") },
+      runCommand: { workspace, user, _, _ in
+        commands += 1
+        if lostReplies > 0 {
+          lostReplies -= 1
+          onLost()
+          throw DataRuntime.failure("command_failed", "today_page_not_open")
+        }
+        return (true, page(workspace, user), nil)
+      },
+      extract: { _, _, _, _, _ in fatalError("unused") },
+      appendSession: { _, _, _, _, _ in fatalError("unused") },
+      readLocalSnapshot: { _, _, _, _ in nil },
+      writeLocalSnapshot: { _, _, _, _, _, _ in },
+      listLocalDates: { _, _, _ in [] },
+      workspaceMode: { _ in .plaintext }
+    )
+    let state = SessionListState(userId: "u-1", workspaceId: "ws-1")
+    let store = TodayStore(
+      workspaceId: "ws-1", accountUserId: "u-1", ownerUserId: "u-1", anchorDate: date,
+      source: SessionSource(changes: [], read: { state }, write: { _, _, _ in }), service: service
+    )
+    defer { store.dispose() }
+
+    let saved = await store.runCommand(date: date, command: .insertFirst(.init(text: "typed")))
+    XCTAssertNotNil(saved)
+    XCTAssertEqual(opened, 2)
+    XCTAssertEqual(commands, 2)
+
+    // Repeated once only.
+    lostReplies = .max
+    let lost = await store.runCommand(date: date, command: .insertFirst(.init(text: "typed")))
+    XCTAssertNil(lost)
+    XCTAssertEqual(commands, 4)
+
+    // Not repeated on a page that came back without the rows the user saw.
+    lostReplies = 0
+    rows = [TodayNodeRow(
+      id: "n-1", parentId: nil, depth: 0, text: "seen", mentions: [],
+      collapsed: false, hasChildren: false, descendantCount: 0, todo: nil
+    )]
+    _ = await store.runCommand(date: date, command: .insertFirst(.init(text: "seen")))
+    XCTAssertNotNil(store.row(date: date, nodeId: "n-1"))
+    lostReplies = 1
+    rows = []
+    commands = 0
+    let missing = await store.runCommand(date: date, command: .deleteNodes(.init(ids: ["n-1"])))
+    XCTAssertNil(missing)
+    XCTAssertEqual(commands, 1)
+
+    // Not reopened for a screen that was left meanwhile.
+    lostReplies = 1
+    opened = 0
+    onLost = { store.dispose() }
+    let left = await store.runCommand(date: date, command: .insertFirst(.init(text: "typed")))
+    onLost = {}
+    XCTAssertNil(left)
+    XCTAssertEqual(opened, 0)
+  }
 }

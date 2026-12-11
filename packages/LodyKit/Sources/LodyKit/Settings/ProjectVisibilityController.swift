@@ -5,6 +5,7 @@ import UIKit
 class ProjectVisibilityController: UIViewController {
   let list = LodyGroupedList(frame: .zero)
   private let service: VisibilityService
+  private let projectSettingsService: ProjectSettingsService
   private let fixed: SettingsWorkspace?
   private let changed: @MainActor () -> Void
   private var workspace = SettingsWorkspace()
@@ -20,6 +21,9 @@ class ProjectVisibilityController: UIViewController {
   private var version = 0
   private var observer: NSObjectProtocol?
   private var groupObserver: NSObjectProtocol?
+  private let search = LodyNavigationSearch()
+  private var query = ""
+
   /// The workspace's Project groups; previews with a fixed workspace list none.
   private var groups: [RuntimeContract.ProjectGroupItem] {
     let store = ProjectGroupStore.shared
@@ -35,10 +39,15 @@ class ProjectVisibilityController: UIViewController {
   init(
     workspace: SettingsWorkspace? = nil,
     service: @escaping VisibilityService = ProjectVisibilityController.cloud,
+    projectSettingsCall: (@MainActor (RuntimeContract.ProjectSettingsParams) async throws -> RuntimeContract.ProjectSettingsResult)? = nil,
     changed: @escaping @MainActor () -> Void = { CatalogSession.shared.refresh() }
   ) {
     fixed = workspace
     self.service = service
+    self.projectSettingsService = ProjectSettingsService(
+      call: projectSettingsCall ?? ProjectSettingsService.live.call,
+      visibility: service
+    )
     self.changed = changed
     super.init(nibName: nil, bundle: nil)
     title = ProjectVisibilitySections.text("title")
@@ -59,6 +68,21 @@ class ProjectVisibilityController: UIViewController {
     list.forwarded = { [weak self] name, body in self?.event(name, body) }
     list.setRefreshEnabled(true)
     view.addSubview(list)
+    search.configure(LodyNavigationSearch.Config(
+      placeholder: ProjectVisibilitySections.text("searchPlaceholder"),
+      placement: "stacked",
+      hideWhenScrolling: false,
+      autoCapitalize: "none",
+      obscureBackground: false,
+      hideNavigationBar: false
+    ))
+    search.emit = { [weak self] event, text in
+      guard let self, event == "change" || event == "cancel" else { return }
+      let next = event == "cancel" ? "" : text
+      guard next != self.query else { return }
+      self.query = next
+      self.render()
+    }
     if fixed == nil {
       observer = NotificationCenter.default.addObserver(forName: .lodyCatalogDidChange, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated { self?.sync() }
@@ -69,6 +93,12 @@ class ProjectVisibilityController: UIViewController {
       }
     }
     sync(force: true)
+  }
+
+  override func didMove(toParent parent: UIViewController?) {
+    super.didMove(toParent: parent)
+    guard let item = parent?.navigationItem else { return }
+    LodyNavigationHeader.of(item).search = search
   }
 
   private func sync(force: Bool = false) {
@@ -127,29 +157,6 @@ class ProjectVisibilityController: UIViewController {
     }
   }
 
-  private func write(_ row: VisibilityRow, shared: Bool) {
-    mutating = true
-    busy = true
-    version += 1
-    let id = version
-    render()
-    Task { [weak self, service, workspace] in
-      let next = try? await service(.set(workspace.workspaceId, row: row, shared: shared), workspace.userId)
-      guard let self else { return }
-      self.mutating = false
-      guard self.version == id else { return }
-      if let next {
-        self.accept(next)
-        self.failed = false
-        self.changed()
-      } else {
-        self.unconfirmed = true
-      }
-      self.busy = false
-      self.render()
-    }
-  }
-
   private func accept(_ next: VisibilitySnapshot) {
     snapshot = next
     live = true
@@ -157,32 +164,136 @@ class ProjectVisibilityController: UIViewController {
     store?.write(next)
   }
 
-  // The local project catalog is shown at once; registrations (cached, then live) only add
-  // each project's sharing state, so a slow, failed or empty registration read never blanks the page.
+  // The local project catalog is shown at once; registrations (cached, then live) add each
+  // project's sharing state and enabled GitHub repositories, so a slow or failed read never blanks the page.
   private func render() {
     let catalog = workspace.catalog
-    let groupSection = ProjectGroupSections.section(groups, machineNames: catalog.machineNames)
-    let hasData = snapshot?.rows.isEmpty == false || !catalog.projects.isEmpty || groupSection != nil
+    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    let presence = workspace.connected ? workspace.presence : .unknown
+    let localSections = ProjectVisibilitySections.make(
+      snapshot,
+      catalog: catalog,
+      enabled: live && !busy && !failed && !unconfirmed,
+      presence: presence,
+      query: needle
+    )
+    let groupSection = ProjectGroupSections.section(groups, machineNames: catalog.machineNames, query: needle)
+    let githubSection = ProjectVisibilitySections.githubSection(snapshot?.githubRepos, query: needle)
+
+    let hasAnyCatalog = snapshot?.rows.isEmpty == false
+      || !catalog.projects.isEmpty
+      || !groups.isEmpty
+      || snapshot?.githubRepos?.isEmpty == false
+    let sections = localSections
+      + (groupSection.map { [$0] } ?? [])
+      + (githubSection.map { [$0] } ?? [])
+
     let state = LodyListState.make(
-      title: String(localized: "settings.unavailable.projects", bundle: .lody), hasData: hasData, loading: busy, failed: failed,
-      offline: !workspace.connected, unconfirmed: unconfirmed, syncedAt: loadedAt
+      title: String(localized: "settings.unavailable.projects", bundle: .lody),
+      hasData: hasAnyCatalog,
+      loading: busy,
+      failed: failed,
+      offline: !workspace.connected,
+      unconfirmed: unconfirmed,
+      syncedAt: loadedAt
     )
     list.setRefreshing(pulled && busy)
     list.setLoading(state.loading)
     list.setNotice(state.notice)
     list.setUnavailable(state.unavailable)
-    list.setPlaceholder(snapshot != nil && !busy && !hasData ? ProjectVisibilitySections.text("empty") : "")
-    guard hasData else { return list.setSections([]) }
-    let rows = ProjectVisibilitySections.make(
-      snapshot, catalog: catalog, enabled: live && !busy && !failed && !unconfirmed,
-      presence: workspace.connected ? workspace.presence : .unknown
+    if !needle.isEmpty && sections.isEmpty && hasAnyCatalog {
+      list.setPlaceholder(ProjectVisibilitySections.text("noMatches"))
+    } else if snapshot != nil && !busy && !hasAnyCatalog {
+      list.setPlaceholder(ProjectVisibilitySections.text("empty"))
+    } else {
+      list.setPlaceholder("")
+    }
+    guard hasAnyCatalog else { return list.setSections([]) }
+    list.setSections(sections)
+  }
+
+  private func openDetail(for rowId: String) {
+    if rowId.hasPrefix(ProjectGroupSections.rowPrefix),
+       let group = groups.first(where: { ProjectGroupSections.rowPrefix + $0.id == rowId }) {
+      LodyShell.shared.pushNative(ProjectGroupController(group: group, scope: workspace.key), title: group.name, from: self)
+      return
+    }
+    if rowId.hasPrefix("github:"),
+       let repo = snapshot?.githubRepos?.first(where: { $0.id == rowId }) {
+      pushProjectDetail(.github(repo))
+      return
+    }
+    let catalog = workspace.catalog
+    let presence = workspace.connected ? workspace.presence : .unknown
+    if let row = snapshot?.effectiveRows(catalog: catalog).first(where: { $0.id == rowId }) {
+      let projectId = "\(row.machineId):local:\(row.localProjectId)"
+      let project = catalog.projects.first { $0.id == projectId }
+      let owned = row.ownerUserId == snapshot?.userId
+      let target = ProjectSettingsTarget.LocalProjectTarget(
+        machineId: row.machineId,
+        machineName: catalog.machineNames[row.machineId].flatMap { $0.isEmpty ? nil : $0 } ?? row.machineId,
+        machineOs: catalog.machineOs[row.machineId] ?? "",
+        machineStatus: presence.status(of: row.machineId),
+        localProjectId: row.localProjectId,
+        name: project.flatMap { $0.name.isEmpty ? nil : $0.name } ?? row.localProjectId,
+        rootPath: owned ? (project?.rootPath ?? "") : "",
+        owned: owned,
+        visibilityRow: row,
+        conversationCount: catalog.sessionCounts[projectId] ?? 0
+      )
+      pushProjectDetail(.local(target))
+      return
+    }
+    if rowId.hasPrefix("unknown:") {
+      let projectId = String(rowId.dropFirst("unknown:".count))
+      guard let project = catalog.projects.first(where: { $0.id == projectId }),
+            let localId = ProjectVisibilitySections.localId(project) else { return }
+      let ownerId = catalog.machineOwners[project.machineId] ?? ""
+      let owned = !workspace.userId.isEmpty && ownerId == workspace.userId
+      let target = ProjectSettingsTarget.LocalProjectTarget(
+        machineId: project.machineId,
+        machineName: catalog.machineNames[project.machineId].flatMap { $0.isEmpty ? nil : $0 } ?? project.machineId,
+        machineOs: catalog.machineOs[project.machineId] ?? "",
+        machineStatus: presence.status(of: project.machineId),
+        localProjectId: localId,
+        name: project.name.isEmpty ? localId : project.name,
+        rootPath: project.rootPath,
+        owned: owned,
+        visibilityRow: nil,
+        conversationCount: catalog.sessionCounts[projectId] ?? 0
+      )
+      pushProjectDetail(.local(target))
+    }
+  }
+
+  private func pushProjectDetail(_ target: ProjectSettingsTarget) {
+    let controller = ProjectDetailController(
+      target: target,
+      workspaceId: workspace.workspaceId,
+      userId: workspace.userId,
+      liveVisibility: live && !failed && !unconfirmed,
+      service: projectSettingsService,
+      onVisibilityChanged: { [weak self] next in
+        guard let self else { return }
+        self.accept(next)
+        self.failed = false
+        self.changed()
+        self.render()
+      },
+      onGithubUpdated: { [weak self] next in
+        guard let self else { return }
+        self.accept(next)
+        self.failed = false
+        self.changed()
+        self.render()
+      },
+      onDeleted: { [weak self] in
+        guard let self else { return }
+        self.changed()
+        self.read()
+      }
     )
-    // Project groups follow the folders they hold; visibility sharing applies to folders only.
-    list.setSections(
-      [SettingsText.footer("scope", ProjectVisibilitySections.text("hintShort"))] + rows
-        + [SettingsText.footer("footer", ProjectVisibilitySections.text("footer"))]
-        + (groupSection.map { [$0] } ?? [])
-    )
+    LodyShell.shared.pushNative(controller, title: target.title, from: self)
   }
 
   private func event(_ name: String, _ body: [String: Any]) {
@@ -194,17 +305,10 @@ class ProjectVisibilityController: UIViewController {
       }
       read()
     case "rowPress":
-      guard let id = body["id"] as? String, id.hasPrefix(ProjectGroupSections.rowPrefix),
-            let group = groups.first(where: { ProjectGroupSections.rowPrefix + $0.id == id }) else { return }
-      LodyShell.shared.pushNative(ProjectGroupController(group: group, scope: workspace.key), title: group.name, from: self)
+      guard let id = body["id"] as? String else { return }
+      openDetail(for: id)
     case "noticeAction", "unavailableAction":
       read()
-    case "rowAction":
-      guard let id = body["id"] as? String, let action = body["actionId"] as? String,
-            ["shared", "private"].contains(action), live, !busy, !failed, !unconfirmed, !mutating,
-            let row = snapshot?.effectiveRows(catalog: workspace.catalog).first(where: { $0.id == id }), row.ownerUserId == snapshot?.userId,
-            row.sharedWithTeam != (action == "shared") else { return }
-      write(row, shared: action == "shared")
     default:
       break
     }

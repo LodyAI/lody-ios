@@ -5,7 +5,19 @@ class SettingsController: UIViewController {
   let list = LodyGroupedList(frame: .zero)
   let source: SettingsSource
   private var state = SettingsState()
+  private var lastRenderKey: RenderKey?
   private var observers: [NSObjectProtocol] = []
+
+  private struct RenderKey: Equatable {
+    var account: AuthAccount?
+    var workspace: AuthWorkspace?
+    var workspaceMode: WorkspaceContentMode?
+    var offline: Bool
+    var hasSynced: Bool
+    var developer: Bool
+    var developerModeEnabled: Bool
+    var roostHistoryEnabled: Bool
+  }
 
   init(source: SettingsSource = .live) {
     self.source = source
@@ -55,7 +67,20 @@ class SettingsController: UIViewController {
     #else
       let developer = LodyUIVerify.enabled
     #endif
-    list.setSections(SettingsSections.make(state, developer: developer))
+    let workspace = state.account == nil ? nil : state.workspace
+    let key = RenderKey(
+      account: state.account,
+      workspace: workspace,
+      workspaceMode: workspace?.resolvedMode,
+      offline: state.connection.state == "offline",
+      hasSynced: state.connection.syncedAt != nil,
+      developer: developer,
+      developerModeEnabled: LodyPreferences.developerModeEnabled,
+      roostHistoryEnabled: LodyPreferences.roostHistoryExperimentEnabled
+    )
+    guard key != lastRenderKey else { return }
+    lastRenderKey = key
+    list.setSections(SettingsSections.make(state, developer: developer), animated: false)
   }
 
   private func open(_ id: String) {

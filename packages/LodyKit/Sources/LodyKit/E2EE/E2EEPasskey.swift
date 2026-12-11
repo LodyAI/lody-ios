@@ -31,7 +31,7 @@ public final class E2EEPasskey {
         return .init(ok: false, errorCode: "e2ee_recovery_prf-unavailable")
       }
       guard let userHandle = Data(base64Encoded: p.userHandleBase64), !userHandle.isEmpty,
-            let prfInput = Data(base64Encoded: p.prfInputBase64), prfInput.count == 32 else {
+            Self.prfInput(base64: p.prfInputBase64) != nil else {
         return .init(ok: false, errorCode: "e2ee_passkey_invalid_args")
       }
       guard let challenge = Self.randomChallenge() else {
@@ -42,7 +42,6 @@ public final class E2EEPasskey {
         challenge: challenge,
         userName: p.userName,
         userHandle: userHandle,
-        prfInput: prfInput,
         excludeCredentialIds: p.excludeCredentialIds
       )
 
@@ -53,7 +52,7 @@ public final class E2EEPasskey {
       guard #available(iOS 18.0, *) else {
         return .init(ok: false, errorCode: "e2ee_recovery_prf-unavailable")
       }
-      guard let prfInput = Data(base64Encoded: p.prfInputBase64), prfInput.count == 32 else {
+      guard let prfInput = Self.prfInput(base64: p.prfInputBase64) else {
         return .init(ok: false, errorCode: "e2ee_passkey_invalid_args")
       }
       guard let challenge = Self.randomChallenge() else {
@@ -66,6 +65,14 @@ public final class E2EEPasskey {
         allowCredentialIds: p.allowCredentialIds
       )
     }
+  }
+
+  /// The WebAuthn PRF input, unchanged. It may be any length (the vault constant is 29 bytes):
+  /// Safari hands a page's `prf.eval.first` to the same `saltInput1`, and the system derives
+  /// the 32-byte salt from it. Hashing or padding here would give a different key than web.
+  nonisolated static func prfInput(base64: String) -> Data? {
+    guard let data = Data(base64Encoded: base64), !data.isEmpty else { return nil }
+    return data
   }
 
   /// Parses the WebAuthn User Verified (UV) flag (bit 2, mask 0x04) from byte 32 of `rawAuthenticatorData`.
@@ -92,6 +99,13 @@ public final class E2EEPasskey {
     return Data(base64Encoded: s)
   }
 
+  nonisolated static func errorCode(for error: any Error) -> String {
+    guard let code = (error as? ASAuthorizationError)?.code else { return "e2ee_passkey_failed" }
+    if code == .canceled { return "e2ee_passkey_cancelled" }
+    if #available(iOS 18.0, *), code == .matchedExcludedCredential { return "e2ee_passkey_exists" }
+    return "e2ee_passkey_failed"
+  }
+
   private static func randomChallenge() -> Data? {
     var bytes = [UInt8](repeating: 0, count: 32)
     let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
@@ -105,7 +119,6 @@ public final class E2EEPasskey {
     challenge: Data,
     userName: String,
     userHandle: Data,
-    prfInput: Data,
     excludeCredentialIds: [String]
   ) async -> RuntimeContract.E2eePasskeyResult {
     let provider = ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: rpId)
@@ -115,7 +128,8 @@ public final class E2EEPasskey {
       userID: userHandle
     )
     request.userVerificationPreference = .required
-    request.prf = .inputValues(.init(saltInput1: prfInput))
+    // As on web (`prf: {}`): registration only asks for support, the assertion evaluates.
+    request.prf = .checkForSupport
     let excluded = excludeCredentialIds.compactMap { id -> ASAuthorizationPlatformPublicKeyCredentialDescriptor? in
       guard let data = Self.base64URLDecode(id), !data.isEmpty else { return nil }
       return ASAuthorizationPlatformPublicKeyCredentialDescriptor(credentialID: data)
@@ -243,11 +257,7 @@ public final class E2EEPasskey {
       controller: ASAuthorizationController,
       didCompleteWithError error: any Error
     ) {
-      if let authError = error as? ASAuthorizationError, authError.code == .canceled {
-        finish(.failure("e2ee_passkey_cancelled"))
-      } else {
-        finish(.failure("e2ee_passkey_failed"))
-      }
+      finish(.failure(E2EEPasskey.errorCode(for: error)))
     }
 
     private func finish(_ outcome: AuthorizationOutcome) {
