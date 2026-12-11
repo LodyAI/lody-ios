@@ -654,6 +654,9 @@ try:
                 if case in ('agents-presets', 'agents-pi', 'agents-auth-methods'):
                     command.append(case)
                 check_timeout = 180
+                if case == 'home-machine-pairing':
+                    # Pairing visits three Home scenes and reads back clipboard and live status.
+                    check_timeout = 360
                 if case == 'morph':
                     # Send, open and dismiss loops; ~175s alone with the driver's HID padding.
                     check_timeout = 300

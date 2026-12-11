@@ -27,7 +27,6 @@ def status(key):
 
 
 def tap(identifier):
-    ui.element(identifier)
     ui.axe('tap', '--id', identifier)
 
 
@@ -43,7 +42,9 @@ description_frame = next(i['frame'] for i in items if i.get('AXLabel') == descri
 assert description_frame['x'] >= 16, 'The guide description clips against the leading edge'
 assert description_frame['x'] + description_frame['width'] <= items[0]['frame']['width'] - 16, \
     'The guide description clips against the trailing edge'
-assert ui.element(COMMAND)['AXValue'] == command(1)
+install_button = ui.element(COMMAND)
+assert description_frame['width'] >= install_button['frame']['width'], 'The guide description is too narrow'
+assert install_button['AXValue'] == command(1)
 first_countdown = ui.element(EXPIRY)['AXLabel']
 tap(COMMAND)
 ui.wait(lambda _: subprocess.check_output(['xcrun', 'simctl', 'pbpaste', ui.udid], text=True, timeout=10)

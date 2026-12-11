@@ -100,7 +100,7 @@ final class HomeOnboardingView: UIView {
     column.alignment = .center
     column.spacing = LodySpacing.sm
     column.setCustomSpacing(LodySpacing.md, after: badge)
-    for label in [title, description] { label.widthAnchor.constraint(lessThanOrEqualTo: column.widthAnchor).isActive = true }
+    for label in [title, description] { label.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true }
     return column
   }
 
