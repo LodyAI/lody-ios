@@ -1,4 +1,5 @@
 import Foundation
+import LodyCore
 
 #if canImport(LodyMobileUniffi)
 import LodyMobileUniffi
@@ -140,6 +141,309 @@ public protocol MobileEventListener: AnyObject, Sendable {
   func onExternalDocUpdate(update: MobileExternalDocUpdate)
 }
 
+// MARK: - Today FFI Contract Types (UniFFI 0.32.2)
+
+public enum MobileTodayTodoState: String, Equatable, Hashable, Sendable {
+  case todo
+  case done
+}
+
+public enum MobileTodaySetTodoState: String, Equatable, Hashable, Sendable {
+  case todo
+  case done
+  case none
+}
+
+public enum MobileTodaySyncState: String, Equatable, Hashable, Sendable {
+  case idle
+  case syncing
+  case live
+  case offline
+}
+
+public enum MobileTodayPasteKind: String, Equatable, Hashable, Sendable {
+  case pageStart = "page-start"
+  case pageEnd = "page-end"
+  case after
+  case text
+}
+
+public struct MobileTodayMention: Equatable, Hashable, Sendable {
+  public var start: UInt32
+  public var kind: String
+  public var id: String
+
+  public init(start: UInt32, kind: String, id: String) {
+    self.start = start
+    self.kind = kind
+    self.id = id
+  }
+}
+
+public struct MobileTodayRow: Equatable, Hashable, Sendable {
+  public var id: String
+  public var parentId: String?
+  public var depth: UInt32
+  public var text: String
+  public var mentions: [MobileTodayMention]
+  public var collapsed: Bool
+  public var hasChildren: Bool
+  public var descendantCount: UInt32
+  public var todo: MobileTodayTodoState?
+
+  public init(
+    id: String,
+    parentId: String?,
+    depth: UInt32,
+    text: String,
+    mentions: [MobileTodayMention],
+    collapsed: Bool,
+    hasChildren: Bool,
+    descendantCount: UInt32,
+    todo: MobileTodayTodoState?
+  ) {
+    self.id = id
+    self.parentId = parentId
+    self.depth = depth
+    self.text = text
+    self.mentions = mentions
+    self.collapsed = collapsed
+    self.hasChildren = hasChildren
+    self.descendantCount = descendantCount
+    self.todo = todo
+  }
+}
+
+public enum MobileTodayFocusIntent: Equatable, Hashable, Sendable {
+  case caret(nodeId: String, offset: UInt32?, toEnd: Bool)
+  case blockSelect(nodeIds: [String])
+}
+
+public struct MobileTodayBreadcrumb: Equatable, Hashable, Sendable {
+  public var id: String
+  public var text: String
+  public var mentions: [MobileTodayMention]
+
+  public init(id: String, text: String, mentions: [MobileTodayMention]) {
+    self.id = id
+    self.text = text
+    self.mentions = mentions
+  }
+}
+
+public struct MobileTodayPageSnapshotPayload: Equatable, Hashable, Sendable {
+  public var workspaceId: String
+  public var userId: String
+  public var date: String
+  public var visible: [MobileTodayRow]
+  public var isEmpty: Bool
+  public var canUndo: Bool
+  public var canRedo: Bool
+  public var syncState: MobileTodaySyncState
+  public var revision: UInt64
+  public var focusIntent: MobileTodayFocusIntent?
+  public var snapshotBase64: String?
+
+  public init(
+    workspaceId: String,
+    userId: String,
+    date: String,
+    visible: [MobileTodayRow],
+    isEmpty: Bool,
+    canUndo: Bool,
+    canRedo: Bool,
+    syncState: MobileTodaySyncState,
+    revision: UInt64,
+    focusIntent: MobileTodayFocusIntent?,
+    snapshotBase64: String?
+  ) {
+    self.workspaceId = workspaceId
+    self.userId = userId
+    self.date = date
+    self.visible = visible
+    self.isEmpty = isEmpty
+    self.canUndo = canUndo
+    self.canRedo = canRedo
+    self.syncState = syncState
+    self.revision = revision
+    self.focusIntent = focusIntent
+    self.snapshotBase64 = snapshotBase64
+  }
+}
+
+public struct MobileTodaySubtreePayload: Equatable, Hashable, Sendable {
+  public var workspaceId: String
+  public var userId: String
+  public var date: String
+  public var rootId: String
+  public var exists: Bool
+  public var root: MobileTodayRow?
+  public var breadcrumbs: [MobileTodayBreadcrumb]
+  public var visible: [MobileTodayRow]
+  public var isEmpty: Bool
+  public var canUndo: Bool
+  public var canRedo: Bool
+  public var syncState: MobileTodaySyncState
+  public var revision: UInt64
+
+  public init(
+    workspaceId: String,
+    userId: String,
+    date: String,
+    rootId: String,
+    exists: Bool,
+    root: MobileTodayRow?,
+    breadcrumbs: [MobileTodayBreadcrumb],
+    visible: [MobileTodayRow],
+    isEmpty: Bool,
+    canUndo: Bool,
+    canRedo: Bool,
+    syncState: MobileTodaySyncState,
+    revision: UInt64
+  ) {
+    self.workspaceId = workspaceId
+    self.userId = userId
+    self.date = date
+    self.rootId = rootId
+    self.exists = exists
+    self.root = root
+    self.breadcrumbs = breadcrumbs
+    self.visible = visible
+    self.isEmpty = isEmpty
+    self.canUndo = canUndo
+    self.canRedo = canRedo
+    self.syncState = syncState
+    self.revision = revision
+  }
+}
+
+public struct MobileTodayListDatesResult: Equatable, Hashable, Sendable {
+  public var workspaceId: String
+  public var userId: String
+  public var dates: [String]
+
+  public init(workspaceId: String, userId: String, dates: [String]) {
+    self.workspaceId = workspaceId
+    self.userId = userId
+    self.dates = dates
+  }
+}
+
+public struct MobileTodayDatesChangedEvent: Equatable, Hashable, Sendable {
+  public var workspaceId: String
+  public var userId: String
+  public var dates: [String]
+
+  public init(workspaceId: String, userId: String, dates: [String]) {
+    self.workspaceId = workspaceId
+    self.userId = userId
+    self.dates = dates
+  }
+}
+
+public struct MobileTodayExtractResult: Equatable, Hashable, Sendable {
+  public var fragmentsJson: String
+  public var markdown: String
+  public var markdownWithAncestors: String?
+
+  public init(fragmentsJson: String, markdown: String, markdownWithAncestors: String?) {
+    self.fragmentsJson = fragmentsJson
+    self.markdown = markdown
+    self.markdownWithAncestors = markdownWithAncestors
+  }
+}
+
+public struct MobileTodayAppendSessionResult: Equatable, Hashable, Sendable {
+  public var nodeId: String
+  public var snapshotBase64: String?
+
+  public init(nodeId: String, snapshotBase64: String?) {
+    self.nodeId = nodeId
+    self.snapshotBase64 = snapshotBase64
+  }
+}
+
+public struct MobileTodayCommandResult: Equatable, Hashable, Sendable {
+  public var changed: Bool
+  public var page: MobileTodayPageSnapshotPayload
+  public var otherPage: MobileTodayPageSnapshotPayload?
+
+  public init(
+    changed: Bool,
+    page: MobileTodayPageSnapshotPayload,
+    otherPage: MobileTodayPageSnapshotPayload?
+  ) {
+    self.changed = changed
+    self.page = page
+    self.otherPage = otherPage
+  }
+}
+
+public enum MobileTodayCommand: Equatable, Hashable, Sendable {
+  case setSelection(nodeId: String?, anchor: UInt32?, focus: UInt32?, blockSelect: [String]?)
+  case editText(nodeId: String, text: String, mentions: [MobileTodayMention], caretOffset: UInt32?)
+  case insertFirst(text: String?, parentId: String?)
+  case split(nodeId: String, offset: UInt32, intoChildren: Bool?)
+  case enterOnEmpty(nodeId: String, within: String?)
+  case mergeWithPrevious(nodeId: String, within: String?)
+  case mergeWithNext(nodeId: String, within: String?)
+  case indent(ids: [String])
+  case outdent(ids: [String], within: String?)
+  case moveUp(ids: [String])
+  case moveDown(ids: [String])
+  case moveTo(ids: [String], parentId: String?, index: UInt32)
+  case moveAcross(ids: [String], targetDate: String, parentId: String?, index: UInt32?, within: String?)
+  case cycleTodo(ids: [String])
+  case setTodo(ids: [String], state: MobileTodaySetTodoState)
+  case setCollapsed(nodeId: String, collapsed: Bool)
+  case deleteNodes(ids: [String], within: String?)
+  case insertMention(nodeId: String, offset: UInt32, deleteCount: UInt32, kind: String, id: String)
+  case insertMentionNode(parentId: String?, index: UInt32, kind: String, id: String)
+  case convertToMention(nodeId: String, kind: String, id: String, expectedText: String, expectedMentions: [MobileTodayMention])
+  case pasteText(positionKind: MobileTodayPasteKind, nodeId: String?, offset: UInt32?, text: String)
+  case pasteFragments(positionKind: MobileTodayPasteKind, nodeId: String?, offset: UInt32?, fragmentsJson: String)
+  case undo
+  case redo
+}
+
+public enum MobileTodayEvent: Equatable, Hashable, Sendable {
+  case todayPageUpdated(payload: MobileTodayPageSnapshotPayload)
+  case todayDatesChanged(event: MobileTodayDatesChangedEvent)
+}
+
+public protocol MobileTodayEventListener: AnyObject, Sendable {
+  func onTodayEvent(event: MobileTodayEvent)
+}
+
+// MARK: - E2EE 22-Action Command Surface
+
+public enum RustE2eeCommand: String, CaseIterable, Sendable {
+  case getState = "get_state"
+  case createGroup = "create_group"
+  case syncLedger = "sync_ledger"
+  case syncEnvelopes = "sync_envelopes"
+  case pairInitiate = "pair_initiate"
+  case pairApprove = "pair_approve"
+  case pairComplete = "pair_complete"
+  case inviteMember = "invite_member"
+  case admitMember = "admit_member"
+  case rotateEpoch = "rotate_epoch"
+  case resumePendingRotations = "resume_pending_rotations"
+  case revokeDevice = "revoke_device"
+  case removeMember = "remove_member"
+  case vaultCreate = "vault_create"
+  case vaultUnlock = "vault_unlock"
+  case vaultAddSlot = "vault_add_slot"
+  case vaultRemoveSlot = "vault_remove_slot"
+  case rewrapKek = "rewrap_kek"
+  case lock = "lock"
+  case unlock = "unlock"
+  case completePendingWipe = "complete_pending_wipe"
+  case securityCode = "security_code"
+}
+
+// MARK: - Protocol Additions
+
 public protocol MobileLodyClientProtocol: AnyObject, Sendable {
   func start(
     authBridge: any MobileAuthBridge,
@@ -162,6 +466,51 @@ public protocol MobileLodyClientProtocol: AnyObject, Sendable {
   func officialCloudServerId() -> String
   func baseDataDir() -> String
   func verifyPlaintextWorkspace(workspaceId: String) throws
+  func setTodayEventListener(listener: (any MobileTodayEventListener)?)
+  func todayListDates(workspaceId: String, userId: String) throws -> MobileTodayListDatesResult
+  func todayOpenPage(workspaceId: String, userId: String, date: String, cachedSnapshotBase64: String?) throws -> MobileTodayPageSnapshotPayload
+  func todayClosePage(workspaceId: String, userId: String, date: String) throws
+  func todayCloseAll() throws
+  func todayGetSubtree(workspaceId: String, userId: String, date: String, rootId: String) throws -> MobileTodaySubtreePayload
+  func todayCommand(workspaceId: String, userId: String, date: String, command: MobileTodayCommand) throws -> MobileTodayCommandResult
+  func todayExtract(workspaceId: String, userId: String, date: String, ids: [String], includeAncestors: Bool) throws -> MobileTodayExtractResult
+  func todayAppendSession(workspaceId: String, userId: String, date: String, sessionId: String, cachedSnapshotBase64: String?) throws -> MobileTodayAppendSessionResult
+}
+
+extension MobileLodyClientProtocol {
+  func executeE2eeCommand(
+    _ action: RustE2eeCommand,
+    workspaceId: String?,
+    payload: [String: any Sendable] = [:]
+  ) throws -> String {
+    let command: [String: Any] = [
+      "domain": "e2ee",
+      "action": action.rawValue,
+      "workspace_id": workspaceId ?? "",
+      "payload": payload,
+    ]
+    let envelope: [String: Any] = [
+      "schemaVersion": 1,
+      "command": command,
+    ]
+    let data = try JSONSerialization.data(withJSONObject: envelope, options: [])
+    let json = String(decoding: data, as: UTF8.self)
+    return try executeJson(commandJson: json)
+  }
+
+  static func unwrapJsonReplyData(_ replyJson: String) -> [String: Any] {
+    guard let data = replyJson.data(using: .utf8),
+          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+      return [:]
+    }
+    if let reply = root["reply"] as? [String: Any] {
+      if let payloadData = reply["data"] as? [String: Any] {
+        return payloadData
+      }
+      return reply
+    }
+    return root
+  }
 }
 
 enum MobileLodyClientFactory {
@@ -188,6 +537,7 @@ private final class ContractPlaceholderMobileLodyClient: MobileLodyClientProtoco
   private var active = false
   private var nextSeq: UInt64 = 1
   private weak var listener: (any MobileEventListener)?
+  private weak var todayListener: (any MobileTodayEventListener)?
 
   init(config: MobileClientConfig) {
     let trimmedServer = config.serverId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -336,6 +686,100 @@ private final class ContractPlaceholderMobileLodyClient: MobileLodyClientProtoco
     try WorkspaceModePins.shared.observe(workspaceId, mode: .plaintext)
   }
 
+  func setTodayEventListener(listener: (any MobileTodayEventListener)?) {
+    lock.withLock { todayListener = listener }
+  }
+
+  func todayListDates(workspaceId: String, userId: String) throws -> MobileTodayListDatesResult {
+    _ = workspaceId
+    _ = userId
+    throw Self.unlinkedTodayError()
+  }
+
+  func todayOpenPage(
+    workspaceId: String,
+    userId: String,
+    date: String,
+    cachedSnapshotBase64: String?
+  ) throws -> MobileTodayPageSnapshotPayload {
+    _ = workspaceId
+    _ = userId
+    _ = date
+    _ = cachedSnapshotBase64
+    throw Self.unlinkedTodayError()
+  }
+
+  func todayClosePage(workspaceId: String, userId: String, date: String) throws {
+    _ = workspaceId
+    _ = userId
+    _ = date
+    throw Self.unlinkedTodayError()
+  }
+
+  func todayCloseAll() throws {
+    throw Self.unlinkedTodayError()
+  }
+
+  func todayGetSubtree(
+    workspaceId: String,
+    userId: String,
+    date: String,
+    rootId: String
+  ) throws -> MobileTodaySubtreePayload {
+    _ = workspaceId
+    _ = userId
+    _ = date
+    _ = rootId
+    throw Self.unlinkedTodayError()
+  }
+
+  func todayCommand(
+    workspaceId: String,
+    userId: String,
+    date: String,
+    command: MobileTodayCommand
+  ) throws -> MobileTodayCommandResult {
+    _ = workspaceId
+    _ = userId
+    _ = date
+    _ = command
+    throw Self.unlinkedTodayError()
+  }
+
+  func todayExtract(
+    workspaceId: String,
+    userId: String,
+    date: String,
+    ids: [String],
+    includeAncestors: Bool
+  ) throws -> MobileTodayExtractResult {
+    _ = workspaceId
+    _ = userId
+    _ = date
+    _ = ids
+    _ = includeAncestors
+    throw Self.unlinkedTodayError()
+  }
+
+  func todayAppendSession(
+    workspaceId: String,
+    userId: String,
+    date: String,
+    sessionId: String,
+    cachedSnapshotBase64: String?
+  ) throws -> MobileTodayAppendSessionResult {
+    _ = workspaceId
+    _ = userId
+    _ = date
+    _ = sessionId
+    _ = cachedSnapshotBase64
+    throw Self.unlinkedTodayError()
+  }
+
+  private static func unlinkedTodayError() -> MobileClientError {
+    .failed(code: "capability_unavailable", message: "LodyMobileUniffi XCFramework is not linked in this build")
+  }
+
   private func makeEventLocked(_ kind: MobileClientEventKind) -> MobileClientEvent {
     let seq = nextSeq
     nextSeq &+= 1
@@ -433,6 +877,127 @@ private final class UniffiMobileLodyClientAdapter: MobileLodyClientProtocol, @un
 
   func verifyPlaintextWorkspace(workspaceId: String) throws {
     try mapThrow { try client.verifyPlaintextWorkspace(workspaceId: workspaceId) }
+  }
+
+  func setTodayEventListener(listener: (any MobileTodayEventListener)?) {
+    client.setTodayEventListener(listener: listener.map(TodayEventListenerAdapter.init))
+  }
+
+  func todayListDates(workspaceId: String, userId: String) throws -> MobileTodayListDatesResult {
+    let res = try mapThrow { try client.todayListDates(workspaceId: workspaceId, userId: userId) }
+    return MobileTodayListDatesResult(workspaceId: res.workspaceId, userId: res.userId, dates: res.dates)
+  }
+
+  func todayOpenPage(
+    workspaceId: String,
+    userId: String,
+    date: String,
+    cachedSnapshotBase64: String?
+  ) throws -> MobileTodayPageSnapshotPayload {
+    let res = try mapThrow {
+      try client.todayOpenPage(
+        workspaceId: workspaceId,
+        userId: userId,
+        date: date,
+        cachedSnapshotBase64: cachedSnapshotBase64
+      )
+    }
+    return Self.mapTodayPage(res)
+  }
+
+  func todayClosePage(workspaceId: String, userId: String, date: String) throws {
+    try mapThrow { try client.todayClosePage(workspaceId: workspaceId, userId: userId, date: date) }
+  }
+
+  func todayCloseAll() throws {
+    try mapThrow { try client.todayCloseAll() }
+  }
+
+  func todayGetSubtree(
+    workspaceId: String,
+    userId: String,
+    date: String,
+    rootId: String
+  ) throws -> MobileTodaySubtreePayload {
+    let res = try mapThrow {
+      try client.todayGetSubtree(workspaceId: workspaceId, userId: userId, date: date, rootId: rootId)
+    }
+    return MobileTodaySubtreePayload(
+      workspaceId: res.workspaceId,
+      userId: res.userId,
+      date: res.date,
+      rootId: res.rootId,
+      exists: res.exists,
+      root: res.root.map(Self.mapTodayRow),
+      breadcrumbs: res.breadcrumbs.map {
+        MobileTodayBreadcrumb(id: $0.id, text: $0.text, mentions: $0.mentions.map(Self.mapTodayMention))
+      },
+      visible: res.visible.map(Self.mapTodayRow),
+      isEmpty: res.isEmpty,
+      canUndo: res.canUndo,
+      canRedo: res.canRedo,
+      syncState: Self.mapTodaySyncState(res.syncState),
+      revision: res.revision
+    )
+  }
+
+  func todayCommand(
+    workspaceId: String,
+    userId: String,
+    date: String,
+    command: MobileTodayCommand
+  ) throws -> MobileTodayCommandResult {
+    let ffiCommand = Self.toFfiTodayCommand(command)
+    let res = try mapThrow {
+      try client.todayCommand(workspaceId: workspaceId, userId: userId, date: date, command: ffiCommand)
+    }
+    return MobileTodayCommandResult(
+      changed: res.changed,
+      page: Self.mapTodayPage(res.page),
+      otherPage: res.otherPage.map(Self.mapTodayPage)
+    )
+  }
+
+  func todayExtract(
+    workspaceId: String,
+    userId: String,
+    date: String,
+    ids: [String],
+    includeAncestors: Bool
+  ) throws -> MobileTodayExtractResult {
+    let res = try mapThrow {
+      try client.todayExtract(
+        workspaceId: workspaceId,
+        userId: userId,
+        date: date,
+        ids: ids,
+        includeAncestors: includeAncestors
+      )
+    }
+    return MobileTodayExtractResult(
+      fragmentsJson: res.fragmentsJson,
+      markdown: res.markdown,
+      markdownWithAncestors: res.markdownWithAncestors
+    )
+  }
+
+  func todayAppendSession(
+    workspaceId: String,
+    userId: String,
+    date: String,
+    sessionId: String,
+    cachedSnapshotBase64: String?
+  ) throws -> MobileTodayAppendSessionResult {
+    let res = try mapThrow {
+      try client.todayAppendSession(
+        workspaceId: workspaceId,
+        userId: userId,
+        date: date,
+        sessionId: sessionId,
+        cachedSnapshotBase64: cachedSnapshotBase64
+      )
+    }
+    return MobileTodayAppendSessionResult(nodeId: res.nodeId, snapshotBase64: res.snapshotBase64)
   }
 
   private func mapThrow<T>(_ body: () throws -> T) throws -> T {
@@ -574,5 +1139,438 @@ private final class UniffiMobileLodyClientAdapter: MobileLodyClientProtocol, @un
       ))
     }
   }
+
+  private final class TodayEventListenerAdapter: LodyMobileUniffi.MobileTodayEventListener, @unchecked Sendable {
+    private let inner: any MobileTodayEventListener
+    init(_ inner: any MobileTodayEventListener) { self.inner = inner }
+    func onTodayEvent(event: LodyMobileUniffi.MobileTodayEvent) {
+      switch event {
+      case .todayPageUpdated(let payload):
+        inner.onTodayEvent(event: .todayPageUpdated(payload: UniffiMobileLodyClientAdapter.mapTodayPage(payload)))
+      case .todayDatesChanged(let ev):
+        inner.onTodayEvent(event: .todayDatesChanged(
+          event: MobileTodayDatesChangedEvent(workspaceId: ev.workspaceId, userId: ev.userId, dates: ev.dates)
+        ))
+      }
+    }
+  }
+
+  private static func mapTodayMention(_ m: LodyMobileUniffi.MobileTodayMention) -> MobileTodayMention {
+    MobileTodayMention(start: m.start, kind: m.kind, id: m.id)
+  }
+
+  private static func toFfiTodayMention(_ m: MobileTodayMention) -> LodyMobileUniffi.MobileTodayMention {
+    LodyMobileUniffi.MobileTodayMention(start: m.start, kind: m.kind, id: m.id)
+  }
+
+  private static func mapTodayTodoState(_ todo: LodyMobileUniffi.MobileTodayTodoState) -> MobileTodayTodoState {
+    switch todo {
+    case .todo: return .todo
+    case .done: return .done
+    }
+  }
+
+  private static func mapTodaySyncState(_ state: LodyMobileUniffi.MobileTodaySyncState) -> MobileTodaySyncState {
+    switch state {
+    case .idle: return .idle
+    case .syncing: return .syncing
+    case .live: return .live
+    case .offline: return .offline
+    }
+  }
+
+  private static func mapTodayRow(_ row: LodyMobileUniffi.MobileTodayRow) -> MobileTodayRow {
+    MobileTodayRow(
+      id: row.id,
+      parentId: row.parentId,
+      depth: row.depth,
+      text: row.text,
+      mentions: row.mentions.map(mapTodayMention),
+      collapsed: row.collapsed,
+      hasChildren: row.hasChildren,
+      descendantCount: row.descendantCount,
+      todo: row.todo.map(mapTodayTodoState)
+    )
+  }
+
+  private static func mapTodayFocusIntent(_ intent: LodyMobileUniffi.MobileTodayFocusIntent) -> MobileTodayFocusIntent {
+    switch intent {
+    case .caret(let nodeId, let offset, let toEnd):
+      return .caret(nodeId: nodeId, offset: offset, toEnd: toEnd)
+    case .blockSelect(let nodeIds):
+      return .blockSelect(nodeIds: nodeIds)
+    }
+  }
+
+  private static func mapTodayPage(_ page: LodyMobileUniffi.MobileTodayPageSnapshotPayload) -> MobileTodayPageSnapshotPayload {
+    MobileTodayPageSnapshotPayload(
+      workspaceId: page.workspaceId,
+      userId: page.userId,
+      date: page.date,
+      visible: page.visible.map(mapTodayRow),
+      isEmpty: page.isEmpty,
+      canUndo: page.canUndo,
+      canRedo: page.canRedo,
+      syncState: mapTodaySyncState(page.syncState),
+      revision: page.revision,
+      focusIntent: page.focusIntent.map(mapTodayFocusIntent),
+      snapshotBase64: page.snapshotBase64
+    )
+  }
+
+  private static func toFfiPasteKind(_ kind: MobileTodayPasteKind) -> LodyMobileUniffi.MobileTodayPasteKind {
+    switch kind {
+    case .pageStart: return .pageStart
+    case .pageEnd: return .pageEnd
+    case .after: return .after
+    case .text: return .text
+    }
+  }
+
+  private static func toFfiTodayCommand(_ cmd: MobileTodayCommand) -> LodyMobileUniffi.MobileTodayCommand {
+    switch cmd {
+    case .setSelection(let nodeId, let anchor, let focus, let blockSelect):
+      return .setSelection(nodeId: nodeId, anchor: anchor, focus: focus, blockSelect: blockSelect)
+    case .editText(let nodeId, let text, let mentions, let caretOffset):
+      return .editText(nodeId: nodeId, text: text, mentions: mentions.map(toFfiTodayMention), caretOffset: caretOffset)
+    case .insertFirst(let text, let parentId):
+      return .insertFirst(text: text, parentId: parentId)
+    case .split(let nodeId, let offset, let intoChildren):
+      return .split(nodeId: nodeId, offset: offset, intoChildren: intoChildren)
+    case .enterOnEmpty(let nodeId, let within):
+      return .enterOnEmpty(nodeId: nodeId, within: within)
+    case .mergeWithPrevious(let nodeId, let within):
+      return .mergeWithPrevious(nodeId: nodeId, within: within)
+    case .mergeWithNext(let nodeId, let within):
+      return .mergeWithNext(nodeId: nodeId, within: within)
+    case .indent(let ids):
+      return .indent(ids: ids)
+    case .outdent(let ids, let within):
+      return .outdent(ids: ids, within: within)
+    case .moveUp(let ids):
+      return .moveUp(ids: ids)
+    case .moveDown(let ids):
+      return .moveDown(ids: ids)
+    case .moveTo(let ids, let parentId, let index):
+      return .moveTo(ids: ids, parentId: parentId, index: index)
+    case .moveAcross(let ids, let targetDate, let parentId, let index, let within):
+      return .moveAcross(ids: ids, targetDate: targetDate, parentId: parentId, index: index, within: within)
+    case .cycleTodo(let ids):
+      return .cycleTodo(ids: ids)
+    case .setTodo(let ids, let state):
+      let ffiState: LodyMobileUniffi.MobileTodaySetTodoState
+      switch state {
+      case .todo: ffiState = .todo
+      case .done: ffiState = .done
+      case .none: ffiState = .none
+      }
+      return .setTodo(ids: ids, state: ffiState)
+    case .setCollapsed(let nodeId, let collapsed):
+      return .setCollapsed(nodeId: nodeId, collapsed: collapsed)
+    case .deleteNodes(let ids, let within):
+      return .deleteNodes(ids: ids, within: within)
+    case .insertMention(let nodeId, let offset, let deleteCount, let kind, let id):
+      return .insertMention(nodeId: nodeId, offset: offset, deleteCount: deleteCount, kind: kind, id: id)
+    case .insertMentionNode(let parentId, let index, let kind, let id):
+      return .insertMentionNode(parentId: parentId, index: index, kind: kind, id: id)
+    case .convertToMention(let nodeId, let kind, let id, let expectedText, let expectedMentions):
+      return .convertToMention(
+        nodeId: nodeId,
+        kind: kind,
+        id: id,
+        expectedText: expectedText,
+        expectedMentions: expectedMentions.map(toFfiTodayMention)
+      )
+    case .pasteText(let positionKind, let nodeId, let offset, let text):
+      return .pasteText(positionKind: toFfiPasteKind(positionKind), nodeId: nodeId, offset: offset, text: text)
+    case .pasteFragments(let positionKind, let nodeId, let offset, let fragmentsJson):
+      return .pasteFragments(
+        positionKind: toFfiPasteKind(positionKind),
+        nodeId: nodeId,
+        offset: offset,
+        fragmentsJson: fragmentsJson
+      )
+    case .undo:
+      return .undo
+    case .redo:
+      return .redo
+    }
+  }
 }
 #endif
+
+// MARK: - RuntimeContract Bidirectional Conversions
+
+extension MobileE2eeState {
+  var workspaceId: String {
+    switch self {
+    case .locked(let ws), .unlocked(let ws, _), .pairing(let ws, _),
+         .pendingApproval(let ws, _), .upgradeBlocked(let ws, _, _), .pinRejected(let ws, _):
+      return ws
+    }
+  }
+
+  func toRuntimeEvent() -> RuntimeContract.E2eeStateEvent {
+    switch self {
+    case .locked(let wsId):
+      return .init(workspaceId: wsId, state: .locked)
+    case .unlocked(let wsId, let genesisHash):
+      return .init(workspaceId: wsId, state: .unlocked, genesisHash: genesisHash)
+    case .pairing(let wsId, let lookupId):
+      return .init(workspaceId: wsId, state: .awaitingApproval, reason: lookupId.map { "pairing:\($0)" } ?? "pairing")
+    case .pendingApproval(let wsId, let requestId):
+      return .init(workspaceId: wsId, state: .awaitingApproval, reason: requestId)
+    case .upgradeBlocked(let wsId, _, let reason):
+      return .init(workspaceId: wsId, state: .upgradeRequired, reason: reason)
+    case .pinRejected(let wsId, let reason):
+      if reason.hasPrefix("upgrade_required:") {
+        return .init(workspaceId: wsId, state: .upgradeRequired, reason: reason)
+      }
+      if reason.hasPrefix("revoked:") || reason.hasPrefix("pending_wipe:") {
+        return .init(workspaceId: wsId, state: .revoked, reason: reason)
+      }
+      if reason.hasPrefix("sealing_held:") {
+        return .init(workspaceId: wsId, state: .locked, reason: reason)
+      }
+      if reason.hasPrefix("awaiting_keys:") {
+        return .init(workspaceId: wsId, state: .awaitingKeys, reason: reason)
+      }
+      if reason.hasPrefix("awaiting_approval:") || reason.hasPrefix("pairing:") {
+        return .init(workspaceId: wsId, state: .awaitingApproval, reason: reason)
+      }
+      return .init(workspaceId: wsId, state: .error, reason: reason)
+    }
+  }
+}
+
+extension MobileTodayMention {
+  func toContract() -> RuntimeContract.TodayMention {
+    .init(start: Int(start), kind: kind, id: id)
+  }
+
+  static func fromContract(_ value: RuntimeContract.TodayMention) -> MobileTodayMention {
+    .init(start: UInt32(max(0, value.start)), kind: value.kind, id: value.id)
+  }
+}
+
+extension MobileTodayRow {
+  func toContract() -> RuntimeContract.TodayRow {
+    let mappedTodo: RuntimeContract.TodayTodoState?
+    switch todo {
+    case .todo: mappedTodo = .todo
+    case .done: mappedTodo = .done
+    case .none: mappedTodo = nil
+    }
+    return .init(
+      id: id,
+      parentId: parentId,
+      depth: Int(depth),
+      text: text,
+      mentions: mentions.map { $0.toContract() },
+      collapsed: collapsed,
+      hasChildren: hasChildren,
+      descendantCount: Int(descendantCount),
+      todo: mappedTodo
+    )
+  }
+}
+
+extension MobileTodaySyncState {
+  func toContract() -> RuntimeContract.TodaySyncState {
+    switch self {
+    case .idle: return .idle
+    case .syncing: return .syncing
+    case .live: return .live
+    case .offline: return .offline
+    }
+  }
+}
+
+extension MobileTodayFocusIntent {
+  func toContract() -> RuntimeContract.TodayFocusIntent {
+    switch self {
+    case .caret(let nodeId, let offset, let toEnd):
+      return .caret(.init(nodeId: nodeId, offset: offset.map { Int($0) }, toEnd: toEnd))
+    case .blockSelect(let nodeIds):
+      return .blockSelect(.init(nodeIds: nodeIds))
+    }
+  }
+}
+
+extension MobileTodayPageSnapshotPayload {
+  func toContract() -> RuntimeContract.TodayPageSnapshotPayload {
+    .init(
+      workspaceId: workspaceId,
+      userId: userId,
+      date: date,
+      visible: visible.map { $0.toContract() },
+      isEmpty: isEmpty,
+      canUndo: canUndo,
+      canRedo: canRedo,
+      syncState: syncState.toContract(),
+      revision: Int(revision),
+      focusIntent: focusIntent?.toContract(),
+      snapshotBase64: snapshotBase64
+    )
+  }
+}
+
+extension MobileTodaySubtreePayload {
+  func toContract() -> RuntimeContract.TodaySubtreePayload {
+    .init(
+      workspaceId: workspaceId,
+      userId: userId,
+      date: date,
+      rootId: rootId,
+      exists: exists,
+      root: root?.toContract(),
+      breadcrumbs: breadcrumbs.map { .init(id: $0.id, text: $0.text, mentions: $0.mentions.map { $0.toContract() }) },
+      visible: visible.map { $0.toContract() },
+      isEmpty: isEmpty,
+      canUndo: canUndo,
+      canRedo: canRedo,
+      syncState: syncState.toContract(),
+      revision: Int(revision)
+    )
+  }
+}
+
+extension MobileTodayListDatesResult {
+  func toContract() -> RuntimeContract.TodayListDatesResult {
+    .init(workspaceId: workspaceId, userId: userId, dates: dates)
+  }
+}
+
+extension MobileTodayDatesChangedEvent {
+  func toContract() -> RuntimeContract.TodayDatesChangedEvent {
+    .init(workspaceId: workspaceId, userId: userId, dates: dates)
+  }
+}
+
+extension MobileTodayExtractResult {
+  func toContract() -> RuntimeContract.TodayExtractResult {
+    .init(fragmentsJson: fragmentsJson, markdown: markdown, markdownWithAncestors: markdownWithAncestors)
+  }
+}
+
+extension MobileTodayAppendSessionResult {
+  func toContract() -> RuntimeContract.TodayAppendSessionResult {
+    .init(nodeId: nodeId, snapshotBase64: snapshotBase64)
+  }
+}
+
+extension MobileTodayCommandResult {
+  func toContract() -> RuntimeContract.TodayCommandResult {
+    .init(changed: changed, page: page.toContract(), otherPage: otherPage?.toContract())
+  }
+}
+
+extension MobileTodayPasteKind {
+  static func fromContract(_ value: RuntimeContract.TodayPasteKind) -> MobileTodayPasteKind {
+    switch value {
+    case .pageStart: return .pageStart
+    case .pageEnd: return .pageEnd
+    case .after: return .after
+    case .text: return .text
+    }
+  }
+}
+
+extension MobileTodayCommand {
+  static func fromContract(_ cmd: RuntimeContract.TodayCommand) -> MobileTodayCommand {
+    switch cmd {
+    case .setSelection(let v):
+      return .setSelection(
+        nodeId: v.nodeId,
+        anchor: v.anchor.map { UInt32(max(0, $0)) },
+        focus: v.focus.map { UInt32(max(0, $0)) },
+        blockSelect: v.blockSelect
+      )
+    case .editText(let v):
+      return .editText(
+        nodeId: v.nodeId,
+        text: v.text,
+        mentions: v.mentions.map(MobileTodayMention.fromContract),
+        caretOffset: v.caretOffset.map { UInt32(max(0, $0)) }
+      )
+    case .insertFirst(let v):
+      return .insertFirst(text: v.text, parentId: v.parentId)
+    case .split(let v):
+      return .split(nodeId: v.nodeId, offset: UInt32(max(0, v.offset)), intoChildren: v.intoChildren)
+    case .enterOnEmpty(let v):
+      return .enterOnEmpty(nodeId: v.nodeId, within: v.within)
+    case .mergeWithPrevious(let v):
+      return .mergeWithPrevious(nodeId: v.nodeId, within: v.within)
+    case .mergeWithNext(let v):
+      return .mergeWithNext(nodeId: v.nodeId, within: v.within)
+    case .indent(let v):
+      return .indent(ids: v.ids)
+    case .outdent(let v):
+      return .outdent(ids: v.ids, within: v.within)
+    case .moveUp(let v):
+      return .moveUp(ids: v.ids)
+    case .moveDown(let v):
+      return .moveDown(ids: v.ids)
+    case .moveTo(let v):
+      return .moveTo(ids: v.ids, parentId: v.parentId, index: UInt32(max(0, v.index)))
+    case .moveAcross(let v):
+      return .moveAcross(
+        ids: v.ids,
+        targetDate: v.targetDate,
+        parentId: v.parentId,
+        index: v.index.map { UInt32(max(0, $0)) },
+        within: v.within
+      )
+    case .cycleTodo(let v):
+      return .cycleTodo(ids: v.ids)
+    case .setTodo(let v):
+      let mapped: MobileTodaySetTodoState
+      switch v.state {
+      case .todo: mapped = .todo
+      case .done: mapped = .done
+      case .none: mapped = .none
+      }
+      return .setTodo(ids: v.ids, state: mapped)
+    case .setCollapsed(let v):
+      return .setCollapsed(nodeId: v.nodeId, collapsed: v.collapsed)
+    case .deleteNodes(let v):
+      return .deleteNodes(ids: v.ids, within: v.within)
+    case .insertMention(let v):
+      return .insertMention(
+        nodeId: v.nodeId,
+        offset: UInt32(max(0, v.offset)),
+        deleteCount: UInt32(max(0, v.deleteCount)),
+        kind: v.kind,
+        id: v.id
+      )
+    case .insertMentionNode(let v):
+      return .insertMentionNode(parentId: v.parentId, index: UInt32(max(0, v.index)), kind: v.kind, id: v.id)
+    case .convertToMention(let v):
+      return .convertToMention(
+        nodeId: v.nodeId,
+        kind: v.kind,
+        id: v.id,
+        expectedText: v.expectedText,
+        expectedMentions: v.expectedMentions.map(MobileTodayMention.fromContract)
+      )
+    case .pasteText(let v):
+      return .pasteText(
+        positionKind: .fromContract(v.positionKind),
+        nodeId: v.nodeId,
+        offset: v.offset.map { UInt32(max(0, $0)) },
+        text: v.text
+      )
+    case .pasteFragments(let v):
+      return .pasteFragments(
+        positionKind: .fromContract(v.positionKind),
+        nodeId: v.nodeId,
+        offset: v.offset.map { UInt32(max(0, $0)) },
+        fragmentsJson: v.fragmentsJson
+      )
+    case .undo:
+      return .undo
+    case .redo:
+      return .redo
+    }
+  }
+}

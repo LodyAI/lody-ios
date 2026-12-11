@@ -1,5 +1,35 @@
 // swift-tools-version: 6.0
+import Foundation
 import PackageDescription
+
+private let packageDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+private let hasRustMobileUniffi =
+  FileManager.default.fileExists(
+    atPath: packageDir.appendingPathComponent("Vendor/lody_mobile_uniffiFFI.xcframework").path
+  )
+  && FileManager.default.fileExists(
+    atPath: packageDir.appendingPathComponent("Vendor/LodyMobileUniffi/lody_mobile_uniffi.swift").path
+  )
+
+private let rustTargets: [Target] =
+  hasRustMobileUniffi
+  ? [
+    .binaryTarget(
+      name: "lody_mobile_uniffiFFI",
+      path: "Vendor/lody_mobile_uniffiFFI.xcframework"
+    ),
+    .target(
+      name: "LodyMobileUniffi",
+      dependencies: ["lody_mobile_uniffiFFI"],
+      path: "Vendor/LodyMobileUniffi",
+      exclude: ["bindings"],
+      sources: ["lody_mobile_uniffi.swift"]
+    ),
+  ]
+  : []
+
+private let rustDependencies: [Target.Dependency] =
+  hasRustMobileUniffi ? ["LodyMobileUniffi"] : []
 
 let package = Package(
   name: "LodyKit",
@@ -47,10 +77,10 @@ let package = Package(
         .product(name: "OneSignalFramework", package: "OneSignal-XCFramework"),
         .product(name: "Kingfisher", package: "Kingfisher"),
         "LodyDataChannel",
-      ],
+      ] + rustDependencies,
       exclude: ["Notifications/AGENTS.md", "SimulatorStream/README.md"],
       resources: [.process("Chat/Shaders"), .process("Resources")],
       linkerSettings: [.linkedLibrary("sqlite3"), .linkedLibrary("c++")]
     ),
-  ]
+  ] + rustTargets
 )

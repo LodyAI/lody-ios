@@ -168,7 +168,7 @@ final class DataRuntimeCacheAndChromeTests: XCTestCase {
     let ws = "ws-timer-\(UUID().uuidString)"
     try WorkspaceModePins.shared.observe(ws, mode: .plaintext)
 
-    let runtime = DataRuntime(localStore: store)
+    let runtime = DataRuntime(localStore: store, preferredBackend: .webview)
     runtime.backgroundProbe = true
     runtime.start(workspace: ws, owner: "owner-1", userId: "user-1")
     XCTAssertTrue(runtime.isTimerArmed)

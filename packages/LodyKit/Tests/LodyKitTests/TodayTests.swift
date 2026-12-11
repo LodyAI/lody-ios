@@ -1154,4 +1154,56 @@ final class TodayTests: XCTestCase {
     XCTAssertNil(left)
     XCTAssertEqual(opened, 0)
   }
+
+  func testRustRuntimeTodayZeroWebViewProjectionAndCommands() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rust-today-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let ws = "ws-rust-today-\(UUID().uuidString)"
+    let user = "user-today"
+    let date = "2026-12-11"
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    try pins.observe(ws, mode: .plaintext)
+
+    let client = try MobileLodyClientFactory.makeClient(
+      config: MobileClientConfig(serverId: "", baseDataDir: dir.appendingPathComponent("repo").path, initialWorkspaceId: ws)
+    )
+    let rustBackend = RustRuntimeBackend(
+      rustRepoURL: dir.appendingPathComponent("rust-repo", isDirectory: true),
+      modePins: pins,
+      clientFactory: { _ in client },
+      authTokenProvider: { _ in "tok" }
+    )
+    let runtime = DataRuntime(
+      localStore: LocalStore(url: dir.appendingPathComponent("catalog.sqlite")),
+      backend: rustBackend,
+      modePins: pins
+    )
+    runtime.start(workspace: ws, owner: "owner-today", userId: user)
+    XCTAssertNil(runtime.webView)
+    XCTAssertEqual(runtime.backendKind, .rust)
+
+    if DataRuntime.isRustRuntimeLinked {
+      let page = try await runtime.todayOpenPage(userId: user, date: date)
+      XCTAssertEqual(page.date, date)
+      let res = try await runtime.todayCommand(userId: user, date: date, command: .insertFirst(.init(text: "Zero WebView Note")))
+      XCTAssertTrue(res.changed)
+      XCTAssertEqual(res.page.visible.first?.text, "Zero WebView Note")
+      let nodeId = try XCTUnwrap(res.page.visible.first?.id)
+      let cycled = try await runtime.todayCommand(userId: user, date: date, command: .cycleTodo(.init(ids: [nodeId])))
+      XCTAssertEqual(cycled.page.visible.first?.todo, .todo)
+      let dates = try await runtime.todayListDates(userId: user)
+      XCTAssertTrue(dates.dates.contains(date))
+      runtime.todayCloseAll()
+    } else {
+      do {
+        _ = try await runtime.todayOpenPage(userId: user, date: date)
+        XCTFail("Expected capability_unavailable when XCFramework is unlinked")
+      } catch let nsErr as NSError {
+        XCTAssertEqual(nsErr.userInfo[DataRuntime.failureCodeKey] as? String, "capability_unavailable")
+      }
+    }
+    runtime.stop()
+  }
 }

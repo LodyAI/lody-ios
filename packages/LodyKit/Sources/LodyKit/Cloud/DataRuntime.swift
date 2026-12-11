@@ -172,7 +172,22 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   var probeBackgroundUpdates = 0
   private let observers = NotificationObservers()
   private let hasCustomBackend: Bool
-  private let modePins: WorkspaceModePins
+  let modePins: WorkspaceModePins
+  nonisolated static let isRustRuntimeLinked: Bool = {
+    #if canImport(LodyMobileUniffi)
+    return true
+    #else
+    return false
+    #endif
+  }()
+
+  static func resolvedDefaultBackendKind() -> DataRuntimeBackendKind {
+    if isRustRuntimeLinked {
+      return LodyPreferences.legacyWebViewFallbackEnabled ? .webview : .rust
+    }
+    return LodyPreferences.rustRuntimeEnabled ? .rust : .webview
+  }
+
   private(set) var activeBackend: any DataRuntimeBackend = PlaceholderInitBackend.shared
   var backendKind: DataRuntimeBackendKind { activeBackend.kind }
   private(set) var lifecycleCoordinator: RuntimeLifecycleCoordinator!
@@ -193,13 +208,13 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   ) {
     self.localStore = localStore
     self.sessionCacheDebounceNanoseconds = sessionCacheDebounceNanoseconds
-    self.hasCustomBackend = backend != nil
+    self.hasCustomBackend = backend != nil || preferredBackend != nil
     self.modePins = modePins
     super.init()
     if let backend {
       self.activeBackend = backend
     } else {
-      let resolvedKind = preferredBackend ?? (LodyPreferences.rustRuntimeEnabled ? .rust : .webview)
+      let resolvedKind = preferredBackend ?? Self.resolvedDefaultBackendKind()
       self.activeBackend = makeBackend(for: resolvedKind)
     }
     self.lifecycleCoordinator = RuntimeLifecycleCoordinator(
@@ -258,13 +273,43 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       return WebViewRuntimeBackend(runtime: self)
     case .rust:
       return RustRuntimeBackend(
+        modePins: modePins,
         onStatePublish: { [weak self] state, reason, catalog in
-          self?.publish(state, reason: reason, catalog: catalog)
+          guard let self else { return }
+          if state == "starting" {
+            self.health.started(at: self.now)
+            self.contractReady = true
+          } else if state == "live" {
+            self.health.acknowledged(at: self.now)
+            self.contractReady = true
+          } else if state == "stopped" {
+            self.contractReady = false
+          }
+          self.publish(state, reason: reason, catalog: catalog)
         },
         onE2eeState: { [weak self] state in
+          E2EESessionStore.shared.apply(state.toRuntimeEvent())
           if case .locked(let wsId) = state, WorkspaceModePins.shared.mode(wsId) == .e2ee {
             self?.clearE2EECredentialCaches()
           }
+        },
+        onTodayPageUpdated: { [weak self] payload in
+          guard let self,
+                self.workspace == payload.workspaceId,
+                E2EESessionStore.shared.allowsWorkspaceContent(
+                  payload.workspaceId,
+                  mode: self.modePins.mode(payload.workspaceId)
+                ) else { return }
+          NotificationCenter.default.post(name: .lodyTodayPageUpdated, object: payload)
+        },
+        onTodayDatesChanged: { [weak self] event in
+          guard let self,
+                self.workspace == event.workspaceId,
+                E2EESessionStore.shared.allowsWorkspaceContent(
+                  event.workspaceId,
+                  mode: self.modePins.mode(event.workspaceId)
+                ) else { return }
+          NotificationCenter.default.post(name: .lodyTodayDatesChanged, object: event)
         }
       )
     }
@@ -335,7 +380,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
 
   func start(workspace: String, owner: String, userId: String, genesisHash: String? = nil) {
     if !hasCustomBackend {
-      let targetKind: DataRuntimeBackendKind = LodyPreferences.rustRuntimeEnabled ? .rust : .webview
+      let targetKind = Self.resolvedDefaultBackendKind()
       if activeBackend.kind != targetKind {
         activeBackend.stop(owner: nil)
         activeBackend = makeBackend(for: targetKind)
@@ -343,10 +388,22 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     }
     if activeBackend.kind != .webview {
       guard modePins.allowsRuntime(workspace) else { stop(); return }
+      if self.workspace != workspace || self.userId != userId {
+        dropPendingSessionWrites()
+        clearE2EECredentialCaches()
+        sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; sessionSnapshot = nil; retainedSessions = []; reservedSessions = []; billing.clear()
+      }
       self.workspace = workspace
       self.workspaceGenesisHash = genesisHash
       self.owner = owner
       self.userId = userId
+      self.health = RuntimeHealth()
+      E2EESessionStore.shared.attachmentTokenRefresher = { [weak self] wsId in
+        await self?.refreshE2EEAttachmentToken(for: wsId, forceRefresh: true)
+      }
+      E2EESessionStore.shared.workspaceRefresher = { [weak self] wsId in
+        await self?.refreshE2EEWorkspace(wsId)
+      }
       self.backgrounded = UIApplication.shared.applicationState == .background
     }
     activeBackend.start(workspace: workspace, owner: owner, userId: userId, genesisHash: genesisHash)
@@ -377,11 +434,22 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
 
   func stop(owner: String? = nil) {
+    let matchesOwner = owner == nil || self.owner == owner
     lifecycleCoordinator.resetForStop()
     activeBackend.stop(owner: owner)
-    if owner == nil || self.owner == owner {
+    if matchesOwner {
+      dropPendingSessionWrites()
+      clearE2EECredentialCaches()
       workspace = nil
+      workspaceGenesisHash = nil
+      sessionId = nil
+      sessionHistoryStart = nil
+      sessionHistoryAnchorId = nil
+      sessionSnapshot = nil
+      retainedSessions = []
+      reservedSessions = []
       userId = ""
+      billing.clear()
     }
   }
 
@@ -395,6 +463,13 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   /// Asks the runtime to try unlocking again, first rebuilding one that gave up restarting.
   private func refreshE2EEWorkspace(_ wsId: String) async {
     guard workspace == wsId, !backgrounded else { return }
+    if let rust = activeBackend as? RustRuntimeBackend {
+      if !rust.isStarted {
+        rust.start(workspace: wsId, owner: owner, userId: userId, genesisHash: workspaceGenesisHash)
+      }
+      _ = try? await performE2EE(RuntimeContract.Calls.E2eeRefresh.self, .init(workspaceId: wsId), timeout: 60)
+      return
+    }
     if restartLimitReached {
       health = RuntimeHealth()
       build(reason: "manual_retry")
@@ -705,6 +780,11 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     }
   }
   func dispatch<C: RuntimeCall>(_ call: C.Type, _ params: C.Params) {
+    if let rust = activeBackend as? RustRuntimeBackend {
+      guard rust.isStarted else { return }
+      Task { @MainActor in _ = try? await rust.performRuntimeCall(call, params) }
+      return
+    }
     guard contractReady, let channel else { return }
     Task { @MainActor in _ = try? await channel.call(call, params) }
   }

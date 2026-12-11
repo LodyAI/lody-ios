@@ -94,9 +94,16 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     var trimMemoryCount = 0
     var executedCommands: [String] = []
     var verifiedPlaintextWorkspaces: [String] = []
+    var openedTodayPages: [(workspaceId: String, userId: String, date: String)] = []
+    var todayCommands: [MobileTodayCommand] = []
+    var closedTodayPages: [(workspaceId: String, userId: String, date: String)] = []
+    var closedAllTodayCount = 0
     var kekBridge: (any MobileKekCustodyBridge)?
     var authBridge: (any MobileAuthBridge)?
     var passkeyBridge: (any MobilePasskeyBridge)?
+    var eventListener: (any MobileEventListener)?
+    var todayListener: (any MobileTodayEventListener)?
+    var jsonReplyProvider: ((String) throws -> String)?
 
     func start(
       authBridge: any MobileAuthBridge,
@@ -108,6 +115,7 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
         self.authBridge = authBridge
         self.kekBridge = kekCustody
         self.passkeyBridge = passkeyBridge
+        self.eventListener = eventListener
         self.started = true
         self.active = true
         self.currentStatus = .ready(activeWorkspace: nil)
@@ -152,10 +160,137 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     }
 
     func executeJson(commandJson: String) throws -> String {
-      lock.withLock {
+      let customProvider = lock.withLock { () -> ((String) throws -> String)? in
         executedCommands.append(commandJson)
-        return "{\"schemaVersion\":1,\"ok\":true}"
+        return jsonReplyProvider
       }
+      if let customProvider {
+        return try customProvider(commandJson)
+      }
+      return "{\"schemaVersion\":1,\"reply\":{\"kind\":\"json\",\"schema_version\":1,\"data\":{\"ok\":true,\"status\":\"ok\"}}}"
+    }
+
+    func setTodayEventListener(listener: (any MobileTodayEventListener)?) {
+      lock.withLock { todayListener = listener }
+    }
+
+    func todayListDates(workspaceId: String, userId: String) throws -> MobileTodayListDatesResult {
+      MobileTodayListDatesResult(workspaceId: workspaceId, userId: userId, dates: ["2026-12-11"])
+    }
+
+    func todayOpenPage(
+      workspaceId: String,
+      userId: String,
+      date: String,
+      cachedSnapshotBase64: String?
+    ) throws -> MobileTodayPageSnapshotPayload {
+      _ = cachedSnapshotBase64
+      lock.withLock { openedTodayPages.append((workspaceId, userId, date)) }
+      return MobileTodayPageSnapshotPayload(
+        workspaceId: workspaceId,
+        userId: userId,
+        date: date,
+        visible: [],
+        isEmpty: true,
+        canUndo: false,
+        canRedo: false,
+        syncState: .live,
+        revision: 1,
+        focusIntent: nil,
+        snapshotBase64: nil
+      )
+    }
+
+    func todayClosePage(workspaceId: String, userId: String, date: String) throws {
+      lock.withLock { closedTodayPages.append((workspaceId, userId, date)) }
+    }
+
+    func todayCloseAll() throws {
+      lock.withLock { closedAllTodayCount += 1 }
+    }
+
+    func todayGetSubtree(
+      workspaceId: String,
+      userId: String,
+      date: String,
+      rootId: String
+    ) throws -> MobileTodaySubtreePayload {
+      MobileTodaySubtreePayload(
+        workspaceId: workspaceId,
+        userId: userId,
+        date: date,
+        rootId: rootId,
+        exists: true,
+        root: nil,
+        breadcrumbs: [],
+        visible: [],
+        isEmpty: true,
+        canUndo: false,
+        canRedo: false,
+        syncState: .live,
+        revision: 1
+      )
+    }
+
+    func todayCommand(
+      workspaceId: String,
+      userId: String,
+      date: String,
+      command: MobileTodayCommand
+    ) throws -> MobileTodayCommandResult {
+      let listener = lock.withLock { () -> (any MobileTodayEventListener)? in
+        todayCommands.append(command)
+        return todayListener
+      }
+      let page = MobileTodayPageSnapshotPayload(
+        workspaceId: workspaceId,
+        userId: userId,
+        date: date,
+        visible: [
+          MobileTodayRow(
+            id: "row-1",
+            parentId: nil,
+            depth: 0,
+            text: "Mock row",
+            mentions: [],
+            collapsed: false,
+            hasChildren: false,
+            descendantCount: 0,
+            todo: .todo
+          )
+        ],
+        isEmpty: false,
+        canUndo: true,
+        canRedo: false,
+        syncState: .live,
+        revision: 2,
+        focusIntent: nil,
+        snapshotBase64: nil
+      )
+      listener?.onTodayEvent(event: .todayPageUpdated(payload: page))
+      return MobileTodayCommandResult(changed: true, page: page, otherPage: nil)
+    }
+
+    func todayExtract(
+      workspaceId: String,
+      userId: String,
+      date: String,
+      ids: [String],
+      includeAncestors: Bool
+    ) throws -> MobileTodayExtractResult {
+      _ = (workspaceId, userId, date, ids, includeAncestors)
+      return MobileTodayExtractResult(fragmentsJson: "[]", markdown: "- Mock", markdownWithAncestors: nil)
+    }
+
+    func todayAppendSession(
+      workspaceId: String,
+      userId: String,
+      date: String,
+      sessionId: String,
+      cachedSnapshotBase64: String?
+    ) throws -> MobileTodayAppendSessionResult {
+      _ = (workspaceId, userId, date, sessionId, cachedSnapshotBase64)
+      return MobileTodayAppendSessionResult(nodeId: "sess-node-1", snapshotBase64: nil)
     }
 
     func openExternalDoc(workspaceId: String, docId: String) throws -> MobileOpenedDoc {
@@ -637,17 +772,28 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     let dir = makeTempDirectory()
     defer { try? FileManager.default.removeItem(at: dir) }
 
-    // Default preference keeps WebViewRuntimeBackend active (D1).
+    // Linked builds default to Rust (D1 cutover); unlinked CI builds fall back to WebView unless enabled.
     let prevDev = LodyPreferences.developerModeEnabled
     let prevRust = LodyPreferences.rustRuntimeExperimentEnabled
+    let prevFallback = LodyPreferences.legacyWebViewFallbackExperimentEnabled
     defer {
       LodyPreferences.saveDeveloperMode(prevDev)
       LodyPreferences.saveRustRuntimeExperiment(prevRust)
+      LodyPreferences.saveLegacyWebViewFallbackExperiment(prevFallback)
     }
     LodyPreferences.saveDeveloperMode(false)
     LodyPreferences.saveRustRuntimeExperiment(false)
+    LodyPreferences.saveLegacyWebViewFallbackExperiment(false)
     let defaultRuntime = DataRuntime(localStore: LocalStore(url: dir.appendingPathComponent("default.sqlite")))
-    XCTAssertEqual(defaultRuntime.backendKind, .webview)
+    let expectedDefaultKind: DataRuntimeBackendKind = DataRuntime.isRustRuntimeLinked ? .rust : .webview
+    XCTAssertEqual(defaultRuntime.backendKind, expectedDefaultKind)
+    if DataRuntime.isRustRuntimeLinked {
+      XCTAssertNil(defaultRuntime.webView)
+      LodyPreferences.saveDeveloperMode(true)
+      LodyPreferences.saveLegacyWebViewFallbackExperiment(true)
+      let fallbackRuntime = DataRuntime(localStore: LocalStore(url: dir.appendingPathComponent("fallback.sqlite")))
+      XCTAssertEqual(fallbackRuntime.backendKind, .webview)
+    }
 
     // D3 = 3A: lockE2EE sends lock command and clears memory cache, NEVER deleting Keychain KEK.
     let backend = MockCustodyBackend()
@@ -699,6 +845,314 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     let identifiers = try XCTUnwrap(plist["BGTaskSchedulerPermittedIdentifiers"] as? [String])
     XCTAssertTrue(identifiers.isEmpty, "D4 = 4A requires BGTaskSchedulerPermittedIdentifiers to remain empty")
   }
+
+  func testRustRuntimeAll22E2eeCommandsAndMobileE2eeStateMapping() async throws {
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let ws = "ws-e2ee-rust-\(UUID().uuidString)"
+    let genesis = String(repeating: "b", count: 64)
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    try pins.observe(ws, mode: .e2ee, genesis: genesis)
+
+    let mockClient = MockMobileLodyClient()
+    mockClient.jsonReplyProvider = { commandJson in
+      let data = Data(commandJson.utf8)
+      let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+      let cmd = (obj["command"] as? [String: Any]) ?? [:]
+      let action = (cmd["action"] as? String) ?? ""
+      let payload = (cmd["payload"] as? [String: Any]) ?? [:]
+      let method = (payload["method"] as? String) ?? action
+      let replyData: [String: Any]
+      switch method {
+      case RuntimeContract.Calls.E2eeStatus.method, RuntimeContract.Calls.E2eeRefresh.method:
+        replyData = ["workspaceId": ws, "state": "unlocked", "genesisHash": genesis, "epoch": 3]
+      case RuntimeContract.Calls.E2eeCreateWorkspace.method:
+        replyData = [
+          "workspaceId": ws,
+          "genesisHash": genesis,
+          "deviceId": "dev-1",
+          "safetyNumber": "12345 67890",
+        ]
+      case RuntimeContract.Calls.E2eePairStart.method:
+        replyData = ["pairingSessionId": "ps-1", "status": "pending", "pairingCode": "123456"]
+      case RuntimeContract.Calls.E2eePairApprove.method, RuntimeContract.Calls.E2eeInviteDecide.method:
+        replyData = ["ok": true, "status": "approved"]
+      case RuntimeContract.Calls.E2eePairPoll.method:
+        replyData = ["pairingSessionId": "ps-1", "status": "completed", "completedWorkspaceId": ws]
+      case RuntimeContract.Calls.E2eePairListPending.method, RuntimeContract.Calls.E2eeInviteListPending.method:
+        replyData = ["requests": []]
+      case RuntimeContract.Calls.E2eeAutoPair.method:
+        replyData = ["ok": true, "state": "pending"]
+      case RuntimeContract.Calls.E2eeInviteCreate.method:
+        replyData = [
+          "invitationId": "inv-1",
+          "inviteUrl": "https://lody.ai/invite/inv-1",
+          "shareSecret": "sec-1",
+          "expiresAt": 9999999,
+        ]
+      case RuntimeContract.Calls.E2eeInviteJoin.method:
+        replyData = ["requestId": "req-1", "workspaceId": ws, "status": "joined"]
+      case RuntimeContract.Calls.E2eeInviteRevoke.method:
+        replyData = ["ok": true, "revoked": true]
+      case RuntimeContract.Calls.E2eeMemberRetire.method:
+        replyData = ["ok": true, "state": "retired"]
+      case RuntimeContract.Calls.E2eeReplaceCheckpoint.method:
+        replyData = ["ok": true, "state": "unlocked", "epoch": 3]
+      case RuntimeContract.Calls.E2eeManageList.method:
+        replyData = [
+          "workspaceId": ws,
+          "genesisHash": genesis,
+          "epoch": 3,
+          "ownDeviceId": "dev-1",
+          "safetyNumber": "12345 67890",
+          "devices": [],
+          "members": [],
+        ]
+      case RuntimeContract.Calls.E2eeManageAction.method:
+        replyData = ["ok": true, "epoch": 4, "status": "done"]
+      case RuntimeContract.Calls.E2eeMachineSharingList.method:
+        replyData = ["workspaceId": ws, "policies": []]
+      case RuntimeContract.Calls.E2eeMachineSharingUpdate.method:
+        replyData = ["ok": true, "status": "updated"]
+      case RuntimeContract.Calls.E2eeMachineOffer.method:
+        replyData = ["offerId": "off-1", "status": "offered"]
+      case RuntimeContract.Calls.E2eeRecovery.method:
+        replyData = ["ok": true]
+      default:
+        replyData = ["ok": true, "action": action]
+      }
+      let encoded = try JSONSerialization.data(withJSONObject: [
+        "schemaVersion": 1,
+        "reply": ["kind": "json", "schema_version": 1, "data": replyData],
+      ])
+      return String(decoding: encoded, as: UTF8.self)
+    }
+
+    let custody = KeychainKekCustody(
+      service: "ai.lody.test.e2ee-cmds",
+      installationIdURL: dir.appendingPathComponent("installation_id"),
+      backend: MockCustodyBackend()
+    )
+    let rustBackend = RustRuntimeBackend(
+      rustRepoURL: dir.appendingPathComponent("rust-repo", isDirectory: true),
+      kekCustody: custody,
+      modePins: pins,
+      clientFactory: { _ in mockClient },
+      authTokenProvider: { _ in "tok" }
+    )
+    let runtime = DataRuntime(
+      localStore: LocalStore(url: dir.appendingPathComponent("e2ee.sqlite")),
+      backend: rustBackend,
+      modePins: pins
+    )
+    runtime.start(workspace: ws, owner: "owner-1", userId: "user-1", genesisHash: genesis)
+    XCTAssertNil(runtime.webView, "Rust E2EE path must run with 0-WebView")
+
+    // Exercise all 22 RustE2eeCommand enum actions directly through RustRuntimeBackend.
+    for action in RustE2eeCommand.allCases {
+      _ = try await rustBackend.performE2EECommand(action, workspaceId: ws, payload: ["test": true])
+    }
+    let recordedActions = Set(mockClient.executedCommands.compactMap { json -> String? in
+      guard let obj = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+            let cmd = obj["command"] as? [String: Any] else { return nil }
+      return cmd["action"] as? String
+    })
+    for expected in RustE2eeCommand.allCases {
+      XCTAssertTrue(recordedActions.contains(expected.rawValue), "Missing E2EE command dispatch for \(expected.rawValue)")
+    }
+
+    // Exercise typed E2EE RuntimeContract calls across the 9 E2EE pages via DataRuntime.performE2EE / perform.
+    let status = try await runtime.performE2EE(RuntimeContract.Calls.E2eeStatus.self, .init(workspaceId: ws))
+    XCTAssertEqual(status.state, .unlocked)
+    _ = try await runtime.performE2EE(RuntimeContract.Calls.E2eeRefresh.self, .init(workspaceId: ws))
+    _ = try await runtime.performE2EE(
+      RuntimeContract.Calls.E2eeCreateWorkspace.self,
+      .init(name: "Encrypted")
+    )
+    _ = try await runtime.performE2EE(
+      RuntimeContract.Calls.E2eePairStart.self,
+      .init(mode: .requester, workspaceId: ws, deviceLabel: "iPhone")
+    )
+    _ = try await runtime.performE2EE(RuntimeContract.Calls.E2eePairListPending.self, .init())
+    _ = try await runtime.performE2EE(
+      RuntimeContract.Calls.E2eePairApprove.self,
+      .init(pairingSessionId: "ps-1", workspaceId: ws, approve: true)
+    )
+    _ = try await runtime.performE2EE(
+      RuntimeContract.Calls.E2eePairPoll.self,
+      .init(pairingSessionId: "ps-1", workspaceId: ws)
+    )
+    _ = try await runtime.performE2EE(RuntimeContract.Calls.E2eeAutoPair.self, .init(operation: .announce, workspaceId: ws))
+    _ = try await runtime.perform(RuntimeContract.Calls.E2eeInviteCreate.self, .init(workspaceId: ws, role: .member))
+    _ = try await runtime.perform(RuntimeContract.Calls.E2eeInviteJoin.self, .init(workspaceId: ws, inviteToken: "INV-1"))
+    _ = try await runtime.perform(RuntimeContract.Calls.E2eeInviteDecide.self, .init(workspaceId: ws, requestId: "req-1", approve: true))
+    _ = try await runtime.performE2EE(RuntimeContract.Calls.E2eeInviteListPending.self, .init(workspaceId: ws))
+    _ = try await runtime.performE2EE(RuntimeContract.Calls.E2eeInviteRevoke.self, .init(workspaceId: ws, token: "inv-1"))
+    _ = try await runtime.performE2EE(RuntimeContract.Calls.E2eeManageList.self, .init(workspaceId: ws))
+    _ = try await runtime.performE2EE(RuntimeContract.Calls.E2eeManageAction.self, .init(workspaceId: ws, action: .rotateEpoch))
+    _ = try await runtime.performE2EE(RuntimeContract.Calls.E2eeMemberRetire.self, .init(workspaceId: ws, token: "tok-1"))
+    _ = try await runtime.performE2EE(RuntimeContract.Calls.E2eeReplaceCheckpoint.self, .init(workspaceId: ws))
+    _ = try await runtime.performE2EE(RuntimeContract.Calls.E2eeMachineSharingList.self, .init(workspaceId: ws))
+    _ = try await runtime.performE2EE(
+      RuntimeContract.Calls.E2eeMachineSharingUpdate.self,
+      .init(workspaceId: ws, machineId: "mac-1", sharedWithTeam: true)
+    )
+    _ = try await runtime.performE2EE(
+      RuntimeContract.Calls.E2eeMachineOffer.self,
+      .init(operation: .create, workspaceId: ws)
+    )
+    _ = try await runtime.performE2EE(RuntimeContract.Calls.E2eeRecovery.self, .init(operation: .vaultPlan, workspaceId: ws))
+
+    // Verify all MobileE2eeState variants and pinRejected canonical prefixes map cleanly.
+    XCTAssertEqual(MobileE2eeState.locked(workspaceId: ws).toRuntimeEvent().state, .locked)
+    XCTAssertEqual(MobileE2eeState.unlocked(workspaceId: ws, genesisHash: genesis).toRuntimeEvent().state, .unlocked)
+    XCTAssertEqual(MobileE2eeState.pairing(workspaceId: ws, lookupId: "L1").toRuntimeEvent().state, .awaitingApproval)
+    XCTAssertEqual(MobileE2eeState.pendingApproval(workspaceId: ws, requestId: "R1").toRuntimeEvent().state, .awaitingApproval)
+    XCTAssertEqual(MobileE2eeState.upgradeBlocked(workspaceId: ws, requiredAtMs: 123, reason: "old").toRuntimeEvent().state, .upgradeRequired)
+    XCTAssertEqual(MobileE2eeState.pinRejected(workspaceId: ws, reason: "upgrade_required:v2").toRuntimeEvent().state, .upgradeRequired)
+    XCTAssertEqual(MobileE2eeState.pinRejected(workspaceId: ws, reason: "pending_wipe:done").toRuntimeEvent().state, .revoked)
+    XCTAssertEqual(MobileE2eeState.pinRejected(workspaceId: ws, reason: "revoked:d1").toRuntimeEvent().state, .revoked)
+    XCTAssertEqual(MobileE2eeState.pinRejected(workspaceId: ws, reason: "sealing_held:epoch").toRuntimeEvent().state, .locked)
+    XCTAssertEqual(MobileE2eeState.pinRejected(workspaceId: ws, reason: "awaiting_keys:sync").toRuntimeEvent().state, .awaitingKeys)
+    XCTAssertEqual(MobileE2eeState.pinRejected(workspaceId: ws, reason: "awaiting_approval:wait").toRuntimeEvent().state, .awaitingApproval)
+    XCTAssertEqual(MobileE2eeState.pinRejected(workspaceId: ws, reason: "other_error").toRuntimeEvent().state, .error)
+    runtime.stop()
+  }
+
+  func testHostPasskeyBridgeEnforces18_4GateAndMainThreadSafety() async throws {
+    let blockedOS = HostPasskeyBridge(
+      prfSupported: { false },
+      registerHandler: { _, _, _ in Data([1]) },
+      assertHandler: { _, _, _ in Data([2]) }
+    )
+    XCTAssertThrowsError(try blockedOS.createCredential(challenge: Data([1]), rpId: "lody.ai", userId: "u")) { err in
+      XCTAssertEqual(err as? MobileClientError, .failed(code: "capability_unavailable", message: "e2ee_recovery_prf-unavailable"))
+    }
+
+    let valid = HostPasskeyBridge(
+      prfSupported: { true },
+      registerHandler: { challenge, _, _ in challenge + Data([0xAA]) },
+      assertHandler: { challenge, _, _ in challenge + Data([0xBB]) }
+    )
+    XCTAssertThrowsError(try valid.createCredential(challenge: Data([1]), rpId: "evil.example", userId: "u")) { err in
+      XCTAssertEqual(err as? MobileClientError, .failed(code: "invalid_input", message: "e2ee_passkey_invalid_rp"))
+    }
+    XCTAssertThrowsError(try valid.createCredential(challenge: Data([1]), rpId: "lody.ai", userId: "u")) { err in
+      XCTAssertEqual(err as? MobileClientError, .failed(code: "conflict", message: "passkey_bridge_requires_background_thread"))
+    }
+
+    let regOut = try await Task.detached {
+      try valid.createCredential(challenge: Data([9]), rpId: "lody.ai", userId: "u")
+    }.value
+    XCTAssertEqual(regOut, Data([9, 0xAA]))
+    let assertOut = try await Task.detached {
+      try valid.getAssertion(challenge: Data([7]), rpId: "lody.ai", allowCredentialIds: [Data([1])])
+    }.value
+    XCTAssertEqual(assertOut, Data([7, 0xBB]))
+  }
+
+  #if canImport(LodyMobileUniffi)
+  func testRealUniffiClientTodayCustodyAndE2eeFfiRoundTrip() async throws {
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let ws = "ws-real-ffi-\(UUID().uuidString)"
+    let user = "user-real-ffi"
+    let date = "2026-12-11"
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    try pins.observe(ws, mode: .plaintext)
+
+    let custodyBackend = MockCustodyBackend()
+    let custody = KeychainKekCustody(
+      service: "ai.lody.test.real-ffi",
+      installationIdURL: dir.appendingPathComponent("installation_id"),
+      backend: custodyBackend
+    )
+
+    let runtime = DataRuntime(
+      localStore: LocalStore(url: dir.appendingPathComponent("ffi-catalog.sqlite")),
+      preferredBackend: .rust,
+      modePins: pins
+    )
+    let rustBackend = try XCTUnwrap(runtime.activeBackend as? RustRuntimeBackend)
+
+    var receivedDatesEvents: [RuntimeContract.TodayDatesChangedEvent] = []
+    let token = NotificationCenter.default.addObserver(forName: .lodyTodayDatesChanged, object: nil, queue: .main) { note in
+      if let payload = note.object as? RuntimeContract.TodayDatesChangedEvent {
+        receivedDatesEvents.append(payload)
+      }
+    }
+    defer { NotificationCenter.default.removeObserver(token) }
+
+    runtime.start(workspace: ws, owner: "ffi-owner", userId: user)
+    XCTAssertNil(runtime.webView, "Real Rust backend cutover must never allocate WKWebView")
+    XCTAssertEqual(runtime.backendKind, .rust)
+
+    // Real KeychainKekCustody FFI callback verification via HostKekCustodyBridge.
+    let kekBridge = HostKekCustodyBridge(accountId: user, custody: custody)
+    let rawKek = Data(repeating: 0x42, count: 32)
+    let wrapped = try kekBridge.wrapKek(namespace: "e2ee", keyId: "k1", plaintextKek: rawKek)
+    XCTAssertEqual(try kekBridge.unwrapKek(namespace: "e2ee", keyId: "k1", wrappedKek: wrapped), rawKek)
+    try kekBridge.deleteKek(namespace: "e2ee", keyId: "k1")
+
+    // Real Rust TodayOutlineEngine round-trip via UniFFI 0.32.2 + DataRuntime 0-WebView.
+    let opened = try await runtime.todayOpenPage(userId: user, date: date)
+    XCTAssertEqual(opened.date, date)
+    let added = try await runtime.todayCommand(userId: user, date: date, command: .insertFirst(.init(text: "Hello real Rust Today")))
+    XCTAssertTrue(added.changed)
+    let firstId = try XCTUnwrap(added.page.visible.first?.id)
+    let edited = try await runtime.todayCommand(
+      userId: user,
+      date: date,
+      command: .editText(.init(nodeId: firstId, text: "Updated via real UniFFI", mentions: [], caretOffset: 23))
+    )
+    XCTAssertEqual(edited.page.visible.first?.text, "Updated via real UniFFI")
+    let todoResult = try await runtime.todayCommand(userId: user, date: date, command: .cycleTodo(.init(ids: [firstId])))
+    XCTAssertEqual(todoResult.page.visible.first?.todo, .todo)
+
+    let childAdded = try await runtime.todayCommand(
+      userId: user,
+      date: date,
+      command: .split(.init(nodeId: firstId, offset: 7, intoChildren: true))
+    )
+    XCTAssertEqual(childAdded.page.visible.count, 2)
+    let secondId = try XCTUnwrap(childAdded.page.visible.last?.id)
+    _ = try await runtime.todayCommand(userId: user, date: date, command: .indent(.init(ids: [secondId])))
+    let outdented = try await runtime.todayCommand(userId: user, date: date, command: .outdent(.init(ids: [secondId])))
+    XCTAssertTrue(outdented.changed)
+
+    let subtree = try await runtime.todayGetSubtree(userId: user, date: date, rootId: firstId)
+    XCTAssertTrue(subtree.exists)
+    let extracted = try await runtime.todayExtract(userId: user, date: date, ids: [firstId], includeAncestors: false)
+    XCTAssertFalse(extracted.markdown.isEmpty)
+    let appended = try await runtime.todayAppendSession(userId: user, date: date, sessionId: "sess-ffi-1")
+    XCTAssertFalse(appended.nodeId.isEmpty)
+    let dates = try await runtime.todayListDates(userId: user)
+    XCTAssertTrue(dates.dates.contains(date))
+
+    // Give MainActor event loop a moment to deliver async MobileTodayEventListener callback.
+    try await Task.sleep(nanoseconds: 100_000_000)
+    XCTAssertTrue(
+      receivedDatesEvents.contains(where: { $0.dates.contains(date) }),
+      "Real Rust MobileTodayEventListener should project TodayDatesChanged notifications"
+    )
+
+    // Verify real Rust execute_json E2EE command reaches lody-mobile-uniffi parser & dispatcher.
+    do {
+      _ = try await rustBackend.performE2EECommand(.getState, workspaceId: ws)
+    } catch let nsErr as NSError {
+      // At Lody commit 9dc991c2 without attached LodyClientPort, Rust explicitly returns capability_unavailable.
+      let code = nsErr.userInfo[DataRuntime.failureCodeKey] as? String
+      XCTAssertTrue(code == "capability_unavailable" || code == "command_failed", "Unexpected FFI error code: \(nsErr)")
+    }
+
+    runtime.todayClosePage(userId: user, date: date)
+    runtime.todayCloseAll()
+    try await Task.sleep(nanoseconds: 50_000_000)
+    runtime.stop()
+  }
+  #endif
 
   private static let goldenClientCustodyVectorJSON = #"""
   {
