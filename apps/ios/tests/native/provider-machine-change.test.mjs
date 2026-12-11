@@ -161,3 +161,40 @@ test('an Agent changed elsewhere is still refused when no earlier answer was los
   );
   assert.equal(m.applied.length, 0);
 });
+
+test('a setup retry or cancel whose answer was lost is repeated and applies once', async () => {
+  for (const [action, expected] of [
+    ['retrySetup', 'setup-retry'],
+    ['deleteSetup', 'setup-cancel'],
+  ]) {
+    resetUnansweredChanges();
+    const ids = new Set();
+    let lose = 1;
+    const send = async (op) => {
+      ids.add(op.operationId);
+      if (lose-- > 0) throw new Error('setting_write_unknown');
+      return { ok: true };
+    };
+    const setup = {
+      id: 's1',
+      machineId: 'm1',
+      name: 'Agent',
+      agentType: 'claude',
+      status: 'failed',
+      attempt: 1,
+      canRetry: true,
+      canDelete: true,
+    };
+    const request = { action, setup };
+    const make = () => ({
+      ...args({ send }, request),
+      rows: { providers: [], setups: [setup] },
+    });
+    await assert.rejects(changeThroughMachine(make()), /setting_write_unknown/);
+    // The row has moved on by the time the user presses again; the operation is still repeated.
+    const again = make();
+    again.rows = { providers: [], setups: [] };
+    await changeThroughMachine(again);
+    assert.equal(ids.size, 1, expected);
+  }
+});
