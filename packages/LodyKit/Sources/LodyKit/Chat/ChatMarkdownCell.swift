@@ -57,6 +57,7 @@ final class ChatMarkdownCell: UICollectionViewCell {
 
   override func prepareForReuse() {
     super.prepareForReuse()
+    ChatQuoteHighlight.clear(from: contentView)
     row = nil
     topInset = ChatRowPadding.content
     displayActive = true

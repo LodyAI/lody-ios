@@ -374,6 +374,7 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
   override func prepareForReuse() {
     super.prepareForReuse()
     displayActive = true
+    ChatQuoteHighlight.clear(from: contentView)
     markReady = false
     icon.cancelMarkEffects()
     label.setShine(false)

@@ -365,6 +365,42 @@ final class ChatShareImageTests: XCTestCase {
     XCTAssertTrue(view.shareSelectionToolbar.isHidden)
   }
 
+  func testShareCardRendersMarkdownInsideQuoteBlocks() {
+    let markdownQuote = "**Important** [guide](https://example.com)\n\n- Check `src/router.ts`"
+    let userText = "\(markdownQuote)\n\nWhy does this branch skip validation?"
+    let quoteRange = (userText as NSString).range(of: markdownQuote)
+    let messages: [RuntimeContract.ConversationShareMessage] = [
+      .init(
+        id: "u-md-quote",
+        role: .user,
+        text: userText,
+        references: [
+          .init(start: quoteRange.location, end: NSMaxRange(quoteRange), kind: "message_quote", label: "[Important guide]", quote: markdownQuote),
+        ],
+        estimatedTokens: 64
+      ),
+    ]
+    let cardView = ChatShareCardView(frame: .zero)
+    _ = cardView.configure(
+      ChatShareConfiguration(
+        messages: messages,
+        title: "Markdown quote",
+        destination: .post,
+        mat: 0,
+        theme: .light,
+        backdrop: .none,
+        meta: ChatShareCardMeta(name: "Claude Code", cliType: "builtin", agentType: "claude", params: [], date: "2026-12-11")
+      )
+    )
+    let fragments = cardView.renderedTextFragments().joined(separator: "\n")
+    XCTAssertTrue(fragments.contains("Important"))
+    XCTAssertTrue(fragments.contains("src/router.ts"))
+    XCTAssertTrue(fragments.contains("Why does this branch skip validation?"))
+    // Rendered Markdown must not print raw asterisks or Markdown link syntax.
+    XCTAssertFalse(fragments.contains("**Important**"))
+    XCTAssertFalse(fragments.contains("](https://example.com)"))
+  }
+
   private static func decodePNG(_ data: Data) throws -> CGImage {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil),
           let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
