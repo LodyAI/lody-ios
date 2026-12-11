@@ -403,6 +403,8 @@ export type TodayManagerEnv = {
 type VersionCounters = ReadonlyMap<PeerID, number>;
 
 type OpenTodayPage = {
+  /** The app opened this page; otherwise it is only held by `additions`. */
+  hostOpen: boolean;
   key: string;
   workspaceId: string;
   userId: string;
@@ -476,8 +478,17 @@ const yieldMacrotask = (signal: AbortSignal) =>
     signal.addEventListener('abort', abort, { once: true });
   });
 
+type OpenPageArgs = {
+  workspaceId: string;
+  userId: string;
+  date: string;
+  cachedSnapshotBase64?: string;
+};
+
 export function createTodayManager(env: TodayManagerEnv) {
   const pages = new Map<string, OpenTodayPage>();
+  /** Running additions per page key, with the page as it was last closed during them. */
+  const additions = new Map<string, { running: number; closed?: Uint8Array }>();
   const linked = createTodayLinkedHistory<OpenTodayPage>();
   const watchedUsers = new Map<string, string>(); // userId -> last dates signature
   let stopMetaWatch: (() => void) | undefined;
@@ -982,21 +993,20 @@ export function createTodayManager(env: TodayManagerEnv) {
     })();
   }
 
-  function openPage(args: {
-    workspaceId: string;
-    userId: string;
-    date: string;
-    cachedSnapshotBase64?: string;
-  }): TodayPageSnapshotPayload {
+  function openPage(args: OpenPageArgs): TodayPageSnapshotPayload {
+    const page = loadPage(args);
+    page.hostOpen = true;
+    return buildSnapshotPayload(page, false);
+  }
+
+  function loadPage(args: OpenPageArgs): OpenTodayPage {
     if (args.workspaceId !== env.getWorkspace())
       throw new Error('workspace_changed');
     const parsedDate = parseTodayDate(args.date);
     if (!parsedDate) throw new Error('invalid_today_date');
     const key = pageKey(args.workspaceId, args.userId, parsedDate);
     const existing = pages.get(key);
-    if (existing) {
-      return buildSnapshotPayload(existing, false);
-    }
+    if (existing) return existing;
 
     const doc = new LoroDoc();
     configureTodayTextStyles(doc);
@@ -1011,6 +1021,12 @@ export function createTodayManager(env: TodayManagerEnv) {
       } catch {
         // Ignore corrupt local cache; server bootstrap will recover.
       }
+    }
+    const closed = additions.get(key)?.closed;
+    if (closed) {
+      // The app's copy is older: it gets this one only when the addition returns.
+      doc.import(closed);
+      hasCachedSnapshot = true;
     }
     const outline = openTodayOutline(doc);
     const undo = createTodayPageUndo(doc, {
@@ -1028,6 +1044,7 @@ export function createTodayManager(env: TodayManagerEnv) {
       resolveInitialSync = resolve;
     });
     const page: OpenTodayPage = {
+      hostOpen: false,
       key,
       workspaceId: args.workspaceId,
       userId: args.userId,
@@ -1094,7 +1111,7 @@ export function createTodayManager(env: TodayManagerEnv) {
       scheduleRegistration(page, true);
     }
     startSyncLoop(page);
-    return buildSnapshotPayload(page, false);
+    return page;
   }
 
   function closePage(args: {
@@ -1112,6 +1129,8 @@ export function createTodayManager(env: TodayManagerEnv) {
   }
 
   function disposePage(page: OpenTodayPage) {
+    const addition = additions.get(page.key);
+    if (addition) addition.closed = page.doc.export({ mode: 'snapshot' });
     page.controller.abort();
     page.resolveInitialSync();
     clearTimeout(page.uploadRetryTimer);
@@ -1629,17 +1648,8 @@ export function createTodayManager(env: TodayManagerEnv) {
     sessionId: string;
     cachedSnapshotBase64?: string;
   }) {
-    const key = pageKey(args.workspaceId, args.userId, args.date);
-    const wasOpen = pages.has(key);
-    if (!wasOpen) {
-      openPage({
-        workspaceId: args.workspaceId,
-        userId: args.userId,
-        date: args.date,
-        cachedSnapshotBase64: args.cachedSnapshotBase64,
-      });
-    }
-    const page = pages.get(key)!;
+    const page = loadPage(args);
+    const wasOpen = page.hostOpen;
     const rootCount = page.outline.childIds(null).length;
     const intent = page.undo.structural(() =>
       page.outline.insertMentionNode(
@@ -1651,7 +1661,9 @@ export function createTodayManager(env: TodayManagerEnv) {
       intent && 'nodeId' in intent
         ? intent.nodeId
         : (page.outline.childIds(null).at(-1) ?? '');
-    let exported = page.doc.export({ mode: 'snapshot' });
+    const addition = additions.get(page.key) ?? { running: 0 };
+    additions.set(page.key, addition);
+    addition.running += 1;
     if (!wasOpen) {
       // The cached page may hold unsent edits, which are found once the server was read.
       await Promise.race([
@@ -1660,21 +1672,20 @@ export function createTodayManager(env: TodayManagerEnv) {
       ]);
     }
     await page.uploadQueue;
-    if (!page.controller.signal.aborted) {
-      exported = page.doc.export({ mode: 'snapshot' });
-    }
+    // Allow registration microtask to run before closing.
+    if (!wasOpen) await new Promise((r) => setTimeout(r, 50));
+    addition.running -= 1;
+    if (addition.running === 0) additions.delete(page.key);
+    // The page may have been closed, or closed and opened again, meanwhile.
+    const current = pages.get(page.key);
+    const exported =
+      current?.doc.export({ mode: 'snapshot' }) ?? addition.closed;
     const snapshotBase64 =
-      exported.length <= MAX_TODAY_DOC_BYTES
+      exported && exported.length <= MAX_TODAY_DOC_BYTES
         ? bytesToBase64(exported)
         : undefined;
-    if (!wasOpen) {
-      // Allow registration microtask to run before closing.
-      await new Promise((r) => setTimeout(r, 50));
-      closePage({
-        workspaceId: args.workspaceId,
-        userId: args.userId,
-        date: args.date,
-      });
+    if (current && !current.hostOpen && addition.running === 0) {
+      closePage(args);
     }
     return {
       nodeId,

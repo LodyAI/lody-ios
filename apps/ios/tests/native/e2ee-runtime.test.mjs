@@ -258,6 +258,9 @@ test('activateWorkspace verifies signed ledger, detects unapproved/missing keys,
         },
       };
     }
+    if (params.path === 'e2eeMailbox:fetch') {
+      return { ok: true, value: { items: [], next: null } };
+    }
     return { ok: false };
   };
   const unlocked = await session.activateWorkspace(
