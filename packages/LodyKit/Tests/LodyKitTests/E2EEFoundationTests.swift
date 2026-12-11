@@ -445,6 +445,19 @@ final class E2EEFoundationTests: XCTestCase {
     XCTAssertNil(model.pairingSessionId)
   }
 
+  func testDeviceModelNameMapsSupportedModelsAndFallsBack() {
+    XCTAssertEqual(DeviceModelName.marketingName(identifier: "iPhone11,2"), "iPhone XS")
+    XCTAssertEqual(DeviceModelName.marketingName(identifier: "iPhone11,8"), "iPhone XR")
+    XCTAssertEqual(DeviceModelName.marketingName(identifier: "iPhone12,1"), "iPhone 11")
+    XCTAssertEqual(DeviceModelName.marketingName(identifier: "iPhone12,8"), "iPhone SE (2nd generation)")
+    XCTAssertEqual(DeviceModelName.marketingName(identifier: "iPhone17,1"), "iPhone 16 Pro")
+    XCTAssertEqual(DeviceModelName.marketingName(identifier: "iPad6,11"), "iPad (5th generation)")
+    XCTAssertEqual(DeviceModelName.marketingName(identifier: "iPad13,4"), "iPad Pro (11-inch) (3rd generation)")
+    XCTAssertEqual(DeviceModelName.marketingName(identifier: "iPad16,5"), "iPad Pro (13-inch) (M4)")
+    XCTAssertEqual(DeviceModelName.marketingName(identifier: "iPhone99,1"), "iPhone99,1")
+    XCTAssertEqual(DeviceModelName.marketingName(identifier: "iPad99,1"), "iPad99,1")
+  }
+
   @MainActor
   func testMembersOffersRejoinOnlyToARevokedDevice() {
     let team = WorkspaceTeam(members: [], invitations: [])
