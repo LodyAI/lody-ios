@@ -166,6 +166,7 @@ enum LodyNativePages {
       let mode: E2EEPairingModel.Mode = (params["mode"] as? String) == "approver" ? .approver : .requester
       return E2EEPairingController(initialMode: mode, previewMode: true)
     },
+    "e2ee-pairing-scan-preview": { _ in E2EEPairingController(scansToJoin: true, previewMode: true) },
     "e2ee-pairing-revoked-preview": { _ in E2EEPairingController(previewMode: true, previewRevoked: true) },
     "e2ee-machine-offer": { params in
       E2EEMachineOfferController(workspaceId: params["workspaceId"] as? String ?? "")

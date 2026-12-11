@@ -2844,6 +2844,10 @@
         "safetyNumber": { "type": "string" },
         "deviceLabel": { "type": "string" },
         "completedWorkspaceId": { "type": "string" },
+        "unfinishedWorkspaceIds": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
         "errorCode": { "type": "string" }
       },
       "required": ["pairingSessionId", "status"]

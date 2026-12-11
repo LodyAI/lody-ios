@@ -233,7 +233,7 @@ final class E2EEFoundationTests: XCTestCase {
 
   @MainActor
   func testPairingPollStopsOnEveryFinalStatusAndNeverApproves() {
-    for status in ["pending", "awaiting_approval", "awaiting_keys", "approved"] {
+    for status in ["sending", "pending", "awaiting_approval", "awaiting_keys", "approved"] {
       XCTAssertNil(E2EEPairingOutcome.of(.requester, status: status, errorCode: nil), status)
     }
     for status in ["awaiting_requester", "request_received", "approved", "completed"] {
@@ -254,19 +254,107 @@ final class E2EEFoundationTests: XCTestCase {
   @MainActor
   func testScanningSubmitsAJoinRequestButDoesNotApproveADevice() async {
     let requester = E2EEPairingModel(previewMode: true)
-    requester.scanned("lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8")
+    requester.scan(.requester)
+    XCTAssertFalse(requester.scanned("https://example.com"))
+    XCTAssertTrue(requester.showScanner, "Another QR code must not close the scanner")
+    XCTAssertFalse(requester.isJoining)
+    XCTAssertTrue(requester.scanned("lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"))
+    XCTAssertFalse(requester.showScanner)
     await waitUntilIdle(requester)
     XCTAssertEqual(requester.status, "awaiting_approval")
+    XCTAssertTrue(requester.isJoining)
 
     let approver = E2EEPairingModel(initialMode: .approver, previewMode: true)
     approver.scannerTarget = .approver
-    approver.scanned("lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8")
+    XCTAssertTrue(approver.scanned("lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"))
     await waitUntilIdle(approver)
     XCTAssertEqual(approver.status, "request_received")
     XCTAssertNil(approver.outcome)
     approver.decideApprover(approve: true)
     await waitUntilIdle(approver)
     XCTAssertEqual(approver.outcome, .approved)
+  }
+
+  @MainActor
+  func testAUsedPairingCodeAsksForANewOneInsteadOfARetry() {
+    let model = E2EEPairingModel(previewMode: true)
+    model.codeInput = "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
+    model.attemptFailed(DataRuntime.failure("timeout", ""))
+    XCTAssertNotNil(model.errorMessage)
+    XCTAssertFalse(model.codeInput.isEmpty, "A lost connection can be tried again with the same code")
+    model.attemptFailed(DataRuntime.failure("e2ee_account_pairing_conflict", ""))
+    guard case .failed(let text, canCheckAgain: false)? = model.outcome else { return XCTFail("The used code has no result") }
+    XCTAssertFalse(text.contains("conflict"))
+    XCTAssertEqual(model.codeInput, "")
+    XCTAssertFalse(model.isJoining)
+  }
+
+  @MainActor
+  func testAChangedRequestCannotBeApprovedAgain() async {
+    let model = E2EEPairingModel(initialMode: .approver, previewMode: true)
+    model.scannerTarget = .approver
+    XCTAssertTrue(model.scanned("lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"))
+    await waitUntilIdle(model)
+    model.attemptFailed(DataRuntime.failure("e2ee_pairing_tampered", ""))
+    guard case .failed(let text, canCheckAgain: false)? = model.outcome else { return XCTFail("The request can still be approved") }
+    XCTAssertFalse(text.contains("tampered"))
+  }
+
+  @MainActor
+  func testLeavingAJoinWithdrawsItsRequestOnce() async {
+    final class Withdrawn { var ids: [String] = [] }
+    let code = "lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
+    let withdrawn = Withdrawn()
+    let model = E2EEPairingModel(previewMode: true)
+    model.withdrawRequest = { withdrawn.ids.append($0) }
+    XCTAssertTrue(model.scanned(code))
+    await waitUntilIdle(model)
+    XCTAssertTrue(model.scanned(code))
+    await waitUntilIdle(model)
+    XCTAssertEqual(withdrawn.ids, [], "Scanning the same code again goes on with the same request")
+    model.startRequesterShowingCode()
+    await waitUntilIdle(model)
+    XCTAssertEqual(withdrawn.ids, ["preview-m1"])
+    model.closed()
+    XCTAssertEqual(withdrawn.ids, ["preview-m1", "preview-req-shows"])
+
+    // Closed while the request was still being sent.
+    let sending = E2EEPairingModel(previewMode: true)
+    sending.withdrawRequest = { withdrawn.ids.append($0) }
+    withdrawn.ids = []
+    XCTAssertTrue(sending.scanned(code))
+    sending.closed()
+    await waitUntilIdle(sending)
+    XCTAssertEqual(withdrawn.ids, ["preview-m1"])
+  }
+
+  func testOnlyALodyPairingQRCodeIsRead() {
+    let code = "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
+    XCTAssertEqual(E2EEPairingQRPayload.code(in: "lody://pair/" + code), code)
+    XCTAssertEqual(E2EEPairingQRPayload.code(in: "LODY://PAIR/7h4k-9m2p-q8r5-s3t6-v1w4-x9y2-z5a8\n"), code)
+    for other in ["", code, "https://lody.ai/pair/" + code, "lody://session/" + code, "lody://pair/", "lody://pair/7H4K",
+                  "lody://pair/" + code + "0", "lody://pair/" + code.replacingOccurrences(of: "7", with: "U")] {
+      XCTAssertNil(E2EEPairingQRPayload.code(in: other), other)
+    }
+  }
+
+  func testScannerExplainsEveryMissingCamera() {
+    XCTAssertEqual(E2EEScannerAccess.of(.authorized, hasCamera: true), .allowed)
+    XCTAssertEqual(E2EEScannerAccess.of(.notDetermined, hasCamera: true), .asking)
+    XCTAssertEqual(E2EEScannerAccess.of(.denied, hasCamera: true), .denied)
+    XCTAssertEqual(E2EEScannerAccess.of(.restricted, hasCamera: true), .restricted)
+    XCTAssertEqual(E2EEScannerAccess.of(.authorized, hasCamera: false), .unavailable)
+    for access in [E2EEScannerAccess.denied, .restricted, .unavailable] {
+      XCTAssertFalse((access.message ?? "").isEmpty)
+    }
+  }
+
+  @MainActor
+  func testScanToJoinLeavesACodeFromASystemLinkAlone() {
+    E2EESessionStore.shared.receivePendingPairing(code: "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8")
+    defer { _ = E2EESessionStore.shared.consumePendingPairing() }
+    _ = E2EEPairingController(scansToJoin: true, previewMode: true)
+    XCTAssertNotNil(E2EESessionStore.shared.pendingPairing)
   }
 
   @MainActor

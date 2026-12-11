@@ -9,6 +9,14 @@ import UIKit
 /// Choosing a row closes the panel before switching.
 @MainActor
 final class WorkspaceSwitcherPanel: UIViewController {
+  /// A row pinned below the workspaces. It runs after the panel has closed.
+  private struct Action {
+    let id: String
+    let title: String
+    let symbol: String
+    let run: () -> Void
+  }
+
   static let cornerRadius: CGFloat = 26
   private static let rowHeight: CGFloat = 48
   private static let headerHeight: CGFloat = 40
@@ -25,13 +33,12 @@ final class WorkspaceSwitcherPanel: UIViewController {
   private var items: [LodyMenuItem]
   private var accountEmail: String
   private var maxWidth: CGFloat
-  private let onCreateWorkspace: (() -> Void)?
+  private let actions: [Action]
   private let picked: (String) -> Void
   private let card = UIVisualEffectView(effect: LodyGlass.effect())
   private let scroll = UIScrollView()
   private let stack = UIStackView()
   private let footerSeparator = UIView()
-  private var createRow: WorkspaceSwitcherActionRow?
   private var menuTransition: WorkspaceSwitcherTransition?
 
   init(
@@ -39,12 +46,20 @@ final class WorkspaceSwitcherPanel: UIViewController {
     accountEmail: String,
     maxWidth: CGFloat,
     onCreateWorkspace: (() -> Void)? = nil,
+    onScanToJoin: (() -> Void)? = nil,
     picked: @escaping (String) -> Void
   ) {
     self.items = items
     self.accountEmail = accountEmail
     self.maxWidth = maxWidth
-    self.onCreateWorkspace = onCreateWorkspace
+    actions = [
+      onScanToJoin.map {
+        Action(id: "workspace-scan-row", title: String(localized: "e2ee.pairing.scanToJoin", bundle: .lody), symbol: "qrcode.viewfinder", run: $0)
+      },
+      onCreateWorkspace.map {
+        Action(id: "workspace-create-row", title: String(localized: "workspace.create.title", bundle: .lody), symbol: "plus", run: $0)
+      },
+    ].compactMap { $0 }
     self.picked = picked
     super.init(nibName: nil, bundle: nil)
   }
@@ -97,37 +112,27 @@ final class WorkspaceSwitcherPanel: UIViewController {
       stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: Self.inset),
       stack.bottomAnchor.constraint(
         equalTo: scroll.contentLayoutGuide.bottomAnchor,
-        constant: onCreateWorkspace == nil ? -Self.inset : -Self.footerGap
+        constant: actions.isEmpty ? -Self.inset : -Self.footerGap
       ),
       stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
     ]
-    if onCreateWorkspace != nil {
+    if !actions.isEmpty {
       footerSeparator.translatesAutoresizingMaskIntoConstraints = false
       footerSeparator.backgroundColor = .separator
       card.contentView.addSubview(footerSeparator)
-      let actionRow = WorkspaceSwitcherActionRow(
-        title: String(localized: "workspace.create.title", bundle: .lody),
-        symbol: "plus",
-        avatarSide: Self.avatarSide,
-        pillInsetX: Self.rowPillInsetX,
-        pillInsetY: Self.rowPillInsetY,
-        pillCornerRadius: Self.rowPillCornerRadius
-      )
-      actionRow.translatesAutoresizingMaskIntoConstraints = false
-      actionRow.accessibilityIdentifier = "workspace-create-row"
-      actionRow.addAction(UIAction { [weak self] _ in self?.triggerCreate() }, for: .touchUpInside)
-      card.contentView.addSubview(actionRow)
-      createRow = actionRow
+      let footer = UIStackView(arrangedSubviews: actions.map { actionRow($0) })
+      footer.axis = .vertical
+      footer.translatesAutoresizingMaskIntoConstraints = false
+      card.contentView.addSubview(footer)
       constraints += [
         scroll.bottomAnchor.constraint(equalTo: footerSeparator.topAnchor),
         footerSeparator.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 16),
         footerSeparator.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -16),
         footerSeparator.heightAnchor.constraint(equalToConstant: Self.separatorHeight),
-        actionRow.topAnchor.constraint(equalTo: footerSeparator.bottomAnchor, constant: Self.footerGap),
-        actionRow.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor),
-        actionRow.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor),
-        actionRow.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor, constant: -Self.inset),
-        actionRow.heightAnchor.constraint(equalToConstant: Self.rowHeight),
+        footer.topAnchor.constraint(equalTo: footerSeparator.bottomAnchor, constant: Self.footerGap),
+        footer.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor),
+        footer.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor),
+        footer.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor, constant: -Self.inset),
       ]
     } else {
       constraints.append(scroll.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor))
@@ -233,19 +238,17 @@ final class WorkspaceSwitcherPanel: UIViewController {
       let font = item.selected ? selectedFont : regularFont
       return ceil((item.title as NSString).size(withAttributes: [.font: font]).width)
     }
-    if onCreateWorkspace != nil {
-      let createTitle = String(localized: "workspace.create.title", bundle: .lody)
-      names.append(ceil((createTitle as NSString).size(withAttributes: [.font: regularFont]).width))
-    }
+    names += actions.map { ceil(($0.title as NSString).size(withAttributes: [.font: regularFont]).width) }
     // Leading margin, logo, gap, name, trailing margin.
     let natural = (names.max() ?? 0) + 16 + Self.avatarSide + 12 + 16
     let width = min(max(natural, 200), max(200, min(260, maxWidth)))
     let header = accountEmail.isEmpty ? 0 : Self.headerHeight
     let rows = min(CGFloat(items.count), Self.maxVisibleRows) * Self.rowHeight
     let height: CGFloat
-    if onCreateWorkspace != nil {
+    if !actions.isEmpty {
+      let footer = CGFloat(actions.count) * Self.rowHeight
       height = ceil(
-        Self.inset + header + rows + Self.footerGap + Self.separatorHeight + Self.footerGap + Self.rowHeight + Self.inset
+        Self.inset + header + rows + Self.footerGap + Self.separatorHeight + Self.footerGap + footer + Self.inset
       )
     } else {
       height = header + rows + Self.inset * 2
@@ -262,11 +265,19 @@ final class WorkspaceSwitcherPanel: UIViewController {
     }
   }
 
-  private func triggerCreate() {
-    guard let onCreateWorkspace else { return }
-    dismiss(animated: true) {
-      onCreateWorkspace()
-    }
+  private func actionRow(_ action: Action) -> UIView {
+    let row = WorkspaceSwitcherActionRow(
+      title: action.title,
+      symbol: action.symbol,
+      avatarSide: Self.avatarSide,
+      pillInsetX: Self.rowPillInsetX,
+      pillInsetY: Self.rowPillInsetY,
+      pillCornerRadius: Self.rowPillCornerRadius
+    )
+    row.accessibilityIdentifier = action.id
+    row.heightAnchor.constraint(equalToConstant: Self.rowHeight).isActive = true
+    row.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true, completion: action.run) }, for: .touchUpInside)
+    return row
   }
 }
 
