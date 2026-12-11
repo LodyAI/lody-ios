@@ -126,7 +126,7 @@ final class ChatPlanCell: UICollectionViewCell {
 
   override func prepareForReuse() {
     super.prepareForReuse()
-    ChatQuoteHighlight.clear(from: contentView)
+    ChatQuoteHighlightLayer.clear(from: contentView)
     clearSelection()
     if markdown?.superview === viewport {
       markdown?.onLink = nil

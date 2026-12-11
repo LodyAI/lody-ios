@@ -73,17 +73,10 @@ import UIKit
 /// Transient highlight for navigating from a sent quote back to its original
 /// passage, kept on its own layer name so it never interferes with Find.
 @MainActor enum ChatQuoteHighlight {
-  static let layerName = "lody-quote-highlight"
+  static let layerName = ChatQuoteHighlightLayer.name
 
   static func clear(from root: UIView) {
-    func walk(_ view: UIView) {
-      view.layer.sublayers?.filter { $0.name == layerName }.forEach { $0.removeFromSuperlayer() }
-      for child in view.subviews { walk(child) }
-    }
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    walk(root)
-    CATransaction.commit()
+    ChatQuoteHighlightLayer.clear(from: root)
   }
 
   static func fadeOut(in root: UIView, duration: CFTimeInterval = 0.5) {
