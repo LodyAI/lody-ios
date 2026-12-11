@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Effect } from 'effect';
+import { createE2eeManagementController } from '../../../../packages/cloud-runtime/src/runtime/e2ee-management.ts';
 import {
   bytesToHex,
   readFreshEpochKey,
 } from '../../../../packages/cloud-runtime/src/runtime/e2ee-session.ts';
 import {
+  ACCOUNT,
   WORKSPACE,
   makeKeyServer,
   makeWorkspace,
@@ -325,6 +327,22 @@ test('a revoked phone stays revoked, is never retried and gets no key', async (t
   assert.equal(session.isRetryable(WORKSPACE), false);
 });
 
+test('an open phone locks as soon as the server says its member was removed', async (t) => {
+  const { server, phone } = await makeWorkspace();
+  const session = server.session(phone, [5]);
+  t.after(() => session.dispose());
+  session.setForeground(true);
+  assert.equal((await server.activate(session)).state, 'unlocked');
+  // The content token is the first thing an open workspace asks for again.
+  server.before = () => ({ ok: false, errorCode: 'e2ee_member_removed' });
+  await assert.rejects(session.fetchContentStreamsToken(WORKSPACE), {
+    code: 'e2ee_member_removed',
+  });
+  assert.equal(stateOf(session), 'revoked');
+  assert.throws(() => session.requireUnlocked(WORKSPACE));
+  assert.equal(session.isRetryable(WORKSPACE), false);
+});
+
 test('an attempt overtaken by a revocation cannot unlock', async () => {
   const { server, phone } = await makeWorkspace();
   const session = server.session(phone);
@@ -372,3 +390,205 @@ test('a refusal of the old identity does not stick to the new one', async () => 
   server.before = undefined;
   assert.equal((await session.refreshWorkspace(WORKSPACE)).state, 'unlocked');
 });
+
+/** An unlocked iPhone that rotates, with another phone and a device to revoke. */
+async function rotatingPhone() {
+  const world = await makeWorkspace();
+  const { server, desktop, phone, key0 } = world;
+  const other = server.identity();
+  await server.admit(desktop, other);
+  await server.save(other, { 0: key0 });
+  const session = server.session(phone);
+  assert.equal((await server.activate(session)).state, 'unlocked');
+  const manage = (action, targetId) =>
+    createE2eeManagementController({
+      session,
+      bridge: phone.bridge,
+      getAccountId: () => ACCOUNT,
+    }).handlers.e2eeManageAction({ workspaceId: WORKSPACE, action, targetId });
+  return { ...world, other, session, manage };
+}
+async function assertReceives(server, device, epoch) {
+  const session = server.session(device);
+  const state = await server.activate(session);
+  assert.equal(state.state, 'unlocked', state.reason);
+  await assertHoldsCurrentKey(server, session, epoch);
+}
+
+test('a rotation on iOS stages a key for every remaining device before it commits', async () => {
+  const { server, old, desktop, other, phone, session, manage } =
+    await rotatingPhone();
+  // No mailbox copy arrives: the staged group alone has to be enough.
+  server.before = fail('e2eeMailbox:put');
+  const result = await manage('revoke_device', old.id);
+  assert.equal(result.epoch, 1);
+  assert.deepEqual(
+    server.stagedFor().sort(),
+    [desktop.id, other.id, phone.id].sort(),
+  );
+  const paths = server.paths();
+  assert.ok(
+    paths.lastIndexOf('e2eeEpochStaging:stageGroup') <
+      paths.lastIndexOf('e2eeWorkspaces:appendRecord'),
+  );
+  await assertHoldsCurrentKey(server, session, 1);
+  await assertReceives(server, other, 1);
+  await assertReceives(server, phone, 1);
+});
+
+test('a rotation whose keys cannot be stored changes nothing', async () => {
+  const { server, old, other, session, manage } = await rotatingPhone();
+  server.before = fail('e2eeEpochStaging:stageGroup');
+  await assert.rejects(manage('revoke_device', old.id), {
+    code: offline.errorCode,
+  });
+  assert.equal(server.view.inspectState().epoch.number, 0);
+  assert.ok(server.view.inspectState().devices.has(old.id));
+  await assertHoldsCurrentKey(server, session, 0);
+  server.before = undefined;
+  assert.equal((await manage('revoke_device', old.id)).epoch, 1);
+  await assertReceives(server, other, 1);
+});
+
+const loseRotationReply = (server) => {
+  server.after = (params, reply) =>
+    params.path === 'e2eeWorkspaces:appendRecord' &&
+    server.view.inspectState().epoch.number === 1
+      ? offline
+      : reply;
+};
+
+test('a rotation that committed but lost its reply still succeeds', async () => {
+  const { server, old, other, session, manage } = await rotatingPhone();
+  loseRotationReply(server);
+  assert.equal((await manage('revoke_device', old.id)).epoch, 1);
+  await assertHoldsCurrentKey(server, session, 1);
+  await assertReceives(server, other, 1);
+});
+
+test('an app stopped right after the commit recovers its own new key', async () => {
+  const { server, old, other, phone, manage } = await rotatingPhone();
+  loseRotationReply(server);
+  server.before = (params) =>
+    params.path === 'e2eeWorkspaces:history' &&
+    server.view.inspectState().epoch.number === 1
+      ? offline
+      : undefined;
+  await assert.rejects(manage('revoke_device', old.id));
+  assert.equal(server.view.inspectState().epoch.number, 1);
+  server.before = undefined;
+  server.after = undefined;
+  await assertReceives(server, phone, 1);
+  await assertReceives(server, other, 1);
+});
+
+test('rotating on iOS without need commits nothing', async () => {
+  const { server, manage } = await rotatingPhone();
+  const records = server.recordsHex.length;
+  assert.equal((await manage('rotate_epoch')).status, 'rotation_not_required');
+  assert.equal(server.recordsHex.length, records);
+});
+
+test('iOS rotates after a phone was revoked and authorized again', async () => {
+  const { server, desktop, phone, other, manage, session, key0 } =
+    await rotatingPhone();
+  const paired = server.identity();
+  await server.pair(desktop, paired);
+  const first = paired.id;
+  await server.revokeOnly(desktop, first, key0);
+  await server.pair(desktop, paired);
+  assert.notEqual(paired.id, first);
+  assert.equal((await manage('rotate_epoch')).status, 'epoch_rotated');
+  assert.equal(server.stagedFor().includes(paired.id), true);
+  assert.equal(server.stagedFor().includes(first), false);
+  await assertHoldsCurrentKey(server, session, 1);
+  for (const device of [paired, other, phone])
+    await assertReceives(server, device, 1);
+});
+
+test('mailbox copies of a new key stay within the native call limit', async () => {
+  const { server, desktop, old, phone, manage } = await rotatingPhone();
+  for (let i = 0; i < 24; i += 1)
+    await server.admit(desktop, server.identity());
+  // `DataRuntime.e2eeCloud` refuses a call while 16 others are running.
+  const cloud = phone.bridge.cloud;
+  let running = 0;
+  let most = 0;
+  phone.bridge.cloud = async (params) => {
+    if (running >= 16) return { ok: false, errorCode: 'e2ee_cloud_busy' };
+    running += 1;
+    most = Math.max(most, running);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      return await cloud(params);
+    } finally {
+      running -= 1;
+    }
+  };
+  await manage('revoke_device', old.id);
+  const peers = [...server.view.inspectState().devices.keys()].filter(
+    (id) => id !== phone.id,
+  );
+  assert.equal(peers.length, 26);
+  for (const id of peers)
+    assert.equal((await server.status(id)).status, 'EnvelopeStored');
+  assert.ok(most <= 8, `${most} calls at once`);
+});
+
+test('a ledger reply older than a rotation on this phone cannot undo it', async () => {
+  const { server, old, session, manage } = await rotatingPhone();
+  let release;
+  let late;
+  let answered = false;
+  server.before = async (params) => {
+    if (params.path === 'e2eeWorkspaces:appendRecord' && !late) {
+      late = session.refreshWorkspaceLedger(WORKSPACE);
+      await until(() => answered, 'the reply from before the rotation');
+    }
+    return undefined;
+  };
+  server.after = async (params, reply) => {
+    if (params.path === 'e2eeWorkspaces:history' && late && !answered) {
+      answered = true;
+      await new Promise((resolve) => (release = resolve));
+    }
+    return reply;
+  };
+  await manage('revoke_device', old.id);
+  const rotated = session.requireUnlocked(WORKSPACE).ledgerPosition;
+  release();
+  const { material, records } = await late;
+  assert.equal(material.epoch, 1);
+  assert.equal(material.ledgerPosition, rotated);
+  assert.equal(records.length, server.recordsHex.length);
+  assert.equal(
+    material.verifiedLedger.inspectState().devices.has(old.id),
+    false,
+  );
+  await assertHoldsCurrentKey(server, session, 1);
+});
+
+for (const [kind, code] of [
+  ['shorter', 'e2ee_ledger_rollback'],
+  ['different', 'e2ee_ledger_fork'],
+])
+  test(
+    `a ${kind} ledger from the server locks an open phone`,
+    {
+      skip: Boolean(process.env.LODY_E2EE_BACKEND) && 'the server refuses this',
+    },
+    async () => {
+      const { server, desktop, phone } = await makeWorkspace();
+      const records = [...server.recordsHex];
+      const view = server.view;
+      await server.admit(desktop, server.identity());
+      const session = server.session(phone);
+      assert.equal((await server.activate(session)).state, 'unlocked');
+      server.recordsHex.splice(0, Infinity, ...records);
+      server.view = view;
+      if (kind === 'different') await server.admit(desktop, server.identity());
+      await assert.rejects(session.refreshWorkspaceLedger(WORKSPACE), { code });
+      assert.equal(stateOf(session), 'error');
+      assert.throws(() => session.requireUnlocked(WORKSPACE));
+    },
+  );

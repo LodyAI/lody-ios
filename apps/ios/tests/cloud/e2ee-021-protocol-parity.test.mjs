@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
+import { requireRotation } from './e2ee-rotation-helper.mjs';
 import { Effect } from 'effect';
 import { createE2eeMachineSharingController } from '../../../../packages/cloud-runtime/src/runtime/e2ee-machine-sharing.ts';
 import {
@@ -551,6 +552,7 @@ test('Epoch staging: stageGroup, releaseGroupCapacity, and deleteGroup on lost e
     name: 'Epoch Staging WS',
   });
   // Rotate epoch via management controller to produce a real signed Tag 12 epoch publication record.
+  await requireRotation(session, bridge, created.workspaceId);
   const rotRes = await management.handlers.e2eeManageAction({
     workspaceId: created.workspaceId,
     action: 'rotate_epoch',
@@ -616,7 +618,7 @@ test('Epoch staging: stageGroup, releaseGroupCapacity, and deleteGroup on lost e
   assert.equal(env.deletedGroups.length, 1);
   assert.equal(env.stagedGroups.size, 0);
 
-  // Real rotation write path with epochStagingThreshold: 1 and a peer device:
+  // Real rotation write path with a peer device:
   // stages batch via e2eeEpochStaging:stageGroup and releases capacity on appendRecord conflict!
   const peerSeeds = {
     signatureSeed: crypto.getRandomValues(new Uint8Array(32)),
@@ -677,9 +679,9 @@ test('Epoch staging: stageGroup, releaseGroupCapacity, and deleteGroup on lost e
     session,
     bridge,
     getAccountId: () => accountId,
-    epochStagingThreshold: 1,
   });
   const releasedBefore = env.releasedKeys.length;
+  await requireRotation(session, bridge, created.workspaceId);
   env.setForceNextAppendConflict(true);
   await assert.rejects(
     () =>
@@ -824,6 +826,7 @@ test('E2EE Machine Sharing: owner-only commit, idempotent readRequest retry on u
     name: 'Machine Sharing WS',
   });
   // Declare capabilities [1, 2] via rotate_epoch before admitting a machine device.
+  await requireRotation(session, bridge, created.workspaceId);
   await management.handlers.e2eeManageAction({
     workspaceId: created.workspaceId,
     action: 'rotate_epoch',

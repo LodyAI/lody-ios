@@ -7,6 +7,8 @@ import {
 } from './e2ee-cloud-adapter.ts';
 import {
   appendDueWriterPrefixes,
+  appendLedgerRecord,
+  retryLedgerConflict,
   assertDistinctDeviceSeeds,
   bytesToBase64,
   bytesToHex,
@@ -429,7 +431,7 @@ export function createE2eeOnboardingController(
     for (const id of [...pendingMachineOffers.keys()]) wipeMachineOffer(id);
   }
 
-  const handlers: E2eeOnboardingController['handlers'] = {
+  const handlers = {
     async e2eeCreateWorkspace(params) {
       const accountId = deps.getAccountId();
       if (!accountId) {
@@ -1578,25 +1580,17 @@ export function createE2eeOnboardingController(
           ) as Effect.Effect<Uint8Array, unknown, never>,
         );
         const admitRecordHex = bytesToHex(admitRecord);
-        const appendReply = await deps.bridge.cloud({
-          transport: 'convex',
-          kind: 'action',
-          path: 'e2eeWorkspaces:appendRecord',
-          workspaceId,
-          args: {
+        await appendLedgerRecord(
+          deps.bridge,
+          {
             workspaceId,
             requestId: `account-device-${bytesToHex(randomBytes(16))}`,
             recordHex: admitRecordHex,
             evidenceHex: bytesToHex(row.possessionEvidence),
             credentialHash: bytesToHex(row.credentialHash),
           },
-        });
-        if (!appendReply.ok) {
-          throw new ContractError(
-            appendReply.errorCode ?? 'e2ee_admit_append_failed',
-            true,
-          );
-        }
+          'e2ee_admit_append_failed',
+        );
         const nextHead = e2eeProtocol.hashRecordBytes(admitRecord);
         const nextLength = Number((material.verifiedLedger as any).length) + 1;
         const extended = e2eeProtocol.extendLedger(
@@ -2172,12 +2166,9 @@ export function createE2eeOnboardingController(
             }),
           ) as Effect.Effect<Uint8Array, unknown, never>,
         );
-        const appendReply = await deps.bridge.cloud({
-          transport: 'convex',
-          kind: 'action',
-          path: 'e2eeWorkspaces:appendRecord',
-          workspaceId: params.workspaceId,
-          args: {
+        await appendLedgerRecord(
+          deps.bridge,
+          {
             workspaceId: params.workspaceId,
             requestId: `remote-device-${bytesToHex(randomBytes(16))}`,
             recordHex: bytesToHex(admitRecord),
@@ -2185,13 +2176,8 @@ export function createE2eeOnboardingController(
             credentialHash: machineMaterial.credentialHash,
             machinePairingSessionId: pending.pairingSessionId,
           },
-        });
-        if (!appendReply.ok) {
-          throw new ContractError(
-            appendReply.errorCode ?? 'e2ee_machine_append_failed',
-            true,
-          );
-        }
+          'e2ee_machine_append_failed',
+        );
         const nextHead = e2eeProtocol.hashRecordBytes(admitRecord);
         const nextLength =
           Number((freshMaterial.verifiedLedger as any).length) + 1;
@@ -2561,10 +2547,16 @@ export function createE2eeOnboardingController(
       }
       return { requests };
     },
-  };
+  } satisfies E2eeOnboardingController['handlers'];
 
   return {
-    handlers,
+    handlers: {
+      ...handlers,
+      e2eePairApprove: (params) =>
+        retryLedgerConflict(() => handlers.e2eePairApprove(params)),
+      e2eeMachineOffer: (params) =>
+        retryLedgerConflict(() => handlers.e2eeMachineOffer(params)),
+    },
     clearPendingSecrets,
     hasPendingMachineSecret: (offerId: string) =>
       Boolean(pendingMachineOffers.get(offerId)?.claimSecret),

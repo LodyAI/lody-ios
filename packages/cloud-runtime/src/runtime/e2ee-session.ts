@@ -193,6 +193,7 @@ export function hexToBytes(hex: string): Uint8Array {
 
 const REVOKED_CODES = new Set([
   'e2ee_device_revoked',
+  'e2ee_member_removed',
   'e2ee_member_revoked',
   'e2ee_credential_revoked',
 ]);
@@ -435,6 +436,22 @@ export type VerifiedLedgerFetchResult =
       readonly unavailable?: true;
     };
 
+export type LedgerRelation =
+  'continues' | 'e2ee_ledger_rollback' | 'e2ee_ledger_fork';
+
+/** Whether the verified `next` contains everything in the verified `held`. */
+export function compareLedgers(
+  upstream: UpstreamE2eeModule,
+  held: any,
+  next: any,
+): LedgerRelation {
+  const continues = (from: any, to: any) =>
+    upstream.e2eeProtocol.requireLedgerContinuation(from, to)._tag ===
+    'Success';
+  if (!held || continues(held, next)) return 'continues';
+  return continues(next, held) ? 'e2ee_ledger_rollback' : 'e2ee_ledger_fork';
+}
+
 /**
  * Fetches all pages of `action e2eeWorkspaces:history` via cursor pagination
  * and cryptographically verifies the full ledger via `e2eeProtocol.verifyLedger`.
@@ -599,6 +616,55 @@ export async function fetchAndVerifyWorkspaceLedger(
   };
 }
 
+const LEDGER_CONFLICT = 'e2ee_append_record_conflict';
+
+/**
+ * Appends one signed record. The server answers `ok` with `status: 'conflict'` when
+ * another record came first; that record was not accepted, so this throws.
+ */
+export async function appendLedgerRecord(
+  bridge: E2eeHostBridge,
+  args: {
+    readonly workspaceId: string;
+    readonly requestId: string;
+    readonly recordHex: string;
+    readonly evidenceHex?: string;
+    readonly credentialHash?: string;
+    readonly machinePairingSessionId?: string;
+  },
+  failureCode: string,
+): Promise<void> {
+  const reply = await bridge.cloud({
+    transport: 'convex',
+    kind: 'action',
+    path: 'e2eeWorkspaces:appendRecord',
+    workspaceId: args.workspaceId,
+    args,
+  });
+  if (!reply.ok) throw new ContractError(reply.errorCode ?? failureCode, true);
+  if ((reply.value as { status?: string } | undefined)?.status === 'conflict') {
+    throw new ContractError(LEDGER_CONFLICT, true);
+  }
+}
+
+/**
+ * Runs an approval again when its record lost a race. `approve` must start from a
+ * refreshed ledger and repeat every check, because the winning record may change them.
+ */
+export async function retryLedgerConflict<T>(
+  approve: () => Promise<T>,
+): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await approve();
+    } catch (error) {
+      const conflict =
+        error instanceof ContractError && error.code === LEDGER_CONFLICT;
+      if (!conflict || attempt === 3) throw error;
+    }
+  }
+}
+
 /**
  * Appends any due writer prefix (e.g., position-1 declaration or periodic
  * checkpoint) before signing a Tag 4/7/8/12 record, updating `material` in place.
@@ -640,23 +706,15 @@ export async function appendDueWriterPrefixes(
     );
     if (!prefixRecord) return;
     const prefixHex = bytesToHex(prefixRecord);
-    const appendReply = await bridge.cloud({
-      transport: 'convex',
-      kind: 'action',
-      path: 'e2eeWorkspaces:appendRecord',
-      workspaceId: material.workspaceId,
-      args: {
+    await appendLedgerRecord(
+      bridge,
+      {
         workspaceId: material.workspaceId,
         requestId: `writer-prefix-${bytesToHex(crypto.getRandomValues(new Uint8Array(12)))}`,
         recordHex: prefixHex,
       },
-    });
-    if (!appendReply.ok) {
-      throw new ContractError(
-        appendReply.errorCode ?? 'e2ee_writer_prefix_failed',
-        true,
-      );
-    }
+      'e2ee_writer_prefix_failed',
+    );
     const nextHead = upstream.e2eeProtocol.hashRecordBytes(prefixRecord);
     const nextLength = Number((material.verifiedLedger as any).length) + 1;
     const extended = upstream.e2eeProtocol.extendLedger(
@@ -1165,17 +1223,38 @@ export class E2eeSessionController {
       this.states.get(workspaceId)?.state === 'unlocked';
     const refreshPromise = (async () => {
       const upstream = await loadUpstreamE2ee();
-      const fetched = await fetchAndVerifyWorkspaceLedger(
-        this.bridge,
-        upstream,
-        {
+      const read = () =>
+        fetchAndVerifyWorkspaceLedger(this.bridge, upstream, {
           workspaceId,
           credential: material.deviceCredential,
           expectedGenesisHash: material.genesisHash,
-        },
+        });
+      let held: unknown;
+      let fetched: VerifiedLedgerFetchResult;
+      let relation: LedgerRelation = 'continues';
+      do {
+        held = material.verifiedLedger;
+        fetched = await read();
+        if (!isStillActive()) {
+          throw new ContractError('e2ee_workspace_locked', false);
+        }
+        if (fetched.ok) {
+          relation = compareLedgers(
+            upstream,
+            material.verifiedLedger,
+            fetched.verifiedLedger,
+          );
+        }
+        // This phone may have added a record, such as a rotation, after the server
+        // answered. Only then is an older ledger a late reply: read again.
+      } while (
+        fetched.ok &&
+        relation === 'e2ee_ledger_rollback' &&
+        held !== material.verifiedLedger
       );
-      if (!isStillActive()) {
-        throw new ContractError('e2ee_workspace_locked', false);
+      if (fetched.ok && relation !== 'continues') {
+        this.haltWorkspace(workspaceId, 'error', relation);
+        throw new ContractError(relation, false);
       }
       if (!fetched.ok) {
         if (
