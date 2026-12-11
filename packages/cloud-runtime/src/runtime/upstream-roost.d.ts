@@ -9,7 +9,7 @@ export type RoostStorage = Pick<
 export type RoostStorageOpener = (dbName: string) => Promise<RoostStorage>;
 
 export const IndexedDbStorage: {
-  open(name: string): Promise<RoostIndexedDbStorage & { db: IDBDatabase }>;
+  open(name: string): Promise<RoostStorage>;
 };
 
 export type RoostDirectoryRow = {
@@ -189,6 +189,9 @@ export function createRoostHistoryReplica(options: {
     readonly provider: PayloadProtectionProvider;
     readonly readPolicy?: 'encrypted-only';
     readonly writePolicy?: 'encrypt';
+    readonly onTerminalProtectionError?: (
+      reason: 'plaintext_forbidden' | 'wrong_payload_kind' | 'invalid_envelope',
+    ) => void;
   };
   readonly canWrite?: () => boolean;
   readonly isSyncAllowed?: () => boolean;

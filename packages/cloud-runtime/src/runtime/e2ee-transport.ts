@@ -50,6 +50,7 @@ import {
   type WorkspaceKeyMaterial,
 } from './e2ee-session.ts';
 import type { NativeRepoStorageCall } from './native-sqlite-repo-store.ts';
+import { getLoroSessionHistoryStreamId } from './upstream-roost.js';
 
 export type E2eeDocumentPurpose =
   | 'doc-update'
@@ -271,6 +272,8 @@ export function mapRoomToResource(
 const TERMINAL_WORKSPACE_HALT_CODES = new Set([
   'e2ee_device_revoked',
   'e2ee_member_removed',
+  'e2ee_member_revoked',
+  'e2ee_credential_revoked',
   'e2ee_upgrade_required',
   'e2ee_workspace_locked',
   'e2ee_workspace_awaiting_approval',
@@ -283,6 +286,48 @@ const TERMINAL_WORKSPACE_HALT_CODES = new Set([
   'invalid_envelope',
 ]);
 
+const NON_RETRYABLE_STREAM_CRYPTO_CODES = new Set([
+  'unsupported-streams-context',
+  'unsupported-streams-header',
+  'unsupported-content-version',
+  'unsupported-document-epoch',
+  'invalid-streams-aad',
+  'invalid-content-frame',
+  'invalid-content-resource',
+  'invalid-content-purpose',
+  'content-too-large',
+  'invalid-streams-model',
+  'bad-content-signature',
+  'content-authentication-failed',
+  'commitment-mismatch',
+  'content-context-mismatch',
+  'content-scope-mismatch',
+  'content-signer-mismatch',
+  'invalid-signer-device',
+  'invalid-content-additional-data',
+  'invalid-content-nonce',
+  'invalid-content-ciphertext',
+  'invalid-snapshot-offset',
+  'wrong_payload_kind',
+  'plaintext_forbidden',
+  'invalid_envelope',
+]);
+
+function extractErrorCode(error: unknown): string {
+  if (error instanceof ContractError) {
+    return error.code;
+  }
+  if (error && typeof error === 'object' && 'code' in error) {
+    return String((error as { code?: unknown }).code ?? '');
+  }
+  return '';
+}
+
+function isNonRetryableStreamCryptoError(error: unknown): boolean {
+  const code = extractErrorCode(error);
+  return code.length > 0 && NON_RETRYABLE_STREAM_CRYPTO_CODES.has(code);
+}
+
 function isTerminalWorkspaceHaltError(
   error: unknown,
   session: E2eeSessionController,
@@ -291,14 +336,8 @@ function isTerminalWorkspaceHaltError(
   if (session.getStatus(workspaceId).state !== 'unlocked') {
     return true;
   }
-  if (error instanceof ContractError) {
-    return TERMINAL_WORKSPACE_HALT_CODES.has(error.code);
-  }
-  if (error && typeof error === 'object' && 'code' in error) {
-    const code = String((error as { code?: unknown }).code ?? '');
-    if (TERMINAL_WORKSPACE_HALT_CODES.has(code)) return true;
-  }
-  return false;
+  const code = extractErrorCode(error);
+  return code.length > 0 && TERMINAL_WORKSPACE_HALT_CODES.has(code);
 }
 
 /**
@@ -360,31 +399,127 @@ export function createStreamsBindingProvider(
     );
   };
 
+  const maybeHaltUpgradeRequired = async (error: unknown): Promise<void> => {
+    const upstream = await loadUpstreamE2ee();
+    if (upstream.e2eeCore.upgradeHaltOf(error) !== undefined) {
+      session.haltWorkspace(
+        workspaceId,
+        'upgrade_required',
+        'content_frame_upgrade_required',
+      );
+      throw new ContractError('e2ee_upgrade_required', false);
+    }
+  };
+
   return {
     maxSealOverheadBytes: STREAMS_MAX_OVERHEAD_BYTES,
-    seal: (
+    seal: async (
       input: PayloadProtectionSealInput,
-    ): Promise<PayloadProtectionSealResult> =>
-      withBinding((binding) => binding.seal(input)),
+    ): Promise<PayloadProtectionSealResult> => {
+      try {
+        return await withBinding((binding) => binding.seal(input));
+      } catch (error) {
+        await maybeHaltUpgradeRequired(error);
+        throw error;
+      }
+    },
     open: async (input: PayloadProtectionOpenInput): Promise<Uint8Array> => {
       try {
         return await withBinding((binding) => binding.open(input));
       } catch (firstError) {
-        if (isTerminalWorkspaceHaltError(firstError, session, workspaceId)) {
+        await maybeHaltUpgradeRequired(firstError);
+        if (
+          isTerminalWorkspaceHaltError(firstError, session, workspaceId) ||
+          isNonRetryableStreamCryptoError(firstError)
+        ) {
           throw firstError;
         }
-        const upstream = await loadUpstreamE2ee();
-        if (upstream.e2eeCore.upgradeHaltOf(firstError)) {
-          session.haltWorkspace(
-            workspaceId,
-            'upgrade_required',
-            'content_frame_upgrade_required',
-          );
-          throw new ContractError('e2ee_upgrade_required', false);
+        try {
+          await session.refreshWorkspaceLedger(workspaceId);
+        } catch (refreshError) {
+          const nextState = session.getStatus(workspaceId).state;
+          if (nextState === 'upgrade_required') {
+            throw new ContractError('e2ee_upgrade_required', false);
+          }
+          if (nextState === 'revoked') {
+            throw new ContractError('e2ee_device_revoked', false);
+          }
+          if (nextState !== 'unlocked') {
+            throw refreshError;
+          }
+          throw firstError;
         }
-        await session.refreshWorkspaceLedger(workspaceId);
-        return await withBinding((binding) => binding.open(input));
+        try {
+          return await withBinding((binding) => binding.open(input));
+        } catch (retryError) {
+          await maybeHaltUpgradeRequired(retryError);
+          throw retryError;
+        }
       }
+    },
+  };
+}
+
+/**
+ * Builds a `@loro-dev/streams-crdt` `PayloadProtectionProvider` scoped to an
+ * encrypted Roost session history stream (`resource = "roost:<ws>:sh:<sid>"`,
+ * `model = "roost"`, purpose 10). Hard-rejects snapshot contexts/headers.
+ */
+export function createRoostPayloadProtectionProvider(
+  session: E2eeSessionController,
+  workspaceId: string,
+  sessionId: string,
+): PayloadProtectionProvider {
+  if (
+    typeof sessionId !== 'string' ||
+    sessionId.length === 0 ||
+    sessionId.trim() !== sessionId
+  ) {
+    throw new ContractError(
+      'invalid_roost_session_id',
+      false,
+      'Encrypted Roost sessionId must be a non-empty trimmed string',
+    );
+  }
+  let streamId: string;
+  try {
+    streamId = getLoroSessionHistoryStreamId(workspaceId, sessionId);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new ContractError('invalid_roost_session_id', false, detail);
+  }
+  const inner = createStreamsBindingProvider(session, workspaceId, {
+    resource: `roost:${streamId}`,
+    model: 'roost',
+  });
+  return {
+    maxSealOverheadBytes: inner.maxSealOverheadBytes,
+    seal: async (
+      input: PayloadProtectionSealInput,
+    ): Promise<PayloadProtectionSealResult> => {
+      if (input?.context?.kind === 'snapshot') {
+        throw new ContractError(
+          'wrong_payload_kind',
+          false,
+          'Roost streams reject snapshot payloads',
+        );
+      }
+      return await inner.seal(input);
+    },
+    open: async (input: PayloadProtectionOpenInput): Promise<Uint8Array> => {
+      if (
+        input?.context?.kind === 'snapshot' ||
+        (input?.header &&
+          input.header.byteLength === 1 &&
+          input.header[0] === 4)
+      ) {
+        throw new ContractError(
+          'wrong_payload_kind',
+          false,
+          'Roost streams reject snapshot payloads',
+        );
+      }
+      return await inner.open(input);
     },
   };
 }
@@ -988,7 +1123,7 @@ export async function openDocumentFrame(
     );
     if (inspected._tag !== 'Success') {
       const upgradeHalt = upstream.e2eeCore.upgradeHaltOf(inspected.failure);
-      if (upgradeHalt) {
+      if (upgradeHalt !== undefined) {
         session.haltWorkspace(
           workspaceId,
           'upgrade_required',
@@ -1165,7 +1300,8 @@ function classifyRepoResource(
   }
   const docId = id ?? 'session';
   if (docId.includes(':sh:')) {
-    return { resource: docId, purpose: 'roost-update' };
+    const resource = docId.startsWith('roost:') ? docId : `roost:${docId}`;
+    return { resource, purpose: 'roost-update' };
   }
   const resource = docId.startsWith('session-')
     ? `${workspaceId}:s:${docId.slice('session-'.length)}`
@@ -1344,7 +1480,7 @@ export async function readEncryptedSnapshot(
     const upstream = await loadUpstreamE2ee();
     const decoded = upstream.e2eeProtocol.decodeSnapshotManifest(bytes);
     if (decoded._tag !== 'Success') {
-      if (upstream.e2eeCore.upgradeHaltOf(decoded.failure)) {
+      if (upstream.e2eeCore.upgradeHaltOf(decoded.failure) !== undefined) {
         session.haltWorkspace(
           args.workspaceId,
           'upgrade_required',

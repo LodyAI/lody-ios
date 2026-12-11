@@ -23,6 +23,7 @@ import {
   type KnownLedger,
   type LedgerRefusal,
 } from './e2ee-ledger-cache.ts';
+import { deriveRoostStorageKey } from './sealed-roost-storage.ts';
 
 export type UpstreamE2eeModule = typeof import('./upstream-e2ee.js');
 
@@ -652,7 +653,7 @@ export async function fetchAndVerifyWorkspaceLedger(
       }),
     );
     if (!checked.ok) {
-      if (upstream.e2eeCore.upgradeHaltOf(checked.failure)) {
+      if (upstream.e2eeCore.upgradeHaltOf(checked.failure) !== undefined) {
         return {
           ok: false,
           haltState: 'upgrade_required',
@@ -965,6 +966,33 @@ const materialFrom = (
   epochEnvelopes: keys.epochEnvelopes,
 });
 
+function membershipIdKey(membershipId: unknown): string | undefined {
+  if (typeof membershipId === 'string') {
+    return membershipId.toLowerCase();
+  }
+  if (
+    membershipId &&
+    typeof membershipId === 'object' &&
+    'toBytes' in membershipId &&
+    typeof (membershipId as { toBytes?: unknown }).toBytes === 'function'
+  ) {
+    const bytes = (membershipId as { toBytes: () => Uint8Array }).toBytes();
+    if (bytes instanceof Uint8Array) {
+      return bytesToHex(bytes);
+    }
+  }
+  if (membershipId instanceof Uint8Array) {
+    return bytesToHex(membershipId);
+  }
+  return undefined;
+}
+
+export type RoostWorkspaceScope = {
+  readonly genesisHash: string;
+  readonly deviceId: string;
+  deriveStorageKey(dbName: string): Uint8Array;
+};
+
 export class E2eeSessionController {
   private readonly bridge: E2eeHostBridge;
   /** Durable in-memory pin: once a workspace is observed as E2EE, it can never downgrade to plaintext. */
@@ -982,6 +1010,12 @@ export class E2eeSessionController {
   private readonly reportedInstallations = new Set<string>();
   private readonly unlockListeners = new Set<(workspaceId: string) => void>();
   private readonly stateListeners = new Set<(event: E2eeStateEvent) => void>();
+  private readonly workspaceDeletedListeners = new Set<
+    (workspaceId: string) => void
+  >();
+  private readonly workspaceDeactivatedListeners = new Set<
+    (workspaceId: string) => void
+  >();
   private readonly pendingLedgerRefreshes = new Map<
     string,
     Promise<{
@@ -1170,6 +1204,13 @@ export class E2eeSessionController {
       this.activeWorkspaceId = '';
       this.activeMode = 'plaintext';
     }
+    for (const listener of this.workspaceDeletedListeners) {
+      try {
+        listener(workspaceId);
+      } catch {
+        // Listener isolation
+      }
+    }
   }
 
   /** This host's own display facts, for its device note and pairing requests. */
@@ -1189,6 +1230,118 @@ export class E2eeSessionController {
     return () => {
       this.stateListeners.delete(listener);
     };
+  }
+
+  onWorkspaceDeleted(listener: (workspaceId: string) => void): () => void {
+    this.workspaceDeletedListeners.add(listener);
+    return () => {
+      this.workspaceDeletedListeners.delete(listener);
+    };
+  }
+
+  onWorkspaceDeactivated(listener: (workspaceId: string) => void): () => void {
+    this.workspaceDeactivatedListeners.add(listener);
+    return () => {
+      this.workspaceDeactivatedListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Returns a read-only storage scope for the currently unlocked E2EE workspace,
+   * deriving per-database keys without exposing raw device seeds.
+   */
+  getRoostWorkspaceScope(workspaceId: string): RoostWorkspaceScope | undefined {
+    const material = this.activeMaterial;
+    if (
+      this.activeMode !== 'e2ee' ||
+      this.activeWorkspaceId !== workspaceId ||
+      this.states.get(workspaceId)?.state !== 'unlocked' ||
+      !material ||
+      material.workspaceId !== workspaceId
+    ) {
+      return undefined;
+    }
+    const { genesisHash, deviceId } = material;
+    return {
+      genesisHash,
+      deviceId,
+      deriveStorageKey: (dbName: string): Uint8Array => {
+        if (
+          this.activeMode !== 'e2ee' ||
+          this.activeWorkspaceId !== workspaceId ||
+          this.states.get(workspaceId)?.state !== 'unlocked' ||
+          this.activeMaterial !== material
+        ) {
+          throw new ContractError('e2ee_workspace_locked', false);
+        }
+        return deriveRoostStorageKey(
+          material.seeds.encryptionSeed,
+          material.genesisHash,
+          dbName,
+        );
+      },
+    };
+  }
+
+  /**
+   * Checks verified-ledger write authorization for the active device. Fails closed
+   * when locked, revoked, removed, recovery-only, guest, or missing a verified ledger.
+   */
+  canWriteWorkspace(workspaceId: string): boolean {
+    const material = this.activeMaterial;
+    if (
+      this.activeMode !== 'e2ee' ||
+      this.activeWorkspaceId !== workspaceId ||
+      this.states.get(workspaceId)?.state !== 'unlocked' ||
+      !material ||
+      material.workspaceId !== workspaceId
+    ) {
+      return false;
+    }
+    const verifiedLedger = material.verifiedLedger as
+      | {
+          classifyDevice?: (deviceIdHex: string) => string;
+          inspectState?: () => {
+            devices?: ReadonlyMap<
+              string,
+              { kind?: string; membershipId?: unknown }
+            >;
+            members?: ReadonlyMap<string, { role?: string }>;
+          };
+        }
+      | undefined;
+    if (
+      !verifiedLedger ||
+      typeof verifiedLedger.classifyDevice !== 'function' ||
+      typeof verifiedLedger.inspectState !== 'function'
+    ) {
+      return false;
+    }
+    const normalizedDeviceId = material.deviceId.toLowerCase();
+    if (verifiedLedger.classifyDevice(normalizedDeviceId) !== 'active') {
+      return false;
+    }
+    const ledgerState = verifiedLedger.inspectState();
+    const device = ledgerState?.devices?.get(normalizedDeviceId);
+    if (!device) {
+      return false;
+    }
+    if (device.kind !== 'personal' && device.kind !== 'machine') {
+      return false;
+    }
+    const memberKey = membershipIdKey(device.membershipId);
+    if (!memberKey) {
+      return false;
+    }
+    const member = ledgerState?.members?.get(memberKey);
+    if (!member) {
+      return false;
+    }
+    return (
+      member.role === 'owner' ||
+      member.role === 'admin' ||
+      member.role === 'member'
+    );
   }
 
   get currentWorkspaceId(): string {
@@ -1254,12 +1407,14 @@ export class E2eeSessionController {
     genesisHash?: string,
   ): void {
     this.assertModeAllowed(workspaceId, mode, genesisHash);
+    let deactivatedWorkspaceId: string | undefined;
     if (
       this.activeMaterial &&
       (this.activeMaterial.workspaceId !== workspaceId ||
         this.activeMaterial.accountId !== accountId ||
         mode !== 'e2ee')
     ) {
+      deactivatedWorkspaceId = this.activeMaterial.workspaceId;
       wipeKeyMaterial(this.activeMaterial);
       this.activeMaterial = undefined;
     }
@@ -1279,6 +1434,15 @@ export class E2eeSessionController {
     this.activeMode = mode;
     if (mode === 'plaintext') {
       this.states.set(workspaceId, { workspaceId, state: 'plaintext' });
+    }
+    if (deactivatedWorkspaceId) {
+      for (const listener of this.workspaceDeactivatedListeners) {
+        try {
+          listener(deactivatedWorkspaceId);
+        } catch {
+          // Listener isolation
+        }
+      }
     }
   }
 
@@ -1346,8 +1510,22 @@ export class E2eeSessionController {
   installUnlockedMaterial(material: WorkspaceKeyMaterial): E2eeStateEvent {
     assertDistinctDeviceSeeds(material.seeds);
     this.assertModeAllowed(material.workspaceId, 'e2ee', material.genesisHash);
+    let deactivatedWorkspaceId: string | undefined;
     if (this.activeMaterial && this.activeMaterial !== material) {
-      wipeKeyMaterial(this.activeMaterial);
+      const previous = this.activeMaterial;
+      const isDistinctIdentity =
+        previous.workspaceId !== material.workspaceId ||
+        previous.accountId !== material.accountId ||
+        previous.genesisHash !== material.genesisHash ||
+        previous.deviceId.toLowerCase() !== material.deviceId.toLowerCase() ||
+        !bytesEqual(
+          previous.seeds.encryptionSeed,
+          material.seeds.encryptionSeed,
+        );
+      if (isDistinctIdentity) {
+        deactivatedWorkspaceId = previous.workspaceId;
+      }
+      wipeKeyMaterial(previous);
     }
     this.activationVersion += 1;
     this.setRetryable(false);
@@ -1355,6 +1533,15 @@ export class E2eeSessionController {
     this.activeWorkspaceId = material.workspaceId;
     this.activeAccountId = material.accountId;
     this.activeMode = 'e2ee';
+    if (deactivatedWorkspaceId) {
+      for (const listener of this.workspaceDeactivatedListeners) {
+        try {
+          listener(deactivatedWorkspaceId);
+        } catch {
+          // Listener isolation
+        }
+      }
+    }
     const event = this.publishState({
       workspaceId: material.workspaceId,
       state: 'unlocked',
@@ -2098,6 +2285,7 @@ export class E2eeSessionController {
     this.activation = undefined;
     this.foreground = false;
     this.setRetryable(false);
+    const deactivatedWorkspaceId = this.activeMaterial?.workspaceId;
     if (this.activeMaterial) {
       wipeKeyMaterial(this.activeMaterial);
       this.activeMaterial = undefined;
@@ -2109,6 +2297,15 @@ export class E2eeSessionController {
     this.activeWorkspaceId = '';
     this.activeAccountId = '';
     this.activeMode = 'plaintext';
+    if (deactivatedWorkspaceId) {
+      for (const listener of this.workspaceDeactivatedListeners) {
+        try {
+          listener(deactivatedWorkspaceId);
+        } catch {
+          // Listener isolation
+        }
+      }
+    }
   }
 
   private reportDeviceProfileIfNeeded(material: WorkspaceKeyMaterial): void {

@@ -19,6 +19,16 @@ hook in `roost-replica/storage.ts` and `roost-history-replica.ts`. Custom storag
 the shared plaintext `databases` cache, own their lifecycle per replica, coordinate close
 completion per database name, and close deterministically via `close()` / `dispose()`.
 
+Mobile also adds an optional `e2ee.onTerminalProtectionError?: (reason: 'plaintext_forbidden' | 'wrong_payload_kind' | 'invalid_envelope') => void`
+callback in `roost-history-replica.ts`, backed by `getTerminalPayloadProtectionReason` /
+`extractTerminalPayloadProtectionReason` in `roost-replica/errors.ts` and
+`handleTerminalProtection` in `roost-replica/leader-runtime.ts`. Pre-provider
+`@loro-dev/streams-crdt` `payload_protection_error` failures with structural/security
+reasons (`plaintext_forbidden`, `wrong_payload_kind`, `invalid_envelope`) across HTTP,
+multipart bootstrap, backward reads, SSE, and WebSocket latch terminal refusal and tear
+down the leader without latching retryable `decrypt_failed` (e.g. `missing-read-key`
+during live epoch rotation) and without purging encrypted replicas.
+
 `packages/acp-extension-dsh/src/capabilities.ts` is from its upstream submodule
 commit `b1b0735fd8c38d191c87d6fbd14f7a27c0f0421e`, with its
 [license](../../licenses/acp-extension-dsh-LICENSE.txt) in the runtime package.

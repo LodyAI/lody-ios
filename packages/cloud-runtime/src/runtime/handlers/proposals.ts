@@ -30,7 +30,12 @@ import { sessionActionMeta } from '../fork-session';
 import { roleSettings } from '../role-settings';
 import { scheduleRepository, scheduleStreams } from '../schedules';
 import { openSettings } from '../settings';
-import { noticeAt, readyHistory, writeNoticeMeta } from '../session';
+import {
+  assertNoticeWritable,
+  noticeAt,
+  readyHistory,
+  writeNoticeMeta,
+} from '../session';
 import type { RuntimeContext } from './context.ts';
 import { ruleOf, scheduleMachine, triggerOf } from './schedules.ts';
 
@@ -56,6 +61,14 @@ const KNOWN = new Set([
   'schedule_conflict',
   'schedule_edit_stale',
   'upload_failed',
+  'workspace_read_only',
+  'roost_input_unsupported',
+  'e2ee_workspace_locked',
+  'e2ee_device_revoked',
+  'e2ee_member_removed',
+  'e2ee_member_revoked',
+  'e2ee_credential_revoked',
+  'e2ee_upgrade_required',
 ]);
 
 /** Web `PROMPT_DIFF` budget for one envelope: a longer diff falls back to the proposed text. */
@@ -598,10 +611,30 @@ export function registerProposals(ctx: RuntimeContext) {
     }
   });
 
+  const requireWritableProposalWorkspace = (workspaceId: string) => {
+    const isEncrypted =
+      state.workspaceMode === 'e2ee' ||
+      (ctx.e2ee?.isWorkspaceEncrypted(workspaceId) ?? false);
+    if (isEncrypted) {
+      ctx.e2ee?.requireUnlocked(workspaceId);
+      if (
+        typeof ctx.e2ee?.canWriteWorkspace === 'function' &&
+        !ctx.e2ee.canWriteWorkspace(workspaceId)
+      ) {
+        throw new Error('workspace_read_only');
+      }
+    }
+    if (state.workspaceReadOnly === true) {
+      throw new Error('workspace_read_only');
+    }
+  };
+
   channel.handle('decideProposal', async (args) => {
     const decision: Decision = args.decision;
     try {
       const { meta, userId, check, scopedGrant } = scope(args.workspaceId);
+      requireWritableProposalWorkspace(args.workspaceId);
+      assertNoticeWritable(args.sessionId);
       const notice = await noticeAt(args);
       check();
       if (!notice) throw new Error('proposal_unavailable');
