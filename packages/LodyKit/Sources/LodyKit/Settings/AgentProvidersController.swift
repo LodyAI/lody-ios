@@ -328,7 +328,7 @@ final class AgentProvidersController: UIViewController {
   }
 
   private func renderHeader() {
-    addItem.isEnabled = live && !busy && machine.map { !$0.readOnly && $0.online } == true
+    addItem.isEnabled = live && !busy && machine.map { $0.canManage && $0.online } == true
     if parent?.navigationItem.rightBarButtonItems?.first !== addItem {
       parent?.navigationItem.rightBarButtonItems = [addItem]
     }
@@ -338,7 +338,7 @@ final class AgentProvidersController: UIViewController {
     if ["refresh", "noticeAction", "unavailableAction"].contains(name) { refresh(); return }
     guard let id = body["id"] as? String else { return }
     guard !busy, let machine else { return }
-    if id == "providers-empty", live, !machine.readOnly, machine.online {
+    if id == "providers-empty", live, machine.canManage, machine.online {
       startAddFlow()
       return
     }
@@ -346,7 +346,7 @@ final class AgentProvidersController: UIViewController {
       let action = name == "rowAction" ? body["actionId"] as? String : "edit"
       switch action {
       case "edit": pushEditor(for: item, selectedOption: nil, from: self)
-      case "delete" where live && !item.readOnly && !machine.readOnly:
+      case "delete" where live && !item.readOnly && machine.canManage:
         confirmDelete(name: item.name) { [weak self] in self?.mutate("delete", item: item) }
       case "refresh" where live && machine.online && !item.readOnly && !machine.readOnly:
         refreshModels(item, machine: machine)
@@ -377,7 +377,7 @@ final class AgentProvidersController: UIViewController {
 
   /// Level 1 -> Level 2A (Type Picker) -> Level 2B (Configure), popping straight back to Level 1 on Create.
   private func startAddFlow() {
-    guard let machine, !busy, live, !machine.readOnly, machine.online else { return }
+    guard let machine, !busy, live, machine.canManage, machine.online else { return }
     let options = availableCatalog(for: machine)
     var pickerRef: AgentProviderTypePickerController?
     let picker = AgentProviderTypePickerController(options: options) { [weak self] chosen in
@@ -390,7 +390,7 @@ final class AgentProvidersController: UIViewController {
 
   private func pushEditor(for item: AgentProviderItem?, selectedOption: AgentProviderCatalogItem?, from source: UIViewController) {
     guard let machine, !busy else { return }
-    if item == nil && (!live || machine.readOnly || !machine.online) { return }
+    if item == nil && (!live || !machine.canManage || !machine.online) { return }
     let key = scope.key
     let editor = AgentProviderEditorController(
       machine: machine,
@@ -442,7 +442,7 @@ final class AgentProvidersController: UIViewController {
   }
 
   private func mutate(_ action: String, item: AgentProviderItem? = nil, setup: AgentProviderSetup? = nil) {
-    guard !busy, live, let machine, !machine.readOnly else { return }
+    guard !busy, live, let machine, machine.canManage else { return }
     generation += 1
     let version = generation, key = scope.key
     let previous = snapshot

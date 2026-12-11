@@ -594,6 +594,8 @@ test('who may change Agents, and why a change is refused, follow the machine rul
     /machine_outdated/,
   );
   assert.equal(store.ops.length, 1);
+  // Refreshing writes no configuration, so the owner of such a machine may still refresh.
+  assert.equal(listed.machines[0].readOnly, false);
   assert.deepEqual(writes, []);
 });
 

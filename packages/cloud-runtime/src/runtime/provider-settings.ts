@@ -207,7 +207,7 @@ export async function agentProviders(
       id: item.id,
       name: item.name,
       os: text(field('os')),
-      readOnly: agentBlock !== undefined,
+      readOnly: !manages,
       ...(agentBlock ? { agentBlock } : {}),
       online:
         presence.state === 'live' &&
@@ -279,12 +279,7 @@ export async function agentProviders(
     (item) => !selected || item.id === selected,
   )) {
     const target = request.action !== 'list' && machine.id === selected;
-    if (target && machine.readOnly)
-      throw new Error(
-        machine.agentBlock === 'outdated'
-          ? 'machine_outdated'
-          : 'setting_read_only',
-      );
+    if (target && machine.readOnly) throw new Error('setting_read_only');
     let replica;
     try {
       replica = await openSettings(
@@ -339,6 +334,9 @@ export async function agentProviders(
     } else if (target && request.action !== 'refresh') {
       // Agent launch fields live on the machine and change only through its request; this
       // page never writes Agent rows to the shared document.
+      // Refreshing writes no configuration and stays allowed; changing it does not.
+      if (machine.agentBlock === 'outdated')
+        throw new Error('machine_outdated');
       const displayed = providerRows(flock, machine.id, false);
       const change = await changeThroughMachine({
         request,

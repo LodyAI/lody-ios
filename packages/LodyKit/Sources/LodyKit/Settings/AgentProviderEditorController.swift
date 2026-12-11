@@ -350,12 +350,15 @@ final class AgentProviderEditorController: LodyFormController {
     }
   }
 
-  private var editable: Bool {
+  /// Refreshing and signing in need only ownership; changing configuration also needs the machine to accept it.
+  private var operable: Bool {
     !saving && !draft.detailLoading && !draft.detailFailed && !invalid && !uncertain && !draft.isReadOnly
   }
 
+  private var editable: Bool { operable && draft.machine.agentBlock == nil }
+
   private var canOperate: Bool {
-    editable && draft.machine.online && !draft.isNew
+    operable && draft.machine.online && !draft.isNew
   }
 
   private var target: ProviderTarget {
@@ -550,7 +553,7 @@ final class AgentProviderEditorController: LodyFormController {
     )
 
     // Delete
-    deleteGroup?.isHidden = draft.isNew || draft.isReadOnly
+    deleteGroup?.isHidden = draft.isNew || draft.isReadOnly || draft.machine.agentBlock != nil
     deleteRow.isEnabled = !saving && !invalid && !uncertain
     isModalInPresentation = saving
   }

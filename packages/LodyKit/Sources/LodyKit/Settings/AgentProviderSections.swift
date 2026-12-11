@@ -13,6 +13,9 @@ struct AgentProviderMachine: Codable, Equatable, Sendable {
   var supportsPiExtensions: Bool?
   /// Why this device cannot manage the machine's Agents: `not-owner`, `outdated` or `encrypted`.
   var agentBlock: String?
+
+  /// Whether Agent configuration may be changed here; refreshing and signing in only need `!readOnly`.
+  var canManage: Bool { !readOnly && agentBlock == nil }
 }
 
 struct AgentProviderItem: Codable, Equatable, Sendable {
@@ -92,6 +95,7 @@ enum AgentProviderSections {
     providers.id = "providers"
     providers.header = text("title")
     let locked = machine.readOnly
+    let manage = machine.canManage
     var blocked: [LodyListRow] = []
     if let message = blockedMessage(machine) {
       var notice = LodyListRow()
@@ -112,11 +116,11 @@ enum AgentProviderSections {
       let canAuthenticate = setup.status == "awaiting-auth" && machine.online && !locked && machine.supportsAuthentication == true
       if !busy {
         if canAuthenticate { row.menuActions.append(action("authenticate", "signIn", "person.crop.circle")) }
-        if setup.canRetry { row.menuActions.append(action("retry", "retry", "arrow.clockwise")) }
-        if setup.canDelete { row.menuActions.append(action("deleteSetup", "delete", "trash", destructive: true)) }
+        if setup.canRetry && manage { row.menuActions.append(action("retry", "retry", "arrow.clockwise")) }
+        if setup.canDelete && manage { row.menuActions.append(action("deleteSetup", "delete", "trash", destructive: true)) }
       }
       row.actions = row.menuActions
-      row.action = !busy && (setup.canRetry || canAuthenticate)
+      row.action = !busy && ((setup.canRetry && manage) || canAuthenticate)
       return row
     }
     let windows = usageWindows(snapshot, machine: machine, usage: usage, now: now)
@@ -136,9 +140,9 @@ enum AgentProviderSections {
       row.disclosure = true
       row.navigates = true
       if !busy, !locked, !provider.readOnly {
-        row.menuActions = [action("edit", "edit", "pencil")]
+        if manage { row.menuActions = [action("edit", "edit", "pencil")] }
         if machine.online { row.menuActions.append(action("refresh", "refresh", "arrow.clockwise")) }
-        row.menuActions.append(action("delete", "delete", "trash", destructive: true))
+        if manage { row.menuActions.append(action("delete", "delete", "trash", destructive: true)) }
       }
       row.actions = row.menuActions
       return row
@@ -290,11 +294,17 @@ enum AgentProviderSections {
     let mapping: [(String, String)] = [
       ("provider_conflict", "conflict"),
       ("provider_not_found", "conflict"),
+      // Codes the machine or the runtime refuses a configuration with.
+      ("invalid_", "invalidSettings"),
+      ("_unsupported", "invalidSettings"),
+      ("provider_not_supported", "invalidSettings"),
+      ("provider_title_managed", "invalidSettings"),
+      ("provider_identity_immutable", "invalidSettings"),
+      ("provider_override", "invalidSettings"),
       ("agent_config_channel_unavailable", "blockedEncrypted"),
       ("machine_outdated", "blockedOutdated"),
       ("setting_read_only", "notOwner"),
       ("machine_unavailable", "offlineWrite"),
-      ("invalid_provider", "invalidSettings"),
     ]
     if let key = mapping.first(where: { described.contains($0.0) })?.1 { return text(key) }
     return text("writeFailed")
