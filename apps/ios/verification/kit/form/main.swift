@@ -1,5 +1,10 @@
 import UIKit
 
+@MainActor final class LodyShell {
+  static let shared = LodyShell()
+  func close(from controller: UIViewController?) {}
+}
+
 func descendants(_ view: UIView) -> [UIView] {
   view.subviews + view.subviews.filter { !($0 is UISwitch) }.flatMap(descendants)
 }

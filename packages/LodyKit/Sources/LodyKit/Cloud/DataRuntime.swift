@@ -148,6 +148,9 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     E2EESessionStore.shared.attachmentTokenRefresher = { [weak self] wsId in
       await self?.refreshE2EEAttachmentToken(for: wsId, forceRefresh: true)
     }
+    E2EESessionStore.shared.workspaceRefresher = { [weak self] wsId in
+      await self?.refreshE2EEWorkspace(wsId)
+    }
     backgrounded = UIApplication.shared.applicationState == .background
     if backgrounded { publish("background", reason: "paused") }
     else {
@@ -163,6 +166,23 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     for task in attachmentTokenRefreshTasks.values { task.cancel() }
     attachmentTokenRefreshTasks.removeAll()
     workspace = nil; workspaceGenesisHash = nil; sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; retainedSessions = []; reservedSessions = []; userId = ""; billing.clear(); disposeView(); publish("stopped", reason: "unsubscribe")
+  }
+
+  /// Asks the runtime to try unlocking again, first rebuilding one that gave up restarting.
+  private func refreshE2EEWorkspace(_ wsId: String) async {
+    guard workspace == wsId, !backgrounded else { return }
+    if restartLimitReached {
+      health = RuntimeHealth()
+      build(reason: "manual_retry")
+    }
+    let deadline = now + 20
+    while !(health.ready && contractReady) {
+      guard workspace == wsId, !backgrounded, !restartLimitReached, now < deadline else { return }
+      try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+    guard workspace == wsId else { return }
+    // The outcome arrives as `e2eeStateChanged`.
+    _ = try? await performE2EE(RuntimeContract.Calls.E2eeRefresh.self, .init(workspaceId: wsId), timeout: 60)
   }
 
   /// On-demand per-workspace singleflight refresh of the scoped E2EE `attachmentToken`

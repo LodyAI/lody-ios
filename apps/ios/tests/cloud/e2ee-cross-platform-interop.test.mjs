@@ -4,6 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { requireRotation } from './e2ee-rotation-helper.mjs';
 import { pathToFileURL } from 'node:url';
 import { Flock } from '@loro-dev/flock-wasm/base64';
 import { StreamsClient } from '@loro-dev/streams-client';
@@ -273,6 +274,13 @@ function makeInMemoryCloudEnv(accountId) {
           const s = pairingSessions.get(params.args.lookupId);
           return s ? { ok: true, value: s } : { ok: true, value: null };
         }
+        if (params.path === 'e2eeEpochStaging:stageGroup') {
+          return { ok: true, value: { ok: true, group: params.args.group } };
+        }
+        // These tests cover mailbox delivery; staged groups have their own.
+        if (params.path === 'e2eeEpochStaging:readGroup') {
+          return { ok: true, value: null };
+        }
         if (params.path === 'e2eeMailbox:put') {
           const w = workspaces.get(params.args.workspaceId);
           if (!w) return { ok: false, errorCode: 'not_found' };
@@ -457,6 +465,7 @@ test('bidirectional requester-shows device pairing + real Tag 4 AdmitDevice + ma
   assert.equal(tokenB.bucketId, 'lody-e2ee-content');
 
   // Device A rotates workspace key (Tag 7) -> must deliver Epoch 1 envelope to Device B via e2eeMailbox:put!
+  await requireRotation(sessionA, bridgeA, created.workspaceId);
   const rotated = await managementA.handlers.e2eeManageAction({
     workspaceId: created.workspaceId,
     action: 'rotate_epoch',
@@ -1414,6 +1423,7 @@ test('multi-device Tag 7 rotation isolates per-recipient mailbox delivery failur
     return origCloud(params);
   };
 
+  await requireRotation(sessionA, bridgeA, created.workspaceId);
   const rotated = await managementA.handlers.e2eeManageAction({
     workspaceId: created.workspaceId,
     action: 'rotate_epoch',
@@ -1583,11 +1593,12 @@ async function startEncryptedStreamsTestServer(bucketId, hooks = {}) {
       isBootstrap ? rest.slice(0, -'/bootstrap'.length) : rest,
     );
     if (req.method === 'PUT') {
-      if (!streams.has(streamId)) streams.set(streamId, []);
+      const existed = streams.has(streamId);
+      if (!existed) streams.set(streamId, []);
       if (req.headers['content-type']) {
         contentTypes.set(streamId, String(req.headers['content-type']));
       }
-      res.writeHead(201, {
+      res.writeHead(existed ? 200 : 201, {
         'Stream-Next-Offset': padOffset(0),
       });
       res.end();
@@ -1627,6 +1638,10 @@ async function startEncryptedStreamsTestServer(bucketId, hooks = {}) {
       ? list.length
       : list.reduce((s, b) => s + b.byteLength, 0);
     const tailOffset = padOffset(total);
+    if (hooks.onRead?.(streamId, req.method, parsed.searchParams) === false) {
+      res.destroy();
+      return;
+    }
     if (req.method === 'HEAD') {
       res.writeHead(200, {
         'Stream-Next-Offset': tailOffset,
@@ -2167,6 +2182,7 @@ test('historical epoch chain recovery: newly paired device holding only Epoch 3 
     // Write LSCE updates at Epoch 0, then rotate & write at Epochs 1, 2, 3.
     await writeEpochUpdate('epoch-0-today-note');
     for (let nextEpoch = 1; nextEpoch <= 3; nextEpoch += 1) {
+      await requireRotation(sessionA, bridgeA, workspaceId);
       const rotated = await managementA.handlers.e2eeManageAction({
         workspaceId,
         action: 'rotate_epoch',
@@ -2305,6 +2321,7 @@ test('online live catch-up: concurrent open() on rotated Epoch 1 frames coalesce
   assert.equal(sessionB.getStatus(workspaceId).epoch, 0);
 
   // Device A rotates to Epoch 1 (distributing Epoch 1 mailbox envelope to Device B) and seals 2 frames at Epoch 1.
+  await requireRotation(sessionA, bridgeA, workspaceId);
   const rotated = await managementA.handlers.e2eeManageAction({
     workspaceId,
     action: 'rotate_epoch',
@@ -2433,6 +2450,7 @@ test('in-flight refreshWorkspaceLedger interrupted by haltWorkspace(revoked) rej
   assert.equal(sessionB.getStatus(workspaceId).epoch, 0);
 
   // Device A rotates to Epoch 1 so Device B's refresh would normally hydrate Epoch 1 & write custody.
+  await requireRotation(sessionA, bridgeA, workspaceId);
   const rotated = await managementA.handlers.e2eeManageAction({
     workspaceId,
     action: 'rotate_epoch',
@@ -2647,8 +2665,15 @@ test('E2EE machineRpc routes admitted feature RPCs (including session/edit-and-r
     bytesToHex(bundleA.transportPublicKey),
   );
   const openedMethods = [];
+  const replyReads = [];
+  let failReplyReads = '';
 
   const server = await startEncryptedStreamsTestServer(bucketId, {
+    onRead: (streamId, httpMethod, query) => {
+      if (streamId !== expectedResStream) return true;
+      if (httpMethod === 'GET') replyReads.push(query.get('offset'));
+      return httpMethod !== failReplyReads;
+    },
     onAppend: async (streamId, body, { streams, contentTypes }) => {
       if (streamId !== expectedReqStream) return;
       const envJson = JSON.parse(new TextDecoder().decode(body));
@@ -2749,6 +2774,65 @@ test('E2EE machineRpc routes admitted feature RPCs (including session/edit-and-r
       (err) => err?.code === 'e2ee_rpc_method_not_allowed',
     );
     assert.equal(machineDeviceIdHex.length, 64);
+
+    // 3. A fresh launch must not download the day of replies the stream still holds.
+    const replies = server.streams.get(expectedResStream);
+    const call = (onTiming) =>
+      sendE2eeMachineRpc({
+        session: sessionA,
+        workspaceId,
+        machineId,
+        method: 'session/edit-and-resend',
+        params: {
+          sessionId: 'sess-e2ee-1',
+          expectedUserTurnId: 'turn-old-1',
+          replacementUserTurnId: 'turn-new-2',
+          requestedByUserId: accountId,
+          timestamp: new Date().toISOString(),
+          inputConfig: {
+            prompt: 'edited prompt',
+            inputBlocks: [{ type: 'text', text: 'edited prompt' }],
+          },
+        },
+        getGrant: grant,
+        signal: AbortSignal.timeout(15_000),
+        onTiming,
+      });
+    const relaunch = () => {
+      resetE2eeRpcState();
+      replyReads.length = 0;
+      return replies.length;
+    };
+    const old = { id: 'ab'.repeat(16), frame: 'cd'.repeat(200) };
+    for (let i = 0; i < 50; i++) {
+      replies.push(new TextEncoder().encode(JSON.stringify(old)));
+    }
+    let end = relaunch();
+    const stages = [];
+    const first = await call((stage, ms) => stages.push([stage, ms]));
+    assert.equal(first.result?.success, true);
+    assert.equal(Number(replyReads[0]), end);
+    assert.deepEqual(
+      stages.map(([stage]) => stage),
+      ['prepare', 'grant', 'channel', 'send', 'reply'],
+    );
+    assert.ok(stages.every(([, ms]) => Number.isInteger(ms) && ms >= 0));
+
+    // 4. When the end is unknown, read everything rather than miss the reply.
+    relaunch();
+    failReplyReads = 'HEAD';
+    assert.equal((await call()).result?.success, true);
+    assert.equal(replyReads[0], '-1');
+
+    // 5. After a failed read, continue where it stopped: the reply may already be there.
+    end = relaunch();
+    failReplyReads = 'GET';
+    await assert.rejects(() => call());
+    assert.ok(replies.length > end, 'the unread reply is in the stream');
+    failReplyReads = '';
+    replyReads.length = 0;
+    assert.equal((await call()).result?.success, true);
+    assert.equal(Number(replyReads[0]), end);
   } finally {
     setE2eeRpcSession(undefined);
     resetE2eeRpcState();

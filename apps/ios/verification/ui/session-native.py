@@ -282,14 +282,12 @@ ui.wait(lambda items: not any(i.get('AXUniqueId') == 'chat.shareSelection.toolba
 tap_more()
 tap_label(catalog.text('session.action.rename'))
 title_field = ui.wait(lambda items: next((i for i in items if i.get('type') == 'TextField'), None),
-                      'Rename prompt has no title field')
+                      'Rename sheet has no title field')
 renamed = (title_field.get('AXValue') or '') + ' revised'
 ui.axe('type', ' revised')
 ui.wait(lambda items: any(i.get('type') == 'TextField' and (i.get('AXValue') or '').casefold() == renamed.casefold()
                           for i in items), 'The new title did not reach the rename field')
-buttons = [i for i in ui.state() if i.get('type') == 'Button' and i.get('AXLabel') == catalog.text('session.action.rename')]
-frame = max(buttons, key=lambda i: i['frame']['y'])['frame']
-ui.axe('tap', '-x', str(frame['x'] + frame['width'] / 2), '-y', str(frame['y'] + frame['height'] / 2), '--post-delay', '.5')
+ui.tap_frame(ui.element('rename-session-save')['frame'], post_delay='.5')
 wait_probe('rename', 'Rename did not reach the session service')
 ui.wait(lambda items: any(i.get('AXUniqueId') == 'chat-navigation-title' and renamed.casefold() in spoken(i).casefold()
                           for i in items), 'The conversation header did not show the new title')

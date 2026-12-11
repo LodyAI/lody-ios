@@ -293,6 +293,13 @@ final class DiagnosticsStore: @unchecked Sendable {
       case "responseBody": return ["empty", "too_large", "json_object", "json_other", "invalid_json"].contains(value)
       case "serverCodeState": return ["recognized", "unrecognized", "missing"].contains(value)
       case "networkCode": return Int(value) != nil
+      case "e2eePath":
+        return value.range(of: "^(e2ee|account)[A-Za-z]{1,40}:[A-Za-z]{1,40}$", options: .regularExpression) != nil
+      case "e2eeCode":
+        return value.range(
+          of: "^((e2ee|convex)_[a-z_]{1,56}|http_[0-9]{3}|unauthenticated|unauthorized|credential_changed|invalid_response)$",
+          options: .regularExpression
+        ) != nil
       case "serverCode": return Self.attachmentServerCode(value) == value
       case "hasToken", "enabled", "identified", "authorized", "current", "configured", "registered", "accepted",
            "hasView", "contractReady", "handshakeDeferred":

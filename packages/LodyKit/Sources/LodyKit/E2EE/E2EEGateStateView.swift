@@ -8,7 +8,10 @@ import UIKit
 @MainActor
 final class E2EEGateStateView: UIView {
   private let emptyView: LodyEmptyStateView
+  private let observers = NotificationObservers()
+  private var state: E2EEWorkspaceState?
 
+  var store = E2EESessionStore.shared
   var onPairDevice: (() -> Void)?
   var onImportRecovery: (() -> Void)?
   var onReplaceCheckpoint: (() -> Void)?
@@ -40,17 +43,26 @@ final class E2EEGateStateView: UIView {
       emptyView.trailingAnchor.constraint(equalTo: trailingAnchor),
       emptyView.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
+    observers.observe(.lodyE2EERefreshDidChange) { [weak self] in
+      guard let self, let state = self.state else { return }
+      self.apply(state: state)
+    }
   }
 
   func apply(state: E2EEWorkspaceState) {
+    self.state = state
     accessibilityIdentifier = "e2ee-gate-\(state.kind.rawValue)"
     emptyView.accessibilityIdentifier = "e2ee-gate-empty-\(state.kind.rawValue)"
-    emptyView.configuration = Self.configuration(for: state, handlers: self)
+    emptyView.configuration = Self.configuration(
+      for: state, handlers: self,
+      refreshing: store.refreshingWorkspaceIds.contains(state.workspaceId)
+    )
   }
 
   static func configuration(
     for state: E2EEWorkspaceState,
-    handlers: E2EEGateStateView?
+    handlers: E2EEGateStateView?,
+    refreshing: Bool = false
   ) -> LodyEmptyConfiguration {
     var config = LodyEmptyConfiguration()
     switch state.kind {
@@ -74,15 +86,13 @@ final class E2EEGateStateView: UIView {
       } else {
         config.secondaryText = String(localized: "e2ee.gate.awaitingApproval.body", bundle: .lody)
       }
-      config.button.title = String(localized: "e2ee.gate.refreshButton", bundle: .lody)
-      config.buttonAction = { [weak handlers] in handlers?.onRefresh?() }
+      applyRefreshButton(&config, refreshing: refreshing, handlers: handlers)
 
     case .awaitingKeys:
       config.image = UIImage(systemName: "key.horizontal.fill")
       config.text = String(localized: "e2ee.gate.awaitingKeys.title", bundle: .lody)
       config.secondaryText = String(localized: "e2ee.gate.awaitingKeys.body", bundle: .lody)
-      config.button.title = String(localized: "e2ee.gate.refreshButton", bundle: .lody)
-      config.buttonAction = { [weak handlers] in handlers?.onRefresh?() }
+      applyRefreshButton(&config, refreshing: refreshing, handlers: handlers)
 
     case .revoked:
       config.image = UIImage(systemName: "exclamationmark.shield.fill")
@@ -97,16 +107,34 @@ final class E2EEGateStateView: UIView {
       config.secondaryText = String(localized: "e2ee.gate.upgrade.body", bundle: .lody)
 
     case .error:
-      config.image = UIImage(systemName: "exclamationmark.triangle.fill")
-      config.text = String(localized: "e2ee.gate.error.title", bundle: .lody)
-      config.secondaryText = state.reason ?? String(localized: "e2ee.gate.error.body", bundle: .lody)
-      config.button.title = String(localized: "e2ee.gate.refreshButton", bundle: .lody)
-      config.buttonAction = { [weak handlers] in handlers?.onRefresh?() }
+      // The reason is a code for diagnostics, never copy.
+      if state.isConnectionFailure {
+        config.image = UIImage(systemName: "wifi.exclamationmark")
+        config.text = String(localized: "e2ee.gate.connection.title", bundle: .lody)
+        config.secondaryText = String(localized: "e2ee.gate.error.body", bundle: .lody)
+      } else {
+        config.image = UIImage(systemName: "exclamationmark.triangle.fill")
+        config.text = String(localized: "e2ee.gate.error.title", bundle: .lody)
+        config.secondaryText = String(localized: "e2ee.gate.failure.body", bundle: .lody)
+      }
+      applyRefreshButton(&config, refreshing: refreshing, handlers: handlers)
 
     case .plaintext, .unlocked:
       break
     }
     return config
+  }
+
+  private static func applyRefreshButton(
+    _ config: inout LodyEmptyConfiguration, refreshing: Bool, handlers: E2EEGateStateView?
+  ) {
+    config.button.title = refreshing
+      ? String(localized: "e2ee.gate.refreshing", bundle: .lody)
+      : String(localized: "e2ee.gate.refreshButton", bundle: .lody)
+    config.button.showsActivityIndicator = refreshing
+    config.button.imagePadding = 8
+    config.buttonEnabled = !refreshing
+    config.buttonAction = { [weak handlers] in handlers?.onRefresh?() }
   }
 
   /// Wires default native shell actions for a live workspace gate.
@@ -134,16 +162,17 @@ final class E2EEGateStateView: UIView {
   }
 }
 
-/// Offline Debug / UI-verification preview controller exercising all 5 non-unlocked
-/// E2EE gate states (`locked`, `awaiting_approval`, `awaiting_keys`, `revoked`,
-/// `upgrade_required`) while keeping a top bar switcher visible.
+/// Offline Debug / UI-verification preview controller exercising every non-unlocked
+/// E2EE gate state (`locked`, `awaiting_approval`, `awaiting_keys`, `revoked`,
+/// `upgrade_required`, and `error` without a connection) while keeping a top bar switcher visible.
 @MainActor
 final class E2EEGatePreviewController: UIViewController {
+  private static let workspaceId = "ws-e2ee-preview"
   private let initialKind: RuntimeContract.E2eeWorkspaceStateKind
-  private let segmented = UISegmentedControl(items: ["Locked", "Approval", "Keys", "Revoked", "Upgrade"])
+  private let segmented = UISegmentedControl(items: ["Locked", "Approval", "Keys", "Revoked", "Upgrade", "Offline"])
   private let gateView = E2EEGateStateView()
   private let kinds: [RuntimeContract.E2eeWorkspaceStateKind] = [
-    .locked, .awaitingApproval, .awaitingKeys, .revoked, .upgradeRequired,
+    .locked, .awaitingApproval, .awaitingKeys, .revoked, .upgradeRequired, .error,
   ]
 
   init(scenario: String = "locked") {
@@ -152,6 +181,7 @@ final class E2EEGatePreviewController: UIViewController {
     case "awaiting_keys": self.initialKind = .awaitingKeys
     case "revoked": self.initialKind = .revoked
     case "upgrade_required": self.initialKind = .upgradeRequired
+    case "error": self.initialKind = .error
     default: self.initialKind = .locked
     }
     super.init(nibName: nil, bundle: nil)
@@ -170,7 +200,13 @@ final class E2EEGatePreviewController: UIViewController {
     segmented.addTarget(self, action: #selector(didChangeSegment), for: .valueChanged)
 
     gateView.translatesAutoresizingMaskIntoConstraints = false
-    gateView.wireDefaultNavigation(workspaceId: "ws-e2ee-preview", from: self)
+    gateView.wireDefaultNavigation(workspaceId: Self.workspaceId, from: self)
+    // Production refresh path with an attempt that changes nothing.
+    let store = E2EESessionStore(pins: .shared)
+    store.minimumRefreshNanoseconds = 3_000_000_000
+    store.workspaceRefresher = { _ in }
+    gateView.store = store
+    gateView.onRefresh = { store.requestUnlock(workspaceId: Self.workspaceId) }
 
     view.addSubview(segmented)
     view.addSubview(gateView)
@@ -201,6 +237,7 @@ final class E2EEGatePreviewController: UIViewController {
         epoch: 3,
         deviceId: String(repeating: "e5f60718", count: 8),
         safetyNumber: "48291 03745 91824 65012 37489 10293",
+        reason: kind == .error ? "e2ee_network_offline" : nil,
         requiresRecovery: kind == .locked
       )
     )

@@ -150,7 +150,7 @@ enum LodyNativePages {
         )
       }
       if scenario == "encrypted" {
-        return CreateWorkspaceController(initialKind: .encrypted, previewMode: true)
+        return CreateWorkspaceController(initialKind: .encrypted, allowEncrypted: true, previewMode: true)
       }
       return CreateWorkspaceController(initialKind: .standard, previewMode: true)
     },

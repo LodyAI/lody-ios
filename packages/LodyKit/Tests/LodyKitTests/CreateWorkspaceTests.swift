@@ -93,7 +93,21 @@ final class CreateWorkspaceTests: XCTestCase {
     var completedEncrypted: [String] = []
     var stepChanges: [CreateWorkspaceModel.Step] = []
 
+    let defaultModel = CreateWorkspaceModel(
+      createStandardAction: { name in
+        AuthWorkspace(id: "ws-default", name: name, slug: "ws-default", image: nil, contentMode: .plaintext)
+      },
+      createEncryptedAction: { _, _ in fatalError("Encrypted creation disabled by default") },
+      onExportRecovery: { _, _, _ in },
+      onStandardComplete: { _ in },
+      onEncryptedComplete: { _ in }
+    )
+    XCTAssertFalse(defaultModel.allowEncrypted)
+    defaultModel.kind = .encrypted
+    XCTAssertEqual(defaultModel.kind, .standard)
+
     let model = CreateWorkspaceModel(
+      allowEncrypted: true,
       checkAvailability: { blockedAvailability },
       createStandardAction: { name in
         createdStandardNames.append(name)
