@@ -52,6 +52,25 @@ struct AgentProviderCatalogItem: Codable, Equatable, Sendable {
   var presetId: String?
 }
 
+struct AgentProviderReview: Codable, Equatable, Sendable {
+  struct Variable: Codable, Equatable, Sendable {
+    var name: String
+    var value: String?
+  }
+
+  var id: String
+  var name: String
+  var revision: Int
+  var cliType: String
+  var agentType: String
+  var command: String?
+  var runtime: [String] = []
+  var endpoint: String?
+  var gateway: String?
+  var env: [Variable] = []
+  var prompt: String?
+}
+
 struct AgentProviderSnapshot: Codable, Equatable, Sendable {
   var machines: [AgentProviderMachine]
   var providers: [AgentProviderItem]
