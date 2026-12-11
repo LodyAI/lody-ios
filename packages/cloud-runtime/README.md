@@ -208,7 +208,7 @@ through submit on that flow; without one, start has ended and a new UUID is need
 Authenticated progress enters nonterminal `verifying`; only the final receipt,
 with authentication no longer required and capability verification not failed,
 completes sign-in. Codes, form values, method selection and consent use the
-public ECDH-P256/AES-GCM secret envelope and exact flow/interaction AAD. Missing
+X-Wing `rpc-secret` v2 envelope (`rpcSecretVersion: 2` on start) and exact flow/interaction AAD. Missing
 keys never fall back to plaintext. URLs are restricted to HTTP(S); hosts must
 submit required encrypted consent before opening the URL. No raw daemon stdout,
 public-key material or incidental response fields reach native UI.

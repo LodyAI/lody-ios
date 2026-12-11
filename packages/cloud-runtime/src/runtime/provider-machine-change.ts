@@ -153,40 +153,48 @@ export async function changeThroughMachine(args: Args): Promise<AgentChange> {
   if (request.action === 'retrySetup' || request.action === 'deleteSetup') {
     if (!machine.supportsSetup) throw new Error('provider_setup_unsupported');
     const { setup } = request;
-    if (request.action === 'retrySetup') {
-      const current = args.rows.setups.find((item) => item.id === setup.id);
-      if (
-        !current ||
-        !current.canRetry ||
-        current.attempt !== setup.attempt ||
-        current.status !== setup.status
-      )
-        throw new Error('provider_conflict');
-      accept(
-        await call({
-          action: 'setup-retry',
+    const retry = request.action === 'retrySetup';
+    const key = `${retry ? 'setup-retry' : 'setup-cancel'}:${request.workspaceId}:${machine.id}:${setup.id}`;
+    const fingerprint = JSON.stringify(setup);
+    let again = pending(key, fingerprint);
+    if (!again) {
+      let change: AgentChange = {
+        removeSetup: setup.id,
+        removeProvider: setup.id,
+      };
+      if (retry) {
+        const current = args.rows.setups.find((item) => item.id === setup.id);
+        if (
+          !current ||
+          !current.canRetry ||
+          current.attempt !== setup.attempt ||
+          current.status !== setup.status
+        )
+          throw new Error('provider_conflict');
+        const { failureCode: _failure, ...kept } = current;
+        change = {
+          setup: {
+            ...kept,
+            status: 'queued',
+            attempt: current.attempt + 1,
+            canRetry: false,
+          },
+        };
+      }
+      // A lost answer keeps this operation: pressing the button again repeats it.
+      again = {
+        fingerprint,
+        change,
+        operation: {
+          action: retry ? 'setup-retry' : 'setup-cancel',
           operationId: operationId(),
           id: setup.id,
-        }),
-      );
-      const { failureCode: _failure, ...kept } = current;
-      return {
-        setup: {
-          ...kept,
-          status: 'queued',
-          attempt: current.attempt + 1,
-          canRetry: false,
         },
       };
+      unansweredChanges.set(key, again);
     }
-    accept(
-      await call({
-        action: 'setup-cancel',
-        operationId: operationId(),
-        id: setup.id,
-      }),
-    );
-    return { removeSetup: setup.id, removeProvider: setup.id };
+    await settle(key, again.operation);
+    return again.change;
   }
 
   if (request.action === 'delete') {
