@@ -106,12 +106,14 @@ const approvals = {
         material,
       }),
     });
-    return () =>
+    const approve = () =>
       handlers.e2eeMachineOffer({
         operation: 'poll',
         workspaceId: WORKSPACE,
         offerId: created.offerId,
       });
+    approve.pairing = pairing;
+    return approve;
   },
 
   async member({ server, desktop, session, extra }) {
@@ -299,3 +301,28 @@ test('a removed member never receives a key through a repeated approval', async 
   await assert.rejects(approve(), /replay/);
   assert.equal(server.paths().slice(sent).includes('e2eeMailbox:put'), false);
 });
+
+for (const status of ['admitted', 'ready']) {
+  test(`a machine already ${status} elsewhere is approved without material`, async (t) => {
+    const { server, approve, size } = await prepare(t, 'machine');
+    const before = size();
+    Object.assign(approve.pairing, {
+      status,
+      material: null,
+      machineId: 'machine-1',
+      machineName: 'Mac',
+    });
+    const sent = server.paths().length;
+    const result = await approve();
+    assert.equal(result.status, 'approved');
+    assert.equal(result.autoApproved, true);
+    assert.equal(result.machineId, 'machine-1');
+    assert.equal(result.machineName, 'Mac');
+    const paths = server.paths().slice(sent);
+    assert.equal(paths.includes(APPEND), false);
+    assert.equal(paths.includes('e2eeMailbox:put'), false);
+    assert.equal(size(), before);
+    // The offer is done, so its secret is gone.
+    assert.equal((await approve()).status, 'claim_secret_lost');
+  });
+}

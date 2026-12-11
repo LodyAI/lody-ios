@@ -2304,6 +2304,17 @@ export function createE2eeOnboardingController(
       // its reply. The checks below run again, then only the key is sent.
       const admitted =
         remote.status === 'admitted' || remote.status === 'ready';
+      if (admitted && !remote.material) {
+        // Admitted without material: nothing is left for this phone to check or send.
+        wipeMachineOffer(offerId);
+        return {
+          offerId,
+          status: 'approved',
+          autoApproved: true,
+          ...(remote.machineId ? { machineId: remote.machineId } : {}),
+          ...(remote.machineName ? { machineName: remote.machineName } : {}),
+        };
+      }
       if ((remote.status !== 'claimed' && !admitted) || !remote.material) {
         if (
           remote.status === 'expired' ||
