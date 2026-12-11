@@ -703,7 +703,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     let genesis = mode == .e2ee ? (workspaceGenesisHash ?? WorkspaceModePins.shared.genesisHash(workspace)) : nil
     let device = UIDevice.current
     let deviceName = device.name.trimmingCharacters(in: .whitespacesAndNewlines)
-    let deviceModel = device.model.trimmingCharacters(in: .whitespacesAndNewlines)
+    let deviceModel = DeviceModelName.current.trimmingCharacters(in: .whitespacesAndNewlines)
     let osVersion = device.systemVersion.trimmingCharacters(in: .whitespacesAndNewlines)
     let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)?
       .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

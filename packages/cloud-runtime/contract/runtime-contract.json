@@ -2475,7 +2475,13 @@
         },
         "isCurrent": { "type": "boolean" },
         "revoked": { "type": "boolean" },
-        "safetyNumber": { "type": "string", "minLength": 1 }
+        "safetyNumber": { "type": "string", "minLength": 1 },
+        "labelFromNote": { "type": "boolean" },
+        "approvedAt": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
       },
       "required": [
         "deviceId",

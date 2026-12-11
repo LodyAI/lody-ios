@@ -1,3 +1,4 @@
+import type { DeviceNotes } from './e2ee-device-notes.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Effect } from 'effect';
 import type {
@@ -144,6 +145,8 @@ export interface E2eeMembersDeps {
   getAccountId: () => string;
   loadUpstream?: () => Promise<UpstreamE2eeModule>;
   now?: () => number;
+  /** Records who approved a device; absent in tests that do not need notes. */
+  notes?: Pick<DeviceNotes, 'remember'>;
 }
 
 function randomHex(byteLength: number): string {
@@ -1534,6 +1537,12 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       throw error;
     }
 
+    // A join request names no device, so only the approval time is recorded; the new
+    // member's device adds its own name once it is open.
+    deps.notes?.remember(params.workspaceId, {
+      deviceId: bytesToHex(admittedDeviceIdBytes),
+      at: now(),
+    });
     // Advance verified ledger state locally and upload the sealed epoch key via `e2eeMailbox:put`.
     freshMaterial.verifiedLedger = nextLedger;
     freshMaterial.ledgerPosition += 1 + prefixRecordsHex.length;
@@ -1995,5 +2004,6 @@ export function createRuntimeMemberHandlers(ctx: RuntimeContext) {
     bridge,
     e2ee: ctx.e2ee,
     getAccountId: () => ctx.state.userId,
+    ...(ctx.deviceNotes ? { notes: ctx.deviceNotes } : {}),
   });
 }

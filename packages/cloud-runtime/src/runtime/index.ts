@@ -100,6 +100,7 @@ import { registerStatusView } from './handlers/status-view.ts';
 import { registerToday } from './handlers/today.ts';
 import { registerE2ee } from './handlers/e2ee.ts';
 import { createE2eeMachineSharingController } from './e2ee-machine-sharing.ts';
+import { createDeviceNotes } from './e2ee-device-notes.ts';
 import { createE2eeManagementController } from './e2ee-management.ts';
 import { createRuntimeMemberHandlers } from './e2ee-members.ts';
 import { createE2eeOnboardingController } from './e2ee-onboarding.ts';
@@ -2227,7 +2228,14 @@ onCatalogSessionsPublished = (sessions) => {
   ensureSessionPrefetch()?.updateSessions(sessions);
 };
 
+const deviceNotes = createDeviceNotes({
+  bridge: e2eeBridge,
+  session: e2eeSession,
+  getAccountId: () => state.userId,
+  getRepo: currentWorkspaceRepo,
+});
 const ctx: RuntimeContext = {
+  deviceNotes,
   channel,
   state,
   getGrant,
@@ -2295,11 +2303,13 @@ const e2eeOnboarding = createE2eeOnboardingController({
   session: e2eeSession,
   bridge: e2eeBridge,
   getAccountId: () => state.userId,
+  notes: deviceNotes,
 });
 const e2eeManagement = createE2eeManagementController({
   session: e2eeSession,
   bridge: e2eeBridge,
   getAccountId: () => state.userId,
+  notes: deviceNotes,
 });
 const e2eeMachineSharing = createE2eeMachineSharingController({
   session: e2eeSession,

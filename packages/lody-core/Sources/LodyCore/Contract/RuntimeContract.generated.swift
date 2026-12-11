@@ -4143,7 +4143,9 @@ extension RuntimeContract {
     public var isCurrent: Bool
     public var revoked: Bool
     public var safetyNumber: String
-    public init(deviceId: String, accountId: String, label: String, kind: E2eeDeviceSummaryKind, isCurrent: Bool, revoked: Bool, safetyNumber: String) {
+    public var labelFromNote: Bool?
+    public var approvedAt: Int?
+    public init(deviceId: String, accountId: String, label: String, kind: E2eeDeviceSummaryKind, isCurrent: Bool, revoked: Bool, safetyNumber: String, labelFromNote: Bool? = nil, approvedAt: Int? = nil) {
       self.deviceId = deviceId
       self.accountId = accountId
       self.label = label
@@ -4151,6 +4153,8 @@ extension RuntimeContract {
       self.isCurrent = isCurrent
       self.revoked = revoked
       self.safetyNumber = safetyNumber
+      self.labelFromNote = labelFromNote
+      self.approvedAt = approvedAt
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -4161,6 +4165,8 @@ extension RuntimeContract {
       self.isCurrent = try c.decode(Bool.self, forKey: Key("isCurrent"))
       self.revoked = try c.decode(Bool.self, forKey: Key("revoked"))
       self.safetyNumber = try c.decode(String.self, forKey: Key("safetyNumber"))
+      self.labelFromNote = try c.decodeIfPresent(Bool.self, forKey: Key("labelFromNote"))
+      self.approvedAt = try c.decodeIfPresent(Int.self, forKey: Key("approvedAt"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -4171,6 +4177,8 @@ extension RuntimeContract {
       try c.encode(self.isCurrent, forKey: Key("isCurrent"))
       try c.encode(self.revoked, forKey: Key("revoked"))
       try c.encode(self.safetyNumber, forKey: Key("safetyNumber"))
+      try c.encodeIfPresent(self.labelFromNote, forKey: Key("labelFromNote"))
+      try c.encodeIfPresent(self.approvedAt, forKey: Key("approvedAt"))
     }
   }
 

@@ -380,8 +380,7 @@ final class E2EEPairingModel: ObservableObject {
           RuntimeContract.E2eePairStartParams(
             mode: .requester,
             workspaceId: workspaceId,
-            pairingCode: trimmed,
-            deviceLabel: UIDevice.current.name
+            pairingCode: trimmed
           ),
           timeout: RuntimeContract.Calls.E2eePairStart.timeout
         )
@@ -419,8 +418,7 @@ final class E2EEPairingModel: ObservableObject {
           RuntimeContract.E2eePairStartParams(
             mode: .requester,
             workspaceId: workspaceId,
-            pairingCode: nil,
-            deviceLabel: UIDevice.current.name
+            pairingCode: nil
           ),
           timeout: RuntimeContract.Calls.E2eePairStart.timeout
         )
@@ -764,7 +762,12 @@ private struct E2EEPairingView: View {
   private var incomingRequestSection: some View {
     Section(header: Text(String(localized: "e2ee.pairing.incomingRequestHeader", bundle: .lody))) {
       if let label = model.peerDeviceLabel {
-        Text(label).font(.headline)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(label).font(.headline)
+          Text(String(localized: "e2ee.pairing.deviceClaimCaption", bundle: .lody))
+            .font(.caption)
+            .foregroundColor(.secondary)
+        }
       }
       if let safety = model.safetyNumber {
         Text(safety)
