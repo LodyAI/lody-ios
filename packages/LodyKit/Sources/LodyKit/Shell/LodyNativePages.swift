@@ -72,9 +72,6 @@ enum LodyNativePages {
       E2EEApprovalController(workspaceId: params["workspaceId"] as? String ?? "")
     },
     "e2ee-approval-preview": { _ in E2EEApprovalPreview.make() },
-    "e2ee-checkpoint-replace": { params in
-      E2EECheckpointReplaceController(workspaceId: params["workspaceId"] as? String ?? "")
-    },
     "session": { params in SessionController(params: params) },
     "session-permission": { params in
       let sessionId = params["sessionId"] as! String
@@ -169,6 +166,7 @@ enum LodyNativePages {
       let mode: E2EEPairingModel.Mode = (params["mode"] as? String) == "approver" ? .approver : .requester
       return E2EEPairingController(initialMode: mode, previewMode: true)
     },
+    "e2ee-pairing-revoked-preview": { _ in E2EEPairingController(previewMode: true, previewRevoked: true) },
     "e2ee-machine-offer": { params in
       E2EEMachineOfferController(workspaceId: params["workspaceId"] as? String ?? "")
     },

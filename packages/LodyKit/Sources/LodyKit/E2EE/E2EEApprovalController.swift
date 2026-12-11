@@ -216,7 +216,7 @@ private struct E2EEApprovalContentView: View {
           .fontWeight(.semibold)
           .frame(maxWidth: .infinity, minHeight: 44)
       }
-      .buttonStyle(.borderedProminent)
+      .buttonStyle(LodyProminentButtonStyle())
       .disabled(model.busy)
       .accessibilityIdentifier("e2ee.approval.createLink")
 
@@ -325,8 +325,7 @@ private struct E2EEApprovalContentView: View {
               .fontWeight(.semibold)
               .frame(maxWidth: .infinity, minHeight: 44)
           }
-          .buttonStyle(.borderedProminent)
-          .tint(Color(uiColor: .systemGreen))
+          .buttonStyle(LodyProminentButtonStyle())
           .disabled(model.busy)
           .accessibilityIdentifier("e2ee.approval.approve.\(request.requestId)")
         } else if request.macStatus == .unverified {
@@ -337,7 +336,7 @@ private struct E2EEApprovalContentView: View {
               .fontWeight(.semibold)
               .frame(maxWidth: .infinity, minHeight: 44)
           }
-          .buttonStyle(.borderedProminent)
+          .buttonStyle(LodyProminentButtonStyle())
           .disabled(model.busy)
           .accessibilityIdentifier("e2ee.approval.approve.\(request.requestId)")
         } else {
@@ -419,7 +418,7 @@ private struct E2EEApprovalContentView: View {
             .fontWeight(.semibold)
             .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(LodyProminentButtonStyle())
         .accessibilityIdentifier("e2ee.approval.confirmApprove")
         Spacer()
       }
