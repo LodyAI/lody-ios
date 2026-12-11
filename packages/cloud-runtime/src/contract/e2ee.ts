@@ -255,6 +255,7 @@ export const E2eePairStartParams = z
     workspaceId: z.string().min(1).optional(),
     pairingCode: z.string().optional(),
     deviceLabel: z.string().optional(),
+    attemptId: z.string().min(1).optional(),
   })
   .meta({ id: 'E2eePairStartParams' });
 
@@ -291,7 +292,9 @@ export const E2eePairPollResult = z
 
 export const E2eePairApproveParams = z
   .object({
-    pairingSessionId: z.string().min(1),
+    pairingSessionId: z.string().min(1).optional(),
+    pairingCode: z.string().min(1).optional(),
+    attemptId: z.string().min(1).optional(),
     workspaceId: z.string().min(1).optional(),
     /** `false` declines a request, or withdraws the one this device sent. */
     approve: z.boolean(),
@@ -416,6 +419,13 @@ export const E2eeDeviceSummary = z
     isCurrent: z.boolean(),
     revoked: z.boolean(),
     safetyNumber: z.string().min(1),
+    /**
+     * `label` came from a note in the encrypted workspace, which another member or device
+     * may have written: show it as unverified. Absent for this device's own facts and for IDs.
+     */
+    labelFromNote: z.boolean().optional(),
+    /** When an approving device recorded the approval, Unix milliseconds. Never inferred. */
+    approvedAt: z.number().int().positive().optional(),
   })
   .meta({ id: 'E2eeDeviceSummary' });
 

@@ -2552,7 +2552,13 @@
         },
         "isCurrent": { "type": "boolean" },
         "revoked": { "type": "boolean" },
-        "safetyNumber": { "type": "string", "minLength": 1 }
+        "safetyNumber": { "type": "string", "minLength": 1 },
+        "labelFromNote": { "type": "boolean" },
+        "approvedAt": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
       },
       "required": [
         "deviceId",
@@ -2880,11 +2886,13 @@
       "type": "object",
       "properties": {
         "pairingSessionId": { "type": "string", "minLength": 1 },
+        "pairingCode": { "type": "string", "minLength": 1 },
+        "attemptId": { "type": "string", "minLength": 1 },
         "workspaceId": { "type": "string", "minLength": 1 },
         "approve": { "type": "boolean" },
         "autoPairId": { "type": "string", "minLength": 1 }
       },
-      "required": ["pairingSessionId", "approve"]
+      "required": ["approve"]
     },
     "E2eePairApproveResult": {
       "type": "object",
@@ -2935,7 +2943,8 @@
         "mode": { "type": "string", "enum": ["requester", "approver"] },
         "workspaceId": { "type": "string", "minLength": 1 },
         "pairingCode": { "type": "string" },
-        "deviceLabel": { "type": "string" }
+        "deviceLabel": { "type": "string" },
+        "attemptId": { "type": "string", "minLength": 1 }
       },
       "required": ["mode"]
     },

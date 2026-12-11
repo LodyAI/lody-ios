@@ -1,5 +1,4 @@
 """Capture the production new-session sheet and its pickers for pixel parity review."""
-import subprocess
 import sys
 from driver import UI
 import catalog
@@ -50,53 +49,53 @@ def segment(index):
     ui.axe('tap', '-x', str(x), '-y', str(frame['y'] + frame['height'] / 2), '--post-delay', '1')
 
 
-subprocess.run(['xcrun', 'simctl', 'status_bar', udid, 'override', '--time', '9:41', '--batteryState', 'charged', '--batteryLevel', '100', '--wifiBars', '3', '--cellularBars', '4'], check=True)
+ui.simctl('status_bar', udid, 'override', '--time', '9:41', '--batteryState', 'charged', '--batteryLevel', '100', '--wifiBars', '3', '--cellularBars', '4')
 try:
     ui.element('create-session-input')
     assert 'Fixture Agent' in ui.element('session-model')['AXLabel']
     assert not button('Fixture Mac')['enabled'], 'A single fixture computer should be displayed as a fixed choice'
     button('Alpha')
-    ui.capture('root-project')
+    ui.capture('root-project', reuse_state=True)
 
     tap_id('session-model')
     run_config_value('agent', 'Fixture Agent')
     tap_id('run-config-model')
     button('Model A')
     button('Model B')
-    ui.capture('model-model')
+    ui.capture('model-model', reuse_state=True)
     tap_button('Model A')
     run_config_value('model', 'Model A')
     tap_id('run-config-effort')
     button('high')
-    ui.capture('model-effort')
+    ui.capture('model-effort', reuse_state=True)
     tap_id('run-config-permission')
     button('Read Only')
-    ui.capture('model-mode')
+    ui.capture('model-mode', reuse_state=True)
     tap_id('run-config-permission')
     ui.element('run-config-plan')
     ui.element('run-config-fast')
-    ui.capture('model-more')
+    ui.capture('model-more', reuse_state=True)
 
     tap_id('run-config-agent')
     button('grok')
-    ui.capture('agent-picker')
+    ui.capture('agent-picker', reuse_state=True)
     tap_button('Fixture Agent')
     dismiss_run_config()
 
     tap_button('Alpha')
     button('Beta')
-    ui.capture('project-local')
+    ui.capture('project-local', reuse_state=True)
     tap_button(catalog.text('create.context.moreProjects'))
     segment(1)
     ui.element('github:Owner/Repo1')
-    ui.capture('project-github')
+    ui.capture('project-github', reuse_state=True)
     back()
 
     tap_button('Alpha')
     tap_button(catalog.text('create.context.chat'))
     button(catalog.text('create.context.chat'))
     assert 'Fixture Agent' in ui.element('session-model')['AXLabel']
-    ui.capture('root-chat')
+    ui.capture('root-chat', reuse_state=True)
 finally:
-    subprocess.run(['xcrun', 'simctl', 'status_bar', udid, 'clear'], check=False)
+    ui.simctl('status_bar', udid, 'clear', check=False)
 print('PASS: captured the new-session form, run configuration and project choices for parity review.')

@@ -26,12 +26,12 @@ def swipe_back():
            '--end-y', '450', '--duration', '.5', '--post-delay', '1')
 
 
-_scheme_allowed = False
+_scheme_allowed = os.environ.get('LODY_UI_LINKS_READY') == '1'
 
 
 def open_url(path):
     global _scheme_allowed
-    subprocess.run(['xcrun', 'simctl', 'openurl', udid, f'lody:///{path}'], check=True, timeout=30)
+    ui.simctl('openurl', udid, f'lody:///{path}')
     # First use of the custom scheme shows a SpringBoard confirmation. describe-ui
     # hangs on that alert, so tap Open without reading the tree. Later links must
     # not spend 8s per missing label or tap through the home catalog.
@@ -95,13 +95,13 @@ home('initial-home')
 # Recreate the process with the same offline launch contract to cover startup
 # ordering between native header configuration and the workspace props.
 for index in range(2 if embedded else 3):
-    subprocess.run(['xcrun', 'simctl', 'terminate', udid, 'ai.lody.mobile'], check=True, timeout=30)
+    ui.simctl('terminate', udid, 'ai.lody.mobile')
     ui.invalidate_axe()
-    launch = ['xcrun', 'simctl', 'launch', udid, 'ai.lody.mobile', '--ui-verify', '--ui-verify-home', '--ui-verify-session-tabs',
+    launch = ['launch', udid, 'ai.lody.mobile', '--ui-verify', '--ui-verify-home', '--ui-verify-session-tabs',
               '-AppleLanguages', f'({catalog.LANGUAGE})',
               '-AppleLocale', 'en_US' if catalog.LANGUAGE == 'en' else 'zh_CN']
     launch.append('--ui-verify-tab-unread')
-    subprocess.run(launch, check=True, timeout=30)
+    ui.simctl(*launch)
     ui.element('ui-verify-ready', timeout=90)
     home(f'cold-home-{index}')
 # iOS 18 aborted when a link replaced the open conversation: Home's queued pop and the
@@ -144,7 +144,7 @@ def conversation_header_geometry(items=None):
     return (title['x'] - back['x'], title['y'] - back['y'], title['width'], back['width'])
 
 def held_pop():
-    container = Path(subprocess.check_output(['xcrun', 'simctl', 'get_app_container', udid, 'ai.lody.mobile', 'data'], text=True).strip())
+    container = Path(ui.simctl('get_app_container', udid, 'ai.lody.mobile', 'data').stdout.strip())
     signal = container / 'tmp/lody-header-mid.json'
     evidence = container / 'tmp/lody-header-transition.json'
     signal.unlink(missing_ok=True)
@@ -161,7 +161,7 @@ def held_pop():
         while not signal.exists() and process.poll() is None and time.monotonic() < deadline:
             time.sleep(.05)
         assert signal.exists(), 'No held interactive transition was observed'
-        subprocess.run(['xcrun', 'simctl', 'io', udid, 'screenshot', str(ui.output / 'header-held.png')], check=True, timeout=20)
+        ui.screenshot('header-held')
         assert process.wait(timeout=25) == 0
     finally:
         if process.poll() is None:

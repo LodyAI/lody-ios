@@ -33,5 +33,6 @@ export * as scheduleRegistry from './packages/shared/src/schedule-registry.ts';
 export * as encryptedAttachment from './packages/shared/src/encrypted-attachment.ts';
 export * as e2eeExecutionIntent from './packages/shared/src/e2ee-execution-intent.ts';
 export * as e2eeRemotePairing from './packages/shared/src/e2ee-remote-pairing.ts';
+export * as e2eeDeviceNotes from './packages/shared/src/e2ee-device-notes.ts';
 export * as e2eeDeviceSignature from './packages/shared/src/e2ee-device-signature.ts';
 export { getFunctionName, ConvexError } from './convex-shim.ts';

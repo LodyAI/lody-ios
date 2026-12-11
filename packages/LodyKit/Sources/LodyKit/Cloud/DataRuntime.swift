@@ -3,6 +3,98 @@ import LodyCore
 import WebKit
 import UIKit
 
+enum DataRuntimeBackendKind: String, Sendable {
+  case webview
+  case rust
+}
+
+@MainActor
+protocol DataRuntimeBackend: AnyObject {
+  var kind: DataRuntimeBackendKind { get }
+  func start(workspace: String, owner: String, userId: String, genesisHash: String?)
+  func stop(owner: String?)
+  func setActive(_ active: Bool)
+  func suspend(drainTimeoutMs: UInt64)
+  func resume()
+  func trimMemory()
+  func lockE2EE(reason: E2EELockReason)
+  func recoverIfRestartLimitReached()
+  func reconnectSession(_ id: String, recoverRestartLimit: Bool)
+  func openSession(_ id: String)
+  func loadOlderSession(_ id: String)
+  func closeSession(_ id: String)
+  func ensureSession(_ id: String) async throws
+  func status() -> [String: any Sendable]
+}
+
+@MainActor
+final class WebViewRuntimeBackend: DataRuntimeBackend {
+  let kind: DataRuntimeBackendKind = .webview
+  private unowned let runtime: DataRuntime
+
+  init(runtime: DataRuntime) {
+    self.runtime = runtime
+  }
+
+  func start(workspace: String, owner: String, userId: String, genesisHash: String?) {
+    runtime.startWebView(workspace: workspace, owner: owner, userId: userId, genesisHash: genesisHash)
+  }
+
+  func stop(owner: String?) {
+    runtime.stopWebView(owner: owner)
+  }
+
+  func setActive(_ active: Bool) {
+    runtime.dispatch(RuntimeContract.Calls.SetActive.self, .init(active: active))
+  }
+
+  func suspend(drainTimeoutMs: UInt64) {
+    _ = drainTimeoutMs
+    runtime.suspendWebView()
+  }
+
+  func resume() {
+    runtime.resumeWebView()
+  }
+
+  func trimMemory() {
+    // WebView memory caches are cleared centrally by DataRuntime.handleMemoryWarning().
+  }
+
+  func lockE2EE(reason: E2EELockReason) {
+    _ = reason
+    runtime.clearE2EECredentialCaches()
+  }
+
+  func recoverIfRestartLimitReached() {
+    runtime.recoverWebViewIfRestartLimitReached()
+  }
+
+  func reconnectSession(_ id: String, recoverRestartLimit: Bool) {
+    runtime.reconnectWebViewSession(id, recoverRestartLimit: recoverRestartLimit)
+  }
+
+  func openSession(_ id: String) {
+    runtime.openWebViewSession(id)
+  }
+
+  func loadOlderSession(_ id: String) {
+    runtime.loadOlderWebViewSession(id)
+  }
+
+  func closeSession(_ id: String) {
+    runtime.closeWebViewSession(id)
+  }
+
+  func ensureSession(_ id: String) async throws {
+    try await runtime.ensureWebViewSession(id)
+  }
+
+  func status() -> [String: any Sendable] {
+    runtime.webViewStatus()
+  }
+}
+
 // The owner lives in Swift, so a wedged JS event loop cannot disable its watchdog.
 @MainActor
 final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
@@ -79,20 +171,94 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   var probeUpdates = 0
   var probeBackgroundUpdates = 0
   private let observers = NotificationObservers()
+  private let hasCustomBackend: Bool
+  let modePins: WorkspaceModePins
+  nonisolated static let isRustRuntimeLinked: Bool = {
+    #if canImport(LodyMobileUniffi)
+    return true
+    #else
+    return false
+    #endif
+  }()
+
+  static func resolvedDefaultBackendKind() -> DataRuntimeBackendKind {
+    if isRustRuntimeLinked {
+      return LodyPreferences.legacyWebViewFallbackEnabled ? .webview : .rust
+    }
+    return LodyPreferences.rustRuntimeEnabled ? .rust : .webview
+  }
+
+  private(set) var activeBackend: any DataRuntimeBackend = PlaceholderInitBackend.shared
+  var backendKind: DataRuntimeBackendKind { activeBackend.kind }
+  private(set) var lifecycleCoordinator: RuntimeLifecycleCoordinator!
   var onCatalogUpdate: ((_ owner: String, _ state: String, _ catalog: String?) -> Void)?
   var onMachinePresence: ((_ owner: String, _ presence: RuntimeContract.MachinePresence?) -> Void)?
   var knownRepos: [String: String] = [:]
   private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
-  init(localStore: LocalStore, sessionCacheDebounceNanoseconds: UInt64 = 15_000_000_000) {
+  init(
+    localStore: LocalStore,
+    sessionCacheDebounceNanoseconds: UInt64 = 15_000_000_000,
+    backend: (any DataRuntimeBackend)? = nil,
+    preferredBackend: DataRuntimeBackendKind? = nil,
+    modePins: WorkspaceModePins = .shared,
+    backgroundTaskManager: (any BackgroundTaskManaging)? = nil,
+    sendDrainTimeoutNanoseconds: UInt64 = RuntimeLifecycleCoordinator.defaultSendDrainTimeoutNanoseconds,
+    hasInFlightSends: (@MainActor () -> Bool)? = nil
+  ) {
     self.localStore = localStore
     self.sessionCacheDebounceNanoseconds = sessionCacheDebounceNanoseconds
+    self.hasCustomBackend = backend != nil || preferredBackend != nil
+    self.modePins = modePins
     super.init()
+    if let backend {
+      self.activeBackend = backend
+    } else {
+      let resolvedKind = preferredBackend ?? Self.resolvedDefaultBackendKind()
+      self.activeBackend = makeBackend(for: resolvedKind)
+    }
+    self.lifecycleCoordinator = RuntimeLifecycleCoordinator(
+      backgroundTaskManager: backgroundTaskManager ?? UIApplicationBackgroundTaskManager.shared,
+      sendDrainTimeoutNanoseconds: sendDrainTimeoutNanoseconds,
+      hasInFlightSends: hasInFlightSends ?? { [weak self] in
+        SessionBackgroundTasks.shared.debugCount > 0 || !(self?.attachmentTasks.isEmpty ?? true)
+      },
+      onBeforeSuspend: { [weak self] in
+        guard let self else { return }
+        self.backgrounded = true
+        self.disarmTimer()
+        self.flushPendingSessionWrites()
+      },
+      performSuspend: { [weak self] drainTimeoutMs in
+        let apply: @MainActor () -> Void = {
+          guard let self else { return }
+          self.activeBackend.suspend(drainTimeoutMs: drainTimeoutMs)
+        }
+        if Thread.isMainThread {
+          MainActor.assumeIsolated(apply)
+        } else {
+          DispatchQueue.main.async {
+            MainActor.assumeIsolated(apply)
+          }
+        }
+      },
+      performResume: { [weak self] in
+        guard let self else { return }
+        self.backgrounded = false
+        self.activeBackend.resume()
+      },
+      performTrimMemory: { [weak self] in
+        self?.activeBackend.trimMemory()
+        ContentStore.shared.clearAll()
+        SessionPreviewCache.shared.clearAll()
+        LodyImagePipeline.clearAllMemoryCaches()
+      }
+    )
     observers.add(NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.enterBackground() }
     })
-    observers.add(NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
-      MainActor.assumeIsolated { ContentStore.shared.clearAll() }
+    observers.add(NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { self?.handleMemoryWarning() }
     })
     for notification in [UIApplication.willEnterForegroundNotification, UIApplication.didBecomeActiveNotification] {
       observers.add(NotificationCenter.default.addObserver(forName: notification, object: nil, queue: .main) { [weak self] _ in
@@ -100,18 +266,97 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       })
     }
   }
+
+  private func makeBackend(for kind: DataRuntimeBackendKind) -> any DataRuntimeBackend {
+    switch kind {
+    case .webview:
+      return WebViewRuntimeBackend(runtime: self)
+    case .rust:
+      return RustRuntimeBackend(
+        modePins: modePins,
+        onStatePublish: { [weak self] state, reason, catalog in
+          guard let self else { return }
+          if state == "starting" {
+            self.health.started(at: self.now)
+            self.contractReady = true
+          } else if state == "live" {
+            self.health.acknowledged(at: self.now)
+            self.contractReady = true
+          } else if state == "stopped" {
+            self.contractReady = false
+          }
+          self.publish(state, reason: reason, catalog: catalog)
+        },
+        onE2eeState: { [weak self] state in
+          E2EESessionStore.shared.apply(state.toRuntimeEvent())
+          if case .locked(let wsId) = state, WorkspaceModePins.shared.mode(wsId) == .e2ee {
+            self?.clearE2EECredentialCaches()
+          }
+        },
+        onTodayPageUpdated: { [weak self] payload in
+          guard let self,
+                self.workspace == payload.workspaceId,
+                E2EESessionStore.shared.allowsWorkspaceContent(
+                  payload.workspaceId,
+                  mode: self.modePins.mode(payload.workspaceId)
+                ) else { return }
+          NotificationCenter.default.post(name: .lodyTodayPageUpdated, object: payload)
+        },
+        onTodayDatesChanged: { [weak self] event in
+          guard let self,
+                self.workspace == event.workspaceId,
+                E2EESessionStore.shared.allowsWorkspaceContent(
+                  event.workspaceId,
+                  mode: self.modePins.mode(event.workspaceId)
+                ) else { return }
+          NotificationCenter.default.post(name: .lodyTodayDatesChanged, object: event)
+        }
+      )
+    }
+  }
+
+  func willResignActive() {
+    lifecycleCoordinator.handleWillResignActive()
+  }
+
+  func notifySendFinished() {
+    lifecycleCoordinator.notifyInFlightSendsChanged()
+  }
+
+  func handleMemoryWarning() {
+    lifecycleCoordinator.handleDidReceiveMemoryWarning()
+  }
+
   func enterBackground() {
     guard workspace != nil else { return }
-    backgrounded = true
-    disarmTimer()
-    flushPendingSessionWrites()
+    lifecycleCoordinator.handleDidEnterBackground()
+  }
+
+  func resumeFromBackground() {
+    guard workspace != nil, backgrounded else { return }
+    lifecycleCoordinator.handleForegroundSignal()
+  }
+
+  func lockE2EE(reason: E2EELockReason) {
+    clearE2EECredentialCaches()
+    activeBackend.lockE2EE(reason: reason)
+    KeychainKekCustody.shared.clearMemoryCache()
+  }
+
+  fileprivate func clearE2EECredentialCaches() {
+    cachedE2EEAttachmentToken = nil
+    cachedE2EEContentTokenCredential = nil
+    for task in attachmentTokenRefreshTasks.values { task.cancel() }
+    attachmentTokenRefreshTasks.removeAll()
+  }
+
+  fileprivate func suspendWebView() {
     health.suspend(at: now)
     publishPresenceUnknown()
     dispatch(RuntimeContract.Calls.SetActive.self, .init(active: false))
   }
-  func resumeFromBackground() {
-    guard workspace != nil, backgrounded else { return }
-    backgrounded = false
+
+  fileprivate func resumeWebView() {
     recordRuntime("runtime_resume", phase: phase, reason: reason, extra: [
       "hasView": String(webView != nil), "contractReady": String(contractReady),
       "handshakeDeferred": String(handshakeDeferred),
@@ -132,14 +377,43 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       tick()
     }
   }
+
   func start(workspace: String, owner: String, userId: String, genesisHash: String? = nil) {
+    if !hasCustomBackend {
+      let targetKind = Self.resolvedDefaultBackendKind()
+      if activeBackend.kind != targetKind {
+        activeBackend.stop(owner: nil)
+        activeBackend = makeBackend(for: targetKind)
+      }
+    }
+    if activeBackend.kind != .webview {
+      guard modePins.allowsRuntime(workspace) else { stop(); return }
+      if self.workspace != workspace || self.userId != userId {
+        dropPendingSessionWrites()
+        clearE2EECredentialCaches()
+        sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; sessionSnapshot = nil; retainedSessions = []; reservedSessions = []; billing.clear()
+      }
+      self.workspace = workspace
+      self.workspaceGenesisHash = genesisHash
+      self.owner = owner
+      self.userId = userId
+      self.health = RuntimeHealth()
+      E2EESessionStore.shared.attachmentTokenRefresher = { [weak self] wsId in
+        await self?.refreshE2EEAttachmentToken(for: wsId, forceRefresh: true)
+      }
+      E2EESessionStore.shared.workspaceRefresher = { [weak self] wsId in
+        await self?.refreshE2EEWorkspace(wsId)
+      }
+      self.backgrounded = UIApplication.shared.applicationState == .background
+    }
+    activeBackend.start(workspace: workspace, owner: owner, userId: userId, genesisHash: genesisHash)
+  }
+
+  fileprivate func startWebView(workspace: String, owner: String, userId: String, genesisHash: String? = nil) {
     guard WorkspaceModePins.shared.allowsRuntime(workspace) else { stop(); return }
     if self.workspace != workspace || self.userId != userId {
       dropPendingSessionWrites()
-      cachedE2EEAttachmentToken = nil
-      cachedE2EEContentTokenCredential = nil
-      for task in attachmentTokenRefreshTasks.values { task.cancel() }
-      attachmentTokenRefreshTasks.removeAll()
+      clearE2EECredentialCaches()
       sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; sessionSnapshot = nil; retainedSessions = []; reservedSessions = []; billing.clear()
     }
     disposeView()
@@ -158,19 +432,44 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       build(reason: "subscribe")
     }
   }
+
   func stop(owner: String? = nil) {
+    let matchesOwner = owner == nil || self.owner == owner
+    lifecycleCoordinator.resetForStop()
+    activeBackend.stop(owner: owner)
+    if matchesOwner {
+      dropPendingSessionWrites()
+      clearE2EECredentialCaches()
+      workspace = nil
+      workspaceGenesisHash = nil
+      sessionId = nil
+      sessionHistoryStart = nil
+      sessionHistoryAnchorId = nil
+      sessionSnapshot = nil
+      retainedSessions = []
+      reservedSessions = []
+      userId = ""
+      billing.clear()
+    }
+  }
+
+  fileprivate func stopWebView(owner: String? = nil) {
     if let owner, self.owner != owner { return }
     dropPendingSessionWrites()
-    cachedE2EEAttachmentToken = nil
-    cachedE2EEContentTokenCredential = nil
-    for task in attachmentTokenRefreshTasks.values { task.cancel() }
-    attachmentTokenRefreshTasks.removeAll()
+    clearE2EECredentialCaches()
     workspace = nil; workspaceGenesisHash = nil; sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; retainedSessions = []; reservedSessions = []; userId = ""; billing.clear(); disposeView(); publish("stopped", reason: "unsubscribe")
   }
 
   /// Asks the runtime to try unlocking again, first rebuilding one that gave up restarting.
   private func refreshE2EEWorkspace(_ wsId: String) async {
     guard workspace == wsId, !backgrounded else { return }
+    if let rust = activeBackend as? RustRuntimeBackend {
+      if !rust.isStarted {
+        rust.start(workspace: wsId, owner: owner, userId: userId, genesisHash: workspaceGenesisHash)
+      }
+      _ = try? await performE2EE(RuntimeContract.Calls.E2eeRefresh.self, .init(workspaceId: wsId), timeout: 60)
+      return
+    }
     if restartLimitReached {
       health = RuntimeHealth()
       build(reason: "manual_retry")
@@ -273,6 +572,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   static func clearPersistentStorage() async {
     StreamsGrantKeychain.clear()
     E2EEKeychain.shared.clearAll()
+    KeychainKekCustody.shared.clearMemoryCache()
     E2EESessionStore.shared.clearAll()
     ConvexCloud.clearCachedToken()
     await LodyImagePipeline.clearAuthenticatedCache()
@@ -281,6 +581,10 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         RepoSqliteStore.shared.clearAll()
         continuation.resume()
       }
+    }
+    let rustRepoDir = StorageProtection.rustRepoDirectory()
+    if FileManager.default.fileExists(atPath: rustRepoDir.path) {
+      try? FileManager.default.removeItem(at: rustRepoDir)
     }
     UserDefaults.standard.set(true, forKey: pendingStorageClearKey)
     let completed = await removeIndexedDBData(timeoutSeconds: 5)
@@ -340,7 +644,19 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     }
   }
   func status() -> [String: any Sendable] {
-    var value: [String: any Sendable] = ["owner": owner, "generation": generation, "state": phase, "reason": reason, "acknowledgements": acknowledgements, "lastStartReason": lastStartReason]
+    activeBackend.status()
+  }
+
+  fileprivate func webViewStatus() -> [String: any Sendable] {
+    var value: [String: any Sendable] = [
+      "backend": DataRuntimeBackendKind.webview.rawValue,
+      "owner": owner,
+      "generation": generation,
+      "state": phase,
+      "reason": reason,
+      "acknowledgements": acknowledgements,
+      "lastStartReason": lastStartReason,
+    ]
     if backgroundProbe {
       value["probeBackgroundUpdates"] = probeBackgroundUpdates
       value["probeUpdates"] = probeUpdates
@@ -464,6 +780,11 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     }
   }
   func dispatch<C: RuntimeCall>(_ call: C.Type, _ params: C.Params) {
+    if let rust = activeBackend as? RustRuntimeBackend {
+      guard rust.isStarted else { return }
+      Task { @MainActor in _ = try? await rust.performRuntimeCall(call, params) }
+      return
+    }
     guard contractReady, let channel else { return }
     Task { @MainActor in _ = try? await channel.call(call, params) }
   }
@@ -614,11 +935,17 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     }
   }
   func recoverIfRestartLimitReached() {
+    activeBackend.recoverIfRestartLimitReached()
+  }
+  fileprivate func recoverWebViewIfRestartLimitReached() {
     guard restartLimitReached, !backgrounded, workspace != nil else { return }
     health = RuntimeHealth()
     build(reason: "create_retry")
   }
   func reconnectSession(_ id: String, recoverRestartLimit: Bool = false) {
+    activeBackend.reconnectSession(id, recoverRestartLimit: recoverRestartLimit)
+  }
+  fileprivate func reconnectWebViewSession(_ id: String, recoverRestartLimit: Bool = false) {
     guard workspace != nil, phase != "stopped", reason != "protocol_mismatch" else { return }
     if restartLimitReached {
       guard recoverRestartLimit, !backgrounded, sessionId == id else { return }
@@ -631,9 +958,15 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   func openSession(_ id: String) {
     if sessionId != id { sessionHistoryStart = nil; sessionHistoryAnchorId = nil; sessionSnapshot = nil; overflowReported = nil }
     sessionId = id
+    activeBackend.openSession(id)
+  }
+  fileprivate func openWebViewSession(_ id: String) {
     dispatch(RuntimeContract.Calls.OpenSession.self, .init(sessionId: id, historyStart: sessionHistoryStart, historyAnchorId: sessionHistoryAnchorId))
   }
   func loadOlderSession(_ id: String) {
+    activeBackend.loadOlderSession(id)
+  }
+  fileprivate func loadOlderWebViewSession(_ id: String) {
     dispatch(RuntimeContract.Calls.LoadOlderSession.self, .init(sessionId: id))
   }
   func watchSession(_ id: String) {
@@ -655,10 +988,16 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     sessionHistoryStart = nil
     sessionHistoryAnchorId = nil
     sessionSnapshot = nil
-    dispatch(RuntimeContract.Calls.CloseSession.self, .init())
+    activeBackend.closeSession(id)
     emitStatus()
   }
+  fileprivate func closeWebViewSession(_ id: String) {
+    dispatch(RuntimeContract.Calls.CloseSession.self, .init())
+  }
   func ensureSession(_ id: String) async throws {
+    try await activeBackend.ensureSession(id)
+  }
+  fileprivate func ensureWebViewSession(_ id: String) async throws {
     guard let workspace, !id.isEmpty, WorkspaceModePins.shared.allowsRuntime(workspace),
           health.ready, contractReady, let channel else {
       throw RuntimeFailure(code: "not_ready", retryable: true)
@@ -703,7 +1042,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     let genesis = mode == .e2ee ? (workspaceGenesisHash ?? WorkspaceModePins.shared.genesisHash(workspace)) : nil
     let device = UIDevice.current
     let deviceName = device.name.trimmingCharacters(in: .whitespacesAndNewlines)
-    let deviceModel = device.model.trimmingCharacters(in: .whitespacesAndNewlines)
+    let deviceModel = DeviceModelName.current.trimmingCharacters(in: .whitespacesAndNewlines)
     let osVersion = device.systemVersion.trimmingCharacters(in: .whitespacesAndNewlines)
     let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)?
       .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -774,6 +1113,9 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         }
         E2EESessionStore.shared.invalidateAttachmentToken(for: value.workspaceId)
       }
+      if value.state == .revoked {
+        lockE2EE(reason: .deviceRevoked)
+      }
       E2EESessionStore.shared.apply(value)
       NotificationCenter.default.post(name: .lodyE2EEStateChanged, object: value)
     case .synced:
@@ -818,4 +1160,24 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
 
 extension Notification.Name {
   static let lodyE2EEStateChanged = Notification.Name("LodyE2EEStateChanged")
+}
+
+@MainActor
+private final class PlaceholderInitBackend: DataRuntimeBackend {
+  static let shared = PlaceholderInitBackend()
+  let kind: DataRuntimeBackendKind = .webview
+  func start(workspace: String, owner: String, userId: String, genesisHash: String?) {}
+  func stop(owner: String?) {}
+  func setActive(_ active: Bool) {}
+  func suspend(drainTimeoutMs: UInt64) {}
+  func resume() {}
+  func trimMemory() {}
+  func lockE2EE(reason: E2EELockReason) {}
+  func recoverIfRestartLimitReached() {}
+  func reconnectSession(_ id: String, recoverRestartLimit: Bool) {}
+  func openSession(_ id: String) {}
+  func loadOlderSession(_ id: String) {}
+  func closeSession(_ id: String) {}
+  func ensureSession(_ id: String) async throws {}
+  func status() -> [String: any Sendable] { [:] }
 }

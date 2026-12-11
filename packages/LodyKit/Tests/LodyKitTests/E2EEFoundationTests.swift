@@ -328,6 +328,84 @@ final class E2EEFoundationTests: XCTestCase {
     XCTAssertEqual(withdrawn.ids, ["preview-m1"])
   }
 
+  @MainActor
+  func testClosingAfterPairStartTimeoutWithdrawsRequest() async {
+    let qr = "lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
+    let expectedCode = "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
+    var withdrawn: [(attemptId: String?, pairingCode: String?)] = []
+    var startAttemptIds: [String?] = []
+
+    let model = E2EEPairingModel(previewMode: false)
+    model.performPairStart = { params in
+      startAttemptIds.append(params.attemptId)
+      throw DataRuntime.failure("timeout", "e2eePairStart")
+    }
+    model.withdrawUnstarted = { attemptId, pairingCode in
+      withdrawn.append((attemptId, pairingCode))
+    }
+
+    // Timeout leaves the code retryable while the page stays open.
+    XCTAssertTrue(model.scanned(qr))
+    await waitUntilIdle(model)
+    XCTAssertFalse(model.isJoining)
+    XCTAssertNotNil(model.errorMessage)
+    XCTAssertTrue(withdrawn.isEmpty)
+
+    // Retrying the same code must not withdraw before closing.
+    model.startRequester()
+    await waitUntilIdle(model)
+    XCTAssertTrue(withdrawn.isEmpty)
+
+    // Closing the page after timeout withdraws the latest attempt once.
+    model.closed()
+    model.closed()
+    XCTAssertEqual(withdrawn.count, 1)
+    XCTAssertEqual(withdrawn[0].attemptId, startAttemptIds.last ?? nil)
+    XCTAssertEqual(withdrawn[0].pairingCode, expectedCode)
+
+    // Timed-out requester-shows attempt also withdraws when closed or replaced.
+    withdrawn.removeAll()
+    startAttemptIds.removeAll()
+    let showing = E2EEPairingModel(previewMode: false)
+    showing.performPairStart = { params in
+      startAttemptIds.append(params.attemptId)
+      throw DataRuntime.failure("timeout", "e2eePairStart")
+    }
+    showing.withdrawUnstarted = { attemptId, pairingCode in
+      withdrawn.append((attemptId, pairingCode))
+    }
+    showing.startRequesterShowingCode()
+    await waitUntilIdle(showing)
+    XCTAssertTrue(withdrawn.isEmpty)
+    showing.closed()
+    XCTAssertEqual(withdrawn.count, 1)
+    XCTAssertEqual(withdrawn[0].attemptId, startAttemptIds[0])
+    XCTAssertNil(withdrawn[0].pairingCode)
+
+    // Closing while start is still in flight withdraws immediately without duplicating on timeout.
+    withdrawn.removeAll()
+    startAttemptIds.removeAll()
+    let inFlight = E2EEPairingModel(previewMode: false)
+    var continuation: CheckedContinuation<RuntimeContract.E2eePairStartResult, Error>?
+    inFlight.performPairStart = { params in
+      startAttemptIds.append(params.attemptId)
+      return try await withCheckedThrowingContinuation { cont in
+        continuation = cont
+      }
+    }
+    inFlight.withdrawUnstarted = { attemptId, pairingCode in
+      withdrawn.append((attemptId, pairingCode))
+    }
+    XCTAssertTrue(inFlight.scanned(qr))
+    for _ in 0..<20 where continuation == nil { await Task.yield() }
+    XCTAssertNotNil(continuation)
+    inFlight.closed()
+    XCTAssertEqual(withdrawn.count, 1)
+    continuation?.resume(throwing: DataRuntime.failure("timeout", "e2eePairStart"))
+    await waitUntilIdle(inFlight)
+    XCTAssertEqual(withdrawn.count, 1)
+  }
+
   func testOnlyALodyPairingQRCodeIsRead() {
     let code = "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
     XCTAssertEqual(E2EEPairingQRPayload.code(in: "lody://pair/" + code), code)
@@ -365,6 +443,19 @@ final class E2EEFoundationTests: XCTestCase {
     XCTAssertEqual(model.codeInput, "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8")
     XCTAssertEqual(model.status, "idle")
     XCTAssertNil(model.pairingSessionId)
+  }
+
+  func testDeviceModelNameMapsSupportedModelsAndFallsBack() {
+    XCTAssertEqual(DeviceModelName.marketingName(identifier: "iPhone11,2"), "iPhone XS")
+    XCTAssertEqual(DeviceModelName.marketingName(identifier: "iPhone11,8"), "iPhone XR")
+    XCTAssertEqual(DeviceModelName.marketingName(identifier: "iPhone12,1"), "iPhone 11")
+    XCTAssertEqual(DeviceModelName.marketingName(identifier: "iPhone12,8"), "iPhone SE (2nd generation)")
+    XCTAssertEqual(DeviceModelName.marketingName(identifier: "iPhone17,1"), "iPhone 16 Pro")
+    XCTAssertEqual(DeviceModelName.marketingName(identifier: "iPad6,11"), "iPad (5th generation)")
+    XCTAssertEqual(DeviceModelName.marketingName(identifier: "iPad13,4"), "iPad Pro (11-inch) (3rd generation)")
+    XCTAssertEqual(DeviceModelName.marketingName(identifier: "iPad16,5"), "iPad Pro (13-inch) (M4)")
+    XCTAssertEqual(DeviceModelName.marketingName(identifier: "iPhone99,1"), "iPhone99,1")
+    XCTAssertEqual(DeviceModelName.marketingName(identifier: "iPad99,1"), "iPad99,1")
   }
 
   @MainActor

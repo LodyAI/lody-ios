@@ -13,8 +13,32 @@ def tap(identifier):
 
 def close_keyboard():
     """Return ends editing; the submit buttons sit under the keyboard, where a tap would type a letter."""
-    ui.axe('key', '40')
-    ui.wait(lambda items: ui.visible_keyboard(items) is None, 'The keyboard stayed up after Return')
+    for attempt in range(3):
+        items = ui.state()
+        keyboard = ui.visible_keyboard(items)
+        if keyboard is None and attempt > 0:
+            return
+        return_key = next(
+            (
+                i for i in items
+                if keyboard is not None
+                and i.get('type') == 'Button'
+                and i.get('enabled') is not False
+                and (i.get('AXLabel') or '').casefold() in ('return', 'done', 'go')
+                and keyboard['y'] <= i.get('frame', {}).get('y', -1) < keyboard['y'] + keyboard['height']
+            ),
+            None,
+        )
+        if return_key is not None:
+            ui.tap_frame(return_key['frame'], '.4')
+        else:
+            ui.axe('key', '40')
+        try:
+            ui.wait(lambda current: ui.visible_keyboard(current) is None, 'The keyboard stayed up after Return', timeout=8)
+            return
+        except AssertionError:
+            if attempt == 2:
+                raise
 
 
 def present(items, identifier):

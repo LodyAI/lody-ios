@@ -1222,6 +1222,11 @@ export class E2eeSessionController {
     }
   }
 
+  /** This host's own display facts, for its device note and pairing requests. */
+  getDeviceProfile(): Readonly<E2eeDeviceProfile> {
+    return this.deviceProfile;
+  }
+
   onUnlocked(listener: (workspaceId: string) => void): () => void {
     this.unlockListeners.add(listener);
     return () => {

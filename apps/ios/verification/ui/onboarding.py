@@ -35,7 +35,8 @@ assert not find_id(login_items, 'onboarding-code')
 assert_legal_visible(login_items)
 ui.capture('native-login', reuse_state=True)
 # The email view slides in with the form; Back returns to the providers.
-ui.tap_frame(find_id(login_items, 'auth-email-entry')['frame'])
+# Separate HID down/up events on standard UIKit buttons can become a long press on a busy CI Simulator.
+ui.tap_frame(find_id(login_items, 'auth-email-entry')['frame'], tap_style='simulator')
 email_ids = ('auth.native.email', 'auth.native.password', 'auth-email-submit', 'auth-registration-toggle')
 email_items = ui.wait(
     lambda items: items if all(find_id(items, identifier) for identifier in email_ids) else None,
@@ -53,7 +54,7 @@ dismissed_items = ui.wait(
 )
 assert_legal_visible(dismissed_items)
 ui.capture('email', reuse_state=True)
-ui.tap_frame(find_id(dismissed_items, 'auth-registration-toggle')['frame'])
+ui.tap_frame(find_id(dismissed_items, 'auth-registration-toggle')['frame'], tap_style='simulator')
 create_items = ui.wait(
     lambda items: items if find_id(items, 'auth.native.name') and find_id(items, 'auth-legal') and find_id(items, 'auth-email-back') else None,
     'Missing auth.native.name',
@@ -68,7 +69,7 @@ returned_items = ui.wait(
 # Preview uses the production page with a deterministic service, no provider/network.
 resting = {i['AXUniqueId']: i['frame'] for i in returned_items if i.get('AXUniqueId') in provider_ids}
 assert resting.keys() == set(provider_ids), ('Missing provider controls', resting)
-ui.tap_frame(resting['auth.native.google'])
+ui.tap_frame(resting['auth.native.google'], tap_style='simulator')
 waiting = ui.wait(
     lambda items: items if any(item.get('AXUniqueId') == 'auth.native.google' and item.get('AXLabel') == catalog.text('auth.login.loading') for item in items) else None,
     'Provider did not show its waiting title',
@@ -87,7 +88,7 @@ error_items = ui.wait(
     'Missing cancellation error',
 )
 ui.capture('error', reuse_state=True)
-ui.tap_frame(find_id(error_items, 'auth.native.google')['frame'])
+ui.tap_frame(find_id(error_items, 'auth.native.google')['frame'], tap_style='simulator')
 ui.wait(lambda items: not any(item.get('AXUniqueId') == 'onboarding-sheet' for item in items), 'Login did not close after account success')
 ui.capture('closed', reuse_state=True)
 print('Native sign-in matches the web layout, switches to email and supports cancellation, error recovery and account-owned completion.')
