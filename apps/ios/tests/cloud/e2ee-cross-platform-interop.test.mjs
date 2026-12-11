@@ -4,6 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { requireRotation } from './e2ee-rotation-helper.mjs';
 import { pathToFileURL } from 'node:url';
 import { Flock } from '@loro-dev/flock-wasm/base64';
 import { StreamsClient } from '@loro-dev/streams-client';
@@ -239,6 +240,13 @@ function makeInMemoryCloudEnv(accountId) {
           const s = pairingSessions.get(params.args.lookupId);
           return s ? { ok: true, value: s } : { ok: true, value: null };
         }
+        if (params.path === 'e2eeEpochStaging:stageGroup') {
+          return { ok: true, value: { ok: true, group: params.args.group } };
+        }
+        // These tests cover mailbox delivery; staged groups have their own.
+        if (params.path === 'e2eeEpochStaging:readGroup') {
+          return { ok: true, value: null };
+        }
         if (params.path === 'e2eeMailbox:put') {
           const w = workspaces.get(params.args.workspaceId);
           if (!w) return { ok: false, errorCode: 'not_found' };
@@ -423,6 +431,7 @@ test('bidirectional requester-shows device pairing + real Tag 4 AdmitDevice + ma
   assert.equal(tokenB.bucketId, 'lody-e2ee-content');
 
   // Device A rotates workspace key (Tag 7) -> must deliver Epoch 1 envelope to Device B via e2eeMailbox:put!
+  await requireRotation(sessionA, bridgeA, created.workspaceId);
   const rotated = await managementA.handlers.e2eeManageAction({
     workspaceId: created.workspaceId,
     action: 'rotate_epoch',
@@ -821,6 +830,7 @@ test('multi-device Tag 7 rotation isolates per-recipient mailbox delivery failur
     return origCloud(params);
   };
 
+  await requireRotation(sessionA, bridgeA, created.workspaceId);
   const rotated = await managementA.handlers.e2eeManageAction({
     workspaceId: created.workspaceId,
     action: 'rotate_epoch',
@@ -1579,6 +1589,7 @@ test('historical epoch chain recovery: newly paired device holding only Epoch 3 
     // Write LSCE updates at Epoch 0, then rotate & write at Epochs 1, 2, 3.
     await writeEpochUpdate('epoch-0-today-note');
     for (let nextEpoch = 1; nextEpoch <= 3; nextEpoch += 1) {
+      await requireRotation(sessionA, bridgeA, workspaceId);
       const rotated = await managementA.handlers.e2eeManageAction({
         workspaceId,
         action: 'rotate_epoch',
@@ -1717,6 +1728,7 @@ test('online live catch-up: concurrent open() on rotated Epoch 1 frames coalesce
   assert.equal(sessionB.getStatus(workspaceId).epoch, 0);
 
   // Device A rotates to Epoch 1 (distributing Epoch 1 mailbox envelope to Device B) and seals 2 frames at Epoch 1.
+  await requireRotation(sessionA, bridgeA, workspaceId);
   const rotated = await managementA.handlers.e2eeManageAction({
     workspaceId,
     action: 'rotate_epoch',
@@ -1845,6 +1857,7 @@ test('in-flight refreshWorkspaceLedger interrupted by haltWorkspace(revoked) rej
   assert.equal(sessionB.getStatus(workspaceId).epoch, 0);
 
   // Device A rotates to Epoch 1 so Device B's refresh would normally hydrate Epoch 1 & write custody.
+  await requireRotation(sessionA, bridgeA, workspaceId);
   const rotated = await managementA.handlers.e2eeManageAction({
     workspaceId,
     action: 'rotate_epoch',
