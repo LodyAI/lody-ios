@@ -10,6 +10,20 @@ enum RecoveryAuthMethod: String, CaseIterable, Identifiable {
   var id: String { rawValue }
 }
 
+extension DataRuntime {
+  /// Recovery work gets its full contract deadline. Passkey work adds up to three system
+  /// prompts (unlock, register, prove), each of which waits for a person for up to 120 s, and a
+  /// new recovery file adds the time to save it.
+  func performRecovery(_ params: RuntimeContract.E2eeRecoveryParams) async throws -> RuntimeContract.E2eeRecoveryResult {
+    typealias Call = RuntimeContract.Calls.E2eeRecovery
+    let usesPasskey = params.method == .passkey || params.operation == .vaultAddPasskey
+    let prompts = usesPasskey ? 3 * RuntimeContract.HostCalls.E2eePasskey.timeout : 0
+    let makesFile = params.method == .file && (params.operation == .vaultSetup || params.operation == .vaultReplace)
+    let saving = makesFile ? RuntimeContract.HostCalls.E2eeSaveFile.timeout : 0
+    return try await performE2EE(Call.self, params, timeout: Call.timeout + prompts + saving)
+  }
+}
+
 @MainActor
 final class E2EERecoveryModel: ObservableObject {
   @Published var vaultPlan: RuntimeContract.E2eeRecoveryVaultPlan?
@@ -37,18 +51,15 @@ final class E2EERecoveryModel: ObservableObject {
 
   private let workspaceId: String?
   private let previewMode: Bool
-  let onExportData: @MainActor @Sendable (Data, String, @escaping @MainActor @Sendable (Bool) -> Void) -> Void
   let onPickImportFile: @MainActor @Sendable (@escaping @MainActor @Sendable (String, Data) -> Void) -> Void
 
   init(
     workspaceId: String?,
     previewMode: Bool = false,
-    onExportData: @escaping @MainActor @Sendable (Data, String, @escaping @MainActor @Sendable (Bool) -> Void) -> Void,
     onPickImportFile: @escaping @MainActor @Sendable (@escaping @MainActor @Sendable (String, Data) -> Void) -> Void
   ) {
     self.workspaceId = workspaceId
     self.previewMode = previewMode
-    self.onExportData = onExportData
     self.onPickImportFile = onPickImportFile
     if previewMode {
       self.vaultPlan = RuntimeContract.E2eeRecoveryVaultPlan(
@@ -76,6 +87,8 @@ final class E2EERecoveryModel: ObservableObject {
     vaultPlan?.passkeySupported == true
   }
 
+  /// Whether this device has confirmed the backup. `false` is not "no backup": the plan reads
+  /// this device's own journal, so a backup made elsewhere is simply unverified here.
   var isCurrentWorkspaceBackedUp: Bool {
     guard let plan = vaultPlan else { return false }
     if let workspaceId {
@@ -102,8 +115,7 @@ final class E2EERecoveryModel: ObservableObject {
       defer { isLoadingPlan = false }
       guard let runtime = DataRuntime.current else { return }
       do {
-        let result = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeRecovery.self,
+        let result = try await runtime.performRecovery(
           RuntimeContract.E2eeRecoveryParams(
             operation: .vaultPlan,
             workspaceId: workspaceId
@@ -117,8 +129,7 @@ final class E2EERecoveryModel: ObservableObject {
             if replaceMethod == .passkey { replaceMethod = .password }
           }
         }
-        let eventsResult = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeRecovery.self,
+        let eventsResult = try await runtime.performRecovery(
           RuntimeContract.E2eeRecoveryParams(operation: .vaultSecurityEvents)
         )
         if eventsResult.ok, let events = eventsResult.securityEvents {
@@ -192,23 +203,14 @@ final class E2EERecoveryModel: ObservableObject {
         setupFileBase64 = ""
       }
       if previewMode {
-        if method == .file {
-          onExportData(Data("preview-recovery-file".utf8), "lody-recovery-preview.lody-recovery") { [weak self = self] saved in
-            if saved {
-              self?.statusMessage = String(localized: "e2ee.recovery.vaultSetupSuccess", bundle: .lody)
-            }
-          }
-        } else {
-          statusMessage = String(localized: "e2ee.recovery.vaultSetupSuccess", bundle: .lody)
-        }
+        statusMessage = String(localized: "e2ee.recovery.vaultSetupSuccess", bundle: .lody)
         return
       }
       do {
         guard let runtime = DataRuntime.current else {
           throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
         }
-        let result = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeRecovery.self,
+        let result = try await runtime.performRecovery(
           RuntimeContract.E2eeRecoveryParams(
             operation: .vaultSetup,
             workspaceId: workspaceId,
@@ -219,23 +221,13 @@ final class E2EERecoveryModel: ObservableObject {
           )
         )
         guard result.ok else {
-          errorMessage = result.errorCode ?? String(localized: "e2ee.recovery.exportFailed", bundle: .lody)
+          errorMessage = E2EERecoveryMessage.text(code: result.errorCode)
           return
         }
-        if let fileBase64 = result.fileBase64, let data = Data(base64Encoded: fileBase64) {
-          let fileName = result.fileName ?? "lody-recovery.lody-recovery"
-          onExportData(data, fileName) { [weak self = self] saved in
-            if saved {
-              self?.statusMessage = String(localized: "e2ee.recovery.vaultSetupSuccess", bundle: .lody)
-              self?.loadPlan()
-            }
-          }
-        } else {
-          statusMessage = result.summary ?? String(localized: "e2ee.recovery.vaultSetupSuccess", bundle: .lody)
-          loadPlan()
-        }
+        statusMessage = result.summary ?? String(localized: "e2ee.recovery.vaultSetupSuccess", bundle: .lody)
+        loadPlan()
       } catch {
-        errorMessage = error.localizedDescription
+        errorMessage = E2EERecoveryMessage.text(for: error)
       }
     }
   }
@@ -277,8 +269,7 @@ final class E2EERecoveryModel: ObservableObject {
         guard let runtime = DataRuntime.current else {
           throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
         }
-        let result = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeRecovery.self,
+        let result = try await runtime.performRecovery(
           RuntimeContract.E2eeRecoveryParams(
             operation: .vaultRestore,
             workspaceId: workspaceId,
@@ -292,10 +283,10 @@ final class E2EERecoveryModel: ObservableObject {
           statusMessage = result.summary ?? String(localized: "e2ee.recovery.restoreSuccess", bundle: .lody)
           loadPlan()
         } else {
-          errorMessage = result.errorCode ?? String(localized: "e2ee.recovery.restoreFailed", bundle: .lody)
+          errorMessage = E2EERecoveryMessage.text(code: result.errorCode)
         }
       } catch {
-        errorMessage = error.localizedDescription
+        errorMessage = E2EERecoveryMessage.text(for: error)
       }
     }
   }
@@ -319,8 +310,7 @@ final class E2EERecoveryModel: ObservableObject {
         guard let runtime = DataRuntime.current else {
           throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
         }
-        let result = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeRecovery.self,
+        let result = try await runtime.performRecovery(
           RuntimeContract.E2eeRecoveryParams(
             operation: .vaultAddPasskey,
             fileBase64: unlockMethod == .file && !fileBase64.isEmpty ? fileBase64 : nil,
@@ -334,10 +324,10 @@ final class E2EERecoveryModel: ObservableObject {
           statusMessage = String(localized: "e2ee.recovery.passkeyAdded", bundle: .lody)
           loadPlan()
         } else {
-          errorMessage = result.errorCode ?? String(localized: "e2ee.recovery.exportFailed", bundle: .lody)
+          errorMessage = E2EERecoveryMessage.text(code: result.errorCode)
         }
       } catch {
-        errorMessage = error.localizedDescription
+        errorMessage = E2EERecoveryMessage.text(for: error)
       }
     }
   }
@@ -357,8 +347,7 @@ final class E2EERecoveryModel: ObservableObject {
         guard let runtime = DataRuntime.current else {
           throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
         }
-        let result = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeRecovery.self,
+        let result = try await runtime.performRecovery(
           RuntimeContract.E2eeRecoveryParams(
             operation: .vaultRemovePasskey,
             fileBase64: unlockMethod == .file && !fileBase64.isEmpty ? fileBase64 : nil,
@@ -372,10 +361,10 @@ final class E2EERecoveryModel: ObservableObject {
           statusMessage = String(localized: "e2ee.recovery.passkeyRemoved", bundle: .lody)
           loadPlan()
         } else {
-          errorMessage = result.errorCode ?? String(localized: "e2ee.recovery.exportFailed", bundle: .lody)
+          errorMessage = E2EERecoveryMessage.text(code: result.errorCode)
         }
       } catch {
-        errorMessage = error.localizedDescription
+        errorMessage = E2EERecoveryMessage.text(for: error)
       }
     }
   }
@@ -411,8 +400,7 @@ final class E2EERecoveryModel: ObservableObject {
         guard let runtime = DataRuntime.current else {
           throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
         }
-        let result = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeRecovery.self,
+        let result = try await runtime.performRecovery(
           RuntimeContract.E2eeRecoveryParams(
             operation: isReplacing ? .vaultContinueReplacement : .vaultReplace,
             workspaceId: workspaceId,
@@ -423,21 +411,15 @@ final class E2EERecoveryModel: ObservableObject {
             compromised: compromised
           )
         )
-        if let exportBase64 = result.fileBase64, let data = Data(base64Encoded: exportBase64) {
-          let name = result.fileName ?? "lody-recovery-replacement.lody-recovery"
-          onExportData(data, name) { [weak self = self] _ in
-            self?.loadPlan()
-          }
-        }
         if result.ok {
           statusMessage = result.summary ?? String(localized: "e2ee.recovery.replaceSuccess", bundle: .lody)
           loadPlan()
         } else {
-          errorMessage = result.errorCode ?? String(localized: "e2ee.recovery.exportFailed", bundle: .lody)
+          errorMessage = E2EERecoveryMessage.text(code: result.errorCode)
           loadPlan()
         }
       } catch {
-        errorMessage = error.localizedDescription
+        errorMessage = E2EERecoveryMessage.text(for: error)
       }
     }
   }
@@ -454,8 +436,7 @@ final class E2EERecoveryModel: ObservableObject {
         guard let runtime = DataRuntime.current else {
           throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
         }
-        let result = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeRecovery.self,
+        let result = try await runtime.performRecovery(
           RuntimeContract.E2eeRecoveryParams(
             operation: .vaultAbandonReplacement,
             workspaceId: workspaceId
@@ -465,10 +446,10 @@ final class E2EERecoveryModel: ObservableObject {
           statusMessage = result.summary ?? String(localized: "e2ee.recovery.replaceAbandoned", bundle: .lody)
           loadPlan()
         } else {
-          errorMessage = result.errorCode ?? String(localized: "e2ee.recovery.exportFailed", bundle: .lody)
+          errorMessage = E2EERecoveryMessage.text(code: result.errorCode)
         }
       } catch {
-        errorMessage = error.localizedDescription
+        errorMessage = E2EERecoveryMessage.text(for: error)
       }
     }
   }
@@ -526,9 +507,9 @@ private struct E2EERecoveryView: View {
               Text(
                 model.isCurrentWorkspaceBackedUp
                   ? String(localized: "e2ee.recovery.workspaceBackedUp", bundle: .lody)
-                  : String(localized: "e2ee.recovery.workspaceNotBackedUp", bundle: .lody)
+                  : String(localized: "e2ee.recovery.workspaceUnverified", bundle: .lody)
               )
-              .foregroundColor(model.isCurrentWorkspaceBackedUp ? .green : .orange)
+              .foregroundColor(model.isCurrentWorkspaceBackedUp ? .green : .secondary)
             }
           }
         }
@@ -799,16 +780,14 @@ private struct E2EERecoveryView: View {
 
 /// Native iOS 16.4+ Cloud Recovery Vault screen supporting upstream Argon2id
 /// Recovery Password, binary `vault-v1` Recovery File, and legacy `.lodykey.json`
-/// bundles via `UIDocumentPickerViewController` (temporary export files use
-/// `.completeFileProtection` and are deleted immediately).
+/// bundles via `UIDocumentPickerViewController`. A new Recovery File is saved through
+/// `E2EERecoveryFileSaver` while the runtime waits.
 @MainActor
 final class E2EERecoveryController: UIViewController, UIDocumentPickerDelegate {
   private let workspaceId: String?
   private let previewMode: Bool
   private var model: E2EERecoveryModel!
   private var hostingController: UIHostingController<E2EERecoveryView>?
-  private var tempExportURL: URL?
-  private var exportCompletion: (@MainActor @Sendable (Bool) -> Void)?
   private var importCompletion: (@MainActor @Sendable (String, Data) -> Void)?
 
   init(workspaceId: String? = nil, previewMode: Bool = false) {
@@ -821,19 +800,12 @@ final class E2EERecoveryController: UIViewController, UIDocumentPickerDelegate {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
 
-  isolated deinit {
-    cleanupTempExportFile()
-  }
-
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = .systemGroupedBackground
     model = E2EERecoveryModel(
       workspaceId: workspaceId,
       previewMode: previewMode,
-      onExportData: { [weak self] data, fileName, completion in
-        self?.presentExport(data: data, fileName: fileName, completion: completion)
-      },
       onPickImportFile: { [weak self] completion in
         self?.presentImport(completion: completion)
       }
@@ -854,32 +826,9 @@ final class E2EERecoveryController: UIViewController, UIDocumentPickerDelegate {
     model.loadPlan()
   }
 
-  private func presentExport(
-    data: Data,
-    fileName: String,
-    completion: @escaping @MainActor @Sendable (Bool) -> Void
-  ) {
-    if previewMode {
-      completion(true)
-      return
-    }
-    cleanupTempExportFile()
-    let dir = FileManager.default.temporaryDirectory
-      .appendingPathComponent("lody-e2ee-recovery-\(UUID().uuidString)", isDirectory: true)
-    do {
-      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-      let url = dir.appendingPathComponent(fileName)
-      try data.write(to: url, options: [.atomic, .completeFileProtection])
-      tempExportURL = url
-      exportCompletion = completion
-      importCompletion = nil
-      let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
-      picker.delegate = self
-      present(picker, animated: true)
-    } catch {
-      cleanupTempExportFile()
-      completion(false)
-    }
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    if !previewMode { E2EERecoveryFileSaver.shared.presenter = self }
   }
 
   private func presentImport(completion: @escaping @MainActor @Sendable (String, Data) -> Void) {
@@ -888,7 +837,6 @@ final class E2EERecoveryController: UIViewController, UIDocumentPickerDelegate {
       return
     }
     importCompletion = completion
-    exportCompletion = nil
     let picker = UIDocumentPickerViewController(
       forOpeningContentTypes: [.data, .item, .json],
       asCopy: true
@@ -900,12 +848,6 @@ final class E2EERecoveryController: UIViewController, UIDocumentPickerDelegate {
   nonisolated func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
     Task { @MainActor [weak self] in
       guard let self else { return }
-      if let done = self.exportCompletion {
-        self.exportCompletion = nil
-        self.cleanupTempExportFile()
-        done(!urls.isEmpty)
-        return
-      }
       if let done = self.importCompletion, let url = urls.first {
         self.importCompletion = nil
         if let data = try? Data(contentsOf: url) {
@@ -917,19 +859,7 @@ final class E2EERecoveryController: UIViewController, UIDocumentPickerDelegate {
 
   nonisolated func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
     Task { @MainActor [weak self] in
-      guard let self else { return }
-      self.cleanupTempExportFile()
-      let done = self.exportCompletion
-      self.exportCompletion = nil
-      self.importCompletion = nil
-      done?(false)
+      self?.importCompletion = nil
     }
-  }
-
-  private func cleanupTempExportFile() {
-    guard let url = tempExportURL else { return }
-    tempExportURL = nil
-    try? FileManager.default.removeItem(at: url)
-    try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
   }
 }
