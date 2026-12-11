@@ -12,16 +12,61 @@ struct VisibilityRow: Codable, Equatable, Sendable {
   }
 }
 
+struct ProjectWorktreeConfigData: Codable, Equatable, Sendable {
+  var bash: String?
+  var powershell: String?
+  var timeoutMs: Int?
+
+  var isEmpty: Bool {
+    let hasBash = !(bash?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    let hasPs = !(powershell?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    return !hasBash && !hasPs
+  }
+
+  func wireDictionary() -> [String: Any] {
+    var scripts: [String: String] = [:]
+    if let bash, !bash.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { scripts["bash"] = bash }
+    if let powershell, !powershell.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { scripts["powershell"] = powershell }
+    var dict: [String: Any] = ["scripts": scripts]
+    if let timeoutMs, timeoutMs > 0 { dict["timeoutMs"] = timeoutMs }
+    return dict
+  }
+}
+
+struct GitHubProjectRow: Codable, Equatable, Sendable {
+  var repoFullName: String
+  var name: String
+  var `private`: Bool
+  var worktreeSetup: ProjectWorktreeConfigData?
+  var worktreeCleanup: ProjectWorktreeConfigData?
+
+  var id: String { "github:\(repoFullName)" }
+  var owner: String { repoFullName.split(separator: "/").first.map(String.init) ?? "" }
+
+  var valid: Bool {
+    let parts = repoFullName.split(separator: "/", omittingEmptySubsequences: false)
+    return parts.count == 2 && parts.allSatisfy { !$0.isEmpty && !$0.contains(where: \.isWhitespace) }
+  }
+}
+
 struct VisibilitySnapshot: Codable, Equatable, Sendable {
   var userId: String
   var rows: [VisibilityRow]
   /// The user's own machines; nil when the machine read failed (or a cache predates it).
   var ownedMachineIds: [String]?
+  /// Enabled GitHub repositories in this workspace, with their worktree script configs.
+  var githubRepos: [GitHubProjectRow]?
 
-  init(userId: String, rows: [VisibilityRow], ownedMachineIds: [String]? = nil) {
+  init(
+    userId: String,
+    rows: [VisibilityRow],
+    ownedMachineIds: [String]? = nil,
+    githubRepos: [GitHubProjectRow]? = nil
+  ) {
     self.userId = userId
     self.rows = rows
     self.ownedMachineIds = ownedMachineIds
+    self.githubRepos = githubRepos
   }
 
   /// Registrations plus, as desktop does, a private row for each catalog project on the user's
@@ -42,7 +87,7 @@ struct VisibilitySnapshot: Codable, Equatable, Sendable {
     !userId.isEmpty && rows.count <= 10000 && rows.allSatisfy {
       !$0.machineId.isEmpty && !$0.localProjectId.isEmpty && !$0.ownerUserId.isEmpty
         && $0.updatedAt.isFinite && $0.updatedAt >= 0
-    }
+    } && (githubRepos?.allSatisfy(\.valid) != false)
   }
 }
 
@@ -53,6 +98,14 @@ struct VisibilityRequest: Encodable, Equatable, Sendable {
   var machineId: String?
   var localProjectId: String?
   var sharedWithTeam: Bool?
+  var repoFullName: String?
+  var phase: String?
+  var config: WorktreeWirePayload?
+
+  struct WorktreeWirePayload: Encodable, Equatable, Sendable {
+    var scripts: [String: String]
+    var timeoutMs: Int?
+  }
 
   static func list(_ workspaceId: String) -> VisibilityRequest {
     VisibilityRequest(workspaceId: workspaceId, action: "list")
@@ -62,6 +115,28 @@ struct VisibilityRequest: Encodable, Equatable, Sendable {
     VisibilityRequest(
       workspaceId: workspaceId, action: "set", machineId: row.machineId, localProjectId: row.localProjectId,
       sharedWithTeam: shared
+    )
+  }
+
+  static func setGithubWorktree(
+    _ workspaceId: String,
+    repoFullName: String,
+    phase: String,
+    config: ProjectWorktreeConfigData
+  ) -> VisibilityRequest {
+    var scripts: [String: String] = [:]
+    if let bash = config.bash, !bash.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      scripts["bash"] = bash
+    }
+    if let ps = config.powershell, !ps.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      scripts["powershell"] = ps
+    }
+    return VisibilityRequest(
+      workspaceId: workspaceId,
+      action: "setGithubWorktree",
+      repoFullName: repoFullName,
+      phase: phase,
+      config: WorktreeWirePayload(scripts: scripts, timeoutMs: config.timeoutMs)
     )
   }
 }
@@ -78,18 +153,36 @@ enum ProjectVisibilitySections {
     value.addingPercentEncoding(withAllowedCharacters: unreserved) ?? value
   }
 
+  /// Short trailing path (`parent/folder`) for compact list rows; full path stays in detail.
+  static func pathTail(_ path: String) -> String {
+    let parts = path.split(whereSeparator: { $0 == "/" || $0 == "\\" })
+    if parts.count <= 2 { return path }
+    return parts.suffix(2).joined(separator: "/")
+  }
+
   static func make(
-    _ snapshot: VisibilitySnapshot?, catalog: SettingsCatalog, enabled: Bool,
-    presence: SettingsMachinePresence = .unknown
+    _ snapshot: VisibilitySnapshot?,
+    catalog: SettingsCatalog,
+    enabled: Bool,
+    presence: SettingsMachinePresence = .unknown,
+    query: String = ""
   ) -> [LodyListSection] {
+    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
     var order: [String] = []
     var groups: [String: LodyListSection] = [:]
+    func machineName(for machine: String) -> String {
+      catalog.machineNames[machine].flatMap { $0.isEmpty ? nil : $0 } ?? machine
+    }
+    func matches(_ values: String...) -> Bool {
+      guard !needle.isEmpty else { return true }
+      return values.contains { $0.localizedCaseInsensitiveContains(needle) }
+    }
     func append(_ row: LodyListRow, to machine: String) {
       if groups[machine] == nil {
         var section = LodyListSection()
         section.id = machine
         SettingsText.statusHeader(
-          &section, name: catalog.machineNames[machine].flatMap { $0.isEmpty ? nil : $0 } ?? machine,
+          &section, name: machineName(for: machine),
           status: presence.status(of: machine)
         )
         groups[machine] = section
@@ -97,49 +190,87 @@ enum ProjectVisibilitySections {
       }
       groups[machine]?.rows.append(row)
     }
+
     let effective = snapshot?.effectiveRows(catalog: catalog) ?? []
     for item in effective {
       let project = catalog.projects.first { $0.id == "\(item.machineId):local:\(item.localProjectId)" }
       let owned = item.ownerUserId == snapshot?.userId
-      let value = text(item.sharedWithTeam ? "sharedValue" : "private")
+      let title = project.flatMap { $0.name.isEmpty ? nil : $0.name } ?? item.localProjectId
+      let path = owned ? (project?.rootPath ?? "") : ""
+      let hostName = machineName(for: item.machineId)
+      guard matches(title, path, hostName) else { continue }
+      let valueLabel = text(item.sharedWithTeam ? "sharedValue" : "private")
       var row = LodyListRow()
       row.id = item.id
-      row.title = project.flatMap { $0.name.isEmpty ? nil : $0.name } ?? item.localProjectId
-      row.subtitle = owned ? project?.rootPath ?? "" : text("othersOwner")
+      row.title = title
+      row.subtitle = owned ? pathTail(path) : text("othersOwner")
       row.subtitleMono = owned
       row.image = "folder"
-      row.accessibilityValue = value
-      row.value = value
+      row.accessibilityValue = valueLabel
+      // Icon-first: show compact trailing status symbol without repeating verbose prose.
       row.valueSymbol = symbol(item.sharedWithTeam)
-      row.action = owned && enabled
-      if owned {
-        row.options = [
-          SettingsText.option("shared", text("shared"), symbol: symbol(true), selected: item.sharedWithTeam),
-          SettingsText.option("private", text("private"), symbol: symbol(false), selected: !item.sharedWithTeam),
-        ]
-      }
+      row.disclosure = true
+      row.navigates = true
+      row.action = true
       append(row, to: item.machineId)
     }
+
     // The local catalog is the list's source. Before the first registration read, or when the
-    // machine read failed, a project without a row shows as unknown and read only. Once the
-    // user's machines are known, unregistered projects on others' machines stay hidden (desktop).
+    // machine read failed, a project without a row shows as unknown. Once the user's machines
+    // are known, unregistered projects on others' machines stay hidden (desktop).
     let ownershipKnown = snapshot?.ownedMachineIds != nil
     for project in catalog.projects {
       guard let local = localId(project) else { continue }
       if effective.contains(where: { $0.machineId == project.machineId && $0.localProjectId == local }) { continue }
       if ownershipKnown { continue }
+      let title = project.name.isEmpty ? local : project.name
+      let hostName = machineName(for: project.machineId)
+      guard matches(title, project.rootPath, hostName) else { continue }
       var row = LodyListRow()
       row.id = "unknown:\(project.id)"
-      row.title = project.name.isEmpty ? local : project.name
-      row.subtitle = project.rootPath
+      row.title = title
+      row.subtitle = pathTail(project.rootPath)
       row.subtitleMono = true
       row.image = "folder"
-      row.value = text("unknownShort")
       row.valueSymbol = "questionmark.circle"
       row.accessibilityValue = text("unknown")
+      row.disclosure = true
+      row.navigates = true
+      row.action = true
       append(row, to: project.machineId)
     }
     return order.compactMap { groups[$0] }
+  }
+
+  /// Enabled workspace GitHub repositories, sorted by owner/name, using owner avatars + lock icons.
+  static func githubSection(_ repos: [GitHubProjectRow]?, query: String = "") -> LodyListSection? {
+    guard let repos, !repos.isEmpty else { return nil }
+    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    let filtered = repos
+      .filter { needle.isEmpty || $0.repoFullName.localizedCaseInsensitiveContains(needle) || $0.name.localizedCaseInsensitiveContains(needle) }
+      .sorted { $0.repoFullName.localizedStandardCompare($1.repoFullName) == .orderedAscending }
+    guard !filtered.isEmpty else { return nil }
+    let rows = filtered.map { repo -> LodyListRow in
+      var row = LodyListRow()
+      row.id = repo.id
+      row.title = repo.name.isEmpty ? repo.repoFullName : repo.name
+      row.subtitle = repo.owner
+      row.subtitleMono = true
+      row.repository = repo.repoFullName
+      if repo.private {
+        row.valueSymbol = "lock"
+        row.accessibilityValue = text("private")
+      }
+      row.disclosure = true
+      row.navigates = true
+      row.action = true
+      return row
+    }
+    var section = LodyListSection()
+    section.id = "githubProjects"
+    section.header = "GitHub"
+    section.rows = rows
+    return section
   }
 
   /// The local project id of a catalog `<machine>:local:<id>` project.
@@ -149,7 +280,7 @@ enum ProjectVisibilitySections {
     return String(project.id.dropFirst(prefix.count))
   }
 
-  private static func symbol(_ shared: Bool) -> String { shared ? "person.2" : "lock" }
+  static func symbol(_ shared: Bool) -> String { shared ? "person.2" : "lock" }
 
   static func text(_ key: String) -> String { String(localized: String.LocalizationValue("settings.projects." + key), bundle: .lody) }
 }

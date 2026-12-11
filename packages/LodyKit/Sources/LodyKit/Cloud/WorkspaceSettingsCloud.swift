@@ -76,15 +76,60 @@ import Foundation
       guard result?["success"] as? Bool == true, result?["sharedWithTeam"] as? Bool == shared else { throw GitHubCloud.failure() }
       let fresh = try projectRows(await call("query", "localProjects:listVisibleLocalProjects", scope))
       guard fresh.contains(where: { $0["machineId"] as? String == machine && $0["localProjectId"] as? String == project && $0["sharedWithTeam"] as? Bool == shared }) else { throw GitHubCloud.failure() }
-      return snapshot(fresh, user: user, owned: owned)
+      let githubRepos = try? await enabledGitHubProjectRepos(workspace: workspace, call: call)
+      return snapshot(fresh, user: user, owned: owned, githubRepos: githubRepos)
+    }
+    if request["action"] as? String == "setGithubWorktree" {
+      guard let repo = request["repoFullName"] as? String, GitHubCloud.validRepository(repo),
+            let phase = request["phase"] as? String, phase == "setup" || phase == "cleanup",
+            let config = request["config"] as? [String: Any] else { throw GitHubCloud.failure() }
+      let path = phase == "cleanup" ? "github:setRepoWorktreeCleanup" : "github:setRepoWorktreeSetup"
+      let result = try await call("mutation", path, ["workspaceId": workspace, "repoFullName": repo, "config": config]) as? [String: Any]
+      guard result?["updated"] as? Bool == true else { throw GitHubCloud.failure() }
+      let githubRepos = try await enabledGitHubProjectRepos(workspace: workspace, call: call)
+      return snapshot(rows, user: user, owned: owned, githubRepos: githubRepos)
     }
     guard request["action"] as? String == "list" else { throw GitHubCloud.failure() }
-    return snapshot(rows, user: user, owned: owned)
+    let githubRepos = try? await enabledGitHubProjectRepos(workspace: workspace, call: call)
+    return snapshot(rows, user: user, owned: owned, githubRepos: githubRepos)
   }
 
-  private static func snapshot(_ rows: [[String: Any]], user: String, owned: [String]?) -> [String: Any] {
+  private static func worktreeConfigPayload(_ raw: Any?) -> [String: Any]? {
+    guard let dict = raw as? [String: Any] else { return nil }
+    var out: [String: Any] = [:]
+    if let scripts = dict["scripts"] as? [String: Any] {
+      if let bash = scripts["bash"] as? String, !bash.isEmpty { out["bash"] = bash }
+      if let powershell = scripts["powershell"] as? String, !powershell.isEmpty { out["powershell"] = powershell }
+    }
+    if let timeout = dict["timeoutMs"] as? Double, timeout.isFinite, timeout > 0 {
+      out["timeoutMs"] = Int(timeout)
+    } else if let timeout = dict["timeoutMs"] as? Int, timeout > 0 {
+      out["timeoutMs"] = timeout
+    }
+    return out.isEmpty ? nil : out
+  }
+
+  private static func enabledGitHubProjectRepos(workspace: String, call: Call) async throws -> [[String: Any]] {
+    let raw = try await call("query", "github:listWorkspaceReposWithStatus", ["workspaceId": workspace])
+    if raw is NSNull { return [] }
+    guard let rows = raw as? [[String: Any]], rows.count <= 10000 else { throw GitHubCloud.failure() }
+    var projected: [[String: Any]] = []
+    for row in rows {
+      guard let repoFullName = row["repoFullName"] as? String, GitHubCloud.validRepository(repoFullName),
+            let name = row["name"] as? String, let isPrivate = row["private"] as? Bool,
+            let enabled = row["enabled"] as? Bool, enabled else { continue }
+      var item: [String: Any] = ["repoFullName": repoFullName, "name": name, "private": isPrivate]
+      if let setup = worktreeConfigPayload(row["worktreeSetup"]) { item["worktreeSetup"] = setup }
+      if let cleanup = worktreeConfigPayload(row["worktreeCleanup"]) { item["worktreeCleanup"] = cleanup }
+      projected.append(item)
+    }
+    return projected
+  }
+
+  private static func snapshot(_ rows: [[String: Any]], user: String, owned: [String]?, githubRepos: [[String: Any]]? = nil) -> [String: Any] {
     var value: [String: Any] = ["rows": rows, "userId": user]
     if let owned { value["ownedMachineIds"] = owned }
+    if let githubRepos { value["githubRepos"] = githubRepos }
     return value
   }
 
