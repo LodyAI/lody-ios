@@ -21,6 +21,15 @@ import {
   oneRestoreAtATime,
   prepareRestoreIdentity,
 } from './e2ee-restore-identity.ts';
+import {
+  RecoveryWorkspacesMissing,
+  queryE2eeWorkspaces,
+  readBackupStates,
+  setUpWorkspaceBackup,
+  withJournaledWorkspaces,
+  withReplaceableWorkspaces,
+  type OpenedWorkspace,
+} from './e2ee-recovery-workspaces.ts';
 
 function formatSafetyNumber(deviceIdBytes: Uint8Array): string {
   const digest = sha256(deviceIdBytes);
@@ -628,44 +637,6 @@ async function queryHasAccountVault(bridge: E2eeHostBridge): Promise<boolean> {
   return (reply.value as { exists?: unknown }).exists === true;
 }
 
-async function queryE2eeWorkspaces(bridge: E2eeHostBridge): Promise<
-  readonly {
-    readonly id: string;
-    readonly name: string;
-    readonly genesisHash?: string;
-  }[]
-> {
-  const reply = await bridge.cloud({
-    transport: 'convex',
-    kind: 'query',
-    path: 'e2eeMembers:workspaces',
-    args: {},
-  });
-  if (!reply.ok || !Array.isArray(reply.value)) {
-    return [];
-  }
-  const rows: { id: string; name: string; genesisHash?: string }[] = [];
-  for (const item of reply.value) {
-    if (!item || typeof item !== 'object') continue;
-    const rec = item as Record<string, unknown>;
-    const id =
-      typeof rec.id === 'string'
-        ? rec.id
-        : typeof rec.workspaceId === 'string'
-          ? rec.workspaceId
-          : '';
-    if (!id) continue;
-    const name =
-      typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : id;
-    const genesisHash =
-      typeof rec.genesisHash === 'string' && rec.genesisHash.length > 0
-        ? rec.genesisHash.toLowerCase()
-        : undefined;
-    rows.push({ id, name, ...(genesisHash ? { genesisHash } : {}) });
-  }
-  return rows;
-}
-
 /**
  * Inspects the account's cloud Recovery Vault state (`hasAccountVault`,
  * `replacementState`, `readVaultMethods`) and local workspace coverage.
@@ -696,7 +667,7 @@ export async function handleVaultPlan(
   let hasPassword = false;
   let hasFile = false;
   let passkeyCount = 0;
-  const backedUpGenesises = new Set<string>();
+  let passkeyUnconfirmed = false;
 
   if (vaultId) {
     const methods = (await Effect.runPromise(
@@ -718,68 +689,25 @@ export async function handleVaultPlan(
     const onlyPasskeyPossible =
       methods.hasPasskey === null && !hasFile && !hasPassword;
     passkeyCount = methods.hasPasskey === true || onlyPasskeyPossible ? 1 : 0;
-
-    const progressList = (await Effect.runPromise(
-      upstream.e2eeCore.readWorkspaceRecoveryProgress(
-        local,
-        vaultId,
-      ) as Effect.Effect<any, unknown, never>,
-    ).catch(() => [])) as readonly {
-      readonly genesis?: string;
-      readonly stage?: string;
-    }[];
-    if (Array.isArray(progressList)) {
-      for (const entry of progressList) {
-        if (
-          entry?.genesis &&
-          (entry.stage === 'recoverable' ||
-            entry.stage === 'enveloped' ||
-            entry.stage === 'registered')
-        ) {
-          backedUpGenesises.add(entry.genesis.toLowerCase());
-        }
-      }
-    }
+    passkeyUnconfirmed = methods.hasPasskey === null && !onlyPasskeyPossible;
   }
 
-  const workspaceRows = new Map<
-    string,
-    {
-      workspaceId: string;
-      name: string;
-      genesisHash?: string;
-      covered: boolean;
-      backedUp: boolean;
-    }
-  >();
-
-  for (const ws of remoteWorkspaces) {
-    const status = deps.session.getStatus(ws.id);
-    const genesis =
-      ws.genesisHash ??
-      (status.genesisHash ? status.genesisHash.toLowerCase() : undefined);
-    const covered = status.state === 'unlocked';
-    const backedUp = genesis ? backedUpGenesises.has(genesis) : false;
-    workspaceRows.set(ws.id, {
-      workspaceId: ws.id,
-      name: ws.name,
-      ...(genesis ? { genesisHash: genesis } : {}),
-      covered,
-      backedUp,
-    });
+  const workspaces = remoteWorkspaces.map((workspace) => ({
+    ...workspace,
+    genesisHash:
+      workspace.genesisHash ??
+      deps.session.getStatus(workspace.id).genesisHash?.toLowerCase(),
+  }));
+  const asked = params.workspaceId;
+  if (asked && !workspaces.some(({ id }) => id === asked)) {
+    const genesisHash = deps.session
+      .getStatus(asked)
+      .genesisHash?.toLowerCase();
+    workspaces.push({ id: asked, name: asked, genesisHash });
   }
-
-  if (params.workspaceId && !workspaceRows.has(params.workspaceId)) {
-    const status = deps.session.getStatus(params.workspaceId);
-    const genesis = status.genesisHash?.toLowerCase();
-    workspaceRows.set(params.workspaceId, {
-      workspaceId: params.workspaceId,
-      name: params.workspaceId,
-      ...(genesis ? { genesisHash: genesis } : {}),
-      covered: status.state === 'unlocked',
-      backedUp: genesis ? backedUpGenesises.has(genesis) : false,
-    });
-  }
+  const backups = vaultId
+    ? await readBackupStates(deps, upstream, local, vaultId, workspaces)
+    : undefined;
 
   return {
     ok: true,
@@ -790,9 +718,17 @@ export async function handleVaultPlan(
       hasPassword,
       hasFile,
       passkeyCount,
+      passkeyUnconfirmed,
       passkeySupported,
       ...(vaultId ? { vaultId } : {}),
-      workspaces: [...workspaceRows.values()],
+      workspaces: workspaces.map(({ id, name, genesisHash }) => ({
+        workspaceId: id,
+        name,
+        ...(genesisHash ? { genesisHash } : {}),
+        covered: deps.session.getStatus(id).state === 'unlocked',
+        backedUp: backups?.get(id)?.backedUp === true,
+        ...(backups?.get(id)?.backupMissing ? { backupMissing: true } : {}),
+      })),
     },
   };
 }
@@ -1166,7 +1102,15 @@ export async function handleVaultSetup(
             },
           });
 
-          const res = yield* workflow.setup();
+          const res = yield* setUpWorkspaceBackup({
+            upstream,
+            workflow,
+            vault,
+            journal: local,
+            genesisHash: material.genesisHash.toLowerCase(),
+            membershipId: bytesToHex(ownDevice.membershipId.toBytes()),
+            ledger: refreshLedger,
+          });
           yield* Effect.ignore(
             e2eeVaultReplacement.syncVaultMethodsSummary(vault),
           );
@@ -1192,7 +1136,6 @@ export async function handleVaultSetup(
       workspaceId,
       genesisHash: material.genesisHash,
       backedUpWorkspaceIds: [workspaceId],
-      summary: `Vault backed up · Epoch ${material.epoch}`,
     };
   } catch (err) {
     return {
@@ -1791,26 +1734,88 @@ function openExistingVaultEffect(
   });
 }
 
-export async function handleVaultListPasskeys(
+/**
+ * Keeps a removal from closing the vault for good. `require` fails unless a method other than
+ * the removed one is left, and `store` then commits only on the index that `require` read, so
+ * another device cannot remove that method in between. A file's entry on the service does not
+ * show that anyone has the file: it counts only when the file opened the vault in this call.
+ */
+function makeMethodGuard(
+  store: ReturnType<typeof createCloudRecoveryVaultStore>,
+  openedWithFile: boolean,
+) {
+  let checkedRevision: number | undefined;
+  const guarded: typeof store = {
+    ...store,
+    compareAndSwapIndex: (vaultId, expected, next, referencedEntryIds) =>
+      checkedRevision !== undefined && expected?.revision !== checkedRevision
+        ? Effect.succeed('Conflict' as const)
+        : store.compareAndSwapIndex(
+            vaultId,
+            expected,
+            next,
+            referencedEntryIds,
+          ),
+  };
+  return {
+    store: guarded,
+    require: (vault: any, removed: { readonly entryId: string } | 'password') =>
+      Effect.gen(function* () {
+        const { header, value } = yield* vault.readIndex();
+        checkedRevision = header?.revision;
+        const passkeyLeft = (value.passkeys ?? []).some(
+          (row: { entryId: string }) =>
+            removed === 'password' || row.entryId !== removed.entryId,
+        );
+        const passwordLeft =
+          removed !== 'password' && value.password !== undefined;
+        if (passkeyLeft || passwordLeft || openedWithFile) return;
+        return yield* Effect.fail({
+          code: (yield* vault.hasRecoveryFile())
+            ? 'file-unproven'
+            : 'last-method',
+        });
+      }),
+  };
+}
+
+/**
+ * Opens the account's vault with the method the user just gave and runs `work` on it.
+ * A change needs the account's current vault, and waits while that one is being replaced.
+ */
+async function withOpenVault(
   deps: RecoveryVaultDeps,
   params: VaultUnlockParams,
+  access: 'read' | 'change',
+  work: (context: {
+    readonly vault: any;
+    readonly upstream: UpstreamE2eeModule;
+    readonly passkeyPort: ReturnType<typeof makeHostPasskeyPort>;
+    readonly requireOtherMethod: ReturnType<typeof makeMethodGuard>['require'];
+  }) => Effect.Effect<Record<string, unknown>, unknown, any>,
 ) {
   const locator = resolveServiceLocator(deps.session, params.serviceLocator);
   const upstream = await loadUpstreamE2ee();
-  const store = createCloudRecoveryVaultStore(deps.bridge, upstream);
+  const guard = makeMethodGuard(
+    createCloudRecoveryVaultStore(deps.bridge, upstream),
+    params.fileBase64 !== undefined,
+  );
   const local = createCustodyRecoveryVaultLocalStore(
     deps.bridge,
     deps.accountId,
   );
-  const vaultLayer = makeVaultLayer(upstream, store, local);
+  const vaultLayer = makeVaultLayer(upstream, guard.store, local);
   const borrowedPrfs = new Set<Uint8Array>();
   const passkeyPort = makeHostPasskeyPort(deps.bridge, upstream, (bytes) =>
     borrowedPrfs.add(bytes),
   );
 
   try {
-    const repState = await queryReplacementState(deps.bridge);
-    const rows = (await Effect.runPromise(
+    const { current, replacing } = await queryReplacementState(deps.bridge);
+    if (access === 'change' && replacing !== null) {
+      return { ok: false, errorCode: 'e2ee_recovery_replacing' };
+    }
+    const result = await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
           const vaults = yield* upstream.e2eeCore.RecoveryVaults;
@@ -1819,150 +1824,159 @@ export async function handleVaultListPasskeys(
             upstream,
             passkeyPort,
             locator,
-            repState.current,
+            current,
             params,
           );
-          const list = yield* vault.listPasskeys();
+          if (access === 'change' && vault.vaultId !== current) {
+            return yield* Effect.fail({ code: 'authentication' });
+          }
+          const value = yield* work({
+            vault,
+            upstream,
+            passkeyPort,
+            requireOtherMethod: guard.require,
+          });
           yield* Effect.ignore(
             upstream.e2eeVaultReplacement.syncVaultMethodsSummary(vault),
           );
-          return list;
+          return value;
         }).pipe(Effect.provide(vaultLayer)),
-      ) as Effect.Effect<readonly any[], unknown, never>,
-    )) as readonly any[];
-    return {
-      ok: true,
-      passkeys: mapPasskeyRows(rows),
-    };
+      ) as Effect.Effect<Record<string, unknown>, unknown, never>,
+    );
+    return { ok: true, ...result };
   } catch (err) {
-    return {
-      ok: false,
-      errorCode: mapRecoveryVaultErrorCode(err),
-    };
+    return { ok: false, errorCode: mapRecoveryVaultErrorCode(err) };
   } finally {
     for (const bytes of borrowedPrfs) bytes.fill(0);
     borrowedPrfs.clear();
   }
+}
+
+const listedPasskeys = (vault: any) =>
+  Effect.map(
+    vault.listPasskeys() as Effect.Effect<readonly any[], unknown, never>,
+    (rows) => ({ passkeys: mapPasskeyRows(rows) }),
+  );
+
+export async function handleVaultListPasskeys(
+  deps: RecoveryVaultDeps,
+  params: VaultUnlockParams,
+) {
+  return withOpenVault(deps, params, 'read', ({ vault }) =>
+    listedPasskeys(vault),
+  );
 }
 
 export async function handleVaultAddPasskey(
   deps: RecoveryVaultDeps,
   params: VaultUnlockParams & { readonly passkeyLabel?: string },
 ) {
-  const locator = resolveServiceLocator(deps.session, params.serviceLocator);
   const label = normalizePasskeyLabel(params.passkeyLabel);
   if (!label) {
     return { ok: false, errorCode: 'e2ee_recovery_invalid_input' };
   }
-  const upstream = await loadUpstreamE2ee();
-  const store = createCloudRecoveryVaultStore(deps.bridge, upstream);
-  const local = createCustodyRecoveryVaultLocalStore(
-    deps.bridge,
-    deps.accountId,
+  return withOpenVault(
+    deps,
+    params,
+    'change',
+    ({ vault, upstream, passkeyPort }) =>
+      Effect.flatMap(
+        upstream.e2eePasskeyUnlock.enrollVaultPasskey({
+          port: passkeyPort,
+          vault,
+          label,
+        }) as Effect.Effect<unknown, unknown, never>,
+        () => listedPasskeys(vault),
+      ),
   );
-  const vaultLayer = makeVaultLayer(upstream, store, local);
-  const borrowedPrfs = new Set<Uint8Array>();
-  const passkeyPort = makeHostPasskeyPort(deps.bridge, upstream, (bytes) =>
-    borrowedPrfs.add(bytes),
-  );
-
-  try {
-    const repState = await queryReplacementState(deps.bridge);
-    const rows = (await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const vaults = yield* upstream.e2eeCore.RecoveryVaults;
-          const vault = yield* openExistingVaultEffect(
-            vaults,
-            upstream,
-            passkeyPort,
-            locator,
-            repState.current,
-            params,
-          );
-          yield* upstream.e2eePasskeyUnlock.enrollVaultPasskey({
-            port: passkeyPort,
-            vault,
-            label,
-          });
-          yield* Effect.ignore(
-            upstream.e2eeVaultReplacement.syncVaultMethodsSummary(vault),
-          );
-          return yield* vault.listPasskeys();
-        }).pipe(Effect.provide(vaultLayer)),
-      ) as Effect.Effect<readonly any[], unknown, never>,
-    )) as readonly any[];
-    return {
-      ok: true,
-      passkeys: mapPasskeyRows(rows),
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      errorCode: mapRecoveryVaultErrorCode(err),
-    };
-  } finally {
-    for (const bytes of borrowedPrfs) bytes.fill(0);
-    borrowedPrfs.clear();
-  }
 }
 
+/** Removes a passkey while another method still opens the vault. */
 export async function handleVaultRemovePasskey(
   deps: RecoveryVaultDeps,
   params: VaultUnlockParams & { readonly entryId?: string },
 ) {
-  const locator = resolveServiceLocator(deps.session, params.serviceLocator);
   const entryId = (params.entryId ?? '').trim();
   if (!entryId) {
     return { ok: false, errorCode: 'e2ee_recovery_invalid_input' };
   }
-  const upstream = await loadUpstreamE2ee();
-  const store = createCloudRecoveryVaultStore(deps.bridge, upstream);
-  const local = createCustodyRecoveryVaultLocalStore(
-    deps.bridge,
-    deps.accountId,
+  return withOpenVault(
+    deps,
+    params,
+    'change',
+    ({ vault, requireOtherMethod }) =>
+      Effect.gen(function* () {
+        yield* requireOtherMethod(vault, { entryId });
+        yield* vault.removePasskey(entryId);
+        return yield* listedPasskeys(vault);
+      }),
   );
-  const vaultLayer = makeVaultLayer(upstream, store, local);
-  const borrowedPrfs = new Set<Uint8Array>();
-  const passkeyPort = makeHostPasskeyPort(deps.bridge, upstream, (bytes) =>
-    borrowedPrfs.add(bytes),
-  );
+}
 
-  try {
-    const repState = await queryReplacementState(deps.bridge);
-    const rows = (await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const vaults = yield* upstream.e2eeCore.RecoveryVaults;
-          const vault = yield* openExistingVaultEffect(
-            vaults,
-            upstream,
-            passkeyPort,
-            locator,
-            repState.current,
-            params,
-          );
-          yield* vault.removePasskey(entryId);
-          yield* Effect.ignore(
-            upstream.e2eeVaultReplacement.syncVaultMethodsSummary(vault),
-          );
-          return yield* vault.listPasskeys();
-        }).pipe(Effect.provide(vaultLayer)),
-      ) as Effect.Effect<readonly any[], unknown, never>,
-    )) as readonly any[];
-    return {
-      ok: true,
-      passkeys: mapPasskeyRows(rows),
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      errorCode: mapRecoveryVaultErrorCode(err),
-    };
-  } finally {
-    for (const bytes of borrowedPrfs) bytes.fill(0);
-    borrowedPrfs.clear();
+/** Sets or changes the recovery password, then proves that it opens the vault. */
+export async function handleVaultSetPassword(
+  deps: RecoveryVaultDeps,
+  params: VaultUnlockParams & { readonly newPassword?: string },
+) {
+  const password = params.newPassword ?? '';
+  if (!password) {
+    return { ok: false, errorCode: 'e2ee_recovery_invalid_input' };
   }
+  return withOpenVault(deps, params, 'change', ({ vault, upstream }) =>
+    Effect.as(
+      upstream.e2eeRecoveryPassword.setVaultPasswordVerified(vault, {
+        password,
+      }) as Effect.Effect<unknown, unknown, any>,
+      {},
+    ),
+  );
+}
+
+/** Removes the recovery password while a file or passkey still opens the vault. */
+export async function handleVaultRemovePassword(
+  deps: RecoveryVaultDeps,
+  params: VaultUnlockParams,
+) {
+  return withOpenVault(
+    deps,
+    params,
+    'change',
+    ({ vault, upstream, requireOtherMethod }) =>
+      Effect.gen(function* () {
+        yield* requireOtherMethod(vault, 'password');
+        const outcome =
+          yield* upstream.e2eeRecoveryPassword.removeVaultPasswordGuarded(
+            vault,
+          );
+        if (!outcome.removed) return yield* Effect.fail({ code: 'pending' });
+        return {};
+      }),
+  );
+}
+
+/** Adds a recovery file to a vault that has none, once the user has saved that file. */
+export async function handleVaultSaveFile(
+  deps: RecoveryVaultDeps,
+  params: VaultUnlockParams,
+) {
+  const recoveryFile = makeRecoveryFileSaver(
+    deps.bridge,
+    await loadUpstreamE2ee(),
+  );
+  const result = await withOpenVault(deps, params, 'change', ({ vault }) =>
+    Effect.gen(function* () {
+      if (yield* vault.hasRecoveryFile()) {
+        return yield* Effect.fail({ code: 'file-exists' });
+      }
+      const created = yield* vault.createRecoveryFile({
+        persistFile: recoveryFile.save,
+      });
+      created.recoveryFile.fill(0);
+      return {};
+    }),
+  );
+  const errorCode = recoveryFile.failure();
+  return errorCode ? { ok: false, errorCode } : result;
 }
 
 function buildReplacementWorkspaceOwner(
@@ -2175,37 +2189,76 @@ function buildReplacementWorkspaceOwner(
 
     return {
       name: workspaceName,
-      setup: workflow.setup,
+      setup: () =>
+        setUpWorkspaceBackup({
+          upstream,
+          workflow,
+          vault,
+          journal: local,
+          genesisHash: material.genesisHash.toLowerCase(),
+          membershipId: bytesToHex(ownDevice.membershipId.toBytes()),
+          ledger: refreshLedger,
+        }),
       revokeOtherRecoveryDevices: workflow.revokeOtherRecoveryDevices,
     };
   });
 }
 
-function collectUnlockedWorkspaces(
+/** The owners of every opened workspace. Core skips one that this device has just lost
+ * access to and still finishes, which would take its backup away, so stop and name it. */
+function openReplacementOwners(
   deps: RecoveryVaultDeps,
-  remoteWorkspaces: readonly {
-    readonly id: string;
-    readonly name: string;
-  }[],
-  explicitWorkspaceId?: string,
+  upstream: UpstreamE2eeModule,
+  opened: readonly OpenedWorkspace[],
+  locator: string,
 ) {
-  const list: { readonly id: string; readonly name: string }[] = [];
-  const seen = new Set<string>();
-  for (const ws of remoteWorkspaces) {
-    if (deps.session.getStatus(ws.id).state === 'unlocked') {
-      list.push({ id: ws.id, name: ws.name });
-      seen.add(ws.id);
-    }
-  }
-  if (
-    explicitWorkspaceId &&
-    !seen.has(explicitWorkspaceId) &&
-    deps.session.getStatus(explicitWorkspaceId).state === 'unlocked'
-  ) {
-    list.push({ id: explicitWorkspaceId, name: explicitWorkspaceId });
-  }
-  return list;
+  return (
+    vault: any,
+    local: ReturnType<typeof createCustodyRecoveryVaultLocalStore>,
+  ) =>
+    Effect.forEach(opened, ({ workspace: { id, name }, session }) => {
+      const required = <A, R>(work: Effect.Effect<A, unknown, R>) =>
+        Effect.mapError(work, (error) =>
+          upstream.e2eeVaultReplacement.isVaultWorkspaceAccessLoss(error)
+            ? new RecoveryWorkspacesMissing([name])
+            : error,
+        );
+      return required(
+        buildReplacementWorkspaceOwner(
+          { ...deps, session },
+          upstream,
+          id,
+          name,
+          locator,
+          vault,
+          local,
+        ),
+      ).pipe(
+        Effect.map((owner) => ({
+          name,
+          setup: () => required(owner.setup()),
+          revokeOtherRecoveryDevices: (request?: {
+            readonly compromised?: boolean;
+          }) =>
+            required(
+              owner.revokeOtherRecoveryDevices(request) as Effect.Effect<
+                any,
+                unknown
+              >,
+            ),
+        })),
+      );
+    });
 }
+
+/** The result of a replacement step that failed, naming the workspaces that stopped it. */
+const replacementFailure = (error: unknown) => ({
+  ok: false,
+  errorCode: mapRecoveryVaultErrorCode(error),
+  ...(error instanceof RecoveryWorkspacesMissing
+    ? { missingWorkspaceNames: [...error.names] }
+    : {}),
+});
 
 export async function handleVaultReplace(
   deps: RecoveryVaultDeps,
@@ -2234,12 +2287,6 @@ export async function handleVaultReplace(
 
   const recoveryFile = makeRecoveryFileSaver(deps.bridge, upstream);
   try {
-    const remoteWorkspaces = await queryE2eeWorkspaces(deps.bridge);
-    const unlocked = collectUnlockedWorkspaces(
-      deps,
-      remoteWorkspaces,
-      params.workspaceId,
-    );
     const method = params.method ?? 'password';
     const createSpec =
       method === 'file'
@@ -2262,27 +2309,27 @@ export async function handleVaultReplace(
       return { ok: false, errorCode: 'e2ee_recovery_invalid_input' };
     }
 
-    const outcome = (await Effect.runPromise(
-      upstream.e2eeVaultReplacement
-        .replaceAccountVaultOneStep({
-          locator,
-          create: createSpec,
-          compromised: params.compromised === true,
-          replacement,
-          openWorkspaces: (vault: any, localStore: any) =>
-            Effect.forEach(unlocked, (ws) =>
-              buildReplacementWorkspaceOwner(
-                deps,
-                upstream,
-                ws.id,
-                ws.name,
-                locator,
-                vault,
-                localStore,
-              ),
+    const outcome = (await withReplaceableWorkspaces(deps, upstream, (opened) =>
+      Effect.runPromise(
+        upstream.e2eeVaultReplacement
+          .replaceAccountVaultOneStep({
+            locator,
+            create: createSpec,
+            compromised: params.compromised === true,
+            replacement,
+            openWorkspaces: openReplacementOwners(
+              deps,
+              upstream,
+              opened,
+              locator,
             ),
-        })
-        .pipe(Effect.provide(vaultLayer)) as Effect.Effect<any, unknown, never>,
+          })
+          .pipe(Effect.provide(vaultLayer)) as Effect.Effect<
+          any,
+          unknown,
+          never
+        >,
+      ),
     )) as { outcome: string; step?: string; workspace?: string };
 
     return {
@@ -2293,10 +2340,10 @@ export async function handleVaultReplace(
         : { summary: 'Recovery vault replaced' }),
     };
   } catch (err) {
-    return {
-      ok: false,
-      errorCode: recoveryFile.failure() ?? mapRecoveryVaultErrorCode(err),
-    };
+    const fileFailure = recoveryFile.failure();
+    return fileFailure
+      ? { ok: false, errorCode: fileFailure }
+      : replacementFailure(err);
   } finally {
     for (const bytes of borrowedPrfs) bytes.fill(0);
     borrowedPrfs.clear();
@@ -2326,12 +2373,6 @@ export async function handleVaultContinueReplacement(
 
   let fileBytes: Uint8Array | undefined;
   try {
-    const remoteWorkspaces = await queryE2eeWorkspaces(deps.bridge);
-    const unlocked = collectUnlockedWorkspaces(
-      deps,
-      remoteWorkspaces,
-      params.workspaceId,
-    );
     let unlockSpec: any;
     if (params.fileBase64) {
       fileBytes = base64ToBytes(params.fileBase64);
@@ -2344,27 +2385,27 @@ export async function handleVaultContinueReplacement(
       return { ok: false, errorCode: 'e2ee_recovery_invalid_input' };
     }
 
-    const outcome = (await Effect.runPromise(
-      upstream.e2eeVaultReplacement
-        .continueAccountVaultReplacementWorkflow({
-          locator,
-          unlock: unlockSpec,
-          compromised: params.compromised === true,
-          replacement,
-          openWorkspaces: (vault: any, localStore: any) =>
-            Effect.forEach(unlocked, (ws) =>
-              buildReplacementWorkspaceOwner(
-                deps,
-                upstream,
-                ws.id,
-                ws.name,
-                locator,
-                vault,
-                localStore,
-              ),
+    const outcome = (await withReplaceableWorkspaces(deps, upstream, (opened) =>
+      Effect.runPromise(
+        upstream.e2eeVaultReplacement
+          .continueAccountVaultReplacementWorkflow({
+            locator,
+            unlock: unlockSpec,
+            compromised: params.compromised === true,
+            replacement,
+            openWorkspaces: openReplacementOwners(
+              deps,
+              upstream,
+              opened,
+              locator,
             ),
-        })
-        .pipe(Effect.provide(vaultLayer)) as Effect.Effect<any, unknown, never>,
+          })
+          .pipe(Effect.provide(vaultLayer)) as Effect.Effect<
+          any,
+          unknown,
+          never
+        >,
+      ),
     )) as { outcome: string };
 
     return {
@@ -2375,10 +2416,7 @@ export async function handleVaultContinueReplacement(
         : { summary: 'Recovery vault replacement completed' }),
     };
   } catch (err) {
-    return {
-      ok: false,
-      errorCode: mapRecoveryVaultErrorCode(err),
-    };
+    return replacementFailure(err);
   } finally {
     fileBytes?.fill(0);
     for (const bytes of borrowedPrfs) bytes.fill(0);
@@ -2401,135 +2439,141 @@ export async function handleVaultAbandonReplacement(
   const replacement = createRecoveryVaultReplacementPort(deps.bridge);
 
   try {
-    const remoteWorkspaces = await queryE2eeWorkspaces(deps.bridge);
-    const unlocked = collectUnlockedWorkspaces(
+    const { replacing } = await queryReplacementState(deps.bridge);
+    if (!replacing) return { ok: true, replacementOutcome: 'None' };
+    const outcome = (await withJournaledWorkspaces(
       deps,
-      remoteWorkspaces,
-      params.workspaceId,
-    );
+      local,
+      replacing,
+      (opened) =>
+        Effect.runPromise(
+          upstream.e2eeVaultReplacement
+            .abandonAccountVaultReplacementWorkflow({
+              replacement,
+              openAbandonWorkspaces: (vaultId: string, localStore: any) =>
+                Effect.forEach(opened, ({ workspace: ws, session }) =>
+                  Effect.gen(function* () {
+                    const refreshed = yield* Effect.tryPromise({
+                      try: () => session.refreshWorkspaceLedger(ws.id),
+                      catch: (err) => err,
+                    });
+                    const material = refreshed.material;
+                    const genesisRecord = refreshed.records[0];
+                    if (!genesisRecord) {
+                      return {
+                        name: ws.name,
+                        revokeOwnRecoveryDevice: () =>
+                          Effect.succeed({ outcome: 'Committed' as const }),
+                      };
+                    }
+                    const keySetRes = upstream.e2eeProtocol.deriveDeviceKeySet(
+                      material.seeds,
+                    );
+                    if (keySetRes._tag !== 'Success') {
+                      return yield* Effect.fail({ code: 'invalid-input' });
+                    }
+                    const inspected = (
+                      material.verifiedLedger as {
+                        inspectState: () => {
+                          devices: ReadonlyMap<string, { membershipId?: any }>;
+                        };
+                      }
+                    ).inspectState();
+                    const ownDevice = inspected.devices.get(
+                      material.deviceId.toLowerCase(),
+                    );
+                    if (!ownDevice || !ownDevice.membershipId) {
+                      return yield* Effect.fail({ code: 'unauthorized' });
+                    }
+                    const genesisRes = upstream.e2eeProtocol.Bytes.genesisHash(
+                      hexToBytes(material.genesisHash),
+                    );
+                    if (genesisRes._tag !== 'Success') {
+                      return yield* Effect.fail({ code: 'invalid-input' });
+                    }
+                    const personalSigner =
+                      yield* upstream.e2eeProtocol.makeDeviceKeySigner({
+                        signatureSeed: material.seeds.signatureSeed,
+                        encryptionPublicKey:
+                          keySetRes.success.bundle.encryptionPublicKey,
+                        transportPublicKey:
+                          keySetRes.success.bundle.transportPublicKey,
+                      });
 
-    const outcome = (await Effect.runPromise(
-      upstream.e2eeVaultReplacement
-        .abandonAccountVaultReplacementWorkflow({
-          replacement,
-          openAbandonWorkspaces: (vaultId: string, localStore: any) =>
-            Effect.forEach(unlocked, (ws) =>
-              Effect.gen(function* () {
-                const refreshed = yield* Effect.tryPromise({
-                  try: () => deps.session.refreshWorkspaceLedger(ws.id),
-                  catch: (err) => err,
-                });
-                const material = refreshed.material;
-                const genesisRecord = refreshed.records[0];
-                if (!genesisRecord) {
-                  return {
-                    name: ws.name,
-                    revokeOwnRecoveryDevice: () =>
-                      Effect.succeed({ outcome: 'Committed' as const }),
-                  };
-                }
-                const keySetRes = upstream.e2eeProtocol.deriveDeviceKeySet(
-                  material.seeds,
-                );
-                if (keySetRes._tag !== 'Success') {
-                  return yield* Effect.fail({ code: 'invalid-input' });
-                }
-                const inspected = (
-                  material.verifiedLedger as {
-                    inspectState: () => {
-                      devices: ReadonlyMap<string, { membershipId?: any }>;
-                    };
-                  }
-                ).inspectState();
-                const ownDevice = inspected.devices.get(
-                  material.deviceId.toLowerCase(),
-                );
-                if (!ownDevice || !ownDevice.membershipId) {
-                  return yield* Effect.fail({ code: 'unauthorized' });
-                }
-                const genesisRes = upstream.e2eeProtocol.Bytes.genesisHash(
-                  hexToBytes(material.genesisHash),
-                );
-                if (genesisRes._tag !== 'Success') {
-                  return yield* Effect.fail({ code: 'invalid-input' });
-                }
-                const personalSigner =
-                  yield* upstream.e2eeProtocol.makeDeviceKeySigner({
-                    signatureSeed: material.seeds.signatureSeed,
-                    encryptionPublicKey:
-                      keySetRes.success.bundle.encryptionPublicKey,
-                    transportPublicKey:
-                      keySetRes.success.bundle.transportPublicKey,
-                  });
-
-                const abandoner =
-                  yield* upstream.e2eeCore.abandonWorkspaceRecovery({
-                    vaultId,
-                    local: localStore,
-                    genesis: genesisRes.success,
-                    genesisRecord: new Uint8Array(genesisRecord),
-                    membershipId: ownDevice.membershipId,
-                    personalSigner,
-                    ledger: () =>
-                      Effect.tryPromise({
-                        try: async () =>
-                          (await deps.session.refreshWorkspaceLedger(ws.id))
-                            .material.verifiedLedger,
-                        catch: (err) => err,
-                      }),
-                    submitOriginal: (
-                      record: Uint8Array,
-                      registration: {
-                        readonly recoveryCredentialHash: Uint8Array;
-                      } | null,
-                      evidence: Uint8Array | null,
-                    ) =>
-                      Effect.tryPromise({
-                        try: async () => {
-                          const reqId = bytesToHex(
-                            upstream.e2eeProtocol
-                              .hashRecordBytes(record)
-                              .toBytes(),
-                          );
-                          const reply = await deps.bridge.cloud({
-                            transport: 'convex',
-                            kind: 'action',
-                            path: 'e2eeWorkspaces:appendRecord',
-                            workspaceId: ws.id,
-                            args: {
-                              workspaceId: ws.id,
-                              requestId: reqId,
-                              recordHex: bytesToHex(record),
-                              ...(evidence
-                                ? { evidenceHex: bytesToHex(evidence) }
-                                : {}),
-                              ...(registration
-                                ? {
-                                    credentialHash: bytesToHex(
-                                      registration.recoveryCredentialHash,
-                                    ),
-                                  }
-                                : {}),
+                    const abandoner =
+                      yield* upstream.e2eeCore.abandonWorkspaceRecovery({
+                        vaultId,
+                        local: localStore,
+                        genesis: genesisRes.success,
+                        genesisRecord: new Uint8Array(genesisRecord),
+                        membershipId: ownDevice.membershipId,
+                        personalSigner,
+                        ledger: () =>
+                          Effect.tryPromise({
+                            try: async () =>
+                              (await session.refreshWorkspaceLedger(ws.id))
+                                .material.verifiedLedger,
+                            catch: (err) => err,
+                          }),
+                        submitOriginal: (
+                          record: Uint8Array,
+                          registration: {
+                            readonly recoveryCredentialHash: Uint8Array;
+                          } | null,
+                          evidence: Uint8Array | null,
+                        ) =>
+                          Effect.tryPromise({
+                            try: async () => {
+                              const reqId = bytesToHex(
+                                upstream.e2eeProtocol
+                                  .hashRecordBytes(record)
+                                  .toBytes(),
+                              );
+                              const reply = await deps.bridge.cloud({
+                                transport: 'convex',
+                                kind: 'action',
+                                path: 'e2eeWorkspaces:appendRecord',
+                                workspaceId: ws.id,
+                                args: {
+                                  workspaceId: ws.id,
+                                  requestId: reqId,
+                                  recordHex: bytesToHex(record),
+                                  ...(evidence
+                                    ? { evidenceHex: bytesToHex(evidence) }
+                                    : {}),
+                                  ...(registration
+                                    ? {
+                                        credentialHash: bytesToHex(
+                                          registration.recoveryCredentialHash,
+                                        ),
+                                      }
+                                    : {}),
+                                },
+                              });
+                              const outcome = readAppendOutcome(reply);
+                              await session.refreshWorkspaceLedger(ws.id);
+                              return {
+                                outcome,
+                                record: new Uint8Array(record),
+                              };
                             },
-                          });
-                          const outcome = readAppendOutcome(reply);
-                          await deps.session.refreshWorkspaceLedger(ws.id);
-                          return {
-                            outcome,
-                            record: new Uint8Array(record),
-                          };
-                        },
-                        catch: (err) => err,
-                      }),
-                  });
-                return {
-                  name: ws.name,
-                  revokeOwnRecoveryDevice: abandoner.revokeOwnRecoveryDevice,
-                };
-              }),
-            ),
-        })
-        .pipe(Effect.provide(vaultLayer)) as Effect.Effect<any, unknown, never>,
+                            catch: (err) => err,
+                          }),
+                      });
+                    return {
+                      name: ws.name,
+                      revokeOwnRecoveryDevice:
+                        abandoner.revokeOwnRecoveryDevice,
+                    };
+                  }),
+                ),
+            })
+            .pipe(Effect.provide(vaultLayer)) as Effect.Effect<
+            any,
+            unknown,
+            never
+          >,
+        ),
     )) as { outcome: string };
 
     return {
@@ -2540,10 +2584,7 @@ export async function handleVaultAbandonReplacement(
         : { summary: 'Recovery vault replacement abandoned' }),
     };
   } catch (err) {
-    return {
-      ok: false,
-      errorCode: mapRecoveryVaultErrorCode(err),
-    };
+    return replacementFailure(err);
   }
 }
 
