@@ -198,3 +198,27 @@ test('a setup retry or cancel whose answer was lost is repeated and applies once
     assert.equal(ids.size, 1, expected);
   }
 });
+
+test('a Keep or Remove whose answer was lost is repeated and applies once', async () => {
+  for (const decision of ['keep', 'remove']) {
+    resetUnansweredChanges();
+    const ids = new Set();
+    let lose = 1;
+    const send = async (op) => {
+      ids.add(op.operationId);
+      if (lose-- > 0) throw new Error('setting_write_unknown');
+      return { ok: true };
+    };
+    const request = { action: 'review', id: 'a1', revision: 3, decision };
+    await assert.rejects(
+      changeThroughMachine(args({ send }, request)),
+      /setting_write_unknown/,
+    );
+    const change = await changeThroughMachine(args({ send }, request));
+    assert.equal(ids.size, 1, decision);
+    assert.deepEqual(
+      change,
+      decision === 'keep' ? { kept: 'a1' } : { removeProvider: 'a1' },
+    );
+  }
+});

@@ -8,11 +8,7 @@ import type {
 } from '../contract/settings.ts';
 import type { MachinePresence } from '../models/machines.ts';
 import { openSettings, settingsRows } from './settings';
-import {
-  isEncryptedWorkspace,
-  isEncryptedWorkspaceKnown,
-  machineRpc,
-} from './machine-rpc';
+import { machineRpc } from './machine-rpc';
 import { machineOwnsAgentConfig, type AgentConfigSender } from './agent-config';
 import { changeThroughMachine } from './provider-machine-change';
 import { registryProviderCatalog } from '../protocol/provider-catalog';
@@ -109,6 +105,7 @@ export function providerRows(
         command: text(launch.command),
         args: strings(launch.args),
         readOnly,
+        ...(value.needsReview === true ? { needsReview: true } : {}),
       });
     } else if (
       row.key[0] === 'providerSetup' &&
@@ -169,15 +166,6 @@ export async function agentProviders(
   send?: AgentConfigSender,
 ): Promise<Result> {
   check();
-  // Agent changes need the machine's request, which an encrypted workspace's channel does not
-  // carry here; they are refused before anything is read or written.
-  if (
-    request.action !== 'list' &&
-    request.action !== 'refresh' &&
-    (isEncryptedWorkspaceKnown(request.workspaceId) ||
-      (await isEncryptedWorkspace(request.workspaceId, grant)))
-  )
-    throw new Error('agent_config_channel_unavailable');
   const listing = request.action === 'list' && !!live;
   const meta = listing
     ? { flock: live!.meta }
@@ -185,7 +173,6 @@ export async function agentProviders(
         cached: true,
       });
   check();
-  const encrypted = isEncryptedWorkspaceKnown(request.workspaceId);
   const machines = settingsRows('machine', meta.flock).map((item) => {
     const room = `machine-${item.id}`,
       root = object(meta.flock.get(['m', room]));
@@ -199,10 +186,9 @@ export async function agentProviders(
     const protocol = object(field('protocolCapabilities'));
     // Why this device cannot add, change or sign in to the machine's Agents; display only,
     // the machine checks again. Same order as the other apps.
-    let agentBlock: 'not-owner' | 'outdated' | 'encrypted' | undefined;
+    let agentBlock: 'not-owner' | 'outdated' | undefined;
     if (!manages) agentBlock = 'not-owner';
     else if (!machineOwnsAgentConfig(protocol)) agentBlock = 'outdated';
-    else if (encrypted) agentBlock = 'encrypted';
     return {
       id: item.id,
       name: item.name,
@@ -237,6 +223,8 @@ export async function agentProviders(
     selected = request.machineId;
   else if (request.action === 'delete' || request.action === 'refresh')
     selected = request.base.machineId;
+  else if (request.action === 'review' || request.action === 'reviewRead')
+    selected = request.machineId;
   else selected = request.setup.machineId;
   if (selected && !machines.some((item) => item.id === selected))
     throw new Error('machine_unavailable');
@@ -361,11 +349,18 @@ export async function agentProviders(
         send,
       });
       const rows = displayed;
+      if (change.review) result.review = change.review;
       const removed = new Set(
         [change.removeProvider, change.provider?.id].filter(Boolean),
       );
       result.providers.push(
-        ...rows.providers.filter((item) => !removed.has(item.id)),
+        ...rows.providers
+          .filter((item) => !removed.has(item.id))
+          .map((item) => {
+            if (item.id !== change.kept) return item;
+            const { needsReview: _review, ...kept } = item;
+            return kept;
+          }),
         ...(change.provider ? [change.provider] : []),
       );
       result.setups.push(

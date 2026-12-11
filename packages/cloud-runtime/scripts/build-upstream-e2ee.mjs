@@ -120,6 +120,10 @@ const SUBPATH_MAP = new Map([
     'packages/shared/src/encrypted-attachment.ts',
   ],
   [
+    '@lody/shared/e2ee-device-notes',
+    'packages/shared/src/e2ee-device-notes.ts',
+  ],
+  [
     '@lody/shared/e2ee-device-signature',
     'packages/shared/src/e2ee-device-signature.ts',
   ],

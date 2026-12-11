@@ -26,6 +26,8 @@ export type E2eeRpcGrant = () => Promise<{
 }>;
 
 export type E2eeRpcReply = {
+  /** The device that signed the request; sealed exchanges bind it. */
+  requesterDevice?: string;
   result?: unknown;
   error?: { code?: string; message?: string; data?: unknown };
 };
@@ -820,6 +822,7 @@ async function runE2eeMachineRpc(
     workspaceId,
     machineId,
   );
+  const requesterDevice = entry.requesterDevice;
   const responseStream = upstream.e2eeRpcResource.e2eeRpcResponseStream(
     workspaceId,
     entry.requesterDevice,
@@ -1007,5 +1010,5 @@ async function runE2eeMachineRpc(
 
   enter('reply');
   ensureResponseReader(channel);
-  return replyPromise;
+  return replyPromise.then((reply) => ({ ...reply, requesterDevice }));
 }

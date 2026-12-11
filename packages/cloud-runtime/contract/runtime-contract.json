@@ -1127,6 +1127,42 @@
           "properties": {
             "workspaceId": { "type": "string", "minLength": 1 },
             "userId": { "type": "string" },
+            "action": { "type": "string", "const": "reviewRead" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "id": { "type": "string", "minLength": 1 }
+          },
+          "required": ["workspaceId", "userId", "action", "machineId", "id"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "review" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "id": { "type": "string", "minLength": 1 },
+            "revision": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "decision": { "type": "string", "enum": ["keep", "remove"] }
+          },
+          "required": [
+            "workspaceId",
+            "userId",
+            "action",
+            "machineId",
+            "id",
+            "revision",
+            "decision"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
             "action": { "type": "string", "const": "retrySetup" },
             "setup": { "$ref": "ProviderSetup" }
           },
@@ -1158,7 +1194,7 @@
               "readOnly": { "type": "boolean" },
               "agentBlock": {
                 "type": "string",
-                "enum": ["not-owner", "outdated", "encrypted"]
+                "enum": ["not-owner", "outdated"]
               },
               "online": { "type": "boolean" },
               "supportsSetup": { "type": "boolean" },
@@ -1193,7 +1229,8 @@
           }
         },
         "presets": { "type": "array", "items": { "$ref": "ProviderPreset" } },
-        "authRequired": { "type": "boolean" }
+        "authRequired": { "type": "boolean" },
+        "review": { "$ref": "ProviderReview" }
       },
       "required": ["machines", "providers", "setups", "catalog"]
     },
@@ -5234,7 +5271,8 @@
           "type": "array",
           "items": { "type": "string", "maxLength": 4096 }
         },
-        "readOnly": { "type": "boolean" }
+        "readOnly": { "type": "boolean" },
+        "needsReview": { "type": "boolean" }
       },
       "required": [
         "id",
@@ -5292,6 +5330,45 @@
         "tokenEnvKey",
         "protectedEnvKeys",
         "modes"
+      ]
+    },
+    "ProviderReview": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string" },
+        "revision": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cliType": { "type": "string" },
+        "agentType": { "type": "string" },
+        "command": { "type": "string" },
+        "runtime": { "type": "array", "items": { "type": "string" } },
+        "endpoint": { "type": "string" },
+        "gateway": { "type": "string" },
+        "env": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string" },
+              "value": { "type": "string" }
+            },
+            "required": ["name"]
+          }
+        },
+        "prompt": { "type": "string" }
+      },
+      "required": [
+        "id",
+        "name",
+        "revision",
+        "cliType",
+        "agentType",
+        "runtime",
+        "env"
       ]
     },
     "ProviderRuntimeOverrides": {

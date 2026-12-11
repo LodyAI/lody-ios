@@ -9,8 +9,8 @@ import type { RpcReply } from './machine-rpc';
  *
  * Wire contract: LodyAI/Lody `specs/machine-owned-agent-config.md`. The ordinary-workspace route
  * names no requesting device, so both sealed envelopes bind an empty one. Encrypted workspaces
- * need a signed feature request this app's bundled channel does not carry yet, so they are
- * refused here (`agent_config_channel_unavailable`) rather than written to the document.
+ * send the same exchange through the signed feature channel and bind the signing device;
+ * `machineRpc` never sends it in plaintext there.
  */
 export const MACHINE_AGENT_CONFIG_CAPABILITY = 'machineAgentConfig';
 export const AGENT_CONFIG_METHOD = 'machine/agent-config';
@@ -39,6 +39,8 @@ export type AgentConfigOutcome =
   | {
       ok: true;
       configs?: AgentConfigView[];
+      /** Found in the shared document before the machine owned its Agents; cannot run yet. */
+      pendingReview?: AgentConfigView[];
       revision?: number;
       id?: string;
     }
@@ -99,13 +101,19 @@ function succeeded<T>(result: unknown): T {
 /** The associated data of both envelopes; they open only for this machine and exchange. */
 export const exchangeContext = (
   direction: 'operation' | 'outcome',
-  scope: { workspaceId: string; machineId: string; exchangeId: string },
+  scope: {
+    workspaceId: string;
+    machineId: string;
+    exchangeId: string;
+    /** Empty on the ordinary route, which names no device. */
+    requesterDevice: string;
+  },
 ) =>
   JSON.stringify([
     `lody-e2ee-agent-config-${direction}-v1`,
     scope.workspaceId,
     scope.machineId,
-    '',
+    scope.requesterDevice,
     scope.exchangeId,
   ]);
 
@@ -117,12 +125,21 @@ async function exchange(
   operation: AgentConfigOperation,
   send: AgentConfigTransport,
   state: { executing: boolean },
+  encrypted: boolean,
 ): Promise<AgentConfigOutcome> {
   const box = await sealedBox();
   const exchangeId = crypto.randomUUID();
+  let device = '';
   const answer = async (params: Obj, action: string) => {
     if (action === 'execute') state.executing = true;
     const reply = await send(params);
+    // Both requests of one exchange must come from one device, which both envelopes bind.
+    if (encrypted) {
+      if (!reply.requesterDevice) throw new Error('agent_config_unanswered');
+      if (action === 'prepare') device = reply.requesterDevice;
+      else if (reply.requesterDevice !== device)
+        throw new Error('agent_config_unanswered');
+    }
     const result = object(reply.result);
     if (
       reply.error ||
@@ -144,7 +161,11 @@ async function exchange(
   )
     throw new Error('agent_config_unanswered');
   const context = (direction: 'operation' | 'outcome') =>
-    exchangeContext(direction, { ...scope, exchangeId });
+    exchangeContext(direction, {
+      ...scope,
+      exchangeId,
+      requesterDevice: device,
+    });
   const generated = succeeded<{ seed: Uint8Array; publicKey: Uint8Array }>(
     (box.generateXWingSealedBoxKey as () => unknown)(),
   );
@@ -210,22 +231,27 @@ const CODES = new Set(['conflict', 'not-found', 'invalid', 'unavailable']);
 export function parseOutcome(value: unknown): AgentConfigOutcome {
   const outcome = object(value);
   if (outcome.ok === true) {
-    const configs = Array.isArray(outcome.configs)
-      ? (outcome.configs.map(object) as AgentConfigView[])
-      : undefined;
-    if (
-      configs?.some(
-        (item) =>
-          !text(item.id) ||
-          !text(item.machineId) ||
-          typeof item.revision !== 'number' ||
-          !object(item.env),
+    const views = (value: unknown) => {
+      if (!Array.isArray(value)) return undefined;
+      const list = value.map(object) as AgentConfigView[];
+      if (
+        list.some(
+          (item) =>
+            !text(item.id) ||
+            !text(item.machineId) ||
+            typeof item.revision !== 'number' ||
+            !object(item.env),
+        )
       )
-    )
-      throw new Error('agent_config_unanswered');
+        throw new Error('agent_config_unanswered');
+      return list;
+    };
+    const configs = views(outcome.configs);
+    const pendingReview = views(outcome.pendingReview);
     return {
       ok: true,
       ...(configs ? { configs } : {}),
+      ...(pendingReview ? { pendingReview } : {}),
       ...(typeof outcome.revision === 'number'
         ? { revision: outcome.revision }
         : {}),
@@ -256,9 +282,11 @@ export async function requestAgentConfig(
   grant: Grant,
   signal: AbortSignal,
   transport?: AgentConfigTransport,
+  /** Tests name it; otherwise the workspace decides. */
+  encryptedOverride?: boolean,
 ): Promise<AgentConfigOutcome> {
-  if (!transport && (await isEncryptedWorkspace(scope.workspaceId, grant)))
-    throw new Error('agent_config_channel_unavailable');
+  const encrypted =
+    encryptedOverride ?? (await isEncryptedWorkspace(scope.workspaceId, grant));
   const send: AgentConfigTransport =
     transport ??
     ((params) =>
@@ -274,7 +302,7 @@ export async function requestAgentConfig(
       ));
   const state = { executing: false };
   try {
-    return await exchange(scope, operation, send, state);
+    return await exchange(scope, operation, send, state, encrypted);
   } catch (error) {
     if (
       error instanceof Error &&
@@ -285,7 +313,7 @@ export async function requestAgentConfig(
     if (!state.executing) throw new Error('machine_unavailable');
   }
   try {
-    return await exchange(scope, operation, send, state);
+    return await exchange(scope, operation, send, state, encrypted);
   } catch (error) {
     if (
       error instanceof Error &&
