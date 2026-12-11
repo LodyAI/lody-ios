@@ -81,6 +81,13 @@ extension DataRuntime {
     return .init(effectivePlanTier: tier, checkoutPending: pending)
   }
   func releaseReserve(_ id: String) {
+    let next = (externalReserveCounts[id] ?? 0) - 1
+    if next > 0 {
+      externalReserveCounts[id] = next
+      return
+    }
+    externalReserveCounts.removeValue(forKey: id)
+    guard !previewReserved.contains(id) else { return }
     reservedSessions.removeAll { $0 == id }
     dispatch(RuntimeContract.Calls.ReleaseReserve.self, .init(sessionId: id))
   }

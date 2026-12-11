@@ -818,6 +818,8 @@ struct ChatListStatusHooks {}
   var forwarded: ((String, [String: Any]) -> Void)?
   var owners: [String: WorkspaceMember] = [:]
   var status: ChatListStatusHooks?
+  var previewControllerProvider: ((_ row: LodyListRow, _ width: CGFloat) -> UIViewController?)?
+  var isReordering = false
   var archivedStyle = false
   var projectIndexEnabled = false
   var pinsGroupLabels = false

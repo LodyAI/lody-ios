@@ -39,6 +39,8 @@ import type { RoostHistoryReplicaOptions } from '../roost-history-replica';
 import type { ReplicaChannelClient } from './channel-rpc';
 import {
   RoostLocalReadOnlyError,
+  extractTerminalPayloadProtectionReason,
+  getTerminalPayloadProtectionReason,
   getTransportErrorStatus,
   isTerminalRefusalStatus,
   isWriteBlockedTransportError,
@@ -46,6 +48,7 @@ import {
   terminalHealthRefusalStatus,
   toRefusalError,
   toRetryFailure,
+  type TerminalPayloadProtectionReason,
 } from './errors';
 import { classifyAppliedRemoteUpdates } from './projection';
 import {
@@ -194,6 +197,26 @@ export function createLeaderOperations(core: ReplicaCore) {
     return closing;
   };
 
+  const handleTerminalProtection = (reason: TerminalPayloadProtectionReason): void => {
+    if (core.refusedError) return;
+    try {
+      core.options.e2ee?.onTerminalProtectionError?.(reason);
+    } catch {
+      // Callback isolation
+    }
+    if (!core.refusedError) {
+      core.refusedError = new RoostCloudHistoryRequestError(403);
+      core.hasAuthorizedWindow = false;
+      core.localWrittenIds.clear();
+      core.pendingFollowerWrite = false;
+      core.peerLocalWritePending = false;
+      core.channel.rejectPending(core.refusedError);
+      core.report({ phase: 'refused' });
+      core.channel.broadcastSyncStatus({ phase: 'refused' }, false);
+      void teardownLeaderRuntime();
+    }
+  };
+
   const mapHealthToSyncState = (health: ExplicitDurableHealth): void => {
     if (core.refusedError) return;
     if (syncedLastErrorRef !== undefined && health.lastError !== syncedLastErrorRef) {
@@ -206,6 +229,11 @@ export function createLeaderOperations(core: ReplicaCore) {
       health.online
         ? undefined
         : health.lastError;
+    const terminalProtection = getTerminalPayloadProtectionReason(err);
+    if (terminalProtection !== undefined) {
+      handleTerminalProtection(terminalProtection);
+      return;
+    }
     const httpStatus = getTransportErrorStatus(err);
     const writeBlockedErr = health.writeBlocked && isWriteBlockedTransportError(err);
     if (writeBlockedErr) {
@@ -321,6 +349,11 @@ export function createLeaderOperations(core: ReplicaCore) {
       )
       .catch((error) => {
         if (core.refusedError) throw core.refusedError;
+        const terminalProtection = extractTerminalPayloadProtectionReason(error);
+        if (terminalProtection !== undefined) {
+          handleTerminalProtection(terminalProtection);
+          throw core.refusedError ?? new RoostCloudHistoryRequestError(403);
+        }
         if (!core.isSyncAllowed()) throw new RoostCloudHistoryTransportError();
         const classified = normalizeReplicaFailure(error);
         const refusal = toRefusalError(classified);
@@ -462,6 +495,11 @@ export function createLeaderOperations(core: ReplicaCore) {
       });
     } catch (error) {
       if (core.refusedError) throw core.refusedError;
+      const terminalProtection = extractTerminalPayloadProtectionReason(error);
+      if (terminalProtection !== undefined) {
+        handleTerminalProtection(terminalProtection);
+        throw core.refusedError ?? new RoostCloudHistoryRequestError(403);
+      }
       if (error instanceof DurableFailure) {
         if (isWriteBlockedTransportError(error.transport)) {
           if (!core.isSyncAllowed()) throw new RoostCloudHistoryTransportError();
@@ -490,6 +528,11 @@ export function createLeaderOperations(core: ReplicaCore) {
       return true;
     }
     const health = leader.subscription.health;
+    const healthTerminalProtection = getTerminalPayloadProtectionReason(health.lastError);
+    if (healthTerminalProtection !== undefined) {
+      handleTerminalProtection(healthTerminalProtection);
+      throw core.refusedError ?? new RoostCloudHistoryRequestError(403);
+    }
     if (health.writeBlocked && isWriteBlockedTransportError(health.lastError)) {
       throw latchWriteBlockedOnLeader(leader, getTransportErrorStatus(health.lastError));
     }
@@ -864,6 +907,10 @@ export function createLeaderOperations(core: ReplicaCore) {
       try {
         await runtime.runPromise(subscription.awaitReady, { signal: readyAbort.signal });
       } catch (error) {
+        const terminalProtection = extractTerminalPayloadProtectionReason(error);
+        if (terminalProtection !== undefined) {
+          handleTerminalProtection(terminalProtection);
+        }
         if (core.refusedError) throw core.refusedError;
         if (initialHealthFailure) throw initialHealthFailure;
         if (error instanceof DurableFailure) throw normalizeReplicaFailure(error);
@@ -949,6 +996,11 @@ export function createLeaderOperations(core: ReplicaCore) {
       throw new RoostCloudHistoryTransportError();
     } catch (error) {
       if (core.refusedError) throw core.refusedError;
+      const terminalProtection = extractTerminalPayloadProtectionReason(error);
+      if (terminalProtection !== undefined) {
+        handleTerminalProtection(terminalProtection);
+        throw core.refusedError ?? new RoostCloudHistoryRequestError(403);
+      }
       if (
         core.leaderRuntime === leader &&
         error instanceof DurableFailure &&

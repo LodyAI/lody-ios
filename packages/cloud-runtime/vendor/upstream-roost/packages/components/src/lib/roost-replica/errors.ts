@@ -53,6 +53,65 @@ export function isWriteBlockedTransportError(error: TransportError | undefined):
   return code !== undefined && WRITE_BLOCKED_SERVER_CODES.has(code);
 }
 
+export type TerminalPayloadProtectionReason =
+  | 'plaintext_forbidden'
+  | 'wrong_payload_kind'
+  | 'invalid_envelope';
+
+const TERMINAL_PAYLOAD_PROTECTION_REASONS = new Set<string>([
+  'plaintext_forbidden',
+  'wrong_payload_kind',
+  'invalid_envelope',
+]);
+
+export function getTerminalPayloadProtectionReason(
+  error: TransportError | undefined
+): TerminalPayloadProtectionReason | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  if (!('code' in error) || error.code !== 'payload_protection_error') {
+    return undefined;
+  }
+  const reason = 'reason' in error ? error.reason : undefined;
+  if (typeof reason === 'string' && TERMINAL_PAYLOAD_PROTECTION_REASONS.has(reason)) {
+    return reason as TerminalPayloadProtectionReason;
+  }
+  return undefined;
+}
+
+export function extractTerminalPayloadProtectionReason(
+  error: unknown
+): TerminalPayloadProtectionReason | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current != null; depth += 1) {
+    if (current instanceof DurableFailure) {
+      const fromTransport = getTerminalPayloadProtectionReason(current.transport);
+      if (fromTransport) return fromTransport;
+    }
+    if (typeof current !== 'object') break;
+    const candidate = current as {
+      code?: unknown;
+      reason?: unknown;
+      name?: unknown;
+      cause?: unknown;
+      transport?: TransportError;
+    };
+    if (candidate.transport) {
+      const fromTransport = getTerminalPayloadProtectionReason(candidate.transport);
+      if (fromTransport) return fromTransport;
+    }
+    if (
+      (candidate.code === 'payload_protection_error' ||
+        candidate.name === 'PayloadProtectionError') &&
+      typeof candidate.reason === 'string' &&
+      TERMINAL_PAYLOAD_PROTECTION_REASONS.has(candidate.reason)
+    ) {
+      return candidate.reason as TerminalPayloadProtectionReason;
+    }
+    current = candidate.cause;
+  }
+  return undefined;
+}
+
 export function isTerminalRefusalStatus(httpStatus: number | undefined): httpStatus is number {
   return httpStatus === 401 || httpStatus === 403 || httpStatus === 404 || httpStatus === 410;
 }
