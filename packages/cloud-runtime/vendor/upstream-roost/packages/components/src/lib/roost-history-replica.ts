@@ -107,6 +107,9 @@ export type RoostHistoryReplicaOptions = {
     readonly provider: PayloadProtectionProvider;
     readonly readPolicy?: 'encrypted-only';
     readonly writePolicy?: 'encrypt';
+    readonly onTerminalProtectionError?: (
+      reason: 'plaintext_forbidden' | 'wrong_payload_kind' | 'invalid_envelope'
+    ) => void;
   };
   readonly canWrite?: () => boolean;
   readonly isSyncAllowed?: () => boolean;

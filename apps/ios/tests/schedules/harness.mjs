@@ -90,6 +90,7 @@ export async function loadSchedules({ proposals = false } = {}) {
                 }
                 notice.meta = { ...notice.meta, ...args.patch };
               }
+              export function assertNoticeWritable() {}
               export async function readyHistory() { return []; }
             `,
           }));

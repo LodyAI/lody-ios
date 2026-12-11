@@ -22,8 +22,14 @@ import {
   refreshSessionUsage,
 } from './session';
 import { sessionActionMeta } from './fork-session';
-import { acquireMobileRoostReplica } from './upstream-roost-history';
-import { machineSupportsSessionHistoryProtocol } from './upstream-roost.js';
+import {
+  acquireMobileRoostReplica,
+  disposeEncryptedRoostReplicasForWorkspace,
+} from './upstream-roost-history';
+import {
+  machineSupportsE2eeRoostStreams,
+  machineSupportsSessionHistoryProtocol,
+} from './upstream-roost.js';
 import {
   createLocalStorageHighWaterStore,
   createSessionPrefetchCoordinator,
@@ -298,6 +304,14 @@ const e2eeBridge: E2eeHostBridge = {
   },
 };
 const e2eeSession = new E2eeSessionController(e2eeBridge);
+e2eeSession.onWorkspaceDeleted((workspaceId) => {
+  void disposeEncryptedRoostReplicasForWorkspace(workspaceId, {
+    deleteDatabase: true,
+  });
+});
+e2eeSession.onWorkspaceDeactivated((workspaceId) => {
+  void disposeEncryptedRoostReplicasForWorkspace(workspaceId);
+});
 setE2eeRpcSession(e2eeSession);
 registerE2eeRpcHandler({
   isWorkspaceEncrypted: (workspaceId) =>
@@ -2094,6 +2108,15 @@ async function prefetchSessionOnce(
     if (typeof meta.machineId !== 'string' || !meta.machineId) {
       return 'skipped';
     }
+    const isEncryptedWorkspace =
+      state.workspaceMode === 'e2ee' ||
+      e2eeSession.isWorkspaceEncrypted(workspaceId);
+    if (
+      isEncryptedWorkspace &&
+      e2eeSession.getStatus(workspaceId).state !== 'unlocked'
+    ) {
+      return 'skipped';
+    }
     const machineRoom = `machine-${meta.machineId}`;
     const machine = sessionActionMeta(
       replica.flock.get(['m', machineRoom]),
@@ -2103,6 +2126,12 @@ async function prefetchSessionOnce(
     if (
       machine !== undefined &&
       !machineSupportsSessionHistoryProtocol(machine)
+    ) {
+      return 'skipped';
+    }
+    if (
+      isEncryptedWorkspace &&
+      (!machine || !machineSupportsE2eeRoostStreams(machine))
     ) {
       return 'skipped';
     }
@@ -2151,6 +2180,13 @@ async function prefetchSessionOnce(
       getGrant: scopedGrant,
       signal,
       isCurrent,
+      ...(isEncryptedWorkspace
+        ? {
+            encrypted: true,
+            e2eeSession,
+            workspaceReadOnly: state.workspaceReadOnly === true,
+          }
+        : {}),
     });
     try {
       await raceSignal(roostReplica.prepareLatestWindow(), signal);
