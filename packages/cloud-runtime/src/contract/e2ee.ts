@@ -142,6 +142,24 @@ export const E2eePasskeyResult = z
   .meta({ id: 'E2eePasskeyResult' });
 export type E2eePasskeyResult = z.output<typeof E2eePasskeyResult>;
 
+/** Shows the system save sheet, then reads the saved file back. `ok` means the user has
+ * these exact bytes; only then may the runtime upload anything that depends on them. */
+export const E2eeSaveFileParams = z
+  .object({
+    fileName: z.string().min(1),
+    dataBase64: z.string().min(1),
+  })
+  .meta({ id: 'E2eeSaveFileParams' });
+export type E2eeSaveFileParams = z.input<typeof E2eeSaveFileParams>;
+
+export const E2eeSaveFileResult = z
+  .object({
+    ok: z.boolean(),
+    errorCode: z.string().optional(),
+  })
+  .meta({ id: 'E2eeSaveFileResult' });
+export type E2eeSaveFileResult = z.output<typeof E2eeSaveFileResult>;
+
 export const E2eeAttachmentManifest = z
   .object({
     v: z.number().int().min(1).max(1),

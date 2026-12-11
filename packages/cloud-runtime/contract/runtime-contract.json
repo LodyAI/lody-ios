@@ -500,6 +500,11 @@
       "result": "E2eePasskeyResult",
       "timeoutMs": 120000
     },
+    "e2eeSaveFile": {
+      "params": "E2eeSaveFileParams",
+      "result": "E2eeSaveFileResult",
+      "timeoutMs": 600000
+    },
     "githubMentions": {
       "params": "GitHubMentionsParams",
       "result": "GitHubMentionsResult",
@@ -3103,6 +3108,22 @@
         }
       },
       "required": ["ok", "state"]
+    },
+    "E2eeSaveFileParams": {
+      "type": "object",
+      "properties": {
+        "fileName": { "type": "string", "minLength": 1 },
+        "dataBase64": { "type": "string", "minLength": 1 }
+      },
+      "required": ["fileName", "dataBase64"]
+    },
+    "E2eeSaveFileResult": {
+      "type": "object",
+      "properties": {
+        "ok": { "type": "boolean" },
+        "errorCode": { "type": "string" }
+      },
+      "required": ["ok"]
     },
     "E2eeSecurityEventSummary": {
       "type": "object",
