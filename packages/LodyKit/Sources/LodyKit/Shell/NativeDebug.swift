@@ -149,6 +149,7 @@ enum NativeDebug {
     var id = scenario
     var fields: [String: Any] = [:]
     let variants = ["session-preview-": "session-preview", "activity-preview-": "activity-preview",
+      "home-machine-pairing-preview-": "home-machine-pairing-preview",
       "settings-baseline-": "settings-baseline", "edit-message-": "edit-message-preview"]
     for (prefix, page) in variants where scenario.hasPrefix(prefix) && scenario != page {
       id = page; fields["scenario"] = String(scenario.dropFirst(prefix.count)); break

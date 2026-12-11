@@ -128,6 +128,7 @@ enum LodyNativePages {
     "notification-preview": { _ in NotificationPreviewController() },
     "onboarding": { _ in OnboardingController() },
     "onboarding-preview": { _ in OnboardingPreviewController() },
+    "home-machine-pairing-preview": { params in HomeMachinePairingPreview.make(scenario: params["scenario"] as? String ?? "live") },
     "mention-picker": { params in MentionPickerController.page(params) },
     "create-session": { params in CreateSessionHostController(params: decode(CreateSessionHostParams.self, params) ?? CreateSessionHostParams()) },
     "create-session-preview": { params in CreateSessionPreviewController(scenario: params["scenario"] as? String ?? "create-parity") },

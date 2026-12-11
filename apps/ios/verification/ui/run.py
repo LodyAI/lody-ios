@@ -20,7 +20,7 @@ from simulator import DEVICE_TYPES, run_with_simulator, SimulatorPool
 CHAT = ROOT / 'apps/ios/verification/kit/chat'
 # Each retained scene owns its services in Swift and exercises production controllers.
 BATCHES = {
-    'pages': ['onboarding', 'home', 'home-grouping-crash', 'home-settings', 'home-workspace', 'schedules', 'home-states', 'navigation', 'licenses', 'create-parity', 'model-memory', 'project-picker', 'branch-picker', 'directory', 'project', 'activity', 'notifications', 'diagnostics', 'settings-baseline', 'preferences', 'queued-message-behavior'],
+    'pages': ['onboarding', 'home', 'home-machine-pairing', 'home-grouping-crash', 'home-settings', 'home-workspace', 'schedules', 'home-states', 'navigation', 'licenses', 'create-parity', 'model-memory', 'project-picker', 'branch-picker', 'directory', 'project', 'activity', 'notifications', 'diagnostics', 'settings-baseline', 'preferences', 'queued-message-behavior'],
     'send': ['send', 'send-queue', 'send-guide', 'send-interrupt', 'send-rounds', 'send-scroll-guide', 'send-scroll-queue', 'send-scroll-normal', 'session-native', 'proposal-cards', 'session-simulator', 'permission-native', 'item-details', 'edit-message', 'message-quote', 'session-share', 'agent-error', 'native-diff', 'native-workspace-changes', 'native-file-content', 'dictation', 'run-config-late', 'run-config-desktop-medium'],
     'settings': ['agents-settings', 'agents-presets', 'agents-pi', 'agents-auth-methods', 'prompt-shortcuts', 'project-visibility', 'github-settings', 'ai-usage', 'agent-roles', 'workspace-members', 'machines', 'e2ee-approval'],
 }
@@ -39,6 +39,7 @@ STATUS_CASES = ('home-status', 'home-status-drag')
 CASES = PHONE_CASES + PAD_CASES + list(STATUS_CASES) + ['toast', 'thinking', 'home-create', 'session-delete', 'session-search', 'devices', 'workspace-general', 'workspace-lifecycle', 'morph', 'sheet-zoom-project', 'mentions-production', 'mentions-room', 'create-composer-resize', 'today', 'today-move', 'markdown-links', 'e2ee-onboarding', 'e2ee-pairing', 'e2ee-pairing-scan', 'e2ee-recovery', 'e2ee-management-and-gates']
 HOME_CASES = {'home-grouping-crash', 'home-create', 'schedules', 'home-states', 'session-search', 'session-search-pad', 'morph', 'sheet-zoom-project', 'mentions-production', 'mentions-room', 'home', 'home-settings', 'home-workspace', 'licenses', 'navigation', 'ipad', 'ipad-create', 'ipad-chrome', 'ipad-sidebar', 'ipad-today-pin', 'wide-panel', 'pad-layout', 'session-delete', 'session-delete-pad', 'devices', 'devices-pad', 'workspace-general', 'workspace-lifecycle', *STATUS_CASES}
 PREVIEW = {
+    'home-machine-pairing': 'home-machine-pairing-preview',
     'toast': 'session-preview-live',
     'thinking': 'session-preview-thinking',
     'markdown-links': 'session-preview-markdown-links',
@@ -284,6 +285,7 @@ READY = {
     'composer-fullscreen': 'session-input',
     'inbox': 'inbox-wait',
     'onboarding': 'auth.native.github',
+    'home-machine-pairing': 'home-copy-install-command',
     'today': 'today-row-text-n-1',
     'today-move': 'today-row-text-n-1',
     'e2ee-onboarding': 'e2ee-create-name-field',
@@ -572,7 +574,7 @@ try:
                     ui.element('preview-image:attachment:ui-verify-image')
                 ui.capture('before')
                 script = Path(__file__).with_name(f'{case}.py') if case in ['toast', 'thinking', 'markdown-links', 'message-quote', 'workspace-changes', 'simulator-preview', 'item-details', 'message-details', 'message-share', 'pull-request', 'project-picker', 'branch-picker', 'notifications', 'user-mentions', 'file-preview', 'html-preview', 'chat-performance', 'chat-stream-performance', 'settings', 'preferences', 'queued-message-behavior', 'send', 'send-handoff', 'send-rounds', 'send-queue', 'steer', 'send-guide', 'send-interrupt', 'smooth-scroll', 'composer', 'composer-glass', 'composer-video', 'markdown', 'mermaid', 'duration', 'process-counts', 'process-failed', 'agent-error', 'proposed-plan', 'changes', 'inline-diff', 'background', 'inbox', 'home', 'home-settings', 'schedules', 'home-workspace', 'home-states', 'ipad', 'licenses', 'navigation', 'model-memory', 'onboarding', 'context-menu', 'chat-chrome', 'title-rename', 'composer-rich', 'composer-fullscreen'] else CHAT / ('composer.py' if case.startswith('composer-') else f'{case}.py')
-                if case == 'home-grouping-crash' or case in STATUS_CASES:
+                if case in {'home-grouping-crash', 'home-machine-pairing'} or case in STATUS_CASES:
                     script = Path(__file__).with_name(f'{case}.py')
                 if case.startswith('send-scroll-'):
                     script = Path(__file__).with_name('send-scroll.py')

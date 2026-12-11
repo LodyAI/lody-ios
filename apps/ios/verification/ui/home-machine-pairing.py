@@ -1,0 +1,75 @@
+"""Onboarding copies the install command and follows a server through pairing."""
+import subprocess
+import sys
+
+import catalog
+from driver import UI
+
+ui = UI(sys.argv[1], sys.argv[2])
+COMMAND = 'home-copy-install-command'
+STATUS = 'home-machine-pairing-status'
+EXPIRY = 'home-machine-pairing-expiry'
+GENERATE = 'home-machine-pairing-generate'
+DISMISS = 'home-machine-pairing-dismiss'
+SIGN_IN = 'home-machine-pairing-sign-in'
+INSTALL = "curl -fsSL 'https://api.lody.ai/install.sh' | sh -s -- --channel 'stable'"
+
+
+def visible(items, identifier):
+    return next((i for i in items if i.get('AXUniqueId') == identifier), None)
+
+
+def status(key):
+    label = catalog.text(f'home.onboarding.pairing.{key}')
+    return ui.wait(lambda items: next((i for i in items if i.get('AXUniqueId') == STATUS
+                                       and i.get('AXLabel') == label), None), f'Missing {label}')
+
+
+def tap(identifier):
+    ui.element(identifier)
+    ui.axe('tap', '--id', identifier)
+
+
+def command(attempt):
+    return INSTALL + f" --auth 'example-token-{attempt}'\"'\"'fixture'"
+
+
+status('waiting')
+assert ui.element(COMMAND)['AXValue'] == command(1)
+first_countdown = ui.element(EXPIRY)['AXLabel']
+tap(COMMAND)
+ui.wait(lambda _: subprocess.check_output(['xcrun', 'simctl', 'pbpaste', ui.udid], text=True, timeout=10)
+        == command(1), 'The copied command was not one line with a shell-quoted token')
+ui.wait(lambda items: (expiry := visible(items, EXPIRY)) and expiry.get('AXLabel') != first_countdown,
+        'The expiration countdown did not update')
+ui.capture('waiting')
+
+tap(DISMISS)
+ui.wait(lambda items: visible(items, GENERATE) and not visible(items, COMMAND), 'Cancelled command stayed visible')
+tap(GENERATE)
+assert ui.element(COMMAND)['AXValue'] == command(2), 'The first pairing must be cancelled before reopening'
+status('expired')
+assert not visible(ui.state(), COMMAND), 'An expired command can still be copied'
+ui.capture('expired')
+
+tap(GENERATE)
+assert ui.element(COMMAND)['AXValue'] == command(3), 'Renewal must use a fresh token'
+status('claimed')
+assert not visible(ui.state(), COMMAND), 'A claimed command can still be copied'
+ui.capture('signing-in')
+status('connected')
+ui.capture('connected')
+tap(GENERATE)
+assert ui.element(COMMAND)['AXValue'] == command(4), 'A second machine must use a fresh token'
+tap(DISMISS)
+ui.wait(lambda items: not visible(items, STATUS) and not visible(items, COMMAND),
+        'The guide stayed after closing with a populated catalog')
+
+for scenario in ('failure', 'encrypted'):
+    ui.open_case(f'home-machine-pairing-preview-{scenario}')
+    assert ui.element(SIGN_IN)['AXLabel'] == catalog.text('home.onboarding.commandSignIn')
+    assert ui.element(COMMAND)['AXValue'] == INSTALL
+    assert bool(visible(ui.state(), GENERATE)) == (scenario == 'failure')
+    ui.capture(f'fallback-{scenario}')
+
+print('PASS: clipboard, countdown, cancellation, renewal, live states and tokenless fallbacks')
