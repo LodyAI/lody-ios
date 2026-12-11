@@ -100,7 +100,7 @@ checks = {
     'chat-render': ['Chrome/LodyGlass.swift', 'List/ConversationTabStrip.swift', 'List/ConversationTreeRow.swift', 'Chat/ChatOperationCell.swift', 'Chat/ChatMessageActionsCell.swift', 'List/LodyImagePipeline.swift', 'List/LodyListPhoto.swift', 'LodyLocalization.swift', 'LodyTint.swift', 'UIFont+Dynamic.swift', 'Appearance/LodyDesign.swift', 'List/LodyStatusGlyph.swift', 'Chat/LodyAgentIcon.swift', 'Chat/ChatTranscript.swift', 'Chat/ChatImageGallery.swift', 'Chat/ChatThrowCurve.swift', 'Chat/ChatAttachments.swift', 'Chat/ChatSendHandoff.swift', 'Chat/ChatReferenceNode.swift', 'Chat/ChatNumericText.swift', 'Chat/ChatCell.swift', 'Chat/ChatAuthorHeader.swift', 'Chat/ChatUserMentions.swift', 'Chrome/LodyTraitChanges.swift', 'Chat/ChatMessageQuote.swift'],
     'chat-subagent': ['LodyLocalization.swift', 'LodyTint.swift', 'UIFont+Dynamic.swift', 'Appearance/LodyDesign.swift', 'Chrome/LodyTraitChanges.swift', 'List/LodyStatusGlyph.swift', 'Chat/LodyAgentIcon.swift', 'Chat/ChatTranscript.swift', 'Chat/ChatThrowCurve.swift', 'Chat/ChatAttachments.swift', 'Chat/ChatSendHandoff.swift', 'Chat/ChatNumericText.swift', 'Chat/ChatCell.swift', 'Chat/ChatUserMentions.swift', 'Chat/ChatSubagentCell.swift'],
     'chat-files': ['LodyLocalization.swift', 'LodyTint.swift', 'UIFont+Dynamic.swift', 'Appearance/LodyDesign.swift', 'Chrome/LodyTraitChanges.swift', 'List/LodyStatusGlyph.swift', 'Chat/LodyAgentIcon.swift', 'Chat/ChatTranscript.swift', 'Chat/ChatThrowCurve.swift', 'Chat/ChatAttachments.swift', 'Chat/ChatSendHandoff.swift', 'Chat/ChatNumericText.swift', 'Chat/ChatCell.swift', 'Chat/ChatUserMentions.swift', 'Chat/ChatFileCell.swift', 'List/LodyImagePipeline.swift', 'List/LodyListPhoto.swift'],
-    'chat-chrome': ['Chrome/LodyGlass.swift', 'LodyLocalization.swift', 'Chat/ChatOverlay.swift'],
+    'chat-chrome': ['Chrome/LodyGlass.swift', 'LodyTint.swift', 'LodyLocalization.swift', 'Chat/ChatOverlay.swift'],
     'model-panel': ['LodyLocalization.swift', 'LodyTint.swift', 'UIFont+Dynamic.swift', 'Chrome/LodyTraitChanges.swift', 'Chat/ChatComposerModelPanel.swift'],
     'composer': COMPOSER.copy(),
     'composer-dictation': COMPOSER.copy(),
@@ -133,6 +133,7 @@ checks = {
     'chat-list-scroll': ['Sessions/ChatListCollectionView.swift', 'Sessions/InboxProjectIndex.swift', 'Projects/RepositoryIcon.swift', 'List/LodyListModels.swift', 'List/LodyImagePipeline.swift', 'List/LodyListPhoto.swift', 'LodyTint.swift'],
     'banner': [
         'Chrome/LodyGlass.swift',
+        'LodyTint.swift',
         'LodyLocalization.swift',
         'Toast/LodySessionBannerView.swift',
     ],
