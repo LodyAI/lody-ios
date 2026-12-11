@@ -45,7 +45,7 @@ const success = (result) => {
   assert.equal(result._tag, 'Success');
   return result.success;
 };
-function machine() {
+function machine(device = '') {
   const open = new Map();
   const outcomes = new Map();
   const applied = [];
@@ -74,6 +74,7 @@ function machine() {
       workspaceId: 'w1',
       machineId: 'm1',
       exchangeId: params.exchangeId,
+      requesterDevice: device,
     };
     const plain = success(
       box.openXWingSealedBox(
@@ -119,7 +120,10 @@ function machine() {
     loseNextAnswer: () => {
       dropExecuteAnswer = 1;
     },
-    transport: async (params) => ({ result: await handle(params) }),
+    transport: async (params) => ({
+      result: await handle(params),
+      ...(device ? { requesterDevice: device } : {}),
+    }),
   };
 }
 const scope = { workspaceId: 'w1', machineId: 'm1' };
@@ -178,6 +182,55 @@ test('a machine that cannot be reached is reported as offline before anything is
     requestAgentConfig(scope, { action: 'list' }, grant, signal, async () => {
       throw new Error('timeout');
     }),
+    /machine_unavailable/,
+  );
+});
+
+test('in an encrypted workspace both envelopes bind the signing device, and a reply without one is refused', async () => {
+  const m = machine('device-1');
+  const operation = {
+    action: 'save',
+    operationId: crypto.randomUUID(),
+    expectedRevision: null,
+    config: { id: 'a1', env: { API_KEY: 'synthetic-private-key' } },
+  };
+  const outcome = await requestAgentConfig(
+    scope,
+    operation,
+    grant,
+    signal,
+    m.transport,
+    true,
+  );
+  assert.equal(outcome.ok, true);
+  assert.deepEqual(m.applied, [operation]);
+  // A machine that opens it for another device fails, so nothing is applied.
+  const other = machine('device-2');
+  await assert.rejects(
+    requestAgentConfig(
+      scope,
+      { ...operation, operationId: crypto.randomUUID() },
+      grant,
+      signal,
+      async (params) => ({
+        ...(await other.transport(params)),
+        requesterDevice: 'device-1',
+      }),
+      true,
+    ),
+  );
+  assert.equal(other.applied.length, 0);
+  await assert.rejects(
+    requestAgentConfig(
+      scope,
+      { action: 'list' },
+      grant,
+      signal,
+      async (params) => ({
+        result: (await machine('d').transport(params)).result,
+      }),
+      true,
+    ),
     /machine_unavailable/,
   );
 });

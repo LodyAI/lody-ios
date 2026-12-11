@@ -728,7 +728,7 @@ export type CloudApi = {
         shareRequestId: string;
         sourceSessionId: string;
         requesterUserId: string;
-        deliveryPublicKey: string;
+        deliveryXWingPublicKey: string;
       },
       SessionShareRequestResult
     >;
@@ -1099,6 +1099,10 @@ export type CloudApi = {
       { ok: true; access: CloudMachineWorkspaceAccess }
     >;
     provision: Action<
+      { workspaceId: string; displayName?: string; shape?: CloudMachineShape },
+      { machine: CloudMachineSummary }
+    >;
+    startProvision: Action<
       { workspaceId: string; displayName?: string; shape?: CloudMachineShape },
       { machine: CloudMachineSummary }
     >;

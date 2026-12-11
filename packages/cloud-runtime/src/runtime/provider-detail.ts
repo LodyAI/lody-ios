@@ -8,7 +8,7 @@ import type {
 import { providerPresets } from '../protocol/provider-presets';
 import { isSubscriptionQuotaEligible } from '../protocol/subscription-quota';
 import { openSettings } from './settings';
-import { isEncryptedWorkspaceKnown, machineRpc } from './machine-rpc';
+import { machineRpc } from './machine-rpc';
 import {
   machineOwnsAgentConfig,
   requestAgentConfig,
@@ -189,10 +189,7 @@ export async function providerDetail(
   // The document row is display data only; the machine holds the rest. An offline, older or
   // encrypted machine keeps showing the row.
   let envKeys: { key: string; hasValue: boolean }[] | undefined;
-  if (
-    machineOwnsAgentConfig(protocol) &&
-    !isEncryptedWorkspaceKnown(args.workspaceId)
-  ) {
+  if (machineOwnsAgentConfig(protocol)) {
     try {
       const list = { action: 'list' };
       const outcome = await (send

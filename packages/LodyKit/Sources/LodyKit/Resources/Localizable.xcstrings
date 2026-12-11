@@ -140251,58 +140251,6 @@
         }
       }
     },
-    "settings.providers.blockedEncrypted": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agents in an end-to-end encrypted workspace can’t be changed from this app yet. Use Lody on a computer."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "端到端加密工作区中的 Agent 暂时无法在此 App 中更改。请在电脑上使用 Lody。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "端對端加密工作區中的 Agent 目前無法在此 App 中變更。請在電腦上使用 Lody。"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "エンドツーエンド暗号化ワークスペースのエージェントは、このアプリではまだ変更できません。コンピュータ上の Lody をご利用ください。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "종단 간 암호화 워크스페이스의 에이전트는 아직 이 앱에서 변경할 수 없습니다. 컴퓨터에서 Lody를 사용하세요."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Los agentes de un espacio de trabajo con cifrado de extremo a extremo aún no se pueden cambiar desde esta app. Usa Lody en un ordenador."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Les agents d’un espace de travail chiffré de bout en bout ne peuvent pas encore être modifiés depuis cette app. Utilisez Lody sur un ordinateur."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Агентов в рабочем пространстве со сквозным шифрованием пока нельзя менять в этом приложении. Используйте Lody на компьютере."
-          }
-        }
-      }
-    },
     "settings.providers.blockedOutdated": {
       "localizations": {
         "en": {

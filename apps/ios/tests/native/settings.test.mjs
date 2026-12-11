@@ -599,28 +599,6 @@ test('who may change Agents, and why a change is refused, follow the machine rul
   assert.deepEqual(writes, []);
 });
 
-test('an encrypted workspace is read-only here: nothing is sent and nothing is written', async () => {
-  const { store, writes } = providerFixture();
-  await assert.rejects(
-    agentProviders(
-      providerSave,
-      async () => ({
-        token: 'fixture',
-        gatewayBaseUrl: 'https://example.com',
-        encrypted: true,
-      }),
-      new AbortController().signal,
-      { state: 'live', onlineMachineIds: ['m1'] },
-      () => {},
-      undefined,
-      store.send,
-    ),
-    /agent_config_channel_unavailable/,
-  );
-  assert.deepEqual(store.ops, []);
-  assert.deepEqual(writes, []);
-});
-
 test('editing keeps stored keys, changes only what was named, and never shows a key', async () => {
   const { store, run, readDetail, writes } = providerFixture();
   seed(store, {

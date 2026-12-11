@@ -11,7 +11,7 @@ struct AgentProviderMachine: Codable, Equatable, Sendable {
   var supportsCodexProfiles: Bool?
   var supportsAuthentication: Bool?
   var supportsPiExtensions: Bool?
-  /// Why this device cannot manage the machine's Agents: `not-owner`, `outdated` or `encrypted`.
+  /// Why this device cannot manage the machine's Agents: `not-owner` or `outdated`.
   var agentBlock: String?
 
   /// Whether Agent configuration may be changed here; refreshing and signing in only need `!readOnly`.
@@ -283,7 +283,6 @@ enum AgentProviderSections {
     switch machine.agentBlock {
     case "not-owner": return text("notOwner")
     case "outdated": return text("blockedOutdated")
-    case "encrypted": return text("blockedEncrypted")
     default: return nil
     }
   }
@@ -301,7 +300,6 @@ enum AgentProviderSections {
       ("provider_title_managed", "invalidSettings"),
       ("provider_identity_immutable", "invalidSettings"),
       ("provider_override", "invalidSettings"),
-      ("agent_config_channel_unavailable", "blockedEncrypted"),
       ("machine_outdated", "blockedOutdated"),
       ("setting_read_only", "notOwner"),
       ("machine_unavailable", "offlineWrite"),

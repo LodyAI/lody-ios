@@ -1160,7 +1160,6 @@ extension RuntimeContract {
   public enum AgentProvidersResultMachinesItemAgentBlock: String, Codable, Sendable, Equatable, CaseIterable {
     case notOwner = "not-owner"
     case outdated = "outdated"
-    case encrypted = "encrypted"
   }
 
   public struct AgentProvidersResultMachinesItem: Codable, Sendable, Equatable {

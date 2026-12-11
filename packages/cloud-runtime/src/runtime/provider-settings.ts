@@ -8,11 +8,7 @@ import type {
 } from '../contract/settings.ts';
 import type { MachinePresence } from '../models/machines.ts';
 import { openSettings, settingsRows } from './settings';
-import {
-  isEncryptedWorkspace,
-  isEncryptedWorkspaceKnown,
-  machineRpc,
-} from './machine-rpc';
+import { machineRpc } from './machine-rpc';
 import { machineOwnsAgentConfig, type AgentConfigSender } from './agent-config';
 import { changeThroughMachine } from './provider-machine-change';
 import { registryProviderCatalog } from '../protocol/provider-catalog';
@@ -169,15 +165,6 @@ export async function agentProviders(
   send?: AgentConfigSender,
 ): Promise<Result> {
   check();
-  // Agent changes need the machine's request, which an encrypted workspace's channel does not
-  // carry here; they are refused before anything is read or written.
-  if (
-    request.action !== 'list' &&
-    request.action !== 'refresh' &&
-    (isEncryptedWorkspaceKnown(request.workspaceId) ||
-      (await isEncryptedWorkspace(request.workspaceId, grant)))
-  )
-    throw new Error('agent_config_channel_unavailable');
   const listing = request.action === 'list' && !!live;
   const meta = listing
     ? { flock: live!.meta }
@@ -185,7 +172,6 @@ export async function agentProviders(
         cached: true,
       });
   check();
-  const encrypted = isEncryptedWorkspaceKnown(request.workspaceId);
   const machines = settingsRows('machine', meta.flock).map((item) => {
     const room = `machine-${item.id}`,
       root = object(meta.flock.get(['m', room]));
@@ -199,10 +185,9 @@ export async function agentProviders(
     const protocol = object(field('protocolCapabilities'));
     // Why this device cannot add, change or sign in to the machine's Agents; display only,
     // the machine checks again. Same order as the other apps.
-    let agentBlock: 'not-owner' | 'outdated' | 'encrypted' | undefined;
+    let agentBlock: 'not-owner' | 'outdated' | undefined;
     if (!manages) agentBlock = 'not-owner';
     else if (!machineOwnsAgentConfig(protocol)) agentBlock = 'outdated';
-    else if (encrypted) agentBlock = 'encrypted';
     return {
       id: item.id,
       name: item.name,

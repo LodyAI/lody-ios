@@ -210,7 +210,7 @@ export const AgentProvidersResult = z
         os: z.string(),
         readOnly: z.boolean(),
         /** Why this device cannot add, change or remove the machine's Agents. */
-        agentBlock: z.enum(['not-owner', 'outdated', 'encrypted']).optional(),
+        agentBlock: z.enum(['not-owner', 'outdated']).optional(),
         online: z.boolean(),
         supportsSetup: z.boolean(),
         supportsCodexProfiles: z.boolean().optional(),

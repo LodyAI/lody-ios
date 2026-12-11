@@ -1148,7 +1148,7 @@
               "readOnly": { "type": "boolean" },
               "agentBlock": {
                 "type": "string",
-                "enum": ["not-owner", "outdated", "encrypted"]
+                "enum": ["not-owner", "outdated"]
               },
               "online": { "type": "boolean" },
               "supportsSetup": { "type": "boolean" },

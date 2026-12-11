@@ -491,3 +491,63 @@ test('per-caller grant failure falls back to another live waiter grant on the sh
   assert.equal(r2.result.ok, 'poison-2');
   assert.ok(authCalls >= 1);
 });
+
+test('Agent configuration in an encrypted workspace goes only through the signed channel, never as plaintext', async () => {
+  const plaintext = [];
+  const sent = [];
+  const context = {
+    crypto,
+    Date,
+    TextDecoder,
+    AbortController,
+    clientFor: async (stream) => {
+      plaintext.push(stream);
+      throw new Error('plaintext route used');
+    },
+  };
+  const exports = vm.runInNewContext(
+    bundle.outputFiles[0].text + ';rpc;',
+    context,
+  );
+  exports.registerE2eeRpcHandler({
+    isWorkspaceEncrypted: (workspaceId) => workspaceId === 'enc',
+    send: async (options) => {
+      sent.push(options);
+      return { result: { ok: true }, requesterDevice: 'device-1' };
+    },
+    reset() {},
+  });
+  const grant = async () => ({ token: 't', gatewayBaseUrl: 'https://x.test' });
+  const reply = await exports.machineRpc(
+    'enc',
+    'm1',
+    'machine/agent-config',
+    { action: 'prepare', exchangeId: 'e1' },
+    grant,
+    new AbortController().signal,
+  );
+  assert.equal(reply.requesterDevice, 'device-1');
+  assert.deepEqual(
+    sent.map((item) => item.method),
+    ['machine/agent-config'],
+  );
+  assert.deepEqual(plaintext, []);
+  // Without a registered encrypted channel the request fails instead of falling back.
+  exports.registerE2eeRpcHandler(undefined);
+  await assert.rejects(
+    exports.machineRpc(
+      'enc',
+      'm1',
+      'machine/agent-config',
+      { action: 'prepare', exchangeId: 'e2' },
+      async () => ({
+        token: 't',
+        gatewayBaseUrl: 'https://x.test',
+        encrypted: true,
+      }),
+      new AbortController().signal,
+    ),
+    /e2ee_workspace_locked/,
+  );
+  assert.deepEqual(plaintext, []);
+});
