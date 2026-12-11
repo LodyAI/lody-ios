@@ -192,50 +192,33 @@ function startServer(f) {
     finish: (value) => finish({ result: value }),
   };
 }
+const { e2eeProtocol: xwing } =
+  await import('../../../../packages/cloud-runtime/src/runtime/upstream-e2ee.js');
+const b64 = (bytes) => Buffer.from(bytes).toString('base64url');
 async function recipient() {
-  const pair = await crypto.subtle.generateKey(
-    { name: 'ECDH', namedCurve: 'P-256' },
-    true,
-    ['deriveKey'],
-  );
-  const pub = await crypto.subtle.exportKey('jwk', pair.publicKey);
+  const generated = xwing.generateXWingSealedBoxKey();
+  assert.equal(generated._tag, 'Success');
+  const { seed, publicKey: raw } = generated.success;
   const publicKey = {
-    type: 'rpc-secret-public-key-v1',
-    algorithm: 'ECDH-P256-AES-256-GCM',
+    type: 'rpc-secret-public-key-v2',
+    algorithm: 'XWING-HPKE-CHACHA20POLY1305',
     keyId: 'synthetic-key',
-    publicKey: { kty: pub.kty, crv: pub.crv, x: pub.x, y: pub.y },
+    publicKey: b64(raw),
   };
   return {
     publicKey,
     async decrypt(envelope, context) {
-      assert.equal(envelope.type, 'rpc-secret-envelope-v1');
-      const ephemeral = await crypto.subtle.importKey(
-        'jwk',
-        envelope.ephemeralPublicKey,
-        { name: 'ECDH', namedCurve: 'P-256' },
-        false,
-        [],
-      );
-      const key = await crypto.subtle.deriveKey(
-        { name: 'ECDH', public: ephemeral },
-        pair.privateKey,
-        { name: 'AES-GCM', length: 256 },
-        false,
-        ['decrypt'],
-      );
-      return new TextDecoder().decode(
-        await crypto.subtle.decrypt(
-          {
-            name: 'AES-GCM',
-            iv: Buffer.from(envelope.iv, 'base64url'),
-            additionalData: new TextEncoder().encode(
-              `lody-machine-rpc-secret-v1\0synthetic-key\0${context}`,
-            ),
-          },
-          key,
-          Buffer.from(envelope.ciphertext, 'base64url'),
+      assert.equal(envelope.type, 'rpc-secret-envelope-v2');
+      const opened = xwing.openXWingSealedBox(
+        seed,
+        new TextEncoder().encode('lody-machine-rpc-secret/v2\0'),
+        new TextEncoder().encode(
+          `rpc-secret-envelope-v2\0synthetic-key\0${context}`,
         ),
+        Buffer.from(envelope.sealed, 'base64url'),
       );
+      assert.equal(opened._tag, 'Success');
+      return new TextDecoder().decode(opened.success);
     },
   };
 }
@@ -250,6 +233,7 @@ test('authentication encrypts consent and form input with exact flow scope; acce
     'starting',
   );
   assert.equal(f.calls[0][7], 300000);
+  assert.equal(f.calls[0][3].rpcSecretVersion, 2);
   server.progress(flowId, {
     status: 'authorization',
     authorizationUrl: 'https://auth.example.invalid/authorize',
@@ -345,6 +329,34 @@ test('authorization codes use their own encrypted context and missing keys never
     'synthetic-code',
   );
   assert.equal(JSON.stringify(wire).includes('synthetic-code'), false);
+});
+
+test('a machine-issued P-256 v1 key is refused and nothing is sent', async (t) => {
+  const f = fixture(t),
+    server = startServer(f),
+    flowId = crypto.randomUUID();
+  await f.api.auth({ ...scope, action: 'start', flowId });
+  server.progress(flowId, {
+    status: 'authorization',
+    authorizationUrl: 'https://auth.example.invalid/authorize',
+    acceptsAuthorizationCode: true,
+    authorizationCodePublicKey: {
+      type: 'rpc-secret-public-key-v1',
+      algorithm: 'ECDH-P256-AES-256-GCM',
+      keyId: 'old',
+      publicKey: { kty: 'EC', crv: 'P-256', x: 'AA', y: 'AA' },
+    },
+  });
+  await assert.rejects(
+    f.api.auth({
+      ...scope,
+      action: 'submit',
+      flowId,
+      authorizationCode: 'synthetic-code',
+    }),
+    /provider_auth_key_missing/,
+  );
+  assert.equal(f.calls.length, 1);
 });
 
 test('fresh ownership and online state fence calls; old scope and disposed flows cannot publish', async (t) => {
