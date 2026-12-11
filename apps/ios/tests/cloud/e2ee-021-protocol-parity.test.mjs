@@ -767,7 +767,8 @@ test('Automatic device pairing: strict context XOR terminal, same-account & expi
   assert.equal(pending.ok, true);
   assert.equal(pending.records.length, 1);
   assert.equal(pending.records[0].id, announced.id);
-  assert.equal(pending.records[0].deviceName, 'iPhone 16 Pro');
+  // The announced name is unauthenticated relay text; pending lists never carry it.
+  assert.equal(pending.records[0].deviceName, '');
 
   // Security gate: direct `e2eeAutoPair(operation: 'respond', terminal: 'approved')` MUST be rejected!
   // Approval requires the cryptographic 28-char/QR pairing code flow (`e2eePairApprove` with `autoPairId`).

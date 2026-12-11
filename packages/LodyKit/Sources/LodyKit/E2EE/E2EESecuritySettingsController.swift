@@ -42,11 +42,13 @@ final class E2EESecuritySettingsModel: ObservableObject {
         RuntimeContract.E2eeDeviceSummary(
           deviceId: String(repeating: "22", count: 32),
           accountId: "user-owner",
-          label: "MacBook Pro",
+          label: "MacBook-Pro · macOS 26.1",
           kind: .desktop,
           isCurrent: false,
           revoked: false,
-          safetyNumber: "90412 55381 22910 88471 10294 77621"
+          safetyNumber: "90412 55381 22910 88471 10294 77621",
+          labelFromNote: true,
+          approvedAt: 1_765_396_020_000
         ),
       ],
       members: [
@@ -464,7 +466,7 @@ private struct E2EESecuritySettingsView: View {
       Text(
         String.localizedStringWithFormat(
           String(localized: "e2ee.security.revokeDeviceMessage", bundle: .lody),
-          device.label
+          E2EEDeviceNames.revokeName(for: device)
         )
       )
     }
@@ -536,8 +538,22 @@ private struct E2EESecuritySettingsView: View {
     let isOwnDevice = ownAccountId == nil || device.accountId == ownAccountId
     return HStack {
       VStack(alignment: .leading, spacing: 3) {
-        Text(device.label)
-          .font(.body)
+        HStack(spacing: 6) {
+          Text(device.label)
+            .font(.body)
+          if device.labelFromNote == true {
+            Text(String(localized: "e2ee.security.deviceNoteMarker", bundle: .lody))
+              .font(.caption2)
+              .foregroundColor(.secondary)
+              .padding(.horizontal, 5)
+              .padding(.vertical, 1)
+              .background(Capsule().strokeBorder(Color.secondary.opacity(0.5), lineWidth: 0.5))
+              .accessibilityHint(String(localized: "e2ee.security.deviceNoteHint", bundle: .lody))
+          }
+        }
+        Text(E2EEDeviceNames.caption(for: device))
+          .font(.caption)
+          .foregroundColor(.secondary)
         Text(device.safetyNumber)
           .font(.system(.caption2, design: .monospaced))
           .foregroundColor(.secondary)
@@ -721,5 +737,37 @@ final class E2EESecuritySettingsController: UIViewController {
     hosting.didMove(toParent: self)
     hostingController = hosting
     model.load()
+  }
+}
+
+/// How a device is named on Settings pages. Names come only from the encrypted workspace's own
+/// notes or from this phone; a note's name is marked, and the short ID always stays visible.
+enum E2EEDeviceNames {
+  /// The first 8 digits of the ledger device ID, as on web and desktop.
+  static func shortId(_ device: RuntimeContract.E2eeDeviceSummary) -> String {
+    String(device.deviceId.prefix(8))
+  }
+
+  static func caption(for device: RuntimeContract.E2eeDeviceSummary) -> String {
+    guard let approvedAt = device.approvedAt else {
+      return String.localizedStringWithFormat(
+        String(localized: "e2ee.security.deviceIdCaption", bundle: .lody), shortId(device))
+    }
+    let date = Date(timeIntervalSince1970: TimeInterval(approvedAt) / 1000)
+      .formatted(date: .abbreviated, time: .shortened)
+    return String.localizedStringWithFormat(
+      String(localized: "e2ee.security.deviceApprovedCaption", bundle: .lody), shortId(device), date)
+  }
+
+  /// The name the revoke confirmation shows: the note marker and the ID travel with it.
+  static func revokeName(for device: RuntimeContract.E2eeDeviceSummary) -> String {
+    if device.labelFromNote == true {
+      return String.localizedStringWithFormat(
+        String(localized: "e2ee.security.revokeDeviceNamedNote", bundle: .lody),
+        device.label, shortId(device),
+        String(localized: "e2ee.security.deviceNoteMarker", bundle: .lody))
+    }
+    return String.localizedStringWithFormat(
+      String(localized: "e2ee.security.revokeDeviceNamed", bundle: .lody), device.label, shortId(device))
   }
 }

@@ -122,6 +122,8 @@ export type RuntimeContext = {
   /** Stops and clears the workspace background prefetch coordinator on scope change. */
   stopSessionPrefetch?: () => void;
   /** Per-runtime E2EE 0.21 session state machine and key custody controller. */
+  /** Device notes of the open encrypted workspace. */
+  deviceNotes?: import('../e2ee-device-notes.ts').DeviceNotes;
   e2ee?: E2eeSessionController;
   /** Signs an execution intent v2 on unlocked E2EE workspaces; returns undefined on plaintext. */
   signIntent?: (input: ExecutionIntentInput) => Promise<string | undefined>;

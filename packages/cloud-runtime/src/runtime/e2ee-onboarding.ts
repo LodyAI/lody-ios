@@ -1,3 +1,4 @@
+import type { DeviceNotes } from './e2ee-device-notes.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Effect } from 'effect';
 import { ContractError } from './channel.ts';
@@ -198,6 +199,8 @@ interface PendingPairingState {
   requestHex?: string;
   requestTagHex?: string;
   shownSafetyNumber?: string;
+  /** The cleaned, authenticated label the approval page showed. */
+  shownLabel?: string;
   targetWorkspaces?: Array<{ workspaceId: string; genesisHash: string }>;
   /** Approved workspaces whose new identity is already in custody. */
   installedWorkspaceIds?: Set<string>;
@@ -404,7 +407,11 @@ function authenticateIncomingPairingRequest(
       requestHex: val.requestHex,
       requestTagHex: val.requestTagHex,
       safetyNumber,
-      deviceLabel: decoded.deviceName ?? val.deviceName,
+      // Only the label inside the tagged request counts. The relay's own `deviceName` is
+      // unauthenticated text: it never names a device on an approval page or in a note.
+      deviceLabel: upstream.e2eeDeviceNotes.cleanE2eeDeviceLabel(
+        decoded.deviceName,
+      ) as string | undefined,
     };
   } finally {
     e2eeProtocol.disposePairingKeys(pairingKeys);
@@ -427,6 +434,8 @@ export interface E2eeOnboardingDeps {
   readonly getAccountId: () => string;
   readonly getDeploymentUrl?: () => string;
   readonly getIngressUrl?: () => string;
+  /** Records who approved a device; absent in tests that do not need notes. */
+  readonly notes?: Pick<DeviceNotes, 'remember' | 'requestLabel'>;
 }
 
 export interface E2eeOnboardingController {
@@ -486,6 +495,7 @@ export function createE2eeOnboardingController(
     pending.requestHex = auth.requestHex;
     pending.requestTagHex = auth.requestTagHex;
     pending.shownSafetyNumber = auth.safetyNumber;
+    pending.shownLabel = auth.deviceLabel;
   }
 
   /** True when the relay now holds another request than the one already shown. */
@@ -1604,7 +1614,10 @@ export function createE2eeOnboardingController(
           );
         }
 
-        const deviceName = params.deviceLabel?.trim() || 'iOS Device';
+        const deviceName =
+          (await deps.notes?.requestLabel()) ||
+          params.deviceLabel?.trim() ||
+          'iOS Device';
         const pairingRequest = {
           account: accountId,
           lookupId: pairingKeys.lookupId,
@@ -2122,6 +2135,15 @@ export function createE2eeOnboardingController(
           },
           'e2ee_admit_append_failed',
         );
+        // The person approved this device just now; one already in the ledger was approved
+        // earlier, so this click is not its approval time. A retry keeps the first time.
+        if (!existingDevice) {
+          deps.notes?.remember(workspaceId, {
+            deviceId: targetDeviceIdHex,
+            ...(pending.shownLabel ? { label: pending.shownLabel } : {}),
+            at: Date.now(),
+          });
+        }
         const nextHead = e2eeProtocol.hashRecordBytes(admitRecord);
         const nextLength = Number((material.verifiedLedger as any).length) + 1;
         const extended = e2eeProtocol.extendLedger(
@@ -2719,6 +2741,12 @@ export function createE2eeOnboardingController(
           },
           'e2ee_machine_append_failed',
         );
+        // A machine's claim carries no name, so only the approval time is recorded; the
+        // machine adds its own name once it is running.
+        deps.notes?.remember(params.workspaceId, {
+          deviceId: derivedMachineDeviceId,
+          at: Date.now(),
+        });
         const nextHead = e2eeProtocol.hashRecordBytes(admitRecord);
         const nextLength =
           Number((freshMaterial.verifiedLedger as any).length) + 1;
@@ -2832,10 +2860,11 @@ export function createE2eeOnboardingController(
         }
         const id = isHex32(params.id) ? params.id : bytesToHex(randomBytes(16));
         const expiresAt = Date.now() + 10 * 60 * 1000;
-        const deviceName = (params.deviceName?.trim() || 'iOS Device').slice(
-          0,
-          128,
-        );
+        const deviceName = (
+          (await deps.notes?.requestLabel()) ||
+          params.deviceName?.trim() ||
+          'iOS Device'
+        ).slice(0, 128);
         const context = {
           version: 1 as const,
           id,
@@ -2981,10 +3010,8 @@ export function createE2eeOnboardingController(
             id: c.id as string,
             workspaceId: c.workspaceId,
             genesisHash: c.genesisHash.toLowerCase(),
-            deviceName:
-              typeof c.deviceName === 'string' && c.deviceName.trim()
-                ? c.deviceName.trim()
-                : 'New Device',
+            // Unauthenticated relay text; the host shows "New device" until the code is verified.
+            deviceName: '',
             expiresAt: c.expiresAt,
             state: 'pending',
           });
@@ -3057,10 +3084,8 @@ export function createE2eeOnboardingController(
           rawStatus === 'expired'
             ? rawStatus
             : 'pending';
-        const deviceName =
-          typeof row.deviceName === 'string' && row.deviceName.trim()
-            ? row.deviceName.trim()
-            : 'Device';
+        // Unauthenticated relay text is never shown as a device name.
+        const deviceName = '';
         const approximateLocation =
           typeof row.approximateLocation === 'string' &&
           row.approximateLocation.trim()

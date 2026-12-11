@@ -1,3 +1,4 @@
+import type { DeviceNotes } from './e2ee-device-notes.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Effect } from 'effect';
 import { ContractError } from './channel.ts';
@@ -296,6 +297,8 @@ export interface E2eeManagementDeps {
   readonly session: E2eeSessionController;
   readonly bridge: E2eeHostBridge;
   readonly getAccountId: () => string;
+  /** Names devices from the workspace's notes; without it only IDs and types show. */
+  readonly notes?: Pick<DeviceNotes, 'read' | 'flush' | 'requestLabel'>;
 }
 
 /** Above this many other devices a rotation sends no extra mailbox copies. */
@@ -809,6 +812,12 @@ export function createE2eeManagementController(
         }
       }
 
+      // Names come only from the workspace's own notes and this phone's own facts, never
+      // from labels the server stores. A note may have been written by another member or
+      // device, so a name taken from one is marked.
+      const notes = await (deps.notes?.read(workspaceId) ??
+        Promise.resolve(new Map()));
+      const ownLabel = await deps.notes?.requestLabel();
       const devices: Array<{
         deviceId: string;
         accountId: string;
@@ -817,6 +826,8 @@ export function createE2eeManagementController(
         isCurrent: boolean;
         revoked: boolean;
         safetyNumber: string;
+        labelFromNote?: true;
+        approvedAt?: number;
       }> = [];
       if (inspected?.devices instanceof Map) {
         for (const [deviceIdHex, d] of inspected.devices.entries()) {
@@ -831,11 +842,16 @@ export function createE2eeManagementController(
             : material.safetyNumber;
           const isCurrent =
             deviceIdHex.toLowerCase() === material.deviceId.toLowerCase();
-          const label = d.machineId
+          const note = isCurrent
+            ? undefined
+            : (notes.get(deviceIdHex.toLowerCase()) as
+                { label?: string; approvedAt?: number } | undefined);
+          const fallback = d.machineId
             ? d.machineId
             : isCurrent
-              ? 'This Device'
+              ? (ownLabel ?? 'This Device')
               : `Device ${deviceIdHex.slice(0, 8)}`;
+          const label = note?.label ?? fallback;
           devices.push({
             deviceId: deviceIdHex,
             accountId: member?.membershipId ?? (midHex || accountId),
@@ -844,6 +860,8 @@ export function createE2eeManagementController(
             isCurrent,
             revoked: false,
             safetyNumber,
+            ...(note?.label ? { labelFromNote: true as const } : {}),
+            ...(note?.approvedAt ? { approvedAt: note.approvedAt } : {}),
           });
         }
       }

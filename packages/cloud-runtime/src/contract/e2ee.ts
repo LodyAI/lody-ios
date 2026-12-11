@@ -403,6 +403,13 @@ export const E2eeDeviceSummary = z
     isCurrent: z.boolean(),
     revoked: z.boolean(),
     safetyNumber: z.string().min(1),
+    /**
+     * `label` came from a note in the encrypted workspace, which another member or device
+     * may have written: show it as unverified. Absent for this device's own facts and for IDs.
+     */
+    labelFromNote: z.boolean().optional(),
+    /** When an approving device recorded the approval, Unix milliseconds. Never inferred. */
+    approvedAt: z.number().int().positive().optional(),
   })
   .meta({ id: 'E2eeDeviceSummary' });
 

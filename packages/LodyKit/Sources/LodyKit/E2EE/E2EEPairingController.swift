@@ -482,7 +482,6 @@ final class E2EEPairingModel: ObservableObject {
             mode: .requester,
             workspaceId: workspaceId,
             pairingCode: trimmed,
-            deviceLabel: UIDevice.current.name,
             attemptId: attemptId
           )
         )
@@ -520,7 +519,6 @@ final class E2EEPairingModel: ObservableObject {
             mode: .requester,
             workspaceId: workspaceId,
             pairingCode: nil,
-            deviceLabel: UIDevice.current.name,
             attemptId: attemptId
           )
         )
@@ -865,7 +863,12 @@ private struct E2EEPairingView: View {
   private var incomingRequestSection: some View {
     Section(header: Text(String(localized: "e2ee.pairing.incomingRequestHeader", bundle: .lody))) {
       if let label = model.peerDeviceLabel {
-        Text(label).font(.headline)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(label).font(.headline)
+          Text(String(localized: "e2ee.pairing.deviceClaimCaption", bundle: .lody))
+            .font(.caption)
+            .foregroundColor(.secondary)
+        }
       }
       if let safety = model.safetyNumber {
         Text(safety)
@@ -1088,7 +1091,7 @@ private struct E2EEPairingView: View {
       Section(header: Text(String(localized: "e2ee.pairing.autoPairPendingHeader", bundle: .lody))) {
         ForEach(model.pendingAutoPairRequests, id: \.id) { req in
           VStack(alignment: .leading, spacing: 6) {
-            Text(req.deviceName)
+            Text(String(localized: "e2ee.pairing.newDevice", bundle: .lody))
               .font(.headline)
             Text(String(req.id.prefix(12)) + "…")
               .font(.system(.caption, design: .monospaced))
@@ -1119,8 +1122,14 @@ private struct E2EEPairingView: View {
       Section(header: Text(String(localized: "e2ee.pairing.manualPendingHeader", bundle: .lody))) {
         ForEach(model.pendingManualPairRequests, id: \.requestId) { req in
           VStack(alignment: .leading, spacing: 4) {
-            Text(req.deviceName)
+            Text(String(localized: "e2ee.pairing.newDevice", bundle: .lody))
               .font(.headline)
+            if req.requestedAt > 0 {
+              Text(Date(timeIntervalSince1970: TimeInterval(req.requestedAt) / 1000)
+                .formatted(date: .abbreviated, time: .shortened))
+                .font(.caption)
+                .foregroundColor(.secondary)
+            }
             if let location = req.approximateLocation, !location.isEmpty {
               Text(location)
                 .font(.caption)
