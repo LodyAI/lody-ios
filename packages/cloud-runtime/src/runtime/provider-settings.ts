@@ -7,15 +7,16 @@ import type {
   ProviderSetup,
 } from '../contract/settings.ts';
 import type { MachinePresence } from '../models/machines.ts';
-import { encodeFrame } from '../frames';
 import { openSettings, settingsRows } from './settings';
-import { machineRpc } from './machine-rpc';
-import { registryProviderCatalog } from '../protocol/provider-catalog';
 import {
-  applyProviderAdvanced,
-  providerRevision,
-  presetCatalog,
-} from './provider-detail';
+  isEncryptedWorkspace,
+  isEncryptedWorkspaceKnown,
+  machineRpc,
+} from './machine-rpc';
+import { machineOwnsAgentConfig, type AgentConfigSender } from './agent-config';
+import { changeThroughMachine } from './provider-machine-change';
+import { registryProviderCatalog } from '../protocol/provider-catalog';
+import { presetCatalog } from './provider-detail';
 
 type Request = z.infer<typeof AgentProvidersParams>;
 type Result = z.infer<typeof AgentProvidersResult>;
@@ -36,7 +37,6 @@ const strings = (value: unknown): string[] =>
   Array.isArray(value)
     ? value.filter((item): item is string => typeof item === 'string')
     : [];
-const managed = new Set(['kimi', 'devin', 'grok', 'claude', 'codex', 'pi']);
 const builtinNames: Record<string, string> = {
   deepseek: 'DeepSeek Harness',
   sorbet: 'Lody Agent',
@@ -83,14 +83,6 @@ const failures = new Set([
   'runtime-install-failed',
   'verification-failed',
 ]);
-const editable = [
-  'name',
-  'prompt',
-  'cliType',
-  'agentType',
-  'command',
-  'args',
-] as const;
 
 export function providerRows(
   flock: Flock,
@@ -146,6 +138,15 @@ export function providerRows(
   providers.sort((a, b) => a.name.localeCompare(b.name));
   return { providers, setups };
 }
+const editable = [
+  'name',
+  'prompt',
+  'cliType',
+  'agentType',
+  'command',
+  'args',
+] as const;
+/** A refresh acts on the row the user was looking at, as the shared document shows it. */
 function sameProvider(current: Item | undefined, base: Item) {
   if (
     !current ||
@@ -157,196 +158,6 @@ function sameProvider(current: Item | undefined, base: Item) {
   )
     throw new Error('provider_conflict');
 }
-function removeProvider(
-  flock: Flock,
-  id: string,
-  machineId: string,
-  now: number,
-) {
-  const config = object(flock.get(['agentConfig', id]));
-  if (
-    config.id === id &&
-    config.machineId === machineId &&
-    config.cliType === 'builtin' &&
-    managed.has(text(config.agentType))
-  ) {
-    const other = providerRows(flock, machineId, false).providers.some(
-      (item) =>
-        item.id !== id &&
-        item.cliType === 'builtin' &&
-        item.agentType === config.agentType,
-    );
-    const key = ['builtinAgentOptOut', text(config.agentType)];
-    if (!other && !flock.get(key)) flock.set(key, { v: 1, removedAt: now });
-  }
-  flock.delete(['agentConfig', id]);
-  // Provider-scoped quota must not survive removal; legacy quota is independent.
-  for (const row of flock.scan())
-    if (row.key[0] === 'rateLimit' && row.key.length === 4 && row.key[1] === id)
-      flock.delete(row.key);
-}
-
-/** Apply only fresh, owner-authorized intent. Opaque environment/auth fields stay in Flock. */
-export function changeProvider(
-  flock: Flock,
-  request: Exclude<Request, { action: 'list' | 'refresh' }>,
-  supportsSetup: boolean,
-  now: number,
-  protocol: Record<string, unknown> = {},
-) {
-  const machineId =
-    request.action === 'save'
-      ? request.machineId
-      : request.action === 'delete'
-        ? request.base.machineId
-        : request.setup.machineId;
-  const rows = providerRows(flock, machineId, false);
-  if (request.action === 'save') {
-    const { fields, id, base } = request;
-    if (
-      Object.values(fields).some(
-        (value) => typeof value === 'string' && value.includes('\0'),
-      ) ||
-      fields.args.some((value) => value.includes('\0')) ||
-      !fields.name.trim()
-    )
-      throw new Error('invalid_provider');
-    let config: Record<string, Exclude<Parameters<Flock['set']>[1], undefined>>;
-    if (base) {
-      if (base.machineId !== machineId || base.id !== id)
-        throw new Error('provider_conflict');
-      sameProvider(
-        rows.providers.find((item) => item.id === id),
-        base,
-      );
-      if (
-        fields.cliType !== base.cliType ||
-        fields.agentType !== base.agentType
-      )
-        throw new Error('provider_identity_immutable');
-      config = { ...object(flock.get(['agentConfig', id])) } as typeof config;
-    } else {
-      if (
-        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-          id,
-        )
-      )
-        throw new Error('invalid_provider');
-      if (
-        flock.get(['agentConfig', id]) ||
-        flock.get(['providerSetup', id]) ||
-        flock.get(['providerSetupCancellation', id])
-      )
-        throw new Error('provider_conflict');
-      if (!['builtin', 'registry', 'custom'].includes(fields.cliType))
-        throw new Error('provider_not_supported');
-      if (
-        fields.cliType === 'registry' &&
-        !registryProviderCatalog.some(
-          (item) => item.agentType === fields.agentType,
-        )
-      )
-        throw new Error('provider_not_supported');
-      if (
-        fields.cliType === 'builtin' &&
-        !Object.hasOwn(builtinNames, fields.agentType)
-      )
-        throw new Error('provider_setup_unsupported');
-      config = {
-        id,
-        machineId,
-        cliType: fields.cliType,
-        agentType: fields.agentType,
-        env: {},
-      };
-      if (fields.cliType === 'custom') config.agentType = `custom-${id}`;
-    }
-    if (
-      fields.titleGeneration?.action === 'set' &&
-      object(flock.get(['acpCapability', id])).sessionTitle === true &&
-      !(config.cliType === 'builtin' && config.agentType === 'codex')
-    )
-      throw new Error('provider_title_managed');
-    applyProviderAdvanced(
-      config,
-      fields,
-      !!base,
-      providerRevision(flock),
-      protocol,
-    );
-    config.name = fields.name.trim();
-    config.prompt = fields.prompt;
-    if (fields.cliType === 'custom') {
-      if (!fields.command.trim()) throw new Error('invalid_provider_command');
-      config.customAcp = {
-        ...object(config.customAcp),
-        command: fields.command.trim(),
-        args: fields.args,
-      } as Exclude<Parameters<Flock['set']>[1], undefined>;
-    } else if (fields.command || fields.args.length)
-      throw new Error('invalid_provider_command');
-    if (
-      !base &&
-      fields.cliType === 'builtin' &&
-      supportsSetup &&
-      fields.agentType !== 'deepseek' &&
-      (!Object.values(object(config.runtimeOverrides)).some((v) =>
-        Array.isArray(v) ? v.length : !!v,
-      ) ||
-        !!config.codexAuth)
-    ) {
-      flock.set(['providerSetup', id], {
-        v: 1,
-        id,
-        machineId,
-        config,
-        status: 'queued',
-        attempt: 1,
-        createdAt: now,
-        updatedAt: now,
-      });
-    } else {
-      flock.set(['agentConfig', id], config);
-      if (config.cliType === 'builtin' && managed.has(text(config.agentType)))
-        flock.delete(['builtinAgentOptOut', text(config.agentType)]);
-    }
-  } else if (request.action === 'delete') {
-    sameProvider(
-      rows.providers.find((item) => item.id === request.base.id),
-      request.base,
-    );
-    removeProvider(flock, request.base.id, machineId, now);
-  } else {
-    if (!supportsSetup) throw new Error('provider_setup_unsupported');
-    const { setup } = request;
-    const current = rows.setups.find((item) => item.id === setup.id);
-    if (request.action === 'retrySetup') {
-      if (
-        !current ||
-        !current.canRetry ||
-        current.attempt !== setup.attempt ||
-        current.status !== setup.status
-      )
-        throw new Error('provider_conflict');
-      const next = {
-        ...object(flock.get(['providerSetup', setup.id])),
-        status: 'queued',
-        attempt: current.attempt + 1,
-        updatedAt: now,
-      };
-      delete (next as Record<string, unknown>).failureCode;
-      flock.set(['providerSetup', setup.id], next);
-    } else {
-      // The marker is appended separately before this cleanup, so a concurrent
-      // publication is still removed by the daemon even if cleanup loses a race.
-      if (!flock.get(['providerSetupCancellation', setup.id]))
-        throw new Error('provider_cancellation_missing');
-      flock.delete(['providerSetup', setup.id]);
-      removeProvider(flock, setup.id, machineId, now);
-    }
-  }
-  flock.commit();
-}
 
 export async function agentProviders(
   request: Request,
@@ -355,8 +166,18 @@ export async function agentProviders(
   presence: MachinePresence,
   check: () => void,
   live?: { meta: Flock; machines: Map<string, Flock> },
+  send?: AgentConfigSender,
 ): Promise<Result> {
   check();
+  // Agent changes need the machine's request, which an encrypted workspace's channel does not
+  // carry here; they are refused before anything is read or written.
+  if (
+    request.action !== 'list' &&
+    request.action !== 'refresh' &&
+    (isEncryptedWorkspaceKnown(request.workspaceId) ||
+      (await isEncryptedWorkspace(request.workspaceId, grant)))
+  )
+    throw new Error('agent_config_channel_unavailable');
   const listing = request.action === 'list' && !!live;
   const meta = listing
     ? { flock: live!.meta }
@@ -364,29 +185,37 @@ export async function agentProviders(
         cached: true,
       });
   check();
+  const encrypted = isEncryptedWorkspaceKnown(request.workspaceId);
   const machines = settingsRows('machine', meta.flock).map((item) => {
     const room = `machine-${item.id}`,
       root = object(meta.flock.get(['m', room]));
     const field = (name: string) =>
       meta.flock.get(['m', room, name]) ?? root[name];
+    const owner = text(field('ownerUserId'));
+    // The machine's owner, or any signed-in member for a cloud machine of the workspace.
+    const manages =
+      !!request.userId &&
+      (owner === request.userId || owner.startsWith('svc_ws_'));
+    const protocol = object(field('protocolCapabilities'));
+    // Why this device cannot add, change or sign in to the machine's Agents; display only,
+    // the machine checks again. Same order as the other apps.
+    let agentBlock: 'not-owner' | 'outdated' | 'encrypted' | undefined;
+    if (!manages) agentBlock = 'not-owner';
+    else if (!machineOwnsAgentConfig(protocol)) agentBlock = 'outdated';
+    else if (encrypted) agentBlock = 'encrypted';
     return {
       id: item.id,
       name: item.name,
       os: text(field('os')),
-      readOnly: !request.userId || field('ownerUserId') !== request.userId,
+      readOnly: !manages,
+      ...(agentBlock ? { agentBlock } : {}),
       online:
         presence.state === 'live' &&
         presence.onlineMachineIds.includes(item.id),
-      supportsSetup:
-        Number(object(field('protocolCapabilities')).providerSetup) >= 1,
-      supportsCodexProfiles:
-        Number(object(field('protocolCapabilities')).codexAuthProfiles) >= 1,
-      supportsAuthentication:
-        Number(
-          object(field('protocolCapabilities')).acpProtocolAuthentication,
-        ) >= 2,
-      supportsPiExtensions:
-        Number(object(field('protocolCapabilities')).piExtensions) >= 1,
+      supportsSetup: Number(protocol.providerSetup) >= 1,
+      supportsCodexProfiles: Number(protocol.codexAuthProfiles) >= 1,
+      supportsAuthentication: Number(protocol.acpProtocolAuthentication) >= 2,
+      supportsPiExtensions: Number(protocol.piExtensions) >= 1,
     };
   });
   // Online computers lead, and among them the user's own.
@@ -465,30 +294,7 @@ export async function agentProviders(
       throw error;
     }
     check();
-    const { flock, client } = replica;
-    const append = async (version: ReturnType<Flock['version']>) => {
-      check();
-      signal.throwIfAborted();
-      const body = encodeFrame(
-        new TextEncoder().encode(JSON.stringify(flock.exportJson(version))),
-      );
-      try {
-        const reply = await client.append({
-          part: { contentType: 'application/octet-stream', body },
-        });
-        if (!reply.ok)
-          throw new Error(
-            reply.result.code === 'forbidden'
-              ? 'setting_read_only'
-              : 'setting_write_unknown',
-          );
-      } catch (error) {
-        if (error instanceof Error && error.message === 'setting_read_only')
-          throw error;
-        throw new Error('setting_write_unknown');
-      }
-      check();
-    };
+    const { flock } = replica;
     if (target && request.action === 'refresh') {
       if (!machine.online) throw new Error('machine_unavailable');
       sameProvider(
@@ -526,34 +332,21 @@ export async function agentProviders(
       if (value.success !== true && !result.authRequired)
         throw new Error('provider_refresh_failed');
     } else if (target && request.action !== 'refresh') {
-      if (request.action === 'deleteSetup') {
-        if (!machine.supportsSetup)
-          throw new Error('provider_setup_unsupported');
-        const setup = object(flock.get(['providerSetup', request.setup.id]));
-        const published = object(flock.get(['agentConfig', request.setup.id]));
-        if (
-          setup.machineId !== machine.id &&
-          published.machineId !== machine.id &&
-          !flock.get(['providerSetupCancellation', request.setup.id])
-        )
-          throw new Error('provider_conflict');
-        const version = flock.version();
-        flock.set(['providerSetupCancellation', request.setup.id], {
-          v: 1,
-          id: request.setup.id,
-          machineId: machine.id,
-          cancelledAt: Date.now(),
-        });
-        flock.commit();
-        await append(version);
-      }
-      const version = flock.version();
-      changeProvider(
-        flock,
+      // Agent launch fields live on the machine and change only through its request; this
+      // page never writes Agent rows to the shared document.
+      // Refreshing writes no configuration and stays allowed; changing it does not.
+      if (machine.agentBlock === 'outdated')
+        throw new Error('machine_outdated');
+      const displayed = providerRows(flock, machine.id, false);
+      const change = await changeThroughMachine({
         request,
-        machine.supportsSetup,
-        Date.now(),
-        object(
+        machine,
+        rows: displayed,
+        titleManaged:
+          request.action === 'save' &&
+          object(flock.get(['acpCapability', request.id])).sessionTitle ===
+            true,
+        protocol: object(
           meta.flock.get([
             'm',
             `machine-${machine.id}`,
@@ -562,8 +355,27 @@ export async function agentProviders(
             object(meta.flock.get(['m', `machine-${machine.id}`]))
               .protocolCapabilities,
         ),
+        grant,
+        signal,
+        check,
+        send,
+      });
+      const rows = displayed;
+      const removed = new Set(
+        [change.removeProvider, change.provider?.id].filter(Boolean),
       );
-      await append(version);
+      result.providers.push(
+        ...rows.providers.filter((item) => !removed.has(item.id)),
+        ...(change.provider ? [change.provider] : []),
+      );
+      result.setups.push(
+        ...rows.setups.filter(
+          (item) =>
+            item.id !== change.removeSetup && item.id !== change.setup?.id,
+        ),
+        ...(change.setup ? [change.setup] : []),
+      );
+      continue;
     }
     const rows = providerRows(flock, machine.id, machine.readOnly);
     result.providers.push(...rows.providers);

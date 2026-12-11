@@ -1156,6 +1156,10 @@
               "name": { "type": "string" },
               "os": { "type": "string" },
               "readOnly": { "type": "boolean" },
+              "agentBlock": {
+                "type": "string",
+                "enum": ["not-owner", "outdated", "encrypted"]
+              },
               "online": { "type": "boolean" },
               "supportsSetup": { "type": "boolean" },
               "supportsCodexProfiles": { "type": "boolean" },

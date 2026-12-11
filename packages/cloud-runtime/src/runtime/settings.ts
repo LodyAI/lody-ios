@@ -520,6 +520,8 @@ export function settingsRows(
 
 export function editSetting(flock: Flock, request: SettingsRequest) {
   const edit = request.edit;
+  // Agent configuration lives on its machine and changes only through `machine/agent-config`.
+  if (request.kind === 'agent') throw new Error('agent_config_via_machine');
   if (
     !edit ||
     edit.item.kind !== request.kind ||
@@ -538,20 +540,7 @@ export function editSetting(flock: Flock, request: SettingsRequest) {
   for (const field of fields)
     if (edit[field] !== undefined && current[field] !== edit.item[field])
       throw new Error('setting_conflict');
-  if (request.kind === 'machine') {
-    flock.set(['m', `machine-${current.id}`, 'name'], name);
-  } else {
-    const key = ['agentConfig', current.id];
-    const value = { ...object(flock.get(key)), name };
-    if (
-      typeof edit.prompt !== 'string' ||
-      edit.prompt.length > 32000 ||
-      edit.prompt.includes('\0')
-    )
-      throw new Error('invalid_setting');
-    Object.assign(value, { prompt: edit.prompt });
-    flock.set(key, value);
-  }
+  flock.set(['m', `machine-${current.id}`, 'name'], name);
   flock.commit();
 }
 
@@ -563,6 +552,8 @@ export async function remoteSettings(
 ) {
   if (!['machine', 'agent'].includes(request.kind))
     throw new Error('invalid_setting');
+  if (request.kind === 'agent' && request.edit)
+    throw new Error('agent_config_via_machine');
   const { workspaceId, kind, edit } = request;
   const writing = !!edit;
   const meta = await openSettings(`${workspaceId}:meta`, grant, signal, {
@@ -576,17 +567,12 @@ export async function remoteSettings(
       object(meta?.flock.get(['m', room])).ownerUserId;
     return !!userId && owner === userId;
   };
-  let ids = machines.map((machine) => machine.id);
+  const ids = machines.map((machine) => machine.id);
   if (
     edit &&
     !owned(kind === 'machine' ? edit.item.id : (edit.item.machineId ?? ''))
   )
     throw new Error('setting_read_only');
-  if (kind === 'agent' && edit) {
-    if (!edit.item.machineId || !ids.includes(edit.item.machineId))
-      throw new Error('machine_unavailable');
-    ids = [edit.item.machineId];
-  }
   let streams: { stream: string; machineId?: string }[];
   if (kind === 'agent')
     streams = ids.map((id) => ({

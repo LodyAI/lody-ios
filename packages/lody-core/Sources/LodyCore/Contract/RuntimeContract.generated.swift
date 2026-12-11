@@ -1157,21 +1157,29 @@ extension RuntimeContract {
     }
   }
 
+  public enum AgentProvidersResultMachinesItemAgentBlock: String, Codable, Sendable, Equatable, CaseIterable {
+    case notOwner = "not-owner"
+    case outdated = "outdated"
+    case encrypted = "encrypted"
+  }
+
   public struct AgentProvidersResultMachinesItem: Codable, Sendable, Equatable {
     public var id: String
     public var name: String
     public var os: String
     public var readOnly: Bool
+    public var agentBlock: AgentProvidersResultMachinesItemAgentBlock?
     public var online: Bool
     public var supportsSetup: Bool
     public var supportsCodexProfiles: Bool?
     public var supportsAuthentication: Bool?
     public var supportsPiExtensions: Bool?
-    public init(id: String, name: String, os: String, readOnly: Bool, online: Bool, supportsSetup: Bool, supportsCodexProfiles: Bool? = nil, supportsAuthentication: Bool? = nil, supportsPiExtensions: Bool? = nil) {
+    public init(id: String, name: String, os: String, readOnly: Bool, agentBlock: AgentProvidersResultMachinesItemAgentBlock? = nil, online: Bool, supportsSetup: Bool, supportsCodexProfiles: Bool? = nil, supportsAuthentication: Bool? = nil, supportsPiExtensions: Bool? = nil) {
       self.id = id
       self.name = name
       self.os = os
       self.readOnly = readOnly
+      self.agentBlock = agentBlock
       self.online = online
       self.supportsSetup = supportsSetup
       self.supportsCodexProfiles = supportsCodexProfiles
@@ -1184,6 +1192,7 @@ extension RuntimeContract {
       self.name = try c.decode(String.self, forKey: Key("name"))
       self.os = try c.decode(String.self, forKey: Key("os"))
       self.readOnly = try c.decode(Bool.self, forKey: Key("readOnly"))
+      self.agentBlock = try c.decodeIfPresent(AgentProvidersResultMachinesItemAgentBlock.self, forKey: Key("agentBlock"))
       self.online = try c.decode(Bool.self, forKey: Key("online"))
       self.supportsSetup = try c.decode(Bool.self, forKey: Key("supportsSetup"))
       self.supportsCodexProfiles = try c.decodeIfPresent(Bool.self, forKey: Key("supportsCodexProfiles"))
@@ -1196,6 +1205,7 @@ extension RuntimeContract {
       try c.encode(self.name, forKey: Key("name"))
       try c.encode(self.os, forKey: Key("os"))
       try c.encode(self.readOnly, forKey: Key("readOnly"))
+      try c.encodeIfPresent(self.agentBlock, forKey: Key("agentBlock"))
       try c.encode(self.online, forKey: Key("online"))
       try c.encode(self.supportsSetup, forKey: Key("supportsSetup"))
       try c.encodeIfPresent(self.supportsCodexProfiles, forKey: Key("supportsCodexProfiles"))

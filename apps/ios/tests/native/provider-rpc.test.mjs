@@ -29,7 +29,7 @@ const { outputFiles } = await build({
           contents:
             path === 'settings'
               ? 'export const openSettings=(...args)=>globalThis.__providerFixture.open(...args);'
-              : 'export const machineRpc=(...args)=>globalThis.__providerFixture.rpc(...args);',
+              : 'export const machineRpc=(...args)=>globalThis.__providerFixture.rpc(...args); export const isEncryptedWorkspace=async()=>false; export const isEncryptedWorkspaceKnown=()=>false;',
         }));
       },
     },
@@ -65,7 +65,7 @@ const detailBuild = await build({
           contents:
             path === 'settings'
               ? 'export const openSettings=(...args)=>globalThis.__providerFixture.open(...args);'
-              : 'export const machineRpc=(...args)=>globalThis.__providerFixture.rpc(...args);',
+              : 'export const machineRpc=(...args)=>globalThis.__providerFixture.rpc(...args); export const isEncryptedWorkspace=async()=>false; export const isEncryptedWorkspaceKnown=()=>false;',
         }));
       },
     },
