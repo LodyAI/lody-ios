@@ -224,6 +224,19 @@ extension LodyChatView {
         }
       }
     }
+    var seenEntries = Set<String>()
+    for index in stride(from: endIndex - 1, through: 0, by: -1) {
+      let id = ids[index]
+      guard let row = rows[id], row.kind == "text", seenEntries.insert(row.entryID).inserted else { continue }
+      let entryRows = ids[0..<endIndex].compactMap { rowID -> (String, String)? in
+        guard let candidate = rows[rowID], candidate.entryID == row.entryID, candidate.kind == "text" else { return nil }
+        return (rowID, candidate.text)
+      }
+      if entryRows.count > 1,
+         textContainsQuote(entryRows.map(\.1).joined(separator: "\n\n"), role: "assistant", snapshot: snapshot) {
+        return entryRows.first?.0
+      }
+    }
     return nil
   }
 

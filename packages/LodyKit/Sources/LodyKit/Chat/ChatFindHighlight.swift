@@ -105,10 +105,23 @@ import UIKit
     walk(root)
   }
 
+  private static func isIgnoredScalar(_ scalar: UnicodeScalar) -> Bool {
+    scalar == "\u{FFFC}"
+      || scalar == "\u{200B}"
+      || scalar == "\u{200C}"
+      || scalar == "\u{200D}"
+      || scalar == "\u{FEFF}"
+  }
+
   /// Normalizes whitespace runs to a single space for matching rendered text against
   /// a quote snapshot (including Markdown-reconstructed snapshots from Web).
   static func normalized(_ text: String) -> String {
-    text
+    var cleaned = String.UnicodeScalarView()
+    cleaned.reserveCapacity(text.unicodeScalars.count)
+    for scalar in text.unicodeScalars where !isIgnoredScalar(scalar) {
+      cleaned.append(scalar)
+    }
+    return String(cleaned)
       .replacingOccurrences(of: "\r\n", with: "\n")
       .replacingOccurrences(of: "\r", with: "\n")
       .split(whereSeparator: \.isWhitespace)
@@ -127,6 +140,10 @@ import UIKit
     for scalar in text.unicodeScalars {
       let step = scalar.utf16.count
       let nextOffset = utf16Offset + step
+      if isIgnoredScalar(scalar) {
+        utf16Offset = nextOffset
+        continue
+      }
       if CharacterSet.whitespacesAndNewlines.contains(scalar) {
         if !lastWasSpace {
           compact.unicodeScalars.append(" ")

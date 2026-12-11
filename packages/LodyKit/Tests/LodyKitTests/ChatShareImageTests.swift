@@ -401,6 +401,217 @@ final class ChatShareImageTests: XCTestCase {
     XCTAssertFalse(fragments.contains("](https://example.com)"))
   }
 
+  func testQuoteJumpScrollsHighlightsExpandsAndFallsBackToViewer() throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let host = UIViewController()
+    host.view.backgroundColor = .systemBackground
+    window.rootViewController = host
+    window.makeKeyAndVisible()
+
+    let view = LodyChatView(frame: window.bounds)
+    view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    host.view.addSubview(view)
+
+    let earlyWork = "Early **progress** note before tool calls."
+    let finalAnswer = [
+      "Paragraph 1: Opening overview of the iOS transcript architecture.",
+      "Paragraph 2: Final visible answer with **bold emphasis**, `inlineCode`, and [a guide](https://example.com).",
+    ].joined(separator: "\n\n")
+    let longUser = (1...12).map { index in
+      index == 11
+        ? "TARGET_COLLAPSED_USER_LINE: Verify collapsed bubble expands on jump."
+        : "Long user context line #\(index) describing an earlier scenario in detail."
+    }.joined(separator: "\n")
+
+    var jsonEntries: [[String: Any]] = [
+      [
+        "id": "a-1",
+        "role": "assistant",
+        "status": "completed",
+        "finished": true,
+        "startedAt": 1793268056000,
+        "endedAt": 1793268064000,
+        "items": [
+          ["itemId": "t-early", "type": "text", "text": earlyWork],
+          ["itemId": "tool-1", "type": "tool_call", "kind": "read", "status": "completed", "title": "Read LodyChatView.swift"],
+          ["itemId": "t-final", "type": "text", "text": finalAnswer],
+        ],
+      ],
+      [
+        "id": "u-1",
+        "role": "user",
+        "status": "completed",
+        "finished": true,
+        "items": [["itemId": "u1-text", "type": "text", "text": longUser]],
+      ],
+    ]
+    for index in 1...6 {
+      jsonEntries.append([
+        "id": "u-fill-\(index)",
+        "role": "user",
+        "status": "completed",
+        "finished": true,
+        "items": [["itemId": "uf-\(index)", "type": "text", "text": "Filler question #\(index)"]],
+      ])
+      jsonEntries.append([
+        "id": "a-fill-\(index)",
+        "role": "assistant",
+        "status": "completed",
+        "finished": true,
+        "items": [["itemId": "af-\(index)", "type": "text", "text": "Filler assistant explanation #\(index) with enough prose to push earlier turns offscreen.\n\nSecond paragraph for filler turn #\(index)."]],
+      ])
+    }
+
+    let q1 = "Final visible answer with bold emphasis, inlineCode, and a guide."
+    let q2 = "Early progress note before tool calls."
+    let q3 = "TARGET_COLLAPSED_USER_LINE: Verify collapsed bubble expands on jump."
+    let q4 = "Missing passage outside loaded transcript window."
+    let quoteUserText = "\(q1)\n\nCheck this"
+    let q1Range = (quoteUserText as NSString).range(of: q1)
+    jsonEntries.append([
+      "id": "u-quotes",
+      "role": "user",
+      "status": "completed",
+      "finished": true,
+      "items": [[
+        "itemId": "uq-text",
+        "type": "text",
+        "text": quoteUserText,
+        "references": [[
+          "start": q1Range.location,
+          "end": NSMaxRange(q1Range),
+          "kind": "message_quote",
+          "label": "[Final visible…]",
+          "quote": q1,
+        ]],
+      ]],
+    ])
+
+    let data = try JSONSerialization.data(withJSONObject: jsonEntries)
+    view.transcript.entries = try JSONDecoder().decode([ChatEntry].self, from: data)
+    view.applyRows()
+    view.layoutIfNeeded()
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+
+    let quoteRow = try XCTUnwrap(view.rows.values.first { $0.entryID == "u-quotes" && $0.kind == "user" })
+
+    func quoteHighlightMatch(in root: UIView) -> (host: UIView, layer: CAShapeLayer)? {
+      if let layer = root.layer.sublayers?.compactMap({ $0 as? CAShapeLayer }).first(where: { $0.name == ChatQuoteHighlight.layerName }) {
+        return (root, layer)
+      }
+      for subview in root.subviews {
+        if let found = quoteHighlightMatch(in: subview) {
+          return found
+        }
+      }
+      return nil
+    }
+
+    view.scrollToBottom()
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+
+    // 1. Jump to earlier assistant prose containing bold + inlineCode + link:
+    // must match exact text range (ignoring inline code attachment spacers), not whole-cell fallback.
+    view.openUserMessageLink(ChatQuoteLink.prefix + q1, fromRowID: quoteRow.id, fromEntryID: quoteRow.entryID)
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
+    XCTAssertNil(host.presentedViewController)
+    XCTAssertFalse(view.expandedWork.contains("a-1"))
+    let assistantHighlight = try XCTUnwrap(quoteHighlightMatch(in: view.collection))
+    let assistantCell = try XCTUnwrap(view.collection.visibleCells.first { assistantHighlight.host.isDescendant(of: $0.contentView) })
+    XCTAssertTrue(
+      assistantHighlight.host !== assistantCell.contentView,
+      "Expected exact text highlight inside Markdown label even with inline code spacers, not whole-cell fallback"
+    )
+    let assistantBox = assistantHighlight.layer.path?.boundingBoxOfPath ?? .zero
+    XCTAssertGreaterThan(assistantBox.height, 10)
+    XCTAssertLessThan(assistantBox.height, assistantCell.contentView.bounds.height * 0.75)
+
+    // 2. Jump to folded assistant work -> expands "Worked for …", scrolls, and highlights.
+    view.openUserMessageLink(ChatQuoteLink.prefix + q2, fromRowID: quoteRow.id, fromEntryID: quoteRow.entryID)
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
+    XCTAssertNil(host.presentedViewController)
+    XCTAssertTrue(view.expandedWork.contains("a-1"), "Folded assistant turn must expand for quote target")
+    let foldedHighlight = try XCTUnwrap(quoteHighlightMatch(in: view.collection))
+    let foldedCell = try XCTUnwrap(view.collection.visibleCells.first { foldedHighlight.host.isDescendant(of: $0.contentView) })
+    XCTAssertTrue(foldedHighlight.host !== foldedCell.contentView, "Expected exact text highlight on revealed folded work cell")
+
+    // 3. Jump to collapsed long user bubble -> expands bubble, scrolls, and highlights.
+    view.openUserMessageLink(ChatQuoteLink.prefix + q3, fromRowID: quoteRow.id, fromEntryID: quoteRow.entryID)
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
+    XCTAssertNil(host.presentedViewController)
+    XCTAssertTrue(view.expandedMessages.contains("u-1"), "Collapsed user bubble must expand for quote target")
+    let userHighlight = try XCTUnwrap(quoteHighlightMatch(in: view.collection))
+    let userCell = try XCTUnwrap(view.collection.visibleCells.first { userHighlight.host.isDescendant(of: $0.contentView) })
+    XCTAssertTrue(userHighlight.host !== userCell.contentView, "Expected exact text highlight on expanded user bubble")
+
+    // 4. Absent source -> falls back to ChatQuoteViewerController sheet.
+    view.openUserMessageLink(ChatQuoteLink.prefix + q4, fromRowID: quoteRow.id, fromEntryID: quoteRow.entryID)
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.4))
+    _ = try XCTUnwrap(host.presentedViewController as? ChatQuoteViewerController, "Missing quote source must present ChatQuoteViewerController fallback")
+    host.dismiss(animated: false)
+
+    // 5. Render rich Markdown quote + mention Share Card PNGs (Light & Dark).
+    let richQuote = "**Important** check [the guide](https://lody.ai) before merging:\n\n- Keep **bold**, `inlineCode`, and links\n- Scale wide tables cleanly\n\n| Platform | Status |\n| --- | --- |\n| Web | Merged |\n| iOS | Verified |"
+    let shareUserText = "Please review @ChatShareCardView.swift with this excerpt:\n\n\(richQuote)\n\nLooks clean, right?"
+    let mentionRange = (shareUserText as NSString).range(of: "@ChatShareCardView.swift")
+    let richQuoteRange = (shareUserText as NSString).range(of: richQuote)
+    let shareMessages: [RuntimeContract.ConversationShareMessage] = [
+      .init(
+        id: "u-share",
+        role: .user,
+        text: shareUserText,
+        references: [
+          .init(start: mentionRange.location, end: NSMaxRange(mentionRange), kind: "file", label: "ChatShareCardView.swift", target: "ChatShareCardView.swift"),
+          .init(start: richQuoteRange.location, end: NSMaxRange(richQuoteRange), kind: "message_quote", label: "[Important check…]", quote: richQuote),
+        ],
+        estimatedTokens: 120
+      ),
+      .init(
+        id: "a-share",
+        role: .assistant,
+        text: "Confirmed — both **quote blocks** and `@ChatShareCardView.swift` mentions render properly:\n\n```swift\nlet snapshot = ref.quote ?? substring\n```",
+        estimatedTokens: 360,
+        modelName: "Claude Opus 4.6",
+        userTurnId: "u-share"
+      ),
+    ]
+    let shareMeta = ChatShareCardMeta(
+      name: "Claude Code",
+      cliType: "builtin",
+      agentType: "claude",
+      params: ["Claude Opus 4.6", "~480 tokens"],
+      date: "2026-12-12 02:35"
+    )
+    let lightPNG = try ChatShareRasterizer.renderPNG(
+      ChatShareConfiguration(
+        messages: shareMessages,
+        title: "Message Quotes & Share Card",
+        destination: .chat,
+        mat: 16,
+        theme: .light,
+        backdrop: .lody,
+        meta: shareMeta
+      ),
+      hostView: window
+    )
+    let darkPNG = try ChatShareRasterizer.renderPNG(
+      ChatShareConfiguration(
+        messages: shareMessages,
+        title: "Message Quotes & Share Card",
+        destination: .chat,
+        mat: 16,
+        theme: .dark,
+        backdrop: .lody,
+        meta: shareMeta
+      ),
+      hostView: window
+    )
+    XCTAssertGreaterThan(lightPNG.count, 5_000)
+    XCTAssertGreaterThan(darkPNG.count, 5_000)
+    view.removeFromSuperview()
+    window.isHidden = true
+  }
+
   private static func decodePNG(_ data: Data) throws -> CGImage {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil),
           let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
