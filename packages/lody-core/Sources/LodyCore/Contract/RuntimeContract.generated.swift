@@ -4112,12 +4112,59 @@ extension RuntimeContract {
     }
   }
 
+  public struct E2eeCustodyParamsSyncNotificationKeysKeysItem: Codable, Sendable, Equatable {
+    public var epoch: Int
+    public var keyBase64: String
+    public init(epoch: Int, keyBase64: String) {
+      self.epoch = epoch
+      self.keyBase64 = keyBase64
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.epoch = try c.decode(Int.self, forKey: Key("epoch"))
+      self.keyBase64 = try c.decode(String.self, forKey: Key("keyBase64"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.epoch, forKey: Key("epoch"))
+      try c.encode(self.keyBase64, forKey: Key("keyBase64"))
+    }
+  }
+
+  public struct E2eeCustodyParamsSyncNotificationKeys: Codable, Sendable, Equatable {
+    public var accountId: String
+    public var workspaceId: String
+    public var genesisHash: String
+    public var keys: [E2eeCustodyParamsSyncNotificationKeysKeysItem]
+    public init(accountId: String, workspaceId: String, genesisHash: String, keys: [E2eeCustodyParamsSyncNotificationKeysKeysItem]) {
+      self.accountId = accountId
+      self.workspaceId = workspaceId
+      self.genesisHash = genesisHash
+      self.keys = keys
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.accountId = try c.decode(String.self, forKey: Key("accountId"))
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.genesisHash = try c.decode(String.self, forKey: Key("genesisHash"))
+      self.keys = try c.decode([E2eeCustodyParamsSyncNotificationKeysKeysItem].self, forKey: Key("keys"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.accountId, forKey: Key("accountId"))
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.genesisHash, forKey: Key("genesisHash"))
+      try c.encode(self.keys, forKey: Key("keys"))
+    }
+  }
+
   public enum E2eeCustodyParams: Codable, Sendable, Equatable {
     case getOrCreateKek(E2eeCustodyParamsGetOrCreateKek)
     case readSlot(E2eeCustodyParamsReadSlot)
     case writeSlot(E2eeCustodyParamsWriteSlot)
     case deleteSlot(E2eeCustodyParamsDeleteSlot)
     case clearScope(E2eeCustodyParamsClearScope)
+    case syncNotificationKeys(E2eeCustodyParamsSyncNotificationKeys)
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       let tag = try c.decode(String.self, forKey: Key("operation"))
@@ -4127,6 +4174,7 @@ extension RuntimeContract {
       case "writeSlot": self = .writeSlot(try E2eeCustodyParamsWriteSlot(from: decoder))
       case "deleteSlot": self = .deleteSlot(try E2eeCustodyParamsDeleteSlot(from: decoder))
       case "clearScope": self = .clearScope(try E2eeCustodyParamsClearScope(from: decoder))
+      case "syncNotificationKeys": self = .syncNotificationKeys(try E2eeCustodyParamsSyncNotificationKeys(from: decoder))
       default: throw DecodingError.dataCorruptedError(forKey: Key("operation"), in: c, debugDescription: "Unknown operation \(tag)")
       }
     }
@@ -4147,6 +4195,9 @@ extension RuntimeContract {
         try value.encode(to: encoder)
       case .clearScope(let value):
         try c.encode("clearScope", forKey: Key("operation"))
+        try value.encode(to: encoder)
+      case .syncNotificationKeys(let value):
+        try c.encode("syncNotificationKeys", forKey: Key("operation"))
         try value.encode(to: encoder)
       }
     }

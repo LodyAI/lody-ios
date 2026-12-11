@@ -150,7 +150,8 @@ enum SealedNotificationKeys {
   }
 
   /// Install the subkey a custody holder derived (`deriveNotificationKey` in the public e2ee-core).
-  static func put(genesisHex: String, epoch: UInt32, key: Data) throws {
+  /// `workspaceId` is stored as the item label so one workspace's keys can be replaced or removed.
+  static func put(genesisHex: String, epoch: UInt32, key: Data, workspaceId: String = "") throws {
     guard key.count == 32, genesisHex.count == 64 else { throw NSError(domain: "LodySealedKeys", code: 1) }
     let base: [String: Any] = [
       kSecClass as String: kSecClassGenericPassword,
@@ -162,10 +163,49 @@ enum SealedNotificationKeys {
     if status == errSecItemNotFound {
       var add = base
       add[kSecValueData as String] = key
+      if !workspaceId.isEmpty { add[kSecAttrLabel as String] = workspaceId }
       add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
       status = SecItemAdd(add as CFDictionary, nil)
     }
     guard status == errSecSuccess else { throw NSError(domain: "LodySealedKeys", code: Int(status)) }
+  }
+
+  /// Makes `keys` the workspace's whole set: installs them, then drops any other epoch it held.
+  /// An empty set removes the workspace (revoked or deleted).
+  static func replace(workspaceId: String, genesisHex: String, keys: [(epoch: UInt32, key: Data)]) throws {
+    for item in keys { try put(genesisHex: genesisHex, epoch: item.epoch, key: item.key, workspaceId: workspaceId) }
+    let keep = Set(keys.map { "\(genesisHex):\($0.epoch)" })
+    let query: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: service,
+      kSecAttrAccessGroup as String: accessGroup,
+      kSecAttrLabel as String: workspaceId,
+      kSecMatchLimit as String: kSecMatchLimitAll,
+      kSecReturnAttributes as String: true,
+    ]
+    var result: CFTypeRef?
+    guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+      let rows = result as? [[String: Any]]
+    else { return }
+    for row in rows {
+      guard let account = row[kSecAttrAccount as String] as? String, !keep.contains(account) else { continue }
+      SecItemDelete([
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: service,
+        kSecAttrAccessGroup as String: accessGroup,
+        kSecAttrAccount as String: account,
+      ] as CFDictionary)
+    }
+  }
+
+  /// One workspace was deleted or revoked: forget its keys.
+  static func remove(workspaceId: String) {
+    SecItemDelete([
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: service,
+      kSecAttrAccessGroup as String: accessGroup,
+      kSecAttrLabel as String: workspaceId,
+    ] as CFDictionary)
   }
 
   /// Account teardown: forget every key.
