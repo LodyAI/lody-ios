@@ -43,6 +43,20 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
         items.removeValue(forKey: "\(service)|\(account)")
       }
     }
+
+    func deleteMatching(service: String, accountPrefix: String) throws {
+      try lock.withLock {
+        if lockedBeforeFirstUnlock {
+          throw KeychainKekCustody.CustodyError.lockedBeforeFirstUnlock
+        }
+        let prefix = "\(service)|\(accountPrefix)"
+        let matchingKeys = items.keys.filter { $0.hasPrefix(prefix) }
+        deleteCallCount += matchingKeys.count
+        for key in matchingKeys {
+          items.removeValue(forKey: key)
+        }
+      }
+    }
   }
 
   private final class MockBackgroundTaskManager: BackgroundTaskManaging, @unchecked Sendable {
@@ -616,15 +630,100 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     // Developer Mode + Rust Runtime switch enables RustRuntimeBackend when explicitly turned on.
     let prevDev = LodyPreferences.developerModeEnabled
     let prevRust = LodyPreferences.rustRuntimeExperimentEnabled
+    let prevFallback = LodyPreferences.legacyWebViewFallbackExperimentEnabled
     defer {
       LodyPreferences.saveDeveloperMode(prevDev)
       LodyPreferences.saveRustRuntimeExperiment(prevRust)
+      LodyPreferences.saveLegacyWebViewFallbackExperiment(prevFallback)
     }
+    LodyPreferences.saveLegacyWebViewFallbackExperiment(false)
     LodyPreferences.saveDeveloperMode(true)
     LodyPreferences.saveRustRuntimeExperiment(true)
     XCTAssertTrue(LodyPreferences.rustRuntimeEnabled)
     let switchedRuntime = DataRuntime(localStore: LocalStore(url: dir.appendingPathComponent("switched.sqlite")))
     XCTAssertEqual(switchedRuntime.backendKind, .rust)
+  }
+
+  func testScopedCustodyKeyRotationAndMultiWorkspaceIsolation() throws {
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let backend = MockCustodyBackend()
+    let custody = KeychainKekCustody(
+      service: "ai.lody.test.scoped-rotation",
+      installationIdURL: dir.appendingPathComponent("installation_id"),
+      backend: backend
+    )
+    let accountId = "user-shared@lody.ai"
+    let bridge = HostKekCustodyBridge(accountId: accountId, custody: custody)
+
+    let nsA = "e2ee:ws-a"
+    let nsB = "e2ee@ws:b"
+    let oldKeyIdA = "epoch-1:old"
+    let newKeyIdA = "epoch-2:new"
+    let keyIdB = "epoch-1"
+
+    let kekAOld = Data(repeating: 0x11, count: 32)
+    let kekANew = Data(repeating: 0x22, count: 32)
+    let kekB = Data(repeating: 0x33, count: 32)
+
+    let wrappedAOld = try bridge.wrapKek(namespace: nsA, keyId: oldKeyIdA, plaintextKek: kekAOld)
+    let wrappedB = try bridge.wrapKek(namespace: nsB, keyId: keyIdB, plaintextKek: kekB)
+    XCTAssertEqual(backend.items.count, 2)
+    for storageKey in backend.items.keys {
+      let accountKey = storageKey.components(separatedBy: "|").last ?? ""
+      XCTAssertFalse(accountKey.contains("@"), "Keychain account key must hash raw scope characters: \(accountKey)")
+    }
+
+    // Workspace A rotates to newKeyIdA and deletes oldKeyIdA.
+    let wrappedANew = try bridge.wrapKek(namespace: nsA, keyId: newKeyIdA, plaintextKek: kekANew)
+    XCTAssertEqual(backend.items.count, 3)
+    try bridge.deleteKek(namespace: nsA, keyId: oldKeyIdA)
+    XCTAssertEqual(backend.items.count, 2)
+
+    // oldKeyIdA is gone, while newKeyIdA and Workspace B both unwrap cleanly.
+    XCTAssertThrowsError(try bridge.unwrapKek(namespace: nsA, keyId: oldKeyIdA, wrappedKek: wrappedAOld)) { error in
+      XCTAssertEqual(error as? MobileClientError, .failed(code: "e2ee_custody_kek_missing", message: "e2ee_custody_kek_missing"))
+    }
+    XCTAssertEqual(try bridge.unwrapKek(namespace: nsA, keyId: newKeyIdA, wrappedKek: wrappedANew), kekANew)
+    XCTAssertEqual(try bridge.unwrapKek(namespace: nsB, keyId: keyIdB, wrappedKek: wrappedB), kekB)
+
+    // Deleting all of Workspace A's scoped keys leaves Workspace B unaffected.
+    try bridge.deleteKek(namespace: nsA, keyId: newKeyIdA)
+    XCTAssertThrowsError(try bridge.unwrapKek(namespace: nsA, keyId: newKeyIdA, wrappedKek: wrappedANew))
+    XCTAssertEqual(try bridge.unwrapKek(namespace: nsB, keyId: keyIdB, wrappedKek: wrappedB), kekB)
+
+    // Locked-before-first-unlock returns non-destructive error on deleteKek and unwrapKek.
+    let deleteCountBeforeLock = backend.deleteCallCount
+    custody.clearMemoryCache()
+    backend.lockedBeforeFirstUnlock = true
+    XCTAssertThrowsError(try bridge.deleteKek(namespace: nsB, keyId: keyIdB)) { error in
+      XCTAssertEqual(
+        error as? MobileClientError,
+        .failed(code: "e2ee_custody_locked_before_first_unlock", message: "e2ee_custody_locked_before_first_unlock")
+      )
+    }
+    XCTAssertThrowsError(try bridge.unwrapKek(namespace: nsB, keyId: keyIdB, wrappedKek: wrappedB)) { error in
+      XCTAssertEqual(
+        error as? MobileClientError,
+        .failed(code: "e2ee_custody_locked_before_first_unlock", message: "e2ee_custody_locked_before_first_unlock")
+      )
+    }
+    XCTAssertEqual(backend.deleteCallCount, deleteCountBeforeLock)
+    backend.lockedBeforeFirstUnlock = false
+    XCTAssertEqual(try bridge.unwrapKek(namespace: nsB, keyId: keyIdB, wrappedKek: wrappedB), kekB)
+
+    // Backward-compatible read-only fallback: legacy account-level item serves pre-migration wraps,
+    // and scoped deleteKek(namespace, keyId) NEVER deletes the legacy account-level item.
+    _ = try custody.ensureKek(accountId: accountId)
+    let legacyAadB = Data("lody-mobile-custody/v1\0e2ee:legacy-b\0legacy-key-b".utf8)
+    let legacyWrappedB = try custody.wrap(accountId: accountId, aad: legacyAadB, plaintext: kekB)
+    try bridge.deleteKek(namespace: "e2ee:legacy-a", keyId: "legacy-old-a")
+    XCTAssertEqual(try bridge.unwrapKek(namespace: "e2ee:legacy-b", keyId: "legacy-key-b", wrappedKek: legacyWrappedB), kekB)
+
+    // Explicit account-level reset removes both legacy and remaining scoped items.
+    try custody.deleteKek(accountId: accountId)
+    XCTAssertTrue(backend.items.isEmpty)
   }
 
   func testLifecycleExpirationHandlerCancelsDrainAndForcesSuspendWith500Ms() async throws {
@@ -729,6 +828,160 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     runtime.stop()
   }
 
+  func testLifecycleRapidForegroundReturnFromDrainingRestoresBackgroundedAndWatchdog() async throws {
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    // 1. WebView path: entering background while sends are in flight enters `draining` and disarms timer.
+    // Returning to foreground before drain completes must clear `backgrounded` and rearm watchdog without suspend/resume.
+    let webBgManager = MockBackgroundTaskManager()
+    let webWs = "ws-web-drain-fg-\(UUID().uuidString)"
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    try WorkspaceModePins.shared.observe(webWs, mode: .plaintext)
+    try pins.observe(webWs, mode: .plaintext)
+
+    let webRuntime = DataRuntime(
+      localStore: LocalStore(url: dir.appendingPathComponent("web-drain.sqlite")),
+      preferredBackend: .webview,
+      modePins: pins,
+      backgroundTaskManager: webBgManager,
+      sendDrainTimeoutNanoseconds: 120_000_000,
+      hasInFlightSends: { true }
+    )
+    webRuntime.backgroundProbe = true
+    webRuntime.start(workspace: webWs, owner: "owner-web", userId: "user-1")
+    XCTAssertTrue(webRuntime.isTimerArmed)
+    XCTAssertEqual(webRuntime.lifecycleCoordinator.currentState, .foreground)
+
+    webRuntime.enterBackground()
+    XCTAssertTrue(webRuntime.backgrounded)
+    XCTAssertFalse(webRuntime.isTimerArmed)
+    XCTAssertEqual(webRuntime.lifecycleCoordinator.currentState, .draining)
+    XCTAssertEqual(webRuntime.lifecycleCoordinator.suspendCount, 0)
+    XCTAssertEqual(webBgManager.beganNames, [RuntimeLifecycleCoordinator.suspendTaskName])
+
+    webRuntime.resumeFromBackground()
+    XCTAssertFalse(webRuntime.backgrounded)
+    XCTAssertTrue(webRuntime.isTimerArmed)
+    XCTAssertEqual(webRuntime.lifecycleCoordinator.currentState, .foreground)
+    XCTAssertEqual(webRuntime.lifecycleCoordinator.drainRestoreCount, 1)
+    XCTAssertEqual(webRuntime.lifecycleCoordinator.resumeCount, 0)
+    XCTAssertEqual(webBgManager.endedIds.count, 1)
+
+    // Cancelled drain task must never fire late suspend after returning to foreground.
+    try await Task.sleep(nanoseconds: 200_000_000)
+    XCTAssertFalse(webRuntime.backgrounded)
+    XCTAssertTrue(webRuntime.isTimerArmed)
+    XCTAssertEqual(webRuntime.lifecycleCoordinator.suspendCount, 0)
+    webRuntime.stop()
+
+    // 2. Rust path: returning from `draining` restores `backgrounded = false` without calling physical resume().
+    let rustBgManager = MockBackgroundTaskManager()
+    let mockClient = MockMobileLodyClient()
+    let rustWs = "ws-rust-drain-fg-\(UUID().uuidString)"
+    try pins.observe(rustWs, mode: .plaintext)
+
+    let rustBackend = RustRuntimeBackend(
+      rustRepoURL: dir.appendingPathComponent("rust-repo", isDirectory: true),
+      kekCustody: KeychainKekCustody(
+        service: "ai.lody.test.drain-fg",
+        installationIdURL: dir.appendingPathComponent("installation_id"),
+        backend: MockCustodyBackend()
+      ),
+      modePins: pins,
+      clientFactory: { _ in mockClient },
+      authTokenProvider: { _ in "tok" }
+    )
+    let rustRuntime = DataRuntime(
+      localStore: LocalStore(url: dir.appendingPathComponent("rust-drain.sqlite")),
+      backend: rustBackend,
+      modePins: pins,
+      backgroundTaskManager: rustBgManager,
+      sendDrainTimeoutNanoseconds: 120_000_000,
+      hasInFlightSends: { true }
+    )
+
+    rustRuntime.start(workspace: rustWs, owner: "owner-rust", userId: "user-1")
+    rustRuntime.enterBackground()
+    XCTAssertTrue(rustRuntime.backgrounded)
+    XCTAssertEqual(rustRuntime.lifecycleCoordinator.currentState, .draining)
+    XCTAssertEqual(mockClient.suspendDrainTimeouts, [])
+
+    rustRuntime.resumeFromBackground()
+    XCTAssertFalse(rustRuntime.backgrounded)
+    XCTAssertEqual(rustRuntime.lifecycleCoordinator.currentState, .foreground)
+    XCTAssertEqual(rustRuntime.lifecycleCoordinator.drainRestoreCount, 1)
+    XCTAssertEqual(mockClient.resumeCount, 0, "Returning from draining must not invoke redundant physical resume()")
+    XCTAssertEqual(rustBgManager.endedIds.count, 1)
+
+    try await Task.sleep(nanoseconds: 200_000_000)
+    XCTAssertEqual(mockClient.suspendDrainTimeouts, [])
+    XCTAssertFalse(rustRuntime.backgrounded)
+    rustRuntime.stop()
+  }
+
+  func testStaleOwnerStopDoesNotResetNewOwnerLifecycleOrState() throws {
+    let bgManager = MockBackgroundTaskManager()
+    let mockClient = MockMobileLodyClient()
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let ws1 = "ws-owner-1-\(UUID().uuidString)"
+    let ws2 = "ws-owner-2-\(UUID().uuidString)"
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    try pins.observe(ws1, mode: .plaintext)
+    try pins.observe(ws2, mode: .plaintext)
+
+    let rustBackend = RustRuntimeBackend(
+      rustRepoURL: dir.appendingPathComponent("rust-repo", isDirectory: true),
+      kekCustody: KeychainKekCustody(
+        service: "ai.lody.test.stale-owner",
+        installationIdURL: dir.appendingPathComponent("installation_id"),
+        backend: MockCustodyBackend()
+      ),
+      modePins: pins,
+      clientFactory: { _ in mockClient },
+      authTokenProvider: { _ in "tok" }
+    )
+    let runtime = DataRuntime(
+      localStore: LocalStore(url: dir.appendingPathComponent("stale-owner.sqlite")),
+      backend: rustBackend,
+      modePins: pins,
+      backgroundTaskManager: bgManager,
+      sendDrainTimeoutNanoseconds: 5_000_000_000,
+      hasInFlightSends: { true }
+    )
+
+    runtime.start(workspace: ws1, owner: "owner-1", userId: "user-1")
+    let firstGeneration = runtime.generation
+    runtime.start(workspace: ws2, owner: "owner-2", userId: "user-1")
+    XCTAssertGreaterThan(runtime.generation, firstGeneration)
+
+    runtime.enterBackground()
+    XCTAssertTrue(runtime.backgrounded)
+    XCTAssertEqual(runtime.lifecycleCoordinator.currentState, .draining)
+    XCTAssertTrue(runtime.lifecycleCoordinator.hasActiveSuspendTask)
+
+    // Old owner calling stop() must NOT reset the new owner's lifecycle, backend, or background state.
+    runtime.stop(owner: "owner-1")
+    runtime.lifecycleCoordinator.resetForStop(owner: "owner-1", generation: firstGeneration)
+    XCTAssertEqual(runtime.workspace, ws2)
+    XCTAssertEqual(runtime.owner, "owner-2")
+    XCTAssertTrue(runtime.backgrounded)
+    XCTAssertEqual(runtime.lifecycleCoordinator.currentState, .draining)
+    XCTAssertTrue(runtime.lifecycleCoordinator.hasActiveSuspendTask)
+    XCTAssertTrue(mockClient.started)
+
+    // New owner cleanly restores from draining and later stops.
+    runtime.resumeFromBackground()
+    XCTAssertFalse(runtime.backgrounded)
+    XCTAssertEqual(runtime.lifecycleCoordinator.currentState, .foreground)
+
+    runtime.stop(owner: "owner-2")
+    XCTAssertNil(runtime.workspace)
+    XCTAssertFalse(mockClient.started)
+  }
+
   // MARK: - 4. Backup Exclusion, Private Dir, Pins, D3 Lock, D4 Info.plist
 
   func testStorageDirectoriesArePrivateAndExcludedFromBackup() throws {
@@ -772,7 +1025,8 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     let dir = makeTempDirectory()
     defer { try? FileManager.default.removeItem(at: dir) }
 
-    // Linked builds default to Rust (D1 cutover); unlinked CI builds fall back to WebView unless enabled.
+    // Release safety guard: default backend MUST stay WebView even if LodyMobileUniffi is linked,
+    // unless explicitly opted in via LODY_USE_RUST_RUNTIME or Developer Mode's Rust toggle.
     let prevDev = LodyPreferences.developerModeEnabled
     let prevRust = LodyPreferences.rustRuntimeExperimentEnabled
     let prevFallback = LodyPreferences.legacyWebViewFallbackExperimentEnabled
@@ -784,16 +1038,28 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     LodyPreferences.saveDeveloperMode(false)
     LodyPreferences.saveRustRuntimeExperiment(false)
     LodyPreferences.saveLegacyWebViewFallbackExperiment(false)
+
+    XCTAssertEqual(DataRuntime.resolvedDefaultBackendKind(environment: [:]), .webview)
     let defaultRuntime = DataRuntime(localStore: LocalStore(url: dir.appendingPathComponent("default.sqlite")))
-    let expectedDefaultKind: DataRuntimeBackendKind = DataRuntime.isRustRuntimeLinked ? .rust : .webview
-    XCTAssertEqual(defaultRuntime.backendKind, expectedDefaultKind)
-    if DataRuntime.isRustRuntimeLinked {
-      XCTAssertNil(defaultRuntime.webView)
-      LodyPreferences.saveDeveloperMode(true)
-      LodyPreferences.saveLegacyWebViewFallbackExperiment(true)
-      let fallbackRuntime = DataRuntime(localStore: LocalStore(url: dir.appendingPathComponent("fallback.sqlite")))
-      XCTAssertEqual(fallbackRuntime.backendKind, .webview)
-    }
+    XCTAssertEqual(defaultRuntime.backendKind, .webview)
+
+    XCTAssertEqual(DataRuntime.resolvedDefaultBackendKind(environment: ["LODY_USE_RUST_RUNTIME": "1"]), .rust)
+    XCTAssertEqual(DataRuntime.resolvedDefaultBackendKind(environment: ["LODY_USE_RUST_RUNTIME": "true"]), .rust)
+
+    LodyPreferences.saveDeveloperMode(true)
+    LodyPreferences.saveRustRuntimeExperiment(true)
+    XCTAssertEqual(DataRuntime.resolvedDefaultBackendKind(environment: [:]), .rust)
+    XCTAssertEqual(
+      DataRuntime.resolvedDefaultBackendKind(environment: ["LODY_USE_RUST_RUNTIME": "0"]),
+      .webview
+    )
+    let devSections = SettingsSections.make(
+      SettingsState(account: nil, workspace: nil),
+      developer: true
+    )
+    let devRowIds = Set(devSections.flatMap(\.rows).map(\.id))
+    XCTAssertTrue(devRowIds.contains("rust-runtime"))
+    XCTAssertFalse(devRowIds.contains("legacy-webview-runtime"))
 
     // D3 = 3A: lockE2EE sends lock command and clears memory cache, NEVER deleting Keychain KEK.
     let backend = MockCustodyBackend()

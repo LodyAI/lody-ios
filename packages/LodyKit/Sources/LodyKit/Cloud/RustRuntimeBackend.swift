@@ -148,6 +148,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     workspace = nil
     userId = ""
     publish("stopped", reason: "unsubscribe")
+    self.owner = ""
   }
 
   func setActive(_ active: Bool) {
@@ -327,9 +328,9 @@ final class HostKekCustodyBridge: MobileKekCustodyBridge, @unchecked Sendable {
   func wrapKek(namespace: String, keyId: String, plaintextKek: Data) throws -> Data {
     let aad = Self.makeAAD(namespace: namespace, keyId: keyId)
     do {
-      switch try custody.status(accountId: accountId) {
+      switch try custody.status(accountId: accountId, namespace: namespace, keyId: keyId) {
       case .missing:
-        try custody.ensureKek(accountId: accountId)
+        try custody.ensureKek(accountId: accountId, namespace: namespace, keyId: keyId)
       case .present:
         break
       case .installationMismatch:
@@ -337,7 +338,13 @@ final class HostKekCustodyBridge: MobileKekCustodyBridge, @unchecked Sendable {
       case .lockedBeforeFirstUnlock:
         throw KeychainKekCustody.CustodyError.lockedBeforeFirstUnlock
       }
-      return try custody.wrap(accountId: accountId, aad: aad, plaintext: plaintextKek)
+      return try custody.wrap(
+        accountId: accountId,
+        namespace: namespace,
+        keyId: keyId,
+        aad: aad,
+        plaintext: plaintextKek
+      )
     } catch let error as KeychainKekCustody.CustodyError {
       throw Self.mapError(error)
     }
@@ -346,17 +353,21 @@ final class HostKekCustodyBridge: MobileKekCustodyBridge, @unchecked Sendable {
   func unwrapKek(namespace: String, keyId: String, wrappedKek: Data) throws -> Data {
     let aad = Self.makeAAD(namespace: namespace, keyId: keyId)
     do {
-      return try custody.unwrap(accountId: accountId, aad: aad, wrapped: wrappedKek)
+      return try custody.unwrap(
+        accountId: accountId,
+        namespace: namespace,
+        keyId: keyId,
+        aad: aad,
+        wrapped: wrappedKek
+      )
     } catch let error as KeychainKekCustody.CustodyError {
       throw Self.mapError(error)
     }
   }
 
   func deleteKek(namespace: String, keyId: String) throws {
-    _ = namespace
-    _ = keyId
     do {
-      try custody.deleteKek(accountId: accountId)
+      try custody.deleteKek(accountId: accountId, namespace: namespace, keyId: keyId)
     } catch let error as KeychainKekCustody.CustodyError {
       throw Self.mapError(error)
     }

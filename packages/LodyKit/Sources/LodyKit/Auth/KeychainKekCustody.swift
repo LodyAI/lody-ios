@@ -29,6 +29,7 @@ final class KeychainKekCustody: @unchecked Sendable {
     func read(service: String, account: String) throws -> StoredItem?
     func write(service: String, account: String, item: StoredItem) throws
     func delete(service: String, account: String) throws
+    func deleteMatching(service: String, accountPrefix: String) throws
   }
 
   enum Status: Equatable, Sendable {
@@ -132,6 +133,30 @@ final class KeychainKekCustody: @unchecked Sendable {
         throw CustodyError.keychainStatus(status)
       }
     }
+
+    func deleteMatching(service: String, accountPrefix: String) throws {
+      let query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: service,
+        kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
+        kSecReturnAttributes as String: true,
+        kSecMatchLimit as String: kSecMatchLimitAll,
+      ]
+      var result: CFTypeRef?
+      let status = SecItemCopyMatching(query as CFDictionary, &result)
+      if status == errSecItemNotFound { return }
+      if status == errSecInteractionNotAllowed {
+        throw CustodyError.lockedBeforeFirstUnlock
+      }
+      guard status == errSecSuccess, let rows = result as? [[String: Any]] else {
+        throw CustodyError.keychainStatus(status)
+      }
+      for row in rows {
+        guard let account = row[kSecAttrAccount as String] as? String,
+              account.hasPrefix(accountPrefix) else { continue }
+        try delete(service: service, account: account)
+      }
+    }
   }
 
   let service: String
@@ -153,7 +178,134 @@ final class KeychainKekCustody: @unchecked Sendable {
   /// Reports custody readiness without exporting KEK bytes.
   func status(accountId: String) throws -> Status {
     let account = try keychainAccount(for: accountId)
-    return try lock.withLock {
+    return try status(forAccountKey: account)
+  }
+
+  /// Reports scoped custody readiness for `(accountId, namespace, keyId)` without exporting KEK bytes.
+  func status(accountId: String, namespace: String, keyId: String) throws -> Status {
+    let account = try keychainAccount(for: accountId, namespace: namespace, keyId: keyId)
+    return try status(forAccountKey: account)
+  }
+
+  /// Ensures a device-bound KEK exists for `accountId` and returns the installation ID (never KEK bytes).
+  @discardableResult
+  func ensureKek(accountId: String) throws -> String {
+    let account = try keychainAccount(for: accountId)
+    return try ensureKek(forAccountKey: account)
+  }
+
+  /// Ensures a device-bound KEK exists for `(accountId, namespace, keyId)` and returns the installation ID.
+  @discardableResult
+  func ensureKek(accountId: String, namespace: String, keyId: String) throws -> String {
+    let account = try keychainAccount(for: accountId, namespace: namespace, keyId: keyId)
+    return try ensureKek(forAccountKey: account)
+  }
+
+  /// Wraps `plaintext` with the account's KEK into `0x01 || nonce[12] || ciphertext || tag[16]`.
+  func wrap(accountId: String, aad: Data, plaintext: Data) throws -> Data {
+    try wrap(accountId: accountId, aad: aad, plaintext: plaintext, nonce: AES.GCM.Nonce())
+  }
+
+  func wrap(accountId: String, aad: Data, plaintext: Data, nonce: AES.GCM.Nonce) throws -> Data {
+    let key = try resolveSymmetricKey(accountId: accountId)
+    return try seal(plaintext: plaintext, using: key, aad: aad, nonce: nonce)
+  }
+
+  /// Wraps `plaintext` with the scoped KEK for `(accountId, namespace, keyId)`.
+  func wrap(
+    accountId: String,
+    namespace: String,
+    keyId: String,
+    aad: Data,
+    plaintext: Data
+  ) throws -> Data {
+    try wrap(
+      accountId: accountId,
+      namespace: namespace,
+      keyId: keyId,
+      aad: aad,
+      plaintext: plaintext,
+      nonce: AES.GCM.Nonce()
+    )
+  }
+
+  func wrap(
+    accountId: String,
+    namespace: String,
+    keyId: String,
+    aad: Data,
+    plaintext: Data,
+    nonce: AES.GCM.Nonce
+  ) throws -> Data {
+    let account = try keychainAccount(for: accountId, namespace: namespace, keyId: keyId)
+    let key = try lock.withLock {
+      guard let resolved = try resolveStoredKey(forAccountKey: account) else {
+        throw CustodyError.kekMissing
+      }
+      return resolved
+    }
+    return try seal(plaintext: plaintext, using: key, aad: aad, nonce: nonce)
+  }
+
+  /// Unwraps a local v1 envelope `0x01 || nonce[12] || ciphertext || tag[16]`.
+  func unwrap(accountId: String, aad: Data, wrapped: Data) throws -> Data {
+    let key = try resolveSymmetricKey(accountId: accountId)
+    return try open(wrapped: wrapped, using: key, aad: aad)
+  }
+
+  /// Unwraps a local v1 envelope for `(accountId, namespace, keyId)`, falling back read-only
+  /// to the legacy account-level Keychain item only if the scoped item does not exist.
+  func unwrap(
+    accountId: String,
+    namespace: String,
+    keyId: String,
+    aad: Data,
+    wrapped: Data
+  ) throws -> Data {
+    let key = try resolveSymmetricKey(accountId: accountId, namespace: namespace, keyId: keyId)
+    return try open(wrapped: wrapped, using: key, aad: aad)
+  }
+
+  /// Deletes only the scoped KEK for `(accountId, namespace, keyId)`, never touching the legacy
+  /// account-level item or any other namespace/keyId scope.
+  func deleteKek(accountId: String, namespace: String, keyId: String) throws {
+    let account = try keychainAccount(for: accountId, namespace: namespace, keyId: keyId)
+    try lock.withLock {
+      try backend.delete(service: service, account: account)
+      cachedKeys.removeValue(forKey: account)
+    }
+  }
+
+  /// Explicitly deletes all KEKs for `accountId` (e.g., device reset). Never called on logout.
+  func deleteKek(accountId: String) throws {
+    let digest = try accountDigest(for: accountId)
+    let legacyAccount = "kek:\(digest)"
+    let scopedPrefix = "kek:\(digest):"
+    try lock.withLock {
+      try backend.delete(service: service, account: legacyAccount)
+      try backend.deleteMatching(service: service, accountPrefix: scopedPrefix)
+      cachedKeys.removeValue(forKey: legacyAccount)
+      for key in cachedKeys.keys where key.hasPrefix(scopedPrefix) {
+        cachedKeys.removeValue(forKey: key)
+      }
+    }
+  }
+
+  /// Drops in-memory cached keys for D3 `lock()` transitions without deleting Keychain custody items.
+  func clearMemoryCache() {
+    lock.withLock {
+      cachedKeys.removeAll()
+    }
+  }
+
+  func currentInstallationId() -> String? {
+    lock.withLock { readExistingInstallationId() }
+  }
+
+  // MARK: - Private
+
+  private func status(forAccountKey account: String) throws -> Status {
+    try lock.withLock {
       do {
         guard let item = try backend.read(service: service, account: account) else {
           return .missing
@@ -171,11 +323,8 @@ final class KeychainKekCustody: @unchecked Sendable {
     }
   }
 
-  /// Ensures a device-bound KEK exists for `accountId` and returns the installation ID (never KEK bytes).
-  @discardableResult
-  func ensureKek(accountId: String) throws -> String {
-    let account = try keychainAccount(for: accountId)
-    return try lock.withLock {
+  private func ensureKek(forAccountKey account: String) throws -> String {
+    try lock.withLock {
       if let item = try backend.read(service: service, account: account) {
         guard item.kekData.count == Self.kekByteCount,
               let fileInstallationId = readExistingInstallationId(),
@@ -209,13 +358,12 @@ final class KeychainKekCustody: @unchecked Sendable {
     }
   }
 
-  /// Wraps `plaintext` with the account's KEK into `0x01 || nonce[12] || ciphertext || tag[16]`.
-  func wrap(accountId: String, aad: Data, plaintext: Data) throws -> Data {
-    try wrap(accountId: accountId, aad: aad, plaintext: plaintext, nonce: AES.GCM.Nonce())
-  }
-
-  func wrap(accountId: String, aad: Data, plaintext: Data, nonce: AES.GCM.Nonce) throws -> Data {
-    let key = try resolveSymmetricKey(accountId: accountId)
+  private func seal(
+    plaintext: Data,
+    using key: SymmetricKey,
+    aad: Data,
+    nonce: AES.GCM.Nonce
+  ) throws -> Data {
     do {
       let sealed = try AES.GCM.seal(plaintext, using: key, nonce: nonce, authenticating: aad)
       var output = Data(capacity: 1 + Self.nonceByteCount + sealed.ciphertext.count + Self.tagByteCount)
@@ -229,8 +377,7 @@ final class KeychainKekCustody: @unchecked Sendable {
     }
   }
 
-  /// Unwraps a local v1 envelope `0x01 || nonce[12] || ciphertext || tag[16]`.
-  func unwrap(accountId: String, aad: Data, wrapped: Data) throws -> Data {
+  private func open(wrapped: Data, using key: SymmetricKey, aad: Data) throws -> Data {
     let minBytes = 1 + Self.nonceByteCount + Self.tagByteCount
     guard wrapped.count >= minBytes else {
       throw CustodyError.invalidInput
@@ -242,7 +389,6 @@ final class KeychainKekCustody: @unchecked Sendable {
     let nonceStart = wrapped.index(after: start)
     let nonceEnd = wrapped.index(nonceStart, offsetBy: Self.nonceByteCount)
     let tagStart = wrapped.index(wrapped.endIndex, offsetBy: -Self.tagByteCount)
-    let key = try resolveSymmetricKey(accountId: accountId)
     do {
       let nonce = try AES.GCM.Nonce(data: wrapped[nonceStart..<nonceEnd])
       let ciphertext = wrapped[nonceEnd..<tagStart]
@@ -256,50 +402,54 @@ final class KeychainKekCustody: @unchecked Sendable {
     }
   }
 
-  /// Explicitly deletes the KEK for `accountId` (e.g., device reset). Never called on logout.
-  func deleteKek(accountId: String) throws {
-    let account = try keychainAccount(for: accountId)
-    try lock.withLock {
-      cachedKeys.removeValue(forKey: account)
-      try backend.delete(service: service, account: account)
-    }
-  }
-
-  /// Drops in-memory cached keys for D3 `lock()` transitions without deleting Keychain custody items.
-  func clearMemoryCache() {
-    lock.withLock {
-      cachedKeys.removeAll()
-    }
-  }
-
-  func currentInstallationId() -> String? {
-    lock.withLock { readExistingInstallationId() }
-  }
-
-  // MARK: - Private
-
   private func resolveSymmetricKey(accountId: String) throws -> SymmetricKey {
     let account = try keychainAccount(for: accountId)
     return try lock.withLock {
-      if let cached = cachedKeys[account],
-         let fileInstallationId = readExistingInstallationId(),
-         cached.installationId == fileInstallationId {
-        return cached.key
-      }
-      guard let item = try backend.read(service: service, account: account) else {
-        cachedKeys.removeValue(forKey: account)
+      guard let key = try resolveStoredKey(forAccountKey: account) else {
         throw CustodyError.kekMissing
       }
-      guard item.kekData.count == Self.kekByteCount,
-            let fileInstallationId = readExistingInstallationId(),
-            item.installationId == fileInstallationId else {
-        cachedKeys.removeValue(forKey: account)
-        throw CustodyError.installationMismatch
-      }
-      let key = SymmetricKey(data: item.kekData)
-      cachedKeys[account] = (fileInstallationId, key)
       return key
     }
+  }
+
+  private func resolveSymmetricKey(
+    accountId: String,
+    namespace: String,
+    keyId: String
+  ) throws -> SymmetricKey {
+    let scopedAccount = try keychainAccount(for: accountId, namespace: namespace, keyId: keyId)
+    let legacyAccount = try keychainAccount(for: accountId)
+    return try lock.withLock {
+      if let scopedKey = try resolveStoredKey(forAccountKey: scopedAccount) {
+        return scopedKey
+      }
+      // Read-only fallback for pre-migration envelopes wrapped under the legacy account item.
+      if let legacyKey = try resolveStoredKey(forAccountKey: legacyAccount) {
+        return legacyKey
+      }
+      throw CustodyError.kekMissing
+    }
+  }
+
+  private func resolveStoredKey(forAccountKey account: String) throws -> SymmetricKey? {
+    if let cached = cachedKeys[account],
+       let fileInstallationId = readExistingInstallationId(),
+       cached.installationId == fileInstallationId {
+      return cached.key
+    }
+    guard let item = try backend.read(service: service, account: account) else {
+      cachedKeys.removeValue(forKey: account)
+      return nil
+    }
+    guard item.kekData.count == Self.kekByteCount,
+          let fileInstallationId = readExistingInstallationId(),
+          item.installationId == fileInstallationId else {
+      cachedKeys.removeValue(forKey: account)
+      throw CustodyError.installationMismatch
+    }
+    let key = SymmetricKey(data: item.kekData)
+    cachedKeys[account] = (fileInstallationId, key)
+    return key
   }
 
   private func readExistingInstallationId() -> String? {
@@ -327,17 +477,47 @@ final class KeychainKekCustody: @unchecked Sendable {
     return hex
   }
 
-  private func keychainAccount(for accountId: String) throws -> String {
-    guard !accountId.isEmpty,
-          accountId.utf8.count <= 512,
-          !accountId.contains(where: \.isNewline) else {
+  private func validateScopeComponent(_ value: String) throws {
+    guard !value.isEmpty,
+          value.utf8.count <= 512,
+          !value.contains(where: \.isNewline) else {
       throw CustodyError.invalidScope
     }
-    let digest = SHA256.hash(data: Data(accountId.utf8))
+  }
+
+  private func accountDigest(for accountId: String) throws -> String {
+    try validateScopeComponent(accountId)
+    return SHA256.hash(data: Data(accountId.utf8))
       .prefix(16)
       .map { String(format: "%02x", $0) }
       .joined()
-    return "kek:\(digest)"
+  }
+
+  private func scopeDigest(namespace: String, keyId: String) throws -> String {
+    try validateScopeComponent(namespace)
+    try validateScopeComponent(keyId)
+    let namespaceBytes = Data(namespace.utf8)
+    let keyIdBytes = Data(keyId.utf8)
+    var payload = Data("lody-kek-scope/v1".utf8)
+    var namespaceLength = UInt32(namespaceBytes.count).bigEndian
+    withUnsafeBytes(of: &namespaceLength) { payload.append(contentsOf: $0) }
+    payload.append(namespaceBytes)
+    var keyIdLength = UInt32(keyIdBytes.count).bigEndian
+    withUnsafeBytes(of: &keyIdLength) { payload.append(contentsOf: $0) }
+    payload.append(keyIdBytes)
+    return SHA256.hash(data: payload)
+      .map { String(format: "%02x", $0) }
+      .joined()
+  }
+
+  private func keychainAccount(for accountId: String) throws -> String {
+    "kek:\(try accountDigest(for: accountId))"
+  }
+
+  private func keychainAccount(for accountId: String, namespace: String, keyId: String) throws -> String {
+    let acct = try accountDigest(for: accountId)
+    let scope = try scopeDigest(namespace: namespace, keyId: keyId)
+    return "kek:\(acct):\(scope)"
   }
 
   private static func isValidInstallationId(_ value: String) -> Bool {
