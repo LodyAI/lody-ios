@@ -61,6 +61,12 @@ enum LodyNativePages {
     "settings-baseline": { params in SettingsBaselineController(scenario: params["scenario"] as? String ?? "live") },
     "workspace-editor": { params in WorkspaceEditorController(params: params) },
     "workspace-members-preview": { _ in WorkspaceMembersPreview.make() },
+    "machines": { _ in MachinesController() },
+    "machines-preview": { _ in MachinesPreview.make(scenario: "live") },
+    "machines-e2ee-preview": { _ in MachinesPreview.make(scenario: "e2ee") },
+    "machines-member-preview": { _ in MachinesPreview.make(scenario: "member") },
+    "machines-empty-preview": { _ in MachinesPreview.make(scenario: "empty") },
+    "machines-many-preview": { _ in MachinesPreview.make(scenario: "many") },
     "e2ee-invite-join": { _ in E2EEInviteJoinController() },
     "e2ee-approval": { params in
       E2EEApprovalController(workspaceId: params["workspaceId"] as? String ?? "")
@@ -147,7 +153,7 @@ enum LodyNativePages {
         )
       }
       if scenario == "encrypted" {
-        return CreateWorkspaceController(initialKind: .encrypted, previewMode: true)
+        return CreateWorkspaceController(initialKind: .encrypted, allowEncrypted: true, previewMode: true)
       }
       return CreateWorkspaceController(initialKind: .standard, previewMode: true)
     },

@@ -22,7 +22,7 @@ CHAT = ROOT / 'apps/ios/verification/kit/chat'
 BATCHES = {
     'pages': ['onboarding', 'home', 'home-grouping-crash', 'home-settings', 'home-workspace', 'schedules', 'home-states', 'navigation', 'licenses', 'create-parity', 'model-memory', 'project-picker', 'branch-picker', 'directory', 'project', 'activity', 'notifications', 'diagnostics', 'settings-baseline', 'preferences', 'queued-message-behavior'],
     'send': ['send', 'send-queue', 'send-guide', 'send-interrupt', 'send-rounds', 'send-scroll-guide', 'send-scroll-queue', 'send-scroll-normal', 'session-native', 'proposal-cards', 'session-simulator', 'permission-native', 'item-details', 'edit-message', 'message-quote', 'session-share', 'agent-error', 'native-diff', 'native-workspace-changes', 'native-file-content', 'dictation', 'run-config-late', 'run-config-desktop-medium'],
-    'settings': ['agents-settings', 'agents-presets', 'agents-pi', 'agents-auth-methods', 'prompt-shortcuts', 'project-visibility', 'github-settings', 'ai-usage', 'agent-roles', 'workspace-members', 'e2ee-approval'],
+    'settings': ['agents-settings', 'agents-presets', 'agents-pi', 'agents-auth-methods', 'prompt-shortcuts', 'project-visibility', 'github-settings', 'ai-usage', 'agent-roles', 'workspace-members', 'machines', 'e2ee-approval'],
 }
 SUITES = {
     'settings-workspace': BATCHES['settings'],
@@ -36,8 +36,8 @@ CORE_SUITES = {name for name in SUITES if name.startswith('core')}
 PHONE_CASES = [case for batch in BATCHES.values() for case in batch]
 PAD_CASES = ['devices-pad', 'session-delete-pad', 'ipad', 'ipad-create', 'ipad-chrome', 'ipad-sidebar', 'ipad-today-pin', 'session-search-pad', 'wide-panel', 'pad-layout']
 STATUS_CASES = ('home-status', 'home-status-drag')
-CASES = PHONE_CASES + PAD_CASES + list(STATUS_CASES) + ['toast', 'thinking', 'home-create', 'session-delete', 'session-search', 'devices', 'workspace-general', 'morph', 'sheet-zoom-project', 'mentions-production', 'mentions-room', 'create-composer-resize', 'today', 'today-move', 'markdown-links', 'e2ee-onboarding', 'e2ee-management-and-gates']
-HOME_CASES = {'home-grouping-crash', 'home-create', 'schedules', 'home-states', 'session-search', 'session-search-pad', 'morph', 'sheet-zoom-project', 'mentions-production', 'mentions-room', 'home', 'home-settings', 'home-workspace', 'licenses', 'navigation', 'ipad', 'ipad-create', 'ipad-chrome', 'ipad-sidebar', 'ipad-today-pin', 'wide-panel', 'pad-layout', 'session-delete', 'session-delete-pad', 'devices', 'devices-pad', 'workspace-general', *STATUS_CASES}
+CASES = PHONE_CASES + PAD_CASES + list(STATUS_CASES) + ['toast', 'thinking', 'home-create', 'session-delete', 'session-search', 'devices', 'workspace-general', 'workspace-lifecycle', 'morph', 'sheet-zoom-project', 'mentions-production', 'mentions-room', 'create-composer-resize', 'today', 'today-move', 'markdown-links', 'e2ee-onboarding', 'e2ee-management-and-gates']
+HOME_CASES = {'home-grouping-crash', 'home-create', 'schedules', 'home-states', 'session-search', 'session-search-pad', 'morph', 'sheet-zoom-project', 'mentions-production', 'mentions-room', 'home', 'home-settings', 'home-workspace', 'licenses', 'navigation', 'ipad', 'ipad-create', 'ipad-chrome', 'ipad-sidebar', 'ipad-today-pin', 'wide-panel', 'pad-layout', 'session-delete', 'session-delete-pad', 'devices', 'devices-pad', 'workspace-general', 'workspace-lifecycle', *STATUS_CASES}
 PREVIEW = {
     'toast': 'session-preview-live',
     'thinking': 'session-preview-thinking',
@@ -60,6 +60,7 @@ PREVIEW = {
     'ai-usage': 'ai-usage-preview',
     'github-settings': 'github-settings-preview',
     'workspace-members': 'workspace-members-preview',
+    'machines': 'machines-preview',
     'e2ee-approval': 'e2ee-approval-preview',
     'project-visibility': 'project-visibility-preview',
     'prompt-shortcuts': 'prompt-shortcuts-preview',
@@ -186,6 +187,7 @@ READY = {
     'ai-usage': 'list-unavailable-action',
     'github-settings': 'list-unavailable-action',
     'workspace-members': 'list-unavailable-action',
+    'machines': 'list-unavailable-action',
     'e2ee-approval': 'e2ee.approval.createLink',
     'project-visibility': 'visibility:m1:same',
     'prompt-shortcuts': 'list-unavailable-action',
@@ -345,10 +347,7 @@ elif core_suite:
     appearances = ['light']
 else:
     appearances = ['light', 'dark']
-if args.fail_fast:
-    fail_fast = True
-else:
-    fail_fast = core_suite
+fail_fast = args.fail_fast
 if args.require_video is None:
     require_video = not core_suite
 else:
@@ -559,7 +558,7 @@ try:
                     script = Path(__file__).with_name('send-scroll.py')
                 if case in {'devices', 'devices-pad'}:
                     script = Path(__file__).with_name('devices.py')
-                if case in ('diagnostics', 'directory', 'project', 'activity', 'settings-baseline', 'workspace-general', 'machine-settings', 'settings-form-backgrounds', 'prompt-shortcuts', 'project-visibility', 'github-settings', 'ai-usage', 'agent-roles', 'workspace-members', 'e2ee-approval', 'e2ee-onboarding', 'e2ee-management-and-gates'):
+                if case in ('diagnostics', 'directory', 'project', 'activity', 'settings-baseline', 'workspace-general', 'workspace-lifecycle', 'machine-settings', 'settings-form-backgrounds', 'prompt-shortcuts', 'project-visibility', 'github-settings', 'ai-usage', 'agent-roles', 'workspace-members', 'machines', 'e2ee-approval', 'e2ee-onboarding', 'e2ee-management-and-gates'):
                     script = Path(__file__).with_name(f'{case}.py')
                 if case in ('session-native', 'proposal-cards', 'session-simulator', 'permission-native', 'native-diff', 'native-workspace-changes', 'native-file-content'):
                     script = Path(__file__).with_name(f'{case}.py')

@@ -87,6 +87,8 @@ import {
   LocalProjectsResult,
   ProjectGroupsParams,
   ProjectGroupsResult,
+  ProjectSettingsParams,
+  ProjectSettingsResult,
 } from './projects.ts';
 import {
   ScheduleCommandParams,
@@ -110,6 +112,8 @@ import {
   AgentProvidersResult,
   AgentRoleSnapshot,
   AgentRolesParams,
+  MachineSettingsParams,
+  MachineSettingsResult,
   McpCatalogParams,
   McpCatalogResult,
   RemoteSettingsParams,
@@ -275,6 +279,11 @@ export const runtimeCalls = {
     result: RemoteSettingsResult,
     timeoutMs: 45_000,
   },
+  machineSettings: {
+    params: MachineSettingsParams,
+    result: MachineSettingsResult,
+    timeoutMs: 45_000,
+  },
   agentProviderOperation: {
     params: AgentProviderOperationParams,
     result: AgentProviderOperationResult,
@@ -351,6 +360,11 @@ export const runtimeCalls = {
     params: LocalProjectsParams,
     result: LocalProjectsResult,
     timeoutMs: 130_000,
+  },
+  projectSettings: {
+    params: ProjectSettingsParams,
+    result: ProjectSettingsResult,
+    timeoutMs: 360_000,
   },
   sessionSharing: {
     params: SessionSharingParams,
