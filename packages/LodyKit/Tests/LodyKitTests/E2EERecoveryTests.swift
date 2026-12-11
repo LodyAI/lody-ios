@@ -1,0 +1,236 @@
+import LodyCore
+import XCTest
+@testable import LodyKit
+
+@MainActor
+final class E2EERecoveryTests: XCTestCase {
+  private typealias Draft = E2EERecoveryDraft
+  private typealias Params = RuntimeContract.E2eeRecoveryParams
+  private typealias Result = RuntimeContract.E2eeRecoveryResult
+
+  private final class Observed {
+    var notices: [E2EERecoveryModel.Notice?] = []
+    var opened = false
+    var closed = false
+    var results: [Result] = []
+    var plan: RuntimeContract.E2eeRecoveryVaultPlan?
+  }
+
+  private func plan(
+    hasVault: Bool = true, hasPassword: Bool = true, hasFile: Bool = false, passkeys: Int = 0,
+    passkeyUnconfirmed: Bool = false, passkeySupported: Bool = true, replacing: Bool = false
+  ) -> RuntimeContract.E2eeRecoveryVaultPlan {
+    .init(
+      hasVault: hasVault, replacing: replacing, hasPassword: hasPassword, hasFile: hasFile, passkeyCount: passkeys,
+      passkeyUnconfirmed: passkeyUnconfirmed, passkeySupported: passkeySupported,
+      workspaces: [
+        .init(workspaceId: "this", name: "This", covered: true, backedUp: false),
+        .init(workspaceId: "a", name: "A", covered: false, backedUp: true),
+        .init(workspaceId: "b", name: "B", covered: false, backedUp: false),
+      ]
+    )
+  }
+
+  private func draft(_ action: Draft.Action, _ plan: RuntimeContract.E2eeRecoveryVaultPlan?) -> Draft {
+    Draft(action: action, plan: plan, deviceName: "iPhone")
+  }
+
+  func testAnUntestedWorkspaceIsUnconfirmedOnceABackupExists() {
+    let existing = plan(), none = plan(hasVault: false, hasPassword: false)
+    XCTAssertEqual(existing.workspaces.map { E2EEBackupStatus($0, in: existing) }, [.unconfirmed, .backedUp, .unconfirmed])
+    XCTAssertEqual(E2EEBackupStatus(none.workspaces[0], in: none), .notBackedUp)
+    XCTAssertEqual(E2EEBackupStatus(nil, in: existing), .unconfirmed)
+    var lost = existing.workspaces[2]
+    lost.backupMissing = true
+    XCTAssertEqual(E2EEBackupStatus(lost, in: existing), .notBackedUp)
+  }
+
+  func testAReplacementNamesTheWorkspacesThatStopIt() async throws {
+    let refused = Result(ok: false, errorCode: "e2ee_recovery_workspace_missing", missingWorkspaceNames: ["Research"])
+    var replace = draft(.replace, plan())
+    replace.newMethod = .password
+    replace.newPassword = "twelve chars"
+    replace.confirmPassword = "twelve chars"
+    let action = E2EERecoveryActionModel(draft: replace, workspaceId: "this", perform: { _ in refused }, finished: { _ in })
+    await action.submit()
+    XCTAssertTrue(try XCTUnwrap(action.error).contains("Research"))
+  }
+
+  func testGivingUpAReplacementTellsWhichWorkspacesLostTheirBackup() async throws {
+    for lost in [true, false] {
+      let observed = Observed()
+      observed.plan = plan(replacing: true)
+      let model = E2EERecoveryModel(workspaceId: "this", canOpen: { true }, perform: { params in
+        if params.operation == .vaultAbandonReplacement {
+          observed.plan?.replacing = false
+          observed.plan?.workspaces[1].backedUp = !lost
+          observed.plan?.workspaces[1].backupMissing = lost
+        }
+        return Result(ok: true, vaultPlan: observed.plan)
+      })
+      await model.load()
+      await model.abandonReplacement()
+      let notice = try XCTUnwrap(model.notice)
+      XCTAssertEqual(notice.style, lost ? .warning : .success)
+      if lost {
+        XCTAssertEqual(notice.text, String(format: String(localized: "e2ee.recovery.replaceAbandonedLost", bundle: .lody), "A"))
+      } else {
+        XCTAssertEqual(notice.text, String(localized: "e2ee.recovery.replaceAbandoned", bundle: .lody))
+      }
+    }
+  }
+
+  func testGivingUpAReplacementDoesNotNameAWorkspaceThatNeverHadABackup() async throws {
+    let observed = Observed()
+    observed.plan = plan(replacing: true)
+    let model = E2EERecoveryModel(workspaceId: "this", canOpen: { true }, perform: { params in
+      if params.operation == .vaultAbandonReplacement {
+        observed.plan?.replacing = false
+        for index in [1, 2] {
+          observed.plan?.workspaces[index].backedUp = false
+          observed.plan?.workspaces[index].backupMissing = true
+        }
+      }
+      return Result(ok: true, vaultPlan: observed.plan)
+    })
+    await model.load()
+    await model.abandonReplacement()
+    let notice = try XCTUnwrap(model.notice)
+    XCTAssertEqual(notice.style, .warning)
+    XCTAssertEqual(notice.text, String(format: String(localized: "e2ee.recovery.replaceAbandonedLost", bundle: .lody), "A"))
+  }
+
+  func testTheFirstBackupCreatesAndLaterOnesOpen() {
+    var first = draft(.backUp, plan(hasVault: false, hasPassword: false))
+    XCTAssertFalse(first.opensBackup)
+    XCTAssertEqual(first.newMethods, [.passkey, .password, .file])
+    first.newMethod = .file
+    XCTAssertTrue(first.canSubmit)
+    XCTAssertEqual(first.request(workspaceId: "this"), Params(operation: .vaultSetup, workspaceId: "this", method: .file))
+
+    var later = draft(.backUp, plan())
+    XCTAssertEqual(later.openMethods, [.password])
+    XCTAssertNil(later.settingUp)
+    XCTAssertFalse(later.canSubmit)
+    later.openPassword = "existing password"
+    XCTAssertEqual(
+      later.request(workspaceId: "this"),
+      Params(operation: .vaultSetup, workspaceId: "this", password: "existing password", method: .password)
+    )
+  }
+
+  func testAddingAMethodAsksSeparatelyForTheWayToOpen() {
+    var passkey = draft(.addPasskey, plan())
+    XCTAssertEqual(passkey.openMethod, .password)
+    XCTAssertFalse(passkey.canSubmit, "Adding a passkey must ask how to open the backup")
+    passkey.openPassword = "existing password"
+    XCTAssertEqual(
+      passkey.request(workspaceId: nil),
+      Params(operation: .vaultAddPasskey, password: "existing password", method: .password, passkeyLabel: "iPhone")
+    )
+
+    var password = draft(.setPassword, plan(hasPassword: false, hasFile: true))
+    password.openFile = .init(name: "backup", data: Data([1, 2]))
+    password.newPassword = "elevenchars"
+    password.confirmPassword = "elevenchars"
+    XCTAssertFalse(password.canSubmit, "The backup refuses fewer than 12 characters")
+    password.newPassword = "twelve chars"
+    XCTAssertTrue(password.passwordMismatch)
+    XCTAssertFalse(password.canSubmit)
+    password.confirmPassword = "twelve chars"
+    XCTAssertTrue(password.canSubmit)
+    XCTAssertEqual(
+      password.request(workspaceId: nil),
+      Params(operation: .vaultSetPassword, fileBase64: "AQI=", newPassword: "twelve chars", method: .file)
+    )
+  }
+
+  func testOnlyWaysThisDeviceCanUseAreOffered() {
+    XCTAssertEqual(draft(.backUp, plan(hasFile: true, passkeyUnconfirmed: true)).openMethods, [.passkey, .password, .file])
+    XCTAssertEqual(draft(.backUp, plan(hasPassword: false, passkeys: 1, passkeySupported: false)).openMethods, [])
+    XCTAssertFalse(draft(.backUp, plan(hasPassword: false, passkeys: 1, passkeySupported: false)).canSubmit)
+    // The plan describes the current backup; its replacement may open another way.
+    XCTAssertEqual(draft(.continueReplacement, plan(replacing: true)).openMethods, [.passkey, .password, .file])
+  }
+
+  func testRestoringStillReadsAFileSavedAtCreation() throws {
+    var restore = draft(.restore, plan(hasVault: false, hasPassword: false))
+    XCTAssertEqual(restore.openMethods, [.file])
+    let bundle = try JSONSerialization.data(withJSONObject: ["v": 2, "kind": "lody-e2ee-recovery-bundle"])
+    restore.openFile = .init(name: "lody-recovery-team.lodykey.json", data: bundle)
+    XCTAssertTrue(restore.fileNeedsPassword)
+    XCTAssertFalse(restore.canSubmit)
+    restore.openPassword = "secret"
+    XCTAssertEqual(
+      restore.request(workspaceId: "this"),
+      Params(operation: .vaultRestore, workspaceId: "this", fileBase64: bundle.base64EncodedString(), password: "secret", method: .file)
+    )
+    restore.openFile = .init(name: "lody-recovery.lody-recovery", data: Data([0x84, 0x01]))
+    XCTAssertFalse(restore.fileNeedsPassword)
+    XCTAssertTrue(restore.canSubmit)
+  }
+
+  func testAFailedActionStaysOpenAndReadsTheBackupAgain() async {
+    let observed = Observed()
+    var first = draft(.backUp, plan(hasVault: false, hasPassword: false))
+    first.newMethod = .file
+    observed.results = [
+      Result(ok: false, errorCode: "e2ee_recovery_file_cancelled"), Result(ok: false, errorCode: "e2ee_recovery_file_unreadable"),
+      Result(ok: true),
+    ]
+    let action = E2EERecoveryActionModel(
+      draft: first, workspaceId: "this", perform: { _ in observed.results.removeFirst() }, finished: { observed.notices.append($0) }
+    )
+    action.close = { observed.closed = true }
+    await action.submit()
+    XCTAssertNil(action.error, "Closing the save sheet needs no explanation")
+    await action.submit()
+    XCTAssertEqual(action.error, E2EERecoveryMessage.text(code: "e2ee_recovery_file_unreadable"))
+    XCTAssertFalse(observed.closed)
+    XCTAssertEqual(observed.notices, [nil, nil])
+
+    await action.submit()
+    XCTAssertNil(action.error)
+    XCTAssertTrue(observed.closed)
+    XCTAssertEqual(observed.notices.compactMap { $0 }, [E2EERecoveryModel.Notice(text: Draft.Action.backUp.success)])
+  }
+
+  func testABackupThatFailsAfterItsFileIsSavedReturnsToThePage() async {
+    let observed = Observed()
+    var first = draft(.backUp, plan(hasVault: false, hasPassword: false))
+    first.newMethod = .file
+    let action = E2EERecoveryActionModel(
+      draft: first, workspaceId: "this", perform: { _ in Result(ok: false, errorCode: "e2ee_recovery_pending") },
+      finished: { observed.notices.append($0) }
+    )
+    action.close = { observed.closed = true }
+    await action.submit()
+    XCTAssertTrue(observed.closed, "The same request cannot open the backup that now exists")
+    XCTAssertEqual(observed.notices.count, 1)
+    XCTAssertEqual(observed.notices.first??.style, .error)
+  }
+
+  func testThePageOffersRestoreOnlyWhileTheWorkspaceIsClosed() async {
+    let observed = Observed()
+    let shown = plan()
+    let model = E2EERecoveryModel(workspaceId: "this", canOpen: { observed.opened }, perform: { _ in Result(ok: true, vaultPlan: shown) })
+    await model.load()
+    XCTAssertFalse(model.canOpenWorkspace)
+    XCTAssertFalse(model.canChangeMethods)
+    observed.opened = true
+    await model.refreshAccess()
+    XCTAssertTrue(model.canOpenWorkspace)
+    XCTAssertTrue(model.canChangeMethods)
+    XCTAssertEqual(model.status, .unconfirmed)
+    XCTAssertEqual(model.otherWorkspaces.map(\.status), [.backedUp, .unconfirmed])
+  }
+
+  func testAnUnknownPasskeyIsNotReportedAsMissing() async {
+    let shown = plan(passkeyUnconfirmed: true)
+    let model = E2EERecoveryModel(workspaceId: "this", canOpen: { true }, perform: { _ in Result(ok: true, vaultPlan: shown) })
+    await model.load()
+    XCTAssertNil(model.isSet(.passkey))
+    XCTAssertEqual(model.isSet(.password), true)
+    XCTAssertEqual(model.isSet(.file), false)
+  }
+}

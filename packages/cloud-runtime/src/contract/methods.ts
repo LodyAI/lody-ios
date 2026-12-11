@@ -67,6 +67,8 @@ import {
   E2eePairListPendingResult,
   E2eePasskeyParams,
   E2eePasskeyResult,
+  E2eeSaveFileParams,
+  E2eeSaveFileResult,
   E2eeStateEvent,
   E2eeStatusParams,
 } from './e2ee.ts';
@@ -87,6 +89,8 @@ import {
   LocalProjectsResult,
   ProjectGroupsParams,
   ProjectGroupsResult,
+  ProjectSettingsParams,
+  ProjectSettingsResult,
 } from './projects.ts';
 import {
   ScheduleCommandParams,
@@ -358,6 +362,11 @@ export const runtimeCalls = {
     params: LocalProjectsParams,
     result: LocalProjectsResult,
     timeoutMs: 130_000,
+  },
+  projectSettings: {
+    params: ProjectSettingsParams,
+    result: ProjectSettingsResult,
+    timeoutMs: 360_000,
   },
   sessionSharing: {
     params: SessionSharingParams,
@@ -722,6 +731,11 @@ export const hostCalls = {
     params: E2eePasskeyParams,
     result: E2eePasskeyResult,
     timeoutMs: 120_000,
+  },
+  e2eeSaveFile: {
+    params: E2eeSaveFileParams,
+    result: E2eeSaveFileResult,
+    timeoutMs: 600_000,
   },
 } satisfies Record<string, CallSpec>;
 

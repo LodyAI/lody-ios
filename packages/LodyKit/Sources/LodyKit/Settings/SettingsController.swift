@@ -5,7 +5,19 @@ class SettingsController: UIViewController {
   let list = LodyGroupedList(frame: .zero)
   let source: SettingsSource
   private var state = SettingsState()
+  private var lastRenderKey: RenderKey?
   private var observers: [NSObjectProtocol] = []
+
+  private struct RenderKey: Equatable {
+    var account: AuthAccount?
+    var workspace: AuthWorkspace?
+    var workspaceMode: WorkspaceContentMode?
+    var offline: Bool
+    var hasSynced: Bool
+    var developer: Bool
+    var developerModeEnabled: Bool
+    var roostHistoryEnabled: Bool
+  }
 
   init(source: SettingsSource = .live) {
     self.source = source
@@ -55,7 +67,20 @@ class SettingsController: UIViewController {
     #else
       let developer = LodyUIVerify.enabled
     #endif
-    list.setSections(SettingsSections.make(state, developer: developer))
+    let workspace = state.account == nil ? nil : state.workspace
+    let key = RenderKey(
+      account: state.account,
+      workspace: workspace,
+      workspaceMode: workspace?.resolvedMode,
+      offline: state.connection.state == "offline",
+      hasSynced: state.connection.syncedAt != nil,
+      developer: developer,
+      developerModeEnabled: LodyPreferences.developerModeEnabled,
+      roostHistoryEnabled: LodyPreferences.roostHistoryExperimentEnabled
+    )
+    guard key != lastRenderKey else { return }
+    lastRenderKey = key
+    list.setSections(SettingsSections.make(state, developer: developer), animated: false)
   }
 
   private func open(_ id: String) {
@@ -94,18 +119,6 @@ class SettingsController: UIViewController {
     } else if id == "e2ee-security-settings", let workspace, workspace.resolvedMode == .e2ee {
       LodyShell.shared.pushNative(
         E2EESecuritySettingsController(workspaceId: workspace.id), title: String(localized: "e2ee.security.title", bundle: .lody), from: self
-      )
-    } else if id == "e2ee-recovery", let workspace, workspace.resolvedMode == .e2ee {
-      LodyShell.shared.pushNative(
-        E2EERecoveryController(workspaceId: workspace.id), title: String(localized: "e2ee.recovery.title", bundle: .lody), from: self
-      )
-    } else if id == "e2ee-pairing", let workspace, workspace.resolvedMode == .e2ee {
-      LodyShell.shared.pushNative(
-        E2EEPairingController(workspaceId: workspace.id), title: String(localized: "e2ee.pairing.title", bundle: .lody), from: self
-      )
-    } else if id == "e2ee-machine-offer", let workspace, workspace.resolvedMode == .e2ee {
-      LodyShell.shared.pushNative(
-        E2EEMachineOfferController(workspaceId: workspace.id), title: String(localized: "e2ee.machineOffer.title", bundle: .lody), from: self
       )
     } else if id == "account", state.account != nil {
       LodyShell.shared.pushNative(AccountController(source: source), title: String(localized: "account.title", bundle: .lody), from: self)

@@ -298,10 +298,15 @@ final class E2EESecuritySettingsModel: ObservableObject {
 
 private struct E2EESecuritySettingsView: View {
   @ObservedObject var model: E2EESecuritySettingsModel
+  /// Whether this phone can open the workspace. Until then it can only join or recover.
+  let canOpen: () -> Bool
+  let onJoin: () -> Void
   let onOpenRecovery: () -> Void
   let onOpenMachineOffer: () -> Void
   let onOpenPairing: () -> Void
   let onWorkspaceDeleted: @MainActor @Sendable () -> Void
+  @State private var isOpen = true
+  @State private var pendingRevokeDevice: RuntimeContract.E2eeDeviceSummary?
   @State private var pendingRemoveMember: RuntimeContract.E2eeMemberSummary?
   @State private var showingDeleteWorkspaceConfirm = false
 
@@ -316,7 +321,7 @@ private struct E2EESecuritySettingsView: View {
         }
       }
 
-      if let error = model.errorMessage {
+      if isOpen, let error = model.errorMessage {
         Section {
           Text(error)
             .foregroundColor(.red)
@@ -324,82 +329,12 @@ private struct E2EESecuritySettingsView: View {
         }
       }
 
+      devicesSection
+      if isOpen, let summary = model.summary { keySection(summary) }
+      recoverySection
+
       if let summary = model.summary {
-        Section(header: Text(String(localized: "e2ee.security.identityHeader", bundle: .lody))) {
-          VStack(alignment: .leading, spacing: 4) {
-            Text(String(localized: "e2ee.create.safetyNumberLabel", bundle: .lody))
-              .font(.caption)
-              .foregroundColor(.secondary)
-            Text(summary.safetyNumber)
-              .font(.system(.callout, design: .monospaced))
-              .accessibilityIdentifier("e2ee-security-safety-number")
-          }
-          HStack {
-            Text(String(localized: "e2ee.security.epochLabel", bundle: .lody))
-            Spacer()
-            Text("Epoch \(summary.epoch)")
-              .font(.system(.callout, design: .monospaced))
-              .foregroundColor(.secondary)
-              .accessibilityIdentifier("e2ee-security-epoch-value")
-          }
-          HStack {
-            Text(String(localized: "e2ee.create.genesisLabel", bundle: .lody))
-            Spacer()
-            Text(String(summary.genesisHash.prefix(16)) + "…")
-              .font(.system(.caption, design: .monospaced))
-              .foregroundColor(.secondary)
-          }
-          if let delivery = summary.deliverySummary {
-            HStack {
-              Text(String(localized: "e2ee.security.keyDeliveryLabel", bundle: .lody))
-              Spacer()
-              Text(
-                String.localizedStringWithFormat(
-                  String(localized: "e2ee.security.keyDeliverySummary", bundle: .lody),
-                  delivery.installed,
-                  delivery.pending,
-                  delivery.needsRepair
-                )
-              )
-              .font(.caption)
-              .foregroundColor(delivery.needsRepair > 0 ? .orange : .secondary)
-              .accessibilityIdentifier("e2ee-security-delivery-summary")
-            }
-          }
-        }
-
         let ownAccountId = summary.devices.first(where: { $0.isCurrent })?.accountId
-
-        Section(header: Text(String(localized: "e2ee.security.devicesHeader", bundle: .lody))) {
-          ForEach(summary.devices, id: \.deviceId) { device in
-            let isOwnDevice = ownAccountId == nil || device.accountId == ownAccountId
-            HStack {
-              VStack(alignment: .leading, spacing: 3) {
-                Text(device.label)
-                  .font(.body)
-                Text(device.safetyNumber)
-                  .font(.system(.caption2, design: .monospaced))
-                  .foregroundColor(.secondary)
-              }
-              Spacer()
-              if device.revoked {
-                Text(String(localized: "e2ee.security.revokedTag", bundle: .lody))
-                  .font(.caption)
-                  .foregroundColor(.red)
-              } else if !device.isCurrent && isOwnDevice {
-                Button(role: .destructive) {
-                  model.revokeDeviceAndRotate(deviceId: device.deviceId)
-                } label: {
-                  Text(String(localized: "e2ee.security.revokeButton", bundle: .lody))
-                    .font(.footnote.weight(.semibold))
-                }
-                .disabled(model.isMutating)
-                .accessibilityIdentifier("e2ee-security-revoke-\(device.deviceId.prefix(8))")
-              }
-            }
-            .frame(minHeight: 44)
-          }
-        }
 
         Section(header: Text(String(localized: "e2ee.security.membersHeader", bundle: .lody))) {
           ForEach(summary.members, id: \.accountId) { member in
@@ -433,14 +368,6 @@ private struct E2EESecuritySettingsView: View {
               }
             }
             .frame(minHeight: 44)
-          }
-        }
-      } else if model.isLoading {
-        Section {
-          HStack {
-            Spacer()
-            ProgressView()
-            Spacer()
           }
         }
       }
@@ -494,43 +421,6 @@ private struct E2EESecuritySettingsView: View {
         }
       }
 
-      Section(header: Text(String(localized: "e2ee.security.actionsHeader", bundle: .lody))) {
-        Button(action: model.rotateEpochManually) {
-          Label(
-            String(localized: "e2ee.security.rotateButton", bundle: .lody),
-            systemImage: "arrow.triangle.2.circlepath"
-          )
-          .frame(minHeight: 44)
-        }
-        .disabled(model.isMutating)
-        .accessibilityIdentifier("e2ee-security-rotate-button")
-
-        Button(action: onOpenRecovery) {
-          Label(
-            String(localized: "e2ee.recovery.title", bundle: .lody),
-            systemImage: "key.fill"
-          )
-          .frame(minHeight: 44)
-        }
-        .accessibilityIdentifier("e2ee-security-recovery-button")
-
-        Button(action: onOpenPairing) {
-          Label(
-            String(localized: "e2ee.pairing.title", bundle: .lody),
-            systemImage: "qrcode"
-          )
-          .frame(minHeight: 44)
-        }
-
-        Button(action: onOpenMachineOffer) {
-          Label(
-            String(localized: "e2ee.machineOffer.title", bundle: .lody),
-            systemImage: "desktopcomputer.and.arrow.down"
-          )
-          .frame(minHeight: 44)
-        }
-      }
-
       if let summary = model.summary,
          let ownAccountId = summary.devices.first(where: { $0.isCurrent })?.accountId,
          let currentMember = summary.members.first(where: { $0.accountId == ownAccountId }),
@@ -550,6 +440,33 @@ private struct E2EESecuritySettingsView: View {
           .accessibilityIdentifier("e2ee-security-delete-workspace-button")
         }
       }
+    }
+    .onAppear { isOpen = canOpen() }
+    .onReceive(NotificationCenter.default.publisher(for: .lodyE2EESessionStoreDidChange).receive(on: RunLoop.main)) { _ in
+      let opened = canOpen()
+      guard opened != isOpen else { return }
+      isOpen = opened
+      if opened { model.load() }
+    }
+    .alert(
+      String(localized: "e2ee.security.revokeDeviceTitle", bundle: .lody),
+      isPresented: Binding(
+        get: { pendingRevokeDevice != nil },
+        set: { if !$0 { pendingRevokeDevice = nil } }
+      ),
+      presenting: pendingRevokeDevice
+    ) { device in
+      Button(String(localized: "common.cancel", bundle: .lody), role: .cancel) {}
+      Button(String(localized: "e2ee.security.revokeButton", bundle: .lody), role: .destructive) {
+        model.revokeDeviceAndRotate(deviceId: device.deviceId)
+      }
+    } message: { device in
+      Text(
+        String.localizedStringWithFormat(
+          String(localized: "e2ee.security.revokeDeviceMessage", bundle: .lody),
+          device.label
+        )
+      )
     }
     .alert(
       String(localized: "e2ee.security.deleteWorkspaceTitle", bundle: .lody),
@@ -586,11 +503,153 @@ private struct E2EESecuritySettingsView: View {
       )
     }
   }
+
+  private var devicesSection: some View {
+    Section(header: Text(String(localized: "e2ee.security.devicesHeader", bundle: .lody))) {
+      if isOpen {
+        if let summary = model.summary {
+          ForEach(summary.devices, id: \.deviceId) { device in deviceRow(device, in: summary) }
+        } else if model.isLoading {
+          ProgressView().frame(maxWidth: .infinity, minHeight: 44)
+        }
+        pageButton(
+          String(localized: "e2ee.security.addDeviceButton", bundle: .lody), symbol: "plus.circle",
+          id: "e2ee-security-add-device-button", action: onOpenPairing
+        )
+        pageButton(
+          String(localized: "e2ee.machineOffer.title", bundle: .lody), symbol: "desktopcomputer.and.arrow.down",
+          id: "e2ee-security-machine-offer-button", action: onOpenMachineOffer
+        )
+      } else {
+        Label(String(localized: "e2ee.recovery.cannotOpenWorkspace", bundle: .lody), systemImage: "lock.fill")
+          .frame(minHeight: 44)
+        pageButton(
+          String(localized: "e2ee.gate.locked.pairButton", bundle: .lody), symbol: "qrcode.viewfinder",
+          id: "e2ee-security-join-button", action: onJoin
+        )
+      }
+    }
+  }
+
+  private func deviceRow(_ device: RuntimeContract.E2eeDeviceSummary, in summary: RuntimeContract.E2eeManageListResult) -> some View {
+    let ownAccountId = summary.devices.first(where: { $0.isCurrent })?.accountId
+    let isOwnDevice = ownAccountId == nil || device.accountId == ownAccountId
+    return HStack {
+      VStack(alignment: .leading, spacing: 3) {
+        Text(device.label)
+          .font(.body)
+        Text(device.safetyNumber)
+          .font(.system(.caption2, design: .monospaced))
+          .foregroundColor(.secondary)
+      }
+      Spacer()
+      if device.revoked {
+        Text(String(localized: "e2ee.security.revokedTag", bundle: .lody))
+          .font(.caption)
+          .foregroundColor(.red)
+      } else if !device.isCurrent && isOwnDevice {
+        Button(role: .destructive) {
+          pendingRevokeDevice = device
+        } label: {
+          Text(String(localized: "e2ee.security.revokeButton", bundle: .lody))
+            .font(.footnote.weight(.semibold))
+            .frame(minWidth: 44, minHeight: 44)
+        }
+        .buttonStyle(.borderless)
+        .disabled(model.isMutating)
+        .accessibilityIdentifier("e2ee-security-revoke-\(device.deviceId.prefix(8))")
+      }
+    }
+    .frame(minHeight: 44)
+  }
+
+  private func keySection(_ summary: RuntimeContract.E2eeManageListResult) -> some View {
+    Section {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(String(localized: "e2ee.security.deviceCodeLabel", bundle: .lody))
+          .font(.caption)
+          .foregroundColor(.secondary)
+        Text(summary.safetyNumber)
+          .font(.system(.callout, design: .monospaced))
+          .textSelection(.enabled)
+          .accessibilityIdentifier("e2ee-security-safety-number")
+      }
+      if let delivery = summary.deliverySummary {
+        HStack {
+          Text(String(localized: "e2ee.security.keyDeliveryLabel", bundle: .lody))
+          Spacer()
+          Text(
+            String.localizedStringWithFormat(
+              String(localized: "e2ee.security.keyDeliverySummary", bundle: .lody),
+              delivery.installed,
+              delivery.pending,
+              delivery.needsRepair
+            )
+          )
+          .font(.caption)
+          .foregroundColor(delivery.needsRepair > 0 ? .orange : .secondary)
+          .accessibilityIdentifier("e2ee-security-delivery-summary")
+        }
+      }
+      Button(action: model.rotateEpochManually) {
+        HStack {
+          Label(
+            String(localized: "e2ee.security.rotateButton", bundle: .lody),
+            systemImage: "arrow.triangle.2.circlepath"
+          )
+          Spacer()
+          if model.isMutating { ProgressView() }
+        }
+        .frame(minHeight: 44)
+      }
+      .disabled(model.isMutating)
+      .accessibilityIdentifier("e2ee-security-rotate-button")
+      DisclosureGroup {
+        supportRow(String(localized: "e2ee.security.epochLabel", bundle: .lody), "\(summary.epoch)", id: "e2ee-security-epoch-value")
+        supportRow(String(localized: "e2ee.create.genesisLabel", bundle: .lody), summary.genesisHash, id: "e2ee-security-genesis-value")
+      } label: {
+        Text(String(localized: "e2ee.security.supportDetails", bundle: .lody))
+          .frame(minHeight: 44)
+          .accessibilityIdentifier("e2ee-security-support-details")
+      }
+    } header: {
+      Text(String(localized: "e2ee.security.keyHeader", bundle: .lody))
+    } footer: {
+      Text(String(localized: "e2ee.security.keyFooter", bundle: .lody))
+    }
+  }
+
+  private var recoverySection: some View {
+    Section {
+      pageButton(
+        String(localized: "e2ee.recovery.title", bundle: .lody), symbol: "key.fill",
+        id: "e2ee-security-recovery-button", action: onOpenRecovery
+      )
+    } header: {
+      Text(String(localized: "e2ee.security.recoveryHeader", bundle: .lody))
+    } footer: {
+      Text(String(localized: "e2ee.recovery.workspaceFooter", bundle: .lody))
+    }
+  }
+
+  private func supportRow(_ title: String, _ value: String, id: String) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(title).font(.caption).foregroundColor(.secondary)
+      Text(value).font(.system(.footnote, design: .monospaced)).textSelection(.enabled).accessibilityIdentifier(id)
+    }
+  }
+
+  private func pageButton(_ title: String, symbol: String, id: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      Label(title, systemImage: symbol)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+    }
+    .accessibilityIdentifier(id)
+  }
 }
 
-/// Native E2EE 0.21 security management page: verified devices & members,
-/// Tag 12 atomic device revocation + epoch rotation, manual Tag 7 rotation,
-/// recovery file management, and remote machine `--offer` entry.
+/// Settings › Encryption & Devices, the one Settings entry for an encrypted workspace: devices and
+/// adding one, this device's safety code and replacing the workspace key, then recovery.
 @MainActor
 final class E2EESecuritySettingsController: UIViewController {
   private let workspaceId: String
@@ -617,10 +676,12 @@ final class E2EESecuritySettingsController: UIViewController {
     let hosting = UIHostingController(
       rootView: E2EESecuritySettingsView(
         model: model,
+        canOpen: { isPreview || E2EESessionStore.shared.isUnlocked(wsId) },
+        onJoin: { E2EEPairingController.presentScanner(workspaceId: wsId) },
         onOpenRecovery: { [weak self] in
           guard let self else { return }
           LodyShell.shared.pushNative(
-            E2EERecoveryController(workspaceId: wsId, previewMode: isPreview),
+            E2EERecoveryController(workspaceId: wsId, preview: isPreview ? .existing : nil),
             title: String(localized: "e2ee.recovery.title", bundle: .lody),
             from: self
           )
@@ -637,7 +698,7 @@ final class E2EESecuritySettingsController: UIViewController {
           guard let self else { return }
           LodyShell.shared.pushNative(
             E2EEPairingController(initialMode: .approver, workspaceId: wsId, previewMode: isPreview),
-            title: String(localized: "e2ee.pairing.title", bundle: .lody),
+            title: String(localized: "e2ee.security.addDeviceButton", bundle: .lody),
             from: self
           )
         },

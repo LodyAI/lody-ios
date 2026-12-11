@@ -10,6 +10,19 @@ import UIKit
   static func save(_ value: String) throws { token = value }
   static func clear() throws { token = nil }
 }
+enum StreamsGrantKeychain { static func clear() {} }
+@MainActor enum ConvexCloud {
+  static func call(_ kind: String, path: String, args: [String: Any]) async throws -> Any { throw URLError(.notConnectedToInternet) }
+}
+@MainActor enum E2EECloud { static func isValidWorkspaceId(_ id: String) -> Bool { !id.isEmpty } }
+final class E2EEKeychain: Sendable {
+  static let shared = E2EEKeychain()
+  func clearScope(accountId: String, workspaceId: String?) throws {}
+}
+@MainActor final class E2EESessionStore {
+  static let shared = E2EESessionStore()
+  func clearWorkspace(_ workspaceId: String) {}
+}
 @MainActor final class NativeAuthProviders {
   func cancel() {}
   func signIn(_ method: NativeLoginMethod, presenting: UIViewController, api: AuthAPI) async throws -> String { throw CancellationError() }
@@ -34,6 +47,7 @@ enum LodyToastKind { case error }
 final class LocalStore: @unchecked Sendable {
   static let shared = LocalStore()
   static let queue = DispatchQueue(label: "auth-session-fixture")
+  static func asyncInteractive(_ block: @escaping @Sendable () -> Void) { queue.async(execute: block) }
   var generation = 0
   var clearHook: (@Sendable () -> Void)?
   var writeHook: (@Sendable () -> Void)?

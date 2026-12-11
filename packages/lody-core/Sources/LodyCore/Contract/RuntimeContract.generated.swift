@@ -3,7 +3,7 @@ import Foundation
 
 extension RuntimeContract {
   public static let version = 1
-  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","machineSettings","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","ping","pinSession","probeSchema","projectGroups","promptShortcuts","readFile","releaseReserve","remoteSettings","renameSession","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","turnDiff","unlinkPullRequest","workspaceChanges"]
+  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","machineSettings","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","ping","pinSession","probeSchema","projectGroups","projectSettings","promptShortcuts","readFile","releaseReserve","remoteSettings","renameSession","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","turnDiff","unlinkPullRequest","workspaceChanges"]
 
   public struct AgentProviderAuthParamsStart: Codable, Sendable, Equatable {
     public var workspaceId: String
@@ -4935,13 +4935,15 @@ extension RuntimeContract {
     public var safetyNumber: String?
     public var deviceLabel: String?
     public var completedWorkspaceId: String?
+    public var unfinishedWorkspaceIds: [String]?
     public var errorCode: String?
-    public init(pairingSessionId: String, status: String, safetyNumber: String? = nil, deviceLabel: String? = nil, completedWorkspaceId: String? = nil, errorCode: String? = nil) {
+    public init(pairingSessionId: String, status: String, safetyNumber: String? = nil, deviceLabel: String? = nil, completedWorkspaceId: String? = nil, unfinishedWorkspaceIds: [String]? = nil, errorCode: String? = nil) {
       self.pairingSessionId = pairingSessionId
       self.status = status
       self.safetyNumber = safetyNumber
       self.deviceLabel = deviceLabel
       self.completedWorkspaceId = completedWorkspaceId
+      self.unfinishedWorkspaceIds = unfinishedWorkspaceIds
       self.errorCode = errorCode
     }
     public init(from decoder: any Decoder) throws {
@@ -4951,6 +4953,7 @@ extension RuntimeContract {
       self.safetyNumber = try c.decodeIfPresent(String.self, forKey: Key("safetyNumber"))
       self.deviceLabel = try c.decodeIfPresent(String.self, forKey: Key("deviceLabel"))
       self.completedWorkspaceId = try c.decodeIfPresent(String.self, forKey: Key("completedWorkspaceId"))
+      self.unfinishedWorkspaceIds = try c.decodeIfPresent([String].self, forKey: Key("unfinishedWorkspaceIds"))
       self.errorCode = try c.decodeIfPresent(String.self, forKey: Key("errorCode"))
     }
     public func encode(to encoder: any Encoder) throws {
@@ -4960,6 +4963,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.safetyNumber, forKey: Key("safetyNumber"))
       try c.encodeIfPresent(self.deviceLabel, forKey: Key("deviceLabel"))
       try c.encodeIfPresent(self.completedWorkspaceId, forKey: Key("completedWorkspaceId"))
+      try c.encodeIfPresent(self.unfinishedWorkspaceIds, forKey: Key("unfinishedWorkspaceIds"))
       try c.encodeIfPresent(self.errorCode, forKey: Key("errorCode"))
     }
   }
@@ -5228,6 +5232,9 @@ extension RuntimeContract {
     case vaultListPasskeys = "vaultListPasskeys"
     case vaultAddPasskey = "vaultAddPasskey"
     case vaultRemovePasskey = "vaultRemovePasskey"
+    case vaultSetPassword = "vaultSetPassword"
+    case vaultRemovePassword = "vaultRemovePassword"
+    case vaultSaveFile = "vaultSaveFile"
     case vaultReplace = "vaultReplace"
     case vaultContinueReplacement = "vaultContinueReplacement"
     case vaultAbandonReplacement = "vaultAbandonReplacement"
@@ -5246,6 +5253,7 @@ extension RuntimeContract {
     public var bundleJson: String?
     public var fileBase64: String?
     public var password: String?
+    public var newPassword: String?
     public var method: E2eeRecoveryParamsMethod?
     public var serviceLocator: String?
     public var passkeyLabel: String?
@@ -5253,12 +5261,13 @@ extension RuntimeContract {
     public var compromised: Bool?
     public var cursor: String?
     public var limit: Int?
-    public init(operation: E2eeRecoveryParamsOperation, workspaceId: String? = nil, bundleJson: String? = nil, fileBase64: String? = nil, password: String? = nil, method: E2eeRecoveryParamsMethod? = nil, serviceLocator: String? = nil, passkeyLabel: String? = nil, entryId: String? = nil, compromised: Bool? = nil, cursor: String? = nil, limit: Int? = nil) {
+    public init(operation: E2eeRecoveryParamsOperation, workspaceId: String? = nil, bundleJson: String? = nil, fileBase64: String? = nil, password: String? = nil, newPassword: String? = nil, method: E2eeRecoveryParamsMethod? = nil, serviceLocator: String? = nil, passkeyLabel: String? = nil, entryId: String? = nil, compromised: Bool? = nil, cursor: String? = nil, limit: Int? = nil) {
       self.operation = operation
       self.workspaceId = workspaceId
       self.bundleJson = bundleJson
       self.fileBase64 = fileBase64
       self.password = password
+      self.newPassword = newPassword
       self.method = method
       self.serviceLocator = serviceLocator
       self.passkeyLabel = passkeyLabel
@@ -5274,6 +5283,7 @@ extension RuntimeContract {
       self.bundleJson = try c.decodeIfPresent(String.self, forKey: Key("bundleJson"))
       self.fileBase64 = try c.decodeIfPresent(String.self, forKey: Key("fileBase64"))
       self.password = try c.decodeIfPresent(String.self, forKey: Key("password"))
+      self.newPassword = try c.decodeIfPresent(String.self, forKey: Key("newPassword"))
       self.method = try c.decodeIfPresent(E2eeRecoveryParamsMethod.self, forKey: Key("method"))
       self.serviceLocator = try c.decodeIfPresent(String.self, forKey: Key("serviceLocator"))
       self.passkeyLabel = try c.decodeIfPresent(String.self, forKey: Key("passkeyLabel"))
@@ -5289,6 +5299,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.bundleJson, forKey: Key("bundleJson"))
       try c.encodeIfPresent(self.fileBase64, forKey: Key("fileBase64"))
       try c.encodeIfPresent(self.password, forKey: Key("password"))
+      try c.encodeIfPresent(self.newPassword, forKey: Key("newPassword"))
       try c.encodeIfPresent(self.method, forKey: Key("method"))
       try c.encodeIfPresent(self.serviceLocator, forKey: Key("serviceLocator"))
       try c.encodeIfPresent(self.passkeyLabel, forKey: Key("passkeyLabel"))
@@ -5323,7 +5334,6 @@ extension RuntimeContract {
     public var workspaceId: String?
     public var genesisHash: String?
     public var bundleJson: String?
-    public var fileBase64: String?
     public var fileName: String?
     public var summary: String?
     public var errorCode: String?
@@ -5335,12 +5345,12 @@ extension RuntimeContract {
     public var securityEvents: [E2eeSecurityEventSummary]?
     public var securityEventsDisabled: Bool?
     public var replacementOutcome: String?
-    public init(ok: Bool, workspaceId: String? = nil, genesisHash: String? = nil, bundleJson: String? = nil, fileBase64: String? = nil, fileName: String? = nil, summary: String? = nil, errorCode: String? = nil, vaultPlan: E2eeRecoveryVaultPlan? = nil, restoredWorkspaceIds: [String]? = nil, backedUpWorkspaceIds: [String]? = nil, passkeys: [E2eeRecoveryPasskeySummary]? = nil, pendingPasskeyRemovals: [E2eeRecoveryPasskeySummary]? = nil, securityEvents: [E2eeSecurityEventSummary]? = nil, securityEventsDisabled: Bool? = nil, replacementOutcome: String? = nil) {
+    public var missingWorkspaceNames: [String]?
+    public init(ok: Bool, workspaceId: String? = nil, genesisHash: String? = nil, bundleJson: String? = nil, fileName: String? = nil, summary: String? = nil, errorCode: String? = nil, vaultPlan: E2eeRecoveryVaultPlan? = nil, restoredWorkspaceIds: [String]? = nil, backedUpWorkspaceIds: [String]? = nil, passkeys: [E2eeRecoveryPasskeySummary]? = nil, pendingPasskeyRemovals: [E2eeRecoveryPasskeySummary]? = nil, securityEvents: [E2eeSecurityEventSummary]? = nil, securityEventsDisabled: Bool? = nil, replacementOutcome: String? = nil, missingWorkspaceNames: [String]? = nil) {
       self.ok = ok
       self.workspaceId = workspaceId
       self.genesisHash = genesisHash
       self.bundleJson = bundleJson
-      self.fileBase64 = fileBase64
       self.fileName = fileName
       self.summary = summary
       self.errorCode = errorCode
@@ -5352,6 +5362,7 @@ extension RuntimeContract {
       self.securityEvents = securityEvents
       self.securityEventsDisabled = securityEventsDisabled
       self.replacementOutcome = replacementOutcome
+      self.missingWorkspaceNames = missingWorkspaceNames
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -5359,7 +5370,6 @@ extension RuntimeContract {
       self.workspaceId = try c.decodeIfPresent(String.self, forKey: Key("workspaceId"))
       self.genesisHash = try c.decodeIfPresent(String.self, forKey: Key("genesisHash"))
       self.bundleJson = try c.decodeIfPresent(String.self, forKey: Key("bundleJson"))
-      self.fileBase64 = try c.decodeIfPresent(String.self, forKey: Key("fileBase64"))
       self.fileName = try c.decodeIfPresent(String.self, forKey: Key("fileName"))
       self.summary = try c.decodeIfPresent(String.self, forKey: Key("summary"))
       self.errorCode = try c.decodeIfPresent(String.self, forKey: Key("errorCode"))
@@ -5371,6 +5381,7 @@ extension RuntimeContract {
       self.securityEvents = try c.decodeIfPresent([E2eeSecurityEventSummary].self, forKey: Key("securityEvents"))
       self.securityEventsDisabled = try c.decodeIfPresent(Bool.self, forKey: Key("securityEventsDisabled"))
       self.replacementOutcome = try c.decodeIfPresent(String.self, forKey: Key("replacementOutcome"))
+      self.missingWorkspaceNames = try c.decodeIfPresent([String].self, forKey: Key("missingWorkspaceNames"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -5378,7 +5389,6 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.workspaceId, forKey: Key("workspaceId"))
       try c.encodeIfPresent(self.genesisHash, forKey: Key("genesisHash"))
       try c.encodeIfPresent(self.bundleJson, forKey: Key("bundleJson"))
-      try c.encodeIfPresent(self.fileBase64, forKey: Key("fileBase64"))
       try c.encodeIfPresent(self.fileName, forKey: Key("fileName"))
       try c.encodeIfPresent(self.summary, forKey: Key("summary"))
       try c.encodeIfPresent(self.errorCode, forKey: Key("errorCode"))
@@ -5390,6 +5400,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.securityEvents, forKey: Key("securityEvents"))
       try c.encodeIfPresent(self.securityEventsDisabled, forKey: Key("securityEventsDisabled"))
       try c.encodeIfPresent(self.replacementOutcome, forKey: Key("replacementOutcome"))
+      try c.encodeIfPresent(self.missingWorkspaceNames, forKey: Key("missingWorkspaceNames"))
     }
   }
 
@@ -5399,15 +5410,17 @@ extension RuntimeContract {
     public var hasPassword: Bool
     public var hasFile: Bool
     public var passkeyCount: Int
+    public var passkeyUnconfirmed: Bool?
     public var passkeySupported: Bool?
     public var vaultId: String?
     public var workspaces: [E2eeRecoveryVaultWorkspaceStatus]
-    public init(hasVault: Bool, replacing: Bool, hasPassword: Bool, hasFile: Bool, passkeyCount: Int, passkeySupported: Bool? = nil, vaultId: String? = nil, workspaces: [E2eeRecoveryVaultWorkspaceStatus]) {
+    public init(hasVault: Bool, replacing: Bool, hasPassword: Bool, hasFile: Bool, passkeyCount: Int, passkeyUnconfirmed: Bool? = nil, passkeySupported: Bool? = nil, vaultId: String? = nil, workspaces: [E2eeRecoveryVaultWorkspaceStatus]) {
       self.hasVault = hasVault
       self.replacing = replacing
       self.hasPassword = hasPassword
       self.hasFile = hasFile
       self.passkeyCount = passkeyCount
+      self.passkeyUnconfirmed = passkeyUnconfirmed
       self.passkeySupported = passkeySupported
       self.vaultId = vaultId
       self.workspaces = workspaces
@@ -5419,6 +5432,7 @@ extension RuntimeContract {
       self.hasPassword = try c.decode(Bool.self, forKey: Key("hasPassword"))
       self.hasFile = try c.decode(Bool.self, forKey: Key("hasFile"))
       self.passkeyCount = try c.decode(Int.self, forKey: Key("passkeyCount"))
+      self.passkeyUnconfirmed = try c.decodeIfPresent(Bool.self, forKey: Key("passkeyUnconfirmed"))
       self.passkeySupported = try c.decodeIfPresent(Bool.self, forKey: Key("passkeySupported"))
       self.vaultId = try c.decodeIfPresent(String.self, forKey: Key("vaultId"))
       self.workspaces = try c.decode([E2eeRecoveryVaultWorkspaceStatus].self, forKey: Key("workspaces"))
@@ -5430,6 +5444,7 @@ extension RuntimeContract {
       try c.encode(self.hasPassword, forKey: Key("hasPassword"))
       try c.encode(self.hasFile, forKey: Key("hasFile"))
       try c.encode(self.passkeyCount, forKey: Key("passkeyCount"))
+      try c.encodeIfPresent(self.passkeyUnconfirmed, forKey: Key("passkeyUnconfirmed"))
       try c.encodeIfPresent(self.passkeySupported, forKey: Key("passkeySupported"))
       try c.encodeIfPresent(self.vaultId, forKey: Key("vaultId"))
       try c.encode(self.workspaces, forKey: Key("workspaces"))
@@ -5442,12 +5457,14 @@ extension RuntimeContract {
     public var genesisHash: String?
     public var covered: Bool
     public var backedUp: Bool
-    public init(workspaceId: String, name: String, genesisHash: String? = nil, covered: Bool, backedUp: Bool) {
+    public var backupMissing: Bool?
+    public init(workspaceId: String, name: String, genesisHash: String? = nil, covered: Bool, backedUp: Bool, backupMissing: Bool? = nil) {
       self.workspaceId = workspaceId
       self.name = name
       self.genesisHash = genesisHash
       self.covered = covered
       self.backedUp = backedUp
+      self.backupMissing = backupMissing
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -5456,6 +5473,7 @@ extension RuntimeContract {
       self.genesisHash = try c.decodeIfPresent(String.self, forKey: Key("genesisHash"))
       self.covered = try c.decode(Bool.self, forKey: Key("covered"))
       self.backedUp = try c.decode(Bool.self, forKey: Key("backedUp"))
+      self.backupMissing = try c.decodeIfPresent(Bool.self, forKey: Key("backupMissing"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -5464,6 +5482,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.genesisHash, forKey: Key("genesisHash"))
       try c.encode(self.covered, forKey: Key("covered"))
       try c.encode(self.backedUp, forKey: Key("backedUp"))
+      try c.encodeIfPresent(self.backupMissing, forKey: Key("backupMissing"))
     }
   }
 
@@ -5514,6 +5533,44 @@ extension RuntimeContract {
       try c.encode(self.ok, forKey: Key("ok"))
       try c.encode(self.state, forKey: Key("state"))
       try c.encodeIfPresent(self.epoch, forKey: Key("epoch"))
+    }
+  }
+
+  public struct E2eeSaveFileParams: Codable, Sendable, Equatable {
+    public var fileName: String
+    public var dataBase64: String
+    public init(fileName: String, dataBase64: String) {
+      self.fileName = fileName
+      self.dataBase64 = dataBase64
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.fileName = try c.decode(String.self, forKey: Key("fileName"))
+      self.dataBase64 = try c.decode(String.self, forKey: Key("dataBase64"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.fileName, forKey: Key("fileName"))
+      try c.encode(self.dataBase64, forKey: Key("dataBase64"))
+    }
+  }
+
+  public struct E2eeSaveFileResult: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var errorCode: String?
+    public init(ok: Bool, errorCode: String? = nil) {
+      self.ok = ok
+      self.errorCode = errorCode
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.ok = try c.decode(Bool.self, forKey: Key("ok"))
+      self.errorCode = try c.decodeIfPresent(String.self, forKey: Key("errorCode"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.ok, forKey: Key("ok"))
+      try c.encodeIfPresent(self.errorCode, forKey: Key("errorCode"))
     }
   }
 
@@ -8399,6 +8456,92 @@ extension RuntimeContract {
     }
   }
 
+  public enum ProjectDefaultMcpServerTransport: String, Codable, Sendable, Equatable, CaseIterable {
+    case stdio = "stdio"
+    case http = "http"
+  }
+
+  public struct ProjectDefaultMcpServer: Codable, Sendable, Equatable {
+    public var id: String
+    public var name: String
+    public var transport: ProjectDefaultMcpServerTransport
+    public var description: String?
+    public var connectionSummary: String?
+    public var enabledByDefault: Bool
+    public var configured: Bool
+    public init(id: String, name: String, transport: ProjectDefaultMcpServerTransport, description: String? = nil, connectionSummary: String? = nil, enabledByDefault: Bool, configured: Bool) {
+      self.id = id
+      self.name = name
+      self.transport = transport
+      self.description = description
+      self.connectionSummary = connectionSummary
+      self.enabledByDefault = enabledByDefault
+      self.configured = configured
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.id = try c.decode(String.self, forKey: Key("id"))
+      self.name = try c.decode(String.self, forKey: Key("name"))
+      self.transport = try c.decode(ProjectDefaultMcpServerTransport.self, forKey: Key("transport"))
+      self.description = try c.decodeIfPresent(String.self, forKey: Key("description"))
+      self.connectionSummary = try c.decodeIfPresent(String.self, forKey: Key("connectionSummary"))
+      self.enabledByDefault = try c.decode(Bool.self, forKey: Key("enabledByDefault"))
+      self.configured = try c.decode(Bool.self, forKey: Key("configured"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.id, forKey: Key("id"))
+      try c.encode(self.name, forKey: Key("name"))
+      try c.encode(self.transport, forKey: Key("transport"))
+      try c.encodeIfPresent(self.description, forKey: Key("description"))
+      try c.encodeIfPresent(self.connectionSummary, forKey: Key("connectionSummary"))
+      try c.encode(self.enabledByDefault, forKey: Key("enabledByDefault"))
+      try c.encode(self.configured, forKey: Key("configured"))
+    }
+  }
+
+  public enum ProjectDefaultMcpStateReadOnlyReason: String, Codable, Sendable, Equatable, CaseIterable {
+    case signedOut = "signed_out"
+    case notOwner = "not_owner"
+    case notInWorkspace = "not_in_workspace"
+    case noProject = "no_project"
+  }
+
+  public struct ProjectDefaultMcpState: Codable, Sendable, Equatable {
+    public var servers: [ProjectDefaultMcpServer]
+    public var selectedIds: [String]
+    public var customized: Bool
+    public var inheritingMachineDefault: Bool
+    public var canManage: Bool
+    public var readOnlyReason: ProjectDefaultMcpStateReadOnlyReason?
+    public init(servers: [ProjectDefaultMcpServer], selectedIds: [String], customized: Bool, inheritingMachineDefault: Bool, canManage: Bool, readOnlyReason: ProjectDefaultMcpStateReadOnlyReason? = nil) {
+      self.servers = servers
+      self.selectedIds = selectedIds
+      self.customized = customized
+      self.inheritingMachineDefault = inheritingMachineDefault
+      self.canManage = canManage
+      self.readOnlyReason = readOnlyReason
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.servers = try c.decode([ProjectDefaultMcpServer].self, forKey: Key("servers"))
+      self.selectedIds = try c.decode([String].self, forKey: Key("selectedIds"))
+      self.customized = try c.decode(Bool.self, forKey: Key("customized"))
+      self.inheritingMachineDefault = try c.decode(Bool.self, forKey: Key("inheritingMachineDefault"))
+      self.canManage = try c.decode(Bool.self, forKey: Key("canManage"))
+      self.readOnlyReason = try c.decodeIfPresent(ProjectDefaultMcpStateReadOnlyReason.self, forKey: Key("readOnlyReason"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.servers, forKey: Key("servers"))
+      try c.encode(self.selectedIds, forKey: Key("selectedIds"))
+      try c.encode(self.customized, forKey: Key("customized"))
+      try c.encode(self.inheritingMachineDefault, forKey: Key("inheritingMachineDefault"))
+      try c.encode(self.canManage, forKey: Key("canManage"))
+      try c.encodeIfPresent(self.readOnlyReason, forKey: Key("readOnlyReason"))
+    }
+  }
+
   public enum ProjectGroupItemMembersItemKind: String, Codable, Sendable, Equatable, CaseIterable {
     case github = "github"
     case local = "local"
@@ -8513,6 +8656,734 @@ extension RuntimeContract {
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.groups, forKey: Key("groups"))
+    }
+  }
+
+  public enum ProjectHistoryItemStatus: String, Codable, Sendable, Equatable, CaseIterable {
+    case available = "available"
+    case imported = "imported"
+    case syncConflict = "sync_conflict"
+  }
+
+  public struct ProjectHistoryItem: Codable, Sendable, Equatable {
+    public var acpSessionId: String
+    public var title: String
+    public var updatedAt: String?
+    public var importedSessionId: String?
+    public var status: ProjectHistoryItemStatus
+    public init(acpSessionId: String, title: String, updatedAt: String? = nil, importedSessionId: String? = nil, status: ProjectHistoryItemStatus) {
+      self.acpSessionId = acpSessionId
+      self.title = title
+      self.updatedAt = updatedAt
+      self.importedSessionId = importedSessionId
+      self.status = status
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.acpSessionId = try c.decode(String.self, forKey: Key("acpSessionId"))
+      self.title = try c.decode(String.self, forKey: Key("title"))
+      self.updatedAt = try c.decodeIfPresent(String.self, forKey: Key("updatedAt"))
+      self.importedSessionId = try c.decodeIfPresent(String.self, forKey: Key("importedSessionId"))
+      self.status = try c.decode(ProjectHistoryItemStatus.self, forKey: Key("status"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.acpSessionId, forKey: Key("acpSessionId"))
+      try c.encode(self.title, forKey: Key("title"))
+      try c.encodeIfPresent(self.updatedAt, forKey: Key("updatedAt"))
+      try c.encodeIfPresent(self.importedSessionId, forKey: Key("importedSessionId"))
+      try c.encode(self.status, forKey: Key("status"))
+    }
+  }
+
+  public struct ProjectHistoryProviderRef: Codable, Sendable, Equatable {
+    public var cliType: String
+    public var agentType: String
+    public var agentConfigId: String?
+    public init(cliType: String, agentType: String, agentConfigId: String? = nil) {
+      self.cliType = cliType
+      self.agentType = agentType
+      self.agentConfigId = agentConfigId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.cliType = try c.decode(String.self, forKey: Key("cliType"))
+      self.agentType = try c.decode(String.self, forKey: Key("agentType"))
+      self.agentConfigId = try c.decodeIfPresent(String.self, forKey: Key("agentConfigId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.cliType, forKey: Key("cliType"))
+      try c.encode(self.agentType, forKey: Key("agentType"))
+      try c.encodeIfPresent(self.agentConfigId, forKey: Key("agentConfigId"))
+    }
+  }
+
+  public struct ProjectHistoryProviderState: Codable, Sendable, Equatable {
+    public var providerKey: String
+    public var provider: ProjectHistoryProviderRef
+    public var label: String
+    public var canSync: Bool
+    public var lastListedAt: Double?
+    public var sessions: [ProjectHistoryItem]
+    public init(providerKey: String, provider: ProjectHistoryProviderRef, label: String, canSync: Bool, lastListedAt: Double? = nil, sessions: [ProjectHistoryItem]) {
+      self.providerKey = providerKey
+      self.provider = provider
+      self.label = label
+      self.canSync = canSync
+      self.lastListedAt = lastListedAt
+      self.sessions = sessions
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.providerKey = try c.decode(String.self, forKey: Key("providerKey"))
+      self.provider = try c.decode(ProjectHistoryProviderRef.self, forKey: Key("provider"))
+      self.label = try c.decode(String.self, forKey: Key("label"))
+      self.canSync = try c.decode(Bool.self, forKey: Key("canSync"))
+      self.lastListedAt = try c.decodeIfPresent(Double.self, forKey: Key("lastListedAt"))
+      self.sessions = try c.decode([ProjectHistoryItem].self, forKey: Key("sessions"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.providerKey, forKey: Key("providerKey"))
+      try c.encode(self.provider, forKey: Key("provider"))
+      try c.encode(self.label, forKey: Key("label"))
+      try c.encode(self.canSync, forKey: Key("canSync"))
+      try c.encodeIfPresent(self.lastListedAt, forKey: Key("lastListedAt"))
+      try c.encode(self.sessions, forKey: Key("sessions"))
+    }
+  }
+
+  public struct ProjectHistorySyncSummaryFailuresItem: Codable, Sendable, Equatable {
+    public var acpSessionId: String
+    public var message: String
+    public init(acpSessionId: String, message: String) {
+      self.acpSessionId = acpSessionId
+      self.message = message
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.acpSessionId = try c.decode(String.self, forKey: Key("acpSessionId"))
+      self.message = try c.decode(String.self, forKey: Key("message"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.acpSessionId, forKey: Key("acpSessionId"))
+      try c.encode(self.message, forKey: Key("message"))
+    }
+  }
+
+  public struct ProjectHistorySyncSummary: Codable, Sendable, Equatable {
+    public var listed: Int
+    public var imported: Int
+    public var refreshed: Int
+    public var skipped: Int
+    public var conflicted: Int
+    public var failed: Int
+    public var failures: [ProjectHistorySyncSummaryFailuresItem]
+    public init(listed: Int, imported: Int, refreshed: Int, skipped: Int, conflicted: Int, failed: Int, failures: [ProjectHistorySyncSummaryFailuresItem]) {
+      self.listed = listed
+      self.imported = imported
+      self.refreshed = refreshed
+      self.skipped = skipped
+      self.conflicted = conflicted
+      self.failed = failed
+      self.failures = failures
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.listed = try c.decode(Int.self, forKey: Key("listed"))
+      self.imported = try c.decode(Int.self, forKey: Key("imported"))
+      self.refreshed = try c.decode(Int.self, forKey: Key("refreshed"))
+      self.skipped = try c.decode(Int.self, forKey: Key("skipped"))
+      self.conflicted = try c.decode(Int.self, forKey: Key("conflicted"))
+      self.failed = try c.decode(Int.self, forKey: Key("failed"))
+      self.failures = try c.decode([ProjectHistorySyncSummaryFailuresItem].self, forKey: Key("failures"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.listed, forKey: Key("listed"))
+      try c.encode(self.imported, forKey: Key("imported"))
+      try c.encode(self.refreshed, forKey: Key("refreshed"))
+      try c.encode(self.skipped, forKey: Key("skipped"))
+      try c.encode(self.conflicted, forKey: Key("conflicted"))
+      try c.encode(self.failed, forKey: Key("failed"))
+      try c.encode(self.failures, forKey: Key("failures"))
+    }
+  }
+
+  public struct ProjectSettingsParamsGetWorktree: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var machineId: String
+    public var localProjectId: String
+    public init(workspaceId: String, userId: String, machineId: String, localProjectId: String) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.machineId = machineId
+      self.localProjectId = localProjectId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+      self.localProjectId = try c.decode(String.self, forKey: Key("localProjectId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.localProjectId, forKey: Key("localProjectId"))
+    }
+  }
+
+  public enum ProjectSettingsParamsSetWorktreePhase: String, Codable, Sendable, Equatable, CaseIterable {
+    case setup = "setup"
+    case cleanup = "cleanup"
+  }
+
+  public struct ProjectSettingsParamsSetWorktree: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var machineId: String
+    public var localProjectId: String
+    public var phase: ProjectSettingsParamsSetWorktreePhase
+    public var config: WorktreeScriptConfig
+    public init(workspaceId: String, userId: String, machineId: String, localProjectId: String, phase: ProjectSettingsParamsSetWorktreePhase, config: WorktreeScriptConfig) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.machineId = machineId
+      self.localProjectId = localProjectId
+      self.phase = phase
+      self.config = config
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+      self.localProjectId = try c.decode(String.self, forKey: Key("localProjectId"))
+      self.phase = try c.decode(ProjectSettingsParamsSetWorktreePhase.self, forKey: Key("phase"))
+      self.config = try c.decode(WorktreeScriptConfig.self, forKey: Key("config"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.localProjectId, forKey: Key("localProjectId"))
+      try c.encode(self.phase, forKey: Key("phase"))
+      try c.encode(self.config, forKey: Key("config"))
+    }
+  }
+
+  public enum ProjectSettingsParamsGetDefaultMcpProjectKind: String, Codable, Sendable, Equatable, CaseIterable {
+    case local = "local"
+    case github = "github"
+  }
+
+  public struct ProjectSettingsParamsGetDefaultMcp: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var projectKind: ProjectSettingsParamsGetDefaultMcpProjectKind
+    public var machineId: String?
+    public var localProjectId: String?
+    public var repoFullName: String?
+    public init(workspaceId: String, userId: String, projectKind: ProjectSettingsParamsGetDefaultMcpProjectKind, machineId: String? = nil, localProjectId: String? = nil, repoFullName: String? = nil) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.projectKind = projectKind
+      self.machineId = machineId
+      self.localProjectId = localProjectId
+      self.repoFullName = repoFullName
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.projectKind = try c.decode(ProjectSettingsParamsGetDefaultMcpProjectKind.self, forKey: Key("projectKind"))
+      self.machineId = try c.decodeIfPresent(String.self, forKey: Key("machineId"))
+      self.localProjectId = try c.decodeIfPresent(String.self, forKey: Key("localProjectId"))
+      self.repoFullName = try c.decodeIfPresent(String.self, forKey: Key("repoFullName"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.projectKind, forKey: Key("projectKind"))
+      try c.encodeIfPresent(self.machineId, forKey: Key("machineId"))
+      try c.encodeIfPresent(self.localProjectId, forKey: Key("localProjectId"))
+      try c.encodeIfPresent(self.repoFullName, forKey: Key("repoFullName"))
+    }
+  }
+
+  public enum ProjectSettingsParamsSetDefaultMcpProjectKind: String, Codable, Sendable, Equatable, CaseIterable {
+    case local = "local"
+    case github = "github"
+  }
+
+  public struct ProjectSettingsParamsSetDefaultMcp: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var projectKind: ProjectSettingsParamsSetDefaultMcpProjectKind
+    public var machineId: String?
+    public var localProjectId: String?
+    public var repoFullName: String?
+    public var serverIds: [String]
+    public init(workspaceId: String, userId: String, projectKind: ProjectSettingsParamsSetDefaultMcpProjectKind, machineId: String? = nil, localProjectId: String? = nil, repoFullName: String? = nil, serverIds: [String]) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.projectKind = projectKind
+      self.machineId = machineId
+      self.localProjectId = localProjectId
+      self.repoFullName = repoFullName
+      self.serverIds = serverIds
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.projectKind = try c.decode(ProjectSettingsParamsSetDefaultMcpProjectKind.self, forKey: Key("projectKind"))
+      self.machineId = try c.decodeIfPresent(String.self, forKey: Key("machineId"))
+      self.localProjectId = try c.decodeIfPresent(String.self, forKey: Key("localProjectId"))
+      self.repoFullName = try c.decodeIfPresent(String.self, forKey: Key("repoFullName"))
+      self.serverIds = try c.decode([String].self, forKey: Key("serverIds"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.projectKind, forKey: Key("projectKind"))
+      try c.encodeIfPresent(self.machineId, forKey: Key("machineId"))
+      try c.encodeIfPresent(self.localProjectId, forKey: Key("localProjectId"))
+      try c.encodeIfPresent(self.repoFullName, forKey: Key("repoFullName"))
+      try c.encode(self.serverIds, forKey: Key("serverIds"))
+    }
+  }
+
+  public struct ProjectSettingsParamsGetHistory: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var machineId: String
+    public var localProjectId: String
+    public init(workspaceId: String, userId: String, machineId: String, localProjectId: String) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.machineId = machineId
+      self.localProjectId = localProjectId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+      self.localProjectId = try c.decode(String.self, forKey: Key("localProjectId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.localProjectId, forKey: Key("localProjectId"))
+    }
+  }
+
+  public struct ProjectSettingsParamsSyncHistory: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var machineId: String
+    public var localProjectId: String
+    public var provider: ProjectHistoryProviderRef
+    public init(workspaceId: String, userId: String, machineId: String, localProjectId: String, provider: ProjectHistoryProviderRef) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.machineId = machineId
+      self.localProjectId = localProjectId
+      self.provider = provider
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+      self.localProjectId = try c.decode(String.self, forKey: Key("localProjectId"))
+      self.provider = try c.decode(ProjectHistoryProviderRef.self, forKey: Key("provider"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.localProjectId, forKey: Key("localProjectId"))
+      try c.encode(self.provider, forKey: Key("provider"))
+    }
+  }
+
+  public struct ProjectSettingsParamsImportHistory: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var machineId: String
+    public var localProjectId: String
+    public var provider: ProjectHistoryProviderRef
+    public var acpSessionIds: [String]
+    public init(workspaceId: String, userId: String, machineId: String, localProjectId: String, provider: ProjectHistoryProviderRef, acpSessionIds: [String]) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.machineId = machineId
+      self.localProjectId = localProjectId
+      self.provider = provider
+      self.acpSessionIds = acpSessionIds
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+      self.localProjectId = try c.decode(String.self, forKey: Key("localProjectId"))
+      self.provider = try c.decode(ProjectHistoryProviderRef.self, forKey: Key("provider"))
+      self.acpSessionIds = try c.decode([String].self, forKey: Key("acpSessionIds"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.localProjectId, forKey: Key("localProjectId"))
+      try c.encode(self.provider, forKey: Key("provider"))
+      try c.encode(self.acpSessionIds, forKey: Key("acpSessionIds"))
+    }
+  }
+
+  public struct ProjectSettingsParamsResolveHistoryConflict: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var machineId: String
+    public var localProjectId: String
+    public var provider: ProjectHistoryProviderRef
+    public var sessionId: String
+    public var acpSessionId: String
+    public init(workspaceId: String, userId: String, machineId: String, localProjectId: String, provider: ProjectHistoryProviderRef, sessionId: String, acpSessionId: String) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.machineId = machineId
+      self.localProjectId = localProjectId
+      self.provider = provider
+      self.sessionId = sessionId
+      self.acpSessionId = acpSessionId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+      self.localProjectId = try c.decode(String.self, forKey: Key("localProjectId"))
+      self.provider = try c.decode(ProjectHistoryProviderRef.self, forKey: Key("provider"))
+      self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
+      self.acpSessionId = try c.decode(String.self, forKey: Key("acpSessionId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.localProjectId, forKey: Key("localProjectId"))
+      try c.encode(self.provider, forKey: Key("provider"))
+      try c.encode(self.sessionId, forKey: Key("sessionId"))
+      try c.encode(self.acpSessionId, forKey: Key("acpSessionId"))
+    }
+  }
+
+  public struct ProjectSettingsParamsDeleteLocalProject: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var machineId: String
+    public var localProjectId: String
+    public var projectName: String?
+    public var originalRootPath: String?
+    public init(workspaceId: String, userId: String, machineId: String, localProjectId: String, projectName: String? = nil, originalRootPath: String? = nil) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.machineId = machineId
+      self.localProjectId = localProjectId
+      self.projectName = projectName
+      self.originalRootPath = originalRootPath
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+      self.localProjectId = try c.decode(String.self, forKey: Key("localProjectId"))
+      self.projectName = try c.decodeIfPresent(String.self, forKey: Key("projectName"))
+      self.originalRootPath = try c.decodeIfPresent(String.self, forKey: Key("originalRootPath"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.localProjectId, forKey: Key("localProjectId"))
+      try c.encodeIfPresent(self.projectName, forKey: Key("projectName"))
+      try c.encodeIfPresent(self.originalRootPath, forKey: Key("originalRootPath"))
+    }
+  }
+
+  public enum ProjectSettingsParams: Codable, Sendable, Equatable {
+    case getWorktree(ProjectSettingsParamsGetWorktree)
+    case setWorktree(ProjectSettingsParamsSetWorktree)
+    case getDefaultMcp(ProjectSettingsParamsGetDefaultMcp)
+    case setDefaultMcp(ProjectSettingsParamsSetDefaultMcp)
+    case getHistory(ProjectSettingsParamsGetHistory)
+    case syncHistory(ProjectSettingsParamsSyncHistory)
+    case importHistory(ProjectSettingsParamsImportHistory)
+    case resolveHistoryConflict(ProjectSettingsParamsResolveHistoryConflict)
+    case deleteLocalProject(ProjectSettingsParamsDeleteLocalProject)
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      let tag = try c.decode(String.self, forKey: Key("action"))
+      switch tag {
+      case "getWorktree": self = .getWorktree(try ProjectSettingsParamsGetWorktree(from: decoder))
+      case "setWorktree": self = .setWorktree(try ProjectSettingsParamsSetWorktree(from: decoder))
+      case "getDefaultMcp": self = .getDefaultMcp(try ProjectSettingsParamsGetDefaultMcp(from: decoder))
+      case "setDefaultMcp": self = .setDefaultMcp(try ProjectSettingsParamsSetDefaultMcp(from: decoder))
+      case "getHistory": self = .getHistory(try ProjectSettingsParamsGetHistory(from: decoder))
+      case "syncHistory": self = .syncHistory(try ProjectSettingsParamsSyncHistory(from: decoder))
+      case "importHistory": self = .importHistory(try ProjectSettingsParamsImportHistory(from: decoder))
+      case "resolveHistoryConflict": self = .resolveHistoryConflict(try ProjectSettingsParamsResolveHistoryConflict(from: decoder))
+      case "deleteLocalProject": self = .deleteLocalProject(try ProjectSettingsParamsDeleteLocalProject(from: decoder))
+      default: throw DecodingError.dataCorruptedError(forKey: Key("action"), in: c, debugDescription: "Unknown action \(tag)")
+      }
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      switch self {
+      case .getWorktree(let value):
+        try c.encode("getWorktree", forKey: Key("action"))
+        try value.encode(to: encoder)
+      case .setWorktree(let value):
+        try c.encode("setWorktree", forKey: Key("action"))
+        try value.encode(to: encoder)
+      case .getDefaultMcp(let value):
+        try c.encode("getDefaultMcp", forKey: Key("action"))
+        try value.encode(to: encoder)
+      case .setDefaultMcp(let value):
+        try c.encode("setDefaultMcp", forKey: Key("action"))
+        try value.encode(to: encoder)
+      case .getHistory(let value):
+        try c.encode("getHistory", forKey: Key("action"))
+        try value.encode(to: encoder)
+      case .syncHistory(let value):
+        try c.encode("syncHistory", forKey: Key("action"))
+        try value.encode(to: encoder)
+      case .importHistory(let value):
+        try c.encode("importHistory", forKey: Key("action"))
+        try value.encode(to: encoder)
+      case .resolveHistoryConflict(let value):
+        try c.encode("resolveHistoryConflict", forKey: Key("action"))
+        try value.encode(to: encoder)
+      case .deleteLocalProject(let value):
+        try c.encode("deleteLocalProject", forKey: Key("action"))
+        try value.encode(to: encoder)
+      }
+    }
+  }
+
+  public enum ProjectSettingsResultWorktreeShell: String, Codable, Sendable, Equatable, CaseIterable {
+    case bash = "bash"
+    case powershell = "powershell"
+  }
+
+  public struct ProjectSettingsResultWorktree: Codable, Sendable, Equatable {
+    public var shell: ProjectSettingsResultWorktreeShell
+    public var setup: WorktreeScriptConfig
+    public var cleanup: WorktreeScriptConfig
+    public init(shell: ProjectSettingsResultWorktreeShell, setup: WorktreeScriptConfig, cleanup: WorktreeScriptConfig) {
+      self.shell = shell
+      self.setup = setup
+      self.cleanup = cleanup
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.shell = try c.decode(ProjectSettingsResultWorktreeShell.self, forKey: Key("shell"))
+      self.setup = try c.decode(WorktreeScriptConfig.self, forKey: Key("setup"))
+      self.cleanup = try c.decode(WorktreeScriptConfig.self, forKey: Key("cleanup"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.shell, forKey: Key("shell"))
+      try c.encode(self.setup, forKey: Key("setup"))
+      try c.encode(self.cleanup, forKey: Key("cleanup"))
+    }
+  }
+
+  public enum ProjectSettingsResultWorktreeSavedPhase: String, Codable, Sendable, Equatable, CaseIterable {
+    case setup = "setup"
+    case cleanup = "cleanup"
+  }
+
+  public struct ProjectSettingsResultWorktreeSaved: Codable, Sendable, Equatable {
+    public var phase: ProjectSettingsResultWorktreeSavedPhase
+    public var config: WorktreeScriptConfig
+    public init(phase: ProjectSettingsResultWorktreeSavedPhase, config: WorktreeScriptConfig) {
+      self.phase = phase
+      self.config = config
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.phase = try c.decode(ProjectSettingsResultWorktreeSavedPhase.self, forKey: Key("phase"))
+      self.config = try c.decode(WorktreeScriptConfig.self, forKey: Key("config"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.phase, forKey: Key("phase"))
+      try c.encode(self.config, forKey: Key("config"))
+    }
+  }
+
+  public struct ProjectSettingsResultDefaultMcp: Codable, Sendable, Equatable {
+    public var state: ProjectDefaultMcpState
+    public init(state: ProjectDefaultMcpState) {
+      self.state = state
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.state = try c.decode(ProjectDefaultMcpState.self, forKey: Key("state"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.state, forKey: Key("state"))
+    }
+  }
+
+  public struct ProjectSettingsResultHistory: Codable, Sendable, Equatable {
+    public var providers: [ProjectHistoryProviderState]
+    public init(providers: [ProjectHistoryProviderState]) {
+      self.providers = providers
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.providers = try c.decode([ProjectHistoryProviderState].self, forKey: Key("providers"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.providers, forKey: Key("providers"))
+    }
+  }
+
+  public struct ProjectSettingsResultHistorySynced: Codable, Sendable, Equatable {
+    public var provider: ProjectHistoryProviderState
+    public init(provider: ProjectHistoryProviderState) {
+      self.provider = provider
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.provider = try c.decode(ProjectHistoryProviderState.self, forKey: Key("provider"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.provider, forKey: Key("provider"))
+    }
+  }
+
+  public struct ProjectSettingsResultHistoryImported: Codable, Sendable, Equatable {
+    public var provider: ProjectHistoryProviderState
+    public var summary: ProjectHistorySyncSummary
+    public init(provider: ProjectHistoryProviderState, summary: ProjectHistorySyncSummary) {
+      self.provider = provider
+      self.summary = summary
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.provider = try c.decode(ProjectHistoryProviderState.self, forKey: Key("provider"))
+      self.summary = try c.decode(ProjectHistorySyncSummary.self, forKey: Key("summary"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.provider, forKey: Key("provider"))
+      try c.encode(self.summary, forKey: Key("summary"))
+    }
+  }
+
+  public struct ProjectSettingsResultHistoryConflictResolved: Codable, Sendable, Equatable {
+    public var provider: ProjectHistoryProviderState
+    public init(provider: ProjectHistoryProviderState) {
+      self.provider = provider
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.provider = try c.decode(ProjectHistoryProviderState.self, forKey: Key("provider"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.provider, forKey: Key("provider"))
+    }
+  }
+
+  public struct ProjectSettingsResultDeleted: Codable, Sendable, Equatable {
+    public init() {
+    }
+    public init(from decoder: any Decoder) throws {
+      _ = try decoder.container(keyedBy: Key.self)
+    }
+    public func encode(to encoder: any Encoder) throws {
+      _ = encoder.container(keyedBy: Key.self)
+    }
+  }
+
+  public enum ProjectSettingsResult: Codable, Sendable, Equatable {
+    case worktree(ProjectSettingsResultWorktree)
+    case worktreeSaved(ProjectSettingsResultWorktreeSaved)
+    case defaultMcp(ProjectSettingsResultDefaultMcp)
+    case history(ProjectSettingsResultHistory)
+    case historySynced(ProjectSettingsResultHistorySynced)
+    case historyImported(ProjectSettingsResultHistoryImported)
+    case historyConflictResolved(ProjectSettingsResultHistoryConflictResolved)
+    case deleted(ProjectSettingsResultDeleted)
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      let tag = try c.decode(String.self, forKey: Key("outcome"))
+      switch tag {
+      case "worktree": self = .worktree(try ProjectSettingsResultWorktree(from: decoder))
+      case "worktreeSaved": self = .worktreeSaved(try ProjectSettingsResultWorktreeSaved(from: decoder))
+      case "defaultMcp": self = .defaultMcp(try ProjectSettingsResultDefaultMcp(from: decoder))
+      case "history": self = .history(try ProjectSettingsResultHistory(from: decoder))
+      case "historySynced": self = .historySynced(try ProjectSettingsResultHistorySynced(from: decoder))
+      case "historyImported": self = .historyImported(try ProjectSettingsResultHistoryImported(from: decoder))
+      case "historyConflictResolved": self = .historyConflictResolved(try ProjectSettingsResultHistoryConflictResolved(from: decoder))
+      case "deleted": self = .deleted(try ProjectSettingsResultDeleted(from: decoder))
+      default: throw DecodingError.dataCorruptedError(forKey: Key("outcome"), in: c, debugDescription: "Unknown outcome \(tag)")
+      }
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      switch self {
+      case .worktree(let value):
+        try c.encode("worktree", forKey: Key("outcome"))
+        try value.encode(to: encoder)
+      case .worktreeSaved(let value):
+        try c.encode("worktreeSaved", forKey: Key("outcome"))
+        try value.encode(to: encoder)
+      case .defaultMcp(let value):
+        try c.encode("defaultMcp", forKey: Key("outcome"))
+        try value.encode(to: encoder)
+      case .history(let value):
+        try c.encode("history", forKey: Key("outcome"))
+        try value.encode(to: encoder)
+      case .historySynced(let value):
+        try c.encode("historySynced", forKey: Key("outcome"))
+        try value.encode(to: encoder)
+      case .historyImported(let value):
+        try c.encode("historyImported", forKey: Key("outcome"))
+        try value.encode(to: encoder)
+      case .historyConflictResolved(let value):
+        try c.encode("historyConflictResolved", forKey: Key("outcome"))
+        try value.encode(to: encoder)
+      case .deleted(let value):
+        try c.encode("deleted", forKey: Key("outcome"))
+        try value.encode(to: encoder)
+      }
     }
   }
 
@@ -14615,6 +15486,29 @@ extension RuntimeContract {
     }
   }
 
+  public struct WorktreeScriptConfig: Codable, Sendable, Equatable {
+    public var bash: String?
+    public var powershell: String?
+    public var timeoutMs: Int?
+    public init(bash: String? = nil, powershell: String? = nil, timeoutMs: Int? = nil) {
+      self.bash = bash
+      self.powershell = powershell
+      self.timeoutMs = timeoutMs
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.bash = try c.decodeIfPresent(String.self, forKey: Key("bash"))
+      self.powershell = try c.decodeIfPresent(String.self, forKey: Key("powershell"))
+      self.timeoutMs = try c.decodeIfPresent(Int.self, forKey: Key("timeoutMs"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encodeIfPresent(self.bash, forKey: Key("bash"))
+      try c.encodeIfPresent(self.powershell, forKey: Key("powershell"))
+      try c.encodeIfPresent(self.timeoutMs, forKey: Key("timeoutMs"))
+    }
+  }
+
   public enum Calls {
     public enum AgentProviderAuth: RuntimeCall {
       public typealias Params = RuntimeContract.AgentProviderAuthParams
@@ -15246,6 +16140,16 @@ extension RuntimeContract {
         return nil
       }
     }
+    public enum ProjectSettings: RuntimeCall {
+      public typealias Params = RuntimeContract.ProjectSettingsParams
+      public typealias Result = RuntimeContract.ProjectSettingsResult
+      public static let method = "projectSettings"
+      public static let timeout: Double = 360
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .projectSettings(let result) = value { return result }
+        return nil
+      }
+    }
     public enum PromptShortcuts: RuntimeCall {
       public typealias Params = RuntimeContract.PromptShortcutsParams
       public typealias Result = RuntimeContract.PromptShortcutsResult
@@ -15603,6 +16507,12 @@ extension RuntimeContract {
       public static let method = "e2eePasskey"
       public static let timeout: Double = 120
     }
+    public enum E2eeSaveFile: RuntimeHostCall {
+      public typealias Params = RuntimeContract.E2eeSaveFileParams
+      public typealias Result = RuntimeContract.E2eeSaveFileResult
+      public static let method = "e2eeSaveFile"
+      public static let timeout: Double = 600
+    }
     public enum GithubMentions: RuntimeHostCall {
       public typealias Params = RuntimeContract.GitHubMentionsParams
       public typealias Result = RuntimeContract.GitHubMentionsResult
@@ -15693,6 +16603,7 @@ extension RuntimeContract {
     case pinSession(RuntimeContract.Empty)
     case probeSchema(RuntimeContract.ProbeSchemaReport)
     case projectGroups(RuntimeContract.ProjectGroupsResult)
+    case projectSettings(RuntimeContract.ProjectSettingsResult)
     case promptShortcuts(RuntimeContract.PromptShortcutsResult)
     case readFile(RuntimeContract.FileContent)
     case releaseReserve(RuntimeContract.Empty)
@@ -15733,6 +16644,7 @@ extension RuntimeContract {
     case e2eeCloud(RuntimeContract.E2eeCloudParams)
     case e2eeCustody(RuntimeContract.E2eeCustodyParams)
     case e2eePasskey(RuntimeContract.E2eePasskeyParams)
+    case e2eeSaveFile(RuntimeContract.E2eeSaveFileParams)
     case githubMentions(RuntimeContract.GitHubMentionsParams)
     case grant(RuntimeContract.Empty)
     case repoStorage(RuntimeContract.RepoStorageParams)
@@ -15743,6 +16655,7 @@ extension RuntimeContract {
       case .e2eeCloud: "e2eeCloud"
       case .e2eeCustody: "e2eeCustody"
       case .e2eePasskey: "e2eePasskey"
+      case .e2eeSaveFile: "e2eeSaveFile"
       case .githubMentions: "githubMentions"
       case .grant: "grant"
       case .repoStorage: "repoStorage"
@@ -15800,6 +16713,7 @@ extension RuntimeContract {
         case "e2eeCloud": message = .request(id: id, .e2eeCloud(try c.decode(RuntimeContract.E2eeCloudParams.self, forKey: Key("payload"))))
         case "e2eeCustody": message = .request(id: id, .e2eeCustody(try c.decode(RuntimeContract.E2eeCustodyParams.self, forKey: Key("payload"))))
         case "e2eePasskey": message = .request(id: id, .e2eePasskey(try c.decode(RuntimeContract.E2eePasskeyParams.self, forKey: Key("payload"))))
+        case "e2eeSaveFile": message = .request(id: id, .e2eeSaveFile(try c.decode(RuntimeContract.E2eeSaveFileParams.self, forKey: Key("payload"))))
         case "githubMentions": message = .request(id: id, .githubMentions(try c.decode(RuntimeContract.GitHubMentionsParams.self, forKey: Key("payload"))))
         case "grant": message = .request(id: id, .grant(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "repoStorage": message = .request(id: id, .repoStorage(try c.decode(RuntimeContract.RepoStorageParams.self, forKey: Key("payload"))))
@@ -15871,6 +16785,7 @@ extension RuntimeContract {
         case "pinSession": message = .result(id: id, .pinSession(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "probeSchema": message = .result(id: id, .probeSchema(try c.decode(RuntimeContract.ProbeSchemaReport.self, forKey: Key("payload"))))
         case "projectGroups": message = .result(id: id, .projectGroups(try c.decode(RuntimeContract.ProjectGroupsResult.self, forKey: Key("payload"))))
+        case "projectSettings": message = .result(id: id, .projectSettings(try c.decode(RuntimeContract.ProjectSettingsResult.self, forKey: Key("payload"))))
         case "promptShortcuts": message = .result(id: id, .promptShortcuts(try c.decode(RuntimeContract.PromptShortcutsResult.self, forKey: Key("payload"))))
         case "readFile": message = .result(id: id, .readFile(try c.decode(RuntimeContract.FileContent.self, forKey: Key("payload"))))
         case "releaseReserve": message = .result(id: id, .releaseReserve(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))

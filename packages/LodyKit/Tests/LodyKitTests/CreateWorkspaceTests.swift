@@ -93,7 +93,21 @@ final class CreateWorkspaceTests: XCTestCase {
     var completedEncrypted: [String] = []
     var stepChanges: [CreateWorkspaceModel.Step] = []
 
+    let defaultModel = CreateWorkspaceModel(
+      createStandardAction: { name in
+        AuthWorkspace(id: "ws-default", name: name, slug: "ws-default", image: nil, contentMode: .plaintext)
+      },
+      createEncryptedAction: { _, _ in fatalError("Encrypted creation disabled by default") },
+      onExportRecovery: { _, _, _ in },
+      onStandardComplete: { _ in },
+      onEncryptedComplete: { _ in }
+    )
+    XCTAssertFalse(defaultModel.allowEncrypted)
+    defaultModel.kind = .encrypted
+    XCTAssertEqual(defaultModel.kind, .standard)
+
     let model = CreateWorkspaceModel(
+      allowEncrypted: true,
       checkAvailability: { blockedAvailability },
       createStandardAction: { name in
         createdStandardNames.append(name)
@@ -212,6 +226,20 @@ final class CreateWorkspaceTests: XCTestCase {
     XCTAssertNotNil(createRow)
     XCTAssertGreaterThanOrEqual(createRow?.frame.height ?? 0, 44)
     XCTAssertGreaterThan(withCreate.preferredContentSize.height, withoutCreate.preferredContentSize.height)
+    XCTAssertFalse(allControls(withCreate.view).contains { $0.accessibilityIdentifier == "workspace-scan-row" })
+
+    let withScan = WorkspaceSwitcherPanel(
+      items: items,
+      accountEmail: "u@lody.ai",
+      maxWidth: 280,
+      onCreateWorkspace: {},
+      onScanToJoin: {}
+    ) { _ in }
+    withScan.view.frame = CGRect(origin: .zero, size: withScan.preferredContentSize)
+    withScan.view.layoutIfNeeded()
+    let scanRow = allControls(withScan.view).first { $0.accessibilityIdentifier == "workspace-scan-row" }
+    XCTAssertGreaterThanOrEqual(scanRow?.frame.height ?? 0, 44)
+    XCTAssertGreaterThan(withScan.preferredContentSize.height, withCreate.preferredContentSize.height)
   }
 
   func testAuthAPIDeleteWorkspaceCallsOrganizationDeleteAndValidatesId() async throws {

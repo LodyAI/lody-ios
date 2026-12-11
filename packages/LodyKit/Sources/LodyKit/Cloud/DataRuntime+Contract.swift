@@ -30,8 +30,14 @@ extension DataRuntime {
     sink.reject(Self.failure(code, message))
   }
 
+  /// `userInfo` key holding the bare error code of a `failure(_:_:)` error.
+  nonisolated static let failureCodeKey = "LodyRuntimeFailureCode"
+
   static func failure(_ code: String, _ message: String) -> NSError {
-    NSError(domain: "LodyKit.DataRuntime", code: 1, userInfo: [NSLocalizedDescriptionKey: "\(code): \(message)"])
+    NSError(domain: "LodyKit.DataRuntime", code: 1, userInfo: [
+      NSLocalizedDescriptionKey: "\(code): \(message)",
+      failureCodeKey: code,
+    ])
   }
 
   static func scope(_ payload: String) -> [String: Any]? {

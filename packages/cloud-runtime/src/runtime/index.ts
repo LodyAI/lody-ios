@@ -290,6 +290,7 @@ const e2eeBridge: E2eeHostBridge = {
       stream: stage,
       code: `ms_${Math.round(milliseconds)}`,
     }),
+  saveFile: (params) => channel.request('e2eeSaveFile', params),
   emitState: (event) => {
     invalidateGrant();
     channel.emit('e2eeStateChanged', event);
@@ -300,7 +301,17 @@ setE2eeRpcSession(e2eeSession);
 registerE2eeRpcHandler({
   isWorkspaceEncrypted: (workspaceId) =>
     e2eeSession.isWorkspaceEncrypted(workspaceId),
-  send: (options) => sendE2eeMachineRpc({ session: e2eeSession, ...options }),
+  send: (options) =>
+    sendE2eeMachineRpc({
+      session: e2eeSession,
+      ...options,
+      onTiming: (stage, ms) =>
+        channel.emit('diagnostic', {
+          stage: `e2ee_rpc_${stage}`,
+          stream: 'machine',
+          code: `ms_${ms}`,
+        }),
+    }),
   reset: () => resetE2eeRpcState(),
 });
 const state: RuntimeState = {

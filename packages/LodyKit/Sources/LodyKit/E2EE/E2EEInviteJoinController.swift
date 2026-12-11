@@ -163,7 +163,7 @@ private struct E2EEInviteJoinContentView: View {
             }
             .frame(maxWidth: .infinity, minHeight: 44)
           }
-          .buttonStyle(.borderedProminent)
+          .buttonStyle(LodyProminentButtonStyle())
           .disabled(model.phase == .submitting)
           .accessibilityIdentifier("e2ee.invite.join.submit")
 

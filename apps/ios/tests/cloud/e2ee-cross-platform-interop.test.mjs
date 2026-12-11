@@ -210,6 +210,19 @@ function makeInMemoryCloudEnv(accountId) {
           return { ok: true, value: { ok: true } };
         }
         if (params.path === 'e2eeAccountPairing:submit') {
+          // The service keeps a code's lookup id unique across accounts and requests.
+          const previous = pairingSessions.get(params.args.lookupId);
+          if (
+            previous &&
+            (previous.status === 'declined' ||
+              previous.requestHex !== params.args.requestHex)
+          )
+            return { ok: false, errorCode: 'e2ee_account_pairing_conflict' };
+          if (previous)
+            return {
+              ok: true,
+              value: { requestId: previous.requestId, status: previous.status },
+            };
           pairingSessions.set(params.args.lookupId, {
             requestId: `req-${params.args.lookupId.slice(0, 8)}`,
             status: 'pending',
@@ -218,7 +231,19 @@ function makeInMemoryCloudEnv(accountId) {
             deviceName: params.args.deviceName,
             approvals: [],
           });
-          return { ok: true, value: { status: 'pending' } };
+          const { requestId, status } = pairingSessions.get(
+            params.args.lookupId,
+          );
+          return { ok: true, value: { requestId, status } };
+        }
+        if (params.path === 'e2eeAccountPairing:decline') {
+          const row = [...pairingSessions.values()].find(
+            (item) => item.requestId === params.args.requestId,
+          );
+          if (!row)
+            return { ok: false, errorCode: 'e2ee_account_pairing_not_found' };
+          Object.assign(row, { status: 'declined', approvals: [] });
+          return { ok: true, value: { status: 'declined' } };
         }
         if (params.path === 'e2eeAccountPairing:read') {
           const s = pairingSessions.get(params.args.lookupId);
@@ -227,6 +252,15 @@ function makeInMemoryCloudEnv(accountId) {
         if (params.path === 'e2eeAccountPairing:publish') {
           const s = pairingSessions.get(params.args.lookupId);
           if (!s) return { ok: false, errorCode: 'not_found' };
+          // An exact resend is accepted; the same approval with other contents is not.
+          const same = s.approvals.find(
+            (item) => item.approvalTagHex === params.args.approvalTagHex,
+          );
+          if (same)
+            return JSON.stringify(same.invitations) ===
+              JSON.stringify(params.args.invitations)
+              ? { ok: true, value: { deliveredWorkspaces: [] } }
+              : { ok: false, errorCode: 'e2ee_account_pairing_conflict' };
           s.status = 'approved';
           s.approvals.push({
             approvalHex: params.args.approvalHex,
@@ -502,6 +536,695 @@ test('bidirectional requester-shows device pairing + real Tag 4 AdmitDevice + ma
   const tokenD = await sessionD.fetchContentStreamsToken(created2.workspaceId);
   assert.equal(tokenD.bucketId, 'lody-e2ee-content');
   void upstream;
+});
+
+test('a revoked device rejoins through ordinary pairing as a new device', async () => {
+  const accountId = 'k97rejnacc0001';
+  const env = makeInMemoryCloudEnv(accountId);
+  const device = () => {
+    const bridge = env.makeDeviceBridge();
+    const session = new E2eeSessionController(bridge);
+    const deps = { session, bridge, getAccountId: () => accountId };
+    return {
+      session,
+      pairing: createE2eeOnboardingController(deps).handlers,
+      management: createE2eeManagementController(deps).handlers,
+    };
+  };
+  const owner = device();
+  const phone = device();
+  const { workspaceId, genesisHash } = await owner.pairing.e2eeCreateWorkspace({
+    name: 'Rejoin',
+  });
+
+  const pair = async () => {
+    const request = await phone.pairing.e2eePairStart({
+      mode: 'requester',
+      workspaceId,
+      deviceLabel: 'iPhone',
+    });
+    const incoming = await owner.pairing.e2eePairStart({
+      mode: 'approver',
+      workspaceId,
+      pairingCode: request.pairingCode,
+    });
+    const before = await phone.pairing.e2eePairPoll({
+      pairingSessionId: request.pairingSessionId,
+      workspaceId,
+    });
+    assert.notEqual(before.status, 'completed', 'approval must be explicit');
+    await owner.pairing.e2eePairApprove({
+      pairingSessionId: incoming.pairingSessionId,
+      workspaceId,
+      approve: true,
+    });
+    const done = await phone.pairing.e2eePairPoll({
+      pairingSessionId: request.pairingSessionId,
+      workspaceId,
+    });
+    assert.equal(done.status, 'completed');
+    return phone.session.requireUnlocked(workspaceId).deviceId;
+  };
+
+  const first = await pair();
+  const revoked = await owner.management.e2eeManageAction({
+    workspaceId,
+    action: 'revoke_device',
+    targetId: first,
+  });
+  assert.equal(revoked.ok, true);
+  const halted = await phone.session.activateWorkspace(
+    workspaceId,
+    accountId,
+    genesisHash,
+  );
+  assert.equal(halted.state, 'revoked');
+
+  const second = await pair();
+  assert.notEqual(second, first, 'the revoked identity must not come back');
+  const reopened = await phone.session.activateWorkspace(
+    workspaceId,
+    accountId,
+    genesisHash,
+  );
+  assert.equal(reopened.state, 'unlocked');
+  assert.equal(reopened.epoch, revoked.epoch);
+});
+
+test('a join keeps waiting when opening the workspace fails in a way that is retried', async () => {
+  const accountId = 'k97retryacc001';
+  const env = makeInMemoryCloudEnv(accountId);
+  const device = () => {
+    const bridge = env.makeDeviceBridge();
+    const session = new E2eeSessionController(bridge);
+    const deps = { session, bridge, getAccountId: () => accountId };
+    return { session, pairing: createE2eeOnboardingController(deps).handlers };
+  };
+  const owner = device();
+  const phone = device();
+  const { workspaceId } = await owner.pairing.e2eeCreateWorkspace({
+    name: 'Retry',
+  });
+  const request = await phone.pairing.e2eePairStart({
+    mode: 'requester',
+    workspaceId,
+    deviceLabel: 'iPhone',
+  });
+  const incoming = await owner.pairing.e2eePairStart({
+    mode: 'approver',
+    workspaceId,
+    pairingCode: request.pairingCode,
+  });
+  await phone.pairing.e2eePairPoll({
+    pairingSessionId: request.pairingSessionId,
+    workspaceId,
+  });
+  await owner.pairing.e2eePairApprove({
+    pairingSessionId: incoming.pairingSessionId,
+    workspaceId,
+    approve: true,
+  });
+
+  // The identity is installed, but opening the workspace fails for now (offline).
+  const { activateWorkspace, isRetryable } = phone.session;
+  phone.session.activateWorkspace = async () => ({
+    state: 'error',
+    reason: 'e2ee_network_offline',
+  });
+  phone.session.isRetryable = () => true;
+  const waiting = await phone.pairing.e2eePairPoll({
+    pairingSessionId: request.pairingSessionId,
+    workspaceId,
+  });
+  assert.equal(waiting.status, 'awaiting_keys', 'iOS stops polling on error');
+  assert.equal(waiting.errorCode, undefined);
+
+  phone.session.activateWorkspace = activateWorkspace;
+  phone.session.isRetryable = isRetryable;
+  const done = await phone.pairing.e2eePairPoll({
+    pairingSessionId: request.pairingSessionId,
+    workspaceId,
+  });
+  assert.equal(done.status, 'completed');
+});
+
+const joinsEveryApprovedWorkspace = async (t, { stalls }) => {
+  const { e2eeProtocol } = await loadUpstreamE2ee();
+  const accountId = 'k97scanacc0001';
+  const env = makeInMemoryCloudEnv(accountId);
+  const device = () => {
+    const bridge = env.makeDeviceBridge();
+    const session = new E2eeSessionController(bridge);
+    const deps = { session, bridge, getAccountId: () => accountId };
+    return {
+      session,
+      bridge,
+      pairing: createE2eeOnboardingController(deps).handlers,
+    };
+  };
+  const computer = device();
+  const phone = device();
+  const [first, second] = [
+    await computer.pairing.e2eeCreateWorkspace({ name: 'First' }),
+    await computer.pairing.e2eeCreateWorkspace({ name: 'Second' }),
+  ];
+  // A workspace this phone made itself stays open and is not asked for again.
+  const own = await phone.pairing.e2eeCreateWorkspace({ name: 'Own' });
+  // One unreadable workspace must not stop the others.
+  env.workspaces.set('ws-broken', { id: 'ws-broken' });
+  const { cloud } = phone.bridge;
+  phone.bridge.cloud = async (params) =>
+    params.path === 'e2eeWorkspaces:history' &&
+    params.args.workspaceId === 'ws-broken'
+      ? { ok: false, errorCode: 'ledger_unavailable' }
+      : cloud(params);
+
+  // The computer shows one code; its approval covers both workspaces, as on desktop.
+  const shown = await computer.pairing.e2eePairStart({
+    mode: 'approver',
+    workspaceId: second.workspaceId,
+  });
+  const request = await phone.pairing.e2eePairStart({
+    mode: 'requester',
+    pairingCode: shown.qrPayload,
+    deviceLabel: 'iPhone',
+  });
+  assert.equal(request.status, 'awaiting_approval');
+  const relayed = env.pairingSessions.get(request.pairingSessionId);
+  const asked = e2eeProtocol.decodePairingRequest(
+    hexToBytes(relayed.requestHex),
+  ).success;
+  assert.deepEqual(
+    asked.rows.map((row) => bytesToHex(row.genesis)).sort(),
+    [first.genesisHash, second.genesisHash].sort(),
+  );
+  const poll = () =>
+    phone.pairing.e2eePairPoll({ pairingSessionId: request.pairingSessionId });
+  assert.notEqual((await poll()).status, 'completed');
+
+  for (const { workspaceId, genesisHash } of [second, first]) {
+    await computer.session.activateWorkspace(
+      workspaceId,
+      accountId,
+      genesisHash,
+    );
+    const incoming = await computer.pairing.e2eePairStart({
+      mode: 'approver',
+      workspaceId,
+      pairingCode: shown.pairingCode,
+    });
+    await computer.pairing.e2eePairApprove({
+      pairingSessionId: incoming.pairingSessionId,
+      workspaceId,
+      approve: true,
+    });
+  }
+  const parts = relayed.approvals.map((item) => ({
+    ...e2eeProtocol.decodePairingApproval(hexToBytes(item.approvalHex)).success,
+    invitations: item.invitations,
+  }));
+  parts.sort((a, b) =>
+    bytesToHex(a.rows[0].genesis) < bytesToHex(b.rows[0].genesis) ? -1 : 1,
+  );
+  const publish = (approverDeviceId) => {
+    const secret = e2eeProtocol.parsePairingString(shown.pairingCode).success;
+    const keys = e2eeProtocol.derivePairingKeys(secret).success;
+    const approval = {
+      requestDigest: parts[0].requestDigest,
+      approverDeviceId,
+      rows: parts.flatMap((part) => part.rows),
+    };
+    relayed.approvals = [
+      {
+        approvalHex: bytesToHex(
+          e2eeProtocol.encodePairingApproval(approval).success,
+        ),
+        approvalTagHex: bytesToHex(
+          e2eeProtocol.pairingApprovalTag(keys, approval).success,
+        ),
+        invitations: parts.flatMap((part) => part.invitations),
+      },
+    ];
+  };
+  const slot = (workspaceId) =>
+    phone.bridge.slots.get(`${accountId}:${workspaceId}:device.sealed.v2`);
+
+  publish(parts[1].approverDeviceId);
+  const refused = await poll();
+  assert.equal(refused.errorCode, 'e2ee_pairing_approver_mismatch');
+  assert.equal(slot(first.workspaceId), undefined);
+  assert.equal(slot(second.workspaceId), undefined);
+
+  // The second row's ledger is late once: its keys must not be lost.
+  publish(parts[0].approverDeviceId);
+  const late = [...env.workspaces.values()].find(
+    (item) => item.genesisHash === bytesToHex(parts[1].rows[0].genesis),
+  );
+  const records = late.recordsHex;
+  late.recordsHex = records.slice(0, 1);
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const waiting = await poll();
+    assert.equal(waiting.status, 'awaiting_keys');
+    assert.deepEqual(waiting.unfinishedWorkspaceIds, [late.id]);
+  }
+  if (stalls) {
+    const later = Date.now() + 11 * 60_000;
+    t.mock.method(Date, 'now', () => later);
+    const partly = await poll();
+    assert.equal(partly.status, 'completed');
+    assert.deepEqual(partly.unfinishedWorkspaceIds, [late.id]);
+    assert.notEqual(partly.completedWorkspaceId, late.id);
+    assert.ok(slot(partly.completedWorkspaceId));
+    assert.equal(slot(late.id), undefined);
+    return;
+  }
+  late.recordsHex = records;
+
+  const done = await poll();
+  assert.equal(done.status, 'completed');
+  assert.equal(done.unfinishedWorkspaceIds, undefined);
+  assert.ok(
+    [first.workspaceId, second.workspaceId].includes(done.completedWorkspaceId),
+  );
+  assert.equal(phone.session.currentWorkspaceId, own.workspaceId);
+  assert.ok(phone.session.requireUnlocked(own.workspaceId));
+  for (const { workspaceId, genesisHash } of [first, second]) {
+    const opened = await phone.session.activateWorkspace(
+      workspaceId,
+      accountId,
+      genesisHash,
+    );
+    assert.equal(opened.state, 'unlocked');
+  }
+
+  env.workspaces.delete('ws-broken');
+  await assert.rejects(
+    phone.pairing.e2eePairStart({
+      mode: 'requester',
+      pairingCode: shown.pairingCode,
+    }),
+    { code: 'e2ee_pairing_already_joined' },
+  );
+};
+
+test('one scan joins every approved workspace and leaves the open one alone', (t) =>
+  joinsEveryApprovedWorkspace(t, { stalls: false }));
+
+test('a join stops at its expiry and names the workspace that did not finish', (t) =>
+  joinsEveryApprovedWorkspace(t, { stalls: true }));
+
+test('a join request ends at its own expiry, even when approved later', async (t) => {
+  const accountId = 'k97expracc0001';
+  const env = makeInMemoryCloudEnv(accountId);
+  const device = () => {
+    const bridge = env.makeDeviceBridge();
+    const session = new E2eeSessionController(bridge);
+    return createE2eeOnboardingController({
+      session,
+      bridge,
+      getAccountId: () => accountId,
+    }).handlers;
+  };
+  const computer = device();
+  const phone = device();
+  const { workspaceId } = await computer.e2eeCreateWorkspace({ name: 'Late' });
+  const shown = await computer.e2eePairStart({ mode: 'approver', workspaceId });
+  const { pairingSessionId } = await phone.e2eePairStart({
+    mode: 'requester',
+    pairingCode: shown.qrPayload,
+  });
+  await computer.e2eePairPoll({ pairingSessionId: shown.pairingSessionId });
+  await computer.e2eePairApprove({
+    pairingSessionId: shown.pairingSessionId,
+    workspaceId,
+    approve: true,
+  });
+  const later = Date.now() + 11 * 60_000;
+  t.mock.method(Date, 'now', () => later);
+  assert.equal(
+    (await phone.e2eePairPoll({ pairingSessionId })).status,
+    'expired',
+  );
+});
+
+function pairingDevices(accountId, names) {
+  const env = makeInMemoryCloudEnv(accountId);
+  const devices = names.map(() => {
+    const bridge = env.makeDeviceBridge();
+    const session = new E2eeSessionController(bridge);
+    const pairing = createE2eeOnboardingController({
+      session,
+      bridge,
+      getAccountId: () => accountId,
+    }).handlers;
+    return { bridge, session, pairing };
+  });
+  return { env, devices };
+}
+
+test('a used pairing code is refused, and the same phone resumes its own request', async () => {
+  const { devices } = pairingDevices('k97sedacc00001', ['pc', 'a', 'b']);
+  const [computer, phone, other] = devices;
+  const { workspaceId } = await computer.pairing.e2eeCreateWorkspace({
+    name: 'Used',
+  });
+  const shown = await computer.pairing.e2eePairStart({
+    mode: 'approver',
+    workspaceId,
+  });
+  const scan = (device) =>
+    device.pairing.e2eePairStart({
+      mode: 'requester',
+      pairingCode: shown.qrPayload,
+    });
+  const first = await scan(phone);
+  assert.deepEqual(await scan(phone), first);
+  await assert.rejects(scan(other), {
+    code: 'e2ee_account_pairing_conflict',
+    retryable: false,
+  });
+});
+
+/** Makes calls to `path` fail: before they arrive, or after, with the reply lost. */
+function failCalls(bridge, path, kind) {
+  const { cloud } = bridge;
+  bridge.cloud = async (params) => {
+    if (params.path !== path) return cloud(params);
+    if (kind === 'reply-lost') await cloud(params);
+    return { ok: false, errorCode: 'e2ee_cloud_unavailable' };
+  };
+  return () => {
+    bridge.cloud = cloud;
+  };
+}
+
+for (const kind of ['not-sent', 'reply-lost']) {
+  test(`a join request without an answer is sent again, not waited for (${kind})`, async () => {
+    const { env, devices } = pairingDevices(
+      kind === 'not-sent' ? 'k97fa1acc00001' : 'k97fa1acc00002',
+      ['pc', 'phone'],
+    );
+    const [computer, phone] = devices;
+    const { workspaceId } = await computer.pairing.e2eeCreateWorkspace({
+      name: 'Unsent',
+    });
+    const shown = await computer.pairing.e2eePairStart({
+      mode: 'approver',
+      workspaceId,
+    });
+    const { pairingSessionId } = shown;
+    const request = { mode: 'requester', pairingCode: shown.qrPayload };
+    const poll = async () =>
+      (await phone.pairing.e2eePairPoll({ pairingSessionId })).status;
+    const reconnect = failCalls(
+      phone.bridge,
+      'e2eeAccountPairing:submit',
+      kind,
+    );
+    const started = await phone.pairing.e2eePairStart(request);
+    assert.equal(started.status, 'sending');
+    assert.equal(await poll(), 'sending');
+    const arrived = env.pairingSessions.get(pairingSessionId)?.requestHex;
+    assert.equal(arrived !== undefined, kind === 'reply-lost');
+    assert.equal(
+      (await phone.pairing.e2eePairStart(request)).safetyNumber,
+      started.safetyNumber,
+      'scanning again keeps the same keys',
+    );
+
+    reconnect();
+    assert.equal(await poll(), 'awaiting_approval');
+    if (arrived)
+      assert.equal(
+        env.pairingSessions.get(pairingSessionId).requestHex,
+        arrived,
+      );
+    await computer.pairing.e2eePairPoll({ pairingSessionId });
+    await computer.pairing.e2eePairApprove({
+      pairingSessionId,
+      workspaceId,
+      approve: true,
+    });
+    assert.equal(await poll(), 'completed');
+  });
+}
+
+test('a join request whose reply was lost can still be withdrawn', async () => {
+  const { env, devices } = pairingDevices('k97stwdacc0001', ['pc', 'phone']);
+  const [computer, phone] = devices;
+  const { workspaceId } = await computer.pairing.e2eeCreateWorkspace({
+    name: 'Withdraw',
+  });
+  const shown = await computer.pairing.e2eePairStart({
+    mode: 'approver',
+    workspaceId,
+  });
+  const reconnect = failCalls(
+    phone.bridge,
+    'e2eeAccountPairing:submit',
+    'reply-lost',
+  );
+  const { pairingSessionId } = await phone.pairing.e2eePairStart({
+    mode: 'requester',
+    pairingCode: shown.qrPayload,
+  });
+  reconnect();
+  await phone.pairing.e2eePairApprove({ pairingSessionId, approve: false });
+  assert.equal(env.pairingSessions.get(pairingSessionId).status, 'declined');
+});
+
+test('a workspace approved later in the same request is still added', async (t) => {
+  const accountId = 'k97twapacc0001';
+  const { env, devices } = pairingDevices(accountId, ['pc', 'phone']);
+  const [computer, phone] = devices;
+  const first = await computer.pairing.e2eeCreateWorkspace({ name: 'First' });
+  const second = await computer.pairing.e2eeCreateWorkspace({ name: 'Second' });
+  const shown = await phone.pairing.e2eePairStart({ mode: 'requester' });
+  const { pairingSessionId } = shown;
+  const allow = async ({ workspaceId, genesisHash }) => {
+    await computer.session.activateWorkspace(
+      workspaceId,
+      accountId,
+      genesisHash,
+    );
+    await computer.pairing.e2eePairStart({
+      mode: 'approver',
+      workspaceId,
+      pairingCode: shown.pairingCode,
+    });
+    await computer.pairing.e2eePairApprove({
+      pairingSessionId,
+      workspaceId,
+      approve: true,
+    });
+  };
+  const slot = ({ workspaceId }) =>
+    phone.bridge.slots.get(`${accountId}:${workspaceId}:device.sealed.v2`);
+  const { setTimeout: wait } = globalThis;
+  t.mock.method(globalThis, 'setTimeout', (work, ms, ...rest) =>
+    wait(work, ms >= 10_000 ? 5 : ms, ...rest),
+  );
+
+  await allow(first);
+  const joined = await phone.pairing.e2eePairPoll({ pairingSessionId });
+  assert.equal(joined.status, 'completed');
+  assert.equal(joined.completedWorkspaceId, first.workspaceId);
+  assert.equal(slot(second), undefined);
+
+  await allow(second);
+  assert.equal(env.pairingSessions.get(pairingSessionId).approvals.length, 2);
+  for (let turn = 0; turn < 400 && !slot(second); turn += 1) {
+    await new Promise((resolve) => wait(resolve, 10));
+  }
+  assert.ok(slot(second), 'the second workspace was added without the page');
+  for (const { workspaceId, genesisHash } of [second, first]) {
+    const opened = await phone.session.activateWorkspace(
+      workspaceId,
+      accountId,
+      genesisHash,
+    );
+    assert.equal(opened.state, 'unlocked');
+  }
+  await new Promise((resolve) => wait(resolve, 50));
+  assert.equal(
+    (await phone.pairing.e2eePairPoll({ pairingSessionId })).errorCode,
+    'e2ee_pairing_session_missing',
+    'the keys are dropped once every workspace is added',
+  );
+});
+
+for (const kind of ['not-sent', 'reply-lost']) {
+  test(`an approval that could not be published can be tried again (${kind})`, async () => {
+    const { env, devices } = pairingDevices(
+      kind === 'not-sent' ? 'k97pbxacc00001' : 'k97pbxacc00002',
+      ['pc', 'phone'],
+    );
+    const [computer, phone] = devices;
+    const { workspaceId } = await computer.pairing.e2eeCreateWorkspace({
+      name: 'Publish',
+    });
+    const { pairingSessionId, qrPayload } =
+      await computer.pairing.e2eePairStart({ mode: 'approver', workspaceId });
+    await phone.pairing.e2eePairStart({
+      mode: 'requester',
+      pairingCode: qrPayload,
+    });
+    await computer.pairing.e2eePairPoll({ pairingSessionId });
+    const approve = () =>
+      computer.pairing.e2eePairApprove({
+        pairingSessionId,
+        workspaceId,
+        approve: true,
+      });
+    const reconnect = failCalls(
+      computer.bridge,
+      'e2eeAccountPairing:publish',
+      kind,
+    );
+    await assert.rejects(approve(), { code: 'e2ee_cloud_unavailable' });
+    const records = env.workspaces.get(workspaceId).recordsHex.length;
+    reconnect();
+    assert.equal((await approve()).status, 'approved');
+    assert.equal(env.workspaces.get(workspaceId).recordsHex.length, records);
+    assert.equal(env.pairingSessions.get(pairingSessionId).approvals.length, 1);
+    assert.equal(
+      (await phone.pairing.e2eePairPoll({ pairingSessionId })).status,
+      'completed',
+    );
+  });
+}
+
+test('cancelling on the phone withdraws its request from the computer', async () => {
+  const { env, devices } = pairingDevices('k97cance1acc01', ['pc', 'phone']);
+  const [computer, phone] = devices;
+  const { workspaceId } = await computer.pairing.e2eeCreateWorkspace({
+    name: 'Cancel',
+  });
+  const shown = await computer.pairing.e2eePairStart({
+    mode: 'approver',
+    workspaceId,
+  });
+  const { pairingSessionId } = await phone.pairing.e2eePairStart({
+    mode: 'requester',
+    pairingCode: shown.qrPayload,
+  });
+  // A request can be withdrawn by the device that sent it, never approved by it.
+  await assert.rejects(
+    phone.pairing.e2eePairApprove({
+      pairingSessionId,
+      workspaceId,
+      approve: true,
+    }),
+    { code: 'e2ee_pairing_session_missing' },
+  );
+  await phone.pairing.e2eePairApprove({ pairingSessionId, approve: false });
+  assert.equal(env.pairingSessions.get(pairingSessionId).status, 'declined');
+  assert.equal(
+    (await phone.pairing.e2eePairPoll({ pairingSessionId })).status,
+    'expired',
+  );
+});
+
+test('a second phone on the same code cannot withdraw the first one', async () => {
+  const { env, devices } = pairingDevices('k97tw0acc00001', ['pc', 'a', 'b']);
+  const [computer, phone, other] = devices;
+  const { workspaceId } = await computer.pairing.e2eeCreateWorkspace({
+    name: 'Two phones',
+  });
+  const { qrPayload: pairingCode, pairingSessionId } =
+    await computer.pairing.e2eePairStart({ mode: 'approver', workspaceId });
+  const request = { mode: 'requester', pairingCode };
+  await phone.pairing.e2eePairStart(request);
+  await assert.rejects(other.pairing.e2eePairStart(request));
+  await assert.rejects(
+    other.pairing.e2eePairApprove({ pairingSessionId, approve: false }),
+    { code: 'e2ee_pairing_session_missing' },
+  );
+  assert.equal(env.pairingSessions.get(pairingSessionId).status, 'pending');
+});
+
+test('only the request that was shown can be approved', async () => {
+  const { env, devices } = pairingDevices('k97shwnacc0001', ['pc', 'a', 'b']);
+  const [approver, shownPhone, otherPhone] = devices;
+  const { workspaceId } = await approver.pairing.e2eeCreateWorkspace({
+    name: 'Shown',
+  });
+  const recordCount = () => env.workspaces.get(workspaceId).recordsHex.length;
+  const before = recordCount();
+  for (const change of ['poll', 'approve', 'withdraw']) {
+    const { qrPayload: pairingCode, pairingSessionId } =
+      await approver.pairing.e2eePairStart({ mode: 'approver', workspaceId });
+    const request = { mode: 'requester', pairingCode };
+    await shownPhone.pairing.e2eePairStart(request);
+    const poll = () => approver.pairing.e2eePairPoll({ pairingSessionId });
+    assert.equal((await poll()).status, 'request_received');
+    assert.equal((await poll()).status, 'request_received');
+
+    // Another holder of the code gets its own valid request in under the same request id.
+    const relayed = env.pairingSessions.get(pairingSessionId);
+    const { requestId } = relayed;
+    env.pairingSessions.delete(pairingSessionId);
+    if (change !== 'withdraw') {
+      await otherPhone.pairing.e2eePairStart(request);
+      env.pairingSessions.get(pairingSessionId).requestId = requestId;
+    }
+    if (change === 'poll') {
+      assert.equal((await poll()).errorCode, 'e2ee_pairing_tampered');
+    }
+    const code = {
+      poll: 'e2ee_pairing_session_missing',
+      approve: 'e2ee_pairing_tampered',
+      withdraw: 'e2ee_pairing_expired',
+    }[change];
+    await assert.rejects(
+      approver.pairing.e2eePairApprove({
+        pairingSessionId,
+        workspaceId,
+        approve: true,
+      }),
+      { code },
+    );
+    assert.equal(recordCount(), before, 'No device may be admitted');
+  }
+});
+
+test('a cancel during the install never stores a wiped identity', async () => {
+  const accountId = 'k97raceacc0001';
+  const { devices } = pairingDevices(accountId, ['pc', 'phone']);
+  const [computer, phone] = devices;
+  const { workspaceId } = await computer.pairing.e2eeCreateWorkspace({
+    name: 'Race',
+  });
+  const shown = await computer.pairing.e2eePairStart({
+    mode: 'approver',
+    workspaceId,
+  });
+  const { pairingSessionId } = await phone.pairing.e2eePairStart({
+    mode: 'requester',
+    pairingCode: shown.qrPayload,
+  });
+  await computer.pairing.e2eePairPoll({ pairingSessionId });
+  await computer.pairing.e2eePairApprove({
+    pairingSessionId,
+    workspaceId,
+    approve: true,
+  });
+  const { cloud } = phone.bridge;
+  phone.bridge.cloud = async (params) => {
+    if (params.path === 'e2eeWorkspaces:history') {
+      phone.bridge.cloud = cloud;
+      await phone.pairing.e2eePairApprove({ pairingSessionId, approve: false });
+    }
+    return cloud(params);
+  };
+  assert.equal(
+    (await phone.pairing.e2eePairPoll({ pairingSessionId })).status,
+    'cancelled',
+  );
+  assert.equal(
+    phone.bridge.slots.get(`${accountId}:${workspaceId}:device.sealed.v2`),
+    undefined,
+  );
 });
 
 test('remote machine --offer verifies offerV2 + claimMac + bindingV2 + Tag 4 AdmitDevice(kind:machine) + mailbox put without calling complete', async () => {
@@ -927,11 +1650,12 @@ async function startEncryptedStreamsTestServer(bucketId, hooks = {}) {
       isBootstrap ? rest.slice(0, -'/bootstrap'.length) : rest,
     );
     if (req.method === 'PUT') {
-      if (!streams.has(streamId)) streams.set(streamId, []);
+      const existed = streams.has(streamId);
+      if (!existed) streams.set(streamId, []);
       if (req.headers['content-type']) {
         contentTypes.set(streamId, String(req.headers['content-type']));
       }
-      res.writeHead(201, {
+      res.writeHead(existed ? 200 : 201, {
         'Stream-Next-Offset': padOffset(0),
       });
       res.end();
@@ -971,6 +1695,10 @@ async function startEncryptedStreamsTestServer(bucketId, hooks = {}) {
       ? list.length
       : list.reduce((s, b) => s + b.byteLength, 0);
     const tailOffset = padOffset(total);
+    if (hooks.onRead?.(streamId, req.method, parsed.searchParams) === false) {
+      res.destroy();
+      return;
+    }
     if (req.method === 'HEAD') {
       res.writeHead(200, {
         'Stream-Next-Offset': tailOffset,
@@ -1994,8 +2722,15 @@ test('E2EE machineRpc routes admitted feature RPCs (including session/edit-and-r
     bytesToHex(bundleA.transportPublicKey),
   );
   const openedMethods = [];
+  const replyReads = [];
+  let failReplyReads = '';
 
   const server = await startEncryptedStreamsTestServer(bucketId, {
+    onRead: (streamId, httpMethod, query) => {
+      if (streamId !== expectedResStream) return true;
+      if (httpMethod === 'GET') replyReads.push(query.get('offset'));
+      return httpMethod !== failReplyReads;
+    },
     onAppend: async (streamId, body, { streams, contentTypes }) => {
       if (streamId !== expectedReqStream) return;
       const envJson = JSON.parse(new TextDecoder().decode(body));
@@ -2096,6 +2831,65 @@ test('E2EE machineRpc routes admitted feature RPCs (including session/edit-and-r
       (err) => err?.code === 'e2ee_rpc_method_not_allowed',
     );
     assert.equal(machineDeviceIdHex.length, 64);
+
+    // 3. A fresh launch must not download the day of replies the stream still holds.
+    const replies = server.streams.get(expectedResStream);
+    const call = (onTiming) =>
+      sendE2eeMachineRpc({
+        session: sessionA,
+        workspaceId,
+        machineId,
+        method: 'session/edit-and-resend',
+        params: {
+          sessionId: 'sess-e2ee-1',
+          expectedUserTurnId: 'turn-old-1',
+          replacementUserTurnId: 'turn-new-2',
+          requestedByUserId: accountId,
+          timestamp: new Date().toISOString(),
+          inputConfig: {
+            prompt: 'edited prompt',
+            inputBlocks: [{ type: 'text', text: 'edited prompt' }],
+          },
+        },
+        getGrant: grant,
+        signal: AbortSignal.timeout(15_000),
+        onTiming,
+      });
+    const relaunch = () => {
+      resetE2eeRpcState();
+      replyReads.length = 0;
+      return replies.length;
+    };
+    const old = { id: 'ab'.repeat(16), frame: 'cd'.repeat(200) };
+    for (let i = 0; i < 50; i++) {
+      replies.push(new TextEncoder().encode(JSON.stringify(old)));
+    }
+    let end = relaunch();
+    const stages = [];
+    const first = await call((stage, ms) => stages.push([stage, ms]));
+    assert.equal(first.result?.success, true);
+    assert.equal(Number(replyReads[0]), end);
+    assert.deepEqual(
+      stages.map(([stage]) => stage),
+      ['prepare', 'grant', 'channel', 'send', 'reply'],
+    );
+    assert.ok(stages.every(([, ms]) => Number.isInteger(ms) && ms >= 0));
+
+    // 4. When the end is unknown, read everything rather than miss the reply.
+    relaunch();
+    failReplyReads = 'HEAD';
+    assert.equal((await call()).result?.success, true);
+    assert.equal(replyReads[0], '-1');
+
+    // 5. After a failed read, continue where it stopped: the reply may already be there.
+    end = relaunch();
+    failReplyReads = 'GET';
+    await assert.rejects(() => call());
+    assert.ok(replies.length > end, 'the unread reply is in the stream');
+    failReplyReads = '';
+    replyReads.length = 0;
+    assert.equal((await call()).result?.success, true);
+    assert.equal(Number(replyReads[0]), end);
   } finally {
     setE2eeRpcSession(undefined);
     resetE2eeRpcState();
