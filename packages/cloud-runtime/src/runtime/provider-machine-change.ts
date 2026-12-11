@@ -137,18 +137,26 @@ export async function changeThroughMachine(args: Args): Promise<AgentChange> {
     return { review: reviewOf(view) };
   }
   if (request.action === 'review') {
-    accept(
-      await call({
-        action: 'review',
+    const key = `review:${request.workspaceId}:${machine.id}:${request.id}`;
+    const fingerprint = JSON.stringify([request.revision, request.decision]);
+    // A lost answer keeps this operation: pressing the button again repeats it.
+    const again = pending(key, fingerprint) ?? {
+      fingerprint,
+      change:
+        request.decision === 'keep'
+          ? { kept: request.id }
+          : { removeProvider: request.id },
+      operation: {
+        action: 'review' as const,
         operationId: operationId(),
         id: request.id,
         expectedRevision: request.revision,
         decision: request.decision,
-      }),
-    );
-    return request.decision === 'keep'
-      ? { kept: request.id }
-      : { removeProvider: request.id };
+      },
+    };
+    unansweredChanges.set(key, again);
+    await settle(key, again.operation);
+    return again.change;
   }
   if (request.action === 'retrySetup' || request.action === 'deleteSetup') {
     if (!machine.supportsSetup) throw new Error('provider_setup_unsupported');
