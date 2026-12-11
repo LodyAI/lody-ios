@@ -213,11 +213,11 @@ test('activateWorkspace verifies signed ledger, detects unapproved/missing keys,
         return { ok: true, keyBase64: bytesToBase64(kek) };
       }
       if (params.operation === 'writeSlot') {
-        slots.set(params.workspaceId, params.dataBase64);
+        slots.set(params.slot, params.dataBase64);
         return { ok: true };
       }
       if (params.operation === 'readSlot') {
-        const dataBase64 = slots.get(params.workspaceId);
+        const dataBase64 = slots.get(params.slot);
         return dataBase64 ? { ok: true, dataBase64 } : { ok: true };
       }
       return { ok: true };
@@ -257,6 +257,9 @@ test('activateWorkspace verifies signed ledger, detects unapproved/missing keys,
           recordsHex: [ledger.recordHex],
         },
       };
+    }
+    if (params.path === 'e2eeMailbox:fetch') {
+      return { ok: true, value: { items: [], next: null } };
     }
     return { ok: false };
   };

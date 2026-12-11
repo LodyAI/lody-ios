@@ -7,19 +7,24 @@ import {
 } from './e2ee-cloud-adapter.ts';
 import {
   appendDueWriterPrefixes,
+  appendLedgerRecord,
+  retryLedgerConflict,
   assertDistinctDeviceSeeds,
   bytesToBase64,
   bytesToHex,
   fetchAndVerifyWorkspaceLedger,
   hexToBytes,
   loadUpstreamE2ee,
+  openCustodySlot,
   sealCustodySlot,
   sealEpochEnvelopeForRecipient,
   type DeviceKeyTriad,
   type E2eeHostBridge,
   type E2eeSessionController,
   type UpstreamE2eeModule,
+  type VerifiedLedgerFetchResult,
 } from './e2ee-session.ts';
+import type { E2eeCloudParams } from '../contract/e2ee.ts';
 import type { E2eeExtensionHandlers } from './handlers/e2ee.ts';
 
 function randomBytes(length: number): Uint8Array {
@@ -172,6 +177,10 @@ async function sealRecoveryBundleJson(
   return { recoveryBundleJson, recoveryFileName };
 }
 
+const LATER_APPROVAL_INTERVAL_MS = 10_000;
+
+type ConvexCall = Extract<E2eeCloudParams, { transport: 'convex' }>;
+
 interface PendingPairingState {
   readonly mode: 'requester' | 'approver';
   readonly direction: 'approver-shows' | 'requester-shows';
@@ -185,8 +194,25 @@ interface PendingPairingState {
   requestId?: string;
   requestDigest?: Uint8Array;
   decodedRequest?: any;
+  /** The first verified request of an approver session: the one shown to the person. */
+  requestHex?: string;
   requestTagHex?: string;
+  shownSafetyNumber?: string;
   targetWorkspaces?: Array<{ workspaceId: string; genesisHash: string }>;
+  /** Approved workspaces whose new identity is already in custody. */
+  installedWorkspaceIds?: Set<string>;
+  /** Every requested workspace that an approval covers. */
+  approvedWorkspaceIds?: Set<string>;
+  /** Tags of approvals whose approver was checked against the ledger. */
+  checkedApprovals?: Set<string>;
+  /** Set while approvals are still read after the page reported the join. */
+  collecting?: boolean;
+  /** The exact join request, until the service has confirmed it. */
+  unconfirmed?: ConvexCall;
+  /** The exact approval, so a retry resends what the service may already hold. */
+  publication?: ConvexCall;
+  /** The account that sent a join request. */
+  readonly accountId?: string;
   readonly createdAtMs: number;
   readonly expiresAtMs: number;
 }
@@ -198,6 +224,17 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
     diff |= a[i]! ^ b[i]!;
   }
   return diff === 0;
+}
+
+/** True when the service, or the host before sending, said no. Any other failure leaves
+ * open whether the call arrived. */
+function isRefusal(code: string | undefined): boolean {
+  return (
+    code !== undefined &&
+    /^(e2ee_(?!cloud_)|unauthenticated$|convex_(argument_validation|unauthorized|token_failed)$)/.test(
+      code,
+    )
+  );
 }
 
 function authenticateIncomingPairingRequest(
@@ -217,6 +254,7 @@ function authenticateIncomingPairingRequest(
       readonly requestId?: string;
       readonly decoded: any;
       readonly requestDigest: Uint8Array;
+      readonly requestHex: string;
       readonly requestTagHex: string;
       readonly safetyNumber?: string;
       readonly deviceLabel?: string;
@@ -349,6 +387,7 @@ function authenticateIncomingPairingRequest(
       requestId: val.requestId,
       decoded,
       requestDigest,
+      requestHex: val.requestHex,
       requestTagHex: val.requestTagHex,
       safetyNumber,
       deviceLabel: decoded.deviceName ?? val.deviceName,
@@ -417,6 +456,502 @@ export function createE2eeOnboardingController(
     pendingPairings.delete(id);
   }
 
+  /** Keeps the request that is about to be shown, so nothing else can be approved. */
+  function keepShownRequest(
+    pending: PendingPairingState,
+    auth: Extract<
+      ReturnType<typeof authenticateIncomingPairingRequest>,
+      { ok: true }
+    >,
+  ) {
+    pending.requestId = auth.requestId;
+    pending.requestDigest = auth.requestDigest;
+    pending.decodedRequest = auth.decoded;
+    pending.requestHex = auth.requestHex;
+    pending.requestTagHex = auth.requestTagHex;
+    pending.shownSafetyNumber = auth.safetyNumber;
+  }
+
+  /** True when the relay now holds another request than the one already shown. */
+  function differsFromShown(
+    pending: PendingPairingState,
+    relayed: { requestHex?: string; requestTagHex?: string },
+  ) {
+    return (
+      pending.requestHex !== undefined &&
+      (relayed.requestHex !== pending.requestHex ||
+        relayed.requestTagHex !== pending.requestTagHex)
+    );
+  }
+
+  /**
+   * Sends a join request. Without an answer it may or may not have arrived, so the keys
+   * stay and the same bytes are sent again: the service accepts an exact resend.
+   */
+  async function sendJoinRequest(
+    pending: PendingPairingState,
+  ): Promise<'sent' | 'unanswered'> {
+    if (!pending.unconfirmed) return 'sent';
+    const reply = await deps.bridge
+      .cloud(pending.unconfirmed)
+      .catch(() => undefined);
+    if (reply?.ok) {
+      pending.requestId = (
+        (reply.value ?? {}) as { requestId?: string }
+      ).requestId;
+      pending.unconfirmed = undefined;
+      return 'sent';
+    }
+    if (!reply || !isRefusal(reply.errorCode)) return 'unanswered';
+    wipePairing(pending.pairingSessionId);
+    throw new ContractError(
+      reply.errorCode ?? 'e2ee_pairing_submit_failed',
+      reply.errorCode !== 'e2ee_account_pairing_conflict',
+    );
+  }
+
+  /** True when this device is still admitted to the workspace and holds keys for it. */
+  async function holdsWorkspaceKeys(
+    accountId: string,
+    workspaceId: string,
+    ledger: Extract<VerifiedLedgerFetchResult, { ok: true }>,
+  ): Promise<boolean> {
+    const stored = await openCustodySlot(
+      deps.bridge,
+      accountId,
+      workspaceId,
+    ).catch(() => undefined);
+    return (
+      stored !== undefined &&
+      Object.keys({ ...stored.epochKeysBase64, ...stored.epochEnvelopes })
+        .length > 0 &&
+      ledger.verifiedLedger.classifyDevice?.(stored.deviceId.toLowerCase()) ===
+        'active'
+    );
+  }
+
+  /**
+   * Checks one approved workspace against its verified ledger: the exact record the
+   * approval names must be there and must admit this device. The approval names its
+   * approver by the first row only (formats-v1 §17.2), so that row also checks the signer.
+   */
+  async function verifyApprovedRow(
+    upstream: UpstreamE2eeModule,
+    pending: PendingPairingState & { deviceIdHex: string },
+    target: { workspaceId: string; genesisHash: string },
+    admissionRecordHash: Uint8Array,
+    approverDeviceId: Uint8Array | undefined,
+  ): Promise<
+    | Extract<VerifiedLedgerFetchResult, { ok: true }>
+    | 'waiting'
+    | 'approver_mismatch'
+  > {
+    const { e2eeProtocol } = upstream;
+    const fetched = await fetchAndVerifyWorkspaceLedger(deps.bridge, upstream, {
+      workspaceId: target.workspaceId,
+      credential: pending.deviceCredential,
+      expectedGenesisHash: target.genesisHash,
+    });
+    if (!fetched.ok) return 'waiting';
+    const admissionHash = e2eeProtocol.Bytes.recordHash(admissionRecordHash);
+    if (admissionHash._tag !== 'Success') return 'waiting';
+    const recorded = e2eeProtocol.hasVerifiedRecordHash(
+      fetched.verifiedLedger,
+      admissionHash.success,
+    );
+    const deviceIdHex = pending.deviceIdHex.toLowerCase();
+    if (
+      recorded._tag !== 'Success' ||
+      recorded.success !== true ||
+      fetched.verifiedLedger.classifyDevice?.(deviceIdHex) !== 'active'
+    ) {
+      return 'waiting';
+    }
+    const record = fetched.records.find((item) =>
+      bytesEqual(
+        e2eeProtocol.hashRecordBytes(item).toBytes(),
+        admissionRecordHash,
+      ),
+    );
+    const decoded = record ? e2eeProtocol.decodeRecord(record) : undefined;
+    const body =
+      decoded?._tag === 'Success' && decoded.success.body?.type === 'ordinary'
+        ? decoded.success.body
+        : undefined;
+    if (
+      body?.operation?.type !== 'admitDevice' ||
+      bytesToHex(
+        e2eeProtocol.deviceIdOf(body.operation.keyBundle),
+      ).toLowerCase() !== deviceIdHex ||
+      (approverDeviceId && !bytesEqual(body.signer.toBytes(), approverDeviceId))
+    ) {
+      return 'approver_mismatch';
+    }
+    return fetched;
+  }
+
+  type JoinReply = Awaited<
+    ReturnType<
+      NonNullable<E2eeOnboardingController['handlers']['e2eePairPoll']>
+    >
+  >;
+
+  /**
+   * Reads every approval of a join request and stores the new identity for each approved
+   * workspace. `reply` ends this poll; `ended` is how the request itself ended.
+   */
+  async function collectApprovals(
+    pending: PendingPairingState,
+    from: 'foreground' | 'background',
+  ): Promise<{ reply: JoinReply } | { ended?: string }> {
+    const { pairingSessionId, safetyNumber } = pending;
+    const stop = (status: string, errorCode?: string) => ({
+      reply: {
+        pairingSessionId,
+        status,
+        ...(errorCode ? { errorCode } : { safetyNumber }),
+      },
+    });
+    // An approval counts only until this request's own expiry.
+    if (Date.now() >= pending.expiresAtMs) return { ended: 'expired' };
+    // A cancel wipes the request's secrets while a poll waits for the network.
+    const cancelled = () => pendingPairings.get(pairingSessionId) !== pending;
+    const cancelledReply = { reply: { pairingSessionId, status: 'cancelled' } };
+    if (pending.unconfirmed) {
+      try {
+        const answer = await sendJoinRequest(pending);
+        if (cancelled()) return cancelledReply;
+        if (answer === 'unanswered') return stop('sending');
+      } catch (error) {
+        return stop(
+          'rejected',
+          error instanceof ContractError
+            ? error.code
+            : 'e2ee_pairing_submit_failed',
+        );
+      }
+    }
+    const reply = await deps.bridge.cloud({
+      transport: 'convex',
+      kind: 'query',
+      path: 'e2eeAccountPairing:claim',
+      ...(pending.workspaceId ? { workspaceId: pending.workspaceId } : {}),
+      args: { lookupId: pairingSessionId },
+    });
+    if (cancelled()) return cancelledReply;
+    if (!reply.ok || !reply.value || typeof reply.value !== 'object') {
+      return stop('awaiting_approval');
+    }
+    const val = reply.value as {
+      status?: string;
+      approvals?: Array<{ approvalHex?: string; approvalTagHex?: string }>;
+    };
+    if (val.status === 'declined') return { ended: 'rejected' };
+    if (
+      val.status === 'rejected' ||
+      val.status === 'cancelled' ||
+      val.status === 'expired'
+    ) {
+      return { ended: val.status };
+    }
+
+    const upstream = await loadUpstreamE2ee();
+    const { e2eeProtocol } = upstream;
+    const { seeds, deviceIdHex } = pending;
+    if (!seeds || !deviceIdHex) return stop('awaiting_approval');
+    const derived = e2eeProtocol.deriveDeviceKeySet(seeds);
+    if (
+      derived._tag !== 'Success' ||
+      bytesToHex(derived.success.deviceId) !== deviceIdHex
+    ) {
+      wipePairing(pairingSessionId);
+      return stop('rejected', 'e2ee_device_identity_mismatch');
+    }
+
+    // The computer publishes one approval per attempt, so a workspace that failed at first
+    // can arrive in a later one.
+    let refused: string | undefined;
+    for (const { approvalHex, approvalTagHex } of val.approvals ?? []) {
+      if (!approvalHex || !approvalTagHex) continue;
+      const approval = readApproval(
+        upstream,
+        pending,
+        approvalHex,
+        approvalTagHex,
+      );
+      if (typeof approval === 'string') {
+        refused ??= approval;
+        continue;
+      }
+      const outcome = await installApproval(
+        upstream,
+        pending,
+        { seeds, deviceIdHex },
+        approval,
+        approvalTagHex,
+        { cancelled, from },
+      );
+      if (outcome === 'cancelled') return cancelledReply;
+      if (outcome === 'approver_mismatch') {
+        refused ??= 'e2ee_pairing_approver_mismatch';
+      }
+    }
+    if (pending.installedWorkspaceIds?.size) return {};
+    return refused ? stop('rejected', refused) : stop('awaiting_approval');
+  }
+
+  type DecodedApproval = {
+    readonly requestDigest: Uint8Array;
+    readonly approverDeviceId: Uint8Array;
+    readonly rows: ReadonlyArray<{
+      readonly genesis: Uint8Array;
+      readonly admissionRecordHash: Uint8Array;
+    }>;
+  };
+
+  /** Authenticates one approval under the pairing secret, before any of it is trusted.
+   * Returns an error code when it is not for this request. */
+  function readApproval(
+    upstream: UpstreamE2eeModule,
+    pending: PendingPairingState,
+    approvalHex: string,
+    approvalTagHex: string,
+  ): DecodedApproval | string {
+    const { e2eeProtocol } = upstream;
+    const decoded = e2eeProtocol.decodePairingApproval(hexToBytes(approvalHex));
+    if (decoded._tag !== 'Success') return 'e2ee_pairing_approval_invalid';
+    const approval = decoded.success as DecodedApproval;
+    const keys = e2eeProtocol.derivePairingKeys(pending.secret);
+    if (keys._tag !== 'Success') return 'e2ee_pairing_keys_failed';
+    const verified = e2eeProtocol.verifyPairingApprovalTag(
+      keys.success,
+      approval,
+      hexToBytes(approvalTagHex),
+    );
+    e2eeProtocol.disposePairingKeys(keys.success);
+    if (verified._tag !== 'Success') return 'e2ee_pairing_approval_tag_invalid';
+    if (
+      !pending.requestDigest ||
+      !bytesEqual(approval.requestDigest, pending.requestDigest)
+    ) {
+      return 'e2ee_pairing_request_digest_mismatch';
+    }
+    const first = approval.rows[0];
+    return first && requestedWorkspace(pending, first.genesis)
+      ? approval
+      : 'e2ee_pairing_approval_row_missing';
+  }
+
+  function requestedWorkspace(
+    pending: PendingPairingState,
+    genesis: Uint8Array,
+  ) {
+    return pending.targetWorkspaces?.find(
+      (item) =>
+        item.genesisHash.toLowerCase() === bytesToHex(genesis).toLowerCase(),
+    );
+  }
+
+  /** One approval can cover several requested workspaces. Its first row carries the approver
+   * check, so nothing is installed from an approval before that passes. */
+  async function installApproval(
+    upstream: UpstreamE2eeModule,
+    pending: PendingPairingState,
+    device: { readonly seeds: DeviceKeyTriad; readonly deviceIdHex: string },
+    approval: DecodedApproval,
+    approvalTag: string,
+    poll: {
+      readonly cancelled: () => boolean;
+      readonly from: 'foreground' | 'background';
+    },
+  ): Promise<'read' | 'waiting' | 'approver_mismatch' | 'cancelled'> {
+    const accountId = deps.getAccountId();
+    const { seeds, deviceIdHex } = device;
+    const installedIds = (pending.installedWorkspaceIds ??= new Set());
+    const approvedIds = (pending.approvedWorkspaceIds ??= new Set());
+    const checked = (pending.checkedApprovals ??= new Set());
+    for (const [index, row] of approval.rows.entries()) {
+      const target = requestedWorkspace(pending, row.genesis);
+      const checksApprover = index === 0 && !checked.has(approvalTag);
+      if (!target || (installedIds.has(target.workspaceId) && !checksApprover))
+        continue;
+      const verified = await verifyApprovedRow(
+        upstream,
+        { ...pending, deviceIdHex },
+        target,
+        row.admissionRecordHash,
+        index === 0 ? approval.approverDeviceId : undefined,
+      );
+      if (poll.cancelled()) return 'cancelled';
+      if (typeof verified === 'string') {
+        if (checksApprover) return verified;
+        continue;
+      }
+      if (checksApprover) {
+        checked.add(approvalTag);
+        for (const { genesis } of approval.rows) {
+          const approved = requestedWorkspace(pending, genesis);
+          if (approved) approvedIds.add(approved.workspaceId);
+        }
+      }
+      if (installedIds.has(target.workspaceId)) continue;
+      // Meanwhile the person may have got in another way. That device stays.
+      if (
+        poll.from === 'background' &&
+        (await holdsWorkspaceKeys(accountId, target.workspaceId, verified))
+      ) {
+        installedIds.add(target.workspaceId);
+        continue;
+      }
+      if (poll.cancelled()) return 'cancelled';
+      deps.session.assertModeAllowed(
+        target.workspaceId,
+        'e2ee',
+        target.genesisHash,
+      );
+      // Copied now, because a cancel wipes the seeds.
+      const identity = {
+        v: 2 as const,
+        workspaceId: target.workspaceId,
+        genesisHash: target.genesisHash,
+        deviceId: deviceIdHex,
+        safetyNumber: pending.safetyNumber ?? '',
+        ...(pending.deviceCredential
+          ? { deviceCredential: pending.deviceCredential }
+          : {}),
+        epoch: verified.epoch,
+        ledgerPosition: verified.ledgerPosition,
+        ledgerHead: verified.ledgerHead,
+        signatureSeedBase64: bytesToBase64(seeds.signatureSeed),
+        encryptionSeedBase64: bytesToBase64(seeds.encryptionSeed),
+        transportSeedBase64: bytesToBase64(seeds.transportSeed),
+        epochKeysBase64: {},
+      };
+      // Remove any stale/revoked custody slot before installing the newly admitted device.
+      await deps.bridge
+        .custody({
+          operation: 'deleteSlot',
+          accountId,
+          workspaceId: target.workspaceId,
+          slot: 'device.sealed.v2',
+        })
+        .catch(() => {});
+      await sealCustodySlot(
+        deps.bridge,
+        accountId,
+        target.workspaceId,
+        identity,
+      );
+      installedIds.add(target.workspaceId);
+      if (
+        poll.from === 'background' &&
+        deps.session.currentWorkspaceId === target.workspaceId
+      ) {
+        await deps.session.activateWorkspace(
+          target.workspaceId,
+          accountId,
+          target.genesisHash,
+        );
+      }
+    }
+    return 'read';
+  }
+
+  /** The page is done, but the request is not: goes on reading approvals until every
+   * requested workspace is installed or the request ends. */
+  async function collectLaterApprovals(pending: PendingPairingState) {
+    if (pending.collecting) return;
+    pending.collecting = true;
+    const open = () =>
+      pendingPairings.get(pending.pairingSessionId) === pending;
+    while (
+      open() &&
+      (pending.installedWorkspaceIds?.size ?? 0) <
+        (pending.targetWorkspaces?.length ?? 0)
+    ) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, LATER_APPROVAL_INTERVAL_MS);
+      });
+      if (!open()) return;
+      // A failed read is tried again at the next turn.
+      const progress = await collectApprovals(pending, 'background').catch(
+        () => ({ ended: undefined }),
+      );
+      if ('ended' in progress && progress.ended) break;
+    }
+    if (open()) wipePairing(pending.pairingSessionId);
+  }
+
+  /** Reports a join whose approved workspaces are installed, or whose time is up. */
+  async function settleJoin(
+    pending: PendingPairingState,
+    ended: 'ended' | 'open',
+  ) {
+    const { pairingSessionId, safetyNumber } = pending;
+    const installed = [...(pending.installedWorkspaceIds ?? [])].flatMap(
+      (id) =>
+        pending.targetWorkspaces?.find((item) => item.workspaceId === id) ?? [],
+    );
+    const unfinished = unfinishedWorkspaces(pending);
+    const openWorkspaceId = deps.session.currentWorkspaceId;
+    const { workspaceId: completedWorkspaceId, genesisHash } =
+      installed.find((item) => item.workspaceId === openWorkspaceId) ??
+      installed[0]!;
+    // Activating would close the workspace on screen. The identity is stored, so the app
+    // opens the joined workspace itself, and that fetches its keys.
+    if (!openWorkspaceId || openWorkspaceId === completedWorkspaceId) {
+      const activated = await deps.session.activateWorkspace(
+        completedWorkspaceId,
+        deps.getAccountId(),
+        genesisHash,
+      );
+      if (activated.state !== 'unlocked') {
+        // Keep the request so the caller can poll until the keys arrive, or check again.
+        // A failure the session retries by itself waits too: the page stops on `error`.
+        const retried =
+          activated.state === 'error' &&
+          deps.session.isRetryable(completedWorkspaceId);
+        const waiting = retried || activated.state === 'awaiting_keys';
+        let status: string = activated.state;
+        if (waiting && Date.now() >= pending.expiresAtMs) status = 'error';
+        else if (waiting) status = 'awaiting_keys';
+        return {
+          pairingSessionId,
+          status,
+          safetyNumber,
+          ...unfinished,
+          ...(activated.reason && !(retried && status === 'awaiting_keys')
+            ? { errorCode: activated.reason }
+            : {}),
+        };
+      }
+    }
+    // The computer can still approve the other requested workspaces, for example when it
+    // tries one again that failed. Only this request holds the identity they are for.
+    if (
+      ended === 'open' &&
+      installed.length < (pending.targetWorkspaces?.length ?? 0)
+    ) {
+      void collectLaterApprovals(pending);
+    } else {
+      wipePairing(pairingSessionId);
+    }
+    return {
+      pairingSessionId,
+      status: 'completed',
+      safetyNumber,
+      completedWorkspaceId,
+      ...unfinished,
+    };
+  }
+
+  function unfinishedWorkspaces(pending: PendingPairingState) {
+    const ids = [...(pending.approvedWorkspaceIds ?? [])].filter(
+      (id) => !pending.installedWorkspaceIds?.has(id),
+    );
+    return ids.length > 0 ? { unfinishedWorkspaceIds: ids } : {};
+  }
+
   function wipeMachineOffer(offerId: string) {
     const entry = pendingMachineOffers.get(offerId);
     if (!entry) return;
@@ -429,7 +964,7 @@ export function createE2eeOnboardingController(
     for (const id of [...pendingMachineOffers.keys()]) wipeMachineOffer(id);
   }
 
-  const handlers: E2eeOnboardingController['handlers'] = {
+  const handlers = {
     async e2eeCreateWorkspace(params) {
       const accountId = deps.getAccountId();
       if (!accountId) {
@@ -704,10 +1239,7 @@ export function createE2eeOnboardingController(
                 wipePairing(sessionIdHex);
                 throw new ContractError(auth.errorCode, false);
               }
-              if (auth.requestId) pending.requestId = auth.requestId;
-              pending.requestDigest = auth.requestDigest;
-              pending.decodedRequest = auth.decoded;
-              pending.requestTagHex = auth.requestTagHex;
+              keepShownRequest(pending, auth);
               return {
                 pairingSessionId: sessionIdHex,
                 status: 'request_received',
@@ -795,6 +1327,27 @@ export function createE2eeOnboardingController(
       }
       const pairingKeys = keysRes.success;
       const sessionIdHex = bytesToHex(pairingKeys.lookupId);
+      // The service takes one request per code, so scanning the same code again goes on
+      // with the request this device already sent.
+      const sent = pendingPairings.get(sessionIdHex);
+      if (
+        sent?.mode === 'requester' &&
+        sent.accountId === accountId &&
+        now < sent.expiresAtMs &&
+        (!params.workspaceId ||
+          sent.targetWorkspaces?.some(
+            (item) => item.workspaceId === params.workspaceId,
+          ))
+      ) {
+        e2eeProtocol.disposePairingKeys(pairingKeys);
+        secret.fill(0);
+        const answer = await sendJoinRequest(sent);
+        return {
+          pairingSessionId: sessionIdHex,
+          status: answer === 'sent' ? 'awaiting_approval' : 'sending',
+          safetyNumber: sent.safetyNumber,
+        };
+      }
       const seeds = generateDistinctDeviceSeeds();
       const { credentialBytes, credential, credentialHash } =
         generateDeviceCredential();
@@ -866,6 +1419,8 @@ export function createE2eeOnboardingController(
         [];
       const credentialHashBytes = hexToBytes(credentialHash);
 
+      let alreadyJoined = false;
+      let unavailable: ContractError | undefined;
       for (const targetWsId of targetWorkspaceIds) {
         const fetched = await fetchAndVerifyWorkspaceLedger(
           deps.bridge,
@@ -873,11 +1428,21 @@ export function createE2eeOnboardingController(
           { workspaceId: targetWsId },
         );
         if (!fetched.ok) {
-          wipeOnError();
-          throw new ContractError(
+          unavailable = new ContractError(
             fetched.errorCode,
             fetched.haltState === 'error',
           );
+          // An account-wide request leaves out a workspace it cannot read.
+          if (!params.workspaceId) continue;
+          wipeOnError();
+          throw unavailable;
+        }
+        if (
+          !params.workspaceId &&
+          (await holdsWorkspaceKeys(accountId, targetWsId, fetched))
+        ) {
+          alreadyJoined = true;
+          continue;
         }
         const inspected = fetched.verifiedLedger.inspectState?.();
         let membershipIdObj: any;
@@ -943,7 +1508,13 @@ export function createE2eeOnboardingController(
 
       if (rows.length === 0) {
         wipeOnError();
-        throw new ContractError('e2ee_membership_not_found', false);
+        if (unavailable) throw unavailable;
+        throw new ContractError(
+          alreadyJoined
+            ? 'e2ee_pairing_already_joined'
+            : 'e2ee_membership_not_found',
+          false,
+        );
       }
 
       const deviceName = params.deviceLabel?.trim() || 'iOS Device';
@@ -977,9 +1548,9 @@ export function createE2eeOnboardingController(
       const requestBytes = reqBodyRes.success as Uint8Array;
 
       // Exact `@lody/cloud-api` `E2eeAccountPairingSubmitRequest` schema.
-      const submitReply = await deps.bridge.cloud({
-        transport: 'convex',
-        kind: 'mutation',
+      const unconfirmed = {
+        transport: 'convex' as const,
+        kind: 'mutation' as const,
         path: 'e2eeAccountPairing:submit',
         ...(params.workspaceId ? { workspaceId: params.workspaceId } : {}),
         args: {
@@ -991,20 +1562,11 @@ export function createE2eeOnboardingController(
           expiresAt: expiresAtMs,
           workspaces,
         },
-      });
-      if (!submitReply.ok) {
-        secret.fill(0);
-        seeds.signatureSeed.fill(0);
-        seeds.encryptionSeed.fill(0);
-        seeds.transportSeed.fill(0);
-        throw new ContractError(
-          submitReply.errorCode ?? 'e2ee_pairing_submit_failed',
-          true,
-        );
-      }
-
-      pendingPairings.set(sessionIdHex, {
+      };
+      const pending: PendingPairingState = {
         mode: 'requester',
+        accountId,
+        unconfirmed,
         direction,
         pairingSessionId: sessionIdHex,
         workspaceId: params.workspaceId ?? workspaces[0]?.workspaceId,
@@ -1017,11 +1579,13 @@ export function createE2eeOnboardingController(
         targetWorkspaces: workspaces,
         createdAtMs: now,
         expiresAtMs,
-      });
+      };
+      pendingPairings.set(sessionIdHex, pending);
+      const answer = await sendJoinRequest(pending);
 
       return {
         pairingSessionId: sessionIdHex,
-        status: 'awaiting_approval',
+        status: answer === 'sent' ? 'awaiting_approval' : 'sending',
         safetyNumber,
         ...(formattedCode ? { pairingCode: formattedCode } : {}),
         ...(qrPayload ? { qrPayload } : {}),
@@ -1072,6 +1636,14 @@ export function createE2eeOnboardingController(
             status: val.status ?? 'awaiting_requester',
           };
         }
+        if (differsFromShown(pending, val)) {
+          wipePairing(pending.pairingSessionId);
+          return {
+            pairingSessionId: pending.pairingSessionId,
+            status: 'rejected',
+            errorCode: 'e2ee_pairing_tampered',
+          };
+        }
         const expectedGenesisHex = pending.workspaceId
           ? deps.session.pinnedGenesisHash(pending.workspaceId)
           : undefined;
@@ -1089,12 +1661,7 @@ export function createE2eeOnboardingController(
             errorCode: auth.errorCode,
           };
         }
-        if (auth.requestId) {
-          pending.requestId = auth.requestId;
-        }
-        pending.requestDigest = auth.requestDigest;
-        pending.decodedRequest = auth.decoded;
-        pending.requestTagHex = auth.requestTagHex;
+        keepShownRequest(pending, auth);
         return {
           pairingSessionId: pending.pairingSessionId,
           status: 'request_received',
@@ -1103,305 +1670,54 @@ export function createE2eeOnboardingController(
         };
       }
 
-      // Requester mode: poll `e2eeAccountPairing:claim({ lookupId })` for approval,
-      // verify approval tag + requestDigest + ledger admission record + mailbox key delivery.
-      const pollReply = await deps.bridge.cloud({
-        transport: 'convex',
-        kind: 'query',
-        path: 'e2eeAccountPairing:claim',
-        ...(pending.workspaceId ? { workspaceId: pending.workspaceId } : {}),
-        args: { lookupId: pending.pairingSessionId },
-      });
-      if (
-        !pollReply.ok ||
-        !pollReply.value ||
-        typeof pollReply.value !== 'object'
-      ) {
-        return {
-          pairingSessionId: pending.pairingSessionId,
-          status: 'awaiting_approval',
-          safetyNumber: pending.safetyNumber,
-        };
-      }
-      const val = pollReply.value as {
-        status?: string;
-        approvals?: Array<{
-          approvalHex?: string;
-          approvalTagHex?: string;
-          invitations?: Array<{
-            workspaceId?: string;
-            genesisHash?: string;
-            admissionRecordHex?: string;
-          }>;
-        }>;
-      };
-      if (
-        val.status === 'declined' ||
-        val.status === 'rejected' ||
-        val.status === 'cancelled' ||
-        val.status === 'expired'
-      ) {
+      const progress = await collectApprovals(pending, 'foreground');
+      if ('reply' in progress) return progress.reply;
+      if (progress.ended && !pending.installedWorkspaceIds?.size) {
         wipePairing(pending.pairingSessionId);
         return {
           pairingSessionId: pending.pairingSessionId,
-          status: val.status === 'declined' ? 'rejected' : val.status,
+          status: progress.ended,
         };
       }
-      const firstApproval = val.approvals?.[0];
-      if (!firstApproval?.approvalHex || !firstApproval.approvalTagHex) {
-        return {
-          pairingSessionId: pending.pairingSessionId,
-          status: val.status ?? 'awaiting_approval',
-          safetyNumber: pending.safetyNumber,
-        };
-      }
-
-      // Authenticate approval HMAC tag under the 28-char secret before trusting checkpoint pins.
-      const keysRes = e2eeProtocol.derivePairingKeys(pending.secret);
-      if (keysRes._tag !== 'Success') {
-        return {
-          pairingSessionId: pending.pairingSessionId,
-          status: 'error',
-          errorCode: 'e2ee_pairing_keys_failed',
-        };
-      }
-      const pairingKeys = keysRes.success;
-      const approvalBytes = hexToBytes(firstApproval.approvalHex);
-      const tagBytes = hexToBytes(firstApproval.approvalTagHex);
-      const decodedApprovalRes =
-        e2eeProtocol.decodePairingApproval(approvalBytes);
-      if (decodedApprovalRes._tag !== 'Success') {
-        e2eeProtocol.disposePairingKeys(pairingKeys);
-        return {
-          pairingSessionId: pending.pairingSessionId,
-          status: 'rejected',
-          errorCode: 'e2ee_pairing_approval_invalid',
-        };
-      }
-      const decodedApproval = decodedApprovalRes.success as {
-        requestDigest: Uint8Array;
-        approverDeviceId: Uint8Array;
-        rows: Array<{ genesis: Uint8Array; admissionRecordHash: Uint8Array }>;
-      };
-      const verifyRes = e2eeProtocol.verifyPairingApprovalTag(
-        pairingKeys,
-        decodedApproval,
-        tagBytes,
-      );
-      e2eeProtocol.disposePairingKeys(pairingKeys);
-      if (verifyRes._tag !== 'Success') {
-        return {
-          pairingSessionId: pending.pairingSessionId,
-          status: 'rejected',
-          errorCode: 'e2ee_pairing_approval_tag_invalid',
-        };
-      }
-      if (
-        pending.requestDigest &&
-        !bytesEqual(decodedApproval.requestDigest, pending.requestDigest)
-      ) {
-        return {
-          pairingSessionId: pending.pairingSessionId,
-          status: 'rejected',
-          errorCode: 'e2ee_pairing_request_digest_mismatch',
-        };
-      }
-
-      const accountId = deps.getAccountId();
-      const firstInvitation = firstApproval.invitations?.[0];
-      const completedWorkspaceId =
-        firstInvitation?.workspaceId ?? pending.workspaceId;
-      const targetEntry = pending.targetWorkspaces?.find(
-        (w) => w.workspaceId === completedWorkspaceId,
-      );
-      const genesisHash =
-        firstInvitation?.genesisHash ?? targetEntry?.genesisHash;
-
-      if (
-        !completedWorkspaceId ||
-        !genesisHash ||
-        !pending.seeds ||
-        !pending.deviceIdHex
-      ) {
-        return {
-          pairingSessionId: pending.pairingSessionId,
-          status: 'awaiting_approval',
-          safetyNumber: pending.safetyNumber,
-        };
-      }
-
-      const approvalRow = decodedApproval.rows.find(
-        (row) =>
-          bytesToHex(row.genesis).toLowerCase() === genesisHash.toLowerCase(),
-      );
-      if (!approvalRow) {
-        return {
-          pairingSessionId: pending.pairingSessionId,
-          status: 'rejected',
-          errorCode: 'e2ee_pairing_approval_row_missing',
-        };
-      }
-
-      const derived = e2eeProtocol.deriveDeviceKeySet(pending.seeds);
-      if (
-        derived._tag !== 'Success' ||
-        bytesToHex(derived.success.deviceId) !== pending.deviceIdHex
-      ) {
-        wipePairing(pending.pairingSessionId);
-        return {
-          pairingSessionId: pending.pairingSessionId,
-          status: 'rejected',
-          errorCode: 'e2ee_device_identity_mismatch',
-        };
-      }
-
-      // Fetch and verify the full workspace ledger; require the approved admission
-      // record hash to be verified on-chain, signed by approverDeviceId, and active!
-      const fetched = await fetchAndVerifyWorkspaceLedger(
-        deps.bridge,
-        upstream,
-        {
-          workspaceId: completedWorkspaceId,
-          credential: pending.deviceCredential,
-          expectedGenesisHash: genesisHash,
-        },
-      );
-      if (!fetched.ok) {
-        return {
-          pairingSessionId: pending.pairingSessionId,
-          status: 'awaiting_approval',
-          safetyNumber: pending.safetyNumber,
-        };
-      }
-      const admissionHashVal = e2eeProtocol.Bytes.recordHash(
-        approvalRow.admissionRecordHash,
-      );
-      const hasHashRes =
-        admissionHashVal._tag === 'Success'
-          ? e2eeProtocol.hasVerifiedRecordHash(
-              fetched.verifiedLedger,
-              admissionHashVal.success,
-            )
-          : { _tag: 'Failure' as const };
-      const hasAdmissionHash =
-        hasHashRes._tag === 'Success' && hasHashRes.success === true;
-      const classification =
-        typeof fetched.verifiedLedger.classifyDevice === 'function'
-          ? fetched.verifiedLedger.classifyDevice(
-              pending.deviceIdHex.toLowerCase(),
-            )
-          : 'unknown';
-      if (!hasAdmissionHash || classification !== 'active') {
-        return {
-          pairingSessionId: pending.pairingSessionId,
-          status: 'awaiting_approval',
-          safetyNumber: pending.safetyNumber,
-        };
-      }
-      const admissionHashHex = bytesToHex(
-        approvalRow.admissionRecordHash,
-      ).toLowerCase();
-      const approverHex = bytesToHex(
-        decodedApproval.approverDeviceId,
-      ).toLowerCase();
-      let signerVerified = false;
-      for (const rec of fetched.records) {
-        const recHashHex = bytesToHex(
-          e2eeProtocol.hashRecordBytes(rec).toBytes(),
-        ).toLowerCase();
-        if (recHashHex !== admissionHashHex) continue;
-        const decodedRec = e2eeProtocol.decodeRecord(rec);
-        if (
-          decodedRec._tag === 'Success' &&
-          decodedRec.success.body?.type === 'ordinary' &&
-          bytesToHex(decodedRec.success.body.signer.toBytes()).toLowerCase() ===
-            approverHex
-        ) {
-          signerVerified = true;
-        }
-        break;
-      }
-      if (!signerVerified) {
-        return {
-          pairingSessionId: pending.pairingSessionId,
-          status: 'rejected',
-          errorCode: 'e2ee_pairing_approver_mismatch',
-        };
-      }
-
-      // Remove any stale/revoked custody slot before installing the newly admitted device.
-      await deps.bridge
-        .custody({
-          operation: 'deleteSlot',
-          accountId,
-          workspaceId: completedWorkspaceId,
-          slot: 'device.sealed.v2',
-        })
-        .catch(() => {});
-
-      await sealCustodySlot(deps.bridge, accountId, completedWorkspaceId, {
-        v: 2,
-        workspaceId: completedWorkspaceId,
-        genesisHash,
-        deviceId: pending.deviceIdHex,
-        safetyNumber: pending.safetyNumber ?? '',
-        ...(pending.deviceCredential
-          ? { deviceCredential: pending.deviceCredential }
-          : {}),
-        epoch: fetched.epoch,
-        ledgerPosition: fetched.ledgerPosition,
-        ledgerHead: fetched.ledgerHead,
-        signatureSeedBase64: bytesToBase64(pending.seeds.signatureSeed),
-        encryptionSeedBase64: bytesToBase64(pending.seeds.encryptionSeed),
-        transportSeedBase64: bytesToBase64(pending.seeds.transportSeed),
-        epochKeysBase64: {},
-      });
-
-      const activated = await deps.session.activateWorkspace(
-        completedWorkspaceId,
-        accountId,
-        genesisHash,
-      );
-      if (activated.state === 'awaiting_keys') {
-        // Keep pending pairing alive so the caller keeps polling until mailbox delivery lands.
+      if (progress.ended) return settleJoin(pending, 'ended');
+      // This request holds the only copy of the new identity, so it keeps trying the other
+      // approved workspaces until it expires.
+      const unfinished = unfinishedWorkspaces(pending);
+      if (unfinished.unfinishedWorkspaceIds) {
         return {
           pairingSessionId: pending.pairingSessionId,
           status: 'awaiting_keys',
           safetyNumber: pending.safetyNumber,
+          ...unfinished,
         };
       }
-      if (activated.state !== 'unlocked') {
-        return {
-          pairingSessionId: pending.pairingSessionId,
-          status: activated.state,
-          safetyNumber: pending.safetyNumber,
-          ...(activated.reason ? { errorCode: activated.reason } : {}),
-        };
-      }
-
-      wipePairing(pending.pairingSessionId);
-      return {
-        pairingSessionId: pending.pairingSessionId,
-        status: 'completed',
-        safetyNumber: pending.safetyNumber,
-        completedWorkspaceId,
-      };
+      return settleJoin(pending, 'open');
     },
 
     async e2eePairApprove(params) {
       const pending = pendingPairings.get(params.pairingSessionId);
-      if (!pending || pending.mode !== 'approver') {
+      if (!pending || (params.approve && pending.mode !== 'approver')) {
         throw new ContractError('e2ee_pairing_session_missing', false);
       }
       if (!params.approve) {
-        const declineRequestId = pending.requestId ?? pending.pairingSessionId;
+        // For a join request this is the id the service gave this device's own request, never
+        // one looked up by the code, which another device may have used.
+        const joined = (pending.installedWorkspaceIds?.size ?? 0) > 0;
+        // Without an answer, only an exact resend tells the id of a request that did arrive.
+        if (pending.unconfirmed && Date.now() < pending.expiresAtMs) {
+          await sendJoinRequest(pending).catch(() => undefined);
+        }
+        const { requestId } = pending;
         wipePairing(pending.pairingSessionId);
+        // An approval this device already used cannot be withdrawn.
+        if (joined) return { ok: true, status: 'completed' };
+        if (!requestId) return { ok: true, status: 'rejected' };
         await deps.bridge.cloud({
           transport: 'convex',
           kind: 'mutation',
           path: 'e2eeAccountPairing:decline',
           ...(pending.workspaceId ? { workspaceId: pending.workspaceId } : {}),
-          args: { requestId: declineRequestId },
+          args: { requestId },
         });
         return { ok: true, status: 'rejected' };
       }
@@ -1424,6 +1740,29 @@ export function createE2eeOnboardingController(
       // Refresh unlocked workspace's verified ledger to latest head before signing Tag 4.
       const { material, records } =
         await deps.session.refreshWorkspaceLedger(workspaceId);
+
+      // The relay must still hold exactly the request that was shown. One that is gone was
+      // withdrawn, declined or has expired.
+      const current = await deps.bridge.cloud({
+        transport: 'convex',
+        kind: 'query',
+        path: 'e2eeAccountPairing:read',
+        workspaceId,
+        args: { lookupId: pending.pairingSessionId },
+      });
+      if (!current.ok) {
+        throw new ContractError(current.errorCode ?? 'e2ee_cloud_failed', true);
+      }
+      if (
+        !current.value ||
+        differsFromShown(pending, current.value as { requestHex?: string })
+      ) {
+        wipePairing(pending.pairingSessionId);
+        throw new ContractError(
+          current.value ? 'e2ee_pairing_tampered' : 'e2ee_pairing_expired',
+          false,
+        );
+      }
 
       // Re-verify request tag and lifetime right before signing (upstream invariant).
       const recheckKeysRes = e2eeProtocol.derivePairingKeys(pending.secret);
@@ -1482,6 +1821,13 @@ export function createE2eeOnboardingController(
         throw new ContractError('e2ee_pairing_evidence_invalid', false);
       }
       const keyBundle = keyBundleRes.success;
+      // Each row names its own device, so this one must be the device that was shown.
+      if (
+        formatSafetyNumber(e2eeProtocol.deviceIdOf(keyBundle)) !==
+        pending.shownSafetyNumber
+      ) {
+        throw new ContractError('e2ee_pairing_tampered', false);
+      }
       const possessionDigest = e2eeProtocol.possessionDigestOf(
         row.possessionEvidence,
       );
@@ -1574,25 +1920,17 @@ export function createE2eeOnboardingController(
           ) as Effect.Effect<Uint8Array, unknown, never>,
         );
         const admitRecordHex = bytesToHex(admitRecord);
-        const appendReply = await deps.bridge.cloud({
-          transport: 'convex',
-          kind: 'action',
-          path: 'e2eeWorkspaces:appendRecord',
-          workspaceId,
-          args: {
+        await appendLedgerRecord(
+          deps.bridge,
+          {
             workspaceId,
             requestId: `account-device-${bytesToHex(randomBytes(16))}`,
             recordHex: admitRecordHex,
             evidenceHex: bytesToHex(row.possessionEvidence),
             credentialHash: bytesToHex(row.credentialHash),
           },
-        });
-        if (!appendReply.ok) {
-          throw new ContractError(
-            appendReply.errorCode ?? 'e2ee_admit_append_failed',
-            true,
-          );
-        }
+          'e2ee_admit_append_failed',
+        );
         const nextHead = e2eeProtocol.hashRecordBytes(admitRecord);
         const nextLength = Number((material.verifiedLedger as any).length) + 1;
         const extended = e2eeProtocol.extendLedger(
@@ -1690,7 +2028,9 @@ export function createE2eeOnboardingController(
       }
 
       // Exact `@lody/cloud-api` `E2eeAccountPairingRequests['publish']` schema.
-      const approveReply = await deps.bridge.cloud({
+      // A retry sends the first approval again: the service may hold it already, and refuses
+      // another one for the same admission.
+      pending.publication ??= {
         transport: 'convex',
         kind: 'mutation',
         path: 'e2eeAccountPairing:publish',
@@ -1709,14 +2049,15 @@ export function createE2eeOnboardingController(
             },
           ],
         },
-      });
-      wipePairing(pending.pairingSessionId);
+      };
+      const approveReply = await deps.bridge.cloud(pending.publication);
       if (!approveReply.ok) {
         throw new ContractError(
           approveReply.errorCode ?? 'e2ee_pairing_approve_failed',
           true,
         );
       }
+      wipePairing(pending.pairingSessionId);
       const deliveredWorkspaces = (
         approveReply.value as { deliveredWorkspaces?: string[] } | undefined
       )?.deliveredWorkspaces;
@@ -1959,19 +2300,22 @@ export function createE2eeOnboardingController(
         machineId?: string;
         machineName?: string;
       };
-      if (remote.status === 'admitted' || remote.status === 'ready') {
+      // Admitted while this phone still holds the offer: the append or the key delivery lost
+      // its reply. The checks below run again, then only the key is sent.
+      const admitted =
+        remote.status === 'admitted' || remote.status === 'ready';
+      if (admitted && !remote.material) {
+        // Admitted without material: nothing is left for this phone to check or send.
         wipeMachineOffer(offerId);
         return {
           offerId,
           status: 'approved',
           autoApproved: true,
-          ...((remote.material?.machineId ?? remote.machineId)
-            ? { machineId: remote.material?.machineId ?? remote.machineId }
-            : {}),
+          ...(remote.machineId ? { machineId: remote.machineId } : {}),
           ...(remote.machineName ? { machineName: remote.machineName } : {}),
         };
       }
-      if (remote.status !== 'claimed' || !remote.material) {
+      if ((remote.status !== 'claimed' && !admitted) || !remote.material) {
         if (
           remote.status === 'expired' ||
           remote.status === 'cancelled' ||
@@ -2094,6 +2438,7 @@ export function createE2eeOnboardingController(
         existingMachineDevice.machineId === machineMaterial.machineId &&
         existingMachineDevice.membershipId.equals(ownDevice.membershipId)
       ) {
+        // Returns the session unchanged when it is already admitted.
         const authReply = await deps.bridge.cloud({
           transport: 'convex',
           kind: 'mutation',
@@ -2111,6 +2456,9 @@ export function createE2eeOnboardingController(
             true,
           );
         }
+      } else if (admitted) {
+        // Only the verified ledger decides who receives a key.
+        throw new ContractError('e2ee_machine_not_in_ledger', true);
       } else {
         await appendDueWriterPrefixes(deps.bridge, upstream, freshMaterial);
         const latestState = (
@@ -2168,12 +2516,9 @@ export function createE2eeOnboardingController(
             }),
           ) as Effect.Effect<Uint8Array, unknown, never>,
         );
-        const appendReply = await deps.bridge.cloud({
-          transport: 'convex',
-          kind: 'action',
-          path: 'e2eeWorkspaces:appendRecord',
-          workspaceId: params.workspaceId,
-          args: {
+        await appendLedgerRecord(
+          deps.bridge,
+          {
             workspaceId: params.workspaceId,
             requestId: `remote-device-${bytesToHex(randomBytes(16))}`,
             recordHex: bytesToHex(admitRecord),
@@ -2181,13 +2526,8 @@ export function createE2eeOnboardingController(
             credentialHash: machineMaterial.credentialHash,
             machinePairingSessionId: pending.pairingSessionId,
           },
-        });
-        if (!appendReply.ok) {
-          throw new ContractError(
-            appendReply.errorCode ?? 'e2ee_machine_append_failed',
-            true,
-          );
-        }
+          'e2ee_machine_append_failed',
+        );
         const nextHead = e2eeProtocol.hashRecordBytes(admitRecord);
         const nextLength =
           Number((freshMaterial.verifiedLedger as any).length) + 1;
@@ -2269,13 +2609,14 @@ export function createE2eeOnboardingController(
           frameHex: envelope.frameHex,
         },
       });
-      wipeMachineOffer(offerId);
       if (!mailboxReply.ok) {
+        // The offer stays, so the next poll sends the key again.
         throw new ContractError(
           mailboxReply.errorCode ?? 'e2ee_machine_mailbox_failed',
           true,
         );
       }
+      wipeMachineOffer(offerId);
 
       return {
         offerId,
@@ -2557,10 +2898,16 @@ export function createE2eeOnboardingController(
       }
       return { requests };
     },
-  };
+  } satisfies E2eeOnboardingController['handlers'];
 
   return {
-    handlers,
+    handlers: {
+      ...handlers,
+      e2eePairApprove: (params) =>
+        retryLedgerConflict(() => handlers.e2eePairApprove(params)),
+      e2eeMachineOffer: (params) =>
+        retryLedgerConflict(() => handlers.e2eeMachineOffer(params)),
+    },
     clearPendingSecrets,
     hasPendingMachineSecret: (offerId: string) =>
       Boolean(pendingMachineOffers.get(offerId)?.claimSecret),

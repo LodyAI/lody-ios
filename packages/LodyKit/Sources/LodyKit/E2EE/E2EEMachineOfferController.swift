@@ -14,6 +14,10 @@ final class E2EEMachineOfferModel: ObservableObject {
   @Published var copied = false
   @Published var errorMessage: String?
 
+  /// `conflict`: the ledger changed during the approval, or another computer used the command.
+  static let unusableStatuses: Set<String> = ["conflict", "expired", "cancelled"]
+  static let finalStatuses = unusableStatuses.union(["approved", "mac_verification_failed", "claim_secret_lost"])
+
   /// Held strictly in memory for the lifetime of this screen; cleared on close/cancel.
   private var inMemoryClaimSecret: String?
   private let workspaceId: String
@@ -118,7 +122,7 @@ final class E2EEMachineOfferModel: ObservableObject {
           self.status = result.status
           self.machineName = result.machineName ?? result.machineId
           self.autoApproved = result.autoApproved ?? false
-          if result.status == "approved" || result.status == "mac_verification_failed" || result.status == "claim_secret_lost" || result.status == "expired" || result.status == "cancelled" {
+          if Self.finalStatuses.contains(result.status) {
             self.inMemoryClaimSecret = nil
             self.pollTask?.cancel()
             self.pollTask = nil
@@ -247,6 +251,16 @@ private struct E2EEMachineOfferView: View {
         Label(
           String(localized: "e2ee.machineOffer.statusSecretLost", bundle: .lody),
           systemImage: "key.slash.fill"
+        )
+        .foregroundColor(.orange)
+        Button(String(localized: "e2ee.machineOffer.regenerateButton", bundle: .lody), action: model.generateOffer)
+      }
+      .accessibilityIdentifier("e2ee-machine-offer-status")
+    case let status where E2EEMachineOfferModel.unusableStatuses.contains(status):
+      VStack(alignment: .leading, spacing: 6) {
+        Label(
+          String(localized: "e2ee.machineOffer.statusUnusable", bundle: .lody),
+          systemImage: "exclamationmark.triangle.fill"
         )
         .foregroundColor(.orange)
         Button(String(localized: "e2ee.machineOffer.regenerateButton", bundle: .lody), action: model.generateOffer)

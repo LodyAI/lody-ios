@@ -8,7 +8,11 @@ final class LocalStore: @unchecked Sendable {
   /// Default to `.utility` so background catalog/session cache writes run on efficiency cores;
   /// startup, search, and Outbox writes opt into `.userInitiated` via `asyncInteractive`.
   static let queue = DispatchQueue(label: "ai.lody.mobile.local-store", qos: .utility)
-  static let shared = LocalStore()
+  static let shared: LocalStore = {
+    let store = LocalStore()
+    store.sealOldRowsWhenNeeded()
+    return store
+  }()
 
   static func asyncInteractive(_ block: @escaping @Sendable () -> Void) {
     queue.async(qos: .userInitiated, execute: block)
@@ -19,16 +23,19 @@ final class LocalStore: @unchecked Sendable {
 
   private var db: OpaquePointer?
   private let url: URL
+  private let vault: WorkspaceCacheVault
   private let generationLock = NSLock()
   private var currentGeneration = 0
   private var writtenDigests: [String: Data] = [:]
+  private var sealedWorkspaces: Set<String> = []
   private(set) var proseIndexMutationCount = 0
   private(set) var cacheWriteCount = 0
 
   var generation: Int { generationLock.withLock { currentGeneration } }
 
-  init(url: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Lody\(BackendEnvironment.storageSuffix)/catalog.sqlite")) {
+  init(url: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Lody\(BackendEnvironment.storageSuffix)/catalog.sqlite"), vault: WorkspaceCacheVault = .shared) {
     self.url = url
+    self.vault = vault
   }
   deinit { sqlite3_close(db) }
 
@@ -64,9 +71,11 @@ final class LocalStore: @unchecked Sendable {
     return statement
   }
   func read(_ key: String) throws -> String? {
-    if let workspaceId = Self.workspaceId(forPlaintextCacheKey: key),
-       WorkspaceModePins.shared.mode(workspaceId) != .plaintext {
-      return nil
+    let protection = Self.protection(forCacheKey: key)
+    switch protection {
+    case .none: break
+    case .refused: return nil
+    case .sealed(let scope): guard vault.isUnlocked(scope.workspaceId) else { return nil }
     }
     try open()
     let statement = try prepare("SELECT value FROM cache WHERE key = ?", [key])
@@ -74,28 +83,173 @@ final class LocalStore: @unchecked Sendable {
     let result = sqlite3_step(statement)
     if result == SQLITE_DONE { return nil }
     guard result == SQLITE_ROW else { throw failure() }
-    return decodeCacheColumn(statement, index: 0)
-  }
-  private static func workspaceId(forPlaintextCacheKey key: String) -> String? {
-    if key.hasPrefix("catalog:") {
-      let parts = key.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
-      return parts.count == 3 ? String(parts[2]) : nil
+    guard case .sealed(let scope) = protection else { return decodeCacheColumn(statement, index: 0) }
+    if let blob = Self.blob(statement, index: 0), WorkspaceCacheVault.isSealed(blob) {
+      guard let opened = vault.open(blob, name: key, userId: scope.userId, workspaceId: scope.workspaceId) else { return nil }
+      return String(decoding: Self.decompressCacheBlob(opened) ?? opened, as: UTF8.self)
     }
-    let jsonPrefixes = ["session:", "creation-options:v1:", "creation-roles:v1:", "creation-branches:v1:"]
+    // Text the user has not sent may predate sealing; `sealOldRows` replaces the row itself.
+    return Self.holdsUserText(key) ? decodeCacheColumn(statement, index: 0) : nil
+  }
+
+  /// Waits while the key's encrypted workspace is locked, so a locked row is never taken for an empty one.
+  func readWhenUnlocked(_ key: String) async -> String? {
+    let started = generation
+    while true {
+      var locked: String?
+      if case .sealed(let scope) = Self.protection(forCacheKey: key) {
+        await vault.waitUntilUnlocked(scope.workspaceId)
+        locked = scope.workspaceId
+      }
+      let saved: String? = await withCheckedContinuation { continuation in
+        Self.asyncInteractive { continuation.resume(returning: (try? self.read(key)) ?? nil) }
+      }
+      guard saved == nil, let locked, !vault.isUnlocked(locked), generation == started else { return saved }
+    }
+  }
+
+  func keys(withPrefix prefix: String) throws -> [String] {
+    try open()
+    let statement = try prepare("SELECT key FROM cache WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key", [prefix])
+    defer { sqlite3_finalize(statement) }
+    var keys: [String] = []
+    while true {
+      let status = sqlite3_step(statement)
+      if status == SQLITE_DONE { return keys }
+      guard status == SQLITE_ROW, let text = sqlite3_column_text(statement, 0) else { throw failure() }
+      keys.append(String(cString: text))
+    }
+  }
+
+  func remove(_ key: String) throws {
+    try open()
+    try execute("DELETE FROM cache WHERE key = ?", [key])
+    writtenDigests[key] = nil
+  }
+
+  /// Seals or removes what an earlier version left readable, at launch and once a workspace is known to be encrypted.
+  private func sealOldRowsWhenNeeded() {
+    // Startup reads share this queue and go first.
+    Self.queue.asyncAfter(deadline: .now() + 2) { [weak self] in try? self?.sealOldRows() }
+    NotificationCenter.default.addObserver(forName: .lodyWorkspaceEncryptionObserved, object: nil, queue: nil) { [weak self] note in
+      guard let id = note.object as? String else { return }
+      Self.queue.async { [weak self] in
+        guard let self, !self.sealedWorkspaces.contains(id) else { return }
+        try? self.sealOldRows(observed: id)
+      }
+    }
+  }
+
+  private static let compactionKey = "plaintext-compaction"
+
+  /// Text the user has not sent is sealed in place and kept until that works; every other old row can be fetched again.
+  func sealOldRows(observed: String? = nil) throws {
+    try open()
+    var finished = Set([observed].compactMap { $0 }), unfinished: Set<String> = []
+    for key in try keys(withPrefix: "") {
+      guard case .sealed(let scope) = Self.protection(forCacheKey: key) else { continue }
+      do {
+        try sealOldRow(key, scope)
+        finished.insert(scope.workspaceId)
+      } catch { unfinished.insert(scope.workspaceId) }
+    }
+    sealedWorkspaces.formUnion(finished.subtracting(unfinished))
+    try compactAfterSealing()
+  }
+
+  private func sealOldRow(_ key: String, _ scope: CacheScope) throws {
+    var old: String?
+    do {
+      let statement = try prepare("SELECT value FROM cache WHERE key = ?", [key])
+      defer { sqlite3_finalize(statement) }
+      guard sqlite3_step(statement) == SQLITE_ROW else { throw failure() }
+      if let blob = Self.blob(statement, index: 0), WorkspaceCacheVault.isSealed(blob) { return }
+      old = decodeCacheColumn(statement, index: 0)
+    }
+    var sealed: Data?
+    if Self.holdsUserText(key), let old {
+      let raw = Data(old.utf8)
+      sealed = try vault.seal(
+        Self.compressCacheBlobIfSmaller(raw) ?? raw, name: key, userId: scope.userId, workspaceId: scope.workspaceId
+      )
+    }
+    try transaction {
+      if let sealed { try writeCacheRow(key: key, text: "", blob: sealed) }
+      else { try execute("DELETE FROM cache WHERE key = ?", [key]) }
+      if key.hasPrefix("session:") {
+        try execute("DELETE FROM session_prose WHERE user_id = ? AND workspace_id = ?", [scope.userId, scope.workspaceId])
+      }
+      try execute("INSERT OR REPLACE INTO cache VALUES (?, '1')", [Self.compactionKey])
+    }
+    writtenDigests[key] = nil
+  }
+
+  /// Replaced text stays in SQLite's free pages and log until the file is rebuilt. The marker repeats an interrupted rebuild.
+  private func compactAfterSealing() throws {
+    guard try read(Self.compactionKey) != nil else { return }
+    for sql in ["VACUUM", "PRAGMA wal_checkpoint(TRUNCATE)"] {
+      guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw failure() }
+    }
+    try execute("DELETE FROM cache WHERE key = ?", [Self.compactionKey])
+  }
+
+  private struct CacheScope { let userId: String, workspaceId: String }
+  /// How a value is stored: as is, sealed for an encrypted workspace, or not at all.
+  private enum Protection { case none, sealed(CacheScope), refused }
+
+  private static func protection(_ scope: CacheScope) -> Protection {
+    switch WorkspaceModePins.shared.mode(scope.workspaceId) {
+    case .plaintext: return .none
+    case .e2ee: return .sealed(scope)
+    case .unknown: return .refused
+    }
+  }
+
+  private static func protection(forCacheKey key: String) -> Protection {
+    guard let scope = cacheScope(key) else { return .none }
+    let result = protection(scope)
+    // Unsent messages outlive a failed mode check; Send has its own admission.
+    if case .refused = result, key.hasPrefix("pending-sends:") { return .none }
+    return result
+  }
+
+  private static func blob(_ statement: OpaquePointer, index: Int32) -> Data? {
+    guard sqlite3_column_type(statement, index) == SQLITE_BLOB, let bytes = sqlite3_column_blob(statement, index) else { return nil }
+    return Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, index)))
+  }
+
+  private static func holdsUserText(_ key: String) -> Bool {
+    ["draft:", "create-draft:v1:", "create:", "pending-sends:"].contains { key.hasPrefix($0) }
+  }
+
+  private static func cacheScope(_ key: String) -> CacheScope? {
+    // `draft:user:workspace:session`, `remote-settings:user:workspace:kind`, `create:user:workspace`
+    if key.hasPrefix("draft:") || key.hasPrefix("remote-settings:") || key.hasPrefix("create:") {
+      let parts = key.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false)
+      return parts.count >= 3 && !parts[2].isEmpty ? CacheScope(userId: String(parts[1]), workspaceId: String(parts[2])) : nil
+    }
+    // `settings-snapshot:v1:kind:user:workspace`
+    if key.hasPrefix("settings-snapshot:v1:") {
+      let parts = key.split(separator: ":", omittingEmptySubsequences: false).suffix(2).map(String.init)
+      return parts[1].isEmpty ? nil : CacheScope(userId: parts[0], workspaceId: parts[1])
+    }
+    if key.hasPrefix("catalog:") || key.hasPrefix("pending-sends:") {
+      let parts = key.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+      return parts.count == 3 ? CacheScope(userId: String(parts[1]), workspaceId: String(parts[2])) : nil
+    }
+    let jsonPrefixes = ["session:", "creation-options:v1:", "creation-roles:v1:", "creation-branches:v1:", "schedules:v1:", "create-draft:v1:"]
     for prefix in jsonPrefixes where key.hasPrefix(prefix) {
       let raw = String(key.dropFirst(prefix.count))
       guard let array = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String],
             array.count >= 2, !array[1].isEmpty else { return nil }
-      return array[1]
+      return CacheScope(userId: array[0], workspaceId: array[1])
     }
     return nil
   }
 
   func write(_ key: String, _ value: String) throws {
-    if let workspaceId = Self.workspaceId(forPlaintextCacheKey: key),
-       WorkspaceModePins.shared.mode(workspaceId) != .plaintext {
-      return
-    }
+    let protection = Self.protection(forCacheKey: key)
+    if case .refused = protection { return }
     // ponytail: one complete projection per workspace, bounded by the runtime's 12 MiB output limit.
     // Move to indexed rows and paged reads if measured catalog restore exceeds the startup budget.
     guard key.utf8.count <= 1024, value.utf8.count <= 12 * 1024 * 1024 else {
@@ -108,24 +262,30 @@ final class LocalStore: @unchecked Sendable {
       return
     }
     let compressedBlob = Self.compressCacheBlobIfSmaller(rawData)
-    try transaction {
-      try writeCacheRow(key: key, text: value, compressedBlob: compressedBlob)
-      try indexSession(key, value)
+    if case .sealed(let scope) = protection {
+      // The prose index is plaintext, so sealed conversations stay out of it.
+      let sealed = try vault.seal(compressedBlob ?? rawData, name: key, userId: scope.userId, workspaceId: scope.workspaceId)
+      try writeCacheRow(key: key, text: "", blob: sealed)
+    } else {
+      try transaction {
+        try writeCacheRow(key: key, text: value, blob: compressedBlob)
+        try indexSession(key, value)
+      }
     }
     writtenDigests[key] = digest
     cacheWriteCount += 1
   }
 
-  private func writeCacheRow(key: String, text: String, compressedBlob: Data?) throws {
+  private func writeCacheRow(key: String, text: String, blob: Data?) throws {
     let sql = "INSERT INTO cache VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
     var statement: OpaquePointer?
     guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw failure() }
     defer { sqlite3_finalize(statement) }
     let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     sqlite3_bind_text(statement, 1, key, -1, transient)
-    if let compressedBlob {
-      _ = compressedBlob.withUnsafeBytes { buffer in
-        sqlite3_bind_blob(statement, 2, buffer.baseAddress, Int32(compressedBlob.count), transient)
+    if let blob {
+      _ = blob.withUnsafeBytes { buffer in
+        sqlite3_bind_blob(statement, 2, buffer.baseAddress, Int32(blob.count), transient)
       }
     } else {
       sqlite3_bind_text(statement, 2, text, -1, transient)
@@ -264,6 +424,7 @@ final class LocalStore: @unchecked Sendable {
         if status == SQLITE_DONE { break }
         guard status == SQLITE_ROW else { throw failure() }
         let key = String(cString: sqlite3_column_text(statement, 0))
+        guard case .none = Self.protection(forCacheKey: key) else { continue }
         guard let value = decodeCacheColumn(statement, index: 1) else { continue }
         try indexSession(key, value)
       }
@@ -315,7 +476,6 @@ final class LocalStore: @unchecked Sendable {
     return ["projectIds": projectIDs, "sessions": hits.map { ["id": $0.key, "snippet": $0.value] }]
   }
   func writeSession(_ session: String, userId: String, workspace: String, id: String, generation expected: Int? = nil) throws {
-    guard WorkspaceModePins.shared.mode(workspace) == .plaintext else { return }
     let data = try JSONSerialization.data(withJSONObject: [userId, workspace, id], options: [.withoutEscapingSlashes])
     guard let suffix = String(data: data, encoding: .utf8) else { return }
     try write("session:" + suffix, session, generation: expected)
@@ -344,8 +504,9 @@ final class LocalStore: @unchecked Sendable {
     return ["account": account, "workspace": workspace, "catalog": catalog]
   }
   func readTodaySnapshot(accountUserId: String, workspaceId: String, ownerUserId: String, date: String) throws -> Data? {
-    guard WorkspaceModePins.shared.mode(workspaceId) == .plaintext,
-          !accountUserId.isEmpty, !workspaceId.isEmpty, !ownerUserId.isEmpty, !date.isEmpty else { return nil }
+    guard !accountUserId.isEmpty, !workspaceId.isEmpty, !ownerUserId.isEmpty, !date.isEmpty else { return nil }
+    let protection = Self.protection(CacheScope(userId: accountUserId, workspaceId: workspaceId))
+    if case .refused = protection { return nil }
     try open()
     let statement = try prepare(
       "SELECT snapshot FROM today_docs WHERE user_id = ? AND workspace_id = ? AND owner_user_id = ? AND date = ?",
@@ -355,9 +516,15 @@ final class LocalStore: @unchecked Sendable {
     let result = sqlite3_step(statement)
     if result == SQLITE_DONE { return nil }
     guard result == SQLITE_ROW else { throw failure() }
-    guard let bytes = sqlite3_column_blob(statement, 0) else { return nil }
-    let count = Int(sqlite3_column_bytes(statement, 0))
-    return count > 0 ? Data(bytes: bytes, count: count) : nil
+    guard let stored = Self.blob(statement, index: 0), !stored.isEmpty else { return nil }
+    guard case .sealed = protection else { return stored }
+    return vault.open(
+      stored, name: Self.todayName(accountUserId, workspaceId, ownerUserId, date), userId: accountUserId, workspaceId: workspaceId
+    )
+  }
+
+  private static func todayName(_ parts: String...) -> String {
+    "today:" + parts.map { "\($0.utf8.count):\($0)" }.joined()
   }
 
   func writeTodaySnapshot(
@@ -369,9 +536,17 @@ final class LocalStore: @unchecked Sendable {
     generation expected: Int?
   ) throws {
     guard expected.map({ $0 == generation }) ?? true else { return }
-    guard WorkspaceModePins.shared.mode(workspaceId) == .plaintext,
-          !accountUserId.isEmpty, !workspaceId.isEmpty, !ownerUserId.isEmpty, !date.isEmpty,
+    guard !accountUserId.isEmpty, !workspaceId.isEmpty, !ownerUserId.isEmpty, !date.isEmpty,
           snapshot.count <= 8 * 1024 * 1024 else { return }
+    let stored: Data
+    switch Self.protection(CacheScope(userId: accountUserId, workspaceId: workspaceId)) {
+    case .refused: return
+    case .none: stored = snapshot
+    case .sealed:
+      stored = try vault.seal(
+        snapshot, name: Self.todayName(accountUserId, workspaceId, ownerUserId, date), userId: accountUserId, workspaceId: workspaceId
+      )
+    }
     try open()
     let sql = """
       INSERT INTO today_docs (user_id, workspace_id, owner_user_id, date, snapshot, updated_at)
@@ -386,16 +561,20 @@ final class LocalStore: @unchecked Sendable {
     for (index, value) in [accountUserId, workspaceId, ownerUserId, date].enumerated() {
       sqlite3_bind_text(statement, Int32(index + 1), value, -1, transient)
     }
-    _ = snapshot.withUnsafeBytes { buffer in
-      sqlite3_bind_blob(statement, 5, buffer.baseAddress, Int32(snapshot.count), transient)
+    _ = stored.withUnsafeBytes { buffer in
+      sqlite3_bind_blob(statement, 5, buffer.baseAddress, Int32(stored.count), transient)
     }
     sqlite3_bind_double(statement, 6, Date().timeIntervalSince1970)
     guard sqlite3_step(statement) == SQLITE_DONE else { throw failure() }
   }
 
   func listCachedTodayDates(accountUserId: String, workspaceId: String, ownerUserId: String) throws -> [String] {
-    guard WorkspaceModePins.shared.mode(workspaceId) == .plaintext,
-          !accountUserId.isEmpty, !workspaceId.isEmpty, !ownerUserId.isEmpty else { return [] }
+    guard !accountUserId.isEmpty, !workspaceId.isEmpty, !ownerUserId.isEmpty else { return [] }
+    switch Self.protection(CacheScope(userId: accountUserId, workspaceId: workspaceId)) {
+    case .none: break
+    case .refused: return []
+    case .sealed: guard vault.isUnlocked(workspaceId) else { return [] }
+    }
     try open()
     let statement = try prepare(
       "SELECT date FROM today_docs WHERE user_id = ? AND workspace_id = ? AND owner_user_id = ? ORDER BY date DESC",
@@ -410,6 +589,23 @@ final class LocalStore: @unchecked Sendable {
       dates.append(String(cString: text))
     }
     return dates
+  }
+
+  /// Removes every row of one workspace. Keys name it as `:user:workspace` or `["user","workspace"`.
+  func removeWorkspace(userId: String, workspaceId: String) throws {
+    guard !userId.isEmpty, !workspaceId.isEmpty else { return }
+    let scope = [userId, workspaceId]
+    let json = try JSONSerialization.data(withJSONObject: scope, options: [.withoutEscapingSlashes])
+    try open()
+    try transaction {
+      try execute(
+        "DELETE FROM cache WHERE instr(key || ':', ?) > 0 OR instr(key, ?) > 0",
+        [":\(userId):\(workspaceId):", String(decoding: json.dropLast(), as: UTF8.self)]
+      )
+      try execute("DELETE FROM session_prose WHERE user_id = ? AND workspace_id = ?", scope)
+      try execute("DELETE FROM today_docs WHERE user_id = ? AND workspace_id = ?", scope)
+    }
+    writtenDigests.removeAll()
   }
 
   func clear() throws {

@@ -72,9 +72,6 @@ enum LodyNativePages {
       E2EEApprovalController(workspaceId: params["workspaceId"] as? String ?? "")
     },
     "e2ee-approval-preview": { _ in E2EEApprovalPreview.make() },
-    "e2ee-checkpoint-replace": { params in
-      E2EECheckpointReplaceController(workspaceId: params["workspaceId"] as? String ?? "")
-    },
     "session": { params in SessionController(params: params) },
     "session-permission": { params in
       let sessionId = params["sessionId"] as! String
@@ -169,6 +166,8 @@ enum LodyNativePages {
       let mode: E2EEPairingModel.Mode = (params["mode"] as? String) == "approver" ? .approver : .requester
       return E2EEPairingController(initialMode: mode, previewMode: true)
     },
+    "e2ee-pairing-scan-preview": { _ in E2EEPairingController(scansToJoin: true, previewMode: true) },
+    "e2ee-pairing-revoked-preview": { _ in E2EEPairingController(previewMode: true, previewRevoked: true) },
     "e2ee-machine-offer": { params in
       E2EEMachineOfferController(workspaceId: params["workspaceId"] as? String ?? "")
     },
@@ -184,9 +183,10 @@ enum LodyNativePages {
     "e2ee-recovery": { params in
       E2EERecoveryController(workspaceId: params["workspaceId"] as? String)
     },
-    "e2ee-recovery-preview": { _ in
-      E2EERecoveryController(workspaceId: "ws-e2ee-preview", previewMode: true)
-    },
+    "e2ee-recovery-preview": { _ in E2EERecoveryController(preview: .existing) },
+    "e2ee-recovery-empty-preview": { _ in E2EERecoveryController(preview: .empty) },
+    "e2ee-recovery-replacing-preview": { _ in E2EERecoveryController(preview: .replacing) },
+    "e2ee-recovery-locked-preview": { _ in E2EERecoveryController(preview: .locked) },
     "e2ee-gate-preview": { params in
       E2EEGatePreviewController(scenario: params["scenario"] as? String ?? "locked")
     },

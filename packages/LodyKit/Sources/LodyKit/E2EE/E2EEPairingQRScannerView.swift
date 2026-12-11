@@ -19,55 +19,165 @@ enum E2EEQRCodeGenerator {
   }
 }
 
-/// Camera-backed QR scanner for `lody://pair/<28-char>` pairing payloads.
-/// Falls back cleanly with an explanatory message when camera hardware is unavailable (e.g. Simulator).
-struct E2EEPairingQRScannerView: View {
-  let onScanned: (String) -> Void
-  let onCancel: () -> Void
+/// Reads the pairing code out of a scanned `lody://pair/<28-char>` payload; any other QR code gives nil.
+enum E2EEPairingQRPayload {
+  private static let prefix = "lody://pair/"
+  private static let alphabet = Set("0123456789ABCDEFGHIJKLMNOPQRSTVWXYZ")
 
-  var body: some View {
-    NavigationView {
-      ZStack {
-        if AVCaptureDevice.default(for: .video) != nil {
-          E2EEQRCameraRepresentable(onScanned: onScanned)
-            .ignoresSafeArea()
-          VStack {
-            Spacer()
-            Text(String(localized: "e2ee.pairing.scannerHint", bundle: .lody))
-              .font(.footnote)
-              .foregroundColor(.white)
-              .padding(.horizontal, 16)
-              .padding(.vertical, 10)
-              .background(Color.black.opacity(0.65))
-              .cornerRadius(12)
-              .padding(.bottom, 36)
-          }
-        } else {
-          VStack(spacing: 12) {
-            Image(systemName: "camera.fill")
-              .font(.largeTitle)
-              .foregroundColor(.secondary)
-            Text(String(localized: "e2ee.pairing.cameraUnavailable", bundle: .lody))
-              .font(.body)
-              .multilineTextAlignment(.center)
-              .foregroundColor(.secondary)
-              .padding(.horizontal, 24)
-          }
-        }
-      }
-      .navigationTitle(String(localized: "e2ee.pairing.scanTitle", bundle: .lody))
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) {
-          Button(String(localized: "common.cancel", bundle: .lody), action: onCancel)
-        }
-      }
+  static func code(in payload: String) -> String? {
+    let text = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard text.lowercased().hasPrefix(prefix) else { return nil }
+    let code = text.dropFirst(prefix.count).replacingOccurrences(of: "-", with: "").uppercased()
+    // The runtime checks the version and checksum.
+    return code.count == 28 && code.allSatisfy { alphabet.contains($0) } ? code : nil
+  }
+}
+
+enum E2EEScannerAccess: Equatable {
+  case asking
+  case allowed
+  case denied
+  case restricted
+  case unavailable
+
+  static func of(_ status: AVAuthorizationStatus, hasCamera: Bool) -> E2EEScannerAccess {
+    guard hasCamera else { return .unavailable }
+    switch status {
+    case .authorized: return .allowed
+    case .notDetermined: return .asking
+    case .restricted: return .restricted
+    default: return .denied
+    }
+  }
+
+  static var current: E2EEScannerAccess {
+    of(AVCaptureDevice.authorizationStatus(for: .video), hasCamera: AVCaptureDevice.default(for: .video) != nil)
+  }
+
+  /// Why there is no camera picture, and that the code can be typed instead.
+  var message: String? {
+    switch self {
+    case .asking, .allowed: nil
+    case .denied: String(localized: "e2ee.pairing.cameraDenied", bundle: .lody)
+    case .restricted: String(localized: "e2ee.pairing.cameraRestricted", bundle: .lody)
+    case .unavailable: String(localized: "e2ee.pairing.cameraUnavailable", bundle: .lody)
     }
   }
 }
 
+/// Camera-backed QR scanner for `lody://pair/<28-char>` pairing payloads. The page underneath has the
+/// code field, so closing the scanner is how to type the code.
+struct E2EEPairingQRScannerView: View {
+  let hint: String
+  /// Returns false when the QR code is not a Lody pairing code; scanning goes on.
+  let onScanned: (String) -> Bool
+  let onClose: () -> Void
+  @State private var access = E2EEScannerAccess.current
+  @State private var wrongCode = false
+  @Environment(\.scenePhase) private var scenePhase
+
+  init(hint: String, onScanned: @escaping (String) -> Bool, onClose: @escaping () -> Void) {
+    self.hint = hint
+    self.onScanned = onScanned
+    self.onClose = onClose
+  }
+
+  var body: some View {
+    NavigationStack {
+      content
+        .navigationTitle(String(localized: "e2ee.pairing.scanTitle", bundle: .lody))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) {
+            Button(String(localized: "common.cancel", bundle: .lody), action: onClose)
+          }
+        }
+    }
+    .task {
+      guard access == .asking else { return }
+      _ = await AVCaptureDevice.requestAccess(for: .video)
+      access = .current
+    }
+    .onChange(of: scenePhase) { phase in
+      if phase == .active { access = .current }
+    }
+  }
+
+  @ViewBuilder
+  private var content: some View {
+    if access == .allowed {
+      E2EEQRCameraRepresentable(onScanned: read)
+        .ignoresSafeArea()
+        .overlay(alignment: .bottom) { caption }
+    } else if let message = access.message {
+      VStack(spacing: 16) {
+        Image(systemName: "camera.fill")
+          .font(.largeTitle)
+          .foregroundColor(.secondary)
+          .accessibilityHidden(true)
+        Text(message)
+          .multilineTextAlignment(.center)
+          .foregroundColor(.secondary)
+          .accessibilityIdentifier("e2ee-scanner-message")
+        Button(action: onClose) {
+          Text(String(localized: "e2ee.pairing.typeCodeButton", bundle: .lody)).fontWeight(.semibold)
+        }
+        .buttonStyle(LodyProminentButtonStyle())
+        .accessibilityIdentifier("e2ee-scanner-type-code")
+        if access == .denied {
+          Button {
+            guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+            UIApplication.shared.open(url)
+          } label: {
+            Text(String(localized: "native.chat.attachment.openSettings", bundle: .lody)).frame(minHeight: 44)
+          }
+          .accessibilityIdentifier("e2ee-scanner-open-settings")
+        }
+      }
+      .padding(.horizontal, 24)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else {
+      Color.black.ignoresSafeArea()
+    }
+  }
+
+  private var caption: some View {
+    VStack(spacing: 12) {
+      Text(wrongCode ? String(localized: "e2ee.pairing.error.notPairingCode", bundle: .lody) : hint)
+        .font(.subheadline)
+        .multilineTextAlignment(.center)
+        .foregroundColor(.white)
+        .accessibilityIdentifier("e2ee-scanner-caption")
+      Button(action: onClose) {
+        Text(String(localized: "e2ee.pairing.typeCodeButton", bundle: .lody))
+          .fontWeight(.semibold)
+          .foregroundColor(.white)
+          .frame(minHeight: 44)
+      }
+      .accessibilityIdentifier("e2ee-scanner-type-code")
+    }
+    .padding(.horizontal, 16)
+    .padding(.top, 12)
+    .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .padding(.horizontal, 24)
+    .padding(.bottom, 36)
+  }
+
+  /// One frame can hold several QR codes, so any pairing code among them counts.
+  private func read(_ payloads: [String]) -> Bool {
+    if payloads.contains(where: onScanned) { return true }
+    if !wrongCode {
+      wrongCode = true
+      UIAccessibility.post(
+        notification: .announcement, argument: String(localized: "e2ee.pairing.error.notPairingCode", bundle: .lody)
+      )
+    }
+    return false
+  }
+}
+
 private struct E2EEQRCameraRepresentable: UIViewControllerRepresentable {
-  let onScanned: (String) -> Void
+  let onScanned: ([String]) -> Bool
 
   func makeUIViewController(context: Context) -> E2EEQRCameraController {
     E2EEQRCameraController(onScanned: onScanned)
@@ -78,13 +188,13 @@ private struct E2EEQRCameraRepresentable: UIViewControllerRepresentable {
 
 @MainActor
 private final class E2EEQRCameraController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
-  private let onScanned: (String) -> Void
+  private let onScanned: ([String]) -> Bool
   private let session = AVCaptureSession()
   private let captureQueue = DispatchQueue(label: "ai.lody.e2ee.qr-camera", qos: .userInitiated)
   private var previewLayer: AVCaptureVideoPreviewLayer?
-  private var didEmit = false
+  private var accepted = false
 
-  init(onScanned: @escaping (String) -> Void) {
+  init(onScanned: @escaping ([String]) -> Bool) {
     self.onScanned = onScanned
     super.init(nibName: nil, bundle: nil)
   }
@@ -145,17 +255,15 @@ private final class E2EEQRCameraController: UIViewController, AVCaptureMetadataO
     didOutput metadataObjects: [AVMetadataObject],
     from connection: AVCaptureConnection
   ) {
-    guard let readable = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
-          let raw = readable.stringValue,
-          !raw.isEmpty else { return }
+    let payloads = metadataObjects.compactMap { ($0 as? AVMetadataMachineReadableCodeObject)?.stringValue }
+    guard !payloads.isEmpty else { return }
     Task { @MainActor [weak self] in
-      guard let self, !self.didEmit else { return }
-      self.didEmit = true
+      guard let self, !self.accepted, self.onScanned(payloads) else { return }
+      self.accepted = true
       nonisolated(unsafe) let capture = self.session
       self.captureQueue.async {
         capture.stopRunning()
       }
-      self.onScanned(raw)
     }
   }
 }

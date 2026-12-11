@@ -19,8 +19,18 @@ struct SettingsSnapshotStore<Value: Codable & Sendable>: Sendable {
     let raw: String? = await withCheckedContinuation { done in
       LocalStore.queue.async { done.resume(returning: (try? LocalStore.shared.read(key)) ?? nil) }
     }
-    guard let raw else { return nil }
-    return try? JSONDecoder().decode(Value.self, from: Data(raw.utf8))
+    return Self.decode(raw)
+  }
+
+  /// For a list restored once at launch, possibly before its encrypted workspace is unlocked.
+  /// Never put a live read behind it.
+  func readWhenUnlocked() async -> Value? {
+    guard valid else { return nil }
+    return Self.decode(await LocalStore.shared.readWhenUnlocked(key))
+  }
+
+  private static func decode(_ raw: String?) -> Value? {
+    raw.flatMap { try? JSONDecoder().decode(Value.self, from: Data($0.utf8)) }
   }
 
   func write(_ value: Value) {

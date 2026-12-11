@@ -25,34 +25,21 @@ final class OutboxPublished: @unchecked Sendable {
 }
 
 extension OutboxPersistence {
-  private static func workspaceId(forOutboxKey key: String) -> String? {
-    guard key.hasPrefix("pending-sends:") else { return nil }
-    let parts = key.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
-    return parts.count == 3 ? String(parts[2]) : nil
-  }
+  static let local = stored(in: .shared)
 
-  static let local = OutboxPersistence(
-    generation: { LocalStore.shared.generation },
-    read: { key in
-      if let workspace = workspaceId(forOutboxKey: key),
-         WorkspaceModePins.shared.mode(workspace) == .e2ee {
-        return nil
-      }
-      return await withCheckedContinuation { continuation in
-        LocalStore.asyncInteractive { continuation.resume(returning: (try? LocalStore.shared.read(key)) ?? nil) }
-      }
-    },
-    write: { key, value, generation in
-      if let workspace = workspaceId(forOutboxKey: key),
-         WorkspaceModePins.shared.mode(workspace) == .e2ee {
-        return
-      }
-      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-        LocalStore.asyncInteractive {
-          continuation.resume(with: Result { try LocalStore.shared.write(key, value, generation: generation) })
+  static func stored(in store: LocalStore) -> OutboxPersistence {
+    OutboxPersistence(
+      generation: { store.generation },
+      // Treating a locked workspace as empty would overwrite its unsent messages.
+      read: { await store.readWhenUnlocked($0) },
+      write: { key, value, generation in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+          LocalStore.asyncInteractive {
+            continuation.resume(with: Result { try store.write(key, value, generation: generation) })
+          }
         }
-      }
-    })
+      })
+  }
 }
 
 @MainActor

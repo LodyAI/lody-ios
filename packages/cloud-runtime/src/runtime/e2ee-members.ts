@@ -36,6 +36,9 @@ import {
   type E2eeSessionController,
   type UpstreamE2eeModule,
   type WorkspaceKeyMaterial,
+  appendLedgerRecord,
+  retryLedgerConflict,
+  sealEpochEnvelopeForRecipient,
 } from './e2ee-session.ts';
 
 type SealedDeviceStatePayload = Parameters<typeof sealCustodySlot>[3];
@@ -1342,6 +1345,52 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
       throw new ContractError('e2ee_invalid_member_key_package', false);
     }
 
+    const deliverKey = async (frameHex: string) => {
+      await callConvex(
+        deps.bridge,
+        'mutation',
+        'e2eeMailbox:put',
+        {
+          workspaceId: params.workspaceId,
+          credential: freshMaterial.deviceCredential ?? '',
+          id: randomHex(16),
+          frameHex,
+        },
+        params.workspaceId,
+      );
+      // Immediately delete consumed linkSecret after approval.
+      if (token) {
+        await deleteLinkSecret(
+          deps.bridge,
+          accountId,
+          params.workspaceId,
+          token,
+        );
+      }
+      return { ok: true, status: 'approved' } as const;
+    };
+    /** True only for this request's own membership, account and device, all still active. */
+    const isAdmitted = (view: any): boolean => {
+      const state = view.inspectState();
+      const member = state.members.get(
+        bytesToHex(membershipIdRes.success.toBytes()),
+      );
+      const device = state.devices.get(bytesToHex(admittedDeviceIdBytes));
+      return (
+        member?.userId.equals(decodedPkg.request.userId) === true &&
+        device?.kind === 'personal' &&
+        device.membershipId.equals(membershipIdRes.success)
+      );
+    };
+    if (isAdmitted(freshMaterial.verifiedLedger)) {
+      // An earlier approval was accepted, but its reply or the key delivery was lost.
+      const envelope = await sealEpochEnvelopeForRecipient(upstream, {
+        material: freshMaterial,
+        recipientDeviceIdHex: bytesToHex(admittedDeviceIdBytes),
+      });
+      return deliverKey(envelope.frameHex);
+    }
+
     const {
       prefixRecordsHex,
       admitRecordHex,
@@ -1448,58 +1497,49 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
     );
 
     for (const prefixHex of prefixRecordsHex) {
-      await callConvex(
+      await appendLedgerRecord(
         deps.bridge,
-        'action',
-        'e2eeWorkspaces:appendRecord',
         {
           workspaceId: params.workspaceId,
           requestId: randomHex(16),
           recordHex: prefixHex,
         },
-        params.workspaceId,
+        'e2ee_cloud_failed',
       );
     }
 
     // Exact `@lody/cloud-api` `E2eeAppendRecordRequest` for Tag 1 `AdmitMember`:
     // `{ workspaceId, requestId, recordHex, evidenceHex, credentialHash }`.
-    await callConvex(
-      deps.bridge,
-      'action',
-      'e2eeWorkspaces:appendRecord',
-      {
-        workspaceId: params.workspaceId,
-        requestId: randomHex(16),
-        recordHex: admitRecordHex,
-        evidenceHex: decodedPkg.evidenceHex,
-        credentialHash: decodedPkg.credentialHash,
-      },
-      params.workspaceId,
-    );
+    try {
+      await appendLedgerRecord(
+        deps.bridge,
+        {
+          workspaceId: params.workspaceId,
+          requestId: randomHex(16),
+          recordHex: admitRecordHex,
+          evidenceHex: decodedPkg.evidenceHex,
+          credentialHash: decodedPkg.credentialHash,
+        },
+        'e2ee_cloud_failed',
+      );
+    } catch (error) {
+      // The record may have been accepted without its reply arriving. The server then no
+      // longer lists the request, so finish now instead of relying on another attempt.
+      const after = await deps.e2ee
+        .refreshWorkspaceLedger(params.workspaceId)
+        .catch(() => undefined);
+      if (after && isAdmitted(after.material.verifiedLedger)) {
+        return e2eeInviteDecide(params);
+      }
+      throw error;
+    }
 
     // Advance verified ledger state locally and upload the sealed epoch key via `e2eeMailbox:put`.
     freshMaterial.verifiedLedger = nextLedger;
     freshMaterial.ledgerPosition += 1 + prefixRecordsHex.length;
     freshMaterial.ledgerHead = nextHeadHex;
 
-    await callConvex(
-      deps.bridge,
-      'mutation',
-      'e2eeMailbox:put',
-      {
-        workspaceId: params.workspaceId,
-        credential: freshMaterial.deviceCredential ?? '',
-        id: randomHex(16),
-        frameHex: envelopeFrameHex,
-      },
-      params.workspaceId,
-    );
-
-    // Immediately delete consumed linkSecret after approval.
-    if (token) {
-      await deleteLinkSecret(deps.bridge, accountId, params.workspaceId, token);
-    }
-    return { ok: true, status: 'approved' };
+    return deliverKey(envelopeFrameHex);
   }
 
   /**
@@ -1935,7 +1975,8 @@ export function createE2eeMemberService(deps: E2eeMembersDeps) {
     e2eeInviteCreate,
     e2eeInviteJoin,
     e2eeInviteListPending,
-    e2eeInviteDecide,
+    e2eeInviteDecide: (params: z.output<typeof E2eeInviteDecideParams>) =>
+      retryLedgerConflict(() => e2eeInviteDecide(params)),
     e2eeInviteRevoke,
     e2eeMemberRetire,
     e2eeReplaceCheckpoint,

@@ -67,6 +67,9 @@ public final class LodyApplication {
     AuthSession.shared.clearRuntimeStorage = {
       await DataRuntime.clearPersistentStorage()
     }
+    AuthSession.shared.removeWorkspaceStorage = { accountId, workspaceId in
+      await DataRuntime.removeWorkspaceStorage(accountId: accountId, workspaceId: workspaceId)
+    }
     OutboxSession.shared.presenter = { LodyShell.shared.presenter }
     OutboxSession.shared.attach(runtime)
     shares.prepareDelivery = { [weak self] workspaceId, userId in
@@ -81,6 +84,16 @@ public final class LodyApplication {
         MainActor.assumeIsolated { self?.reconcile() }
       })
     }
+    // After `CatalogSession`, which has cleared the list by now.
+    observers.append(NotificationCenter.default.addObserver(forName: .lodyE2EEWorkspaceDidClose, object: nil, queue: .main) { note in
+      guard let id = note.userInfo?["workspaceId"] as? String else { return }
+      MainActor.assumeIsolated {
+        guard !LodyUIVerify.enabled, SessionSource.live.state.workspaceId == id else { return }
+        SessionPreviewCache.shared.clearAll()
+        LodyImagePipeline.clearAuthenticatedMemoryCache()
+        LodyShell.shared.popToRoot()
+      }
+    })
     observers.append(NotificationCenter.default.addObserver(forName: .lodyDataRuntimeEvent, object: nil, queue: .main) { [weak self] note in
       let optionsChanged = note.userInfo?["creationOptionsChanged"] as? Bool == true
       let live = note.userInfo?["state"] as? String == "live"

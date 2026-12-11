@@ -43,6 +43,7 @@ final class AuthSession {
   var presenter: (() -> UIViewController?)?
   var stopRuntime: (() -> Void)?
   var clearRuntimeStorage: (() async -> Void)?
+  var removeWorkspaceStorage: ((_ accountId: String, _ workspaceId: String) async -> Void)?
 
   private var account: AuthAccount?
   private var credential: String?
@@ -204,6 +205,7 @@ final class AuthSession {
   /// - E2EE deletion verifies `deleted == true` before wiping `E2EEKeychain` custody scope and `E2EESessionStore`.
   /// - `WorkspaceModePins` `.e2ee` pins are intentionally preserved so a deleted E2EE workspace ID can never downgrade.
   /// - Removing the workspace triggers `CatalogSession.reconcile()` to fall back to the next available workspace.
+  /// - Its local rows go last, once the runtime has left the workspace.
   func deleteWorkspace(id: String, encrypted: Bool) async throws {
     guard E2EECloud.isValidWorkspaceId(id) else {
       throw AuthFailure(message: String(localized: "auth.error.invalidResponse", bundle: .lody))
@@ -222,6 +224,7 @@ final class AuthSession {
     await commitWorkspaceChange(accountId: account.user.id, credential: credential, generation: generation, clearStreamsGrant: true) { workspaces in
       workspaces.removeAll { $0.id == id }
     }
+    await removeWorkspaceStorage?(account.user.id, id)
   }
 
   private static func mergeWorkspaceMetadata(existing: AuthWorkspace, updated: AuthWorkspace) -> AuthWorkspace {

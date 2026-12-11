@@ -52,6 +52,19 @@ final class RepoSqliteStore: @unchecked Sendable {
     }
   }
 
+  func removeWorkspace(accountId: String, workspaceId: String) throws {
+    try open()
+    let tables = [
+      "docs", "doc_updates", "flock_docs", "flock_doc_updates", "meta_snapshot", "meta_updates",
+      "doc_cursor_urls", "remote_cursors", "replica_checkpoints", "incomplete_recovery",
+    ]
+    try transaction(immediate: true) {
+      for table in tables {
+        try run("DELETE FROM \(table) WHERE scope = ?", [.text(Self.scope(accountId, workspaceId))])
+      }
+    }
+  }
+
   func execute(_ params: RuntimeContract.RepoStorageParams) throws -> RuntimeContract.RepoStorageResult {
     try open()
     switch params {

@@ -23,6 +23,8 @@ struct LodyMenuAvatar {
 final class LodyMenuButton: UIView {
   var selected: ((String) -> Void)?
   var createWorkspace: (() -> Void)?
+  /// Offered only while the menu lists an encrypted workspace.
+  var scanToJoin: (() -> Void)?
   var sized: ((CGFloat) -> Void)?
   private let button = UIButton(type: .system)
   /// Drawn outside the button at a fixed place: the name's cross-fade snapshots the button while the capsule
@@ -141,7 +143,8 @@ final class LodyMenuButton: UIView {
       items: items,
       accountEmail: accountEmail,
       maxWidth: (window?.bounds.width ?? 375) - 32,
-      onCreateWorkspace: createWorkspace
+      onCreateWorkspace: createWorkspace,
+      onScanToJoin: items.contains(where: \.encrypted) ? scanToJoin : nil
     ) { [weak self] id in self?.selected?(id) }
     next.configureAnchoredPresentation(from: button)
     panel = next

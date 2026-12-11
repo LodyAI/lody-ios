@@ -31,7 +31,8 @@ struct WorkspaceMembersService {
 }
 
 enum WorkspaceMembersSections {
-  static func make(_ team: WorkspaceTeam, userId: String, encrypted: Bool, busy: Bool, unlocked: Bool = false) -> [LodyListSection] {
+  static func make(_ team: WorkspaceTeam, userId: String, encrypted: Bool, busy: Bool, unlocked: Bool = false,
+    revoked: Bool = false) -> [LodyListSection] {
     var members = LodyListSection()
     members.id = "members"
     members.header = text("title")
@@ -69,13 +70,16 @@ enum WorkspaceMembersSections {
       approvalRow.subtitle = String(localized: "e2ee.approval.entrySubtitle", bundle: .lody)
       approvalRow.image = "checkmark.shield"
       approvalRow.action = !busy
-      var replaceRow = LodyListRow()
-      replaceRow.id = "e2ee-checkpoint-replace"
-      replaceRow.title = String(localized: "e2ee.checkpoint.title", bundle: .lody)
-      replaceRow.subtitle = String(localized: "e2ee.checkpoint.entrySubtitle", bundle: .lody)
-      replaceRow.image = "arrow.triangle.2.circlepath.circle"
-      replaceRow.action = !busy
-      e2eeSection.rows = [approvalRow, replaceRow]
+      e2eeSection.rows = [approvalRow]
+      if revoked {
+        var rejoinRow = LodyListRow()
+        rejoinRow.id = "e2ee-rejoin"
+        rejoinRow.title = String(localized: "e2ee.gate.revoked.replaceButton", bundle: .lody)
+        rejoinRow.subtitle = String(localized: "e2ee.gate.revoked.title", bundle: .lody)
+        rejoinRow.image = "arrow.triangle.2.circlepath.circle"
+        rejoinRow.action = !busy
+        e2eeSection.rows.append(rejoinRow)
+      }
       sections.append(e2eeSection)
     }
     let pending = team.pending()
@@ -141,6 +145,7 @@ final class WorkspaceMembersController: UIViewController {
   private var busy = false
   private var version = 0
   private var observer: NSObjectProtocol?
+  private let stateObservers = NotificationObservers()
 
   init(workspaceId: String, service: WorkspaceMembersService = .live) {
     self.workspaceId = workspaceId
@@ -168,6 +173,7 @@ final class WorkspaceMembersController: UIViewController {
     observer = NotificationCenter.default.addObserver(forName: .lodyAuthDidChange, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.authChanged() }
     }
+    stateObservers.observe(.lodyE2EESessionStoreDidChange) { [weak self] in self?.render() }
     refresh()
   }
 
@@ -203,8 +209,11 @@ final class WorkspaceMembersController: UIViewController {
     list.setLoading(state.loading)
     list.setNotice(state.notice)
     list.setUnavailable(state.unavailable)
-    let unlocked = encrypted && E2EESessionStore.shared.isUnlocked(workspaceId)
-    list.setSections(team.map { WorkspaceMembersSections.make($0, userId: userId, encrypted: encrypted, busy: busy, unlocked: unlocked) } ?? [])
+    let device = encrypted ? E2EESessionStore.shared.state(for: workspaceId) : nil
+    list.setSections(team.map {
+      WorkspaceMembersSections.make($0, userId: userId, encrypted: encrypted, busy: busy,
+        unlocked: device?.isUnlocked == true, revoked: device?.kind == .revoked)
+    } ?? [])
     renderHeader()
   }
 
@@ -229,9 +238,9 @@ final class WorkspaceMembersController: UIViewController {
     LodyShell.shared.pushNative(page, title: String(localized: "e2ee.approval.title", bundle: .lody), from: self)
   }
 
-  private func openE2EECheckpointReplace() {
-    let page = E2EECheckpointReplaceController(workspaceId: workspaceId)
-    LodyShell.shared.presentNative(page, title: String(localized: "e2ee.checkpoint.title", bundle: .lody))
+  private func openE2EERejoin() {
+    let page = E2EEPairingController(workspaceId: workspaceId)
+    LodyShell.shared.pushNative(page, title: String(localized: "e2ee.gate.revoked.replaceButton", bundle: .lody), from: self)
   }
 
   private func event(_ name: String, _ body: [String: Any]) {
@@ -242,8 +251,8 @@ final class WorkspaceMembersController: UIViewController {
         confirmLeave()
       } else if id == "e2ee-approvals" {
         openE2EEApprovals()
-      } else if id == "e2ee-checkpoint-replace" {
-        openE2EECheckpointReplace()
+      } else if id == "e2ee-rejoin" {
+        openE2EERejoin()
       } else {
         choose(id)
       }
