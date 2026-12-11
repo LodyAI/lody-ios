@@ -41,6 +41,20 @@ const builtinTypes = new Set([
   'dimcode',
 ]);
 
+/**
+ * An edit or removal whose answer was lost keeps its operation. The machine may already have
+ * applied it, so pressing Save or Delete again repeats the same operation (the machine answers
+ * with its first outcome) instead of checking the Agent against the user's older view, which the
+ * applied change would now contradict.
+ */
+const unansweredChanges = new Map<
+  string,
+  { fingerprint: string; operation: AgentConfigOperation; change: AgentChange }
+>();
+export function resetUnansweredChanges() {
+  unansweredChanges.clear();
+}
+
 /** What the shared document will show once the machine republishes; applied to the reply now. */
 export type AgentChange = {
   provider?: Item;
@@ -93,6 +107,20 @@ export async function changeThroughMachine(args: Args): Promise<AgentChange> {
     return outcome;
   };
   const operationId = () => crypto.randomUUID();
+  const pending = (key: string, fingerprint: string) => {
+    const earlier = unansweredChanges.get(key);
+    return earlier?.fingerprint === fingerprint ? earlier : undefined;
+  };
+  const settle = async (
+    key: string,
+    operation: AgentConfigOperation,
+  ): Promise<void> => {
+    // A transport failure leaves the entry for the next press; any machine answer ends it.
+    const outcome = await call(operation);
+    if (outcome.ok || outcome.code !== 'unavailable')
+      unansweredChanges.delete(key);
+    accept(outcome);
+  };
   const find = async (id: string): Promise<AgentConfigView> => {
     const listed = accept(await call({ action: 'list' }));
     const view = listed.configs?.find((item) => item.id === id);
@@ -162,17 +190,27 @@ export async function changeThroughMachine(args: Args): Promise<AgentChange> {
   }
 
   if (request.action === 'delete') {
-    const view = await find(request.base.id);
-    sameProvider(view, request.base);
-    accept(
-      await call({
-        action: 'delete',
-        operationId: operationId(),
-        id: view.id,
-        expectedRevision: view.revision,
-      }),
-    );
-    return { removeProvider: view.id };
+    const key = `delete:${request.workspaceId}:${machine.id}:${request.base.id}`;
+    const fingerprint = JSON.stringify(request.base);
+    const change: AgentChange = { removeProvider: request.base.id };
+    let again = pending(key, fingerprint);
+    if (!again) {
+      const view = await find(request.base.id);
+      sameProvider(view, request.base);
+      again = {
+        fingerprint,
+        change,
+        operation: {
+          action: 'delete',
+          operationId: operationId(),
+          id: view.id,
+          expectedRevision: view.revision,
+        },
+      };
+      unansweredChanges.set(key, again);
+    }
+    await settle(key, again.operation);
+    return change;
   }
 
   const { fields, id, base } = request;
@@ -190,6 +228,17 @@ export async function changeThroughMachine(args: Args): Promise<AgentChange> {
   if (base) {
     if (base.machineId !== machine.id || base.id !== id)
       throw new Error('provider_conflict');
+    const earlier = pending(
+      `edit:${request.workspaceId}:${machine.id}:${id}`,
+      JSON.stringify({ base, fields }),
+    );
+    if (earlier) {
+      await settle(
+        `edit:${request.workspaceId}:${machine.id}:${id}`,
+        earlier.operation,
+      );
+      return earlier.change;
+    }
     view = await find(id);
     sameProvider(view, base);
     if (fields.cliType !== base.cliType || fields.agentType !== base.agentType)
@@ -281,16 +330,12 @@ export async function changeThroughMachine(args: Args): Promise<AgentChange> {
       : view!.revision
     : null;
   const key = `${request.workspaceId}:${machine.id}:${id}`;
-  const operation = saveOperation(key, {
+  const content: AgentConfigOperation = {
     action: 'save',
     expectedRevision,
     config: draft,
     ...(setup ? { setup: true } : {}),
-  });
-  // A lost answer keeps `operation`: pressing Save again repeats it instead of conflicting.
-  const outcome = await call(operation);
-  saveAnswered(key, !outcome.ok && outcome.code === 'unavailable');
-  accept(outcome);
+  };
   const launch = object(config.customAcp);
   const provider: Item = {
     id,
@@ -305,20 +350,38 @@ export async function changeThroughMachine(args: Args): Promise<AgentChange> {
       : [],
     readOnly: false,
   };
-  if (setup)
-    return {
-      setup: {
-        id,
-        machineId: machine.id,
-        name: provider.name,
-        agentType: provider.agentType,
-        status: 'queued',
-        attempt: 1,
-        canRetry: false,
-        canDelete: true,
-      },
-    };
-  return { provider };
+  const change: AgentChange = setup
+    ? {
+        setup: {
+          id,
+          machineId: machine.id,
+          name: provider.name,
+          agentType: provider.agentType,
+          status: 'queued',
+          attempt: 1,
+          canRetry: false,
+          canDelete: true,
+        },
+      }
+    : { provider };
+  if (base) {
+    // The edit's base (and so the conflict check) is fixed now; a lost answer repeats this operation.
+    const editKey = `edit:${key}`;
+    const operation = { ...content, operationId: operationId() };
+    unansweredChanges.set(editKey, {
+      fingerprint: JSON.stringify({ base, fields }),
+      operation,
+      change,
+    });
+    await settle(editKey, operation);
+    return change;
+  }
+  // A lost answer keeps `operation`: pressing Save again repeats it instead of conflicting.
+  const operation = saveOperation(key, content);
+  const outcome = await call(operation);
+  saveAnswered(key, !outcome.ok && outcome.code === 'unavailable');
+  accept(outcome);
+  return change;
 }
 
 /** The user's edit started from `base`; a field the machine now holds differently is a conflict. */
