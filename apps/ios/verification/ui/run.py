@@ -564,6 +564,12 @@ try:
                     ui.wait(lambda items: any(item.get('AXUniqueId') in ('list-unavailable-action', 'list-notice-action') for item in items),
                             'Missing role list retry action')
                 else:
+                    if case == 'home-machine-pairing':
+                        entry = ui.wait(lambda items: next((item.get('AXUniqueId') for item in items
+                                                           if item.get('AXUniqueId') in (ready, 'ipad-home')), None),
+                                        'Missing the onboarding guide or iPad Home')
+                        if entry == 'ipad-home':
+                            pad_motion.show_list(ui)
                     ui.element(ready)
                 result['caseEntrySeconds'] = round(time.monotonic() - entry_started, 2)
                 if case == 'permission':

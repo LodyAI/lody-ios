@@ -3,6 +3,7 @@ import subprocess
 import sys
 
 import catalog
+import pad
 from driver import UI
 
 ui = UI(sys.argv[1], sys.argv[2])
@@ -37,6 +38,7 @@ def command(attempt):
 status('waiting')
 description = catalog.text('home.onboarding.description')
 items = ui.state()
+is_ipad = visible(items, 'ipad-home') is not None
 description_frame = next(i['frame'] for i in items if i.get('AXLabel') == description)
 assert description_frame['x'] >= 16, 'The guide description clips against the leading edge'
 assert description_frame['x'] + description_frame['width'] <= items[0]['frame']['width'] - 16, \
@@ -74,11 +76,22 @@ tap(DISMISS)
 ui.wait(lambda items: not visible(items, STATUS) and not visible(items, COMMAND),
         'The guide stayed after closing with a populated catalog')
 
+
+def fallback(items, can_retry):
+    if is_ipad and not pad.list_visible(items) and any(i.get('AXLabel') == catalog.system('showSidebar') for i in items):
+        pad.show_list(ui)
+        return None
+    if bool(visible(items, GENERATE)) == can_retry:
+        return visible(items, SIGN_IN)
+    return None
+
+
 for scenario in ('failure', 'encrypted'):
     ui.open_case(f'home-machine-pairing-preview-{scenario}')
-    assert ui.element(SIGN_IN)['AXLabel'] == catalog.text('home.onboarding.commandSignIn')
+    hint = ui.wait(lambda items: fallback(items, can_retry=scenario == 'failure'),
+                   f'Missing the {scenario} sign-in fallback')
+    assert hint['AXLabel'] == catalog.text('home.onboarding.commandSignIn')
     assert ui.element(COMMAND)['AXValue'] == INSTALL
-    assert bool(visible(ui.state(), GENERATE)) == (scenario == 'failure')
     ui.capture(f'fallback-{scenario}')
 
 print('PASS: clipboard, countdown, cancellation, renewal, live states and tokenless fallbacks')
