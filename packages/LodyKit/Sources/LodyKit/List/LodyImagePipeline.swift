@@ -129,6 +129,11 @@ enum LodyImagePipeline {
     authenticatedCache.clearMemoryCache()
   }
 
+  static func clearAllMemoryCaches() {
+    authenticatedCache.clearMemoryCache()
+    publicCache.clearMemoryCache()
+  }
+
   static func clearAuthenticatedCache() async {
     authenticatedCache.clearMemoryCache()
     await withCheckedContinuation { continuation in

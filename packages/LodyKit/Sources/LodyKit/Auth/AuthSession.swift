@@ -41,6 +41,7 @@ final class AuthSession {
   private(set) var snapshot = AuthSnapshot()
   var api = AuthAPI()
   var presenter: (() -> UIViewController?)?
+  var lockRuntime: ((E2EELockReason) -> Void)?
   var stopRuntime: (() -> Void)?
   var clearRuntimeStorage: (() async -> Void)?
   var removeWorkspaceStorage: ((_ accountId: String, _ workspaceId: String) async -> Void)?
@@ -313,7 +314,7 @@ final class AuthSession {
     let fresh = try await api.account(token: token)
     guard active(id) else { return }
     if let saved = AuthAccount.userID(boot["account"]), saved != fresh.user.id {
-      try await clearLocal()
+      try await clearLocal(lockReason: .accountSwitch)
       update(id) { setCatalog(nil); initialWorkspace = "" }
     }
     await save(fresh)
@@ -343,7 +344,7 @@ final class AuthSession {
       guard active(id) else { return }
       let fresh = try await api.account(token: token)
       guard active(id) else { return }
-      try await clearLocal()
+      try await clearLocal(lockReason: .accountSwitch)
       // clearLocal suspends: cancellation must be rechecked BEFORE Keychain writes.
       guard active(id) else { return }
       await save(fresh)
@@ -373,13 +374,14 @@ final class AuthSession {
 
   private func clearLocalAndCredentials() async -> Bool {
     var cleared = true
-    do { try await clearLocal() } catch { cleared = false }
+    do { try await clearLocal(lockReason: .logout) } catch { cleared = false }
     do { try clearCredentials() } catch { cleared = false }
     return cleared
   }
 
-  private func clearLocal() async throws {
+  private func clearLocal(lockReason: E2EELockReason = .logout) async throws {
     // Stop producers before clearing their queued writes, including background Sessions.
+    lockRuntime?(lockReason)
     stopRuntime?()
     ShareStore.clear()
     try await Self.onStore { try $0.clear() }

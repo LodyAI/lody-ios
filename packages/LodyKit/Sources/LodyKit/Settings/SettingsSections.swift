@@ -77,12 +77,13 @@ enum SettingsSections {
     )
   }
 
-  /// Always the last group; the Roost beta switch follows Developer Mode only while it is on.
+  /// Always the last group; experimental switches follow Developer Mode only while it is on.
   private static func developerMode() -> LodyListSection {
     let enabled = LodyPreferences.developerModeEnabled
     var rows = [toggleRow("developer-mode", text("developerMode"), image: "hammer", on: enabled)]
     if enabled {
       rows.append(toggleRow("roost-history", text("roostHistory"), image: "externaldrive", on: LodyPreferences.roostHistoryExperimentEnabled))
+      rows.append(toggleRow("rust-runtime", text("rustRuntime"), image: "cpu", on: LodyPreferences.rustRuntimeExperimentEnabled))
     }
     return section("developer-mode", footer: enabled ? text("roostHistoryHint") : "", rows: rows)
   }

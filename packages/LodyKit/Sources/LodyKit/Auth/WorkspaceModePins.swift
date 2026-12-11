@@ -18,8 +18,7 @@ final class WorkspaceModePins: @unchecked Sendable {
   private var verifiedPlaintext: Set<String> = []
   private var unconfirmed: Set<String> = []
   init(file: URL, write: @escaping Writer = { data, url in
-    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try data.write(to: url, options: .atomic)
+    try StorageProtection.writeProtected(data, to: url, protectParentDirectory: false)
   }) { self.file = file; self.write = write }
 
   private var plaintextFile: URL { file.appendingPathExtension("plaintext") }
