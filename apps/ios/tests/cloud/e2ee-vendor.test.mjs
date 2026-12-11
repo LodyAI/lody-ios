@@ -15,7 +15,7 @@ test('vendored E2EE 0.21 files match provenance.json SHA-256 digests', async () 
   const provenance = JSON.parse(
     await readFile(path.join(vendorDir, 'provenance.json'), 'utf8'),
   );
-  assert.equal(provenance.commit, '3b6d2e28125dac649e8f2fecf5ed9bf5638dffd1');
+  assert.equal(provenance.commit, '57d7cfe4f7436072b644f1a2134dde728e1140c3');
   assert.ok(provenance.files.length > 200);
   for (const entry of provenance.files) {
     const buf = await readFile(path.join(vendorDir, entry.path));

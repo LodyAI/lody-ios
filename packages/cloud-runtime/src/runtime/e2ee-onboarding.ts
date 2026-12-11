@@ -2819,10 +2819,9 @@ export function createE2eeOnboardingController(
             id: c.id as string,
             workspaceId: c.workspaceId,
             genesisHash: c.genesisHash.toLowerCase(),
-            deviceName:
-              typeof c.deviceName === 'string' && c.deviceName.trim()
-                ? c.deviceName.trim()
-                : 'New Device',
+            // The announcement's name is unauthenticated relay text; the host shows
+            // "New device" until the pairing code authenticates the request's own label.
+            deviceName: '',
             expiresAt: c.expiresAt,
             state: 'pending',
           });
@@ -2895,10 +2894,8 @@ export function createE2eeOnboardingController(
           rawStatus === 'expired'
             ? rawStatus
             : 'pending';
-        const deviceName =
-          typeof row.deviceName === 'string' && row.deviceName.trim()
-            ? row.deviceName.trim()
-            : 'Device';
+        // Unauthenticated relay text is never shown as a device name.
+        const deviceName = '';
         const approximateLocation =
           typeof row.approximateLocation === 'string' &&
           row.approximateLocation.trim()

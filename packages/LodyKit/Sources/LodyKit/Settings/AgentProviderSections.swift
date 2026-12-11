@@ -11,6 +11,11 @@ struct AgentProviderMachine: Codable, Equatable, Sendable {
   var supportsCodexProfiles: Bool?
   var supportsAuthentication: Bool?
   var supportsPiExtensions: Bool?
+  /// Why this device cannot manage the machine's Agents: `not-owner` or `outdated`.
+  var agentBlock: String?
+
+  /// Whether Agent configuration may be changed here; refreshing and signing in only need `!readOnly`.
+  var canManage: Bool { !readOnly && agentBlock == nil }
 }
 
 struct AgentProviderItem: Codable, Equatable, Sendable {
@@ -23,6 +28,8 @@ struct AgentProviderItem: Codable, Equatable, Sendable {
   var readOnly: Bool = false
   var command: String = ""
   var args: [String] = []
+  /// Saved in the workspace before its machine stored Agents; it cannot run until its owner keeps it.
+  var needsReview: Bool?
 }
 
 struct AgentProviderSetup: Codable, Equatable, Sendable {
@@ -52,6 +59,7 @@ struct AgentProviderSnapshot: Codable, Equatable, Sendable {
   var catalog: [AgentProviderCatalogItem]
   var authRequired: Bool?
   var presets: [ProviderPreset]?
+  var review: AgentProviderReview?
 }
 
 enum AgentProviderSections {
@@ -90,6 +98,16 @@ enum AgentProviderSections {
     providers.id = "providers"
     providers.header = text("title")
     let locked = machine.readOnly
+    let manage = machine.canManage
+    var blocked: [LodyListRow] = []
+    if let message = blockedMessage(machine) {
+      var notice = LodyListRow()
+      notice.id = "providers-blocked"
+      notice.title = message
+      notice.image = "lock"
+      notice.wrapSubtitle = true
+      blocked = [notice]
+    }
     providers.rows = snapshot.setups.filter { $0.machineId == machine.id && $0.agentType != "sorbet" }.map { setup in
       var row = LodyListRow()
       row.id = "provider-setup:\(setup.id)"
@@ -101,11 +119,11 @@ enum AgentProviderSections {
       let canAuthenticate = setup.status == "awaiting-auth" && machine.online && !locked && machine.supportsAuthentication == true
       if !busy {
         if canAuthenticate { row.menuActions.append(action("authenticate", "signIn", "person.crop.circle")) }
-        if setup.canRetry { row.menuActions.append(action("retry", "retry", "arrow.clockwise")) }
-        if setup.canDelete { row.menuActions.append(action("deleteSetup", "delete", "trash", destructive: true)) }
+        if setup.canRetry && manage { row.menuActions.append(action("retry", "retry", "arrow.clockwise")) }
+        if setup.canDelete && manage { row.menuActions.append(action("deleteSetup", "delete", "trash", destructive: true)) }
       }
       row.actions = row.menuActions
-      row.action = !busy && (setup.canRetry || canAuthenticate)
+      row.action = !busy && ((setup.canRetry && manage) || canAuthenticate)
       return row
     }
     let windows = usageWindows(snapshot, machine: machine, usage: usage, now: now)
@@ -115,7 +133,7 @@ enum AgentProviderSections {
       row.title = provider.name.isEmpty ? RemoteSettingsSections.agentName(provider.agentType) : provider.name
       row.image = provider.cliType == "custom" ? "terminal" : "sparkles"
       row.imageAsset = LodyAgentIcon.asset(cliType: provider.cliType, agentType: provider.agentType) ?? ""
-      row.subtitle = subtitle(provider)
+      row.subtitle = provider.needsReview == true ? text("needsReview") : subtitle(provider)
       row.accessibilityValue = quotaSummary(windows[provider.id] ?? [])
       if let refreshing, refreshing.id == provider.id {
         row.subtitle = refreshing.text
@@ -125,13 +143,14 @@ enum AgentProviderSections {
       row.disclosure = true
       row.navigates = true
       if !busy, !locked, !provider.readOnly {
-        row.menuActions = [action("edit", "edit", "pencil")]
-        if machine.online { row.menuActions.append(action("refresh", "refresh", "arrow.clockwise")) }
-        row.menuActions.append(action("delete", "delete", "trash", destructive: true))
+        if manage && provider.needsReview != true { row.menuActions = [action("edit", "edit", "pencil")] }
+        if machine.online && provider.needsReview != true { row.menuActions.append(action("refresh", "refresh", "arrow.clockwise")) }
+        if manage && provider.needsReview != true { row.menuActions.append(action("delete", "delete", "trash", destructive: true)) }
       }
       row.actions = row.menuActions
       return row
     }
+    providers.rows = blocked + providers.rows
     if providers.rows.isEmpty {
       var empty = LodyListRow()
       empty.id = "providers-empty"
@@ -260,6 +279,36 @@ enum AgentProviderSections {
 
   static func text(_ key: String) -> String {
     String(localized: String.LocalizationValue("settings.providers." + key), bundle: .lody)
+  }
+
+  /// The machine keeps every launch field itself; this says why this device may not change them.
+  static func blockedMessage(_ machine: AgentProviderMachine) -> String? {
+    switch machine.agentBlock {
+    case "not-owner": return text("notOwner")
+    case "outdated": return text("blockedOutdated")
+    default: return nil
+    }
+  }
+
+  /// The message for a failed Agent change, from the code the runtime reports.
+  static func writeMessage(_ error: Error) -> String {
+    let described = "\(error) \((error as NSError).localizedDescription)"
+    let mapping: [(String, String)] = [
+      ("provider_conflict", "conflict"),
+      ("provider_not_found", "conflict"),
+      // Codes the machine or the runtime refuses a configuration with.
+      ("invalid_", "invalidSettings"),
+      ("_unsupported", "invalidSettings"),
+      ("provider_not_supported", "invalidSettings"),
+      ("provider_title_managed", "invalidSettings"),
+      ("provider_identity_immutable", "invalidSettings"),
+      ("provider_override", "invalidSettings"),
+      ("machine_outdated", "blockedOutdated"),
+      ("setting_read_only", "notOwner"),
+      ("machine_unavailable", "offlineWrite"),
+    ]
+    if let key = mapping.first(where: { described.contains($0.0) })?.1 { return text(key) }
+    return text("writeFailed")
   }
 }
 

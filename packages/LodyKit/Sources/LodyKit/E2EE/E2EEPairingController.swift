@@ -990,7 +990,7 @@ private struct E2EEPairingView: View {
       Section(header: Text(String(localized: "e2ee.pairing.autoPairPendingHeader", bundle: .lody))) {
         ForEach(model.pendingAutoPairRequests, id: \.id) { req in
           VStack(alignment: .leading, spacing: 6) {
-            Text(req.deviceName)
+            Text(String(localized: "e2ee.pairing.newDevice", bundle: .lody))
               .font(.headline)
             Text(String(req.id.prefix(12)) + "…")
               .font(.system(.caption, design: .monospaced))
@@ -1021,8 +1021,14 @@ private struct E2EEPairingView: View {
       Section(header: Text(String(localized: "e2ee.pairing.manualPendingHeader", bundle: .lody))) {
         ForEach(model.pendingManualPairRequests, id: \.requestId) { req in
           VStack(alignment: .leading, spacing: 4) {
-            Text(req.deviceName)
+            Text(String(localized: "e2ee.pairing.newDevice", bundle: .lody))
               .font(.headline)
+            if req.requestedAt > 0 {
+              Text(Date(timeIntervalSince1970: TimeInterval(req.requestedAt) / 1000)
+                .formatted(date: .abbreviated, time: .shortened))
+                .font(.caption)
+                .foregroundColor(.secondary)
+            }
             if let location = req.approximateLocation, !location.isEmpty {
               Text(location)
                 .font(.caption)

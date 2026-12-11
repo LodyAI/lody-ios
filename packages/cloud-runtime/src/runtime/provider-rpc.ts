@@ -5,6 +5,7 @@ import type {
   AgentProviderOperationParams,
   AgentProviderOperationResult,
 } from '../contract/provider-details';
+import { sealRpcSecret } from './rpc-secret.ts';
 import { registryProviderCatalog } from '../protocol/provider-catalog';
 import { isSubscriptionQuotaEligible } from '../protocol/subscription-quota';
 import {
@@ -49,80 +50,6 @@ function safeURL(raw: unknown): string | undefined {
   } catch {
     return;
   }
-}
-
-// Browser-only port of loro-streams-rpc/rpc-secret.ts. Keep the exact wire and
-// AAD contexts: the independent native graph cannot import its Node root barrel.
-async function sealInput(
-  keyValue: unknown,
-  plaintext: string,
-  context: string,
-) {
-  const key = record(keyValue),
-    jwk = record(key.publicKey);
-  if (
-    key.type !== 'rpc-secret-public-key-v1' ||
-    key.algorithm !== 'ECDH-P256-AES-256-GCM' ||
-    !/^[A-Za-z0-9_-]{1,128}$/.test(text(key.keyId)) ||
-    jwk.kty !== 'EC' ||
-    jwk.crv !== 'P-256'
-  )
-    throw new Error('provider_auth_key_missing');
-  const recipient = await crypto.subtle.importKey(
-    'jwk',
-    {
-      kty: 'EC',
-      crv: 'P-256',
-      x: text(jwk.x),
-      y: text(jwk.y),
-      ext: true,
-      key_ops: [],
-    },
-    { name: 'ECDH', namedCurve: 'P-256' },
-    false,
-    [],
-  );
-  const pair = await crypto.subtle.generateKey(
-    { name: 'ECDH', namedCurve: 'P-256' },
-    false,
-    ['deriveKey'],
-  );
-  const shared = await crypto.subtle.deriveKey(
-    { name: 'ECDH', public: recipient },
-    pair.privateKey,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt'],
-  );
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ciphertext = await crypto.subtle.encrypt(
-    {
-      name: 'AES-GCM',
-      iv,
-      additionalData: new TextEncoder().encode(
-        `lody-machine-rpc-secret-v1\0${key.keyId}\0${context}`,
-      ),
-    },
-    shared,
-    new TextEncoder().encode(plaintext),
-  );
-  const encode = (bytes: Uint8Array) => {
-    let binary = '';
-    for (const b of bytes) binary += String.fromCharCode(b);
-    return btoa(binary)
-      .replace(/\+/g, '-')
-      .replace(/\//g, '_')
-      .replace(/=+$/, '');
-  };
-  const pub = await crypto.subtle.exportKey('jwk', pair.publicKey);
-  return {
-    type: 'rpc-secret-envelope-v1',
-    algorithm: 'ECDH-P256-AES-256-GCM',
-    keyId: key.keyId,
-    ephemeralPublicKey: { kty: pub.kty, crv: pub.crv, x: pub.x, y: pub.y },
-    iv: encode(iv),
-    ciphertext: encode(new Uint8Array(ciphertext)),
-  };
 }
 
 type Flow = {
@@ -366,6 +293,7 @@ export function createProviderRpc(options: {
           action: 'start',
           requestId: args.flowId,
           configId: args.id,
+          rpcSecretVersion: 2,
           ...(args.methodId ? { methodId: args.methodId } : {}),
         },
         controller,
@@ -409,7 +337,7 @@ export function createProviderRpc(options: {
           if (!flow.state.acceptsAuthorizationCode)
             throw new Error('provider_auth_code_unsupported');
           params.action = 'submit-code';
-          params.authorizationCodeEnvelope = await sealInput(
+          params.authorizationCodeEnvelope = await sealRpcSecret(
             flow.key,
             args.authorizationCode,
             `machine/acp-authenticate\0${args.workspaceId}\0${args.machineId}\0${args.flowId}`,
@@ -429,7 +357,7 @@ export function createProviderRpc(options: {
             ...(args.methodId ? { methodId: args.methodId } : {}),
             ...(args.values ? { content: args.values } : {}),
           });
-          params.authenticationInputEnvelope = await sealInput(
+          params.authenticationInputEnvelope = await sealRpcSecret(
             flow.key,
             input,
             `machine/acp-authenticate-input\0${args.workspaceId}\0${args.machineId}\0${args.flowId}\0${args.interactionId}`,

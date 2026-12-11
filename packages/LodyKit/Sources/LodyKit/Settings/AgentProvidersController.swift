@@ -9,8 +9,10 @@ struct AgentProviderRequest: Encodable, Sendable {
   var setup: AgentProviderSetup?
   var base: AgentProviderItem?
   var fields: AgentProviderFields?
+  var revision: Int?
+  var decision: String?
 
-  private enum CodingKeys: String, CodingKey { case workspaceId, action, machineId, id, setup, base, fields }
+  private enum CodingKeys: String, CodingKey { case workspaceId, action, machineId, id, setup, base, fields, revision, decision }
   func encode(to encoder: Encoder) throws {
     var values = encoder.container(keyedBy: CodingKeys.self)
     try values.encode(workspaceId, forKey: .workspaceId)
@@ -21,6 +23,8 @@ struct AgentProviderRequest: Encodable, Sendable {
     if let base { try values.encode(base, forKey: .base) }
     else if action == "save" { try values.encodeNil(forKey: .base) }
     try values.encodeIfPresent(fields, forKey: .fields)
+    try values.encodeIfPresent(revision, forKey: .revision)
+    try values.encodeIfPresent(decision, forKey: .decision)
   }
 }
 
@@ -328,7 +332,7 @@ final class AgentProvidersController: UIViewController {
   }
 
   private func renderHeader() {
-    addItem.isEnabled = live && !busy && machine.map { !$0.readOnly && $0.online } == true
+    addItem.isEnabled = live && !busy && machine.map { $0.canManage && $0.online } == true
     if parent?.navigationItem.rightBarButtonItems?.first !== addItem {
       parent?.navigationItem.rightBarButtonItems = [addItem]
     }
@@ -338,15 +342,17 @@ final class AgentProvidersController: UIViewController {
     if ["refresh", "noticeAction", "unavailableAction"].contains(name) { refresh(); return }
     guard let id = body["id"] as? String else { return }
     guard !busy, let machine else { return }
-    if id == "providers-empty", live, !machine.readOnly, machine.online {
+    if id == "providers-empty", live, machine.canManage, machine.online {
       startAddFlow()
       return
     }
     if let item = snapshot?.providers.first(where: { "provider:\($0.id)" == id && $0.machineId == machine.id }) {
       let action = name == "rowAction" ? body["actionId"] as? String : "edit"
       switch action {
+      case "edit" where item.needsReview == true:
+        if live, machine.canManage { pushReview(item, machine: machine) }
       case "edit": pushEditor(for: item, selectedOption: nil, from: self)
-      case "delete" where live && !item.readOnly && !machine.readOnly:
+      case "delete" where live && !item.readOnly && machine.canManage:
         confirmDelete(name: item.name) { [weak self] in self?.mutate("delete", item: item) }
       case "refresh" where live && machine.online && !item.readOnly && !machine.readOnly:
         refreshModels(item, machine: machine)
@@ -366,6 +372,16 @@ final class AgentProvidersController: UIViewController {
     }
   }
 
+  private func pushReview(_ item: AgentProviderItem, machine: AgentProviderMachine) {
+    let controller = AgentProviderReviewController(machine: machine, item: item, scope: scope, service: service)
+    controller.decided = { [weak self] next in
+      guard let self else { return }
+      self.accept(AgentProviderSections.merging(next, into: self.snapshot, machineID: machine.id))
+      self.render()
+    }
+    LodyShell.shared.pushNative(controller, title: AgentProviderReviewController.title(item), from: self)
+  }
+
   private func availableCatalog(for machine: AgentProviderMachine) -> [AgentProviderCatalogItem] {
     let filtered = (snapshot?.catalog ?? []).filter {
       $0.cliType != "custom" && (machine.supportsSetup || $0.cliType != "builtin" || $0.agentType == "deepseek")
@@ -377,7 +393,7 @@ final class AgentProvidersController: UIViewController {
 
   /// Level 1 -> Level 2A (Type Picker) -> Level 2B (Configure), popping straight back to Level 1 on Create.
   private func startAddFlow() {
-    guard let machine, !busy, live, !machine.readOnly, machine.online else { return }
+    guard let machine, !busy, live, machine.canManage, machine.online else { return }
     let options = availableCatalog(for: machine)
     var pickerRef: AgentProviderTypePickerController?
     let picker = AgentProviderTypePickerController(options: options) { [weak self] chosen in
@@ -390,7 +406,7 @@ final class AgentProvidersController: UIViewController {
 
   private func pushEditor(for item: AgentProviderItem?, selectedOption: AgentProviderCatalogItem?, from source: UIViewController) {
     guard let machine, !busy else { return }
-    if item == nil && (!live || machine.readOnly || !machine.online) { return }
+    if item == nil && (!live || !machine.canManage || !machine.online) { return }
     let key = scope.key
     let editor = AgentProviderEditorController(
       machine: machine,
@@ -442,7 +458,7 @@ final class AgentProvidersController: UIViewController {
   }
 
   private func mutate(_ action: String, item: AgentProviderItem? = nil, setup: AgentProviderSetup? = nil) {
-    guard !busy, live, let machine, !machine.readOnly else { return }
+    guard !busy, live, let machine, machine.canManage else { return }
     generation += 1
     let version = generation, key = scope.key
     let previous = snapshot
@@ -471,7 +487,7 @@ final class AgentProvidersController: UIViewController {
         guard let self, self.generation == version, self.scope.key == key else { return }
         self.busy = false
         self.snapshot = previous
-        LodyToastOverlay.shared.show(message: AgentProviderSections.text("writeFailed"), kind: .error)
+        LodyToastOverlay.shared.show(message: AgentProviderSections.writeMessage(error), kind: .error)
         self.render()
         self.refresh()
       }
@@ -615,7 +631,7 @@ private final class AgentMachineChip: UIControl {
     isAccessibilityElement = true
     let name = machine.name.isEmpty ? machine.id : machine.name
     let status = String(localized: String.LocalizationValue(machine.online ? "devices.online" : "devices.offline"), bundle: .lody)
-    accessibilityLabel = [name, status, machine.readOnly ? AgentProviderSections.text("teammateMachine") : ""].filter { !$0.isEmpty }.joined(separator: ", ")
+    accessibilityLabel = [name, status, (machine.readOnly && (machine.agentBlock ?? "not-owner") == "not-owner") ? AgentProviderSections.text("teammateMachine") : ""].filter { !$0.isEmpty }.joined(separator: ", ")
 
     dot.layer.cornerRadius = 3.5
     dot.backgroundColor = machine.online ? .systemGreen : .tertiaryLabel

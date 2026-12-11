@@ -27,6 +27,14 @@ test('create a project session, open its empty history and dispatch the first tu
     agentType: 'codex',
     env: { SECRET: 'never-project' },
   });
+  machine.set(['agentConfig', 'awaiting-review'], {
+    id: 'awaiting-review',
+    name: 'Awaiting review',
+    machineId: 'm1',
+    cliType: 'builtin',
+    agentType: 'codex',
+    needsReview: true,
+  });
   machine.set(['agentConfig', 'wrong-machine'], {
     id: 'wrong-machine',
     name: 'Invalid',

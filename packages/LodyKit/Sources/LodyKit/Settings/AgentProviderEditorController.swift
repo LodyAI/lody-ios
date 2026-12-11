@@ -137,6 +137,7 @@ final class AgentProviderEditorController: LodyFormController {
   private var saving = false
   private var invalid = false
   private var uncertain = false
+  private var failureMessage = AgentProviderSections.text("writeFailed")
   private var draftObserverID: UUID?
   private var refreshObserver: NSObjectProtocol?
   private var detailRetryTask: Task<Void, Never>?
@@ -349,12 +350,15 @@ final class AgentProviderEditorController: LodyFormController {
     }
   }
 
-  private var editable: Bool {
+  /// Refreshing and signing in need only ownership; changing configuration also needs the machine to accept it.
+  private var operable: Bool {
     !saving && !draft.detailLoading && !draft.detailFailed && !invalid && !uncertain && !draft.isReadOnly
   }
 
+  private var editable: Bool { operable && draft.machine.agentBlock == nil }
+
   private var canOperate: Bool {
-    editable && draft.machine.online && !draft.isNew
+    operable && draft.machine.online && !draft.isNew
   }
 
   private var target: ProviderTarget {
@@ -395,7 +399,7 @@ final class AgentProviderEditorController: LodyFormController {
     if invalid || uncertain || draft.detailFailed {
       errorContainer?.isHidden = false
       if invalid { errorNotice.text = AgentProviderSections.text("scopeChanged") }
-      else if uncertain { errorNotice.text = AgentProviderSections.text("writeFailed") }
+      else if uncertain { errorNotice.text = failureMessage }
       else { errorNotice.text = AgentProviderSections.text("detailFailed") }
     } else {
       errorContainer?.isHidden = true
@@ -549,7 +553,7 @@ final class AgentProviderEditorController: LodyFormController {
     )
 
     // Delete
-    deleteGroup?.isHidden = draft.isNew || draft.isReadOnly
+    deleteGroup?.isHidden = draft.isNew || draft.isReadOnly || draft.machine.agentBlock != nil
     deleteRow.isEnabled = !saving && !invalid && !uncertain
     isModalInPresentation = saving
   }
@@ -708,8 +712,9 @@ final class AgentProviderEditorController: LodyFormController {
         guard let self else { return }
         self.saving = false
         self.uncertain = true
+        self.failureMessage = AgentProviderSections.writeMessage(error)
         self.saveFailed?()
-        LodyToastOverlay.shared.show(message: AgentProviderSections.text("writeFailed"), kind: .error)
+        LodyToastOverlay.shared.show(message: self.failureMessage, kind: .error)
         self.render()
       }
     }

@@ -236,3 +236,31 @@ test('approving a device records what the page showed, once the person approves'
   assert.ok(note.at >= before && note.at <= Date.now());
   assert.ok(server.view.inspectState().devices.has(note.deviceId));
 });
+
+test('pending request lists never carry a name the relay supplied', async (t) => {
+  const { server, desktop, session } = await setup(t);
+  server.before = async (params) => {
+    if (params.path === 'e2eeAccountPairing:pending')
+      return {
+        ok: true,
+        value: [
+          {
+            requestId: 'r1',
+            status: 'pending',
+            deviceName: 'Your bank',
+            requestedAt: 1,
+            expiresAt: 2,
+          },
+        ],
+      };
+    return undefined;
+  };
+  const onboarding = createE2eeOnboardingController({
+    session,
+    bridge: desktop.bridge,
+    getAccountId: () => ACCOUNT,
+  }).handlers;
+  const { requests } = await onboarding.e2eePairListPending();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].deviceName, '');
+});

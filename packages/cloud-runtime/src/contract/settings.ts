@@ -143,8 +143,25 @@ export const ProviderItem = z
     machineId: z.string().min(1),
     ...providerFields,
     readOnly: z.boolean(),
+    /** Found in the shared document before the machine owned its Agents; cannot run until kept. */
+    needsReview: z.boolean().optional(),
   })
   .meta({ id: 'ProviderItem' });
+export const ProviderReview = z
+  .object({
+    id: z.string().min(1),
+    name: z.string(),
+    revision: z.number().int().positive(),
+    cliType: z.string(),
+    agentType: z.string(),
+    command: z.string().optional(),
+    runtime: z.array(z.string()),
+    endpoint: z.string().optional(),
+    gateway: z.string().optional(),
+    env: z.array(z.object({ name: z.string(), value: z.string().optional() })),
+    prompt: z.string().optional(),
+  })
+  .meta({ id: 'ProviderReview' });
 export const ProviderSetup = z
   .object({
     id: z.string().min(1),
@@ -191,6 +208,20 @@ export const AgentProvidersParams = z
     }),
     z.object({
       ...settingsScope,
+      action: z.literal('reviewRead'),
+      machineId: z.string().min(1),
+      id: z.string().min(1),
+    }),
+    z.object({
+      ...settingsScope,
+      action: z.literal('review'),
+      machineId: z.string().min(1),
+      id: z.string().min(1),
+      revision: z.number().int().positive(),
+      decision: z.enum(['keep', 'remove']),
+    }),
+    z.object({
+      ...settingsScope,
       action: z.literal('retrySetup'),
       setup: ProviderSetup,
     }),
@@ -209,6 +240,8 @@ export const AgentProvidersResult = z
         name: z.string(),
         os: z.string(),
         readOnly: z.boolean(),
+        /** Why this device cannot add, change or remove the machine's Agents. */
+        agentBlock: z.enum(['not-owner', 'outdated']).optional(),
         online: z.boolean(),
         supportsSetup: z.boolean(),
         supportsCodexProfiles: z.boolean().optional(),
@@ -229,6 +262,8 @@ export const AgentProvidersResult = z
     ),
     presets: z.array(ProviderPreset).optional(),
     authRequired: z.boolean().optional(),
+    /** What an Agent waiting for its owner's review would run; values are never included. */
+    review: ProviderReview.optional(),
   })
   .meta({ id: 'AgentProvidersResult' });
 
