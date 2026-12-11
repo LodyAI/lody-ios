@@ -1,5 +1,6 @@
 import type { LoroDoc } from 'loro-crdt/base64';
 import type { RpcReply } from './machine-rpc';
+import { createRpcSecretRecipient } from './rpc-secret.ts';
 
 export type PreviewTarget = {
   protocol: 'http' | 'https';
@@ -30,7 +31,6 @@ type Recipient = {
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 const TUNNEL = /^[a-z0-9]+(?:-[a-z0-9]+)*\.trycloudflare\.com$/;
-const ECDH = { name: 'ECDH', namedCurve: 'P-256' } as const;
 const nonces = new Map<string, string>();
 const inFlight = new Map<string, Promise<string | undefined>>();
 let publicOnlyRecipient: Promise<Recipient> | undefined;
@@ -112,51 +112,8 @@ const expiresAt = (r: Record<string, any>) => {
   return (pos(ts) ? ts : Date.now()) + 3_600_000;
 };
 
-const toB64 = (b: Uint8Array) =>
-  btoa(String.fromCharCode(...b))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '');
-const fromB64 = (s: string) => {
-  const b = s.replace(/-/g, '+').replace(/_/g, '/');
-  return Uint8Array.from(
-    atob(b.padEnd(Math.ceil(b.length / 4) * 4, '=')),
-    (c) => c.charCodeAt(0),
-  );
-};
-
 async function responseRecipient(): Promise<Recipient> {
-  const sub = crypto.subtle;
-  const pair = await sub.generateKey(ECDH, false, ['deriveKey']);
-  const { x, y } = await sub.exportKey('jwk', pair.publicKey);
-  const keyId = toB64(crypto.getRandomValues(new Uint8Array(16)));
-  const key = {
-    type: 'rpc-secret-public-key-v1',
-    algorithm: 'ECDH-P256-AES-256-GCM',
-    keyId,
-    publicKey: { kty: 'EC', crv: 'P-256', x, y },
-  };
-  const decrypt = async (env: Record<string, any>, ctx: string) => {
-    if (env.keyId !== keyId) throw new Error('key_mismatch');
-    const epk = { kty: 'EC', crv: 'P-256', ...env.ephemeralPublicKey };
-    const pub = await sub.importKey('jwk', epk, ECDH, false, []);
-    const aes = await sub.deriveKey(
-      { name: 'ECDH', public: pub },
-      pair.privateKey,
-      { name: 'AES-GCM', length: 256 },
-      false,
-      ['decrypt'],
-    );
-    const aad = new TextEncoder().encode(
-      `lody-machine-rpc-secret-v1\0${keyId}\0${ctx}`,
-    );
-    const pt = await sub.decrypt(
-      { name: 'AES-GCM', iv: fromB64(env.iv), additionalData: aad },
-      aes,
-      fromB64(env.ciphertext),
-    );
-    return new TextDecoder().decode(pt);
-  };
+  const { key, decrypt } = await createRpcSecretRecipient();
   return { key, decrypt };
 }
 
