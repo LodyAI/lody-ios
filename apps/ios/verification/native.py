@@ -394,7 +394,7 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
                     compile_core += ['-sdk', sdk, '-target', f'{arch}-apple-ios16.4-simulator']
                 subprocess.run(compile_core + ['-emit-module', '-emit-library', '-static', '-module-name', 'LodyCore',
                     '-emit-module-path', str(directory / 'LodyCore.swiftmodule'), *map(str, sources),
-                    '-o', str(directory / 'libLodyCore.a')], check=True, timeout=120)
+                    '-o', str(directory / 'libLodyCore.a')], check=True, timeout=300)
             command += ['-I', str(directory), '-L', str(directory), '-lLodyCore']
         if name == 'html-preview':
             # This focused check compiles the production document policy without
