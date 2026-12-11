@@ -26,13 +26,13 @@ precondition(registeredRows.first?.title == "old" && registeredRows.first?.actio
 let rows = ProjectVisibilitySections.make(snapshot, catalog: catalog, enabled: true).flatMap(\.rows)
 let own = rows.first { $0.id == "visibility:m1:same" }!
 let foreign = rows.first { $0.id == "visibility:m2:same" }!
-precondition(own.title == "First" && own.options.count == 2, "Owners can change their project")
-precondition(foreign.title == "Second" && foreign.options.isEmpty && !foreign.action, "Foreign projects are read only")
+precondition(own.title == "First" && own.disclosure && own.navigates && own.action, "Owners can open their project detail")
+precondition(foreign.title == "Second" && foreign.disclosure && foreign.navigates && foreign.action, "Foreign projects open read-only detail")
 precondition(!foreign.subtitle.contains("/second"), "Foreign paths stay hidden")
-precondition(own.valueSymbol == "lock" && foreign.valueSymbol == "person.2")
+precondition(own.valueSymbol == "lock" && own.value.isEmpty && foreign.valueSymbol == "person.2" && foreign.value.isEmpty)
 precondition(own.subtitle == "/first" && own.subtitleMono && own.image == "folder")
 let unknown = rows.first { $0.title == "Unknown" }!
-precondition(unknown.id == "unknown:m1:local:unknown" && unknown.options.isEmpty && unknown.valueSymbol == "questionmark.circle")
+precondition(unknown.id == "unknown:m1:local:unknown" && unknown.valueSymbol == "questionmark.circle" && unknown.disclosure)
 // With the user's machines known, an unregistered project on an owned machine is private and
 // editable (desktop); one on another member's machine stays hidden.
 var ownedSnapshot = snapshot
@@ -41,9 +41,16 @@ let ownedRows = ProjectVisibilitySections.make(ownedSnapshot, catalog: SettingsC
   SettingsProject(id: "m2:local:hidden", machineId: "m2", name: "Hidden", rootPath: "/hidden"),
 ]), enabled: true).flatMap(\.rows)
 let unregistered = ownedRows.first { $0.id == "visibility:m1:unknown" }!
-precondition(unregistered.options.count == 2 && unregistered.action && unregistered.valueSymbol == "lock", "Owned unregistered projects are private")
+precondition(unregistered.disclosure && unregistered.action && unregistered.valueSymbol == "lock", "Owned unregistered projects are private")
 precondition(!ownedRows.contains { $0.title == "Hidden" || $0.id.hasPrefix("unknown:") }, "Others' unregistered projects stay hidden")
-precondition(ProjectVisibilitySections.make(snapshot, catalog: catalog, enabled: false).flatMap(\.rows).allSatisfy { !$0.action })
+let filtered = ProjectVisibilitySections.make(snapshot, catalog: catalog, enabled: true, query: "  FIR ").flatMap(\.rows)
+precondition(filtered.map(\.id) == ["visibility:m1:same"], "Search filters projects by name, path or machine")
+let githubSection = ProjectVisibilitySections.githubSection([
+  GitHubProjectRow(repoFullName: "LodyAI/Lody", name: "Lody", private: true),
+  GitHubProjectRow(repoFullName: "acme/web", name: "web", private: false),
+], query: "lody")
+precondition(githubSection?.rows.map(\.id) == ["github:LodyAI/Lody"] && githubSection?.rows.first?.valueSymbol == "lock")
+precondition(ProjectVisibilitySections.pathTail("/Users/alice/dev/lody") == "dev/lody")
 precondition(VisibilityRow(machineId: "a b/é", localProjectId: "x:y", ownerUserId: "o", sharedWithTeam: true, updatedAt: 0).id
   == "visibility:a%20b%2F%C3%A9:x%3Ay", "Ids match encodeURIComponent")
 
