@@ -58,7 +58,8 @@ final class E2EERecoveryPreview {
       plan.workspaces[0].backupMissing = nil
     case .vaultAbandonReplacement:
       plan.replacing = false
-      for index in 0 ... 1 {
+      // Side Project never had a backup, so the notice does not name it.
+      for index in [0, 1, 3] {
         plan.workspaces[index].backedUp = false
         plan.workspaces[index].backupMissing = true
       }

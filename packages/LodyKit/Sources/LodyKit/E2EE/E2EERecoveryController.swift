@@ -12,8 +12,8 @@ private struct E2EERecoveryView: View {
     Form {
       if let notice = model.notice {
         Section {
-          Label(notice.text, systemImage: notice.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-            .foregroundColor(notice.isError ? .red : .green)
+          Label(notice.text, systemImage: notice.style == .success ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+            .foregroundColor(notice.style == .success ? .green : notice.style == .warning ? .orange : .red)
             .font(.footnote)
             .accessibilityIdentifier("e2ee-recovery-status-banner")
         }

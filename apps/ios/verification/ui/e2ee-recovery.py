@@ -101,7 +101,8 @@ assert not present('e2ee-recovery-back-up-button'), 'A backup can be started dur
 ui.capture('e2ee-recovery-replacing')
 tap('e2ee-recovery-abandon-replace-button')
 banner = label('e2ee-recovery-status-banner')
-assert 'Design Team' in banner and 'Research' in banner and 'Family' not in banner, banner
+# Research had a backup; Design Team and Side Project never did, and Family keeps its own.
+assert 'Research' in banner and not any(name in banner for name in ['Design Team', 'Side Project', 'Family']), banner
 has_status('e2ee.recovery.workspaceNotBackedUp')
 assert present('e2ee-recovery-back-up-button')
 ui.capture('e2ee-recovery-abandoned')

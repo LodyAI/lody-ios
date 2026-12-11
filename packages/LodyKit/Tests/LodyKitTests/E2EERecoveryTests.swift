@@ -71,13 +71,33 @@ final class E2EERecoveryTests: XCTestCase {
       await model.load()
       await model.abandonReplacement()
       let notice = try XCTUnwrap(model.notice)
-      XCTAssertEqual(notice.isError, lost)
+      XCTAssertEqual(notice.style, lost ? .warning : .success)
       if lost {
         XCTAssertEqual(notice.text, String(format: String(localized: "e2ee.recovery.replaceAbandonedLost", bundle: .lody), "A"))
       } else {
         XCTAssertEqual(notice.text, String(localized: "e2ee.recovery.replaceAbandoned", bundle: .lody))
       }
     }
+  }
+
+  func testGivingUpAReplacementDoesNotNameAWorkspaceThatNeverHadABackup() async throws {
+    let observed = Observed()
+    observed.plan = plan(replacing: true)
+    let model = E2EERecoveryModel(workspaceId: "this", canOpen: { true }, perform: { params in
+      if params.operation == .vaultAbandonReplacement {
+        observed.plan?.replacing = false
+        for index in [1, 2] {
+          observed.plan?.workspaces[index].backedUp = false
+          observed.plan?.workspaces[index].backupMissing = true
+        }
+      }
+      return Result(ok: true, vaultPlan: observed.plan)
+    })
+    await model.load()
+    await model.abandonReplacement()
+    let notice = try XCTUnwrap(model.notice)
+    XCTAssertEqual(notice.style, .warning)
+    XCTAssertEqual(notice.text, String(format: String(localized: "e2ee.recovery.replaceAbandonedLost", bundle: .lody), "A"))
   }
 
   func testTheFirstBackupCreatesAndLaterOnesOpen() {
@@ -187,7 +207,7 @@ final class E2EERecoveryTests: XCTestCase {
     await action.submit()
     XCTAssertTrue(observed.closed, "The same request cannot open the backup that now exists")
     XCTAssertEqual(observed.notices.count, 1)
-    XCTAssertEqual(observed.notices.first??.isError, true)
+    XCTAssertEqual(observed.notices.first??.style, .error)
   }
 
   func testThePageOffersRestoreOnlyWhileTheWorkspaceIsClosed() async {

@@ -24,8 +24,9 @@ final class E2EERecoveryModel: ObservableObject {
   typealias Perform = @MainActor (RuntimeContract.E2eeRecoveryParams) async throws -> RuntimeContract.E2eeRecoveryResult
 
   struct Notice: Equatable {
+    enum Style { case success, warning, error }
     var text: String
-    var isError = false
+    var style: Style = .success
   }
 
   @Published private(set) var plan: RuntimeContract.E2eeRecoveryVaultPlan?
@@ -144,6 +145,7 @@ final class E2EERecoveryModel: ObservableObject {
     defer { isAbandoning = false }
     var failure: String?
     var stopped = false
+    let before = plan
     do {
       let result = try await perform(.init(operation: .vaultAbandonReplacement, workspaceId: workspaceId))
       stopped = result.ok
@@ -152,19 +154,22 @@ final class E2EERecoveryModel: ObservableObject {
       failure = E2EERecoveryMessage.text(for: error)
     }
     await load()
-    notice = stopped ? abandonedNotice : failure.map { Notice(text: $0, isError: true) }
+    notice = stopped ? abandonedNotice(before: before) : failure.map { Notice(text: $0, style: .error) }
   }
 
   /// The old backup may have been turned off before the replacement stopped, so only the plan read
-  /// afterwards tells which workspaces need a new one.
-  private var abandonedNotice: Notice {
+  /// afterwards tells which workspaces need a new one. A workspace is named only when the plan
+  /// read before showed it backed up; one that never had a backup did not lose it.
+  private func abandonedNotice(before: RuntimeContract.E2eeRecoveryVaultPlan?) -> Notice {
+    let hadBackup = Set(before?.workspaces.filter(\.backedUp).map(\.workspaceId) ?? [])
     let lost = plan.map { plan in
-      plan.workspaces.filter { E2EEBackupStatus($0, in: plan) == .notBackedUp }.map(\.name)
+      plan.workspaces.filter { hadBackup.contains($0.workspaceId) && E2EEBackupStatus($0, in: plan) == .notBackedUp }
+        .map(\.name)
     } ?? []
     guard loadError == nil, !lost.isEmpty else {
       return Notice(text: String(localized: "e2ee.recovery.replaceAbandoned", bundle: .lody))
     }
     let text = String(localized: "e2ee.recovery.replaceAbandonedLost", bundle: .lody)
-    return Notice(text: String(format: text, ListFormatter.localizedString(byJoining: lost)), isError: true)
+    return Notice(text: String(format: text, ListFormatter.localizedString(byJoining: lost)), style: .warning)
   }
 }

@@ -84,7 +84,7 @@ final class E2EERecoveryActionModel: ObservableObject {
   /// offer to open it with the file.
   private func fail(code: String?, message: String?) {
     if draft.settingUp == .file, code?.hasPrefix("e2ee_recovery_file_") != true {
-      finish(message.map { E2EERecoveryModel.Notice(text: $0, isError: true) })
+      finish(message.map { E2EERecoveryModel.Notice(text: $0, style: .error) })
     } else {
       error = message
       finished(nil)
