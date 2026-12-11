@@ -14,6 +14,13 @@ public struct E2EEWorkspaceState: Equatable, Sendable {
 
   public var isUnlocked: Bool { kind == .unlocked }
 
+  /// The server could not be reached, as opposed to a refusal or failed verification.
+  var isConnectionFailure: Bool {
+    guard kind == .error, let reason else { return false }
+    return reason.hasPrefix("e2ee_network_") || reason.hasPrefix("http_5")
+      || ["e2ee_cloud_unavailable", "e2ee_cloud_busy", "convex_token_failed", "timeout"].contains(reason)
+  }
+
   public init(
     workspaceId: String,
     kind: RuntimeContract.E2eeWorkspaceStateKind,
@@ -93,6 +100,12 @@ public final class E2EESessionStore {
   public private(set) var pendingPairing: E2EEPendingPairing?
   public private(set) var pendingUnlockWorkspaceId: String?
   private var attachmentTokens: [String: (token: String, expiresAt: Date)] = [:]
+  /// Workspaces whose user-requested refresh is running.
+  public private(set) var refreshingWorkspaceIds: Set<String> = []
+  /// Installed by `DataRuntime`; tries to unlock again and returns when that attempt ends.
+  public var workspaceRefresher: (@MainActor (_ workspaceId: String) async -> Void)?
+  /// Keeps the progress visible when an attempt ends at once.
+  var minimumRefreshNanoseconds: UInt64 = 600_000_000
   public var attachmentTokenRefresher: (@MainActor (_ workspaceId: String) async -> String?)?
 
   private let pins: WorkspaceModePins
@@ -183,6 +196,26 @@ public final class E2EESessionStore {
       object: self,
       userInfo: ["workspaceId": workspaceId]
     )
+    Task { await refresh(workspaceId: workspaceId) }
+  }
+
+  /// Runs one attempt per workspace at a time. The outcome arrives through `apply`.
+  func refresh(workspaceId: String) async {
+    guard let workspaceRefresher, !isUnlocked(workspaceId),
+          refreshingWorkspaceIds.insert(workspaceId).inserted else { return }
+    postRefreshChange(workspaceId)
+    let minimum = minimumRefreshNanoseconds
+    async let shown: Void? = try? Task.sleep(nanoseconds: minimum)
+    await workspaceRefresher(workspaceId)
+    _ = await shown
+    refreshingWorkspaceIds.remove(workspaceId)
+    postRefreshChange(workspaceId)
+  }
+
+  private func postRefreshChange(_ workspaceId: String) {
+    NotificationCenter.default.post(
+      name: .lodyE2EERefreshDidChange, object: self, userInfo: ["workspaceId": workspaceId]
+    )
   }
 
   public func consumeUnlockRequest() -> String? {
@@ -255,5 +288,7 @@ public final class E2EESessionStore {
 
 public extension Notification.Name {
   static let lodyE2EESessionStoreDidChange = Notification.Name("LodyE2EESessionStoreDidChange")
+  /// Progress only. Separate from the state change, which also drives link routing.
+  static let lodyE2EERefreshDidChange = Notification.Name("LodyE2EERefreshDidChange")
   static let lodyE2EEPendingActionDidChange = Notification.Name("LodyE2EEPendingActionDidChange")
 }

@@ -154,9 +154,27 @@ import LodyCore
       }
       return .init(ok: false, status: reply.status, errorCode: reply.errorCode ?? "e2ee_cloud_failed")
     } catch let error as NSError {
-      let code = ConvexCloud.sanitizeCode(error.localizedDescription) ?? "e2ee_cloud_unavailable"
+      let code = networkCode(error) ?? ConvexCloud.sanitizeCode(error.localizedDescription) ?? "e2ee_cloud_unavailable"
       let status = error.code >= 400 && error.code < 600 ? error.code : nil
       return .init(ok: false, status: status, errorCode: code)
+    }
+  }
+
+  /// Category of a transport failure. The system's description is localized and can
+  /// contain the address, so it is neither shown nor logged.
+  static func networkCode(_ error: NSError) -> String? {
+    guard error.domain == NSURLErrorDomain else { return nil }
+    switch URLError.Code(rawValue: error.code) {
+    case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff, .callIsActive:
+      return "e2ee_network_offline"
+    case .timedOut: return "e2ee_network_timeout"
+    case .cannotFindHost, .dnsLookupFailed: return "e2ee_network_dns"
+    case .cannotConnectToHost, .networkConnectionLost: return "e2ee_network_connection_lost"
+    case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+         .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid:
+      return "e2ee_network_tls"
+    case .cancelled: return "e2ee_network_cancelled"
+    default: return "e2ee_network_failed"
     }
   }
 

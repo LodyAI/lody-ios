@@ -22,6 +22,9 @@ import { resetSharedRpcReplies } from '../machine-rpc';
 import { sessionActionMeta } from '../fork-session';
 import { machineSupportsSessionHistoryProtocol } from '../upstream-roost.js';
 
+/** Below the `start` call's 10 s limit. */
+const E2EE_START_WAIT_MS = 7_000;
+
 export function registerLifecycle(ctx: RuntimeContext) {
   const { channel, state, getGrant, emitSession, markDispatch } = ctx;
   const getDocMeta = (
@@ -222,12 +225,17 @@ export function registerLifecycle(ctx: RuntimeContext) {
       );
       isForegroundActive = active;
       ctx.setForeground?.(active);
+      ctx.e2ee?.setForeground(active);
       if (nextMode === 'e2ee') {
-        const e2eeState = await ctx.e2ee?.activateWorkspace(
-          workspaceId,
-          userId,
-          genesisHash,
-        );
+        // A slow network must not fail `start`, or the host restarts the runtime until
+        // it gives up. A later unlock starts the catalog through `onUnlocked`.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const e2eeState = await Promise.race([
+          ctx.e2ee?.activateWorkspace(workspaceId, userId, genesisHash),
+          new Promise<undefined>((resolve) => {
+            timer = setTimeout(resolve, E2EE_START_WAIT_MS, undefined);
+          }),
+        ]).finally(() => clearTimeout(timer));
         if (version !== scopeStartVersion) return {};
         if (e2eeState?.state !== 'unlocked') {
           return {};
@@ -250,6 +258,7 @@ export function registerLifecycle(ctx: RuntimeContext) {
     });
   channel.handle('setActive', ({ active }) => {
     isForegroundActive = active;
+    ctx.e2ee?.setForeground(active);
     if (!state.workspace) return {};
     ctx.setForeground?.(active);
     if (active) {

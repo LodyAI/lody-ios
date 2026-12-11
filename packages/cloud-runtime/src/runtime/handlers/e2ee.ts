@@ -44,7 +44,8 @@ function failClosed(): never {
 }
 
 /**
- * Registers all E2EE 0.21 runtime calls. `e2eeStatus` returns the live
+ * Registers all E2EE 0.21 runtime calls. `e2eeRefresh` retries a workspace that is
+ * waiting or failed; `e2eeStatus` returns the live
  * per-workspace security state from `ctx.e2ee`; workflow commands delegate to
  * registered extension handlers or fail closed.
  */
@@ -60,6 +61,10 @@ export function registerE2ee(
   };
   channel.handle('e2eeStatus', async ({ workspaceId }) => {
     if (ctx.e2ee) return ctx.e2ee.getStatus(workspaceId);
+    return { workspaceId, state: 'plaintext' as const };
+  });
+  channel.handle('e2eeRefresh', async ({ workspaceId }) => {
+    if (ctx.e2ee) return ctx.e2ee.refreshWorkspace(workspaceId);
     return { workspaceId, state: 'plaintext' as const };
   });
   channel.handle('e2eeCreateWorkspace', async (params) =>

@@ -210,6 +210,30 @@ export function classifyE2eeErrorCode(
   return undefined;
 }
 
+/** A host call that rejects (timeout, channel reset) is a failed reply, not a missing key. */
+async function cloudReply(
+  bridge: E2eeHostBridge,
+  params: Parameters<E2eeHostBridge['cloud']>[0],
+): ReturnType<E2eeHostBridge['cloud']> {
+  try {
+    return await bridge.cloud(params);
+  } catch (error) {
+    return {
+      ok: false,
+      errorCode:
+        error instanceof ContractError ? error.code : 'e2ee_cloud_unavailable',
+    };
+  }
+}
+
+/**
+ * Delays between automatic attempts while a foreground workspace waits for
+ * approval, a key or the network; the last one repeats.
+ */
+export const E2EE_RETRY_DELAYS_MS = [
+  2_000, 4_000, 8_000, 15_000, 30_000, 60_000,
+] as const;
+
 export const CUSTODY_SLOT_NAME = 'device.sealed.v2';
 const CUSTODY_IV_BYTES = 12;
 
@@ -404,6 +428,8 @@ export type VerifiedLedgerFetchResult =
         'plaintext' | 'unlocked'
       >;
       readonly errorCode: string;
+      /** The server could not be read; nothing was learned about this device. */
+      readonly unavailable?: true;
     };
 
 /**
@@ -430,7 +456,7 @@ export async function fetchAndVerifyWorkspaceLedger(
       ...(nextCursor !== null ? { cursor: nextCursor } : { fromIndex: 0 }),
       limit: 129,
     };
-    const historyReply = await bridge.cloud({
+    const historyReply = await cloudReply(bridge, {
       transport: 'convex',
       kind: 'action',
       path: 'e2eeWorkspaces:history',
@@ -454,6 +480,7 @@ export async function fetchAndVerifyWorkspaceLedger(
         ok: false,
         haltState: 'error',
         errorCode: historyReply.errorCode ?? 'ledger_unavailable',
+        unavailable: true,
       };
     }
     const page = historyReply.value as {
@@ -744,8 +771,110 @@ export class E2eeSessionController {
     }>
   >();
 
-  constructor(bridge: E2eeHostBridge) {
+  /** Bumped whenever an activation in flight may no longer change the workspace. */
+  private activationVersion = 0;
+  private activation: Promise<E2eeStateEvent> | undefined;
+  /** Version of the attempt `activation` belongs to. */
+  private activationOwner = 0;
+  private foreground = false;
+  /** The active workspace waits for something another attempt can obtain. */
+  private retryable = false;
+  private retryAttempt = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+  private readonly retryDelays: readonly number[];
+
+  constructor(
+    bridge: E2eeHostBridge,
+    retryDelays: readonly number[] = E2EE_RETRY_DELAYS_MS,
+  ) {
     this.bridge = bridge;
+    this.retryDelays = retryDelays;
+  }
+
+  /** Returning to the foreground retries at once; the background never polls. */
+  setForeground(active: boolean): void {
+    const resumed = active && !this.foreground;
+    this.foreground = active;
+    if (!active) {
+      this.clearRetryTimer();
+    } else if (resumed && this.retryable) {
+      this.retryAttempt = 0;
+      void this.retry();
+    }
+  }
+
+  /** True while waiting for approval, a key or the network, never for a refusal. */
+  isRetryable(workspaceId: string): boolean {
+    return this.retryable && this.activeWorkspaceId === workspaceId;
+  }
+
+  /** User-requested attempt; joins one already running. */
+  async refreshWorkspace(workspaceId: string): Promise<E2eeStateEvent> {
+    if (
+      this.activeWorkspaceId !== workspaceId ||
+      this.activeMode !== 'e2ee' ||
+      (this.getStatus(workspaceId).state === 'unlocked' && !this.retryable)
+    ) {
+      return this.getStatus(workspaceId);
+    }
+    this.retryAttempt = 0;
+    await this.retry();
+    return this.getStatus(workspaceId);
+  }
+
+  private async retry(): Promise<void> {
+    this.clearRetryTimer();
+    const workspaceId = this.activeWorkspaceId;
+    const accountId = this.activeAccountId;
+    try {
+      if (this.activation) await this.activation;
+      else if (this.activeMaterial) {
+        await this.refreshWorkspaceLedger(workspaceId);
+      } else {
+        await this.activateWorkspace(
+          workspaceId,
+          accountId,
+          this.pinnedGenesisHash(workspaceId),
+        );
+      }
+    } catch {
+      // The published state already says what is wrong; only waiting states retry.
+      if (
+        this.activeWorkspaceId === workspaceId &&
+        this.activeAccountId === accountId
+      ) {
+        this.scheduleRetry();
+      }
+    }
+  }
+
+  private setRetryable(retryable: boolean): void {
+    this.retryable = retryable;
+    if (retryable) {
+      this.scheduleRetry();
+    } else {
+      this.retryAttempt = 0;
+      this.clearRetryTimer();
+    }
+  }
+
+  private scheduleRetry(): void {
+    if (!this.foreground || !this.retryable || this.retryTimer) return;
+    const delay =
+      this.retryDelays[
+        Math.min(this.retryAttempt, this.retryDelays.length - 1)
+      ];
+    this.retryAttempt += 1;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      void this.retry();
+    }, delay);
+  }
+
+  private clearRetryTimer(): void {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
   }
 
   setDeviceProfile(profile: E2eeDeviceProfile | undefined): void {
@@ -906,6 +1035,9 @@ export class E2eeSessionController {
       this.activeMode !== mode
     ) {
       this.pendingLedgerRefreshes.clear();
+      this.activationVersion += 1;
+      this.activation = undefined;
+      this.setRetryable(false);
     }
     this.activeWorkspaceId = workspaceId;
     this.activeAccountId = accountId;
@@ -982,6 +1114,8 @@ export class E2eeSessionController {
     if (this.activeMaterial && this.activeMaterial !== material) {
       wipeKeyMaterial(this.activeMaterial);
     }
+    this.activationVersion += 1;
+    this.setRetryable(false);
     this.activeMaterial = material;
     this.activeWorkspaceId = material.workspaceId;
     this.activeAccountId = material.accountId;
@@ -1075,11 +1209,12 @@ export class E2eeSessionController {
         new Map<number, VerifiedEpochEnvelopeRecord>();
       material.epochEnvelopes = epochEnvelopes;
 
-      if (
+      const missing =
         !material.epochKeys.has(fetched.epoch) &&
-        !epochEnvelopes.has(fetched.epoch)
-      ) {
-        await hydrateEpochFromMailbox(this.bridge, upstream, {
+        !epochEnvelopes.has(fetched.epoch);
+      let hydrated: EpochHydration | undefined;
+      if (missing) {
+        hydrated = await hydrateEpochKey(this.bridge, upstream, {
           accountId: material.accountId,
           workspaceId,
           genesisHash: material.genesisHash,
@@ -1105,12 +1240,17 @@ export class E2eeSessionController {
       if (!isStillActive()) {
         throw new ContractError('e2ee_workspace_locked', false);
       }
+      if (hydrated?.status === 'halted') {
+        this.haltWorkspace(workspaceId, hydrated.state, hydrated.code, {
+          deviceId: material.deviceId,
+        });
+        throw new ContractError(hydrated.code, false);
+      }
+      const installed = !hydrated || hydrated.status === 'installed';
+      // An open workspace keeps its older epochs readable and fetches the new key again.
+      this.setRetryable(!installed);
 
-      if (
-        fetched.epoch > previousEpoch &&
-        (material.epochKeys.has(fetched.epoch) ||
-          epochEnvelopes.has(fetched.epoch))
-      ) {
+      if (installed && (missing || fetched.epoch > previousEpoch)) {
         this.publishState({
           workspaceId,
           state: 'unlocked',
@@ -1149,8 +1289,15 @@ export class E2eeSessionController {
     extra?: Partial<
       Pick<E2eeStateEvent, 'safetyNumber' | 'requiresRecovery' | 'deviceId'>
     >,
+    retryable = false,
   ): E2eeStateEvent {
+    if (this.activeWorkspaceId === workspaceId) {
+      this.activationVersion += 1;
+      this.setRetryable(retryable);
+    }
+    let deviceId: string | undefined;
     if (this.activeMaterial?.workspaceId === workspaceId) {
+      deviceId = this.activeMaterial.deviceId;
       wipeKeyMaterial(this.activeMaterial);
       this.activeMaterial = undefined;
     }
@@ -1164,6 +1311,7 @@ export class E2eeSessionController {
       state,
       genesisHash: this.pinnedGenesisHash(workspaceId),
       reason,
+      ...(deviceId ? { deviceId } : {}),
       ...extra,
     });
   }
@@ -1186,30 +1334,51 @@ export class E2eeSessionController {
     genesisHash?: string,
   ): Promise<E2eeStateEvent> {
     this.onScopeChange(workspaceId, accountId, 'e2ee', genesisHash);
+    this.clearRetryTimer();
+    const version = ++this.activationVersion;
+    const activation = this.runActivation(workspaceId, accountId, version);
+    this.activation = activation;
+    this.activationOwner = version;
+    try {
+      return await activation;
+    } finally {
+      if (this.activation === activation) this.activation = undefined;
+    }
+  }
+
+  private async runActivation(
+    workspaceId: string,
+    accountId: string,
+    version: number,
+  ): Promise<E2eeStateEvent> {
+    const isCurrent = () => this.activationVersion === version;
+    // A newer activation, unlock or halt decides the state; an old attempt only reports it.
+    const superseded = async () => {
+      if (
+        this.activation &&
+        this.activationOwner !== version &&
+        this.activeWorkspaceId === workspaceId &&
+        this.activeAccountId === accountId
+      ) {
+        await this.activation.catch(() => {});
+      }
+      return this.getStatus(workspaceId);
+    };
     const upstream = await loadUpstreamE2ee();
 
-    if (
-      this.activeWorkspaceId !== workspaceId ||
-      this.activeAccountId !== accountId
-    ) {
-      return this.getStatus(workspaceId);
-    }
+    if (!isCurrent()) return superseded();
 
     let stored: SealedDeviceStatePayload | undefined;
     try {
       stored = await openCustodySlot(this.bridge, accountId, workspaceId);
     } catch {
+      if (!isCurrent()) return superseded();
       return this.haltWorkspace(workspaceId, 'locked', 'corrupt_device_slot', {
         requiresRecovery: true,
       });
     }
 
-    if (
-      this.activeWorkspaceId !== workspaceId ||
-      this.activeAccountId !== accountId
-    ) {
-      return this.getStatus(workspaceId);
-    }
+    if (!isCurrent()) return superseded();
 
     if (!stored) {
       return this.haltWorkspace(workspaceId, 'locked', 'missing_device_keys', {
@@ -1225,12 +1394,7 @@ export class E2eeSessionController {
       workspaceId,
       credential: stored.deviceCredential,
     });
-    if (
-      this.activeWorkspaceId !== workspaceId ||
-      this.activeAccountId !== accountId
-    ) {
-      return this.getStatus(workspaceId);
-    }
+    if (!isCurrent()) return superseded();
     if (!fetched.ok) {
       const PENDING_APPROVAL_EXPECTED_ERRORS = new Set([
         'e2ee_device_unauthorized',
@@ -1249,12 +1413,15 @@ export class E2eeSessionController {
           'awaiting_approval',
           'awaiting_admin_approval',
           { safetyNumber: stored.safetyNumber, deviceId: stored.deviceId },
+          true,
         );
       }
-      return this.haltWorkspace(
+      return this.haltUnlessRefused(
         workspaceId,
         fetched.haltState,
         fetched.errorCode,
+        stored.deviceId,
+        fetched.unavailable,
       );
     }
     const page = {
@@ -1288,6 +1455,7 @@ export class E2eeSessionController {
         'awaiting_approval',
         'device_not_admitted_in_verified_ledger',
         { safetyNumber: stored.safetyNumber, deviceId: stored.deviceId },
+        true,
       );
     }
 
@@ -1340,7 +1508,7 @@ export class E2eeSessionController {
     }
 
     if (!epochKeys.has(currentEpoch) && !epochEnvelopes.has(currentEpoch)) {
-      await hydrateEpochFromMailbox(this.bridge, upstream, {
+      const hydrated = await hydrateEpochKey(this.bridge, upstream, {
         accountId,
         workspaceId,
         genesisHash: page.genesisHash,
@@ -1357,17 +1525,32 @@ export class E2eeSessionController {
         epochKeys,
         epochEnvelopes,
         existingStored: stored,
+        isStillActive: isCurrent,
         onInstallationReported: (wsId, ep) => {
           this.reportedInstallations.add(`${wsId}:${ep}`);
         },
       });
-      if (!epochKeys.has(currentEpoch) && !epochEnvelopes.has(currentEpoch)) {
+      if (!isCurrent()) {
         wipeLocal();
+        return superseded();
+      }
+      if (hydrated.status !== 'installed') wipeLocal();
+      if (hydrated.status === 'halted' || hydrated.status === 'unavailable') {
+        return this.haltUnlessRefused(
+          workspaceId,
+          hydrated.status === 'halted' ? hydrated.state : 'error',
+          hydrated.code,
+          stored.deviceId,
+          hydrated.status === 'unavailable',
+        );
+      }
+      if (hydrated.status === 'missing') {
         return this.haltWorkspace(
           workspaceId,
           'awaiting_keys',
           'missing_active_epoch_key',
           { safetyNumber: stored.safetyNumber, deviceId: stored.deviceId },
+          true,
         );
       }
     } else if (stored.pendingState) {
@@ -1379,6 +1562,10 @@ export class E2eeSessionController {
       };
       delete cleared.pendingState;
       await sealCustodySlot(this.bridge, accountId, workspaceId, cleared);
+      if (!isCurrent()) {
+        wipeLocal();
+        return superseded();
+      }
     }
 
     const material: WorkspaceKeyMaterial = {
@@ -1400,6 +1587,38 @@ export class E2eeSessionController {
     };
 
     return this.installUnlockedMaterial(material);
+  }
+
+  /** A failed read never turns a refusal already verified for this device into an error. */
+  private haltUnlessRefused(
+    workspaceId: string,
+    state: Exclude<E2eeWorkspaceStateKind, 'plaintext' | 'unlocked'>,
+    code: string,
+    deviceId: string,
+    unavailable = false,
+  ): E2eeStateEvent {
+    const known = this.states.get(workspaceId);
+    if (
+      unavailable &&
+      (known?.state === 'revoked' || known?.state === 'upgrade_required') &&
+      known.deviceId === deviceId
+    ) {
+      return this.haltWorkspace(
+        workspaceId,
+        known.state,
+        known.reason ?? code,
+        {
+          deviceId,
+        },
+      );
+    }
+    return this.haltWorkspace(
+      workspaceId,
+      state,
+      code,
+      { deviceId },
+      unavailable,
+    );
   }
 
   /**
@@ -1493,6 +1712,10 @@ export class E2eeSessionController {
 
   /** Wipes all active key material on runtime shutdown/reset. */
   dispose(): void {
+    this.activationVersion += 1;
+    this.activation = undefined;
+    this.foreground = false;
+    this.setRetryable(false);
     if (this.activeMaterial) {
       wipeKeyMaterial(this.activeMaterial);
       this.activeMaterial = undefined;
@@ -1574,6 +1797,9 @@ export class E2eeSessionController {
         if (row.status === 'InstallationReported') {
           return;
         }
+        // The server accepts only an envelope it stores in the mailbox; a key read
+        // from a staged group has none.
+        if (row.status === 'NeedsEnvelope') return;
         if (
           typeof row.revision !== 'number' ||
           !Number.isSafeInteger(row.revision) ||
@@ -1626,62 +1852,170 @@ export class E2eeSessionController {
   }
 }
 
-async function verifyAndOpenEpochEnvelope(
+type EnvelopeOpenResult =
+  | { readonly status: 'opened'; readonly key: unknown }
+  /** These exact bytes can never be opened, or their sender was retired. */
+  | { readonly status: 'rejected' | 'retired' }
+  /** Wrong routing, an unknown sender or a local failure says nothing about the bytes. */
+  | { readonly status: 'skipped' };
+
+/**
+ * Opens an epoch envelope under the verified ledger. The key always has to match
+ * the ledger's commitment for `epoch`, and this device has to be active.
+ *
+ * `received` is for mailbox bytes: the epoch must be current and the sender still
+ * active. `installed` is for envelopes that already passed that check, or that a
+ * committed rotation record vouches for. They stay readable after the epoch or
+ * their sender is retired, as an installed key does on the other clients.
+ */
+async function openEnvelope(
   upstream: UpstreamE2eeModule,
   args: {
-    genesisHash: string;
-    epoch: number;
-    senderDeviceId: string;
-    recipientDeviceId: string;
-    seeds: DeviceKeyTriad;
-    frame: Uint8Array;
-    verifiedLedger: unknown;
+    readonly genesisHash: string;
+    readonly epoch: number;
+    readonly senderDeviceId: string;
+    readonly recipientDeviceId: string;
+    readonly seeds: DeviceKeyTriad;
+    readonly frame: Uint8Array;
+    readonly verifiedLedger: unknown;
   },
-): Promise<unknown | undefined> {
+  source: 'received' | 'installed',
+): Promise<EnvelopeOpenResult> {
   const { e2eeProtocol, e2eeBrowserCrypto } = upstream;
-  const genesisRes = e2eeProtocol.Bytes.genesisHash(
-    hexToBytes(args.genesisHash),
-  );
-  const epochRes = e2eeProtocol.Bytes.epochNumber(args.epoch);
-  const senderRes = e2eeProtocol.Bytes.deviceId(
-    hexToBytes(args.senderDeviceId),
-  );
-  const recipientRes = e2eeProtocol.Bytes.deviceId(
-    hexToBytes(args.recipientDeviceId),
-  );
+  const view = args.verifiedLedger as any;
+  const recipientId = args.recipientDeviceId.toLowerCase();
+  const senderId = args.senderDeviceId.toLowerCase();
+  const routing = e2eeProtocol.envelopeRouting(args.frame);
   if (
-    genesisRes._tag !== 'Success' ||
-    epochRes._tag !== 'Success' ||
-    senderRes._tag !== 'Success' ||
-    recipientRes._tag !== 'Success'
+    routing._tag !== 'Success' ||
+    routing.success.genesis !== args.genesisHash.toLowerCase() ||
+    routing.success.epoch !== args.epoch ||
+    routing.success.recipient !== recipientId ||
+    routing.success.sender !== senderId
   ) {
-    return undefined;
+    return { status: 'skipped' };
   }
+  const genesis = e2eeProtocol.Bytes.genesisHash(hexToBytes(args.genesisHash));
+  const epoch = e2eeProtocol.Bytes.epochNumber(args.epoch);
+  const sender = e2eeProtocol.Bytes.deviceId(hexToBytes(senderId));
+  const recipient = e2eeProtocol.Bytes.deviceId(hexToBytes(recipientId));
+  if (
+    genesis._tag !== 'Success' ||
+    epoch._tag !== 'Success' ||
+    sender._tag !== 'Success' ||
+    recipient._tag !== 'Success'
+  ) {
+    return { status: 'skipped' };
+  }
+  const context = {
+    genesis: genesis.success,
+    epoch: epoch.success,
+    sender: sender.success,
+    recipient: recipient.success,
+  };
   try {
-    return await Effect.runPromise(
+    const devices = view.inspectState().devices;
+    const own = devices.get(recipientId);
+    const signingKey = e2eeProtocol.historicalDeviceSigningKey(
+      view,
+      sender.success,
+    );
+    const fact = e2eeProtocol.epochHistoryPacket(view, args.epoch);
+    if (
+      !own ||
+      signingKey._tag !== 'Success' ||
+      fact._tag !== 'Success' ||
+      fact.success.abandoned
+    ) {
+      return { status: 'skipped' };
+    }
+    const signed = e2eeProtocol.authenticateEpochEnvelopeSignature(
+      context,
+      signingKey.success,
+      args.frame,
+    );
+    if (signed._tag !== 'Success') {
+      return {
+        status:
+          (signed.failure as { code?: string }).code === 'bad-signature'
+            ? 'rejected'
+            : 'skipped',
+      };
+    }
+    if (source === 'received' && !devices.has(senderId)) {
+      return { status: 'retired' };
+    }
+    const key = await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
-          const browserDevice = yield* e2eeBrowserCrypto.importBrowserDevice({
+          const device = yield* e2eeBrowserCrypto.importBrowserDevice({
             signingPrivate: args.seeds.transportSeed,
             encryptionPrivate: args.seeds.encryptionSeed,
           });
-          return yield* e2eeProtocol.openEpochEnvelope({
-            context: {
-              genesis: genesisRes.success,
-              epoch: epochRes.success,
-              sender: senderRes.success,
-              recipient: recipientRes.success,
-            },
-            pair: browserDevice.encryption,
-            frame: args.frame,
-            ledger: () => Effect.succeed(args.verifiedLedger),
-          });
+          if (source === 'received') {
+            return yield* e2eeProtocol.openEpochEnvelope({
+              context,
+              pair: device.encryption,
+              frame: args.frame,
+              ledger: () => Effect.succeed(view),
+            });
+          }
+          const opened = yield* e2eeProtocol.openEpochKeyHpke(
+            device.encryption,
+            own.encryptionPublicKey,
+            context,
+            signed.success,
+          );
+          const commitment = e2eeProtocol.commitEpochKey(
+            view.genesis,
+            args.epoch,
+            opened,
+          );
+          if (
+            commitment._tag !== 'Success' ||
+            !commitment.success.equals(fact.success.commitment)
+          ) {
+            return yield* Effect.fail({ code: 'commitment-mismatch' });
+          }
+          return opened;
         }),
       ) as Effect.Effect<unknown, unknown, never>,
     );
-  } catch {
-    return undefined;
+    return { status: 'opened', key };
+  } catch (error) {
+    const code = (error as { code?: string } | undefined)?.code;
+    return {
+      status:
+        code === 'bad-signature' ||
+        code === 'commitment-mismatch' ||
+        code === 'open-failed'
+          ? 'rejected'
+          : 'skipped',
+    };
   }
+}
+
+async function openInstalledEnvelope(
+  upstream: UpstreamE2eeModule,
+  material: WorkspaceKeyMaterial,
+  epoch: number,
+): Promise<unknown | undefined> {
+  const envelope = material.epochEnvelopes?.get(epoch);
+  if (!envelope || !material.verifiedLedger) return undefined;
+  const opened = await openEnvelope(
+    upstream,
+    {
+      genesisHash: material.genesisHash,
+      epoch,
+      senderDeviceId: envelope.senderDeviceId,
+      recipientDeviceId: material.deviceId,
+      seeds: material.seeds,
+      frame: envelope.frame,
+      verifiedLedger: material.verifiedLedger,
+    },
+    'installed',
+  );
+  return opened.status === 'opened' ? opened.key : undefined;
 }
 
 /**
@@ -1823,11 +2157,19 @@ export async function requestMailboxRepair(
   return reply.ok;
 }
 
+type StagedEnvelopeResult =
+  | {
+      readonly status: 'installed';
+      readonly senderDeviceId: string;
+      readonly frame: Uint8Array;
+    }
+  | { readonly status: 'missing' }
+  | { readonly status: 'unavailable'; readonly code: string };
+
 /**
- * Reads and verifies an epoch staged group (`query e2eeEpochStaging:readGroup`)
- * when a large-workspace rotation staged envelopes in batch groups rather than
- * direct single-envelope mailbox delivery, returning the verified envelope for
- * `args.deviceId` if present and cryptographically valid.
+ * Reads this device's envelope from the group staged with the committed rotation
+ * record (`query e2eeEpochStaging:readGroup`). Web and desktop rotations deliver
+ * every key this way and leave the mailbox empty.
  */
 export async function readEpochKeyFromStagedGroup(
   bridge: E2eeHostBridge,
@@ -1841,25 +2183,22 @@ export async function readEpochKeyFromStagedGroup(
     readonly seeds: DeviceKeyTriad;
     readonly verifiedLedger: unknown;
   },
-): Promise<
-  { readonly senderDeviceId: string; readonly frame: Uint8Array } | undefined
-> {
-  if (!args.credential || !args.verifiedLedger) return undefined;
+): Promise<StagedEnvelopeResult> {
+  const missing = { status: 'missing' } as const;
+  if (!args.credential || !args.verifiedLedger) return missing;
   const { e2eeHost, e2eeProtocol } = upstream;
-  const keyRes =
-    typeof e2eeHost.getCommittedEpochStagingKey === 'function'
-      ? e2eeHost.getCommittedEpochStagingKey(
-          args.verifiedLedger,
-          args.targetEpoch,
-        )
-      : undefined;
-  if (!keyRes || keyRes._tag !== 'Success') return undefined;
-  const wireKeyRes = e2eeHost.ownEpochStagedGroupKey(keyRes.success);
-  if (wireKeyRes._tag !== 'Success') return undefined;
+  const view = args.verifiedLedger as any;
+  const committed = e2eeHost.getCommittedEpochStagingKey(
+    view,
+    args.targetEpoch,
+  );
+  if (committed._tag !== 'Success') return missing;
+  const wireKeyRes = e2eeHost.ownEpochStagedGroupKey(committed.success);
+  if (wireKeyRes._tag !== 'Success') return missing;
   const wireKey = wireKeyRes.success;
-  if (wireKey.genesis !== args.genesisHash.toLowerCase()) return undefined;
+  if (wireKey.genesis !== args.genesisHash.toLowerCase()) return missing;
 
-  const reply = await bridge.cloud({
+  const reply = await cloudReply(bridge, {
     transport: 'convex',
     kind: 'query',
     path: 'e2eeEpochStaging:readGroup',
@@ -1870,60 +2209,81 @@ export async function readEpochKeyFromStagedGroup(
       key: wireKey,
     },
   });
-  if (!reply.ok || reply.value === null || reply.value === undefined) {
-    return undefined;
+  if (!reply.ok) {
+    // The server's answer to a device the rotation did not include.
+    if (reply.errorCode === 'e2ee_staging_unauthorized') return missing;
+    return {
+      status: 'unavailable',
+      code: reply.errorCode ?? 'e2ee_cloud_unavailable',
+    };
   }
-  const decodedRes = e2eeHost.decodeEpochStagedGroup(reply.value);
-  if (decodedRes._tag !== 'Success') return undefined;
-  const group = decodedRes.success;
+  if (reply.value === null || reply.value === undefined) return missing;
+  const decoded = e2eeHost.decodeEpochStagedGroup(reply.value as any);
+  if (decoded._tag !== 'Success') return missing;
+  const group = decoded.success;
   if (
     group.genesis !== wireKey.genesis ||
     group.epoch !== wireKey.epoch ||
     group.commitment !== wireKey.commitment ||
     group.recordHash !== wireKey.recordHash
   ) {
-    return undefined;
+    return missing;
   }
-  if (typeof e2eeProtocol.authenticateEpochStagedGroup === 'function') {
-    const authRes = e2eeProtocol.authenticateEpochStagedGroup(
-      group,
-      args.verifiedLedger,
-    );
-    if (authRes && authRes._tag === 'Failure') {
-      return undefined;
-    }
-  }
-  const ownLower = args.deviceId.toLowerCase();
-  const envelopes: readonly {
-    readonly recipient?: string;
-    readonly sender?: string;
-    readonly frame?: Uint8Array;
-  }[] = Array.isArray(group.envelopes) ? group.envelopes : [];
-  for (const env of envelopes) {
-    if (!env?.frame || !(env.frame instanceof Uint8Array)) continue;
-    const routing = e2eeProtocol.envelopeRouting(env.frame);
-    if (routing._tag !== 'Success') continue;
-    if (routing.success.recipient !== ownLower) continue;
-    const opened = await verifyAndOpenEpochEnvelope(upstream, {
+  const authenticated = e2eeProtocol.authenticateEpochStagedGroup(view, group);
+  if (authenticated._tag !== 'Success') return missing;
+  const senderDeviceId = bytesToHex(authenticated.success.sender.toBytes());
+  const own = args.deviceId.toLowerCase();
+  const envelope = group.envelopes.find(
+    (row: { readonly recipient: string }) => row.recipient === own,
+  );
+  if (!envelope) return missing;
+  const opened = await openEnvelope(
+    upstream,
+    {
       genesisHash: args.genesisHash,
       epoch: args.targetEpoch,
-      senderDeviceId: routing.success.sender,
+      senderDeviceId,
       recipientDeviceId: args.deviceId,
       seeds: args.seeds,
-      frame: env.frame,
-      verifiedLedger: args.verifiedLedger,
-    });
-    if (opened) {
-      return {
-        senderDeviceId: routing.success.sender,
-        frame: new Uint8Array(env.frame),
-      };
-    }
-  }
-  return undefined;
+      frame: envelope.frame,
+      verifiedLedger: view,
+    },
+    'installed',
+  );
+  if (opened.status !== 'opened') return missing;
+  disposeOpenedKey(upstream, opened.key);
+  return {
+    status: 'installed',
+    senderDeviceId,
+    frame: new Uint8Array(envelope.frame),
+  };
 }
 
-async function hydrateEpochFromMailbox(
+function disposeOpenedKey(upstream: UpstreamE2eeModule, key: unknown): void {
+  (
+    upstream.e2eeProtocol as { disposeEpochKey?: (key: unknown) => void }
+  ).disposeEpochKey?.(key);
+}
+
+type EpochHydration =
+  | { readonly status: 'installed' }
+  /** Every source was read and none holds a usable envelope yet. */
+  | { readonly status: 'missing' }
+  | { readonly status: 'unavailable'; readonly code: string }
+  | {
+      readonly status: 'halted';
+      readonly state: 'revoked' | 'upgrade_required';
+      readonly code: string;
+    };
+
+const MAX_MAILBOX_PAGES = 16;
+
+/**
+ * Obtains this device's key for the current epoch from the mailbox or from the
+ * rotation's staged group, and stores the verified envelope. Envelopes that can
+ * never be opened are reported for repair so another device sends a new one.
+ */
+async function hydrateEpochKey(
   bridge: E2eeHostBridge,
   upstream: UpstreamE2eeModule,
   args: {
@@ -1944,83 +2304,55 @@ async function hydrateEpochFromMailbox(
       { senderDeviceId: string; frame: Uint8Array }
     >;
     readonly existingStored?: SealedDeviceStatePayload;
-    readonly isStillActive?: () => boolean;
+    readonly isStillActive: () => boolean;
     readonly onInstallationReported?: (
       workspaceId: string,
       epoch: number,
     ) => void;
   },
-): Promise<boolean> {
-  const mailboxReply = await bridge.cloud({
-    transport: 'convex',
-    kind: 'query',
-    path: 'e2eeMailbox:fetch',
-    workspaceId: args.workspaceId,
-    args: {
-      workspaceId: args.workspaceId,
-      credential: args.deviceCredential ?? '',
-      epoch: args.targetEpoch,
-      cursor: null,
-      limit: 100,
-      includeSlot: true,
-    },
-  });
-  const mailboxValue =
-    mailboxReply.ok &&
-    mailboxReply.value &&
-    typeof mailboxReply.value === 'object'
-      ? (mailboxReply.value as {
-          items?: Array<{ id?: string; sender?: string; frameHex?: string }>;
-          slot?: { revision?: number };
-        })
-      : undefined;
-  const slotRevision =
-    typeof mailboxValue?.slot?.revision === 'number'
-      ? mailboxValue.slot.revision
-      : 0;
+): Promise<EpochHydration> {
+  const credential =
+    args.deviceCredential ?? args.existingStored?.deviceCredential;
 
-  const persistHydratedEnvelope = async (
-    senderDeviceId: string,
-    frameBytes: Uint8Array,
-  ) => {
-    if (args.isStillActive && !args.isStillActive()) {
-      throw new ContractError('e2ee_workspace_locked', false);
+  const persist = async (senderDeviceId: string, frame: Uint8Array) => {
+    // Pairing may have replaced this identity meanwhile; never write the old one back.
+    const latest = await openCustodySlot(
+      bridge,
+      args.accountId,
+      args.workspaceId,
+    ).catch(() => undefined);
+    if (
+      !args.isStillActive() ||
+      (latest && latest.deviceId.toLowerCase() !== args.deviceId.toLowerCase())
+    ) {
+      return false;
     }
-    args.epochEnvelopes.set(args.targetEpoch, {
-      senderDeviceId,
-      frame: frameBytes,
-    });
+    args.epochEnvelopes.set(args.targetEpoch, { senderDeviceId, frame });
     const epochKeysBase64: Record<string, string> = {
       ...(args.existingStored?.epochKeysBase64 ?? {}),
     };
     for (const [k, v] of args.epochKeys) {
       epochKeysBase64[String(k)] = bytesToBase64(v);
     }
-    const epochEnvelopesRecord: Record<
+    const epochEnvelopes: Record<
       string,
       { senderDeviceId: string; frameBase64: string }
     > = {
       ...(args.existingStored?.epochEnvelopes ?? {}),
     };
     for (const [k, v] of args.epochEnvelopes) {
-      epochEnvelopesRecord[String(k)] = {
+      epochEnvelopes[String(k)] = {
         senderDeviceId: v.senderDeviceId,
         frameBase64: bytesToBase64(v.frame),
       };
     }
-    if (args.isStillActive && !args.isStillActive()) {
-      throw new ContractError('e2ee_workspace_locked', false);
-    }
+    // A failed write costs another fetch on the next launch, not this session.
     await sealCustodySlot(bridge, args.accountId, args.workspaceId, {
       v: 2,
       workspaceId: args.workspaceId,
       genesisHash: args.genesisHash,
       deviceId: args.deviceId,
-      ...(args.deviceCredential
-        ? { deviceCredential: args.deviceCredential }
-        : args.existingStored?.deviceCredential
-          ? { deviceCredential: args.existingStored.deviceCredential }
-          : {}),
+      ...(credential ? { deviceCredential: credential } : {}),
       safetyNumber: args.safetyNumber,
       epoch: args.targetEpoch,
       ledgerPosition: args.ledgerPosition,
@@ -2029,88 +2361,147 @@ async function hydrateEpochFromMailbox(
       encryptionSeedBase64: bytesToBase64(args.seeds.encryptionSeed),
       transportSeedBase64: bytesToBase64(args.seeds.transportSeed),
       epochKeysBase64,
-      epochEnvelopes: epochEnvelopesRecord,
+      epochEnvelopes,
     }).catch(() => {});
-
-    const effectiveCred =
-      args.deviceCredential ?? args.existingStored?.deviceCredential;
-    if (effectiveCred) {
-      void signAndReportEpochInstallation(bridge, upstream, {
-        workspaceId: args.workspaceId,
-        credential: effectiveCred,
-        genesisHash: args.genesisHash,
-        epoch: args.targetEpoch,
-        deviceId: args.deviceId,
-        seeds: args.seeds,
-        verifiedLedger: args.verifiedLedger,
-        revision: slotRevision,
-        source: {
-          _tag: 'Envelope',
-          sender: senderDeviceId.toLowerCase(),
-          frameDigest: bytesToHex(sha256(frameBytes)),
-        },
-      })
-        .then((ok) => {
-          if (ok) {
-            args.onInstallationReported?.(args.workspaceId, args.targetEpoch);
-          }
-        })
-        .catch(() => {});
-    }
+    return true;
   };
 
-  for (const item of mailboxValue?.items ?? []) {
-    if (!item?.sender || !item.frameHex) continue;
-    let frameBytes: Uint8Array;
-    try {
-      frameBytes = hexToBytes(item.frameHex);
-    } catch {
-      continue;
-    }
-    const opened = await verifyAndOpenEpochEnvelope(upstream, {
-      genesisHash: args.genesisHash,
-      epoch: args.targetEpoch,
-      senderDeviceId: item.sender,
-      recipientDeviceId: args.deviceId,
-      seeds: args.seeds,
-      frame: frameBytes,
-      verifiedLedger: args.verifiedLedger,
-    });
-    if (opened) {
-      await persistHydratedEnvelope(item.sender, frameBytes);
-      return true;
-    }
-    // Envelope failed cryptographic authentication/decryption: request repair best-effort.
-    if (item.id && args.deviceCredential) {
-      void requestMailboxRepair(bridge, {
+  const unusable: { id: string; digest: string }[] = [];
+  let unavailable: string | undefined;
+  let cursor: string | null = null;
+  for (let page = 0; page < MAX_MAILBOX_PAGES; page += 1) {
+    const reply = await cloudReply(bridge, {
+      transport: 'convex',
+      kind: 'query',
+      path: 'e2eeMailbox:fetch',
+      workspaceId: args.workspaceId,
+      args: {
         workspaceId: args.workspaceId,
-        credential: args.deviceCredential,
-        slot: {
-          genesis: args.genesisHash,
-          epoch: args.targetEpoch,
-          recipient: args.deviceId,
-        },
-        id: item.id,
-        rejectedDigest: bytesToHex(sha256(frameBytes)),
-      }).catch(() => {});
+        credential: credential ?? '',
+        epoch: args.targetEpoch,
+        cursor,
+        limit: 100,
+        includeSlot: true,
+      },
+    });
+    const halted = classifyE2eeErrorCode(reply.errorCode);
+    if (halted) {
+      return {
+        status: 'halted',
+        state: halted,
+        code: reply.errorCode ?? halted,
+      };
     }
+    if (!reply.ok) {
+      unavailable = reply.errorCode ?? 'e2ee_cloud_unavailable';
+      break;
+    }
+    const value = (reply.value ?? {}) as {
+      items?: Array<{ sender?: string; frameHex?: string }>;
+      next?: string | null;
+      slot?: { revision?: number };
+    };
+    for (const item of value.items ?? []) {
+      if (!item?.sender || !item.frameHex) continue;
+      let frame: Uint8Array;
+      try {
+        frame = hexToBytes(item.frameHex);
+      } catch {
+        continue;
+      }
+      const opened = await openEnvelope(
+        upstream,
+        {
+          genesisHash: args.genesisHash,
+          epoch: args.targetEpoch,
+          senderDeviceId: item.sender,
+          recipientDeviceId: args.deviceId,
+          seeds: args.seeds,
+          frame,
+          verifiedLedger: args.verifiedLedger,
+        },
+        'received',
+      );
+      const digest = bytesToHex(sha256(frame));
+      if (opened.status === 'opened') {
+        disposeOpenedKey(upstream, opened.key);
+        if (!(await persist(item.sender, frame))) return { status: 'missing' };
+        if (credential) {
+          void signAndReportEpochInstallation(bridge, upstream, {
+            workspaceId: args.workspaceId,
+            credential,
+            genesisHash: args.genesisHash,
+            epoch: args.targetEpoch,
+            deviceId: args.deviceId,
+            seeds: args.seeds,
+            verifiedLedger: args.verifiedLedger,
+            revision: value.slot?.revision ?? 0,
+            source: {
+              _tag: 'Envelope',
+              sender: item.sender.toLowerCase(),
+              frameDigest: digest,
+            },
+          })
+            .then((ok) => {
+              if (ok) {
+                args.onInstallationReported?.(
+                  args.workspaceId,
+                  args.targetEpoch,
+                );
+              }
+            })
+            .catch(() => {});
+        }
+        return { status: 'installed' };
+      }
+      // The same repair ids as the shared client, so a repeat changes nothing.
+      if (opened.status === 'rejected') {
+        unusable.push({ id: `rejected:${args.targetEpoch}:${digest}`, digest });
+      } else if (opened.status === 'retired') {
+        unusable.push({ id: `retired:${digest}`, digest });
+      }
+    }
+    if (!value.next || value.next === cursor || !value.items?.length) break;
+    cursor = value.next;
   }
 
-  // Fallback for large-workspace epoch rotations staged via `e2eeEpochStaging:stageGroup`.
   const staged = await readEpochKeyFromStagedGroup(bridge, upstream, {
     workspaceId: args.workspaceId,
-    credential: args.deviceCredential ?? args.existingStored?.deviceCredential,
+    credential,
     genesisHash: args.genesisHash,
     targetEpoch: args.targetEpoch,
     deviceId: args.deviceId,
     seeds: args.seeds,
     verifiedLedger: args.verifiedLedger,
   });
-  if (staged) {
-    await persistHydratedEnvelope(staged.senderDeviceId, staged.frame);
-    return true;
+  if (staged.status === 'installed') {
+    return (await persist(staged.senderDeviceId, staged.frame))
+      ? { status: 'installed' }
+      : { status: 'missing' };
   }
-  return false;
+  if (staged.status === 'unavailable') {
+    const halted = classifyE2eeErrorCode(staged.code);
+    if (halted) return { status: 'halted', state: halted, code: staged.code };
+    unavailable ??= staged.code;
+  }
+  if (credential && args.isStillActive()) {
+    for (const { id, digest } of unusable) {
+      await requestMailboxRepair(bridge, {
+        workspaceId: args.workspaceId,
+        credential,
+        slot: {
+          genesis: args.genesisHash,
+          epoch: args.targetEpoch,
+          recipient: args.deviceId,
+        },
+        id,
+        rejectedDigest: digest,
+      }).catch(() => false);
+    }
+  }
+  return unavailable
+    ? { status: 'unavailable', code: unavailable }
+    : { status: 'missing' };
 }
 
 /**
@@ -2132,33 +2523,15 @@ export function readFreshEpochKey(
     }
     return Effect.fail(new ContractError('e2ee_invalid_epoch_key', false));
   }
-  const envelope = material.epochEnvelopes?.get(epoch);
-  if (envelope && material.verifiedLedger) {
-    return Effect.tryPromise({
-      try: async () => {
-        const opened = await verifyAndOpenEpochEnvelope(upstream, {
-          genesisHash: material.genesisHash,
-          epoch,
-          senderDeviceId: envelope.senderDeviceId,
-          recipientDeviceId: material.deviceId,
-          seeds: material.seeds,
-          frame: envelope.frame,
-          verifiedLedger: material.verifiedLedger,
-        });
-        if (!opened) {
-          throw new ContractError('e2ee_epoch_envelope_invalid', false);
-        }
-        return opened;
-      },
-      catch: (err) =>
-        err instanceof ContractError
-          ? err
-          : new ContractError('e2ee_epoch_unavailable', false),
-    });
-  }
   if (Number.isInteger(epoch) && epoch >= 0 && material.verifiedLedger) {
     return Effect.tryPromise({
       try: async () => {
+        const installed = await openInstalledEnvelope(
+          upstream,
+          material,
+          epoch,
+        );
+        if (installed) return installed;
         const verifiedLedger = material.verifiedLedger as {
           inspectState?: () => { epoch?: { number?: number } };
         };
@@ -2220,21 +2593,14 @@ export function readFreshEpochKey(
               if (found) return found;
             }
           }
-          const anchorEnvelope = material.epochEnvelopes?.get(anchorEpoch);
-          if (anchorEnvelope) {
-            const openedAnchor = await verifyAndOpenEpochEnvelope(upstream, {
-              genesisHash: material.genesisHash,
-              epoch: anchorEpoch,
-              senderDeviceId: anchorEnvelope.senderDeviceId,
-              recipientDeviceId: material.deviceId,
-              seeds: material.seeds,
-              frame: anchorEnvelope.frame,
-              verifiedLedger,
-            });
-            if (openedAnchor) {
-              const found = tryAnchor(anchorEpoch, openedAnchor);
-              if (found) return found;
-            }
+          const anchorKey = await openInstalledEnvelope(
+            upstream,
+            material,
+            anchorEpoch,
+          );
+          if (anchorKey) {
+            const found = tryAnchor(anchorEpoch, anchorKey);
+            if (found) return found;
           }
         }
         throw new ContractError('e2ee_epoch_unavailable', false);
