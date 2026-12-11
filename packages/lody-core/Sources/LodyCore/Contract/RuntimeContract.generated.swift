@@ -5517,6 +5517,44 @@ extension RuntimeContract {
     }
   }
 
+  public struct E2eeSaveFileParams: Codable, Sendable, Equatable {
+    public var fileName: String
+    public var dataBase64: String
+    public init(fileName: String, dataBase64: String) {
+      self.fileName = fileName
+      self.dataBase64 = dataBase64
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.fileName = try c.decode(String.self, forKey: Key("fileName"))
+      self.dataBase64 = try c.decode(String.self, forKey: Key("dataBase64"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.fileName, forKey: Key("fileName"))
+      try c.encode(self.dataBase64, forKey: Key("dataBase64"))
+    }
+  }
+
+  public struct E2eeSaveFileResult: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var errorCode: String?
+    public init(ok: Bool, errorCode: String? = nil) {
+      self.ok = ok
+      self.errorCode = errorCode
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.ok = try c.decode(Bool.self, forKey: Key("ok"))
+      self.errorCode = try c.decodeIfPresent(String.self, forKey: Key("errorCode"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.ok, forKey: Key("ok"))
+      try c.encodeIfPresent(self.errorCode, forKey: Key("errorCode"))
+    }
+  }
+
   public enum E2eeSecurityEventSummaryKind: String, Codable, Sendable, Equatable, CaseIterable {
     case personalDeviceRecovered = "personal_device_recovered"
     case vaultReplacementReserved = "vault_replacement_reserved"
@@ -16450,6 +16488,12 @@ extension RuntimeContract {
       public static let method = "e2eePasskey"
       public static let timeout: Double = 120
     }
+    public enum E2eeSaveFile: RuntimeHostCall {
+      public typealias Params = RuntimeContract.E2eeSaveFileParams
+      public typealias Result = RuntimeContract.E2eeSaveFileResult
+      public static let method = "e2eeSaveFile"
+      public static let timeout: Double = 600
+    }
     public enum GithubMentions: RuntimeHostCall {
       public typealias Params = RuntimeContract.GitHubMentionsParams
       public typealias Result = RuntimeContract.GitHubMentionsResult
@@ -16581,6 +16625,7 @@ extension RuntimeContract {
     case e2eeCloud(RuntimeContract.E2eeCloudParams)
     case e2eeCustody(RuntimeContract.E2eeCustodyParams)
     case e2eePasskey(RuntimeContract.E2eePasskeyParams)
+    case e2eeSaveFile(RuntimeContract.E2eeSaveFileParams)
     case githubMentions(RuntimeContract.GitHubMentionsParams)
     case grant(RuntimeContract.Empty)
     case repoStorage(RuntimeContract.RepoStorageParams)
@@ -16591,6 +16636,7 @@ extension RuntimeContract {
       case .e2eeCloud: "e2eeCloud"
       case .e2eeCustody: "e2eeCustody"
       case .e2eePasskey: "e2eePasskey"
+      case .e2eeSaveFile: "e2eeSaveFile"
       case .githubMentions: "githubMentions"
       case .grant: "grant"
       case .repoStorage: "repoStorage"
@@ -16648,6 +16694,7 @@ extension RuntimeContract {
         case "e2eeCloud": message = .request(id: id, .e2eeCloud(try c.decode(RuntimeContract.E2eeCloudParams.self, forKey: Key("payload"))))
         case "e2eeCustody": message = .request(id: id, .e2eeCustody(try c.decode(RuntimeContract.E2eeCustodyParams.self, forKey: Key("payload"))))
         case "e2eePasskey": message = .request(id: id, .e2eePasskey(try c.decode(RuntimeContract.E2eePasskeyParams.self, forKey: Key("payload"))))
+        case "e2eeSaveFile": message = .request(id: id, .e2eeSaveFile(try c.decode(RuntimeContract.E2eeSaveFileParams.self, forKey: Key("payload"))))
         case "githubMentions": message = .request(id: id, .githubMentions(try c.decode(RuntimeContract.GitHubMentionsParams.self, forKey: Key("payload"))))
         case "grant": message = .request(id: id, .grant(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "repoStorage": message = .request(id: id, .repoStorage(try c.decode(RuntimeContract.RepoStorageParams.self, forKey: Key("payload"))))

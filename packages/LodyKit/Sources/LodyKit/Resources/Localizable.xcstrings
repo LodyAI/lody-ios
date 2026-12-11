@@ -130510,59 +130510,6 @@
         }
       }
     },
-    "e2ee.recovery.workspaceNotBackedUp": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Not Backed Up"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未备份"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "尚未備份"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未バックアップ"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "백업되지 않음"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sin respaldo"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Non sauvegardé"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Не сохранено"
-          }
-        }
-      }
-    },
     "e2ee.recovery.title": {
       "extractionState": "manual",
       "localizations": {
@@ -133993,6 +133940,1119 @@
           "stringUnit": {
             "state": "translated",
             "value": "Отменить"
+          }
+        }
+      }
+    },
+    "e2ee.recovery.workspaceUnverified": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not verified on this device"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备尚未验证"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此裝置尚未驗證"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このデバイスでは未確認"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기에서 확인되지 않음"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin verificar en este dispositivo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non vérifié sur cet appareil"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не проверено на этом устройстве"
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.passkeyBusy": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Another passkey prompt is still open. Finish or close it, then try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另一个通行密钥窗口还开着。请先完成或关闭它，再重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另一個通行密鑰視窗仍開啟。請先完成或關閉它，再重試。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別のパスキー画面が開いています。完了するか閉じてから、もう一度お試しください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다른 패스키 창이 아직 열려 있습니다. 완료하거나 닫은 후 다시 시도하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hay otra ventana de clave de acceso abierta. Complétala o ciérrala y vuelve a intentarlo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Une autre fenêtre de clé d’accès est encore ouverte. Terminez ou fermez-la, puis réessayez."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Другое окно ключа доступа ещё открыто. Завершите или закройте его и повторите попытку."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.passkeyExists": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A passkey for this recovery vault already exists here. You can use it without adding another."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这里已经有此恢复库的通行密钥，可以直接使用，无需再添加。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這裡已有此恢復庫的通行密鑰，可以直接使用，無需再新增。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このリカバリー保管庫のパスキーはすでにあります。追加せずにそのまま使えます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 복구 보관소의 패스키가 이미 있습니다. 추가하지 않고 바로 사용할 수 있습니다."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ya existe aquí una clave de acceso para esta bóveda. Puedes usarla sin añadir otra."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Une clé d’accès existe déjà ici pour ce coffre. Vous pouvez l’utiliser sans en ajouter une autre."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ключ доступа для этого хранилища здесь уже есть. Используйте его, добавлять новый не нужно."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.passkeyUnsupported": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This version of Lody can’t use this passkey. Update Lody, or use your recovery password or file."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此版本的 Lody 无法使用这把通行密钥。请更新 Lody，或改用恢复密码或恢复文件。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此版本的 Lody 無法使用這把通行密鑰。請更新 Lody，或改用恢復密碼或恢復檔案。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このバージョンの Lody ではこのパスキーを使えません。Lody を更新するか、リカバリーパスワードまたはファイルを使ってください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 버전의 Lody에서는 이 패스키를 사용할 수 없습니다. Lody를 업데이트하거나 복구 비밀번호 또는 파일을 사용하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta versión de Lody no puede usar esta clave de acceso. Actualiza Lody o usa tu contraseña o archivo de recuperación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cette version de Lody ne peut pas utiliser cette clé d’accès. Mettez Lody à jour, ou utilisez votre mot de passe ou fichier de récupération."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эта версия Lody не может использовать этот ключ доступа. Обновите Lody или используйте пароль либо файл восстановления."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.passkeyFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The passkey check didn’t finish. Make sure your password manager (such as iCloud Keychain) is on and try again, or use your recovery password or file."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通行密钥验证没有完成。请确认密码管理器（如 iCloud 钥匙串）已开启后重试，或改用恢复密码或恢复文件。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通行密鑰驗證未完成。請確認密碼管理程式（如 iCloud 鑰匙圈）已開啟後重試，或改用恢復密碼或恢復檔案。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "パスキーの確認が完了しませんでした。パスワードマネージャー（iCloud キーチェーンなど）がオンか確認して再試行するか、リカバリーパスワードまたはファイルを使ってください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "패스키 확인이 완료되지 않았습니다. 암호 관리자(예: iCloud 키체인)가 켜져 있는지 확인하고 다시 시도하거나 복구 비밀번호 또는 파일을 사용하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La verificación de la clave de acceso no terminó. Comprueba que tu gestor de contraseñas (como el llavero de iCloud) esté activado e inténtalo de nuevo, o usa tu contraseña o archivo de recuperación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La vérification de la clé d’accès n’a pas abouti. Vérifiez que votre gestionnaire de mots de passe (comme le trousseau iCloud) est activé et réessayez, ou utilisez votre mot de passe ou fichier de récupération."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверка ключа доступа не завершена. Убедитесь, что менеджер паролей (например, Связка ключей iCloud) включён, и повторите попытку либо используйте пароль или файл восстановления."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.passkeyCannotUnlock": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This passkey can’t unlock the recovery vault. Choose the one named “Lody recovery vault” (iOS 18 or later), or use your recovery password or file."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这把通行密钥无法解锁恢复库。请选择名为“Lody recovery vault”的通行密钥（需要 iOS 18 或更高版本），或改用恢复密码或恢复文件。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這把通行密鑰無法解鎖恢復庫。請選擇名為「Lody recovery vault」的通行密鑰（需要 iOS 18 或以上版本），或改用恢復密碼或恢復檔案。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このパスキーではリカバリー保管庫を開けません。「Lody recovery vault」という名前のパスキー（iOS 18 以降）を選ぶか、リカバリーパスワードまたはファイルを使ってください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 패스키로는 복구 보관소를 열 수 없습니다. 이름이 ‘Lody recovery vault’인 패스키를 선택하거나(iOS 18 이상) 복구 비밀번호 또는 파일을 사용하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta clave de acceso no puede abrir la bóveda. Elige la llamada «Lody recovery vault» (iOS 18 o posterior) o usa tu contraseña o archivo de recuperación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cette clé d’accès ne peut pas ouvrir le coffre. Choisissez celle nommée « Lody recovery vault » (iOS 18 ou version ultérieure), ou utilisez votre mot de passe ou fichier de récupération."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этот ключ доступа не открывает хранилище. Выберите ключ с именем «Lody recovery vault» (iOS 18 или новее) либо используйте пароль или файл восстановления."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.methodMissing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your account’s recovery vault wasn’t set up with this unlock method. Choose a different method and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "账号的恢复库没有设置这种解锁方式。请换一种方式再试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "帳號的恢復庫沒有設定這種解鎖方式。請換一種方式再試。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウントのリカバリー保管庫には、この解除方法が設定されていません。別の方法でお試しください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "계정의 복구 보관소에 이 잠금 해제 방법이 설정되어 있지 않습니다. 다른 방법으로 시도하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La bóveda de tu cuenta no tiene configurado este método de desbloqueo. Elige otro método e inténtalo de nuevo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le coffre de votre compte n’a pas été configuré avec cette méthode. Choisissez-en une autre et réessayez."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В хранилище вашего аккаунта не настроен этот способ разблокировки. Выберите другой способ и повторите попытку."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.workspaceNotInVault": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The recovery vault opened, but it has no backup of this workspace. Pair with a device that can open the workspace instead."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复库已打开，但里面没有此工作区的备份。请改为与能打开此工作区的设备配对。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢復庫已開啟，但其中沒有此工作區的備份。請改為與能開啟此工作區的裝置配對。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リカバリー保管庫は開けましたが、このワークスペースのバックアップがありません。ワークスペースを開けるデバイスとペアリングしてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "복구 보관소는 열렸지만 이 워크스페이스의 백업이 없습니다. 워크스페이스를 열 수 있는 기기와 페어링하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La bóveda se abrió, pero no contiene una copia de este espacio de trabajo. Vincula un dispositivo que pueda abrirlo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le coffre s’est ouvert, mais il ne contient aucune sauvegarde de cet espace de travail. Associez plutôt un appareil qui peut l’ouvrir."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Хранилище открыто, но в нём нет копии этого рабочего пространства. Выполните сопряжение с устройством, на котором оно открывается."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.cannotOpen": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t unlock with this. Check the password, or make sure the file or passkey belongs to this account’s current recovery vault."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法解锁。请检查密码，或确认恢复文件、通行密钥属于此账号当前的恢复库。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法解鎖。請檢查密碼，或確認恢復檔案、通行密鑰屬於此帳號目前的恢復庫。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解除できませんでした。パスワードを確認するか、ファイルやパスキーがこのアカウントの現在の保管庫のものか確認してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "잠금을 해제할 수 없습니다. 비밀번호를 확인하거나 파일 또는 패스키가 이 계정의 현재 복구 보관소에 속하는지 확인하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo desbloquear. Revisa la contraseña o comprueba que el archivo o la clave pertenezcan a la bóveda actual de esta cuenta."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Déverrouillage impossible. Vérifiez le mot de passe, ou assurez-vous que le fichier ou la clé d’accès correspond au coffre actuel de ce compte."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось разблокировать. Проверьте пароль или убедитесь, что файл либо ключ доступа относится к текущему хранилищу этого аккаунта."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.invalidInput": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Something is missing or the file isn’t a Lody recovery file. Check the password, name and file, then try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容不完整，或所选文件不是 Lody 恢复文件。请检查密码、名称和文件后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "內容不完整，或所選檔案不是 Lody 恢復檔案。請檢查密碼、名稱和檔案後重試。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "入力が不足しているか、Lody のリカバリーファイルではありません。パスワード、名前、ファイルを確認してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "입력이 누락되었거나 Lody 복구 파일이 아닙니다. 비밀번호, 이름, 파일을 확인한 후 다시 시도하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Falta algo o el archivo no es un archivo de recuperación de Lody. Revisa la contraseña, el nombre y el archivo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il manque un élément ou le fichier n’est pas un fichier de récupération Lody. Vérifiez le mot de passe, le nom et le fichier."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Чего-то не хватает или это не файл восстановления Lody. Проверьте пароль, название и файл и повторите попытку."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.otherWorkspace": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This recovery file is for a different workspace. Choose the file saved for this one."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个恢复文件属于另一个工作区。请选择为此工作区保存的文件。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這個恢復檔案屬於另一個工作區。請選擇為此工作區儲存的檔案。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このリカバリーファイルは別のワークスペース用です。このワークスペース用に保存したファイルを選んでください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 복구 파일은 다른 워크스페이스용입니다. 이 워크스페이스용으로 저장한 파일을 선택하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este archivo es de otro espacio de trabajo. Elige el que guardaste para este."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ce fichier concerne un autre espace de travail. Choisissez celui enregistré pour celui-ci."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этот файл относится к другому рабочему пространству. Выберите файл, сохранённый для этого."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.pending": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This isn’t finished yet. Stay online and tap the same button again to continue."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作还没有完成。请保持联网，再次点按同一个按钮继续。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作尚未完成。請保持連線，再次點按同一個按鈕繼續。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "まだ完了していません。オンラインのまま同じボタンをもう一度タップして続けてください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "아직 완료되지 않았습니다. 온라인 상태에서 같은 버튼을 다시 탭하여 계속하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aún no ha terminado. Mantente en línea y toca el mismo botón para continuar."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’opération n’est pas terminée. Restez en ligne et touchez à nouveau le même bouton pour continuer."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Операция ещё не завершена. Оставайтесь в сети и снова нажмите ту же кнопку, чтобы продолжить."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.replacing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The recovery vault is being replaced. Continue or abandon the replacement below first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复库正在替换中。请先在下方继续或放弃替换。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢復庫正在替換中。請先在下方繼續或放棄替換。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リカバリー保管庫を置き換え中です。先に下で続行または中止してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "복구 보관소를 교체하는 중입니다. 먼저 아래에서 교체를 계속하거나 중단하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La bóveda se está reemplazando. Primero continúa o abandona el reemplazo más abajo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le coffre est en cours de remplacement. Commencez par poursuivre ou abandonner le remplacement ci-dessous."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Хранилище заменяется. Сначала продолжите замену или откажитесь от неё ниже."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.conflict": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The recovery vault or this workspace changed while this was running. Try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作期间恢复库或此工作区发生了变化。请重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作期間恢復庫或此工作區發生了變化。請重試。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "処理中にリカバリー保管庫またはこのワークスペースが変更されました。もう一度お試しください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "진행하는 동안 복구 보관소 또는 이 워크스페이스가 변경되었습니다. 다시 시도하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La bóveda de recuperación o este espacio de trabajo cambió durante la operación. Inténtalo de nuevo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le coffre de récupération ou cet espace de travail a changé pendant l’opération. Réessayez."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Во время операции хранилище восстановления или это рабочее пространство изменилось. Повторите попытку."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.fileUnreadable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody couldn’t read the saved recovery file back, so nothing was changed. Try again and save it somewhere else, such as On My iPhone. The file you just saved can’t be used."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody 无法读回刚保存的恢复文件，因此没有做任何更改。请重试并换一个位置保存，例如“我的 iPhone”。刚才保存的那个文件无法使用。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody 無法讀回剛儲存的恢復檔案，因此沒有做任何更改。請重試並換一個位置儲存，例如「我的 iPhone」。剛才儲存的那個檔案無法使用。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存したリカバリーファイルを読み戻せなかったため、何も変更していません。「この iPhone 内」など別の場所に保存し直してください。今保存したファイルは使えません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장한 복구 파일을 다시 읽을 수 없어 아무것도 변경하지 않았습니다. ‘나의 iPhone’ 등 다른 위치에 다시 저장하세요. 방금 저장한 파일은 사용할 수 없습니다."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody no pudo volver a leer el archivo de recuperación guardado, así que no se cambió nada. Inténtalo de nuevo y guárdalo en otro lugar, como En mi iPhone. El archivo que acabas de guardar no sirve."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody n’a pas pu relire le fichier de récupération enregistré ; rien n’a été modifié. Réessayez en l’enregistrant ailleurs, par exemple Sur mon iPhone. Le fichier que vous venez d’enregistrer est inutilisable."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lody не удалось прочитать сохранённый файл восстановления, поэтому ничего не изменено. Повторите попытку и сохраните его в другом месте, например «На iPhone». Только что сохранённый файл использовать нельзя."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.fileNotSaved": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The recovery file wasn’t saved, so nothing was changed. Keep this page open and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复文件没有保存，因此没有做任何更改。请保持此页面打开并重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢復檔案沒有儲存，因此沒有做任何更改。請保持此頁面開啟並重試。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リカバリーファイルが保存されなかったため、何も変更していません。このページを開いたまま、もう一度お試しください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "복구 파일이 저장되지 않아 아무것도 변경하지 않았습니다. 이 페이지를 열어 둔 채로 다시 시도하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El archivo de recuperación no se guardó, así que no se cambió nada. Mantén esta página abierta e inténtalo de nuevo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le fichier de récupération n’a pas été enregistré ; rien n’a été modifié. Gardez cette page ouverte et réessayez."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файл восстановления не сохранён, поэтому ничего не изменено. Не закрывайте эту страницу и повторите попытку."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.rollback": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The cloud returned an older recovery vault than this device has seen, so Lody stopped to protect your data. Contact support if this continues."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "云端返回的恢复库比此设备见过的版本更旧，Lody 已停止操作以保护数据。如果持续出现，请联系支持。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "雲端傳回的恢復庫比此裝置見過的版本更舊，Lody 已停止操作以保護資料。如果持續出現，請聯絡支援。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クラウドの保管庫がこのデバイスで確認済みの版より古いため、データ保護のため停止しました。続く場合はサポートにご連絡ください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "클라우드의 복구 보관소가 이 기기에서 확인한 것보다 오래되어 데이터 보호를 위해 중단했습니다. 계속되면 지원팀에 문의하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La nube devolvió una bóveda más antigua que la que conoce este dispositivo, y Lody se detuvo para proteger tus datos. Si continúa, contacta con soporte."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le cloud a renvoyé un coffre plus ancien que celui déjà vu par cet appareil ; Lody s’est arrêté pour protéger vos données. Si cela persiste, contactez l’assistance."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Облако вернуло более старое хранилище, чем уже видело это устройство, поэтому Lody остановил операцию для защиты данных. Если это повторяется, обратитесь в поддержку."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.workspaceLocked": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This device can’t open the workspace yet. Restore it or pair this device first, then try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备还不能打开这个工作区。请先恢复工作区或配对此设备，再重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此裝置還不能開啟這個工作區。請先恢復工作區或配對此裝置，再重試。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このデバイスはまだワークスペースを開けません。先に復元またはペアリングしてから、もう一度お試しください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기에서는 아직 워크스페이스를 열 수 없습니다. 먼저 복구하거나 페어링한 후 다시 시도하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este dispositivo aún no puede abrir el espacio de trabajo. Restáuralo o vincula el dispositivo primero."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cet appareil ne peut pas encore ouvrir l’espace de travail. Restaurez-le ou associez d’abord cet appareil, puis réessayez."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это устройство пока не может открыть рабочее пространство. Сначала восстановите его или выполните сопряжение, затем повторите попытку."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.timeout": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This took too long, and it may still have finished. Reopen this page to check before trying again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作超时，但可能已经完成。请重新打开此页面查看结果，再决定是否重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作逾時，但可能已經完成。請重新開啟此頁面查看結果，再決定是否重試。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "時間がかかりすぎましたが、完了している可能性があります。再試行する前に、このページを開き直して確認してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "시간이 너무 오래 걸렸지만 완료되었을 수 있습니다. 다시 시도하기 전에 이 페이지를 다시 열어 확인하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tardó demasiado, pero puede haber terminado. Vuelve a abrir esta página para comprobarlo antes de reintentar."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’opération a pris trop de temps, mais a peut-être abouti. Rouvrez cette page pour vérifier avant de réessayer."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Операция заняла слишком много времени, но могла завершиться. Откройте страницу заново и проверьте, прежде чем повторять."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.connection": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t reach the recovery service. Check your connection and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接恢复服务。请检查网络后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法連線至恢復服務。請檢查網路後重試。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リカバリーサービスに接続できません。接続を確認してもう一度お試しください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "복구 서비스에 연결할 수 없습니다. 연결을 확인하고 다시 시도하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo conectar con el servicio de recuperación. Revisa tu conexión e inténtalo de nuevo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible de joindre le service de récupération. Vérifiez votre connexion et réessayez."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось связаться со службой восстановления. Проверьте подключение и повторите попытку."
+          }
+        }
+      }
+    },
+    "e2ee.recovery.error.unknown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This didn’t finish. Try again, and send support this code if it keeps happening: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作没有完成，请重试。如果反复出现，请将此代码发给支持人员：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作未完成，請重試。如果反覆出現，請將此代碼傳給支援人員：%@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完了しませんでした。もう一度お試しください。繰り返す場合は、このコードをサポートに送ってください：%@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "완료되지 않았습니다. 다시 시도하고 계속되면 이 코드를 지원팀에 보내세요: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se completó. Inténtalo de nuevo y, si sigue ocurriendo, envía este código a soporte: %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’opération n’a pas abouti. Réessayez et, si cela continue, envoyez ce code à l’assistance : %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Операция не завершена. Повторите попытку, а если это продолжается, отправьте поддержке этот код: %@"
           }
         }
       }
