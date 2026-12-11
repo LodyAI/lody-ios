@@ -549,9 +549,11 @@ test('sealed RPC errors surface the machine code and message', async () => {
 });
 
 test('readFile classifies text and binary previews and reports errors', async () => {
+  assert.equal(runtime.READ_FILE_MAX_BYTES, 5 * 1024 * 1024);
   machine(async (method, params) => {
     assert.equal(method, 'file/preview');
     assert.equal(params.v, 3);
+    assert.equal(params.maxBytes, 5 * 1024 * 1024);
     if (params.path === 'README.md')
       return {
         result: {
