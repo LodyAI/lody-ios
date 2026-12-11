@@ -540,6 +540,8 @@ export function creationOptions(
         !['builtin', 'registry', 'custom'].includes(String(value.cliType))
       )
         continue;
+      // Left from before the machine owned its Agents: it refuses to run them until reviewed.
+      if (value.needsReview === true) continue;
       const defaults = projectSessionDefaults(value.sessionDefaults);
       if (defaults) {
         sessionDefaultsByAgent.set(`${machineId}:${value.id}`, defaults);
