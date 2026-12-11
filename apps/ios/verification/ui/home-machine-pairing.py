@@ -35,6 +35,12 @@ def command(attempt):
 
 
 status('waiting')
+description = catalog.text('home.onboarding.description')
+items = ui.state()
+description_frame = next(i['frame'] for i in items if i.get('AXLabel') == description)
+assert description_frame['x'] >= 16, 'The guide description clips against the leading edge'
+assert description_frame['x'] + description_frame['width'] <= items[0]['frame']['width'] - 16, \
+    'The guide description clips against the trailing edge'
 assert ui.element(COMMAND)['AXValue'] == command(1)
 first_countdown = ui.element(EXPIRY)['AXLabel']
 tap(COMMAND)
@@ -48,15 +54,18 @@ tap(DISMISS)
 ui.wait(lambda items: visible(items, GENERATE) and not visible(items, COMMAND), 'Cancelled command stayed visible')
 tap(GENERATE)
 assert ui.element(COMMAND)['AXValue'] == command(2), 'The first pairing must be cancelled before reopening'
+ui.open_case('home-machine-pairing-step-expire')
 status('expired')
 assert not visible(ui.state(), COMMAND), 'An expired command can still be copied'
 ui.capture('expired')
 
 tap(GENERATE)
 assert ui.element(COMMAND)['AXValue'] == command(3), 'Renewal must use a fresh token'
+ui.open_case('home-machine-pairing-step-claim')
 status('claimed')
 assert not visible(ui.state(), COMMAND), 'A claimed command can still be copied'
 ui.capture('signing-in')
+ui.open_case('home-machine-pairing-step-register')
 status('connected')
 ui.capture('connected')
 tap(GENERATE)

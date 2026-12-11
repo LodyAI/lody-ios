@@ -50,6 +50,7 @@ final class HomeOnboardingView: UIView {
       content.widthAnchor.constraint(equalTo: viewport.widthAnchor),
       stack.centerXAnchor.constraint(equalTo: content.centerXAnchor),
       stack.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
+      stack.widthAnchor.constraint(lessThanOrEqualTo: viewport.widthAnchor, constant: -LodyLayout.listEdgeX * 2),
       width,
     ])
     stack.addArrangedSubview(header())
@@ -99,6 +100,7 @@ final class HomeOnboardingView: UIView {
     column.alignment = .center
     column.spacing = LodySpacing.sm
     column.setCustomSpacing(LodySpacing.md, after: badge)
+    for label in [title, description] { label.widthAnchor.constraint(lessThanOrEqualTo: column.widthAnchor).isActive = true }
     return column
   }
 
@@ -141,15 +143,11 @@ final class HomeOnboardingView: UIView {
   }
 
   private func desktopCard() -> UIView {
-    var primary = UIButton.Configuration.filled()
-    primary.baseBackgroundColor = .lodyInk
-    primary.baseForegroundColor = .lodyGround
-    primary.cornerStyle = .fixed
-    primary.background.cornerRadius = LodyRadius.lg
-    primary.image = Self.image(.share, size: LodyIconSize.sm)
-    primary.imagePadding = LodySpacing.sm
-    primary.attributedTitle = AttributedString(Self.text("home.onboarding.shareDownload"), attributes: AttributeContainer([.font: LodyTextStyle.subhead.uiFont]))
-    let send = UIButton(configuration: primary)
+    var configuration = Self.iconConfiguration(.share)
+    configuration.baseForegroundColor = LodyUIColor.textPrimary
+    configuration.imagePadding = LodySpacing.sm
+    configuration.attributedTitle = AttributedString(Self.text("home.onboarding.shareDownload"), attributes: AttributeContainer([.font: LodyTextStyle.subhead.uiFont]))
+    let send = UIButton(configuration: configuration)
     send.addAction(UIAction { [weak self, weak send] _ in
       guard let self, let send, let url = URL(string: self.downloadURL) else { return }
       self.share?([url], send)

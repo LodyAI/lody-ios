@@ -2,24 +2,33 @@ import UIKit
 
 @MainActor
 final class HomeMachinePairingPreview {
+  private enum Step: String { case pending, expire, claim, register }
   private static let catalogChanged = Notification.Name("HomeMachinePairingPreview.catalogChanged")
+  private static weak var current: HomeMachinePairingPreview?
   private var state: SessionListState
   private let fails: Bool
   private var attempts = 0
   private var starts: [String: Date] = [:]
   private var cancelled: Set<String> = []
+  private var step: Step = .pending
 
   static func make(scenario: String) -> UIViewController {
     precondition(LodyUIVerify.enabled)
     let fixture = HomeMachinePairingPreview(scenario: scenario)
+    current = fixture
     let source = SessionSource(changes: [catalogChanged], read: { fixture.state }, write: { _, _, _ in })
     return HomeController(source: source, pairingService: { _ in fixture.service() })
+  }
+
+  static func advance(_ step: String) {
+    guard let next = Step(rawValue: step) else { return }
+    current?.step = next
   }
 
   private init(scenario: String) {
     fails = scenario == "failure"
     let mode: WorkspaceContentMode = scenario == "encrypted" ? .e2ee : .plaintext
-    let workspace = AuthWorkspace(id: "machine-pairing-\(scenario)", name: "Example workspace", slug: nil, image: nil,
+    let workspace = AuthWorkspace(id: "machine-pairing-\(scenario)", name: "Example", slug: nil, image: nil,
                                   contentMode: mode)
     if mode == .plaintext { _ = try! WorkspaceModePins.shared.observe(workspace.id, mode: mode) }
     state = SessionListState(userId: "machine-pairing-preview", workspaceId: workspace.id, workspaces: [workspace])
@@ -32,30 +41,29 @@ final class HomeMachinePairingPreview {
         if self.fails { throw URLError(.notConnectedToInternet) }
         self.attempts += 1
         if self.attempts == 2 && !self.cancelled.contains("1") { throw URLError(.badServerResponse) }
+        self.step = .pending
         let id = String(self.attempts)
         self.starts[id] = Date()
         return .init(request: self.request(id, .pending), token: "example-token-\(id)'fixture")
       },
       status: { id in
         if self.cancelled.contains(id) { return self.request(id, .cancelled) }
-        if id == "3", let start = self.starts[id] {
-          let elapsed = Date().timeIntervalSince(start)
-          if elapsed >= 16 { return self.request(id, .registered) }
-          if elapsed >= 8 {
-            if self.state.catalog.machineIds.isEmpty {
-              self.state.catalog.machineIds = ["example-server"]
-              NotificationCenter.default.post(name: Self.catalogChanged, object: nil)
-            }
-            return self.request(id, .claimed)
+        switch self.step {
+        case .pending, .expire: return self.request(id, .pending)
+        case .claim:
+          if self.state.catalog.machineIds.isEmpty {
+            self.state.catalog.machineIds = ["example-server"]
+            NotificationCenter.default.post(name: Self.catalogChanged, object: nil)
           }
+          return self.request(id, .claimed)
+        case .register: return self.request(id, .registered)
         }
-        return self.request(id, .pending)
       },
       cancel: { id in self.cancelled.insert(id) }
     )
   }
 
   private func request(_ id: String, _ status: MachinePairingService.Request.Status) -> MachinePairingService.Request {
-    .init(id: id, status: status, expiresAt: starts[id]!.addingTimeInterval(id == "2" ? 12 : 1800))
+    .init(id: id, status: status, expiresAt: step == .expire ? Date() : starts[id]!.addingTimeInterval(1800))
   }
 }
