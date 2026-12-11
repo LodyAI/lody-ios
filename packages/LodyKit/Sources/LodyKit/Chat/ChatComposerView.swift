@@ -1153,24 +1153,29 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   }
   func setStoredDraft(_ text: String) {
     guard !text.isEmpty, input.text.isEmpty, quotes.isEmpty else { return }
-    // Quote cards ride the draft envelope beside the editor state (`draftValue`).
-    if let data = text.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-       object["v"] as? Int == 1, object["quotes"] != nil {
-      quotes = ChatMessageQuote.decode(object["quotes"])
-      if object["lexical"] != nil { input.restoreDraft(text) }
-      else if let plain = object["text"] as? String { input.text = plain }
-    } else {
-      input.restoreDraft(text)
-    }
-    updateComposer()
+    showStoredDraft(text)
   }
   /// Puts a draft that could not be read earlier before what was typed meanwhile.
   func prependStoredDraft(_ stored: String) {
     guard pendingDraft == nil, queueEdit == nil else { return }
     let draft = ChatDraftEnvelope.joined([stored, draftValue])
-    input.text = ""
-    quotes = []
-    setStoredDraft(draft)
+    guard !draft.isEmpty else { return }
+    // One replacement, never an empty composer in between that a save could store over the draft.
+    showStoredDraft(draft)
+  }
+  /// Replaces the editor and quote cards with a stored draft.
+  private func showStoredDraft(_ text: String) {
+    // Quote cards ride the draft envelope beside the editor state (`draftValue`).
+    if let data = text.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       object["v"] as? Int == 1, object["quotes"] != nil {
+      quotes = ChatMessageQuote.decode(object["quotes"])
+      if object["lexical"] != nil { input.restoreDraft(text) }
+      else { input.text = object["text"] as? String ?? "" }
+    } else {
+      quotes = []
+      input.restoreDraft(text)
+    }
+    updateComposer()
   }
   /// Restores an edited message's quotes as cards (the edit page).
   func setInitialQuotes(_ restored: [ChatMessageQuote]) {

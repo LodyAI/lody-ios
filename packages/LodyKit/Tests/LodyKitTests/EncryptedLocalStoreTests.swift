@@ -338,6 +338,17 @@ final class EncryptedLocalStoreTests: XCTestCase {
     XCTAssertEqual((composer.draftSnapshot()["quotes"] as? [Any])?.count, 1)
   }
 
+  func testPrependingAStoredDraftNeverSavesAnEmptyComposer() {
+    let composer = ChatComposerView(frame: CGRect(x: 0, y: 0, width: 390, height: 220))
+    composer.setStoredDraft("typed")
+    var saves: [String] = []
+    composer.onDraftChange = { saves.append($0) }
+    composer.prependStoredDraft("first")
+    RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+    XCTAssertFalse(saves.contains(""), "an empty composer was saved over the draft")
+    XCTAssertEqual(composer.draftSnapshot()["displayText"] as? String, "first\n\ntyped")
+  }
+
   func testUnsentMessagesWaitForTheUnlock() async throws {
     report(.unlocked)
     let key = OutboxStores.key(user: "user-a", workspace: workspace)
