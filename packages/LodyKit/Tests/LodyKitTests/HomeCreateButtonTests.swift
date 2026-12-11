@@ -283,13 +283,13 @@ final class HomeCreateButtonTests: XCTestCase {
     XCTAssertEqual(latestToastMessage(), String(localized: "workspace.mode.unknown", bundle: .lody))
     XCTAssertThrowsError(try SessionNavigation.handle("create", ["workspaceId": unknownID]))
 
-    // E2EE workspace (locked) -> stays on Home, shows locked E2EE feedback, never opens plaintext creation.
+    // E2EE workspace (state not reported yet) -> stays on Home, says it is unlocking, never opens plaintext creation.
     state.workspaceId = e2eeID
     NotificationCenter.default.post(name: changed, object: nil)
     LodyToastOverlay.shared.dismiss()
     inbox?.newSession()
     XCTAssertEqual(rootNav.viewControllers.count, 1, "E2EE workspace tap must not open CreateSession")
-    XCTAssertEqual(latestToastMessage(), String(localized: "e2ee.gate.locked.title", bundle: .lody))
+    XCTAssertEqual(latestToastMessage(), String(localized: "e2ee.gate.unlocking.title", bundle: .lody))
     XCTAssertThrowsError(try SessionNavigation.handle("create", ["workspaceId": e2eeID]))
 
     // Plaintext workspace (even while syncing/offline/no machines) -> opens standard CreateSession once.
@@ -354,7 +354,7 @@ final class HomeCreateButtonTests: XCTestCase {
     LodyToastOverlay.shared.dismiss()
     schedules.newSchedule()
     XCTAssertEqual(nav.viewControllers.count, 1, "E2EE workspace must not open schedule editor")
-    XCTAssertEqual(latestToastMessage(), String(localized: "e2ee.gate.locked.title", bundle: .lody))
+    XCTAssertEqual(latestToastMessage(), String(localized: "e2ee.gate.unlocking.title", bundle: .lody))
   }
 
   func testStatusViewRowNaNActivityAtEqualityIsReflexive() {

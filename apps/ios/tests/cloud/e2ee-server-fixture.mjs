@@ -128,21 +128,47 @@ export async function makeKeyServer() {
     const found = protocol.getCommittedEpochStagingKey(server.view, number);
     return found._tag === 'Success' ? found.success : undefined;
   };
-  const historyPage = () => ({
-    genesisHash: server.genesisHash,
-    checkpoint: {
+  /** Where a device left the ledger; it may read up to and including that record. */
+  const cutoffs = new Map();
+  /** `readHistory` in `e2eeWorkspaces.ts`, in its `fromIndex` / `c2:` cursor mode. */
+  const history = (args) => {
+    let cutoff;
+    if (args.credential) {
+      const id = credentials.get(digest(args.credential));
+      if (!id) refuse('e2ee_device_unauthorized');
+      if (!state().devices.has(id)) cutoff = cutoffs.get(id);
+    }
+    const checkpoint = cutoff ?? {
       headHash: bytesToHex(server.view.head.toBytes()),
       length: server.recordsHex.length,
-    },
-    recordsHex: [...server.recordsHex],
-    nextCursor: null,
-  });
+    };
+    const [, , , at] = args.cursor?.split(':') ?? [];
+    const start = args.cursor ? Number(at) : args.fromIndex;
+    if (!Number.isSafeInteger(start) || start < 0 || start > checkpoint.length)
+      refuse('e2ee_invalid_cursor');
+    const end = Math.min(
+      start + Math.min(args.limit, server.historyPageSize ?? 129),
+      checkpoint.length,
+    );
+    return {
+      genesisHash: server.genesisHash,
+      checkpoint,
+      startIndex: start,
+      recordsHex: server.recordsHex.slice(start, end),
+      nextCursor:
+        end === checkpoint.length ? null : `c2:${WORKSPACE}:head:${end}`,
+    };
+  };
   const handlers = {
-    'e2eeWorkspaces:history': (args) => {
-      // A revoked device still reads the ledger up to its own revocation.
-      if (args.credential && !credentials.has(digest(args.credential)))
-        refuse('e2ee_device_unauthorized');
-      return historyPage();
+    'e2eeWorkspaces:history': history,
+    'e2eeContent:contentStreamsToken': (args) => {
+      deviceOf(args);
+      return {
+        token: 'content-token',
+        bucketId: 'content-bucket',
+        gatewayBaseUrl: 'https://streams.invalid',
+        expiresIn: 300,
+      };
     },
     'e2eeAccountPairing:submit': (args) => {
       pairings.set(args.lookupId, {
@@ -205,8 +231,15 @@ export async function makeKeyServer() {
         status: extended._tag === 'Success' ? 'committed' : 'conflict',
       };
       if (extended._tag === 'Success') {
+        const before = [...state().devices.keys()];
         server.view = extended.success;
         server.recordsHex.push(args.recordHex);
+        for (const id of before)
+          if (!state().devices.has(id))
+            cutoffs.set(id, {
+              headHash: recordHash,
+              length: server.recordsHex.length,
+            });
         const { operation } = ok(protocol.decodeRecord(record)).body;
         if (args.credentialHash && operation.type === 'admitDevice') {
           credentials.set(
@@ -473,9 +506,22 @@ export async function makeKeyServer() {
     const id = bytesToHex(ok(protocol.deriveDeviceKeySet(seeds)).deviceId);
     credentials.set(digest(credential), id);
     const custody = new Map();
+    /** The native repo database, keyed like its rows. */
+    const database = new Map();
     const kek = random(32);
     const events = [];
+    const row = (params) =>
+      [params.accountId, params.workspaceId, params.docId].join(':');
     const bridge = {
+      async repoStorage(params) {
+        if (params.operation === 'loadDoc')
+          return { snapshot: database.get(row(params)) };
+        if (params.operation === 'saveDocSnapshot')
+          database.set(row(params), params.snapshot);
+        else if (params.operation === 'deleteDoc') database.delete(row(params));
+        else throw new Error(`fixture has no ${params.operation}`);
+        return {};
+      },
       async custody(params) {
         const key = `${params.workspaceId}:${params.slot}`;
         if (params.operation === 'getOrCreateKek')
@@ -490,7 +536,7 @@ export async function makeKeyServer() {
       cloud: (params) => server.cloud(params),
       emitState: (event) => events.push(event),
     };
-    return { id, seeds, credential, custody, bridge, events };
+    return { id, seeds, credential, custody, database, bridge, events };
   };
   server.session = (device, retryDelays) =>
     new E2eeSessionController(device.bridge, retryDelays);

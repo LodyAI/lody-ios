@@ -25,6 +25,13 @@ extension DataRuntime {
   }
 
   func recordRuntimeDiagnostic(_ value: RuntimeContract.DiagnosticEvent) {
+    if value.stage == "e2ee_open" {
+      guard let code = value.code, code.hasPrefix("ms_") else { return }
+      DiagnosticsStore.shared.record("e2ee", "workspace_open", fields: [
+        "openStage": value.stream, "elapsedMs": String(code.dropFirst(3)),
+      ])
+      return
+    }
     let tracked: Set<String> = [
       "repo_storage_backend",
       "repo_storage_fallback",

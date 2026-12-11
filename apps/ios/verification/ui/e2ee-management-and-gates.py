@@ -47,3 +47,13 @@ for segment, title in (('Keys', 'Waiting for Encryption Keys'), ('Offline', 'Can
     ui.tap_frame(labelled(rows, 'Refresh Status')['frame'])
     ui.wait(lambda rows: any('Refreshing' in (i.get('AXLabel') or '') for i in rows), 'Refresh shows no progress')
     ui.wait(lambda rows: labelled(rows, 'Refresh Status'), 'Refresh progress never ended')
+
+# 4. A workspace that is still unlocking shows progress and offers neither pairing nor recovery.
+rows = ui.wait(lambda rows: rows if labelled(rows, 'Unlocking') else None, 'Missing Unlocking segment')
+ui.tap_frame(labelled(rows, 'Unlocking')['frame'])
+rows = ui.wait(
+    lambda rows: rows if labelled(rows, 'Unlocking Encrypted Workspace\u2026') else None,
+    'Missing unlocking state',
+)
+assert not labelled(rows, 'Encrypted Workspace Locked') and not labelled(rows, 'Refresh Status'), rows
+ui.capture('e2ee-gate-unlocking', reuse_state=True)

@@ -295,6 +295,9 @@ final class DiagnosticsStore: @unchecked Sendable {
       case "networkCode": return Int(value) != nil
       case "e2eePath":
         return value.range(of: "^(e2ee|account)[A-Za-z]{1,40}:[A-Za-z]{1,40}$", options: .regularExpression) != nil
+      case "openStage":
+        return ["device_keys", "ledger_local", "ledger_fetch", "ledger_verify", "epoch_key",
+                "unlock_local", "unlock_server", "content_token"].contains(value)
       case "e2eeCode":
         return value.range(
           of: "^((e2ee|convex)_[a-z_]{1,56}|http_[0-9]{3}|unauthenticated|unauthorized|credential_changed|invalid_response)$",

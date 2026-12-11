@@ -21,6 +21,14 @@ public struct E2EEWorkspaceState: Equatable, Sendable {
       || ["e2ee_cloud_unavailable", "e2ee_cloud_busy", "convex_token_failed", "timeout"].contains(reason)
   }
 
+  /// Content already on screen must go. Waiting for a key or a connection keeps it.
+  var closesContent: Bool {
+    switch kind {
+    case .unlocked, .plaintext, .awaitingKeys: return false
+    default: return !isConnectionFailure
+    }
+  }
+
   public init(
     workspaceId: String,
     kind: RuntimeContract.E2eeWorkspaceStateKind,
@@ -95,11 +103,15 @@ public struct E2EEPendingPairing: Equatable, Sendable, CustomStringConvertible, 
 public final class E2EESessionStore {
   public static let shared = E2EESessionStore()
 
-  public private(set) var states: [String: E2EEWorkspaceState] = [:]
+  public private(set) var states: [String: E2EEWorkspaceState] = [:] {
+    didSet { vault.setUnlocked(unlockedWorkspaceIds) }
+  }
   public private(set) var pendingInvite: E2EEPendingInvite?
   public private(set) var pendingPairing: E2EEPendingPairing?
   public private(set) var pendingUnlockWorkspaceId: String?
   private var attachmentTokens: [String: (token: String, expiresAt: Date)] = [:]
+  /// Workspaces unlocked since their content was last closed.
+  private var openedWorkspaceIds: Set<String> = []
   /// Workspaces whose user-requested refresh is running.
   public private(set) var refreshingWorkspaceIds: Set<String> = []
   /// Installed by `DataRuntime`; tries to unlock again and returns when that attempt ends.
@@ -109,9 +121,11 @@ public final class E2EESessionStore {
   public var attachmentTokenRefresher: (@MainActor (_ workspaceId: String) async -> String?)?
 
   private let pins: WorkspaceModePins
+  private let vault: WorkspaceCacheVault
 
-  init(pins: WorkspaceModePins = .shared) {
+  init(pins: WorkspaceModePins = .shared, vault: WorkspaceCacheVault = .shared) {
     self.pins = pins
+    self.vault = vault
   }
 
   public func state(for workspaceId: String) -> E2EEWorkspaceState? {
@@ -157,6 +171,13 @@ public final class E2EESessionStore {
         name: .lodyE2EESessionStoreDidChange,
         object: self,
         userInfo: ["workspaceId": event.workspaceId]
+      )
+    }
+    if next.isUnlocked {
+      openedWorkspaceIds.insert(event.workspaceId)
+    } else if next.closesContent, openedWorkspaceIds.remove(event.workspaceId) != nil {
+      NotificationCenter.default.post(
+        name: .lodyE2EEWorkspaceDidClose, object: self, userInfo: ["workspaceId": event.workspaceId]
       )
     }
   }
@@ -260,6 +281,7 @@ public final class E2EESessionStore {
 
   public func clearWorkspace(_ workspaceId: String) {
     let hadState = states.removeValue(forKey: workspaceId) != nil
+    openedWorkspaceIds.remove(workspaceId)
     attachmentTokens.removeValue(forKey: workspaceId)
     if pendingUnlockWorkspaceId == workspaceId {
       pendingUnlockWorkspaceId = nil
@@ -276,6 +298,7 @@ public final class E2EESessionStore {
   public func clearAll() {
     let hadStates = !states.isEmpty
     states.removeAll()
+    openedWorkspaceIds.removeAll()
     attachmentTokens.removeAll()
     pendingInvite = nil
     pendingPairing = nil
@@ -288,6 +311,8 @@ public final class E2EESessionStore {
 
 public extension Notification.Name {
   static let lodyE2EESessionStoreDidChange = Notification.Name("LodyE2EESessionStoreDidChange")
+  /// An opened workspace was refused, such as after a removal: clear what is on screen.
+  static let lodyE2EEWorkspaceDidClose = Notification.Name("LodyE2EEWorkspaceDidClose")
   /// Progress only. Separate from the state change, which also drives link routing.
   static let lodyE2EERefreshDidChange = Notification.Name("LodyE2EERefreshDidChange")
   static let lodyE2EEPendingActionDidChange = Notification.Name("LodyE2EEPendingActionDidChange")
