@@ -62,8 +62,11 @@ tap('e2ee-recovery-open-password-field', '.4')
 ui.axe('type', 'preview-password')
 ui.wait(lambda items: any(i.get('AXUniqueId') == 'e2ee-recovery-submit-button' and i.get('enabled') is True for i in items),
         'Add Passkey stays disabled after typing the password')
+# Return ends editing; the button sits under the keyboard, where a tap would type a letter.
+ui.axe('key', '40')
 ui.restore_software_keyboard()
-tap('e2ee-recovery-submit-button')
+ui.wait(lambda items: ui.visible_keyboard(items) is None, 'The keyboard stayed up after Return')
+ui.tap_frame(scroll_to('e2ee-recovery-submit-button'), '.8')
 assert catalog.text('e2ee.recovery.passkeyAdded') in label('e2ee-recovery-status-banner')
 
 # 4. A phone without access gets restore, and no way to change the backup.

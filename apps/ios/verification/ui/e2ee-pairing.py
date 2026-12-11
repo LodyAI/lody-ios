@@ -11,6 +11,12 @@ def tap(identifier):
     ui.axe('tap', '--id', identifier, '--post-delay', '.6')
 
 
+def close_keyboard():
+    """Return ends editing; the submit buttons sit under the keyboard, where a tap would type a letter."""
+    ui.axe('key', '40')
+    ui.wait(lambda items: ui.visible_keyboard(items) is None, 'The keyboard stayed up after Return')
+
+
 def present(items, identifier):
     return any(i.get('AXUniqueId') == identifier for i in items)
 
@@ -31,6 +37,7 @@ ui.capture('e2ee-pairing-revoked')
 # The driver keeps Shift down after a capital, which turns the digits into symbols.
 # Codes are read in any case, so type it in lowercase.
 ui.type_into('e2ee-pairing-code-field', '7h4k9m2pq8r5s3t6v1w4x9y2z5a8')
+close_keyboard()
 tap('e2ee-pairing-submit-button')
 outcome('e2ee.pairing.joined')
 assert not present(ui.state(), 'e2ee-pairing-revoked'), 'The revoked notice stayed after joining'
@@ -39,6 +46,7 @@ ui.capture('e2ee-pairing-joined')
 # 3. Looking up a new device's code shows its request; only Approve approves it.
 ui.axe('tap', '--label', catalog.text('e2ee.pairing.modeAddDevice'), '--post-delay', '.6')
 ui.type_into('e2ee-pairing-approver-code-field', '7h4k9m2pq8r5s3t6v1w4x9y2z5a8')
+close_keyboard()
 tap('e2ee-pairing-approver-submit-button')
 ui.element('e2ee-pairing-approve-button')
 assert not present(ui.state(), 'e2ee-pairing-outcome'), 'The device was approved without a tap'
