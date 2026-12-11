@@ -94,6 +94,47 @@ public final class E2EEPasskey {
     }
   }
 
+  func registerCredentialForBridge(challenge: Data, rpId: String, userId: String) async throws -> Data {
+    guard rpId == Self.allowedRpId else {
+      throw MobileClientError.failed(code: "invalid_input", message: "e2ee_passkey_invalid_rp")
+    }
+    guard #available(iOS 18.4, *), isPRFAvailableOnCurrentOS else {
+      throw MobileClientError.failed(code: "capability_unavailable", message: "e2ee_recovery_prf-unavailable")
+    }
+    let userHandle = Data(userId.utf8)
+    let result = await performRegister(
+      rpId: rpId,
+      challenge: challenge,
+      userName: userId,
+      userHandle: userHandle,
+      excludeCredentialIds: []
+    )
+    guard result.ok, let encoded = try? JSONEncoder().encode(result) else {
+      throw MobileClientError.failed(code: "command_failed", message: result.errorCode ?? "e2ee_passkey_failed")
+    }
+    return encoded
+  }
+
+  func getAssertionForBridge(challenge: Data, rpId: String, allowCredentialIds: [Data]) async throws -> Data {
+    guard rpId == Self.allowedRpId else {
+      throw MobileClientError.failed(code: "invalid_input", message: "e2ee_passkey_invalid_rp")
+    }
+    guard #available(iOS 18.4, *), isPRFAvailableOnCurrentOS else {
+      throw MobileClientError.failed(code: "capability_unavailable", message: "e2ee_recovery_prf-unavailable")
+    }
+    let encodedAllowIds = allowCredentialIds.map(Self.base64URLEncode)
+    let result = await performAuthenticate(
+      rpId: rpId,
+      challenge: challenge,
+      prfInput: challenge.isEmpty ? Data([0]) : challenge,
+      allowCredentialIds: encodedAllowIds
+    )
+    guard result.ok, let encoded = try? JSONEncoder().encode(result) else {
+      throw MobileClientError.failed(code: "command_failed", message: result.errorCode ?? "e2ee_passkey_failed")
+    }
+    return encoded
+  }
+
   /// The WebAuthn PRF input, unchanged. It may be any length (the vault constant is 29 bytes):
   /// Safari hands a page's `prf.eval.first` to the same `saltInput1`, and the system derives
   /// the 32-byte salt from it. Hashing or padding here would give a different key than web.

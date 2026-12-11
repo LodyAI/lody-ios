@@ -9,17 +9,20 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   let rustRepoURL: URL
 
   private let kekCustody: KeychainKekCustody
-  private let modePins: WorkspaceModePins
+  let modePins: WorkspaceModePins
   private let clientFactory: ClientFactory
   private let authTokenProvider: @Sendable (String) throws -> String?
   private let onStatePublish: (_ state: String, _ reason: String, _ catalog: String?) -> Void
   private let onE2eeState: (_ event: MobileE2eeState) -> Void
+  private let onTodayPageUpdated: (_ payload: RuntimeContract.TodayPageSnapshotPayload) -> Void
+  private let onTodayDatesChanged: (_ event: RuntimeContract.TodayDatesChangedEvent) -> Void
 
   private var client: (any MobileLodyClientProtocol)?
   private var authBridge: HostAuthBridge?
   private var kekBridge: HostKekCustodyBridge?
   private var passkeyBridge: HostPasskeyBridge?
   private var eventListener: HostEventListener?
+  private var todayListener: HostTodayEventListener?
 
   private(set) var workspace: String?
   private(set) var owner = ""
@@ -41,7 +44,9 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     clientFactory: @escaping ClientFactory = { try MobileLodyClientFactory.makeClient(config: $0) },
     authTokenProvider: @escaping @Sendable (String) throws -> String? = { _ in try AuthKeychain.read() },
     onStatePublish: @escaping (_ state: String, _ reason: String, _ catalog: String?) -> Void = { _, _, _ in },
-    onE2eeState: @escaping (_ event: MobileE2eeState) -> Void = { _ in }
+    onE2eeState: @escaping (_ event: MobileE2eeState) -> Void = { _ in },
+    onTodayPageUpdated: @escaping (_ payload: RuntimeContract.TodayPageSnapshotPayload) -> Void = { _ in },
+    onTodayDatesChanged: @escaping (_ event: RuntimeContract.TodayDatesChangedEvent) -> Void = { _ in }
   ) {
     self.rustRepoURL = rustRepoURL
     self.kekCustody = kekCustody
@@ -50,6 +55,19 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     self.authTokenProvider = authTokenProvider
     self.onStatePublish = onStatePublish
     self.onE2eeState = onE2eeState
+    self.onTodayPageUpdated = onTodayPageUpdated
+    self.onTodayDatesChanged = onTodayDatesChanged
+  }
+
+  var activeClient: (any MobileLodyClientProtocol)? { client }
+  var isStarted: Bool { client != nil }
+
+  nonisolated func runClientBlocking<T: Sendable>(
+    _ work: @escaping @Sendable () throws -> T
+  ) async throws -> T {
+    try await Task.detached(priority: .userInitiated) {
+      try work()
+    }.value
   }
 
   func start(workspace: String, owner: String, userId: String, genesisHash: String?) {
@@ -90,6 +108,12 @@ final class RustRuntimeBackend: DataRuntimeBackend {
           self?.handleClientEvent(event)
         }
       }
+      let todayEventListener = HostTodayEventListener { [weak self] event in
+        Task { @MainActor [weak self] in
+          self?.handleTodayEvent(event)
+        }
+      }
+      nextClient.setTodayEventListener(listener: todayEventListener)
       try nextClient.start(
         authBridge: auth,
         kekCustody: kek,
@@ -103,6 +127,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       self.kekBridge = kek
       self.passkeyBridge = passkey
       self.eventListener = listener
+      self.todayListener = todayEventListener
       self.client = nextClient
       publish("starting", reason: "rust_start")
     } catch {
@@ -112,12 +137,14 @@ final class RustRuntimeBackend: DataRuntimeBackend {
 
   func stop(owner: String?) {
     if let owner, self.owner != owner { return }
+    client?.setTodayEventListener(listener: nil)
     try? client?.stop()
     client = nil
     authBridge = nil
     kekBridge = nil
     passkeyBridge = nil
     eventListener = nil
+    todayListener = nil
     workspace = nil
     userId = ""
     publish("stopped", reason: "unsubscribe")
@@ -155,10 +182,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     lastLockReason = reason
     lockCallCount += 1
     if let client {
-      let command = """
-      {"schemaVersion":1,"command":{"domain":"e2ee","action":"lock","payload":{"reason":"\(reason.rawValue)"}}}
-      """
-      _ = try? client.executeJson(commandJson: command)
+      _ = try? client.executeE2eeCommand(.lock, workspaceId: workspace, payload: ["reason": reason.rawValue])
     }
     kekCustody.clearMemoryCache()
     DiagnosticsStore.shared.record("e2ee", "runtime_locked", fields: ["reason": reason.rawValue])
@@ -174,7 +198,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   func openSession(_ id: String) {
     guard let client, let workspace, !id.isEmpty else { return }
     let command = """
-    {"schemaVersion":1,"command":{"domain":"session","action":"open","workspaceId":"\(escapeJSON(workspace))","payload":{"sessionId":"\(escapeJSON(id))"}}}
+    {"schemaVersion":1,"command":{"domain":"session","action":"open","workspace_id":"\(escapeJSON(workspace))","session_id":"\(escapeJSON(id))","payload":{}}}
     """
     _ = try? client.executeJson(commandJson: command)
   }
@@ -182,7 +206,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   func loadOlderSession(_ id: String) {
     guard let client, let workspace, !id.isEmpty else { return }
     let command = """
-    {"schemaVersion":1,"command":{"domain":"session","action":"load_older","workspaceId":"\(escapeJSON(workspace))","payload":{"sessionId":"\(escapeJSON(id))"}}}
+    {"schemaVersion":1,"command":{"domain":"session","action":"load_older","workspace_id":"\(escapeJSON(workspace))","session_id":"\(escapeJSON(id))","payload":{}}}
     """
     _ = try? client.executeJson(commandJson: command)
   }
@@ -190,7 +214,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   func closeSession(_ id: String) {
     guard let client, let workspace, !id.isEmpty else { return }
     let command = """
-    {"schemaVersion":1,"command":{"domain":"session","action":"close","workspaceId":"\(escapeJSON(workspace))","payload":{"sessionId":"\(escapeJSON(id))"}}}
+    {"schemaVersion":1,"command":{"domain":"session","action":"close","workspace_id":"\(escapeJSON(workspace))","session_id":"\(escapeJSON(id))","payload":{}}}
     """
     _ = try? client.executeJson(commandJson: command)
   }
@@ -200,9 +224,11 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
     }
     let command = """
-    {"schemaVersion":1,"command":{"domain":"session","action":"ensure","workspaceId":"\(escapeJSON(workspace))","payload":{"sessionId":"\(escapeJSON(id))"}}}
+    {"schemaVersion":1,"command":{"domain":"session","action":"ensure","workspace_id":"\(escapeJSON(workspace))","session_id":"\(escapeJSON(id))","payload":{}}}
     """
-    _ = try client.executeJson(commandJson: command)
+    _ = try await runClientBlocking {
+      try client.executeJson(commandJson: command)
+    }
   }
 
   func status() -> [String: any Sendable] {
@@ -243,6 +269,21 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       onE2eeState(state)
     case .catalog, .session:
       break
+    }
+  }
+
+  private func handleTodayEvent(_ event: MobileTodayEvent) {
+    switch event {
+    case .todayPageUpdated(let payload):
+      guard let workspace,
+            workspace == payload.workspaceId,
+            modePins.allowsRuntime(workspace) else { return }
+      onTodayPageUpdated(payload.toContract())
+    case .todayDatesChanged(let changed):
+      guard let workspace,
+            workspace == changed.workspaceId,
+            modePins.allowsRuntime(workspace) else { return }
+      onTodayDatesChanged(changed.toContract())
     }
   }
 
@@ -330,9 +371,40 @@ final class HostKekCustodyBridge: MobileKekCustodyBridge, @unchecked Sendable {
   }
 }
 
-private final class HostPasskeyBridge: MobilePasskeyBridge, @unchecked Sendable {
+final class HostPasskeyBridge: MobilePasskeyBridge, @unchecked Sendable {
+  typealias RegisterHandler = @Sendable (Data, String, String) async throws -> Data
+  typealias AssertHandler = @Sendable (Data, String, [Data]) async throws -> Data
+
+  private let registerHandler: RegisterHandler
+  private let assertHandler: AssertHandler
+  private let prfSupported: @Sendable () -> Bool
+
+  init(
+    prfSupported: @escaping @Sendable () -> Bool = {
+      E2EEPasskey.supportsPRF(osVersion: ProcessInfo.processInfo.operatingSystemVersion)
+    },
+    registerHandler: @escaping RegisterHandler = { challenge, rpId, userId in
+      try await E2EEPasskey.shared.registerCredentialForBridge(
+        challenge: challenge,
+        rpId: rpId,
+        userId: userId
+      )
+    },
+    assertHandler: @escaping AssertHandler = { challenge, rpId, allowCredentialIds in
+      try await E2EEPasskey.shared.getAssertionForBridge(
+        challenge: challenge,
+        rpId: rpId,
+        allowCredentialIds: allowCredentialIds
+      )
+    }
+  ) {
+    self.prfSupported = prfSupported
+    self.registerHandler = registerHandler
+    self.assertHandler = assertHandler
+  }
+
   func createCredential(challenge: Data, rpId: String, userId: String) throws -> Data {
-    guard E2EEPasskey.supportsPRF(osVersion: ProcessInfo.processInfo.operatingSystemVersion) else {
+    guard prfSupported() else {
       throw MobileClientError.failed(
         code: "capability_unavailable",
         message: "e2ee_recovery_prf-unavailable"
@@ -341,16 +413,13 @@ private final class HostPasskeyBridge: MobilePasskeyBridge, @unchecked Sendable 
     guard rpId == E2EEPasskey.allowedRpId else {
       throw MobileClientError.failed(code: "invalid_input", message: "e2ee_passkey_invalid_rp")
     }
-    _ = challenge
-    _ = userId
-    throw MobileClientError.failed(
-      code: "capability_unavailable",
-      message: "passkey_bridge_not_wired"
-    )
+    return try Self.awaitOffMainThread { [registerHandler] in
+      try await registerHandler(challenge, rpId, userId)
+    }
   }
 
   func getAssertion(challenge: Data, rpId: String, allowCredentialIds: [Data]) throws -> Data {
-    guard E2EEPasskey.supportsPRF(osVersion: ProcessInfo.processInfo.operatingSystemVersion) else {
+    guard prfSupported() else {
       throw MobileClientError.failed(
         code: "capability_unavailable",
         message: "e2ee_recovery_prf-unavailable"
@@ -359,12 +428,57 @@ private final class HostPasskeyBridge: MobilePasskeyBridge, @unchecked Sendable 
     guard rpId == E2EEPasskey.allowedRpId else {
       throw MobileClientError.failed(code: "invalid_input", message: "e2ee_passkey_invalid_rp")
     }
-    _ = challenge
-    _ = allowCredentialIds
-    throw MobileClientError.failed(
-      code: "capability_unavailable",
-      message: "passkey_bridge_not_wired"
-    )
+    return try Self.awaitOffMainThread { [assertHandler] in
+      try await assertHandler(challenge, rpId, allowCredentialIds)
+    }
+  }
+
+  private static func awaitOffMainThread(
+    _ operation: @escaping @Sendable () async throws -> Data
+  ) throws -> Data {
+    guard !Thread.isMainThread else {
+      throw MobileClientError.failed(
+        code: "conflict",
+        message: "passkey_bridge_requires_background_thread"
+      )
+    }
+    let semaphore = DispatchSemaphore(value: 0)
+    let box = ResultBox()
+    Task.detached(priority: .userInitiated) {
+      do {
+        box.result = .success(try await operation())
+      } catch {
+        box.result = .failure(error)
+      }
+      semaphore.signal()
+    }
+    semaphore.wait()
+    switch box.result {
+    case .success(let data):
+      return data
+    case .failure(let error as MobileClientError):
+      throw error
+    case .failure(let error):
+      throw MobileClientError.failed(code: "command_failed", message: error.localizedDescription)
+    case nil:
+      throw MobileClientError.failed(code: "command_failed", message: "e2ee_passkey_failed")
+    }
+  }
+
+  private final class ResultBox: @unchecked Sendable {
+    var result: Result<Data, any Error>?
+  }
+}
+
+private final class HostTodayEventListener: MobileTodayEventListener, @unchecked Sendable {
+  private let handler: @Sendable (MobileTodayEvent) -> Void
+
+  init(handler: @escaping @Sendable (MobileTodayEvent) -> Void) {
+    self.handler = handler
+  }
+
+  func onTodayEvent(event: MobileTodayEvent) {
+    handler(event)
   }
 }
 

@@ -6,7 +6,7 @@ set -euo pipefail
 
 DEPLOYMENT_TARGET="${DEPLOYMENT_TARGET:-16.4}"
 PROFILE="${CARGO_PROFILE:-release}"
-LODY_REPO="${LODY_REPO_ROOT:-}"
+LODY_REPO="${LODY_REPO_DIR:-${LODY_REPO_ROOT:-}}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IOS_REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 OUT_DIR="${OUT_DIR:-$IOS_REPO_ROOT/packages/LodyKit/Vendor}"
@@ -19,7 +19,7 @@ Usage: build-rust-xcframework.sh [options]
 
 Options:
   --lody-repo <path>     Path to Lody monorepo root containing apps/cli-rs/crates/lody-mobile-uniffi
-                         (or set LODY_REPO_ROOT env var)
+                         (or set LODY_REPO_DIR / LODY_REPO_ROOT env var)
   --out-dir <path>       Directory for LodyMobileUniffi.xcframework
                          (default: packages/LodyKit/Vendor)
   --bindings-dir <path>  Directory for generated UniFFI Swift bindings
@@ -84,16 +84,19 @@ fi
 
 CLI_RS_DIR="$LODY_REPO/apps/cli-rs"
 CRATE_DIR="$CLI_RS_DIR/crates/lody-mobile-uniffi"
+FFI_XCFRAMEWORK_OUT="$OUT_DIR/lody_mobile_uniffiFFI.xcframework"
+SWIFT_PACKAGE_DIR="$OUT_DIR/LodyMobileUniffi"
 XCFRAMEWORK_OUT="$OUT_DIR/LodyMobileUniffi.xcframework"
 if [[ -z "$BINDINGS_DIR" ]]; then
-  BINDINGS_DIR="$XCFRAMEWORK_OUT/bindings/swift"
+  BINDINGS_DIR="$SWIFT_PACKAGE_DIR/bindings/swift"
 fi
 
 echo "==> Lody repo:      $LODY_REPO"
 echo "==> Crate dir:      $CRATE_DIR"
 echo "==> Profile:        $PROFILE"
 echo "==> Deployment min: iOS $DEPLOYMENT_TARGET"
-echo "==> XCFramework:    $XCFRAMEWORK_OUT"
+echo "==> FFI XCFramework:$FFI_XCFRAMEWORK_OUT"
+echo "==> Swift target:   $SWIFT_PACKAGE_DIR"
 echo "==> Swift bindings: $BINDINGS_DIR"
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -131,13 +134,24 @@ cd "$CLI_RS_DIR"
 export IPHONEOS_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET"
 
 echo "==> Building lody-mobile-uniffi for aarch64-apple-ios ($PROFILE)..."
-cargo build -p lody-mobile-uniffi "${CARGO_PROFILE_ARGS[@]}" --target aarch64-apple-ios
+cargo build -p lody-mobile-uniffi ${CARGO_PROFILE_ARGS[@]+"${CARGO_PROFILE_ARGS[@]}"} --target aarch64-apple-ios
 
 echo "==> Building lody-mobile-uniffi for aarch64-apple-ios-sim ($PROFILE)..."
-cargo build -p lody-mobile-uniffi "${CARGO_PROFILE_ARGS[@]}" --target aarch64-apple-ios-sim
+cargo build -p lody-mobile-uniffi ${CARGO_PROFILE_ARGS[@]+"${CARGO_PROFILE_ARGS[@]}"} --target aarch64-apple-ios-sim
 
 IOS_LIB="$CLI_RS_DIR/target/aarch64-apple-ios/$TARGET_SUBDIR/liblody_mobile_uniffi.a"
-SIM_LIB="$CLI_RS_DIR/target/aarch64-apple-ios-sim/$TARGET_SUBDIR/liblody_mobile_uniffi.a"
+SIM_ARM64_LIB="$CLI_RS_DIR/target/aarch64-apple-ios-sim/$TARGET_SUBDIR/liblody_mobile_uniffi.a"
+SIM_LIB="$SIM_ARM64_LIB"
+
+if grep -qx "x86_64-apple-ios" <<<"$INSTALLED_TARGETS"; then
+  echo "==> Building lody-mobile-uniffi for x86_64-apple-ios ($PROFILE)..."
+  cargo build -p lody-mobile-uniffi ${CARGO_PROFILE_ARGS[@]+"${CARGO_PROFILE_ARGS[@]}"} --target x86_64-apple-ios
+  SIM_X86_LIB="$CLI_RS_DIR/target/x86_64-apple-ios/$TARGET_SUBDIR/liblody_mobile_uniffi.a"
+  if [[ -f "$SIM_X86_LIB" ]]; then
+    SIM_LIB="$WORK_DIR/liblody_mobile_uniffi_sim_universal.a"
+    lipo -create "$SIM_ARM64_LIB" "$SIM_X86_LIB" -output "$SIM_LIB"
+  fi
+fi
 
 for lib in "$IOS_LIB" "$SIM_LIB"; do
   if [[ ! -f "$lib" ]]; then
@@ -171,12 +185,14 @@ done
 package_framework() {
   local slice_name="$1"
   local static_lib="$2"
-  local framework_dir="$WORK_DIR/$slice_name/LodyMobileUniffi.framework"
+  local module_name="$3"
+  local bundle_id="$4"
+  local framework_dir="$WORK_DIR/$slice_name/$module_name.framework"
   mkdir -p "$framework_dir/Headers" "$framework_dir/Modules"
-  cp "$static_lib" "$framework_dir/LodyMobileUniffi"
+  cp "$static_lib" "$framework_dir/$module_name"
   cp "$HEADER_FILE" "$framework_dir/Headers/lody_mobile_uniffiFFI.h"
-  cat > "$framework_dir/Modules/module.modulemap" <<'MAP'
-framework module LodyMobileUniffi {
+  cat > "$framework_dir/Modules/module.modulemap" <<MAP
+framework module $module_name {
   umbrella header "lody_mobile_uniffiFFI.h"
   export *
   module * { export * }
@@ -184,9 +200,9 @@ framework module LodyMobileUniffi {
 MAP
   plutil -create xml1 "$framework_dir/Info.plist"
   for pair in \
-    "CFBundleIdentifier=ai.lody.mobile.LodyMobileUniffi" \
-    "CFBundleName=LodyMobileUniffi" \
-    "CFBundleExecutable=LodyMobileUniffi" \
+    "CFBundleIdentifier=$bundle_id" \
+    "CFBundleName=$module_name" \
+    "CFBundleExecutable=$module_name" \
     "CFBundlePackageType=FMWK" \
     "CFBundleShortVersionString=1.0" \
     "CFBundleVersion=1" \
@@ -196,20 +212,22 @@ MAP
   echo "$framework_dir"
 }
 
-IOS_FRAMEWORK="$(package_framework iphoneos "$IOS_LIB")"
-SIM_FRAMEWORK="$(package_framework iphonesimulator "$SIM_LIB")"
+FFI_IOS_FRAMEWORK="$(package_framework iphoneos-ffi "$IOS_LIB" lody_mobile_uniffiFFI ai.lody.mobile.lody-mobile-uniffiFFI)"
+FFI_SIM_FRAMEWORK="$(package_framework iphonesimulator-ffi "$SIM_LIB" lody_mobile_uniffiFFI ai.lody.mobile.lody-mobile-uniffiFFI)"
 
-rm -rf "$XCFRAMEWORK_OUT"
-mkdir -p "$OUT_DIR"
+rm -rf "$FFI_XCFRAMEWORK_OUT" "$XCFRAMEWORK_OUT" "$SWIFT_PACKAGE_DIR"
+mkdir -p "$OUT_DIR" "$SWIFT_PACKAGE_DIR"
 
-echo "==> Packaging LodyMobileUniffi.xcframework..."
+echo "==> Packaging lody_mobile_uniffiFFI.xcframework..."
 xcodebuild -create-xcframework \
-  -framework "$IOS_FRAMEWORK" \
-  -framework "$SIM_FRAMEWORK" \
-  -output "$XCFRAMEWORK_OUT" >/dev/null
+  -framework "$FFI_IOS_FRAMEWORK" \
+  -framework "$FFI_SIM_FRAMEWORK" \
+  -output "$FFI_XCFRAMEWORK_OUT" >/dev/null
 
+cp "$SWIFT_FILE" "$SWIFT_PACKAGE_DIR/lody_mobile_uniffi.swift"
 mkdir -p "$BINDINGS_DIR"
 cp "$SWIFT_FILE" "$HEADER_FILE" "$MODULEMAP_FILE" "$BINDINGS_DIR/"
 
-echo "==> Built $XCFRAMEWORK_OUT"
+echo "==> Built $FFI_XCFRAMEWORK_OUT"
+echo "==> Swift target source written to $SWIFT_PACKAGE_DIR/lody_mobile_uniffi.swift"
 echo "==> Swift bindings written to $BINDINGS_DIR"
