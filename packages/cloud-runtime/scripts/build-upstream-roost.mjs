@@ -93,7 +93,7 @@ export async function buildUpstreamRoost(check = true) {
   });
   const code = `// Generated from the pinned upstream snapshot; see vendor/upstream-roost/README.md.\n${result.outputFiles[0].text}`;
   const leaked = code.match(
-    /from\s*["'](node:|better-sqlite3|electron-ipc-client|loro-mirror|schedule-registry-unused|croner|fs|path|crypto|os|worker_threads)["']/,
+    /from\s*["'](node:[^"']+|(?:better-sqlite3|electron-ipc-client|loro-mirror|schedule-registry-unused|croner|fs|path|crypto|os|worker_threads)(?:\/[^"']*)?)["']/,
   );
   if (leaked)
     throw new Error(
