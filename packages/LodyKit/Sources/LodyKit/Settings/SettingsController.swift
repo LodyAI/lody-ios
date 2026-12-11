@@ -120,18 +120,6 @@ class SettingsController: UIViewController {
       LodyShell.shared.pushNative(
         E2EESecuritySettingsController(workspaceId: workspace.id), title: String(localized: "e2ee.security.title", bundle: .lody), from: self
       )
-    } else if id == "e2ee-recovery", let workspace, workspace.resolvedMode == .e2ee {
-      LodyShell.shared.pushNative(
-        E2EERecoveryController(workspaceId: workspace.id), title: String(localized: "e2ee.recovery.title", bundle: .lody), from: self
-      )
-    } else if id == "e2ee-pairing", let workspace, workspace.resolvedMode == .e2ee {
-      LodyShell.shared.pushNative(
-        E2EEPairingController(workspaceId: workspace.id), title: String(localized: "e2ee.pairing.title", bundle: .lody), from: self
-      )
-    } else if id == "e2ee-machine-offer", let workspace, workspace.resolvedMode == .e2ee {
-      LodyShell.shared.pushNative(
-        E2EEMachineOfferController(workspaceId: workspace.id), title: String(localized: "e2ee.machineOffer.title", bundle: .lody), from: self
-      )
     } else if id == "account", state.account != nil {
       LodyShell.shared.pushNative(AccountController(source: source), title: String(localized: "account.title", bundle: .lody), from: self)
     } else if id == "diagnostics" {

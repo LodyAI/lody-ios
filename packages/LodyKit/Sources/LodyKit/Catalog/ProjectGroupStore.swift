@@ -70,7 +70,7 @@ final class ProjectGroupStore {
   private func restore(userId: String, workspaceId: String, scope: String) {
     let store = snapshot(userId: userId, workspaceId: workspaceId)
     Task { [weak self] in
-      guard let saved = await store.read() else { return }
+      guard let saved = await store.readWhenUnlocked() else { return }
       guard let self, self.scope == scope, !self.live else { return }
       self.groups = saved
       self.publish()

@@ -5,7 +5,7 @@ import Security
 /// Device-bound Keychain custody for E2EE 0.21 key-encryption keys and sealed slots.
 /// Items use `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` and are scoped by
 /// `BackendEnvironment.storageSuffix` so nonproduction builds never share production keys.
-struct E2EEKeychain: Sendable {
+final class E2EEKeychain: @unchecked Sendable {
   protocol Backend: Sendable {
     func read(service: String, account: String) throws -> Data?
     func write(service: String, account: String, data: Data) throws
@@ -118,6 +118,10 @@ struct E2EEKeychain: Sendable {
 
   let service: String
   private let backend: any Backend
+  private let kekLock = NSLock()
+  /// Kept after the first read. The Keychain can refuse later, and an unlocked workspace must then still
+  /// read and save its drafts, unsent messages and Today pages.
+  private var keks: [String: Data] = [:]
 
   init(
     service: String = "ai.lody.mobile.e2ee" + BackendEnvironment.storageSuffix,
@@ -129,10 +133,9 @@ struct E2EEKeychain: Sendable {
 
   func getOrCreateKek(accountId: String) throws -> String {
     let key = try kekAccount(accountId: accountId)
-    if let existing = try backend.read(service: service, account: key),
-       existing.count == Self.kekBytes {
-      return existing.base64EncodedString()
-    }
+    kekLock.lock()
+    defer { kekLock.unlock() }
+    if let existing = try readKek(key) { return existing.base64EncodedString() }
     var bytes = Data(count: Self.kekBytes)
     let status = bytes.withUnsafeMutableBytes { raw -> Int32 in
       guard let baseAddress = raw.baseAddress else { return errSecParam }
@@ -140,7 +143,22 @@ struct E2EEKeychain: Sendable {
     }
     guard status == errSecSuccess else { throw CustodyError.randomFailure }
     try backend.write(service: service, account: key, data: bytes)
+    keks[key] = bytes
     return bytes.base64EncodedString()
+  }
+
+  /// Never creates one, so nothing can be sealed or opened after sign-out removed the key.
+  func existingKek(accountId: String) throws -> Data? {
+    let key = try kekAccount(accountId: accountId)
+    return try kekLock.withLock { try readKek(key) }
+  }
+
+  /// Call with `kekLock` held, so a read cannot bring back a key that sign-out is removing.
+  private func readKek(_ key: String) throws -> Data? {
+    if let known = keks[key] { return known }
+    guard let stored = try backend.read(service: service, account: key), stored.count == Self.kekBytes else { return nil }
+    keks[key] = stored
+    return stored
   }
 
   func readSlot(accountId: String, workspaceId: String?, slot: String) throws -> String? {
@@ -170,12 +188,18 @@ struct E2EEKeychain: Sendable {
       try backend.deleteMatching(service: service, accountPrefix: prefix)
     } else {
       try backend.deleteMatching(service: service, accountPrefix: "slot:\(acctHash):")
-      try backend.delete(service: service, account: "kek:\(acctHash)")
+      try kekLock.withLock {
+        keks["kek:\(acctHash)"] = nil
+        try backend.delete(service: service, account: "kek:\(acctHash)")
+      }
     }
   }
 
   func clearAll() {
-    try? backend.deleteMatching(service: service, accountPrefix: nil)
+    kekLock.withLock {
+      keks.removeAll()
+      try? backend.deleteMatching(service: service, accountPrefix: nil)
+    }
   }
 
   private func kekAccount(accountId: String) throws -> String {

@@ -57,6 +57,7 @@ final class ScheduleFixture {
       (state.userId + "-other", state.workspaceId, "Other account review"),
       (state.userId, state.workspaceId + "-other", "Other workspace review"),
     ]
+    _ = try? WorkspaceModePins.shared.observe(state.workspaceId + "-other", mode: .plaintext)
     for (user, workspace, title) in scopes {
       var item = items[0]
       item.title = title

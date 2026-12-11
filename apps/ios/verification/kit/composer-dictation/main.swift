@@ -2,6 +2,8 @@ import ChatKit
 import LodyCore
 import UIKit
 
+// Mention loading belongs to the data runtime; the composer only asks for files when its panel opens.
+@MainActor final class MentionCatalogStore { func ensureFileCatalogLoaded() {} }
 @MainActor enum PromptShortcutsController {
   static func body(id: String) async throws -> RuntimeContract.PromptShortcut {
     throw NSError(domain: "ComposerOfflineFixture", code: 1)

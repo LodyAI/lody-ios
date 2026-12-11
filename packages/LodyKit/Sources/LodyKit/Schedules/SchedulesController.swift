@@ -171,10 +171,18 @@ final class SchedulesController: UIViewController, UICollectionViewDelegate {
 
   // MARK: Loading
 
+  private var unlocked = false
+
   private func sourceChanged() {
     renderChrome()
     let next = source.state.key
-    guard next != scope else { return }
+    let wasUnlocked = unlocked
+    unlocked = E2EESessionStore.shared.isUnlocked(source.state.workspaceId)
+    guard next != scope else {
+      // An encrypted workspace's saved list could not be read before this.
+      if unlocked, !wasUnlocked, result == nil { reload() }
+      return
+    }
     scope = next
     cache.valid = false
     cache = ScheduleCache()
@@ -446,7 +454,7 @@ final class SchedulesController: UIViewController, UICollectionViewDelegate {
         open(nil)
       } else {
         E2EESessionStore.shared.requestUnlock(workspaceId: state.workspaceId)
-        LodyToastOverlay.shared.show(message: String(localized: "e2ee.gate.locked.title", bundle: .lody), kind: .warning)
+        LodyToastOverlay.shared.show(message: E2EEGateStateView.statusTitle(workspaceId: state.workspaceId), kind: .warning)
       }
     case .unknown:
       if source === SessionSource.live { Task { await AuthSession.shared.refreshWorkspaceModes() } }

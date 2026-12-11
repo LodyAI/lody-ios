@@ -148,6 +148,9 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     E2EESessionStore.shared.attachmentTokenRefresher = { [weak self] wsId in
       await self?.refreshE2EEAttachmentToken(for: wsId, forceRefresh: true)
     }
+    E2EESessionStore.shared.workspaceRefresher = { [weak self] wsId in
+      await self?.refreshE2EEWorkspace(wsId)
+    }
     backgrounded = UIApplication.shared.applicationState == .background
     if backgrounded { publish("background", reason: "paused") }
     else {
@@ -163,6 +166,23 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     for task in attachmentTokenRefreshTasks.values { task.cancel() }
     attachmentTokenRefreshTasks.removeAll()
     workspace = nil; workspaceGenesisHash = nil; sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; retainedSessions = []; reservedSessions = []; userId = ""; billing.clear(); disposeView(); publish("stopped", reason: "unsubscribe")
+  }
+
+  /// Asks the runtime to try unlocking again, first rebuilding one that gave up restarting.
+  private func refreshE2EEWorkspace(_ wsId: String) async {
+    guard workspace == wsId, !backgrounded else { return }
+    if restartLimitReached {
+      health = RuntimeHealth()
+      build(reason: "manual_retry")
+    }
+    let deadline = now + 20
+    while !(health.ready && contractReady) {
+      guard workspace == wsId, !backgrounded, !restartLimitReached, now < deadline else { return }
+      try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+    guard workspace == wsId else { return }
+    // The outcome arrives as `e2eeStateChanged`.
+    _ = try? await performE2EE(RuntimeContract.Calls.E2eeRefresh.self, .init(workspaceId: wsId), timeout: 60)
   }
 
   /// On-demand per-workspace singleflight refresh of the scoped E2EE `attachmentToken`
@@ -266,6 +286,24 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     let completed = await removeIndexedDBData(timeoutSeconds: 5)
     if !completed {
       DiagnosticsStore.shared.record("runtime", "indexeddb_clear_timeout")
+    }
+  }
+
+  /// Removes one deleted workspace's rows; sign-out clears everything.
+  static func removeWorkspaceStorage(accountId: String, workspaceId: String) async {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      LocalStore.queue.async {
+        do { try LocalStore.shared.removeWorkspace(userId: accountId, workspaceId: workspaceId) }
+        catch { DiagnosticsStore.shared.record("runtime", "workspace_cache_remove_failed") }
+        continuation.resume()
+      }
+    }
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      RepoSqliteStore.queue.async {
+        do { try RepoSqliteStore.shared.removeWorkspace(accountId: accountId, workspaceId: workspaceId) }
+        catch { DiagnosticsStore.shared.record("runtime", "workspace_repo_remove_failed") }
+        continuation.resume()
+      }
     }
   }
 
@@ -477,7 +515,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       return
     }
     let fits = session.utf8.count <= 12 * 1024 * 1024
-    if fits, synced == true, let key, WorkspaceModePins.shared.allowsPlaintextOnlyFeature(key.workspace) {
+    if fits, synced == true, let key, allowsSessionCache(key.workspace) {
       let isInitialSync = syncedSessions.insert(key).inserted
       enqueueSessionWrite(session, for: key, immediate: isInitialSync || workFinished)
     } else if workFinished, let key {
@@ -494,6 +532,9 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     }
     let payload = fits ? session : #"{"v":1,"overflow":true}"#
     emitStatus(["sessionId": id, "session": payload])
+  }
+  private func allowsSessionCache(_ workspace: String) -> Bool {
+    E2EESessionStore.shared.allowsWorkspaceContent(workspace, mode: WorkspaceModePins.shared.mode(workspace))
   }
   private func enqueueSessionWrite(_ session: String, for key: SessionCacheKey, immediate: Bool) {
     if lastDispatchedSession[key] == session {
@@ -552,7 +593,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
           pending.key.userId == userId,
           pending.generation == generation,
           !pending.key.userId.isEmpty,
-          WorkspaceModePins.shared.allowsPlaintextOnlyFeature(pending.key.workspace) else { return }
+          allowsSessionCache(pending.key.workspace) else { return }
     guard lastDispatchedSession[pending.key] != pending.session else { return }
     lastDispatchedSession[pending.key] = pending.session
     sessionWriteDispatchCount += 1

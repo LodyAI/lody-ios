@@ -49,6 +49,7 @@ struct CreateSessionFixture {
     let scenario = scenario
     service.persistShare = false
     service.workspaceMode = { _ in .plaintext }
+    _ = try? WorkspaceModePins.shared.observe(params.workspaceId, mode: .plaintext)
     Self.write(CreateSessionService.prefsKey(userId: params.userId, workspaceId: params.workspaceId), "null")
     if scenario == "create-recovery" { Self.write("ui-device-options-error", "true") }
     if scenario == "create-run-config-offline" {

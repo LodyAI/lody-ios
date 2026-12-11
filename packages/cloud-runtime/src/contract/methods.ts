@@ -67,6 +67,8 @@ import {
   E2eePairListPendingResult,
   E2eePasskeyParams,
   E2eePasskeyResult,
+  E2eeSaveFileParams,
+  E2eeSaveFileResult,
   E2eeStateEvent,
   E2eeStatusParams,
 } from './e2ee.ts';
@@ -590,6 +592,12 @@ export const runtimeCalls = {
     result: E2eeStateEvent,
     timeoutMs: 15_000,
   },
+  /** Tries again to unlock a waiting or failed workspace and returns the outcome. */
+  e2eeRefresh: {
+    params: E2eeStatusParams,
+    result: E2eeStateEvent,
+    timeoutMs: 60_000,
+  },
   e2eeCreateWorkspace: {
     params: E2eeCreateWorkspaceParams,
     result: E2eeCreateWorkspaceResult,
@@ -723,6 +731,11 @@ export const hostCalls = {
     params: E2eePasskeyParams,
     result: E2eePasskeyResult,
     timeoutMs: 120_000,
+  },
+  e2eeSaveFile: {
+    params: E2eeSaveFileParams,
+    result: E2eeSaveFileResult,
+    timeoutMs: 600_000,
   },
 } satisfies Record<string, CallSpec>;
 

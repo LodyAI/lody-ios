@@ -1153,13 +1153,26 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   }
   func setStoredDraft(_ text: String) {
     guard !text.isEmpty, input.text.isEmpty, quotes.isEmpty else { return }
+    showStoredDraft(text)
+  }
+  /// Puts a draft that could not be read earlier before what was typed meanwhile.
+  func prependStoredDraft(_ stored: String) {
+    guard pendingDraft == nil, queueEdit == nil else { return }
+    let draft = ChatDraftEnvelope.joined([stored, draftValue])
+    guard !draft.isEmpty else { return }
+    // One replacement, never an empty composer in between that a save could store over the draft.
+    showStoredDraft(draft)
+  }
+  /// Replaces the editor and quote cards with a stored draft.
+  private func showStoredDraft(_ text: String) {
     // Quote cards ride the draft envelope beside the editor state (`draftValue`).
     if let data = text.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
        object["v"] as? Int == 1, object["quotes"] != nil {
       quotes = ChatMessageQuote.decode(object["quotes"])
       if object["lexical"] != nil { input.restoreDraft(text) }
-      else if let plain = object["text"] as? String { input.text = plain }
+      else { input.text = object["text"] as? String ?? "" }
     } else {
+      quotes = []
       input.restoreDraft(text)
     }
     updateComposer()
@@ -2511,5 +2524,45 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     failedDraft = nil
     updateComposer()
     saveDraft()
+  }
+}
+
+/// The stored form of a composer draft: `{v, lexical, references, quotes}`, or plain text.
+enum ChatDraftEnvelope {
+  static func joined(_ drafts: [String]) -> String {
+    let drafts = drafts.filter { !$0.isEmpty }
+    guard drafts.count > 1 else { return drafts.first ?? "" }
+    var root: [String: Any] = ["type": "root", "version": 1, "direction": NSNull(), "format": "", "indent": 0]
+    var children: [Any] = [], references: [String: Any] = [:], quotes: [Any] = []
+    for draft in drafts {
+      let object = (try? JSONSerialization.jsonObject(with: Data(draft.utf8))) as? [String: Any]
+      let envelope = object?["v"] as? Int == 1 ? object : nil
+      let saved = (envelope?["lexical"] as? [String: Any])?["root"] as? [String: Any]
+      let plain = envelope == nil ? draft : envelope?["text"] as? String ?? ""
+      let added: [Any] = saved?["children"] as? [Any]
+        ?? (plain.isEmpty ? [] : plain.components(separatedBy: "\n").map { paragraph($0) as Any })
+      if let saved { root.merge(saved) { _, new in new } }
+      if !children.isEmpty, !added.isEmpty { children += [paragraph("")] }
+      children += added
+      references.merge(envelope?["references"] as? [String: Any] ?? [:]) { _, new in new }
+      quotes += envelope?["quotes"] as? [Any] ?? []
+    }
+    var result: [String: Any] = ["v": 1]
+    if !children.isEmpty {
+      root["children"] = children
+      result["lexical"] = ["root": root]
+    }
+    if !references.isEmpty { result["references"] = references }
+    if !quotes.isEmpty { result["quotes"] = quotes }
+    guard let data = try? JSONSerialization.data(withJSONObject: result) else { return drafts.joined(separator: "\n\n") }
+    return String(decoding: data, as: UTF8.self)
+  }
+
+  private static func paragraph(_ line: String) -> [String: Any] {
+    let text: [String: Any] = [
+      "type": "text", "version": 1, "text": line, "mode": "normal", "format": 0, "detail": 0, "style": "",
+    ]
+    let children: [[String: Any]] = line.isEmpty ? [] : [text]
+    return ["type": "paragraph", "version": 1, "direction": NSNull(), "format": "", "indent": 0, "children": children]
   }
 }

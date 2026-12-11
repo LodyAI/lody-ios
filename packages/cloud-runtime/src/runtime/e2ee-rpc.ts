@@ -196,6 +196,8 @@ type E2eeResponseChannel = {
 };
 
 const E2EE_RPC_STREAM_TTL_SECONDS = 24 * 60 * 60;
+const RESPONSE_TAIL_TIMEOUT_MS = 5000;
+const SLOW_RPC_MS = 1000;
 const TRANSIENT_READ_RETRY_MS = [500, 1000, 2000];
 const ENVELOPE_ID_PATTERN = /^[0-9a-f]{32}$/;
 const ENVELOPE_FRAME_PATTERN = /^(?:[0-9a-f]{2})+$/;
@@ -205,6 +207,10 @@ const rpcClients = new Map<string, RpcClientEntry>();
 const responseChannels = new Map<string, E2eeResponseChannel>();
 const pendingChannels = new Map<string, Promise<E2eeResponseChannel>>();
 const ensuredStreams = new Set<string>();
+/** Where to continue after a reader failed: a retry may keep its request id, so its reply may already be there. */
+const resumeOffsets = new Map<string, string>();
+
+export type E2eeRpcStage = 'prepare' | 'grant' | 'channel' | 'send' | 'reply';
 
 /** Registers the active `E2eeSessionController` for E2EE `machineRpc` routing. */
 export function setE2eeRpcSession(
@@ -233,6 +239,7 @@ export function resetE2eeRpcState(): void {
   responseChannels.clear();
   pendingChannels.clear();
   ensuredStreams.clear();
+  resumeOffsets.clear();
   for (const entry of rpcClients.values()) {
     try {
       Effect.runSync(entry.store.close());
@@ -283,6 +290,7 @@ function isTerminalE2eeError(
     return (
       error.code === 'e2ee_workspace_locked' ||
       error.code === 'e2ee_device_revoked' ||
+      error.code === 'e2ee_member_removed' ||
       error.code === 'e2ee_upgrade_required' ||
       error.code === 'e2ee_rpc_method_not_allowed'
     );
@@ -571,9 +579,13 @@ function ensureResponseReader(channel: E2eeResponseChannel): void {
       }
     } catch (error) {
       if (!abort.signal.aborted) {
-        responseChannels.delete(channel.key);
         const failure =
           error instanceof Error ? error : new Error('e2ee_rpc_read_failed');
+        responseChannels.delete(channel.key);
+        // Any other failure may come from the position itself.
+        const usable =
+          failure.message === 'timeout' || failure.message === 'network_error';
+        resumeOffsets.set(channel.key, usable ? channel.offset : '-1');
         const pending = [...channel.waiters.values()];
         channel.waiters.clear();
         for (const waiter of pending) waiter.reject(failure);
@@ -592,6 +604,31 @@ function ensureResponseReader(channel: E2eeResponseChannel): void {
   channel.readerLoop = loop;
 }
 
+const responseChannelKey = (
+  accountId: string,
+  workspaceId: string,
+  requesterDevice: string,
+) => `${accountId}:${workspaceId}:${requesterDevice}`;
+
+/**
+ * The reply stream keeps a day of replies, and none of them can answer a request that
+ * has not been sent. Callers await this before sending. Without a known end it reads
+ * everything, which is slow but cannot miss the reply.
+ */
+async function responseStartOffset(
+  client: Pick<StreamsClient, 'head'>,
+  key: string,
+  createdNow: boolean,
+): Promise<string> {
+  if (createdNow) return '-1';
+  const resume = resumeOffsets.get(key);
+  if (resume !== undefined) return resume;
+  const head = await client
+    .head({ signal: AbortSignal.timeout(RESPONSE_TAIL_TIMEOUT_MS) })
+    .catch(() => undefined);
+  return head?.ok ? head.result.nextOffset : '-1';
+}
+
 async function getOrCreateResponseChannel(
   accountId: string,
   workspaceId: string,
@@ -601,7 +638,7 @@ async function getOrCreateResponseChannel(
   signal: AbortSignal,
 ): Promise<E2eeResponseChannel> {
   signal.throwIfAborted();
-  const key = `${accountId}:${workspaceId}:${requesterDevice}`;
+  const key = responseChannelKey(accountId, workspaceId, requesterDevice);
   const existing = responseChannels.get(key);
   if (existing) {
     existing.fallbackGrant = getGrant;
@@ -625,6 +662,11 @@ async function getOrCreateResponseChannel(
     if (!created.ok && created.result.code !== 'conflict') {
       throw new Error(created.result.code);
     }
+    const offset = await responseStartOffset(
+      client,
+      key,
+      created.ok && created.result.created,
+    );
     const channel: E2eeResponseChannel = {
       key,
       workspaceId,
@@ -632,7 +674,7 @@ async function getOrCreateResponseChannel(
       streamId,
       client,
       fallbackGrant: getGrant,
-      offset: '-1',
+      offset,
       waiters: new Map(),
       readerAbort: null,
       readerLoop: null,
@@ -640,6 +682,7 @@ async function getOrCreateResponseChannel(
     if (pendingChannels.get(key) === creation) {
       ensuredStreams.add(`${key}:${streamId}`);
       responseChannels.set(key, channel);
+      resumeOffsets.delete(key);
     }
     return channel;
   })();
@@ -729,10 +772,37 @@ export async function sendE2eeMachineRpc(options: {
   params: unknown;
   getGrant: E2eeRpcGrant;
   signal: AbortSignal;
+  onTiming?: (stage: E2eeRpcStage, ms: number) => void;
 }): Promise<E2eeRpcReply> {
+  const marks: Array<{ stage: E2eeRpcStage; at: number }> = [];
+  const start = performance.now();
+  let firstOnChannel = false;
+  try {
+    return await runE2eeMachineRpc(options, (stage, opensChannel) => {
+      marks.push({ stage, at: performance.now() });
+      firstOnChannel ||= opensChannel === true;
+    });
+  } finally {
+    const end = performance.now();
+    if (options.onTiming && (firstOnChannel || end - start >= SLOW_RPC_MS)) {
+      marks.forEach(({ stage, at }, index) =>
+        options.onTiming?.(
+          stage,
+          Math.round((marks[index + 1]?.at ?? end) - at),
+        ),
+      );
+    }
+  }
+}
+
+async function runE2eeMachineRpc(
+  options: Omit<Parameters<typeof sendE2eeMachineRpc>[0], 'onTiming'>,
+  enter: (stage: E2eeRpcStage, opensChannel?: boolean) => void,
+): Promise<E2eeRpcReply> {
   const { session, workspaceId, machineId, method, params, getGrant, signal } =
     options;
   signal.throwIfAborted();
+  enter('prepare');
   const upstream = await loadUpstreamE2ee();
   const isDispatch = method === 'session/dispatch-turn';
   const isFeature =
@@ -853,6 +923,14 @@ export async function sendE2eeMachineRpc(options: {
     };
   }
 
+  enter('grant');
+  await getGrant();
+  enter(
+    'channel',
+    !responseChannels.has(
+      responseChannelKey(entry.accountId, workspaceId, entry.requesterDevice),
+    ),
+  );
   const channel = await getOrCreateResponseChannel(
     entry.accountId,
     workspaceId,
@@ -910,6 +988,7 @@ export async function sendE2eeMachineRpc(options: {
     signal.addEventListener('abort', onAbort, { once: true });
   });
 
+  enter('send');
   try {
     for (const frame of frames) {
       await appendEncryptedEnvelope(
@@ -926,6 +1005,7 @@ export async function sendE2eeMachineRpc(options: {
     throw error;
   }
 
+  enter('reply');
   ensureResponseReader(channel);
   return replyPromise;
 }

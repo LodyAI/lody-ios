@@ -319,4 +319,25 @@ final class RepoSqliteStoreTests: XCTestCase {
     _ = try store.execute(.saveCursor(.init(workspaceId: "w1", accountId: "a1", streamUrl: "https://example.test/s1", cursorJson: cursor2)))
     XCTAssertEqual(store.cursorWriteCount, 2)
   }
+
+  func testRemovingAWorkspaceKeepsTheOthers() throws {
+    let (store, dir) = makeTempStore()
+    defer { store.close(); try? FileManager.default.removeItem(at: dir) }
+    let data = Data([1, 2, 3]).base64EncodedString()
+    let scopes = [("a1", "w1"), ("a1", "w2"), ("a2", "w1")]
+    for (account, workspace) in scopes {
+      _ = try store.execute(.saveMany(.init(workspaceId: workspace, accountId: account, payloads: [
+        .docSnapshot(.init(docId: "d", data: data)), .docUpdate(.init(docId: "d", data: data)),
+      ])))
+      _ = try store.execute(.saveCursor(.init(workspaceId: workspace, accountId: account, streamUrl: "https://example.test/s", cursorJson: "{}")))
+    }
+    try store.removeWorkspace(accountId: "a1", workspaceId: "w1")
+    for (index, (account, workspace)) in scopes.enumerated() {
+      let doc = try store.execute(.loadDoc(.init(workspaceId: workspace, accountId: account, docId: "d")))
+      let cursor = try store.execute(.loadCursor(.init(workspaceId: workspace, accountId: account, streamUrl: "https://example.test/s")))
+      XCTAssertEqual(doc.snapshot, index == 0 ? nil : data)
+      XCTAssertEqual(doc.updates?.count, index == 0 ? 0 : 1)
+      XCTAssertEqual(cursor.cursorJson, index == 0 ? nil : "{}")
+    }
+  }
 }

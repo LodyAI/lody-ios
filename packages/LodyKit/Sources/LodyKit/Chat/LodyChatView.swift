@@ -328,6 +328,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var composerHasAcknowledgedSend = false
   private var lastAcknowledgedDraftToken = 0
   private var lastRestoredDraftToken = 0
+  private var storedDraft: StoredDraft?
   /// One row of the turn's output card. Tasks and changed files share it, so the card reads as
   /// one component: a leading glyph (a spinner while tasks run), the title, an optional second
   /// line, an optional trailing detail, and the system disclosure — each row opens its own sheet.
@@ -1084,14 +1085,14 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   }
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
   func setDraftKey(_ key: String) {
+    storedDraft = nil
     guard !key.isEmpty else { composer.onDraftChange = nil; return }
-    let store = LocalStore.shared
-    composer.onDraftChange = { text in
-      LocalStore.queue.async { try? store.write(key, text) }
-    }
-    LocalStore.queue.async { [weak self] in
-      guard let text = try? store.read(key), !text.isEmpty else { return }
-      DispatchQueue.main.async { self?.composer.setStoredDraft(text) }
+    let draft = StoredDraft(key: key)
+    storedDraft = draft
+    composer.onDraftChange = { draft.save($0) }
+    draft.restore { [weak self] text in
+      guard let self, self.storedDraft === draft else { return }
+      self.composer.prependStoredDraft(text)
     }
   }
 

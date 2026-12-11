@@ -17,6 +17,7 @@ export * as e2eeMember from '@lody/e2ee-client/member';
 export * as e2eeRemoteMachine from '@lody/e2ee-client/remote-machine';
 export * as e2eeCheckpointJoin from '@lody/e2ee-client/checkpoint-join';
 export * as e2eeRecoveryRestore from '@lody/e2ee-client/recovery-restore';
+export * as e2eeRecoveryPassword from '@lody/e2ee-client/recovery-password';
 export * as e2eeVaultReplacement from '@lody/e2ee-client/vault-replacement';
 export * as e2eePasskeyUnlock from '@lody/e2ee-client/passkey-unlock';
 export * as e2eePasskeyPlatform from '@lody/platform/e2ee-passkey';

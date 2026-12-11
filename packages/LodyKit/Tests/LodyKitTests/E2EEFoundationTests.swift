@@ -1,3 +1,4 @@
+import AuthenticationServices
 import Foundation
 import LodyCore
 import XCTest
@@ -115,5 +116,270 @@ final class E2EEFoundationTests: XCTestCase {
     XCTAssertNil(E2EECloud.snapshotURL(origin: "https://backend.lody.ai", workspaceId: "ws_1", stateDigest: digest, target: .chunk, chunkIndex: nil))
     XCTAssertNil(E2EECloud.snapshotURL(origin: "https://backend.lody.ai", workspaceId: "ws_1", stateDigest: digest, target: .chunk, chunkIndex: -1))
     XCTAssertNil(E2EECloud.snapshotURL(origin: "http://backend.lody.ai", workspaceId: "ws_1", stateDigest: digest, target: .manifest, chunkIndex: nil))
+  }
+
+  func testPasskeyAcceptsTheVaultPRFInputUnchanged() throws {
+    // The protocol constant is 29 bytes. Web passes it to the authenticator as it is.
+    let constant = Data("lody-e2ee/vault-v1/prf-input\0".utf8)
+    XCTAssertEqual(constant.count, 29)
+    XCTAssertEqual(E2EEPasskey.prfInput(base64: constant.base64EncodedString()), constant)
+    XCTAssertNil(E2EEPasskey.prfInput(base64: ""))
+    XCTAssertNil(E2EEPasskey.prfInput(base64: "not base64!"))
+  }
+
+  func testPasskeyErrorsSeparateCancellationFromFailure() {
+    XCTAssertEqual(E2EEPasskey.errorCode(for: ASAuthorizationError(.canceled)), "e2ee_passkey_cancelled")
+    XCTAssertEqual(E2EEPasskey.errorCode(for: ASAuthorizationError(.failed)), "e2ee_passkey_failed")
+    XCTAssertEqual(E2EEPasskey.errorCode(for: URLError(.timedOut)), "e2ee_passkey_failed")
+    if #available(iOS 18.0, *) {
+      XCTAssertEqual(E2EEPasskey.errorCode(for: ASAuthorizationError(.matchedExcludedCredential)), "e2ee_passkey_exists")
+    }
+  }
+
+  @MainActor
+  func testRecoveryErrorsNeverShowAReachableCodeRaw() throws {
+    XCTAssertNil(E2EERecoveryMessage.text(code: "e2ee_passkey_cancelled"))
+    XCTAssertNil(E2EERecoveryMessage.text(code: "e2ee_recovery_file_cancelled"))
+    let codes = [
+      "e2ee_recovery_file_failed", "e2ee_recovery_file_unreadable", "e2ee_recovery_file_unproven", "e2ee_recovery_file_exists", "e2ee_cloud_unavailable",
+      "e2ee_passkey_busy", "e2ee_passkey_exists", "e2ee_passkey_failed", "e2ee_passkey_invalid_args",
+      "e2ee_passkey_invalid_rp", "e2ee_recovery_prf-unavailable", "e2ee_recovery_missing",
+      "e2ee_recovery_workspace_not_backed_up", "e2ee_recovery_authentication", "e2ee_recovery_decrypt_failed",
+      "e2ee_recovery_invalid_input", "e2ee_recovery_pending", "e2ee_recovery_replacing", "e2ee_recovery_conflict",
+      "e2ee_recovery_rollback", "e2ee_recovery_storage", "e2ee_recovery_last_method", "e2ee_recovery_workspace_missing", "e2ee_workspace_locked", "timeout",
+    ]
+    for code in codes {
+      let text = try XCTUnwrap(E2EERecoveryMessage.text(code: code))
+      XCTAssertFalse(text.contains(code), code)
+      XCTAssertFalse(text.hasPrefix("e2ee."), "missing string for \(code)")
+    }
+    XCTAssertNotEqual(
+      E2EERecoveryMessage.text(code: "e2ee_recovery_missing"),
+      E2EERecoveryMessage.text(code: "e2ee_recovery_workspace_not_backed_up")
+    )
+    // A thrown runtime failure carries its code apart from its "code: detail" description.
+    XCTAssertEqual(
+      E2EERecoveryMessage.text(for: DataRuntime.failure("timeout", "e2eeRecovery")),
+      E2EERecoveryMessage.text(code: "timeout")
+    )
+  }
+
+  @MainActor
+  func testARecoveryFileCountsOnlyWhenTheSavedCopyIsIdentical() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).lody-recovery")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let file = Data("recovery".utf8)
+    XCTAssertFalse(E2EERecoveryFileSaver.holds(file, at: url), "nothing was saved")
+    try Data("recover".utf8).write(to: url)
+    XCTAssertFalse(E2EERecoveryFileSaver.holds(file, at: url), "cut short")
+    try file.write(to: url)
+    XCTAssertTrue(E2EERecoveryFileSaver.holds(file, at: url))
+
+    let withoutPage = await E2EERecoveryFileSaver().execute(
+      .init(fileName: "a.lody-recovery", dataBase64: file.base64EncodedString())
+    )
+    XCTAssertEqual(withoutPage, .init(ok: false, errorCode: "e2ee_recovery_file_failed"))
+  }
+
+  @MainActor
+  func testTransportFailuresKeepTheirCategoryWithoutTheAddress() {
+    func code(_ error: URLError.Code) -> String? {
+      E2EECloud.networkCode(URLError(error, userInfo: [NSLocalizedDescriptionKey: "https://secret.example"]) as NSError)
+    }
+    XCTAssertEqual(code(.notConnectedToInternet), "e2ee_network_offline")
+    XCTAssertEqual(code(.timedOut), "e2ee_network_timeout")
+    XCTAssertEqual(code(.cannotFindHost), "e2ee_network_dns")
+    XCTAssertEqual(code(.networkConnectionLost), "e2ee_network_connection_lost")
+    XCTAssertEqual(code(.secureConnectionFailed), "e2ee_network_tls")
+    XCTAssertEqual(code(.badServerResponse), "e2ee_network_failed")
+    XCTAssertNil(E2EECloud.networkCode(ConvexCloud.failure(code: 401, message: "unauthenticated")))
+  }
+
+  @MainActor
+  func testGateShowsCopyInsteadOfErrorCodes() {
+    func gate(_ reason: String, refreshing: Bool = false) -> LodyEmptyConfiguration {
+      E2EEGateStateView.configuration(
+        for: .init(workspaceId: "ws", kind: .error, reason: reason), handlers: nil, refreshing: refreshing
+      )
+    }
+    let offline = gate("e2ee_network_offline")
+    XCTAssertEqual(offline.text, gate("e2ee_cloud_unavailable").text)
+    XCTAssertNotEqual(offline.text, gate("e2ee_genesis_mismatch").text)
+    for reason in ["e2ee_network_offline", "e2ee_cloud_unavailable", "e2ee_genesis_mismatch"] {
+      XCTAssertFalse(gate(reason).secondaryText?.contains(reason) ?? true)
+    }
+    XCTAssertTrue(offline.buttonEnabled)
+    XCTAssertFalse(gate("e2ee_network_offline", refreshing: true).buttonEnabled)
+    XCTAssertTrue(gate("e2ee_network_offline", refreshing: true).button.showsActivityIndicator)
+  }
+
+  @MainActor
+  func testRefreshRunsOneAttemptAtATime() async {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let store = E2EESessionStore(pins: WorkspaceModePins(file: directory.appendingPathComponent("pins.json")))
+    store.minimumRefreshNanoseconds = 0
+    var attempts = 0
+    store.workspaceRefresher = { workspaceId in
+      attempts += 1
+      XCTAssertEqual(store.refreshingWorkspaceIds, [workspaceId])
+      await store.refresh(workspaceId: workspaceId)
+    }
+    await store.refresh(workspaceId: "ws")
+    XCTAssertEqual(attempts, 1)
+    XCTAssertTrue(store.refreshingWorkspaceIds.isEmpty)
+    await store.refresh(workspaceId: "ws")
+    XCTAssertEqual(attempts, 2)
+  }
+
+  @MainActor
+  func testPairingPollStopsOnEveryFinalStatusAndNeverApproves() {
+    for status in ["sending", "pending", "awaiting_approval", "awaiting_keys", "approved"] {
+      XCTAssertNil(E2EEPairingOutcome.of(.requester, status: status, errorCode: nil), status)
+    }
+    for status in ["awaiting_requester", "request_received", "approved", "completed"] {
+      XCTAssertNil(E2EEPairingOutcome.of(.approver, status: status, errorCode: nil), status)
+    }
+    XCTAssertEqual(E2EEPairingOutcome.of(.requester, status: "completed", errorCode: nil), .joined)
+    XCTAssertEqual(E2EEPairingOutcome.of(.requester, status: "rejected", errorCode: nil), .declined)
+    for status in ["locked", "revoked", "error", "upgrade_required", "expired", "cancelled"] {
+      guard case .failed(let text, _) = E2EEPairingOutcome.of(.requester, status: status, errorCode: "missing_key") else {
+        XCTFail("\(status) kept polling")
+        continue
+      }
+      XCTAssertFalse(text.contains("missing_key"))
+      XCTAssertFalse(text.hasPrefix("e2ee."))
+    }
+  }
+
+  @MainActor
+  func testScanningSubmitsAJoinRequestButDoesNotApproveADevice() async {
+    let requester = E2EEPairingModel(previewMode: true)
+    requester.scan(.requester)
+    XCTAssertFalse(requester.scanned("https://example.com"))
+    XCTAssertTrue(requester.showScanner, "Another QR code must not close the scanner")
+    XCTAssertFalse(requester.isJoining)
+    XCTAssertTrue(requester.scanned("lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"))
+    XCTAssertFalse(requester.showScanner)
+    await waitUntilIdle(requester)
+    XCTAssertEqual(requester.status, "awaiting_approval")
+    XCTAssertTrue(requester.isJoining)
+
+    let approver = E2EEPairingModel(initialMode: .approver, previewMode: true)
+    approver.scannerTarget = .approver
+    XCTAssertTrue(approver.scanned("lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"))
+    await waitUntilIdle(approver)
+    XCTAssertEqual(approver.status, "request_received")
+    XCTAssertNil(approver.outcome)
+    approver.decideApprover(approve: true)
+    await waitUntilIdle(approver)
+    XCTAssertEqual(approver.outcome, .approved)
+  }
+
+  @MainActor
+  func testAUsedPairingCodeAsksForANewOneInsteadOfARetry() {
+    let model = E2EEPairingModel(previewMode: true)
+    model.codeInput = "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
+    model.attemptFailed(DataRuntime.failure("timeout", ""))
+    XCTAssertNotNil(model.errorMessage)
+    XCTAssertFalse(model.codeInput.isEmpty, "A lost connection can be tried again with the same code")
+    model.attemptFailed(DataRuntime.failure("e2ee_account_pairing_conflict", ""))
+    guard case .failed(let text, canCheckAgain: false)? = model.outcome else { return XCTFail("The used code has no result") }
+    XCTAssertFalse(text.contains("conflict"))
+    XCTAssertEqual(model.codeInput, "")
+    XCTAssertFalse(model.isJoining)
+  }
+
+  @MainActor
+  func testAChangedRequestCannotBeApprovedAgain() async {
+    let model = E2EEPairingModel(initialMode: .approver, previewMode: true)
+    model.scannerTarget = .approver
+    XCTAssertTrue(model.scanned("lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"))
+    await waitUntilIdle(model)
+    model.attemptFailed(DataRuntime.failure("e2ee_pairing_tampered", ""))
+    guard case .failed(let text, canCheckAgain: false)? = model.outcome else { return XCTFail("The request can still be approved") }
+    XCTAssertFalse(text.contains("tampered"))
+  }
+
+  @MainActor
+  func testLeavingAJoinWithdrawsItsRequestOnce() async {
+    final class Withdrawn { var ids: [String] = [] }
+    let code = "lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
+    let withdrawn = Withdrawn()
+    let model = E2EEPairingModel(previewMode: true)
+    model.withdrawRequest = { withdrawn.ids.append($0) }
+    XCTAssertTrue(model.scanned(code))
+    await waitUntilIdle(model)
+    XCTAssertTrue(model.scanned(code))
+    await waitUntilIdle(model)
+    XCTAssertEqual(withdrawn.ids, [], "Scanning the same code again goes on with the same request")
+    model.startRequesterShowingCode()
+    await waitUntilIdle(model)
+    XCTAssertEqual(withdrawn.ids, ["preview-m1"])
+    model.closed()
+    XCTAssertEqual(withdrawn.ids, ["preview-m1", "preview-req-shows"])
+
+    // Closed while the request was still being sent.
+    let sending = E2EEPairingModel(previewMode: true)
+    sending.withdrawRequest = { withdrawn.ids.append($0) }
+    withdrawn.ids = []
+    XCTAssertTrue(sending.scanned(code))
+    sending.closed()
+    await waitUntilIdle(sending)
+    XCTAssertEqual(withdrawn.ids, ["preview-m1"])
+  }
+
+  func testOnlyALodyPairingQRCodeIsRead() {
+    let code = "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
+    XCTAssertEqual(E2EEPairingQRPayload.code(in: "lody://pair/" + code), code)
+    XCTAssertEqual(E2EEPairingQRPayload.code(in: "LODY://PAIR/7h4k-9m2p-q8r5-s3t6-v1w4-x9y2-z5a8\n"), code)
+    for other in ["", code, "https://lody.ai/pair/" + code, "lody://session/" + code, "lody://pair/", "lody://pair/7H4K",
+                  "lody://pair/" + code + "0", "lody://pair/" + code.replacingOccurrences(of: "7", with: "U")] {
+      XCTAssertNil(E2EEPairingQRPayload.code(in: other), other)
+    }
+  }
+
+  func testScannerExplainsEveryMissingCamera() {
+    XCTAssertEqual(E2EEScannerAccess.of(.authorized, hasCamera: true), .allowed)
+    XCTAssertEqual(E2EEScannerAccess.of(.notDetermined, hasCamera: true), .asking)
+    XCTAssertEqual(E2EEScannerAccess.of(.denied, hasCamera: true), .denied)
+    XCTAssertEqual(E2EEScannerAccess.of(.restricted, hasCamera: true), .restricted)
+    XCTAssertEqual(E2EEScannerAccess.of(.authorized, hasCamera: false), .unavailable)
+    for access in [E2EEScannerAccess.denied, .restricted, .unavailable] {
+      XCTAssertFalse((access.message ?? "").isEmpty)
+    }
+  }
+
+  @MainActor
+  func testScanToJoinLeavesACodeFromASystemLinkAlone() {
+    E2EESessionStore.shared.receivePendingPairing(code: "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8")
+    defer { _ = E2EESessionStore.shared.consumePendingPairing() }
+    _ = E2EEPairingController(scansToJoin: true, previewMode: true)
+    XCTAssertNotNil(E2EESessionStore.shared.pendingPairing)
+  }
+
+  @MainActor
+  func testAPairingLinkOnlyFillsTheCode() async throws {
+    let model = E2EEPairingModel(initialCode: "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8", previewMode: true)
+    model.appeared()
+    try await Task.sleep(nanoseconds: 50_000_000)
+    XCTAssertEqual(model.codeInput, "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8")
+    XCTAssertEqual(model.status, "idle")
+    XCTAssertNil(model.pairingSessionId)
+  }
+
+  @MainActor
+  func testMembersOffersRejoinOnlyToARevokedDevice() {
+    let team = WorkspaceTeam(members: [], invitations: [])
+    func ids(revoked: Bool) -> [String] {
+      WorkspaceMembersSections.make(team, userId: "u", encrypted: true, busy: false, revoked: revoked).flatMap(\.rows).map(\.id)
+    }
+    XCTAssertFalse(ids(revoked: false).contains("e2ee-rejoin"))
+    XCTAssertTrue(ids(revoked: true).contains("e2ee-rejoin"))
+  }
+
+  @MainActor
+  private func waitUntilIdle(_ model: E2EEPairingModel) async {
+    for _ in 0..<100 where model.isBusy { await Task.yield() }
+    XCTAssertFalse(model.isBusy)
   }
 }
