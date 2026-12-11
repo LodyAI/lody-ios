@@ -41,6 +41,38 @@ class RunnerTest(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 UI('owned-simulator', directory).open_case('send-handoff')
 
+    def test_case_link_retries_simctl_timeout_only(self):
+        calls = {'count': 0}
+
+        def run(*_args, **_kwargs):
+            calls['count'] += 1
+            if calls['count'] < 3:
+                raise subprocess.TimeoutExpired('simctl', 30)
+            return subprocess.CompletedProcess([], 0)
+
+        with tempfile.TemporaryDirectory() as directory, patch('driver.subprocess.run', side_effect=run), patch('driver.time.sleep'):
+            UI('owned-simulator', directory).open_case('send-handoff')
+        self.assertEqual(calls['count'], 3)
+
+    def test_simctl_helper_retries_timeout_and_fails_immediately_on_error(self):
+        calls = {'count': 0}
+
+        def run(*_args, **_kwargs):
+            calls['count'] += 1
+            if calls['count'] == 1:
+                raise subprocess.TimeoutExpired('simctl', 30)
+            return subprocess.CompletedProcess([], 0, stdout='ok\n')
+
+        with tempfile.TemporaryDirectory() as directory, patch('driver.subprocess.run', side_effect=run), patch('driver.time.sleep'):
+            result = UI('owned-simulator', directory).simctl('openurl', 'owned-simulator', 'lody:///debug')
+        self.assertEqual(result.stdout, 'ok\n')
+        self.assertEqual(calls['count'], 2)
+
+        with tempfile.TemporaryDirectory() as directory, patch('driver.subprocess.run', side_effect=subprocess.CalledProcessError(1, 'simctl')) as fail_run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                UI('owned-simulator', directory).simctl('openurl', 'owned-simulator', 'lody:///debug')
+            fail_run.assert_called_once()
+
     def test_typing_submits_one_batch_without_losing_quotes_or_newlines(self):
         text = "draft 'quoted' \"double\"\nnext line & $value"
         with tempfile.TemporaryDirectory() as directory, patch('driver.subprocess.check_output', return_value='ok') as run:
@@ -251,7 +283,8 @@ class CaseSelectionTest(unittest.TestCase):
         self.assertIn("ui.screenshot('failure')", source)
         self.assertIn("elif case == 'navigation':", source)
         self.assertIn("elif case == 'send':", source)
-        self.assertIn('check_timeout = 720', source)
+        self.assertIn('check_timeout = 900', source)
+        self.assertIn("env['LODY_UI_LINKS_READY'] = '1'", source)
         self.assertIn('accessibility automation', Path(__file__).with_name('driver.py').read_text())
         self.assertIn("env['LODY_UI_NATIVE'] = '1'", source)
         self.assertIn('except subprocess.TimeoutExpired as error:', source)
@@ -261,6 +294,7 @@ class CaseSelectionTest(unittest.TestCase):
         self.assertIn('def allow_custom_scheme', driver)
         self.assertIn('allow_custom_scheme(ui)', source)
         self.assertIn('allow_custom_scheme(ui)', navigation)
+        self.assertIn("os.environ.get('LODY_UI_LINKS_READY') == '1'", navigation)
         self.assertIn('_scheme_allowed', navigation)
         self.assertIn("range(2 if embedded else 3)", navigation)
         self.assertIn("range(1 if embedded else 2)", navigation)
@@ -492,17 +526,20 @@ class SchemePermissionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             ui = UI('UDID', directory)
             calls = []
+            recover_flags = []
 
             def axe(*args, **kwargs):
                 calls.append(args)
+                recover_flags.append(kwargs.get('recover'))
                 if args and args[0] == 'tap' and '--label' in args:
-                    raise subprocess.TimeoutExpired('axe', 3)
+                    raise subprocess.TimeoutExpired('axe', 10)
                 return 'ok'
 
             with patch.object(ui, 'axe', axe), patch('driver.time.sleep'):
                 allow_custom_scheme(ui)
             self.assertEqual(calls[0][calls[0].index('--label') + 1], 'Open')
             self.assertEqual(calls[-1][:5], ('tap', '-x', '280', '-y', '450'))
+            self.assertEqual(recover_flags, [False, True])
             self.assertFalse(ui._axe_ready)
 
     def test_allow_custom_scheme_skips_coordinates_when_open_is_absent(self):

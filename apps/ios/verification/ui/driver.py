@@ -39,7 +39,7 @@ def restart_accessibility(udid):
             ['xcrun', 'simctl', 'spawn', udid, 'launchctl', 'kickstart', '-k',
              'user/foreground/com.apple.testmanagerd'],
             check=False,
-            timeout=8,
+            timeout=15,
             capture_output=True,
         )
     except (subprocess.TimeoutExpired, OSError):
@@ -60,15 +60,15 @@ def allow_custom_scheme(ui):
     while time.monotonic() < deadline:
         for label in ('Open', '打开', '開啟'):
             try:
-                ui.axe('tap', '--label', label, '--post-delay', '1', timeout=3, recover=False)
+                ui.axe('tap', '--label', label, '--post-delay', '1', timeout=10, recover=False)
                 return
             except subprocess.TimeoutExpired:
-                ui.axe('tap', '-x', '280', '-y', '450', '--post-delay', '1', timeout=3, recover=False)
+                ui.axe('tap', '-x', '280', '-y', '450', '--post-delay', '1', timeout=15, recover=True)
                 return
             except (subprocess.CalledProcessError, RuntimeError) as error:
                 message = getattr(error, 'output', None) or str(error)
                 if 'no accessibility element matched' not in message.casefold():
-                    ui.axe('tap', '-x', '280', '-y', '450', '--post-delay', '1', timeout=3, recover=False)
+                    ui.axe('tap', '-x', '280', '-y', '450', '--post-delay', '1', timeout=15, recover=True)
                     return
         time.sleep(0.4)
 
@@ -80,12 +80,39 @@ class UI:
         self._axe_ready = False
         self._last_raw_state = None
 
+    def simctl(self, *args, check=True, timeout=30, retries=3, input=None):
+        """Run xcrun simctl with targeted retry on tool timeout only (never on non-zero exit)."""
+        last = None
+        for attempt in range(retries):
+            try:
+                return subprocess.run(
+                    ['xcrun', 'simctl', *args],
+                    check=check,
+                    timeout=timeout,
+                    capture_output=True,
+                    text=True,
+                    input=input,
+                )
+            except subprocess.TimeoutExpired as error:
+                last = error
+                if attempt + 1 >= retries:
+                    raise
+                time.sleep(1)
+        raise last
+
     def open_case(self, preview):
         """Enter an offline Debug action without depending on the menu's scroll position."""
         self._last_raw_state = None
         query = urlencode({'verifyCase': preview, 'request': time.monotonic_ns()})
-        subprocess.run(['xcrun', 'simctl', 'openurl', self.udid, f'lody:///debug?{query}'],
-                       check=True, timeout=30, capture_output=True)
+        for attempt in range(3):
+            try:
+                subprocess.run(['xcrun', 'simctl', 'openurl', self.udid, f'lody:///debug?{query}'],
+                               check=True, timeout=30, capture_output=True)
+                return
+            except subprocess.TimeoutExpired:
+                if attempt == 2:
+                    raise
+                time.sleep(1)
 
     def invalidate_axe(self):
         """Forget the XCTest session after terminate/relaunch so the next describe retries."""
@@ -99,7 +126,7 @@ class UI:
         with (self.output / 'axe-timing.jsonl').open('a') as log:
             log.write(json.dumps(entry) + '\n')
 
-    def axe(self, *args, timeout=20, recover=True):
+    def axe(self, *args, timeout=30, recover=True):
         if args and args[0] != 'describe-ui':
             self._last_raw_state = None
         if args and args[0] == 'type':
@@ -115,12 +142,12 @@ class UI:
             args = (*args, '--step', 'sleep .2')
         if args and args[0] == 'tap' and '--post-delay' not in args:
             args = (*args, '--post-delay', '.2')
-        deadline = time.monotonic() + (90 if recover else timeout)
+        deadline = time.monotonic() + (150 if recover else timeout)
         last = None
         while True:
             started = time.monotonic()
             try:
-                bound = 30 if not self._axe_ready else timeout
+                bound = timeout if not recover else (45 if not self._axe_ready else timeout)
                 output = subprocess.check_output(['axe', *args, '--udid', self.udid], text=True, stderr=subprocess.STDOUT, timeout=bound)
                 if output.startswith('Error:'):
                     raise RuntimeError(output.strip())
@@ -170,7 +197,14 @@ class UI:
         if not helper.is_file():
             return
         developer_dir = subprocess.check_output(['xcode-select', '-p'], text=True, timeout=10).strip()
-        subprocess.run([str(helper), developer_dir, self.udid], check=True, timeout=30, capture_output=True)
+        for attempt in range(3):
+            try:
+                subprocess.run([str(helper), developer_dir, self.udid], check=True, timeout=30, capture_output=True)
+                return
+            except subprocess.TimeoutExpired:
+                if attempt == 2:
+                    raise
+                time.sleep(1)
 
     @staticmethod
     def visible_keyboard(items):
@@ -318,7 +352,7 @@ class UI:
                 return describe()
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, json.JSONDecodeError):
                 self._axe_ready = False
-        deadline = time.monotonic() + 90
+        deadline = time.monotonic() + 150
         last = None
         while time.monotonic() < deadline:
             try:
@@ -357,18 +391,19 @@ class UI:
     def screenshot(self, name):
         """Framebuffer capture that does not depend on AXe remaining responsive."""
         path = self.output / f'{name}.png'
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 subprocess.run(
                     ['xcrun', 'simctl', 'io', self.udid, 'screenshot', str(path)],
                     check=True,
-                    timeout=20,
+                    timeout=30,
                     capture_output=True,
                 )
                 return path
             except subprocess.TimeoutExpired:
-                if attempt:
+                if attempt == 2:
                     raise
+                time.sleep(1)
 
     def capture(self, name, reuse_state=False):
         self.screenshot(name)
