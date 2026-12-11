@@ -15,6 +15,34 @@ enum StatusViewPreview {
     LodyUIVerify.status && workspaceId == "ui-home"
   }
 
+  /// Synthetic conversation tail JSON for offline Status review context-menu peeks.
+  static func previewJSON(for sessionId: String) -> String? {
+    let entries: [[String: Any]] = [
+      [
+        "id": "\(sessionId)-u1",
+        "role": "user",
+        "status": "completed",
+        "finished": true,
+        "timestamp": "2026-12-11T09:00:00Z",
+        "items": [["itemId": "t1", "type": "text", "text": "Can you check the latest status for \(sessionId)?"]],
+      ],
+      [
+        "id": "\(sessionId)-a1",
+        "role": "assistant",
+        "status": "completed",
+        "finished": true,
+        "timestamp": "2026-12-11T09:00:12Z",
+        "items": [
+          ["itemId": "tool1", "type": "tool_call", "kind": "edit", "status": "completed", "title": "Edit ChatListView.swift", "path": "ChatListView.swift", "added": 18, "removed": 4],
+          ["itemId": "reply1", "type": "text", "text": "Updated \(sessionId) and verified the tail preview renders cleanly above the context menu."],
+        ],
+      ],
+    ]
+    let payload: [String: Any] = ["v": 1, "status": "live", "revision": 1, "entries": entries]
+    guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+    return String(decoding: data, as: UTF8.self)
+  }
+
   static func reset() {
     let now = LodyRelativeTime.now()
     snapshotNow = now

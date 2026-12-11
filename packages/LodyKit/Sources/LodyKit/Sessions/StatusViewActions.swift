@@ -11,6 +11,8 @@ final class StatusViewActions {
   private let source: SessionSource
   /// Runs a move so the list can hold the dropped order (Home); nil runs moves directly.
   var runMove: (@MainActor (StatusViewCommand) -> Void)?
+  /// Enters explicit handle-based reorder mode on the Home list.
+  var enterReorder: (@MainActor () -> Void)?
   private var presets: (at: Date, items: [StatusViewSnoozePreset], workspaceId: String)?
 
   /// The runtime's server clock; layouts, countdowns and presets are all on it.
@@ -45,26 +47,78 @@ final class StatusViewActions {
     row.tier == .pinned && source.state.catalog.session(row.id)?.pinned != false
   }
 
-  /// A Home row's status menu: Later ▸, Settle / Move to Focus, Pin, Move to section ▸, Move to top.
-  /// `reorders` is false where the row's area is not on screen (time and project groupings list only
-  /// the Pinned area from the layout), so Move to Top is not offered there.
+  /// A Home row's status menu, laid out cleanly below the conversation tail preview:
+  /// - Top compact quick-action bar (`.medium` tiles when 2+ items): Later ▸ / Settle or Focus / Pin
+  ///   (or Unpin / Move to Section ▸ on pinned rows).
+  /// - Organize section below: Move to Section ▸ (when non-pinned) and Reorder (replacing Move to Top).
+  /// `reorders` is false where the row cannot enter reorder mode (non-pinned rows outside Status grouping,
+  /// or opened child rows).
   func menu(_ id: String, from controller: UIViewController, reorders: Bool = true) -> [UIMenuElement] {
     guard let layout, let row = layout.index[id] else { return [] }
-    var items = tierItems(row, from: controller)
-    if row.canPrefer {
-      let pinned = isPinned(row)
-      items.append(UIAction(
-        title: text(pinned ? "session.action.unpin" : "session.action.pin"), image: UIImage(systemName: pinned ? "pin.slash" : "pin")
-      ) { [weak self] _ in self?.run(.setPinned(sessionId: id, pinned: !pinned)) })
-      // A carried child is placed by its opener; it gets a section once it is pinned itself.
-      if pinned || row.tier != .pinned { items.append(sectionMenu(row, layout: layout, from: controller)) }
+    let pinned = isPinned(row)
+    let isRoot = layout.root(of: id)?.row.id == id
+    let canReorder = reorders && isRoot && enterReorder != nil && (row.tier == .pinned ? row.canPrefer : row.canManage || row.canPrefer)
+
+    var quickItems: [UIMenuElement] = []
+    var organizeItems: [UIMenuElement] = []
+
+    if pinned {
+      if row.canPrefer {
+        quickItems.append(UIAction(
+          title: text("session.action.unpin"), image: UIImage(systemName: "pin.slash")
+        ) { [weak self] _ in self?.run(.setPinned(sessionId: id, pinned: false)) })
+        quickItems.append(sectionMenu(row, layout: layout, from: controller))
+      }
+    } else {
+      if row.canManage {
+        let settle = UIAction(title: text("home.status.settle"), image: UIImage(systemName: "checkmark.circle")) { [weak self, weak controller] _ in
+          guard let controller else { return }
+          self?.settle(id, from: controller)
+        }
+        switch row.tier {
+        case .focus, .later:
+          quickItems.append(laterMenu(row, from: controller))
+          quickItems.append(settle)
+        case .settled:
+          quickItems.append(laterMenu(row, from: controller))
+          quickItems.append(focusAction(id, from: controller, compact: true))
+        case .pinned:
+          // An unpinned opened child carried under a pinned opener keeps its own status actions.
+          quickItems.append(laterMenu(row, from: controller, includeFocus: true))
+          quickItems.append(settle)
+        }
+      }
+      if row.canPrefer {
+        quickItems.append(UIAction(
+          title: text("session.action.pin"), image: UIImage(systemName: "pin")
+        ) { [weak self] _ in self?.run(.setPinned(sessionId: id, pinned: true)) })
+        if row.tier != .pinned {
+          organizeItems.append(sectionMenu(row, layout: layout, from: controller))
+        }
+      }
     }
-    if reorders, let top = StatusViewPlanning.moveToTop(id, in: layout) {
-      items.append(UIAction(title: text("home.status.moveToTop"), image: UIImage(systemName: "arrow.up.to.line")) { [weak self] _ in
-        self?.move(top)
+
+    if canReorder {
+      organizeItems.append(UIAction(
+        title: text("home.status.reorder"),
+        image: UIImage(systemName: "arrow.up.arrow.down")
+      ) { [weak self] _ in
+        self?.enterReorder?()
       })
     }
-    return items
+
+    var sections: [UIMenuElement] = []
+    if !quickItems.isEmpty {
+      let quick = UIMenu(options: .displayInline, children: quickItems)
+      if quickItems.count >= 2 {
+        quick.preferredElementSize = .medium
+      }
+      sections.append(quick)
+    }
+    if !organizeItems.isEmpty {
+      sections.append(UIMenu(options: .displayInline, children: organizeItems))
+    }
+    return sections
   }
 
   /// Later / Settle / Move to Focus for the row's tier; the conversation page's More menu uses these alone.
@@ -88,8 +142,11 @@ final class StatusViewActions {
     }
   }
 
-  private func focusAction(_ id: String, from controller: UIViewController) -> UIAction {
-    UIAction(title: text("home.status.moveToFocus"), image: UIImage(systemName: "arrow.uturn.backward.circle")) { [weak self, weak controller] _ in
+  private func focusAction(_ id: String, from controller: UIViewController, compact: Bool = false) -> UIAction {
+    UIAction(
+      title: text(compact ? "home.status.focus" : "home.status.moveToFocus"),
+      image: UIImage(systemName: "arrow.uturn.backward.circle")
+    ) { [weak self, weak controller] _ in
       guard let controller else { return }
       self?.moveToFocus(id, from: controller)
     }
@@ -97,7 +154,7 @@ final class StatusViewActions {
 
   /// Presets with their resolved times (cached from the runtime), a custom time, and Move to
   /// Focus while snoozed. A preset is resolved again when picked, so its instant is current.
-  private func laterMenu(_ row: StatusViewRow, from controller: UIViewController) -> UIMenu {
+  private func laterMenu(_ row: StatusViewRow, from controller: UIViewController, includeFocus: Bool = false) -> UIMenu {
     let workspaceId = source.state.workspaceId
     let id = row.id
     let resolved = UIDeferredMenuElement.uncached { [weak self, weak controller] complete in
@@ -125,7 +182,7 @@ final class StatusViewActions {
       guard let controller else { return }
       self?.presentLater(id, from: controller)
     })
-    if row.tier == .later { children.append(focusAction(id, from: controller)) }
+    if row.tier == .later || includeFocus { children.append(focusAction(id, from: controller)) }
     return UIMenu(title: text("home.status.later"), image: UIImage(systemName: "clock"), children: children)
   }
 
