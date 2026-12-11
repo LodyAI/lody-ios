@@ -63,15 +63,24 @@ ui.axe('type', 'preview-password')
 ui.wait(lambda items: any(i.get('AXUniqueId') == 'e2ee-recovery-submit-button' and i.get('enabled') is True for i in items),
         'Add Passkey stays disabled after typing the password')
 # Return ends editing; the button sits under the keyboard, where a tap would type a letter.
-ui.axe('key', '40')
+# The key event is sometimes dropped, so press it again while the keyboard stays.
 ui.restore_software_keyboard()
-ui.wait(lambda items: ui.visible_keyboard(items) is None, 'The keyboard stayed up after Return')
+for attempt in range(3):
+    ui.axe('key', '40')
+    try:
+        ui.wait(lambda items: ui.visible_keyboard(items) is None, 'The keyboard stayed up after Return', timeout=8)
+        break
+    except AssertionError:
+        if attempt == 2:
+            raise
 ui.tap_frame(scroll_to('e2ee-recovery-submit-button'), '.8')
 assert catalog.text('e2ee.recovery.passkeyAdded') in label('e2ee-recovery-status-banner')
 
 # 4. A phone without access gets restore, and no way to change the backup.
 ui.open_case('e2ee-recovery-locked-preview')
-assert ui.element('e2ee-recovery-restore-button')['frame']['height'] >= 44
+# The page slides in as a sheet; measure the button once it has its full size.
+ui.wait(lambda items: any(i.get('AXUniqueId') == 'e2ee-recovery-restore-button' and i['frame']['height'] >= 44 for i in items),
+        'Restore is missing or shorter than 44 pt')
 assert not present('e2ee-recovery-back-up-button') and not present('e2ee-recovery-add-passkey')
 ui.capture('e2ee-recovery-locked')
 
