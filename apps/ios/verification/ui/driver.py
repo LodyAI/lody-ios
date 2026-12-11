@@ -4,6 +4,7 @@ import os
 import select
 import shlex
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.parse import urlencode
@@ -130,6 +131,9 @@ class UI:
                 last = error
                 self._record_axe(args[0], started, type(error).__name__)
                 if not recover or not axe_session_dead(error) or time.monotonic() >= deadline:
+                    # CalledProcessError hides AXe's own reason; keep it in the case log.
+                    if getattr(error, 'output', None):
+                        print(f'axe {args[0]}: {error.output.strip()}', file=sys.stderr, flush=True)
                     raise
                 self._axe_ready = False
                 if isinstance(error, (subprocess.TimeoutExpired, subprocess.CalledProcessError)):
