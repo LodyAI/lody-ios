@@ -9,9 +9,20 @@ enum ProjectGroupSections {
   static let rowPrefix = "projectGroup:"
 
   /// One row per group, by name: how many repositories or folders, and where it runs.
-  static func section(_ groups: [Group], machineNames: [String: String]) -> LodyListSection? {
-    guard !groups.isEmpty else { return nil }
-    let rows = groups.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }.map { group in
+  static func section(_ groups: [Group], machineNames: [String: String], query: String = "") -> LodyListSection? {
+    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    let matched = groups.filter { group in
+      guard !needle.isEmpty else { return true }
+      if group.name.localizedCaseInsensitiveContains(needle) { return true }
+      if place(group, machineNames: machineNames).localizedCaseInsensitiveContains(needle) { return true }
+      return group.members.contains {
+        $0.label.localizedCaseInsensitiveContains(needle)
+          || $0.path.localizedCaseInsensitiveContains(needle)
+          || ($0.repoFullName?.localizedCaseInsensitiveContains(needle) ?? false)
+      }
+    }
+    guard !matched.isEmpty else { return nil }
+    let rows = matched.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }.map { group in
       var row = LodyListRow.item(
         rowPrefix + group.id, group.name.isEmpty ? text("untitled") : group.name,
         subtitle: [members(group.members.count), place(group, machineNames: machineNames)].joined(separator: " · "),

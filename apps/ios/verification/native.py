@@ -6,13 +6,14 @@ import platform
 import subprocess
 import sys
 import tempfile
+import traceback
 from simulator import run_simulator_test, run_with_simulator, SimulatorPool
 
 root = Path(__file__).resolve().parents[3]
 kit = root / 'packages/LodyKit'
 checks_root = root / 'apps/ios/verification/kit'
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--case', help='Run one named native check, such as attachments or chat')
+parser.add_argument('--case', action='append', help='Run one named native check, such as attachments or chat; repeat for several')
 parser.add_argument(
     '--host-core-products', type=Path,
     help='Reuse the macOS LodyCore products from a completed SwiftPM build of this checkout',
@@ -32,7 +33,7 @@ if args.udid is None:
     raise SystemExit(run_with_simulator(SimulatorPool(), 'Native', command))
 sdk = subprocess.check_output(['xcrun', '--sdk', 'iphonesimulator', '--show-sdk-path'], text=True).strip()
 # The conversation composer's production graph, shared by both composer checks.
-COMPOSER = ['Chrome/LodyGlass.swift', 'Chrome/LodyScrollEdges.swift', 'Chrome/LodyEdgeFade.swift', 'LodyLocalization.swift', 'UIFont+Dynamic.swift', 'Mentions/MentionSource.swift', 'Chat/ChatAttachments.swift', 'Chat/ChatRecentPhotosView.swift', 'Chat/ChatMcpSelection.swift', 'Chat/ChatMcpSelectionView.swift', 'Chat/ChatAttachmentMenu.swift', 'Chat/ChatCameraCapture.swift', 'Chat/ChatAttachmentOverlayCameraView.swift', 'Chat/ChatCameraPage.swift', 'Chat/ChatComposerSurfaceLayout.swift', 'Chat/ChatComposerLiquidGlassSurfaceLayout.swift', 'Chat/ChatComposerAttachmentStack.swift', 'Chat/ChatComposerGrabber.swift', 'Chat/ChatMentionPanel.swift', 'Chat/ChatComposerModelPanel.swift', 'Chat/ChatComposerView.swift', 'Chat/ChatComposerDictation.swift', 'Chat/ChatImageGallery.swift', 'Chat/ChatSessionUsage.swift', 'Chat/ChatUsagePanel.swift', 'Chat/ChatReferenceNode.swift', 'Chat/LodyAgentIcon.swift', 'Chat/ChatTranscript.swift', 'Chat/ChatSendHandoff.swift', 'Chat/ChatNumericText.swift', 'Chat/ChatThrowCurve.swift', 'LodyTint.swift', 'Toast/LodyToastOverlay.swift', 'Toast/LodyToastPillView.swift', 'Toast/LodySessionBannerView.swift', 'Auth/AuthAPI.swift', 'Sessions/ChatListView.swift', 'Cloud/ConvexCloud.swift', 'Cloud/GitHubMentions.swift', 'Sessions/InboxProjectIndex.swift', 'List/LodyListModels.swift', 'Sessions/SessionCatalog.swift', 'Sessions/HomeGrouping.swift', 'Sessions/ChatListCollectionView.swift', 'Sessions/InboxSections.swift', 'Sessions/SessionRows.swift', 'Auth/AuthKeychain.swift', 'Settings/LodyListState.swift', 'Chat/ChatMessageQuote.swift', 'Chrome/LodyTraitChanges.swift', 'Chrome/LodyEmptyState.swift', 'Chat/LodyCameraRotation.swift', 'Chrome/LodyAnimate.swift']
+COMPOSER = ['Chrome/LodyGlass.swift', 'Chrome/LodyScrollEdges.swift', 'Chrome/LodyEdgeFade.swift', 'LodyLocalization.swift', 'UIFont+Dynamic.swift', 'Chat/ChatAttachments.swift', 'Chat/ChatRecentPhotosView.swift', 'Chat/ChatMcpSelection.swift', 'Chat/ChatMcpSelectionView.swift', 'Chat/ChatAttachmentMenu.swift', 'Chat/ChatCameraCapture.swift', 'Chat/ChatAttachmentOverlayCameraView.swift', 'Chat/ChatCameraPage.swift', 'Chat/ChatComposerSurfaceLayout.swift', 'Chat/ChatComposerLiquidGlassSurfaceLayout.swift', 'Chat/ChatComposerAttachmentStack.swift', 'Chat/ChatComposerGrabber.swift', 'Chat/ChatMentionPanel.swift', 'Chat/ChatComposerModelPanel.swift', 'Chat/ChatComposerView.swift', 'Chat/ChatComposerDictation.swift', 'Chat/ChatImageGallery.swift', 'Chat/ChatSessionUsage.swift', 'Chat/ChatUsagePanel.swift', 'Chat/ChatReferenceNode.swift', 'Chat/LodyAgentIcon.swift', 'Chat/ChatTranscript.swift', 'Chat/ChatSendHandoff.swift', 'Chat/ChatNumericText.swift', 'Chat/ChatThrowCurve.swift', 'LodyTint.swift', 'Toast/LodyToastOverlay.swift', 'Toast/LodyToastPillView.swift', 'Toast/LodySessionBannerView.swift', 'Auth/AuthAPI.swift', 'Sessions/ChatListView.swift', 'Cloud/ConvexCloud.swift', 'Cloud/GitHubMentions.swift', 'Sessions/InboxProjectIndex.swift', 'List/LodyListModels.swift', 'Sessions/SessionCatalog.swift', 'Sessions/HomeGrouping.swift', 'Sessions/ChatListCollectionView.swift', 'Sessions/InboxSections.swift', 'Sessions/SessionRows.swift', 'Auth/AuthKeychain.swift', 'Settings/LodyListState.swift', 'Chat/ChatMessageQuote.swift', 'Chrome/LodyTraitChanges.swift', 'Chrome/LodyEmptyState.swift', 'Chat/LodyCameraRotation.swift', 'Chrome/LodyAnimate.swift']
 LODY_KIT_SUITES = {
     'auto-refresh': 'AutoRefreshTests',
     'chat-message-author': 'ChatMessageAuthorTests',
@@ -150,9 +151,10 @@ checks = {
     'form': ['Chrome/LodyGlass.swift', 'LodyTint.swift', 'UIFont+Dynamic.swift', 'Chrome/LodyScrollEdges.swift', 'Chrome/LodyEdgeFade.swift', 'Settings/LodyForm.swift'],
 }
 if args.case:
-    if args.case not in checks:
-        parser.error(f'Unknown check {args.case}; choose from {", ".join(checks)}')
-    checks = {args.case: checks[args.case]}
+    for case in args.case:
+        if case not in checks:
+            parser.error(f'Unknown check {case}; choose from {", ".join(checks)}')
+    checks = {case: checks[case] for case in args.case}
 for files in checks.values():
     if files is None:
         continue
@@ -191,14 +193,30 @@ for files in checks.values():
         files.append('Workspace/WorkspaceTeam.swift')
     if 'Cloud/BackendEnvironment.swift' not in files:
         files.append('Cloud/BackendEnvironment.swift')
-if 'markdown-repair' in checks:
-    subprocess.run(['node', str(root / 'apps/ios/scripts/build-decoder.mjs')], cwd=root, check=True, timeout=120)
+failures = []
+
+
+def attempt(name, work):
+    """Keep going after a failure, so one broken check cannot hide the others."""
+    try:
+        work()
+    except Exception as error:
+        failures.append(name)
+        traceback.print_exc()
+        prefix = '::error title=Native check failed::' if os.environ.get('GITHUB_ACTIONS') else 'FAILED '
+        print(f'{prefix}{name}: {type(error).__name__}', flush=True)
+
+
 with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
     shader_bundle = Path(output) / 'LodyKitShaders.bundle'
     shader_bundle.mkdir()
-    air = str(Path(output) / 'ChatEffortHeat.air')
-    subprocess.run(['xcrun', '--sdk', 'iphonesimulator', 'metal', '-c', '-target', 'air64-apple-ios16.4-simulator', '-isysroot', sdk, str(kit / 'Sources/LodyKit/Chat/Shaders/ChatEffortHeat.metal'), '-o', air], check=True, timeout=120)
-    subprocess.run(['xcrun', '--sdk', 'iphonesimulator', 'metallib', air, '-o', str(shader_bundle / 'default.metallib')], check=True, timeout=120)
+
+    def compile_shaders():
+        air = str(Path(output) / 'ChatEffortHeat.air')
+        subprocess.run(['xcrun', '--sdk', 'iphonesimulator', 'metal', '-c', '-target', 'air64-apple-ios16.4-simulator', '-isysroot', sdk, str(kit / 'Sources/LodyKit/Chat/Shaders/ChatEffortHeat.metal'), '-o', air], check=True, timeout=120)
+        subprocess.run(['xcrun', '--sdk', 'iphonesimulator', 'metallib', air, '-o', str(shader_bundle / 'default.metallib')], check=True, timeout=120)
+
+    attempt('shaders', compile_shaders)
     # Build the extracted modules from their production sources. Core remains
     # host-testable; UIKit checks link the same package module as the app.
     module_dirs = {}
@@ -206,8 +224,7 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
         if simulator in module_dirs:
             return module_dirs[simulator]
         directory = Path(output) / ('chat-package-ios' if simulator else 'chat-package-host')
-        directory.mkdir()
-        module_dirs[simulator] = directory
+        directory.mkdir(exist_ok=True)
         command = ['xcrun', 'swiftc', '-swift-version', '6']
         if simulator:
             arch = 'arm64' if platform.machine() == 'arm64' else 'x86_64'
@@ -218,15 +235,16 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
             subprocess.run(command + ['-I', str(directory), '-emit-module', '-emit-library', '-static',
                 '-module-name', module, '-emit-module-path', str(directory / f'{module}.swiftmodule'),
                 *map(str, sources), '-o', str(directory / f'lib{module}.a')], check=True, timeout=240)
+        module_dirs[simulator] = directory
         return directory
 
     lexical_dir = Path(output) / 'lexical-package'
     lexical_modules = [('Lexical', '5'), ('LexicalListPlugin', '5'), ('LexicalLinkPlugin', '5'), ('LexicalMarkdown', '6'), ('EditorHistoryPlugin', '5'), ('LexicalHTML', '6')]
 
     def lexical_package():
-        if lexical_dir.exists():
+        if (lexical_dir / f'lib{lexical_modules[-1][0]}.a').is_file():
             return lexical_dir
-        lexical_dir.mkdir()
+        lexical_dir.mkdir(exist_ok=True)
         arch = 'arm64' if platform.machine() == 'arm64' else 'x86_64'
         for module, version in lexical_modules:
             sources = sorted((root / 'packages/lexical-swift/Sources' / module).rglob('*.swift'))
@@ -265,22 +283,23 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
         return kf_dir
 
     kit_cases = [name for name in checks if name in LODY_KIT_SUITES]
-    for name, files in checks.items():
+
+    def run_check(name, files):
         if name in LODY_KIT_SUITES:
-            if name != kit_cases[0]:
-                continue
             print(f'Native LodyKit suites: {", ".join(kit_cases)}', flush=True)
             subprocess.run(['xcodebuild', 'test', '-scheme', 'LodyKit', '-destination', f'id={args.udid}',
                 '-derivedDataPath', str(root / '.artifacts/native-lody-kit'), '-collect-test-diagnostics', 'never',
                 *(f'-only-testing:LodyKitTests/{LODY_KIT_SUITES[case]}' for case in kit_cases)],
                 cwd=kit, check=True, timeout=1800)
-            continue
+            return
         print(f'Native case: {name}', flush=True)
+        if name == 'markdown-repair':
+            subprocess.run(['node', str(root / 'apps/ios/scripts/build-decoder.mjs')], cwd=root, check=True, timeout=120)
         if name == 'lexical-swift':
             subprocess.run(['xcodebuild', 'test', '-scheme', 'Lexical-Package', '-destination', f'id={args.udid}',
                 '-derivedDataPath', str(root / '.artifacts/native-lexical-swift'), '-collect-test-diagnostics', 'never'],
                 cwd=root / 'packages/lexical-swift', check=True, timeout=1800)
-            continue
+            return
         if name == 'local-store':
             # Compile the production parser, not a regex or a test-only stand-in.
             package = Path(output) / name
@@ -292,7 +311,7 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
             (sources / 'main.swift').symlink_to(checks_root / name / 'main.swift')
             (package / 'Package.swift').symlink_to(checks_root / name / 'Package.swift')
             subprocess.run(['swift', 'run', '--package-path', str(package), '--scratch-path', str(root / '.artifacts/native-local-store')], check=True, timeout=600)
-            continue
+            return
         binary = str(Path(output) / name)
         simulator = name in ['html-preview', 'share', 'auth-session', 'fold-host', 'message-details', 'simulator-transport', 'share-ingest', 'chat-kit', 'scroll-edges', 'glass-transition', 'model-panel', 'chat-render', 'composer', 'composer-dictation', 'throw-frame-rate', 'attachments', 'inline-diff', 'list', 'list-snapshots', 'chat-list-scroll', 'ai-usage', 'workspace-settings-pages', 'settings-roles', 'remote-settings', 'session-rows', 'banner', 'chat-title', 'chat-chrome', 'design', 'form', 'chat-subagent', 'chat-files', 'file-link']
         command = ['xcrun', '--sdk', 'iphonesimulator', 'swiftc'] if simulator else ['xcrun', 'swiftc']
@@ -330,11 +349,11 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
         package_sources = [kit / 'Sources/LodyKit' / file for file in files] + [main]
         if any('import LodyDesignSystem' in source.read_text() for source in package_sources):
             directory = Path(output) / 'design-system-ios'
-            if not directory.exists():
+            if not (directory / 'libLodyDesignSystem.a').is_file():
                 directory.mkdir(exist_ok=True)
                 design = root / 'packages/LodyAppearance/Sources/LodyDesignSystem'
                 resources = directory / 'LodyAppearance_LodyDesignSystem.bundle'
-                resources.mkdir()
+                resources.mkdir(exist_ok=True)
                 subprocess.run(['xcrun', 'actool', str(design / 'Resources/LodyIcons.xcassets'),
                     '--compile', str(resources), '--platform', 'iphonesimulator',
                     '--minimum-deployment-target', '16.4', '--target-device', 'iphone',
@@ -353,8 +372,8 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
             directory = Path(output) / ('lody-core-ios' if simulator else 'lody-core-host')
             if not simulator and args.host_core_products:
                 directory = args.host_core_products
-            if not directory.exists():
-                directory.mkdir()
+            if not (directory / 'libLodyCore.a').is_file():
+                directory.mkdir(exist_ok=True)
                 sources = sorted((root / 'packages/lody-core/Sources/LodyCore').rglob('*.swift'))
                 compile_core = ['xcrun', 'swiftc', '-swift-version', '6']
                 if simulator:
@@ -435,3 +454,11 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
             run_simulator_test(args.udid, binary)
         else:
             subprocess.run([binary], check=True, timeout=300)
+
+    for name, files in checks.items():
+        if name in LODY_KIT_SUITES and name != kit_cases[0]:
+            continue
+        attempt('LodyKit suites' if name in LODY_KIT_SUITES else name, lambda: run_check(name, files))
+if failures:
+    print(f'{len(failures)} native check{"s" if len(failures) > 1 else ""} failed: {", ".join(failures)}', flush=True)
+    raise SystemExit(1)

@@ -1,4 +1,6 @@
 """Native workers run concurrently and retain evidence when a sibling fails."""
+import io
+from contextlib import redirect_stderr
 import json
 from pathlib import Path
 import shlex
@@ -381,6 +383,16 @@ class CaptureTest(unittest.TestCase):
             self.assertEqual(restart.call_count, 2)
             restart.assert_called_with('UDID')
             self.assertTrue(ui._axe_ready)
+
+    def test_axe_failure_keeps_the_axe_reason_in_the_case_log(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ui = UI('UDID', directory)
+            ui._axe_ready = True
+            missing = subprocess.CalledProcessError(1, 'axe', output="Error: Multiple (2) accessibility elements matched --id 'x'.")
+            with patch('subprocess.check_output', side_effect=missing), redirect_stderr(io.StringIO()) as log:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    ui.axe('tap', '--id', 'x')
+            self.assertIn('Multiple (2) accessibility elements', log.getvalue())
 
     def test_restart_accessibility_kickstarts_testmanagerd(self):
         with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as run:

@@ -11,7 +11,8 @@ import {
 import { availableCreationOptions } from '../machine-presence';
 import { readWorkspaceProjects } from '../project-groups';
 import { projectGroupItems } from '../../protocol/project-groups.ts';
-import type { RuntimeContext } from './context.ts';
+import { runProjectSettings } from '../project-settings';
+import { scopedWorkspaceGrant, type RuntimeContext } from './context.ts';
 
 export function registerProjects(ctx: RuntimeContext) {
   const { channel, state, getGrant } = ctx;
@@ -229,5 +230,44 @@ export function registerProjects(ctx: RuntimeContext) {
     } finally {
       registering = false;
     }
+  });
+  channel.handle('projectSettings', async (args) => {
+    const replica = state.metaReplica;
+    if (
+      args.workspaceId !== state.workspace ||
+      !replica ||
+      state.unhealthy.has('meta')
+    )
+      throw new Error('metadata_not_ready');
+    const checkScope = () => {
+      if (
+        args.workspaceId !== state.workspace ||
+        args.userId !== state.userId ||
+        state.metaReplica !== replica ||
+        state.unhealthy.has('meta')
+      )
+        throw new Error('workspace_changed');
+    };
+    checkScope();
+    const machines = new Map(
+      [...state.machineReplicas].filter(([id]) => !state.unhealthy.has(id)),
+    );
+    return runProjectSettings(args, {
+      meta: replica.flock,
+      machineFlocks: machines,
+      workspaceReplica: () => state.workspaceReplica,
+      grant: scopedWorkspaceGrant(ctx, args.workspaceId, args.userId),
+      checkScope,
+      onStreamDiscovered: () => ctx.refreshWorkspace(),
+      onWorkspaceWritten: (written, created) => {
+        const live = state.workspaceReplica;
+        if (created || live?.missing) {
+          ctx.refreshWorkspace();
+        } else if (live && live.synced && !live.missing) {
+          live.flock.importFile(written.exportFile());
+        }
+        channel.emit('mcpCatalogChanged', {});
+      },
+    });
   });
 }

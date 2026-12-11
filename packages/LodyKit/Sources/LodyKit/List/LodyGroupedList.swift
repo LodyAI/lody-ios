@@ -331,6 +331,7 @@ final class LodyGroupedList: LodyAppearanceView, UICollectionViewDelegate, UISea
   }
 
   func setNotice(_ value: LodyListNotice?) {
+    guard notice != value else { return }
     notice = value
     applySections(composedSections(), animated: true)
   }
