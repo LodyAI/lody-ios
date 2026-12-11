@@ -42,7 +42,7 @@ import {
 } from '../../../../packages/cloud-runtime/src/runtime/e2ee-rpc.ts';
 import {
   acquireMobileRoostReplica,
-  E2EE_ROOST_UNSUPPORTED_CODE,
+  disposeEncryptedRoostReplicasForWorkspace,
   readMobileRoostSnapshot,
 } from '../../../../packages/cloud-runtime/src/runtime/upstream-roost-history.ts';
 
@@ -98,7 +98,8 @@ async function loadRegisterLifecycle() {
             contents: `
               export const openSession = () => {}, ensureSession = () => {}, closeSession = () => {},
                 loadOlderSession = () => {}, releaseReserve = () => {}, traceSessionResume = () => {},
-                traceStalledReads = () => {}, resumeSessions = () => {}, stopSessions = () => {};
+                traceStalledReads = () => {}, resumeSessions = () => {}, stopSessions = () => {},
+                stopEncryptedRoostSessionsForWorkspace = () => {};
             `,
           }));
         },
@@ -2281,10 +2282,10 @@ test('E2EE Schedules write signed scheduleAuthorizations (kind=3) on create, edi
   }
 });
 
-test('E2EE security boundaries: sessionSharing rejects non-plaintext mode and Roost fails closed without plaintext Streams access', async () => {
+test('E2EE security boundaries: sessionSharing rejects non-plaintext mode and Roost fails closed on missing/locked/revoked/mismatched/default-bucket access', async () => {
   // Assumption: (1) sessionSharing handler refuses any non-plaintext workspaceMode in
-  // the runtime itself; (2) Roost history replicas reject encrypted workspaces/grants
-  // with e2ee_roost_unsupported before making any network request.
+  // the runtime itself; (2) Roost history replicas enforce fail-closed mode, lock,
+  // revocation, and non-'lody' bucket guards before making any network request.
   const handlers = new Map();
   const mockCtx = {
     channel: {
@@ -2325,7 +2326,8 @@ test('E2EE security boundaries: sessionSharing rejects non-plaintext mode and Ro
     /e2ee_sharing_disabled/,
   );
 
-  // Roost fail-closed on encrypted option & encrypted grant.
+  // Roost fail-closed without E2EE session, on plaintext/encrypted mode mismatch,
+  // and on locked/revoked workspaces before making any network request.
   let fetchCalls = 0;
   const countingFetch = async () => {
     fetchCalls += 1;
@@ -2341,12 +2343,14 @@ test('E2EE security boundaries: sessionSharing rejects non-plaintext mode and Ro
         getGrant: async () => ({
           token: 'tok',
           gatewayBaseUrl: 'http://127.0.0.1:1',
+          bucketId: 'lody-ec',
           encrypted: true,
         }),
         signal: AbortSignal.timeout(5_000),
+        webSocketEnabled: false,
         fetch: countingFetch,
       }),
-    (err) => err?.code === E2EE_ROOST_UNSUPPORTED_CODE,
+    (err) => err?.code === 'e2ee_workspace_locked',
   );
   await assert.rejects(
     () =>
@@ -2357,13 +2361,63 @@ test('E2EE security boundaries: sessionSharing rejects non-plaintext mode and Ro
         getGrant: async () => ({
           token: 'tok',
           gatewayBaseUrl: 'http://127.0.0.1:1',
+          bucketId: 'lody-ec',
           encrypted: true,
         }),
         signal: AbortSignal.timeout(5_000),
+        webSocketEnabled: false,
         fetch: countingFetch,
       }),
-    (err) => err?.code === E2EE_ROOST_UNSUPPORTED_CODE,
+    (err) => err?.code === 'e2ee_mode_mismatch',
   );
+
+  const env = makeInMemoryCloudEnv('user-1');
+  const controller = new E2eeSessionController(env.makeDeviceBridge());
+  controller.onScopeChange('ws-e2ee-guard', 'user-1', 'e2ee');
+  assert.throws(
+    () =>
+      acquireMobileRoostReplica({
+        accountId: 'user-1',
+        workspaceId: 'ws-e2ee-guard',
+        sessionId: 'roost-sess-3',
+        encrypted: true,
+        e2eeSession: controller,
+        getGrant: async () => ({
+          token: 'tok',
+          gatewayBaseUrl: 'http://127.0.0.1:1',
+          bucketId: 'lody-ec',
+          encrypted: true,
+        }),
+        signal: AbortSignal.timeout(5_000),
+        webSocketEnabled: false,
+        fetch: countingFetch,
+      }),
+    (err) => err?.code === 'e2ee_workspace_locked',
+  );
+  controller.haltWorkspace('ws-e2ee-guard', 'revoked', 'revoked');
+  assert.throws(
+    () =>
+      acquireMobileRoostReplica({
+        accountId: 'user-1',
+        workspaceId: 'ws-e2ee-guard',
+        sessionId: 'roost-sess-4',
+        encrypted: true,
+        e2eeSession: controller,
+        getGrant: async () => ({
+          token: 'tok',
+          gatewayBaseUrl: 'http://127.0.0.1:1',
+          bucketId: 'lody-ec',
+          encrypted: true,
+        }),
+        signal: AbortSignal.timeout(5_000),
+        webSocketEnabled: false,
+        fetch: countingFetch,
+      }),
+    (err) => err?.code === 'e2ee_device_revoked',
+  );
+  await disposeEncryptedRoostReplicasForWorkspace('ws-e2ee-guard', {
+    deleteDatabase: true,
+  });
   assert.equal(
     fetchCalls,
     0,

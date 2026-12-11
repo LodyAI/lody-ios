@@ -1,6 +1,14 @@
+import type {
+  PayloadProtectionOpenInput,
+  PayloadProtectionProvider,
+  PayloadProtectionSealInput,
+  PayloadProtectionSealResult,
+} from '@loro-dev/streams-crdt';
 import {
   createRoostHistoryReplica,
+  encryptedRoostReplicaDbName,
   readSessionHistoryMetadata,
+  roostReplicaDbName,
   type RoostDirectoryPage,
   type RoostHistoryReplica,
   type RoostHistorySyncState,
@@ -9,12 +17,24 @@ import {
   type RoostUserTurnLookupResult,
 } from './upstream-roost.js';
 import { ContractError } from './channel.ts';
+import type { E2eeSessionController } from './e2ee-session.ts';
+import { createRoostPayloadProtectionProvider } from './e2ee-transport.ts';
 import {
   streamsWebSocketEnabled,
   workspaceSocketPoolKey,
 } from './live-read.ts';
+import {
+  createSealedIndexedDbStorage,
+  deleteEncryptedRoostDatabase,
+  drainPendingEncryptedRoostDeletions,
+  forgetRememberedEncryptedRoostDatabase,
+  listRememberedEncryptedRoostDatabases,
+  rememberEncryptedRoostDatabase,
+  type RoostStorageKeyHandle,
+} from './sealed-roost-storage.ts';
+import { resolveStreamsBucketId } from './streams-bucket.ts';
 
-export const E2EE_ROOST_UNSUPPORTED_CODE = 'e2ee_roost_unsupported';
+export { drainPendingEncryptedRoostDeletions };
 
 declare const LODY_MOBILE_STORAGE_SUFFIX: string;
 
@@ -90,6 +110,8 @@ export type MobileRoostReplicaOptions = {
   getGrant: MobileRoostGrant;
   signal: AbortSignal;
   encrypted?: boolean;
+  e2eeSession?: E2eeSessionController;
+  workspaceReadOnly?: boolean;
   isCurrent?: () => boolean;
   webSocketEnabled?: boolean;
   fetch?: typeof fetch;
@@ -102,7 +124,10 @@ export type MobileRoostReplicaOptions = {
 type ReplicaHolder = {
   checkAllowed: () => boolean;
   getGrant: MobileRoostGrant;
+  workspaceReadOnly?: boolean;
   onSyncCheckpoint?: (checkpoint: string) => void;
+  onForceDispose?: () => void;
+  onTerminalError?: (error: ContractError) => void;
 };
 
 type SharedReplicaEntry = {
@@ -110,10 +135,261 @@ type SharedReplicaEntry = {
   holders: Set<ReplicaHolder>;
   suspended: boolean;
   resumeWaiters: Set<() => void>;
+  encryptedTracker?: EncryptedReplicaTracker;
+  terminalError?: ContractError;
+};
+
+const TERMINAL_REPLICA_ERROR_CODES = new Set([
+  'e2ee_storage_corrupt',
+  'e2ee_storage_delete_pending',
+  'e2ee_mode_mismatch',
+  'e2ee_downgrade_refused',
+  'e2ee_content_bucket_unavailable',
+  'e2ee_replica_db_name_required',
+  'e2ee_workspace_locked',
+  'e2ee_device_revoked',
+  'e2ee_upgrade_required',
+  'invalid_roost_session_id',
+  'wrong_payload_kind',
+  'plaintext_forbidden',
+  'invalid_envelope',
+  'unsupported-content-version',
+  'unsupported-document-epoch',
+  'unsupported-streams-context',
+  'unsupported-streams-header',
+  'invalid-streams-aad',
+  'invalid-content-frame',
+  'invalid-content-resource',
+  'invalid-content-purpose',
+  'content-too-large',
+  'invalid-streams-model',
+  'bad-content-signature',
+  'content-authentication-failed',
+  'commitment-mismatch',
+  'content-context-mismatch',
+  'content-scope-mismatch',
+  'content-signer-mismatch',
+  'invalid-signer-device',
+  'invalid-content-additional-data',
+  'invalid-content-nonce',
+  'invalid-content-ciphertext',
+  'invalid-snapshot-offset',
+]);
+
+function classifyTerminalReplicaError(
+  error: unknown,
+): ContractError | undefined {
+  if (error instanceof ContractError) {
+    return TERMINAL_REPLICA_ERROR_CODES.has(error.code) ? error : undefined;
+  }
+  if (error && typeof error === 'object' && 'code' in error) {
+    const code = String((error as { code?: unknown }).code ?? '');
+    if (TERMINAL_REPLICA_ERROR_CODES.has(code)) {
+      const detail = error instanceof Error ? error.message : undefined;
+      return new ContractError(code, false, detail);
+    }
+  }
+  if (
+    error instanceof Error &&
+    TERMINAL_REPLICA_ERROR_CODES.has(error.message)
+  ) {
+    return new ContractError(error.message, false);
+  }
+  return undefined;
+}
+
+function wrapProviderForTerminalErrors(
+  provider: PayloadProtectionProvider,
+  onTerminalError: (error: ContractError) => void,
+): PayloadProtectionProvider {
+  return {
+    maxSealOverheadBytes: provider.maxSealOverheadBytes,
+    seal: async (
+      input: PayloadProtectionSealInput,
+    ): Promise<PayloadProtectionSealResult> => {
+      try {
+        return await provider.seal(input);
+      } catch (error) {
+        const terminal = classifyTerminalReplicaError(error);
+        if (terminal) onTerminalError(terminal);
+        throw error;
+      }
+    },
+    open: async (input: PayloadProtectionOpenInput): Promise<Uint8Array> => {
+      try {
+        return await provider.open(input);
+      } catch (error) {
+        const terminal = classifyTerminalReplicaError(error);
+        if (terminal) onTerminalError(terminal);
+        throw error;
+      }
+    },
+  };
+}
+
+type EncryptedReplicaTracker = {
+  readonly workspaceId: string;
+  readonly dbName: string;
+  readonly replica: RoostHistoryReplica;
+  readonly sharedKey?: string;
+  readonly sharedEntry?: SharedReplicaEntry;
+  readonly holders: Set<ReplicaHolder>;
+  revokedOrDisposed: boolean;
+  closePromise?: Promise<void>;
+  zeroKey: () => void;
 };
 
 const sharedReplicas = new Map<string, SharedReplicaEntry>();
 const replicaEntries = new WeakMap<RoostHistoryReplica, SharedReplicaEntry>();
+const encryptedReplicasByWorkspace = new Map<
+  string,
+  Set<EncryptedReplicaTracker>
+>();
+const knownEncryptedDbsByWorkspace = new Map<string, Set<string>>();
+const observedE2eeSessions = new WeakSet<E2eeSessionController>();
+
+function lockedErrorCodeFor(
+  session: E2eeSessionController,
+  workspaceId: string,
+): string {
+  const status = session.getStatus(workspaceId).state;
+  if (status === 'revoked') return 'e2ee_device_revoked';
+  if (status === 'upgrade_required') return 'e2ee_upgrade_required';
+  return 'e2ee_workspace_locked';
+}
+
+function assertWorkspaceUnlocked(
+  session: E2eeSessionController,
+  workspaceId: string,
+): void {
+  if (session.getStatus(workspaceId).state !== 'unlocked') {
+    throw new ContractError(lockedErrorCodeFor(session, workspaceId), false);
+  }
+}
+
+function observeE2eeSessionOnce(session: E2eeSessionController): void {
+  if (observedE2eeSessions.has(session)) return;
+  observedE2eeSessions.add(session);
+  session.onStateChange((event) => {
+    if (event.state !== 'unlocked') {
+      void disposeEncryptedRoostReplicasForWorkspace(event.workspaceId, {
+        deleteDatabase: event.state === 'revoked',
+      });
+    }
+  });
+  session.onWorkspaceDeleted((workspaceId) => {
+    void disposeEncryptedRoostReplicasForWorkspace(workspaceId, {
+      deleteDatabase: true,
+    });
+  });
+  session.onWorkspaceDeactivated((workspaceId) => {
+    void disposeEncryptedRoostReplicasForWorkspace(workspaceId, {
+      deleteDatabase: false,
+    });
+  });
+}
+
+function trackEncryptedReplica(tracker: EncryptedReplicaTracker): void {
+  let trackers = encryptedReplicasByWorkspace.get(tracker.workspaceId);
+  if (!trackers) {
+    trackers = new Set();
+    encryptedReplicasByWorkspace.set(tracker.workspaceId, trackers);
+  }
+  trackers.add(tracker);
+
+  let dbs = knownEncryptedDbsByWorkspace.get(tracker.workspaceId);
+  if (!dbs) {
+    dbs = new Set();
+    knownEncryptedDbsByWorkspace.set(tracker.workspaceId, dbs);
+  }
+  dbs.add(tracker.dbName);
+  rememberEncryptedRoostDatabase(tracker.workspaceId, tracker.dbName);
+}
+
+function untrackEncryptedReplica(tracker: EncryptedReplicaTracker): void {
+  const trackers = encryptedReplicasByWorkspace.get(tracker.workspaceId);
+  if (!trackers) return;
+  trackers.delete(tracker);
+  if (trackers.size === 0) {
+    encryptedReplicasByWorkspace.delete(tracker.workspaceId);
+  }
+}
+
+function startTrackedClose(
+  tracker: EncryptedReplicaTracker,
+  zeroImmediately: boolean,
+): Promise<void> {
+  tracker.revokedOrDisposed = true;
+  if (zeroImmediately) {
+    tracker.zeroKey();
+  }
+  if (!tracker.closePromise) {
+    tracker.closePromise = tracker.replica
+      .close()
+      .catch(() => undefined)
+      .finally(() => {
+        tracker.zeroKey();
+        untrackEncryptedReplica(tracker);
+      });
+  }
+  return tracker.closePromise;
+}
+
+export async function disposeEncryptedRoostReplicasForWorkspace(
+  workspaceId: string,
+  options?: { readonly deleteDatabase?: boolean },
+): Promise<void> {
+  if (!workspaceId) return;
+  const trackers = [...(encryptedReplicasByWorkspace.get(workspaceId) ?? [])];
+  const dbNames = new Set<string>(
+    knownEncryptedDbsByWorkspace.get(workspaceId) ?? [],
+  );
+  for (const remembered of listRememberedEncryptedRoostDatabases(workspaceId)) {
+    dbNames.add(remembered);
+  }
+
+  const closes: Promise<void>[] = [];
+  for (const tracker of trackers) {
+    dbNames.add(tracker.dbName);
+    tracker.zeroKey();
+    tracker.revokedOrDisposed = true;
+    if (
+      tracker.sharedKey &&
+      tracker.sharedEntry &&
+      sharedReplicas.get(tracker.sharedKey) === tracker.sharedEntry
+    ) {
+      sharedReplicas.delete(tracker.sharedKey);
+    }
+    if (tracker.sharedEntry) {
+      wakeSharedReplicaEntry(tracker.sharedEntry);
+    }
+    const activeHolders = [...tracker.holders];
+    tracker.holders.clear();
+    for (const holder of activeHolders) {
+      try {
+        holder.onForceDispose?.();
+      } catch {
+        // Holder cleanup isolation
+      }
+    }
+    closes.push(startTrackedClose(tracker, true));
+  }
+
+  await Promise.allSettled(closes);
+
+  if (options?.deleteDatabase) {
+    for (const dbName of dbNames) {
+      const deleted = await deleteEncryptedRoostDatabase(dbName);
+      if (deleted) {
+        knownEncryptedDbsByWorkspace.get(workspaceId)?.delete(dbName);
+        forgetRememberedEncryptedRoostDatabase(workspaceId, dbName);
+      }
+    }
+    if (knownEncryptedDbsByWorkspace.get(workspaceId)?.size === 0) {
+      knownEncryptedDbsByWorkspace.delete(workspaceId);
+    }
+  }
+}
 
 function wakeSharedReplicaEntry(entry: SharedReplicaEntry): void {
   entry.suspended = false;
@@ -140,7 +416,11 @@ function attachSharedHolder(
         if (sharedReplicas.get(key) === entry) {
           sharedReplicas.delete(key);
         }
-        entry.replica.dispose();
+        if (entry.encryptedTracker) {
+          void startTrackedClose(entry.encryptedTracker, false);
+        } else {
+          entry.replica.dispose();
+        }
       }
     },
   };
@@ -149,38 +429,93 @@ function attachSharedHolder(
 function buildTransportResolver(
   getActiveGrant: () => MobileRoostGrant | undefined,
   isAllowed: () => boolean,
+  onTerminalError: (error: ContractError) => void,
+  encryptedConfig?: {
+    readonly workspaceId: string;
+    readonly e2eeSession: E2eeSessionController;
+    readonly onBucketResolved: (bucketId: string) => void;
+  },
 ) {
   return async (opts?: {
     readonly forceRefresh?: boolean;
     readonly previousToken?: string;
     readonly signal?: AbortSignal;
   }): Promise<RoostStreamsTransportAccess> => {
-    opts?.signal?.throwIfAborted();
-    if (!isAllowed()) throw new Error('workspace_changed');
-    const getGrant = getActiveGrant();
-    if (!getGrant) throw new Error('workspace_changed');
-    if (opts?.forceRefresh || opts?.previousToken) {
-      getGrant.invalidate?.(opts.previousToken);
+    try {
+      opts?.signal?.throwIfAborted();
+      if (!isAllowed()) throw new Error('workspace_changed');
+      if (encryptedConfig) {
+        assertWorkspaceUnlocked(
+          encryptedConfig.e2eeSession,
+          encryptedConfig.workspaceId,
+        );
+      }
+      const getGrant = getActiveGrant();
+      if (!getGrant) throw new Error('workspace_changed');
+      if (opts?.forceRefresh || opts?.previousToken) {
+        getGrant.invalidate?.(opts.previousToken);
+      }
+      const grant = await getGrant();
+      opts?.signal?.throwIfAborted();
+      if (!isAllowed()) throw new Error('workspace_changed');
+
+      if (encryptedConfig) {
+        assertWorkspaceUnlocked(
+          encryptedConfig.e2eeSession,
+          encryptedConfig.workspaceId,
+        );
+        if (grant.encrypted !== true) {
+          throw new ContractError(
+            'e2ee_mode_mismatch',
+            false,
+            'Encrypted Roost replica received a plaintext stream grant',
+          );
+        }
+        let resolvedBucketId: string;
+        try {
+          resolvedBucketId = resolveStreamsBucketId(grant, true);
+        } catch {
+          throw new ContractError(
+            'e2ee_content_bucket_unavailable',
+            false,
+            'Encrypted Roost stream requires a scoped non-default bucket',
+          );
+        }
+        encryptedConfig.onBucketResolved(resolvedBucketId);
+        return {
+          token: grant.token,
+          gatewayBaseUrl: grant.gatewayBaseUrl,
+          ...(grant.shardHostSuffix
+            ? { shardHostSuffix: grant.shardHostSuffix }
+            : {}),
+          bucketId: resolvedBucketId,
+        };
+      }
+
+      if (grant.encrypted) {
+        throw new ContractError(
+          'e2ee_mode_mismatch',
+          false,
+          'Plaintext Roost replica received an encrypted stream grant',
+        );
+      }
+      const resolvedBucketId = grant.bucketId;
+      return {
+        token: grant.token,
+        gatewayBaseUrl: grant.gatewayBaseUrl,
+        ...(grant.shardHostSuffix
+          ? { shardHostSuffix: grant.shardHostSuffix }
+          : {}),
+        ...(resolvedBucketId ? { bucketId: resolvedBucketId } : {}),
+      };
+    } catch (error) {
+      const terminal = classifyTerminalReplicaError(error);
+      if (terminal) {
+        onTerminalError(terminal);
+        throw terminal;
+      }
+      throw error;
     }
-    const grant = await getGrant();
-    opts?.signal?.throwIfAborted();
-    if (!isAllowed()) throw new Error('workspace_changed');
-    if (grant.encrypted) {
-      throw new ContractError(
-        E2EE_ROOST_UNSUPPORTED_CODE,
-        false,
-        'Encrypted Roost sessions are not supported on this client',
-      );
-    }
-    const resolvedBucketId = grant.bucketId;
-    return {
-      token: grant.token,
-      gatewayBaseUrl: grant.gatewayBaseUrl,
-      ...(grant.shardHostSuffix
-        ? { shardHostSuffix: grant.shardHostSuffix }
-        : {}),
-      ...(resolvedBucketId ? { bucketId: resolvedBucketId } : {}),
-    };
   };
 }
 
@@ -208,17 +543,31 @@ function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-export function acquireMobileRoostReplica(options: MobileRoostReplicaOptions): {
-  replica: RoostHistoryReplica;
-  release: () => void;
-} {
-  if (options.encrypted) {
+function resolveMode(options: MobileRoostReplicaOptions): boolean {
+  const sessionEncrypted =
+    options.e2eeSession?.isWorkspaceEncrypted(options.workspaceId) ?? false;
+  if (options.encrypted === false && sessionEncrypted) {
     throw new ContractError(
-      E2EE_ROOST_UNSUPPORTED_CODE,
+      'e2ee_downgrade_refused',
       false,
-      'Encrypted Roost sessions are not supported on this client',
+      'Encrypted workspace cannot open plaintext Roost replica',
     );
   }
+  return Boolean(options.encrypted || sessionEncrypted);
+}
+
+function acquireMobileRoostReplicaInternal(
+  options: MobileRoostReplicaOptions,
+  callbacks?: {
+    readonly onForceDispose?: () => void;
+    readonly onTerminalError?: (error: ContractError) => void;
+  },
+): {
+  replica: RoostHistoryReplica;
+  release: () => void;
+  getTerminalError: () => ContractError | undefined;
+} {
+  const isEncrypted = resolveMode(options);
   const scopedAccount = options.accountId
     ? roostStorageAccount(options.accountId)
     : options.accountId;
@@ -227,25 +576,247 @@ export function acquireMobileRoostReplica(options: MobileRoostReplicaOptions): {
   const holder: ReplicaHolder = {
     checkAllowed,
     getGrant: options.getGrant,
+    workspaceReadOnly: options.workspaceReadOnly,
     onSyncCheckpoint: options.onSyncCheckpoint,
+    onForceDispose: callbacks?.onForceDispose,
+    onTerminalError: callbacks?.onTerminalError,
   };
   const shareable = !options.dbName && !options.fetch && !options.deviceSeed;
-  const key = `${scopedAccount ?? 'local'}:${options.workspaceId}:${options.sessionId}`;
+  const wsEnabled = options.webSocketEnabled ?? streamsWebSocketEnabled;
 
+  if (!isEncrypted) {
+    const key = `plain:${scopedAccount ?? 'local'}:${options.workspaceId}:${options.sessionId}`;
+    if (shareable) {
+      const existing = sharedReplicas.get(key);
+      if (existing) {
+        if (
+          existing.replica.syncStatus().phase === 'refused' ||
+          existing.terminalError
+        ) {
+          sharedReplicas.delete(key);
+        } else {
+          if (existing.suspended) wakeSharedReplicaEntry(existing);
+          return {
+            ...attachSharedHolder(key, existing, holder),
+            getTerminalError: () => existing.terminalError,
+          };
+        }
+      }
+    }
+
+    const holders = new Set<ReplicaHolder>([holder]);
+    let terminalError: ContractError | undefined;
+    let sharedEntry: SharedReplicaEntry | undefined;
+    let replicaRef: RoostHistoryReplica | undefined;
+    const latchTerminalError = (error: ContractError) => {
+      if (terminalError) return;
+      terminalError = error;
+      if (sharedEntry) {
+        sharedEntry.terminalError = error;
+        if (sharedReplicas.get(key) === sharedEntry) {
+          sharedReplicas.delete(key);
+        }
+        wakeSharedReplicaEntry(sharedEntry);
+      }
+      replicaRef?.dispose();
+      for (const activeHolder of [...holders]) {
+        try {
+          activeHolder.onTerminalError?.(error);
+        } catch {
+          // Holder callback isolation
+        }
+      }
+    };
+    const isAnyAllowed = () =>
+      !terminalError && [...holders].some((h) => h.checkAllowed());
+    const getActiveGrant = () => {
+      const list = [...holders];
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        if (list[i].checkAllowed()) return list[i].getGrant;
+      }
+      return undefined;
+    };
+    const isAnyReadOnly = () => {
+      const active = [...holders].filter((h) => h.checkAllowed());
+      if (active.length === 0) return false;
+      return active.some((h) => h.workspaceReadOnly === true);
+    };
+    const replica = createRoostHistoryReplica({
+      accountId: scopedAccount,
+      workspaceId: options.workspaceId,
+      sessionId: options.sessionId,
+      resolveStreamsTransport: buildTransportResolver(
+        getActiveGrant,
+        isAnyAllowed,
+        latchTerminalError,
+      ),
+      canWrite: () => !terminalError && !isAnyReadOnly(),
+      isSyncAllowed: isAnyAllowed,
+      webSocketEnabled: wsEnabled,
+      wsAuthPoolKey: wsEnabled
+        ? workspaceSocketPoolKey(
+            options.workspaceId,
+            options.accountId ?? undefined,
+          )
+        : undefined,
+      ...(options.fetch ? { fetch: options.fetch } : {}),
+      ...(options.dbName ? { dbName: options.dbName } : {}),
+      deviceSeed:
+        options.deviceSeed ?? mobileRoostDeviceSeed(options.accountId),
+      disableWebLocks: true,
+      onSyncState: ({ checkpoint }) => {
+        for (const activeHolder of holders) {
+          if (!activeHolder.onSyncCheckpoint) continue;
+          try {
+            activeHolder.onSyncCheckpoint(checkpoint);
+          } catch {}
+        }
+      },
+    });
+    replicaRef = replica;
+
+    if (!shareable) {
+      let released = false;
+      return {
+        replica,
+        release: () => {
+          if (released) return;
+          released = true;
+          holders.delete(holder);
+          replica.dispose();
+        },
+        getTerminalError: () => terminalError,
+      };
+    }
+
+    sharedEntry = {
+      replica,
+      holders,
+      suspended: false,
+      resumeWaiters: new Set(),
+      ...(terminalError ? { terminalError } : {}),
+    };
+    if (!terminalError) {
+      sharedReplicas.set(key, sharedEntry);
+    }
+    replicaEntries.set(replica, sharedEntry);
+    return {
+      ...attachSharedHolder(key, sharedEntry, holder),
+      getTerminalError: () => sharedEntry?.terminalError ?? terminalError,
+    };
+  }
+
+  const e2eeSession = options.e2eeSession;
+  if (!e2eeSession) {
+    throw new ContractError(
+      'e2ee_workspace_locked',
+      false,
+      'Encrypted Roost replica requires an unlocked E2EE session',
+    );
+  }
+  observeE2eeSessionOnce(e2eeSession);
+  const scope = e2eeSession.getRoostWorkspaceScope(options.workspaceId);
+  if (!scope) {
+    throw new ContractError(
+      lockedErrorCodeFor(e2eeSession, options.workspaceId),
+      false,
+    );
+  }
+
+  const plaintextDbName = roostReplicaDbName(
+    scopedAccount,
+    options.workspaceId,
+  );
+  const defaultEncryptedDbName = encryptedRoostReplicaDbName(
+    `${scopedAccount ?? 'local'}:${options.workspaceId}:${scope.genesisHash}:${scope.deviceId.toLowerCase()}`,
+  );
+  const dbName = options.dbName
+    ? options.dbName.trim()
+    : defaultEncryptedDbName;
+  if (dbName.length === 0 || dbName === plaintextDbName) {
+    throw new ContractError(
+      'e2ee_replica_db_name_required',
+      false,
+      'Encrypted Roost replica requires an isolated database name distinct from plaintext storage',
+    );
+  }
+
+  const key = `e2ee:${scopedAccount ?? 'local'}:${options.workspaceId}:${scope.genesisHash}:${scope.deviceId.toLowerCase()}:${options.sessionId}`;
   if (shareable) {
     const existing = sharedReplicas.get(key);
     if (existing) {
-      if (existing.replica.syncStatus().phase === 'refused') {
+      if (
+        existing.replica.syncStatus().phase === 'refused' ||
+        existing.encryptedTracker?.revokedOrDisposed ||
+        existing.terminalError
+      ) {
         sharedReplicas.delete(key);
       } else {
         if (existing.suspended) wakeSharedReplicaEntry(existing);
-        return attachSharedHolder(key, existing, holder);
+        return {
+          ...attachSharedHolder(key, existing, holder),
+          getTerminalError: () => existing.terminalError,
+        };
       }
     }
   }
 
+  const baseProvider = createRoostPayloadProtectionProvider(
+    e2eeSession,
+    options.workspaceId,
+    options.sessionId,
+  );
+  const storageKey = scope.deriveStorageKey(dbName);
+  let keyZeroed = false;
+  const zeroKey = () => {
+    keyZeroed = true;
+    storageKey.fill(0);
+  };
+  const keyHandle: RoostStorageKeyHandle = {
+    isUnlocked: () => {
+      if (keyZeroed) return false;
+      const liveScope = e2eeSession.getRoostWorkspaceScope(options.workspaceId);
+      return (
+        liveScope !== undefined &&
+        liveScope.genesisHash === scope.genesisHash &&
+        liveScope.deviceId.toLowerCase() === scope.deviceId.toLowerCase()
+      );
+    },
+    getKey: () => (keyZeroed ? undefined : storageKey),
+  };
+
   const holders = new Set<ReplicaHolder>([holder]);
-  const isAnyAllowed = () => [...holders].some((h) => h.checkAllowed());
+  let terminalError: ContractError | undefined;
+  let trackerRef: EncryptedReplicaTracker | undefined;
+  let sharedEntry: SharedReplicaEntry | undefined;
+  const latchTerminalError = (error: ContractError) => {
+    if (terminalError) return;
+    terminalError = error;
+    zeroKey();
+    if (sharedEntry) {
+      sharedEntry.terminalError = error;
+      if (sharedReplicas.get(key) === sharedEntry) {
+        sharedReplicas.delete(key);
+      }
+      wakeSharedReplicaEntry(sharedEntry);
+    }
+    if (trackerRef) {
+      void startTrackedClose(trackerRef, true);
+    }
+    for (const activeHolder of [...holders]) {
+      try {
+        activeHolder.onTerminalError?.(error);
+      } catch {
+        // Holder callback isolation
+      }
+    }
+  };
+  const provider = wrapProviderForTerminalErrors(
+    baseProvider,
+    latchTerminalError,
+  );
+  const isAnyAllowed = () =>
+    !keyZeroed && !terminalError && [...holders].some((h) => h.checkAllowed());
   const getActiveGrant = () => {
     const list = [...holders];
     for (let i = list.length - 1; i >= 0; i -= 1) {
@@ -253,58 +824,130 @@ export function acquireMobileRoostReplica(options: MobileRoostReplicaOptions): {
     }
     return undefined;
   };
-  const wsEnabled = options.webSocketEnabled ?? streamsWebSocketEnabled;
-  const replica = createRoostHistoryReplica({
-    accountId: scopedAccount,
-    workspaceId: options.workspaceId,
-    sessionId: options.sessionId,
-    resolveStreamsTransport: buildTransportResolver(
-      getActiveGrant,
-      isAnyAllowed,
-    ),
-    isSyncAllowed: isAnyAllowed,
-    webSocketEnabled: wsEnabled,
-    wsAuthPoolKey: wsEnabled
-      ? workspaceSocketPoolKey(
-          options.workspaceId,
-          options.accountId ?? undefined,
-        )
-      : undefined,
-    ...(options.fetch ? { fetch: options.fetch } : {}),
-    ...(options.dbName ? { dbName: options.dbName } : {}),
-    deviceSeed: options.deviceSeed ?? mobileRoostDeviceSeed(options.accountId),
-    disableWebLocks: true,
-    onSyncState: ({ checkpoint }) => {
-      for (const activeHolder of holders) {
-        if (!activeHolder.onSyncCheckpoint) continue;
-        try {
-          activeHolder.onSyncCheckpoint(checkpoint);
-        } catch {}
-      }
-    },
-  });
+  const isAnyReadOnly = () => {
+    const active = [...holders].filter((h) => h.checkAllowed());
+    if (active.length === 0) return true;
+    return active.some((h) => h.workspaceReadOnly === true);
+  };
 
-  if (!shareable) {
+  let resolvedEncryptedBucketId: string | undefined;
+  let replica: RoostHistoryReplica;
+  try {
+    replica = createRoostHistoryReplica({
+      accountId: scopedAccount,
+      workspaceId: options.workspaceId,
+      sessionId: options.sessionId,
+      dbName,
+      resolveBucketId: () => resolvedEncryptedBucketId,
+      resolveStreamsTransport: buildTransportResolver(
+        getActiveGrant,
+        isAnyAllowed,
+        latchTerminalError,
+        {
+          workspaceId: options.workspaceId,
+          e2eeSession,
+          onBucketResolved: (bucketId) => {
+            resolvedEncryptedBucketId = bucketId;
+          },
+        },
+      ),
+      e2ee: {
+        provider,
+        readPolicy: 'encrypted-only',
+        writePolicy: 'encrypt',
+        onTerminalProtectionError: (reason) => {
+          latchTerminalError(new ContractError(reason, false));
+        },
+      },
+      canWrite: () =>
+        !keyZeroed &&
+        !terminalError &&
+        !isAnyReadOnly() &&
+        e2eeSession.canWriteWorkspace(options.workspaceId),
+      isSyncAllowed: () => isAnyAllowed() && keyHandle.isUnlocked(),
+      openStorage: (name) =>
+        createSealedIndexedDbStorage(name, keyHandle, {
+          onTerminalError: latchTerminalError,
+        }),
+      webSocketEnabled: wsEnabled,
+      wsAuthPoolKey: wsEnabled
+        ? `e2ee:${workspaceSocketPoolKey(options.workspaceId, options.accountId ?? undefined)}`
+        : undefined,
+      ...(options.fetch ? { fetch: options.fetch } : {}),
+      deviceSeed:
+        options.deviceSeed ?? mobileRoostDeviceSeed(options.accountId),
+      disableWebLocks: true,
+      onSyncState: ({ checkpoint }) => {
+        for (const activeHolder of holders) {
+          if (!activeHolder.onSyncCheckpoint) continue;
+          try {
+            activeHolder.onSyncCheckpoint(checkpoint);
+          } catch {}
+        }
+      },
+    });
+  } catch (error) {
+    zeroKey();
+    throw error;
+  }
+
+  if (shareable) {
+    sharedEntry = {
+      replica,
+      holders,
+      suspended: false,
+      resumeWaiters: new Set(),
+      ...(terminalError ? { terminalError } : {}),
+    };
+  }
+  const tracker: EncryptedReplicaTracker = {
+    workspaceId: options.workspaceId,
+    dbName,
+    replica,
+    ...(shareable ? { sharedKey: key, sharedEntry } : {}),
+    holders,
+    revokedOrDisposed: Boolean(terminalError),
+    zeroKey,
+  };
+  trackerRef = tracker;
+  if (sharedEntry) {
+    sharedEntry.encryptedTracker = tracker;
+  }
+  trackEncryptedReplica(tracker);
+  if (terminalError) {
+    void startTrackedClose(tracker, true);
+  }
+
+  if (!sharedEntry) {
     let released = false;
     return {
       replica,
       release: () => {
         if (released) return;
         released = true;
-        replica.dispose();
+        holders.delete(holder);
+        void startTrackedClose(tracker, false);
       },
+      getTerminalError: () => terminalError,
     };
   }
 
-  const entry: SharedReplicaEntry = {
-    replica,
-    holders,
-    suspended: false,
-    resumeWaiters: new Set(),
+  if (!terminalError) {
+    sharedReplicas.set(key, sharedEntry);
+  }
+  replicaEntries.set(replica, sharedEntry);
+  return {
+    ...attachSharedHolder(key, sharedEntry, holder),
+    getTerminalError: () => sharedEntry?.terminalError ?? terminalError,
   };
-  sharedReplicas.set(key, entry);
-  replicaEntries.set(replica, entry);
-  return attachSharedHolder(key, entry, holder);
+}
+
+export function acquireMobileRoostReplica(options: MobileRoostReplicaOptions): {
+  replica: RoostHistoryReplica;
+  release: () => void;
+} {
+  const { replica, release } = acquireMobileRoostReplicaInternal(options);
+  return { replica, release };
 }
 
 /** Capture a complete Roost session history snapshot via the shared mobile replica. */
@@ -312,26 +955,52 @@ export async function readMobileRoostSnapshot(
   options: MobileRoostReplicaOptions,
 ): Promise<RoostTurn[]> {
   options.signal.throwIfAborted();
-  if (options.encrypted) {
-    throw new ContractError(
-      E2EE_ROOST_UNSUPPORTED_CODE,
-      false,
-      'Encrypted Roost sessions are not supported on this client',
-    );
+  const isEncrypted = resolveMode(options);
+  if (isEncrypted) {
+    if (!options.e2eeSession) {
+      throw new ContractError(
+        'e2ee_workspace_locked',
+        false,
+        'Encrypted Roost snapshot requires an unlocked E2EE session',
+      );
+    }
+    assertWorkspaceUnlocked(options.e2eeSession, options.workspaceId);
   }
   const initialGrant = await options.getGrant();
   options.signal.throwIfAborted();
-  if (initialGrant.encrypted) {
+  if (isEncrypted) {
+    if (initialGrant.encrypted !== true) {
+      throw new ContractError(
+        'e2ee_mode_mismatch',
+        false,
+        'Encrypted Roost snapshot received a plaintext stream grant',
+      );
+    }
+    try {
+      resolveStreamsBucketId(initialGrant, true);
+    } catch {
+      throw new ContractError(
+        'e2ee_content_bucket_unavailable',
+        false,
+        'Encrypted Roost stream requires a scoped non-default bucket',
+      );
+    }
+  } else if (initialGrant.encrypted) {
     throw new ContractError(
-      E2EE_ROOST_UNSUPPORTED_CODE,
+      'e2ee_mode_mismatch',
       false,
-      'Encrypted Roost sessions are not supported on this client',
+      'Plaintext Roost snapshot received an encrypted stream grant',
     );
   }
-  const { replica, release } = acquireMobileRoostReplica(options);
+  const { replica, release, getTerminalError } =
+    acquireMobileRoostReplicaInternal(options);
   try {
     options.signal.throwIfAborted();
     return await raceAbort(replica.readPublishedSnapshot(), options.signal);
+  } catch (error) {
+    const terminal = getTerminalError();
+    if (terminal) throw terminal;
+    throw error;
   } finally {
     release();
   }
@@ -417,7 +1086,17 @@ function restoreTrackedChanges(
 
 /** Observe a Roost 0.4.0 bidirectional Streams replica in the mobile transcript window format. */
 export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
-  const { replica, release } = acquireMobileRoostReplica(options);
+  let forceCleanup: (() => void) | undefined;
+  let onTerminal: ((error: ContractError) => void) | undefined;
+  const { replica, release, getTerminalError } =
+    acquireMobileRoostReplicaInternal(options, {
+      onForceDispose: () => {
+        forceCleanup?.();
+      },
+      onTerminalError: (error) => {
+        onTerminal?.(error);
+      },
+    });
   const sharedEntry = replicaEntries.get(replica);
   let generation = 0;
   let consumed = 0;
@@ -434,9 +1113,35 @@ export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
   let cancelWait: (() => void) | undefined;
   const resumeWaiterRefs = new Set<() => void>();
   let disposed = false;
+  let terminalError: ContractError | undefined = getTerminalError();
+
+  const activeTerminalError = (): ContractError | undefined =>
+    terminalError ?? getTerminalError();
+
+  const withTerminalPropagation = async <T>(
+    work: () => Promise<T>,
+  ): Promise<T> => {
+    const existing = activeTerminalError();
+    if (existing) throw existing;
+    try {
+      return await work();
+    } catch (error) {
+      const latched = activeTerminalError();
+      if (latched) throw latched;
+      throw error;
+    }
+  };
 
   const emitSync = () => {
     if (disposed || options.signal.aborted) return;
+    const latched = activeTerminalError();
+    if (latched) {
+      options.onHistorySync?.({
+        source: 'streams',
+        phase: 'refused',
+      });
+      return;
+    }
     const sync = replica.syncStatus();
     options.onHistorySync?.({
       source: 'streams',
@@ -444,6 +1149,22 @@ export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
       ...(sync.httpStatus !== undefined ? { httpStatus: sync.httpStatus } : {}),
       ...(sync.writeBlocked ? { writeBlocked: true } : {}),
     });
+  };
+  onTerminal = (error: ContractError) => {
+    if (!terminalError) {
+      terminalError = error;
+    }
+    if (!disposed && !options.signal.aborted) {
+      options.onHistorySync?.({
+        source: 'streams',
+        phase: 'refused',
+      });
+    }
+    notify?.();
+    cancelWait?.();
+    for (const wakeWaiter of [...resumeWaiterRefs]) {
+      wakeWaiter();
+    }
   };
   const unwatchStatus = replica.watchSyncStatus(emitSync);
   emitSync();
@@ -542,6 +1263,7 @@ export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
       wakeWaiter();
     }
   };
+  forceCleanup = cleanup;
   if (options.signal.aborted) {
     cleanup();
   } else {
@@ -716,76 +1438,82 @@ export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
       return this.consumeMetadataRefresh(metadata) !== 'none';
     },
     async metadata() {
-      await waitWhileSuspended();
-      return readSessionHistoryMetadata(replica.history);
+      return withTerminalPropagation(async () => {
+        await waitWhileSuspended();
+        return readSessionHistoryMetadata(replica.history);
+      });
     },
-    latest: readLatestWindow,
+    latest: () => withTerminalPropagation(() => readLatestWindow()),
     async refreshWindow(currentWindow?: RoostWindow): Promise<RoostWindow> {
-      await waitWhileSuspended();
-      if (
-        !currentWindow ||
-        windowChanges.needsStructure ||
-        windowChanges.ids.size === 0
-      ) {
-        return readLatestWindow();
-      }
-      const indexById = new Map<string, number>();
-      for (let i = 0; i < currentWindow.turns.length; i += 1) {
-        indexById.set(currentWindow.turns[i].id, i);
-      }
-      const changedIds = [...windowChanges.ids];
-      if (!changedIds.every((id) => indexById.has(id))) {
-        return readLatestWindow();
-      }
-      const started = generation;
-      windowChanges.ids.clear();
-      try {
-        const batchReader = (replica.history as unknown as RoostBatchTurnReader)
-          .readTurns;
-        const reads = batchReader
-          ? await batchReader(changedIds)
-          : await Promise.all(
-              changedIds.map((id) => replica.history.readTurn(id)),
-            );
-        options.signal.throwIfAborted();
-        if (reads.length !== changedIds.length) {
+      return withTerminalPropagation(async () => {
+        await waitWhileSuspended();
+        if (
+          !currentWindow ||
+          windowChanges.needsStructure ||
+          windowChanges.ids.size === 0
+        ) {
           return readLatestWindow();
         }
-        const nextTurns = [...currentWindow.turns];
-        for (let i = 0; i < changedIds.length; i += 1) {
-          const read = reads[i];
-          if (
-            read.state !== 'ready' ||
-            !read.turn ||
-            typeof read.turn !== 'object'
-          ) {
-            // Fall back to a full page read if a turn was superseded or removed.
-            return readLatestWindow();
-          }
-          const turn = read.turn as RoostTurn;
-          const idx = indexById.get(changedIds[i]);
-          if (idx === undefined || turn.id !== changedIds[i]) {
-            return readLatestWindow();
-          }
-          nextTurns[idx] = turn;
+        const indexById = new Map<string, number>();
+        for (let i = 0; i < currentWindow.turns.length; i += 1) {
+          indexById.set(currentWindow.turns[i].id, i);
         }
-        consumed = started;
-        return {
-          cursor: currentWindow.cursor,
-          hasMore: currentWindow.hasMore,
-          turns: nextTurns,
-        };
-      } catch (error) {
-        restoreTrackedChanges(
-          windowChanges,
-          false,
-          changedIds,
-          MAX_TRACKED_CHANGED_IDS,
-        );
-        throw error;
-      }
+        const changedIds = [...windowChanges.ids];
+        if (!changedIds.every((id) => indexById.has(id))) {
+          return readLatestWindow();
+        }
+        const started = generation;
+        windowChanges.ids.clear();
+        try {
+          const batchReader = (
+            replica.history as unknown as RoostBatchTurnReader
+          ).readTurns;
+          const reads = batchReader
+            ? await batchReader(changedIds)
+            : await Promise.all(
+                changedIds.map((id) => replica.history.readTurn(id)),
+              );
+          options.signal.throwIfAborted();
+          if (reads.length !== changedIds.length) {
+            return readLatestWindow();
+          }
+          const nextTurns = [...currentWindow.turns];
+          for (let i = 0; i < changedIds.length; i += 1) {
+            const read = reads[i];
+            if (
+              read.state !== 'ready' ||
+              !read.turn ||
+              typeof read.turn !== 'object'
+            ) {
+              // Fall back to a full page read if a turn was superseded or removed.
+              return readLatestWindow();
+            }
+            const turn = read.turn as RoostTurn;
+            const idx = indexById.get(changedIds[i]);
+            if (idx === undefined || turn.id !== changedIds[i]) {
+              return readLatestWindow();
+            }
+            nextTurns[idx] = turn;
+          }
+          consumed = started;
+          return {
+            cursor: currentWindow.cursor,
+            hasMore: currentWindow.hasMore,
+            turns: nextTurns,
+          };
+        } catch (error) {
+          restoreTrackedChanges(
+            windowChanges,
+            false,
+            changedIds,
+            MAX_TRACKED_CHANGED_IDS,
+          );
+          throw error;
+        }
+      });
     },
-    older,
+    older: (window: RoostWindow) =>
+      withTerminalPropagation(() => older(window)),
     async restoreToAnchor(
       window: RoostWindow,
       anchorTurnId: string,
@@ -798,17 +1526,21 @@ export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
         pages < maxPages &&
         !current.turns.some((turn) => turn.id === anchorTurnId)
       ) {
-        current = await older(current);
+        current = await withTerminalPropagation(() => older(current));
         pages += 1;
       }
       return current;
     },
     async waitForChange(): Promise<void> {
       options.signal.throwIfAborted();
+      const latched = activeTerminalError();
+      if (latched) throw latched;
       if (disposed) throw new Error('Roost history reader disposed');
       if (consumed === generation) {
         await waitForNextSignal();
       }
+      const afterWait = activeTerminalError();
+      if (afterWait) throw afterWait;
       const remaining =
         lastChangeDeliveredAt > 0
           ? STREAM_COALESCE_MS - (Date.now() - lastChangeDeliveredAt)
@@ -816,10 +1548,13 @@ export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
       if (remaining > 0) {
         await waitCoalesceDelay(remaining);
       }
+      const afterDelay = activeTerminalError();
+      if (afterDelay) throw afterDelay;
       lastChangeDeliveredAt = Date.now();
     },
+    getTerminalError: activeTerminalError,
     readTurn(turnId: string) {
-      return replica.history.readTurn(turnId);
+      return withTerminalPropagation(() => replica.history.readTurn(turnId));
     },
     compareTurnOrder(a: string, b: string) {
       return replica.history.compareTurnOrder
@@ -827,37 +1562,43 @@ export function createUpstreamRoostHistory(options: MobileRoostReplicaOptions) {
         : Promise.resolve(null);
     },
     readPublishedSnapshot() {
-      return replica.readPublishedSnapshot();
+      return withTerminalPropagation(() => replica.readPublishedSnapshot());
     },
     acceptUserTurn(entry: {
       readonly id: string;
       readonly [key: string]: unknown;
     }) {
-      return replica.acceptUserTurn(entry);
+      return withTerminalPropagation(() => replica.acceptUserTurn(entry));
     },
     lookupUserTurnById(turnId: string): Promise<RoostUserTurnLookupResult> {
-      return replica.lookupUserTurnById(turnId);
+      return withTerminalPropagation(() => replica.lookupUserTurnById(turnId));
     },
     respondPermission(
       requestId: string,
       outcome: Record<string, unknown>,
       opts?: { readonly turnId?: string },
     ) {
-      return replica.respondPermission(requestId, outcome, opts);
+      return withTerminalPropagation(() =>
+        replica.respondPermission(requestId, outcome, opts),
+      );
     },
     writeNoticeState(
       turnId: string,
       nextEntry: Record<string, unknown>,
       suffix: string,
     ) {
-      return replica.writeNoticeState(turnId, nextEntry, suffix);
+      return withTerminalPropagation(() =>
+        replica.writeNoticeState(turnId, nextEntry, suffix),
+      );
     },
     waitForUploadAck(
       timeoutMs?: number,
       signal?: AbortSignal,
       uploadOptions?: { readonly resumeWriteBlocked?: boolean },
     ) {
-      return replica.waitForUploadAck(timeoutMs, signal, uploadOptions);
+      return withTerminalPropagation(() =>
+        replica.waitForUploadAck(timeoutMs, signal, uploadOptions),
+      );
     },
     dispose: cleanup,
   };

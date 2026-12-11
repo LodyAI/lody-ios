@@ -8,10 +8,15 @@ import {
   releaseReserve,
   traceSessionResume,
   traceStalledReads,
+  stopEncryptedRoostSessionsForWorkspace,
   stopSessions,
   resumeSessions,
 } from '../session';
-import { suspendAllMobileRoostReplicas } from '../upstream-roost-history';
+import {
+  disposeEncryptedRoostReplicasForWorkspace,
+  drainPendingEncryptedRoostDeletions,
+  suspendAllMobileRoostReplicas,
+} from '../upstream-roost-history';
 import { scopedWorkspaceGrant, type RuntimeContext } from './context.ts';
 import {
   resumeTailReaders,
@@ -20,7 +25,16 @@ import {
 } from '../live-read.ts';
 import { resetSharedRpcReplies } from '../machine-rpc';
 import { sessionActionMeta } from '../fork-session';
-import { machineSupportsSessionHistoryProtocol } from '../upstream-roost.js';
+import {
+  machineSupportsE2eeRoostStreams,
+  machineSupportsSessionHistoryProtocol,
+} from '../upstream-roost.js';
+
+function e2eeHaltReasonForState(state: string): string {
+  if (state === 'revoked') return 'e2ee_device_revoked';
+  if (state === 'upgrade_required') return 'e2ee_upgrade_required';
+  return 'e2ee_workspace_locked';
+}
 
 /** Below the `start` call's 10 s limit. */
 const E2EE_START_WAIT_MS = 7_000;
@@ -69,6 +83,9 @@ export function registerLifecycle(ctx: RuntimeContext) {
             protocolCapabilities?: Record<string, unknown>;
           }
         | undefined;
+      const isEncrypted =
+        state.workspaceMode === 'e2ee' ||
+        (ctx.e2ee?.isWorkspaceEncrypted(workspace) ?? false);
       return {
         backend: 'roost' as const,
         accountId: user,
@@ -76,6 +93,17 @@ export function registerLifecycle(ctx: RuntimeContext) {
         protocolSupported:
           machine === undefined ||
           machineSupportsSessionHistoryProtocol(capabilityCarrier),
+        ...(isEncrypted
+          ? {
+              encrypted: true,
+              e2eeRoostSupported:
+                machine === undefined ||
+                machineSupportsE2eeRoostStreams(capabilityCarrier),
+            }
+          : {}),
+        ...(state.workspaceReadOnly === true
+          ? { workspaceReadOnly: true }
+          : {}),
         isArchived: meta.isArchived === true,
         latestUserMsgId:
           typeof meta.latestUserMsgId === 'string'
@@ -142,9 +170,30 @@ export function registerLifecycle(ctx: RuntimeContext) {
     if (active) ctx.startPresence();
   };
   ctx.e2ee?.onStateChange((event) => {
-    if (event.workspaceId === state.workspace && event.state !== 'unlocked') {
-      catalogStartedForScope = '';
+    if (event.state !== 'unlocked') {
+      if (event.workspaceId === state.workspace) {
+        catalogStartedForScope = '';
+        ctx.stopSessionPrefetch?.();
+        stopEncryptedRoostSessionsForWorkspace(
+          event.workspaceId,
+          e2eeHaltReasonForState(event.state),
+        );
+      }
+      void disposeEncryptedRoostReplicasForWorkspace(event.workspaceId, {
+        deleteDatabase: event.state === 'revoked',
+      });
     }
+  });
+  ctx.e2ee?.onWorkspaceDeactivated?.((workspaceId) => {
+    if (workspaceId === state.workspace) {
+      catalogStartedForScope = '';
+      ctx.stopSessionPrefetch?.();
+      stopEncryptedRoostSessionsForWorkspace(
+        workspaceId,
+        'e2ee_workspace_locked',
+      );
+    }
+    void disposeEncryptedRoostReplicasForWorkspace(workspaceId);
   });
   ctx.e2ee?.onUnlocked((unlockedWorkspaceId) => {
     if (
@@ -186,7 +235,10 @@ export function registerLifecycle(ctx: RuntimeContext) {
       // Enforce no-downgrade invariant before mutating any workspace state.
       ctx.e2ee?.assertModeAllowed(workspaceId, nextMode, genesisHash);
       const version = ++scopeStartVersion;
+      await drainPendingEncryptedRoostDeletions();
+      if (version !== scopeStartVersion) return {};
       const nextNativeRepoStorage = nativeRepoStorage === true;
+      const previousWorkspace = state.workspace;
       if (
         workspaceId !== state.workspace ||
         userId !== state.userId ||
@@ -196,6 +248,9 @@ export function registerLifecycle(ctx: RuntimeContext) {
         forgetSettings();
         forgetShortcuts();
         ctx.stopSessionPrefetch?.();
+        if (previousWorkspace) {
+          await disposeEncryptedRoostReplicasForWorkspace(previousWorkspace);
+        }
         await suspendAllMobileRoostReplicas();
         await ctx.disposeProviderOperations?.();
         await ctx.resetWorkspaceRepo?.();

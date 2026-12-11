@@ -97,7 +97,8 @@ async function loadLifecycle() {
         export const openSession = (...args) => { globalThis.__target = args[6]; };
         export const ensureSession = () => {}, closeSession = () => {}, loadOlderSession = () => {}, releaseReserve = () => {},
           traceSessionResume = () => {}, traceStalledReads = () => {},
-          resumeSessions = () => {}, stopSessions = () => {};
+          resumeSessions = () => {}, stopSessions = () => {},
+          stopEncryptedRoostSessionsForWorkspace = () => {};
       `,
           }));
         },

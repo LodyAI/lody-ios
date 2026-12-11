@@ -23,7 +23,10 @@ import {
 import { encodeFrame } from '../frames';
 import type { CreateSessionResult } from '../contract/methods.ts';
 import { clientFor } from './session';
-import { resolveNewSessionHistoryBackend } from './upstream-roost.js';
+import {
+  machineSupportsE2eeRoostStreams,
+  resolveNewSessionHistoryBackend,
+} from './upstream-roost.js';
 import {
   quotaReason,
   workspaceSessionCount,
@@ -43,7 +46,9 @@ export type CreateSessionArgs = {
   agentConfigId: string;
   userId: string;
   preferRoost?: boolean;
-  /** Forces Loro history backend (required for `.e2ee` workspaces where unencrypted Roost is forbidden). */
+  /** Encrypted workspace flag; Roost requires machine `e2eeRoostStreams` capability. */
+  encrypted?: boolean;
+  /** Forces Loro history backend even when Roost is preferred and supported. */
   forceLoroHistoryBackend?: boolean;
   title: string;
   branch?: string;
@@ -683,6 +688,22 @@ export async function createSession(
       ...(args.useWorktree === true ? { useWorktree: true } : {}),
     };
   }
+  const targetMachineMeta = machineMeta(replica.flock, agent.machineId) as
+    { protocolCapabilities?: Record<string, number> } | undefined;
+  let historyBackend: 'loro' | 'roost';
+  if (args.forceLoroHistoryBackend) {
+    historyBackend = 'loro';
+  } else if (
+    args.encrypted &&
+    args.preferRoost &&
+    !machineSupportsE2eeRoostStreams(targetMachineMeta)
+  ) {
+    historyBackend = 'loro';
+  } else {
+    historyBackend = resolveNewSessionHistoryBackend(targetMachineMeta, {
+      preferred: args.preferRoost ? 'roost' : 'loro',
+    });
+  }
   const tab = args.tabContext;
   const meta = {
     id: args.sessionId,
@@ -691,14 +712,7 @@ export async function createSession(
     title: args.title.trim(),
     titleSource: 'draft',
     status: { type: 'idle' },
-    historyBackend: args.forceLoroHistoryBackend
-      ? 'loro'
-      : resolveNewSessionHistoryBackend(
-          machineMeta(replica.flock, agent.machineId) as {
-            protocolCapabilities?: Record<string, number>;
-          },
-          { preferred: args.preferRoost ? 'roost' : 'loro' },
-        ),
+    historyBackend,
     isArchived: false,
     ...(orderKey && !tab ? { orderKey } : {}),
     createdAt: new Date().toISOString(),

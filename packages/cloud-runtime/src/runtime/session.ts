@@ -32,9 +32,9 @@ import { applyReasoningEffortOption } from '../protocol/config-options.ts';
 import type { SteerReceipt } from './execution';
 import { machineRpc, prepareRpcReply, type RpcReply } from './machine-rpc';
 import { getE2eeRpcSession } from './e2ee-rpc.ts';
+import { ContractError } from './channel.ts';
 import {
   createUpstreamRoostHistory,
-  E2EE_ROOST_UNSUPPORTED_CODE,
   type MobileRoostGrant,
   type RoostWindow,
 } from './upstream-roost-history';
@@ -43,6 +43,7 @@ import {
   HistoryEntryWriteSchema,
   parseHistoryWrite,
   RoostCloudHistoryRequestError,
+  RoostLocalReadOnlyError,
   type RoostHistorySyncState,
   type RoostTurn,
 } from './upstream-roost.js';
@@ -109,6 +110,9 @@ export type SessionTarget =
       accountId?: string | null;
       machineId: string;
       protocolSupported?: boolean;
+      e2eeRoostSupported?: boolean;
+      encrypted?: boolean;
+      workspaceReadOnly?: boolean;
       latestUserMsgId?: string;
       isArchived?: boolean;
       isCurrent?: () => boolean;
@@ -141,6 +145,7 @@ type PendingRoostDispatch = {
     userId: string;
     timestamp: string;
     inputConfig: Record<string, unknown>;
+    e2eeIntent?: string;
   };
 };
 type SessionState = {
@@ -339,6 +344,107 @@ function noticeStateSuffix(
     h2 = Math.imul(h2 ^ ch, 0x85ebca6b) >>> 0;
   }
   return `notice-${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+const TERMINAL_ROOST_E2EE_CODES = new Set([
+  'e2ee_upgrade_required',
+  'e2ee_device_revoked',
+  'e2ee_workspace_locked',
+  'e2ee_content_bucket_unavailable',
+  'e2ee_mode_mismatch',
+  'e2ee_downgrade_refused',
+  'e2ee_replica_db_name_required',
+  'e2ee_storage_corrupt',
+  'e2ee_storage_delete_pending',
+  'invalid_roost_session_id',
+  'wrong_payload_kind',
+  'plaintext_forbidden',
+  'invalid_envelope',
+  'unsupported-content-version',
+  'unsupported-document-epoch',
+  'unsupported-streams-context',
+  'unsupported-streams-header',
+  'invalid-streams-aad',
+  'invalid-content-frame',
+  'invalid-content-resource',
+  'invalid-content-purpose',
+  'content-too-large',
+  'invalid-streams-model',
+  'bad-content-signature',
+  'content-authentication-failed',
+  'commitment-mismatch',
+  'content-context-mismatch',
+  'content-scope-mismatch',
+  'content-signer-mismatch',
+  'invalid-signer-device',
+  'invalid-content-additional-data',
+  'invalid-content-nonce',
+  'invalid-content-ciphertext',
+  'invalid-snapshot-offset',
+]);
+
+function extractRoostErrorCode(error: unknown): string | undefined {
+  if (error instanceof ContractError) {
+    return error.code;
+  }
+  if (error instanceof Error && TERMINAL_ROOST_E2EE_CODES.has(error.message)) {
+    return error.message;
+  }
+  if (error && typeof error === 'object' && 'code' in error) {
+    const code = String((error as { code?: unknown }).code ?? '');
+    if (code.length > 0) return code;
+  }
+  return undefined;
+}
+
+function isRoostTerminalError(error: unknown): boolean {
+  const code = extractRoostErrorCode(error);
+  return code !== undefined && TERMINAL_ROOST_E2EE_CODES.has(code);
+}
+
+function isRoostReadOnlyError(error: unknown): boolean {
+  if (error instanceof RoostLocalReadOnlyError) return true;
+  return error instanceof RoostCloudHistoryRequestError && error.status === 403;
+}
+
+function isLocallyReadOnlyRoost(state: SessionState): boolean {
+  const roostTarget = currentRoostTarget(state);
+  if (roostTarget?.workspaceReadOnly === true) return true;
+  const e2eeSession = getE2eeRpcSession();
+  const isEncrypted = Boolean(
+    roostTarget?.encrypted ||
+    e2eeSession?.isWorkspaceEncrypted(state.workspace),
+  );
+  if (isEncrypted && e2eeSession) {
+    return !e2eeSession.canWriteWorkspace(state.workspace);
+  }
+  return false;
+}
+
+function isControlReceiptReadOnlyError(error: unknown): boolean {
+  if (error instanceof Error && error.message === 'forbidden') return true;
+  if (error && typeof error === 'object') {
+    const tagged = error as { _tag?: unknown; name?: unknown; code?: unknown };
+    if (
+      (tagged._tag === 'ContentError' || tagged.name === 'ContentError') &&
+      tagged.code === 'unauthorized'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function e2eeHaltCodeForWorkspace(workspaceId: string): string | undefined {
+  const e2eeSession = getE2eeRpcSession();
+  if (!e2eeSession || !e2eeSession.isWorkspaceEncrypted(workspaceId)) {
+    return undefined;
+  }
+  const status = e2eeSession.getStatus(workspaceId).state;
+  if (status === 'unlocked') return undefined;
+  if (status === 'revoked') return 'e2ee_device_revoked';
+  if (status === 'upgrade_required') return 'e2ee_upgrade_required';
+  return 'e2ee_workspace_locked';
 }
 
 function roostRequestFailureReason(
@@ -619,6 +725,7 @@ async function drainPendingRoostDispatches(state: SessionState) {
                 userId: rpc.userId,
                 timestamp: rpc.timestamp,
                 inputConfig: rpc.inputConfig,
+                ...(rpc.e2eeIntent ? { e2eeIntent: rpc.e2eeIntent } : {}),
               },
               () => sessionGrant(state),
               AbortSignal.any([
@@ -2061,6 +2168,42 @@ export function stopSessions() {
   reserved.clear();
   active = undefined;
 }
+export function stopEncryptedRoostSessionsForWorkspace(
+  workspaceId: string,
+  reason = 'e2ee_workspace_locked',
+) {
+  if (!workspaceId) return;
+  const e2eeSession = getE2eeRpcSession();
+  const isWorkspaceE2ee =
+    e2eeSession?.isWorkspaceEncrypted(workspaceId) ?? false;
+  for (const [id, state] of [...sessions]) {
+    if (state.workspace !== workspaceId) continue;
+    if (state.target?.backend !== 'roost') continue;
+    if (!state.target.encrypted && !isWorkspaceE2ee) continue;
+    state.historyReady = false;
+    state.historyReadable = false;
+    state.ready = false;
+    settleControls(state, new ContractError(reason, false));
+    clearTimeout(state.pending);
+    state.pending = undefined;
+    clearInterruptSteers(state);
+    clearPendingRoostDispatches(state);
+    if (state.status !== 'offline') {
+      trace(state, 'status', { status: 'offline', code: traceCode(reason) });
+    }
+    state.status = 'offline';
+    state.reason = reason;
+    flush(state);
+    clearTimeout(state.pending);
+    state.pending = undefined;
+    state.roostReader?.dispose();
+    state.controller.abort();
+    retireDoc(state);
+    sessions.delete(id);
+    reserved.delete(id);
+    if (active === state) active = undefined;
+  }
+}
 export function unpack(bytes: Uint8Array) {
   return bytes[0] === 0x28 &&
     bytes[1] === 0xb5 &&
@@ -2277,6 +2420,9 @@ export async function openSession(
   };
   const retryStream = (error: unknown) => {
     if (isWorkspaceRepoStorageError(error)) throw error;
+    if (isRoostTerminalError(error)) throw error;
+    const haltCode = e2eeHaltCodeForWorkspace(workspace);
+    if (haltCode) throw new ContractError(haltCode, false);
     if (
       error instanceof Error &&
       (error.message === 'unauthorized' || error.message === 'forbidden')
@@ -2286,8 +2432,13 @@ export async function openSession(
     retrying(error);
   };
   const retryHistory = (error: unknown) => {
+    const terminal = state.roostReader?.getTerminalError();
+    if (terminal) throw terminal;
     if (error instanceof RoostCloudHistoryRequestError && !error.retryable)
       throw error;
+    if (isRoostTerminalError(error)) throw error;
+    const haltCode = e2eeHaltCodeForWorkspace(workspace);
+    if (haltCode) throw new ContractError(haltCode, false);
     state.historyReadable = false;
     state.historyReady = false;
     retrying(error);
@@ -2702,18 +2853,19 @@ export async function openSession(
           updateReadiness();
           event(state.ready ? 'live' : 'syncing');
         };
-        if (getE2eeRpcSession()?.isWorkspaceEncrypted(workspace)) {
-          state.historyReadable = false;
-          state.ready = false;
-          event('offline', E2EE_ROOST_UNSUPPORTED_CODE);
-          return;
-        }
+        const e2eeSession = getE2eeRpcSession();
+        const isEncrypted = Boolean(
+          target.encrypted || e2eeSession?.isWorkspaceEncrypted(workspace),
+        );
         const reader = createUpstreamRoostHistory({
           accountId: target.accountId,
           workspaceId: workspace,
           sessionId: id,
           getGrant: getGrant as MobileRoostGrant,
           signal: controller.signal,
+          encrypted: isEncrypted,
+          ...(isEncrypted && e2eeSession ? { e2eeSession } : {}),
+          workspaceReadOnly: target.workspaceReadOnly,
           isCurrent: target.isCurrent,
           onHistorySync: (next) => {
             if (
@@ -2730,16 +2882,38 @@ export async function openSession(
             if (next.phase === 'refused') {
               state.historyReadable = false;
               state.ready = false;
+              resetMetadata();
               clearPendingRoostDispatches(state);
-              event(
-                'offline',
-                next.httpStatus === 401 || next.httpStatus === 403
-                  ? 'unauthorized'
-                  : 'history_refused',
-              );
+              const terminalCode = state.roostReader?.getTerminalError()?.code;
+              const haltCode = isEncrypted
+                ? e2eeHaltCodeForWorkspace(workspace)
+                : undefined;
+              let refusedReason = 'history_refused';
+              if (terminalCode) {
+                refusedReason = terminalCode;
+              } else if (haltCode) {
+                refusedReason = haltCode;
+              } else if (next.httpStatus === 401 || next.httpStatus === 403) {
+                refusedReason = 'unauthorized';
+              }
+              settleControls(state, new ContractError(refusedReason, false));
+              event('offline', refusedReason);
               return;
             }
             if (next.phase === 'retrying') {
+              const terminalCode =
+                state.roostReader?.getTerminalError()?.code ??
+                (isEncrypted ? e2eeHaltCodeForWorkspace(workspace) : undefined);
+              if (terminalCode) {
+                state.historyReadable = false;
+                state.historyReady = false;
+                state.ready = false;
+                resetMetadata();
+                clearPendingRoostDispatches(state);
+                settleControls(state, new ContractError(terminalCode, false));
+                event('offline', terminalCode);
+                return;
+              }
               retrying(new Error('history_sync_retrying'));
               return;
             }
@@ -2818,7 +2992,13 @@ export async function openSession(
           void retrySessionRead(
             signal,
             () => reader.metadata(),
-            () => {},
+            (error) => {
+              const terminal = reader.getTerminalError();
+              if (terminal) throw terminal;
+              if (isRoostTerminalError(error)) throw error;
+              const haltCode = e2eeHaltCodeForWorkspace(workspace);
+              if (haltCode) throw new ContractError(haltCode, false);
+            },
           )
             .then((metadata) => {
               if (
@@ -2895,17 +3075,21 @@ export async function openSession(
             }
           } catch (error) {
             if (!controller.signal.aborted && sessions.get(id) === state) {
+              resetMetadata();
+              const terminal = reader.getTerminalError();
+              let resolvedError: Error;
+              if (terminal) {
+                resolvedError = terminal;
+              } else if (error instanceof Error) {
+                resolvedError = error;
+              } else {
+                resolvedError = new Error('history_failed');
+              }
               state.historyReady = false;
               state.historyReadable = false;
               state.ready = false;
-              settleControls(
-                state,
-                error instanceof Error ? error : new Error('history_failed'),
-              );
-              event(
-                'offline',
-                error instanceof Error ? error.message : 'history_failed',
-              );
+              settleControls(state, resolvedError);
+              event('offline', resolvedError.message);
             }
           }
         })();
@@ -3078,7 +3262,15 @@ export async function openSession(
           await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     } catch (error) {
-      const failed = error instanceof Error ? error : new Error('sync_failed');
+      const terminal = state.roostReader?.getTerminalError();
+      let failed: Error;
+      if (terminal) {
+        failed = terminal;
+      } else if (error instanceof Error) {
+        failed = error;
+      } else {
+        failed = new Error('sync_failed');
+      }
       settleControls(state, failed);
       if (controller.signal.aborted || sessions.get(id) !== state) return;
       state.streamReady = false;
@@ -3559,17 +3751,24 @@ export async function sendTurn(
     if (!targetIsCurrent(state))
       return { id, state: 'not_sent', reason: 'workspace_changed' };
     if (state.target?.backend === 'roost') {
-      if (getE2eeRpcSession()?.isWorkspaceEncrypted(state.workspace))
-        return { id, state: 'not_sent', reason: E2EE_ROOST_UNSUPPORTED_CODE };
       const roostTarget = currentRoostTarget(state);
       if (!roostTarget || roostTarget.machineId !== args.machineId)
         return { id, state: 'not_sent', reason: 'session_owner_changed' };
+      const isEncryptedRoost = Boolean(
+        roostTarget.encrypted ||
+        getE2eeRpcSession()?.isWorkspaceEncrypted(state.workspace),
+      );
       if (
         !state.roostReader ||
-        (!queued && roostTarget.protocolSupported === false)
+        (!queued &&
+          (roostTarget.protocolSupported === false ||
+            (isEncryptedRoost && roostTarget.e2eeRoostSupported === false)))
       )
         return { id, state: 'not_sent', reason: 'roost_input_unsupported' };
       if (!queued) {
+        if (isLocallyReadOnlyRoost(state)) {
+          return { id, state: 'not_sent', reason: 'workspace_read_only' };
+        }
         const prepared = buildPendingUserHistoryEntry({
           userId: args.userId,
           inputBlocks: inputConfig.inputBlocks,
@@ -3588,7 +3787,7 @@ export async function sendTurn(
         try {
           await persistRoostControlReceipt(state, id, args.userId!, guide?.id);
         } catch (error) {
-          if (error instanceof Error && error.message === 'forbidden') {
+          if (isControlReceiptReadOnlyError(error)) {
             return { id, state: 'not_sent', reason: 'workspace_read_only' };
           }
           throw error;
@@ -3602,11 +3801,21 @@ export async function sendTurn(
         try {
           accepted = await state.roostReader.acceptUserTurn(entry);
         } catch (error) {
+          if (isRoostReadOnlyError(error)) {
+            return { id, state: 'not_sent', reason: 'workspace_read_only' };
+          }
           if (error instanceof RoostCloudHistoryRequestError) {
             return {
               id,
               state: 'not_sent',
               reason: roostRequestFailureReason(error),
+            };
+          }
+          if (isRoostTerminalError(error)) {
+            return {
+              id,
+              state: 'not_sent',
+              reason: extractRoostErrorCode(error) ?? 'upload_failed',
             };
           }
           throw error;
@@ -3660,6 +3869,10 @@ export async function sendTurn(
             sendSignal,
           );
         } catch (error) {
+          if (isRoostReadOnlyError(error)) {
+            state.uncertainIds.add(id);
+            return { id, state: 'unknown', reason: 'workspace_read_only' };
+          }
           if (error instanceof RoostCloudHistoryRequestError) {
             // The turn is already persisted locally in IndexedDB's pending upload queue,
             // so never claim not_sent (which would wedge native Outbox via waitingLanded).
@@ -3668,6 +3881,14 @@ export async function sendTurn(
               id,
               state: 'unknown',
               reason: roostRequestFailureReason(error),
+            };
+          }
+          if (isRoostTerminalError(error)) {
+            state.uncertainIds.add(id);
+            return {
+              id,
+              state: 'unknown',
+              reason: extractRoostErrorCode(error) ?? 'upload_failed',
             };
           }
           throw error;
@@ -4201,6 +4422,16 @@ export async function controlTurn(
           index < 0
         )
           throw new Error('message_not_queued');
+        const isEncryptedRoost = Boolean(
+          roostTarget.encrypted ||
+          getE2eeRpcSession()?.isWorkspaceEncrypted(state.workspace),
+        );
+        if (isEncryptedRoost && roostTarget.e2eeRoostSupported === false) {
+          throw new Error('roost_input_unsupported');
+        }
+        if (isLocallyReadOnlyRoost(state)) {
+          throw new Error('workspace_read_only');
+        }
         const paused = item?.paused === true;
         const nativeSteerId = paused
           ? `queue-resend:${itemTurnId}`
@@ -4216,17 +4447,18 @@ export async function controlTurn(
         const cleanConfig = { ...config };
         delete cleanConfig._lodyDeliveryKind;
         delete cleanConfig.e2eeIntent;
-        const steerIntent = options?.signTurnIntent
-          ? await options.signTurnIntent({
-              workspaceId: state.workspace,
-              targetMachineId: args.machineId,
-              sessionId: state.id,
-              userTurnId: nativeSteerId,
-              inputConfig: cleanConfig,
-            })
-          : typeof item?.e2eeIntent === 'string'
-            ? item.e2eeIntent
-            : undefined;
+        let steerIntent: string | undefined;
+        if (options?.signTurnIntent) {
+          steerIntent = await options.signTurnIntent({
+            workspaceId: state.workspace,
+            targetMachineId: args.machineId,
+            sessionId: state.id,
+            userTurnId: nativeSteerId,
+            inputConfig: cleanConfig,
+          });
+        } else if (typeof item?.e2eeIntent === 'string') {
+          steerIntent = item.e2eeIntent;
+        }
         const prepared = buildPendingUserHistoryEntry({
           userId,
           inputBlocks: cleanConfig.inputBlocks ?? [
@@ -4242,14 +4474,31 @@ export async function controlTurn(
           id: nativeSteerId,
           ...(steerIntent ? { e2eeIntent: steerIntent } : {}),
         });
-        await persistRoostControlReceipt(
-          state,
-          nativeSteerId,
-          userId,
-          args.turnId,
-        );
+        try {
+          await persistRoostControlReceipt(
+            state,
+            nativeSteerId,
+            userId,
+            args.turnId,
+          );
+        } catch (error) {
+          if (isControlReceiptReadOnlyError(error)) {
+            throw new Error('workspace_read_only');
+          }
+          throw error;
+        }
         if (!targetIsCurrent(state)) throw new Error('workspace_changed');
-        await state.roostReader.acceptUserTurn(input);
+        try {
+          await state.roostReader.acceptUserTurn(input);
+        } catch (error) {
+          if (isRoostReadOnlyError(error)) {
+            throw new Error('workspace_read_only');
+          }
+          if (error instanceof RoostCloudHistoryRequestError) {
+            throw new Error(roostRequestFailureReason(error));
+          }
+          throw error;
+        }
         if (!targetIsCurrent(state)) throw new Error('workspace_changed');
         const currentIndex = findQueueItemIndex(queue, args.messageId);
         if (currentIndex < 0) throw new Error('message_not_queued');
@@ -5038,6 +5287,21 @@ export async function respondPermission(
     }
     const reader = state.roostReader;
     if (!reader) throw new Error('session_not_ready');
+    const roostTarget = currentRoostTarget(state);
+    const isEncryptedRoost = Boolean(
+      roostTarget?.encrypted ||
+      getE2eeRpcSession()?.isWorkspaceEncrypted(state.workspace),
+    );
+    if (
+      !roostTarget ||
+      roostTarget.protocolSupported === false ||
+      (isEncryptedRoost && roostTarget.e2eeRoostSupported === false)
+    ) {
+      throw new Error('roost_input_unsupported');
+    }
+    if (isLocallyReadOnlyRoost(state)) {
+      throw new Error('workspace_read_only');
+    }
     const runRoost = (async (): Promise<{
       state: 'accepted' | 'conflict' | 'stale';
     }> => {
@@ -5058,6 +5322,9 @@ export async function respondPermission(
             );
           } catch (error) {
             state.roostUnsentPermissions.delete(key);
+            if (isRoostReadOnlyError(error)) {
+              throw new Error('workspace_read_only');
+            }
             throw error;
           }
           if (!accepted) {
@@ -5077,6 +5344,17 @@ export async function respondPermission(
         scheduleEmit(state, state.ready ? 'live' : state.status);
         return { state: 'accepted' as const };
       } catch (error) {
+        if (
+          error instanceof RoostLocalReadOnlyError ||
+          (error instanceof RoostCloudHistoryRequestError &&
+            error.status === 403 &&
+            isLocallyReadOnlyRoost(state))
+        ) {
+          throw new Error('workspace_read_only');
+        }
+        if (isRoostTerminalError(error)) {
+          throw error;
+        }
         if (error instanceof RoostCloudHistoryRequestError) {
           throw new Error('upload_failed');
         }
@@ -5237,6 +5515,21 @@ export async function writeNoticeMeta(
   if (!state || state.id !== args.sessionId || !state.ready)
     throw new Error('session_not_ready');
   if (state.target?.backend === 'roost') {
+    const roostTarget = currentRoostTarget(state);
+    const isEncryptedRoost = Boolean(
+      roostTarget?.encrypted ||
+      getE2eeRpcSession()?.isWorkspaceEncrypted(state.workspace),
+    );
+    if (
+      !roostTarget ||
+      roostTarget.protocolSupported === false ||
+      (isEncryptedRoost && roostTarget.e2eeRoostSupported === false)
+    ) {
+      throw new Error('roost_input_unsupported');
+    }
+    if (isLocallyReadOnlyRoost(state)) {
+      throw new Error('workspace_read_only');
+    }
     const turnLockKey = `roost:${args.entryId}`;
     const noticeKey = `${args.entryId}/${args.itemId}/notice`;
     state.inFlightNotices ??= new Map();
@@ -5247,6 +5540,9 @@ export async function writeNoticeMeta(
       .then(async () => {
         if (active !== state || !targetIsCurrent(state)) {
           throw new Error('session_not_ready');
+        }
+        if (isLocallyReadOnlyRoost(state)) {
+          throw new Error('workspace_read_only');
         }
         const notice = await readRoostNotice(state, args);
         if (!notice || notice.name !== args.name)
@@ -5259,11 +5555,22 @@ export async function writeNoticeMeta(
         if (applied) {
           if (!state.roostUnsentNotices.has(noticeKey)) return;
           notice.reader.wake();
-          const acked = await notice.reader.waitForUploadAck(
-            15_000,
-            state.controller.signal,
-            { resumeWriteBlocked: true },
-          );
+          let acked = false;
+          try {
+            acked = await notice.reader.waitForUploadAck(
+              15_000,
+              state.controller.signal,
+              { resumeWriteBlocked: true },
+            );
+          } catch (error) {
+            if (isRoostReadOnlyError(error)) {
+              throw new Error('workspace_read_only');
+            }
+            if (isRoostTerminalError(error)) {
+              throw error;
+            }
+            throw error;
+          }
           if (!acked) throw new Error('proposal_write_unknown');
           state.roostUnsentNotices.delete(noticeKey);
           scheduleEmit(state, state.ready ? 'live' : state.status);
@@ -5288,6 +5595,31 @@ export async function writeNoticeMeta(
           state.roostUnsentNotices.delete(noticeKey);
           scheduleEmit(state, state.ready ? 'live' : state.status);
         } catch (error) {
+          if (error instanceof RoostLocalReadOnlyError) {
+            state.roostUnsentNotices.delete(noticeKey);
+            throw new Error('workspace_read_only');
+          }
+          if (
+            error instanceof RoostCloudHistoryRequestError &&
+            error.status === 403
+          ) {
+            let landedLocally = false;
+            try {
+              const latest = await readRoostNotice(state, args);
+              const latestMeta = latest?.item.meta;
+              if (record(latestMeta)) {
+                landedLocally = Object.entries(args.patch).every(
+                  ([key, value]) => latestMeta[key] === value,
+                );
+              }
+            } catch {
+              landedLocally = false;
+            }
+            if (!landedLocally) {
+              state.roostUnsentNotices.delete(noticeKey);
+            }
+            throw new Error('workspace_read_only');
+          }
           if (
             error instanceof Error &&
             error.message === 'proposal_unavailable'
@@ -6014,17 +6346,38 @@ export async function manageMessageQueue(
     const userTurnId = paused
       ? `queue-resend:${originalTurnId}`
       : originalTurnId;
-    const promotedIntent = signTurnIntent
-      ? await signTurnIntent({
-          workspaceId: state.workspace,
-          targetMachineId: args.machineId,
-          sessionId: state.id,
-          userTurnId,
-          inputConfig,
-        })
-      : typeof item.e2eeIntent === 'string'
-        ? item.e2eeIntent
-        : undefined;
+    if (state.target?.backend === 'roost') {
+      const roostTarget = currentRoostTarget(state);
+      if (
+        !roostTarget ||
+        roostTarget.protocolSupported === false ||
+        !state.roostReader
+      ) {
+        return { state: 'rejected', reason: 'session_not_ready' };
+      }
+      const isEncryptedRoost = Boolean(
+        roostTarget.encrypted ||
+        getE2eeRpcSession()?.isWorkspaceEncrypted(state.workspace),
+      );
+      if (isEncryptedRoost && roostTarget.e2eeRoostSupported === false) {
+        return { state: 'rejected', reason: 'roost_input_unsupported' };
+      }
+      if (isLocallyReadOnlyRoost(state)) {
+        return { state: 'rejected', reason: 'workspace_read_only' };
+      }
+    }
+    let promotedIntent: string | undefined;
+    if (signTurnIntent) {
+      promotedIntent = await signTurnIntent({
+        workspaceId: state.workspace,
+        targetMachineId: args.machineId,
+        sessionId: state.id,
+        userTurnId,
+        inputConfig,
+      });
+    } else if (typeof item.e2eeIntent === 'string') {
+      promotedIntent = item.e2eeIntent;
+    }
     let promotedUserId = args.userId;
     if (!paused && typeof item.userId === 'string' && item.userId) {
       promotedUserId = item.userId;
@@ -6040,8 +6393,6 @@ export async function manageMessageQueue(
       taskText = item.task;
     }
     if (state.target?.backend === 'roost') {
-      if (getE2eeRpcSession()?.isWorkspaceEncrypted(state.workspace))
-        return { state: 'rejected', reason: E2EE_ROOST_UNSUPPORTED_CODE };
       const roostTarget = currentRoostTarget(state);
       if (
         !roostTarget ||
@@ -6049,6 +6400,16 @@ export async function manageMessageQueue(
         !state.roostReader
       ) {
         return { state: 'rejected', reason: 'session_not_ready' };
+      }
+      const isEncryptedRoost = Boolean(
+        roostTarget.encrypted ||
+        getE2eeRpcSession()?.isWorkspaceEncrypted(state.workspace),
+      );
+      if (isEncryptedRoost && roostTarget.e2eeRoostSupported === false) {
+        return { state: 'rejected', reason: 'roost_input_unsupported' };
+      }
+      if (isLocallyReadOnlyRoost(state)) {
+        return { state: 'rejected', reason: 'workspace_read_only' };
       }
       const prepared = buildPendingUserHistoryEntry({
         userId: promotedUserId,
@@ -6068,7 +6429,7 @@ export async function manageMessageQueue(
       try {
         await persistRoostControlReceipt(state, userTurnId, promotedUserId);
       } catch (error) {
-        if (error instanceof Error && error.message === 'forbidden') {
+        if (isControlReceiptReadOnlyError(error)) {
           return { state: 'rejected', reason: 'workspace_read_only' };
         }
         return { state: 'rejected', reason: 'upload_failed' };
@@ -6079,10 +6440,19 @@ export async function manageMessageQueue(
       try {
         accepted = await state.roostReader.acceptUserTurn(input);
       } catch (error) {
+        if (isRoostReadOnlyError(error)) {
+          return { state: 'rejected', reason: 'workspace_read_only' };
+        }
         if (error instanceof RoostCloudHistoryRequestError) {
           return {
             state: 'rejected',
             reason: roostRequestFailureReason(error),
+          };
+        }
+        if (isRoostTerminalError(error)) {
+          return {
+            state: 'rejected',
+            reason: extractRoostErrorCode(error) ?? 'upload_failed',
           };
         }
         return { state: 'rejected', reason: 'upload_failed' };
@@ -6107,10 +6477,19 @@ export async function manageMessageQueue(
           state.controller.signal,
         );
       } catch (error) {
+        if (isRoostReadOnlyError(error)) {
+          return { state: 'unknown', reason: 'workspace_read_only' };
+        }
         if (error instanceof RoostCloudHistoryRequestError) {
           return {
             state: 'unknown',
             reason: roostRequestFailureReason(error),
+          };
+        }
+        if (isRoostTerminalError(error)) {
+          return {
+            state: 'unknown',
+            reason: extractRoostErrorCode(error) ?? 'upload_failed',
           };
         }
         acked = false;
@@ -6120,6 +6499,7 @@ export async function manageMessageQueue(
         userId: promotedUserId,
         timestamp: promotedTimestamp,
         inputConfig,
+        ...(promotedIntent ? { e2eeIntent: promotedIntent } : {}),
       };
       if (!acked) {
         enqueuePendingRoostDispatch(state, {

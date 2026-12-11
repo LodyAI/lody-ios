@@ -27,7 +27,12 @@ import {
   setSessionOwner,
   unlinkPullRequest,
 } from '../archive-session';
-import { creationOptions, createSession, machineMeta } from '../create-session';
+import {
+  creationOptions,
+  createSession,
+  machineMeta,
+  type CreateSessionArgs,
+} from '../create-session';
 import { planCommand } from '../status-view.ts';
 import { readWorkspaceProjects } from '../project-groups';
 import { projectMcpKeyFromMeta, sessionMcpSelection } from '../mcp';
@@ -54,6 +59,7 @@ import {
   type MetaReplica,
   type RuntimeContext,
 } from './context.ts';
+import { ContractError } from '../channel.ts';
 import {
   computeContentDigestHex,
   computePermissionResponseSubject,
@@ -73,6 +79,12 @@ export function registerSessions(
   function requireWritableWorkspace(workspaceId: string) {
     if (state.workspaceMode === 'e2ee') {
       ctx.e2ee?.requireUnlocked(workspaceId);
+      if (
+        typeof ctx.e2ee?.canWriteWorkspace === 'function' &&
+        !ctx.e2ee.canWriteWorkspace(workspaceId)
+      ) {
+        throw new ContractError('workspace_read_only', false);
+      }
     }
   }
   async function signE2eeIntent(input: {
@@ -492,9 +504,8 @@ export function registerSessions(
           machineId: agent.machineId,
           agentConfigId: agent.id,
           userId: state.userId,
-          preferRoost:
-            state.workspaceMode === 'e2ee' ? false : args.preferRoost,
-          forceLoroHistoryBackend: state.workspaceMode === 'e2ee',
+          preferRoost: args.preferRoost,
+          encrypted: state.workspaceMode === 'e2ee',
           title: args.title,
           billingEntitlement: args.billingEntitlement,
           tabContext,
@@ -592,32 +603,30 @@ export function registerSessions(
           })
         : [];
       requireWritableWorkspace(args.workspaceId);
-      const forceLoro = state.workspaceMode === 'e2ee';
+      const encrypted = state.workspaceMode === 'e2ee';
+      let createArgs: CreateSessionArgs;
+      if (tabContext) {
+        createArgs = {
+          ...args,
+          encrypted,
+          projectId: undefined,
+          branch: undefined,
+          tabContext,
+        };
+      } else if (group) {
+        createArgs = {
+          ...args,
+          encrypted,
+          projectId: undefined,
+        };
+      } else {
+        createArgs = {
+          ...args,
+          encrypted,
+        };
+      }
       const result = await createSession(
-        tabContext
-          ? {
-              ...args,
-              ...(forceLoro
-                ? { preferRoost: false, forceLoroHistoryBackend: true }
-                : {}),
-              projectId: undefined,
-              branch: undefined,
-              tabContext,
-            }
-          : group
-            ? {
-                ...args,
-                ...(forceLoro
-                  ? { preferRoost: false, forceLoroHistoryBackend: true }
-                  : {}),
-                projectId: undefined,
-              }
-            : {
-                ...args,
-                ...(forceLoro
-                  ? { preferRoost: false, forceLoroHistoryBackend: true }
-                  : {}),
-              },
+        createArgs,
         options,
         replica,
         getGrant,

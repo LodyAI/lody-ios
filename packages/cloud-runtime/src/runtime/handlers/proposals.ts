@@ -56,6 +56,11 @@ const KNOWN = new Set([
   'schedule_conflict',
   'schedule_edit_stale',
   'upload_failed',
+  'workspace_read_only',
+  'roost_input_unsupported',
+  'e2ee_workspace_locked',
+  'e2ee_device_revoked',
+  'e2ee_upgrade_required',
 ]);
 
 /** Web `PROMPT_DIFF` budget for one envelope: a longer diff falls back to the proposed text. */
