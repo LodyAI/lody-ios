@@ -87,6 +87,8 @@ import {
   LocalProjectsResult,
   ProjectGroupsParams,
   ProjectGroupsResult,
+  ProjectSettingsParams,
+  ProjectSettingsResult,
 } from './projects.ts';
 import {
   ScheduleCommandParams,
@@ -358,6 +360,11 @@ export const runtimeCalls = {
     params: LocalProjectsParams,
     result: LocalProjectsResult,
     timeoutMs: 130_000,
+  },
+  projectSettings: {
+    params: ProjectSettingsParams,
+    result: ProjectSettingsResult,
+    timeoutMs: 360_000,
   },
   sessionSharing: {
     params: SessionSharingParams,
