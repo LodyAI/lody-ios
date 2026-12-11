@@ -8,9 +8,12 @@ import {
   handleVaultListPasskeys,
   handleVaultPlan,
   handleVaultRemovePasskey,
+  handleVaultRemovePassword,
   handleVaultReplace,
   handleVaultRestore,
+  handleVaultSaveFile,
   handleVaultSecurityEvents,
+  handleVaultSetPassword,
   handleVaultSetup,
 } from './e2ee-recovery-vault.ts';
 import {
@@ -1164,6 +1167,24 @@ export function createE2eeManagementController(
       }
       if (params.operation === 'vaultRemovePasskey') {
         return handleVaultRemovePasskey(
+          { session: deps.session, bridge: deps.bridge, accountId },
+          params,
+        );
+      }
+      if (params.operation === 'vaultSetPassword') {
+        return handleVaultSetPassword(
+          { session: deps.session, bridge: deps.bridge, accountId },
+          params,
+        );
+      }
+      if (params.operation === 'vaultRemovePassword') {
+        return handleVaultRemovePassword(
+          { session: deps.session, bridge: deps.bridge, accountId },
+          params,
+        );
+      }
+      if (params.operation === 'vaultSaveFile') {
+        return handleVaultSaveFile(
           { session: deps.session, bridge: deps.bridge, accountId },
           params,
         );

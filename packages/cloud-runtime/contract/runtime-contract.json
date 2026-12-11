@@ -2844,6 +2844,10 @@
         "safetyNumber": { "type": "string" },
         "deviceLabel": { "type": "string" },
         "completedWorkspaceId": { "type": "string" },
+        "unfinishedWorkspaceIds": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
         "errorCode": { "type": "string" }
       },
       "required": ["pairingSessionId", "status"]
@@ -2982,6 +2986,9 @@
             "vaultListPasskeys",
             "vaultAddPasskey",
             "vaultRemovePasskey",
+            "vaultSetPassword",
+            "vaultRemovePassword",
+            "vaultSaveFile",
             "vaultReplace",
             "vaultContinueReplacement",
             "vaultAbandonReplacement",
@@ -2992,6 +2999,7 @@
         "bundleJson": { "type": "string" },
         "fileBase64": { "type": "string" },
         "password": { "type": "string" },
+        "newPassword": { "type": "string" },
         "method": { "type": "string", "enum": ["password", "file", "passkey"] },
         "serviceLocator": { "type": "string", "minLength": 1 },
         "passkeyLabel": { "type": "string" },
@@ -3017,7 +3025,6 @@
         "workspaceId": { "type": "string" },
         "genesisHash": { "type": "string" },
         "bundleJson": { "type": "string" },
-        "fileBase64": { "type": "string" },
         "fileName": { "type": "string" },
         "summary": { "type": "string" },
         "errorCode": { "type": "string" },
@@ -3043,7 +3050,11 @@
           "items": { "$ref": "E2eeSecurityEventSummary" }
         },
         "securityEventsDisabled": { "type": "boolean" },
-        "replacementOutcome": { "type": "string" }
+        "replacementOutcome": { "type": "string" },
+        "missingWorkspaceNames": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
       },
       "required": ["ok"]
     },
@@ -3059,6 +3070,7 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
+        "passkeyUnconfirmed": { "type": "boolean" },
         "passkeySupported": { "type": "boolean" },
         "vaultId": { "type": "string" },
         "workspaces": {
@@ -3082,7 +3094,8 @@
         "name": { "type": "string" },
         "genesisHash": { "type": "string" },
         "covered": { "type": "boolean" },
-        "backedUp": { "type": "boolean" }
+        "backedUp": { "type": "boolean" },
+        "backupMissing": { "type": "boolean" }
       },
       "required": ["workspaceId", "name", "covered", "backedUp"]
     },

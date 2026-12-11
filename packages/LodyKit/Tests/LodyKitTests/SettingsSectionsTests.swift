@@ -3,13 +3,6 @@ import XCTest
 @testable import LodyKit
 
 final class SettingsSectionsTests: XCTestCase {
-  private static let managementRowIDs = [
-    "e2ee-security-settings",
-    "e2ee-recovery",
-    "e2ee-pairing",
-    "e2ee-machine-offer",
-  ]
-
   private func makeState(workspace: AuthWorkspace?) -> SettingsState {
     let user = AuthUser(id: "settings-test-user", name: "Test User", email: "test@lody.ai", image: nil)
     let workspaces = workspace.map { [$0] } ?? []
@@ -26,9 +19,7 @@ final class SettingsSectionsTests: XCTestCase {
 
     let rowIDs = Set(SettingsSections.make(makeState(workspace: workspace), developer: false).flatMap(\.rows).map(\.id))
     XCTAssertFalse(rowIDs.contains("e2ee-create-workspace"))
-    for id in Self.managementRowIDs {
-      XCTAssertFalse(rowIDs.contains(id), "Plaintext workspace must hide \(id)")
-    }
+    XCTAssertEqual(rowIDs.filter { $0.hasPrefix("e2ee-") }, [])
   }
 
   func testUnknownWorkspaceHidesAllE2EEEntries() {
@@ -37,20 +28,15 @@ final class SettingsSectionsTests: XCTestCase {
 
     let rowIDs = Set(SettingsSections.make(makeState(workspace: workspace), developer: false).flatMap(\.rows).map(\.id))
     XCTAssertFalse(rowIDs.contains("e2ee-create-workspace"))
-    for id in Self.managementRowIDs {
-      XCTAssertFalse(rowIDs.contains(id), "Unknown-mode workspace must hide \(id)")
-    }
+    XCTAssertEqual(rowIDs.filter { $0.hasPrefix("e2ee-") }, [])
   }
 
-  func testEncryptedWorkspaceShowsE2EEManagementEntriesWithoutCreationRow() {
+  func testEncryptedWorkspaceHasOneEncryptionEntry() {
     let workspaceId = "ws-e2ee-\(UUID().uuidString)"
     let workspace = AuthWorkspace(id: workspaceId, name: "Encrypted", slug: "e2ee", image: nil, contentMode: .e2ee)
 
     let rowIDs = Set(SettingsSections.make(makeState(workspace: workspace), developer: false).flatMap(\.rows).map(\.id))
-    XCTAssertFalse(rowIDs.contains("e2ee-create-workspace"))
-    for id in Self.managementRowIDs {
-      XCTAssertTrue(rowIDs.contains(id), "Encrypted workspace must show \(id)")
-    }
+    XCTAssertEqual(rowIDs.filter { $0.hasPrefix("e2ee-") }, ["e2ee-security-settings"])
   }
 
   func testEmptyWorkspaceStateOffersActionableCreateEntry() {

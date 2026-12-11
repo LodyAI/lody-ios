@@ -76,6 +76,7 @@ final class InboxChrome {
       self?.naturalWidth = width
       self?.layout()
     }
+    workspace.scanToJoin = { E2EEPairingController.presentScanner() }
     // Every width: a search button that expands into the field (iOS 26 integratedButton).
     // No toolbar integration: with a toolbar-less page UIKit otherwise drops the button to the
     // bottom edge, under the system tab bar; without it UIKit keeps the button in the navigation bar.

@@ -267,6 +267,8 @@ export const E2eePairPollResult = z
     safetyNumber: z.string().optional(),
     deviceLabel: z.string().optional(),
     completedWorkspaceId: z.string().optional(),
+    /** Approved workspaces this device has not installed, once it has installed another one. */
+    unfinishedWorkspaceIds: z.array(z.string()).optional(),
     errorCode: z.string().optional(),
   })
   .meta({ id: 'E2eePairPollResult' });
@@ -275,6 +277,7 @@ export const E2eePairApproveParams = z
   .object({
     pairingSessionId: z.string().min(1),
     workspaceId: z.string().min(1).optional(),
+    /** `false` declines a request, or withdraws the one this device sent. */
     approve: z.boolean(),
     /** Optional 32-hex `e2eeAutomaticPairing` discovery id to mark `'approved'` ONLY after cryptographic admission succeeds. */
     autoPairId: z.string().min(1).optional(),
@@ -465,7 +468,10 @@ export const E2eeRecoveryVaultWorkspaceStatus = z
     name: z.string(),
     genesisHash: z.string().optional(),
     covered: z.boolean(),
+    /** Tested on this device, and its recovery device is active in the verified ledger. */
     backedUp: z.boolean(),
+    /** The verified ledger has no recovery device of this account: nothing can restore it. */
+    backupMissing: z.boolean().optional(),
   })
   .meta({ id: 'E2eeRecoveryVaultWorkspaceStatus' });
 
@@ -494,6 +500,8 @@ export const E2eeRecoveryVaultPlan = z
     hasPassword: z.boolean(),
     hasFile: z.boolean(),
     passkeyCount: z.number().int().nonnegative(),
+    /** The backup may have a passkey this device has no record of. */
+    passkeyUnconfirmed: z.boolean().optional(),
     passkeySupported: z.boolean().optional(),
     vaultId: z.string().optional(),
     workspaces: z.array(E2eeRecoveryVaultWorkspaceStatus),
@@ -512,6 +520,9 @@ export const E2eeRecoveryParams = z
       'vaultListPasskeys',
       'vaultAddPasskey',
       'vaultRemovePasskey',
+      'vaultSetPassword',
+      'vaultRemovePassword',
+      'vaultSaveFile',
       'vaultReplace',
       'vaultContinueReplacement',
       'vaultAbandonReplacement',
@@ -521,6 +532,7 @@ export const E2eeRecoveryParams = z
     bundleJson: z.string().optional(),
     fileBase64: z.string().optional(),
     password: z.string().optional(),
+    newPassword: z.string().optional(),
     method: z.enum(['password', 'file', 'passkey']).optional(),
     serviceLocator: z.string().min(1).optional(),
     passkeyLabel: z.string().optional(),
@@ -537,7 +549,6 @@ export const E2eeRecoveryResult = z
     workspaceId: z.string().optional(),
     genesisHash: z.string().optional(),
     bundleJson: z.string().optional(),
-    fileBase64: z.string().optional(),
     fileName: z.string().optional(),
     summary: z.string().optional(),
     errorCode: z.string().optional(),
@@ -549,6 +560,8 @@ export const E2eeRecoveryResult = z
     securityEvents: z.array(E2eeSecurityEventSummary).optional(),
     securityEventsDisabled: z.boolean().optional(),
     replacementOutcome: z.string().optional(),
+    /** Backed up workspaces this device cannot open or check, so it must not go on. */
+    missingWorkspaceNames: z.array(z.string()).optional(),
   })
   .meta({ id: 'E2eeRecoveryResult' });
 
