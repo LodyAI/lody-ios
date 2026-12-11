@@ -171,10 +171,18 @@ final class SchedulesController: UIViewController, UICollectionViewDelegate {
 
   // MARK: Loading
 
+  private var unlocked = false
+
   private func sourceChanged() {
     renderChrome()
     let next = source.state.key
-    guard next != scope else { return }
+    let wasUnlocked = unlocked
+    unlocked = E2EESessionStore.shared.isUnlocked(source.state.workspaceId)
+    guard next != scope else {
+      // An encrypted workspace's saved list could not be read before this.
+      if unlocked, !wasUnlocked, result == nil { reload() }
+      return
+    }
     scope = next
     cache.valid = false
     cache = ScheduleCache()

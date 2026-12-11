@@ -25,29 +25,13 @@ final class OutboxPublished: @unchecked Sendable {
 }
 
 extension OutboxPersistence {
-  private static func workspaceId(forOutboxKey key: String) -> String? {
-    guard key.hasPrefix("pending-sends:") else { return nil }
-    let parts = key.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
-    return parts.count == 3 ? String(parts[2]) : nil
-  }
+  static let local = stored(in: .shared)
 
-  static let local = stored(in: .shared, vault: .shared)
-
-  static func stored(in store: LocalStore, vault: WorkspaceCacheVault) -> OutboxPersistence {
+  static func stored(in store: LocalStore) -> OutboxPersistence {
     OutboxPersistence(
       generation: { store.generation },
-      read: { key in
-        let encrypted = workspaceId(forOutboxKey: key).flatMap { WorkspaceModePins.shared.mode($0) == .e2ee ? $0 : nil }
-        let generation = store.generation
-        while true {
-          // A locked workspace cannot be read yet. Treating it as empty would overwrite its unsent messages.
-          if let encrypted { await vault.waitUntilUnlocked(encrypted) }
-          let saved: String? = await withCheckedContinuation { continuation in
-            LocalStore.asyncInteractive { continuation.resume(returning: (try? store.read(key)) ?? nil) }
-          }
-          guard saved == nil, let encrypted, !vault.isUnlocked(encrypted), store.generation == generation else { return saved }
-        }
-      },
+      // Treating a locked workspace as empty would overwrite its unsent messages.
+      read: { await store.readWhenUnlocked($0) },
       write: { key, value, generation in
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
           LocalStore.asyncInteractive {
