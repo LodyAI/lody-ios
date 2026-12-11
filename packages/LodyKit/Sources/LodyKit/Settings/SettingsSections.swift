@@ -83,18 +83,7 @@ enum SettingsSections {
     var rows = [toggleRow("developer-mode", text("developerMode"), image: "hammer", on: enabled)]
     if enabled {
       rows.append(toggleRow("roost-history", text("roostHistory"), image: "externaldrive", on: LodyPreferences.roostHistoryExperimentEnabled))
-      if DataRuntime.isRustRuntimeLinked {
-        rows.append(
-          toggleRow(
-            "legacy-webview-runtime",
-            text("legacyWebViewRuntime"),
-            image: "chevron.left.forwardslash.chevron.right",
-            on: LodyPreferences.legacyWebViewFallbackExperimentEnabled
-          )
-        )
-      } else {
-        rows.append(toggleRow("rust-runtime", text("rustRuntime"), image: "cpu", on: LodyPreferences.rustRuntimeExperimentEnabled))
-      }
+      rows.append(toggleRow("rust-runtime", text("rustRuntime"), image: "cpu", on: LodyPreferences.rustRuntimeExperimentEnabled))
     }
     return section("developer-mode", footer: enabled ? text("roostHistoryHint") : "", rows: rows)
   }

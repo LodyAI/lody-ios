@@ -43,6 +43,18 @@ final class UIApplicationBackgroundTaskManager: BackgroundTaskManaging, @uncheck
 /// Coordinates anti-`0xdead10cc` background suspension, foreground resume serialization,
 /// and memory-pressure trimming independently of `"Session send"` background tasks.
 final class RuntimeLifecycleCoordinator: @unchecked Sendable {
+  enum State: String, Equatable, Sendable {
+    case foreground
+    case draining
+    case suspending
+    case suspended
+  }
+
+  struct Scope: Equatable, Sendable {
+    let owner: String
+    let generation: Int
+  }
+
   static let suspendTaskName = "lody-repo-suspend"
   static let defaultSendDrainTimeoutNanoseconds: UInt64 = 12_000_000_000
   static let defaultNormalSuspendDrainTimeoutMs: UInt64 = 4_000
@@ -51,9 +63,16 @@ final class RuntimeLifecycleCoordinator: @unchecked Sendable {
 
   private struct ActiveSuspend {
     let epoch: UInt64
+    let scope: Scope
     var taskIdentifier: UIBackgroundTaskIdentifier
     var drainTask: Task<Void, Never>?
     var finished = false
+  }
+
+  private enum ForegroundAction {
+    case ignore
+    case restoreFromDrain(drain: Task<Void, Never>?, id: UIBackgroundTaskIdentifier)
+    case resume(gen: UInt64, previousResume: Task<Void, Never>?, scope: Scope)
   }
 
   private let backgroundTaskManager: any BackgroundTaskManaging
@@ -64,14 +83,16 @@ final class RuntimeLifecycleCoordinator: @unchecked Sendable {
 
   private let hasInFlightSends: @MainActor () -> Bool
   private let onBeforeSuspend: @MainActor () -> Void
+  private let onRestoreFromDrain: @MainActor () -> Void
   private let performSuspend: @Sendable (UInt64) -> Void
   private let performResume: @MainActor () -> Void
   private let performTrimMemory: @MainActor () -> Void
 
   private let stateLock = NSLock()
+  private var state: State = .foreground
+  private var boundScope: Scope?
   private var epoch: UInt64 = 0
   private var activeSuspend: ActiveSuspend?
-  private var suspended = false
   private var resumeGeneration: UInt64 = 0
   private var activeResumeTask: Task<Void, Never>?
   private var drainSignalContinuation: CheckedContinuation<Void, Never>?
@@ -79,6 +100,7 @@ final class RuntimeLifecycleCoordinator: @unchecked Sendable {
   private(set) var lastSuspendDrainTimeoutMs: UInt64?
   private(set) var suspendCount = 0
   private(set) var resumeCount = 0
+  private(set) var drainRestoreCount = 0
   private(set) var trimMemoryCount = 0
 
   init(
@@ -89,6 +111,7 @@ final class RuntimeLifecycleCoordinator: @unchecked Sendable {
     pollIntervalNanoseconds: UInt64 = defaultPollIntervalNanoseconds,
     hasInFlightSends: @escaping @MainActor () -> Bool,
     onBeforeSuspend: @escaping @MainActor () -> Void,
+    onRestoreFromDrain: @escaping @MainActor () -> Void = {},
     performSuspend: @escaping @Sendable (UInt64) -> Void,
     performResume: @escaping @MainActor () -> Void,
     performTrimMemory: @escaping @MainActor () -> Void
@@ -100,17 +123,63 @@ final class RuntimeLifecycleCoordinator: @unchecked Sendable {
     self.pollIntervalNanoseconds = pollIntervalNanoseconds
     self.hasInFlightSends = hasInFlightSends
     self.onBeforeSuspend = onBeforeSuspend
+    self.onRestoreFromDrain = onRestoreFromDrain
     self.performSuspend = performSuspend
     self.performResume = performResume
     self.performTrimMemory = performTrimMemory
   }
 
+  var currentState: State {
+    stateLock.withLock { state }
+  }
+
   var isSuspended: Bool {
-    stateLock.withLock { suspended }
+    stateLock.withLock { state == .suspended }
+  }
+
+  func isSuspendingOrSuspended(owner: String, generation: Int) -> Bool {
+    stateLock.withLock {
+      if let boundScope, boundScope != Scope(owner: owner, generation: generation) {
+        return false
+      }
+      return state == .suspending || state == .suspended
+    }
   }
 
   var hasActiveSuspendTask: Bool {
     stateLock.withLock { activeSuspend != nil && activeSuspend?.finished == false }
+  }
+
+  @MainActor
+  func bindScope(owner: String, generation: Int, isBackground: Bool = false) {
+    let cleanup = stateLock.withLock { () -> (drain: Task<Void, Never>?, id: UIBackgroundTaskIdentifier, resume: Task<Void, Never>?) in
+      epoch &+= 1
+      resumeGeneration &+= 1
+      let drain = activeSuspend?.drainTask
+      let id = Self.unfinishedTaskId(from: activeSuspend)
+      activeSuspend?.finished = true
+      activeSuspend = nil
+      boundScope = Scope(owner: owner, generation: generation)
+      state = isBackground ? .suspended : .foreground
+      let cont = drainSignalContinuation
+      drainSignalContinuation = nil
+      cont?.resume()
+      let resume = activeResumeTask
+      activeResumeTask = nil
+      return (drain, id, resume)
+    }
+    cleanup.drain?.cancel()
+    cleanup.resume?.cancel()
+    if cleanup.id != .invalid {
+      backgroundTaskManager.endBackgroundTask(cleanup.id)
+    }
+  }
+
+  @MainActor
+  func syncScope(owner: String, generation: Int) {
+    stateLock.withLock {
+      boundScope = Scope(owner: owner, generation: generation)
+    }
   }
 
   /// `willResignActive` only pauses UI animations; it never triggers `suspend()`.
@@ -120,27 +189,56 @@ final class RuntimeLifecycleCoordinator: @unchecked Sendable {
   }
 
   @MainActor
-  func handleDidEnterBackground() {
-    onBeforeSuspend()
-
-    let currentEpoch: UInt64 = stateLock.withLock {
+  func handleDidEnterBackground(owner: String = "", generation: Int = 0) {
+    let incomingScope = Scope(owner: owner, generation: generation)
+    let setup = stateLock.withLock { () -> (epoch: UInt64, previousDrain: Task<Void, Never>?, previousId: UIBackgroundTaskIdentifier)? in
+      if let boundScope {
+        guard boundScope == incomingScope else { return nil }
+      } else {
+        boundScope = incomingScope
+      }
+      if state == .suspending || state == .suspended {
+        return nil
+      }
       epoch &+= 1
       let previousTask = activeSuspend?.drainTask
-      let previousIdentifier = activeSuspend?.taskIdentifier ?? .invalid
-      activeSuspend = ActiveSuspend(epoch: epoch, taskIdentifier: .invalid, drainTask: nil, finished: false)
-      previousTask?.cancel()
-      if previousIdentifier != .invalid {
-        backgroundTaskManager.endBackgroundTask(previousIdentifier)
-      }
-      return epoch
+      let previousIdentifier = Self.unfinishedTaskId(from: activeSuspend)
+      activeSuspend?.finished = true
+      activeSuspend = ActiveSuspend(
+        epoch: epoch,
+        scope: incomingScope,
+        taskIdentifier: .invalid,
+        drainTask: nil,
+        finished: false
+      )
+      state = .draining
+      return (epoch, previousTask, previousIdentifier)
+    }
+    guard let setup else { return }
+    setup.previousDrain?.cancel()
+    if setup.previousId != .invalid {
+      backgroundTaskManager.endBackgroundTask(setup.previousId)
     }
 
+    onBeforeSuspend()
+
+    let currentEpoch = setup.epoch
+    let stillActiveBeforeTask = stateLock.withLock {
+      state == .draining && boundScope == incomingScope && activeSuspend?.epoch == currentEpoch && activeSuspend?.finished == false
+    }
+    guard stillActiveBeforeTask else { return }
+
     let taskId = backgroundTaskManager.beginBackgroundTask(withName: Self.suspendTaskName) { [weak self] in
-      self?.handleExpiration(epoch: currentEpoch)
+      self?.handleExpiration(epoch: currentEpoch, scope: incomingScope)
     }
 
     let stillCurrent = stateLock.withLock { () -> Bool in
-      guard activeSuspend?.epoch == currentEpoch, activeSuspend?.finished == false else { return false }
+      guard state == .draining,
+            boundScope == incomingScope,
+            activeSuspend?.epoch == currentEpoch,
+            activeSuspend?.finished == false else {
+        return false
+      }
       activeSuspend?.taskIdentifier = taskId
       return true
     }
@@ -152,16 +250,19 @@ final class RuntimeLifecycleCoordinator: @unchecked Sendable {
     }
 
     if !hasInFlightSends() {
-      finishSuspend(epoch: currentEpoch, drainTimeoutMs: normalSuspendDrainTimeoutMs)
+      finishSuspend(epoch: currentEpoch, scope: incomingScope, drainTimeoutMs: normalSuspendDrainTimeoutMs)
       return
     }
 
     let drainTask = Task { @MainActor [weak self] in
       guard let self else { return }
-      await self.waitForSendsToDrain(epoch: currentEpoch)
+      await self.waitForSendsToDrain(epoch: currentEpoch, scope: incomingScope)
     }
     stateLock.withLock {
-      if activeSuspend?.epoch == currentEpoch, activeSuspend?.finished == false {
+      if state == .draining,
+         boundScope == incomingScope,
+         activeSuspend?.epoch == currentEpoch,
+         activeSuspend?.finished == false {
         activeSuspend?.drainTask = drainTask
       } else {
         drainTask.cancel()
@@ -180,44 +281,60 @@ final class RuntimeLifecycleCoordinator: @unchecked Sendable {
 
   /// Serially resumes on `willEnterForeground` / `didBecomeActive`.
   @MainActor
-  func handleForegroundSignal() {
-    let pending = stateLock.withLock { () -> (drain: Task<Void, Never>?, id: UIBackgroundTaskIdentifier, needResume: Bool, nextGen: UInt64) in
-      epoch &+= 1
-      let drain = activeSuspend?.drainTask
-      let id = (activeSuspend?.finished == false) ? (activeSuspend?.taskIdentifier ?? .invalid) : .invalid
-      activeSuspend?.finished = true
-      activeSuspend = nil
-      let cont = drainSignalContinuation
-      drainSignalContinuation = nil
-      cont?.resume()
-
-      let needResume = suspended
-      resumeGeneration &+= 1
-      return (drain, id, needResume, resumeGeneration)
+  func handleForegroundSignal(owner: String = "", generation: Int = 0) {
+    let incomingScope = Scope(owner: owner, generation: generation)
+    let action = stateLock.withLock { () -> ForegroundAction in
+      if let boundScope, boundScope != incomingScope {
+        return .ignore
+      }
+      switch state {
+      case .foreground:
+        return .ignore
+      case .draining:
+        epoch &+= 1
+        let drain = activeSuspend?.drainTask
+        let id = Self.unfinishedTaskId(from: activeSuspend)
+        activeSuspend?.finished = true
+        activeSuspend = nil
+        state = .foreground
+        drainRestoreCount += 1
+        let cont = drainSignalContinuation
+        drainSignalContinuation = nil
+        cont?.resume()
+        return .restoreFromDrain(drain: drain, id: id)
+      case .suspending, .suspended:
+        epoch &+= 1
+        resumeGeneration &+= 1
+        return .resume(gen: resumeGeneration, previousResume: activeResumeTask, scope: incomingScope)
+      }
     }
-    pending.drain?.cancel()
-    if pending.id != .invalid {
-      backgroundTaskManager.endBackgroundTask(pending.id)
-    }
 
-    guard pending.needResume else { return }
-
-    // Serialize resume calls so back-to-back willEnterForeground + didBecomeActive run once in order.
-    let previousResume = stateLock.withLock { activeResumeTask }
-    if previousResume == nil {
-      executeResumeIfNeeded()
+    switch action {
+    case .ignore:
       return
+    case .restoreFromDrain(let drain, let id):
+      drain?.cancel()
+      if id != .invalid {
+        backgroundTaskManager.endBackgroundTask(id)
+      }
+      onRestoreFromDrain()
+    case .resume(let gen, let previousResume, let scope):
+      // Serialize resume calls so back-to-back willEnterForeground + didBecomeActive run once in order.
+      if previousResume == nil {
+        executeResumeIfNeeded(scope: scope)
+        return
+      }
+      let nextTask = Task { @MainActor [weak self] in
+        await previousResume?.value
+        guard let self else { return }
+        let isLatest = self.stateLock.withLock {
+          self.resumeGeneration == gen && (self.boundScope == nil || self.boundScope == scope)
+        }
+        guard isLatest else { return }
+        self.executeResumeIfNeeded(scope: scope)
+      }
+      stateLock.withLock { activeResumeTask = nextTask }
     }
-
-    let gen = pending.nextGen
-    let nextTask = Task { @MainActor [weak self] in
-      await previousResume?.value
-      guard let self else { return }
-      let isLatest = self.stateLock.withLock { self.resumeGeneration == gen }
-      guard isLatest else { return }
-      self.executeResumeIfNeeded()
-    }
-    stateLock.withLock { activeResumeTask = nextTask }
   }
 
   @MainActor
@@ -226,14 +343,22 @@ final class RuntimeLifecycleCoordinator: @unchecked Sendable {
     performTrimMemory()
   }
 
-  func resetForStop() {
-    let cleanup = stateLock.withLock { () -> (drain: Task<Void, Never>?, id: UIBackgroundTaskIdentifier, resume: Task<Void, Never>?) in
+  func resetForStop(owner: String? = nil, generation: Int? = nil) {
+    let cleanup = stateLock.withLock { () -> (drain: Task<Void, Never>?, id: UIBackgroundTaskIdentifier, resume: Task<Void, Never>?)? in
+      if let owner, let boundScope, boundScope.owner != owner {
+        return nil
+      }
+      if let generation, let boundScope, boundScope.generation != generation {
+        return nil
+      }
       epoch &+= 1
+      resumeGeneration &+= 1
       let drain = activeSuspend?.drainTask
-      let id = (activeSuspend?.finished == false) ? (activeSuspend?.taskIdentifier ?? .invalid) : .invalid
+      let id = Self.unfinishedTaskId(from: activeSuspend)
       activeSuspend?.finished = true
       activeSuspend = nil
-      suspended = false
+      state = .foreground
+      boundScope = nil
       let cont = drainSignalContinuation
       drainSignalContinuation = nil
       cont?.resume()
@@ -241,6 +366,7 @@ final class RuntimeLifecycleCoordinator: @unchecked Sendable {
       activeResumeTask = nil
       return (drain, id, resume)
     }
+    guard let cleanup else { return }
     cleanup.drain?.cancel()
     cleanup.resume?.cancel()
     if cleanup.id != .invalid {
@@ -250,11 +376,17 @@ final class RuntimeLifecycleCoordinator: @unchecked Sendable {
 
   // MARK: - Private
 
+  private static func unfinishedTaskId(from activeSuspend: ActiveSuspend?) -> UIBackgroundTaskIdentifier {
+    guard let activeSuspend, !activeSuspend.finished else { return .invalid }
+    return activeSuspend.taskIdentifier
+  }
+
   @MainActor
-  private func executeResumeIfNeeded() {
+  private func executeResumeIfNeeded(scope: Scope) {
     let shouldRun = stateLock.withLock { () -> Bool in
-      guard suspended else { return false }
-      suspended = false
+      if let boundScope, boundScope != scope { return false }
+      guard state == .suspending || state == .suspended else { return false }
+      state = .foreground
       resumeCount += 1
       activeResumeTask = nil
       return true
@@ -265,12 +397,14 @@ final class RuntimeLifecycleCoordinator: @unchecked Sendable {
   }
 
   @MainActor
-  private func waitForSendsToDrain(epoch currentEpoch: UInt64) async {
+  private func waitForSendsToDrain(epoch currentEpoch: UInt64, scope: Scope) async {
     let start = ContinuousClock.now
     let timeout = Duration.nanoseconds(sendDrainTimeoutNanoseconds)
     while hasInFlightSends() {
       if Task.isCancelled { return }
-      let active = stateLock.withLock { activeSuspend?.epoch == currentEpoch && activeSuspend?.finished == false }
+      let active = stateLock.withLock {
+        state == .draining && boundScope == scope && activeSuspend?.epoch == currentEpoch && activeSuspend?.finished == false
+      }
       guard active else { return }
       let elapsed = start.duration(to: .now)
       if elapsed >= timeout { break }
@@ -279,21 +413,25 @@ final class RuntimeLifecycleCoordinator: @unchecked Sendable {
       try? await Task.sleep(for: step)
     }
     guard !Task.isCancelled else { return }
-    finishSuspend(epoch: currentEpoch, drainTimeoutMs: normalSuspendDrainTimeoutMs)
+    finishSuspend(epoch: currentEpoch, scope: scope, drainTimeoutMs: normalSuspendDrainTimeoutMs)
   }
 
-  private func handleExpiration(epoch currentEpoch: UInt64) {
-    finishSuspend(epoch: currentEpoch, drainTimeoutMs: expiredSuspendDrainTimeoutMs)
+  private func handleExpiration(epoch currentEpoch: UInt64, scope: Scope) {
+    finishSuspend(epoch: currentEpoch, scope: scope, drainTimeoutMs: expiredSuspendDrainTimeoutMs)
   }
 
-  private func finishSuspend(epoch currentEpoch: UInt64, drainTimeoutMs: UInt64) {
+  private func finishSuspend(epoch currentEpoch: UInt64, scope: Scope, drainTimeoutMs: UInt64) {
     let claim = stateLock.withLock { () -> (drain: Task<Void, Never>?, id: UIBackgroundTaskIdentifier)? in
-      guard var current = activeSuspend, current.epoch == currentEpoch, !current.finished else {
+      guard state == .draining,
+            boundScope == scope,
+            var current = activeSuspend,
+            current.epoch == currentEpoch,
+            !current.finished else {
         return nil
       }
       current.finished = true
       activeSuspend = nil
-      suspended = true
+      state = .suspending
       lastSuspendDrainTimeoutMs = drainTimeoutMs
       suspendCount += 1
       let cont = drainSignalContinuation
@@ -304,6 +442,11 @@ final class RuntimeLifecycleCoordinator: @unchecked Sendable {
     guard let claim else { return }
     claim.drain?.cancel()
     performSuspend(drainTimeoutMs)
+    stateLock.withLock {
+      if state == .suspending, boundScope == scope, epoch == currentEpoch {
+        state = .suspended
+      }
+    }
     if claim.id != .invalid {
       backgroundTaskManager.endBackgroundTask(claim.id)
     }

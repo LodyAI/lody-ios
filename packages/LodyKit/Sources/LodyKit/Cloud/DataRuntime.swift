@@ -187,9 +187,20 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     #endif
   }()
 
-  static func resolvedDefaultBackendKind() -> DataRuntimeBackendKind {
-    if isRustRuntimeLinked {
-      return LodyPreferences.legacyWebViewFallbackEnabled ? .webview : .rust
+  static func resolvedDefaultBackendKind(
+    environment: [String: String] = ProcessInfo.processInfo.environment
+  ) -> DataRuntimeBackendKind {
+    if let raw = environment["LODY_USE_RUST_RUNTIME"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+       !raw.isEmpty {
+      if raw == "1" || raw == "true" || raw == "yes" {
+        return .rust
+      }
+      if raw == "0" || raw == "false" || raw == "no" {
+        return .webview
+      }
+    }
+    if LodyPreferences.legacyWebViewFallbackEnabled {
+      return .webview
     }
     return LodyPreferences.rustRuntimeEnabled ? .rust : .webview
   }
@@ -235,9 +246,23 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         self.disarmTimer()
         self.flushPendingSessionWrites()
       },
+      onRestoreFromDrain: { [weak self] in
+        guard let self else { return }
+        self.backgrounded = false
+        if self.activeBackend.kind == .webview {
+          self.restoreWebViewFromDrain()
+        } else {
+          self.emitStatus()
+        }
+      },
       performSuspend: { [weak self] drainTimeoutMs in
         let apply: @MainActor () -> Void = {
-          guard let self else { return }
+          guard let self,
+                self.workspace != nil,
+                self.backgrounded,
+                self.lifecycleCoordinator.isSuspendingOrSuspended(owner: self.owner, generation: self.generation) else {
+            return
+          }
           self.activeBackend.suspend(drainTimeoutMs: drainTimeoutMs)
         }
         if Thread.isMainThread {
@@ -335,12 +360,12 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
 
   func enterBackground() {
     guard workspace != nil else { return }
-    lifecycleCoordinator.handleDidEnterBackground()
+    lifecycleCoordinator.handleDidEnterBackground(owner: owner, generation: generation)
   }
 
   func resumeFromBackground() {
     guard workspace != nil, backgrounded else { return }
-    lifecycleCoordinator.handleForegroundSignal()
+    lifecycleCoordinator.handleForegroundSignal(owner: owner, generation: generation)
   }
 
   func lockE2EE(reason: E2EELockReason) {
@@ -384,6 +409,23 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     }
   }
 
+  fileprivate func restoreWebViewFromDrain() {
+    health.resume(at: now)
+    if webView == nil {
+      guard !restartLimitReached else { return }
+      if health.startupExpired(at: now) { publish("failed", reason: "restart_limit"); return }
+      build(reason: "foreground")
+    } else {
+      if let view = webView { attachToHostWindow(view) }
+      armTimer()
+      if handshakeDeferred, let view = webView {
+        handshakeDeferred = false
+        handshake(view)
+      }
+      tick()
+    }
+  }
+
   func start(workspace: String, owner: String, userId: String, genesisHash: String? = nil) {
     if !hasCustomBackend {
       let targetKind = Self.resolvedDefaultBackendKind()
@@ -399,6 +441,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         clearE2EECredentialCaches()
         sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; sessionSnapshot = nil; retainedSessions = []; reservedSessions = []; externalReserveCounts = [:]; previewWatchers = [:]; previewReserved = []; recentPreviewPayloads = [:]; recentPreviewOrder = []; billing.clear()
       }
+      self.generation += 1
       self.workspace = workspace
       self.workspaceGenesisHash = genesisHash
       self.owner = owner
@@ -411,6 +454,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         await self?.refreshE2EEWorkspace(wsId)
       }
       self.backgrounded = UIApplication.shared.applicationState == .background
+      self.lifecycleCoordinator.bindScope(owner: owner, generation: generation, isBackground: backgrounded)
     }
     activeBackend.start(workspace: workspace, owner: owner, userId: userId, genesisHash: genesisHash)
   }
@@ -432,36 +476,41 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       await self?.refreshE2EEWorkspace(wsId)
     }
     backgrounded = UIApplication.shared.applicationState == .background
-    if backgrounded { publish("background", reason: "paused") }
-    else {
+    if backgrounded {
+      generation += 1
+      lifecycleCoordinator.bindScope(owner: owner, generation: generation, isBackground: true)
+      publish("background", reason: "paused")
+    } else {
       billing.warm(workspace: workspace, user: userId)
       build(reason: "subscribe")
+      lifecycleCoordinator.bindScope(owner: owner, generation: generation, isBackground: false)
     }
   }
 
   func stop(owner: String? = nil) {
     let matchesOwner = owner == nil || self.owner == owner
-    lifecycleCoordinator.resetForStop()
+    guard matchesOwner else { return }
+    lifecycleCoordinator.resetForStop(owner: owner, generation: generation)
     activeBackend.stop(owner: owner)
-    if matchesOwner {
-      dropPendingSessionWrites()
-      clearE2EECredentialCaches()
-      workspace = nil
-      workspaceGenesisHash = nil
-      sessionId = nil
-      sessionHistoryStart = nil
-      sessionHistoryAnchorId = nil
-      sessionSnapshot = nil
-      retainedSessions = []
-      reservedSessions = []
-      externalReserveCounts = [:]
-      previewWatchers = [:]
-      previewReserved = []
-      recentPreviewPayloads = [:]
-      recentPreviewOrder = []
-      userId = ""
-      billing.clear()
-    }
+    dropPendingSessionWrites()
+    clearE2EECredentialCaches()
+    workspace = nil
+    workspaceGenesisHash = nil
+    self.owner = ""
+    sessionId = nil
+    sessionHistoryStart = nil
+    sessionHistoryAnchorId = nil
+    sessionSnapshot = nil
+    retainedSessions = []
+    reservedSessions = []
+    externalReserveCounts = [:]
+    previewWatchers = [:]
+    previewReserved = []
+    recentPreviewPayloads = [:]
+    recentPreviewOrder = []
+    userId = ""
+    backgrounded = false
+    billing.clear()
   }
 
   fileprivate func stopWebView(owner: String? = nil) {
@@ -696,7 +745,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
   private func build(reason: String) {
     guard workspace != nil else { return }
-    disposeView(); lastStartReason = reason; generation += 1; health.started(at: now); acknowledgements = 0
+    disposeView(); lastStartReason = reason; generation += 1; lifecycleCoordinator.syncScope(owner: owner, generation: generation); health.started(at: now); acknowledgements = 0
     let view = RuntimeDocument.makeWebView(handler: self, delegate: self)
     // A signature drift silently drops the optional policy witness, and with it the navigation guard.
     assert(responds(to: #selector(webView(_:decidePolicyFor:decisionHandler:) as (WKWebView, WKNavigationAction, @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) -> Void)))
