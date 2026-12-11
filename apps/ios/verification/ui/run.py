@@ -727,7 +727,7 @@ try:
                 elif case in ('send-queue', 'send-guide'):
                     # Queue/steer/stop and guide rounds reach ~185s on the native fixtures.
                     check_timeout = 300
-                elif case in ('branch-picker', 'message-share', 'session-search-pad', 'chat-stream-performance', 'mention-chat', 'mention-sheet', 'preferences'):
+                elif case in ('branch-picker', 'message-share', 'session-search-pad', 'chat-stream-performance', 'mention-chat', 'mention-sheet', 'preferences', 'e2ee-recovery', 'e2ee-pairing'):
                     check_timeout = 300
                 check_started = time.monotonic()
                 with (output / 'check.log').open('w') as log:
