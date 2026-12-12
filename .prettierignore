@@ -28,3 +28,4 @@ packages/cloud-runtime/vendor/upstream-e2ee/
 packages/cloud-runtime/src/runtime/upstream-e2ee.js
 apps/macos/Resources/Generated/
 packages/cloud-runtime/src/protocol/lody-shared/
+apps/ios/tests/cloud/e2ee-vectors/*-vector.json
