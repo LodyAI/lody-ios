@@ -57,15 +57,21 @@ import Foundation
     return value
   }
 
-  static func callRaw(_ kind: String, path: String, args: [String: Any]) async throws -> RawReply {
+  static func callRaw(
+    _ kind: String, path: String, args: [String: Any], expectedCredential: String? = nil
+  ) async throws -> RawReply {
     guard ["query", "mutation", "action"].contains(kind) else {
       throw failure(code: 400, message: "invalid_kind")
     }
-    guard let credential = try AuthKeychain.read(), !credential.isEmpty else {
+    guard let credential = try AuthKeychain.read(), !credential.isEmpty,
+          expectedCredential == nil || expectedCredential == credential else {
       throw failure(code: 401, message: "unauthenticated")
     }
     for attempt in 0..<2 {
       let jwt = try await convexToken(credential)
+      if expectedCredential != nil, try AuthKeychain.read() != credential {
+        throw failure(code: 401, message: "credential_changed")
+      }
       do {
         let (data, status) = try await requestData(
           "\(BackendEnvironment.convex)/api/\(kind)",

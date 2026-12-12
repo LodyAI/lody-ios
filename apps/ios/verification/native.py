@@ -120,6 +120,7 @@ checks = {
         'Chrome/WorkspaceSwitcherPanel.swift',
         'Chrome/LodyTraitChanges.swift',
         'Sessions/HomeOnboardingView.swift',
+        'Sessions/HomeMachinePairing.swift',
         'Sessions/SessionListView.swift',
         'List/UICollectionView+ReturnSelection.swift',
         'LodyTint.swift',

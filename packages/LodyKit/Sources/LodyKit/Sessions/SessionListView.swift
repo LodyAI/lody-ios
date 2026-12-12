@@ -9,8 +9,11 @@ final class SessionListView: UIView {
   private var retryAction: (() -> Void)?
   private var hasRows = false
   private var onboarding: HomeOnboardingView?
+  private var onboardingScope: String?
+  private var onboardingVisible = false
   /// Presents the first-run guide's share sheet.
   var shareOnboarding: (([Any], UIView) -> Void)?
+  var onboardingDismissed: (() -> Void)?
   var forwarded: ((String, [String: Any]) -> Void)?
   var selectedSessionId: String {
     get { list.selectedRowId }
@@ -41,20 +44,33 @@ final class SessionListView: UIView {
 
   /// The visible scroll view: the first-run guide while it stands in for the empty list.
   var scrollView: UIScrollView { onboarding?.scrollView ?? list.collection }
+
+  func keepsOnboarding(scope: String) -> Bool {
+    onboardingScope == scope && onboarding?.pairing.keepsGuide == true
+  }
+
+  func setOnboardingVisible(_ visible: Bool) {
+    onboardingVisible = visible
+    onboarding?.pairing.setVisible(visible)
+  }
+
   /// Replaces the empty Chats list with the first-run guide; returns whether the scroll view changed.
   @discardableResult
-  func setOnboarding(_ shown: Bool) -> Bool {
-    guard shown != (onboarding != nil) else { return false }
-    if shown {
-      let guide = HomeOnboardingView(frame: bounds)
+  func setOnboarding(scope: String?, service: @autoclosure () -> MachinePairingService?) -> Bool {
+    guard scope != onboardingScope else { return false }
+    onboarding?.pairing.setVisible(false)
+    onboarding?.removeFromSuperview()
+    onboarding = nil
+    onboardingScope = scope
+    if scope != nil {
+      let guide = HomeOnboardingView(frame: bounds, service: service())
       guide.share = { [weak self] items, source in self?.shareOnboarding?(items, source) }
+      guide.pairingDismissed = { [weak self] in self?.onboardingDismissed?() }
       addSubview(guide)
       onboarding = guide
-    } else {
-      onboarding?.removeFromSuperview()
-      onboarding = nil
+      guide.pairing.setVisible(onboardingVisible)
     }
-    list.isHidden = shown
+    list.isHidden = scope != nil
     return true
   }
   func setRetry(_ action: (() -> Void)?) {

@@ -66,6 +66,7 @@ final class InboxController: UIViewController {
   private var searchTask: Task<Void, Never>?
   private let searchDebounce: Duration
   private let runSearch: SearchRunner
+  private let pairingService: (SessionListState) -> MachinePairingService?
   private var views: [String: Double] = [:]
   private var seenFailures: [String: String] = [:]
   private var viewsKey = ""
@@ -83,11 +84,16 @@ final class InboxController: UIViewController {
   init(
     source: SessionSource = .live,
     searchDebounce: Duration = .milliseconds(120),
-    runSearch: @escaping SearchRunner = InboxController.localSearch
+    runSearch: @escaping SearchRunner = InboxController.localSearch,
+    pairingService: ((SessionListState) -> MachinePairingService?)? = nil
   ) {
     self.source = source
     self.searchDebounce = searchDebounce
     self.runSearch = runSearch
+    self.pairingService = pairingService ?? { state in
+      guard source === SessionSource.live, !LodyUIVerify.enabled else { return nil }
+      return MachinePairingCloud.service(userId: state.userId, workspaceId: state.workspaceId)
+    }
     super.init(nibName: nil, bundle: nil)
   }
 
@@ -114,6 +120,7 @@ final class InboxController: UIViewController {
       sheet.popoverPresentationController?.sourceView = source
       self?.present(sheet, animated: true)
     }
+    list.onboardingDismissed = { [weak self] in self?.render(onlyIfContentChanged: true) }
     view.addSubview(list)
     e2eeGateView.frame = view.bounds
     e2eeGateView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -147,6 +154,17 @@ final class InboxController: UIViewController {
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
     leaving = true
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    render(onlyIfContentChanged: true)
+    list.setOnboardingVisible(true)
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    if !(presentedViewController is UIActivityViewController) { list.setOnboardingVisible(false) }
   }
 
   override func viewDidLayoutSubviews() {
@@ -193,7 +211,9 @@ final class InboxController: UIViewController {
       list.setRetry(unknown && term.isEmpty ? { Task { await AuthSession.shared.refreshWorkspaceModes() } } : nil)
     }
     // The guide follows loading / connection too, so it is set before the content-only guard.
-    if list.setOnboarding(term.isEmpty && showsOnboarding(state)) {
+    let mode = state.workspace?.resolvedMode
+    if list.setOnboarding(scope: term.isEmpty ? onboardingScope(state) : nil,
+                          service: mode == .plaintext ? pairingService(state) : nil) {
       LodyScrollEdges.bind(list.scrollView, to: self)
       chrome.attachScrollEdge(list.scrollView)
     }
@@ -545,15 +565,19 @@ final class InboxController: UIViewController {
   /// with neither a computer nor a conversation. Like web it waits only for the first
   /// loaded, connected catalog of that account/workspace; a later foreground resync or
   /// reconnect keeps it until a computer or conversation appears. Search is excluded by the caller.
-  private func showsOnboarding(_ state: SessionListState) -> Bool {
+  private func onboardingScope(_ state: SessionListState) -> String? {
     let empty = state.catalog.machineIds.isEmpty && state.catalog.sessions.isEmpty
     if !empty || state.key.isEmpty {
       onboardingSettledKey = nil
     } else if !state.loading, state.connected {
       onboardingSettledKey = state.key
     }
-    guard empty, !state.userId.isEmpty, !HomeArchive.shown, state.workspace?.resolvedMode == .plaintext else { return false }
-    return onboardingSettledKey == state.key
+    guard !state.key.isEmpty, !HomeArchive.shown, let mode = state.workspace?.resolvedMode, mode != .unknown else { return nil }
+    if mode == .e2ee, source === SessionSource.live, !E2EESessionStore.shared.isUnlocked(state.workspaceId) { return nil }
+    let scope = "\(state.key):\(mode.rawValue)"
+    if empty, onboardingSettledKey == state.key { return scope }
+    // A newly registered computer can arrive in the catalog before its pairing status.
+    return list.keepsOnboarding(scope: scope) ? scope : nil
   }
 
   private func listPlaceholder(_ state: SessionListState) -> String {

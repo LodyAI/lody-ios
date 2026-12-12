@@ -6,13 +6,22 @@ import UIKit
 // share or copy text for the computer that will run the agents.
 @MainActor
 final class HomeOnboardingView: UIView {
-  static let command = "curl -fsSL 'https://api.lody.ai/install.sh' | sh -s -- --channel 'stable'"
-
   let scrollView = UIScrollView()
   /// Presents the share sheet; the owner supplies its view controller.
   var share: (([Any], UIView) -> Void)?
+  var pairingDismissed: (() -> Void)?
+  let pairing: HomeMachinePairing
   private let stack = UIStackView()
   private let commandPill = UIButton(type: .system)
+  private lazy var commandShare = Self.iconButton(.share, label: Self.text("home.onboarding.shareCommand"))
+  private lazy var commandRow = UIStackView(arrangedSubviews: [commandPill, commandShare])
+  private let pairingStatus = HomeOnboardingView.label("", style: .subhead, color: LodyUIColor.textPrimary)
+  private let expiry = HomeOnboardingView.label("", style: .footnote, color: LodyUIColor.textSecondary)
+  private let signInHint = HomeOnboardingView.label(
+    HomeOnboardingView.text("home.onboarding.commandSignIn"), style: .footnote, color: LodyUIColor.textSecondary
+  )
+  private let generate = UIButton(type: .system)
+  private let dismiss = UIButton(type: .system)
   private let linkCopy = UIButton(type: .system)
   private var cards: [UIView] = []
   private var copied: Kind?
@@ -22,7 +31,8 @@ final class HomeOnboardingView: UIView {
 
   private var downloadURL: String { Self.text("home.onboarding.downloadUrl") }
 
-  override init(frame: CGRect) {
+  init(frame: CGRect, service: MachinePairingService?) {
+    pairing = HomeMachinePairing(service: service)
     super.init(frame: frame)
     backgroundColor = LodyUIColor.bgBase
     scrollView.alwaysBounceVertical = true
@@ -40,12 +50,15 @@ final class HomeOnboardingView: UIView {
       content.widthAnchor.constraint(equalTo: viewport.widthAnchor),
       stack.centerXAnchor.constraint(equalTo: content.centerXAnchor),
       stack.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
+      stack.widthAnchor.constraint(lessThanOrEqualTo: viewport.widthAnchor, constant: -LodyLayout.listEdgeX * 2),
       width,
     ])
     stack.addArrangedSubview(header())
     stack.addArrangedSubview(commandCard())
     stack.addArrangedSubview(desktopCard())
     stack.addArrangedSubview(nextSteps())
+    pairing.changed = { [weak self] in self?.render() }
+    pairing.ticked = { [weak self] in self?.renderExpiry() }
     render()
     // Layer borders hold resolved colours; refresh them when the appearance changes.
     lodyObserveTraitChanges([.userInterfaceStyle, .displayScale]) { (view: HomeOnboardingView, _: UITraitCollection) in view.updateBorders() }
@@ -87,37 +100,54 @@ final class HomeOnboardingView: UIView {
     column.alignment = .center
     column.spacing = LodySpacing.sm
     column.setCustomSpacing(LodySpacing.md, after: badge)
+    for label in [title, description] { label.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true }
     return column
   }
 
   private func commandCard() -> UIView {
     commandPill.accessibilityLabel = Self.text("home.onboarding.copyCommand")
-    commandPill.accessibilityValue = Self.command
+    commandPill.accessibilityIdentifier = "home-copy-install-command"
     commandPill.contentHorizontalAlignment = .fill
     commandPill.setContentHuggingPriority(.defaultLow, for: .horizontal)
-    commandPill.heightAnchor.constraint(greaterThanOrEqualToConstant: LodySize.touchTarget).isActive = true
-    commandPill.addAction(UIAction { [weak self] _ in self?.copy(Self.command, kind: .command) }, for: .primaryActionTriggered)
-    let shareButton = Self.iconButton(.share, label: Self.text("home.onboarding.shareCommand"))
-    shareButton.addAction(UIAction { [weak self, weak shareButton] _ in
-      guard let self, let shareButton else { return }
-      self.share?(["\(Self.command)\n\(self.downloadURL)"], shareButton)
+    Self.setMinimumHeight(commandPill)
+    commandPill.addAction(UIAction { [weak self] _ in
+      guard let self, let command = self.pairing.command else { return }
+      self.copy(command, kind: .command, expiresAt: self.pairing.deadline)
     }, for: .primaryActionTriggered)
-    let row = UIStackView(arrangedSubviews: [commandPill, shareButton])
-    row.spacing = LodySpacing.sm
-    row.alignment = .fill
-    return card(icon: .terminal, heading: "home.onboarding.commandHeading", control: row, hint: "home.onboarding.commandHint")
+    commandShare.addAction(UIAction { [weak self] _ in
+      guard let self, let command = self.pairing.command else { return }
+      self.share?([command], self.commandShare)
+    }, for: .primaryActionTriggered)
+    commandRow.spacing = LodySpacing.sm
+    pairingStatus.accessibilityIdentifier = "home-machine-pairing-status"
+    expiry.accessibilityIdentifier = "home-machine-pairing-expiry"
+    signInHint.accessibilityIdentifier = "home-machine-pairing-sign-in"
+    for (button, id) in [(generate, "home-machine-pairing-generate"), (dismiss, "home-machine-pairing-dismiss")] {
+      button.accessibilityIdentifier = id
+      button.contentHorizontalAlignment = .leading
+      Self.setMinimumHeight(button)
+    }
+    generate.addAction(UIAction { [weak self] _ in
+      self?.copied = nil
+      self?.pairing.generate()
+    }, for: .primaryActionTriggered)
+    dismiss.addAction(UIAction { [weak self] _ in
+      self?.copied = nil
+      self?.pairing.dismiss()
+      self?.pairingDismissed?()
+    }, for: .primaryActionTriggered)
+    let content = UIStackView(arrangedSubviews: [commandRow, pairingStatus, expiry, signInHint, generate, dismiss])
+    content.axis = .vertical
+    content.spacing = LodySpacing.xs
+    return card(icon: .terminal, heading: "home.onboarding.commandHeading", control: content, hint: "home.onboarding.commandHint")
   }
 
   private func desktopCard() -> UIView {
-    var primary = UIButton.Configuration.filled()
-    primary.baseBackgroundColor = .lodyInk
-    primary.baseForegroundColor = .lodyGround
-    primary.cornerStyle = .fixed
-    primary.background.cornerRadius = LodyRadius.lg
-    primary.image = Self.image(.share, size: LodyIconSize.sm)
-    primary.imagePadding = LodySpacing.sm
-    primary.attributedTitle = AttributedString(Self.text("home.onboarding.shareDownload"), attributes: AttributeContainer([.font: LodyTextStyle.subhead.uiFont]))
-    let send = UIButton(configuration: primary)
+    var configuration = Self.iconConfiguration(.share)
+    configuration.baseForegroundColor = LodyUIColor.textPrimary
+    configuration.imagePadding = LodySpacing.sm
+    configuration.attributedTitle = AttributedString(Self.text("home.onboarding.shareDownload"), attributes: AttributeContainer([.font: LodyTextStyle.subhead.uiFont]))
+    let send = UIButton(configuration: configuration)
     send.addAction(UIAction { [weak self, weak send] _ in
       guard let self, let send, let url = URL(string: self.downloadURL) else { return }
       self.share?([url], send)
@@ -202,8 +232,12 @@ final class HomeOnboardingView: UIView {
 
   // MARK: Copy feedback
 
-  private func copy(_ text: String, kind: Kind) {
-    UIPasteboard.general.string = text
+  private func copy(_ text: String, kind: Kind, expiresAt: Date? = nil) {
+    if let expiresAt {
+      UIPasteboard.general.setItems([["public.utf8-plain-text": text]], options: [.expirationDate: expiresAt])
+    } else {
+      UIPasteboard.general.string = text
+    }
     UIAccessibility.post(notification: .announcement, argument: Self.text("home.onboarding.copied"))
     copied = kind
     render()
@@ -217,6 +251,15 @@ final class HomeOnboardingView: UIView {
   }
 
   private func render() {
+    renderPairingState()
+    let command = pairing.command
+    commandRow.isHidden = command == nil
+    commandPill.accessibilityValue = command
+    linkCopy.configuration = Self.iconConfiguration(copied == .link ? .check : .copy)
+    guard let command else {
+      commandPill.configuration = nil
+      return
+    }
     var pill = UIButton.Configuration.plain()
     pill.background.backgroundColor = LodyUIColor.bgSunken
     pill.background.cornerRadius = LodyRadius.lg
@@ -224,13 +267,42 @@ final class HomeOnboardingView: UIView {
     pill.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: LodySpacing.md, bottom: 10, trailing: LodySpacing.md)
     pill.titleAlignment = .leading
     pill.titleLineBreakMode = .byCharWrapping
-    pill.attributedTitle = AttributedString(Self.command, attributes: AttributeContainer([.font: LodyTextStyle.codeSmall.uiFont]))
+    pill.attributedTitle = AttributedString(command, attributes: AttributeContainer([.font: LodyTextStyle.codeSmall.uiFont]))
     pill.image = Self.image(copied == .command ? .check : .copy, size: LodyIconSize.sm)
     pill.imageColorTransformer = UIConfigurationColorTransformer { _ in LodyUIColor.iconSecondary }
     pill.imagePlacement = .trailing
     pill.imagePadding = LodySpacing.sm
     commandPill.configuration = pill
-    linkCopy.configuration = Self.iconConfiguration(copied == .link ? .check : .copy)
+  }
+
+  private func renderPairingState() {
+    let statusKey: String?
+    switch pairing.state {
+    case .closed, .manual: statusKey = nil
+    case .creating: statusKey = "home.onboarding.pairing.creating"
+    case .waiting: statusKey = "home.onboarding.pairing.waiting"
+    case .signingIn: statusKey = "home.onboarding.pairing.claimed"
+    case .connected: statusKey = "home.onboarding.pairing.connected"
+    case .expired: statusKey = "home.onboarding.pairing.expired"
+    }
+    pairingStatus.text = statusKey.map(Self.text)
+    pairingStatus.isHidden = statusKey == nil
+    signInHint.isHidden = pairing.state != .manual
+    renderExpiry()
+    let canGenerate = [.closed, .manual, .expired, .connected].contains(pairing.state)
+    generate.isHidden = !pairing.supportsPairing || !canGenerate
+    generate.setTitle(Self.text(pairing.state == .closed ? "home.onboarding.pairing.open" : "home.onboarding.pairing.generate"), for: .normal)
+    dismiss.isHidden = !pairing.supportsPairing || [.closed, .manual].contains(pairing.state)
+    dismiss.setTitle(Self.text(canGenerate ? "home.onboarding.pairing.done" : "home.onboarding.pairing.cancel"), for: .normal)
+  }
+
+  private func renderExpiry() {
+    expiry.isHidden = pairing.deadline == nil
+    if let deadline = pairing.deadline {
+      let seconds = max(0, ceil(deadline.timeIntervalSinceNow))
+      let remaining = Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond(padMinuteToLength: 2)))
+      expiry.text = String.localizedStringWithFormat(Self.text("home.onboarding.pairing.expiresIn"), remaining)
+    }
   }
 
   // MARK: Helpers
@@ -278,7 +350,13 @@ final class HomeOnboardingView: UIView {
     let button = UIButton(configuration: iconConfiguration(icon))
     button.accessibilityLabel = label
     button.widthAnchor.constraint(equalToConstant: LodySize.touchTarget).isActive = true
-    button.heightAnchor.constraint(greaterThanOrEqualToConstant: LodySize.touchTarget).isActive = true
+    setMinimumHeight(button)
     return button
+  }
+
+  private static func setMinimumHeight(_ view: UIView) {
+    let height = view.heightAnchor.constraint(greaterThanOrEqualToConstant: LodySize.touchTarget)
+    height.priority = .defaultHigh
+    height.isActive = true
   }
 }

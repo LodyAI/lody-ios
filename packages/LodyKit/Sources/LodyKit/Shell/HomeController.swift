@@ -80,8 +80,8 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     invalidateLayout()
   }
 
-  init(source: SessionSource = .live) {
-    self.source = source; inbox = InboxController(source: source)
+  init(source: SessionSource = .live, pairingService: ((SessionListState) -> MachinePairingService?)? = nil) {
+    self.source = source; inbox = InboxController(source: source, pairingService: pairingService)
     super.init(nibName: nil, bundle: nil)
   }
   required init?(coder: NSCoder) { fatalError() }

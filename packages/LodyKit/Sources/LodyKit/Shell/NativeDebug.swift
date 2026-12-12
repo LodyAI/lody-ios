@@ -64,6 +64,10 @@ enum NativeDebug {
       NativeHomeFixture.setVerificationState(String(scenario.dropFirst("home-fixture-state-".count)))
       return
     }
+    if LodyUIVerify.enabled, scenario.hasPrefix("home-machine-pairing-step-") {
+      HomeMachinePairingPreview.advance(String(scenario.dropFirst("home-machine-pairing-step-".count)))
+      return
+    }
     if scenario.hasPrefix("toast-") {
       guard LodyUIVerify.enabled, let presenter = LodyShell.shared.presenter else { return }
       LodyToastOverlay.shared.dismiss()
@@ -149,6 +153,7 @@ enum NativeDebug {
     var id = scenario
     var fields: [String: Any] = [:]
     let variants = ["session-preview-": "session-preview", "activity-preview-": "activity-preview",
+      "home-machine-pairing-preview-": "home-machine-pairing-preview",
       "settings-baseline-": "settings-baseline", "edit-message-": "edit-message-preview"]
     for (prefix, page) in variants where scenario.hasPrefix(prefix) && scenario != page {
       id = page; fields["scenario"] = String(scenario.dropFirst(prefix.count)); break
@@ -191,6 +196,10 @@ enum NativeDebug {
         preconditionFailure("Missing native verification scene: \(scenario)")
       }
       content = page
+    }
+    if id == "home-machine-pairing-preview" {
+      LodyShell.shared.presentNative(content, title: "", style: "fullScreen", headerShown: false)
+      return
     }
     if ["today-preview", "today-move-preview", "today-e2ee-preview"].contains(scenario) {
       LodyShell.shared.pushRootNative(content, title: String(localized: "today.title", bundle: .lody))
