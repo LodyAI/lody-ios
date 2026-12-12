@@ -6,7 +6,7 @@ import {
   readRole,
   readableRole,
   roleRunConfig,
-  type RoleRunConfig,
+  type StoredRoleRunConfig,
 } from '../protocol/agent-roles';
 import type { MachinePresence } from '../models/machines';
 
@@ -133,7 +133,7 @@ export type TurnRole = {
   name: string;
   emoji: string;
   promptPrefix: string;
-  runConfig: RoleRunConfig;
+  runConfig: StoredRoleRunConfig;
 };
 
 /**

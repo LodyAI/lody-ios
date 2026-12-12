@@ -186,3 +186,61 @@ export function machineFor(
     signal: AbortSignal.timeout(35000),
   };
 }
+
+export async function waitCatchUp(
+  state: RuntimeState,
+  modes: readonly string[],
+): Promise<void> {
+  const pending = modes.flatMap((mode) => {
+    const waiting =
+      mode === 'meta'
+        ? state.unhealthy.has('meta') || !state.metaReplica
+        : state.unhealthy.has(mode) || !state.machineReplicas.has(mode);
+    const wait = waiting ? state.catchingUp?.get(mode) : undefined;
+    return wait ? [wait] : [];
+  });
+  if (!pending.length) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.all(pending),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, 3000);
+    }),
+  ]);
+  if (timer !== undefined) clearTimeout(timer);
+}
+
+export async function waitForMetaAndMachines(
+  state: RuntimeState,
+  workspaceId: string,
+): Promise<void> {
+  if (workspaceId !== state.workspace) return;
+  await waitCatchUp(state, ['meta']);
+  if (workspaceId !== state.workspace) return;
+  const machineModes = new Set<string>([
+    ...state.machineReplicas.keys(),
+    ...(state.catalogs.get('meta')?.machineIds ?? []),
+    ...(state.catchingUp?.keys() ?? []),
+  ]);
+  machineModes.delete('meta');
+  await waitCatchUp(state, [...machineModes]);
+}
+
+/**
+ * Merges a freshly landed workspace settings Flock into the live watcher
+ * replica (or restarts the watcher when the stream was just created).
+ */
+export function syncWorkspaceReplica(
+  ctx: RuntimeContext,
+  written: Flock,
+  created: boolean,
+): void {
+  const live = ctx.state.workspaceReplica;
+  if (created || live?.missing) {
+    ctx.refreshWorkspace();
+    return;
+  }
+  if (live && live.synced && !live.missing) {
+    live.flock.importFile(written.exportFile());
+  }
+}

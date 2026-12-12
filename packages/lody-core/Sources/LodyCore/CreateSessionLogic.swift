@@ -90,8 +90,8 @@ public enum CreateLogic {
     "deepseek": "workspace-write",
   ]
 
-  private static let effortAliasIds = ["reasoning_effort", "effort", "thought_level", "thinking"]
-  private static let fastModeOptionIds = ["fast-mode", "fast"]
+  public static let effortAliasIds = ["reasoning_effort", "effort", "thought_level", "thinking"]
+  public static let fastModeOptionIds = ["fast-mode", "fast"]
   private static let modelScopedSessionDefaultIds: Set<String> = Set(effortAliasIds + fastModeOptionIds)
 
   public static func builtinDefaultModeId(cliType: String?, agentType: String?) -> String? {
@@ -183,6 +183,10 @@ public enum CreateLogic {
       composed.append(option)
     }
     return (composed, true)
+  }
+
+  public static func effectiveConfigOptions(_ capability: Capability?, modelId: String? = nil) -> [ConfigOption] {
+    resolvedConfigOptions(capability, modelId: modelId).options
   }
 
   private static func validConfigValue(_ option: ConfigOption, _ value: ConfigValue?) -> Bool {
@@ -300,6 +304,7 @@ public enum CreateLogic {
       }
       if let planId = plan?.id, option.id == planId { return nil }
       if let fastId = fast?.id, option.id == fastId { return nil }
+      if fast == nil, let resolvedModel, capability?.fastModes?[resolvedModel] == false, fastModeOptionIds.contains(option.id) { return nil }
       if option.type == "select" && option.options.isEmpty { return nil }
       let value = resolvedConfigValue(option: option, choice: choice, defaults: defaults, describesModel: describesModel)
       return ResolvedRunConfig.DynamicOption(option: option, value: value)

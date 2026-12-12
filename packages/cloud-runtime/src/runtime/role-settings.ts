@@ -1,28 +1,149 @@
+/**
+ * Workspace Agent Role listing and authoring over `${workspaceId}:wf:workspace`.
+ *
+ * Invariants that types cannot enforce:
+ * - Capabilities projected for Role authoring pass `sensitiveRoleOption` into
+ *   `creationOptions` so secret-shaped keys are stripped at projection time and
+ *   never leak across the runtime↔host bridge.
+ * - `runConfig.memory` is preserved for unchanged machines (and across machines
+ *   only when the destination holds the identical memory association) but never
+ *   exposed in `AgentRoleSnapshot` or written from client input.
+ * - Single-target Roles serialize as v1 inline rows with no `alias`; 2+ targets
+ *   serialize as v2 `targets[]` rows with unique slugs across all Roles/aliases.
+ * - Writes compare `base` against the fresh server row (including target order
+ *   and canonical runConfig) and throw `role_conflict` on any divergence.
+ */
 import { Flock } from '@loro-dev/flock-wasm/base64';
 import type {
   AgentRoleItem,
   AgentRoleRequest,
   AgentRoleSnapshot,
   RoleAgent,
-  RoleTarget,
+  RoleTargetInput,
 } from '../models/agent-roles';
+import type { MachinePresence } from '../models/machines';
 import {
   DEFAULT_ROLE_EMOJI,
+  isRoleIdentifier,
+  publicRoleRunConfig,
+  rawRoleTargets,
   readRole,
-  roleEmoji,
   readableRole,
   record,
-  roleRunConfig,
+  roleAlias,
+  roleEmoji,
   roleSlug,
+  roleTargetsSignature,
+  sensitiveRoleOption,
 } from '../protocol/agent-roles';
 import { encodeFrame } from '../frames';
-import { forgetSettings, openSettings } from './settings';
-import { creationOptions } from './create-session';
+import type { WorkspaceFlockReplica } from './agent-roles';
+import { creationOptions, machineNameFor } from './create-session';
 import { clientFor } from './session';
+import { forgetSettings, openSettings } from './settings';
 
-type TargetChange = NonNullable<
-  Extract<AgentRoleRequest, { action: 'save' }>['targetChanges']
->[number];
+const ROOT_ONLY_ROLE_KEYS = new Set([
+  'v',
+  'id',
+  'ownerUserId',
+  'visibility',
+  'name',
+  'description',
+  'promptPrefix',
+  'emoji',
+  'revision',
+  'createdAt',
+  'updatedAt',
+  'machineId',
+  'agentConfigId',
+  'alias',
+  'runConfig',
+  'additionalTargets',
+  'targets',
+]);
+
+function buildAuthoredTargets(
+  inputs: RoleTargetInput[],
+  raw: Record<string, unknown> | undefined,
+  agents: RoleAgent[],
+  machines: Map<string, Flock>,
+): Record<string, unknown>[] {
+  if (!inputs.length || inputs.length > 64) throw new Error('role_invalid');
+  const seenMachines = new Set<string>();
+  const existingByMachine = rawRoleTargets(raw);
+  const firstStoredMemory = [...existingByMachine.values()]
+    .map((entry) =>
+      record(entry.runConfig) ? entry.runConfig.memory : undefined,
+    )
+    .find((memory) => memory !== undefined);
+  const multi = inputs.length > 1;
+  const built: Record<string, unknown>[] = [];
+  for (const input of inputs) {
+    if (
+      !record(input) ||
+      !isRoleIdentifier(input.machineId) ||
+      !isRoleIdentifier(input.agentConfigId) ||
+      seenMachines.has(input.machineId)
+    )
+      throw new Error('role_invalid');
+    if (
+      input.alias !== undefined &&
+      (typeof input.alias !== 'string' ||
+        Array.from(input.alias).length > 60 ||
+        /[\x00-\x1f\x7f]/.test(input.alias))
+    )
+      throw new Error('role_invalid');
+    seenMachines.add(input.machineId);
+    const existing = existingByMachine.get(input.machineId);
+    const bindingChanged =
+      !existing || existing.agentConfigId !== input.agentConfigId;
+    if (
+      bindingChanged &&
+      !agents.some(
+        (agent) =>
+          agent.machineId === input.machineId &&
+          agent.id === input.agentConfigId,
+      )
+    )
+      throw new Error('role_target_unavailable');
+    const safeRunConfig = publicRoleRunConfig(input.runConfig);
+    const existingMemory =
+      existing && record(existing.runConfig)
+        ? existing.runConfig.memory
+        : undefined;
+    // Memory associations belong to a machine: preserve on the same machine,
+    // and across machines only when the destination has the same association.
+    let preservedMemory: unknown;
+    if (existingMemory !== undefined) {
+      preservedMemory = existingMemory;
+    } else if (
+      !existing &&
+      firstStoredMemory !== undefined &&
+      hasMachineMemory(machines, input.machineId, firstStoredMemory)
+    ) {
+      preservedMemory = firstStoredMemory;
+    }
+    const runConfig: Record<string, unknown> = {
+      ...safeRunConfig,
+      ...(preservedMemory !== undefined ? { memory: preservedMemory } : {}),
+    };
+    const preservedExtras: Record<string, unknown> = {};
+    if (existing) {
+      for (const [key, entry] of Object.entries(existing)) {
+        if (!ROOT_ONLY_ROLE_KEYS.has(key)) preservedExtras[key] = entry;
+      }
+    }
+    const normalizedAlias = multi ? roleAlias(input.alias) : undefined;
+    built.push({
+      ...preservedExtras,
+      machineId: input.machineId,
+      agentConfigId: input.agentConfigId,
+      runConfig,
+      ...(normalizedAlias ? { alias: normalizedAlias } : {}),
+    });
+  }
+  return built;
+}
 
 function hasMachineMemory(
   machines: Map<string, Flock>,
@@ -49,124 +170,11 @@ function hasMachineMemory(
   );
 }
 
-function machineNameFor(meta: Flock, machineId: string): string | undefined {
-  const direct = meta.get(['m', `machine-${machineId}`, 'name']);
-  if (typeof direct === 'string' && direct) return direct;
-  const entry = meta.get(['m', `machine-${machineId}`]);
-  if (record(entry) && typeof entry.name === 'string' && entry.name)
-    return entry.name;
-  return undefined;
-}
-
-function changeRoleTargets(
-  value: Record<string, unknown>,
-  targets: RoleTarget[],
-  changes: TargetChange[],
-  agents: RoleAgent[],
-  machines: Map<string, Flock>,
-) {
-  const changesByMachine = new Map<string, TargetChange>();
-  const sources = new Set<string>();
-  for (const change of changes) {
-    const original = targets.find(
-      (target) => target.machineId === change.fromMachineId,
-    );
-    if (!original || sources.has(change.fromMachineId))
-      throw new Error('role_invalid');
-    sources.add(change.fromMachineId);
-    if (
-      original.machineId === change.machineId &&
-      original.agentConfigId === change.agentConfigId
-    )
-      continue;
-    if (
-      !agents.some(
-        (agent) =>
-          agent.machineId === change.machineId &&
-          agent.id === change.agentConfigId,
-      )
-    )
-      throw new Error('role_target_unavailable');
-    changesByMachine.set(change.fromMachineId, change);
-  }
-  if (!changesByMachine.size) return false;
-
-  const expected = new Map(
-    targets.map((target) => {
-      const destination = changesByMachine.get(target.machineId) ?? target;
-      return [destination.machineId, destination.agentConfigId];
-    }),
-  );
-  if (expected.size !== targets.length) throw new Error('role_invalid');
-
-  const seenSources = new Set<string>();
-  const rewrite = (target: unknown) => {
-    if (!record(target) || typeof target.machineId !== 'string') return target;
-    const machineId = target.machineId;
-    seenSources.add(machineId);
-    const change = changesByMachine.get(machineId);
-    if (!change) return target;
-    const rawMemory = record(target.runConfig)
-      ? target.runConfig.memory
-      : undefined;
-    // Memory associations belong to a machine: preserve on the same machine,
-    // and across machines only when the destination has the same association.
-    const keepMemory =
-      rawMemory !== undefined &&
-      (change.machineId === machineId ||
-        hasMachineMemory(machines, change.machineId, rawMemory));
-    return {
-      ...target,
-      machineId: change.machineId,
-      agentConfigId: change.agentConfigId,
-      runConfig: keepMemory ? { memory: rawMemory } : {},
-    };
-  };
-
-  if (value.v === 2 && Array.isArray(value.targets)) {
-    const next: unknown[] = [];
-    for (const target of value.targets) {
-      if (
-        record(target) &&
-        typeof target.machineId === 'string' &&
-        seenSources.has(target.machineId)
-      )
-        continue;
-      next.push(rewrite(target));
-    }
-    value.targets = next;
-  } else {
-    Object.assign(value, rewrite(value));
-    if (Array.isArray(value.additionalTargets)) {
-      const next: unknown[] = [];
-      for (const target of value.additionalTargets) {
-        if (
-          record(target) &&
-          typeof target.machineId === 'string' &&
-          seenSources.has(target.machineId)
-        )
-          continue;
-        next.push(rewrite(target));
-      }
-      if (next.length) value.additionalTargets = next;
-      else delete value.additionalTargets;
-    }
-  }
-  const updated = readRole(value, value.id)?.targets;
-  if (
-    updated?.length !== expected.size ||
-    updated.some(
-      (target) => expected.get(target.machineId) !== target.agentConfigId,
-    )
-  )
-    throw new Error('role_invalid');
-  return true;
-}
-
 export type RoleWorkspaceOptions = {
   /** Live, caught-up `${workspaceId}:wf:workspace` replica owned by the runtime watcher. */
-  workspaceReplica?: () =>
-    { flock: Flock; missing?: boolean; synced?: boolean } | undefined;
+  workspaceReplica?: () => WorkspaceFlockReplica | undefined;
+  /** Current workspace presence, surfaced as onlineMachineIds when live. */
+  presence?: MachinePresence;
   /** Called after a write lands on the server with the updated Flock and whether it created the stream. */
   onWritten?: (flock: Flock, created: boolean) => void;
   /** Called when a list read finds a stream the watcher still marks as missing. */
@@ -174,12 +182,20 @@ export type RoleWorkspaceOptions = {
 };
 
 export function roleSnapshot(
-  flock: Flock,
+  flock: Pick<Flock, 'scan'>,
   userId: string,
   meta: Flock,
   machines: Map<string, Flock>,
+  presence?: MachinePresence,
 ): AgentRoleSnapshot {
-  const agents: RoleAgent[] = creationOptions(undefined, meta, machines).agents;
+  const created = creationOptions(
+    undefined,
+    meta,
+    machines,
+    [],
+    sensitiveRoleOption,
+  );
+  const agents: RoleAgent[] = created.agents;
   const roles: AgentRoleItem[] = [];
   for (const row of flock.scan({ prefix: ['agentRole'], includeRaw: false })) {
     if (row.key.length !== 2 || row.key[0] !== 'agentRole') continue;
@@ -197,15 +213,15 @@ export function roleSnapshot(
       updatedAt: role.updatedAt,
       targets: role.targets.map((target) => {
         const agent = agents.find(
-          (agent) =>
-            agent.machineId === target.machineId &&
-            agent.id === target.agentConfigId,
+          (entry) =>
+            entry.machineId === target.machineId &&
+            entry.id === target.agentConfigId,
         );
         let state: AgentRoleItem['targets'][number]['state'] = 'configured';
         if (!machines.has(target.machineId)) state = 'machineUnavailable';
         else if (!agent) state = 'agentUnavailable';
         // Memory stays out of the listing; the runtime applies it when the Role runs.
-        const { memory: _memory, ...pinned } = roleRunConfig(target.runConfig);
+        const pinned = publicRoleRunConfig(target.runConfig);
         return {
           machineId: target.machineId,
           agentConfigId: target.agentConfigId,
@@ -226,6 +242,10 @@ export function roleSnapshot(
       (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
     ),
     agents,
+    capabilities: created.capabilities,
+    ...(presence?.state === 'live'
+      ? { onlineMachineIds: [...presence.onlineMachineIds] }
+      : {}),
   };
 }
 
@@ -238,14 +258,20 @@ export async function roleSettings(
   signal: AbortSignal,
   checkScope: () => void = () => {},
   options?: RoleWorkspaceOptions,
-) {
+): Promise<AgentRoleSnapshot> {
   if (!userId || !['list', 'save', 'delete'].includes(request.action))
     throw new Error('role_invalid');
   checkScope();
   const synced =
     request.action === 'list' ? options?.workspaceReplica?.() : undefined;
   if (synced?.synced && !synced.missing)
-    return roleSnapshot(synced.flock, userId, meta, machines);
+    return roleSnapshot(
+      synced.flock,
+      userId,
+      meta,
+      machines,
+      options?.presence,
+    );
   const stream = `${request.workspaceId}:wf:workspace`;
   let replica;
   let missing = false;
@@ -272,18 +298,13 @@ export async function roleSettings(
   }
   const { flock, client } = replica;
   checkScope();
-  const snapshot = () => roleSnapshot(flock, userId, meta, machines);
+  const snapshot = () =>
+    roleSnapshot(flock, userId, meta, machines, options?.presence);
   const before = snapshot();
   if (request.action === 'list') return before;
   const base = request.base;
   const id = request.action === 'save' ? request.id : base?.id;
-  if (
-    typeof id !== 'string' ||
-    !id ||
-    /[\s@\x00-\x1f\x7f]/.test(id) ||
-    id.length > 4096
-  )
-    throw new Error('role_invalid');
+  if (!isRoleIdentifier(id)) throw new Error('role_invalid');
   const key = ['agentRole', id];
   const raw = flock.get(key);
   const current = before.roles.find((role) => role.id === id);
@@ -299,17 +320,12 @@ export async function roleSettings(
       'revision',
       'updatedAt',
     ] as const;
-    const targets = (value: AgentRoleItem) =>
-      value.targets.map((target) => [
-        target.machineId,
-        target.agentConfigId,
-        target.alias ?? '',
-      ]);
     if (
       !Array.isArray(base.targets) ||
       !base.targets.every(record) ||
       fields.some((field) => current[field] !== base[field]) ||
-      JSON.stringify(targets(current)) !== JSON.stringify(targets(base))
+      roleTargetsSignature(current.targets) !==
+        roleTargetsSignature(base.targets)
     )
       throw new Error('role_conflict');
   } else if (raw !== undefined) throw new Error('role_conflict');
@@ -338,47 +354,81 @@ export async function roleSettings(
     )
       throw new Error('role_invalid');
     const slug = roleSlug(fields.name);
-    if (
-      before.roles.some(
-        (role) =>
-          role.id !== id &&
-          [role.name, ...role.targets.map((t) => t.alias ?? '')].some(
-            (label) => roleSlug(label) === slug,
-          ),
-      ) ||
-      current?.targets.some(
-        (target) => !!target.alias && roleSlug(target.alias) === slug,
-      )
-    )
-      throw new Error('role_duplicate');
+    const otherSlugs = new Set<string>();
+    for (const role of before.roles) {
+      if (role.id === id) continue;
+      otherSlugs.add(roleSlug(role.name));
+      for (const target of role.targets) {
+        if (target.alias) otherSlugs.add(roleSlug(target.alias));
+      }
+    }
+    if (otherSlugs.has(slug)) throw new Error('role_duplicate');
     let value: Record<string, unknown>;
     let switched = false;
-    if (current && record(raw)) {
-      value = { ...raw };
-      switched = changeRoleTargets(
-        value,
-        current.targets,
-        request.targetChanges ?? [],
+    if (request.targets !== undefined) {
+      if (!Array.isArray(request.targets)) throw new Error('role_invalid');
+      const built = buildAuthoredTargets(
+        request.targets,
+        record(raw) ? raw : undefined,
         before.agents,
         machines,
       );
+      if (built.length > 1) {
+        const ownSlugs = new Set([slug]);
+        for (const entry of built) {
+          const aliasSlug =
+            typeof entry.alias === 'string' ? roleSlug(entry.alias) : '';
+          if (!aliasSlug) continue;
+          if (otherSlugs.has(aliasSlug) || ownSlugs.has(aliasSlug))
+            throw new Error('role_duplicate');
+          ownSlugs.add(aliasSlug);
+        }
+      }
+      value =
+        current && record(raw)
+          ? { ...raw }
+          : {
+              v: 1,
+              id,
+              ownerUserId: userId,
+              createdAt: Date.now(),
+            };
+      if (built.length === 1) {
+        const [first] = built;
+        delete value.targets;
+        delete value.additionalTargets;
+        delete value.alias;
+        Object.assign(value, first, { v: 1 });
+      } else {
+        delete value.machineId;
+        delete value.agentConfigId;
+        delete value.runConfig;
+        delete value.alias;
+        delete value.additionalTargets;
+        value.v = 2;
+        value.targets = built;
+      }
+      const nextTargets = built.map((entry) => ({
+        machineId: String(entry.machineId),
+        agentConfigId: String(entry.agentConfigId),
+        alias: typeof entry.alias === 'string' ? entry.alias : undefined,
+        runConfig: entry.runConfig,
+      }));
+      switched =
+        !current ||
+        roleTargetsSignature(current.targets) !==
+          roleTargetsSignature(nextTargets);
+    } else if (current && record(raw)) {
+      // Metadata-only edit (e.g. Role proposal acceptance) keeps existing targets intact.
+      if (
+        current.targets.some(
+          (target) => !!target.alias && roleSlug(target.alias) === slug,
+        )
+      )
+        throw new Error('role_duplicate');
+      value = { ...raw };
     } else {
-      if (request.targetChanges?.length) throw new Error('role_invalid');
-      const agent = before.agents.find(
-        (agent) =>
-          agent.id === request.target?.agentConfigId &&
-          agent.machineId === request.target?.machineId,
-      );
-      if (!agent) throw new Error('role_target_unavailable');
-      value = {
-        v: 1,
-        id,
-        ownerUserId: userId,
-        createdAt: Date.now(),
-        machineId: agent.machineId,
-        agentConfigId: agent.id,
-        runConfig: {},
-      };
+      throw new Error('role_invalid');
     }
     const name = fields.name.trim(),
       description = fields.description,

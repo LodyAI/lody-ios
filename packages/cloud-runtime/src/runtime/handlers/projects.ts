@@ -1,4 +1,3 @@
-import type { CreationOptions as CreationOptionsWire } from '../../contract/methods.ts';
 import { projectRows } from '../../protocol/catalog.ts';
 import { creationOptions } from '../create-session';
 import { createCapabilityRefresh } from '../capability-refresh';
@@ -15,7 +14,11 @@ import { availableCreationOptions } from '../machine-presence';
 import { readWorkspaceProjects } from '../project-groups';
 import { projectGroupItems } from '../../protocol/project-groups.ts';
 import { runProjectSettings } from '../project-settings';
-import { scopedWorkspaceGrant, type RuntimeContext } from './context.ts';
+import {
+  scopedWorkspaceGrant,
+  waitCatchUp,
+  type RuntimeContext,
+} from './context.ts';
 
 export function registerProjects(ctx: RuntimeContext) {
   const { channel, state, getGrant } = ctx;
@@ -52,28 +55,9 @@ export function registerProjects(ctx: RuntimeContext) {
     }
     return controller.signal;
   }
-  async function waitCatchUp(modes: readonly string[]) {
-    const pending = modes.flatMap((mode) => {
-      const waiting =
-        mode === 'meta'
-          ? state.unhealthy.has('meta') || !state.metaReplica
-          : state.unhealthy.has(mode) || !state.machineReplicas.has(mode);
-      const wait = waiting ? state.catchingUp?.get(mode) : undefined;
-      return wait ? [wait] : [];
-    });
-    if (!pending.length) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      Promise.all(pending),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, 3000);
-      }),
-    ]);
-    if (timer !== undefined) clearTimeout(timer);
-  }
   channel.handle('creationOptions', async (args) => {
     if (args.workspaceId === state.workspace) {
-      await waitCatchUp(['meta']);
+      await waitCatchUp(state, ['meta']);
       if (
         args.workspaceId === state.workspace &&
         state.metaReplica &&
@@ -100,7 +84,7 @@ export function registerProjects(ctx: RuntimeContext) {
           modes.delete('meta');
           machineModes = [...modes];
         }
-        await waitCatchUp(machineModes);
+        await waitCatchUp(state, machineModes);
       }
     }
     if (
@@ -117,11 +101,8 @@ export function registerProjects(ctx: RuntimeContext) {
       ),
       refreshMissing.rows(state.workspace),
     );
-    if (args.includeOffline) return options as CreationOptionsWire;
-    const available = availableCreationOptions(
-      options,
-      state.presence,
-    ) as CreationOptionsWire;
+    if (args.includeOffline) return options;
+    const available = availableCreationOptions(options, state.presence);
     if (args.agentConfigId)
       refreshMissing(state.workspace, {
         ...available,
@@ -160,7 +141,7 @@ export function registerProjects(ctx: RuntimeContext) {
       browsers.delete(args.browserId);
       return { outcome: 'cancelled' };
     }
-    await waitCatchUp(['meta']);
+    await waitCatchUp(state, ['meta']);
     if (
       args.workspaceId !== state.workspace ||
       !state.metaReplica ||
@@ -206,7 +187,7 @@ export function registerProjects(ctx: RuntimeContext) {
       return { outcome: 'machines', machines };
     }
     const { machineId } = args;
-    await waitCatchUp([machineId]);
+    await waitCatchUp(state, [machineId]);
     if (
       args.workspaceId !== state.workspace ||
       !machineReplicas.has(machineId) ||

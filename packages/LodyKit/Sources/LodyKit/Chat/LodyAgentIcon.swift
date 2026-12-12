@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Agent provider marks (`lody-agent-<name>` in AgentIcons.xcassets, imported from web's
 /// `agent-icon.tsx` assets; Android converts the same SVGs, `android/scripts/agent-icons.mjs`).
@@ -170,4 +173,21 @@ enum LodyAgentIcon {
     let canonical = aliases[kind] ?? kind
     return modelKinds.contains(canonical) ? "lody-agent-\(canonical)" : nil
   }
+
+  #if canImport(UIKit)
+  /// UIKit brand mark preserving the asset catalog's original colors for bundled agent logos,
+  /// falling back to a tinted SF Symbol for custom commands and unknown providers.
+  static func uiImage(cliType: String?, agentType: String?) -> UIImage? {
+    switch mark(cliType: cliType, agentType: agentType) {
+    case .asset(let name):
+      return UIImage(named: name)
+        ?? UIImage(named: name, in: .lody, with: nil)
+        ?? UIImage(systemName: "sparkles")
+    case .terminal:
+      return UIImage(systemName: "terminal")
+    case .generic:
+      return UIImage(systemName: "sparkles")
+    }
+  }
+  #endif
 }

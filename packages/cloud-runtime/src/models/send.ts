@@ -11,10 +11,11 @@ export type ConfigOption = {
   name: string;
   description?: string;
   category?: string;
-  type: 'select' | 'boolean';
-  currentValue?: string | boolean;
   options: CapabilityChoice[];
-};
+} & (
+  | { type: 'select'; currentValue?: string }
+  | { type: 'boolean'; currentValue?: boolean }
+);
 
 export type AgentSessionDefaults = {
   modelId?: string;

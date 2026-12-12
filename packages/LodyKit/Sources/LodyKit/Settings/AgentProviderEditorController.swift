@@ -567,7 +567,16 @@ final class AgentProviderEditorController: LodyFormController {
   }
 
   private func openPrompt() {
-    let page = AgentProviderPromptController(draft: draft, editable: editable)
+    let page = LodyPromptEditorController(
+      id: "provider-prompt-input",
+      title: AgentProviderSections.text("customPrompt"),
+      editable: editable,
+      read: { [weak draft] in draft?.prompt ?? "" },
+      write: { [weak draft] next in
+        draft?.prompt = next
+        draft?.notifyChanged()
+      }
+    )
     LodyShell.shared.pushNative(page, title: page.title ?? "", from: self)
   }
 

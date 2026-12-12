@@ -14,7 +14,7 @@ typealias Target = RuntimeContract.AgentRoleItemTargetsItem
 func role(
   _ id: String, _ name: String, machine: String = "m1", config: String = "a1",
   state: RuntimeContract.AgentRoleItemTargetsItemState = .configured,
-  pins: RuntimeContract.AgentRoleItemTargetsItemRunConfig? = nil
+  pins: RuntimeContract.AgentRoleRunConfig? = nil
 ) -> Role {
   Role(
     id: id, ownerUserId: "u1", visibility: .private, name: name, description: "", promptPrefix: "Do it.",

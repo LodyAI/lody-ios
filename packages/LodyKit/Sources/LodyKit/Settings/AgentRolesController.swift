@@ -6,8 +6,10 @@ class AgentRolesController: UIViewController {
   let list = LodyGroupedList(frame: .zero)
   let scope: SettingsScope
   private let service: AgentRoleService
+  private let search = LodyNavigationSearch()
   private var workspace = SettingsWorkspace()
   private var snapshot: AgentRoleSnapshot?
+  private var query = ""
   private var loading = true
   private var failed = false
   private var pulled = false
@@ -24,6 +26,8 @@ class AgentRolesController: UIViewController {
   private var store: SettingsSnapshotStore<AgentRoleSnapshot> {
     SettingsSnapshotStore(kind: "agent-roles", userId: workspace.userId, workspaceId: workspace.workspaceId)
   }
+
+  private var searchable: Bool { (snapshot?.roles.count ?? 0) > AgentRoleSections.searchThreshold }
 
   init(scope: SettingsScope = .catalog, service: @escaping AgentRoleService = AgentRolesController.cloud) {
     self.scope = scope
@@ -48,6 +52,23 @@ class AgentRolesController: UIViewController {
     list.forwarded = { [weak self] name, body in self?.event(name, body) }
     list.setRefreshEnabled(true)
     view.addSubview(list)
+
+    search.configure(LodyNavigationSearch.Config(
+      placeholder: AgentRoleSections.text("search"),
+      placement: "stacked",
+      hideWhenScrolling: false,
+      autoCapitalize: "none",
+      obscureBackground: false,
+      hideNavigationBar: false
+    ))
+    search.emit = { [weak self] event, text in
+      guard let self, event == "change" || event == "cancel" else { return }
+      let next = event == "cancel" ? "" : text
+      guard next != self.query else { return }
+      self.query = next
+      self.render()
+    }
+
     observer = NotificationCenter.default.addObserver(forName: scope.change, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.handleScopeChange() }
     }
@@ -63,6 +84,7 @@ class AgentRolesController: UIViewController {
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    renderHeader()
     if pendingRefresh, !loading, !mutating {
       pendingRefresh = false
       refresh()
@@ -106,6 +128,7 @@ class AgentRolesController: UIViewController {
     guard force || next.key != workspace.key else { return }
     workspace = next
     snapshot = nil
+    query = ""
     syncedAt = nil
     live = false
     mutating = false
@@ -157,6 +180,7 @@ class AgentRolesController: UIViewController {
   }
 
   private func render() {
+    if !searchable, !query.isEmpty { query = "" }
     let state = LodyListState.make(
       title: AgentRoleSections.text("unavailable"), hasData: snapshot != nil, loading: loading, failed: failed,
       syncedAt: syncedAt
@@ -165,17 +189,48 @@ class AgentRolesController: UIViewController {
     list.setLoading(state.loading)
     list.setNotice(state.notice)
     list.setUnavailable(state.unavailable)
-    list.setPlaceholder(snapshot?.roles.isEmpty == true ? AgentRoleSections.text("empty") : "")
-    list.setSections(snapshot.map { AgentRoleSections.make($0.roles, userId: workspace.userId) } ?? [])
+    if let snapshot {
+      let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let visibleRoles: [AgentRole]
+      if needle.isEmpty {
+        visibleRoles = snapshot.roles
+      } else {
+        visibleRoles = snapshot.roles.filter { role in
+          role.name.lowercased().contains(needle)
+            || role.description.lowercased().contains(needle)
+            || role.targets.contains {
+              $0.machineName.lowercased().contains(needle)
+                || $0.agentName.lowercased().contains(needle)
+                || ($0.alias?.lowercased().contains(needle) == true)
+            }
+        }
+      }
+      list.setPlaceholder(visibleRoles.isEmpty ? AgentRoleSections.text(needle.isEmpty ? "empty" : "noMatchingRoles") : "")
+      list.setSections(
+        AgentRoleSections.make(
+          visibleRoles,
+          userId: workspace.userId,
+          agents: snapshot.agents,
+          capabilities: snapshot.capabilities ?? [],
+          onlineMachineIds: snapshot.onlineMachineIds.map(Set.init)
+        ),
+        animated: false
+      )
+    } else {
+      list.setPlaceholder("")
+      list.setSections([], animated: false)
+    }
     renderHeader()
   }
 
   private func renderHeader() {
+    guard let item = parent?.navigationItem else { return }
+    LodyNavigationHeader.of(item).search = searchable ? search : nil
     let add = LodyFormController.barButton(symbol: "plus", label: AgentRoleSections.text("add")) { [weak self] in
       self?.edit(nil)
     }
     add.isEnabled = live && snapshot?.agents.isEmpty == false
-    parent?.navigationItem.rightBarButtonItems = [add]
+    item.rightBarButtonItems = [add]
   }
 
   private func event(_ name: String, _ body: [String: Any]) {
@@ -198,7 +253,12 @@ class AgentRolesController: UIViewController {
     if role == nil, !live { return }
     let key = workspace.key
     let editor = AgentRoleEditorController(
-      workspace: workspace, scope: scope, role: role, agents: snapshot.agents, writable: live, service: service
+      workspace: workspace,
+      scope: scope,
+      role: role,
+      snapshot: snapshot,
+      writable: live,
+      service: service
     )
     var previous: AgentRoleSnapshot?
     editor.willChange = { [weak self] id, next in
@@ -239,7 +299,8 @@ class AgentRolesController: UIViewController {
         self.refresh()
       }
     }
-    LodyShell.shared.presentNative(editor, title: AgentRoleSections.text(role == nil ? "add" : "edit"))
+    let pageTitle = role?.name.isEmpty == false ? (role?.name ?? "") : AgentRoleSections.text("add")
+    LodyShell.shared.pushNative(editor, title: pageTitle, from: self)
   }
 
   static func cloud(_ request: AgentRoleRequest) async throws -> AgentRoleSnapshot {
@@ -250,8 +311,15 @@ class AgentRolesController: UIViewController {
       switch request {
       case .list:
         .list(.init(workspaceId: workspaceId, userId: userId))
-      case .save(let id, let base, let fields, let target, let targetChanges):
-        .save(.init(workspaceId: workspaceId, userId: userId, id: id, base: base, fields: fields, target: target, targetChanges: targetChanges))
+      case .save(let id, let base, let fields, let targets):
+        .save(.init(
+          workspaceId: workspaceId,
+          userId: userId,
+          id: id,
+          base: base,
+          fields: fields,
+          targets: targets
+        ))
       case .delete(let base):
         .delete(.init(workspaceId: workspaceId, userId: userId, base: base))
       }
