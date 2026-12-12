@@ -201,6 +201,8 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     collection.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     collection.backgroundColor = .clear
     collection.delegate = self
+    collection.allowsSelectionDuringEditing = true
+    collection.allowsMultipleSelectionDuringEditing = true
     collection.accessibilityIdentifier = "home-chat-list"
     addSubview(collection)
     handleDragPan.maximumNumberOfTouches = 1
@@ -432,6 +434,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     dataSource.apply(snapshot, animatingDifferences: window != nil && !UIAccessibility.isReduceMotionEnabled) { [weak self] in
       guard let self, self.sectionGeneration == generation else { return }
       self.applyingSections = false
+      if self.selectingArchive { self.refreshSelection() }
       self.updateTopFade()
       self.rebuildProjectIndex()
     }
@@ -710,7 +713,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   private func configure(_ cell: UICollectionViewListCell, _ item: Item) {
     guard let entry = entries[item] else { return }
     let muted = archivedStyle
-    let current = entry.kind == .session && entry.row.id == selectedRowId
+    let current = selectingArchive ? cell.isSelected : (entry.kind == .session && entry.row.id == selectedRowId)
     let emit: (String) -> Void = { [weak self] action in
       self?.forwarded?("rowAction", ["id": entry.row.id, "actionId": action])
     }
@@ -727,10 +730,10 @@ final class ChatListView: UIView, UICollectionViewDelegate {
         ChatRowContent(
           row: entry.row, details: details, owner: owners[entry.row.id], muted: muted,
           showReorderHandle: isReordering && draggable(item),
-          expanded: entry.canToggle ? entry.expanded : nil,
+          expanded: entry.canToggle && !selectingArchive ? entry.expanded : nil,
           onOpen: { [weak self] in self?.openSelecting(item, id: entry.row.id) },
           onToggle: { [weak self] in self?.toggleOpener(entry.row.id) },
-          collapseFamily: entry.firstChild ? { [weak self] in self?.toggleOpener(entry.row.parentId) } : nil,
+          collapseFamily: entry.firstChild && !selectingArchive ? { [weak self] in self?.toggleOpener(entry.row.parentId) } : nil,
           moveUp: moveDirections[item.row]?.up == true ? move(item.row, up: true) : nil,
           moveDown: moveDirections[item.row]?.down == true ? move(item.row, up: false) : nil
         )
@@ -741,7 +744,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     }
     .margins(.all, 0)
     .minSize(height: entry.kind == .session && !entry.row.parentId.isEmpty ? LodySize.controlMd : LodySize.listRow)
-    cell.accessories = []
+    cell.accessories = selectingArchive && entry.kind == .session ? [.multiselect()] : []
     // iOS highlights rows on press; Android uses ripple.
     // The archived page is already as grey as fill.pressed, so it highlights with a translucent fill.
     let pressed = archivedStyle ? LodyUIColor.fillSelected : LodyUIColor.fillPressed
@@ -772,7 +775,79 @@ final class ChatListView: UIView, UICollectionViewDelegate {
 
   // MARK: Interaction
 
+  var archiveScope: String? {
+    didSet { if oldValue != archiveScope { endSelection() } }
+  }
+  var selectionChanged: ((Int?, Bool) -> Void)?
+  private(set) var selectingArchive = false
+  private var archiveItems: [Item] {
+    dataSource.snapshot().itemIdentifiers.filter { entries[$0]?.kind == .session }
+  }
+  var selectedArchives: Set<String> {
+    Set((collection.indexPathsForSelectedItems ?? []).compactMap { dataSource.itemIdentifier(for: $0)?.row })
+  }
+
+  func beginSelection(_ id: String? = nil) {
+    guard archiveScope != nil, !selectingArchive, !archiveItems.isEmpty else { return }
+    collection.clearSelection(animated: false)
+    selectingArchive = true
+    collection.isEditing = true
+    if let id, let item = archiveItems.first(where: { $0.row == id }), let path = dataSource.indexPath(for: item) {
+      collection.selectItem(at: path, animated: false, scrollPosition: [])
+    }
+    refreshSelection()
+  }
+
+  func endSelection() {
+    guard selectingArchive else { return }
+    selectingArchive = false
+    collection.clearSelection(animated: false)
+    collection.isEditing = false
+    collection.allowsMultipleSelection = false
+    refreshSelection()
+  }
+
+  func toggleAll() {
+    guard selectingArchive else { return }
+    let items = archiveItems
+    if selectedArchives.count == items.count {
+      collection.clearSelection(animated: false)
+    } else {
+      for item in items {
+        if let path = dataSource.indexPath(for: item) {
+          collection.selectItem(at: path, animated: false, scrollPosition: [])
+        }
+      }
+    }
+    refreshSelection()
+  }
+
+  private func refreshSelection() {
+    let count = selectedArchives.count
+    selectionChanged?(selectingArchive ? count : nil, count == archiveItems.count)
+    for path in collection.indexPathsForVisibleItems {
+      if let cell = collection.cellForItem(at: path) as? UICollectionViewListCell,
+        let item = dataSource.itemIdentifier(for: path) { configure(cell, item) }
+    }
+  }
+
+  func collectionView(_ collectionView: UICollectionView, shouldBeginMultipleSelectionInteractionAt indexPath: IndexPath) -> Bool {
+    archiveScope != nil
+  }
+
+  func collectionView(_ collectionView: UICollectionView, didBeginMultipleSelectionInteractionAt indexPath: IndexPath) {
+    selectingArchive = true
+    collectionView.isEditing = true
+    refreshSelection()
+  }
+
+  func collectionView(_ collectionView: UICollectionView, didDeselectItemAt indexPath: IndexPath) {
+    if selectingArchive { refreshSelection() }
+  }
+
+
   func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+    if selectingArchive { refreshSelection(); return }
     if isReordering {
       collectionView.deselectItem(at: indexPath, animated: false)
       return
@@ -790,13 +865,19 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   }
 
   private func openSelecting(_ item: Item, id: String) {
+    if selectingArchive, let path = dataSource.indexPath(for: item) {
+      if selectedArchives.contains(id) { collection.deselectItem(at: path, animated: false) }
+      else { collection.selectItem(at: path, animated: false, scrollPosition: []) }
+      refreshSelection()
+      return
+    }
     guard !isReordering else { return }
     if let path = dataSource.indexPath(for: item) { collection.selectItem(at: path, animated: false, scrollPosition: []) }
     forwarded?("rowPress", ["id": id])
   }
 
   private func swipe(_ path: IndexPath, leading: Bool) -> UISwipeActionsConfiguration? {
-    guard !isReordering else { return nil }
+    guard !selectingArchive, !isReordering else { return nil }
     guard let item = dataSource.itemIdentifier(for: path), let entry = entries[item], entry.kind == .session else { return nil }
     let actions = (leading ? entry.row.leadingActions : entry.row.actions).map { action in
       let contextual = UIContextualAction(style: action.destructive ? .destructive : .normal, title: action.title) { [weak self] _, _, done in
@@ -820,7 +901,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   func collectionView(
     _ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint
   ) -> UIContextMenuConfiguration? {
-    guard !isReordering, let path = indexPaths.first, let item = dataSource.itemIdentifier(for: path),
+    guard !selectingArchive, !isReordering, let path = indexPaths.first, let item = dataSource.itemIdentifier(for: path),
       let entry = entries[item], let menu = rowMenu(item)
     else { return nil }
     let row = entry.row
@@ -861,6 +942,11 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     let primary = row.menuActions.filter { !$0.destructive && $0.id != "archive" }.map(makeAction)
     let lifecycle = row.menuActions.filter { $0.destructive || $0.id == "archive" }.map(makeAction)
     var children: [UIMenuElement] = leading
+    if archiveScope != nil {
+      children.append(UIAction(title: String(localized: "home.batch.select", bundle: .lody), image: UIImage(systemName: "checkmark.circle")) { [weak self] _ in
+        self?.beginSelection(row.id)
+      })
+    }
     if !primary.isEmpty {
       children.append(UIMenu(options: .displayInline, children: primary))
     }

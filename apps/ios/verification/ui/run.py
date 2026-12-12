@@ -490,6 +490,8 @@ try:
                         launch.extend(('--ui-review-status-hold', '--ui-review-status-undo'))
                     if case == 'navigation':
                         launch.append('--ui-verify-session-tabs')
+                    if case in {'session-delete', 'session-delete-pad'}:
+                        launch.append('--ui-verify-archive-selection')
                     if case in {'session-search', 'session-search-pad'}:
                         launch.append('--ui-verify-search')
                     if case in {'morph', 'sheet-zoom-project', 'mentions-production', 'mentions-room', 'home', 'home-create', 'home-settings', 'home-workspace', 'ipad', 'ipad-create', 'ipad-chrome', 'ipad-sidebar'}:
