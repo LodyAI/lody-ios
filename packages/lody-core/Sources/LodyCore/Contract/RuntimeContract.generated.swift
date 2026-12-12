@@ -7387,14 +7387,41 @@ extension RuntimeContract {
     }
   }
 
+  public struct LocalProjectsParamsRoots: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var browserId: String
+    public var userId: String
+    public var machineId: String
+    public init(workspaceId: String, browserId: String, userId: String, machineId: String) {
+      self.workspaceId = workspaceId
+      self.browserId = browserId
+      self.userId = userId
+      self.machineId = machineId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.browserId = try c.decode(String.self, forKey: Key("browserId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.browserId, forKey: Key("browserId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+    }
+  }
+
   public struct LocalProjectsParamsBrowse: Codable, Sendable, Equatable {
     public var workspaceId: String
     public var browserId: String
     public var userId: String
-    public var machineId: String?
+    public var machineId: String
     public var path: String?
     public var cursor: String?
-    public init(workspaceId: String, browserId: String, userId: String, machineId: String? = nil, path: String? = nil, cursor: String? = nil) {
+    public init(workspaceId: String, browserId: String, userId: String, machineId: String, path: String? = nil, cursor: String? = nil) {
       self.workspaceId = workspaceId
       self.browserId = browserId
       self.userId = userId
@@ -7407,7 +7434,7 @@ extension RuntimeContract {
       self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
       self.browserId = try c.decode(String.self, forKey: Key("browserId"))
       self.userId = try c.decode(String.self, forKey: Key("userId"))
-      self.machineId = try c.decodeIfPresent(String.self, forKey: Key("machineId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
       self.path = try c.decodeIfPresent(String.self, forKey: Key("path"))
       self.cursor = try c.decodeIfPresent(String.self, forKey: Key("cursor"))
     }
@@ -7416,9 +7443,44 @@ extension RuntimeContract {
       try c.encode(self.workspaceId, forKey: Key("workspaceId"))
       try c.encode(self.browserId, forKey: Key("browserId"))
       try c.encode(self.userId, forKey: Key("userId"))
-      try c.encodeIfPresent(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
       try c.encodeIfPresent(self.path, forKey: Key("path"))
       try c.encodeIfPresent(self.cursor, forKey: Key("cursor"))
+    }
+  }
+
+  public struct LocalProjectsParamsCreateDirectory: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var browserId: String
+    public var userId: String
+    public var machineId: String
+    public var path: String
+    public var name: String
+    public init(workspaceId: String, browserId: String, userId: String, machineId: String, path: String, name: String) {
+      self.workspaceId = workspaceId
+      self.browserId = browserId
+      self.userId = userId
+      self.machineId = machineId
+      self.path = path
+      self.name = name
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.browserId = try c.decode(String.self, forKey: Key("browserId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+      self.path = try c.decode(String.self, forKey: Key("path"))
+      self.name = try c.decode(String.self, forKey: Key("name"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.browserId, forKey: Key("browserId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.path, forKey: Key("path"))
+      try c.encode(self.name, forKey: Key("name"))
     }
   }
 
@@ -7426,9 +7488,9 @@ extension RuntimeContract {
     public var workspaceId: String
     public var browserId: String
     public var userId: String
-    public var machineId: String?
-    public var path: String?
-    public init(workspaceId: String, browserId: String, userId: String, machineId: String? = nil, path: String? = nil) {
+    public var machineId: String
+    public var path: String
+    public init(workspaceId: String, browserId: String, userId: String, machineId: String, path: String) {
       self.workspaceId = workspaceId
       self.browserId = browserId
       self.userId = userId
@@ -7440,23 +7502,25 @@ extension RuntimeContract {
       self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
       self.browserId = try c.decode(String.self, forKey: Key("browserId"))
       self.userId = try c.decode(String.self, forKey: Key("userId"))
-      self.machineId = try c.decodeIfPresent(String.self, forKey: Key("machineId"))
-      self.path = try c.decodeIfPresent(String.self, forKey: Key("path"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+      self.path = try c.decode(String.self, forKey: Key("path"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.workspaceId, forKey: Key("workspaceId"))
       try c.encode(self.browserId, forKey: Key("browserId"))
       try c.encode(self.userId, forKey: Key("userId"))
-      try c.encodeIfPresent(self.machineId, forKey: Key("machineId"))
-      try c.encodeIfPresent(self.path, forKey: Key("path"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.path, forKey: Key("path"))
     }
   }
 
   public enum LocalProjectsParams: Codable, Sendable, Equatable {
     case cancel(LocalProjectsParamsCancel)
     case machines(LocalProjectsParamsMachines)
+    case roots(LocalProjectsParamsRoots)
     case browse(LocalProjectsParamsBrowse)
+    case createDirectory(LocalProjectsParamsCreateDirectory)
     case add(LocalProjectsParamsAdd)
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -7464,7 +7528,9 @@ extension RuntimeContract {
       switch tag {
       case "cancel": self = .cancel(try LocalProjectsParamsCancel(from: decoder))
       case "machines": self = .machines(try LocalProjectsParamsMachines(from: decoder))
+      case "roots": self = .roots(try LocalProjectsParamsRoots(from: decoder))
       case "browse": self = .browse(try LocalProjectsParamsBrowse(from: decoder))
+      case "createDirectory": self = .createDirectory(try LocalProjectsParamsCreateDirectory(from: decoder))
       case "add": self = .add(try LocalProjectsParamsAdd(from: decoder))
       default: throw DecodingError.dataCorruptedError(forKey: Key("action"), in: c, debugDescription: "Unknown action \(tag)")
       }
@@ -7478,8 +7544,14 @@ extension RuntimeContract {
       case .machines(let value):
         try c.encode("machines", forKey: Key("action"))
         try value.encode(to: encoder)
+      case .roots(let value):
+        try c.encode("roots", forKey: Key("action"))
+        try value.encode(to: encoder)
       case .browse(let value):
         try c.encode("browse", forKey: Key("action"))
+        try value.encode(to: encoder)
+      case .createDirectory(let value):
+        try c.encode("createDirectory", forKey: Key("action"))
         try value.encode(to: encoder)
       case .add(let value):
         try c.encode("add", forKey: Key("action"))
@@ -7502,19 +7574,35 @@ extension RuntimeContract {
   public struct LocalProjectsResultMachinesMachinesItem: Codable, Sendable, Equatable {
     public var id: String
     public var name: String
-    public init(id: String, name: String) {
+    public var os: String?
+    public var online: Bool?
+    public var supportsCreateDirectory: Bool
+    public var canAdd: Bool
+    public init(id: String, name: String, os: String? = nil, online: Bool? = nil, supportsCreateDirectory: Bool, canAdd: Bool) {
       self.id = id
       self.name = name
+      self.os = os
+      self.online = online
+      self.supportsCreateDirectory = supportsCreateDirectory
+      self.canAdd = canAdd
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.id = try c.decode(String.self, forKey: Key("id"))
       self.name = try c.decode(String.self, forKey: Key("name"))
+      self.os = try c.decodeIfPresent(String.self, forKey: Key("os"))
+      self.online = try c.decodeIfPresent(Bool.self, forKey: Key("online"))
+      self.supportsCreateDirectory = try c.decode(Bool.self, forKey: Key("supportsCreateDirectory"))
+      self.canAdd = try c.decode(Bool.self, forKey: Key("canAdd"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.id, forKey: Key("id"))
       try c.encode(self.name, forKey: Key("name"))
+      try c.encodeIfPresent(self.os, forKey: Key("os"))
+      try c.encodeIfPresent(self.online, forKey: Key("online"))
+      try c.encode(self.supportsCreateDirectory, forKey: Key("supportsCreateDirectory"))
+      try c.encode(self.canAdd, forKey: Key("canAdd"))
     }
   }
 
@@ -7533,26 +7621,71 @@ extension RuntimeContract {
     }
   }
 
+  public enum LocalProjectsResultRootsPlatform: String, Codable, Sendable, Equatable, CaseIterable {
+    case darwin = "darwin"
+    case linux = "linux"
+    case win32 = "win32"
+  }
+
+  public struct LocalProjectsResultRoots: Codable, Sendable, Equatable {
+    public var platform: LocalProjectsResultRootsPlatform
+    public var pathSeparator: String
+    public var homeDir: String
+    public var drives: [String]?
+    public init(platform: LocalProjectsResultRootsPlatform, pathSeparator: String, homeDir: String, drives: [String]? = nil) {
+      self.platform = platform
+      self.pathSeparator = pathSeparator
+      self.homeDir = homeDir
+      self.drives = drives
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.platform = try c.decode(LocalProjectsResultRootsPlatform.self, forKey: Key("platform"))
+      self.pathSeparator = try c.decode(String.self, forKey: Key("pathSeparator"))
+      self.homeDir = try c.decode(String.self, forKey: Key("homeDir"))
+      self.drives = try c.decodeIfPresent([String].self, forKey: Key("drives"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.platform, forKey: Key("platform"))
+      try c.encode(self.pathSeparator, forKey: Key("pathSeparator"))
+      try c.encode(self.homeDir, forKey: Key("homeDir"))
+      try c.encodeIfPresent(self.drives, forKey: Key("drives"))
+    }
+  }
+
   public struct LocalProjectsResultDirectoryEntriesItem: Codable, Sendable, Equatable {
     public var name: String
     public var absolutePath: String
     public var error: String?
-    public init(name: String, absolutePath: String, error: String? = nil) {
+    public var isGit: Bool?
+    public var hidden: Bool?
+    public var registeredProjectId: String?
+    public init(name: String, absolutePath: String, error: String? = nil, isGit: Bool? = nil, hidden: Bool? = nil, registeredProjectId: String? = nil) {
       self.name = name
       self.absolutePath = absolutePath
       self.error = error
+      self.isGit = isGit
+      self.hidden = hidden
+      self.registeredProjectId = registeredProjectId
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.name = try c.decode(String.self, forKey: Key("name"))
       self.absolutePath = try c.decode(String.self, forKey: Key("absolutePath"))
       self.error = try c.decodeIfPresent(String.self, forKey: Key("error"))
+      self.isGit = try c.decodeIfPresent(Bool.self, forKey: Key("isGit"))
+      self.hidden = try c.decodeIfPresent(Bool.self, forKey: Key("hidden"))
+      self.registeredProjectId = try c.decodeIfPresent(String.self, forKey: Key("registeredProjectId"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.name, forKey: Key("name"))
       try c.encode(self.absolutePath, forKey: Key("absolutePath"))
       try c.encodeIfPresent(self.error, forKey: Key("error"))
+      try c.encodeIfPresent(self.isGit, forKey: Key("isGit"))
+      try c.encodeIfPresent(self.hidden, forKey: Key("hidden"))
+      try c.encodeIfPresent(self.registeredProjectId, forKey: Key("registeredProjectId"))
     }
   }
 
@@ -7587,25 +7720,46 @@ extension RuntimeContract {
     }
   }
 
+  public struct LocalProjectsResultDirectoryCreated: Codable, Sendable, Equatable {
+    public var path: String
+    public init(path: String) {
+      self.path = path
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.path = try c.decode(String.self, forKey: Key("path"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.path, forKey: Key("path"))
+    }
+  }
+
   public struct LocalProjectsResultProject: Codable, Sendable, Equatable {
     public var project: Project
-    public init(project: Project) {
+    public var alreadyRegistered: Bool?
+    public init(project: Project, alreadyRegistered: Bool? = nil) {
       self.project = project
+      self.alreadyRegistered = alreadyRegistered
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.project = try c.decode(Project.self, forKey: Key("project"))
+      self.alreadyRegistered = try c.decodeIfPresent(Bool.self, forKey: Key("alreadyRegistered"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.project, forKey: Key("project"))
+      try c.encodeIfPresent(self.alreadyRegistered, forKey: Key("alreadyRegistered"))
     }
   }
 
   public enum LocalProjectsResult: Codable, Sendable, Equatable {
     case cancelled(LocalProjectsResultCancelled)
     case machines(LocalProjectsResultMachines)
+    case roots(LocalProjectsResultRoots)
     case directory(LocalProjectsResultDirectory)
+    case directoryCreated(LocalProjectsResultDirectoryCreated)
     case project(LocalProjectsResultProject)
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -7613,7 +7767,9 @@ extension RuntimeContract {
       switch tag {
       case "cancelled": self = .cancelled(try LocalProjectsResultCancelled(from: decoder))
       case "machines": self = .machines(try LocalProjectsResultMachines(from: decoder))
+      case "roots": self = .roots(try LocalProjectsResultRoots(from: decoder))
       case "directory": self = .directory(try LocalProjectsResultDirectory(from: decoder))
+      case "directoryCreated": self = .directoryCreated(try LocalProjectsResultDirectoryCreated(from: decoder))
       case "project": self = .project(try LocalProjectsResultProject(from: decoder))
       default: throw DecodingError.dataCorruptedError(forKey: Key("outcome"), in: c, debugDescription: "Unknown outcome \(tag)")
       }
@@ -7627,8 +7783,14 @@ extension RuntimeContract {
       case .machines(let value):
         try c.encode("machines", forKey: Key("outcome"))
         try value.encode(to: encoder)
+      case .roots(let value):
+        try c.encode("roots", forKey: Key("outcome"))
+        try value.encode(to: encoder)
       case .directory(let value):
         try c.encode("directory", forKey: Key("outcome"))
+        try value.encode(to: encoder)
+      case .directoryCreated(let value):
+        try c.encode("directoryCreated", forKey: Key("outcome"))
         try value.encode(to: encoder)
       case .project(let value):
         try c.encode("project", forKey: Key("outcome"))

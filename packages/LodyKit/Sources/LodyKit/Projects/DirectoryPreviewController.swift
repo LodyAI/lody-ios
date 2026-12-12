@@ -50,17 +50,31 @@ private final class DirectoryFixture {
     DirectoryService(
       machines: { [self] in
         try await pause()
-        return [DirectoryMachine(id: "studio", name: "Studio Mac"), DirectoryMachine(id: "travel", name: "Travel Mac")]
+        return [
+          DirectoryMachine(id: "studio", name: "Studio Mac", os: "darwin", online: true, supportsCreateDirectory: true, canAdd: true),
+          DirectoryMachine(id: "travel", name: "Travel Mac", os: "darwin", online: true, supportsCreateDirectory: true, canAdd: true),
+        ]
+      },
+      roots: { [self] machineId in
+        try await pause()
+        let home = machineId == "travel" ? "/Users/travel" : "/Users/demo"
+        return DirectoryRoots(platform: .darwin, pathSeparator: "/", homeDir: home)
       },
       browse: { [self] machineId, path, cursor in
         try await pause()
         return try listing(machineId, path, cursor)
       },
+      createDirectory: { [self] _, parentPath, name in
+        try await pause()
+        return "\(parentPath)/\(name)"
+      },
       add: { [self] machineId, path in
         try await pause()
         if path.hasSuffix("/website"), unconfirmed.insert(path).inserted { throw SettingsError("project_write_unknown") }
         let name = path.split(separator: "/").last.map(String.init) ?? path
-        return CreateProject(id: "project:\(path)", machineId: machineId, name: name, rootPath: path)
+        return LocalProjectAddResult(
+          project: RuntimeContract.Project(id: "project:\(path)", machineId: machineId, name: name, rootPath: path)
+        )
       },
       cancel: {}
     )

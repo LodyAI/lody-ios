@@ -310,7 +310,9 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
       guard service.persistShare, service.workspaceMode(params.workspaceId) == .plaintext else { return }
       try? ShareStore.writeBranches(branches, repo: repo, userId: params.userId, workspaceId: params.workspaceId)
     }
-    controller.browseProject = { await DirectoryController.browse(workspaceId: workspaceId) }
+    controller.browseProject = { machineId in
+      await DirectoryController.browse(workspaceId: workspaceId, initialMachineId: machineId)
+    }
   }
 
   private func configure() async {

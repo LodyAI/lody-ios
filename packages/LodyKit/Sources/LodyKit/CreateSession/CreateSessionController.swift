@@ -24,7 +24,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   var onBranches: ((String, CreateBranches) -> Void)?
   private var branchTask: Task<Void, Never>?
   private weak var branchPicker: CreateBranchController?
-  var browseProject: (() async -> CreateProject?)?
+  var browseProject: ((_ machineId: String?) async -> CreateProject?)?
   var onPrefs: ((CreatePrefs) -> Void)?
   var onSelection: ((CreateSessionForm) -> Void)?
   var onSubmit: ((CreateSessionDraft?, [String: Any]) -> Void)?
@@ -279,7 +279,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     context.view.isHidden = signedOut
     topAccessory?.isHidden = signedOut
     if !signedOut {
-      let panel = CreateSessionContext.panel(form)
+      let panel = CreateSessionContext.panel(form, canAddProject: browseProject != nil)
       if panelState.panel != panel { panelState.panel = panel }
       if let open = panelState.open {
         let pickers = panel.cards + (panel.branch.map { [$0] } ?? [])
@@ -349,6 +349,8 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       changed()
     case ("project", CreateSessionContext.moreOption):
       pickProject()
+    case ("project", CreateSessionContext.addProjectOption):
+      addProject()
     case ("branch", CreateSessionContext.loadMoreOption):
       fetchBranches()
     case ("branch", _):
@@ -565,19 +567,33 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   private func pickProject() {
     let machine = form.current.machine
     let machineId = machine?.id ?? form.current.machineId
+    let browse: (() async -> CreateProject?)? = browseProject.map { handler in
+      { await handler(machineId.isEmpty ? nil : machineId) }
+    }
     let picker = CreateProjectPickerController(
       projects: form.availableProjects, machineNames: form.machineNames, selectedId: form.current.projectId,
       machineName: form.machineNames[machineId] ?? machine?.name,
-      loadRepositories: loadRepositories, browse: browseProject)
+      loadRepositories: loadRepositories, browse: browse)
     picker.onPick = { [weak self, weak picker] project in
       guard let self else { return }
       picker?.navigationController?.popViewController(animated: true)
-      self.apply(project)
+      self.apply(project, persistPrefs: true)
     }
     push(picker)
   }
 
-  private func apply(_ project: CreateProject) {
+  private func addProject() {
+    guard let browseProject, !sending else { return }
+    view.endEditing(true)
+    let machineId = form.current.machine?.id ?? form.current.machineId
+    Task { [weak self] in
+      guard let project = await browseProject(machineId.isEmpty ? nil : machineId),
+            let self, !self.sending else { return }
+      self.apply(project, persistPrefs: true)
+    }
+  }
+
+  private func apply(_ project: CreateProject, persistPrefs: Bool = false) {
     let changedProject = project.id != form.current.projectId
     form.selectProject(project)
     if changedProject {
@@ -585,7 +601,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       branchPicker = nil
       fetchBranches()
     }
-    changed(prefs: false)
+    changed(prefs: persistPrefs)
   }
 
   /// A local project belongs to one computer: picking another moves to that computer's most

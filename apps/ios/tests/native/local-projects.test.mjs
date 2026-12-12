@@ -2,13 +2,19 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { build } from 'esbuild';
 
-const bundle = await build({
-  entryPoints: [
-    new URL(
-      '../../../../packages/cloud-runtime/src/runtime/local-projects.ts',
+const runtime = await build({
+  stdin: {
+    contents: `
+      export * from './local-projects.ts';
+      export { registerProjects } from './handlers/projects.ts';
+      export { createChannel } from './channel.ts';
+    `,
+    resolveDir: new URL(
+      '../../../../packages/cloud-runtime/src/runtime/',
       import.meta.url,
     ).pathname,
-  ],
+    loader: 'ts',
+  },
   bundle: true,
   format: 'esm',
   platform: 'browser',
@@ -28,19 +34,22 @@ const bundle = await build({
       },
     },
   ],
-});
-const runtime = await import(
-  `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`
+}).then(
+  (result) =>
+    import(
+      `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`
+    ),
 );
+
 const grant = async () => ({
   token: 'synthetic',
   gatewayBaseUrl: 'https://example.invalid',
 });
 const signal = () => AbortSignal.timeout(1000);
 
-test('directory RPC targets the chosen machine, correlates responses and rejects errors', async () => {
+test('directory RPC targets the chosen machine, correlates responses and propagates structured ContractError', async () => {
   let envelope;
-  let fail = false;
+  let replyMode = 'ok';
   globalThis.__projectClient = class {
     async create() {
       return { ok: true };
@@ -50,32 +59,46 @@ test('directory RPC targets the chosen machine, correlates responses and rejects
       return { ok: true };
     }
     async readOnce() {
+      const reply =
+        replyMode === 'rpcError'
+          ? { id: envelope.id, error: { message: 'denied' } }
+          : replyMode === 'controlError'
+            ? {
+                id: envelope.id,
+                result: {
+                  ok: false,
+                  type: 'local-project/create-directory',
+                  error: 'already_exists',
+                  message: 'Folder exists',
+                },
+              }
+            : {
+                id: envelope.id,
+                result: {
+                  ok: true,
+                  type: 'local-project/browse-dir',
+                  result: {
+                    path: '/home',
+                    parentPath: '/',
+                    entries: [
+                      {
+                        name: 'app',
+                        absolutePath: '/home/app',
+                        hints: { git: true },
+                        registeredProjectId: 'local-1',
+                      },
+                    ],
+                    truncated: false,
+                  },
+                },
+              };
       return {
         ok: true,
         result: {
           nextOffset: '1',
           payload: {
             body: new TextEncoder().encode(
-              JSON.stringify([
-                { id: 'other', result: { ok: true } },
-                {
-                  id: envelope.id,
-                  ...(fail
-                    ? { error: { message: 'denied' } }
-                    : {
-                        result: {
-                          ok: true,
-                          type: 'local-project/browse-dir',
-                          result: {
-                            path: '/home',
-                            parentPath: '/',
-                            entries: [],
-                            truncated: false,
-                          },
-                        },
-                      }),
-                },
-              ]),
+              JSON.stringify([{ id: 'other', result: { ok: true } }, reply]),
             ),
           },
         },
@@ -90,21 +113,40 @@ test('directory RPC targets the chosen machine, correlates responses and rejects
     grant,
     signal(),
   );
-  assert.equal(runtime.directoryResult(result).path, '/home');
+  const dir = runtime.directoryResult(result);
+  assert.equal(dir.path, '/home');
+  assert.equal(dir.entries[0].isGit, true);
+  assert.equal(dir.entries[0].registeredProjectId, 'local-1');
   assert.equal(envelope.params.request.machineId, 'm');
   assert.equal(envelope.params.request.workspaceId, 'w');
   assert.equal(envelope.method, 'local-project/control');
-  fail = true;
+
+  replyMode = 'rpcError';
   await assert.rejects(
     runtime.projectControl('w', 'm', request, grant, signal()),
-    /denied/,
+    (error) =>
+      error.code === 'project_request_failed' && error.detail === 'denied',
   );
+
+  replyMode = 'controlError';
+  await assert.rejects(
+    runtime.projectControl(
+      'w',
+      'm-create-err',
+      { type: 'local-project/create-directory', parentPath: '/a', name: 'b' },
+      grant,
+      signal(),
+    ),
+    (error) =>
+      error.code === 'already_exists' && error.detail === 'Folder exists',
+  );
+
   await assert.rejects(
     runtime.projectControl('w', 'm', request, grant, AbortSignal.abort()),
   );
 });
 
-test('registration preserves existing names and never replays an uncertain append', async () => {
+test('registration preserves existing names, never replays uncertain appends, and heals when visible', async () => {
   let appends = 0;
   globalThis.__projectClient = class {
     async append() {
@@ -123,30 +165,40 @@ test('registration preserves existing names and never replays an uncertain appen
         ? { name: 'Custom name', rootPath: '/folder' }
         : undefined,
   };
-  assert.equal(
-    (
-      await runtime.registerProject(
-        'w',
-        'm',
-        prepared,
-        existing,
-        grant,
-        signal(),
-      )
-    ).name,
-    'Custom name',
+  const already = await runtime.registerProject(
+    'w',
+    'm',
+    prepared,
+    existing,
+    grant,
+    signal(),
   );
+  assert.equal(already.name, 'Custom name');
+  assert.equal(already.alreadyRegistered, true);
   assert.equal(appends, 0);
+
   const empty = { get: () => undefined };
   await assert.rejects(
     runtime.registerProject('w', 'm', prepared, empty, grant, signal()),
-    /project_write_unknown/,
+    (error) => error.code === 'project_write_unknown',
   );
   await assert.rejects(
     runtime.registerProject('w', 'm', prepared, empty, grant, signal()),
-    /project_write_unknown/,
+    (error) => error.code === 'project_write_unknown',
   );
   assert.equal(appends, 1);
+
+  // Once the synced replica observes the visible row, uncertain state heals.
+  const healed = await runtime.registerProject(
+    'w',
+    'm',
+    prepared,
+    existing,
+    grant,
+    signal(),
+  );
+  assert.equal(healed.alreadyRegistered, true);
+
   await assert.rejects(
     runtime.registerProject(
       'w',
@@ -156,14 +208,16 @@ test('registration preserves existing names and never replays an uncertain appen
       grant,
       signal(),
     ),
-    /project_sync_pending/,
+    (error) => error.code === 'project_sync_pending',
   );
 });
 
-test('registration imports only an acknowledged framed update', async () => {
+test('registration imports acknowledged framed updates and promotes hidden project-group folders', async () => {
   let bytes;
+  let appends = 0;
   globalThis.__projectClient = class {
     async append({ part }) {
+      appends++;
       bytes = part.body;
       return { ok: true };
     }
@@ -184,9 +238,227 @@ test('registration imports only an acknowledged framed update', async () => {
     signal(),
   );
   assert.equal(result.id, 'm:local:success');
+  assert.equal(result.alreadyRegistered, undefined);
   assert.equal(new DataView(bytes.buffer).getUint32(0), bytes.length - 4);
   assert.deepEqual(
     imported,
     JSON.parse(new TextDecoder().decode(bytes.subarray(4))),
   );
+
+  // Promoting a hidden project-group local folder writes standaloneVisible = true.
+  let promotedImported;
+  const hiddenReplica = {
+    get: (key) =>
+      key[0] === 'localProject'
+        ? {
+            id: 'hidden-1',
+            name: 'Hidden',
+            rootPath: '/hidden',
+            standaloneVisible: false,
+          }
+        : undefined,
+    importJson: (value) => {
+      promotedImported = value;
+    },
+  };
+  const promoted = await runtime.registerProject(
+    'w',
+    'm',
+    { localProjectId: 'hidden-1', name: 'Hidden', rootPath: '/hidden' },
+    hiddenReplica,
+    grant,
+    signal(),
+  );
+  assert.equal(appends, 2);
+  assert.equal(promoted.alreadyRegistered, undefined);
+  assert.ok(promotedImported);
+});
+
+test('localProjects handler scopes readiness, enforces ownership/E2EE policy, and propagates wire errors', async () => {
+  const sent = [];
+  const channel = runtime.createChannel((text) => sent.push(JSON.parse(text)));
+  const state = {
+    workspace: 'ws-1',
+    userId: 'user-1',
+    workspaceReadOnly: false,
+    nativeRepoStorage: false,
+    workspaceMode: 'plaintext',
+    metaReplica: { flock: { get: () => undefined } },
+    presence: { state: 'live', onlineMachineIds: ['m-mine', 'm-svc'] },
+    knownProjects: [],
+    machineReplicas: new Map([
+      ['m-mine', { get: () => undefined, scan: () => [] }],
+      ['m-svc', { get: () => undefined, scan: () => [] }],
+      ['m-other', { get: () => undefined, scan: () => [] }],
+    ]),
+    catalogs: new Map([
+      [
+        'meta',
+        {
+          projects: [],
+          sessions: [],
+          machineIds: ['m-mine', 'm-svc', 'm-other', 'm-broken'],
+          machineNames: {
+            'm-mine': 'My Mac',
+            'm-svc': 'Shared Server',
+            'm-other': 'Teammate Mac',
+            'm-broken': 'Offline Box',
+          },
+          machineOs: { 'm-mine': 'darwin', 'm-svc': 'linux' },
+          machineOwners: {
+            'm-mine': 'user-1',
+            'm-svc': 'svc_ws_ws-1',
+            'm-other': 'user-2',
+          },
+          machineCapabilities: {
+            'm-mine': { localProjectCreateDirectory: 1 },
+          },
+        },
+      ],
+    ]),
+    // Sibling machine m-broken is unhealthy; operations on m-mine must still work.
+    unhealthy: new Set(['m-broken']),
+    workspaceReplica: undefined,
+    pinSections: { sections: [], loaded: false },
+  };
+  const ctx = {
+    channel,
+    state,
+    getGrant: grant,
+    broker: async () => ({}),
+    publish: () => {},
+    publishSubscriptions: () => {},
+    emitSession: () => {},
+    markDispatch: async () => {},
+    statusSources: () => undefined,
+    discardReplica: () => {},
+    observeMeta: () => () => {},
+    refreshWorkspace: () => {},
+    watch: () => {},
+    startPresence: () => {},
+    stopPresence: () => {},
+  };
+  runtime.registerProjects(ctx);
+
+  const call = async (id, payload) => {
+    const start = sent.length;
+    channel.receive(
+      JSON.stringify({
+        v: 1,
+        gen: 0,
+        kind: 'request',
+        id,
+        method: 'localProjects',
+        payload: {
+          workspaceId: 'ws-1',
+          browserId: 'b-1',
+          userId: 'user-1',
+          ...payload,
+        },
+      }),
+    );
+    while (sent.length === start) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    return sent[sent.length - 1];
+  };
+
+  // Plaintext: owner + service machine are addable; teammate machine is read-only.
+  const listed = await call('1', { action: 'machines' });
+  assert.equal(listed.kind, 'result');
+  const byId = Object.fromEntries(
+    listed.payload.machines.map((m) => [m.id, m]),
+  );
+  assert.equal(byId['m-mine'].canAdd, true);
+  assert.equal(byId['m-mine'].supportsCreateDirectory, true);
+  assert.equal(byId['m-svc'].canAdd, true);
+  assert.equal(byId['m-other'].canAdd, false);
+
+  // Unhealthy sibling does not block browsing healthy m-mine, but m-broken is rejected.
+  const brokenBrowse = await call('2', {
+    action: 'browse',
+    machineId: 'm-broken',
+  });
+  assert.equal(brokenBrowse.kind, 'error');
+  assert.equal(brokenBrowse.error.code, 'machine_unavailable');
+
+  // E2EE disables service-owned machine writes (svc_ws_* is plaintext-only).
+  state.workspaceMode = 'e2ee';
+  const e2eeSvcCreate = await call('3', {
+    action: 'createDirectory',
+    machineId: 'm-svc',
+    path: '/srv',
+    name: 'repo',
+  });
+  assert.equal(e2eeSvcCreate.kind, 'error');
+  assert.equal(e2eeSvcCreate.error.code, 'access_denied');
+
+  // Read-only workspace blocks writes even on user's own machine.
+  state.workspaceMode = 'plaintext';
+  state.workspaceReadOnly = true;
+  const roCreate = await call('4', {
+    action: 'createDirectory',
+    machineId: 'm-mine',
+    path: '/Users/dev',
+    name: 'repo',
+  });
+  assert.equal(roCreate.kind, 'error');
+  assert.equal(roCreate.error.code, 'workspace_read_only');
+
+  // Structured control error surfaces with its exact code over the channel.
+  state.workspaceReadOnly = false;
+  let lastEnvelope;
+  globalThis.__projectClient = class {
+    async create() {
+      return { ok: true };
+    }
+    async append({ part }) {
+      lastEnvelope = JSON.parse(part.body);
+      return { ok: true };
+    }
+    async readOnce() {
+      return {
+        ok: true,
+        result: {
+          nextOffset: '1',
+          payload: {
+            body: new TextEncoder().encode(
+              JSON.stringify([
+                {
+                  id: lastEnvelope.id,
+                  result: {
+                    ok: false,
+                    type: 'local-project/create-directory',
+                    error: 'already_exists',
+                    message: 'Folder exists',
+                  },
+                },
+              ]),
+            ),
+          },
+        },
+      };
+    }
+  };
+  const existsErr = await call('5', {
+    action: 'createDirectory',
+    machineId: 'm-mine',
+    path: '/Users/dev',
+    name: 'existing',
+  });
+  assert.equal(existsErr.kind, 'error');
+  assert.equal(existsErr.error.code, 'already_exists');
+  assert.equal(existsErr.error.detail, 'Folder exists');
+
+  // Schema rejects missing machineId/name/path cleanly as invalid_params.
+  const invalid = await call('6', {
+    action: 'createDirectory',
+    machineId: 'm-mine',
+    path: '/Users/dev',
+  });
+  assert.equal(invalid.kind, 'error');
+  assert.equal(invalid.error.code, 'invalid_params');
+
+  // Scope-change hook aborts active browser controllers without throwing.
+  ctx.cancelLocalProjectBrowsers();
 });

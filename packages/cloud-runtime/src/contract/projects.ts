@@ -125,16 +125,28 @@ export const LocalProjectsParams = z
     z.object({ ...browser, action: z.literal('machines') }),
     z.object({
       ...browser,
+      action: z.literal('roots'),
+      machineId: z.string().min(1),
+    }),
+    z.object({
+      ...browser,
       action: z.literal('browse'),
-      machineId: z.string().optional(),
-      path: z.string().optional(),
+      machineId: z.string().min(1),
+      path: z.string().max(32768).optional(),
       cursor: z.string().optional(),
     }),
     z.object({
       ...browser,
+      action: z.literal('createDirectory'),
+      machineId: z.string().min(1),
+      path: z.string().min(1).max(32768),
+      name: z.string().min(1).max(255),
+    }),
+    z.object({
+      ...browser,
       action: z.literal('add'),
-      machineId: z.string().optional(),
-      path: z.string().optional(),
+      machineId: z.string().min(1),
+      path: z.string().min(1).max(32768),
     }),
   ])
   .meta({ id: 'LocalProjectsParams' });
@@ -144,7 +156,24 @@ export const LocalProjectsResult = z
     z.object({ outcome: z.literal('cancelled') }),
     z.object({
       outcome: z.literal('machines'),
-      machines: z.array(z.object({ id: z.string(), name: z.string() })),
+      machines: z.array(
+        z.object({
+          id: z.string(),
+          name: z.string(),
+          os: z.string().optional(),
+          online: z.boolean().optional(),
+          supportsCreateDirectory: z.boolean(),
+          canAdd: z.boolean(),
+        }),
+      ),
+    }),
+    z.object({
+      outcome: z.literal('roots'),
+      platform: z.enum(['darwin', 'linux', 'win32']),
+      /** Kept as string (validated `'/' | '\\'` at runtime) because Swift contract codegen emits enum values as case identifiers. */
+      pathSeparator: z.string().min(1),
+      homeDir: z.string().min(1),
+      drives: z.array(z.string()).optional(),
     }),
     z.object({
       outcome: z.literal('directory'),
@@ -155,12 +184,23 @@ export const LocalProjectsResult = z
           name: z.string(),
           absolutePath: z.string(),
           error: z.string().optional(),
+          isGit: z.boolean().optional(),
+          hidden: z.boolean().optional(),
+          registeredProjectId: z.string().optional(),
         }),
       ),
       truncated: z.boolean(),
       nextCursor: z.string().optional(),
     }),
-    z.object({ outcome: z.literal('project'), project: Project }),
+    z.object({
+      outcome: z.literal('directoryCreated'),
+      path: z.string().min(1),
+    }),
+    z.object({
+      outcome: z.literal('project'),
+      project: Project,
+      alreadyRegistered: z.boolean().optional(),
+    }),
   ])
   .meta({ id: 'LocalProjectsResult' });
 

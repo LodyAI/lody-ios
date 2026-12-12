@@ -70,12 +70,13 @@ struct CreatePanel: Equatable {
 enum CreateSessionContext {
   static let chatOption = "chat"
   static let moreOption = "more"
+  static let addProjectOption = "add-project"
   static let loadMoreOption = "load-more"
   static let recentLimit = 5
 
   private static func text(_ key: String) -> String { String(localized: String.LocalizationValue(key), bundle: .lody) }
 
-  static func panel(_ form: CreateSessionForm) -> CreatePanel {
+  static func panel(_ form: CreateSessionForm, canAddProject: Bool = false) -> CreatePanel {
     let page = form.current
     var panel = CreatePanel()
 
@@ -123,8 +124,8 @@ enum CreateSessionContext {
       glyph: page.chat ? .symbol("circle.slash") : projectGlyph(page.projectId),
       title: projectTitle,
       placeholder: !page.chat && project == nil,
-      options: form.locked ? [] : projectOptions(form, recent: true),
-      searchOptions: form.locked ? nil : projectOptions(form, recent: false),
+      options: form.locked ? [] : projectOptions(form, recent: true, canAddProject: canAddProject),
+      searchOptions: form.locked ? nil : projectOptions(form, recent: false, canAddProject: canAddProject),
       searchPlaceholder: text("create.context.searchProjects")
     ))
 
@@ -164,24 +165,28 @@ enum CreateSessionContext {
       searchPlaceholder: text("create.context.searchBranches"))
   }
 
-  /// The SF Symbol for a computer, like the system draws Apple devices: a Mac laptop or desktop
-  /// by its name, a PC for Windows, a server for Linux; the generic computer when unknown.
-  static func machineGlyph(_ form: CreateSessionForm, _ id: String, name: String) -> CreateGlyph {
+  /// The SF Symbol name for a computer, like the system draws Apple devices: a Mac laptop or
+  /// desktop by its name, a PC for Windows, a server for Linux; the generic computer when unknown.
+  static func machineSymbol(os: String?, name: String) -> String {
     let lower = name.lowercased()
-    switch form.machineOs[id] {
+    switch os {
     case "darwin":
-      if lower.contains("macbook") || lower.contains("powerbook") { return .symbol("laptopcomputer") }
-      if lower.contains("mini") { return .symbol("macmini") }
-      if lower.contains("studio") { return .symbol("macstudio") }
-      if lower.contains("mac pro") { return .symbol("macpro.gen3") }
-      return lower.contains("imac") ? .symbol("desktopcomputer") : .symbol("laptopcomputer")
+      if lower.contains("macbook") || lower.contains("powerbook") { return "laptopcomputer" }
+      if lower.contains("mini") { return "macmini" }
+      if lower.contains("studio") { return "macstudio" }
+      if lower.contains("mac pro") { return "macpro.gen3" }
+      return lower.contains("imac") ? "desktopcomputer" : "laptopcomputer"
     case "win32":
-      return .symbol("pc")
+      return "pc"
     case "linux":
-      return .symbol("server.rack")
+      return "server.rack"
     default:
-      return .symbol("desktopcomputer")
+      return "desktopcomputer"
     }
+  }
+
+  static func machineGlyph(_ form: CreateSessionForm, _ id: String, name: String) -> CreateGlyph {
+    .symbol(machineSymbol(os: form.machineOs[id], name: name))
   }
 
   private static func projectGlyph(_ id: String) -> CreateGlyph {
@@ -199,7 +204,7 @@ enum CreateSessionContext {
 
   /// No project first; then recent projects usable on the chosen computer (its local projects
   /// and any GitHub project) and More projects…, or for search every usable project.
-  private static func projectOptions(_ form: CreateSessionForm, recent: Bool) -> [CreateOption] {
+  private static func projectOptions(_ form: CreateSessionForm, recent: Bool, canAddProject: Bool) -> [CreateOption] {
     let chat = CreateOption(id: chatOption, title: text("create.context.chat"), glyph: .symbol("circle.slash"), selected: form.current.chat)
     let shown = recent ? recentProjects(form) : form.availableProjects
     var options = [chat] + shown.map { project in
@@ -209,7 +214,16 @@ enum CreateSessionContext {
         glyph: projectGlyph(project.id), selected: !form.current.chat && project.id == form.current.projectId,
         searchText: project.rootPath)
     }
-    if recent { options.append(CreateOption(id: moreOption, title: text("create.context.moreProjects"), glyph: .symbol("ellipsis"))) }
+    if recent {
+      options.append(CreateOption(id: moreOption, title: text("create.context.moreProjects"), glyph: .symbol("ellipsis")))
+      if !form.deferUnresolved && canAddProject {
+        options.append(CreateOption(
+          id: addProjectOption,
+          title: text("create.context.addProject"),
+          glyph: .symbol("folder.badge.plus")
+        ))
+      }
+    }
     return options
   }
 

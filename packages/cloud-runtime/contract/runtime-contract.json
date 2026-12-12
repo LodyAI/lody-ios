@@ -3939,12 +3939,56 @@
             "workspaceId": { "type": "string", "minLength": 1 },
             "browserId": { "type": "string", "minLength": 1 },
             "userId": { "type": "string" },
+            "action": { "type": "string", "const": "roots" },
+            "machineId": { "type": "string", "minLength": 1 }
+          },
+          "required": [
+            "workspaceId",
+            "browserId",
+            "userId",
+            "action",
+            "machineId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "browserId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
             "action": { "type": "string", "const": "browse" },
-            "machineId": { "type": "string" },
-            "path": { "type": "string" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "path": { "type": "string", "maxLength": 32768 },
             "cursor": { "type": "string" }
           },
-          "required": ["workspaceId", "browserId", "userId", "action"]
+          "required": [
+            "workspaceId",
+            "browserId",
+            "userId",
+            "action",
+            "machineId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "browserId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "createDirectory" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "path": { "type": "string", "minLength": 1, "maxLength": 32768 },
+            "name": { "type": "string", "minLength": 1, "maxLength": 255 }
+          },
+          "required": [
+            "workspaceId",
+            "browserId",
+            "userId",
+            "action",
+            "machineId",
+            "path",
+            "name"
+          ]
         },
         {
           "type": "object",
@@ -3953,10 +3997,17 @@
             "browserId": { "type": "string", "minLength": 1 },
             "userId": { "type": "string" },
             "action": { "type": "string", "const": "add" },
-            "machineId": { "type": "string" },
-            "path": { "type": "string" }
+            "machineId": { "type": "string", "minLength": 1 },
+            "path": { "type": "string", "minLength": 1, "maxLength": 32768 }
           },
-          "required": ["workspaceId", "browserId", "userId", "action"]
+          "required": [
+            "workspaceId",
+            "browserId",
+            "userId",
+            "action",
+            "machineId",
+            "path"
+          ]
         }
       ]
     },
@@ -3979,13 +4030,31 @@
                 "type": "object",
                 "properties": {
                   "id": { "type": "string" },
-                  "name": { "type": "string" }
+                  "name": { "type": "string" },
+                  "os": { "type": "string" },
+                  "online": { "type": "boolean" },
+                  "supportsCreateDirectory": { "type": "boolean" },
+                  "canAdd": { "type": "boolean" }
                 },
-                "required": ["id", "name"]
+                "required": ["id", "name", "supportsCreateDirectory", "canAdd"]
               }
             }
           },
           "required": ["outcome", "machines"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "outcome": { "type": "string", "const": "roots" },
+            "platform": {
+              "type": "string",
+              "enum": ["darwin", "linux", "win32"]
+            },
+            "pathSeparator": { "type": "string", "minLength": 1 },
+            "homeDir": { "type": "string", "minLength": 1 },
+            "drives": { "type": "array", "items": { "type": "string" } }
+          },
+          "required": ["outcome", "platform", "pathSeparator", "homeDir"]
         },
         {
           "type": "object",
@@ -4000,7 +4069,10 @@
                 "properties": {
                   "name": { "type": "string" },
                   "absolutePath": { "type": "string" },
-                  "error": { "type": "string" }
+                  "error": { "type": "string" },
+                  "isGit": { "type": "boolean" },
+                  "hidden": { "type": "boolean" },
+                  "registeredProjectId": { "type": "string" }
                 },
                 "required": ["name", "absolutePath"]
               }
@@ -4013,8 +4085,17 @@
         {
           "type": "object",
           "properties": {
+            "outcome": { "type": "string", "const": "directoryCreated" },
+            "path": { "type": "string", "minLength": 1 }
+          },
+          "required": ["outcome", "path"]
+        },
+        {
+          "type": "object",
+          "properties": {
             "outcome": { "type": "string", "const": "project" },
-            "project": { "$ref": "Project" }
+            "project": { "$ref": "Project" },
+            "alreadyRegistered": { "type": "boolean" }
           },
           "required": ["outcome", "project"]
         }
