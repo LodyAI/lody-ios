@@ -574,24 +574,31 @@ final class ChatShareImageTests: XCTestCase {
     let foldedCell = try XCTUnwrap(view.collection.visibleCells.first { foldedHighlight.host.isDescendant(of: $0.contentView) })
     XCTAssertTrue(foldedHighlight.host !== foldedCell.contentView, "Expected exact text highlight on revealed folded work cell")
 
-    // 3. Jump to collapsed long user bubble -> expands bubble, scrolls, and highlights.
+    // 3. Jump to collapsed long user bubble -> expands bubble, syncs cell.expanded, scrolls into unobstructed viewport, and highlights.
     view.openUserMessageLink(ChatQuoteLink.prefix + q3, fromRowID: quoteRow.id, fromEntryID: quoteRow.entryID)
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
     XCTAssertNil(host.presentedViewController)
     XCTAssertTrue(view.expandedMessages.contains("u-1"), "Collapsed user bubble must expand for quote target")
     let userHighlight = try XCTUnwrap(quoteHighlightMatch(in: view.collection))
-    let userCell = try XCTUnwrap(view.collection.visibleCells.first { userHighlight.host.isDescendant(of: $0.contentView) })
+    let userCell = try XCTUnwrap(view.collection.visibleCells.first { userHighlight.host.isDescendant(of: $0.contentView) } as? ChatCell)
+    XCTAssertTrue(userCell.expanded, "Visible/prefetched ChatCell must sync expanded = true on quote jump")
     XCTAssertTrue(userHighlight.host !== userCell.contentView, "Expected exact text highlight on expanded user bubble")
 
-    // 3b. Jump to collapsed proposed_plan -> expands plan card and highlights exact text.
+    // 3b. Jump to collapsed proposed_plan -> expands plan card, syncs cell.expanded, keeps target clear of top/bottom insets, and highlights exact text.
     let qPlan = "TARGET_COLLAPSED_PLAN_STEP: Verify collapsed plan expands on quote jump."
     view.openUserMessageLink(ChatQuoteLink.prefix + qPlan, fromRowID: quoteRow.id, fromEntryID: quoteRow.entryID)
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
     XCTAssertNil(host.presentedViewController)
     XCTAssertFalse(view.expandedPlans.isEmpty, "Collapsed proposed_plan must expand for quote target")
     let planHighlight = try XCTUnwrap(quoteHighlightMatch(in: view.collection))
-    let planCell = try XCTUnwrap(view.collection.visibleCells.first { planHighlight.host.isDescendant(of: $0.contentView) })
+    let planCell = try XCTUnwrap(view.collection.visibleCells.first { planHighlight.host.isDescendant(of: $0.contentView) } as? ChatPlanCell)
+    XCTAssertTrue(planCell.expanded, "Visible/prefetched ChatPlanCell must sync expanded = true on quote jump")
     XCTAssertTrue(planHighlight.host !== planCell.contentView, "Expected exact text highlight inside expanded plan card")
+    let planHighlightRect = planHighlight.host.convert(planHighlight.layer.path?.boundingBoxOfPath ?? .zero, to: view.collection)
+    let visibleTop = view.collection.contentOffset.y + view.collection.adjustedContentInset.top
+    let visibleBottom = view.collection.contentOffset.y + view.collection.bounds.height - (view.collection.safeAreaInsets.bottom + view.composerInset)
+    XCTAssertGreaterThanOrEqual(planHighlightRect.minY, visibleTop - 1, "Highlighted plan step must not sit behind the top bar")
+    XCTAssertLessThanOrEqual(planHighlightRect.maxY, visibleBottom + 1, "Highlighted plan step must not sit behind the composer")
 
     // Clearing highlights removes every highlight layer cleanly.
     view.clearQuoteHighlights()

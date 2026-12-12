@@ -318,12 +318,38 @@ extension LodyChatView {
       return
     }
 
+    if let targetRow = rows[rowID] {
+      if let chatCell = cell as? ChatCell, targetRow.kind == "user" {
+        chatCell.expanded = expandedMessages.contains(targetRow.entryID)
+      } else if let planCell = cell as? ChatPlanCell, targetRow.kind == "proposed_plan" {
+        planCell.expanded = expandedPlans.contains(rowID)
+      }
+    }
     cell.setNeedsLayout()
     cell.layoutIfNeeded()
     cell.contentView.layoutIfNeeded()
     quoteHighlightedViews.add(cell.contentView)
     if let rect = ChatQuoteHighlight.apply(to: cell.contentView, snapshot: snapshot, reveal: true) {
-      collection.scrollRectToVisible(cell.contentView.convert(rect, to: collection).insetBy(dx: 0, dy: -24), animated: false)
+      _ = updateBottomInset()
+      let targetRect = cell.contentView.convert(rect, to: collection)
+      let topInset = collection.adjustedContentInset.top
+      let bottomInset = collection.safeAreaInsets.bottom + composerInset
+      let visibleHeight = max(1, collection.bounds.height - topInset - bottomInset)
+      let padding = min(24, visibleHeight / 4)
+      let visibleTop = collection.contentOffset.y + topInset + padding
+      let visibleBottom = collection.contentOffset.y + topInset + visibleHeight - padding
+      if targetRect.minY < visibleTop || targetRect.maxY > visibleBottom {
+        let desiredY: CGFloat
+        if targetRect.height + padding * 2 > visibleHeight {
+          desiredY = targetRect.minY - topInset - padding
+        } else {
+          desiredY = targetRect.midY - topInset - visibleHeight / 2
+        }
+        let minOffset = -topInset
+        let maxOffset = max(minOffset, bottomOffset)
+        collection.setContentOffset(CGPoint(x: 0, y: min(maxOffset, max(minOffset, desiredY))), animated: false)
+        updateBottomButton()
+      }
     }
     quoteHighlightFadeTimer = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: false) { [weak self] _ in
       Task { @MainActor [weak self] in
