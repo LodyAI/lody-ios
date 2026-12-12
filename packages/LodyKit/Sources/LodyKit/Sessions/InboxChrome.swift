@@ -39,6 +39,11 @@ final class InboxChrome {
   var compactMenu: (() -> UIMenu)?
   /// Replaces the view menu on every size class for pages with their own choices (Schedules).
   var pageMenu: (() -> UIMenu)?
+  var selectArchives: (() -> Void)?
+  var cancelSelection: (() -> Void)?
+  var toggleAll: (() -> Void)?
+  var deleteSelection: (() -> Void)?
+  var selection: (count: Int, all: Bool)? { didSet { update(lastModel) } }
   /// Exits explicit reorder mode from the top-right Done button.
   var finishReordering: (() -> Void)?
   /// While true, the navigation bar shows the Reorder title and a top-right Done button,
@@ -170,16 +175,26 @@ final class InboxChrome {
       doneItem = button
     }
     let reorderingBar = isReordering && detailTitle == nil
-    if reorderingBar {
+    if reorderingBar || selection != nil {
       if header.search != nil { header.search = nil }
     } else if header.search !== search {
       header.search = search
     }
     // Destinations (including Today), Settings and create sit in the iPhone tab bar, or in `InboxPadBar` at regular width.
-    let right = reorderingBar ? [done] : [filter]
+    var right = reorderingBar ? [done] : [filter]
     (workspaceItem, filterItem) = (left[0], filter)
-    let shownLeft = reorderingBar || searching || detailTitle != nil ? [] : left
-    let navTitle: String? = reorderingBar ? String(localized: "home.status.reorder", bundle: .lody) : detailTitle
+    var shownLeft = reorderingBar || searching || detailTitle != nil ? [] : left
+    var navTitle: String? = reorderingBar ? String(localized: "home.status.reorder", bundle: .lody) : detailTitle
+    if let selection {
+      let all = selection.all ? String(localized: "home.batch.none", bundle: .lody) : String(localized: "home.batch.all", bundle: .lody)
+      shownLeft = [UIBarButtonItem(title: all, primaryAction: UIAction { [weak self] _ in self?.toggleAll?() })]
+      let trash = UIBarButtonItem(systemItem: .trash, primaryAction: UIAction { [weak self] _ in self?.deleteSelection?() })
+      trash.isEnabled = selection.count > 0
+      trash.tintColor = .systemRed
+      trash.accessibilityIdentifier = "archive-delete"
+      right = [UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.cancelSelection?() }), trash]
+      navTitle = String.localizedStringWithFormat(String(localized: "home.batch.count", bundle: .lody), String(selection.count))
+    }
     if host.navigationItem.title != navTitle { host.navigationItem.title = navTitle }
     if header.leftItems ?? [] != shownLeft { header.leftItems = shownLeft.isEmpty ? nil : shownLeft }
     if header.rightItems != right { header.rightItems = right }
@@ -390,6 +405,10 @@ final class InboxChrome {
         groupingMenu,
         UIMenu(title: String(localized: "home.view.details", bundle: .lody), options: .displayInline, children: toggles),
         Self.archiveToggle(),
+        UIDeferredMenuElement.uncached { [weak self] completion in
+          guard let select = self?.selectArchives else { completion([]); return }
+          completion([UIAction(title: String(localized: "home.batch.select", bundle: .lody), image: UIImage(systemName: "checkmark.circle")) { _ in select() }])
+        },
       ]
     )
   }
@@ -419,7 +438,7 @@ final class InboxChrome {
   }
 
   private func showSync(_ shown: HomeSyncPill.Shown?, in host: UIViewController) {
-    let collapsed = shown != nil && detailTitle == nil
+    let collapsed = shown != nil && detailTitle == nil && selection == nil
     let expectedTitleView: UIView? = collapsed ? syncPill : nil
     let configChanged = syncShown != shown
     let layoutChanged = workspaceCollapsed != collapsed || host.navigationItem.titleView !== expectedTitleView

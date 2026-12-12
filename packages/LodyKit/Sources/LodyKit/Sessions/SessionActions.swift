@@ -137,6 +137,51 @@ final class SessionActions {
     controller.present(sheet, animated: true)
   }
 
+  func deleteArchives(_ ids: Set<String>, from controller: UIViewController, confirmed: @escaping @MainActor () -> Void) {
+    let state = source.state
+    guard !ids.isEmpty, !state.key.isEmpty, !StatusViewActions.readOnly(state) else { return }
+    let roots = state.catalog.sessions.filter { ids.contains($0.id) && $0.archived && !SessionRows.isTab($0) }
+    guard roots.count == ids.count else { return }
+    let plan = roots.map { root in
+      (root.id, SessionRows.deletionTargets(state.catalog.sessions, id: root.id).map(\.id))
+    }
+    let keys = plan.flatMap { $0.1 }.map { "\(state.workspaceId):\($0)" }
+    let title = String.localizedStringWithFormat(String(localized: "home.batch.confirm", bundle: .lody), String(ids.count))
+    let warning = roots.contains(where: { !SessionRows.isChat($0.projectId) })
+      ? String(localized: "session.delete.worktree", bundle: .lody) : nil
+    let alert = UIAlertController(title: title, message: warning, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: String(localized: "common.cancel", bundle: .lody), style: .cancel))
+    alert.addAction(UIAlertAction(title: String(localized: "home.batch.delete", bundle: .lody), style: .destructive) { [weak self] _ in
+      guard let self, self.source.state.key == state.key, Self.deleting.isDisjoint(with: keys) else { return }
+      Self.deleting.formUnion(keys)
+      confirmed()
+      LodyToastOverlay.shared.show(message: String(localized: "session.delete.pending", bundle: .lody), kind: .neutral)
+      Task { [source = self.source] in
+        defer { Self.deleting.subtract(keys) }
+        var remaining = plan.count
+        for (id, expected) in plan {
+          let current = source.state
+          guard current.key == state.key, !StatusViewActions.readOnly(current) else { return }
+          let targets = SessionRows.deletionTargets(current.catalog.sessions, id: id)
+          guard targets.contains(where: { $0.id == id && $0.archived && !SessionRows.isTab($0) }),
+            !SessionRows.deletionBlocked(targets), Set(targets.map(\.id)) == Set(expected) else { continue }
+          do {
+            try await source.write(state.workspaceId, id, .delete(expected))
+            remaining -= 1
+          } catch { continue }
+        }
+        guard source.state.key == state.key else { return }
+        if remaining == 0 {
+          LodyToastOverlay.shared.show(message: String(localized: "session.delete.success", bundle: .lody), kind: .neutral)
+        } else {
+          let failure = String.localizedStringWithFormat(String(localized: "home.batch.failed", bundle: .lody), String(remaining))
+          LodyToastOverlay.shared.show(message: failure, kind: .error)
+        }
+      }
+    })
+    controller.present(alert, animated: true)
+  }
+
   private func confirmDeletion(_ session: SessionItem, in state: SessionListState, from controller: UIViewController) {
     let targets = SessionRows.deletionTargets(state.catalog.sessions, id: session.id)
     let ids = targets.map(\.id)

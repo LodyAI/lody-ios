@@ -437,6 +437,13 @@ enum NativeHomeFixture {
       sessions.append(unread)
       catalog["sessions"] = sessions
     }
+    if LodyUIVerify.has("--ui-verify-archive-selection"), var sessions = catalog["sessions"] as? [[String: Any]],
+      var second = sessions.first(where: { $0["id"] as? String == "ui-search" }) {
+      second["id"] = "ui-archive-second"
+      second["title"] = "Archived draft"
+      sessions.append(second)
+      catalog["sessions"] = sessions
+    }
     let catalogJSON = SessionController.json(["catalog": catalog, "syncedAt": 0])
     try LocalStore.queue.sync {
       let store = LocalStore.shared

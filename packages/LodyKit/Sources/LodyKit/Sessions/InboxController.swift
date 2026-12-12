@@ -243,6 +243,9 @@ final class InboxController: UIViewController {
     }()
     e2eeGateView.isHidden = !showE2eeGate
     list.isHidden = showE2eeGate
+    let canSelect = HomeArchive.shown && !showE2eeGate && !state.key.isEmpty && term.isEmpty && !StatusViewActions.readOnly(state)
+    list.archiveSelection.archiveScope = canSelect ? state.key : nil
+    chrome.selectArchives = canSelect ? { [weak self] in self?.list.archiveSelection.beginSelection() } : nil
     if showE2eeGate {
       list.setSections([])
       return
@@ -439,6 +442,17 @@ final class InboxController: UIViewController {
 
   private func wireChrome() {
     chrome.selectWorkspace = { [weak self] id in self?.selectWorkspace(id) }
+    list.archiveSelection.selectionChanged = { [weak self] count, all in
+      self?.chrome.selection = count.map { ($0, all) }
+    }
+    chrome.cancelSelection = { [weak self] in self?.list.archiveSelection.endSelection() }
+    chrome.toggleAll = { [weak self] in self?.list.archiveSelection.toggleAll() }
+    chrome.deleteSelection = { [weak self] in
+      guard let self else { return }
+      self.actions.deleteArchives(self.list.archiveSelection.selectedArchives, from: self) { [weak self] in
+        self?.list.archiveSelection.endSelection()
+      }
+    }
     chrome.finishReordering = { [weak self] in self?.setReordering(false) }
     // The application shell owns these presentations so external links can dismiss them.
     chrome.openSettings = { [weak self] in

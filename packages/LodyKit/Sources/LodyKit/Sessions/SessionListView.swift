@@ -70,7 +70,9 @@ final class SessionListView: UIView {
   }
   /// Toggles explicit handle-based reorder mode on the Home list.
   func setReordering(_ value: Bool) { list.isReordering = value }
+  var archiveSelection: ChatListView { list }
   func deselectOnReturn(animated: Bool, coordinator: UIViewControllerTransitionCoordinator?) {
+    guard !list.selectingArchive else { return }
     list.collection.deselectOnReturn(animated: animated, coordinator: coordinator)
   }
   func clearSelection() { list.collection.clearSelection(animated: true) }
