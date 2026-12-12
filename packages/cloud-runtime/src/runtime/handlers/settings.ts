@@ -23,6 +23,7 @@ import {
 } from '../provider-detail';
 import { createProviderRpc } from '../provider-rpc';
 import { projectRows } from '../../protocol/catalog';
+import type { AgentRoleSnapshotWire } from '../../contract/settings.ts';
 import { scopedWorkspaceGrant, type RuntimeContext } from './context.ts';
 
 export function registerSettings(ctx: RuntimeContext) {
@@ -356,7 +357,7 @@ export function registerSettings(ctx: RuntimeContext) {
     const machines = new Map(
       [...state.machineReplicas].filter(([id]) => !state.unhealthy.has(id)),
     );
-    return roleSettings(
+    return (await roleSettings(
       args,
       args.userId,
       flock,
@@ -366,6 +367,7 @@ export function registerSettings(ctx: RuntimeContext) {
       check,
       {
         workspaceReplica: () => state.workspaceReplica,
+        presence: state.presence,
         onStreamDiscovered: () => ctx.refreshWorkspace(),
         onWritten: (written, created) => {
           const live = state.workspaceReplica;
@@ -377,7 +379,7 @@ export function registerSettings(ctx: RuntimeContext) {
             live.flock.importFile(written.exportFile());
         },
       },
-    );
+    )) as AgentRoleSnapshotWire;
   });
   channel.handle('mcpCatalog', async (args) => {
     const check = () => {

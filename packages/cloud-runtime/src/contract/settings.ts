@@ -1,4 +1,5 @@
 import { z } from 'zod/v4';
+import { Capability } from './projects.ts';
 import { providerAdvancedFields, ProviderPreset } from './provider-details.ts';
 
 const settingsScope = {
@@ -92,6 +93,15 @@ export const AgentRolesParams = z
         .object({
           machineId: z.string().min(1),
           agentConfigId: z.string().min(1),
+          alias: z.string().optional(),
+          runConfig: z
+            .object({
+              modelId: z.string().optional(),
+              modeId: z.string().optional(),
+              // Strings or booleans only (the runtime filters); Swift reads JSONValue.
+              configOptionValues: z.record(z.string(), z.unknown()).optional(),
+            })
+            .optional(),
         })
         .optional(),
       targetChanges: z
@@ -102,6 +112,28 @@ export const AgentRolesParams = z
             agentConfigId: z.string().min(1),
           }),
         )
+        .max(64)
+        .optional(),
+      /** Full target list for multi-target and run-config authoring (v1 for 1 target, v2 for 2+). */
+      targets: z
+        .array(
+          z.object({
+            machineId: z.string().min(1),
+            agentConfigId: z.string().min(1),
+            alias: z.string().optional(),
+            runConfig: z
+              .object({
+                modelId: z.string().optional(),
+                modeId: z.string().optional(),
+                // Strings or booleans only (the runtime filters); Swift reads JSONValue.
+                configOptionValues: z
+                  .record(z.string(), z.unknown())
+                  .optional(),
+              })
+              .optional(),
+          }),
+        )
+        .min(1)
         .max(64)
         .optional(),
     }),
@@ -126,8 +158,13 @@ export const AgentRoleSnapshot = z
         agentType: z.string().optional(),
       }),
     ),
+    /** Capabilities probed for each agent config (sensitive Role option keys stripped). */
+    capabilities: z.array(Capability).optional(),
+    /** Online machine IDs when workspace presence is live. */
+    onlineMachineIds: z.array(z.string()).optional(),
   })
   .meta({ id: 'AgentRoleSnapshot' });
+export type AgentRoleSnapshotWire = z.input<typeof AgentRoleSnapshot>;
 
 const providerFields = {
   name: z.string().min(1).max(200),

@@ -916,3 +916,256 @@ test('agentRoles handler ignores unhealthy machine streams, reuses synced worksp
     /workspace_changed/,
   );
 });
+
+test('roleSnapshot includes role-safe capabilities and live onlineMachineIds', async () => {
+  const c = catalog();
+  const m1 = c.machines.get('m1');
+  m1.set(['acpCapability', 'a1'], {
+    cliType: 'builtin',
+    agentType: 'codex',
+    provenance: 'runtime',
+    fetchedAt: 100,
+    models: [{ modelId: 'gpt-5', name: 'GPT-5' }],
+    modes: [{ id: 'agent-auto-review', name: 'Auto review' }],
+    configOptions: [
+      {
+        id: 'model',
+        name: 'Model',
+        type: 'select',
+        category: 'model',
+        currentValue: 'gpt-5',
+        options: [{ value: 'gpt-5', name: 'GPT-5' }],
+      },
+      {
+        id: 'reasoning_effort',
+        name: 'Reasoning',
+        type: 'select',
+        category: 'thought_level',
+        currentValue: 'high',
+        options: [
+          { value: 'low', name: 'Low' },
+          { value: 'high', name: 'High' },
+        ],
+      },
+      {
+        id: 'fast-mode',
+        name: 'Fast',
+        type: 'boolean',
+        currentValue: false,
+        options: [],
+      },
+      {
+        id: 'private_cookie',
+        name: 'Private Cookie',
+        type: 'select',
+        currentValue: 'x',
+        options: [{ value: 'x', name: 'X' }],
+      },
+      {
+        id: 'session_id',
+        name: 'Session ID',
+        type: 'select',
+        currentValue: 'y',
+        options: [{ value: 'y', name: 'Y' }],
+      },
+    ],
+  });
+  m1.commit();
+
+  const liveSnap = runtime.roleSnapshot(c.remote, 'me', c.meta, c.machines, {
+    state: 'live',
+    onlineMachineIds: ['m1'],
+  });
+  assert.deepEqual(liveSnap.onlineMachineIds, ['m1']);
+  const cap = liveSnap.capabilities.find(
+    (item) => item.machineId === 'm1' && item.agentConfigId === 'a1',
+  );
+  assert.ok(cap);
+  assert.deepEqual(
+    cap.configOptions.map((o) => o.id),
+    ['model', 'reasoning_effort', 'fast-mode'],
+  );
+
+  const unknownSnap = runtime.roleSnapshot(c.remote, 'me', c.meta, c.machines, {
+    state: 'unknown',
+    onlineMachineIds: ['m1'],
+  });
+  assert.equal(unknownSnap.onlineMachineIds, undefined);
+});
+
+test('full targets authoring supports runConfig, v1<->v2 transitions, aliases, memory preservation, and conflict/no-op checks', async () => {
+  const c = catalog(['m1', 'm2']);
+  const memory = { providerId: 'nmem', memoryId: 'reviewer-mem' };
+  const m2 = c.machines.get('m2');
+  m2.set(['memory', 'nmem', 'reviewer-mem'], {
+    providerId: 'nmem',
+    memoryId: 'reviewer-mem',
+    machineId: 'm2',
+    name: 'Reviewer Mem',
+  });
+  m2.commit();
+
+  // 1. Create single-target role with full runConfig (strips secret-shaped keys & memory from input, drops alias on v1).
+  const created = await c.call({
+    action: 'save',
+    id: 'r1',
+    base: null,
+    fields: fields('Architect'),
+    targets: [
+      {
+        machineId: 'm1',
+        agentConfigId: 'a1',
+        alias: 'should-drop-on-single',
+        runConfig: {
+          modelId: 'gpt-5',
+          modeId: 'agent-auto-review',
+          configOptionValues: {
+            reasoning_effort: 'high',
+            'fast-mode': true,
+            api_key: 'never-store',
+            cookie: 'never-store',
+          },
+          memory: { providerId: 'forged', memoryId: 'forged' },
+        },
+      },
+    ],
+  });
+  assert.equal(c.writes(), 1);
+  const storedV1 = c.remote.get(['agentRole', 'r1']);
+  assert.equal(storedV1.v, 1);
+  assert.equal(storedV1.alias, undefined);
+  assert.deepEqual(storedV1.runConfig, {
+    modelId: 'gpt-5',
+    modeId: 'agent-auto-review',
+    configOptionValues: { reasoning_effort: 'high', 'fast-mode': true },
+  });
+
+  // Seed stored memory on m1 and verify no-op with reordered configOptionValues keys writes 0 times.
+  c.remote.set(['agentRole', 'r1'], {
+    ...storedV1,
+    runConfig: { ...storedV1.runConfig, memory },
+  });
+  c.remote.commit();
+  const baseV1 = (await c.list()).roles.find((r) => r.id === 'r1');
+  await c.call({
+    action: 'save',
+    id: 'r1',
+    base: baseV1,
+    fields: fields('Architect'),
+    targets: [
+      {
+        machineId: 'm1',
+        agentConfigId: 'a1',
+        runConfig: {
+          modelId: 'gpt-5',
+          modeId: 'agent-auto-review',
+          configOptionValues: { 'fast-mode': true, reasoning_effort: 'high' },
+        },
+      },
+    ],
+  });
+  assert.equal(c.writes(), 1, 'Reordered option keys must be a no-op');
+
+  // 2. Duplicate alias colliding with role name or another target is rejected.
+  await assert.rejects(
+    c.call({
+      action: 'save',
+      id: 'r1',
+      base: baseV1,
+      fields: fields('Architect'),
+      targets: [
+        {
+          machineId: 'm1',
+          agentConfigId: 'a1',
+          alias: 'Architect',
+          runConfig: baseV1.targets[0].runConfig,
+        },
+        {
+          machineId: 'm2',
+          agentConfigId: 'a2',
+          alias: 'm2-arch',
+          runConfig: {},
+        },
+      ],
+    }),
+    /role_duplicate/,
+  );
+
+  // 3. Upgrade to 2 targets -> v2, preserves m1 memory and carries matching memory onto m2.
+  await c.call({
+    action: 'save',
+    id: 'r1',
+    base: baseV1,
+    fields: fields('Architect'),
+    targets: [
+      {
+        machineId: 'm1',
+        agentConfigId: 'a1',
+        alias: 'arch-studio',
+        runConfig: {
+          modelId: 'gpt-5',
+          modeId: 'agent-auto-review',
+          configOptionValues: { reasoning_effort: 'xhigh', 'fast-mode': false },
+        },
+      },
+      {
+        machineId: 'm2',
+        agentConfigId: 'a2',
+        alias: 'arch-laptop',
+        runConfig: { modelId: 'gpt-5-mini' },
+      },
+    ],
+  });
+  assert.equal(c.writes(), 2);
+  const storedV2 = c.remote.get(['agentRole', 'r1']);
+  assert.equal(storedV2.v, 2);
+  assert.equal(storedV2.machineId, undefined);
+  assert.equal(storedV2.targets.length, 2);
+  assert.equal(storedV2.targets[0].alias, 'arch-studio');
+  assert.deepEqual(storedV2.targets[0].runConfig, {
+    modelId: 'gpt-5',
+    modeId: 'agent-auto-review',
+    configOptionValues: { reasoning_effort: 'xhigh', 'fast-mode': false },
+    memory,
+  });
+  assert.equal(storedV2.targets[1].alias, 'arch-laptop');
+  assert.deepEqual(storedV2.targets[1].runConfig, {
+    modelId: 'gpt-5-mini',
+    memory,
+  });
+
+  // 4. Stale runConfig base triggers role_conflict.
+  await assert.rejects(
+    c.call({
+      action: 'save',
+      id: 'r1',
+      base: baseV1,
+      fields: fields('Architect'),
+      targets: [{ machineId: 'm1', agentConfigId: 'a1', runConfig: {} }],
+    }),
+    /role_conflict/,
+  );
+
+  // 5. Remove second target -> drops back to v1 and removes alias.
+  const baseV2 = (await c.list()).roles.find((r) => r.id === 'r1');
+  await c.call({
+    action: 'save',
+    id: 'r1',
+    base: baseV2,
+    fields: fields('Architect'),
+    targets: [
+      {
+        machineId: 'm1',
+        agentConfigId: 'a1',
+        alias: 'arch-studio',
+        runConfig: { modelId: 'gpt-5' },
+      },
+    ],
+  });
+  const downgradedV1 = c.remote.get(['agentRole', 'r1']);
+  assert.equal(downgradedV1.v, 1);
+  assert.equal(downgradedV1.targets, undefined);
+  assert.equal(downgradedV1.alias, undefined);
+  assert.deepEqual(downgradedV1.runConfig, { modelId: 'gpt-5', memory });
+  assert.equal(created.roles.length, 1);
+});

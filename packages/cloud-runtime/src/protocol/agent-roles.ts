@@ -154,6 +154,29 @@ export type RoleRunConfig = {
   memory?: { providerId: string; memoryId: string };
 };
 
+/** Web `normalizeAgentRoleAlias`: trim, cap at 60 scalars, drop if slug is empty. */
+export function roleAlias(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = Array.from(value.trim()).slice(0, 60).join('').trim();
+  return trimmed && roleSlug(trimmed) ? trimmed : undefined;
+}
+
+/**
+ * Stable serialization of a target's safe run config (excluding memory) so option
+ * key order differences never trigger false conflicts or no-op revision bumps.
+ */
+export function canonicalRoleRunConfig(value: unknown): string {
+  const normalized = roleRunConfig(value);
+  const options = Object.entries(normalized.configOptionValues ?? {}).sort(
+    ([left], [right]) => (left < right ? -1 : left > right ? 1 : 0),
+  );
+  return JSON.stringify([
+    normalized.modeId ?? '',
+    normalized.modelId ?? '',
+    options,
+  ]);
+}
+
 /** Web `normalizeAgentRoleRunConfig`: what one target pins, trimmed and filtered. */
 export function roleRunConfig(value: unknown): RoleRunConfig {
   if (!record(value)) return {};

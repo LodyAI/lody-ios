@@ -1317,7 +1317,9 @@
             },
             "required": ["id", "name", "machineId", "machineName"]
           }
-        }
+        },
+        "capabilities": { "type": "array", "items": { "$ref": "Capability" } },
+        "onlineMachineIds": { "type": "array", "items": { "type": "string" } }
       },
       "required": ["roles", "agents"]
     },
@@ -1360,7 +1362,20 @@
               "type": "object",
               "properties": {
                 "machineId": { "type": "string", "minLength": 1 },
-                "agentConfigId": { "type": "string", "minLength": 1 }
+                "agentConfigId": { "type": "string", "minLength": 1 },
+                "alias": { "type": "string" },
+                "runConfig": {
+                  "type": "object",
+                  "properties": {
+                    "modelId": { "type": "string" },
+                    "modeId": { "type": "string" },
+                    "configOptionValues": {
+                      "type": "object",
+                      "propertyNames": { "type": "string" },
+                      "additionalProperties": {}
+                    }
+                  }
+                }
               },
               "required": ["machineId", "agentConfigId"]
             },
@@ -1375,6 +1390,32 @@
                   "agentConfigId": { "type": "string", "minLength": 1 }
                 },
                 "required": ["fromMachineId", "machineId", "agentConfigId"]
+              }
+            },
+            "targets": {
+              "minItems": 1,
+              "maxItems": 64,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "machineId": { "type": "string", "minLength": 1 },
+                  "agentConfigId": { "type": "string", "minLength": 1 },
+                  "alias": { "type": "string" },
+                  "runConfig": {
+                    "type": "object",
+                    "properties": {
+                      "modelId": { "type": "string" },
+                      "modeId": { "type": "string" },
+                      "configOptionValues": {
+                        "type": "object",
+                        "propertyNames": { "type": "string" },
+                        "additionalProperties": {}
+                      }
+                    }
+                  }
+                },
+                "required": ["machineId", "agentConfigId"]
               }
             }
           },

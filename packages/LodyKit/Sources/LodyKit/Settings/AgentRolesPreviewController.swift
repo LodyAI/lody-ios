@@ -46,9 +46,53 @@ private final class AgentRolesFixture {
   private var failList = true
   private var failSave = true
   private var failDelete = true
+
   private static let target = RuntimeContract.AgentRoleItemTargetsItem(
-    machineId: "m1", agentConfigId: "a1", machineName: "Studio", agentName: "Coder", state: .configured
+    machineId: "m1",
+    agentConfigId: "a1",
+    runConfig: .init(
+      modelId: "gpt-5",
+      modeId: "agent-auto-review",
+      configOptionValues: ["reasoning_effort": .string("high"), "fast-mode": .bool(false)]
+    ),
+    machineName: "Studio",
+    agentName: "Coder",
+    state: .configured
   )
+
+  private static let codexCap = RuntimeContract.Capability(
+    machineId: "m1",
+    agentConfigId: "a1",
+    cliType: "builtin",
+    agentType: "codex",
+    models: [
+      .init(id: "gpt-5", name: "GPT-5"),
+      .init(id: "gpt-5-mini", name: "GPT-5 Mini"),
+    ],
+    modes: [
+      .init(id: "agent-auto-review", name: "Auto review"),
+      .init(id: "agent-full-access", name: "Full access"),
+    ],
+    fastModes: ["gpt-5": true, "gpt-5-mini": false],
+    reasoningEfforts: ["gpt-5": ["low", "medium", "high", "xhigh"], "gpt-5-mini": ["low", "medium"]],
+    reasoningEffortConfigId: "reasoning_effort",
+    configOptions: [
+      .select(.init(id: "model", name: "Model", category: "model", options: [
+        .init(id: "gpt-5", name: "GPT-5"),
+        .init(id: "gpt-5-mini", name: "GPT-5 Mini"),
+      ], currentValue: "gpt-5")),
+      .select(.init(id: "reasoning_effort", name: "Reasoning", category: "thought_level", options: [
+        .init(id: "low", name: "Low"),
+        .init(id: "medium", name: "Medium"),
+        .init(id: "high", name: "High"),
+        .init(id: "xhigh", name: "X-High"),
+      ], currentValue: "medium")),
+      .boolean(.init(id: "fast-mode", name: "Fast", options: [], currentValue: false)),
+      .boolean(.init(id: "plan_mode", name: "Plan", options: [], currentValue: false)),
+    ],
+    steer: true
+  )
+
   private var data = AgentRoleSnapshot(
     roles: [
       AgentRolesFixture.role("review", "Reviewer"),
@@ -57,14 +101,17 @@ private final class AgentRolesFixture {
         .init(machineId: "m1", agentConfigId: "missing", machineName: "Studio", agentName: "Missing agent", state: .agentUnavailable),
       ]),
       AgentRolesFixture.role("multi", "Everywhere", targets: [
-        AgentRolesFixture.target, .init(machineId: "m2", agentConfigId: "a2", machineName: "Laptop", agentName: "Coder", state: .configured),
+        AgentRolesFixture.target,
+        .init(machineId: "m2", agentConfigId: "a2", machineName: "Laptop", agentName: "Reviewer", state: .configured),
       ]),
     ],
     agents: [
-      .init(id: "a1", name: "Coder", machineId: "m1", machineName: "Studio"),
-      .init(id: "a3", name: "Researcher", machineId: "m1", machineName: "Studio"),
-      .init(id: "a2", name: "Reviewer", machineId: "m2", machineName: "Laptop"),
-    ]
+      .init(id: "a1", name: "Coder", machineId: "m1", machineName: "Studio", cliType: "builtin", agentType: "codex"),
+      .init(id: "a3", name: "Researcher", machineId: "m1", machineName: "Studio", cliType: "builtin", agentType: "claude"),
+      .init(id: "a2", name: "Reviewer", machineId: "m2", machineName: "Laptop", cliType: "builtin", agentType: "codex"),
+    ],
+    capabilities: [AgentRolesFixture.codexCap],
+    onlineMachineIds: ["m1"]
   )
 
   var workspace: SettingsWorkspace {
@@ -78,7 +125,7 @@ private final class AgentRolesFixture {
         failList = false
         throw CocoaError(.fileReadUnknown)
       }
-    case .save(let id, let base, let fields, let target, let targetChanges):
+    case .save(let id, let base, let fields, let target, let targetChanges, let targets):
       if fields.name == "Switch" {
         switched = true
         NotificationCenter.default.post(name: Self.change, object: nil)
@@ -91,6 +138,23 @@ private final class AgentRolesFixture {
         failSave = false
         throw Self.failure("role_conflict")
       }
+      let builtTargets: [AgentRoleTarget]? = targets?.map { item in
+        let agent = data.agents.first { $0.machineId == item.machineId && $0.id == item.agentConfigId }
+        let rc = item.runConfig.map {
+          RuntimeContract.AgentRoleItemTargetsItemRunConfig(
+            modelId: $0.modelId, modeId: $0.modeId, configOptionValues: $0.configOptionValues
+          )
+        }
+        return AgentRoleTarget(
+          machineId: item.machineId,
+          agentConfigId: item.agentConfigId,
+          alias: (targets?.count ?? 0) > 1 ? item.alias : nil,
+          runConfig: rc,
+          machineName: agent?.machineName ?? item.machineId,
+          agentName: agent?.name ?? item.agentConfigId,
+          state: agent == nil ? .agentUnavailable : .configured
+        )
+      }
       if base != nil {
         data.roles = data.roles.map { role in
           guard role.id == id else { return role }
@@ -99,17 +163,30 @@ private final class AgentRolesFixture {
           next.description = fields.description
           next.promptPrefix = fields.promptPrefix
           next.visibility = fields.visibility == .workspace ? .workspace : .private
-          next.targets = role.targets.map { current in
-            guard let change = targetChanges?.first(where: { $0.fromMachineId == current.machineId }),
-                  let agent = data.agents.first(where: { $0.machineId == change.machineId && $0.id == change.agentConfigId })
-            else { return current }
-            return .init(machineId: agent.machineId, agentConfigId: agent.id, alias: current.alias,
-                         machineName: agent.machineName, agentName: agent.name, state: .configured)
+          if let emoji = fields.emoji { next.emoji = emoji }
+          if let builtTargets {
+            next.targets = builtTargets
+          } else {
+            next.targets = role.targets.map { current in
+              guard let change = targetChanges?.first(where: { $0.fromMachineId == current.machineId }),
+                    let agent = data.agents.first(where: { $0.machineId == change.machineId && $0.id == change.agentConfigId })
+              else { return current }
+              return .init(
+                machineId: agent.machineId, agentConfigId: agent.id, alias: current.alias,
+                machineName: agent.machineName, agentName: agent.name, state: .configured
+              )
+            }
           }
           next.revision += 1
           next.updatedAt = 2
           return next
         }
+      } else if let builtTargets, !builtTargets.isEmpty {
+        data.roles.append(AgentRole(
+          id: id, ownerUserId: "me", visibility: fields.visibility == .workspace ? .workspace : .private,
+          name: fields.name, description: fields.description, promptPrefix: fields.promptPrefix,
+          emoji: fields.emoji ?? AgentRoleSections.defaultEmoji, revision: 1, updatedAt: 1, targets: builtTargets
+        ))
       } else if let agent = data.agents.first(where: { $0.machineId == target?.machineId && $0.id == target?.agentConfigId }) {
         let placed = RuntimeContract.AgentRoleItemTargetsItem(
           machineId: agent.machineId, agentConfigId: agent.id, machineName: agent.machineName, agentName: agent.name,
@@ -117,7 +194,8 @@ private final class AgentRolesFixture {
         )
         data.roles.append(AgentRole(
           id: id, ownerUserId: "me", visibility: fields.visibility == .workspace ? .workspace : .private, name: fields.name,
-          description: fields.description, promptPrefix: fields.promptPrefix, revision: 1, updatedAt: 1, targets: [placed]
+          description: fields.description, promptPrefix: fields.promptPrefix,
+          emoji: fields.emoji ?? AgentRoleSections.defaultEmoji, revision: 1, updatedAt: 1, targets: [placed]
         ))
       }
     case .delete(let base):

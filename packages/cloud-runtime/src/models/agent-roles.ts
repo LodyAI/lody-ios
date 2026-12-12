@@ -1,8 +1,12 @@
+import type { Capability } from './send';
+
 export type RoleAgent = {
   machineId: string;
   machineName: string;
   id: string;
   name: string;
+  cliType?: string;
+  agentType?: string;
 };
 export type RoleTarget = {
   machineId: string;
@@ -19,6 +23,12 @@ export type RoleRunConfig = {
   /** Strings or booleans when the runtime lists them; typed as the wire carries them. */
   configOptionValues?: Record<string, unknown>;
 };
+export type RoleTargetInput = {
+  machineId: string;
+  agentConfigId: string;
+  alias?: string;
+  runConfig?: RoleRunConfig;
+};
 export type AgentRoleItem = {
   id: string;
   ownerUserId: string;
@@ -31,7 +41,12 @@ export type AgentRoleItem = {
   updatedAt: number;
   targets: RoleTarget[];
 };
-export type AgentRoleSnapshot = { roles: AgentRoleItem[]; agents: RoleAgent[] };
+export type AgentRoleSnapshot = {
+  roles: AgentRoleItem[];
+  agents: RoleAgent[];
+  capabilities?: Capability[];
+  onlineMachineIds?: string[];
+};
 export type RoleFields = Pick<
   AgentRoleItem,
   'name' | 'description' | 'promptPrefix' | 'visibility'
@@ -43,12 +58,13 @@ export type AgentRoleRequest = { workspaceId: string } & (
       id: string;
       base: AgentRoleItem | null;
       fields: RoleFields;
-      target?: { machineId: string; agentConfigId: string };
+      target?: RoleTargetInput;
       targetChanges?: {
         fromMachineId: string;
         machineId: string;
         agentConfigId: string;
       }[];
+      targets?: RoleTargetInput[];
     }
   | { action: 'delete'; base: AgentRoleItem }
 );

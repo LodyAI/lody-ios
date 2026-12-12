@@ -1522,19 +1522,27 @@ extension RuntimeContract {
   public struct AgentRoleSnapshot: Codable, Sendable, Equatable {
     public var roles: [AgentRoleItem]
     public var agents: [AgentRoleSnapshotAgentsItem]
-    public init(roles: [AgentRoleItem], agents: [AgentRoleSnapshotAgentsItem]) {
+    public var capabilities: [Capability]?
+    public var onlineMachineIds: [String]?
+    public init(roles: [AgentRoleItem], agents: [AgentRoleSnapshotAgentsItem], capabilities: [Capability]? = nil, onlineMachineIds: [String]? = nil) {
       self.roles = roles
       self.agents = agents
+      self.capabilities = capabilities
+      self.onlineMachineIds = onlineMachineIds
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.roles = try c.decode([AgentRoleItem].self, forKey: Key("roles"))
       self.agents = try c.decode([AgentRoleSnapshotAgentsItem].self, forKey: Key("agents"))
+      self.capabilities = try c.decodeIfPresent([Capability].self, forKey: Key("capabilities"))
+      self.onlineMachineIds = try c.decodeIfPresent([String].self, forKey: Key("onlineMachineIds"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.roles, forKey: Key("roles"))
       try c.encode(self.agents, forKey: Key("agents"))
+      try c.encodeIfPresent(self.capabilities, forKey: Key("capabilities"))
+      try c.encodeIfPresent(self.onlineMachineIds, forKey: Key("onlineMachineIds"))
     }
   }
 
@@ -1593,22 +1601,53 @@ extension RuntimeContract {
     }
   }
 
+  public struct AgentRolesParamsSaveTargetRunConfig: Codable, Sendable, Equatable {
+    public var modelId: String?
+    public var modeId: String?
+    public var configOptionValues: [String: JSONValue]?
+    public init(modelId: String? = nil, modeId: String? = nil, configOptionValues: [String: JSONValue]? = nil) {
+      self.modelId = modelId
+      self.modeId = modeId
+      self.configOptionValues = configOptionValues
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.modelId = try c.decodeIfPresent(String.self, forKey: Key("modelId"))
+      self.modeId = try c.decodeIfPresent(String.self, forKey: Key("modeId"))
+      self.configOptionValues = try c.decodeIfPresent([String: JSONValue].self, forKey: Key("configOptionValues"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encodeIfPresent(self.modelId, forKey: Key("modelId"))
+      try c.encodeIfPresent(self.modeId, forKey: Key("modeId"))
+      try c.encodeIfPresent(self.configOptionValues, forKey: Key("configOptionValues"))
+    }
+  }
+
   public struct AgentRolesParamsSaveTarget: Codable, Sendable, Equatable {
     public var machineId: String
     public var agentConfigId: String
-    public init(machineId: String, agentConfigId: String) {
+    public var alias: String?
+    public var runConfig: AgentRolesParamsSaveTargetRunConfig?
+    public init(machineId: String, agentConfigId: String, alias: String? = nil, runConfig: AgentRolesParamsSaveTargetRunConfig? = nil) {
       self.machineId = machineId
       self.agentConfigId = agentConfigId
+      self.alias = alias
+      self.runConfig = runConfig
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.machineId = try c.decode(String.self, forKey: Key("machineId"))
       self.agentConfigId = try c.decode(String.self, forKey: Key("agentConfigId"))
+      self.alias = try c.decodeIfPresent(String.self, forKey: Key("alias"))
+      self.runConfig = try c.decodeIfPresent(AgentRolesParamsSaveTargetRunConfig.self, forKey: Key("runConfig"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.machineId, forKey: Key("machineId"))
       try c.encode(self.agentConfigId, forKey: Key("agentConfigId"))
+      try c.encodeIfPresent(self.alias, forKey: Key("alias"))
+      try c.encodeIfPresent(self.runConfig, forKey: Key("runConfig"))
     }
   }
 
@@ -1635,6 +1674,56 @@ extension RuntimeContract {
     }
   }
 
+  public struct AgentRolesParamsSaveTargetsItemRunConfig: Codable, Sendable, Equatable {
+    public var modelId: String?
+    public var modeId: String?
+    public var configOptionValues: [String: JSONValue]?
+    public init(modelId: String? = nil, modeId: String? = nil, configOptionValues: [String: JSONValue]? = nil) {
+      self.modelId = modelId
+      self.modeId = modeId
+      self.configOptionValues = configOptionValues
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.modelId = try c.decodeIfPresent(String.self, forKey: Key("modelId"))
+      self.modeId = try c.decodeIfPresent(String.self, forKey: Key("modeId"))
+      self.configOptionValues = try c.decodeIfPresent([String: JSONValue].self, forKey: Key("configOptionValues"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encodeIfPresent(self.modelId, forKey: Key("modelId"))
+      try c.encodeIfPresent(self.modeId, forKey: Key("modeId"))
+      try c.encodeIfPresent(self.configOptionValues, forKey: Key("configOptionValues"))
+    }
+  }
+
+  public struct AgentRolesParamsSaveTargetsItem: Codable, Sendable, Equatable {
+    public var machineId: String
+    public var agentConfigId: String
+    public var alias: String?
+    public var runConfig: AgentRolesParamsSaveTargetsItemRunConfig?
+    public init(machineId: String, agentConfigId: String, alias: String? = nil, runConfig: AgentRolesParamsSaveTargetsItemRunConfig? = nil) {
+      self.machineId = machineId
+      self.agentConfigId = agentConfigId
+      self.alias = alias
+      self.runConfig = runConfig
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+      self.agentConfigId = try c.decode(String.self, forKey: Key("agentConfigId"))
+      self.alias = try c.decodeIfPresent(String.self, forKey: Key("alias"))
+      self.runConfig = try c.decodeIfPresent(AgentRolesParamsSaveTargetsItemRunConfig.self, forKey: Key("runConfig"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.agentConfigId, forKey: Key("agentConfigId"))
+      try c.encodeIfPresent(self.alias, forKey: Key("alias"))
+      try c.encodeIfPresent(self.runConfig, forKey: Key("runConfig"))
+    }
+  }
+
   public struct AgentRolesParamsSave: Codable, Sendable, Equatable {
     public var workspaceId: String
     public var userId: String
@@ -1643,7 +1732,8 @@ extension RuntimeContract {
     public var fields: AgentRolesParamsSaveFields
     public var target: AgentRolesParamsSaveTarget?
     public var targetChanges: [AgentRolesParamsSaveTargetChangesItem]?
-    public init(workspaceId: String, userId: String, id: String, base: AgentRoleItem?, fields: AgentRolesParamsSaveFields, target: AgentRolesParamsSaveTarget? = nil, targetChanges: [AgentRolesParamsSaveTargetChangesItem]? = nil) {
+    public var targets: [AgentRolesParamsSaveTargetsItem]?
+    public init(workspaceId: String, userId: String, id: String, base: AgentRoleItem?, fields: AgentRolesParamsSaveFields, target: AgentRolesParamsSaveTarget? = nil, targetChanges: [AgentRolesParamsSaveTargetChangesItem]? = nil, targets: [AgentRolesParamsSaveTargetsItem]? = nil) {
       self.workspaceId = workspaceId
       self.userId = userId
       self.id = id
@@ -1651,6 +1741,7 @@ extension RuntimeContract {
       self.fields = fields
       self.target = target
       self.targetChanges = targetChanges
+      self.targets = targets
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -1661,6 +1752,7 @@ extension RuntimeContract {
       self.fields = try c.decode(AgentRolesParamsSaveFields.self, forKey: Key("fields"))
       self.target = try c.decodeIfPresent(AgentRolesParamsSaveTarget.self, forKey: Key("target"))
       self.targetChanges = try c.decodeIfPresent([AgentRolesParamsSaveTargetChangesItem].self, forKey: Key("targetChanges"))
+      self.targets = try c.decodeIfPresent([AgentRolesParamsSaveTargetsItem].self, forKey: Key("targets"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -1671,6 +1763,7 @@ extension RuntimeContract {
       try c.encode(self.fields, forKey: Key("fields"))
       try c.encodeIfPresent(self.target, forKey: Key("target"))
       try c.encodeIfPresent(self.targetChanges, forKey: Key("targetChanges"))
+      try c.encodeIfPresent(self.targets, forKey: Key("targets"))
     }
   }
 
