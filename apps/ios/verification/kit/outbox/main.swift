@@ -160,6 +160,18 @@ func record(_ id: String, phase: String = "waiting", sendId: String? = nil, extr
 
 @main struct OutboxCheck {
   @MainActor static func main() async throws {
+    var source = session("switch")
+    source["resume"] = .string("old-runtime")
+    let target = record("switch", extra: [
+      "switchAgentConfigId": .string("provider-2"), "agentType": .string("claude"), "cliType": .string("builtin"),
+    ])
+    let switched = OutboxRecord(session: source, send: target.send)
+    let restoredSwitch = OutboxRecord.restore(OutboxRecord.encode([switched]), awaitingConfirmation: "unknown")[0]
+    let switchPayload = OutboxDispatcher.turn(restoredSwitch, userId: "u1", plan: (false, true))
+    let switchWire = try JSONDecoder().decode([String: OutboxValue].self, from: Data(switchPayload.utf8))
+    precondition(switchWire["switchAgentConfigId"] == .string("provider-2") && switchWire["agentType"] == .string("claude"))
+    precondition(switchWire["resume"] == nil && switchWire["guide"] == .bool(false))
+
     let admissionDisk = Disk()
     let admissionStore = OutboxStore(key: "pending-sends:u:guarded", generation: 0, persistence: admissionDisk.persistence, awaitingConfirmation: "waiting")
     var mode: WorkspaceContentMode = .unknown

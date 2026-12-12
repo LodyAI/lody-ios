@@ -1,4 +1,6 @@
 export type SessionComposerProjection = {
+  /** The next provider while a handover is ahead of session metadata. */
+  pendingAgentConfigId?: string;
   modelId?: string;
   modeId?: string;
   effort?: string;
@@ -61,11 +63,12 @@ export function resolveSessionComposerState(args: {
     ...raw,
   ];
   const landedUserIds = new Set<string>();
-  let latestLandedUserTurn: { id: string; inputConfig?: any } | undefined;
+  let latestLandedUserTurn:
+    { id: string; status?: string; inputConfig?: any } | undefined;
   for (const entry of landedHistory) {
     if (entry?.role === 'user' && typeof entry.id === 'string' && entry.id) {
       landedUserIds.add(entry.id);
-      latestLandedUserTurn = entry as { id: string; inputConfig?: any };
+      latestLandedUserTurn = entry;
     }
   }
 
@@ -76,11 +79,16 @@ export function resolveSessionComposerState(args: {
   };
   const sources: Source[] = [];
 
+  let pendingAgentConfigId: string | undefined;
   const queue = args.messageQueue ?? [];
   for (let index = queue.length - 1; index >= 0; index -= 1) {
     const item = queue[index];
     const turnId = trimmedString(item?.userTurnId);
     if (turnId && landedUserIds.has(turnId)) continue;
+    if (item?.paused !== true)
+      pendingAgentConfigId ??= trimmedString(
+        item?.acpSessionConfig?.agentConfigId,
+      );
     const cid = trimmedString(item?.$cid) ?? String(index);
     sources.push({
       turnKey: `turn:${turnId ?? `queued-${cid}`}`,
@@ -98,12 +106,14 @@ export function resolveSessionComposerState(args: {
     if (entry?.role && entry.role !== 'user') continue;
     const turnId = trimmedString(entry?.id);
     if (turnId && landedUserIds.has(turnId)) continue;
+    const inputConfig =
+      entry?.inputConfig && typeof entry.inputConfig === 'object'
+        ? (entry.inputConfig as Record<string, unknown>)
+        : undefined;
+    pendingAgentConfigId ??= trimmedString(inputConfig?.agentConfigId);
     sources.push({
       turnKey: `turn:${turnId ?? `pending-${index}`}`,
-      inputConfig:
-        entry?.inputConfig && typeof entry.inputConfig === 'object'
-          ? (entry.inputConfig as Record<string, any>)
-          : undefined,
+      inputConfig,
       blocksRuntime: true,
     });
   }
@@ -122,6 +132,14 @@ export function resolveSessionComposerState(args: {
     });
   }
 
+  if (
+    ['pending', 'seen', 'processing'].includes(
+      latestLandedUserTurn?.status ?? '',
+    )
+  )
+    pendingAgentConfigId ??= trimmedString(
+      latestLandedUserTurn?.inputConfig?.agentConfigId,
+    );
   const latestSource = sources[0];
   const turnPrevious = latestSource?.inputConfig ?? {};
 
@@ -232,6 +250,7 @@ export function resolveSessionComposerState(args: {
   );
   const composer: SessionComposerProjection | undefined = hasComposerSource
     ? {
+        ...(pendingAgentConfigId ? { pendingAgentConfigId } : {}),
         ...(modelId ? { modelId } : {}),
         ...(modeId ? { modeId } : {}),
         ...(effort ? { effort } : {}),

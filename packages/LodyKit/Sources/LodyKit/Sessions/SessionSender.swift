@@ -1,4 +1,5 @@
 import Foundation
+import LodyCore
 
 @MainActor
 final class SessionSender {
@@ -97,7 +98,7 @@ final class SessionSender {
     settle()
   }
 
-  func submit(_ event: [String: Any], choice: [String: OutboxValue], role: OutboxValue? = nil, mcpServerIds: [String]? = nil) {
+  func submit(_ event: [String: Any], choice: [String: OutboxValue], switchAgent: CreationAgent? = nil, role: OutboxValue? = nil, mcpServerIds: [String]? = nil) {
     let current = record
     guard let store, ready, !dispatching, !sending, !inputs.context.overflow, inputs.session?.archived != true,
           !inputs.userId.isEmpty, let session = inputs.session?.outboxValue ?? current?.session,
@@ -107,7 +108,11 @@ final class SessionSender {
       return
     }
     var choice = choice
-    if choice["configOptionValues"] == nil || choice["configOptionValues"] == .null {
+    if let switchAgent {
+      send["switchAgentConfigId"] = .string(switchAgent.id)
+      send["cliType"] = .string(switchAgent.cliType)
+      send["agentType"] = .string(switchAgent.agentType)
+    } else if choice["configOptionValues"] == nil || choice["configOptionValues"] == .null {
       choice["configOptionValues"] = current?.send["choice"]?.object?["configOptionValues"]
     }
     send["choice"] = .object(choice)

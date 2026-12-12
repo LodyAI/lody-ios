@@ -133,12 +133,8 @@ final class SessionComposerModel {
   private var lastOutboxSendId = ""
   private var capabilityKey: String?
   private(set) var capabilityTask: Task<Void, Never>?
-  /// The last options read failed, or the runtime listed this conversation's computer before
-  /// its capability or agent caught up; `optionsChanged` reads it again.
-  private var optionsRead: OptionsRead?
-  /// The most recent load request, used to build probe/refresh requests after switching agents on a draft Tab.
+  /// The active provider's request, shared by option refreshes and capability probes.
   private var lastRead: OptionsRead?
-  /// Most recent creation options snapshot, used to resolve capabilities immediately when a draft Tab switches agent.
   private var latestOptions: CreationOptions?
   /// The conversation's agent config was probed once for a missing capability (per load key).
   private var probed = false
@@ -147,7 +143,44 @@ final class SessionComposerModel {
   private var configuredName: String?
   private var tierKey = ""
   private var tierTimer: Timer?
-  /// The conversation's agent (locked once a chat has history; switchable on an unsent draft Tab).
+  private var switchSupported = false
+  private var baseAgentId: String?
+  private(set) var stagedAgent: CreationAgent?
+  // A handover can arrive before the agent catalog. Never fall back to the old provider.
+  private var pendingAgentId: String?
+  private var targetId: String? { stagedAgent?.id ?? pendingAgentId }
+  var turnAgent: CreationAgent? {
+    guard switchSupported, let targetId else { return nil }
+    return machineAgents.first { $0.id == targetId && $0.machineId == machineId }
+  }
+  var awaitingAgent: Bool { targetId != nil && turnAgent == nil }
+  private var canSelectAgent: Bool {
+    !isQueueEditing && (isDraftTab || (switchSupported && machineAgents.contains { $0.id != baseAgentId }))
+  }
+
+  func configureSwitch(session: SessionItem, pendingId: String? = nil, supported: Bool) {
+    switchSupported = supported
+    pendingAgentId = pendingId != session.agentConfigId ? pendingId : nil
+    baseAgentId = pendingAgentId ?? session.agentConfigId ?? machineAgents.first {
+      $0.cliType == session.cliType && $0.agentType == session.agentType
+    }?.id
+    if let stagedAgent, !supported || stagedAgent.id == baseAgentId || stagedAgent.machineId != session.machineId {
+      self.stagedAgent = nil
+      localState = .inherited
+      pickedRole = nil
+    }
+  }
+
+  func revertSwitch() {
+    stagedAgent = nil
+    if let base = machineAgents.first(where: { $0.id == baseAgentId }) {
+      applyAgent(base, resetChoice: false)
+    }
+    localState = .inherited
+    pickedRole = nil
+    changed?()
+  }
+
   private(set) var agentName: String?
   private var agentKind: (cliType: String, agentType: String) = ("", "")
   private var machineId = ""
@@ -211,7 +244,7 @@ final class SessionComposerModel {
       return syncProjection.choice ?? ModelChoice()
     }
   }
-  var steerable: Bool { capability?.steer == true }
+  var steerable: Bool { targetId == nil && capability?.steer == true }
 
   /// Hydrates composer state from the session feed and durable outbox.
   ///
@@ -241,11 +274,10 @@ final class SessionComposerModel {
       nextProjection = .unresolved
     }
     syncProjection = nextProjection
-
-    // While editing a queued row in the composer, preserve the edit's own run-config scope.
-    if queueEditScope != nil {
-      if role != durableRole { durableRole = role }
-      if mcpServerIds != durableMcpIds { durableMcpIds = mcpServerIds }
+    // The queue edit or staged provider owns the visible settings until we leave it.
+    if isQueueEditing || stagedAgent != nil {
+      durableRole = role
+      durableMcpIds = mcpServerIds
       return
     }
 
@@ -312,9 +344,10 @@ final class SessionComposerModel {
   }
 
   func load(workspaceId: String, projectId: String?, session: SessionItem, isDraftTab: Bool = false) {
+    var session = session
+    if let target = turnAgent, !isQueueEditing { session.selectAgent(target) }
     self.isDraftTab = isDraftTab
     self.sessionProjectId = session.projectId
-    if !isDraftTab && capability != nil && agentName != nil { optionsRead = nil }
     let key = Self.loadKey(workspaceId: workspaceId, projectId: projectId, session: session)
     guard key != capabilityKey else { return }
     agentAsset = LodyAgentIcon.asset(cliType: session.cliType, agentType: session.agentType)
@@ -324,7 +357,6 @@ final class SessionComposerModel {
     matchedAgentConfigId = session.agentConfigId
     capabilityKey = key
     capabilityTask?.cancel()
-    optionsRead = nil
     lastRead = nil
     probed = false
     configuredName = session.agentConfigId.flatMap { service.configName(session.machineId, $0) }
@@ -357,7 +389,9 @@ final class SessionComposerModel {
     if !mcpLoaded, !mcpKey.isEmpty {
       readMcp(mcpKey)
     }
-    guard let read = optionsRead, let key = capabilityKey else { return }
+    // A selectable picker needs catalog changes even after the current provider is ready.
+    guard isDraftTab || switchSupported || capability == nil || agentName == nil,
+          let read = lastRead, let key = capabilityKey else { return }
     readOptions(read, key: key, retry: true)
   }
 
@@ -374,7 +408,6 @@ final class SessionComposerModel {
   }
 
   private func readOptions(_ read: OptionsRead, key: String, retry: Bool) {
-    optionsRead = read
     capabilityTask?.cancel()
     let service = service, session = read.session
     capabilityTask = Task { [weak self] in
@@ -407,13 +440,17 @@ final class SessionComposerModel {
       self.capability = capability ?? (retry ? self.capability : nil)
       self.agentName = agentName ?? (retry ? self.agentName : nil)
       if let configId = session.agentConfigId, let name = service.configName(session.machineId, configId) { self.configuredName = name }
-      if !self.isDraftTab && self.capability != nil && self.agentName != nil { self.optionsRead = nil }
-      if self.capability == nil, !self.probed, let configId = session.agentConfigId, self.online.contains(configId) {
-        self.probed = true
-        self.probeTask = Task { await service.probe(read.workspaceId, read.projectId, configId) }
-      }
+      self.probeIfNeeded()
       self.changed?()
     }
+  }
+
+  private func probeIfNeeded() {
+    guard capability == nil, !probed, let read = lastRead,
+          let id = read.session.agentConfigId, online.contains(id) else { return }
+    probed = true
+    let service = service
+    probeTask = Task { await service.probe(read.workspaceId, read.projectId, id) }
   }
 
   private func loadRoles(_ workspaceId: String) {
@@ -506,7 +543,7 @@ final class SessionComposerModel {
     return nil
   }
 
-  // MARK: Roles & draft-tab agent switching (web session composer / draft tab)
+  // MARK: Roles and agent switching
 
   var roleItems: [CreateRoleItem] {
     if isDraftTab {
@@ -522,19 +559,26 @@ final class SessionComposerModel {
       choice: active, effortId: capability?.reasoningEffortConfigId)
   }
 
-  /// Switches the Agent Config on an unsent draft Tab (matching web `DraftSessionChatInterface`).
-  /// Existing conversations ignore agent changes; machine identity is never changed.
+  /// Draft Tabs change their Agent Config immediately.
+  /// In an existing conversation the target stays local until submission.
   func selectAgent(_ id: String) {
-    guard isDraftTab, let agent = machineAgents.first(where: { $0.id == id }) else { return }
+    guard canSelectAgent, let agent = machineAgents.first(where: { $0.id == id }) else { return }
     let currentId = agentConfigId ?? matchedAgentConfigId
     if agent.id == currentId && agent.cliType == agentKind.cliType && agent.agentType == agentKind.agentType {
       return
     }
-    applyDraftAgent(agent, resetChoice: true)
+    if !isDraftTab {
+      if agent.id == baseAgentId {
+        revertSwitch()
+        return
+      }
+      stagedAgent = agent
+    }
+    applyAgent(agent, resetChoice: true)
     changed?()
   }
 
-  private func applyDraftAgent(_ agent: CreationAgent, resetChoice: Bool) {
+  private func applyAgent(_ agent: CreationAgent, resetChoice: Bool) {
     agentConfigId = agent.id
     matchedAgentConfigId = agent.id
     agentKind = (agent.cliType, agent.agentType)
@@ -547,27 +591,20 @@ final class SessionComposerModel {
         cliType: agent.cliType, agentType: agent.agentType)
     }
     if var read = lastRead {
-      read.session.agentConfigId = agent.id
-      read.session.cliType = agent.cliType
-      read.session.agentType = agent.agentType
+      read.session.selectAgent(agent)
       lastRead = read
-      optionsRead = read
       capabilityKey = Self.loadKey(workspaceId: read.workspaceId, projectId: read.projectId, session: read.session)
     }
     probed = false
     probeTask?.cancel()
     probeTask = nil
-    if capability == nil, online.contains(agent.id), let read = lastRead {
-      probed = true
-      let service = service
-      probeTask = Task { await service.probe(read.workspaceId, read.projectId, agent.id) }
-    }
+    probeIfNeeded()
     if resetChoice {
-      localState = .inherited
-      syncProjection = .unresolved
-      pickedRole = nil
+      localState = isDraftTab ? .inherited : .edited(choice: ModelChoice(), fields: EditedFields(), awaitingInitialSync: false)
+      if isDraftTab { syncProjection = .unresolved }
+      pickedRole = isDraftTab ? nil : .some(nil)
     }
-    draftAgentChanged?(agent)
+    if isDraftTab { draftAgentChanged?(agent) }
   }
 
   /// Picking a Role applies the values it pins (and moves an unsent draft Tab to that Role's
@@ -583,9 +620,9 @@ final class SessionComposerModel {
       guard let agent = machineAgents.first(where: { $0.id == item.target.agentConfigId }) else { return }
       let currentId = agentConfigId ?? matchedAgentConfigId
       if agent.id != currentId || agent.cliType != agentKind.cliType || agent.agentType != agentKind.agentType {
-        applyDraftAgent(agent, resetChoice: false)
+        applyAgent(agent, resetChoice: false)
       }
-      // Compute after `applyDraftAgent` so the new agent's `reasoningEffortConfigId` is used.
+      // Compute after `applyAgent` so the new agent's `reasoningEffortConfigId` is used.
       let pinned = CreateSessionForm.choice(item.target.runConfig, effortId: capability?.reasoningEffortConfigId)
       let fields = EditedFields(
         model: pinned.modelId != nil,
@@ -628,8 +665,7 @@ final class SessionComposerModel {
     }
   }
 
-  /// Web's mobile run-config sheet in a conversation: Role, Agent (locked once a chat has history,
-  /// switchable across the computer's online agents on an unsent draft Tab), Model, Reasoning,
+  /// Web's mobile run-config sheet in a conversation: Role, Agent, Model, Reasoning,
   /// Mode, Plan, Fast, and any dynamic ACP `config:<id>` options.
   var runConfig: [CreatePicker] {
     var rows: [CreatePicker] = []
@@ -637,7 +673,7 @@ final class SessionComposerModel {
     if roles != nil {
       rows.append(CreateSessionContext.roleRow(active: activeRole, items: roleItems))
     }
-    if isDraftTab && !machineAgents.isEmpty {
+    if canSelectAgent && !machineAgents.isEmpty {
       let currentAgentId = agentConfigId ?? matchedAgentConfigId
       rows.append(CreatePicker(
         id: "agent", glyph: CreateSessionContext.agentGlyph(agentKind.cliType, agentKind.agentType),
@@ -911,5 +947,14 @@ final class SessionComposerModel {
       modeId: runConfig.modeId ?? fallback.modeId,
       configOptionValues: values.isEmpty ? nil : values
     )
+  }
+}
+
+extension SessionItem {
+  mutating func selectAgent(_ agent: CreationAgent) {
+    guard agent.machineId == machineId else { return }
+    agentConfigId = agent.id
+    cliType = agent.cliType
+    agentType = agent.agentType
   }
 }

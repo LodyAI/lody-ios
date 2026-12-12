@@ -875,7 +875,7 @@ final class SessionComposerModelTests: XCTestCase {
     XCTAssertEqual(composer.active, ModelChoice())
     XCTAssertEqual(probes.configs, ["a3"])
 
-    // Once submitted (no longer a draft Tab), the Agent row locks and Roles filter to the chosen config.
+    // An older machine keeps the Agent row locked after submission.
     var submitted = draftSession
     submitted.agentConfigId = "a2"
     submitted.cliType = "builtin"
@@ -886,6 +886,26 @@ final class SessionComposerModelTests: XCTestCase {
     XCTAssertTrue(lockedAgentRow.options.isEmpty, "submitted session must lock the Agent row")
     composer.pick("agent", "a1")
     XCTAssertEqual(composer.matchedAgentConfigId, "a2", "locked session must ignore agent picks")
+
+    composer.configureSwitch(session: submitted, pendingId: "missing", supported: true)
+    XCTAssertTrue(composer.awaitingAgent)
+    XCTAssertFalse(composer.steerable)
+    composer.configureSwitch(session: submitted, pendingId: "a1", supported: true)
+    XCTAssertEqual(composer.turnAgent?.id, "a1")
+    XCTAssertFalse(composer.awaitingAgent)
+    composer.configureSwitch(session: submitted, supported: true)
+    composer.hydrate(pending: nil, ready: true, snapshot: ModelChoice(modelId: "sonnet"), role: nil, turnKey: "turn:1")
+    composer.pick("agent", "a4")
+    XCTAssertNil(composer.stagedAgent, "cannot switch to another machine")
+    composer.pick("agent", "a1")
+    composer.load(workspaceId: "w1", projectId: nil, session: submitted)
+    XCTAssertEqual(composer.stagedAgent?.id, "a1")
+    XCTAssertEqual(composer.active, ModelChoice())
+    XCTAssertEqual(composer.capability?.agentConfigId, "a1")
+    composer.pick("agent", "a2")
+    XCTAssertNil(composer.stagedAgent)
+    XCTAssertEqual(composer.active.modelId, "sonnet")
+    XCTAssertEqual(composer.matchedAgentConfigId, "a2")
   }
 
   func testSyncSuppressionPreSyncEditMergeAndModelSwitchEffortCompatibility() async throws {

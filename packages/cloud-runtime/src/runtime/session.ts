@@ -27,7 +27,10 @@ import {
   readField,
   readString,
 } from './loro-history.ts';
-import { resolveSessionComposerState } from '../protocol/session-composer.ts';
+import {
+  resolveSessionComposerState,
+  type SessionComposerSendBaseline,
+} from '../protocol/session-composer.ts';
 import { applyReasoningEffortOption } from '../protocol/config-options.ts';
 import type { SteerReceipt } from './execution';
 import { machineRpc, prepareRpcReply, type RpcReply } from './machine-rpc';
@@ -3415,7 +3418,8 @@ export async function sendTurn(
      * None that ends the conversation's Role, and undefined inherits it.
      */
     agentRoleId?: string | null;
-    /** The session's own Agent Config, from trusted state (meta / the creator), never the wire. */
+    /** Validated same-machine target for a fresh provider session. */
+    switchAgentConfigId?: string;
     agentConfigId?: string;
     /** Explicit per-turn MCP server selection; [] disables all servers. */
     mcpServerIds?: string[];
@@ -3561,13 +3565,22 @@ export async function sendTurn(
     }
     const pendingQueue = state.doc.getMovableList('mq').toJSON() as any[];
     const composerHistory = historyMetadataRows(state);
-    const composerBaseline = resolveSessionComposerState({
+    const targetId = args.switchAgentConfigId;
+    const inherited = resolveSessionComposerState({
+      messageQueue: targetId
+        ? pendingQueue.filter((item) => item?.paused !== true)
+        : undefined,
       history: composerHistory,
       historyMetadata: state.roostMetadata,
       acpRuntimeConfig: state.doc.getMap('acpRuntimeConfig').toJSON(),
       suppressRuntimeConfig: pendingQueue.length > 0,
     }).sendBaseline;
-    const previous = composerBaseline.turnPrevious;
+    const previous = inherited.turnPrevious;
+    // Keep conversation MCP selection, but start with the target provider's defaults.
+    const composerBaseline: SessionComposerSendBaseline =
+      targetId && targetId !== previous.agentConfigId
+        ? { turnPrevious: previous, configOptionValues: {}, agentRoleId: null }
+        : inherited;
     const configOptionValues: Record<string, unknown> = {
       ...composerBaseline.configOptionValues,
       ...args.configOptionValues,
@@ -3583,11 +3596,12 @@ export async function sendTurn(
     const started = state.roostMetadata
       ? state.roostMetadata.some((entry) => entry.role === 'user')
       : composerHistory.some((entry) => entry.role === 'user');
+    const roleAgentId = targetId ?? args.agentConfigId;
     if (args.agentRoleId !== undefined && args.agentRoleId !== null) {
       if (
         typeof args.agentRoleId !== 'string' ||
         !args.agentRoleId ||
-        !args.agentConfigId
+        !roleAgentId
       )
         throw new Error('role_unavailable');
       role = await resolveTurnRole(
@@ -3596,7 +3610,7 @@ export async function sendTurn(
           roleId: args.agentRoleId,
           userId: args.userId!,
           machineId: args.machineId,
-          agentConfigId: args.agentConfigId,
+          agentConfigId: roleAgentId,
         },
         () => sessionGrant(state),
         AbortSignal.any([sendSignal, AbortSignal.timeout(15000)]),
@@ -3676,7 +3690,7 @@ export async function sendTurn(
             },
           }
         : {}),
-      resume: args.resume,
+      ...(targetId ? { agentConfigId: targetId } : { resume: args.resume }),
     };
     if (args.agentRoleId === null) {
       // An explicit None: the conversation no longer runs as its Role.
@@ -3727,7 +3741,8 @@ export async function sendTurn(
     // Re-evaluate after attachment upload and mention expansion. A completed
     // target must follow the ordinary dispatch/queue path, never orphan a guide.
     const activeAssistant = activeAssistantTurn(history);
-    const guide = args.guide === true ? activeAssistant : undefined;
+    const guide =
+      args.guide === true && !targetId ? activeAssistant : undefined;
     const queued =
       !guide &&
       (args.queue === true ||

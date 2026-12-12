@@ -88,12 +88,43 @@ test('composer projection and untouched send inherit causally-attached acpRuntim
       'accepted',
     );
     const secondInput = calls.at(-1).params.inputConfig;
+    assert.equal(secondInput.agentConfigId, undefined);
     assert.equal(secondInput.modelId, 'opus[1m]');
     assert.equal(secondInput.modeId, 'auto');
     assert.deepEqual(secondInput.configOptionValues, {
       effort: 'high',
       plan_mode: false,
     });
+    history.get(1).set('status', 'handled');
+    f.server.commit();
+    await f.pushUpdate();
+    const switched = await f.runtime.sendTurn({
+      id: '33333333-3333-4333-8333-333333333333',
+      sessionId: 's1',
+      machineId: 'm1',
+      userId: 'u1',
+      cliType: 'builtin',
+      agentType: 'codex',
+      switchAgentConfigId: 'codex-work',
+      resume: 'acp-1',
+      text: 'Continue with Codex',
+    });
+    assert.equal(switched.state, 'accepted');
+    const target = calls.at(-1).params.inputConfig;
+    assert.equal(target.agentConfigId, 'codex-work');
+    assert.equal(target.resume, undefined);
+    assert.equal(target.modeId, undefined);
+    assert.equal(target.modelId, undefined);
+    assert.equal(target.configOptionValues, undefined);
+    assert.equal(target.agentRoleId, null);
+    const handover = () =>
+      f.runtime.projectSession(f.server, 'live').composer?.pendingAgentConfigId;
+    history.get(2).set('status', 'processing');
+    f.server.commit();
+    assert.equal(handover(), 'codex-work');
+    history.get(2).set('status', 'handled');
+    f.server.commit();
+    assert.equal(handover(), undefined);
   } finally {
     f.close();
   }
@@ -129,6 +160,7 @@ test('queued turns outrank older history and runtime snapshots while keeping a s
         $cid: 'q1',
         userTurnId: 'u3',
         acpSessionConfig: {
+          agentConfigId: 'work',
           modeId: 'agent-full-access',
           configOptionValues: { reasoning_effort: 'xhigh', fast: true },
         },
@@ -145,12 +177,20 @@ test('queued turns outrank older history and runtime snapshots while keeping a s
 
   assert.equal(resolved.composerTurnKey, 'turn:u3');
   assert.deepEqual(resolved.composer, {
+    pendingAgentConfigId: 'work',
     modeId: 'agent-full-access',
     effort: 'xhigh',
     configOptionValues: { fast: true },
     agentRoleId: 'reviewer',
     mcpServerIds: [],
   });
+
+  const paused = resolveSessionComposerState({
+    messageQueue: [
+      { paused: true, acpSessionConfig: { agentConfigId: 'other' } },
+    ],
+  });
+  assert.equal(paused.composer?.pendingAgentConfigId, undefined);
 
   // Promoting u3 from mq into history keeps the exact same composerTurnKey.
   const promoted = resolveSessionComposerState({

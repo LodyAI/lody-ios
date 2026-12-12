@@ -64,6 +64,7 @@ def pending_actions(calls, items=None):
     input_node = require_id(accepted_items, 'session-input')
     if not input_node.get('AXValue'):
         ui.tap_frame(input_node['frame'])
+        ui.wait_for_keyboard('session-input')
         ui.type_into('session-input', 'draft for the next turn')
     ui.wait(lambda current: any(i.get('AXUniqueId') == 'session-send' and i.get('enabled') for i in current),
             'A confirmed handoff must unlock the composer')

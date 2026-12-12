@@ -84,9 +84,11 @@ extension SessionController {
         self.submitDraftTab(body)
         return
       }
+      guard !self.composerModel.awaitingAgent else { return }
       self.sender?.submit(
         body,
         choice: self.composerModel.sendChoice,
+        switchAgent: self.composerModel.turnAgent,
         role: self.composerModel.sendRole,
         mcpServerIds: self.composerModel.sendMcpServerIds
       )
@@ -109,6 +111,16 @@ extension SessionController {
     chat.composer.cardStyle = true
     // At rest one line (+, prompt, agent mark ⌄, Send); the card opens while editing.
     chat.composer.restsCollapsed = true
+    chat.composer.onSwitchWarning = { [weak self] in
+      guard let self, let agent = self.composerModel.stagedAgent else { return }
+      let title = String.localizedStringWithFormat(String(localized: "session.switch.title", bundle: .lody), agent.name)
+      let alert = UIAlertController(title: title, message: String(localized: "session.switch.message", bundle: .lody), preferredStyle: .alert)
+      alert.addAction(UIAlertAction(title: String(localized: "session.switch.revert", bundle: .lody), style: .default) { [weak self] _ in
+        MainActor.assumeIsolated { self?.composerModel.revertSwitch() }
+      })
+      alert.addAction(UIAlertAction(title: String(localized: "common.ok", bundle: .lody), style: .cancel))
+      self.present(alert, animated: true)
+    }
     chat.composer.onRunConfig = { [weak self] in self?.presentRunConfig() }
     chat.composer.onMcpSelectionChange = { [weak self] ids in self?.composerModel.setSelectedMcpIds(ids) }
     // Quotes need the conversation's computer to advertise `messageQuotes` (web gate).
@@ -298,9 +310,7 @@ extension SessionController {
 
   func updateDraftTabAgent(_ agent: CreationAgent) {
     guard isDraftTab, var draft = draftTab, draft.machineId == agent.machineId else { return }
-    draft.agentConfigId = agent.id
-    draft.cliType = agent.cliType
-    draft.agentType = agent.agentType
+    draft.selectAgent(agent)
     draftTab = draft
     renderMentions(source.state, draft)
   }
@@ -384,11 +394,13 @@ extension SessionController {
 
   func renderComposer(_ session: SessionItem, _ feed: SessionFeedState) {
     let state = source.state, live = feed.status == "live"
+    let projection = feed.composerJSON.flatMap { CreateJSON.decode(ComposerProjection.self, $0) }
+    composerModel.configureSwitch(session: session, pendingId: projection?.pendingAgentConfigId, supported: !isDraftTab && !session.archived
+      && !StatusViewActions.readOnly(state) && feed.transcript.conversational
+      && (state.catalog.machineCapabilities[session.machineId]?["sessionAgentSwitch"] ?? 0) >= 1)
     composerModel.hydrate(
       pending: sender?.record, ready: sender?.ready == true,
-      snapshot: feed.composerJSON.flatMap { CreateJSON.decode(ModelChoice.self, $0) },
-      role: Self.composerRole(feed.composerJSON),
-      mcpServerIds: Self.composerMcpIds(feed.composerJSON),
+      snapshot: projection?.choice, role: projection?.role ?? nil, mcpServerIds: projection?.mcpServerIds,
       turnKey: feed.composerTurnKey,
       resolved: feed.composerLoaded
     )
@@ -401,6 +413,8 @@ extension SessionController {
     composerModel.watchTier(workspaceId: state.workspaceId, userId: state.userId, watch: (billable ?? 0) >= 25)
     let locked = SessionQuota.locked(count: billable, tier: composerModel.tier)
     announceQuota(live: live, locked: locked)
+    let switching = composerModel.stagedAgent != nil && !composerModel.isQueueEditing
+    chat.composer.showSwitchWarning(switching)
     let steerable = composerModel.steerable
     let behavior = queuedMessageBehavior
     let context = OutboxForeground(
@@ -425,7 +439,7 @@ extension SessionController {
       && (session.agentConfigId ?? composerModel.matchedAgentConfigId) != nil
     var composer: [String: Any] = [
       "editable": !session.archived && !deleting && !locked,
-      "canSend": (draft ? draftReady : sender?.canSend == true) && !deleting && !locked && !planDecision.pending && !errorRetry.pending,
+      "canSend": (draft ? draftReady : sender?.canSend == true && !composerModel.awaitingAgent) && !deleting && !locked && !planDecision.pending && !errorRetry.pending,
       "canMutateQueue": !session.archived && !deleting && !locked && (feed.sendReady || feed.controlReady) && !queueEditState.busy,
       "sending": sender?.sending == true,
       "running": control.running || sender?.awaitingReply == true,
@@ -544,22 +558,26 @@ extension SessionController {
     return String.localizedStringWithFormat(String(localized: "create.composer.placeholderAgent", bundle: .lody), name)
   }
 
-  /// The Role the latest turn ran as, from the runtime's composer projection: absent is unknown,
-  /// null an explicit None.
-  static func composerRole(_ json: String?) -> String?? {
-    guard let data = json?.data(using: .utf8),
-          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let value = object["agentRoleId"] else { return nil }
-    if let id = value as? String, !id.isEmpty { return .some(id) }
-    return value is NSNull ? .some(nil) : nil
-  }
+  private struct ComposerProjection: Decodable {
+    let choice: ModelChoice?
+    let role: String??
+    let mcpServerIds: [String]?
+    let pendingAgentConfigId: String?
 
-  /// The conversation's persisted MCP server selection from the runtime's composer projection.
-  static func composerMcpIds(_ json: String?) -> [String]? {
-    guard let data = json?.data(using: .utf8),
-          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let ids = object["mcpServerIds"] as? [String] else { return nil }
-    return ids
+    enum Keys: CodingKey { case agentRoleId, mcpServerIds, pendingAgentConfigId }
+
+    init(from decoder: Decoder) throws {
+      choice = try? ModelChoice(from: decoder)
+      let fields = try decoder.container(keyedBy: Keys.self)
+      // Omitted Role is unknown, explicit null means None.
+      if let id = try? fields.decode(String.self, forKey: .agentRoleId), !id.isEmpty {
+        role = .some(id)
+      } else {
+        role = (try? fields.decodeNil(forKey: .agentRoleId)) == true ? .some(nil) : nil
+      }
+      mcpServerIds = try? fields.decode([String].self, forKey: .mcpServerIds)
+      pendingAgentConfigId = try? fields.decode(String.self, forKey: .pendingAgentConfigId)
+    }
   }
 
   /// Web's mobile run-config sheet from the composer chip, the same sheet as a new chat.

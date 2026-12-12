@@ -41,3 +41,7 @@
 - Archived chats have no Settings page. The Chats view menu (iPhone and iPad) carries an Archived switch (`HomeArchive`, in memory, so each launch opens on open chats). While on, the list and search show only archived chats in activity buckets (`InboxSections.archived`, honouring My tasks, no Pinned group or project index) on the darker, greyer `bgArchived` page with grey titles. Archived rows swipe left only to Unarchive, have no pin swipe, and their context menu offers Unarchive, Share and Delete. In the writable Archived list outside search, Select in that menu checks the pressed conversation. The view menu and UIKit two-finger selection also enter selection mode. Select All covers expanded rows in the current scope. Confirm deletion once for selected conversations and their direct Tabs, rechecking each target set before its write.
 
 - Archiving from conversation More immediately returns to the list while its write outlives the page. Success is silent; failure warns only in the original active Home/account/workspace scope, fenced by logout generation. Home clears only that conversation’s detail. Unarchive retains its page and feedback.
+
+## Agent handover
+
+Keep the provider identity through queue promotion. Until the target resolves on this computer, block sending. A switched turn must never resume or steer the previous provider.
