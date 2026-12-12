@@ -1,11 +1,14 @@
 import LodyCore
+import LodyDesignSystem
 import SwiftUI
 import UIKit
 
-/// Level 2: Icon-led, collapsible Agent Role editor with full Agent-type run configuration,
-/// multi-machine targets, and Level-3 push subpages (Model picker, Agent picker, Prompt editor).
+/// Level 2: Compact, icon-led Agent Role editor matching the New Chat composer pattern.
+/// Detailed Agent run options (Agent, Model, Reasoning, Mode, Fast, Plan, dynamic ACP options)
+/// live behind each target machine's Composer-style `Model · Reasoning` summary row and open in
+/// `CreateRunConfigSheetController`.
 @MainActor
-final class AgentRoleEditorController: LodyFormController {
+final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
   /// The Role as it will read once saved, or nil for a delete; shown in the list immediately.
   var willChange: ((_ id: String, _ role: AgentRole?) -> Void)?
   var saved: ((AgentRoleSnapshot) -> Void)?
@@ -24,6 +27,8 @@ final class AgentRoleEditorController: LodyFormController {
   private var failure = ""
   private var observer: NSObjectProtocol?
   private var draftObserverToken: UUID?
+  private weak var activeRunConfigSheet: CreateRunConfigSheetController?
+  private var activeRunConfigMachineId: String?
 
   // Header bar items
   private let savingSpinner: UIActivityIndicatorView = {
@@ -44,15 +49,9 @@ final class AgentRoleEditorController: LodyFormController {
   private let nameField = UITextField()
   private let mentionPill = LodyFormPill()
   private let readOnlyPill = LodyFormPill()
-  private let descriptionField = LodyFormInlineFieldRow(
-    id: "role-description",
-    title: AgentRoleSections.text("description"),
-    symbol: "text.quote",
-    placeholder: AgentRoleSections.text("descriptionPlaceholder"),
-    limit: 140
-  )
+  private let descriptionField = UITextField()
 
-  // Dynamic targets section
+  // Targets section
   private let targetsSectionStack = UIStackView()
   private let targetsHeaderRow = UIStackView()
   private let addMachineButton = UIButton(type: .system)
@@ -117,7 +116,7 @@ final class AgentRoleEditorController: LodyFormController {
     errorView.isHidden = true
 
     stack.addArrangedSubview(errorView)
-    stack.addArrangedSubview(LodyFormGroup(identityHeroRow(), descriptionField))
+    stack.addArrangedSubview(LodyFormGroup(identityHeroRow(), descriptionCompactRow()))
     stack.addArrangedSubview(buildTargetsSection())
     stack.addArrangedSubview(LodyFormGroup(promptRow, shareRow()))
     if role != nil, !readOnly {
@@ -126,155 +125,155 @@ final class AgentRoleEditorController: LodyFormController {
       stack.addArrangedSubview(LodyFormGroup(deleteRow))
     }
 
-    descriptionField.text = draft.description
-    descriptionField.onChanged = { [weak self] value in
-      guard let self else { return }
-      self.draft.description = value
-      self.renderHeaderAndValidation()
-    }
     promptRow.addAction(UIAction { [weak self] _ in self?.openPromptEditor() }, for: .touchUpInside)
 
     draftObserverToken = draft.observe { [weak self] in
-      self?.render()
+      guard let self else { return }
+      self.render()
+      self.syncActiveRunConfigSheet()
     }
     observer = NotificationCenter.default.addObserver(forName: scope.change, object: nil, queue: .main) { [weak self] _ in
-      MainActor.assumeIsolated { self?.checkScope() }
+      Task { @MainActor [weak self] in
+        guard let self, !self.scopeValid else { return }
+        self.activeRunConfigSheet?.dismissCleanly(animated: false)
+        LodyShell.shared.close(from: self)
+      }
     }
+
     render()
   }
 
   override func didMove(toParent parent: UIViewController?) {
     super.didMove(toParent: parent)
-    if !isPushedInNavigation {
-      let cancel = Self.barButton(symbol: "xmark", label: String(localized: "common.cancel", bundle: .lody)) { [weak self] in
-        self?.closeForm()
-      }
-      header?.leftBarButtonItems = [cancel]
-    }
-    renderBarItems()
+    renderHeaderAndValidation()
   }
 
-  // MARK: - Identity Hero Row
+  private var editable: Bool { !readOnly && !busy && !uncertain }
+  private var scopeValid: Bool { scope.current().key == workspace.key }
+
+  // MARK: - Identity Hero Card
 
   private func identityHeroRow() -> UIView {
-    var cfg = UIButton.Configuration.filled()
-    cfg.baseBackgroundColor = .tertiarySystemFill
-    cfg.cornerStyle = .fixed
-    cfg.background.cornerRadius = 16
-    cfg.contentInsets = .zero
-    emojiButton.configuration = cfg
-    emojiButton.accessibilityIdentifier = "role-emoji"
-    emojiButton.addAction(UIAction { [weak self] _ in self?.pickEmoji() }, for: .touchUpInside)
-    emojiButton.translatesAutoresizingMaskIntoConstraints = false
+    let container = UIView()
 
+    emojiButton.translatesAutoresizingMaskIntoConstraints = false
+    emojiButton.titleLabel?.font = .systemFont(ofSize: 28)
+    emojiButton.backgroundColor = .tertiarySystemFill
+    emojiButton.layer.cornerRadius = 16
+    emojiButton.layer.cornerCurve = .continuous
+    emojiButton.accessibilityIdentifier = "role-emoji"
+    emojiButton.accessibilityLabel = text("emoji")
+    emojiButton.addAction(UIAction { [weak self] _ in self?.openEmojiPicker() }, for: .touchUpInside)
+
+    emojiEditBadge.translatesAutoresizingMaskIntoConstraints = false
     emojiEditBadge.tintColor = .lodySecondary
-    emojiEditBadge.backgroundColor = .lodyGround
+    emojiEditBadge.backgroundColor = .systemBackground
     emojiEditBadge.layer.cornerRadius = 9
     emojiEditBadge.clipsToBounds = true
     emojiEditBadge.isUserInteractionEnabled = false
-    emojiEditBadge.translatesAutoresizingMaskIntoConstraints = false
+    emojiButton.addSubview(emojiEditBadge)
 
-    let avatarHost = UIView()
-    avatarHost.translatesAutoresizingMaskIntoConstraints = false
-    avatarHost.addSubview(emojiButton)
-    avatarHost.addSubview(emojiEditBadge)
     NSLayoutConstraint.activate([
-      avatarHost.widthAnchor.constraint(equalToConstant: 58),
-      avatarHost.heightAnchor.constraint(equalToConstant: 58),
-      emojiButton.leadingAnchor.constraint(equalTo: avatarHost.leadingAnchor),
-      emojiButton.topAnchor.constraint(equalTo: avatarHost.topAnchor),
-      emojiButton.widthAnchor.constraint(equalToConstant: 56),
-      emojiButton.heightAnchor.constraint(equalToConstant: 56),
+      emojiButton.widthAnchor.constraint(equalToConstant: 54),
+      emojiButton.heightAnchor.constraint(equalToConstant: 54),
       emojiEditBadge.widthAnchor.constraint(equalToConstant: 18),
       emojiEditBadge.heightAnchor.constraint(equalToConstant: 18),
-      emojiEditBadge.trailingAnchor.constraint(equalTo: avatarHost.trailingAnchor),
-      emojiEditBadge.bottomAnchor.constraint(equalTo: avatarHost.bottomAnchor),
+      emojiEditBadge.trailingAnchor.constraint(equalTo: emojiButton.trailingAnchor, constant: 3),
+      emojiEditBadge.bottomAnchor.constraint(equalTo: emojiButton.bottomAnchor, constant: 3),
     ])
 
-    nameField.accessibilityIdentifier = "role-name"
-    nameField.accessibilityLabel = String(localized: "settings.remote.name", bundle: .lody)
-    nameField.placeholder = String(localized: "settings.remote.name", bundle: .lody)
-    nameField.font = .dynamic(of: 17, weight: .semibold)
+    nameField.font = .dynamic(of: 18, weight: .semibold)
     nameField.textColor = .lodyInk
-    nameField.text = draft.name
-    nameField.autocorrectionType = .no
+    nameField.placeholder = text("name")
     nameField.clearButtonMode = .whileEditing
     nameField.returnKeyType = .done
+    nameField.accessibilityIdentifier = "role-name"
     nameField.delegate = self
-    nameField.addAction(UIAction { [weak self] _ in
-      guard let self else { return }
-      self.draft.name = self.nameField.text ?? ""
-      self.renderIdentityAndMentions()
-      self.renderHeaderAndValidation()
-    }, for: .editingChanged)
+    nameField.addAction(UIAction { [weak self] _ in self?.nameChanged() }, for: .editingChanged)
 
-    let badges = UIStackView(arrangedSubviews: [mentionPill, readOnlyPill, UIView()])
-    badges.axis = .horizontal
-    badges.alignment = .center
-    badges.spacing = 6
+    let pillsRow = UIStackView(arrangedSubviews: [mentionPill, readOnlyPill, UIView()])
+    pillsRow.axis = .horizontal
+    pillsRow.alignment = .center
+    pillsRow.spacing = 6
 
-    let textColumn = UIStackView(arrangedSubviews: [nameField, badges])
-    textColumn.axis = .vertical
-    textColumn.spacing = 6
+    let rightStack = UIStackView(arrangedSubviews: [nameField, pillsRow])
+    rightStack.axis = .vertical
+    rightStack.spacing = 4
 
-    let row = UIStackView(arrangedSubviews: [avatarHost, textColumn])
-    row.axis = .horizontal
-    row.alignment = .center
-    row.spacing = 14
-    row.isLayoutMarginsRelativeArrangement = true
-    row.directionalLayoutMargins = NSDirectionalEdgeInsets(
-      top: 14, leading: LodyFormGroup.margin, bottom: 14, trailing: LodyFormGroup.margin
-    )
-    return row
+    let hStack = UIStackView(arrangedSubviews: [emojiButton, rightStack])
+    hStack.axis = .horizontal
+    hStack.alignment = .center
+    hStack.spacing = 14
+    hStack.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(hStack)
+
+    NSLayoutConstraint.activate([
+      hStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
+      hStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
+      hStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 14),
+      hStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -14),
+    ])
+    return container
   }
 
-  // MARK: - Targets Section ("Runs on")
+  private func descriptionCompactRow() -> UIView {
+    descriptionField.font = .dynamic(of: 15, weight: .regular)
+    descriptionField.textColor = .lodyInk
+    descriptionField.placeholder = text("description")
+    descriptionField.clearButtonMode = .whileEditing
+    descriptionField.returnKeyType = .done
+    descriptionField.accessibilityIdentifier = "role-description"
+    descriptionField.delegate = self
+    descriptionField.addAction(UIAction { [weak self] _ in self?.descriptionChanged() }, for: .editingChanged)
+    return makeBorderlessFieldRow(symbol: "text.quote", field: descriptionField, trailingView: nil)
+  }
+
+  // MARK: - Targets Section
 
   private func buildTargetsSection() -> UIView {
     targetsSectionStack.axis = .vertical
-    targetsSectionStack.spacing = 6
+    targetsSectionStack.spacing = 10
 
-    let sectionIcon = UIImageView(image: UIImage(systemName: "desktopcomputer"))
-    sectionIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)
-    sectionIcon.tintColor = .lodySecondary
-    sectionIcon.setContentHuggingPriority(.required, for: .horizontal)
+    let icon = UIImageView(image: UIImage(systemName: "desktopcomputer"))
+    icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+    icon.tintColor = .lodySecondary
+    icon.setContentHuggingPriority(.required, for: .horizontal)
 
-    let sectionTitle = UILabel()
-    sectionTitle.text = text("target")
-    sectionTitle.font = .dynamic(of: 13, weight: .semibold)
-    sectionTitle.textColor = .lodySecondary
-    sectionTitle.accessibilityTraits = .header
+    let titleLabel = UILabel()
+    titleLabel.text = text("target")
+    titleLabel.font = .dynamic(of: 13, weight: .semibold)
+    titleLabel.textColor = .lodySecondary
 
-    var addCfg = UIButton.Configuration.plain()
-    addCfg.image = UIImage(systemName: "plus.circle.fill")
-    addCfg.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
-    addCfg.imagePadding = 4
-    addCfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 4)
-    addCfg.baseForegroundColor = .lodyAccent
-    addCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
-      var next = attrs
-      next.font = .dynamic(of: 13, weight: .semibold)
-      return next
+    var addConfig = UIButton.Configuration.plain()
+    addConfig.image = UIImage(
+      systemName: "plus.circle.fill",
+      withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+    )
+    addConfig.title = text("addMachine")
+    addConfig.imagePadding = 4
+    addConfig.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 2)
+    addConfig.baseForegroundColor = .lodyAccent
+    addConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+      var out = incoming
+      out.font = .dynamic(of: 13, weight: .semibold)
+      return out
     }
-    addMachineButton.configuration = addCfg
+    addMachineButton.configuration = addConfig
     addMachineButton.showsMenuAsPrimaryAction = true
     addMachineButton.accessibilityIdentifier = "role-add-machine"
-    addMachineButton.setContentHuggingPriority(.required, for: .horizontal)
 
     targetsHeaderRow.axis = .horizontal
     targetsHeaderRow.alignment = .center
     targetsHeaderRow.spacing = 6
     targetsHeaderRow.isLayoutMarginsRelativeArrangement = true
-    targetsHeaderRow.directionalLayoutMargins = NSDirectionalEdgeInsets(
-      top: 0, leading: LodyFormGroup.margin, bottom: 0, trailing: LodyFormGroup.margin - 4
-    )
-    targetsHeaderRow.addArrangedSubview(sectionIcon)
-    targetsHeaderRow.addArrangedSubview(sectionTitle)
+    targetsHeaderRow.layoutMargins = UIEdgeInsets(top: 2, left: 4, bottom: 0, right: 2)
+    targetsHeaderRow.addArrangedSubview(icon)
+    targetsHeaderRow.addArrangedSubview(titleLabel)
     targetsHeaderRow.addArrangedSubview(UIView())
     targetsHeaderRow.addArrangedSubview(addMachineButton)
 
     targetsCardsStack.axis = .vertical
-    targetsCardsStack.spacing = 0
+    targetsCardsStack.spacing = 12
     targetsCardsStack.accessibilityIdentifier = "role-targets"
 
     targetsSectionStack.addArrangedSubview(targetsHeaderRow)
@@ -283,705 +282,793 @@ final class AgentRoleEditorController: LodyFormController {
   }
 
   private func shareRow() -> UIView {
-    shareIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)
+    let row = UIView()
+    shareIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
     shareIcon.contentMode = .scaleAspectFit
-    shareIcon.setContentHuggingPriority(.required, for: .horizontal)
-    shareIcon.widthAnchor.constraint(equalToConstant: 22).isActive = true
+    shareIcon.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      shareIcon.widthAnchor.constraint(equalToConstant: 20),
+      shareIcon.heightAnchor.constraint(equalToConstant: 20),
+    ])
 
     let label = UILabel()
     label.text = text("workspace")
-    label.font = .dynamic(of: 15)
+    label.font = .dynamic(of: 16, weight: .regular)
     label.textColor = .lodyInk
-    label.numberOfLines = 0
-    label.isAccessibilityElement = false
 
-    shareSwitch.isOn = draft.shareWithWorkspace
+    shareSwitch.onTintColor = .lodyAccent
     shareSwitch.accessibilityIdentifier = "role-shared"
-    shareSwitch.accessibilityLabel = text("workspace")
     shareSwitch.addAction(UIAction { [weak self] _ in
       guard let self else { return }
       self.draft.shareWithWorkspace = self.shareSwitch.isOn
-      self.updateShareTint()
+      self.renderBehavior()
     }, for: .valueChanged)
 
-    let row = UIStackView(arrangedSubviews: [shareIcon, label, shareSwitch])
-    row.axis = .horizontal
-    row.alignment = .center
-    row.spacing = 10
-    row.isLayoutMarginsRelativeArrangement = true
-    row.directionalLayoutMargins = NSDirectionalEdgeInsets(
-      top: 10, leading: LodyFormGroup.margin, bottom: 10, trailing: LodyFormGroup.margin
-    )
-    row.heightAnchor.constraint(greaterThanOrEqualToConstant: 50).isActive = true
+    let hStack = UIStackView(arrangedSubviews: [shareIcon, label, UIView(), shareSwitch])
+    hStack.axis = .horizontal
+    hStack.alignment = .center
+    hStack.spacing = 12
+    hStack.translatesAutoresizingMaskIntoConstraints = false
+    row.addSubview(hStack)
+
+    NSLayoutConstraint.activate([
+      row.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
+      hStack.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 16),
+      hStack.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -16),
+      hStack.topAnchor.constraint(equalTo: row.topAnchor, constant: 8),
+      hStack.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -8),
+    ])
     return row
   }
 
   // MARK: - Rendering
 
-  private var scopeValid: Bool { scope.current().key == workspace.key }
-  private var editable: Bool { !readOnly && !busy && !uncertain && scopeValid }
-
-  private func checkScope() {
-    if !scopeValid { closeForm() }
-  }
-
   private func render() {
-    guard isViewLoaded else { return }
-    renderIdentityAndMentions()
-    renderTargets()
-    renderBehavior()
     renderHeaderAndValidation()
+    renderTargetsIfNeeded()
+    renderBehavior()
   }
 
-  private func renderIdentityAndMentions() {
-    nameField.isEnabled = editable
-    descriptionField.isEnabled = editable
+  private func renderHeaderAndValidation() {
+    let trimmedName = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    title = trimmedName.isEmpty ? text("add") : trimmedName
+
+    emojiButton.setTitle(draft.emoji, for: .normal)
     emojiButton.isEnabled = editable
     emojiEditBadge.isHidden = !editable
-    var cfg = emojiButton.configuration
-    cfg?.attributedTitle = AttributedString(draft.emoji, attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 30)]))
-    emojiButton.configuration = cfg
-    emojiButton.accessibilityLabel = String.localizedStringWithFormat(text("emojiLabel"), draft.emoji)
+
+    if nameField.text != draft.name { nameField.text = draft.name }
+    nameField.isEnabled = editable
+    if descriptionField.text != draft.description { descriptionField.text = draft.description }
+    descriptionField.isEnabled = editable
 
     let errors = draft.validationErrors()
     let slug = AgentRoleDraft.normalizeMentionSlug(draft.name)
-    if errors.contains(.nameTaken) {
-      mentionPill.update(text: text("duplicate"), symbol: "exclamationmark.circle", tone: .destructive)
-    } else if !slug.isEmpty {
-      mentionPill.update(text: "@\(slug)", symbol: nil, tone: .neutral)
+    if draft.targets.count <= 1 && !slug.isEmpty {
+      let tone: LodyFormBadgeTone = errors.contains(.nameTaken) ? .destructive : .neutral
+      mentionPill.update(text: "@\(slug)", tone: tone)
     } else {
       mentionPill.update(text: nil)
     }
 
-    if readOnly {
-      let lockHint = role.flatMap { AgentRoleSections.readOnlyHint($0, userId: workspace.userId, live: writable) }
-      readOnlyPill.update(text: lockHint == text("cachedReadOnly") ? text("cachedBadge") : text("readOnlyBadge"), symbol: "lock.fill", tone: .warning)
+    if errors.contains(.nameTaken) {
+      readOnlyPill.update(text: text("duplicate"), symbol: "exclamationmark.circle", tone: .destructive)
+    } else if readOnly {
+      let reason: String? = !writable ? text("cachedReadOnly") : nil
+      readOnlyPill.update(text: reason, symbol: "lock.fill", tone: .neutral)
     } else {
       readOnlyPill.update(text: nil)
     }
+
+    if !failure.isEmpty {
+      errorLabel.text = failure
+      errorView.isHidden = false
+    } else if let role, !AgentRoleSections.editable(role, userId: workspace.userId) {
+      errorLabel.textColor = .lodySecondary
+      errorLabel.text = role.ownerUserId != workspace.userId ? text("readOnly") : text("invalid")
+      errorView.isHidden = false
+    } else if !writable {
+      errorLabel.textColor = .lodySecondary
+      errorLabel.text = text("cachedReadOnly")
+      errorView.isHidden = false
+    } else {
+      errorView.isHidden = true
+    }
+
+    if readOnly {
+      header?.rightBarButtonItems = []
+    } else if busy {
+      savingSpinner.startAnimating()
+      header?.rightBarButtonItems = [savingItem]
+    } else {
+      savingSpinner.stopAnimating()
+      saveItem.isEnabled = editable && errors.isEmpty
+      header?.rightBarButtonItems = [saveItem]
+    }
+    deleteRow.isEnabled = editable
+  }
+
+  private func renderBehavior() {
+    let trimmedPrompt = draft.promptPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmedPrompt.isEmpty {
+      promptRow.update(value: "", placeholder: false, badge: nil, chevron: true)
+    } else {
+      let singleLine = trimmedPrompt.replacingOccurrences(of: "\n", with: " ")
+      promptRow.update(value: singleLine, placeholder: false, badge: nil, chevron: true)
+    }
+    promptRow.isEnabled = !busy
+
+    if shareSwitch.isOn != draft.shareWithWorkspace { shareSwitch.setOn(draft.shareWithWorkspace, animated: false) }
+    shareSwitch.isEnabled = editable
+    shareIcon.tintColor = draft.shareWithWorkspace ? .lodyAccent : .lodySecondary
+  }
+
+  private func renderTargetsIfNeeded() {
+    let key = targetsRenderKey()
+    guard key != lastTargetsRenderKey else { return }
+    lastTargetsRenderKey = key
+    renderTargets()
+  }
+
+  private func targetsRenderKey() -> String {
+    let parts = draft.targets.map { t in
+      let opts = t.configOptionValues.keys.sorted().map { "\($0)=\(String(describing: t.configOptionValues[$0]))" }.joined(separator: ",")
+      return "\(t.machineId)|\(t.agentConfigId)|\(t.state.rawValue)|\(t.modelId ?? "")|\(t.modeId ?? "")|\(opts)|\(t.alias)"
+    }
+    let aliasDup = draft.validationErrors().contains(.aliasTaken)
+    return "\(editable)|\(aliasDup)|\(parts.joined(separator: ";"))"
   }
 
   private func renderTargets() {
     let addable = draft.addableMachines
     addMachineButton.isHidden = !editable || addable.isEmpty
-    addMachineButton.configuration?.title = text("addMachine")
-    addMachineButton.menu = UIMenu(children: addable.map { machine in
-      let symbol: String
-      if machine.online == true { symbol = "circle.fill" }
-      else if machine.online == false { symbol = "circle" }
-      else { symbol = "desktopcomputer" }
-      return UIAction(title: machine.name, image: UIImage(systemName: symbol)) { [weak self] _ in
-        self?.draft.addMachine(machine.id)
-      }
-    })
+    if !addable.isEmpty {
+      addMachineButton.menu = UIMenu(children: addable.map { machine in
+        let sym = machine.online == true ? "circle.fill" : "desktopcomputer"
+        let img = UIImage(systemName: sym)?.withTintColor(
+          machine.online == true ? .systemGreen : .lodySecondary,
+          renderingMode: .alwaysOriginal
+        )
+        return UIAction(title: machine.name, image: img) { [weak self] _ in
+          self?.draft.addMachine(machine.id)
+        }
+      })
+    }
 
-    // Rebuild target rows only when structural state changes to preserve keyboard focus inside alias field.
-    let renderKey = computeTargetsRenderKey()
-    guard renderKey != lastTargetsRenderKey else { return }
-    lastTargetsRenderKey = renderKey
+    targetsCardsStack.arrangedSubviews.forEach {
+      targetsCardsStack.removeArrangedSubview($0)
+      $0.removeFromSuperview()
+    }
 
-    targetsCardsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
     if draft.targets.isEmpty {
       let emptyRow = LodyFormBadgeRow(id: "role-no-machines", title: text("target"), symbol: "desktopcomputer")
-      emptyRow.update(badge: text("noMachines"), badgeSymbol: "exclamationmark.triangle", tone: .warning)
+      emptyRow.update(badge: text("machineUnavailable"), tone: .warning)
       targetsCardsStack.addArrangedSubview(LodyFormGroup(emptyRow))
       return
     }
 
     let multi = draft.targets.count > 1
-    var allRows: [UIView] = []
     for target in draft.targets {
-      let expanded = !multi || draft.expandedMachineId == target.machineId
-      if multi {
-        allRows.append(makeTargetAccordionHeader(for: target, expanded: expanded))
-      }
-      if expanded {
-        allRows.append(contentsOf: makeTargetBodyRows(for: target, multi: multi))
-      }
+      targetsCardsStack.addArrangedSubview(makeTargetCard(target: target, multi: multi))
     }
-    targetsCardsStack.addArrangedSubview(LodyFormGroup(rows: allRows))
   }
 
-  private func computeTargetsRenderKey() -> String {
-    let multi = draft.targets.count > 1
-    let errors = draft.validationErrors()
-    let aliasTaken = errors.contains(.aliasTaken)
-    let parts = draft.targets.map { t -> String in
-      let opts = t.configOptionValues.sorted { $0.key < $1.key }.map { k, v in "\(k)=\(v)" }.joined(separator: ",")
-      return [
-        t.machineId, t.agentConfigId, t.state.rawValue,
-        t.modelId ?? "", t.modeId ?? "", opts,
-        "\(t.moreOptionsExpanded)", "\(draft.expandedMachineId == t.machineId)",
-      ].joined(separator: "|")
-    }
-    return "\(editable)|\(multi)|\(aliasTaken)|\(parts.joined(separator: ";"))"
-  }
-
-  private func makeTargetAccordionHeader(for target: AgentRoleTargetDraft, expanded: Bool) -> UIView {
-    let button = UIControl()
-    button.accessibilityIdentifier = "role-target-header:\(target.machineId)"
-    button.addAction(UIAction { [weak self] _ in
-      guard let self else { return }
-      if self.draft.expandedMachineId == target.machineId {
-        self.draft.expandedMachineId = nil
-      } else {
-        self.draft.expandedMachineId = target.machineId
-      }
-      self.renderTargets()
-    }, for: .touchUpInside)
-
-    let dot = makeStatusDot(online: draft.isOnline(target.machineId))
-
-    let titleLabel = UILabel()
-    titleLabel.text = target.machineName
-    titleLabel.font = .dynamic(of: 15, weight: .semibold)
-    titleLabel.textColor = .lodyInk
-    titleLabel.lineBreakMode = .byTruncatingTail
-
-    let summaryParts = draft.runConfigSummary(for: target)
-    let subtitleText: String
-    if target.state != .configured {
-      subtitleText = text(target.state.rawValue)
-    } else if !summaryParts.isEmpty {
-      subtitleText = "\(target.agentName) · \(summaryParts.joined(separator: " · "))"
-    } else {
-      subtitleText = target.agentName
-    }
-
-    let subtitleLabel = UILabel()
-    subtitleLabel.text = subtitleText
-    subtitleLabel.font = .dynamic(of: 12.5)
-    subtitleLabel.textColor = target.state == .configured ? .lodySecondary : .systemOrange
-    subtitleLabel.lineBreakMode = .byTruncatingTail
-    subtitleLabel.isHidden = expanded
-
-    let textCol = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel])
-    textCol.axis = .vertical
-    textCol.spacing = 2
-    textCol.isUserInteractionEnabled = false
-
-    let trailing = UIStackView()
-    trailing.axis = .horizontal
-    trailing.alignment = .center
-    trailing.spacing = 6
-    trailing.isUserInteractionEnabled = false
-
-    let slug = draft.mentionSlug(for: target)
-    if !slug.isEmpty {
-      let pill = LodyFormPill()
-      pill.update(text: "@\(slug)", tone: .neutral)
-      trailing.addArrangedSubview(pill)
-    }
-    let targetIssues = draft.issues(for: target)
-    if target.state != .configured || !targetIssues.isEmpty {
-      let warn = UIImageView(image: UIImage(systemName: "exclamationmark.triangle.fill"))
-      warn.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
-      warn.tintColor = .systemOrange
-      trailing.addArrangedSubview(warn)
-    }
-
-    let chevron = UIImageView(image: UIImage(systemName: expanded ? "chevron.up" : "chevron.down"))
-    chevron.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
-    chevron.tintColor = .lodyTertiary
-    trailing.addArrangedSubview(chevron)
-
-    let row = UIStackView(arrangedSubviews: [dot, textCol, trailing])
-    row.axis = .horizontal
-    row.alignment = .center
-    row.spacing = 10
-    row.isUserInteractionEnabled = false
-    row.translatesAutoresizingMaskIntoConstraints = false
-    button.addSubview(row)
-    let margin = LodyFormGroup.margin
-    NSLayoutConstraint.activate([
-      button.heightAnchor.constraint(greaterThanOrEqualToConstant: 52),
-      row.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: margin),
-      row.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -margin),
-      row.topAnchor.constraint(equalTo: button.topAnchor, constant: 10),
-      row.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -10),
-    ])
-    return button
-  }
-
-  private func makeTargetBodyRows(for target: AgentRoleTargetDraft, multi: Bool) -> [UIView] {
-    var rows: [UIView] = []
+  private func makeTargetCard(target: AgentRoleTargetDraft, multi: Bool) -> UIView {
     let machineId = target.machineId
+    let online = draft.isOnline(machineId)
+    var rows: [UIView] = []
 
-    // 1. Machine selector row (single-target mode so machine is visible & switchable in 1 tap)
-    if !multi {
-      let machines = draft.availableMachines
-      if editable, machines.count > 1 {
-        let picker = UIButton.lodyFormPicker("role-machine")
-        picker.configuration?.title = target.machineName
-        picker.menu = UIMenu(children: machines.map { machine in
-          UIAction(
-            title: machine.name,
-            state: machine.id == machineId ? .on : .off
-          ) { [weak self] _ in
-            self?.draft.switchMachine(from: machineId, to: machine.id)
-          }
-        })
-        rows.append(makeIconPickerRow(
-          id: "role-machine-row",
-          symbol: "desktopcomputer",
-          statusOnline: draft.isOnline(machineId),
-          title: String(localized: "create.label.machine", bundle: .lody),
-          picker: picker
-        ))
-      } else {
-        let badgeRow = LodyFormBadgeRow(
-          id: "role-machine-readonly",
-          title: String(localized: "create.label.machine", bundle: .lody),
-          symbol: "desktopcomputer"
-        )
-        let tone: LodyFormBadgeTone = target.state == .machineUnavailable ? .warning : .neutral
-        let status = target.state == .machineUnavailable ? text("machineUnavailable") : target.machineName
-        badgeRow.update(badge: status, tone: tone)
-        rows.append(badgeRow)
-      }
-    }
-
-    // 2. Agent Config row (branded with Agent logo!)
-    let machineAgents = draft.agents(on: machineId)
-    let agentIconImage = agentImage(cliType: target.cliType, agentType: target.agentType)
-    if editable, !machineAgents.isEmpty {
-      if machineAgents.count <= 5 {
-        let picker = UIButton.lodyFormPicker("role-agent:\(machineId)")
-        let titleText = target.state == .configured ? target.agentName : "\(target.agentName) · \(text(target.state.rawValue))"
-        picker.configuration?.title = titleText
-        picker.configuration?.baseForegroundColor = target.state == .configured ? .lodyInk : .systemOrange
-        picker.menu = UIMenu(children: machineAgents.map { agent in
-          UIAction(
-            title: agent.name,
-            image: agentImage(cliType: agent.cliType, agentType: agent.agentType),
-            state: agent.id == target.agentConfigId ? .on : .off
-          ) { [weak self] _ in
-            self?.draft.selectAgent(agent, for: machineId)
-          }
-        })
-        rows.append(makeCustomIconPickerRow(
-          id: "role-agent-row:\(machineId)",
-          icon: agentIconImage,
-          title: text("agent"),
-          picker: picker
-        ))
-      } else {
-        let navRow = LodyFormValueRow(id: "role-agent-nav:\(machineId)", title: text("agent"), symbol: "sparkles")
-        let val = target.state == .configured ? target.agentName : "\(target.agentName) · \(text(target.state.rawValue))"
-        navRow.update(value: val, badge: target.state == .configured ? nil : text("agentUnavailable"), badgeTone: .warning)
-        navRow.addAction(UIAction { [weak self] _ in
-          self?.openAgentPicker(for: target)
-        }, for: .touchUpInside)
-        rows.append(navRow)
-      }
-    } else {
-      let row = LodyFormBadgeRow(id: "role-agent-readonly:\(machineId)", title: text("agent"), symbol: "sparkles")
-      let tone: LodyFormBadgeTone = target.state == .configured ? .neutral : .warning
-      row.update(badge: target.agentName, tone: tone)
-      rows.append(row)
-    }
-
-    // 3. Capability-driven Agent Run Configuration
-    let sel = draft.selectors(for: target)
-    if sel.capabilitiesUnavailable {
-      let infoRow = LodyFormBadgeRow(
-        id: "role-caps-unavailable:\(machineId)",
-        title: text("runConfig"),
-        symbol: "slider.horizontal.3"
-      )
-      infoRow.update(badge: text("capabilitiesUnavailable"), badgeSymbol: "exclamationmark.triangle", tone: .warning)
-      rows.append(infoRow)
-    } else {
-      // 3a. Model (pushes searchable Level-3 picker!)
-      if !sel.models.isEmpty {
-        let modelRow = LodyFormValueRow(
-          id: "role-model:\(machineId)",
-          title: String(localized: "create.runConfig.model", bundle: .lody),
-          symbol: "cpu"
-        )
-        let modelName = sel.selectedModelId.flatMap { id in
-          sel.models.first { $0.id == id }?.name ?? id
-        } ?? "—"
-        let modelUnsupported = sel.selectedModelId != nil && !sel.models.contains { $0.id == sel.selectedModelId }
-        modelRow.isEnabled = editable
-        modelRow.update(
-          value: modelName,
-          placeholder: sel.selectedModelId == nil,
-          badge: modelUnsupported ? text("unsupportedBadge") : nil,
-          badgeTone: .warning,
-          chevron: editable
-        )
-        modelRow.addAction(UIAction { [weak self] _ in
-          self?.openModelPicker(for: target, models: sel.models, selectedId: sel.selectedModelId)
-        }, for: .touchUpInside)
-        rows.append(modelRow)
-      }
-
-      // 3b. Reasoning Effort (inline segmented control for 2-4 choices, picker menu for 5+)
-      if !sel.efforts.isEmpty {
-        if sel.efforts.count <= 4 {
-          let seg = LodyFormSegmentedRow(
-            id: "role-effort-seg:\(machineId)",
-            title: String(localized: "create.runConfig.reasoning", bundle: .lody),
-            symbol: "brain"
-          )
-          seg.isEnabled = editable
-          seg.update(
-            options: sel.efforts.map { ($0.id, AgentRoleDraft.formatEffortLabel($0.name)) },
-            selectedID: sel.selectedEffort
-          )
-          seg.onSelect = { [weak self] effortId in
-            self?.draft.selectEffort(effortId, for: machineId)
-          }
-          rows.append(seg)
-        } else {
-          let picker = UIButton.lodyFormPicker("role-effort-menu:\(machineId)")
-          picker.isEnabled = editable
-          let label = sel.selectedEffort.flatMap { id in
-            sel.efforts.first { $0.id == id }?.name ?? AgentRoleDraft.formatEffortLabel(id)
-          } ?? "—"
-          picker.configuration?.title = label
-          picker.menu = UIMenu(children: sel.efforts.map { choice in
-            UIAction(
-              title: AgentRoleDraft.formatEffortLabel(choice.name),
-              state: choice.id == sel.selectedEffort ? .on : .off
-            ) { [weak self] _ in
-              self?.draft.selectEffort(choice.id, for: machineId)
-            }
-          })
-          rows.append(makeIconPickerRow(
-            id: "role-effort-row:\(machineId)",
-            symbol: "brain",
-            title: String(localized: "create.runConfig.reasoning", bundle: .lody),
-            picker: picker
-          ))
-        }
-      }
-
-      // 3c. Mode / Permission (with semantic shield icon!)
-      if let perm = sel.permission, !perm.options.isEmpty {
-        let iconMeta = AgentRoleDraft.permissionSymbol(for: perm.selectedId)
-        let picker = UIButton.lodyFormPicker("role-mode:\(machineId)")
-        picker.isEnabled = editable
-        let currentLabel = perm.selectedId.flatMap { id in
-          perm.options.first { $0.id == id }?.name ?? id
-        } ?? "—"
-        picker.configuration?.title = currentLabel
-        picker.configuration?.baseForegroundColor = iconMeta.warning ? .systemOrange : .lodyInk
-        picker.menu = UIMenu(children: perm.options.map { choice in
-          let choiceIcon = AgentRoleDraft.permissionSymbol(for: choice.id)
-          return UIAction(
-            title: choice.name,
-            subtitle: choice.description,
-            image: UIImage(systemName: choiceIcon.symbol),
-            state: choice.id == perm.selectedId ? .on : .off
-          ) { [weak self] _ in
-            self?.draft.selectPermission(choice.id, for: machineId)
-          }
-        })
-        rows.append(makeIconPickerRow(
-          id: "role-mode-row:\(machineId)",
-          symbol: iconMeta.symbol,
-          symbolTint: iconMeta.warning ? .systemOrange : .lodySecondary,
-          title: perm.label,
-          picker: picker
-        ))
-      }
-
-      // 3d. Fast Mode / Speed Tier
-      if let fast = sel.fast {
-        if fast.isToggle {
-          rows.append(makeIconSwitchRow(
-            id: "role-fast:\(machineId)",
-            symbol: "bolt.fill",
-            activeTint: .systemOrange,
-            title: fast.label,
-            isOn: fast.enabled,
-            enabled: editable
-          ) { [weak self] isOn in
-            self?.draft.setFastToggle(isOn, for: machineId)
-          })
-        } else if fast.options.count <= 4 {
-          let seg = LodyFormSegmentedRow(
-            id: "role-speed-seg:\(machineId)",
-            title: fast.label,
-            symbol: "bolt.fill"
-          )
-          seg.isEnabled = editable
-          seg.update(
-            options: fast.options.map { ($0.id, $0.name) },
-            selectedID: fast.selectedTier
-          )
-          seg.onSelect = { [weak self] tier in
-            self?.draft.selectFastTier(tier, for: machineId)
-          }
-          rows.append(seg)
-        } else {
-          let picker = UIButton.lodyFormPicker("role-speed-menu:\(machineId)")
-          picker.isEnabled = editable
-          picker.configuration?.title = fast.options.first { $0.id == fast.selectedTier }?.name ?? (fast.selectedTier ?? "—")
-          picker.menu = UIMenu(children: fast.options.map { choice in
-            UIAction(title: choice.name, state: choice.id == fast.selectedTier ? .on : .off) { [weak self] _ in
-              self?.draft.selectFastTier(choice.id, for: machineId)
-            }
-          })
-          rows.append(makeIconPickerRow(id: "role-speed-row:\(machineId)", symbol: "bolt.fill", title: fast.label, picker: picker))
-        }
-      }
-
-      // 3e. Plan Mode
-      if let plan = sel.plan {
-        rows.append(makeIconSwitchRow(
-          id: "role-plan:\(machineId)",
-          symbol: "map",
-          activeTint: .lodyAccent,
-          title: plan.label,
-          isOn: plan.enabled,
-          enabled: editable
-        ) { [weak self] isOn in
-          self?.draft.setPlan(isOn, for: machineId)
-        })
-      }
-
-      // 3f. Extra Dynamic ACP Config Options (fold behind collapsible row when 3+)
-      if !sel.extraOptions.isEmpty {
-        let shouldFold = sel.extraOptions.count >= 3
-        if shouldFold {
-          let toggleRow = LodyFormValueRow(
-            id: "role-more-options:\(machineId)",
-            title: text("moreOptions"),
-            symbol: "slider.horizontal.3"
-          )
-          toggleRow.update(
-            badge: "\(sel.extraOptions.count)",
-            badgeSymbol: target.moreOptionsExpanded ? "chevron.up" : "chevron.down",
-            badgeTone: .neutral,
-            chevron: false
-          )
-          toggleRow.addAction(UIAction { [weak self] _ in
-            self?.draft.toggleMoreOptions(for: machineId)
-          }, for: .touchUpInside)
-          rows.append(toggleRow)
-        }
-        if !shouldFold || target.moreOptionsExpanded {
-          for extra in sel.extraOptions {
-            rows.append(makeExtraOptionRow(extra: extra, machineId: machineId))
-          }
-        }
-      }
-    }
-
-    // 4. Compatibility Issues Warning Banner (only if saved runConfig has unsupported values)
-    let targetIssues = draft.issues(for: target)
-    if !targetIssues.isEmpty {
-      rows.append(makeIssuesBanner(issues: targetIssues))
-    }
-
-    // 5. Per-target Alias (only when Role runs on 2+ machines)
+    // 1. Computer row (single-target picker OR multi-target header with @slug + quick remove)
     if multi {
-      let aliasRow = LodyFormInlineFieldRow(
-        id: "role-alias:\(machineId)",
-        title: text("alias"),
-        symbol: "at",
-        placeholder: AgentRoleDraft.mentionSlug(
-          roleName: draft.name,
-          alias: "",
-          machineName: target.machineName,
-          multiTarget: true
-        ),
-        limit: 60
+      rows.append(makeMultiTargetHeaderRow(target: target, online: online))
+    } else {
+      rows.append(makeSingleTargetMachineRow(target: target, online: online))
+    }
+
+    // 2. Composer-style Run Config Summary Row (`Model · Effort` / `Agent · Mode ›`)
+    rows.append(makeComposerRunConfigRow(target: target))
+
+    // 3. Per-target borderless @Alias row (multi-target only)
+    if multi {
+      let aliasField = UITextField()
+      aliasField.font = .dynamic(of: 15, weight: .regular)
+      aliasField.textColor = .lodyInk
+      aliasField.text = target.alias
+      aliasField.placeholder = AgentRoleDraft.mentionSlug(
+        roleName: draft.name,
+        alias: "",
+        machineName: target.machineName,
+        multiTarget: true
       )
-      aliasRow.text = target.alias
-      aliasRow.isEnabled = editable
-      if draft.validationErrors().contains(.aliasTaken) {
-        aliasRow.setBadge(text: text("duplicate"), symbol: "exclamationmark.circle", tone: .destructive)
-      }
-      aliasRow.onChanged = { [weak self] value in
-        guard let self else { return }
+      aliasField.clearButtonMode = .whileEditing
+      aliasField.returnKeyType = .done
+      aliasField.autocorrectionType = .no
+      aliasField.autocapitalizationType = .none
+      aliasField.isEnabled = editable
+      aliasField.accessibilityIdentifier = "role-alias:\(machineId)"
+      aliasField.delegate = self
+      aliasField.addAction(UIAction { [weak self, weak aliasField] _ in
+        guard let self, let aliasField else { return }
+        let value = String((aliasField.text ?? "").prefix(60))
+        if aliasField.text != value { aliasField.text = value }
         if let idx = self.draft.index(of: machineId) {
           self.draft.targets[idx].alias = value
           self.renderHeaderAndValidation()
         }
-      }
-      rows.append(aliasRow)
+      }, for: .editingChanged)
 
-      if editable {
-        let removeRow = LodyFormValueRow(
-          id: "role-remove-target:\(machineId)",
-          title: text("removeMachine"),
-          symbol: "minus.circle",
-          destructive: true
+      let dupPill: LodyFormPill?
+      if draft.validationErrors().contains(.aliasTaken) {
+        let pill = LodyFormPill()
+        pill.update(text: text("duplicate"), symbol: "exclamationmark.circle", tone: .destructive)
+        dupPill = pill
+      } else {
+        dupPill = nil
+      }
+      rows.append(makeBorderlessFieldRow(symbol: "at", field: aliasField, trailingView: dupPill))
+    }
+
+    // 4. Compatibility Warning Banner (only if saved runConfig has unsupported pins)
+    let issues = draft.issues(for: target)
+    if !issues.isEmpty {
+      rows.append(makeIssuesBanner(issues: issues))
+    }
+
+    return LodyFormGroup(rows: rows)
+  }
+
+  private func makeSingleTargetMachineRow(target: AgentRoleTargetDraft, online: Bool?) -> UIView {
+    let machineId = target.machineId
+    let available = draft.availableMachines
+    if editable && available.count > 1 {
+      let picker = UIButton.lodyFormPicker("role-machine")
+      picker.configuration?.title = target.machineName
+      picker.configuration?.baseForegroundColor = target.state == .machineUnavailable ? .systemOrange : .lodyInk
+      picker.menu = UIMenu(children: available.map { machine in
+        let sym = machine.online == true ? "circle.fill" : "desktopcomputer"
+        let img = UIImage(systemName: sym)?.withTintColor(
+          machine.online == true ? .systemGreen : .lodySecondary,
+          renderingMode: .alwaysOriginal
         )
-        removeRow.update(value: target.machineName, chevron: false)
-        removeRow.addAction(UIAction { [weak self] _ in
-          self?.draft.removeMachine(machineId)
-        }, for: .touchUpInside)
-        rows.append(removeRow)
+        return UIAction(
+          title: machine.name,
+          image: img,
+          state: machine.id == machineId ? .on : .off
+        ) { [weak self] _ in
+          self?.draft.switchMachine(from: machineId, to: machine.id)
+        }
+      })
+      return makeIconPickerRow(
+        id: "role-machine-row",
+        symbol: "desktopcomputer",
+        statusOnline: online,
+        title: String(localized: "create.label.machine", bundle: .lody),
+        picker: picker
+      )
+    }
+
+    let badgeRow = LodyFormBadgeRow(
+      id: "role-machine-readonly",
+      title: String(localized: "create.label.machine", bundle: .lody),
+      symbol: "desktopcomputer"
+    )
+    let tone: LodyFormBadgeTone = target.state == .machineUnavailable ? .warning : .neutral
+    let status = target.state == .machineUnavailable ? text("machineUnavailable") : target.machineName
+    badgeRow.update(badge: status, tone: tone)
+    return badgeRow
+  }
+
+  private func makeMultiTargetHeaderRow(target: AgentRoleTargetDraft, online: Bool?) -> UIView {
+    let container = UIView()
+    container.accessibilityIdentifier = "role-target-header:\(target.machineId)"
+
+    let leading = UIView()
+    leading.translatesAutoresizingMaskIntoConstraints = false
+    if let online {
+      let dot = makeStatusDot(online: online)
+      leading.addSubview(dot)
+      NSLayoutConstraint.activate([
+        leading.widthAnchor.constraint(equalToConstant: 20),
+        leading.heightAnchor.constraint(equalToConstant: 20),
+        dot.centerXAnchor.constraint(equalTo: leading.centerXAnchor),
+        dot.centerYAnchor.constraint(equalTo: leading.centerYAnchor),
+      ])
+    } else {
+      let icon = UIImageView(image: UIImage(systemName: "desktopcomputer"))
+      icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+      icon.tintColor = .lodySecondary
+      icon.translatesAutoresizingMaskIntoConstraints = false
+      leading.addSubview(icon)
+      NSLayoutConstraint.activate([
+        leading.widthAnchor.constraint(equalToConstant: 20),
+        leading.heightAnchor.constraint(equalToConstant: 20),
+        icon.centerXAnchor.constraint(equalTo: leading.centerXAnchor),
+        icon.centerYAnchor.constraint(equalTo: leading.centerYAnchor),
+      ])
+    }
+
+    let titleLabel = UILabel()
+    titleLabel.text = target.machineName
+    titleLabel.font = .dynamic(of: 15, weight: .semibold)
+    titleLabel.textColor = target.state == .machineUnavailable ? .systemOrange : .lodyInk
+    titleLabel.lineBreakMode = .byTruncatingTail
+
+    let slugPill = LodyFormPill()
+    let slug = draft.mentionSlug(for: target)
+    if !slug.isEmpty {
+      slugPill.update(text: "@\(slug)", tone: .neutral)
+    }
+
+    var arranged: [UIView] = [leading, titleLabel, UIView(), slugPill]
+
+    if editable {
+      let removeBtn = UIButton(type: .system)
+      removeBtn.setImage(
+        UIImage(
+          systemName: "minus.circle.fill",
+          withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)
+        ),
+        for: .normal
+      )
+      removeBtn.tintColor = .systemRed
+      removeBtn.accessibilityLabel = text("removeMachine")
+      removeBtn.accessibilityIdentifier = "role-remove-target:\(target.machineId)"
+      removeBtn.setContentHuggingPriority(.required, for: .horizontal)
+      removeBtn.addAction(UIAction { [weak self] _ in
+        self?.draft.removeMachine(target.machineId)
+      }, for: .touchUpInside)
+      arranged.append(removeBtn)
+    }
+
+    let row = UIStackView(arrangedSubviews: arranged)
+    row.axis = .horizontal
+    row.alignment = .center
+    row.spacing = 10
+    row.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(row)
+
+    NSLayoutConstraint.activate([
+      container.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      row.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
+      row.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+      row.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
+      row.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10),
+    ])
+    return container
+  }
+
+  /// Composer-style summary row: `[Agent Mark] Model  Reasoning` + `Agent · Mode` + compact status
+  /// icons (`⚡`, `🗺`, warning) + disclosure chevron. Tapping opens `CreateRunConfigSheetController`.
+  private func makeComposerRunConfigRow(target: AgentRoleTargetDraft) -> UIView {
+    let machineId = target.machineId
+    let sel = draft.selectors(for: target)
+    let issues = draft.issues(for: target)
+    let machineAgents = draft.agents(on: machineId)
+    let canOpen = editable && (!machineAgents.isEmpty || !sel.capabilitiesUnavailable)
+
+    let button = UIControl()
+    button.accessibilityIdentifier = "role-run-config:\(machineId)"
+    button.isEnabled = canOpen
+    if canOpen {
+      button.addAction(UIAction { [weak self] _ in
+        self?.presentRunConfigSheet(for: machineId)
+      }, for: .touchUpInside)
+    }
+
+    let brandView = UIImageView(image: agentImage(cliType: target.cliType, agentType: target.agentType))
+    brandView.tintColor = .lodyInk
+    brandView.contentMode = .scaleAspectFit
+    brandView.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      brandView.widthAnchor.constraint(equalToConstant: 22),
+      brandView.heightAnchor.constraint(equalToConstant: 22),
+    ])
+
+    let modelName: String? = sel.selectedModelId.flatMap { id in
+      sel.models.first(where: { $0.id == id })?.name ?? (id.isEmpty ? nil : id)
+    }
+    let effortName: String? = sel.selectedEffort.flatMap { id in
+      sel.efforts.first(where: { $0.id == id })?.name ?? AgentRoleDraft.formatEffortLabel(id)
+    }
+
+    let primaryLabel = UILabel()
+    primaryLabel.lineBreakMode = .byTruncatingTail
+    if let modelName, !modelName.isEmpty {
+      let attributed = NSMutableAttributedString(
+        string: modelName,
+        attributes: [.font: UIFont.dynamic(of: 16, weight: .semibold), .foregroundColor: UIColor.lodyInk]
+      )
+      if let effortName, !effortName.isEmpty {
+        attributed.append(NSAttributedString(
+          string: "  \(effortName)",
+          attributes: [.font: UIFont.dynamic(of: 15, weight: .regular), .foregroundColor: UIColor.lodySecondary]
+        ))
+      }
+      primaryLabel.attributedText = attributed
+    } else {
+      primaryLabel.text = target.agentName
+      primaryLabel.font = .dynamic(of: 16, weight: .semibold)
+      primaryLabel.textColor = target.state == .configured ? .lodyInk : .systemOrange
+    }
+
+    let subtitleStack = UIStackView()
+    subtitleStack.axis = .horizontal
+    subtitleStack.alignment = .center
+    subtitleStack.spacing = 6
+
+    var metaParts: [String] = []
+    if modelName != nil {
+      metaParts.append(target.agentName)
+    }
+    if target.state != .configured {
+      metaParts.append(text(target.state.rawValue))
+    } else if sel.capabilitiesUnavailable {
+      metaParts.append(text("capabilitiesUnavailable"))
+    } else if let perm = sel.permission, let selectedPermId = perm.selectedId {
+      let permName = perm.options.first(where: { $0.id == selectedPermId })?.name ?? selectedPermId
+      let permStyle = AgentRoleDraft.permissionSymbol(for: selectedPermId)
+      if permStyle.warning {
+        let shield = UIImageView(image: UIImage(systemName: permStyle.symbol))
+        shield.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        shield.tintColor = .systemOrange
+        subtitleStack.addArrangedSubview(shield)
+      }
+      metaParts.append(permName)
+    }
+
+    let subLabel = UILabel()
+    subLabel.text = metaParts.joined(separator: " · ")
+    subLabel.font = .dynamic(of: 13, weight: .regular)
+    subLabel.textColor = target.state == .configured ? .lodySecondary : .systemOrange
+    subLabel.lineBreakMode = .byTruncatingTail
+    subtitleStack.addArrangedSubview(subLabel)
+
+    if sel.fast?.enabled == true {
+      let bolt = UIImageView(image: UIImage(systemName: "bolt.fill"))
+      bolt.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+      bolt.tintColor = .systemOrange
+      subtitleStack.addArrangedSubview(bolt)
+    }
+    if sel.plan?.enabled == true {
+      let planIcon = UIImageView(image: UIImage(systemName: "map.fill"))
+      planIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+      planIcon.tintColor = .lodyAccent
+      subtitleStack.addArrangedSubview(planIcon)
+    }
+    subtitleStack.addArrangedSubview(UIView())
+
+    let textStack = UIStackView(arrangedSubviews: [primaryLabel, subtitleStack])
+    textStack.axis = .vertical
+    textStack.spacing = 3
+
+    var hItems: [UIView] = [brandView, textStack]
+    if !issues.isEmpty {
+      let warn = UIImageView(image: UIImage(systemName: "exclamationmark.triangle.fill"))
+      warn.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+      warn.tintColor = .systemOrange
+      warn.setContentHuggingPriority(.required, for: .horizontal)
+      hItems.append(warn)
+    }
+    if canOpen {
+      let chevron = UIImageView(image: UIImage(systemName: "chevron.right"))
+      chevron.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+      chevron.tintColor = .lodyTertiary
+      chevron.setContentHuggingPriority(.required, for: .horizontal)
+      hItems.append(chevron)
+    }
+
+    let hStack = UIStackView(arrangedSubviews: hItems)
+    hStack.axis = .horizontal
+    hStack.alignment = .center
+    hStack.spacing = 12
+    hStack.isUserInteractionEnabled = false
+    hStack.translatesAutoresizingMaskIntoConstraints = false
+    button.addSubview(hStack)
+
+    NSLayoutConstraint.activate([
+      button.heightAnchor.constraint(greaterThanOrEqualToConstant: 58),
+      hStack.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 16),
+      hStack.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -16),
+      hStack.topAnchor.constraint(equalTo: button.topAnchor, constant: 12),
+      hStack.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -12),
+    ])
+
+    let spokenSummary = [modelName, effortName, target.agentName].compactMap { $0 }.joined(separator: ", ")
+    button.isAccessibilityElement = true
+    button.accessibilityLabel = spokenSummary
+    button.accessibilityTraits = canOpen ? .button : .staticText
+    return button
+  }
+
+  // MARK: - Composer-style Run Configuration Sheet
+
+  private func presentRunConfigSheet(for machineId: String) {
+    view.endEditing(true)
+    guard let target = draft.targets.first(where: { $0.machineId == machineId }) else { return }
+
+    let state = CreatePanelState()
+    state.runConfig = buildRunConfigPickers(for: target)
+    state.onPick = { [weak self] rowId, optionId in
+      self?.handleRunConfigPick(machineId: machineId, rowId: rowId, optionId: optionId)
+    }
+
+    let sheetTitle = draft.targets.count > 1
+      ? target.machineName
+      : String(localized: "create.runConfig.title", bundle: .lody)
+    let sheet = CreateRunConfigSheetController(
+      state: state,
+      title: sheetTitle,
+      detentIdentifier: "roleRunConfigContent"
+    )
+    sheet.onDismissed = { [weak self] in
+      self?.activeRunConfigSheet = nil
+      self?.activeRunConfigMachineId = nil
+    }
+    activeRunConfigSheet = sheet
+    activeRunConfigMachineId = machineId
+    present(sheet, animated: true)
+  }
+
+  private func syncActiveRunConfigSheet() {
+    guard let sheet = activeRunConfigSheet,
+          sheet.isActive,
+          let machineId = activeRunConfigMachineId,
+          let target = draft.targets.first(where: { $0.machineId == machineId }) else { return }
+    sheet.state.runConfig = buildRunConfigPickers(for: target)
+  }
+
+  private func buildRunConfigPickers(for target: AgentRoleTargetDraft) -> [CreatePicker] {
+    let machineId = target.machineId
+    let machineAgents = draft.agents(on: machineId)
+    let sel = draft.selectors(for: target)
+    var rows: [CreatePicker] = []
+
+    if !machineAgents.isEmpty {
+      let agentOptions = machineAgents.map { agent in
+        CreateOption(
+          id: agent.id,
+          title: agent.name,
+          glyph: CreateSessionContext.agentGlyph(agent.cliType, agent.agentType),
+          selected: agent.id == target.agentConfigId
+        )
+      }
+      rows.append(CreatePicker(
+        id: "agent",
+        glyph: CreateSessionContext.agentGlyph(target.cliType, target.agentType),
+        title: target.agentName,
+        placeholder: target.agentConfigId.isEmpty,
+        options: agentOptions,
+        searchOptions: agentOptions.count > 6 ? agentOptions : nil,
+        searchPlaceholder: AgentProviderSections.text("searchPlaceholder")
+      ))
+    }
+
+    guard !sel.capabilitiesUnavailable else { return rows }
+
+    if !sel.models.isEmpty || !(sel.selectedModelId ?? "").isEmpty {
+      let selectedId = sel.selectedModelId
+      let modelTitle = selectedId.flatMap { id in sel.models.first(where: { $0.id == id })?.name ?? id }
+        ?? String(localized: "create.runConfig.notSet", bundle: .lody)
+      let modelOptions = sel.models.map { choice in
+        CreateOption(
+          id: choice.id,
+          title: choice.name,
+          subtitle: choice.description ?? "",
+          selected: choice.id == selectedId,
+          searchText: choice.id
+        )
+      }
+      rows.append(CreatePicker(
+        id: "model",
+        glyph: .symbol("cpu"),
+        title: modelTitle,
+        placeholder: selectedId == nil,
+        options: modelOptions,
+        searchOptions: modelOptions.count > 6 ? modelOptions : nil,
+        searchPlaceholder: String(localized: "create.context.searchModels", bundle: .lody)
+      ))
+    }
+
+    if !sel.efforts.isEmpty {
+      let selectedId = sel.selectedEffort
+      let effortTitle = selectedId.flatMap { id in
+        sel.efforts.first(where: { $0.id == id })?.name ?? AgentRoleDraft.formatEffortLabel(id)
+      } ?? String(localized: "create.runConfig.notSet", bundle: .lody)
+      rows.append(CreatePicker(
+        id: "effort",
+        glyph: .symbol("brain"),
+        title: effortTitle,
+        placeholder: selectedId == nil,
+        options: sel.efforts.map { effort in
+          CreateOption(id: effort.id, title: effort.name, selected: effort.id == selectedId)
+        }
+      ))
+    }
+
+    if let perm = sel.permission, !perm.options.isEmpty {
+      let selectedId = perm.selectedId
+      let permTitle = selectedId.flatMap { id in perm.options.first(where: { $0.id == id })?.name ?? id }
+        ?? String(localized: "create.runConfig.notSet", bundle: .lody)
+      rows.append(CreatePicker(
+        id: "permission",
+        glyph: .symbol(AgentRoleDraft.permissionSymbol(for: selectedId).symbol),
+        title: permTitle,
+        label: perm.label,
+        placeholder: selectedId == nil,
+        options: perm.options.map { option in
+          CreateOption(
+            id: option.id,
+            title: option.name,
+            subtitle: option.description ?? "",
+            glyph: .symbol(AgentRoleDraft.permissionSymbol(for: option.id).symbol),
+            selected: option.id == selectedId
+          )
+        }
+      ))
+    }
+
+    if let plan = sel.plan {
+      rows.append(CreatePicker(
+        id: "plan",
+        glyph: .symbol("map"),
+        title: "",
+        label: plan.label,
+        toggle: plan.enabled
+      ))
+    }
+
+    if let fast = sel.fast {
+      if fast.isToggle {
+        rows.append(CreatePicker(
+          id: "fast",
+          glyph: .symbol("bolt"),
+          title: "",
+          label: fast.label,
+          toggle: fast.enabled
+        ))
+      } else {
+        let selectedTier = fast.selectedTier
+        let tierTitle = selectedTier.flatMap { id in fast.options.first(where: { $0.id == id })?.name ?? id }
+          ?? String(localized: "create.runConfig.notSet", bundle: .lody)
+        rows.append(CreatePicker(
+          id: "fast-tier",
+          glyph: .symbol("bolt"),
+          title: tierTitle,
+          label: fast.label,
+          placeholder: selectedTier == nil,
+          options: fast.options.map { opt in
+            CreateOption(id: opt.id, title: opt.name, selected: opt.id == selectedTier)
+          }
+        ))
+      }
+    }
+
+    for extra in sel.extraOptions {
+      let opt = extra.option
+      let label = CreateModelOptions.configTitle(opt)
+      let rowId = "config:" + opt.id
+      if opt.type == "boolean" {
+        rows.append(CreatePicker(
+          id: rowId,
+          glyph: .symbol("slider.horizontal.3"),
+          title: "",
+          label: label,
+          toggle: extra.value == .bool(true)
+        ))
+      } else {
+        let currentId: String?
+        if case .string(let str)? = extra.value { currentId = str } else { currentId = nil }
+        let matched = currentId.flatMap { id in opt.options.first(where: { $0.id == id }) }
+        let displayTitle: String
+        if let matched {
+          displayTitle = CreateModelOptions.configValueTitle(opt, matched.id)
+        } else if let currentId {
+          displayTitle = currentId
+        } else {
+          displayTitle = String(localized: "create.runConfig.notSet", bundle: .lody)
+        }
+        rows.append(CreatePicker(
+          id: rowId,
+          glyph: .symbol("slider.horizontal.3"),
+          title: displayTitle,
+          label: label,
+          placeholder: currentId == nil,
+          options: opt.options.map { item in
+            CreateOption(
+              id: item.id,
+              title: CreateModelOptions.configValueTitle(opt, item.id),
+              subtitle: item.description ?? "",
+              selected: item.id == currentId
+            )
+          }
+        ))
       }
     }
 
     return rows
   }
 
-  private func makeExtraOptionRow(extra: AgentRoleTargetSelectors.ExtraOption, machineId: String) -> UIView {
-    let option = extra.option
-    let title = CreateModelOptions.configTitle(option)
-    if option.type == "boolean" {
-      let isOn = extra.value == .bool(true)
-      return makeIconSwitchRow(
-        id: "role-opt:\(machineId):\(option.id)",
-        symbol: "switch.2",
-        activeTint: .lodyAccent,
-        title: title,
-        isOn: isOn,
-        enabled: editable
-      ) { [weak self] flag in
-        self?.draft.setConfigOption(id: option.id, value: .bool(flag), for: machineId)
+  private func handleRunConfigPick(machineId: String, rowId: String, optionId: String) {
+    if rowId == "agent" {
+      if let agent = draft.agents(on: machineId).first(where: { $0.id == optionId }) {
+        draft.selectAgent(agent, for: machineId)
+      }
+      return
+    }
+    if rowId == "model" {
+      draft.selectModel(optionId, for: machineId)
+      return
+    }
+    if rowId == "effort" {
+      draft.selectEffort(optionId, for: machineId)
+      return
+    }
+    if rowId == "permission" {
+      draft.selectPermission(optionId, for: machineId)
+      return
+    }
+    if rowId == "plan" {
+      draft.setPlan(optionId == CreateSessionContext.toggleOn, for: machineId)
+      return
+    }
+    if rowId == "fast" {
+      draft.setFastToggle(optionId == CreateSessionContext.toggleOn, for: machineId)
+      return
+    }
+    if rowId == "fast-tier" {
+      draft.selectFastTier(optionId, for: machineId)
+      return
+    }
+    if rowId.hasPrefix("config:") {
+      let configId = String(rowId.dropFirst("config:".count))
+      guard let target = draft.targets.first(where: { $0.machineId == machineId }),
+            let extra = draft.selectors(for: target).extraOptions.first(where: { $0.option.id == configId }) else { return }
+      if extra.option.type == "boolean" {
+        draft.setConfigOption(id: configId, value: .bool(optionId == CreateSessionContext.toggleOn), for: machineId)
+      } else {
+        draft.setConfigOption(id: configId, value: .string(optionId), for: machineId)
       }
     }
-    let currentId: String?
-    if case .string(let str)? = extra.value { currentId = str }
-    else { currentId = nil }
-
-    let shortOptions = option.options.count >= 2 && option.options.count <= 3
-      && option.options.allSatisfy { $0.name.count <= 12 }
-    if shortOptions {
-      let seg = LodyFormSegmentedRow(
-        id: "role-opt-seg:\(machineId):\(option.id)",
-        title: title,
-        symbol: "slider.horizontal.3"
-      )
-      seg.isEnabled = editable
-      seg.update(
-        options: option.options.map { ($0.id, CreateModelOptions.configValueTitle(option, $0.id)) },
-        selectedID: currentId
-      )
-      seg.onSelect = { [weak self] val in
-        self?.draft.setConfigOption(id: option.id, value: .string(val), for: machineId)
-      }
-      return seg
-    }
-
-    let picker = UIButton.lodyFormPicker("role-opt-menu:\(machineId):\(option.id)")
-    picker.isEnabled = editable
-    let label = currentId.map { CreateModelOptions.configValueTitle(option, $0) } ?? "—"
-    picker.configuration?.title = label
-    picker.menu = UIMenu(children: option.options.map { choice in
-      UIAction(
-        title: CreateModelOptions.configValueTitle(option, choice.id),
-        subtitle: choice.description,
-        state: choice.id == currentId ? .on : .off
-      ) { [weak self] _ in
-        self?.draft.setConfigOption(id: option.id, value: .string(choice.id), for: machineId)
-      }
-    })
-    return makeIconPickerRow(
-      id: "role-opt-row:\(machineId):\(option.id)",
-      symbol: "slider.horizontal.3",
-      title: title,
-      picker: picker
-    )
   }
 
-  private func makeIssuesBanner(issues: [AgentRoleRunConfigIssue]) -> UIView {
-    let icon = UIImageView(image: UIImage(systemName: "exclamationmark.triangle.fill"))
-    icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-    icon.tintColor = .systemOrange
-    icon.setContentHuggingPriority(.required, for: .horizontal)
+  // MARK: - Compact Row Helpers
 
-    let lines = issues.map { issue -> String in
-      switch issue {
-      case .capabilitiesUnknown:
-        return text("capabilitiesUnavailable")
-      case .modelUnsupported(let val):
-        return "\(String(localized: "create.runConfig.model", bundle: .lody)): \(val)"
-      case .modeUnsupported(let val):
-        return "\(String(localized: "create.runConfig.mode", bundle: .lody)): \(val)"
-      case .optionUnsupported(let key):
-        return key
-      case .optionValueUnsupported(let key, let val):
-        return "\(key): \(val)"
-      }
-    }
-    let body = UILabel()
-    body.text = ([text("incompatibleTitle")] + lines).joined(separator: "\n")
-    body.font = .dynamic(of: 12.5)
-    body.textColor = .systemOrange
-    body.numberOfLines = 0
-
-    let box = UIStackView(arrangedSubviews: [icon, body])
-    box.axis = .horizontal
-    box.alignment = .top
-    box.spacing = 8
-    box.backgroundColor = UIColor.systemOrange.withAlphaComponent(0.10)
-    box.layer.cornerRadius = 10
-    box.layer.cornerCurve = .continuous
-    box.isLayoutMarginsRelativeArrangement = true
-    box.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12)
-
-    let wrapper = UIView()
-    box.translatesAutoresizingMaskIntoConstraints = false
-    wrapper.addSubview(box)
-    let margin = LodyFormGroup.margin
+  private func makeBorderlessFieldRow(symbol: String, field: UITextField, trailingView: UIView?) -> UIView {
+    let container = UIView()
+    let icon = UIImageView(image: UIImage(systemName: symbol))
+    icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+    icon.tintColor = .lodySecondary
+    icon.contentMode = .scaleAspectFit
+    icon.translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
-      box.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: margin),
-      box.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -margin),
-      box.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 8),
-      box.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor, constant: -8),
+      icon.widthAnchor.constraint(equalToConstant: 20),
+      icon.heightAnchor.constraint(equalToConstant: 20),
     ])
-    return wrapper
+
+    var items: [UIView] = [icon, field]
+    if let trailingView { items.append(trailingView) }
+    let row = UIStackView(arrangedSubviews: items)
+    row.axis = .horizontal
+    row.alignment = .center
+    row.spacing = 12
+    row.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(row)
+
+    NSLayoutConstraint.activate([
+      container.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      row.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
+      row.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+      row.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
+      row.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10),
+    ])
+    return container
   }
 
-  private func renderBehavior() {
-    let cleanPrompt = draft.promptPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
-    let firstLine = cleanPrompt.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
-    promptRow.update(value: firstLine, placeholder: firstLine.isEmpty)
-    shareSwitch.isOn = draft.shareWithWorkspace
-    shareSwitch.isEnabled = editable
-    deleteRow.isEnabled = editable
-    updateShareTint()
-  }
-
-  private func updateShareTint() {
-    shareIcon.tintColor = shareSwitch.isOn ? .lodyAccent : .lodySecondary
-  }
-
-  private func renderHeaderAndValidation() {
-    errorLabel.text = failure
-    errorView.isHidden = failure.isEmpty
-    saveItem.isEnabled = editable && draft.isValid
-    renderBarItems()
-    isModalInPresentation = busy
-  }
-
-  private func renderBarItems() {
-    if readOnly {
-      header?.rightBarButtonItems = []
-      savingSpinner.stopAnimating()
-    } else if busy {
-      savingSpinner.startAnimating()
-      header?.rightBarButtonItems = [savingItem]
-    } else {
-      savingSpinner.stopAnimating()
-      header?.rightBarButtonItems = [saveItem]
-    }
-  }
-
-  // MARK: - Compact Icon-Led Row Builders
-
-  private func makeStatusDot(online: Bool?) -> UIView {
+  private func makeStatusDot(online: Bool) -> UIView {
     let dot = UIView()
     dot.translatesAutoresizingMaskIntoConstraints = false
+    dot.backgroundColor = online ? .systemGreen : .systemGray3
     dot.layer.cornerRadius = 4
-    if online == true {
-      dot.backgroundColor = .systemGreen
-    } else if online == false {
-      dot.backgroundColor = .tertiaryLabel
-    } else {
-      dot.backgroundColor = .clear
-      dot.layer.borderWidth = 1.5
-      dot.layer.borderColor = UIColor.tertiaryLabel.cgColor
-    }
     NSLayoutConstraint.activate([
       dot.widthAnchor.constraint(equalToConstant: 8),
       dot.heightAnchor.constraint(equalToConstant: 8),
@@ -989,128 +1076,13 @@ final class AgentRoleEditorController: LodyFormController {
     return dot
   }
 
-  private func makeIconPickerRow(
-    id: String,
-    symbol: String,
-    symbolTint: UIColor = .lodySecondary,
-    statusOnline: Bool? = nil,
-    title: String,
-    picker: UIButton
-  ) -> UIView {
-    let icon = UIImageView(image: UIImage(systemName: symbol))
-    icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)
-    icon.tintColor = symbolTint
-    icon.contentMode = .scaleAspectFit
-    return makeLeadingPickerRow(id: id, iconView: icon, statusOnline: statusOnline, title: title, picker: picker)
-  }
-
-  private func makeCustomIconPickerRow(
-    id: String,
-    icon image: UIImage?,
-    title: String,
-    picker: UIButton
-  ) -> UIView {
-    let icon = UIImageView(image: image ?? UIImage(systemName: "sparkles"))
-    icon.tintColor = .lodySecondary
-    icon.contentMode = .scaleAspectFit
-    icon.layer.cornerRadius = 5
-    icon.clipsToBounds = true
-    return makeLeadingPickerRow(id: id, iconView: icon, statusOnline: nil, title: title, picker: picker)
-  }
-
-  private func makeLeadingPickerRow(
-    id: String,
-    iconView: UIImageView,
-    statusOnline: Bool?,
-    title: String,
-    picker: UIButton
-  ) -> UIView {
-    LodyFormRow.stylePicker(picker, alignment: .trailing)
-    iconView.setContentHuggingPriority(.required, for: .horizontal)
-    iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
-    iconView.translatesAutoresizingMaskIntoConstraints = false
-    NSLayoutConstraint.activate([
-      iconView.widthAnchor.constraint(equalToConstant: 20),
-      iconView.heightAnchor.constraint(equalToConstant: 20),
-    ])
-
-    let label = UILabel()
-    label.text = title
-    label.font = .dynamic(of: 15)
-    label.textColor = .lodyInk
-    label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-    label.setContentCompressionResistancePriority(.defaultHigh + 1, for: .horizontal)
-
-    picker.setContentHuggingPriority(.defaultLow, for: .horizontal)
-    picker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-    var items: [UIView] = [iconView]
-    if let statusOnline { items.append(makeStatusDot(online: statusOnline)) }
-    items.append(label)
-    items.append(picker)
-
-    let row = UIStackView(arrangedSubviews: items)
-    row.accessibilityIdentifier = id
-    row.axis = .horizontal
-    row.alignment = .center
-    row.spacing = 10
-    row.isLayoutMarginsRelativeArrangement = true
-    row.directionalLayoutMargins = NSDirectionalEdgeInsets(
-      top: 8, leading: LodyFormGroup.margin, bottom: 8, trailing: LodyFormGroup.margin
-    )
-    row.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
-    return row
-  }
-
-  private func makeIconSwitchRow(
-    id: String,
-    symbol: String,
-    activeTint: UIColor,
-    title: String,
-    isOn: Bool,
-    enabled: Bool,
-    onChange: @escaping (Bool) -> Void
-  ) -> UIView {
-    let icon = UIImageView(image: UIImage(systemName: symbol))
-    icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)
-    icon.tintColor = isOn ? activeTint : .lodySecondary
-    icon.contentMode = .scaleAspectFit
-    icon.setContentHuggingPriority(.required, for: .horizontal)
-    icon.widthAnchor.constraint(equalToConstant: 22).isActive = true
-
-    let label = UILabel()
-    label.text = title
-    label.font = .dynamic(of: 15)
-    label.textColor = enabled ? .lodyInk : .lodySecondary
-    label.numberOfLines = 0
-
-    let toggle = UISwitch()
-    toggle.isOn = isOn
-    toggle.isEnabled = enabled
-    toggle.accessibilityIdentifier = id
-    toggle.accessibilityLabel = title
-    toggle.addAction(UIAction { [weak toggle, weak icon] _ in
-      guard let toggle else { return }
-      icon?.tintColor = toggle.isOn ? activeTint : .lodySecondary
-      onChange(toggle.isOn)
-    }, for: .valueChanged)
-
-    let row = UIStackView(arrangedSubviews: [icon, label, toggle])
-    row.axis = .horizontal
-    row.alignment = .center
-    row.spacing = 10
-    row.isLayoutMarginsRelativeArrangement = true
-    row.directionalLayoutMargins = NSDirectionalEdgeInsets(
-      top: 8, leading: LodyFormGroup.margin, bottom: 8, trailing: LodyFormGroup.margin
-    )
-    row.heightAnchor.constraint(greaterThanOrEqualToConstant: 50).isActive = true
-    return row
-  }
-
   private func agentImage(cliType: String?, agentType: String?) -> UIImage? {
-    switch LodyAgentIcon.mark(cliType: cliType, agentType: agentType) {
+    let mark = LodyAgentIcon.mark(cliType: cliType, agentType: agentType)
+    switch mark {
     case .asset(let name):
-      return UIImage(named: name, in: .main, compatibleWith: nil) ?? UIImage(named: name)
+      return UIImage(named: name)?.withRenderingMode(.alwaysTemplate)
+        ?? UIImage(named: name, in: .lody, with: nil)?.withRenderingMode(.alwaysTemplate)
+        ?? UIImage(systemName: "sparkles")
     case .terminal:
       return UIImage(systemName: "terminal")
     case .generic:
@@ -1118,43 +1090,148 @@ final class AgentRoleEditorController: LodyFormController {
     }
   }
 
-  // MARK: - Navigation & Actions
+  private func makeIconPickerRow(
+    id: String,
+    symbol: String,
+    statusOnline: Bool?,
+    title: String,
+    picker: UIButton
+  ) -> UIView {
+    let row = UIView()
+    row.accessibilityIdentifier = id
 
-  private func pickEmoji() {
-    let picker = AgentRoleEmojiPicker(selected: draft.emoji) { [weak self] value in
-      guard let self else { return }
-      self.draft.emoji = value
-      self.draft.notifyChanged()
-    }
-    LodyShell.shared.presentNative(picker, title: text("emoji"), detents: [0.5, 1])
+    let icon = UIImageView(image: UIImage(systemName: symbol))
+    icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+    icon.tintColor = .lodySecondary
+    icon.contentMode = .scaleAspectFit
+    icon.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      icon.widthAnchor.constraint(equalToConstant: 20),
+      icon.heightAnchor.constraint(equalToConstant: 20),
+    ])
+
+    let label = UILabel()
+    label.text = title
+    label.font = .dynamic(of: 16, weight: .regular)
+    label.textColor = .lodyInk
+    label.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+    var items: [UIView] = [icon]
+    if let online = statusOnline { items.append(makeStatusDot(online: online)) }
+    items.append(label)
+    items.append(UIView())
+    items.append(picker)
+
+    let stack = UIStackView(arrangedSubviews: items)
+    stack.axis = .horizontal
+    stack.alignment = .center
+    stack.spacing = 10
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    row.addSubview(stack)
+    NSLayoutConstraint.activate([
+      row.heightAnchor.constraint(greaterThanOrEqualToConstant: 46),
+      stack.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 16),
+      stack.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -12),
+      stack.topAnchor.constraint(equalTo: row.topAnchor, constant: 6),
+      stack.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -6),
+    ])
+    return row
   }
 
-  private func openModelPicker(for target: AgentRoleTargetDraft, models: [CapabilityChoice], selectedId: String?) {
-    guard editable else { return }
-    let machineId = target.machineId
-    let picker = AgentRoleModelPickerController(models: models, selectedId: selectedId) { [weak self] modelId in
-      self?.draft.selectModel(modelId, for: machineId)
-    }
-    LodyShell.shared.pushNative(picker, title: picker.title ?? "", from: self)
+  private func makeIssuesBanner(issues: [AgentRoleRunConfigIssue]) -> UIView {
+    let container = UIView()
+    let card = UIView()
+    card.translatesAutoresizingMaskIntoConstraints = false
+    card.backgroundColor = UIColor.systemOrange.withAlphaComponent(0.12)
+    card.layer.cornerRadius = 10
+    card.layer.cornerCurve = .continuous
+
+    let icon = UIImageView(image: UIImage(systemName: "exclamationmark.triangle.fill"))
+    icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+    icon.tintColor = .systemOrange
+    icon.setContentHuggingPriority(.required, for: .horizontal)
+
+    let lines = issues.map(formatIssue).joined(separator: "\n")
+    let label = UILabel()
+    label.text = lines
+    label.font = .dynamic(of: 12.5, weight: .medium)
+    label.textColor = .systemOrange
+    label.numberOfLines = 0
+
+    let hStack = UIStackView(arrangedSubviews: [icon, label])
+    hStack.axis = .horizontal
+    hStack.alignment = .top
+    hStack.spacing = 8
+    hStack.translatesAutoresizingMaskIntoConstraints = false
+    card.addSubview(hStack)
+    container.addSubview(card)
+
+    NSLayoutConstraint.activate([
+      card.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
+      card.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+      card.topAnchor.constraint(equalTo: container.topAnchor, constant: 8),
+      card.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -8),
+      hStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+      hStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+      hStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
+      hStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
+    ])
+    return container
   }
 
-  private func openAgentPicker(for target: AgentRoleTargetDraft) {
-    guard editable else { return }
-    let machineId = target.machineId
-    let choices = draft.agents(on: machineId)
-    let picker = AgentRoleAgentPickerController(
-      machineName: target.machineName,
-      agents: choices,
-      selectedId: target.agentConfigId
-    ) { [weak self] agent in
-      self?.draft.selectAgent(agent, for: machineId)
+  private func formatIssue(_ issue: AgentRoleRunConfigIssue) -> String {
+    switch issue {
+    case .capabilitiesUnknown:
+      return text("issue.capabilitiesUnknown")
+    case .modelUnsupported(let value):
+      return String(format: text("issue.modelUnsupported"), value)
+    case .modeUnsupported(let value):
+      return String(format: text("issue.modeUnsupported"), value)
+    case .optionUnsupported(let key):
+      return String(format: text("issue.optionUnsupported"), key)
+    case .optionValueUnsupported(let key, let value):
+      return String(format: text("issue.optionValueUnsupported"), key, value)
     }
-    LodyShell.shared.pushNative(picker, title: picker.title ?? "", from: self)
   }
+
+  // MARK: - Navigation & Mutations
 
   private func openPromptEditor() {
+    view.endEditing(true)
     let editor = AgentRolePromptController(draft: draft, editable: editable)
-    LodyShell.shared.pushNative(editor, title: editor.title ?? "", from: self)
+    LodyShell.shared.pushNative(editor, title: text("prompt"), from: self)
+  }
+
+  private func openEmojiPicker() {
+    guard editable else { return }
+    view.endEditing(true)
+    let sheet = UIHostingController(rootView: AgentRoleEmojiGrid(selected: draft.emoji) { [weak self] glyph in
+      self?.draft.emoji = glyph
+      self?.draft.notifyChanged()
+      self?.dismiss(animated: true)
+    })
+    sheet.modalPresentationStyle = .pageSheet
+    sheet.sheetPresentationController?.detents = [.medium()]
+    sheet.sheetPresentationController?.prefersGrabberVisible = true
+    present(sheet, animated: true)
+  }
+
+  private func nameChanged() {
+    let raw = nameField.text ?? ""
+    if raw.count > 60 { nameField.text = String(raw.prefix(60)) }
+    draft.name = nameField.text ?? ""
+    renderHeaderAndValidation()
+  }
+
+  private func descriptionChanged() {
+    let raw = descriptionField.text ?? ""
+    if raw.count > 140 { descriptionField.text = String(raw.prefix(140)) }
+    draft.description = descriptionField.text ?? ""
+  }
+
+  func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+    textField.resignFirstResponder()
+    return true
   }
 
   private func confirmDelete() {
@@ -1162,14 +1239,19 @@ final class AgentRoleEditorController: LodyFormController {
     SettingsPage.confirm(
       from: self,
       title: text("delete"),
-      message: String.localizedStringWithFormat(String(localized: "settings.roles.deleteHint", bundle: .lody), String(describing: role.name)),
+      message: String.localizedStringWithFormat(
+        String(localized: "settings.roles.deleteHint", bundle: .lody),
+        String(describing: role.name)
+      ),
       action: String(localized: "common.delete", bundle: .lody),
       destructive: true
     ) { [weak self] in self?.mutate(remove: true) }
   }
 
   private func mutate(remove: Bool = false) {
-    guard !busy, !readOnly, !uncertain, draft.isValid, scopeValid else { return }
+    guard !busy, !readOnly, !uncertain, scopeValid else { return }
+    if !remove && !draft.isValid { return }
+    view.endEditing(true)
     let request: AgentRoleRequest
     let preview: AgentRole?
     if remove, let role {
@@ -1183,114 +1265,94 @@ final class AgentRoleEditorController: LodyFormController {
         visibility: draft.shareWithWorkspace ? .workspace : .private,
         emoji: draft.emoji
       )
-      let saveTargets = draft.buildSaveTargets()
-      request = .save(id: draft.id, base: role, fields: fields, targets: saveTargets)
+      request = .save(
+        id: draft.id,
+        base: role,
+        fields: fields,
+        targets: draft.buildSaveTargets()
+      )
       preview = draft.provisionalRole(userId: workspace.userId)
     }
     busy = true
     failure = ""
     renderHeaderAndValidation()
     willChange?(draft.id, preview)
-    Task { [weak self, service] in
+
+    Task { [weak self] in
+      guard let self else { return }
       do {
-        let snapshot = try await service(request)
-        guard let self else { return }
-        self.busy = false
+        let snapshot = try await self.service(request)
+        guard self.scopeValid else { return }
         self.saved?(snapshot)
-        self.closeForm()
+        LodyShell.shared.close(from: self)
+      } catch is CancellationError {
+        return
       } catch {
-        guard let self else { return }
+        guard self.scopeValid else { return }
         let result = AgentRoleSections.failure(error)
         self.busy = false
-        self.failure = result.message
         self.uncertain = result.uncertain
+        self.failure = result.message
+        self.errorLabel.textColor = .systemRed
+        self.renderHeaderAndValidation()
         self.failed?()
-        self.render()
       }
     }
   }
 
-  private func text(_ key: String) -> String {
-    AgentRoleSections.text(key)
-  }
+  private func text(_ key: String) -> String { AgentRoleSections.text(key) }
 }
 
-extension AgentRoleEditorController: UITextFieldDelegate {
-  func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-    textField.resignFirstResponder()
-    return true
-  }
-
-  func textField(_ field: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
-    (field.text ?? "").utf16.count - range.length + string.utf16.count <= 60
-  }
-}
-
-/// A grid of common Role glyphs plus a field for any other emoji.
-@MainActor
-final class AgentRoleEmojiPicker: UIHostingController<AgentRoleEmojiGrid> {
-  init(selected: String, picked: @escaping (String) -> Void) {
-    super.init(rootView: AgentRoleEmojiGrid(selected: selected) { _ in })
-    rootView = AgentRoleEmojiGrid(selected: selected) { [weak self] value in
-      picked(value)
-      self?.dismiss(animated: true)
-    }
-  }
-
-  @available(*, unavailable)
-  @MainActor required dynamic init?(coder: NSCoder) { fatalError() }
-}
+// MARK: - Emoji Grid Sheet
 
 struct AgentRoleEmojiGrid: View {
-  static let choices = [
+  let selected: String
+  let onSelect: (String) -> Void
+  @State private var customInput = ""
+
+  private static let choices = [
     "🪼", "🤖", "🧠", "🛠️", "🔍", "🧪", "📝", "🎨", "🚀", "🐛", "🔒", "📦",
     "🧭", "📊", "💡", "⚙️", "🧹", "🔧", "🧩", "📚", "🗂️", "🌐", "📱", "🖥️",
     "☁️", "🗄️", "🔥", "✅", "🎯", "🧑‍💻", "👀", "✍️", "🦉", "🐙", "🦊", "🐝",
   ]
-  let selected: String
-  let picked: (String) -> Void
-  @State private var custom = ""
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 20) {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 8) {
+      VStack(spacing: 16) {
+        HStack(spacing: 10) {
+          TextField(AgentRoleSections.text("emoji"), text: $customInput)
+            .font(.system(size: 22))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+            .onChange(of: customInput) { value in
+              let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+              if let first = trimmed.first {
+                onSelect(String(first))
+              }
+            }
+        }
+        .padding(.horizontal, 16)
+
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 6), spacing: 10) {
           ForEach(Self.choices, id: \.self) { glyph in
-            Button { picked(glyph) } label: {
+            Button { onSelect(glyph) } label: {
               Text(glyph)
-                .font(.system(size: 30))
-                .frame(maxWidth: .infinity, minHeight: 52)
+                .font(.system(size: 28))
+                .frame(maxWidth: .infinity, minHeight: 46)
                 .background(
-                  RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(glyph == selected ? Color(uiColor: .tertiarySystemFill) : Color.clear)
+                  glyph == selected ? Color.accentColor.opacity(0.16) : Color(uiColor: .tertiarySystemFill),
+                  in: RoundedRectangle(cornerRadius: 12)
                 )
             }
             .buttonStyle(.plain)
-            .accessibilityAddTraits(glyph == selected ? .isSelected : [])
           }
         }
-        HStack(spacing: 12) {
-          TextField(String(localized: "settings.roles.emojiCustom", bundle: .lody), text: $custom)
-            .textFieldStyle(.roundedBorder)
-            .submitLabel(.done)
-            .onSubmit(useCustom)
-          Button(String(localized: "settings.roles.emojiUse", bundle: .lody), action: useCustom)
-            .buttonStyle(LodyProminentButtonStyle())
-            .disabled(Self.glyph(custom) == nil)
-        }
+        .padding(.horizontal, 16)
       }
-      .padding(20)
+      .padding(.top, 20)
+      .padding(.bottom, 24)
     }
-  }
-
-  private func useCustom() {
-    if let glyph = Self.glyph(custom) { picked(glyph) }
-  }
-
-  /// Web `normalizeAgentRoleEmoji`: the first grapheme, without whitespace or control characters.
-  static func glyph(_ value: String) -> String? {
-    let cleaned = value.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) && !CharacterSet.controlCharacters.contains($0) }
-    guard let first = String(String.UnicodeScalarView(cleaned)).first else { return nil }
-    return String(first)
+    .background(Color(uiColor: .lodyGroupedBackground))
   }
 }
