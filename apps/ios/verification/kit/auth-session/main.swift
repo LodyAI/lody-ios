@@ -35,6 +35,10 @@ struct AuthCatalogScope {
   var initialCatalog: String?
 }
 @MainActor enum ShareStore { static func clear() {} }
+enum SealedNotificationKeys {
+  static func remove(workspaceId: String) {}
+  static func clear() {}
+}
 @MainActor final class PushNotifications {
   static let shared = PushNotifications()
   func identify(_ value: String?, credential: String? = nil) {}
