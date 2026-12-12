@@ -32,12 +32,16 @@ extension DataRuntime {
 
   /// `userInfo` key holding the bare error code of a `failure(_:_:)` error.
   nonisolated static let failureCodeKey = "LodyRuntimeFailureCode"
+  /// `userInfo` key holding the underlying wire `RuntimeFailure.code` when `perform` wraps it as `"command_failed"`.
+  nonisolated static let runtimeCodeKey = "LodyRuntimeWireCode"
 
-  static func failure(_ code: String, _ message: String) -> NSError {
-    NSError(domain: "LodyKit.DataRuntime", code: 1, userInfo: [
+  static func failure(_ code: String, _ message: String, runtimeCode: String? = nil) -> NSError {
+    var userInfo: [String: Any] = [
       NSLocalizedDescriptionKey: "\(code): \(message)",
       failureCodeKey: code,
-    ])
+    ]
+    if let runtimeCode { userInfo[runtimeCodeKey] = runtimeCode }
+    return NSError(domain: "LodyKit.DataRuntime", code: 1, userInfo: userInfo)
   }
 
   static func scope(_ payload: String) -> [String: Any]? {
@@ -124,9 +128,9 @@ extension DataRuntime {
       return try await channel.call(C.self, params, timeout: timeout)
     } catch let failure as RuntimeFailure {
       switch failure.code {
-      case "timeout": throw Self.failure("send_timeout", String(localized: "native.runtime.sendTimeout", bundle: .lody))
-      case "runtime_replaced": throw Self.failure("runtime_replaced", String(localized: "native.runtime.replaced", bundle: .lody))
-      default: throw Self.failure("command_failed", failure.detail ?? failure.code)
+      case "timeout": throw Self.failure("send_timeout", String(localized: "native.runtime.sendTimeout", bundle: .lody), runtimeCode: "timeout")
+      case "runtime_replaced": throw Self.failure("runtime_replaced", String(localized: "native.runtime.replaced", bundle: .lody), runtimeCode: "runtime_replaced")
+      default: throw Self.failure("command_failed", failure.detail ?? failure.code, runtimeCode: failure.code)
       }
     } catch {
       throw Self.failure("command_failed", error.localizedDescription)

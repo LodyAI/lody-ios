@@ -1,41 +1,68 @@
-import LodyCore
 import Foundation
+import LodyCore
 
 typealias DirectoryListing = RuntimeContract.LocalProjectsResultDirectory
 typealias DirectoryMachine = RuntimeContract.LocalProjectsResultMachinesMachinesItem
-
-struct LocalProjectsRequest: Encodable {
-  var workspaceId: String
-  var browserId: String
-  var action: String
-  var machineId: String?
-  var path: String?
-  var cursor: String?
-}
+typealias DirectoryRoots = RuntimeContract.LocalProjectsResultRoots
+typealias LocalProjectAddResult = RuntimeContract.LocalProjectsResultProject
 
 @MainActor
-enum LocalProjects {
-  static func call<Value: Decodable>(_ request: LocalProjectsRequest, as value: Value.Type) async throws -> Value {
-    try await DataRuntime.settingsCall(
-      RuntimeContract.Calls.LocalProjects.self, request, as: value, timeout: 45
-    ) { result -> any Encodable in
-      switch result {
-      case .cancelled(let value): return value
-      case .machines(let value): return value
-      case .directory(let value): return value
-      case .project(let value): return value.project
+struct DirectoryService {
+  var machines: () async throws -> [DirectoryMachine]
+  var roots: (_ machineId: String) async throws -> DirectoryRoots
+  var browse: (_ machineId: String, _ path: String?, _ cursor: String?) async throws -> DirectoryListing
+  var createDirectory: (_ machineId: String, _ parentPath: String, _ name: String) async throws -> String
+  var add: (_ machineId: String, _ path: String) async throws -> LocalProjectAddResult
+  var cancel: () -> Void
+
+  static func live(workspaceId: String) -> DirectoryService {
+    let browserId = "directory-\(Int(Date().timeIntervalSince1970 * 1000))-\(UUID().uuidString)"
+    func perform(
+      _ build: (_ userId: String) -> RuntimeContract.LocalProjectsParams
+    ) async throws -> RuntimeContract.LocalProjectsResult {
+      guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
+        throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
       }
+      return try await runtime.perform(RuntimeContract.Calls.LocalProjects.self, build(runtime.userId), timeout: 45)
     }
+    return DirectoryService(
+      machines: {
+        guard case .machines(let value) = try await perform({
+          .machines(.init(workspaceId: workspaceId, browserId: browserId, userId: $0))
+        }) else { throw DataRuntime.failure("command_failed", "invalid_result") }
+        return value.machines
+      },
+      roots: { machineId in
+        guard case .roots(let value) = try await perform({
+          .roots(.init(workspaceId: workspaceId, browserId: browserId, userId: $0, machineId: machineId))
+        }) else { throw DataRuntime.failure("command_failed", "invalid_result") }
+        return value
+      },
+      browse: { machineId, path, cursor in
+        guard case .directory(let value) = try await perform({
+          .browse(.init(workspaceId: workspaceId, browserId: browserId, userId: $0, machineId: machineId, path: path, cursor: cursor))
+        }) else { throw DataRuntime.failure("command_failed", "invalid_result") }
+        return value
+      },
+      createDirectory: { machineId, parentPath, name in
+        guard case .directoryCreated(let value) = try await perform({
+          .createDirectory(.init(workspaceId: workspaceId, browserId: browserId, userId: $0, machineId: machineId, path: parentPath, name: name))
+        }) else { throw DataRuntime.failure("command_failed", "invalid_result") }
+        return value.path
+      },
+      add: { machineId, path in
+        guard case .project(let value) = try await perform({
+          .add(.init(workspaceId: workspaceId, browserId: browserId, userId: $0, machineId: machineId, path: path))
+        }) else { throw DataRuntime.failure("command_failed", "invalid_result") }
+        return value
+      },
+      cancel: {
+        Task {
+          _ = try? await perform {
+            .cancel(.init(workspaceId: workspaceId, browserId: browserId, userId: $0))
+          }
+        }
+      }
+    )
   }
-
-  static func cancel(workspaceId: String, browserId: String) {
-    Task {
-      _ = try? await call(
-        LocalProjectsRequest(workspaceId: workspaceId, browserId: browserId, action: "cancel"),
-        as: RuntimeContract.LocalProjectsResultCancelled.self
-      )
-    }
-  }
-
-  static func browserId(_ prefix: String) -> String { "\(prefix)-\(Int(Date().timeIntervalSince1970 * 1000))-\(UUID().uuidString)" }
 }

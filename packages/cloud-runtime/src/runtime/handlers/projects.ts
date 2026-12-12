@@ -4,9 +4,12 @@ import { creationOptions } from '../create-session';
 import { createCapabilityRefresh } from '../capability-refresh';
 import { machineRpc } from '../machine-rpc';
 import {
+  createdDirectoryResult,
   directoryResult,
+  isValidNewFolderName,
   projectControl,
   registerProject,
+  rootsResult,
 } from '../local-projects';
 import { availableCreationOptions } from '../machine-presence';
 import { readWorkspaceProjects } from '../project-groups';
@@ -36,7 +39,11 @@ export function registerProjects(ctx: RuntimeContext) {
     },
   );
   const browsers = new Map<string, AbortController>();
-  let registering = false;
+  const inFlightWrites = new Set<string>();
+  ctx.cancelLocalProjectBrowsers = () => {
+    for (const controller of browsers.values()) controller.abort();
+    browsers.clear();
+  };
   function browserSignal(browserId: string) {
     let controller = browsers.get(browserId);
     if (!controller) {
@@ -153,82 +160,165 @@ export function registerProjects(ctx: RuntimeContext) {
       browsers.delete(args.browserId);
       return { outcome: 'cancelled' };
     }
-    if (!state.metaReplica || state.unhealthy.size)
-      throw new Error('metadata_not_ready');
-    if (args.action === 'machines') {
-      const meta = state.metaReplica.flock;
-      return {
-        outcome: 'machines',
-        machines: (state.catalogs.get('meta')?.machineIds ?? []).map((id) => {
-          const value = meta.get(['m', `machine-${id}`]) as
-            Record<string, unknown> | undefined;
-          const name = meta.get(['m', `machine-${id}`, 'name']) ?? value?.name;
-          return {
-            id,
-            name: typeof name === 'string' && name ? name : '未命名电脑',
-          };
-        }),
-      };
-    }
-    const machineId = args.machineId;
-    if (!machineId || !machineReplicas.has(machineId))
-      throw new Error('machine_unavailable');
+    await waitCatchUp(['meta']);
     if (
-      args.path !== undefined &&
-      (args.path.length > 32768 || args.path.includes('\0'))
+      args.workspaceId !== state.workspace ||
+      !state.metaReplica ||
+      state.unhealthy.has('meta')
     )
-      throw new Error('invalid_path');
+      throw new Error('metadata_not_ready');
+    const metaCatalog = state.catalogs.get('meta');
+    // Invariant: machine ownership follows desktop/Web rules — read-only workspaces
+    // never allow writes, and service-owned machines (`svc_ws_*`) are addable only in
+    // plaintext workspaces (never `.e2ee`).
+    const isMachineAddable = (id: string): boolean => {
+      if (state.workspaceReadOnly) return false;
+      const owner = metaCatalog?.machineOwners?.[id];
+      if (!owner || owner === args.userId) return true;
+      return state.workspaceMode !== 'e2ee' && owner === `svc_ws_${workspace}`;
+    };
+    if (args.action === 'machines') {
+      const onlineIds =
+        state.presence.state === 'live'
+          ? new Set(state.presence.onlineMachineIds)
+          : undefined;
+      const machines = (metaCatalog?.machineIds ?? []).map((id) => {
+        const name = metaCatalog?.machineNames?.[id]?.trim() || id;
+        const os = metaCatalog?.machineOs?.[id];
+        const caps = metaCatalog?.machineCapabilities?.[id];
+        return {
+          id,
+          name,
+          ...(os ? { os } : {}),
+          ...(onlineIds !== undefined ? { online: onlineIds.has(id) } : {}),
+          supportsCreateDirectory:
+            (caps?.localProjectCreateDirectory ?? 0) >= 1,
+          canAdd: isMachineAddable(id),
+        };
+      });
+      machines.sort((left, right) => {
+        if (left.canAdd !== right.canAdd) return left.canAdd ? -1 : 1;
+        const leftOnline = left.online !== false;
+        const rightOnline = right.online !== false;
+        if (leftOnline !== rightOnline) return leftOnline ? -1 : 1;
+        return left.name.localeCompare(right.name);
+      });
+      return { outcome: 'machines', machines };
+    }
+    const { machineId } = args;
+    await waitCatchUp([machineId]);
+    if (
+      args.workspaceId !== state.workspace ||
+      !machineReplicas.has(machineId) ||
+      state.unhealthy.has(machineId)
+    )
+      throw new Error('machine_unavailable');
+    const scopedGrant = scopedWorkspaceGrant(ctx, workspace, args.userId);
     const signal = AbortSignal.any([
       browserSignal(args.browserId),
       AbortSignal.timeout(35000),
     ]);
     const flock = machineReplicas.get(machineId)!;
-    if (args.action === 'browse')
-      return {
-        outcome: 'directory',
-        ...directoryResult(
-          await projectControl(
+    switch (args.action) {
+      case 'roots':
+        return {
+          outcome: 'roots',
+          ...rootsResult(
+            await projectControl(
+              workspace,
+              machineId,
+              { type: 'local-project/list-roots' },
+              scopedGrant,
+              signal,
+            ),
+          ),
+        };
+      case 'browse':
+        if (args.path?.includes('\0')) throw new Error('invalid_path');
+        return {
+          outcome: 'directory',
+          ...directoryResult(
+            await projectControl(
+              workspace,
+              machineId,
+              {
+                type: 'local-project/browse-dir',
+                absolutePath: args.path,
+                cursor: args.cursor,
+                limit: 100,
+              },
+              scopedGrant,
+              signal,
+            ),
+          ),
+        };
+      case 'createDirectory':
+      case 'add': {
+        if (args.path.includes('\0')) throw new Error('invalid_path');
+        if (state.workspaceReadOnly) throw new Error('workspace_read_only');
+        if (!isMachineAddable(machineId)) throw new Error('access_denied');
+        const writeKey = `${workspace}:${machineId}`;
+        if (inFlightWrites.has(writeKey)) throw new Error('project_not_ready');
+        if (args.action === 'createDirectory') {
+          if (!isValidNewFolderName(args.name))
+            throw new Error('invalid_request');
+          inFlightWrites.add(writeKey);
+          try {
+            const created = createdDirectoryResult(
+              await projectControl(
+                workspace,
+                machineId,
+                {
+                  type: 'local-project/create-directory',
+                  parentPath: args.path,
+                  name: args.name,
+                },
+                scopedGrant,
+                signal,
+              ),
+            );
+            return { outcome: 'directoryCreated', path: created.path };
+          } finally {
+            inFlightWrites.delete(writeKey);
+          }
+        }
+        inFlightWrites.add(writeKey);
+        try {
+          const prepared = await projectControl(
             workspace,
             machineId,
-            {
-              type: 'local-project/browse-dir',
-              absolutePath: args.path,
-              cursor: args.cursor,
-              limit: 100,
-            },
-            getGrant,
+            { type: 'local-project/prepare-add', rootPath: args.path },
+            scopedGrant,
             signal,
-          ),
-        ),
-      };
-    if (registering || !args.path) throw new Error('project_not_ready');
-    registering = true;
-    try {
-      const prepared = await projectControl(
-        workspace,
-        machineId,
-        { type: 'local-project/prepare-add', rootPath: args.path },
-        getGrant,
-        signal,
-      );
-      signal.throwIfAborted();
-      if (machineReplicas.get(machineId) !== flock)
-        throw new Error('metadata_not_ready');
-      const project = await registerProject(
-        state.workspace,
-        machineId,
-        prepared,
-        flock,
-        getGrant,
-        signal,
-      );
-      if (machineReplicas.get(machineId) === flock) {
-        state.catalogs.set(machineId, projectRows(flock.scan(), machineId));
-        ctx.publish();
+          );
+          signal.throwIfAborted();
+          if (
+            args.workspaceId !== state.workspace ||
+            machineReplicas.get(machineId) !== flock
+          )
+            throw new Error('metadata_not_ready');
+          const registered = await registerProject(
+            state.workspace,
+            machineId,
+            prepared,
+            flock,
+            scopedGrant,
+            signal,
+          );
+          if (machineReplicas.get(machineId) === flock) {
+            state.catalogs.set(machineId, projectRows(flock.scan(), machineId));
+            ctx.publish();
+          }
+          const { alreadyRegistered, ...project } = registered;
+          return {
+            outcome: 'project',
+            project,
+            ...(alreadyRegistered ? { alreadyRegistered: true } : {}),
+          };
+        } finally {
+          inFlightWrites.delete(writeKey);
+        }
       }
-      return { outcome: 'project', project };
-    } finally {
-      registering = false;
     }
   });
   channel.handle('projectSettings', async (args) => {

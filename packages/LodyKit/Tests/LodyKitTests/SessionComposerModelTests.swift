@@ -966,6 +966,116 @@ final class SessionComposerModelTests: XCTestCase {
     XCTAssertEqual(composer.sendChoice["effort"], .null)
   }
 
+  func testInlineProjectPickerOffersAddFolderOnlyWhenEnabledInApp() {
+    var form = CreateSessionForm(
+      userId: "u1",
+      workspaceId: "w1",
+      projects: [CreateProject(id: "m1:local:p1", machineId: "m1", name: "App", rootPath: "/Users/dev/App")],
+      machineIds: ["m1"],
+      machineNames: ["m1": "MacBook Pro"]
+    )
+    form.open(projectId: nil, context: nil)
+
+    let inAppPicker = CreateSessionContext.panel(form, canAddProject: true).cards.first { $0.id == "project" }
+    XCTAssertTrue(inAppPicker?.options.contains { $0.id == CreateSessionContext.addProjectOption } == true)
+
+    let disabledPicker = CreateSessionContext.panel(form, canAddProject: false).cards.first { $0.id == "project" }
+    XCTAssertFalse(disabledPicker?.options.contains { $0.id == CreateSessionContext.addProjectOption } == true)
+
+    // Share Extension (`deferUnresolved`) and locked project forms never expose Add Folder.
+    var shareForm = form
+    shareForm.deferUnresolved = true
+    let sharePicker = CreateSessionContext.panel(shareForm, canAddProject: true).cards.first { $0.id == "project" }
+    XCTAssertFalse(sharePicker?.options.contains { $0.id == CreateSessionContext.addProjectOption } == true)
+
+    var lockedForm = form
+    lockedForm.locked = true
+    let lockedPicker = CreateSessionContext.panel(lockedForm, canAddProject: true).cards.first { $0.id == "project" }
+    XCTAssertTrue(lockedPicker?.options.isEmpty == true)
+
+    // Newly added project is appended and selected along with its machine.
+    let added = CreateProject(id: "m2:local:fresh", machineId: "m2", name: "Fresh", rootPath: "/Users/dev/Fresh")
+    form.selectProject(added)
+    XCTAssertEqual(form.current.projectId, added.id)
+    XCTAssertEqual(form.current.machineId, "m2")
+    XCTAssertTrue(form.projects.contains { $0.id == added.id })
+  }
+
+  func testDirectoryControllerOwnerPolicyHomeWarningErrorMappingAndPostAddCancelSuppression() async throws {
+    let ownedMachine = DirectoryMachine(
+      id: "m1", name: "My Mac", os: "darwin", online: true, supportsCreateDirectory: true, canAdd: true
+    )
+    let teammateMachine = DirectoryMachine(
+      id: "m2", name: "Teammate Mac", os: "darwin", online: true, supportsCreateDirectory: false, canAdd: false
+    )
+    var cancelCalls = 0
+    var addCalls = 0
+    var selectedProject: CreateProject?
+
+    let service = DirectoryService(
+      machines: { [ownedMachine, teammateMachine] },
+      roots: { _ in DirectoryRoots(platform: .darwin, pathSeparator: "/", homeDir: "/Users/dev") },
+      browse: { _, path, _ in
+        let current = path ?? "/Users/dev"
+        return DirectoryListing(path: current, parentPath: "/", entries: [], truncated: false)
+      },
+      createDirectory: { _, _, _ in
+        throw DataRuntime.failure("command_failed", "Folder exists", runtimeCode: "already_exists")
+      },
+      add: { machineId, path in
+        addCalls += 1
+        return LocalProjectAddResult(
+          project: RuntimeContract.Project(id: "\(machineId):local:p9", machineId: machineId, name: "repo", rootPath: path)
+        )
+      },
+      cancel: { cancelCalls += 1 }
+    )
+    let browser = DirectoryBrowser(service: service) { project, _ in
+      selectedProject = project
+    }
+
+    // 1. Tapping a teammate's machine surfaces ownerOnly without pushing a folder browser.
+    let machinePicker = DirectoryController(browser: browser)
+    machinePicker.loadViewIfNeeded()
+    await Task.yield()
+    await Task.yield()
+    machinePicker.event("rowPress", ["id": teammateMachine.id])
+    XCTAssertEqual(machinePicker.error, DirectoryController.text("error.ownerOnly"))
+
+    // 2. Folder creation maps wrapped DataRuntime wire codes (`runtimeCodeKey`) to localized messages.
+    let homeFolder = DirectoryController(browser: browser, machine: ownedMachine, path: "/Users/dev")
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    window.rootViewController = homeFolder
+    window.makeKeyAndVisible()
+    homeFolder.loadViewIfNeeded()
+    for _ in 0..<5 { await Task.yield() }
+
+    homeFolder.createFolder(named: "existing")
+    for _ in 0..<5 { await Task.yield() }
+    XCTAssertEqual(homeFolder.error, DirectoryController.text("newFolder.error.exists"))
+
+    // 3. Confirming home folder presents a confirmation alert instead of calling add immediately.
+    homeFolder.confirm()
+    XCTAssertEqual(addCalls, 0)
+    XCTAssertTrue(homeFolder.presentedViewController is UIAlertController)
+    homeFolder.dismiss(animated: false)
+
+    // 4. Confirming a non-home folder registers immediately and suppresses subsequent browser.close() cancel RPC.
+    let projectFolder = DirectoryController(browser: browser, machine: ownedMachine, path: "/Users/dev/repo")
+    window.rootViewController = projectFolder
+    projectFolder.loadViewIfNeeded()
+    for _ in 0..<5 { await Task.yield() }
+
+    projectFolder.confirm()
+    for _ in 0..<5 { await Task.yield() }
+    XCTAssertEqual(addCalls, 1)
+    XCTAssertEqual(selectedProject?.id, "m1:local:p9")
+
+    browser.close()
+    XCTAssertEqual(cancelCalls, 0, "Closing after a completed project add must not send a spurious cancel RPC")
+    window.isHidden = true
+  }
+
   private static func descendantScrollViews(in root: UIView) -> [UIScrollView] {
     var result: [UIScrollView] = []
     if let scroll = root as? UIScrollView { result.append(scroll) }

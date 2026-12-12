@@ -113,6 +113,8 @@ export type RuntimeContext = {
   stopPresence: () => void;
   disposeProviderOperations?: () => Promise<{ unconfirmedFlowIds: string[] }>;
   closeTodayPages?: () => void;
+  /** Aborts and clears active local-project directory browser controllers on scope change. */
+  cancelLocalProjectBrowsers?: () => void;
   /** Starts syncing a newly created session stream while its metadata write completes. */
   warmSession?: (sessionId: string) => void;
   /** Cancels any queued or in-flight background prefetch for a session entering foreground. */
