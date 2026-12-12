@@ -1258,18 +1258,7 @@
               "machineId": { "type": "string", "minLength": 1 },
               "agentConfigId": { "type": "string", "minLength": 1 },
               "alias": { "type": "string" },
-              "runConfig": {
-                "type": "object",
-                "properties": {
-                  "modelId": { "type": "string" },
-                  "modeId": { "type": "string" },
-                  "configOptionValues": {
-                    "type": "object",
-                    "propertyNames": { "type": "string" },
-                    "additionalProperties": {}
-                  }
-                }
-              },
+              "runConfig": { "$ref": "AgentRoleRunConfig" },
               "machineName": { "type": "string" },
               "agentName": { "type": "string" },
               "state": {
@@ -1298,6 +1287,18 @@
         "updatedAt",
         "targets"
       ]
+    },
+    "AgentRoleRunConfig": {
+      "type": "object",
+      "properties": {
+        "modelId": { "type": "string" },
+        "modeId": { "type": "string" },
+        "configOptionValues": {
+          "type": "object",
+          "propertyNames": { "type": "string" },
+          "additionalProperties": {}
+        }
+      }
     },
     "AgentRoleSnapshot": {
       "type": "object",
@@ -1358,65 +1359,11 @@
               },
               "required": ["name", "description", "promptPrefix", "visibility"]
             },
-            "target": {
-              "type": "object",
-              "properties": {
-                "machineId": { "type": "string", "minLength": 1 },
-                "agentConfigId": { "type": "string", "minLength": 1 },
-                "alias": { "type": "string" },
-                "runConfig": {
-                  "type": "object",
-                  "properties": {
-                    "modelId": { "type": "string" },
-                    "modeId": { "type": "string" },
-                    "configOptionValues": {
-                      "type": "object",
-                      "propertyNames": { "type": "string" },
-                      "additionalProperties": {}
-                    }
-                  }
-                }
-              },
-              "required": ["machineId", "agentConfigId"]
-            },
-            "targetChanges": {
-              "maxItems": 64,
-              "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "fromMachineId": { "type": "string", "minLength": 1 },
-                  "machineId": { "type": "string", "minLength": 1 },
-                  "agentConfigId": { "type": "string", "minLength": 1 }
-                },
-                "required": ["fromMachineId", "machineId", "agentConfigId"]
-              }
-            },
             "targets": {
               "minItems": 1,
               "maxItems": 64,
               "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "machineId": { "type": "string", "minLength": 1 },
-                  "agentConfigId": { "type": "string", "minLength": 1 },
-                  "alias": { "type": "string" },
-                  "runConfig": {
-                    "type": "object",
-                    "properties": {
-                      "modelId": { "type": "string" },
-                      "modeId": { "type": "string" },
-                      "configOptionValues": {
-                        "type": "object",
-                        "propertyNames": { "type": "string" },
-                        "additionalProperties": {}
-                      }
-                    }
-                  }
-                },
-                "required": ["machineId", "agentConfigId"]
-              }
+              "items": { "$ref": "AgentRoleTargetInput" }
             }
           },
           "required": [
@@ -1439,6 +1386,16 @@
           "required": ["workspaceId", "userId", "action", "base"]
         }
       ]
+    },
+    "AgentRoleTargetInput": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "agentConfigId": { "type": "string", "minLength": 1 },
+        "alias": { "type": "string" },
+        "runConfig": { "$ref": "AgentRoleRunConfig" }
+      },
+      "required": ["machineId", "agentConfigId"]
     },
     "AgentSessionDefaults": {
       "type": "object",

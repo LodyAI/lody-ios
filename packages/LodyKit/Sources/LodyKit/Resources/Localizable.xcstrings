@@ -147271,110 +147271,6 @@
         }
       }
     },
-    "settings.roles.searchModels": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Search models"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜索模型"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜尋模型"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "モデルを検索"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "모델 검색"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Buscar modelos"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Rechercher des modèles"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Поиск моделей"
-          }
-        }
-      }
-    },
-    "settings.roles.noMatchingModels": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No matching models"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "没有匹配的模型"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "沒有符合的模型"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "一致するモデルがありません"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "일치하는 모델이 없습니다"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No hay modelos coincidentes"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Aucun modèle correspondant"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Подходящих моделей нет"
-          }
-        }
-      }
-    },
     "settings.roles.configuredPerMachine": {
       "localizations": {
         "en": {
@@ -147423,58 +147319,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Настроено по машинам"
-          }
-        }
-      }
-    },
-    "settings.roles.descriptionPlaceholder": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Short summary"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "简短说明"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "簡短說明"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "簡単な説明"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "간단한 설명"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Resumen breve"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Résumé court"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Краткое описание"
           }
         }
       }
@@ -147583,110 +147427,6 @@
         }
       }
     },
-    "settings.roles.noMachines": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No machines"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无可用设备"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "無可用裝置"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "利用可能なマシンがありません"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "사용 가능한 기기 없음"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sin equipos"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Aucune machine"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Нет машин"
-          }
-        }
-      }
-    },
-    "settings.roles.runConfig": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Configuration"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "运行配置"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "執行設定"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "実行設定"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "실행 설정"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Configuración"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Configuration"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Конфигурация"
-          }
-        }
-      }
-    },
     "settings.roles.capabilitiesUnavailable": {
       "localizations": {
         "en": {
@@ -147739,314 +147479,262 @@
         }
       }
     },
-    "settings.roles.unsupportedBadge": {
+    "settings.roles.issue.capabilitiesUnknown": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unsupported"
+            "value": "Run options couldn’t be verified for this agent."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "不支持"
+            "value": "无法验证此 Agent 的运行配置。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "不支援"
+            "value": "無法驗證此 Agent 的執行設定。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "非対応"
+            "value": "このエージェントの実行設定を確認できませんでした。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "미지원"
+            "value": "이 에이전트의 실행 설정을 확인할 수 없습니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No compatible"
+            "value": "No se pudieron verificar las opciones de ejecución de este agente."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Non pris en charge"
+            "value": "Impossible de vérifier les options d’exécution de cet agent."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Не поддерживается"
+            "value": "Не удалось проверить параметры запуска для этого агента."
           }
         }
       }
     },
-    "settings.roles.moreOptions": {
+    "settings.roles.issue.modelUnsupported": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "More options"
+            "value": "Model “%@” is not supported by this agent."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "更多选项"
+            "value": "此 Agent 不支持模型“%@”。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "更多選項"
+            "value": "此 Agent 不支援模型「%@」。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "その他のオプション"
+            "value": "モデル「%@」はこのエージェントでサポートされていません。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "추가 옵션"
+            "value": "모델 “%@”은(는) 이 에이전트에서 지원되지 않습니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Más opciones"
+            "value": "El modelo «%@» no es compatible con este agente."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Plus d’options"
+            "value": "Le modèle « %@ » n’est pas pris en charge par cet agent."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Дополнительные параметры"
+            "value": "Модель «%@» не поддерживается этим агентом."
           }
         }
       }
     },
-    "settings.roles.incompatibleTitle": {
+    "settings.roles.issue.modeUnsupported": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unsupported options"
+            "value": "Mode “%@” is not supported by this agent."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "存在不支持的配置项"
+            "value": "此 Agent 不支持模式“%@”。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "存在不支援的設定項"
+            "value": "此 Agent 不支援模式「%@」。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "非対応の設定項目"
+            "value": "モード「%@」はこのエージェントでサポートされていません。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "지원되지 않는 설정"
+            "value": "모드 “%@”은(는) 이 에이전트에서 지원되지 않습니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Opciones no compatibles"
+            "value": "El modo «%@» no es compatible con este agente."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Options non prises en charge"
+            "value": "Le mode « %@ » n’est pas pris en charge par cet agent."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Неподдерживаемые параметры"
+            "value": "Режим «%@» не поддерживается этим агентом."
           }
         }
       }
     },
-    "settings.roles.alias": {
+    "settings.roles.issue.optionUnsupported": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Alias"
+            "value": "Option “%@” is not supported by this agent."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "别名"
+            "value": "此 Agent 不支持选项“%@”。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "別名"
+            "value": "此 Agent 不支援選項「%@」。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "エイリアス"
+            "value": "オプション「%@」はこのエージェントでサポートされていません。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "별칭"
+            "value": "옵션 “%@”은(는) 이 에이전트에서 지원되지 않습니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Alias"
+            "value": "La opción «%@» no es compatible con este agente."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Alias"
+            "value": "L’option « %@ » n’est pas prise en charge par cet agent."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Псевдоним"
+            "value": "Параметр «%@» не поддерживается этим агентом."
           }
         }
       }
     },
-    "settings.roles.readOnlyBadge": {
+    "settings.roles.issue.optionValueUnsupported": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Read only"
+            "value": "Option “%@” value “%@” is not supported."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "只读"
+            "value": "选项“%@”的值“%@”不受支持。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "唯讀"
+            "value": "選項「%@」的值「%@」不受支援。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "読み取り専用"
+            "value": "オプション「%@」の値「%@」はサポートされていません。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "읽기 전용"
+            "value": "옵션 “%@”의 값 “%@”은(는) 지원되지 않습니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Solo lectura"
+            "value": "El valor «%@» para la opción «%@» no es compatible."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lecture seule"
+            "value": "La valeur « %2$@ » de l’option « %1$@ » n’est pas prise en charge."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Только чтение"
-          }
-        }
-      }
-    },
-    "settings.roles.cachedBadge": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Offline"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "离线"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "離線"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "オフライン"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "오프라인"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sin conexión"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hors ligne"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Офлайн"
+            "value": "Значение «%2$@» для параметра «%1$@» не поддерживается."
           }
         }
       }

@@ -1,3 +1,5 @@
+import { isSensitiveConfigOptionKey } from './config-options.ts';
+
 // LodyAI/Lody a15cdae: agent-role.ts v1 inline / v2 targets wire shapes.
 // Keep both stored shapes readable, including targets written by other clients.
 type RecordValue = Record<string, unknown>;
@@ -8,7 +10,7 @@ const label = (value: unknown): value is string =>
   !!value.trim() &&
   value.length <= 4096 &&
   !/[\x00-\x1f\x7f]/.test(value);
-const identifier = (value: unknown): value is string =>
+export const isRoleIdentifier = (value: unknown): value is string =>
   label(value) && !/[\s@]/.test(value);
 const runConfig = (value: unknown) => {
   if (value === undefined) return true;
@@ -40,6 +42,37 @@ export const roleSlug = (value: string) =>
   )
     .slice(0, 40)
     .join('');
+
+/**
+ * Extract the raw target records from either v1 (`root` + `additionalTargets`)
+ * or v2 (`targets`), deduplicated by first-seen `machineId` to match `readRole`.
+ */
+export function rawRoleTargets(
+  value: RecordValue | undefined,
+): Map<string, RecordValue> {
+  const byMachine = new Map<string, RecordValue>();
+  if (!value) return byMachine;
+  const list =
+    value.v === 2 && Array.isArray(value.targets)
+      ? value.targets
+      : [
+          value,
+          ...(Array.isArray(value.additionalTargets)
+            ? value.additionalTargets
+            : []),
+        ];
+  for (const item of list) {
+    if (
+      record(item) &&
+      typeof item.machineId === 'string' &&
+      !byMachine.has(item.machineId)
+    ) {
+      byMachine.set(item.machineId, item);
+    }
+  }
+  return byMachine;
+}
+
 export type StoredTarget = {
   machineId: string;
   agentConfigId: string;
@@ -61,9 +94,9 @@ export type StoredRole = {
 export function readRole(value: unknown, id: unknown): StoredRole | undefined {
   if (
     !record(value) ||
-    !identifier(id) ||
+    !isRoleIdentifier(id) ||
     value.id !== id ||
-    !identifier(value.ownerUserId) ||
+    !isRoleIdentifier(value.ownerUserId) ||
     !label(value.name) ||
     !roleSlug(value.name) ||
     !['private', 'workspace'].includes(String(value.visibility)) ||
@@ -94,8 +127,8 @@ export function readRole(value: unknown, id: unknown): StoredRole | undefined {
     targets.some(
       (target) =>
         !record(target) ||
-        !identifier(target.machineId) ||
-        !identifier(target.agentConfigId) ||
+        !isRoleIdentifier(target.machineId) ||
+        !isRoleIdentifier(target.agentConfigId) ||
         (target.alias !== undefined && typeof target.alias !== 'string') ||
         !runConfig(target.runConfig),
     )
@@ -104,12 +137,9 @@ export function readRole(value: unknown, id: unknown): StoredRole | undefined {
   const unique = new Map<string, StoredTarget>();
   for (const target of targets as StoredTarget[])
     if (!unique.has(target.machineId)) {
-      const alias = Array.from(target.alias?.trim() ?? '')
-        .slice(0, 60)
-        .join('');
       unique.set(target.machineId, {
         ...target,
-        alias: roleSlug(alias) ? alias : undefined,
+        alias: roleAlias(target.alias),
       });
     }
   return {
@@ -141,16 +171,19 @@ export function roleEmoji(value: unknown): string | undefined {
 
 // Web `isSensitiveAgentRoleConfigOptionKey`, applied on read as well as on write:
 // a Role is a replicated row, so secret-shaped option keys never reach a turn.
-const SENSITIVE_OPTION =
-  /(?:api[_-]?key|auth|bearer|credential|password|passwd|secret|token)/i;
 const SENSITIVE_ROLE_OPTION = /(?:\bkey\b|cookie|session[_-]?id|private)/i;
 export const sensitiveRoleOption = (key: string) =>
-  SENSITIVE_OPTION.test(key) || SENSITIVE_ROLE_OPTION.test(key);
+  isSensitiveConfigOptionKey(key) || SENSITIVE_ROLE_OPTION.test(key);
 
+/** Public, secret-filtered run config surfaced over the host bridge (no `memory`). */
 export type RoleRunConfig = {
   modelId?: string;
   modeId?: string;
   configOptionValues?: Record<string, string | boolean>;
+};
+
+/** Stored target run config, which may also carry a machine-bound `memory` binding. */
+export type StoredRoleRunConfig = RoleRunConfig & {
   memory?: { providerId: string; memoryId: string };
 };
 
@@ -161,12 +194,8 @@ export function roleAlias(value: unknown): string | undefined {
   return trimmed && roleSlug(trimmed) ? trimmed : undefined;
 }
 
-/**
- * Stable serialization of a target's safe run config (excluding memory) so option
- * key order differences never trigger false conflicts or no-op revision bumps.
- */
-export function canonicalRoleRunConfig(value: unknown): string {
-  const normalized = roleRunConfig(value);
+function canonicalRoleRunConfig(value: unknown): string {
+  const normalized = publicRoleRunConfig(value);
   const options = Object.entries(normalized.configOptionValues ?? {}).sort(
     ([left], [right]) => (left < right ? -1 : left > right ? 1 : 0),
   );
@@ -177,8 +206,36 @@ export function canonicalRoleRunConfig(value: unknown): string {
   ]);
 }
 
+/**
+ * Stable serialization of a target list's public fields (excluding `memory`) so
+ * option key order differences never trigger false conflicts or no-op revisions.
+ */
+export function roleTargetsSignature(
+  targets: readonly {
+    machineId: string;
+    agentConfigId: string;
+    alias?: string;
+    runConfig?: unknown;
+  }[],
+): string {
+  return JSON.stringify(
+    targets.map((target) => [
+      target.machineId,
+      target.agentConfigId,
+      target.alias ?? '',
+      canonicalRoleRunConfig(target.runConfig),
+    ]),
+  );
+}
+
+/** Public run config without machine-bound `memory` or secret-shaped option keys. */
+export function publicRoleRunConfig(value: unknown): RoleRunConfig {
+  const { memory: _memory, ...safe } = roleRunConfig(value);
+  return safe;
+}
+
 /** Web `normalizeAgentRoleRunConfig`: what one target pins, trimmed and filtered. */
-export function roleRunConfig(value: unknown): RoleRunConfig {
+export function roleRunConfig(value: unknown): StoredRoleRunConfig {
   if (!record(value)) return {};
   const modelId = typeof value.modelId === 'string' ? value.modelId.trim() : '';
   const modeId = typeof value.modeId === 'string' ? value.modeId.trim() : '';

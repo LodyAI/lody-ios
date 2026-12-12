@@ -716,7 +716,7 @@ test('legacy capability keys preserve all builtin agent types', async () => {
           source.indexOf('function metadataAgents('),
           source.indexOf('const attempted ='),
         )
-        .replace('export function', 'function'),
+        .replaceAll('export function', 'function'),
       { loader: 'ts' },
     )
   ).code;
@@ -725,6 +725,7 @@ test('legacy capability keys preserve all builtin agent types', async () => {
     projectRows: () => ({ projects: [] }),
     isThoughtLevel: () => false,
     validConfigValue: () => false,
+    isSensitiveConfigOptionKey: () => false,
   };
   vm.runInNewContext(code + ';globalThis.options=creationOptions', context);
   const rows = ['grok', 'codex'].map((id) => ({

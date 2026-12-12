@@ -84,38 +84,57 @@ final class AgentProviderTitleGenController: LodyFormController {
   }
 }
 
-// MARK: - Level 3: Custom Prompt
+// MARK: - Level 3: Shared Prompt Editor
 
-/// Full-screen editor for the provider's custom system prompt with quick Copy and Clear actions.
+/// Full-screen prompt editor shared by Agent Providers (custom prompt) and Agent Roles (instructions),
+/// with Copy, Clear, and optional character counter.
 @MainActor
-final class AgentProviderPromptController: LodyFormController {
-  private let draft: AgentProviderDraft
+final class LodyPromptEditorController: LodyFormController {
+  private let inputId: String
+  private let promptTitle: String
   private let editable: Bool
+  private let limit: Int
+  private let showsCounter: Bool
+  private let read: () -> String
+  private let write: (String) -> Void
   private lazy var textView = LodyFormTextView(
-    id: "provider-prompt-input",
-    label: AgentProviderSections.text("customPrompt"),
-    text: draft.prompt,
-    limit: 32000,
+    id: inputId,
+    label: promptTitle,
+    text: read(),
+    limit: limit,
     minHeight: 280
   )
+  private let counterLabel = LodyFormGroup.caption(color: .lodyTertiary, size: 12)
   private lazy var copyItem = Self.barButton(symbol: "doc.on.doc", label: String(localized: "common.copy", bundle: .lody)) { [weak self] in
-    guard let text = self?.draft.prompt, !text.isEmpty else { return }
+    guard let text = self?.read(), !text.isEmpty else { return }
     UIPasteboard.general.string = text
     LodyToastOverlay.shared.show(message: String(localized: "native.chat.copied", bundle: .lody), kind: .neutral)
   }
   private lazy var clearItem = Self.barButton(symbol: "trash", label: AgentProviderSections.text("clear")) { [weak self] in
     guard let self, self.editable else { return }
     self.textView.replaceText("")
-    self.draft.prompt = ""
-    self.draft.notifyChanged()
+    self.write("")
     self.renderBarItems()
   }
 
-  init(draft: AgentProviderDraft, editable: Bool) {
-    self.draft = draft
+  init(
+    id: String,
+    title: String,
+    editable: Bool,
+    limit: Int = 32000,
+    showsCounter: Bool = false,
+    read: @escaping () -> String,
+    write: @escaping (String) -> Void
+  ) {
+    self.inputId = id
+    self.promptTitle = title
     self.editable = editable
+    self.limit = limit
+    self.showsCounter = showsCounter
+    self.read = read
+    self.write = write
     super.init(nibName: nil, bundle: nil)
-    title = AgentProviderSections.text("customPrompt")
+    self.title = title
   }
 
   @available(*, unavailable)
@@ -126,11 +145,14 @@ final class AgentProviderPromptController: LodyFormController {
     textView.isEditable = editable
     textView.changed = { [weak self] in
       guard let self else { return }
-      self.draft.prompt = self.textView.text
-      self.draft.notifyChanged()
+      self.write(self.textView.text)
       self.renderBarItems()
     }
     stack.addArrangedSubview(LodyFormGroup(textView))
+    if showsCounter {
+      counterLabel.textAlignment = .right
+      stack.addArrangedSubview(LodyFormGroup.inset(counterLabel))
+    }
     renderBarItems()
   }
 
@@ -141,11 +163,15 @@ final class AgentProviderPromptController: LodyFormController {
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
-    if editable, draft.prompt.isEmpty { textView.becomeFirstResponder() }
+    if editable, read().isEmpty { textView.becomeFirstResponder() }
   }
 
   private func renderBarItems() {
-    let hasText = !draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let current = read()
+    if showsCounter {
+      counterLabel.text = "\(current.utf16.count) / \(limit.formatted())"
+    }
+    let hasText = !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     copyItem.isEnabled = hasText
     clearItem.isEnabled = editable && hasText
     var items = [copyItem]

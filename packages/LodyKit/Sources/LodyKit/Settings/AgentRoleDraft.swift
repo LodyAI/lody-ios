@@ -17,6 +17,21 @@ enum AgentRoleRunConfigIssue: Equatable, Sendable {
   case modeUnsupported(String)
   case optionUnsupported(String)
   case optionValueUnsupported(configId: String, value: String)
+
+  var localizedMessage: String {
+    switch self {
+    case .capabilitiesUnknown:
+      return AgentRoleSections.text("issue.capabilitiesUnknown")
+    case .modelUnsupported(let value):
+      return String(format: AgentRoleSections.text("issue.modelUnsupported"), value)
+    case .modeUnsupported(let value):
+      return String(format: AgentRoleSections.text("issue.modeUnsupported"), value)
+    case .optionUnsupported(let key):
+      return String(format: AgentRoleSections.text("issue.optionUnsupported"), key)
+    case .optionValueUnsupported(let key, let value):
+      return String(format: AgentRoleSections.text("issue.optionValueUnsupported"), key, value)
+    }
+  }
 }
 
 /// One machine target while authoring a Role (Web `AgentRoleTargetFormValue`).
@@ -32,8 +47,6 @@ struct AgentRoleTargetDraft: Equatable, Sendable {
   var modelId: String?
   var modeId: String?
   var configOptionValues: [String: ConfigValue]
-  /// Local-only UI disclosure state when 3+ extra ACP config options exist.
-  var moreOptionsExpanded: Bool = false
 
   init(
     machineId: String,
@@ -60,59 +73,54 @@ struct AgentRoleTargetDraft: Equatable, Sendable {
     self.modeId = modeId
     self.configOptionValues = configOptionValues
   }
-}
 
-/// Capability-derived controls for one target, mirroring Web `AcpSelectorOptions` + mobile `CreateLogic`.
-struct AgentRoleTargetSelectors: Equatable, Sendable {
-  struct PermissionControl: Equatable, Sendable {
-    let label: String
-    let options: [CapabilityChoice]
-    let selectedId: String?
-    /// Non-nil when stored in `configOptionValues[configId]`; nil when stored in `runConfig.modeId`.
-    let configId: String?
+  init(
+    agent: AgentRoleAgent,
+    alias: String = "",
+    modelId: String? = nil,
+    modeId: String? = nil,
+    configOptionValues: [String: ConfigValue] = [:]
+  ) {
+    self.init(
+      machineId: agent.machineId,
+      machineName: agent.machineName,
+      agentConfigId: agent.id,
+      agentName: agent.name,
+      cliType: agent.cliType,
+      agentType: agent.agentType,
+      state: .configured,
+      alias: alias,
+      modelId: modelId,
+      modeId: modeId,
+      configOptionValues: configOptionValues
+    )
   }
 
-  struct FastControl: Equatable, Sendable {
-    let configId: String
-    let label: String
-    let isToggle: Bool
-    let options: [CapabilityChoice]
-    let enabled: Bool
-    let selectedTier: String?
+  /// Projection into `LodyCore`'s `ModelChoice` so `CreateLogic` and `CreateSessionContext`
+  /// own all run-config resolution and Composer-sheet rendering directly.
+  var modelChoice: ModelChoice {
+    ModelChoice(
+      modelId: modelId,
+      effort: nil,
+      modeId: modeId,
+      configOptionValues: configOptionValues.isEmpty ? nil : configOptionValues
+    )
   }
-
-  struct PlanControl: Equatable, Sendable {
-    let configId: String
-    let label: String
-    let isBoolean: Bool
-    let enabled: Bool
-  }
-
-  struct ExtraOption: Equatable, Sendable {
-    let option: ConfigOption
-    let value: ConfigValue?
-  }
-
-  let capability: Capability?
-  let capabilitiesUnavailable: Bool
-  let models: [CapabilityChoice]
-  let selectedModelId: String?
-  /// Non-nil when an ACP-probed (`registry`/`custom`) agent stores model in `configOptionValues[id]`.
-  let modelConfigOptionId: String?
-  let efforts: [CapabilityChoice]
-  let selectedEffort: String?
-  let effortConfigId: String?
-  let permission: PermissionControl?
-  let fast: FastControl?
-  let plan: PlanControl?
-  let extraOptions: [ExtraOption]
 }
 
 /// Authoring model and pure rules for Settings › Agent Roles (Web `lib/agent-role-form.ts`).
+///
+/// Invariants that types cannot enforce:
+/// - ACP-probed (`registry`/`custom`) agents with a `category == "model"` config option store their
+///   pinned model in `configOptionValues[modelOpt.id]` (with `modelId == nil`), matching Web.
+/// - Reasoning effort is always stored in `configOptionValues[effortConfigId]` (never top-level),
+///   clearing sibling effort aliases on write.
+/// - Sensitive keys (`isSensitiveOptionKey`) are stripped on both decode and encode.
+/// - Single-target Roles omit `alias` when encoded for save or provisional display.
 @MainActor
 final class AgentRoleDraft {
-  private static let fastOptionIds: Set<String> = ["fast-mode", "fast"]
-  private static let effortAliasIds = ["reasoning_effort", "effort", "thought_level", "thinking"]
+  private static let fastOptionIds = Set(CreateLogic.fastModeOptionIds)
+  private static let effortAliasIds = CreateLogic.effortAliasIds
 
   let id: String
   let base: AgentRole?
@@ -127,8 +135,6 @@ final class AgentRoleDraft {
   var emoji: String
   var shareWithWorkspace: Bool
   var targets: [AgentRoleTargetDraft]
-  /// Which machine target accordion is expanded when `targets.count > 1`.
-  var expandedMachineId: String?
 
   private var observers: [UUID: () -> Void] = [:]
 
@@ -140,7 +146,7 @@ final class AgentRoleDraft {
     self.id = role?.id ?? UUID().uuidString.lowercased()
     self.base = role
     self.agents = snapshot.agents
-    self.capabilities = Self.decodeCapabilities(snapshot.capabilities)
+    self.capabilities = (snapshot.capabilities ?? []).map(Capability.init)
     self.onlineMachineIds = snapshot.onlineMachineIds.map(Set.init)
     self.accessibleRoles = snapshot.roles
 
@@ -153,6 +159,9 @@ final class AgentRoleDraft {
     if let role {
       self.targets = role.targets.map { target in
         let agent = snapshot.agents.first { $0.machineId == target.machineId && $0.id == target.agentConfigId }
+        let safeOptions = (target.runConfig?.configOptionValues ?? [:])
+          .filter { !Self.isSensitiveOptionKey($0.key) }
+          .compactMapValues(ConfigValue.init)
         return AgentRoleTargetDraft(
           machineId: target.machineId,
           machineName: target.machineName,
@@ -164,32 +173,19 @@ final class AgentRoleDraft {
           alias: target.alias ?? "",
           modelId: target.runConfig?.modelId,
           modeId: target.runConfig?.modeId,
-          configOptionValues: Self.decodeConfigValues(target.runConfig?.configOptionValues)
+          configOptionValues: safeOptions
         )
       }
-      self.expandedMachineId = self.targets.first?.machineId
+    } else if let agent = Self.initialAgent(
+      agents: snapshot.agents,
+      onlineMachineIds: snapshot.onlineMachineIds.map(Set.init),
+      defaultMachineId: defaultMachineId
+    ) {
+      var initial = AgentRoleTargetDraft(agent: agent)
+      Self.applyDefaults(to: &initial, capabilities: self.capabilities)
+      self.targets = [initial]
     } else {
-      let preferredAgent = Self.initialAgent(
-        agents: snapshot.agents,
-        onlineMachineIds: snapshot.onlineMachineIds.map(Set.init),
-        defaultMachineId: defaultMachineId
-      )
-      if let agent = preferredAgent {
-        var initial = AgentRoleTargetDraft(
-          machineId: agent.machineId,
-          machineName: agent.machineName,
-          agentConfigId: agent.id,
-          agentName: agent.name,
-          cliType: agent.cliType,
-          agentType: agent.agentType
-        )
-        Self.applyDefaults(to: &initial, capabilities: self.capabilities)
-        self.targets = [initial]
-        self.expandedMachineId = initial.machineId
-      } else {
-        self.targets = []
-        self.expandedMachineId = nil
-      }
+      self.targets = []
     }
   }
 
@@ -221,11 +217,12 @@ final class AgentRoleDraft {
   var availableMachines: [MachineOption] {
     var seen = Set<String>()
     var list: [MachineOption] = []
-    for agent in agents {
-      if seen.insert(agent.machineId).inserted {
-        let online = onlineMachineIds?.contains(agent.machineId)
-        list.append(MachineOption(id: agent.machineId, name: agent.machineName, online: online))
-      }
+    for agent in agents where seen.insert(agent.machineId).inserted {
+      list.append(MachineOption(
+        id: agent.machineId,
+        name: agent.machineName,
+        online: onlineMachineIds?.contains(agent.machineId)
+      ))
     }
     return list.sorted { lhs, rhs in
       let lhsOnline = lhs.online == true
@@ -248,11 +245,11 @@ final class AgentRoleDraft {
     onlineMachineIds?.contains(machineId)
   }
 
-  // MARK: - Target Mutations
-
   func index(of machineId: String) -> Int? {
     targets.firstIndex { $0.machineId == machineId }
   }
+
+  // MARK: - Target & Run-Config Mutations
 
   /// Adds a machine using Web's `suggestAgentRoleTarget`: matches the first configured target's
   /// agent type (preferring same name), copies its run config as authored so unsupported pins
@@ -260,63 +257,38 @@ final class AgentRoleDraft {
   func addMachine(_ machineId: String) {
     guard !targets.contains(where: { $0.machineId == machineId }) else { return }
     let machineAgents = agents(on: machineId)
-    guard !machineAgents.isEmpty else { return }
+    guard let fallback = machineAgents.first else { return }
 
     let source = targets.first { !$0.agentConfigId.isEmpty }
-    let matched: AgentRoleAgent?
-    if let source {
-      let sameAgent = machineAgents.filter { candidate in
-        if source.cliType == "custom" {
-          return candidate.cliType == "custom" && candidate.name == source.agentName
+    let matched: AgentRoleAgent? = source.flatMap { src in
+      let same = machineAgents.filter { candidate in
+        if src.cliType == "custom" {
+          return candidate.cliType == "custom" && candidate.name == src.agentName
         }
-        return candidate.cliType == source.cliType && candidate.agentType == source.agentType
+        return candidate.cliType == src.cliType && candidate.agentType == src.agentType
       }
-      matched = sameAgent.first { $0.name == source.agentName } ?? sameAgent.first
-    } else {
-      matched = nil
+      return same.first { $0.name == src.agentName } ?? same.first
     }
 
     var added: AgentRoleTargetDraft
     if let matched, let source {
       added = AgentRoleTargetDraft(
-        machineId: matched.machineId,
-        machineName: matched.machineName,
-        agentConfigId: matched.id,
-        agentName: matched.name,
-        cliType: matched.cliType,
-        agentType: matched.agentType,
-        state: .configured,
+        agent: matched,
         modelId: source.modelId,
         modeId: source.modeId,
         configOptionValues: source.configOptionValues
       )
-      Self.applyDefaults(to: &added, capabilities: capabilities)
-    } else if let first = machineAgents.first {
-      added = AgentRoleTargetDraft(
-        machineId: first.machineId,
-        machineName: first.machineName,
-        agentConfigId: first.id,
-        agentName: first.name,
-        cliType: first.cliType,
-        agentType: first.agentType,
-        state: .configured
-      )
-      Self.applyDefaults(to: &added, capabilities: capabilities)
     } else {
-      return
+      added = AgentRoleTargetDraft(agent: fallback)
     }
-
+    Self.applyDefaults(to: &added, capabilities: capabilities)
     targets.append(added)
-    expandedMachineId = added.machineId
     notifyChanged()
   }
 
   func removeMachine(_ machineId: String) {
     guard targets.count > 1 else { return }
     targets.removeAll { $0.machineId == machineId }
-    if expandedMachineId == machineId {
-      expandedMachineId = targets.first?.machineId
-    }
     notifyChanged()
   }
 
@@ -326,19 +298,9 @@ final class AgentRoleDraft {
           !targets.contains(where: { $0.machineId == newMachineId }),
           let idx = index(of: oldMachineId),
           let nextAgent = agents(on: newMachineId).first else { return }
-    var next = AgentRoleTargetDraft(
-      machineId: nextAgent.machineId,
-      machineName: nextAgent.machineName,
-      agentConfigId: nextAgent.id,
-      agentName: nextAgent.name,
-      cliType: nextAgent.cliType,
-      agentType: nextAgent.agentType,
-      state: .configured,
-      alias: targets[idx].alias
-    )
+    var next = AgentRoleTargetDraft(agent: nextAgent, alias: targets[idx].alias)
     Self.applyDefaults(to: &next, capabilities: capabilities)
     targets[idx] = next
-    if expandedMachineId == oldMachineId { expandedMachineId = newMachineId }
     notifyChanged()
   }
 
@@ -346,118 +308,59 @@ final class AgentRoleDraft {
   func selectAgent(_ agent: AgentRoleAgent, for machineId: String) {
     guard let idx = index(of: machineId) else { return }
     if targets[idx].agentConfigId == agent.id, targets[idx].machineId == agent.machineId { return }
-    var updated = AgentRoleTargetDraft(
-      machineId: agent.machineId,
-      machineName: agent.machineName,
-      agentConfigId: agent.id,
-      agentName: agent.name,
-      cliType: agent.cliType,
-      agentType: agent.agentType,
-      state: .configured,
-      alias: targets[idx].alias
-    )
+    var updated = AgentRoleTargetDraft(agent: agent, alias: targets[idx].alias)
     Self.applyDefaults(to: &updated, capabilities: capabilities)
     targets[idx] = updated
     notifyChanged()
   }
 
-  /// Changes the pinned Model and carries compatible per-model options (Web `carryAgentRoleOptionsToModel`).
-  func selectModel(_ modelId: String, for machineId: String) {
+  /// Unified typed run-config mutation delegating to `CreateLogic.applying` while preserving
+  /// Role wire invariants (ACP model-in-options, effort-in-options, and model-switch defaults).
+  func apply(_ mutation: RunConfigMutation, for machineId: String) {
     guard let idx = index(of: machineId) else { return }
-    let outgoing = selectors(for: targets[idx])
     var target = targets[idx]
-    if let optId = outgoing.modelConfigOptionId {
-      target.configOptionValues[optId] = .string(modelId)
-      target.modelId = nil
-    } else {
-      target.modelId = modelId
-    }
+    let cap = capability(for: target)
 
-    // Carry compatible effort / fast / dynamic options to the new model.
-    if let capability = capability(for: target) {
-      let allowedEfforts = CreateLogic.effortsFor(capability, modelId: modelId)
-      if let effortKey = outgoing.effortConfigId {
-        if case .string(let currentEffort)? = target.configOptionValues[effortKey] {
-          if !allowedEfforts.isEmpty, !allowedEfforts.contains(currentEffort) {
-            target.configOptionValues.removeValue(forKey: effortKey)
-          } else if allowedEfforts.isEmpty {
-            target.configOptionValues.removeValue(forKey: effortKey)
-          }
-        }
+    switch mutation {
+    case .model(let rawModel):
+      guard let modelId = rawModel, !modelId.isEmpty else { return }
+      let next = CreateLogic.applying(.model(modelId), to: target.modelChoice, capability: cap).choice
+      target.configOptionValues = next.configOptionValues ?? [:]
+      if let cap, let modelOptId = Self.acpModelOptionId(for: cap) {
+        target.configOptionValues[modelOptId] = .string(modelId)
+        target.modelId = nil
+      } else {
+        target.modelId = modelId
       }
-      if capability.fastModes?[modelId] == false {
-        for key in Self.fastOptionIds {
-          target.configOptionValues.removeValue(forKey: key)
-        }
+      if let cap, CreateLogic.effortsFor(cap, modelId: modelId).isEmpty {
+        for key in Self.effortAliasIds { target.configOptionValues.removeValue(forKey: key) }
+        if let explicit = cap.reasoningEffortConfigId { target.configOptionValues.removeValue(forKey: explicit) }
       }
       Self.applyDefaults(to: &target, capabilities: capabilities)
+
+    case .effort(let rawEffort):
+      guard let cap, let effort = rawEffort, !effort.isEmpty else { return }
+      let modelId = CreateLogic.resolvedModelId(cap, target.modelChoice)
+      let configId = Self.effortOptionId(for: cap, modelId: modelId)
+      for key in Self.effortAliasIds where key != configId {
+        target.configOptionValues.removeValue(forKey: key)
+      }
+      target.configOptionValues[configId] = .string(effort)
+
+    case .permission(let value):
+      let result = CreateLogic.applying(.permission(value), to: target.modelChoice, capability: cap)
+      target.modeId = result.choice.modeId
+      target.configOptionValues = result.choice.configOptionValues ?? [:]
+      if result.touchedConfigId != nil, cap?.cliType == "registry" || cap?.cliType == "custom" {
+        target.modeId = nil
+      }
+
+    case .plan, .fast, .configOption:
+      let result = CreateLogic.applying(mutation, to: target.modelChoice, capability: cap)
+      target.configOptionValues = result.choice.configOptionValues ?? [:]
     }
 
     targets[idx] = target
-    notifyChanged()
-  }
-
-  func selectEffort(_ effort: String, for machineId: String) {
-    guard let idx = index(of: machineId) else { return }
-    let current = selectors(for: targets[idx])
-    guard let configId = current.effortConfigId else { return }
-    for key in Self.effortAliasIds where key != configId {
-      targets[idx].configOptionValues.removeValue(forKey: key)
-    }
-    targets[idx].configOptionValues[configId] = .string(effort)
-    notifyChanged()
-  }
-
-  func selectPermission(_ value: String, for machineId: String) {
-    guard let idx = index(of: machineId) else { return }
-    let current = selectors(for: targets[idx])
-    guard let permission = current.permission else { return }
-    if let configId = permission.configId {
-      targets[idx].configOptionValues[configId] = .string(value)
-      if current.capability?.cliType == "registry" || current.capability?.cliType == "custom" {
-        targets[idx].modeId = nil
-      }
-    } else {
-      targets[idx].modeId = value
-    }
-    notifyChanged()
-  }
-
-  func setFastToggle(_ enabled: Bool, for machineId: String) {
-    guard let idx = index(of: machineId),
-          let fast = selectors(for: targets[idx]).fast else { return }
-    if fast.isToggle {
-      let opt = capability(for: targets[idx])?.configOptions?.first { $0.id == fast.configId }
-      if opt?.type == "select" {
-        targets[idx].configOptionValues[fast.configId] = .string(enabled ? "on" : "off")
-      } else {
-        targets[idx].configOptionValues[fast.configId] = .bool(enabled)
-      }
-    }
-    notifyChanged()
-  }
-
-  func selectFastTier(_ tier: String, for machineId: String) {
-    guard let idx = index(of: machineId),
-          let fast = selectors(for: targets[idx]).fast else { return }
-    targets[idx].configOptionValues[fast.configId] = .string(tier)
-    notifyChanged()
-  }
-
-  func setPlan(_ enabled: Bool, for machineId: String) {
-    guard let idx = index(of: machineId),
-          let plan = selectors(for: targets[idx]).plan else { return }
-    if plan.isBoolean {
-      targets[idx].configOptionValues[plan.configId] = .bool(enabled)
-    } else {
-      targets[idx].configOptionValues[plan.configId] = .string(enabled ? "plan" : "default")
-    }
-    notifyChanged()
-  }
-
-  func setConfigOption(id optionId: String, value: ConfigValue, for machineId: String) {
-    guard let idx = index(of: machineId) else { return }
-    targets[idx].configOptionValues[optionId] = value
     notifyChanged()
   }
 
@@ -467,20 +370,21 @@ final class AgentRoleDraft {
     notifyChanged()
   }
 
-  func toggleMoreOptions(for machineId: String) {
-    guard let idx = index(of: machineId) else { return }
-    targets[idx].moreOptionsExpanded.toggle()
-    notifyChanged()
-  }
-
-  // MARK: - Selectors, Issues, Summary & Validation
+  // MARK: - Resolution, Issues & Validation
 
   func capability(for target: AgentRoleTargetDraft) -> Capability? {
     Self.capability(for: target, in: capabilities)
   }
 
-  func selectors(for target: AgentRoleTargetDraft) -> AgentRoleTargetSelectors {
-    Self.selectors(for: target, capability: capability(for: target))
+  func resolvedState(for target: AgentRoleTargetDraft) -> (
+    capability: Capability?,
+    resolved: ResolvedRunConfig,
+    capabilitiesUnavailable: Bool
+  ) {
+    let cap = capability(for: target)
+    let resolved = CreateLogic.resolveRunConfig(cap, target.modelChoice)
+    let hasControls = cap.map { Self.hasAnyRunConfigControl($0, resolved: resolved) } ?? false
+    return (cap, resolved, !hasControls)
   }
 
   func issues(for target: AgentRoleTargetDraft) -> [AgentRoleRunConfigIssue] {
@@ -496,17 +400,7 @@ final class AgentRoleDraft {
     )
   }
 
-  func runConfigSummary(for target: AgentRoleTargetDraft) -> [String] {
-    Self.runConfigSummary(
-      modelId: target.modelId,
-      modeId: target.modeId,
-      configOptionValues: target.configOptionValues,
-      capability: capability(for: target)
-    )
-  }
-
-  func validationErrors() -> Set<AgentRoleValidationError> {
-    var errors = Set<AgentRoleValidationError>()
+  private func externalTakenSlugs() -> Set<String> {
     var taken = Set<String>()
     for role in accessibleRoles where role.id != id {
       taken.insert(Self.normalizeMentionSlug(role.name))
@@ -517,24 +411,42 @@ final class AgentRoleDraft {
         }
       }
     }
+    return taken
+  }
+
+  /// Machine IDs whose custom alias collides with another Role's name/alias, this Role's name,
+  /// or an earlier target's alias on this Role.
+  func collidingAliasMachineIds() -> Set<String> {
+    guard targets.count > 1 else { return [] }
+    let external = externalTakenSlugs()
+    let nameSlug = Self.normalizeMentionSlug(name)
+    var seen = [String: [String]]()
+    var colliding = Set<String>()
+    for target in targets {
+      let aliasSlug = Self.normalizeMentionSlug(target.alias)
+      guard !aliasSlug.isEmpty else { continue }
+      if external.contains(aliasSlug) || (!nameSlug.isEmpty && aliasSlug == nameSlug) {
+        colliding.insert(target.machineId)
+      }
+      seen[aliasSlug, default: []].append(target.machineId)
+    }
+    for machineIds in seen.values where machineIds.count > 1 {
+      colliding.formUnion(machineIds)
+    }
+    return colliding
+  }
+
+  func validationErrors() -> Set<AgentRoleValidationError> {
+    var errors = Set<AgentRoleValidationError>()
+    let external = externalTakenSlugs()
     let slug = Self.normalizeMentionSlug(name)
     if slug.isEmpty {
       errors.insert(.nameRequired)
-    } else if taken.contains(slug) {
+    } else if external.contains(slug) {
       errors.insert(.nameTaken)
     }
-    if targets.count > 1 {
-      var own = Set<String>()
-      if !slug.isEmpty { own.insert(slug) }
-      for target in targets {
-        let aliasSlug = Self.normalizeMentionSlug(target.alias)
-        if aliasSlug.isEmpty { continue }
-        if taken.contains(aliasSlug) || own.contains(aliasSlug) {
-          errors.insert(.aliasTaken)
-          break
-        }
-        own.insert(aliasSlug)
-      }
+    if !collidingAliasMachineIds().isEmpty {
+      errors.insert(.aliasTaken)
     }
     if targets.isEmpty { errors.insert(.machineRequired) }
     if targets.contains(where: { $0.agentConfigId.isEmpty }) {
@@ -547,68 +459,38 @@ final class AgentRoleDraft {
     validationErrors().isEmpty
   }
 
-  func buildSaveTargets() -> [RuntimeContract.AgentRolesParamsSaveTargetsItem] {
-    let multi = targets.count > 1
-    return targets.map { target in
-      let cleanOptions = target.configOptionValues.filter { !Self.isSensitiveOptionKey($0.key) }
-      let jsonOptions: [String: RuntimeContract.JSONValue]? = cleanOptions.isEmpty
-        ? nil
-        : Dictionary(uniqueKeysWithValues: cleanOptions.map { key, value -> (String, RuntimeContract.JSONValue) in
-          switch value {
-          case .string(let text): return (key, .string(text))
-          case .bool(let flag): return (key, .bool(flag))
-          }
-        })
-      let hasRunConfig = !(target.modelId ?? "").isEmpty || !(target.modeId ?? "").isEmpty || jsonOptions != nil
-      let runConfig = hasRunConfig
-        ? RuntimeContract.AgentRolesParamsSaveTargetsItemRunConfig(
-          modelId: target.modelId?.isEmpty == false ? target.modelId : nil,
-          modeId: target.modeId?.isEmpty == false ? target.modeId : nil,
-          configOptionValues: jsonOptions
-        )
-        : nil
-      let cleanAlias = multi ? target.alias.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-      return RuntimeContract.AgentRolesParamsSaveTargetsItem(
+  private func encodedRunConfig(for target: AgentRoleTargetDraft) -> RuntimeContract.AgentRoleRunConfig? {
+    let cleanOptions = target.configOptionValues.filter { !Self.isSensitiveOptionKey($0.key) }
+    let jsonOptions = cleanOptions.isEmpty ? nil : cleanOptions.mapValues(\.jsonValue)
+    let modelId = target.modelId?.isEmpty == false ? target.modelId : nil
+    let modeId = target.modeId?.isEmpty == false ? target.modeId : nil
+    guard modelId != nil || modeId != nil || jsonOptions != nil else { return nil }
+    return RuntimeContract.AgentRoleRunConfig(
+      modelId: modelId,
+      modeId: modeId,
+      configOptionValues: jsonOptions
+    )
+  }
+
+  private func normalizedAlias(for target: AgentRoleTargetDraft) -> String? {
+    guard targets.count > 1 else { return nil }
+    let clean = target.alias.trimmingCharacters(in: .whitespacesAndNewlines)
+    return clean.isEmpty ? nil : clean
+  }
+
+  func buildSaveTargets() -> [RuntimeContract.AgentRoleTargetInput] {
+    targets.map { target in
+      RuntimeContract.AgentRoleTargetInput(
         machineId: target.machineId,
         agentConfigId: target.agentConfigId,
-        alias: cleanAlias.isEmpty ? nil : cleanAlias,
-        runConfig: runConfig
+        alias: normalizedAlias(for: target),
+        runConfig: encodedRunConfig(for: target)
       )
     }
   }
 
   func provisionalRole(userId: String) -> AgentRole {
-    let multi = targets.count > 1
-    let builtTargets = targets.map { target in
-      let cleanOptions = target.configOptionValues.filter { !Self.isSensitiveOptionKey($0.key) }
-      let jsonOptions: [String: RuntimeContract.JSONValue]? = cleanOptions.isEmpty
-        ? nil
-        : Dictionary(uniqueKeysWithValues: cleanOptions.map { key, value -> (String, RuntimeContract.JSONValue) in
-          switch value {
-          case .string(let text): return (key, .string(text))
-          case .bool(let flag): return (key, .bool(flag))
-          }
-        })
-      let hasRunConfig = !(target.modelId ?? "").isEmpty || !(target.modeId ?? "").isEmpty || jsonOptions != nil
-      let runConfig = hasRunConfig
-        ? RuntimeContract.AgentRoleItemTargetsItemRunConfig(
-          modelId: target.modelId?.isEmpty == false ? target.modelId : nil,
-          modeId: target.modeId?.isEmpty == false ? target.modeId : nil,
-          configOptionValues: jsonOptions
-        )
-        : nil
-      let cleanAlias = multi ? target.alias.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-      return AgentRoleTarget(
-        machineId: target.machineId,
-        agentConfigId: target.agentConfigId,
-        alias: cleanAlias.isEmpty ? nil : cleanAlias,
-        runConfig: runConfig,
-        machineName: target.machineName,
-        agentName: target.agentName,
-        state: target.state
-      )
-    }
-    return AgentRole(
+    AgentRole(
       id: id,
       ownerUserId: base?.ownerUserId ?? userId,
       visibility: shareWithWorkspace ? .workspace : .private,
@@ -618,33 +500,21 @@ final class AgentRoleDraft {
       emoji: emoji,
       revision: base?.revision ?? 0,
       updatedAt: LodyRelativeTime.now(),
-      targets: builtTargets
+      targets: targets.map { target in
+        AgentRoleTarget(
+          machineId: target.machineId,
+          agentConfigId: target.agentConfigId,
+          alias: normalizedAlias(for: target),
+          runConfig: encodedRunConfig(for: target),
+          machineName: target.machineName,
+          agentName: target.agentName,
+          state: target.state
+        )
+      }
     )
   }
 
   // MARK: - Static Pure Helpers (Testable without UI)
-
-  static func decodeCapabilities(_ wire: [RuntimeContract.Capability]?) -> [Capability] {
-    guard let wire, !wire.isEmpty,
-          let data = try? JSONEncoder().encode(wire),
-          let decoded = try? JSONDecoder().decode([Capability].self, from: data) else {
-      return []
-    }
-    return decoded
-  }
-
-  static func decodeConfigValues(_ wire: [String: RuntimeContract.JSONValue]?) -> [String: ConfigValue] {
-    guard let wire else { return [:] }
-    var values: [String: ConfigValue] = [:]
-    for (key, entry) in wire where !isSensitiveOptionKey(key) {
-      switch entry {
-      case .string(let text): values[key] = .string(text)
-      case .bool(let flag): values[key] = .bool(flag)
-      default: continue
-      }
-    }
-    return values
-  }
 
   private static func initialAgent(
     agents: [AgentRoleAgent],
@@ -670,6 +540,17 @@ final class AgentRoleDraft {
     )
   }
 
+  private static func acpModelOptionId(for capability: Capability) -> String? {
+    guard capability.cliType == "registry" || capability.cliType == "custom" else { return nil }
+    return capability.configOptions?.first(where: { $0.type == "select" && $0.category == "model" })?.id
+  }
+
+  private static func hasAnyRunConfigControl(_ capability: Capability, resolved: ResolvedRunConfig) -> Bool {
+    !capability.models.isEmpty || !resolved.efforts.isEmpty
+      || resolved.permission != nil || resolved.fast != nil || resolved.plan != nil
+      || !resolved.extraDynamicOptions.isEmpty
+  }
+
   static func isSensitiveOptionKey(_ key: String) -> Bool {
     let lower = key.lowercased()
     let patterns = [
@@ -685,8 +566,7 @@ final class AgentRoleDraft {
     var trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
     while trimmed.hasPrefix("@") { trimmed.removeFirst() }
     let noControl = String(trimmed.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
-    let parts = noControl.split(whereSeparator: { $0.isWhitespace })
-    let joined = parts.joined(separator: "-")
+    let joined = noControl.split(whereSeparator: { $0.isWhitespace }).joined(separator: "-")
     var collapsed = ""
     var prevDash = false
     for ch in joined {
@@ -720,37 +600,31 @@ final class AgentRoleDraft {
   /// never overwriting an already-pinned value so incompatible pins stay visible.
   static func applyDefaults(to target: inout AgentRoleTargetDraft, capabilities: [Capability]) {
     guard let capability = capability(for: target, in: capabilities) else { return }
-    let isAcpProbed = capability.cliType == "registry" || capability.cliType == "custom"
-    let modelOpt = capability.configOptions?.first { $0.type == "select" && $0.category == "model" }
 
     // 1. Model default
     let currentModel: String?
-    if isAcpProbed, let modelOpt {
-      if case .string(let id)? = target.configOptionValues[modelOpt.id], !id.isEmpty {
+    if let modelOptId = acpModelOptionId(for: capability) {
+      if case .string(let id)? = target.configOptionValues[modelOptId], !id.isEmpty {
         currentModel = id
-      } else if let defaultId = Self.defaultModelId(for: capability) {
-        target.configOptionValues[modelOpt.id] = .string(defaultId)
+      } else if let defaultId = defaultModelId(for: capability) {
+        target.configOptionValues[modelOptId] = .string(defaultId)
         currentModel = defaultId
       } else {
         currentModel = nil
       }
     } else if let existing = target.modelId, !existing.isEmpty {
       currentModel = existing
-    } else if let defaultId = Self.defaultModelId(for: capability) {
+    } else if let defaultId = defaultModelId(for: capability) {
       target.modelId = defaultId
       currentModel = defaultId
     } else {
       currentModel = nil
     }
 
+    let resolved = CreateLogic.resolveRunConfig(capability, target.modelChoice)
+    let effective = CreateLogic.effectiveConfigOptions(capability, modelId: currentModel)
+
     // 2. Mode / Permission default
-    let choice = ModelChoice(
-      modelId: target.modelId,
-      effort: nil,
-      modeId: target.modeId,
-      configOptionValues: target.configOptionValues.isEmpty ? nil : target.configOptionValues
-    )
-    let resolved = CreateLogic.resolveRunConfig(capability, choice)
     if let perm = resolved.permission {
       if let configId = perm.configId {
         if target.configOptionValues[configId] == nil,
@@ -763,10 +637,10 @@ final class AgentRoleDraft {
       }
     }
 
-    // 3. Effort default (only when current model's options are known or model-independent)
-    let effortOptionId = Self.effortOptionId(for: capability, modelId: currentModel)
-    if let effortKey = effortOptionId, !resolved.efforts.isEmpty {
-      let hasPinnedEffort = Self.effortAliasIds.contains { target.configOptionValues[$0] != nil }
+    // 3. Effort default
+    if !resolved.efforts.isEmpty {
+      let effortKey = effortOptionId(for: capability, modelId: currentModel)
+      let hasPinnedEffort = effortAliasIds.contains { target.configOptionValues[$0] != nil }
         || target.configOptionValues[effortKey] != nil
       if !hasPinnedEffort, let defaultEffort = resolved.resolvedEffort ?? resolved.efforts.first?.id {
         target.configOptionValues[effortKey] = .string(defaultEffort)
@@ -775,12 +649,8 @@ final class AgentRoleDraft {
 
     // 4. Plan / Fast / Extra dynamic options defaults
     if let plan = resolved.plan, target.configOptionValues[plan.id] == nil {
-      let opt = Self.effectiveOptions(for: capability, modelId: currentModel).first { $0.id == plan.id }
-      if opt?.type == "boolean" {
-        target.configOptionValues[plan.id] = .bool(plan.enabled)
-      } else {
-        target.configOptionValues[plan.id] = .string(plan.enabled ? "plan" : "default")
-      }
+      let isBool = effective.first { $0.id == plan.id }?.type == "boolean"
+      target.configOptionValues[plan.id] = isBool ? .bool(plan.enabled) : .string(plan.enabled ? "plan" : "default")
     }
     let fastAllowed = currentModel.flatMap { capability.fastModes?[$0] } != false
     if fastAllowed, let fast = resolved.fast, target.configOptionValues[fast.id] == nil {
@@ -788,7 +658,7 @@ final class AgentRoleDraft {
     }
     for extra in resolved.extraDynamicOptions {
       guard !isSensitiveOptionKey(extra.option.id),
-            (fastAllowed || !Self.fastOptionIds.contains(extra.option.id)),
+            (fastAllowed || !fastOptionIds.contains(extra.option.id)),
             target.configOptionValues[extra.option.id] == nil else { continue }
       if let val = extra.value {
         target.configOptionValues[extra.option.id] = val
@@ -800,233 +670,71 @@ final class AgentRoleDraft {
     }
   }
 
-  static func selectors(for target: AgentRoleTargetDraft, capability: Capability?) -> AgentRoleTargetSelectors {
-    guard let capability else {
-      return AgentRoleTargetSelectors(
-        capability: nil,
-        capabilitiesUnavailable: true,
-        models: [],
-        selectedModelId: target.modelId,
-        modelConfigOptionId: nil,
-        efforts: [],
-        selectedEffort: nil,
-        effortConfigId: nil,
-        permission: nil,
-        fast: nil,
-        plan: nil,
-        extraOptions: []
-      )
-    }
-    let isAcpProbed = capability.cliType == "registry" || capability.cliType == "custom"
-    let modelOpt = capability.configOptions?.first { $0.type == "select" && $0.category == "model" }
-    let modelConfigOptionId: String? = isAcpProbed ? modelOpt?.id : nil
-
-    let selectedModelId: String?
-    if let optId = modelConfigOptionId, case .string(let id)? = target.configOptionValues[optId], !id.isEmpty {
-      selectedModelId = id
-    } else if let id = target.modelId, !id.isEmpty {
-      selectedModelId = id
-    } else {
-      selectedModelId = nil
-    }
-
-    let choice = ModelChoice(
-      modelId: selectedModelId,
-      effort: nil,
-      modeId: target.modeId,
-      configOptionValues: target.configOptionValues.isEmpty ? nil : target.configOptionValues
-    )
-    let resolved = CreateLogic.resolveRunConfig(capability, choice)
-    let effective = effectiveOptions(for: capability, modelId: selectedModelId ?? resolved.resolvedModelId)
-
-    let effortConfigId = Self.effortOptionId(for: capability, modelId: selectedModelId ?? resolved.resolvedModelId)
-    let pinnedEffort: String? = {
-      if let key = effortConfigId, case .string(let val)? = target.configOptionValues[key], !val.isEmpty {
-        return val
-      }
-      for key in Self.effortAliasIds {
-        if case .string(let val)? = target.configOptionValues[key], !val.isEmpty { return val }
-      }
-      return nil
-    }()
-
-    let permissionControl: AgentRoleTargetSelectors.PermissionControl? = resolved.permission.map { perm in
-      let label: String
-      if let cid = perm.configId, let opt = effective.first(where: { $0.id == cid }) {
-        label = CreateModelOptions.configTitle(opt)
-      } else {
-        label = String(localized: "create.runConfig.mode", bundle: .lody)
-      }
-      let pinnedValue: String?
-      if let cid = perm.configId {
-        if case .string(let val)? = target.configOptionValues[cid] { pinnedValue = val }
-        else { pinnedValue = nil }
-      } else {
-        pinnedValue = target.modeId
-      }
-      return AgentRoleTargetSelectors.PermissionControl(
-        label: label,
-        options: perm.options,
-        selectedId: pinnedValue ?? perm.value,
-        configId: perm.configId
-      )
-    }
-
-    // Fast toggle or multi-tier speed select
-    let activeModelForFast = selectedModelId ?? resolved.resolvedModelId
-    let fastSupported = activeModelForFast.flatMap { capability.fastModes?[$0] } != false
-    let fastControl: AgentRoleTargetSelectors.FastControl? = {
-      if fastSupported, let fast = resolved.fast {
-        let opt = effective.first { $0.id == fast.id }
-        let label = opt.map(CreateModelOptions.configTitle) ?? String(localized: "create.runConfig.fast", bundle: .lody)
-        let enabled: Bool
-        if case .bool(let flag)? = target.configOptionValues[fast.id] {
-          enabled = flag
-        } else {
-          enabled = fast.enabled
-        }
-        return AgentRoleTargetSelectors.FastControl(
-          configId: fast.id,
-          label: label,
-          isToggle: true,
-          options: [],
-          enabled: enabled,
-          selectedTier: nil
-        )
-      }
-      if let speedSelect = effective.first(where: { Self.fastOptionIds.contains($0.id) && $0.type == "select" && !$0.options.isEmpty }) {
-        let values = Set(speedSelect.options.map(\.id))
-        let isOnOff = values.contains("on") && values.contains("off") && values.count == 2
-        let pinnedStr: String?
-        if case .string(let str)? = target.configOptionValues[speedSelect.id] { pinnedStr = str }
-        else if case .string(let cur)? = speedSelect.currentValue { pinnedStr = cur }
-        else { pinnedStr = speedSelect.options.first?.id }
-        return AgentRoleTargetSelectors.FastControl(
-          configId: speedSelect.id,
-          label: CreateModelOptions.configTitle(speedSelect),
-          isToggle: isOnOff,
-          options: speedSelect.options,
-          enabled: pinnedStr == "on",
-          selectedTier: pinnedStr
-        )
-      }
-      return nil
-    }()
-
-    let planControl: AgentRoleTargetSelectors.PlanControl? = resolved.plan.map { plan in
-      let opt = effective.first { $0.id == plan.id }
-      let isBool = opt?.type == "boolean"
-      let enabled: Bool
-      if let pinned = target.configOptionValues[plan.id] {
-        enabled = pinned == .bool(true) || pinned == .string("plan")
-      } else {
-        enabled = plan.enabled
-      }
-      return AgentRoleTargetSelectors.PlanControl(
-        configId: plan.id,
-        label: String(localized: "create.runConfig.plan", bundle: .lody),
-        isBoolean: isBool,
-        enabled: enabled
-      )
-    }
-
-    let fastId = fastControl?.configId
-    let extraOptions: [AgentRoleTargetSelectors.ExtraOption] = resolved.extraDynamicOptions.compactMap { item in
-      if isSensitiveOptionKey(item.option.id) { return nil }
-      if !fastSupported, Self.fastOptionIds.contains(item.option.id) { return nil }
-      if let fastId, item.option.id == fastId { return nil }
-      let pinned = target.configOptionValues[item.option.id] ?? item.value
-      return AgentRoleTargetSelectors.ExtraOption(option: item.option, value: pinned)
-    }
-
-    let hasAnyControl = !capability.models.isEmpty || !resolved.efforts.isEmpty
-      || permissionControl != nil || fastControl != nil || planControl != nil || !extraOptions.isEmpty
-
-    return AgentRoleTargetSelectors(
-      capability: capability,
-      capabilitiesUnavailable: !hasAnyControl,
-      models: capability.models,
-      selectedModelId: selectedModelId,
-      modelConfigOptionId: modelConfigOptionId,
-      efforts: resolved.efforts,
-      selectedEffort: pinnedEffort ?? resolved.resolvedEffort,
-      effortConfigId: effortConfigId,
-      permission: permissionControl,
-      fast: fastControl,
-      plan: planControl,
-      extraOptions: extraOptions
-    )
-  }
-
   /// Mirrors Web `findAgentRoleRunConfigIssues`.
   static func issues(for target: AgentRoleTargetDraft, capability: Capability?) -> [AgentRoleRunConfigIssue] {
     let hasSelection = !(target.modelId ?? "").isEmpty || !(target.modeId ?? "").isEmpty || !target.configOptionValues.isEmpty
     guard let capability else {
       return hasSelection ? [.capabilitiesUnknown] : []
     }
-    let sel = selectors(for: target, capability: capability)
-    if sel.capabilitiesUnavailable {
+    let resolved = CreateLogic.resolveRunConfig(capability, target.modelChoice)
+    if !hasAnyRunConfigControl(capability, resolved: resolved) {
       return hasSelection ? [.capabilitiesUnknown] : []
     }
 
-    var issues: [AgentRoleRunConfigIssue] = []
+    var found: [AgentRoleRunConfigIssue] = []
     if let modelId = target.modelId, !modelId.isEmpty,
-       !sel.models.contains(where: { $0.id == modelId }) {
-      issues.append(.modelUnsupported(modelId))
+       !capability.models.contains(where: { $0.id == modelId }) {
+      found.append(.modelUnsupported(modelId))
     }
     if let modeId = target.modeId, !modeId.isEmpty {
-      let validMode = sel.permission?.options.contains(where: { $0.id == modeId }) ?? false
-      if !validMode {
-        issues.append(.modeUnsupported(modeId))
-      }
+      let validMode = resolved.permission?.options.contains(where: { $0.id == modeId }) ?? false
+      if !validMode { found.append(.modeUnsupported(modeId)) }
     }
 
-    let effective = effectiveOptions(for: capability, modelId: sel.selectedModelId)
+    let modelOptId = acpModelOptionId(for: capability)
+    let activeModel = resolved.chosenModelId ?? resolved.resolvedModelId
+    let effortKey = effortOptionId(for: capability, modelId: activeModel)
+    let effective = CreateLogic.effectiveConfigOptions(capability, modelId: activeModel)
+    let fastAllowed = activeModel.flatMap { capability.fastModes?[$0] } != false
+
     for (configId, value) in target.configOptionValues.sorted(by: { $0.key < $1.key }) {
-      if configId == sel.modelConfigOptionId {
-        if case .string(let modelVal) = value, !sel.models.contains(where: { $0.id == modelVal }) {
-          issues.append(.modelUnsupported(modelVal))
+      if configId == modelOptId {
+        if case .string(let modelVal) = value, !capability.models.contains(where: { $0.id == modelVal }) {
+          found.append(.modelUnsupported(modelVal))
         }
         continue
       }
-      if configId == sel.effortConfigId {
+      if configId == effortKey {
         if case .string(let effortVal) = value {
-          if sel.efforts.isEmpty {
-            issues.append(.optionUnsupported(configId))
-          } else if !sel.efforts.contains(where: { $0.id == effortVal }) {
-            issues.append(.optionValueUnsupported(configId: configId, value: effortVal))
+          if resolved.efforts.isEmpty {
+            found.append(.optionUnsupported(configId))
+          } else if !resolved.efforts.contains(where: { $0.id == effortVal }) {
+            found.append(.optionValueUnsupported(configId: configId, value: effortVal))
           }
         }
         continue
       }
-      if let fast = sel.fast, configId == fast.configId {
-        if fast.isToggle {
-          if case .string(let str) = value, str != "on" && str != "off" && str != "fast" && str != "normal" {
-            issues.append(.optionValueUnsupported(configId: configId, value: str))
-          }
-        } else if case .string(let str) = value, !fast.options.contains(where: { $0.id == str }) {
-          issues.append(.optionValueUnsupported(configId: configId, value: str))
-        }
+      if fastOptionIds.contains(configId) && !fastAllowed {
+        found.append(.optionUnsupported(configId))
         continue
       }
-      if let plan = sel.plan, configId == plan.configId {
-        if plan.isBoolean {
-          if case .string(let str) = value {
-            issues.append(.optionValueUnsupported(configId: configId, value: str))
-          }
+      if let plan = resolved.plan, configId == plan.id {
+        let isBool = effective.first { $0.id == plan.id }?.type == "boolean"
+        if isBool {
+          if case .string(let str) = value { found.append(.optionValueUnsupported(configId: configId, value: str)) }
         } else if case .string(let str) = value, str != "plan" && str != "default" {
-          issues.append(.optionValueUnsupported(configId: configId, value: str))
+          found.append(.optionValueUnsupported(configId: configId, value: str))
         }
         continue
       }
-      if let perm = sel.permission, configId == perm.configId {
+      if let perm = resolved.permission, configId == perm.configId {
         if case .string(let str) = value, !perm.options.contains(where: { $0.id == str }) {
-          issues.append(.optionValueUnsupported(configId: configId, value: str))
+          found.append(.optionValueUnsupported(configId: configId, value: str))
         }
         continue
       }
       guard let option = effective.first(where: { $0.id == configId }) else {
-        issues.append(.optionUnsupported(configId))
+        found.append(.optionUnsupported(configId))
         continue
       }
       switch (option.type, value) {
@@ -1035,76 +743,12 @@ final class AgentRoleDraft {
       case ("select", .string(let str)) where option.options.contains(where: { $0.id == str }):
         break
       case (_, .string(let str)):
-        issues.append(.optionValueUnsupported(configId: configId, value: str))
+        found.append(.optionValueUnsupported(configId: configId, value: str))
       case (_, .bool(let flag)):
-        issues.append(.optionValueUnsupported(configId: configId, value: String(flag)))
+        found.append(.optionValueUnsupported(configId: configId, value: String(flag)))
       }
     }
-    return issues
-  }
-
-  /// Mirrors Web `buildAgentRoleRunConfigSummary`: model, reasoning effort, mode, then active options.
-  static func runConfigSummary(
-    modelId: String?,
-    modeId: String?,
-    configOptionValues: [String: ConfigValue],
-    capability: Capability?
-  ) -> [String] {
-    var parts: [String] = []
-    let effective = capability.map { effectiveOptions(for: $0, modelId: modelId) } ?? []
-    let modelOpt = effective.first { $0.type == "select" && $0.category == "model" }
-    let resolvedModelId: String?
-    if let modelId, !modelId.isEmpty {
-      resolvedModelId = modelId
-    } else if let modelOpt, case .string(let id)? = configOptionValues[modelOpt.id], !id.isEmpty {
-      resolvedModelId = id
-    } else {
-      resolvedModelId = nil
-    }
-    if let resolvedModelId {
-      let label = capability?.models.first { $0.id == resolvedModelId }?.name ?? resolvedModelId
-      parts.append(label)
-    }
-
-    let sorted = configOptionValues.sorted { $0.key < $1.key }
-    let effortKeys = Set(Self.effortAliasIds + [capability?.reasoningEffortConfigId].compactMap { $0 })
-    // Reasoning effort second
-    for (key, value) in sorted where effortKeys.contains(key) {
-      if case .string(let id) = value, !id.isEmpty, id.lowercased() != "default" {
-        let opt = effective.first { $0.id == key }
-        let label = opt?.options.first { $0.id == id }?.name ?? Self.formatEffortLabel(id)
-        parts.append(label)
-      }
-    }
-    // Mode third
-    if let modeId, !modeId.isEmpty {
-      let modes = capability?.legacyModes ?? capability?.modes ?? []
-      let label = modes.first { $0.id == modeId }?.name ?? modeId
-      parts.append(label)
-    }
-    // Remaining active options (skip model, effort, false booleans, "off" values)
-    for (key, value) in sorted {
-      if effortKeys.contains(key) || key == modelOpt?.id { continue }
-      let opt = effective.first { $0.id == key }
-      switch value {
-      case .bool(let flag):
-        if flag {
-          let label = opt.map(CreateModelOptions.configTitle) ?? key
-          parts.append(label)
-        }
-      case .string(let str):
-        if str.isEmpty || str == "off" || str == "default" { continue }
-        let label = opt.map { CreateModelOptions.configValueTitle($0, str) } ?? str
-        parts.append(label)
-      }
-    }
-    return parts
-  }
-
-  static func formatEffortLabel(_ id: String) -> String {
-    if id == "xhigh" { return "X-High" }
-    guard let first = id.first else { return id }
-    return String(first).uppercased() + id.dropFirst()
+    return found
   }
 
   /// Semantic SF Symbol for permission/mode rows (matching cross-platform permission face rules).
@@ -1127,9 +771,9 @@ final class AgentRoleDraft {
     return capability.models.first?.id
   }
 
-  private static func effortOptionId(for capability: Capability, modelId: String?) -> String? {
+  private static func effortOptionId(for capability: Capability, modelId: String?) -> String {
     if let explicit = capability.reasoningEffortConfigId, !explicit.isEmpty { return explicit }
-    let opts = effectiveOptions(for: capability, modelId: modelId)
+    let opts = CreateLogic.effectiveConfigOptions(capability, modelId: modelId)
     if let thought = opts.first(where: CreateLogic.isThoughtLevel) { return thought.id }
     if capability.cliType == "builtin" {
       switch capability.agentType {
@@ -1140,29 +784,5 @@ final class AgentRoleDraft {
       }
     }
     return "reasoning_effort"
-  }
-
-  private static func effectiveOptions(for capability: Capability, modelId: String?) -> [ConfigOption] {
-    if let modelId, let observed = capability.modelConfigOptions?[modelId], !observed.isEmpty {
-      let snapshot = capability.configOptions ?? []
-      let byId = Dictionary(observed.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-      var composed: [ConfigOption] = []
-      var used = Set<String>()
-      for opt in snapshot {
-        if opt.type == "select" && opt.category == "model" {
-          composed.append(opt)
-          continue
-        }
-        if let replacement = byId[opt.id] {
-          composed.append(replacement)
-          used.insert(opt.id)
-        }
-      }
-      for opt in observed where !used.contains(opt.id) && !(opt.type == "select" && opt.category == "model") {
-        composed.append(opt)
-      }
-      return composed
-    }
-    return capability.configOptions ?? []
   }
 }

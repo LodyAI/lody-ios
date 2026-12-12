@@ -47,6 +47,32 @@ final class AgentRoleDraftTests: XCTestCase {
     )
   }
 
+  private func acpCapability(machineId: String, agentConfigId: String) -> RuntimeContract.Capability {
+    RuntimeContract.Capability(
+      machineId: machineId,
+      agentConfigId: agentConfigId,
+      cliType: "registry",
+      agentType: "custom-acp",
+      models: [
+        .init(id: "acp-pro", name: "ACP Pro"),
+        .init(id: "acp-fast", name: "ACP Fast"),
+      ],
+      modes: [],
+      reasoningEfforts: [:],
+      configOptions: [
+        .select(.init(id: "model_selector", name: "Model", category: "model", options: [
+          .init(id: "acp-pro", name: "ACP Pro"),
+          .init(id: "acp-fast", name: "ACP Fast"),
+        ], currentValue: "acp-pro")),
+        .select(.init(id: "permission_mode", name: "Permission", category: "_permission", options: [
+          .init(id: "ask", name: "Ask"),
+          .init(id: "auto", name: "Auto"),
+        ], currentValue: "ask")),
+      ],
+      steer: false
+    )
+  }
+
   private func makeSnapshot() -> AgentRoleSnapshot {
     let existing = AgentRole(
       id: "existing",
@@ -67,10 +93,12 @@ final class AgentRoleDraftTests: XCTestCase {
       agents: [
         .init(id: "a1", name: "Codex", machineId: "m1", machineName: "Studio", cliType: "builtin", agentType: "codex"),
         .init(id: "a2", name: "Codex", machineId: "m2", machineName: "Laptop", cliType: "builtin", agentType: "codex"),
+        .init(id: "a3", name: "ACP", machineId: "m1", machineName: "Studio", cliType: "registry", agentType: "custom-acp"),
       ],
       capabilities: [
         codexCapability(machineId: "m1", agentConfigId: "a1"),
         codexCapability(machineId: "m2", agentConfigId: "a2"),
+        acpCapability(machineId: "m1", agentConfigId: "a3"),
       ],
       onlineMachineIds: ["m1"]
     )
@@ -88,11 +116,11 @@ final class AgentRoleDraftTests: XCTestCase {
     XCTAssertEqual(first.configOptionValues["plan_mode"], .bool(false))
     XCTAssertEqual(first.configOptionValues["tone"], .string("concise"))
 
-    // Select xhigh + fast on gpt-5, then switch to gpt-5-mini (which only allows low/medium and no fast).
-    draft.selectEffort("xhigh", for: "m1")
-    draft.setFastToggle(true, for: "m1")
-    draft.setPlan(true, for: "m1")
-    draft.selectModel("gpt-5-mini", for: "m1")
+    // Select xhigh + fast on gpt-5, then switch to gpt-5-mini (only allows low/medium and no fast).
+    draft.apply(.effort("xhigh"), for: "m1")
+    draft.apply(.fast(true), for: "m1")
+    draft.apply(.plan(true), for: "m1")
+    draft.apply(.model("gpt-5-mini"), for: "m1")
 
     let updated = draft.targets[0]
     XCTAssertEqual(updated.modelId, "gpt-5-mini")
@@ -102,11 +130,33 @@ final class AgentRoleDraftTests: XCTestCase {
     XCTAssertEqual(updated.configOptionValues["tone"], .string("concise"))
   }
 
-  func testAddMachineSuggestsSameAgentAndPreservesRunConfigAndValidatesAliases() {
+  func testAcpAgentStoresModelAndPermissionInConfigOptionsAndStripsSensitiveKeys() {
+    let snap = makeSnapshot()
+    let draft = AgentRoleDraft(role: nil, snapshot: snap)
+    let acpAgent = snap.agents.first { $0.id == "a3" }!
+    draft.selectAgent(acpAgent, for: "m1")
+
+    XCTAssertNil(draft.targets[0].modelId)
+    XCTAssertEqual(draft.targets[0].configOptionValues["model_selector"], .string("acp-pro"))
+    XCTAssertEqual(draft.targets[0].configOptionValues["permission_mode"], .string("ask"))
+
+    draft.apply(.model("acp-fast"), for: "m1")
+    draft.apply(.permission("auto"), for: "m1")
+    draft.apply(.configOption(id: "api_key", value: .string("secret")), for: "m1")
+
+    let encoded = draft.buildSaveTargets()[0].runConfig
+    XCTAssertNil(encoded?.modelId)
+    XCTAssertNil(encoded?.modeId)
+    XCTAssertEqual(encoded?.configOptionValues?["model_selector"], .string("acp-fast"))
+    XCTAssertEqual(encoded?.configOptionValues?["permission_mode"], .string("auto"))
+    XCTAssertNil(encoded?.configOptionValues?["api_key"])
+  }
+
+  func testAddMachineSuggestsSameAgentAndIsolatesCollidingAliases() {
     let draft = AgentRoleDraft(role: nil, snapshot: makeSnapshot())
     draft.name = "Architect"
-    draft.selectEffort("high", for: "m1")
-    draft.selectPermission("agent-full-access", for: "m1")
+    draft.apply(.effort("high"), for: "m1")
+    draft.apply(.permission("agent-full-access"), for: "m1")
 
     draft.addMachine("m2")
     XCTAssertEqual(draft.targets.count, 2)
@@ -119,13 +169,16 @@ final class AgentRoleDraftTests: XCTestCase {
     draft.name = "Code-Reviewer"
     XCTAssertTrue(draft.validationErrors().contains(.nameTaken))
 
-    // Valid name, but alias collides with own role name.
+    // Valid name, but only m2's alias collides with own role name — m1 must not be flagged.
     draft.name = "Architect"
+    draft.setAlias("arch-studio", for: "m1")
     draft.setAlias("Architect", for: "m2")
+    XCTAssertEqual(draft.collidingAliasMachineIds(), ["m2"])
     XCTAssertTrue(draft.validationErrors().contains(.aliasTaken))
 
     // Distinct alias passes and serializes cleanly; removing second target drops alias.
     draft.setAlias("arch-laptop", for: "m2")
+    XCTAssertTrue(draft.collidingAliasMachineIds().isEmpty)
     XCTAssertTrue(draft.isValid)
     let multiTargets = draft.buildSaveTargets()
     XCTAssertEqual(multiTargets.count, 2)
@@ -136,7 +189,7 @@ final class AgentRoleDraftTests: XCTestCase {
     XCTAssertNil(draft.buildSaveTargets()[0].alias)
   }
 
-  func testIssuesDetectUnsupportedSavedPinsWithoutDroppingThem() {
+  func testIssuesDetectUnsupportedSavedPinsAndProduceLocalizedMessages() {
     var snap = makeSnapshot()
     let brokenRole = AgentRole(
       id: "broken-pins",
@@ -158,6 +211,7 @@ final class AgentRoleDraftTests: XCTestCase {
             configOptionValues: [
               "reasoning_effort": .string("ultra"),
               "removed_option": .string("yes"),
+              "private_cookie": .string("must-strip"),
             ]
           ),
           machineName: "Studio",
@@ -168,10 +222,14 @@ final class AgentRoleDraftTests: XCTestCase {
     )
     snap.roles.append(brokenRole)
     let draft = AgentRoleDraft(role: brokenRole, snapshot: snap)
+    XCTAssertNil(draft.targets[0].configOptionValues["private_cookie"])
     let issues = draft.issues(for: draft.targets[0])
     XCTAssertTrue(issues.contains(.modelUnsupported("retired-model")))
     XCTAssertTrue(issues.contains(.modeUnsupported("retired-mode")))
     XCTAssertTrue(issues.contains(.optionUnsupported("removed_option")))
     XCTAssertTrue(issues.contains(.optionValueUnsupported(configId: "reasoning_effort", value: "ultra")))
+    for issue in issues {
+      XCTAssertFalse(issue.localizedMessage.contains("settings.roles.issue."))
+    }
   }
 }

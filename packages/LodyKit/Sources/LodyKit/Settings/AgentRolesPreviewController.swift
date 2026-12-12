@@ -201,7 +201,7 @@ private final class AgentRolesFixture {
         failList = false
         throw CocoaError(.fileReadUnknown)
       }
-    case .save(let id, let base, let fields, let target, let targetChanges, let targets):
+    case .save(let id, let base, let fields, let targets):
       if fields.name == "Switch" {
         switched = true
         NotificationCenter.default.post(name: Self.change, object: nil)
@@ -214,18 +214,13 @@ private final class AgentRolesFixture {
         failSave = false
         throw Self.failure("role_conflict")
       }
-      let builtTargets: [AgentRoleTarget]? = targets?.map { item in
+      let builtTargets: [AgentRoleTarget] = targets.map { item in
         let agent = data.agents.first { $0.machineId == item.machineId && $0.id == item.agentConfigId }
-        let rc = item.runConfig.map {
-          RuntimeContract.AgentRoleItemTargetsItemRunConfig(
-            modelId: $0.modelId, modeId: $0.modeId, configOptionValues: $0.configOptionValues
-          )
-        }
         return AgentRoleTarget(
           machineId: item.machineId,
           agentConfigId: item.agentConfigId,
-          alias: (targets?.count ?? 0) > 1 ? item.alias : nil,
-          runConfig: rc,
+          alias: targets.count > 1 ? item.alias : nil,
+          runConfig: item.runConfig,
           machineName: agent?.machineName ?? item.machineId,
           agentName: agent?.name ?? item.agentConfigId,
           state: agent == nil ? .agentUnavailable : .configured
@@ -240,38 +235,16 @@ private final class AgentRolesFixture {
           next.promptPrefix = fields.promptPrefix
           next.visibility = fields.visibility == .workspace ? .workspace : .private
           if let emoji = fields.emoji { next.emoji = emoji }
-          if let builtTargets {
-            next.targets = builtTargets
-          } else {
-            next.targets = role.targets.map { current in
-              guard let change = targetChanges?.first(where: { $0.fromMachineId == current.machineId }),
-                    let agent = data.agents.first(where: { $0.machineId == change.machineId && $0.id == change.agentConfigId })
-              else { return current }
-              return .init(
-                machineId: agent.machineId, agentConfigId: agent.id, alias: current.alias,
-                machineName: agent.machineName, agentName: agent.name, state: .configured
-              )
-            }
-          }
+          next.targets = builtTargets
           next.revision += 1
           next.updatedAt = 2
           return next
         }
-      } else if let builtTargets, !builtTargets.isEmpty {
+      } else if !builtTargets.isEmpty {
         data.roles.append(AgentRole(
           id: id, ownerUserId: "me", visibility: fields.visibility == .workspace ? .workspace : .private,
           name: fields.name, description: fields.description, promptPrefix: fields.promptPrefix,
           emoji: fields.emoji ?? AgentRoleSections.defaultEmoji, revision: 1, updatedAt: 1, targets: builtTargets
-        ))
-      } else if let agent = data.agents.first(where: { $0.machineId == target?.machineId && $0.id == target?.agentConfigId }) {
-        let placed = RuntimeContract.AgentRoleItemTargetsItem(
-          machineId: agent.machineId, agentConfigId: agent.id, machineName: agent.machineName, agentName: agent.name,
-          state: .configured
-        )
-        data.roles.append(AgentRole(
-          id: id, ownerUserId: "me", visibility: fields.visibility == .workspace ? .workspace : .private, name: fields.name,
-          description: fields.description, promptPrefix: fields.promptPrefix,
-          emoji: fields.emoji ?? AgentRoleSections.defaultEmoji, revision: 1, updatedAt: 1, targets: [placed]
         ))
       }
     case .delete(let base):

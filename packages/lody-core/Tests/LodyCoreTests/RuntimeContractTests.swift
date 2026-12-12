@@ -334,7 +334,7 @@ final class RuntimeContractTests: XCTestCase {
     try await roundTrip(Contract.Calls.RemoteSettings.self, .init(workspaceId: "workspace-1", userId: "user-1", kind: .machine))
     try await roundTrip(Contract.Calls.AgentRoles.self, .save(.init(workspaceId: "workspace-1", userId: "user-1", id: "role-1",
       base: nil, fields: .init(name: "Reviewer", description: "", promptPrefix: "Review carefully", visibility: .workspace),
-      target: .init(machineId: "machine-1", agentConfigId: "agent-1"))))
+      targets: [.init(machineId: "machine-1", agentConfigId: "agent-1")])))
     try await roundTrip(Contract.Calls.MentionCatalog.self, .init(workspaceId: "workspace-1", userId: "user-1",
       category: .session, sessionId: "session-1"))
     try await roundTrip(Contract.Calls.PromptShortcuts.self, .save(.init(workspaceId: "workspace-1", userId: "user-1",

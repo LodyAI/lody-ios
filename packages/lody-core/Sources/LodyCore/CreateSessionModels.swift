@@ -60,6 +60,20 @@ public enum ConfigValue: Codable, Equatable, Sendable {
     case .bool(let value): try container.encode(value)
     }
   }
+  public init?(_ wire: RuntimeContract.JSONValue) {
+    switch wire {
+    case .string(let value): self = .string(value)
+    case .bool(let value): self = .bool(value)
+    default: return nil
+    }
+  }
+
+  public var jsonValue: RuntimeContract.JSONValue {
+    switch self {
+    case .string(let value): .string(value)
+    case .bool(let value): .bool(value)
+    }
+  }
 }
 
 public struct CapabilityChoice: Codable, Equatable, Sendable {
@@ -71,6 +85,9 @@ public struct CapabilityChoice: Codable, Equatable, Sendable {
     self.id = id
     self.name = name
     self.description = description
+  }
+  public init(_ wire: RuntimeContract.CapabilityChoice) {
+    self.init(id: wire.id, name: wire.name, description: wire.description)
   }
 }
 
@@ -92,6 +109,30 @@ public struct ConfigOption: Codable, Equatable, Sendable {
     self.currentValue = currentValue
     self.options = options
   }
+  public init(_ wire: RuntimeContract.ConfigOption) {
+    switch wire {
+    case .select(let option):
+      self.init(
+        id: option.id,
+        name: option.name,
+        description: option.description,
+        category: option.category,
+        type: "select",
+        currentValue: option.currentValue.map(ConfigValue.string),
+        options: option.options.map(CapabilityChoice.init)
+      )
+    case .boolean(let option):
+      self.init(
+        id: option.id,
+        name: option.name,
+        description: option.description,
+        category: option.category,
+        type: "boolean",
+        currentValue: option.currentValue.map(ConfigValue.bool),
+        options: option.options.map(CapabilityChoice.init)
+      )
+    }
+  }
 }
 
 public struct AgentSessionDefaults: Codable, Equatable, Sendable {
@@ -110,6 +151,20 @@ public struct AgentSessionDefaults: Codable, Equatable, Sendable {
     self.modeId = modeId
     self.configOptionValues = configOptionValues
     self.modelConfigOptionValues = modelConfigOptionValues
+  }
+  public init(_ wire: RuntimeContract.AgentSessionDefaults) {
+    let flat = wire.configOptionValues.map { raw in
+      raw.compactMapValues(ConfigValue.init)
+    }
+    let perModel = wire.modelConfigOptionValues.map { raw in
+      raw.mapValues { $0.compactMapValues(ConfigValue.init) }.filter { !$0.value.isEmpty }
+    }
+    self.init(
+      modelId: wire.modelId,
+      modeId: wire.modeId,
+      configOptionValues: flat?.isEmpty == false ? flat : nil,
+      modelConfigOptionValues: perModel?.isEmpty == false ? perModel : nil
+    )
   }
 }
 
@@ -163,6 +218,24 @@ public struct Capability: Codable, Equatable, Sendable {
     self.modelConfigOptions = modelConfigOptions
     self.sessionDefaults = sessionDefaults
     self.steer = steer
+  }
+  public init(_ wire: RuntimeContract.Capability) {
+    self.init(
+      machineId: wire.machineId,
+      agentConfigId: wire.agentConfigId,
+      cliType: wire.cliType,
+      agentType: wire.agentType,
+      models: wire.models.map(CapabilityChoice.init),
+      modes: wire.modes.map(CapabilityChoice.init),
+      legacyModes: wire.legacyModes?.map(CapabilityChoice.init),
+      reasoningEfforts: wire.reasoningEfforts,
+      reasoningEffortConfigId: wire.reasoningEffortConfigId,
+      fastModes: wire.fastModes,
+      configOptions: wire.configOptions?.map(ConfigOption.init),
+      modelConfigOptions: wire.modelConfigOptions?.mapValues { $0.map(ConfigOption.init) },
+      sessionDefaults: wire.sessionDefaults.map(AgentSessionDefaults.init),
+      steer: wire.steer
+    )
   }
 }
 

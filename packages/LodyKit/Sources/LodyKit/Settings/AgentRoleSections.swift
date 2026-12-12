@@ -12,9 +12,7 @@ enum AgentRoleRequest: Sendable {
     id: String,
     base: AgentRole?,
     fields: RuntimeContract.AgentRolesParamsSaveFields,
-    target: RuntimeContract.AgentRolesParamsSaveTarget? = nil,
-    targetChanges: [RuntimeContract.AgentRolesParamsSaveTargetChangesItem]? = nil,
-    targets: [RuntimeContract.AgentRolesParamsSaveTargetsItem]? = nil
+    targets: [RuntimeContract.AgentRoleTargetInput]
   )
   case delete(AgentRole)
 }
@@ -25,19 +23,52 @@ extension Notification.Name {
   static let lodyRolesChanged = Notification.Name("lody.roles-changed")
 }
 
+/// Typed editability state for an Agent Role on mobile so callers never mix up
+/// ownership, length ceilings, and offline-cache read-only banners.
+enum AgentRoleEditAccess: Equatable, Sendable {
+  case editable
+  case notOwner
+  case exceedsMobileLimits
+  case cachedOffline
+
+  var isEditable: Bool { self == .editable }
+
+  var notice: String? {
+    switch self {
+    case .editable: return nil
+    case .notOwner: return AgentRoleSections.text("readOnly")
+    case .exceedsMobileLimits: return AgentRoleSections.text("longReadOnly")
+    case .cachedOffline: return AgentRoleSections.text("cachedReadOnly")
+    }
+  }
+}
+
 enum AgentRoleSections {
   static let searchThreshold = 8
+  static let maxNameScalars = 60
+  static let maxDescriptionScalars = 140
+  static let maxPromptUTF16 = 32000
+
+  /// Web `DEFAULT_AGENT_ROLE_EMOJI`.
+  static let defaultEmoji = "🪼"
+
+  static func editAccess(for role: AgentRole?, userId: String, live: Bool = true) -> AgentRoleEditAccess {
+    guard let role else { return live ? .editable : .cachedOffline }
+    if role.ownerUserId != userId { return .notOwner }
+    if role.name.unicodeScalars.count > maxNameScalars
+      || role.description.unicodeScalars.count > maxDescriptionScalars
+      || role.promptPrefix.utf16.count > maxPromptUTF16 {
+      return .exceedsMobileLimits
+    }
+    return live ? .editable : .cachedOffline
+  }
 
   static func editable(_ role: AgentRole, userId: String) -> Bool {
-    role.ownerUserId == userId && role.name.unicodeScalars.count <= 60
-      && role.description.unicodeScalars.count <= 140 && role.promptPrefix.utf16.count <= 32000
+    editAccess(for: role, userId: userId, live: true).isEditable
   }
 
   static func readOnlyHint(_ role: AgentRole, userId: String, live: Bool = true) -> String? {
-    if role.ownerUserId != userId { return text("readOnly") }
-    if !editable(role, userId: userId) { return text("longReadOnly") }
-    if !live { return text("cachedReadOnly") }
-    return nil
+    editAccess(for: role, userId: userId, live: live).notice
   }
 
   // Any unrecognised failure may have followed a durable write; only a fresh read can tell.
@@ -51,12 +82,11 @@ enum AgentRoleSections {
       ("role_target_unavailable", "settings.roles.targetUnavailable"),
       ("role_invalid", "settings.roles.invalid"),
     ]
-    for (code, key) in keys where value.contains(code) { return (String(localized: String.LocalizationValue(key), bundle: .lody), false) }
+    for (code, key) in keys where value.contains(code) {
+      return (String(localized: String.LocalizationValue(key), bundle: .lody), false)
+    }
     return (text("unknown"), true)
   }
-
-  /// Web `DEFAULT_AGENT_ROLE_EMOJI`.
-  static let defaultEmoji = "🪼"
 
   /// Headerless icon-led groups: your Roles first, then workspace-shared Roles (no verbose footers).
   static func make(
@@ -66,6 +96,7 @@ enum AgentRoleSections {
     capabilities: [RuntimeContract.Capability] = [],
     onlineMachineIds: Set<String>? = nil
   ) -> [LodyListSection] {
+    let decodedCapabilities = capabilities.map(Capability.init)
     let mine = roles.filter { $0.ownerUserId == userId }
     let others = roles.filter { $0.ownerUserId != userId }
     var sections: [LodyListSection] = []
@@ -73,7 +104,7 @@ enum AgentRoleSections {
       var section = LodyListSection()
       section.id = id
       section.rows = items.map {
-        row($0, agents: agents, capabilities: capabilities, onlineMachineIds: onlineMachineIds)
+        row($0, agents: agents, capabilities: decodedCapabilities, onlineMachineIds: onlineMachineIds)
       }
       sections.append(section)
     }
@@ -83,7 +114,7 @@ enum AgentRoleSections {
   private static func row(
     _ role: AgentRole,
     agents: [AgentRoleAgent],
-    capabilities: [RuntimeContract.Capability],
+    capabilities: [Capability],
     onlineMachineIds: Set<String>?
   ) -> LodyListRow {
     var row = LodyListRow()
@@ -92,16 +123,22 @@ enum AgentRoleSections {
     row.emoji = role.emoji ?? defaultEmoji
     row.imageOriginal = true
 
-    let targetSummaries = role.targets.map { target -> (summary: String, identity: String, agentKind: String) in
+    let targetSummaries = role.targets.map { target -> (summary: String, choice: ModelChoice, agentKind: String) in
       let agent = agents.first { $0.machineId == target.machineId && $0.id == target.agentConfigId }
-      let cap = capability(for: target, agent: agent, in: capabilities)
-      let summary = runConfigSummary(for: target, capability: cap)
-      let identity = canonicalRunConfigIdentity(target.runConfig)
+      let cap = CreateLogic.capability(
+        in: capabilities,
+        machineId: target.machineId,
+        configId: target.agentConfigId,
+        cliType: agent?.cliType ?? "",
+        agentType: agent?.agentType ?? ""
+      )
+      let choice = modelChoice(from: target.runConfig)
+      let summary = runConfigSummary(choice: choice, capability: cap)
       let kind = agent.map { "\($0.cliType ?? ""):\(($0.agentType ?? "").lowercased())" } ?? target.agentName
-      return (summary, identity, kind)
+      return (summary, choice, kind)
     }
     let uniform = targetSummaries.allSatisfy {
-      $0.identity == targetSummaries.first?.identity && $0.agentKind == targetSummaries.first?.agentKind
+      $0.choice == targetSummaries.first?.choice && $0.agentKind == targetSummaries.first?.agentKind
     }
     let firstTarget = role.targets.first
     let runLine: String
@@ -145,73 +182,49 @@ enum AgentRoleSections {
     return row
   }
 
-  private static func capability(
-    for target: AgentRoleTarget,
-    agent: AgentRoleAgent?,
-    in capabilities: [RuntimeContract.Capability]
-  ) -> RuntimeContract.Capability? {
-    if let exact = capabilities.first(where: { $0.machineId == target.machineId && $0.agentConfigId == target.agentConfigId }) {
-      return exact
-    }
-    guard let cliType = agent?.cliType, let agentType = agent?.agentType else { return nil }
-    return capabilities.first {
-      $0.machineId == target.machineId && $0.agentConfigId == nil && $0.cliType == cliType && $0.agentType == agentType
-    }
+  private static func modelChoice(from runConfig: RuntimeContract.AgentRoleRunConfig?) -> ModelChoice {
+    guard let runConfig else { return ModelChoice() }
+    let values = (runConfig.configOptionValues ?? [:]).compactMapValues(ConfigValue.init)
+    return ModelChoice(
+      modelId: runConfig.modelId,
+      modeId: runConfig.modeId,
+      configOptionValues: values.isEmpty ? nil : values
+    )
   }
 
-  private static func canonicalRunConfigIdentity(_ runConfig: RuntimeContract.AgentRoleItemTargetsItemRunConfig?) -> String {
-    guard let runConfig else { return "" }
-    let opts = (runConfig.configOptionValues ?? [:]).sorted { $0.key < $1.key }.map { key, val -> String in
-      switch val {
-      case .string(let str): return "\(key)=\(str)"
-      case .bool(let flag): return "\(key)=\(flag)"
-      default: return ""
-      }
-    }.filter { !$0.isEmpty }.joined(separator: ",")
-    return "\(runConfig.modelId ?? "")|\(runConfig.modeId ?? "")|\(opts)"
-  }
+  private static func runConfigSummary(choice: ModelChoice, capability: Capability?) -> String {
+    let options = choice.configOptionValues ?? [:]
+    let hasPinned = !(choice.modelId ?? "").isEmpty || !(choice.modeId ?? "").isEmpty || !options.isEmpty
+    guard hasPinned else { return "" }
 
-  private static func runConfigSummary(
-    for target: AgentRoleTarget,
-    capability: RuntimeContract.Capability?
-  ) -> String {
-    guard let runConfig = target.runConfig else { return "" }
     var parts: [String] = []
-    let effortKeys: Set<String> = ["reasoning_effort", "effort", "thought_level", "thinking"]
-    let options = runConfig.configOptionValues ?? [:]
-
-    var resolvedModelId = runConfig.modelId
-    if (resolvedModelId ?? "").isEmpty, let cap = capability {
-      for opt in cap.configOptions ?? [] {
-        if case .select(let sel) = opt, sel.category == "model", case .string(let id)? = options[sel.id], !id.isEmpty {
-          resolvedModelId = id
-          break
-        }
-      }
-    }
-    if let modelId = resolvedModelId, !modelId.isEmpty {
-      let label = capability?.models.first { $0.id == modelId }?.name ?? modelId
-      parts.append(label)
+    let chosenModel = CreateLogic.chosenModelId(capability, choice)
+    if let chosenModel, !chosenModel.isEmpty {
+      parts.append(capability?.models.first { $0.id == chosenModel }?.name ?? chosenModel)
     }
 
+    let effective = CreateLogic.effectiveConfigOptions(capability, modelId: chosenModel)
+    let effortKeys = Set(CreateLogic.effortAliasIds + [capability?.reasoningEffortConfigId].compactMap { $0 })
+    let modelOptId = effective.first { $0.type == "select" && $0.category == "model" }?.id ?? "model"
     let sorted = options.sorted { $0.key < $1.key }
+
     for (key, value) in sorted where effortKeys.contains(key) {
       if case .string(let id) = value, !id.isEmpty, id.lowercased() != "default" {
-        let label = optionValueLabel(configId: key, value: id, capability: capability) ?? formatEffort(id)
+        let label = effective.first { $0.id == key }?.options.first { $0.id == id }?.name ?? formatEffort(id)
         parts.append(label)
       }
     }
-    if let modeId = runConfig.modeId, !modeId.isEmpty {
+    if let modeId = choice.modeId, !modeId.isEmpty {
       let modes = capability?.legacyModes ?? capability?.modes ?? []
       parts.append(modes.first { $0.id == modeId }?.name ?? modeId)
     }
-    for (key, value) in sorted where !effortKeys.contains(key) {
-      if isModelConfigOption(key, capability: capability) { continue }
+    for (key, value) in sorted where !effortKeys.contains(key) && key != modelOptId {
+      let opt = effective.first { $0.id == key }
       switch value {
       case .bool(true):
-        parts.append(optionLabel(configId: key, capability: capability) ?? key)
+        parts.append(opt?.name ?? key)
       case .string(let str) where !str.isEmpty && str != "off" && str != "default":
-        parts.append(optionValueLabel(configId: key, value: str, capability: capability) ?? str)
+        parts.append(opt?.options.first { $0.id == str }?.name ?? str)
       default:
         continue
       }
@@ -219,35 +232,7 @@ enum AgentRoleSections {
     return parts.joined(separator: " · ")
   }
 
-  private static func isModelConfigOption(_ id: String, capability: RuntimeContract.Capability?) -> Bool {
-    guard let opts = capability?.configOptions else { return id == "model" }
-    for opt in opts {
-      if case .select(let sel) = opt, sel.id == id, sel.category == "model" { return true }
-    }
-    return false
-  }
-
-  private static func optionLabel(configId: String, capability: RuntimeContract.Capability?) -> String? {
-    for opt in capability?.configOptions ?? [] {
-      switch opt {
-      case .select(let sel) where sel.id == configId: return sel.name
-      case .boolean(let flag) where flag.id == configId: return flag.name
-      default: continue
-      }
-    }
-    return nil
-  }
-
-  private static func optionValueLabel(configId: String, value: String, capability: RuntimeContract.Capability?) -> String? {
-    for opt in capability?.configOptions ?? [] {
-      if case .select(let sel) = opt, sel.id == configId {
-        return sel.options.first { $0.id == value }?.name
-      }
-    }
-    return nil
-  }
-
-  private static func formatEffort(_ id: String) -> String {
+  static func formatEffort(_ id: String) -> String {
     if id == "xhigh" { return "X-High" }
     guard let first = id.first else { return id }
     return String(first).uppercased() + id.dropFirst()

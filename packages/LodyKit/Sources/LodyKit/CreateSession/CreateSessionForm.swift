@@ -624,7 +624,7 @@ extension CreateSessionForm {
   }
 
   /// A target's pins as the composer's choice; the reasoning option becomes `effort`.
-  static func choice(_ pinned: RuntimeContract.AgentRoleItemTargetsItemRunConfig?, effortId: String?) -> ModelChoice {
+  static func choice(_ pinned: RuntimeContract.AgentRoleRunConfig?, effortId: String?) -> ModelChoice {
     let effortKey = effortId ?? "reasoning_effort"
     var effort: String?
     var options: [String: ConfigValue] = [:]
@@ -641,7 +641,7 @@ extension CreateSessionForm {
 
   /// Runtime `roleRunConfigApplied` on the composer's choice: unpinned values are the agent's
   /// own, and independent Plan toggles keep the Role.
-  static func applied(_ pinned: RuntimeContract.AgentRoleItemTargetsItemRunConfig?, to choice: ModelChoice, effortId: String?) -> Bool {
+  static func applied(_ pinned: RuntimeContract.AgentRoleRunConfig?, to choice: ModelChoice, effortId: String?) -> Bool {
     guard let pinned else { return true }
     if let mode = pinned.modeId, choice.modeId != mode { return false }
     if let model = pinned.modelId, choice.modelId != model { return false }

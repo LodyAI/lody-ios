@@ -141,15 +141,31 @@ const choices = (
       })
     : [];
 
+export function machineNameFor(
+  meta: Flock,
+  machineId: string,
+): string | undefined {
+  const direct = meta.get(['m', `machine-${machineId}`, 'name']);
+  if (typeof direct === 'string' && direct) return direct;
+  const entry = meta.get(['m', `machine-${machineId}`]);
+  if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+    const name = (entry as Record<string, unknown>).name;
+    if (typeof name === 'string' && name) return name;
+  }
+  return undefined;
+}
+
 function sanitizeOptionRecord(
   raw: unknown,
+  isSensitiveOption: (key: string) => boolean,
 ): Record<string, string | boolean> | undefined {
-  const sanitized = sanitizeConfigOptionValues(raw);
+  const sanitized = sanitizeConfigOptionValues(raw, 64, isSensitiveOption);
   return Object.keys(sanitized).length > 0 ? sanitized : undefined;
 }
 
 function projectSessionDefaults(
   raw: unknown,
+  isSensitiveOption: (key: string) => boolean,
 ): AgentSessionDefaults | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const record = raw as Record<string, unknown>;
@@ -161,7 +177,10 @@ function projectSessionDefaults(
     typeof record.modeId === 'string' && record.modeId.trim()
       ? record.modeId.trim()
       : undefined;
-  const configOptionValues = sanitizeOptionRecord(record.configOptionValues);
+  const configOptionValues = sanitizeOptionRecord(
+    record.configOptionValues,
+    isSensitiveOption,
+  );
   let modelConfigOptionValues:
     Record<string, Record<string, string | boolean>> | undefined;
   if (
@@ -174,7 +193,7 @@ function projectSessionDefaults(
       record.modelConfigOptionValues as Record<string, unknown>,
     )) {
       if (!entryModelId) continue;
-      const sanitized = sanitizeOptionRecord(modelRaw);
+      const sanitized = sanitizeOptionRecord(modelRaw, isSensitiveOption);
       if (sanitized) models[entryModelId] = sanitized;
     }
     if (Object.keys(models).length > 0) modelConfigOptionValues = models;
@@ -191,22 +210,23 @@ function projectSessionDefaults(
 }
 
 /** Selector metadata safe for the UI: select/boolean only, no secret-looking ids. */
-function projectConfigOptions(raw: unknown): ConfigOption[] {
-  return (Array.isArray(raw) ? raw : []).flatMap((item) => {
+function projectConfigOptions(
+  raw: unknown,
+  isSensitiveOption: (key: string) => boolean,
+): ConfigOption[] {
+  return (Array.isArray(raw) ? raw : []).flatMap<ConfigOption>((item) => {
     if (!item || typeof item !== 'object') return [];
     const option = item as Record<string, unknown>;
     if (
       typeof option.id !== 'string' ||
       !option.id ||
-      isSensitiveConfigOptionKey(option.id) ||
-      typeof option.name !== 'string' ||
-      !['select', 'boolean'].includes(String(option.type))
+      isSensitiveOption(option.id) ||
+      typeof option.name !== 'string'
     )
       return [];
-    const projected: ConfigOption = {
+    const base = {
       id: option.id,
       name: option.name,
-      type: option.type as ConfigOption['type'],
       options: choices(option.options, 'value'),
       ...(typeof option.category === 'string'
         ? { category: option.category }
@@ -215,14 +235,29 @@ function projectConfigOptions(raw: unknown): ConfigOption[] {
         ? { description: option.description }
         : {}),
     };
-    if (projected.type === 'select' && !projected.options.length) return [];
-    if (validConfigValue(projected, option.currentValue))
-      projected.currentValue = option.currentValue as string | boolean;
-    return [projected];
+    if (option.type === 'select') {
+      if (!base.options.length) return [];
+      const projected: ConfigOption = { ...base, type: 'select' };
+      if (
+        typeof option.currentValue === 'string' &&
+        validConfigValue(projected, option.currentValue)
+      )
+        projected.currentValue = option.currentValue;
+      return [projected];
+    }
+    if (option.type === 'boolean') {
+      const projected: ConfigOption = { ...base, type: 'boolean' };
+      if (typeof option.currentValue === 'boolean')
+        projected.currentValue = option.currentValue;
+      return [projected];
+    }
+    return [];
   });
 }
 
-const isFastToggle = (option: ConfigOption) =>
+const isFastToggle = (
+  option: ConfigOption,
+): option is Extract<ConfigOption, { type: 'boolean' }> =>
   ['fast-mode', 'fast'].includes(option.id) && option.type === 'boolean';
 
 /**
@@ -233,6 +268,7 @@ const isFastToggle = (option: ConfigOption) =>
  */
 function indexRecordedModelOptions(
   rows: Iterable<{ key: Value[]; value?: Value }>,
+  isSensitiveOption: (key: string) => boolean,
 ): Map<string, Record<string, ConfigOption[]>> {
   const shapesByConfig = new Map<string, Map<string, unknown>>();
   const pointersByConfig = new Map<string, [string, string][]>();
@@ -272,13 +308,25 @@ function indexRecordedModelOptions(
     const recorded: Record<string, ConfigOption[]> = {};
     for (const [model, shape] of pointers) {
       if (shapes.has(shape))
-        recorded[model] = projectConfigOptions(shapes.get(shape));
+        recorded[model] = projectConfigOptions(
+          shapes.get(shape),
+          isSensitiveOption,
+        );
     }
     byConfig.set(configId, recorded);
   }
   return byConfig;
 }
 
+/**
+ * Projects available agents and their probed capabilities.
+ *
+ * Security invariant: Every capability option list (`configOptions`,
+ * `modelConfigOptions`) and `sessionDefaults` record is filtered through
+ * `isSensitiveOption` at projection time so secret-shaped keys cannot survive
+ * an empty-record edge case or leak across the runtime↔host bridge. Callers
+ * surfacing replicated Role settings pass `sensitiveRoleOption`.
+ */
 export function creationOptions(
   projectId: string | undefined,
   meta: Flock,
@@ -288,6 +336,7 @@ export function creationOptions(
     configId: string;
     value: Record<string, unknown>;
   }[] = [],
+  isSensitiveOption: (key: string) => boolean = isSensitiveConfigOptionKey,
 ): CreationOptions {
   const chat = !projectId;
   const github = projectId?.startsWith('github:') === true;
@@ -346,7 +395,10 @@ export function creationOptions(
   for (const [machineId, flock] of machines) {
     if (!chat && !github && machineId !== project!.machineId) continue;
     const machineRows = scanMachine(machineId, flock);
-    const recordedByConfig = indexRecordedModelOptions(machineRows);
+    const recordedByConfig = indexRecordedModelOptions(
+      machineRows,
+      isSensitiveOption,
+    );
     for (const row of [
       ...legacyAgents,
       ...machineRows,
@@ -380,6 +432,7 @@ export function creationOptions(
         const efforts = value.modelReasoningEfforts;
         const configOptions: ConfigOption[] = projectConfigOptions(
           value.configOptions,
+          isSensitiveOption,
         );
         // Model controls are stored separately from the probe snapshot. Only merge
         // the declaration for this config and the same launch/source version.
@@ -547,7 +600,10 @@ export function creationOptions(
         continue;
       // Left from before the machine owned its Agents: it refuses to run them until reviewed.
       if (value.needsReview === true) continue;
-      const defaults = projectSessionDefaults(value.sessionDefaults);
+      const defaults = projectSessionDefaults(
+        value.sessionDefaults,
+        isSensitiveOption,
+      );
       if (defaults) {
         sessionDefaultsByAgent.set(`${machineId}:${value.id}`, defaults);
       } else {
@@ -559,15 +615,7 @@ export function creationOptions(
         id: value.id,
         name: value.name,
         machineId,
-        machineName: (() => {
-          const value =
-            meta.get(['m', `machine-${machineId}`, 'name']) ??
-            (
-              meta.get(['m', `machine-${machineId}`]) as
-                Record<string, unknown> | undefined
-            )?.name;
-          return typeof value === 'string' && value ? value : '未命名电脑';
-        })(),
+        machineName: machineNameFor(meta, machineId) ?? '未命名电脑',
         cliType: String(value.cliType),
         agentType: value.agentType,
       });

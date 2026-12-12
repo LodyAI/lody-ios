@@ -6,9 +6,35 @@ import UIKit
 /// Level 2: Compact, icon-led Agent Role editor matching the New Chat composer pattern.
 /// Detailed Agent run options (Agent, Model, Reasoning, Mode, Fast, Plan, dynamic ACP options)
 /// live behind each target machine's Composer-style `Model · Reasoning` summary row and open in
-/// `CreateRunConfigSheetController`.
+/// `CreateRunConfigSheetController` (powered by `CreateSessionContext.capabilityRunConfigRows`).
 @MainActor
 final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
+  private enum SaveState: Equatable {
+    case idle
+    case saving
+    case failed(String)
+    case uncertain(String)
+
+    var isBusy: Bool { self == .saving }
+    var blocksEditing: Bool {
+      if case .saving = self { return true }
+      if case .uncertain = self { return true }
+      return false
+    }
+    var errorMessage: String? {
+      switch self {
+      case .failed(let message), .uncertain(let message): return message
+      case .idle, .saving: return nil
+      }
+    }
+  }
+
+  private struct TargetsRenderSnapshot: Equatable {
+    let editable: Bool
+    let collidingAliases: Set<String>
+    let targets: [AgentRoleTargetDraft]
+  }
+
   /// The Role as it will read once saved, or nil for a delete; shown in the list immediately.
   var willChange: ((_ id: String, _ role: AgentRole?) -> Void)?
   var saved: ((AgentRoleSnapshot) -> Void)?
@@ -19,12 +45,9 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
   private let role: AgentRole?
   private let draft: AgentRoleDraft
   private let service: AgentRoleService
-  private let writable: Bool
-  private let readOnly: Bool
+  private let editAccess: AgentRoleEditAccess
 
-  private var busy = false
-  private var uncertain = false
-  private var failure = ""
+  private var saveState: SaveState = .idle
   private var observer: NSObjectProtocol?
   private var draftObserverToken: UUID?
   private weak var activeRunConfigSheet: CreateRunConfigSheetController?
@@ -63,8 +86,12 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
     title: AgentRoleSections.text("prompt"),
     symbol: "text.alignleft"
   )
-  private let shareIcon = UIImageView(image: UIImage(systemName: "globe"))
-  private let shareSwitch = UISwitch()
+  private lazy var shareToggleRow = LodyFormToggle(
+    id: "role-shared",
+    title: AgentRoleSections.text("workspace"),
+    symbol: "globe",
+    isOn: draft.shareWithWorkspace
+  )
   private let deleteRow = LodyFormValueRow(
     id: "role-delete",
     title: AgentRoleSections.text("delete"),
@@ -72,10 +99,10 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
     destructive: true
   )
 
-  // Inline error banner
+  // Inline error / notice banner
   private let errorLabel = LodyFormGroup.caption(color: .systemRed, size: 13.5)
   private lazy var errorView = LodyFormGroup.inset(errorLabel)
-  private var lastTargetsRenderKey = ""
+  private var lastTargetsSnapshot: TargetsRenderSnapshot?
 
   init(
     workspace: SettingsWorkspace,
@@ -88,10 +115,8 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
     self.workspace = workspace
     self.scope = scope
     self.role = role
-    self.writable = writable
     self.service = service
-    let roleReadOnly = role.map { !AgentRoleSections.editable($0, userId: workspace.userId) } ?? false
-    self.readOnly = !writable || roleReadOnly
+    self.editAccess = AgentRoleSections.editAccess(for: role, userId: workspace.userId, live: writable)
     self.draft = AgentRoleDraft(role: role, snapshot: snapshot)
     super.init(nibName: nil, bundle: nil)
     if let existingName = role?.name, !existingName.isEmpty {
@@ -115,11 +140,18 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
     errorLabel.numberOfLines = 0
     errorView.isHidden = true
 
+    shareToggleRow.toggle.onTintColor = .lodyAccent
+    shareToggleRow.toggle.addAction(UIAction { [weak self] _ in
+      guard let self else { return }
+      self.draft.shareWithWorkspace = self.shareToggleRow.toggle.isOn
+      self.renderBehavior()
+    }, for: .valueChanged)
+
     stack.addArrangedSubview(errorView)
     stack.addArrangedSubview(LodyFormGroup(identityHeroRow(), descriptionCompactRow()))
     stack.addArrangedSubview(buildTargetsSection())
-    stack.addArrangedSubview(LodyFormGroup(promptRow, shareRow()))
-    if role != nil, !readOnly {
+    stack.addArrangedSubview(LodyFormGroup(promptRow, shareToggleRow))
+    if role != nil, editAccess.isEditable {
       deleteRow.update(chevron: false)
       deleteRow.addAction(UIAction { [weak self] _ in self?.confirmDelete() }, for: .touchUpInside)
       stack.addArrangedSubview(LodyFormGroup(deleteRow))
@@ -148,7 +180,7 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
     renderHeaderAndValidation()
   }
 
-  private var editable: Bool { !readOnly && !busy && !uncertain }
+  private var editable: Bool { editAccess.isEditable && !saveState.blocksEditing }
   private var scopeValid: Bool { scope.current().key == workspace.key }
 
   // MARK: - Identity Hero Card
@@ -184,7 +216,7 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
 
     nameField.font = .dynamic(of: 18, weight: .semibold)
     nameField.textColor = .lodyInk
-    nameField.placeholder = text("name")
+    nameField.placeholder = String(localized: "settings.remote.name", bundle: .lody)
     nameField.clearButtonMode = .whileEditing
     nameField.returnKeyType = .done
     nameField.accessibilityIdentifier = "role-name"
@@ -281,46 +313,6 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
     return targetsSectionStack
   }
 
-  private func shareRow() -> UIView {
-    let row = UIView()
-    shareIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
-    shareIcon.contentMode = .scaleAspectFit
-    shareIcon.translatesAutoresizingMaskIntoConstraints = false
-    NSLayoutConstraint.activate([
-      shareIcon.widthAnchor.constraint(equalToConstant: 20),
-      shareIcon.heightAnchor.constraint(equalToConstant: 20),
-    ])
-
-    let label = UILabel()
-    label.text = text("workspace")
-    label.font = .dynamic(of: 16, weight: .regular)
-    label.textColor = .lodyInk
-
-    shareSwitch.onTintColor = .lodyAccent
-    shareSwitch.accessibilityIdentifier = "role-shared"
-    shareSwitch.addAction(UIAction { [weak self] _ in
-      guard let self else { return }
-      self.draft.shareWithWorkspace = self.shareSwitch.isOn
-      self.renderBehavior()
-    }, for: .valueChanged)
-
-    let hStack = UIStackView(arrangedSubviews: [shareIcon, label, UIView(), shareSwitch])
-    hStack.axis = .horizontal
-    hStack.alignment = .center
-    hStack.spacing = 12
-    hStack.translatesAutoresizingMaskIntoConstraints = false
-    row.addSubview(hStack)
-
-    NSLayoutConstraint.activate([
-      row.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
-      hStack.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 16),
-      hStack.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -16),
-      hStack.topAnchor.constraint(equalTo: row.topAnchor, constant: 8),
-      hStack.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -8),
-    ])
-    return row
-  }
-
   // MARK: - Rendering
 
   private func render() {
@@ -353,31 +345,28 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
 
     if errors.contains(.nameTaken) {
       readOnlyPill.update(text: text("duplicate"), symbol: "exclamationmark.circle", tone: .destructive)
-    } else if readOnly {
-      let reason: String? = !writable ? text("cachedReadOnly") : nil
+    } else if !editAccess.isEditable {
+      let reason: String? = editAccess == .cachedOffline ? text("cachedReadOnly") : nil
       readOnlyPill.update(text: reason, symbol: "lock.fill", tone: .neutral)
     } else {
       readOnlyPill.update(text: nil)
     }
 
-    if !failure.isEmpty {
-      errorLabel.text = failure
+    if let errorMessage = saveState.errorMessage {
+      errorLabel.textColor = .systemRed
+      errorLabel.text = errorMessage
       errorView.isHidden = false
-    } else if let role, !AgentRoleSections.editable(role, userId: workspace.userId) {
+    } else if let notice = editAccess.notice {
       errorLabel.textColor = .lodySecondary
-      errorLabel.text = role.ownerUserId != workspace.userId ? text("readOnly") : text("invalid")
-      errorView.isHidden = false
-    } else if !writable {
-      errorLabel.textColor = .lodySecondary
-      errorLabel.text = text("cachedReadOnly")
+      errorLabel.text = notice
       errorView.isHidden = false
     } else {
       errorView.isHidden = true
     }
 
-    if readOnly {
+    if !editAccess.isEditable {
       header?.rightBarButtonItems = []
-    } else if busy {
+    } else if saveState.isBusy {
       savingSpinner.startAnimating()
       header?.rightBarButtonItems = [savingItem]
     } else {
@@ -390,36 +379,29 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
 
   private func renderBehavior() {
     let trimmedPrompt = draft.promptPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmedPrompt.isEmpty {
-      promptRow.update(value: "", placeholder: false, badge: nil, chevron: true)
-    } else {
-      let singleLine = trimmedPrompt.replacingOccurrences(of: "\n", with: " ")
-      promptRow.update(value: singleLine, placeholder: false, badge: nil, chevron: true)
-    }
-    promptRow.isEnabled = !busy
+    let singleLine = trimmedPrompt.replacingOccurrences(of: "\n", with: " ")
+    promptRow.update(value: singleLine, placeholder: false, badge: nil, chevron: true)
+    promptRow.isEnabled = !saveState.isBusy
 
-    if shareSwitch.isOn != draft.shareWithWorkspace { shareSwitch.setOn(draft.shareWithWorkspace, animated: false) }
-    shareSwitch.isEnabled = editable
-    shareIcon.tintColor = draft.shareWithWorkspace ? .lodyAccent : .lodySecondary
+    if shareToggleRow.toggle.isOn != draft.shareWithWorkspace {
+      shareToggleRow.toggle.setOn(draft.shareWithWorkspace, animated: false)
+    }
+    shareToggleRow.toggle.isEnabled = editable
+    shareToggleRow.iconView?.tintColor = draft.shareWithWorkspace ? .lodyAccent : .lodySecondary
   }
 
   private func renderTargetsIfNeeded() {
-    let key = targetsRenderKey()
-    guard key != lastTargetsRenderKey else { return }
-    lastTargetsRenderKey = key
-    renderTargets()
+    let snapshot = TargetsRenderSnapshot(
+      editable: editable,
+      collidingAliases: draft.collidingAliasMachineIds(),
+      targets: draft.targets
+    )
+    guard snapshot != lastTargetsSnapshot else { return }
+    lastTargetsSnapshot = snapshot
+    renderTargets(collidingAliases: snapshot.collidingAliases)
   }
 
-  private func targetsRenderKey() -> String {
-    let parts = draft.targets.map { t in
-      let opts = t.configOptionValues.keys.sorted().map { "\($0)=\(String(describing: t.configOptionValues[$0]))" }.joined(separator: ",")
-      return "\(t.machineId)|\(t.agentConfigId)|\(t.state.rawValue)|\(t.modelId ?? "")|\(t.modeId ?? "")|\(opts)|\(t.alias)"
-    }
-    let aliasDup = draft.validationErrors().contains(.aliasTaken)
-    return "\(editable)|\(aliasDup)|\(parts.joined(separator: ";"))"
-  }
-
-  private func renderTargets() {
+  private func renderTargets(collidingAliases: Set<String>) {
     let addable = draft.addableMachines
     addMachineButton.isHidden = !editable || addable.isEmpty
     if !addable.isEmpty {
@@ -449,26 +431,25 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
 
     let multi = draft.targets.count > 1
     for target in draft.targets {
-      targetsCardsStack.addArrangedSubview(makeTargetCard(target: target, multi: multi))
+      targetsCardsStack.addArrangedSubview(
+        makeTargetCard(target: target, multi: multi, aliasColliding: collidingAliases.contains(target.machineId))
+      )
     }
   }
 
-  private func makeTargetCard(target: AgentRoleTargetDraft, multi: Bool) -> UIView {
+  private func makeTargetCard(target: AgentRoleTargetDraft, multi: Bool, aliasColliding: Bool) -> UIView {
     let machineId = target.machineId
     let online = draft.isOnline(machineId)
     var rows: [UIView] = []
 
-    // 1. Computer row (single-target picker OR multi-target header with @slug + quick remove)
     if multi {
       rows.append(makeMultiTargetHeaderRow(target: target, online: online))
     } else {
       rows.append(makeSingleTargetMachineRow(target: target, online: online))
     }
 
-    // 2. Composer-style Run Config Summary Row (`Model · Effort` / `Agent · Mode ›`)
     rows.append(makeComposerRunConfigRow(target: target))
 
-    // 3. Per-target borderless @Alias row (multi-target only)
     if multi {
       let aliasField = UITextField()
       aliasField.font = .dynamic(of: 15, weight: .regular)
@@ -489,7 +470,7 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
       aliasField.delegate = self
       aliasField.addAction(UIAction { [weak self, weak aliasField] _ in
         guard let self, let aliasField else { return }
-        let value = String((aliasField.text ?? "").prefix(60))
+        let value = String((aliasField.text ?? "").prefix(AgentRoleSections.maxNameScalars))
         if aliasField.text != value { aliasField.text = value }
         if let idx = self.draft.index(of: machineId) {
           self.draft.targets[idx].alias = value
@@ -498,7 +479,7 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
       }, for: .editingChanged)
 
       let dupPill: LodyFormPill?
-      if draft.validationErrors().contains(.aliasTaken) {
+      if aliasColliding {
         let pill = LodyFormPill()
         pill.update(text: text("duplicate"), symbol: "exclamationmark.circle", tone: .destructive)
         dupPill = pill
@@ -508,7 +489,6 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
       rows.append(makeBorderlessFieldRow(symbol: "at", field: aliasField, trailingView: dupPill))
     }
 
-    // 4. Compatibility Warning Banner (only if saved runConfig has unsupported pins)
     let issues = draft.issues(for: target)
     if !issues.isEmpty {
       rows.append(makeIssuesBanner(issues: issues))
@@ -522,6 +502,7 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
     let available = draft.availableMachines
     if editable && available.count > 1 {
       let picker = UIButton.lodyFormPicker("role-machine")
+      LodyFormRow.stylePicker(picker)
       picker.configuration?.title = target.machineName
       picker.configuration?.baseForegroundColor = target.state == .machineUnavailable ? .systemOrange : .lodyInk
       picker.menu = UIMenu(children: available.map { machine in
@@ -595,12 +576,9 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
 
     let slugPill = LodyFormPill()
     let slug = draft.mentionSlug(for: target)
-    if !slug.isEmpty {
-      slugPill.update(text: "@\(slug)", tone: .neutral)
-    }
+    if !slug.isEmpty { slugPill.update(text: "@\(slug)", tone: .neutral) }
 
     var arranged: [UIView] = [leading, titleLabel, UIView(), slugPill]
-
     if editable {
       let removeBtn = UIButton(type: .system)
       removeBtn.setImage(
@@ -641,10 +619,11 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
   /// icons (`⚡`, `🗺`, warning) + disclosure chevron. Tapping opens `CreateRunConfigSheetController`.
   private func makeComposerRunConfigRow(target: AgentRoleTargetDraft) -> UIView {
     let machineId = target.machineId
-    let sel = draft.selectors(for: target)
+    let state = draft.resolvedState(for: target)
+    let resolved = state.resolved
     let issues = draft.issues(for: target)
     let machineAgents = draft.agents(on: machineId)
-    let canOpen = editable && (!machineAgents.isEmpty || !sel.capabilitiesUnavailable)
+    let canOpen = editable && (!machineAgents.isEmpty || !state.capabilitiesUnavailable)
 
     let button = UIControl()
     button.accessibilityIdentifier = "role-run-config:\(machineId)"
@@ -655,7 +634,7 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
       }, for: .touchUpInside)
     }
 
-    let brandView = UIImageView(image: agentImage(cliType: target.cliType, agentType: target.agentType))
+    let brandView = UIImageView(image: LodyAgentIcon.uiImage(cliType: target.cliType, agentType: target.agentType))
     brandView.tintColor = .lodyInk
     brandView.contentMode = .scaleAspectFit
     brandView.translatesAutoresizingMaskIntoConstraints = false
@@ -664,11 +643,12 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
       brandView.heightAnchor.constraint(equalToConstant: 22),
     ])
 
-    let modelName: String? = sel.selectedModelId.flatMap { id in
-      sel.models.first(where: { $0.id == id })?.name ?? (id.isEmpty ? nil : id)
+    let modelId = resolved.chosenModelId ?? resolved.resolvedModelId
+    let modelName: String? = modelId.flatMap { id in
+      state.capability?.models.first(where: { $0.id == id })?.name ?? (id.isEmpty ? nil : id)
     }
-    let effortName: String? = sel.selectedEffort.flatMap { id in
-      sel.efforts.first(where: { $0.id == id })?.name ?? AgentRoleDraft.formatEffortLabel(id)
+    let effortName: String? = resolved.resolvedEffort.map { id in
+      resolved.efforts.first(where: { $0.id == id })?.name ?? AgentRoleSections.formatEffort(id)
     }
 
     let primaryLabel = UILabel()
@@ -697,14 +677,12 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
     subtitleStack.spacing = 6
 
     var metaParts: [String] = []
-    if modelName != nil {
-      metaParts.append(target.agentName)
-    }
+    if modelName != nil { metaParts.append(target.agentName) }
     if target.state != .configured {
       metaParts.append(text(target.state.rawValue))
-    } else if sel.capabilitiesUnavailable {
+    } else if state.capabilitiesUnavailable {
       metaParts.append(text("capabilitiesUnavailable"))
-    } else if let perm = sel.permission, let selectedPermId = perm.selectedId {
+    } else if let perm = resolved.permission, let selectedPermId = perm.value {
       let permName = perm.options.first(where: { $0.id == selectedPermId })?.name ?? selectedPermId
       let permStyle = AgentRoleDraft.permissionSymbol(for: selectedPermId)
       if permStyle.warning {
@@ -723,13 +701,13 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
     subLabel.lineBreakMode = .byTruncatingTail
     subtitleStack.addArrangedSubview(subLabel)
 
-    if sel.fast?.enabled == true {
+    if resolved.fast?.enabled == true {
       let bolt = UIImageView(image: UIImage(systemName: "bolt.fill"))
       bolt.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
       bolt.tintColor = .systemOrange
       subtitleStack.addArrangedSubview(bolt)
     }
-    if sel.plan?.enabled == true {
+    if resolved.plan?.enabled == true {
       let planIcon = UIImageView(image: UIImage(systemName: "map.fill"))
       planIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
       planIcon.tintColor = .lodyAccent
@@ -817,12 +795,11 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
     sheet.state.runConfig = buildRunConfigPickers(for: target)
   }
 
+  /// Reuses `CreateSessionContext.capabilityRunConfigRows` directly below the machine's Agent picker
+  /// so Settings › Agent Roles and New Chat stay structurally identical.
   private func buildRunConfigPickers(for target: AgentRoleTargetDraft) -> [CreatePicker] {
-    let machineId = target.machineId
-    let machineAgents = draft.agents(on: machineId)
-    let sel = draft.selectors(for: target)
     var rows: [CreatePicker] = []
-
+    let machineAgents = draft.agents(on: target.machineId)
     if !machineAgents.isEmpty {
       let agentOptions = machineAgents.map { agent in
         CreateOption(
@@ -842,149 +819,9 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
         searchPlaceholder: AgentProviderSections.text("searchPlaceholder")
       ))
     }
-
-    guard !sel.capabilitiesUnavailable else { return rows }
-
-    if !sel.models.isEmpty || !(sel.selectedModelId ?? "").isEmpty {
-      let selectedId = sel.selectedModelId
-      let modelTitle = selectedId.flatMap { id in sel.models.first(where: { $0.id == id })?.name ?? id }
-        ?? String(localized: "create.runConfig.notSet", bundle: .lody)
-      let modelOptions = sel.models.map { choice in
-        CreateOption(
-          id: choice.id,
-          title: choice.name,
-          subtitle: choice.description ?? "",
-          selected: choice.id == selectedId,
-          searchText: choice.id
-        )
-      }
-      rows.append(CreatePicker(
-        id: "model",
-        glyph: .symbol("cpu"),
-        title: modelTitle,
-        placeholder: selectedId == nil,
-        options: modelOptions,
-        searchOptions: modelOptions.count > 6 ? modelOptions : nil,
-        searchPlaceholder: String(localized: "create.context.searchModels", bundle: .lody)
-      ))
+    if let capability = draft.capability(for: target) {
+      rows += CreateSessionContext.capabilityRunConfigRows(capability: capability, choice: target.modelChoice)
     }
-
-    if !sel.efforts.isEmpty {
-      let selectedId = sel.selectedEffort
-      let effortTitle = selectedId.flatMap { id in
-        sel.efforts.first(where: { $0.id == id })?.name ?? AgentRoleDraft.formatEffortLabel(id)
-      } ?? String(localized: "create.runConfig.notSet", bundle: .lody)
-      rows.append(CreatePicker(
-        id: "effort",
-        glyph: .symbol("brain"),
-        title: effortTitle,
-        placeholder: selectedId == nil,
-        options: sel.efforts.map { effort in
-          CreateOption(id: effort.id, title: effort.name, selected: effort.id == selectedId)
-        }
-      ))
-    }
-
-    if let perm = sel.permission, !perm.options.isEmpty {
-      let selectedId = perm.selectedId
-      let permTitle = selectedId.flatMap { id in perm.options.first(where: { $0.id == id })?.name ?? id }
-        ?? String(localized: "create.runConfig.notSet", bundle: .lody)
-      rows.append(CreatePicker(
-        id: "permission",
-        glyph: .symbol(AgentRoleDraft.permissionSymbol(for: selectedId).symbol),
-        title: permTitle,
-        label: perm.label,
-        placeholder: selectedId == nil,
-        options: perm.options.map { option in
-          CreateOption(
-            id: option.id,
-            title: option.name,
-            subtitle: option.description ?? "",
-            glyph: .symbol(AgentRoleDraft.permissionSymbol(for: option.id).symbol),
-            selected: option.id == selectedId
-          )
-        }
-      ))
-    }
-
-    if let plan = sel.plan {
-      rows.append(CreatePicker(
-        id: "plan",
-        glyph: .symbol("map"),
-        title: "",
-        label: plan.label,
-        toggle: plan.enabled
-      ))
-    }
-
-    if let fast = sel.fast {
-      if fast.isToggle {
-        rows.append(CreatePicker(
-          id: "fast",
-          glyph: .symbol("bolt"),
-          title: "",
-          label: fast.label,
-          toggle: fast.enabled
-        ))
-      } else {
-        let selectedTier = fast.selectedTier
-        let tierTitle = selectedTier.flatMap { id in fast.options.first(where: { $0.id == id })?.name ?? id }
-          ?? String(localized: "create.runConfig.notSet", bundle: .lody)
-        rows.append(CreatePicker(
-          id: "fast-tier",
-          glyph: .symbol("bolt"),
-          title: tierTitle,
-          label: fast.label,
-          placeholder: selectedTier == nil,
-          options: fast.options.map { opt in
-            CreateOption(id: opt.id, title: opt.name, selected: opt.id == selectedTier)
-          }
-        ))
-      }
-    }
-
-    for extra in sel.extraOptions {
-      let opt = extra.option
-      let label = CreateModelOptions.configTitle(opt)
-      let rowId = "config:" + opt.id
-      if opt.type == "boolean" {
-        rows.append(CreatePicker(
-          id: rowId,
-          glyph: .symbol("slider.horizontal.3"),
-          title: "",
-          label: label,
-          toggle: extra.value == .bool(true)
-        ))
-      } else {
-        let currentId: String?
-        if case .string(let str)? = extra.value { currentId = str } else { currentId = nil }
-        let matched = currentId.flatMap { id in opt.options.first(where: { $0.id == id }) }
-        let displayTitle: String
-        if let matched {
-          displayTitle = CreateModelOptions.configValueTitle(opt, matched.id)
-        } else if let currentId {
-          displayTitle = currentId
-        } else {
-          displayTitle = String(localized: "create.runConfig.notSet", bundle: .lody)
-        }
-        rows.append(CreatePicker(
-          id: rowId,
-          glyph: .symbol("slider.horizontal.3"),
-          title: displayTitle,
-          label: label,
-          placeholder: currentId == nil,
-          options: opt.options.map { item in
-            CreateOption(
-              id: item.id,
-              title: CreateModelOptions.configValueTitle(opt, item.id),
-              subtitle: item.description ?? "",
-              selected: item.id == currentId
-            )
-          }
-        ))
-      }
-    }
-
     return rows
   }
 
@@ -995,40 +832,14 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
       }
       return
     }
-    if rowId == "model" {
-      draft.selectModel(optionId, for: machineId)
-      return
-    }
-    if rowId == "effort" {
-      draft.selectEffort(optionId, for: machineId)
-      return
-    }
-    if rowId == "permission" {
-      draft.selectPermission(optionId, for: machineId)
-      return
-    }
-    if rowId == "plan" {
-      draft.setPlan(optionId == CreateSessionContext.toggleOn, for: machineId)
-      return
-    }
-    if rowId == "fast" {
-      draft.setFastToggle(optionId == CreateSessionContext.toggleOn, for: machineId)
-      return
-    }
-    if rowId == "fast-tier" {
-      draft.selectFastTier(optionId, for: machineId)
-      return
-    }
-    if rowId.hasPrefix("config:") {
-      let configId = String(rowId.dropFirst("config:".count))
-      guard let target = draft.targets.first(where: { $0.machineId == machineId }),
-            let extra = draft.selectors(for: target).extraOptions.first(where: { $0.option.id == configId }) else { return }
-      if extra.option.type == "boolean" {
-        draft.setConfigOption(id: configId, value: .bool(optionId == CreateSessionContext.toggleOn), for: machineId)
-      } else {
-        draft.setConfigOption(id: configId, value: .string(optionId), for: machineId)
-      }
-    }
+    guard let target = draft.targets.first(where: { $0.machineId == machineId }),
+          let mutation = CreateSessionContext.runConfigMutation(
+            row: rowId,
+            option: optionId,
+            capability: draft.capability(for: target),
+            choice: target.modelChoice
+          ) else { return }
+    draft.apply(mutation, for: machineId)
   }
 
   // MARK: - Compact Row Helpers
@@ -1074,20 +885,6 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
       dot.heightAnchor.constraint(equalToConstant: 8),
     ])
     return dot
-  }
-
-  private func agentImage(cliType: String?, agentType: String?) -> UIImage? {
-    let mark = LodyAgentIcon.mark(cliType: cliType, agentType: agentType)
-    switch mark {
-    case .asset(let name):
-      return UIImage(named: name)?.withRenderingMode(.alwaysTemplate)
-        ?? UIImage(named: name, in: .lody, with: nil)?.withRenderingMode(.alwaysTemplate)
-        ?? UIImage(systemName: "sparkles")
-    case .terminal:
-      return UIImage(systemName: "terminal")
-    case .generic:
-      return UIImage(systemName: "sparkles")
-    }
   }
 
   private func makeIconPickerRow(
@@ -1151,9 +948,8 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
     icon.tintColor = .systemOrange
     icon.setContentHuggingPriority(.required, for: .horizontal)
 
-    let lines = issues.map(formatIssue).joined(separator: "\n")
     let label = UILabel()
-    label.text = lines
+    label.text = issues.map(\.localizedMessage).joined(separator: "\n")
     label.font = .dynamic(of: 12.5, weight: .medium)
     label.textColor = .systemOrange
     label.numberOfLines = 0
@@ -1179,26 +975,22 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
     return container
   }
 
-  private func formatIssue(_ issue: AgentRoleRunConfigIssue) -> String {
-    switch issue {
-    case .capabilitiesUnknown:
-      return text("issue.capabilitiesUnknown")
-    case .modelUnsupported(let value):
-      return String(format: text("issue.modelUnsupported"), value)
-    case .modeUnsupported(let value):
-      return String(format: text("issue.modeUnsupported"), value)
-    case .optionUnsupported(let key):
-      return String(format: text("issue.optionUnsupported"), key)
-    case .optionValueUnsupported(let key, let value):
-      return String(format: text("issue.optionValueUnsupported"), key, value)
-    }
-  }
-
   // MARK: - Navigation & Mutations
 
   private func openPromptEditor() {
     view.endEditing(true)
-    let editor = AgentRolePromptController(draft: draft, editable: editable)
+    let editor = LodyPromptEditorController(
+      id: "role-prompt-input",
+      title: text("prompt"),
+      editable: editable,
+      limit: AgentRoleSections.maxPromptUTF16,
+      showsCounter: true,
+      read: { [weak draft] in draft?.promptPrefix ?? "" },
+      write: { [weak draft] next in
+        draft?.promptPrefix = next
+        draft?.notifyChanged()
+      }
+    )
     LodyShell.shared.pushNative(editor, title: text("prompt"), from: self)
   }
 
@@ -1218,14 +1010,18 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
 
   private func nameChanged() {
     let raw = nameField.text ?? ""
-    if raw.count > 60 { nameField.text = String(raw.prefix(60)) }
+    if raw.count > AgentRoleSections.maxNameScalars {
+      nameField.text = String(raw.prefix(AgentRoleSections.maxNameScalars))
+    }
     draft.name = nameField.text ?? ""
     renderHeaderAndValidation()
   }
 
   private func descriptionChanged() {
     let raw = descriptionField.text ?? ""
-    if raw.count > 140 { descriptionField.text = String(raw.prefix(140)) }
+    if raw.count > AgentRoleSections.maxDescriptionScalars {
+      descriptionField.text = String(raw.prefix(AgentRoleSections.maxDescriptionScalars))
+    }
     draft.description = descriptionField.text ?? ""
   }
 
@@ -1249,7 +1045,7 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
   }
 
   private func mutate(remove: Bool = false) {
-    guard !busy, !readOnly, !uncertain, scopeValid else { return }
+    guard editable, scopeValid else { return }
     if !remove && !draft.isValid { return }
     view.endEditing(true)
     let request: AgentRoleRequest
@@ -1273,8 +1069,7 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
       )
       preview = draft.provisionalRole(userId: workspace.userId)
     }
-    busy = true
-    failure = ""
+    saveState = .saving
     renderHeaderAndValidation()
     willChange?(draft.id, preview)
 
@@ -1290,10 +1085,7 @@ final class AgentRoleEditorController: LodyFormController, UITextFieldDelegate {
       } catch {
         guard self.scopeValid else { return }
         let result = AgentRoleSections.failure(error)
-        self.busy = false
-        self.uncertain = result.uncertain
-        self.failure = result.message
-        self.errorLabel.textColor = .systemRed
+        self.saveState = result.uncertain ? .uncertain(result.message) : .failed(result.message)
         self.renderHeaderAndValidation()
         self.failed?()
       }

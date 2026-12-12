@@ -363,8 +363,22 @@ final class LodyFormTextView: UITextView, UITextViewDelegate {
 
 final class LodyFormToggle: UIView {
   let toggle = UISwitch()
+  let iconView: UIImageView?
 
-  init(id: String, title: String, isOn: Bool) {
+  init(id: String, title: String, symbol: String? = nil, isOn: Bool) {
+    let leadingIcon: UIImageView? = symbol.map { name in
+      let view = UIImageView(image: UIImage(systemName: name))
+      view.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+      view.contentMode = .scaleAspectFit
+      view.tintColor = isOn ? .lodyAccent : .lodySecondary
+      view.translatesAutoresizingMaskIntoConstraints = false
+      NSLayoutConstraint.activate([
+        view.widthAnchor.constraint(equalToConstant: 20),
+        view.heightAnchor.constraint(equalToConstant: 20),
+      ])
+      return view
+    }
+    self.iconView = leadingIcon
     super.init(frame: .zero)
     let label = UILabel()
     label.text = title
@@ -375,7 +389,11 @@ final class LodyFormToggle: UIView {
     toggle.isOn = isOn
     toggle.accessibilityIdentifier = id
     toggle.accessibilityLabel = title
-    let row = UIStackView(arrangedSubviews: [label, toggle])
+    var items: [UIView] = []
+    if let leadingIcon { items.append(leadingIcon) }
+    items.append(label)
+    items.append(toggle)
+    let row = UIStackView(arrangedSubviews: items)
     row.alignment = .center
     row.spacing = 12
     row.translatesAutoresizingMaskIntoConstraints = false
