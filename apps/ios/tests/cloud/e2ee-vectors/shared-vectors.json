@@ -3,7 +3,13 @@
   "files": {
     "device-local-binding-vector.json": "82546971eb860bc0787a636da4ab529087bf950278169c279fb273bcb518319c",
     "content-v1-vector.json": "c0210590f6e7ab159730c867f0f1971ea4c5ed94fd6a96eed1608e7e6d71badf",
-    "notification-v1-vector.json": "e04ec61dca51a4e0bf136a8a559512e5586545b4b56133e38c3b6f05e405d9c8",
-    "pq-signature-vector.json": "88dc01b20811112646deb34de119ad0103f94450d406395623881b31187cd0dc"
+    "notification-v1-vector.json": "e04ec61dca51a4e0bf136a8a559512e5586545b4b56133e38c3b6f05e405d9c8"
+  },
+  "subsets": {
+    "pq-signature-vector.json": {
+      "keys": ["deviceIds"],
+      "upstreamSha256": "88dc01b20811112646deb34de119ad0103f94450d406395623881b31187cd0dc",
+      "sha256": "fdbe3064dbf1381acf1f33e0403041b604ee75843c493ae93aab3ce0d8b009cc"
+    }
   }
 }

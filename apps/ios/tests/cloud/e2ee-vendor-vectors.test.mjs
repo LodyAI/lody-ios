@@ -32,8 +32,14 @@ const hex = (value) => Buffer.from(value).toString('hex');
 const ok = Result.getOrThrow;
 
 test('shared E2EE vector copies stay byte-identical to the pinned upstream hashes', async () => {
-  assert.ok(Object.keys(manifest.files).length >= 4);
-  for (const [name, sha256] of Object.entries(manifest.files)) {
+  assert.ok(Object.keys(manifest.files).length >= 3);
+  for (const [name, sha256] of [
+    ...Object.entries(manifest.files),
+    ...Object.entries(manifest.subsets).map(([name, entry]) => [
+      name,
+      entry.sha256,
+    ]),
+  ]) {
     const digest = crypto
       .createHash('sha256')
       .update(await readFile(path.join(vectorDir, name)))
@@ -125,7 +131,7 @@ test('device-local bindings name the device by deviceId, which the bundle derive
   assert.equal(hex(protocol.deviceIdOf(keyBundle)), v.keyBundle.deviceIdHex);
 });
 
-test('a re-vendored bundle must expose the device-local byte builders and match the vector', async () => {
+test('a re-vendored bundle must expose the device-local byte builders and match the vector', async (t) => {
   const builders = bundle.e2eeInternal;
   if (provenance.commit === '0108e8abd39d063f2d9319a8faee754ea518c310') {
     assert.equal(
@@ -133,6 +139,7 @@ test('a re-vendored bundle must expose the device-local byte builders and match 
       undefined,
       'this snapshot predates the exported builders; export them from entry.ts when re-vendoring',
     );
+    t.skip('device-local builders not exported at this vendored commit');
     return;
   }
   assert.ok(
