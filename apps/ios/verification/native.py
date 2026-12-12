@@ -52,6 +52,7 @@ LODY_KIT_SUITES = {
     'permission-question': 'PermissionQuestionViewTests',
     'repo-store': 'RepoSqliteStoreTests',
     'rust-runtime-custody': 'RustRuntimeAndCustodyTests',
+    'sealed-notification': 'SealedNotificationTests',
     'settings-sections': 'SettingsSectionsTests',
     'subagent-task-formatting': 'SubagentTaskFormattingTests',
     'today': 'TodayTests',

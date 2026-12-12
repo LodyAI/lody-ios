@@ -58,6 +58,22 @@ export const E2eeCustodyParams = z
       accountId: z.string().min(1),
       workspaceId: z.string().min(1).optional(),
     }),
+    // Replaces the push-notification subkeys the Notification Service Extension holds for one
+    // workspace (an empty list removes them). Subkeys only open notification frames.
+    z.object({
+      operation: z.literal('syncNotificationKeys'),
+      accountId: z.string().min(1),
+      workspaceId: z.string().min(1),
+      genesisHash: z.string().length(64),
+      keys: z
+        .array(
+          z.object({
+            epoch: z.number().int().nonnegative(),
+            keyBase64: z.string().min(1),
+          }),
+        )
+        .max(8),
+    }),
   ])
   .meta({ id: 'E2eeCustodyParams' });
 export type E2eeCustodyParams = z.input<typeof E2eeCustodyParams>;

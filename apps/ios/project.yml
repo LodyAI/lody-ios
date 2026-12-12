@@ -311,6 +311,7 @@ targets:
         createIntermediateGroups: false
         includes:
           - Diagnostics/DiagnosticsStore.swift
+          - Notifications/SealedNotification.swift
     info:
       path: '.generated/LodyNotificationService/Info.plist'
       properties:

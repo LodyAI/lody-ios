@@ -966,6 +966,56 @@ const materialFrom = (
   epochEnvelopes: keys.epochEnvelopes,
 });
 
+/** How many of the newest epochs keep a notification subkey, so a push sealed just before a rotation still opens. */
+export const NOTIFICATION_KEY_EPOCHS = 3;
+
+/**
+ * Notification subkeys (public `deriveNotificationKey`) of the newest epochs this device can
+ * open, for the native notification extension. Empty when the bundled protocol predates the
+ * derivation. The extension receives only these subkeys, never an epoch key.
+ */
+export async function deriveNotificationKeys(
+  upstream: UpstreamE2eeModule,
+  material: WorkspaceKeyMaterial,
+): Promise<{ epoch: number; keyBase64: string }[]> {
+  const protocol = upstream.e2eeProtocol as {
+    deriveNotificationKey?: (
+      scope: { genesis: unknown; epoch: number },
+      key: unknown,
+    ) => { _tag: string; success?: Uint8Array };
+    disposeEpochKey?: (key: unknown) => void;
+  };
+  if (typeof protocol.deriveNotificationKey !== 'function') return [];
+  const genesis = upstream.e2eeProtocol.Bytes.genesisHash(
+    hexToBytes(material.genesisHash),
+  );
+  if (genesis._tag !== 'Success') return [];
+  const out: { epoch: number; keyBase64: string }[] = [];
+  const oldest = Math.max(0, material.epoch - (NOTIFICATION_KEY_EPOCHS - 1));
+  for (let epoch = material.epoch; epoch >= oldest; epoch -= 1) {
+    try {
+      const epochKey = await Effect.runPromise(
+        readFreshEpochKey(upstream, material, epoch),
+      );
+      try {
+        const derived = protocol.deriveNotificationKey(
+          { genesis: genesis.success, epoch },
+          epochKey,
+        );
+        if (derived._tag === 'Success' && derived.success) {
+          out.push({ epoch, keyBase64: bytesToBase64(derived.success) });
+          derived.success.fill(0);
+        }
+      } finally {
+        protocol.disposeEpochKey?.(epochKey);
+      }
+    } catch {
+      // An epoch this device cannot open simply has no subkey.
+    }
+  }
+  return out;
+}
+
 function membershipIdKey(membershipId: unknown): string | undefined {
   if (typeof membershipId === 'string') {
     return membershipId.toLowerCase();
@@ -1504,6 +1554,29 @@ export class E2eeSessionController {
   }
 
   /**
+   * Gives the native notification extension the subkeys of the newest epochs (an empty list
+   * removes them). Best effort: a failure only means pushes show their generic text.
+   */
+  private syncNotificationKeys(material: WorkspaceKeyMaterial, clear = false) {
+    const send = async (keys: { epoch: number; keyBase64: string }[]) =>
+      this.bridge.custody({
+        operation: 'syncNotificationKeys',
+        accountId: material.accountId,
+        workspaceId: material.workspaceId,
+        genesisHash: material.genesisHash,
+        keys,
+      });
+    const run = clear
+      ? send([])
+      : loadUpstreamE2ee().then(async (upstream) => {
+          const keys = await deriveNotificationKeys(upstream, material);
+          if (keys.length > 0 && this.activeMaterial === material)
+            await send(keys);
+        });
+    run.catch(() => {});
+  }
+
+  /**
    * Installs verified key material (with distinct 3-seed device triad and
    * verified `LedgerView`) in memory for the active E2EE workspace.
    */
@@ -1533,6 +1606,7 @@ export class E2eeSessionController {
     this.activeWorkspaceId = material.workspaceId;
     this.activeAccountId = material.accountId;
     this.activeMode = 'e2ee';
+    this.syncNotificationKeys(material);
     if (deactivatedWorkspaceId) {
       for (const listener of this.workspaceDeactivatedListeners) {
         try {
@@ -1698,6 +1772,7 @@ export class E2eeSessionController {
       this.setRetryable(!installed);
 
       if (installed && (missing || fetched.epoch > previousEpoch)) {
+        this.syncNotificationKeys(material);
         this.publishState({
           workspaceId,
           state: 'unlocked',
@@ -1745,6 +1820,9 @@ export class E2eeSessionController {
     let deviceId: string | undefined;
     if (this.activeMaterial?.workspaceId === workspaceId) {
       deviceId = this.activeMaterial.deviceId;
+      if (state === 'revoked' || state === 'upgrade_required') {
+        this.syncNotificationKeys(this.activeMaterial, true);
+      }
       wipeKeyMaterial(this.activeMaterial);
       this.activeMaterial = undefined;
     }

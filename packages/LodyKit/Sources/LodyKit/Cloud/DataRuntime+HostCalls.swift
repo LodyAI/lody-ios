@@ -38,6 +38,7 @@ extension DataRuntime {
     case .writeSlot(let p): accountId = p.accountId
     case .deleteSlot(let p): accountId = p.accountId
     case .clearScope(let p): accountId = p.accountId
+    case .syncNotificationKeys(let p): accountId = p.accountId
     }
     guard !userId.isEmpty, accountId == userId else {
       channel.fail(id: id, method: Call.method, code: "account_changed")
@@ -59,6 +60,16 @@ extension DataRuntime {
         channel.reply(Call.self, id: id, .init(ok: true))
       case .clearScope(let p):
         try E2EEKeychain.shared.clearScope(accountId: p.accountId, workspaceId: p.workspaceId)
+        if let workspaceId = p.workspaceId { SealedNotificationKeys.remove(workspaceId: workspaceId) }
+        channel.reply(Call.self, id: id, .init(ok: true))
+      case .syncNotificationKeys(let p):
+        // Subkeys of the newest epochs, derived by the runtime; the extension never sees an epoch key.
+        let keys = p.keys.compactMap { item -> (epoch: UInt32, key: Data)? in
+          guard let epoch = UInt32(exactly: item.epoch), let key = Data(base64Encoded: item.keyBase64), key.count == 32
+          else { return nil }
+          return (epoch, key)
+        }
+        try SealedNotificationKeys.replace(workspaceId: p.workspaceId, genesisHex: p.genesisHash, keys: keys)
         channel.reply(Call.self, id: id, .init(ok: true))
       }
     } catch let error as E2EEKeychain.CustodyError {

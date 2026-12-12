@@ -99,6 +99,10 @@ final class NotificationSettingsController: UIViewController {
       guard let value = body["value"] as? Bool else { return }
       LodyPreferences.saveLiveActivities(value)
       render()
+    case ("rowToggle", "sealed-lock-screen-content"):
+      guard let value = body["value"] as? Bool else { return }
+      SealedNotificationPreference.save(value)
+      render()
     case ("rowPress", "live-activities"):
       Task {
         do { try await service.settings() }
@@ -144,6 +148,11 @@ final class NotificationSettingsController: UIViewController {
       rows.append(liveActivities)
       rows.append(.item("live-activities", text("notifications.liveActivities"), image: "gearshape", action: true, disclosure: true))
     }
+    var sealed = LodyListRow.item(
+      "sealed-lock-screen-content", text("notifications.sealedLockScreen.toggle"), image: "lock.rectangle"
+    )
+    sealed.toggle = SealedNotificationPreference.showContent
+    rows.append(sealed)
     list.setSections([
       .group("notifications", header: text("notifications.section.header"), footer: text("notifications.section.footer"), rows),
     ])

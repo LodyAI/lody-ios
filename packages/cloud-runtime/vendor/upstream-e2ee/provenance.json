@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/LodyAI/Lody",
   "branch": "main",
-  "commit": "57d7cfe4f7436072b644f1a2134dde728e1140c3",
+  "commit": "0108e8abd39d063f2d9319a8faee754ea518c310",
   "license": "AGPL-3.0-only",
   "pqWasm": {
     "pqSignatureSha256": "cbfdbbad477a8762efafdada4e8e4431c90a6bbfb6cacab3544999b7684974e4",
@@ -14,7 +14,7 @@
     },
     {
       "path": "packages/client-e2ee/src/creation.ts",
-      "sha256": "8ea677d4123011db19bbdfde3cb7a972d6dbb6a3f67eace84a13efe4d78c1d2c"
+      "sha256": "6e15e8d848ca261c6d08cbc5d31b3350739422119f8b75fefa096ae78a654465"
     },
     {
       "path": "packages/client-e2ee/src/entry-pins.ts",
@@ -326,7 +326,7 @@
     },
     {
       "path": "packages/e2ee-core/src/adapters/loro-streams/realtime-binding.ts",
-      "sha256": "d2aa73dd125e298e024a305edcf97b4ebb20d10bfb2d1f2726d6cf410c1b6bcf"
+      "sha256": "ad6b77234b1968ea73306ef095d1c4eb8bed3949faf34c615a3c8d730f005625"
     },
     {
       "path": "packages/e2ee-core/src/host/evidence.ts",
@@ -377,8 +377,12 @@
       "sha256": "975ac0636b2bd894d5b8974b43eced7e1213aae2757dcd443584da89b2a5946e"
     },
     {
+      "path": "packages/e2ee-core/src/internal/content/notification.ts",
+      "sha256": "1280025e996ee20f206c4efb68a848f499c3ffc11d13ad4ee5eb515936e2b466"
+    },
+    {
       "path": "packages/e2ee-core/src/internal/content/realtime.ts",
-      "sha256": "e02a837bf31d0cd71284e2fad9b5555175ef44c9d70a576ada014da143624e80"
+      "sha256": "bc4cb8358763ae78b7f6062ac9b13836a98053d5094cf4e356c9ffcbadbb9be4"
     },
     {
       "path": "packages/e2ee-core/src/internal/content/record-boundary.ts",
@@ -462,7 +466,7 @@
     },
     {
       "path": "packages/e2ee-core/src/internal/foundation/content-format.ts",
-      "sha256": "7998a28b494855f1121eb627abf090457658f27b6eb0c70075b5344d7d48a727"
+      "sha256": "6e457e5d9d8bd116f0dae9d0c993d237a179ac289570ed0d66cb0e309f2dfcd9"
     },
     {
       "path": "packages/e2ee-core/src/internal/foundation/device-credential-binding.ts",
@@ -530,11 +534,11 @@
     },
     {
       "path": "packages/e2ee-core/src/internal/keys/installed-keys.ts",
-      "sha256": "acab7f67bc5aa6d70d92aa55149fcb6930384d99743f69a5bec206ea1a979154"
+      "sha256": "9949f5900d9c32da4c639d0e9a62315d6d516d419aefcf4535e674a2815a0a49"
     },
     {
       "path": "packages/e2ee-core/src/internal/keys/publisher.ts",
-      "sha256": "699ea3a8122385a52eda9903fd21d20e0317f26493703aefc30fdd1119742630"
+      "sha256": "f491df0e9e162591cb069a93bae4c95abf1ca6f584f653120e66af0a6f86be9e"
     },
     {
       "path": "packages/e2ee-core/src/internal/keys/receiver.ts",
@@ -742,7 +746,7 @@
     },
     {
       "path": "packages/e2ee-core/src/protocol/index.ts",
-      "sha256": "e580b8284f282d458054fd6b6b3ec074601103f6541c0e0c32f35eab640e0ffb"
+      "sha256": "b3e68479e78b1662f7e1573650d0d903f4ad5e7ece5995de479b1bce2edcc799"
     },
     {
       "path": "packages/e2ee-core/src/services/client-approval-evidence.ts",
@@ -870,7 +874,7 @@
     },
     {
       "path": "packages/loro-streams-rpc/src/rpc.ts",
-      "sha256": "d443117a3571cf377618773d24354570b7bfbd1529b5ca9bd3d66d737fedb8d1"
+      "sha256": "a8f84ee7a624efbc78b29178d81129a8cd2363444d758252d67c45afed332a95"
     },
     {
       "path": "packages/platform/src/capabilities.ts",
@@ -1334,7 +1338,7 @@
     },
     {
       "path": "packages/shared/src/machine-flock.ts",
-      "sha256": "c2b9552e5829bae0054975aec199256c2416bbf9132493c3d95eb0f03d42fa51"
+      "sha256": "47b6b7a9fea9fa0ad7091f61ecddec865dd17be56f527a56e6a7a0337d38c71f"
     },
     {
       "path": "packages/shared/src/machine-monitor.ts",
@@ -1410,7 +1414,7 @@
     },
     {
       "path": "packages/shared/src/pi-provider-migration.ts",
-      "sha256": "96ca5b82c5e0f4b9bfbe09397d7fdd2dafdd4646679eb0d81d515e2b7ee7b74d"
+      "sha256": "922d34bac316a98a234d36389be0711d2deabfac4a9735aa6cbbb6fda3b5a46c"
     },
     {
       "path": "packages/shared/src/pinned-sections.ts",
@@ -1550,7 +1554,7 @@
     },
     {
       "path": "packages/shared/src/schema.ts",
-      "sha256": "f41956eef9cc82b8472316143fba96dc50daf05fcafa5e7d7f75302ddefec2d8"
+      "sha256": "d6b7682a5849979f16a8841e44561d8b22a4d4876d4a3952e8bc9365ee2b176f"
     },
     {
       "path": "packages/shared/src/session-access.ts",

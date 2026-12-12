@@ -218,6 +218,7 @@ final class AuthSession {
         throw AuthFailure(message: String(localized: "auth.error.invalidResponse", bundle: .lody))
       }
       try? E2EEKeychain.shared.clearScope(accountId: account.user.id, workspaceId: id)
+      SealedNotificationKeys.remove(workspaceId: id)
       E2EESessionStore.shared.clearWorkspace(id)
     } else {
       try await api.deleteWorkspace(token: credential, workspaceId: id)
@@ -384,6 +385,7 @@ final class AuthSession {
     lockRuntime?(lockReason)
     stopRuntime?()
     ShareStore.clear()
+    SealedNotificationKeys.clear()
     try await Self.onStore { try $0.clear() }
     await clearRuntimeStorage?()
   }
