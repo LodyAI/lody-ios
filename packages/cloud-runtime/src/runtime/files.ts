@@ -386,3 +386,60 @@ export async function readFile(
     bytes: response.sizeBytes,
   };
 }
+
+type DownloadChunkResponse =
+  | {
+      status: 'ok';
+      path: string;
+      revision: string;
+      sizeBytes: number;
+      offset: number;
+      data: string;
+    }
+  | { status: 'error'; code: string };
+
+export type FileChunk =
+  | {
+      status: 'ok';
+      path: string;
+      revision: string;
+      sizeBytes: number;
+      offset: number;
+      data: string;
+    }
+  | { status: 'error'; path: string; code: string };
+
+export async function readFileChunk(
+  ctx: FileContext,
+  args: { sessionId: string; path: string; offset: number; revision?: string },
+): Promise<FileChunk> {
+  const target = at(ctx, args.path);
+  const response = (await sealedRpc(
+    ctx.workspaceId,
+    ctx.machineId,
+    'file/download-chunk',
+    ctx.ownerSessionId,
+    {
+      sessionId: args.sessionId,
+      ...target,
+      offset: args.offset,
+      ...(args.revision === undefined ? {} : { revision: args.revision }),
+    },
+    ctx.getGrant,
+    ctx.signal,
+  )) as DownloadChunkResponse;
+  if (response.status !== 'ok')
+    return {
+      status: 'error',
+      path: args.path,
+      code: response.code || 'read_failed',
+    };
+  return {
+    status: 'ok',
+    path: shown(ctx, response.path, target.rootId),
+    revision: response.revision,
+    sizeBytes: response.sizeBytes,
+    offset: response.offset,
+    data: response.data,
+  };
+}

@@ -21,6 +21,8 @@ final class FileReadErrorMapperTests: XCTestCase {
       "invalid_path": "native.file.error.invalidPath",
       "unsupported_protocol": "native.file.error.unsupportedProtocol",
       "transient_io": "native.file.error.transientIo",
+      "paid_plan_required": "native.file.error.paidPlanRequired",
+      "file_changed": "native.file.error.fileChanged",
     ]
 
     let generic = FileReadErrorMapper.message(forCode: "unrecognized_code")

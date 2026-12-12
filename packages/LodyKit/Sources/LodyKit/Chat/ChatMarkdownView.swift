@@ -61,6 +61,13 @@ final class ChatMarkdownView: UIView {
     }
   }
   var onLink: ((String) -> Void)?
+  var onLayoutChange: (() -> Void)?
+  var sessionId: String = "" {
+    didSet {
+      guard sessionId != oldValue else { return }
+      for block in blocks { block.view.sessionId = sessionId }
+    }
+  }
   weak var trackedScrollView: UIScrollView? {
     didSet {
       guard trackedScrollView !== oldValue else { return }
@@ -90,6 +97,12 @@ final class ChatMarkdownView: UIView {
     for (index, source) in sources.enumerated() {
       if index == blocks.count {
         let block = Block()
+        block.view.sessionId = sessionId
+        block.view.onAttachmentSizeChanged = { [weak self] in
+          guard let self else { return }
+          self.invalidateMeasuredWidths()
+          self.onLayoutChange?()
+        }
         block.view.linkHandler = { [weak self] payload, _, _ in
           switch payload {
           case .url(let url): self?.onLink?(url.absoluteString)
@@ -156,6 +169,13 @@ final class ChatMarkdownView: UIView {
       }
     }
     measure(width: width)
+  }
+
+  func invalidateMeasuredWidths() {
+    for block in blocks { block.width = 0 }
+    if measuredWidth > 0 {
+      measure(width: measuredWidth)
+    }
   }
 
   func measure(width: CGFloat) {

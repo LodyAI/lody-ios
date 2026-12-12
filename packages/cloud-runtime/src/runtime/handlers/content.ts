@@ -4,6 +4,7 @@ import {
   listDir,
   listSessionDir,
   readFile,
+  readFileChunk,
   turnDiff,
   workspaceChanges,
 } from '../files';
@@ -36,6 +37,16 @@ export function registerContent(ctx: RuntimeContext) {
   channel.handle('readFile', (args) =>
     readFile(machineFor(ctx, args.sessionId, args.path), args),
   );
+  channel.handle('readFileChunk', (args) => {
+    const files = machineFor(ctx, args.sessionId, args.path);
+    if (!supportsFileDownload(state, files.machineId))
+      return {
+        status: 'error' as const,
+        path: args.path,
+        code: 'unsupported_protocol',
+      };
+    return readFileChunk(files, args);
+  });
   channel.handle('listDir', async (args) => {
     if (args.workspaceId !== state.workspace)
       throw new Error('metadata_not_ready');
@@ -71,4 +82,16 @@ export function listsSessionFolders(
     Number((capabilities as Record<string, unknown>).sessionDirectoryListing) >=
     1
   );
+}
+
+/** Machine meta `protocolCapabilities.fileDownload` >= 1; missing means unsupported. */
+export function supportsFileDownload(
+  state: RuntimeContext['state'],
+  machineId: string,
+): boolean {
+  const flock = state.metaReplica?.flock;
+  if (!flock) return false;
+  const capabilities = machineMeta(flock, machineId).protocolCapabilities;
+  if (!capabilities || typeof capabilities !== 'object') return false;
+  return Number((capabilities as Record<string, unknown>).fileDownload) >= 1;
 }
