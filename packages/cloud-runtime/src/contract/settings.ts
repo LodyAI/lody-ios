@@ -1,4 +1,5 @@
 import { z } from 'zod/v4';
+import { Capability } from './projects.ts';
 import { providerAdvancedFields, ProviderPreset } from './provider-details.ts';
 
 const settingsScope = {
@@ -38,6 +39,24 @@ export const RemoteSettingsResult = z
   .object({ settings: z.array(RemoteSetting) })
   .meta({ id: 'RemoteSettingsResult' });
 
+export const AgentRoleRunConfig = z
+  .object({
+    modelId: z.string().optional(),
+    modeId: z.string().optional(),
+    // Strings or booleans only (the runtime filters); Swift reads JSONValue.
+    configOptionValues: z.record(z.string(), z.unknown()).optional(),
+  })
+  .meta({ id: 'AgentRoleRunConfig' });
+
+export const AgentRoleTargetInput = z
+  .object({
+    machineId: z.string().min(1),
+    agentConfigId: z.string().min(1),
+    alias: z.string().optional(),
+    runConfig: AgentRoleRunConfig.optional(),
+  })
+  .meta({ id: 'AgentRoleTargetInput' });
+
 export const AgentRoleItem = z
   .object({
     id: z.string().min(1),
@@ -56,14 +75,7 @@ export const AgentRoleItem = z
         agentConfigId: z.string().min(1),
         alias: z.string().optional(),
         /** What this target pins; secret-shaped option keys never leave the row. */
-        runConfig: z
-          .object({
-            modelId: z.string().optional(),
-            modeId: z.string().optional(),
-            // Strings or booleans only (the runtime filters); Swift reads JSONValue.
-            configOptionValues: z.record(z.string(), z.unknown()).optional(),
-          })
-          .optional(),
+        runConfig: AgentRoleRunConfig.optional(),
         machineName: z.string(),
         agentName: z.string(),
         state: z.enum(['configured', 'machineUnavailable', 'agentUnavailable']),
@@ -88,22 +100,11 @@ export const AgentRolesParams = z
         /** One short glyph (web `normalizeAgentRoleEmoji`); omitted keeps the stored one. */
         emoji: z.string().optional(),
       }),
-      target: z
-        .object({
-          machineId: z.string().min(1),
-          agentConfigId: z.string().min(1),
-        })
-        .optional(),
-      targetChanges: z
-        .array(
-          z.object({
-            fromMachineId: z.string().min(1),
-            machineId: z.string().min(1),
-            agentConfigId: z.string().min(1),
-          }),
-        )
-        .max(64)
-        .optional(),
+      /**
+       * Full target list for authoring (v1 for 1 target, v2 for 2+). Required when
+       * creating (`base === null`); omitted on an edit to update metadata only.
+       */
+      targets: z.array(AgentRoleTargetInput).min(1).max(64).optional(),
     }),
     z.object({
       ...settingsScope,
@@ -126,6 +127,10 @@ export const AgentRoleSnapshot = z
         agentType: z.string().optional(),
       }),
     ),
+    /** Capabilities probed for each agent config (sensitive Role option keys stripped). */
+    capabilities: z.array(Capability).optional(),
+    /** Online machine IDs when workspace presence is live. */
+    onlineMachineIds: z.array(z.string()).optional(),
   })
   .meta({ id: 'AgentRoleSnapshot' });
 

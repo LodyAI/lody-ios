@@ -35,13 +35,14 @@ export function isSensitiveConfigOptionKey(id: string): boolean {
 export function sanitizeConfigOptionValues(
   raw: unknown,
   maxKeys = 64,
+  isSensitive: (key: string) => boolean = isSensitiveConfigOptionKey,
 ): Record<string, string | boolean> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const entries = Object.entries(raw as Record<string, unknown>).filter(
     ([key, value]) =>
       key.length > 0 &&
       key.length <= 128 &&
-      !SENSITIVE_OPTION_KEY.test(key) &&
+      !isSensitive(key) &&
       (typeof value === 'boolean' ||
         (typeof value === 'string' && value.length > 0 && value.length <= 512)),
   ) as [string, string | boolean][];

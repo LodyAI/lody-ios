@@ -237,10 +237,12 @@
         "promptPrefix": "Review carefully",
         "visibility": "workspace"
       },
-      "target": {
-        "machineId": "machine-1",
-        "agentConfigId": "agent-1"
-      }
+      "targets": [
+        {
+          "machineId": "machine-1",
+          "agentConfigId": "agent-1"
+        }
+      ]
     }
   },
   {

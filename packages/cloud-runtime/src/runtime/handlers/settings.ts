@@ -23,7 +23,12 @@ import {
 } from '../provider-detail';
 import { createProviderRpc } from '../provider-rpc';
 import { projectRows } from '../../protocol/catalog';
-import { scopedWorkspaceGrant, type RuntimeContext } from './context.ts';
+import {
+  scopedWorkspaceGrant,
+  syncWorkspaceReplica,
+  waitForMetaAndMachines,
+  type RuntimeContext,
+} from './context.ts';
 
 export function registerSettings(ctx: RuntimeContext) {
   const { channel, state, getGrant } = ctx;
@@ -72,17 +77,8 @@ export function registerSettings(ctx: RuntimeContext) {
     };
   });
   channel.handle('machineSettings', async (args) => {
-    if (args.action === 'list' && args.workspaceId === state.workspace) {
-      await waitCatchUp(['meta']);
-      if (args.workspaceId === state.workspace) {
-        const machineModes = new Set<string>([
-          ...state.machineReplicas.keys(),
-          ...(state.catalogs.get('meta')?.machineIds ?? []),
-          ...(state.catchingUp?.keys() ?? []),
-        ]);
-        machineModes.delete('meta');
-        await waitCatchUp([...machineModes]);
-      }
+    if (args.action === 'list') {
+      await waitForMetaAndMachines(state, args.workspaceId);
     }
     const { check, scopedGrant } = replicaScope(args);
     const replica = state.metaReplica!;
@@ -320,44 +316,27 @@ export function registerSettings(ctx: RuntimeContext) {
         : undefined,
     );
   });
-  async function waitCatchUp(modes: readonly string[]) {
-    const pending = modes.flatMap((mode) => {
-      const waiting =
-        mode === 'meta'
-          ? state.unhealthy.has('meta') || !state.metaReplica
-          : state.unhealthy.has(mode) || !state.machineReplicas.has(mode);
-      const wait = waiting ? state.catchingUp?.get(mode) : undefined;
-      return wait ? [wait] : [];
-    });
-    if (!pending.length) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      Promise.all(pending),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, 3000);
-      }),
-    ]);
-    if (timer !== undefined) clearTimeout(timer);
-  }
   channel.handle('agentRoles', async (args) => {
-    if (args.action === 'list' && args.workspaceId === state.workspace) {
-      await waitCatchUp(['meta']);
-      if (args.workspaceId === state.workspace) {
-        const machineModes = new Set<string>([
-          ...state.machineReplicas.keys(),
-          ...(state.catalogs.get('meta')?.machineIds ?? []),
-          ...(state.catchingUp?.keys() ?? []),
-        ]);
-        machineModes.delete('meta');
-        await waitCatchUp([...machineModes]);
-      }
+    if (args.action === 'list') {
+      await waitForMetaAndMachines(state, args.workspaceId);
     }
     const { flock, check, scopedGrant } = replicaScope(args);
     const machines = new Map(
       [...state.machineReplicas].filter(([id]) => !state.unhealthy.has(id)),
     );
+    let request: Parameters<typeof roleSettings>[0];
+    if (args.action === 'save') {
+      if (args.base === null) {
+        if (!args.targets?.length) throw new Error('role_invalid');
+        request = { ...args, base: null, targets: args.targets };
+      } else {
+        request = { ...args, base: args.base };
+      }
+    } else {
+      request = args;
+    }
     return roleSettings(
-      args,
+      request,
       args.userId,
       flock,
       machines,
@@ -366,16 +345,10 @@ export function registerSettings(ctx: RuntimeContext) {
       check,
       {
         workspaceReplica: () => state.workspaceReplica,
+        presence: state.presence,
         onStreamDiscovered: () => ctx.refreshWorkspace(),
-        onWritten: (written, created) => {
-          const live = state.workspaceReplica;
-          if (created || live?.missing) {
-            ctx.refreshWorkspace();
-            return;
-          }
-          if (live && live.synced && !live.missing)
-            live.flock.importFile(written.exportFile());
-        },
+        onWritten: (written, created) =>
+          syncWorkspaceReplica(ctx, written, created),
       },
     );
   });

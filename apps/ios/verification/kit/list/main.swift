@@ -820,6 +820,7 @@ struct ChatListStatusHooks {}
   var status: ChatListStatusHooks?
   var previewControllerProvider: ((_ row: LodyListRow, _ width: CGFloat) -> UIViewController?)?
   var isReordering = false
+  var selectingArchive = false
   var archivedStyle = false
   var projectIndexEnabled = false
   var pinsGroupLabels = false
