@@ -887,6 +887,12 @@ final class SessionComposerModelTests: XCTestCase {
     composer.pick("agent", "a1")
     XCTAssertEqual(composer.matchedAgentConfigId, "a2", "locked session must ignore agent picks")
 
+    composer.configureSwitch(session: submitted, pendingId: "missing", supported: true)
+    XCTAssertTrue(composer.awaitingAgent)
+    XCTAssertFalse(composer.steerable)
+    composer.configureSwitch(session: submitted, pendingId: "a1", supported: true)
+    XCTAssertEqual(composer.turnAgent?.id, "a1")
+    XCTAssertFalse(composer.awaitingAgent)
     composer.configureSwitch(session: submitted, supported: true)
     composer.hydrate(pending: nil, ready: true, snapshot: ModelChoice(modelId: "sonnet"), role: nil, turnKey: "turn:1")
     composer.pick("agent", "a4")

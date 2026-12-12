@@ -133,12 +133,8 @@ final class SessionComposerModel {
   private var lastOutboxSendId = ""
   private var capabilityKey: String?
   private(set) var capabilityTask: Task<Void, Never>?
-  /// The last options read failed, or the runtime listed this conversation's computer before
-  /// its capability or agent caught up; `optionsChanged` reads it again.
-  private var optionsRead: OptionsRead?
-  /// The most recent load request, used to build probe/refresh requests after switching agents on a draft Tab.
+  /// The active provider's request, shared by option refreshes and capability probes.
   private var lastRead: OptionsRead?
-  /// Most recent creation options snapshot, used to resolve capabilities immediately when a draft Tab switches agent.
   private var latestOptions: CreationOptions?
   /// The conversation's agent config was probed once for a missing capability (per load key).
   private var probed = false
@@ -150,17 +146,22 @@ final class SessionComposerModel {
   private var switchSupported = false
   private var baseAgentId: String?
   private(set) var stagedAgent: CreationAgent?
-  private var pendingAgent: CreationAgent?
-  var turnAgent: CreationAgent? { stagedAgent ?? pendingAgent }
+  // A handover can arrive before the agent catalog. Never fall back to the old provider.
+  private var pendingAgentId: String?
+  private var targetId: String? { stagedAgent?.id ?? pendingAgentId }
+  var turnAgent: CreationAgent? {
+    guard switchSupported, let targetId else { return nil }
+    return machineAgents.first { $0.id == targetId && $0.machineId == machineId }
+  }
+  var awaitingAgent: Bool { targetId != nil && turnAgent == nil }
   private var canSelectAgent: Bool {
-    !isQueueEditing && (isDraftTab || (switchSupported && machineAgents.count > 1))
+    !isQueueEditing && (isDraftTab || (switchSupported && machineAgents.contains { $0.id != baseAgentId }))
   }
 
   func configureSwitch(session: SessionItem, pendingId: String? = nil, supported: Bool) {
     switchSupported = supported
-    pendingAgent = supported && pendingId != session.agentConfigId
-      ? machineAgents.first { $0.id == pendingId && $0.machineId == session.machineId } : nil
-    baseAgentId = pendingAgent?.id ?? session.agentConfigId ?? machineAgents.first {
+    pendingAgentId = pendingId != session.agentConfigId ? pendingId : nil
+    baseAgentId = pendingAgentId ?? session.agentConfigId ?? machineAgents.first {
       $0.cliType == session.cliType && $0.agentType == session.agentType
     }?.id
     if let stagedAgent, !supported || stagedAgent.id == baseAgentId || stagedAgent.machineId != session.machineId {
@@ -243,7 +244,7 @@ final class SessionComposerModel {
       return syncProjection.choice ?? ModelChoice()
     }
   }
-  var steerable: Bool { capability?.steer == true }
+  var steerable: Bool { targetId == nil && capability?.steer == true }
 
   /// Hydrates composer state from the session feed and durable outbox.
   ///
@@ -272,18 +273,11 @@ final class SessionComposerModel {
     } else {
       nextProjection = .unresolved
     }
-    if stagedAgent != nil && !isQueueEditing {
-      syncProjection = nextProjection
+    syncProjection = nextProjection
+    // The queue edit or staged provider owns the visible settings until we leave it.
+    if isQueueEditing || stagedAgent != nil {
       durableRole = role
       durableMcpIds = mcpServerIds
-      return
-    }
-    syncProjection = nextProjection
-
-    // While editing a queued row in the composer, preserve the edit's own run-config scope.
-    if queueEditScope != nil {
-      if role != durableRole { durableRole = role }
-      if mcpServerIds != durableMcpIds { durableMcpIds = mcpServerIds }
       return
     }
 
@@ -351,14 +345,9 @@ final class SessionComposerModel {
 
   func load(workspaceId: String, projectId: String?, session: SessionItem, isDraftTab: Bool = false) {
     var session = session
-    if let target = turnAgent, !isQueueEditing {
-      session.agentConfigId = target.id
-      session.cliType = target.cliType
-      session.agentType = target.agentType
-    }
+    if let target = turnAgent, !isQueueEditing { session.selectAgent(target) }
     self.isDraftTab = isDraftTab
     self.sessionProjectId = session.projectId
-    if !isDraftTab && capability != nil && agentName != nil { optionsRead = nil }
     let key = Self.loadKey(workspaceId: workspaceId, projectId: projectId, session: session)
     guard key != capabilityKey else { return }
     agentAsset = LodyAgentIcon.asset(cliType: session.cliType, agentType: session.agentType)
@@ -368,7 +357,6 @@ final class SessionComposerModel {
     matchedAgentConfigId = session.agentConfigId
     capabilityKey = key
     capabilityTask?.cancel()
-    optionsRead = nil
     lastRead = nil
     probed = false
     configuredName = session.agentConfigId.flatMap { service.configName(session.machineId, $0) }
@@ -401,7 +389,9 @@ final class SessionComposerModel {
     if !mcpLoaded, !mcpKey.isEmpty {
       readMcp(mcpKey)
     }
-    guard let read = optionsRead, let key = capabilityKey else { return }
+    // A selectable picker needs catalog changes even after the current provider is ready.
+    guard isDraftTab || switchSupported || capability == nil || agentName == nil,
+          let read = lastRead, let key = capabilityKey else { return }
     readOptions(read, key: key, retry: true)
   }
 
@@ -418,7 +408,6 @@ final class SessionComposerModel {
   }
 
   private func readOptions(_ read: OptionsRead, key: String, retry: Bool) {
-    optionsRead = read
     capabilityTask?.cancel()
     let service = service, session = read.session
     capabilityTask = Task { [weak self] in
@@ -451,13 +440,17 @@ final class SessionComposerModel {
       self.capability = capability ?? (retry ? self.capability : nil)
       self.agentName = agentName ?? (retry ? self.agentName : nil)
       if let configId = session.agentConfigId, let name = service.configName(session.machineId, configId) { self.configuredName = name }
-      if !self.isDraftTab && self.capability != nil && self.agentName != nil { self.optionsRead = nil }
-      if self.capability == nil, !self.probed, let configId = session.agentConfigId, self.online.contains(configId) {
-        self.probed = true
-        self.probeTask = Task { await service.probe(read.workspaceId, read.projectId, configId) }
-      }
+      self.probeIfNeeded()
       self.changed?()
     }
+  }
+
+  private func probeIfNeeded() {
+    guard capability == nil, !probed, let read = lastRead,
+          let id = read.session.agentConfigId, online.contains(id) else { return }
+    probed = true
+    let service = service
+    probeTask = Task { await service.probe(read.workspaceId, read.projectId, id) }
   }
 
   private func loadRoles(_ workspaceId: String) {
@@ -598,21 +591,14 @@ final class SessionComposerModel {
         cliType: agent.cliType, agentType: agent.agentType)
     }
     if var read = lastRead {
-      read.session.agentConfigId = agent.id
-      read.session.cliType = agent.cliType
-      read.session.agentType = agent.agentType
+      read.session.selectAgent(agent)
       lastRead = read
-      optionsRead = read
       capabilityKey = Self.loadKey(workspaceId: read.workspaceId, projectId: read.projectId, session: read.session)
     }
     probed = false
     probeTask?.cancel()
     probeTask = nil
-    if capability == nil, online.contains(agent.id), let read = lastRead {
-      probed = true
-      let service = service
-      probeTask = Task { await service.probe(read.workspaceId, read.projectId, agent.id) }
-    }
+    probeIfNeeded()
     if resetChoice {
       localState = isDraftTab ? .inherited : .edited(choice: ModelChoice(), fields: EditedFields(), awaitingInitialSync: false)
       if isDraftTab { syncProjection = .unresolved }
@@ -961,5 +947,14 @@ final class SessionComposerModel {
       modeId: runConfig.modeId ?? fallback.modeId,
       configOptionValues: values.isEmpty ? nil : values
     )
+  }
+}
+
+extension SessionItem {
+  mutating func selectAgent(_ agent: CreationAgent) {
+    guard agent.machineId == machineId else { return }
+    agentConfigId = agent.id
+    cliType = agent.cliType
+    agentType = agent.agentType
   }
 }
