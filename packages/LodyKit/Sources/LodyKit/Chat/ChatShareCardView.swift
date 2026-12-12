@@ -720,16 +720,6 @@ final class ChatShareCardView: UIView {
     paragraph.maximumLineHeight = lineHeight
     paragraph.lineBreakMode = .byWordWrapping
 
-    let base = NSAttributedString(
-      string: message.text,
-      attributes: [
-        .font: font,
-        .foregroundColor: palette.foreground,
-        .paragraphStyle: paragraph,
-        .baselineOffset: (lineHeight - font.lineHeight) / 2,
-      ]
-    )
-
     let references = (message.references ?? []).map { ref in
       ChatTextReference(
         start: ref.start,
@@ -740,37 +730,139 @@ final class ChatShareCardView: UIView {
       )
     }
 
-    let decorated = ChatUserMentions.decorate(
-      base,
-      references: references,
-      repository: repository,
-      traits: traits,
-      expandQuotes: true,
-      accentColor: palette.mentionInk,
-      chipFill: palette.mentionChipFill,
-      quoteColor: palette.secondaryForeground
-    )
+    let quoteRefs = references
+      .filter { $0.kind == "message_quote" }
+      .sorted { $0.start < $1.start }
 
-    let slices = Self.sliceAttributedString(decorated, maxCharsPerSlice: 2_400)
+    let addPlainSlices: (String, [ChatTextReference], inout CGFloat) -> Void = { plainText, plainRefs, y in
+      let base = NSAttributedString(
+        string: plainText,
+        attributes: [
+          .font: font,
+          .foregroundColor: palette.foreground,
+          .paragraphStyle: paragraph,
+          .baselineOffset: (lineHeight - font.lineHeight) / 2,
+        ]
+      )
+      let decorated = ChatUserMentions.decorate(
+        base,
+        references: plainRefs,
+        repository: repository,
+        traits: traits,
+        expandQuotes: true,
+        accentColor: palette.mentionInk,
+        chipFill: palette.mentionChipFill,
+        quoteColor: palette.secondaryForeground
+      )
+      let slices = Self.sliceAttributedString(decorated, maxCharsPerSlice: 2_400)
+      for (sliceIndex, slice) in slices.enumerated() {
+        if sliceIndex > 0 { y += 4 }
+        let chips = ChatReferenceChipsView()
+        chips.quoteBarColor = palette.quoteBar
+        let label = CKTextView()
+        label.isUserInteractionEnabled = false
+        label.setText(slice, animate: false, reset: true)
+        let fitted = label.sizeThatFits(CGSize(width: textWidth, height: .greatestFiniteMagnitude))
+        let sliceHeight = max(lineHeight, ceil(fitted.height))
+        let sliceContainer = UIView(frame: CGRect(x: layout.promptPadH, y: y, width: textWidth, height: sliceHeight))
+        label.frame = sliceContainer.bounds
+        label.linkHitHeight = sliceHeight
+        chips.frame = sliceContainer.bounds
+        chips.update(label: label)
+        sliceContainer.addSubview(chips)
+        sliceContainer.addSubview(label)
+        box.addSubview(sliceContainer)
+        y += sliceHeight
+      }
+    }
+
     var innerY = layout.promptPadV
-    for (sliceIndex, slice) in slices.enumerated() {
-      if sliceIndex > 0 { innerY += 4 }
-      let chips = ChatReferenceChipsView()
-      chips.quoteBarColor = palette.quoteBar
-      let label = CKTextView()
-      label.isUserInteractionEnabled = false
-      label.setText(slice, animate: false, reset: true)
-      let fitted = label.sizeThatFits(CGSize(width: textWidth, height: .greatestFiniteMagnitude))
-      let sliceHeight = max(lineHeight, ceil(fitted.height))
-      let sliceContainer = UIView(frame: CGRect(x: layout.promptPadH, y: innerY, width: textWidth, height: sliceHeight))
-      label.frame = sliceContainer.bounds
-      label.linkHitHeight = sliceHeight
-      chips.frame = sliceContainer.bounds
-      chips.update(label: label)
-      sliceContainer.addSubview(chips)
-      sliceContainer.addSubview(label)
-      box.addSubview(sliceContainer)
-      innerY += sliceHeight
+    if quoteRefs.isEmpty {
+      addPlainSlices(message.text, references, &innerY)
+    } else {
+      let ns = message.text as NSString
+      let mentionRefs = references.filter { $0.kind != "message_quote" }
+      enum PromptSegment {
+        case plain(String, [ChatTextReference], followsQuote: Bool)
+        case quote(String)
+      }
+      var segments: [PromptSegment] = []
+      func appendPlain(from: Int, to: Int, followsQuote: Bool) {
+        var start = max(0, min(from, ns.length))
+        var end = max(start, min(to, ns.length))
+        let inSlice = mentionRefs.filter { $0.start >= start && $0.end <= end }
+        let minStart = inSlice.map(\.start).min() ?? end
+        let maxEnd = inSlice.map(\.end).max() ?? start
+        let whitespace = CharacterSet.whitespacesAndNewlines
+        while start < minStart, let scalar = UnicodeScalar(ns.character(at: start)), whitespace.contains(scalar) {
+          start += 1
+        }
+        while end > max(start, maxEnd), let scalar = UnicodeScalar(ns.character(at: end - 1)), whitespace.contains(scalar) {
+          end -= 1
+        }
+        guard end > start else { return }
+        let text = ns.substring(with: NSRange(location: start, length: end - start))
+        let rebased = mentionRefs.compactMap { ref -> ChatTextReference? in
+          guard ref.start >= start, ref.end <= end else { return nil }
+          return ChatTextReference(
+            start: ref.start - start,
+            end: ref.end - start,
+            kind: ref.kind,
+            target: ref.target,
+            quote: ref.quote
+          )
+        }
+        segments.append(.plain(text, rebased, followsQuote: followsQuote))
+      }
+
+      var cursor = 0
+      var lastWasQuote = false
+      for ref in quoteRefs {
+        let start = max(cursor, min(ref.start, ns.length))
+        let end = max(start, min(ref.end, ns.length))
+        guard end > start else { continue }
+        appendPlain(from: cursor, to: start, followsQuote: lastWasQuote)
+        let slice = ns.substring(with: NSRange(location: start, length: end - start))
+        let snapshot = ref.quote ?? Self.decodeWireQuoteBlock(slice) ?? slice
+        segments.append(.quote(snapshot))
+        cursor = end
+        lastWasQuote = true
+      }
+      appendPlain(from: cursor, to: ns.length, followsQuote: lastWasQuote)
+
+      let barWidth: CGFloat = 3
+      let barGap: CGFloat = 10
+      let quoteContentWidth = max(1, textWidth - barWidth - barGap)
+      for (index, segment) in segments.enumerated() {
+        if index > 0 {
+          switch segment {
+          case .plain(_, _, followsQuote: true): innerY += 6
+          default: innerY += 12
+          }
+        }
+        switch segment {
+        case let .plain(text, refs, _):
+          addPlainSlices(text, refs, &innerY)
+        case let .quote(snapshot):
+          let renderedQuote = buildMarkdownBlocksView(
+            text: snapshot,
+            width: quoteContentWidth,
+            palette: palette,
+            traits: traits,
+            bodyColor: palette.secondaryForeground
+          )
+          let quoteHeight = max(lineHeight, renderedQuote.bounds.height)
+          let rowView = UIView(frame: CGRect(x: layout.promptPadH, y: innerY, width: textWidth, height: quoteHeight))
+          let bar = UIView(frame: CGRect(x: 0, y: 0, width: barWidth, height: quoteHeight))
+          bar.backgroundColor = palette.quoteBar
+          bar.layer.cornerRadius = barWidth / 2
+          renderedQuote.frame.origin = CGPoint(x: barWidth + barGap, y: 0)
+          rowView.addSubview(bar)
+          rowView.addSubview(renderedQuote)
+          box.addSubview(rowView)
+          innerY += quoteHeight
+        }
+      }
     }
 
     let boxHeight = ceil(innerY + layout.promptPadV)
@@ -784,9 +876,26 @@ final class ChatShareCardView: UIView {
     palette: ChatShareTheme.Palette,
     traits: UITraitCollection
   ) -> UIView {
+    buildMarkdownBlocksView(
+      text: message.text,
+      width: width,
+      palette: palette,
+      traits: traits,
+      bodyColor: nil
+    )
+  }
+
+  private func buildMarkdownBlocksView(
+    text: String,
+    width: CGFloat,
+    palette: ChatShareTheme.Palette,
+    traits: UITraitCollection,
+    bodyColor: UIColor?
+  ) -> UIView {
     let container = UIView()
     var theme = MarkdownTheme()
     let bodyFont = UIFont.systemFont(ofSize: ChatShareCardFormatting.bodyFontSize)
+    let resolvedBodyColor = bodyColor ?? palette.foreground
     theme.fonts.body = bodyFont
     theme.fonts.bold = bodyFont.bold
     theme.fonts.italic = bodyFont.italic
@@ -795,10 +904,10 @@ final class ChatShareCardView: UIView {
     theme.fonts.title = .systemFont(ofSize: 17, weight: .semibold)
     theme.fonts.largeTitle = .systemFont(ofSize: 20, weight: .semibold)
     theme.fonts.footnote = .systemFont(ofSize: 13, weight: .regular)
-    theme.colors.body = palette.foreground
+    theme.colors.body = resolvedBodyColor
     theme.colors.code = palette.inlineCodeInk
     theme.colors.highlight = palette.linkColor
-    theme.colors.emphasis = palette.foreground
+    theme.colors.emphasis = resolvedBodyColor
     theme.colors.codeBackground = palette.inlineCodeFill
     theme.colors.codeBlockBackground = palette.codeBlockFill
     theme.colors.codeBlockBarBackground = .clear
@@ -809,7 +918,7 @@ final class ChatShareCardView: UIView {
     theme.spacings.headingBefore = 14
     theme.spacings.final = 0
 
-    let parsed = MarkdownParser().parse(message.text)
+    let parsed = MarkdownParser().parse(text)
     let rubyBlocks = MarkdownRuby.blocks(parsed.document)
     let mermaidBlocks = MarkdownMermaid.blocks(rubyBlocks)
     let rendered = parsed.renderedContent(theme: theme)
@@ -1085,6 +1194,18 @@ final class ChatShareCardView: UIView {
       overflow = max(overflow, horizontalOverflow(subview))
     }
     return overflow
+  }
+
+  private static func decodeWireQuoteBlock(_ block: String) -> String? {
+    let header = "<message-quote>\nQuoted message (context):\n"
+    let footer = "\n</message-quote>"
+    guard block.hasPrefix(header), block.hasSuffix(footer),
+          block.count > header.count + footer.count else { return nil }
+    let innerStart = block.index(block.startIndex, offsetBy: header.count)
+    let innerEnd = block.index(block.endIndex, offsetBy: -footer.count)
+    let lines = block[innerStart..<innerEnd].split(separator: "\n", omittingEmptySubsequences: false)
+    guard lines.allSatisfy({ $0.hasPrefix("> ") }) else { return nil }
+    return lines.map { String($0.dropFirst(2)) }.joined(separator: "\n")
   }
 
   private static func sliceAttributedString(_ text: NSAttributedString, maxCharsPerSlice: Int) -> [NSAttributedString] {

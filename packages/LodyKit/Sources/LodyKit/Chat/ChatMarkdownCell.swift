@@ -26,10 +26,14 @@ final class ChatMarkdownCell: UICollectionViewCell {
     self.row = row
     topInset = ChatRowPadding.top(kind: row.kind, previousKind: previousKind)
     if self.markdown !== markdown {
-      if self.markdown?.superview === contentView {
-        self.markdown?.clearSelection()
-        self.markdown?.removeFromSuperview()
+      if let previous = self.markdown {
+        ChatQuoteHighlightLayer.clear(from: previous)
+        if previous.superview === contentView {
+          previous.clearSelection()
+          previous.removeFromSuperview()
+        }
       }
+      ChatQuoteHighlightLayer.clear(from: markdown)
       self.markdown = markdown
       contentView.addSubview(markdown)
     }
@@ -57,6 +61,7 @@ final class ChatMarkdownCell: UICollectionViewCell {
 
   override func prepareForReuse() {
     super.prepareForReuse()
+    ChatQuoteHighlightLayer.clear(from: contentView)
     row = nil
     topInset = ChatRowPadding.content
     displayActive = true

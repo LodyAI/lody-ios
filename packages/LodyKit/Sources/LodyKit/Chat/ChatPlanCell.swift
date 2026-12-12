@@ -98,7 +98,11 @@ final class ChatPlanCell: UICollectionViewCell {
     self.expanded = expanded
     if self.markdown !== markdown {
       clearSelection()
-      if self.markdown?.superview === viewport { self.markdown?.removeFromSuperview() }
+      if let previous = self.markdown {
+        ChatQuoteHighlightLayer.clear(from: previous)
+        if previous.superview === viewport { previous.removeFromSuperview() }
+      }
+      ChatQuoteHighlightLayer.clear(from: markdown)
       self.markdown = markdown
       viewport.addSubview(markdown)
     }
@@ -126,6 +130,7 @@ final class ChatPlanCell: UICollectionViewCell {
 
   override func prepareForReuse() {
     super.prepareForReuse()
+    ChatQuoteHighlightLayer.clear(from: contentView)
     clearSelection()
     if markdown?.superview === viewport {
       markdown?.onLink = nil

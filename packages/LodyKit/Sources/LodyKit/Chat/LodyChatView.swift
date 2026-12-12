@@ -179,6 +179,10 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   var findNeedsInitialPosition = false
   var findFocusRequest: Bool?
   let findHighlightedViews = NSHashTable<UIView>.weakObjects()
+  let quoteHighlightedViews = NSHashTable<UIView>.weakObjects()
+  var quoteHighlightFadeTimer: Timer?
+  var quoteHighlightClearTimer: Timer?
+  var quoteJumpToken = 0
   var composer = ChatComposerView(frame: .zero)
   var composerBottom: NSLayoutConstraint!
   var composerRetired = false
@@ -622,7 +626,9 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         self?.presentAuthorDetails(author, canOpenSource: row.authorSourceNavigable, from: sourceView)
       }
       cell.onOpenSourceSession = { [weak self] sessionId in self?.onOperationOpen(sessionId) }
-      cell.label.onLink = row.kind == "user" ? { [weak self] in self?.openUserMessageLink($0) } : nil
+      cell.label.onLink = row.kind == "user" ? { [weak self] in
+        self?.openUserMessageLink($0, fromRowID: row.id, fromEntryID: row.entryID)
+      } : nil
       cell.onToggle = { [weak self] in self?.toggleExpansion(row) }
       cell.onActivate = { [weak self] in
         guard let self, let index = self.dataSource.indexPath(for: row.id) else { return }
@@ -904,10 +910,13 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   }
 
   override func willMove(toSuperview newSuperview: UIView?) {
-    if newSuperview == nil, navigation.parent != nil {
-      navigation.willMove(toParent: nil)
-      navigation.view.removeFromSuperview()
-      navigation.removeFromParent()
+    if newSuperview == nil {
+      clearQuoteHighlights()
+      if navigation.parent != nil {
+        navigation.willMove(toParent: nil)
+        navigation.view.removeFromSuperview()
+        navigation.removeFromParent()
+      }
     }
     super.willMove(toSuperview: newSuperview)
   }
@@ -1050,11 +1059,14 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     }
     endEditing(true)
   }
-  /// A user bubble's links: its sent quotes open in full, other links as in any message.
-  func openUserMessageLink(_ href: String) {
+  /// A user bubble's links: sent quotes jump to their original passage and highlight it
+  /// (falling back to the read-only snapshot viewer when the origin is absent); other links
+  /// open as in any message.
+  func openUserMessageLink(_ href: String, fromRowID: String = "", fromEntryID: String = "") {
     guard let quote = ChatQuoteLink.snapshot(href) else { openMessageLink(href); return }
-    guard let controller = presenter(), controller.presentedViewController == nil else { return }
     pauseTracking()
+    if scrollToQuoteSource(quote, fromRowID: fromRowID, fromEntryID: fromEntryID) { return }
+    guard let controller = presenter(), controller.presentedViewController == nil else { return }
     controller.present(ChatQuoteViewerController(snapshot: quote), animated: true)
   }
 
