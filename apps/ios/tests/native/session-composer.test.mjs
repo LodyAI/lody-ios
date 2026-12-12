@@ -117,6 +117,14 @@ test('composer projection and untouched send inherit causally-attached acpRuntim
     assert.equal(target.modelId, undefined);
     assert.equal(target.configOptionValues, undefined);
     assert.equal(target.agentRoleId, null);
+    const handover = () =>
+      f.runtime.projectSession(f.server, 'live').composer?.pendingAgentConfigId;
+    history.get(2).set('status', 'processing');
+    f.server.commit();
+    assert.equal(handover(), 'codex-work');
+    history.get(2).set('status', 'handled');
+    f.server.commit();
+    assert.equal(handover(), undefined);
   } finally {
     f.close();
   }

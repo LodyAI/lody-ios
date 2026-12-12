@@ -41,6 +41,7 @@ const SHALLOW_INPUT_CONFIG_KEYS = [
   'modelId',
   'cliType',
   'agentType',
+  'agentConfigId',
   'agentRoleId',
   'agentRoleRevision',
   'taskToolsEnabled',

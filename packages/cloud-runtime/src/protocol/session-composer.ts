@@ -68,7 +68,7 @@ export function resolveSessionComposerState(args: {
   for (const entry of landedHistory) {
     if (entry?.role === 'user' && typeof entry.id === 'string' && entry.id) {
       landedUserIds.add(entry.id);
-      latestLandedUserTurn = entry as { id: string; inputConfig?: any };
+      latestLandedUserTurn = entry;
     }
   }
 
@@ -106,12 +106,14 @@ export function resolveSessionComposerState(args: {
     if (entry?.role && entry.role !== 'user') continue;
     const turnId = trimmedString(entry?.id);
     if (turnId && landedUserIds.has(turnId)) continue;
+    const inputConfig =
+      entry?.inputConfig && typeof entry.inputConfig === 'object'
+        ? (entry.inputConfig as Record<string, unknown>)
+        : undefined;
+    pendingAgentConfigId ??= trimmedString(inputConfig?.agentConfigId);
     sources.push({
       turnKey: `turn:${turnId ?? `pending-${index}`}`,
-      inputConfig:
-        entry?.inputConfig && typeof entry.inputConfig === 'object'
-          ? (entry.inputConfig as Record<string, any>)
-          : undefined,
+      inputConfig,
       blocksRuntime: true,
     });
   }

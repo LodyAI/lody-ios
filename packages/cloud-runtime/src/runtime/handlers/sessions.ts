@@ -1064,13 +1064,8 @@ export function registerSessions(
     if (!state.metaReplica)
       return { state: 'not_sent', reason: 'metadata_not_ready' };
     // Resolve a staged target from this machine before binding a Role.
-    const room = `session-${wire.sessionId}`;
     const flock = state.metaReplica.flock;
-    const meta = sessionActionMeta(
-      flock.get(['m', room]),
-      flock.scan({ prefix: ['m', room] }),
-      flock.get(['e', room]),
-    );
+    const meta = metaOf(flock, `session-${wire.sessionId}`);
     if (!meta) return { state: 'not_sent', reason: 'session_not_ready' };
     if (wire.switchAgentConfigId) {
       const capabilities = machineMeta(flock, wire.machineId)
@@ -1094,11 +1089,7 @@ export function registerSessions(
       modelId: cleared(wire.modelId),
       reasoningEffort: cleared(wire.reasoningEffort),
       agentRoleId: cleared(wire.agentRoleId),
-      agentConfigId:
-        wire.switchAgentConfigId ??
-        (typeof meta.agentConfigId === 'string'
-          ? meta.agentConfigId
-          : undefined),
+      agentConfigId: text(meta.agentConfigId) || undefined,
       signTurnIntent,
     };
     const sourceWorkspace = state.workspace;
