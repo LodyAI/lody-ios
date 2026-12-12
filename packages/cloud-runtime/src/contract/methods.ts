@@ -145,9 +145,11 @@ import {
 import {
   DirectoryListing,
   DiffResult,
+  FileChunk,
   FileContent,
   FileDiffParams,
   ListDirParams,
+  ReadFileChunkParams,
   ReadFileParams,
   TurnDiffParams,
   WorkspaceChanges,
@@ -401,6 +403,11 @@ export const runtimeCalls = {
     timeoutMs: 45_000,
   },
   readFile: { params: ReadFileParams, result: FileContent, timeoutMs: 45_000 },
+  readFileChunk: {
+    params: ReadFileChunkParams,
+    result: FileChunk,
+    timeoutMs: 45_000,
+  },
   listDir: {
     params: ListDirParams,
     result: DirectoryListing,

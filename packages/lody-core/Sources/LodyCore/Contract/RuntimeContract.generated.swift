@@ -3,7 +3,7 @@ import Foundation
 
 extension RuntimeContract {
   public static let version = 1
-  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","machineSettings","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","ping","pinSession","probeSchema","projectGroups","projectSettings","promptShortcuts","readFile","releaseReserve","remoteSettings","renameSession","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","turnDiff","unlinkPullRequest","workspaceChanges"]
+  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","machineSettings","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","ping","pinSession","probeSchema","projectGroups","projectSettings","promptShortcuts","readFile","readFileChunk","releaseReserve","remoteSettings","renameSession","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","turnDiff","unlinkPullRequest","workspaceChanges"]
 
   public struct AgentProviderAuthParamsStart: Codable, Sendable, Equatable {
     public var workspaceId: String
@@ -6185,6 +6185,81 @@ extension RuntimeContract {
     }
   }
 
+  public struct FileChunkOk: Codable, Sendable, Equatable {
+    public var path: String
+    public var revision: String
+    public var sizeBytes: Int
+    public var offset: Int
+    public var data: String
+    public init(path: String, revision: String, sizeBytes: Int, offset: Int, data: String) {
+      self.path = path
+      self.revision = revision
+      self.sizeBytes = sizeBytes
+      self.offset = offset
+      self.data = data
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.path = try c.decode(String.self, forKey: Key("path"))
+      self.revision = try c.decode(String.self, forKey: Key("revision"))
+      self.sizeBytes = try c.decode(Int.self, forKey: Key("sizeBytes"))
+      self.offset = try c.decode(Int.self, forKey: Key("offset"))
+      self.data = try c.decode(String.self, forKey: Key("data"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.path, forKey: Key("path"))
+      try c.encode(self.revision, forKey: Key("revision"))
+      try c.encode(self.sizeBytes, forKey: Key("sizeBytes"))
+      try c.encode(self.offset, forKey: Key("offset"))
+      try c.encode(self.data, forKey: Key("data"))
+    }
+  }
+
+  public struct FileChunkError: Codable, Sendable, Equatable {
+    public var path: String
+    public var code: String
+    public init(path: String, code: String) {
+      self.path = path
+      self.code = code
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.path = try c.decode(String.self, forKey: Key("path"))
+      self.code = try c.decode(String.self, forKey: Key("code"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.path, forKey: Key("path"))
+      try c.encode(self.code, forKey: Key("code"))
+    }
+  }
+
+  public enum FileChunk: Codable, Sendable, Equatable {
+    case ok(FileChunkOk)
+    case error(FileChunkError)
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      let tag = try c.decode(String.self, forKey: Key("status"))
+      switch tag {
+      case "ok": self = .ok(try FileChunkOk(from: decoder))
+      case "error": self = .error(try FileChunkError(from: decoder))
+      default: throw DecodingError.dataCorruptedError(forKey: Key("status"), in: c, debugDescription: "Unknown status \(tag)")
+      }
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      switch self {
+      case .ok(let value):
+        try c.encode("ok", forKey: Key("status"))
+        try value.encode(to: encoder)
+      case .error(let value):
+        try c.encode("error", forKey: Key("status"))
+        try value.encode(to: encoder)
+      }
+    }
+  }
+
   public enum FileContentOkKind: String, Codable, Sendable, Equatable, CaseIterable {
     case text = "text"
     case binary = "binary"
@@ -10924,6 +10999,33 @@ extension RuntimeContract {
     case workspacePaymentRequired = "workspace_payment_required"
     case freeSessionLimitReached = "free_session_limit_reached"
     case freeSessionTurnLimitReached = "free_session_turn_limit_reached"
+  }
+
+  public struct ReadFileChunkParams: Codable, Sendable, Equatable {
+    public var sessionId: String
+    public var path: String
+    public var offset: Int
+    public var revision: String?
+    public init(sessionId: String, path: String, offset: Int, revision: String? = nil) {
+      self.sessionId = sessionId
+      self.path = path
+      self.offset = offset
+      self.revision = revision
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
+      self.path = try c.decode(String.self, forKey: Key("path"))
+      self.offset = try c.decode(Int.self, forKey: Key("offset"))
+      self.revision = try c.decodeIfPresent(String.self, forKey: Key("revision"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.sessionId, forKey: Key("sessionId"))
+      try c.encode(self.path, forKey: Key("path"))
+      try c.encode(self.offset, forKey: Key("offset"))
+      try c.encodeIfPresent(self.revision, forKey: Key("revision"))
+    }
   }
 
   public struct ReadFileParams: Codable, Sendable, Equatable {
@@ -16560,6 +16662,16 @@ extension RuntimeContract {
         return nil
       }
     }
+    public enum ReadFileChunk: RuntimeCall {
+      public typealias Params = RuntimeContract.ReadFileChunkParams
+      public typealias Result = RuntimeContract.FileChunk
+      public static let method = "readFileChunk"
+      public static let timeout: Double = 45
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .readFileChunk(let result) = value { return result }
+        return nil
+      }
+    }
     public enum ReleaseReserve: RuntimeCall {
       public typealias Params = RuntimeContract.ReleaseReserveParams
       public typealias Result = RuntimeContract.Empty
@@ -16996,6 +17108,7 @@ extension RuntimeContract {
     case projectSettings(RuntimeContract.ProjectSettingsResult)
     case promptShortcuts(RuntimeContract.PromptShortcutsResult)
     case readFile(RuntimeContract.FileContent)
+    case readFileChunk(RuntimeContract.FileChunk)
     case releaseReserve(RuntimeContract.Empty)
     case remoteSettings(RuntimeContract.RemoteSettingsResult)
     case renameSession(RuntimeContract.Empty)
@@ -17178,6 +17291,7 @@ extension RuntimeContract {
         case "projectSettings": message = .result(id: id, .projectSettings(try c.decode(RuntimeContract.ProjectSettingsResult.self, forKey: Key("payload"))))
         case "promptShortcuts": message = .result(id: id, .promptShortcuts(try c.decode(RuntimeContract.PromptShortcutsResult.self, forKey: Key("payload"))))
         case "readFile": message = .result(id: id, .readFile(try c.decode(RuntimeContract.FileContent.self, forKey: Key("payload"))))
+        case "readFileChunk": message = .result(id: id, .readFileChunk(try c.decode(RuntimeContract.FileChunk.self, forKey: Key("payload"))))
         case "releaseReserve": message = .result(id: id, .releaseReserve(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "remoteSettings": message = .result(id: id, .remoteSettings(try c.decode(RuntimeContract.RemoteSettingsResult.self, forKey: Key("payload"))))
         case "renameSession": message = .result(id: id, .renameSession(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))

@@ -11,6 +11,8 @@ final class FileMarkdownView: MarkdownTextView {
   private static let imageMarker = "\u{F0000}lody-image:"
   private static let htmlMarker = "\u{F0000}lody-html:"
   static let searchExcluded = NSAttributedString.Key("lody-search-excluded")
+  var sessionId: String = ""
+  var onAttachmentSizeChanged: (() -> Void)?
 
   static func content(_ source: MarkdownContent, streaming: Bool = false) -> MarkdownContent {
     let ruby = MarkdownRuby.blocks(source.blocks)
@@ -63,8 +65,20 @@ final class FileMarkdownView: MarkdownTextView {
         }
       case .softBreak, .lineBreak, .math:
         result.append(node)
-      case .image(let source, _):
-        result.append(.text(imageMarker + source))
+      case .image(let source, let children):
+        let alt = Self.visibleLinkLabel(children).trimmingCharacters(in: .whitespacesAndNewlines)
+        if let target = ChatFileLink(source) {
+          if FilePreview.isRasterImage(target.path) {
+            result.append(.text(MarkdownInlineMedia.imagePayload(path: target.path, alt: alt)))
+          } else if FilePreview.isVideo(target.path) {
+            result.append(.text(MarkdownInlineMedia.videoPayload(path: target.path, alt: alt)))
+          } else {
+            let label = alt.isEmpty ? FilePreview.safeFileName(for: target.path) : alt
+            result.append(.link(destination: source, children: [.text(marker + source), .text(label)]))
+          }
+        } else {
+          result.append(.text(imageMarker + source))
+        }
       case .html(let source):
         result.append(.text(htmlMarker + source))
       case .emphasis(let children):
@@ -184,7 +198,8 @@ final class FileMarkdownView: MarkdownTextView {
     for node in nodes.reversed() {
       switch node {
       case .text(let text):
-        if text.hasPrefix(Self.marker) || text.hasPrefix(Self.imageMarker) || text.hasPrefix(Self.htmlMarker) {
+        if text.hasPrefix(Self.marker) || text.hasPrefix(Self.imageMarker) || text.hasPrefix(Self.htmlMarker) ||
+           text.hasPrefix(MarkdownInlineMedia.imageMarker) || text.hasPrefix(MarkdownInlineMedia.videoMarker) {
           continue
         }
         if let ruby = MarkdownRuby.decode(text) {
@@ -355,6 +370,7 @@ final class FileMarkdownView: MarkdownTextView {
 
   override func layoutSubviews() {
     MarkdownMermaid.resize(textLabelView, width: bounds.width)
+    MarkdownInlineMedia.resize(textLabelView, width: bounds.width)
     super.layoutSubviews()
     ChatTableViewport.apply(to: self)
     ChatContextViewProbe.record(self)
@@ -363,6 +379,7 @@ final class FileMarkdownView: MarkdownTextView {
 
   override func boundingSize(for width: CGFloat) -> CGSize {
     MarkdownMermaid.resize(textLabelView, width: width)
+    MarkdownInlineMedia.resize(textLabelView, width: width)
     return super.boundingSize(for: width)
   }
 
@@ -378,6 +395,19 @@ final class FileMarkdownView: MarkdownTextView {
   override func decorate(inlineText text: NSAttributedString, theme: MarkdownTheme) -> NSAttributedString {
     if let diagram = MarkdownMermaid.attachment(text.string, label: textLabelView, traits: traitCollection) {
       return diagram.attributedString(attributes: [.font: theme.fonts.body])
+    }
+    if let media = MarkdownInlineMedia.attachment(
+      text.string,
+      sessionId: sessionId,
+      label: textLabelView,
+      onOpenFile: { [weak self] path in
+        self?.linkHandler?(.string(path), NSRange(location: 0, length: 0), .zero)
+      },
+      onSizeChanged: { [weak self] in
+        self?.onAttachmentSizeChanged?()
+      }
+    ) {
+      return media.attributedString(attributes: [.font: theme.fonts.body])
     }
     if let ruby = MarkdownRuby.decode(text.string) {
       // The marker starts with a private-use glyph, whose cached fallback is LastResort.
@@ -432,7 +462,9 @@ final class FileMarkdownView: MarkdownTextView {
     }
     // Read the parsed content, including tables and the latest streamed links,
     // rather than the label's previous frame while throttled rendering catches up.
-    return MarkdownMermaid.actions(content.blocks) + inlineNodes(content.blocks).collect { node -> [UIAccessibilityCustomAction] in
+    return MarkdownMermaid.actions(content.blocks) + MarkdownInlineMedia.actions(in: content.blocks, onOpenFile: { [weak self] path in
+      self?.linkHandler?(.string(path), NSRange(location: 0, length: 0), .zero)
+    }) + inlineNodes(content.blocks).collect { node -> [UIAccessibilityCustomAction] in
       guard case let .link(href, children) = node else { return [] }
       let label = Self.visibleLinkLabel(children)
       let name: String
@@ -454,7 +486,8 @@ final class FileMarkdownView: MarkdownTextView {
     children.collect { child -> [String] in
       switch child {
       case .text(let text):
-        if text.hasPrefix(Self.marker) || text.hasPrefix(Self.imageMarker) || text.hasPrefix(Self.htmlMarker) {
+        if text.hasPrefix(Self.marker) || text.hasPrefix(Self.imageMarker) || text.hasPrefix(Self.htmlMarker) ||
+           text.hasPrefix(MarkdownInlineMedia.imageMarker) || text.hasPrefix(MarkdownInlineMedia.videoMarker) {
           return []
         }
         if let ruby = MarkdownRuby.decode(text) {

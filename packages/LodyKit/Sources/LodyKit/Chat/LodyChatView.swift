@@ -433,6 +433,10 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     let collection = ChatCollectionView(frame: .zero, collectionViewLayout: layout)
     self.collection = collection
     super.init(frame: frame)
+    store.onRowLayoutChange = { [weak self] _ in
+      guard let self, !self.applying else { return }
+      self.collection.collectionViewLayout.invalidateLayout()
+    }
     titleButton.accessibilityIdentifier = "chat-navigation-title"
     titleButton.accessibilityHint = nil
     titleButton.isUserInteractionEnabled = true

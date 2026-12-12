@@ -281,6 +281,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       performTrimMemory: { [weak self] in
         self?.activeBackend.trimMemory()
         ContentStore.shared.clearAll()
+        MarkdownInlineMediaCache.shared.clearAll()
         SessionPreviewCache.shared.clearAll()
         LodyImagePipeline.clearAllMemoryCaches()
       }
@@ -1048,6 +1049,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
   func closeSession(_ id: String) {
     ContentStore.shared.clear(session: id)
+    MarkdownInlineMediaCache.shared.clear(session: id)
     if let workspace, !userId.isEmpty {
       flushPendingSessionWrite(for: SessionCacheKey(userId: userId, workspace: workspace, id: id))
     }

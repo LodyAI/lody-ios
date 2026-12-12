@@ -814,4 +814,79 @@ final class MarkdownLinkTests: XCTestCase {
     }
     XCTAssertEqual(routed, ["/tmp/lody-crop/v2_sheet_crop.png", "src/App.swift:12"])
   }
+
+  func testMarkdownImageSyntaxRoutesLocalImagesVideosAndOtherFiles() {
+    let markdown = """
+    ![PR 面板首屏](/Users/leon/Downloads/lody-android-pr-3556/overview.png)
+
+    ![演示视频](/tmp/demo.mp4)
+
+    ![设计文档](/tmp/spec.pdf)
+
+    ![](/tmp/build.zip)
+    """
+    let blocks = transformedBlocks(markdown)
+    let inlines = blocks.flatMap { block -> [MarkdownInlineNode] in
+      if case let .paragraph(children) = block { return children }
+      return []
+    }
+    let decodedMedia = inlines.compactMap { node -> MarkdownInlineMedia.Payload? in
+      guard case let .text(value) = node else { return nil }
+      return MarkdownInlineMedia.decode(value)
+    }
+    XCTAssertEqual(
+      decodedMedia,
+      [
+        MarkdownInlineMedia.Payload(
+          kind: .image,
+          path: "/Users/leon/Downloads/lody-android-pr-3556/overview.png",
+          alt: "PR 面板首屏"
+        ),
+        MarkdownInlineMedia.Payload(
+          kind: .video,
+          path: "/tmp/demo.mp4",
+          alt: "演示视频"
+        ),
+      ]
+    )
+
+    let links = allLinks(in: blocks)
+    XCTAssertEqual(
+      links.map(\.destination),
+      ["/tmp/spec.pdf", "/tmp/build.zip"]
+    )
+    let labels = links.map { link in
+      link.children.compactMap { node -> String? in
+        guard case let .text(text) = node, !text.hasPrefix("\u{F0000}") else { return nil }
+        return text
+      }.joined()
+    }
+    XCTAssertEqual(labels, ["设计文档", "build.zip"])
+
+    // VoiceOver custom actions expose inline images, inline videos, and downgraded file links.
+    let store = ChatMarkdownStore(traits: UITraitCollection(userInterfaceStyle: .light))
+    let chatView = store.view(
+      id: "inline-media-actions",
+      text: markdown,
+      secondary: false,
+      streaming: false,
+      width: 320
+    )
+    var opened: [String] = []
+    chatView.onLink = { opened.append($0) }
+    let names = chatView.fileActions.map(\.name)
+    XCTAssertEqual(names, ["PR 面板首屏", "演示视频", "设计文档", "build.zip"])
+    for action in chatView.fileActions {
+      _ = action.actionHandler?(action)
+    }
+    XCTAssertEqual(
+      opened,
+      [
+        "/Users/leon/Downloads/lody-android-pr-3556/overview.png",
+        "/tmp/demo.mp4",
+        "/tmp/spec.pdf",
+        "/tmp/build.zip",
+      ]
+    )
+  }
 }

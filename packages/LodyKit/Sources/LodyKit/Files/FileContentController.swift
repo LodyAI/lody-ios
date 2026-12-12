@@ -15,13 +15,17 @@ class FileContentController: UIViewController {
   private let content = UIView()
   private enum LoadedFile {
     case ready(handle: String, text: String)
+    case binary(url: URL, byteCount: Int64)
     case failed(stage: FileReadFailureStage, code: String, message: String, rawCode: String?)
   }
 
   private let loader = AutoRefreshLoader(policy: .transientRead)
+  private let shareDirectory = ContentPreview.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
   private var body: UIView?
   private var handle: String?
   private var text: String?
+  private var binaryURL: URL?
+  private var binaryBytes: Int64 = 0
   private var error = ""
   private var issues: [[String: String]] = []
   private var source: Bool
@@ -46,6 +50,7 @@ class FileContentController: UIViewController {
 
   isolated deinit {
     probeWrite?.cancel()
+    try? FileManager.default.removeItem(at: shareDirectory)
   }
 
   static func open(
@@ -85,12 +90,27 @@ class FileContentController: UIViewController {
     let sessionId = sessionId
     let path = path
     let service = service
+    let shareDirectory = shareDirectory
     loader.load(
       run: { () async throws -> AutoRefreshOutcome<LoadedFile> in
         do {
           let read = try await service.read(sessionId, path)
           switch read {
           case .failed(let code):
+            if code == "too_large", let runtime = DataRuntime.current {
+              let download = await FilePreview.downloadToFile(
+                sessionId: sessionId, path: path, runtime: runtime, directory: shareDirectory
+              )
+              try Task.checkCancellation()
+              if case .ready(let url) = download {
+                let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+                return .complete(.binary(url: url, byteCount: size))
+              }
+              if case .failed(let stage, let downloadCode, let message, let retryable) = download {
+                let failure = LoadedFile.failed(stage: stage, code: downloadCode, message: message, rawCode: downloadCode)
+                return retryable ? .retryable(failure) : .terminal(failure)
+              }
+            }
             let classified = FileReadErrorMapper.classify(code: code)
             let failure = LoadedFile.failed(
               stage: .contentResponse,
@@ -109,17 +129,24 @@ class FileContentController: UIViewController {
               )
               return .retryable(failure)
             }
-            guard let contents = String(data: stored.data, encoding: .utf8) else {
-              let classified = FileReadErrorMapper.classify(code: "decode_error")
+            if stored.kind != "binary", let contents = String(data: stored.data, encoding: .utf8) {
+              return .complete(.ready(handle: handle, text: contents))
+            }
+            // Binary or non-UTF-8 file: prepare on disk so the user can natively share or save it.
+            do {
+              try? FileManager.default.removeItem(at: shareDirectory)
+              let url = try ContentPreview.prepare(handle: handle, directory: shareDirectory)
+              return .complete(.binary(url: url, byteCount: Int64(stored.data.count)))
+            } catch {
+              let classified = FileReadErrorMapper.classify(code: "transient_io")
               let failure = LoadedFile.failed(
                 stage: .contentDecode,
                 code: classified.code,
                 message: FileReadErrorMapper.message(for: classified),
                 rawCode: nil
               )
-              return .terminal(failure)
+              return .retryable(failure)
             }
-            return .complete(.ready(handle: handle, text: contents))
           }
         } catch is CancellationError {
           throw CancellationError()
@@ -138,6 +165,8 @@ class FileContentController: UIViewController {
         guard let self else { return }
         self.handle = nil
         self.text = nil
+        self.binaryURL = nil
+        self.binaryBytes = 0
         self.error = ""
         self.issues = []
         self.render()
@@ -148,6 +177,13 @@ class FileContentController: UIViewController {
         case .ready(let handle, let text):
           self.handle = handle
           self.text = text
+          self.binaryURL = nil
+          self.binaryBytes = 0
+        case .binary(let url, let byteCount):
+          self.handle = nil
+          self.text = nil
+          self.binaryURL = url
+          self.binaryBytes = byteCount
         case .failed(let stage, let code, let message, let rawCode):
           FileReadErrorMapper.recordFailure(sessionId: self.sessionId, stage: stage, code: code)
           if self.html, let rawCode {
@@ -173,6 +209,22 @@ class FileContentController: UIViewController {
         configuration.secondaryButton.title = String(localized: "html.issues.title", bundle: .lody)
         configuration.secondaryButtonAction = { [weak self] in self?.showIssues() }
       }
+      notice.configuration = configuration
+      notice.isHidden = false
+    } else if let binaryURL {
+      var configuration = LodyEmptyConfiguration()
+      configuration.image = UIImage(systemName: "doc")
+      configuration.text = FilePreview.safeFileName(for: path)
+      let subtitle = String(localized: "native.file.binary.unavailable", bundle: .lody)
+      if binaryBytes > 0 {
+        let formatted = ByteCountFormatter.string(fromByteCount: binaryBytes, countStyle: .file)
+        configuration.secondaryText = "\(subtitle)\n\(formatted)"
+      } else {
+        configuration.secondaryText = subtitle
+      }
+      configuration.button = .filled()
+      configuration.button.title = String(localized: "native.file.action.shareOrSave", bundle: .lody)
+      configuration.buttonAction = { [weak self] in self?.presentShareSheet(for: binaryURL, sourceItem: nil) }
       notice.configuration = configuration
       notice.isHidden = false
     } else if let handle, let text {
@@ -264,20 +316,53 @@ class FileContentController: UIViewController {
     close.accessibilityIdentifier = "file-back"
     close.accessibilityLabel = String(localized: "native.close", bundle: .lody)
     host.leftBarButtonItems = [close]
-    guard handle != nil, error.isEmpty, markdown || html else {
+    guard error.isEmpty, handle != nil || binaryURL != nil else {
       host.rightBarButtonItems = []
       return
     }
-    let label = String(localized: String.LocalizationValue(source ? "file.preview" : "file.source"), bundle: .lody)
-    let toggle: UIBarButtonItem
-    if html {
-      toggle = UIBarButtonItem(image: UIImage(systemName: source ? "eye" : "doc.text"), primaryAction: UIAction { [weak self] _ in self?.toggle() })
-    } else {
-      toggle = UIBarButtonItem(title: label, primaryAction: UIAction { [weak self] _ in self?.toggle() })
+    var rightItems: [UIBarButtonItem] = []
+    let shareItem = UIBarButtonItem(image: UIImage(systemName: "square.and.arrow.up"), primaryAction: nil)
+    shareItem.primaryAction = UIAction { [weak self, weak shareItem] _ in
+      self?.shareLoadedFile(from: shareItem)
     }
-    toggle.accessibilityIdentifier = "file-preview-toggle"
-    toggle.accessibilityLabel = label
-    host.rightBarButtonItems = [toggle]
+    shareItem.accessibilityIdentifier = "file-share"
+    shareItem.accessibilityLabel = String(localized: "pr.share", bundle: .lody)
+    rightItems.append(shareItem)
+    if handle != nil, markdown || html {
+      let label = String(localized: String.LocalizationValue(source ? "file.preview" : "file.source"), bundle: .lody)
+      let toggle: UIBarButtonItem
+      if html {
+        toggle = UIBarButtonItem(image: UIImage(systemName: source ? "eye" : "doc.text"), primaryAction: UIAction { [weak self] _ in self?.toggle() })
+      } else {
+        toggle = UIBarButtonItem(title: label, primaryAction: UIAction { [weak self] _ in self?.toggle() })
+      }
+      toggle.accessibilityIdentifier = "file-preview-toggle"
+      toggle.accessibilityLabel = label
+      rightItems.append(toggle)
+    }
+    host.rightBarButtonItems = rightItems
+  }
+
+  private func shareLoadedFile(from barButtonItem: UIBarButtonItem?) {
+    if let binaryURL {
+      presentShareSheet(for: binaryURL, sourceItem: barButtonItem)
+      return
+    }
+    guard let handle else { return }
+    try? FileManager.default.removeItem(at: shareDirectory)
+    guard let url = try? ContentPreview.prepare(handle: handle, directory: shareDirectory) else { return }
+    presentShareSheet(for: url, sourceItem: barButtonItem)
+  }
+
+  private func presentShareSheet(for url: URL, sourceItem: UIBarButtonItem?) {
+    let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    if let sourceItem {
+      sheet.popoverPresentationController?.barButtonItem = sourceItem
+    } else {
+      sheet.popoverPresentationController?.sourceView = view
+      sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+    }
+    present(sheet, animated: true)
   }
 
   private func toggle() {

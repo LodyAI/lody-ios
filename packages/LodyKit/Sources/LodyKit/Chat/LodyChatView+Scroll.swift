@@ -632,6 +632,7 @@ extension LodyChatView {
     let workspace = value["workspaceId"] ?? "", session = value["sessionId"] ?? ""
     guard workspace != imageWorkspace || session != imageSession else { return }
     imageWorkspace = workspace; imageSession = session
+    store.sessionId = session
     guard dataSource != nil else { return }
     guard !applying else { needsTextRefresh = true; return }
     let snapshot = dataSource.snapshot()

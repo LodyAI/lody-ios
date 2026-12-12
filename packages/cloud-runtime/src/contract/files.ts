@@ -24,6 +24,15 @@ export const ReadFileParams = z
   .object({ sessionId, path: z.string() })
   .meta({ id: 'ReadFileParams' });
 
+export const ReadFileChunkParams = z
+  .object({
+    sessionId,
+    path: z.string(),
+    offset: z.number().int().min(0),
+    revision: z.string().min(1).optional(),
+  })
+  .meta({ id: 'ReadFileChunkParams' });
+
 export const ListDirParams = z
   .object({
     workspaceId: z.string().min(1),
@@ -102,6 +111,24 @@ export const FileContent = z
     }),
   ])
   .meta({ id: 'FileContent' });
+
+export const FileChunk = z
+  .discriminatedUnion('status', [
+    z.object({
+      status: z.literal('ok'),
+      path: z.string(),
+      revision: z.string(),
+      sizeBytes: z.number().int().nonnegative(),
+      offset: z.number().int().nonnegative(),
+      data: z.string(),
+    }),
+    z.object({
+      status: z.literal('error'),
+      path: z.string(),
+      code: z.string(),
+    }),
+  ])
+  .meta({ id: 'FileChunk' });
 
 export const DirectoryListing = z
   .object({

@@ -50,6 +50,15 @@ final class ChatMarkdownStore {
 
   private(set) var updateCount = 0
   var nonAnimatedRows: Set<String> = []
+  var sessionId: String = "" {
+    didSet {
+      guard sessionId != oldValue else { return }
+      heights.removeAll()
+      views.removeAll()
+      recent.removeAll()
+    }
+  }
+  var onRowLayoutChange: ((String) -> Void)?
   let parser = ChatParseCache()
   private var entries: [String: Entry] = [:]
   private var views: [String: ChatMarkdownView] = [:]
@@ -111,6 +120,11 @@ final class ChatMarkdownStore {
 
   func view(id: String, text: String, secondary: Bool, streaming: Bool, width: CGFloat) -> ChatMarkdownView {
     let view = views[id] ?? ChatMarkdownView()
+    view.sessionId = sessionId
+    view.onLayoutChange = { [weak self] in
+      self?.invalidateHeight(id: id)
+      self?.onRowLayoutChange?(id)
+    }
     views[id] = view
     view.update(blocks(id: id, text: text, secondary: secondary, streaming: streaming), theme: theme(secondary: secondary), streaming: streaming, width: width, animateChanges: !nonAnimatedRows.contains(id))
     heights[id] = Height(text: text, secondary: secondary, streaming: streaming, width: max(1, width), height: view.measuredHeight)
@@ -133,6 +147,10 @@ final class ChatMarkdownStore {
       return cached.height
     }
     return view(id: id, text: text, secondary: secondary, streaming: streaming, width: width).measuredHeight
+  }
+
+  func invalidateHeight(id: String) {
+    heights[id] = nil
   }
 
   func retain(_ ids: Set<String>) {
