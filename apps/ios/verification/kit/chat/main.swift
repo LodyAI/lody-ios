@@ -515,6 +515,78 @@ let offscreenPermission = ChatRow(id: "reply:permission", entryID: "reply", kind
 let frozenProjection = ChatStream.deferringMarkdown([latestText, offscreenPermission], previous: [frozenText])
 assert(frozenProjection == [frozenText, offscreenPermission], "Offscreen Markdown must not hide newly actionable rows")
 assert(ChatStream.deferringMarkdown([latestText], previous: frozenProjection) == [frozenText], "Dismissed actions must not stay in frozen rows")
+
+// Collapsing a streaming thought while its tail is deferred must remove the thought row instead
+// of only flipping the disclosure header chevron.
+var thoughtHeaderOpen = ChatRow(id: "reply:process:t2", entryID: "reply", kind: "summary",
+  text: "Processing…", processStartID: "__thought__", actionable: true, running: true)
+thoughtHeaderOpen.disclosed = true
+var thoughtHeaderClosed = thoughtHeaderOpen
+thoughtHeaderClosed.disclosed = false
+let frozenThought = ChatRow(id: "reply:t2", entryID: "reply", kind: "thought",
+  text: "Visible streaming thought prefix", streaming: true)
+assert(
+  ChatStream.deferringMarkdown([thoughtHeaderClosed], previous: [thoughtHeaderOpen, frozenThought]) == [thoughtHeaderClosed],
+  "Collapsing a deferred streaming thought must remove its thought row"
+)
+
+// Expanding and collapsing an earlier completed thought while a later answer streams offscreen
+// must insert and remove the thought row in its projected position while keeping the tail frozen.
+var priorHeaderClosed = ChatRow(id: "reply:process", entryID: "reply", kind: "summary",
+  text: "Thought", processStartID: "__thought__", actionable: true)
+var priorHeaderOpen = priorHeaderClosed
+priorHeaderOpen.disclosed = true
+let priorThought = ChatRow(id: "reply:t1", entryID: "reply", kind: "thought",
+  text: "Completed earlier reasoning", streaming: false)
+let midTool = ChatRow(id: "reply:process:tool", entryID: "reply", kind: "summary",
+  text: "Read 1 file", processStartID: "tool", actionable: true)
+let deferredBase = [priorHeaderClosed, midTool, frozenText]
+let expandedWhileDeferred = ChatStream.deferringMarkdown(
+  [priorHeaderOpen, priorThought, midTool, latestText],
+  previous: deferredBase
+)
+assert(
+  expandedWhileDeferred == [priorHeaderOpen, priorThought, midTool, frozenText],
+  "Expanding an earlier thought while deferred must reveal it in place without unfreezing the tail"
+)
+assert(
+  ChatStream.deferringMarkdown([priorHeaderClosed, midTool, latestText], previous: expandedWhileDeferred)
+    == [priorHeaderClosed, midTool, frozenText],
+  "Collapsing an earlier thought while deferred must remove it cleanly"
+)
+
+// Folding a finished turn while its final answer is deferred must drop folded commentary/thoughts,
+// and reopening Worked for … must restore completed commentary in order without unfreezing the tail.
+var workCollapsed = ChatRow(id: "reply:duration", entryID: "reply", kind: "duration",
+  text: "Worked for 8s", processStartID: "__work__", actionable: true)
+var workExpanded = workCollapsed
+workExpanded.disclosed = true
+let commentary = ChatRow(id: "reply:commentary", entryID: "reply", kind: "text",
+  text: "Checking the files first.", streaming: false)
+let foldedWhileDeferred = ChatStream.deferringMarkdown(
+  [workCollapsed, latestText],
+  previous: [workExpanded, priorHeaderOpen, priorThought, commentary, midTool, frozenText]
+)
+assert(
+  foldedWhileDeferred == [workCollapsed, frozenText],
+  "Folding a completed turn while deferred must remove folded thought and commentary rows"
+)
+assert(
+  ChatStream.deferringMarkdown(
+    [workExpanded, priorHeaderClosed, commentary, midTool, latestText],
+    previous: foldedWhileDeferred
+  ) == [workExpanded, priorHeaderClosed, commentary, midTool, frozenText],
+  "Expanding Worked for … while deferred must restore folded rows in projected order"
+)
+
+// A brand-new streaming text tail starting offscreen stays deferred until the reader catches up.
+let newStreamingTail = ChatRow(id: "reply:text2", entryID: "reply", kind: "text",
+  text: "Brand new offscreen tail", streaming: true)
+assert(
+  ChatStream.deferringMarkdown([latestText, midTool, newStreamingTail], previous: [frozenText])
+    == [frozenText, midTool],
+  "A newly streaming offscreen tail must stay deferred while the earlier block remains frozen"
+)
 print("Offscreen stream: full input, correction, completion and removal without reveal backlog passed")
 
 var burstStream = ChatStream()

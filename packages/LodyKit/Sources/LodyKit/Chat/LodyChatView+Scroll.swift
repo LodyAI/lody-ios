@@ -82,6 +82,9 @@ extension LodyChatView {
       } else {
         expandedThoughts.remove(row.id)
       }
+      if row.running, deferredRows.removeValue(forKey: row.entryID) != nil {
+        catchingUpEntries.insert(row.entryID)
+      }
       UISelectionFeedbackGenerator().selectionChanged()
       cancelUnreadEntryAnchor()
       toggleAnchor = row.id

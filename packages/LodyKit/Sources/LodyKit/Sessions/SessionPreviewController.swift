@@ -256,7 +256,8 @@ private final class SessionPreviewFixture {
         MainActor.assumeIsolated {
           guard let self else { return }
           if step == "advance" { self.thinkingStage = max(self.thinkingStage, 1) }
-          else if step == "finish" { self.thinkingStage = 2 }
+          else if step == "delta" { self.thinkingStage = max(self.thinkingStage, 2) }
+          else if step == "finish" { self.thinkingStage = 3 }
           else { return }
           self.revision += 1
           self.emit()
@@ -633,10 +634,25 @@ private final class SessionPreviewFixture {
   }
 
   nonisolated static func thinkingEnvelope(revision: Int, stage: Int) -> String {
-    let liveThoughtText = stage >= 1
-      ? "Tracing live delta chunks and verifying inline expansion survives completion."
-      : "Tracing live delta chunks..."
+    var liveThoughtText: String
+    if stage >= 1 {
+      let sections = (1...8).map { index in
+        "### Phase \(index): Evaluating Stream Deferral\n\n"
+          + "Checking section \(index) of the long streaming thought so its tail extends well below the viewport "
+          + "while the disclosure header stays visible above the composer for interactive collapse and expand checks."
+      }.joined(separator: "\n\n")
+      liveThoughtText = "Tracing live delta chunks and verifying inline expansion survives completion.\n\n" + sections
+      if stage >= 2 {
+        liveThoughtText += "\n\n### Streaming Tail Update\n\nReceived an additional streaming delta while scrolled above the tail."
+      }
+    } else {
+      liveThoughtText = "Tracing live delta chunks..."
+    }
     var liveItems: [[String: Any]] = [
+      ["itemId": "live-prior-thought", "type": "thought",
+       "text": "Catalogued earlier architecture notes before tracing the live streaming path."],
+      ["itemId": "live-prior-tool", "type": "tool_call", "kind": "read", "path": "ChatStream.swift",
+       "title": "Read ChatStream.swift", "status": "completed", "hasDetail": true],
       ["itemId": "live-thought", "type": "thought", "text": liveThoughtText],
     ]
     let liveStart = Date().addingTimeInterval(-4)
@@ -644,13 +660,13 @@ private final class SessionPreviewFixture {
     var liveEntry: [String: Any] = [
       "id": "live-answer",
       "role": "assistant",
-      "status": stage >= 2 ? "completed" : "running",
-      "finished": stage >= 2,
+      "status": stage >= 3 ? "completed" : "running",
+      "finished": stage >= 3,
       "timestamp": liveTimestamp,
       "userTurnId": "live-user",
       "modelInfo": ["name": "Claude Sonnet 4.5", "thoughtLevel": "High"],
     ]
-    if stage >= 2 {
+    if stage >= 3 {
       liveItems.append(["itemId": "live-reply", "type": "text", "text": "Streaming verification complete."])
       liveEntry["endedAt"] = Int((liveStart.timeIntervalSince1970 + 8) * 1000)
     }
