@@ -6291,6 +6291,7 @@
         "quotes": { "type": "array", "items": { "$ref": "MessageQuoteInput" } },
         "cliType": { "type": "string" },
         "agentType": { "type": "string" },
+        "switchAgentConfigId": { "type": "string", "minLength": 1 },
         "resume": { "type": "string" },
         "modelId": { "$ref": "ClearableString" },
         "modeId": { "type": "string" },

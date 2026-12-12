@@ -1063,7 +1063,7 @@ export function registerSessions(
     }
     if (!state.metaReplica)
       return { state: 'not_sent', reason: 'metadata_not_ready' };
-    // A Role binds the session's own Agent Config, read from metadata, never the wire.
+    // Resolve a staged target from this machine before binding a Role.
     const room = `session-${wire.sessionId}`;
     const flock = state.metaReplica.flock;
     const meta = sessionActionMeta(
@@ -1072,15 +1072,33 @@ export function registerSessions(
       flock.get(['e', room]),
     );
     if (!meta) return { state: 'not_sent', reason: 'session_not_ready' };
+    if (wire.switchAgentConfigId) {
+      const capabilities = machineMeta(flock, wire.machineId)
+        .protocolCapabilities as Record<string, number> | undefined;
+      if (
+        meta.machineId !== wire.machineId ||
+        meta.isArchived === true ||
+        !((capabilities?.sessionAgentSwitch ?? 0) >= 1) ||
+        !creationOptions(undefined, flock, state.machineReplicas).agents.some(
+          (agent) =>
+            agent.machineId === wire.machineId &&
+            agent.id === wire.switchAgentConfigId &&
+            agent.cliType === wire.cliType &&
+            agent.agentType === wire.agentType,
+        )
+      )
+        return { state: 'not_sent', reason: 'session_not_ready' };
+    }
     const args = {
       ...wire,
       modelId: cleared(wire.modelId),
       reasoningEffort: cleared(wire.reasoningEffort),
       agentRoleId: cleared(wire.agentRoleId),
       agentConfigId:
-        typeof meta?.agentConfigId === 'string'
+        wire.switchAgentConfigId ??
+        (typeof meta.agentConfigId === 'string'
           ? meta.agentConfigId
-          : undefined,
+          : undefined),
       signTurnIntent,
     };
     const sourceWorkspace = state.workspace;

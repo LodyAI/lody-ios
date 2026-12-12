@@ -12510,6 +12510,7 @@ extension RuntimeContract {
     public var quotes: [MessageQuoteInput]?
     public var cliType: String?
     public var agentType: String?
+    public var switchAgentConfigId: String?
     public var resume: String?
     public var modelId: ClearableString?
     public var modeId: String?
@@ -12519,7 +12520,7 @@ extension RuntimeContract {
     public var agentRoleId: ClearableString?
     public var mcpServerIds: [String]?
     public var billingEntitlement: BillingEntitlement?
-    public init(sessionId: String, id: String? = nil, backgroundTaskId: String? = nil, queue: Bool? = nil, guide: Bool? = nil, machineId: String, userId: String? = nil, text: String, attachmentBlocks: [[String: JSONValue]]? = nil, quotes: [MessageQuoteInput]? = nil, cliType: String? = nil, agentType: String? = nil, resume: String? = nil, modelId: ClearableString? = nil, modeId: String? = nil, reasoningEffort: ClearableString? = nil, reasoningEffortConfigId: String? = nil, configOptionValues: [String: JSONValue]? = nil, agentRoleId: ClearableString? = nil, mcpServerIds: [String]? = nil, billingEntitlement: BillingEntitlement?) {
+    public init(sessionId: String, id: String? = nil, backgroundTaskId: String? = nil, queue: Bool? = nil, guide: Bool? = nil, machineId: String, userId: String? = nil, text: String, attachmentBlocks: [[String: JSONValue]]? = nil, quotes: [MessageQuoteInput]? = nil, cliType: String? = nil, agentType: String? = nil, switchAgentConfigId: String? = nil, resume: String? = nil, modelId: ClearableString? = nil, modeId: String? = nil, reasoningEffort: ClearableString? = nil, reasoningEffortConfigId: String? = nil, configOptionValues: [String: JSONValue]? = nil, agentRoleId: ClearableString? = nil, mcpServerIds: [String]? = nil, billingEntitlement: BillingEntitlement?) {
       self.sessionId = sessionId
       self.id = id
       self.backgroundTaskId = backgroundTaskId
@@ -12532,6 +12533,7 @@ extension RuntimeContract {
       self.quotes = quotes
       self.cliType = cliType
       self.agentType = agentType
+      self.switchAgentConfigId = switchAgentConfigId
       self.resume = resume
       self.modelId = modelId
       self.modeId = modeId
@@ -12556,6 +12558,7 @@ extension RuntimeContract {
       self.quotes = try c.decodeIfPresent([MessageQuoteInput].self, forKey: Key("quotes"))
       self.cliType = try c.decodeIfPresent(String.self, forKey: Key("cliType"))
       self.agentType = try c.decodeIfPresent(String.self, forKey: Key("agentType"))
+      self.switchAgentConfigId = try c.decodeIfPresent(String.self, forKey: Key("switchAgentConfigId"))
       self.resume = try c.decodeIfPresent(String.self, forKey: Key("resume"))
       self.modelId = try c.decodeIfPresent(ClearableString.self, forKey: Key("modelId"))
       self.modeId = try c.decodeIfPresent(String.self, forKey: Key("modeId"))
@@ -12580,6 +12583,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.quotes, forKey: Key("quotes"))
       try c.encodeIfPresent(self.cliType, forKey: Key("cliType"))
       try c.encodeIfPresent(self.agentType, forKey: Key("agentType"))
+      try c.encodeIfPresent(self.switchAgentConfigId, forKey: Key("switchAgentConfigId"))
       try c.encodeIfPresent(self.resume, forKey: Key("resume"))
       try c.encodeIfPresent(self.modelId, forKey: Key("modelId"))
       try c.encodeIfPresent(self.modeId, forKey: Key("modeId"))

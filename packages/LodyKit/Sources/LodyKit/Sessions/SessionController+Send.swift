@@ -87,6 +87,7 @@ extension SessionController {
       self.sender?.submit(
         body,
         choice: self.composerModel.sendChoice,
+        switchAgent: self.composerModel.turnAgent,
         role: self.composerModel.sendRole,
         mcpServerIds: self.composerModel.sendMcpServerIds
       )
@@ -109,6 +110,16 @@ extension SessionController {
     chat.composer.cardStyle = true
     // At rest one line (+, prompt, agent mark ⌄, Send); the card opens while editing.
     chat.composer.restsCollapsed = true
+    chat.composer.onSwitchWarning = { [weak self] in
+      guard let self, let agent = self.composerModel.stagedAgent else { return }
+      let title = String.localizedStringWithFormat(String(localized: "session.switch.title", bundle: .lody), agent.name)
+      let alert = UIAlertController(title: title, message: String(localized: "session.switch.message", bundle: .lody), preferredStyle: .alert)
+      alert.addAction(UIAlertAction(title: String(localized: "session.switch.revert", bundle: .lody), style: .default) { [weak self] _ in
+        MainActor.assumeIsolated { self?.composerModel.revertSwitch() }
+      })
+      alert.addAction(UIAlertAction(title: String(localized: "common.ok", bundle: .lody), style: .cancel))
+      self.present(alert, animated: true)
+    }
     chat.composer.onRunConfig = { [weak self] in self?.presentRunConfig() }
     chat.composer.onMcpSelectionChange = { [weak self] ids in self?.composerModel.setSelectedMcpIds(ids) }
     // Quotes need the conversation's computer to advertise `messageQuotes` (web gate).
@@ -384,6 +395,12 @@ extension SessionController {
 
   func renderComposer(_ session: SessionItem, _ feed: SessionFeedState) {
     let state = source.state, live = feed.status == "live"
+    let pendingId = feed.composerJSON.flatMap { json in
+      (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])?["pendingAgentConfigId"] as? String
+    }
+    composerModel.configureSwitch(session: session, pendingId: pendingId, supported: !isDraftTab && !session.archived
+      && !StatusViewActions.readOnly(state) && feed.transcript.conversational
+      && (state.catalog.machineCapabilities[session.machineId]?["sessionAgentSwitch"] ?? 0) >= 1)
     composerModel.hydrate(
       pending: sender?.record, ready: sender?.ready == true,
       snapshot: feed.composerJSON.flatMap { CreateJSON.decode(ModelChoice.self, $0) },
@@ -401,7 +418,9 @@ extension SessionController {
     composerModel.watchTier(workspaceId: state.workspaceId, userId: state.userId, watch: (billable ?? 0) >= 25)
     let locked = SessionQuota.locked(count: billable, tier: composerModel.tier)
     announceQuota(live: live, locked: locked)
-    let steerable = composerModel.steerable
+    let switching = composerModel.stagedAgent != nil && !composerModel.isQueueEditing
+    chat.composer.showSwitchWarning(switching)
+    let steerable = composerModel.turnAgent == nil && composerModel.steerable
     let behavior = queuedMessageBehavior
     let context = OutboxForeground(
       live: feed.sendReady, overflow: feed.overflow, serverCreated: environment.serverCreated(sessionId), steerable: steerable,

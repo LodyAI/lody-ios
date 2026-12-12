@@ -816,6 +816,13 @@ final class OutboxDispatcher {
     payload["sessionId"] = session["id"]
     for key in ["machineId", "cliType", "agentType", "resume"] { payload[key] = session[key] }
     for key in ["id", "text", "attachments", "agentRoleId", "quotes", "mcpServerIds"] { payload[key] = send[key] }
+    if let target = send["switchAgentConfigId"] {
+      payload["switchAgentConfigId"] = target
+      payload["cliType"] = send["cliType"]
+      payload["agentType"] = send["agentType"]
+      payload["resume"] = nil
+      payload["guide"] = .bool(false)
+    }
     let choice = send["choice"]?.object ?? [:]
     for (from, to) in [("modelId", "modelId"), ("modeId", "modeId"), ("effort", "reasoningEffort"),
                        ("reasoningEffortConfigId", "reasoningEffortConfigId"), ("configOptionValues", "configOptionValues")] {

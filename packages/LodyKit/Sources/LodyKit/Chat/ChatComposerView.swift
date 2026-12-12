@@ -666,6 +666,17 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   /// The collapsed one-line composer's run-config affordance: the agent mark beside
   /// Send. Tapping it opens the composer and then its model panel.
   private let collapsedMark = UIButton(type: .system)
+  private let switchWarning = UIButton(type: .system)
+  private var warningWidth: NSLayoutConstraint!
+  var onSwitchWarning: (() -> Void)?
+
+  func showSwitchWarning(_ visible: Bool) {
+    guard switchWarning.isHidden == visible else { return }
+    switchWarning.isHidden = !visible
+    warningWidth.constant = visible ? 44 : 0
+    updateComposer()
+  }
+
   private let usageButton = UIButton(type: .system)
   private var usageWidth: NSLayoutConstraint!
 #if !LODY_SHARE_EXTENSION
@@ -1031,12 +1042,20 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     for view in [mentionButton, modelButton, permissionButton] { controls.addArrangedSubview(view) }
     // Above the composer's glass, on the keyboard: not part of the merged glass surface.
     addSubview(mentionPanel)
-    for view in [queueEditBanner, attachmentBar, editorView, hint, accessoryBar, attach, attachmentStack, controls, collapsedMark, usageButton, send, grabber] {
+    for view in [queueEditBanner, attachmentBar, editorView, hint, accessoryBar, attach, attachmentStack, controls, collapsedMark, switchWarning, usageButton, send, grabber] {
       inputSurface.contentView.addSubview(view)
     }
-    for view in [composer, mentionPanel, mentionButton, permissionButton, queueView, queueEditBanner, actionBar, inputSurface, attachmentStack, notice, attachmentBar, quotaNotice, editorView, hint, accessoryBar, send, attach, modelButton, controls, collapsedMark, usageButton, grabber] {
+    for view in [composer, mentionPanel, mentionButton, permissionButton, queueView, queueEditBanner, actionBar, inputSurface, attachmentStack, notice, attachmentBar, quotaNotice, editorView, hint, accessoryBar, send, attach, modelButton, controls, collapsedMark, switchWarning, usageButton, grabber] {
       view.translatesAutoresizingMaskIntoConstraints = false
     }
+    switchWarning.setImage(UIImage(systemName: "exclamationmark.triangle.fill"), for: .normal)
+    switchWarning.tintColor = .systemYellow
+    switchWarning.accessibilityLabel = String(localized: "session.switch.warning", bundle: .lody)
+    switchWarning.accessibilityIdentifier = "session-switch-warning"
+    switchWarning.addAction(UIAction { [weak self] _ in self?.onSwitchWarning?() }, for: .touchUpInside)
+    switchWarning.isHidden = true
+    warningWidth = switchWarning.widthAnchor.constraint(equalToConstant: 0)
+    warningWidth.isActive = true
     usageWidth = usageButton.widthAnchor.constraint(equalToConstant: 0)
     usageWidth.isActive = true
     usageButton.isHidden = true
@@ -1105,11 +1124,14 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       send.widthAnchor.constraint(equalToConstant: 44), send.heightAnchor.constraint(equalToConstant: 44),
       controls.leadingAnchor.constraint(equalTo: attach.trailingAnchor),
       controls.centerYAnchor.constraint(equalTo: send.centerYAnchor),
-      controls.trailingAnchor.constraint(lessThanOrEqualTo: usageButton.leadingAnchor, constant: -2),
+      controls.trailingAnchor.constraint(lessThanOrEqualTo: switchWarning.leadingAnchor, constant: -2),
       mentionButton.widthAnchor.constraint(equalToConstant: 44), mentionButton.heightAnchor.constraint(equalToConstant: 44),
       permissionButton.widthAnchor.constraint(equalToConstant: 44), permissionButton.heightAnchor.constraint(equalToConstant: 44),
       modelButton.heightAnchor.constraint(equalToConstant: 44),
-      collapsedMark.trailingAnchor.constraint(equalTo: usageButton.leadingAnchor),
+      collapsedMark.trailingAnchor.constraint(equalTo: switchWarning.leadingAnchor),
+      switchWarning.trailingAnchor.constraint(equalTo: usageButton.leadingAnchor),
+      switchWarning.centerYAnchor.constraint(equalTo: send.centerYAnchor),
+      switchWarning.heightAnchor.constraint(equalToConstant: 44),
       usageButton.trailingAnchor.constraint(equalTo: send.leadingAnchor),
       usageButton.centerYAnchor.constraint(equalTo: send.centerYAnchor),
       usageButton.heightAnchor.constraint(equalToConstant: 44),
@@ -2016,7 +2038,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
 #endif
     renderCollapsedMark()
     let showsMark = showsCollapsedMark(expanded: expanded)
-    var trailingInset: CGFloat = 46 + usageWidth.constant
+    var trailingInset: CGFloat = 46 + usageWidth.constant + warningWidth.constant
     if showsMark { trailingInset += collapsedMarkWidth }
     if expanded { trailingInset = expandedInset }
     input.textContainerInset = UIEdgeInsets(top: topInset, left: leadingInset, bottom: verticalInset, right: trailingInset)
@@ -2269,7 +2291,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     }
     named.append(quiet)
     // The chip shares the bottom row with +, the usage ring and Send (44 pt each) and its own insets.
-    let room = input.bounds.width - 44 * 2 - 24 - usageWidth.constant
+    let room = input.bounds.width - 44 * 2 - 24 - usageWidth.constant - warningWidth.constant
     return room > 0 && named.size().width <= room ? named : compact
   }
 

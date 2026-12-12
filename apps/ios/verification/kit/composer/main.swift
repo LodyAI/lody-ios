@@ -34,6 +34,16 @@ import UniformTypeIdentifiers
 // An assistant may advertise no model choices; its configuration must still be reachable.
 let agentOnlyComposer = ChatComposerView(frame: CGRect(x: 0, y: 0, width: 390, height: 180))
 agentOnlyComposer.cardStyle = true
+let warningButton = descendants(agentOnlyComposer).compactMap { $0 as? UIButton }.first {
+  $0.accessibilityIdentifier == "session-switch-warning"
+}!
+precondition(warningButton.isHidden)
+agentOnlyComposer.showSwitchWarning(true)
+agentOnlyComposer.layoutIfNeeded()
+precondition(!warningButton.isHidden && warningButton.bounds.width == 44)
+precondition(warningButton.tintColor == .systemYellow && warningButton.accessibilityLabel != nil)
+agentOnlyComposer.showSwitchWarning(false)
+precondition(warningButton.isHidden)
 var openedAgentConfig = false
 agentOnlyComposer.onRunConfig = { openedAgentConfig = true }
 agentOnlyComposer.setComposerState(#"{"editable":true,"canSend":false,"sending":false,"notice":"","reconnect":false,"placeholder":"Task"}"#)

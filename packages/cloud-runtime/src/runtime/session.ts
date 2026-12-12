@@ -3415,7 +3415,8 @@ export async function sendTurn(
      * None that ends the conversation's Role, and undefined inherits it.
      */
     agentRoleId?: string | null;
-    /** The session's own Agent Config, from trusted state (meta / the creator), never the wire. */
+    /** Validated same-machine target for a fresh provider session. */
+    switchAgentConfigId?: string;
     agentConfigId?: string;
     /** Explicit per-turn MCP server selection; [] disables all servers. */
     mcpServerIds?: string[];
@@ -3561,13 +3562,28 @@ export async function sendTurn(
     }
     const pendingQueue = state.doc.getMovableList('mq').toJSON() as any[];
     const composerHistory = historyMetadataRows(state);
-    const composerBaseline = resolveSessionComposerState({
+    const activeQueue = pendingQueue.filter((item) => item?.paused !== true);
+    const inherited = resolveSessionComposerState({
+      messageQueue: args.switchAgentConfigId ? activeQueue : undefined,
       history: composerHistory,
       historyMetadata: state.roostMetadata,
       acpRuntimeConfig: state.doc.getMap('acpRuntimeConfig').toJSON(),
       suppressRuntimeConfig: pendingQueue.length > 0,
     }).sendBaseline;
-    const previous = composerBaseline.turnPrevious;
+    const previous = inherited.turnPrevious;
+    // Keep conversation MCP selection, but start with the target provider's defaults.
+    const composerBaseline =
+      args.switchAgentConfigId &&
+      args.switchAgentConfigId !== previous.agentConfigId
+        ? {
+            ...inherited,
+            modelId: undefined,
+            modeId: undefined,
+            configOptionValues: {},
+            agentRoleId: null,
+            agentRoleRevision: undefined,
+          }
+        : inherited;
     const configOptionValues: Record<string, unknown> = {
       ...composerBaseline.configOptionValues,
       ...args.configOptionValues,
@@ -3676,7 +3692,9 @@ export async function sendTurn(
             },
           }
         : {}),
-      resume: args.resume,
+      ...(args.switchAgentConfigId
+        ? { agentConfigId: args.switchAgentConfigId }
+        : { resume: args.resume }),
     };
     if (args.agentRoleId === null) {
       // An explicit None: the conversation no longer runs as its Role.
@@ -3727,7 +3745,10 @@ export async function sendTurn(
     // Re-evaluate after attachment upload and mention expansion. A completed
     // target must follow the ordinary dispatch/queue path, never orphan a guide.
     const activeAssistant = activeAssistantTurn(history);
-    const guide = args.guide === true ? activeAssistant : undefined;
+    const guide =
+      args.guide === true && !args.switchAgentConfigId
+        ? activeAssistant
+        : undefined;
     const queued =
       !guide &&
       (args.queue === true ||

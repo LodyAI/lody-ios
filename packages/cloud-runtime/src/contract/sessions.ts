@@ -340,6 +340,7 @@ export const SendTurnParams = z
     quotes: z.array(MessageQuoteInput).optional(),
     cliType: z.string().optional(),
     agentType: z.string().optional(),
+    switchAgentConfigId: z.string().min(1).optional(),
     resume: z.string().optional(),
     modelId: ClearableString.optional(),
     modeId: z.string().optional(),
