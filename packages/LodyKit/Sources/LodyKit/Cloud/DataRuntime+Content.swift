@@ -7,6 +7,15 @@ extension DataRuntime {
       contentCall(RuntimeContract.Calls.ReadFile.self, payload: payload, sink: .continuation(continuation), session: \.sessionId)
     }
   }
+  func readFileChunk(sessionId: String, path: String, offset: Int, revision: String? = nil) async throws -> RuntimeContract.FileChunk {
+    guard sessionId == self.sessionId else {
+      throw Self.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+    }
+    return try await perform(
+      RuntimeContract.Calls.ReadFileChunk.self,
+      RuntimeContract.ReadFileChunkParams(sessionId: sessionId, path: path, offset: offset, revision: revision)
+    )
+  }
   private func contentCall<C: RuntimeCall>(_ call: C.Type, payload: String, sink: ReplySink,
     session: (C.Params) -> String) where C.Params: Decodable, C.Result: Encodable {
     guard inOpenSession(payload, sink: sink), let params = decodeParams(C.self, payload: payload, sink: sink) else { return }

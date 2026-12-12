@@ -1128,3 +1128,131 @@ test('readFile handler succeeds when unrelated machines are unhealthy or target 
     );
   }
 });
+
+test('readFileChunk forwards file/download-chunk with revision and gates on fileDownload capability', async () => {
+  const rev = 'a'.repeat(64);
+  const calls = machine(async (method, params) => {
+    assert.equal(method, 'file/download-chunk');
+    if (params.path === 'demo.mp4') {
+      return {
+        result: {
+          status: 'ok',
+          path: 'demo.mp4',
+          revision: rev,
+          sizeBytes: 6,
+          offset: params.offset,
+          data: params.offset === 0 ? 'AQID' : 'BAUG',
+        },
+      };
+    }
+    return { result: { status: 'error', code: 'paid_plan_required' } };
+  });
+
+  const first = await runtime.readFileChunk(ctx(), {
+    sessionId: 's1',
+    path: 'demo.mp4',
+    offset: 0,
+  });
+  assert.deepEqual(first, {
+    status: 'ok',
+    path: 'demo.mp4',
+    revision: rev,
+    sizeBytes: 6,
+    offset: 0,
+    data: 'AQID',
+  });
+  const second = await runtime.readFileChunk(ctx(), {
+    sessionId: 's1',
+    path: 'demo.mp4',
+    offset: 3,
+    revision: rev,
+  });
+  assert.deepEqual(second, {
+    status: 'ok',
+    path: 'demo.mp4',
+    revision: rev,
+    sizeBytes: 6,
+    offset: 3,
+    data: 'BAUG',
+  });
+  assert.equal(calls[0].params.revision, undefined);
+  assert.equal(calls[1].params.revision, rev);
+  assert.deepEqual(
+    await runtime.readFileChunk(ctx(), {
+      sessionId: 's1',
+      path: 'big.zip',
+      offset: 0,
+    }),
+    { status: 'error', path: 'big.zip', code: 'paid_plan_required' },
+  );
+
+  // Capability gating in registerContent: machines without fileDownload >= 1 fail with unsupported_protocol without calling RPC.
+  const callCountBefore = calls.length;
+  const makeHandler = (fileDownload) => {
+    const handlers = new Map();
+    const metaFlock = {
+      get: (key) => {
+        if (key[0] === 'e') return true;
+        if (key[0] === 's') return { machineId: 'm-target' };
+        return undefined;
+      },
+      scan: ({ prefix } = {}) => {
+        if (prefix?.[0] === 'm' && prefix?.[1] === 'machine-m-target') {
+          return [
+            {
+              key: ['m', 'machine-m-target'],
+              value: {
+                protocolCapabilities:
+                  fileDownload === undefined ? {} : { fileDownload },
+              },
+            },
+          ];
+        }
+        return [];
+      },
+    };
+    const runtimeCtx = {
+      state: {
+        workspace: 'w',
+        unhealthy: new Set(),
+        metaReplica: { flock: metaFlock },
+        machineReplicas: new Map(),
+        catalogs: new Map([
+          [
+            'meta',
+            {
+              projects: [],
+              sessions: [{ id: 's1', machineId: 'm-target', projectId: 'p' }],
+              machineIds: ['m-target'],
+            },
+          ],
+        ]),
+      },
+      channel: { handle: (name, fn) => handlers.set(name, fn), emit() {} },
+      getGrant: ctx().getGrant,
+    };
+    runtime.registerContent(runtimeCtx);
+    return handlers.get('readFileChunk');
+  };
+
+  const unsupported = makeHandler(undefined);
+  assert.deepEqual(
+    await unsupported({ sessionId: 's1', path: 'demo.mp4', offset: 0 }),
+    { status: 'error', path: 'demo.mp4', code: 'unsupported_protocol' },
+  );
+  assert.equal(calls.length, callCountBefore);
+
+  const supported = makeHandler(1);
+  assert.deepEqual(
+    await supported({ sessionId: 's1', path: 'demo.mp4', offset: 0 }),
+    {
+      status: 'ok',
+      path: 'demo.mp4',
+      revision: rev,
+      sizeBytes: 6,
+      offset: 0,
+      data: 'AQID',
+    },
+  );
+  assert.equal(calls.length, callCountBefore + 1);
+});

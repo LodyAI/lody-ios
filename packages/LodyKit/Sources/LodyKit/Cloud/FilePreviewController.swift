@@ -1,8 +1,40 @@
+import LodyCore
 import QuickLook
 import UIKit
 
+enum FilePreviewDownloadResult {
+  case ready(URL)
+  case failed(stage: FileReadFailureStage, code: String, message: String, retryable: Bool)
+}
+
 @MainActor
 enum FilePreview {
+  private static let maxDownloadBytes = 100 * 1024 * 1024
+  nonisolated private static let rasterImageExtensions: Set<String> = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "avif", "ico",
+  ]
+  nonisolated private static let videoExtensions: Set<String> = [
+    "mp4", "mov", "m4v", "webm", "mkv", "avi", "ogv",
+  ]
+
+  nonisolated static func isRasterImage(_ path: String) -> Bool {
+    let ext = (path as NSString).pathExtension.lowercased()
+    return rasterImageExtensions.contains(ext)
+  }
+
+  nonisolated static func isVideo(_ path: String) -> Bool {
+    let ext = (path as NSString).pathExtension.lowercased()
+    return videoExtensions.contains(ext)
+  }
+
+  nonisolated static func safeFileName(for path: String) -> String {
+    let name = (path as NSString).lastPathComponent
+    if name.isEmpty || name == "." || name == ".." {
+      return "file"
+    }
+    return name
+  }
+
   static func read(sessionId: String, path: String, runtime: DataRuntime) async throws -> String {
     let payload = String(
       data: try JSONSerialization.data(withJSONObject: ["sessionId": sessionId, "path": path]),
@@ -19,6 +51,233 @@ enum FilePreview {
       return response
     }
     return try await runtime.readFile(payload)
+  }
+
+  /// Downloads a session computer file to `directory/<basename>`.
+  /// Tries single-RPC `file/preview` first (works on Free and Paid workspaces up to 5 MiB binary /
+  /// 10 MiB text); falls back to chunked `file/download-chunk` (up to 100 MiB on Paid workspaces)
+  /// when the machine reports `too_large`.
+  static func downloadToFile(
+    sessionId: String,
+    path: String,
+    runtime: DataRuntime,
+    directory: URL
+  ) async -> FilePreviewDownloadResult {
+    do {
+      let json = try await read(sessionId: sessionId, path: path, runtime: runtime)
+      guard let data = json.data(using: .utf8),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        return .failed(
+          stage: .quickLookParse,
+          code: "invalid_json",
+          message: FileReadErrorMapper.message(forCode: "invalid_json"),
+          retryable: false
+        )
+      }
+      if object["status"] as? String == "ok" {
+        guard let handle = object["handle"] as? String else {
+          return .failed(
+            stage: .quickLookParse,
+            code: "missing_handle",
+            message: FileReadErrorMapper.message(forCode: "missing_handle"),
+            retryable: false
+          )
+        }
+        do {
+          try? FileManager.default.removeItem(at: directory)
+          let prepared = try ContentPreview.prepare(handle: handle, directory: directory)
+          return .ready(prepared)
+        } catch {
+          return .failed(
+            stage: .quickLookPrepare,
+            code: "content_expired",
+            message: String(localized: "native.file.error.stale", bundle: .lody),
+            retryable: true
+          )
+        }
+      }
+      let code = object["code"] as? String ?? ""
+      if code == "too_large" {
+        return await downloadChunkedToFile(sessionId: sessionId, path: path, runtime: runtime, directory: directory)
+      }
+      let classified = FileReadErrorMapper.classify(code: code)
+      return .failed(
+        stage: .quickLookResponse,
+        code: classified.code,
+        message: FileReadErrorMapper.message(for: classified),
+        retryable: classified.isRetryable
+      )
+    } catch is CancellationError {
+      return .failed(
+        stage: .quickLookRpc,
+        code: "cancelled",
+        message: FileReadErrorMapper.message(forCode: "read_failed"),
+        retryable: false
+      )
+    } catch {
+      let classified = FileReadErrorMapper.classify(error: error)
+      return .failed(
+        stage: .quickLookRpc,
+        code: classified.code,
+        message: FileReadErrorMapper.message(for: classified),
+        retryable: classified.isRetryable
+      )
+    }
+  }
+
+  private static func downloadChunkedToFile(
+    sessionId: String,
+    path: String,
+    runtime: DataRuntime,
+    directory: URL
+  ) async -> FilePreviewDownloadResult {
+    try? FileManager.default.removeItem(at: directory)
+    do {
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    } catch {
+      return .failed(
+        stage: .quickLookPrepare,
+        code: "transient_io",
+        message: FileReadErrorMapper.message(forCode: "transient_io"),
+        retryable: true
+      )
+    }
+    let destination = directory.appendingPathComponent(safeFileName(for: path))
+    FileManager.default.createFile(atPath: destination.path, contents: nil)
+    guard let fileHandle = try? FileHandle(forWritingTo: destination) else {
+      try? FileManager.default.removeItem(at: directory)
+      return .failed(
+        stage: .quickLookPrepare,
+        code: "transient_io",
+        message: FileReadErrorMapper.message(forCode: "transient_io"),
+        retryable: true
+      )
+    }
+
+    var offset = 0
+    var expectedRevision: String?
+    var expectedSize: Int?
+    var succeeded = false
+    defer {
+      try? fileHandle.close()
+      if !succeeded {
+        try? FileManager.default.removeItem(at: directory)
+      }
+    }
+
+    while true {
+      if Task.isCancelled {
+        return .failed(
+          stage: .quickLookRpc,
+          code: "cancelled",
+          message: FileReadErrorMapper.message(forCode: "read_failed"),
+          retryable: false
+        )
+      }
+      let response: RuntimeContract.FileChunk
+      do {
+        response = try await runtime.readFileChunk(
+          sessionId: sessionId,
+          path: path,
+          offset: offset,
+          revision: expectedRevision
+        )
+      } catch is CancellationError {
+        return .failed(
+          stage: .quickLookRpc,
+          code: "cancelled",
+          message: FileReadErrorMapper.message(forCode: "read_failed"),
+          retryable: false
+        )
+      } catch {
+        let classified = FileReadErrorMapper.classify(error: error)
+        return .failed(
+          stage: .quickLookRpc,
+          code: classified.code,
+          message: FileReadErrorMapper.message(for: classified),
+          retryable: classified.isRetryable
+        )
+      }
+
+      switch response {
+      case .error(let err):
+        // Older daemons without `fileDownload` or unpaid plans keep the original size limit copy.
+        let effectiveCode = err.code == "unsupported_protocol" ? "too_large" : err.code
+        let classified = FileReadErrorMapper.classify(code: effectiveCode)
+        return .failed(
+          stage: .quickLookResponse,
+          code: classified.code,
+          message: FileReadErrorMapper.message(for: classified),
+          retryable: classified.isRetryable
+        )
+      case .ok(let chunk):
+        guard chunk.sizeBytes <= maxDownloadBytes else {
+          let classified = FileReadErrorMapper.classify(code: "too_large")
+          return .failed(
+            stage: .quickLookResponse,
+            code: classified.code,
+            message: FileReadErrorMapper.message(for: classified),
+            retryable: false
+          )
+        }
+        if let rev = expectedRevision, rev != chunk.revision {
+          let classified = FileReadErrorMapper.classify(code: "file_changed")
+          return .failed(
+            stage: .quickLookResponse,
+            code: classified.code,
+            message: FileReadErrorMapper.message(for: classified),
+            retryable: false
+          )
+        }
+        if let size = expectedSize, size != chunk.sizeBytes {
+          let classified = FileReadErrorMapper.classify(code: "file_changed")
+          return .failed(
+            stage: .quickLookResponse,
+            code: classified.code,
+            message: FileReadErrorMapper.message(for: classified),
+            retryable: false
+          )
+        }
+        guard chunk.offset == offset, let bytes = Data(base64Encoded: chunk.data) else {
+          let classified = FileReadErrorMapper.classify(code: "decode_error")
+          return .failed(
+            stage: .quickLookParse,
+            code: classified.code,
+            message: FileReadErrorMapper.message(for: classified),
+            retryable: false
+          )
+        }
+        expectedRevision = chunk.revision
+        expectedSize = chunk.sizeBytes
+        if !bytes.isEmpty {
+          do {
+            try fileHandle.write(contentsOf: bytes)
+          } catch {
+            let classified = FileReadErrorMapper.classify(code: "transient_io")
+            return .failed(
+              stage: .quickLookPrepare,
+              code: classified.code,
+              message: FileReadErrorMapper.message(for: classified),
+              retryable: true
+            )
+          }
+          offset += bytes.count
+        }
+        if offset >= chunk.sizeBytes {
+          succeeded = true
+          return .ready(destination)
+        }
+        if bytes.isEmpty {
+          let classified = FileReadErrorMapper.classify(code: "file_changed")
+          return .failed(
+            stage: .quickLookResponse,
+            code: classified.code,
+            message: FileReadErrorMapper.message(for: classified),
+            retryable: false
+          )
+        }
+      }
+    }
   }
 
   static func presentsQuickLook(_ path: String) -> Bool {
@@ -38,6 +297,12 @@ enum FilePreview {
     from controller: UIViewController
   ) async -> Bool {
     guard !sessionId.isEmpty, !path.isEmpty else { return false }
+    if isVideo(path) {
+      await FileVideoPreviewController.present(
+        sessionId: sessionId, path: path, runtime: runtime, from: controller
+      )
+      return true
+    }
     if presentsQuickLook(path) {
       await FileQuickLookController.present(
         sessionId: sessionId, path: path, runtime: runtime, from: controller
@@ -123,54 +388,16 @@ final class FileQuickLookController: QLPreviewController, QLPreviewControllerDat
     let directory = directory
     loader.load(
       run: { () async throws -> AutoRefreshOutcome<LoadedPreview> in
-        do {
-          let json = try await FilePreview.read(sessionId: sessionId, path: path, runtime: runtime)
-          guard let data = json.data(using: .utf8),
-                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return .terminal(.failed(
-              stage: .quickLookParse,
-              code: "invalid_json",
-              message: FileReadErrorMapper.message(forCode: "invalid_json")
-            ))
-          }
-          if object["status"] as? String != "ok" {
-            let code = object["code"] as? String ?? ""
-            let classified = FileReadErrorMapper.classify(code: code)
-            let failure = LoadedPreview.failed(
-              stage: .quickLookResponse,
-              code: classified.code,
-              message: FileReadErrorMapper.message(for: classified)
-            )
-            return classified.isRetryable ? .retryable(failure) : .terminal(failure)
-          }
-          guard let handle = object["handle"] as? String else {
-            return .terminal(.failed(
-              stage: .quickLookParse,
-              code: "missing_handle",
-              message: FileReadErrorMapper.message(forCode: "missing_handle")
-            ))
-          }
-          do {
-            try? FileManager.default.removeItem(at: directory)
-            let prepared = try ContentPreview.prepare(handle: handle, directory: directory)
-            return .complete(.ready(prepared))
-          } catch {
-            return .retryable(.failed(
-              stage: .quickLookPrepare,
-              code: "content_expired",
-              message: String(localized: "native.file.error.stale", bundle: .lody)
-            ))
-          }
-        } catch is CancellationError {
-          throw CancellationError()
-        } catch {
-          let classified = FileReadErrorMapper.classify(error: error)
-          let failure = LoadedPreview.failed(
-            stage: .quickLookRpc,
-            code: classified.code,
-            message: FileReadErrorMapper.message(for: classified)
-          )
-          return classified.isRetryable ? .retryable(failure) : .terminal(failure)
+        let outcome = await FilePreview.downloadToFile(
+          sessionId: sessionId, path: path, runtime: runtime, directory: directory
+        )
+        try Task.checkCancellation()
+        switch outcome {
+        case .ready(let url):
+          return .complete(.ready(url))
+        case .failed(let stage, let code, let message, let retryable):
+          let failure = LoadedPreview.failed(stage: stage, code: code, message: message)
+          return retryable ? .retryable(failure) : .terminal(failure)
         }
       },
       onLoading: { [weak self] in

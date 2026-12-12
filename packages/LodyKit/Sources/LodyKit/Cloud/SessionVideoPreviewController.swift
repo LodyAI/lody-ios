@@ -225,3 +225,205 @@ final class SessionVideoPreviewController: UIViewController {
     }
   }
 }
+
+/// System video player (`AVPlayerViewController`) for remote computer video files referenced from
+/// conversation Markdown (`![...](/path/to/demo.mp4)` or file links). Loads on demand via
+/// `FilePreview.downloadToFile` (`file/preview` with `file/download-chunk` fallback up to 100 MiB).
+@MainActor
+final class FileVideoPreviewController: UIViewController {
+  private let sessionId: String
+  private let path: String
+  private let runtime: DataRuntime
+  private let directory = ContentPreview.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+  private let loader = AutoRefreshLoader(policy: .transientRead)
+  private var onClose: (() -> Void)?
+  private var downloadedURL: URL?
+  private var playerController: AVPlayerViewController?
+  private var statusObservation: NSKeyValueObservation?
+  private lazy var shareButton = UIBarButtonItem(
+    image: UIImage(systemName: "square.and.arrow.up"),
+    primaryAction: UIAction { [weak self] _ in self?.shareFile() }
+  )
+
+  static func present(
+    sessionId: String,
+    path: String,
+    runtime: DataRuntime,
+    from controller: UIViewController
+  ) async {
+    await withCheckedContinuation { continuation in
+      let preview = FileVideoPreviewController(sessionId: sessionId, path: path, runtime: runtime)
+      preview.onClose = { continuation.resume() }
+      let navigation = UINavigationController(rootViewController: preview)
+      navigation.modalPresentationStyle = .fullScreen
+      var host = controller
+      while let presented = host.presentedViewController { host = presented }
+      host.present(navigation, animated: true)
+    }
+  }
+
+  private init(sessionId: String, path: String, runtime: DataRuntime) {
+    self.sessionId = sessionId
+    self.path = path
+    self.runtime = runtime
+    super.init(nibName: nil, bundle: nil)
+  }
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = .lodyBackground
+    view.accessibilityIdentifier = "file-video-preview"
+    title = FilePreview.safeFileName(for: path)
+    navigationItem.largeTitleDisplayMode = .never
+    let close = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
+      self?.dismiss(animated: true)
+    })
+    close.accessibilityLabel = String(localized: "native.close", bundle: .lody)
+    navigationItem.leftBarButtonItem = close
+    shareButton.accessibilityLabel = String(localized: "pr.share", bundle: .lody)
+    shareButton.isEnabled = false
+    navigationItem.rightBarButtonItem = shareButton
+    load()
+  }
+
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    playerController?.player?.pause()
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    if isBeingDismissed || navigationController?.isBeingDismissed == true {
+      finish()
+    }
+  }
+
+  deinit {
+    try? FileManager.default.removeItem(at: directory)
+  }
+
+  private func load() {
+    teardownPlayer()
+    shareButton.isEnabled = false
+    let sessionId = sessionId
+    let path = path
+    let runtime = runtime
+    let directory = directory
+    loader.load(
+      run: { () async throws -> AutoRefreshOutcome<FilePreviewDownloadResult> in
+        let outcome = await FilePreview.downloadToFile(
+          sessionId: sessionId, path: path, runtime: runtime, directory: directory
+        )
+        try Task.checkCancellation()
+        switch outcome {
+        case .ready:
+          return .complete(outcome)
+        case .failed(_, _, _, let retryable):
+          return retryable ? .retryable(outcome) : .terminal(outcome)
+        }
+      },
+      onLoading: { [weak self] in
+        guard let self else { return }
+        var loading = LodyEmptyConfiguration()
+        loading.loading = true
+        loading.text = String(localized: "native.file.reading", bundle: .lody)
+        loading.backgroundColor = .lodyBackground
+        self.lodyContentUnavailable = loading
+      },
+      onComplete: { [weak self] result, _ in
+        guard let self, case .success(let outcome) = result else { return }
+        switch outcome {
+        case .ready(let url):
+          self.downloadedURL = url
+          self.shareButton.isEnabled = true
+          self.lodyContentUnavailable = nil
+          self.mountPlayer(url: url)
+        case .failed(let stage, let code, let message, _):
+          FileReadErrorMapper.recordFailure(sessionId: self.sessionId, stage: stage, code: code)
+          self.showError(message: message, canShare: false)
+        }
+      }
+    )
+  }
+
+  private func mountPlayer(url: URL) {
+    teardownPlayer()
+    try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+    try? AVAudioSession.sharedInstance().setActive(true)
+
+    let item = AVPlayerItem(url: url)
+    let player = AVPlayer(playerItem: item)
+    let controller = AVPlayerViewController()
+    controller.player = player
+    controller.showsPlaybackControls = true
+    controller.allowsPictureInPicturePlayback = true
+
+    addChild(controller)
+    controller.view.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(controller.view)
+    NSLayoutConstraint.activate([
+      controller.view.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      controller.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      controller.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      controller.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+    ])
+    controller.didMove(toParent: self)
+    playerController = controller
+
+    statusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+      guard observed.status == .failed else { return }
+      let message = observed.error?.localizedDescription ?? String(localized: "native.attachment.error.download", bundle: .lody)
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        self.teardownPlayer()
+        self.showError(message: message, canShare: self.downloadedURL != nil)
+      }
+    }
+
+    player.play()
+  }
+
+  private func showError(message: String, canShare: Bool) {
+    var failed = LodyEmptyConfiguration()
+    failed.backgroundColor = .lodyBackground
+    failed.image = UIImage(systemName: "film")
+    failed.text = FilePreview.safeFileName(for: path)
+    failed.secondaryText = message
+    if canShare {
+      failed.button.title = String(localized: "pr.share", bundle: .lody)
+      failed.buttonAction = { [weak self] in self?.shareFile() }
+    }
+    failed.secondaryButton.title = String(localized: "native.close", bundle: .lody)
+    failed.secondaryButtonAction = { [weak self] in self?.dismiss(animated: true) }
+    lodyContentUnavailable = failed
+  }
+
+  private func shareFile() {
+    guard let url = downloadedURL else { return }
+    let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    sheet.popoverPresentationController?.barButtonItem = shareButton
+    present(sheet, animated: true)
+  }
+
+  private func teardownPlayer() {
+    statusObservation?.invalidate()
+    statusObservation = nil
+    guard let controller = playerController else { return }
+    controller.player?.pause()
+    controller.player = nil
+    controller.willMove(toParent: nil)
+    controller.view.removeFromSuperview()
+    controller.removeFromParent()
+    playerController = nil
+  }
+
+  private func finish() {
+    loader.cancel()
+    teardownPlayer()
+    try? FileManager.default.removeItem(at: directory)
+    let close = onClose
+    onClose = nil
+    close?()
+  }
+}

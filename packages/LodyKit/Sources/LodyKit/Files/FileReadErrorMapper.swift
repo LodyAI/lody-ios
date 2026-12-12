@@ -32,6 +32,8 @@ enum FileReadErrorMapper {
     "invalid_path": "native.file.error.invalidPath",
     "unsupported_protocol": "native.file.error.unsupportedProtocol",
     "transient_io": "native.file.error.transientIo",
+    "paid_plan_required": "native.file.error.paidPlanRequired",
+    "file_changed": "native.file.error.fileChanged",
   ]
 
   /// Preview error codes that represent terminal domain failures and must not auto-retry.
@@ -45,6 +47,8 @@ enum FileReadErrorMapper {
     "not_a_file",
     "invalid_path",
     "unsupported_protocol",
+    "paid_plan_required",
+    "file_changed",
   ]
 
   /// Runtime and transport error codes that can surface when invoking `file/preview`.
@@ -65,11 +69,13 @@ enum FileReadErrorMapper {
   private static let orderedErrorMatchers: [(token: String, code: String, key: String)] = [
     ("workspace_root_unavailable", "workspace_root_unavailable", "native.file.error.workspaceRootUnavailable"),
     ("unsupported_protocol", "unsupported_protocol", "native.file.error.unsupportedProtocol"),
+    ("paid_plan_required", "paid_plan_required", "native.file.error.paidPlanRequired"),
     ("permission_denied", "permission_denied", "native.file.error.permissionDenied"),
     ("session_not_found", "session_not_found", "native.file.error.sessionNotFound"),
     ("path_not_allowed", "path_not_allowed", "native.file.error.pathNotAllowed"),
     ("machine_offline", "machine_offline", "native.file.error.offline"),
     ("file_not_found", "file_not_found", "native.file.error.notFound"),
+    ("file_changed", "file_changed", "native.file.error.fileChanged"),
     ("decode_error", "decode_error", "native.file.error.decode"),
     ("invalid_path", "invalid_path", "native.file.error.invalidPath"),
     ("transient_io", "transient_io", "native.file.error.transientIo"),
