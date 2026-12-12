@@ -75,10 +75,6 @@ final class AgentRoleModelPickerController: UIViewController {
       row.imageAsset = LodyAgentIcon.asset(modelId: model.id, name: model.name) ?? ""
       row.action = true
       row.selected = model.id == selectedId
-      if model.id == selectedId {
-        row.trailingSymbol = "checkmark"
-        row.trailingSymbolLabel = String(localized: "common.selected", bundle: .lody)
-      }
       return row
     }
     list.setPlaceholder(filtered.isEmpty ? AgentRoleSections.text("noMatchingModels") : "")
@@ -160,10 +156,6 @@ final class AgentRoleAgentPickerController: UIViewController {
       row.imageAsset = LodyAgentIcon.asset(cliType: agent.cliType, agentType: agent.agentType) ?? ""
       row.action = true
       row.selected = agent.id == selectedId
-      if agent.id == selectedId {
-        row.trailingSymbol = "checkmark"
-        row.trailingSymbolLabel = String(localized: "common.selected", bundle: .lody)
-      }
       return row
     }
     list.setPlaceholder(filtered.isEmpty ? AgentProviderSections.text("noMatchingTypes") : "")
