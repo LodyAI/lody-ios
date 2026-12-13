@@ -151,6 +151,8 @@ struct LodyListSection {
   /// Chats list: keep the labelled section while it has no rows (an empty pin section or Focus
   /// stays visible and a drop target).
   var keepsEmpty: Bool = false
+  /// A folded Chats project retains its header and index without materializing child rows.
+  var foldedProject: (repository: String, tint: String)?
   /// Chats list: the label's ⋯ menu (pin section management), emitted as `sectionAction`.
   var headerMenu: [LodyListAction] = []
 }

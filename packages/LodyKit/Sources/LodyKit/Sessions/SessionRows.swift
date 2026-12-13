@@ -100,7 +100,7 @@ enum SessionRows {
     return row
   }
 
-  struct ListAttention {
+  struct ListAttention: Equatable {
     var state: SessionState
     var unread: Bool
     var emphasis: Bool
@@ -119,7 +119,11 @@ enum SessionRows {
   }
 
   static func conversationAttention(_ sessions: [SessionItem], indexed: [String: SessionItem]) -> [String: ListAttention] {
-    var result = Dictionary(sessions.filter { !isTab($0) }.map { ($0.id, ListAttention($0)) }, uniquingKeysWith: { first, _ in first })
+    var result: [String: ListAttention] = [:]
+    result.reserveCapacity(sessions.count)
+    for session in sessions where !isTab(session) && result[session.id] == nil {
+      result[session.id] = ListAttention(session)
+    }
     let priority: [SessionState] = [.attention, .live, .failed]
     for tab in sessions where isTab(tab) && !tab.archived && tab.childSessionPlacement != "side-panel" {
       let id = DirectoryTabs.root(tab, indexed: indexed)
@@ -194,8 +198,13 @@ enum SessionRows {
   }
 
   static func tree(_ sessions: [SessionItem], indexed: [String: SessionItem]) -> [Family] {
-    let sessions = sessions.filter { !isTab($0) }
-    let visible = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    // Keep positions, not a second copy of every catalog record. The first
+    // visible occurrence still owns the family, including for filtered lists.
+    var visible: [String: Int] = [:]
+    visible.reserveCapacity(sessions.count)
+    for i in sessions.indices where !isTab(sessions[i]) && visible[sessions[i].id] == nil {
+      visible[sessions[i].id] = i
+    }
     /// The listed conversation an id stands for: a Tab resolves to the conversation it belongs to.
     func conversation(_ id: String) -> String {
       var current = id
@@ -208,31 +217,33 @@ enum SessionRows {
       // inside a Tab joins that Tab's conversation.
       let candidates = [session.openedBySessionId, session.openedByRootSessionId]
       return candidates.compactMap { $0 }.map(conversation).first { id in
-        id != session.id && visible[id]?.archived == session.archived
+        id != session.id && visible[id].map { sessions[$0].archived } == session.archived
       }
     }
     func root(of session: SessionItem) -> String {
+      guard session.openedBySessionId != nil || session.openedByRootSessionId != nil else { return session.id }
       var seen: Set = [session.id]
       var current = session
       while let id = parent(of: current) {
         if seen.contains(id) { return session.id }
         seen.insert(id)
         guard let next = visible[id] else { break }
-        current = next
+        current = sessions[next]
       }
       return current.id
     }
-    var order: [String] = []
-    var groups: [String: (session: SessionItem, children: [SessionItem])] = [:]
-    for session in sessions {
+    var positions: [String: Int] = [:]
+    var groups: [Family] = []
+    groups.reserveCapacity(visible.count)
+    for session in sessions where !isTab(session) {
       let id = root(of: session)
-      if groups[id] == nil, let head = visible[id] {
-        groups[id] = (head, [])
-        order.append(id)
+      if positions[id] == nil, let head = visible[id] {
+        positions[id] = groups.count
+        groups.append((sessions[head], []))
       }
-      if id != session.id { groups[id]?.children.append(session) }
+      if id != session.id, let position = positions[id] { groups[position].children.append(session) }
     }
-    return order.compactMap { groups[$0] }
+    return groups
   }
 
   static func deletionTargets(_ sessions: [SessionItem], id: String) -> [SessionItem] {

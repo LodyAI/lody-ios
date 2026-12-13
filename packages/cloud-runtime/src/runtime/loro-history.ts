@@ -228,6 +228,7 @@ export class LoroHistoryIndex {
   private observedPendingTxn: number;
   private _generation = 1;
   private _userTurnCount = 0;
+  private _finishedCount = 0;
   private readonly _landedUserIds = new Set<string>();
   private readonly _entryIds = new Set<string>();
   private disposed = false;
@@ -251,6 +252,12 @@ export class LoroHistoryIndex {
     this.ensureFresh();
     this.ensureRows();
     return this._userTurnCount;
+  }
+
+  get finishedCount(): number {
+    this.ensureFresh();
+    this.ensureRows();
+    return this._finishedCount;
   }
 
   get landedUserIds(): ReadonlySet<string> {
@@ -353,6 +360,7 @@ export class LoroHistoryIndex {
     const length = this.list.length;
     const next: HistoryMetaRow[] = new Array(length);
     this._userTurnCount = 0;
+    this._finishedCount = 0;
     this._landedUserIds.clear();
     this._entryIds.clear();
     for (let index = 0; index < length; index += 1) {
@@ -365,6 +373,7 @@ export class LoroHistoryIndex {
   }
 
   private addRowToSets(row: HistoryMetaRow): void {
+    if (row.finished) this._finishedCount += 1;
     if (row.id) this._entryIds.add(row.id);
     if (row.role === 'user') {
       this._userTurnCount += 1;
@@ -374,6 +383,7 @@ export class LoroHistoryIndex {
 
   private rebuildSets(): void {
     this._userTurnCount = 0;
+    this._finishedCount = 0;
     this._landedUserIds.clear();
     this._entryIds.clear();
     for (const row of this.rows) this.addRowToSets(row);
@@ -438,38 +448,27 @@ export class LoroHistoryIndex {
 
     if (!this.rowsBuilt) return;
 
+    const oldLength = this.rows.length;
     if (structuralRebuild) {
-      if (appendOnly && this.list.length >= this.rows.length) {
-        const start = this.rows.length;
-        for (let index = start; index < this.list.length; index += 1) {
-          const row = readMetaRow(this.list, index);
-          this.rows.push(row);
-          this.addRowToSets(row);
-        }
-        for (const index of dirtyMetaIndices) {
-          if (index < start && index >= 0 && index < this.rows.length) {
-            const previous = this.rows[index];
-            const next = readMetaRow(this.list, index);
-            this.rows[index] = next;
-            if (previous.id !== next.id || previous.role !== next.role) {
-              this.rebuildSets();
-            }
-          }
-        }
-      } else {
-        this._generation += 1;
-        this.rowsBuilt = false;
-        this.turnCompaction.clear();
+      if (!appendOnly || this.list.length < oldLength) {
+        this.invalidateAll();
+        return;
       }
-      return;
+      for (let index = oldLength; index < this.list.length; index += 1) {
+        const row = readMetaRow(this.list, index);
+        this.rows.push(row);
+        this.addRowToSets(row);
+      }
     }
 
     let setsDirty = false;
     for (const index of dirtyMetaIndices) {
-      if (index < 0 || index >= this.rows.length) continue;
+      if (index < 0 || index >= oldLength) continue;
       const previous = this.rows[index];
       const next = readMetaRow(this.list, index);
       this.rows[index] = next;
+      this._finishedCount +=
+        Number(next.finished === true) - Number(previous.finished === true);
       if (previous.id !== next.id || previous.role !== next.role) {
         setsDirty = true;
       }

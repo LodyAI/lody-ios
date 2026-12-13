@@ -1802,17 +1802,13 @@ export function traceSessionResume() {
   });
 }
 function signalOf(state: SessionState, status: string) {
-  const history = historyList(state);
-  let finished = 0;
-  for (let i = 0; i < history.length; i++) {
-    const entry = history.get(i);
-    if (
-      (entry instanceof LoroMap
-        ? entry.get('finished')
-        : (entry as any)?.finished) === true
-    )
-      finished++;
-  }
+  // This runs before coalescing, including on every streamed text delta.
+  const finished = state.roostWindow
+    ? state.roostWindow.turns.reduce(
+        (count, entry) => count + Number(entry.finished === true),
+        0,
+      )
+    : getHistoryIndex(state.doc).finishedCount;
   const awaiting = state.doc.getMap('session').get('awaitingUserSince') != null;
   const live = JSON.stringify(resolveLiveStatus(state) ?? null);
   const historySync = state.historySync;
@@ -1840,15 +1836,12 @@ function backgroundStatus(
 function backgroundProgress(state: SessionState) {
   const work = state.backgroundWork;
   if (!work || work.guide) return undefined;
-  const history = historyList(state);
+  const history = historyMetadataRows(state);
   let reply: { finished?: boolean } | undefined;
   for (let i = history.length - 1; i >= 0; i -= 1) {
-    const entry = history.get(i);
-    if (
-      readString(readField(entry, 'role')) === 'assistant' &&
-      readString(readField(entry, 'userTurnId')) === work.turnId
-    ) {
-      const finishedRaw = readField(entry, 'finished');
+    const entry = history[i];
+    if (entry.role === 'assistant' && entry.userTurnId === work.turnId) {
+      const finishedRaw = entry.finished;
       reply = {
         finished: typeof finishedRaw === 'boolean' ? finishedRaw : undefined,
       };
@@ -2017,23 +2010,23 @@ const envelopeBytes = (json: string) =>
     : encoder.encode(json).length;
 function isWorking(state: SessionState) {
   if (state.doc.getMovableList('mq').length) return true;
-  const history = historyList(state);
+  // An idle session can reach the beginning of history. Stay in the cached
+  // metadata instead of crossing into Loro for every entry and field.
+  const history = historyMetadataRows(state);
   let replied = false;
   let latestUser = true;
   for (let i = history.length - 1; i >= 0; i--) {
-    const entry = history.get(i);
-    const get = (key: string) =>
-      entry instanceof LoroMap ? entry.get(key) : (entry as any)?.[key];
-    if (get('role') === 'assistant') {
-      if (!get('finished')) return true;
+    const entry = history[i];
+    if (entry.role === 'assistant') {
+      if (!entry.finished) return true;
       replied = true;
     }
-    if (get('role') === 'user' && latestUser) {
+    if (entry.role === 'user' && latestUser) {
       // A submitted turn is working before its first assistant event arrives.
       if (
         !replied &&
         ['pending', 'seen', 'processing', 'pending_apply'].includes(
-          get('status'),
+          entry.status,
         )
       )
         return true;
@@ -2721,6 +2714,9 @@ export async function openSession(
           retryStream,
         );
         if (sessions.get(id) !== state || controller.signal.aborted) return;
+        // Install the incremental observer before reading its counters in the
+        // session callback, otherwise ensureFresh can see an unprocessed batch.
+        getHistoryIndex(state.doc);
         unsubRepoDoc = state.doc.subscribe(() => {
           if (controller.signal.aborted || sessions.get(id) !== state) return;
           state.roostReader?.wake();

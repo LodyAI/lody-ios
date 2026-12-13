@@ -811,7 +811,7 @@ print("PASS: cached circular avatars preserve Retina resolution and image detail
 // The underlying chat list is stubbed here; retry ownership, UIButton and trait switching
 // run through the production SessionListView wrapper.
 struct WorkspaceMember: Equatable {}
-struct LodyListSection { var rows: [LodyListRow] = [] }
+struct LodyListSection { var rows: [LodyListRow] = []; var foldedProject: (repository: String, tint: String)? }
 struct ChatListStatusHooks {}
 @MainActor final class ChatListView: UIView {
   let collection = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
@@ -823,6 +823,8 @@ struct ChatListStatusHooks {}
   var selectingArchive = false
   var archivedStyle = false
   var projectIndexEnabled = false
+  var collapsedProjects: Set<String> = []
+  var onProjectFoldChanged: (() -> Void)?
   var pinsGroupLabels = false
   var selectedRowId = ""
   func setPlaceholder(_ value: String) {}

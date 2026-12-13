@@ -96,12 +96,17 @@ final class SessionListView: UIView {
   func clearSelection() { list.collection.clearSelection(animated: true) }
   /// Archived mode: darker, greyer page and grey rows.
   func setArchivedStyle(_ value: Bool) { list.archivedStyle = value }
+  var collapsedProjects: Set<String> { list.collapsedProjects }
+  var onProjectFoldChanged: (() -> Void)? {
+    get { list.onProjectFoldChanged }
+    set { list.onProjectFoldChanged = newValue }
+  }
   func setProjectIndexEnabled(_ value: Bool) { list.projectIndexEnabled = value }
   /// Home pins and collapses group labels; search labels stay in the flow.
   func setPinsGroupLabels(_ value: Bool) { list.pinsGroupLabels = value }
   func setPlaceholder(_ value: String) { list.setPlaceholder(value) }
   func setSections(_ value: [LodyListSection]) {
-    hasRows = value.contains { !$0.rows.isEmpty }
+    hasRows = value.contains { !$0.rows.isEmpty || $0.foldedProject != nil }
     list.setSections(value)
     setRetry(retryAction)
   }

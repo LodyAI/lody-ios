@@ -9,6 +9,7 @@ final class InboxController: UIViewController {
   private lazy var actions = SessionActions(source: source)
   private lazy var status = StatusViewActions(source: source)
   private var query = ""
+  private let projectCache = InboxSections.ProjectCache()
   /// Settled shows every conversation; not persisted, so it opens folded.
   private var settledExpanded = false
   /// A dropped row's order, held until the catalog reads the move back.
@@ -121,6 +122,7 @@ final class InboxController: UIViewController {
       sheet.popoverPresentationController?.sourceView = source
       self?.present(sheet, animated: true)
     }
+    list.onProjectFoldChanged = { [weak self] in self?.render() }
     list.onboardingDismissed = { [weak self] in self?.render(onlyIfContentChanged: true) }
     view.addSubview(list)
     e2eeGateView.frame = view.bounds
@@ -245,6 +247,10 @@ final class InboxController: UIViewController {
         && renderedInput.pendingEmpty && state.pendingSessionIds.isEmpty
       if sameRevision || renderedInput.catalog == state.catalog { return }
     }
+    if renderedInput?.userId != state.userId || renderedInput?.workspaceId != state.workspaceId
+      || !term.isEmpty || HomeArchive.shown || HomeGrouping.stored != .project {
+      projectCache.clear()
+    }
     renderedInput = (state.userId, state.workspaceId, state.catalogRevision, state.pendingSessionIds.isEmpty, state.catalog)
     if memberScope != state.key {
       memberTask?.cancel()
@@ -287,6 +293,7 @@ final class InboxController: UIViewController {
     list.archiveSelection.archiveScope = canSelect ? state.key : nil
     chrome.selectArchives = canSelect ? { [weak self] in self?.list.archiveSelection.beginSelection() } : nil
     if showE2eeGate {
+      projectCache.clear()
       list.setSections([])
       return
     }
@@ -348,7 +355,8 @@ final class InboxController: UIViewController {
     // Layout times are on the server clock, so its rows age and count down against it.
     setSections(InboxSections.home(
       catalog, grouping: HomeGrouping.stored, owner: owner, layout: layout, settledExpanded: settledExpanded,
-      now: layout == nil ? LodyRelativeTime.now() : StatusViewActions.now
+      now: layout == nil ? LodyRelativeTime.now() : StatusViewActions.now,
+      collapsedProjects: list.collapsedProjects, projectCache: projectCache
     ), for: state)
   }
 
@@ -396,7 +404,7 @@ final class InboxController: UIViewController {
     },
     moveDirections: { [weak self] in
       guard let self, let layout = self.shownLayout else { return [:] }
-      return StatusViewPlanning.moveDirections(in: layout).filter { self.movable($0.key) }
+      return StatusViewPlanning.moveDirections(in: layout, includeFocus: HomeGrouping.stored == .status)
     },
     step: { [weak self] id, up in
       guard let self, self.movable(id) else { return nil }

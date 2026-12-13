@@ -161,17 +161,28 @@ index.frame.size.height = 300
 index.update(dense)
 index.refresh(current: dense[50].id)
 index.setScrolling(true)
-let denseCells = surface.subviews.filter { $0.viewWithTag(2) != nil }
-precondition(denseCells.filter { !$0.isHidden }.count < dense.count)
+let firstMarker = surface.subviews.first { $0.viewWithTag(2) != nil }
+precondition(firstMarker === cells.first && photo.image != nil, "Reuse the slot, replacing the repository photo with the new symbol")
+index.begin(at: index.rail.minY + 36)
+var live = dense
+live[0] = .init(id: dense[0].id, title: dense[0].title, symbol: "folder", tint: "blue")
+index.update(live)
+precondition(index.touching && !index.isHidden && firstMarker?.viewWithTag(3)?.isHidden == false)
+index.scrub(at: index.rail.maxY)
+precondition(destination == dense.last?.id, "A status-only change must not cancel an active scrub")
+index.endTouch()
+index.update(dense)
 // Every displayed landmark has a full 48 pt target. Test taps near both edges,
 // where absolute proportional mapping used to jump after tiny finger motion.
 for height: CGFloat in [300, 540, 874] {
   index.frame.size.height = height
   index.refresh(current: dense[50].id)
-  let landmarks = denseCells.indices.filter { !denseCells[$0].isHidden }
-  for landmark in landmarks {
+  let denseCells = surface.subviews.filter { $0.viewWithTag(2) != nil }
+  precondition(denseCells.count == Int((height - 48) / 48), "Allocate only the visible 48 pt slots")
+  let landmarks = denseCells.indices.map { Int((Double($0) * Double(dense.count - 1) / Double(denseCells.count - 1)).rounded()) }
+  for (slot, landmark) in landmarks.enumerated() {
     index.refresh(current: dense[50].id)
-    let cell = denseCells[landmark]
+    let cell = denseCells[slot]
     precondition(cell.frame.size == CGSize(width: 48, height: 48))
     precondition(cell.frame.minY >= 12 && cell.frame.maxY <= surface.bounds.height - 12)
     for offset: CGFloat in [-22, 0, 22] {
@@ -191,7 +202,7 @@ for height: CGFloat in [300, 540, 874] {
   for step in 0...4000 {
     index.scrub(at: index.rail.minY + CGFloat(step) / 4000 * index.rail.height)
     reached.insert(destination!)
-    precondition(denseCells.indices.filter { !denseCells[$0].isHidden } == landmarks,
+    precondition(surface.subviews.filter { $0.viewWithTag(2) != nil } == denseCells,
       "Scrubbing must not replace or move the displayed landmarks")
     let visible = denseCells.filter { !$0.isHidden }
     for (position, cell) in visible.enumerated() {
