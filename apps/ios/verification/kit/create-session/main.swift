@@ -418,3 +418,41 @@ do {
   form.applyBranches(CreateBranches(names: ["main", "feature/share"], defaultBranch: "main"), replacing: true)
   check(form.current.branch == "feature/share", "seeded branch survives branch list hydration")
 }
+
+// "Refresh <agent>" under the Agent list: live online reads of a manageable computer only, one at a time.
+do {
+  var mine = codex
+  mine.manageable = true
+  var teammate = claude
+  teammate.manageable = false
+  var live = CreationOptions(availability: "online", sessionId: "s", agents: [mine, teammate], capabilities: [claudeCapability])
+  var form = CreateSessionForm(userId: "u", workspaceId: "w", projects: [], machineIds: ["m1", "m2"])
+  form.open(projectId: nil, context: "chat")
+  form.applyCachedOptions(live)
+  form.current.machineId = "m1"
+  form.current.agentKey = mine.key
+  check(form.agentRefresh == nil, "cached options cannot offer a refresh")
+  form.applyOptions(live)
+  form.current.machineId = "m1"
+  form.current.agentKey = mine.key
+  check(form.agentRefresh?.running == false && form.agentRefresh?.disabled == false, "a manageable online agent offers Refresh")
+  form.refreshingAgent = CreateAgentRefreshing(agentKey: mine.key, detail: "Reading options for A (1/3)")
+  check(form.agentRefresh?.running == true && form.agentRefresh?.detail == "Reading options for A (1/3)",
+        "a running refresh shows its progress and cannot start again")
+  form.current.machineId = "m2"
+  form.current.agentKey = teammate.key
+  check(form.agentRefresh == nil, "a teammate's computer is read-only")
+  form.refreshingAgent = nil
+  form.current.agentKey = ""
+  check(form.agentRefresh == nil, "no agent, no Refresh")
+  live.availability = "offline"
+  form.applyOptions(live)
+  form.current.machineId = "m1"
+  form.current.agentKey = mine.key
+  check(form.agentRefresh == nil, "offline computers cannot be refreshed")
+  var share = form
+  share.deferUnresolved = true
+  check(share.agentRefresh == nil, "the Share Extension never refreshes")
+}
+
+print("PASS: new-chat agent refresh gating and progress")

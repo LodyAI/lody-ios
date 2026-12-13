@@ -313,6 +313,30 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     controller.browseProject = { machineId in
       await DirectoryController.browse(workspaceId: workspaceId, initialMachineId: machineId)
     }
+    controller.refreshAgent = { [weak self] agent, progress in
+      await self?.refreshCapabilities(agent, progress: progress)
+    }
+  }
+
+  /// "Refresh <agent>" from the run-config sheet: the machine re-read Settings › Agents runs (every
+  /// model's options), with its per-model progress and the same outcome toast, including the
+  /// sign-in-on-that-computer warning. The form then reads options again.
+  private func refreshCapabilities(_ agent: CreationAgent, progress: @escaping @MainActor (String) -> Void) async {
+    let scopeKey = "\(params.userId):\(params.workspaceId)"
+    let observer = NotificationCenter.default.addObserver(forName: .lodyProviderRefreshProgress, object: nil, queue: .main) { note in
+      guard let value = note.object as? RuntimeContract.AgentProviderRefreshProgress,
+            note.userInfo?["scopeKey"] as? String == scopeKey,
+            value.machineId == agent.machineId, value.id == agent.id else { return }
+      MainActor.assumeIsolated {
+        progress(AgentProviderSections.refreshProgress(modelName: value.modelName, index: value.index, total: value.total))
+      }
+    }
+    let target = ProviderTarget(workspaceId: params.workspaceId, machineId: agent.machineId, id: agent.id, readModelOptions: true)
+    let result: Result<ProviderProbe, Error>
+    do { result = .success(try await service.probeProvider(target)) } catch { result = .failure(error) }
+    NotificationCenter.default.removeObserver(observer)
+    let outcome = AgentProvidersController.refreshOutcome(result)
+    LodyToastOverlay.shared.show(message: outcome.message, kind: outcome.kind)
   }
 
   private func configure() async {

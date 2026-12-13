@@ -100,6 +100,7 @@ struct AgentProviderRowContent: UIContentConfiguration {
   var asset: String
   var symbol: String
   var windows: [LodyListVisualItem]
+  var progress: String?
   var onQuota: (@MainActor () -> Void)?
 
   func makeContentView() -> UIView & UIContentView { AgentProviderRowView(self) }
@@ -111,6 +112,7 @@ final class AgentProviderRowView: UIView, UIContentView {
   private let title = UILabel()
   private let subtitle = UILabel()
   private let quota = AgentProviderQuotaLine()
+  private let progress = UILabel()
 
   var configuration: UIContentConfiguration {
     didSet { apply() }
@@ -128,7 +130,10 @@ final class AgentProviderRowView: UIView, UIContentView {
     subtitle.font = LodyDesign.font(.footnote, size: 12.5)
     subtitle.textColor = .lodySecondary
     subtitle.numberOfLines = 0
-    for label in [title, subtitle] { label.adjustsFontForContentSizeCategory = true }
+    progress.font = subtitle.font.withTabularNumbers()
+    progress.textColor = .lodySecondary
+    progress.lineBreakMode = .byTruncatingMiddle
+    for label in [title, subtitle, progress] { label.adjustsFontForContentSizeCategory = true }
     quota.addAction(UIAction { [weak self] _ in
       (self?.configuration as? AgentProviderRowContent)?.onQuota?()
     }, for: .touchUpInside)
@@ -137,7 +142,7 @@ final class AgentProviderRowView: UIView, UIContentView {
     text.alignment = .leading
     text.spacing = 2
     text.setCustomSpacing(2, after: subtitle)
-    for view in [icon, text] {
+    for view in [icon, text, progress] {
       view.translatesAutoresizingMaskIntoConstraints = false
       addSubview(view)
     }
@@ -150,6 +155,9 @@ final class AgentProviderRowView: UIView, UIContentView {
       text.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
       text.topAnchor.constraint(equalTo: topAnchor, constant: 9),
       text.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
+      progress.leadingAnchor.constraint(equalTo: text.leadingAnchor),
+      progress.trailingAnchor.constraint(equalTo: text.trailingAnchor),
+      progress.centerYAnchor.constraint(equalTo: quota.centerYAnchor),
       heightAnchor.constraint(greaterThanOrEqualToConstant: LodyFlatRows.minHeight(hasSubtitle: true)),
     ])
     apply()
@@ -166,7 +174,11 @@ final class AgentProviderRowView: UIView, UIContentView {
     let image = content.asset.isEmpty ? nil : LodyIcon(rawValue: content.asset)?.uiImage
       ?? UIImage(named: content.asset, in: .main, compatibleWith: nil) ?? UIImage(named: content.asset)
     icon.image = (image ?? UIImage(systemName: content.symbol))?.withRenderingMode(.alwaysTemplate)
+    // Leave the quota stack in the sizing chain while progress occupies its line.
     quota.update(content.windows)
+    quota.alpha = content.progress == nil ? 1 : 0
+    progress.text = content.progress
+    progress.isHidden = content.progress == nil
   }
 }
 

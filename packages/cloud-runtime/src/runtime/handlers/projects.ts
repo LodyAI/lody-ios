@@ -1,5 +1,5 @@
 import { projectRows } from '../../protocol/catalog.ts';
-import { creationOptions } from '../create-session';
+import { creationOptions, withManageableAgents } from '../create-session';
 import { createCapabilityRefresh } from '../capability-refresh';
 import { machineRpc } from '../machine-rpc';
 import {
@@ -93,13 +93,17 @@ export function registerProjects(ctx: RuntimeContext) {
       state.unhealthy.has('meta')
     )
       throw new Error('metadata_not_ready');
-    const options = creationOptions(
-      args.projectId,
-      state.metaReplica.flock,
-      new Map(
-        [...state.machineReplicas].filter(([id]) => !state.unhealthy.has(id)),
+    const options = withManageableAgents(
+      creationOptions(
+        args.projectId,
+        state.metaReplica.flock,
+        new Map(
+          [...state.machineReplicas].filter(([id]) => !state.unhealthy.has(id)),
+        ),
+        refreshMissing.rows(state.workspace),
       ),
-      refreshMissing.rows(state.workspace),
+      state.metaReplica.flock,
+      state.userId,
     );
     if (args.includeOffline) return options;
     const available = availableCreationOptions(options, state.presence);

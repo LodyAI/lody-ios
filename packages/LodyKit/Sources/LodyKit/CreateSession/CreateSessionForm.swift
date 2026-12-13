@@ -151,6 +151,22 @@ struct CreateNavigationRequest {
   var onSubmitted: (@MainActor () -> Void)?
 }
 
+/// The run-config sheet's "Refresh <agent>" action under the Agent list, as on web and Android.
+struct CreateAgentRefresh: Equatable {
+  var title: String
+  /// While running: "Reading options for <model> (n/total)", or Refreshing… before the first model.
+  var detail = ""
+  var running = false
+  /// Another agent's refresh is still running; one refresh at a time.
+  var disabled = false
+}
+
+/// The agent whose capabilities are being re-read, and its latest progress line.
+struct CreateAgentRefreshing: Equatable {
+  var agentKey: String
+  var detail = ""
+}
+
 struct CreateSessionForm {
   var userId = ""
   var workspaceId = ""
@@ -174,6 +190,8 @@ struct CreateSessionForm {
   var deferUnresolved = false
   var signedOut = false
   var current = CreateSessionSelection()
+  /// Set while the host re-reads an agent's capabilities on its computer.
+  var refreshingAgent: CreateAgentRefreshing?
   /// Preserves an explicit model choice seeded from Share Extension or failure recovery across
   /// async cached/live options loads so in-app `LocalStore` prefs never clobber it. Cleared once
   /// live options hydrate or the user explicitly changes any selection knob.
@@ -507,6 +525,21 @@ struct CreateSessionForm {
     current.roleId = ""
     current.agentKey = agent.key
     updateChoice(CreateLogic.applicableChoice(record.choice, capability: CreateLogic.capabilityFor(current.options, agent)))
+  }
+
+  /// "Refresh <agent>" for the selected agent: only from a live online read, on a computer this
+  /// account may manage (`CreateLogic.canRefreshCapabilities`), and never in deferred Share mode.
+  /// A refresh still running keeps its own line (spinner and progress) and blocks starting another.
+  var agentRefresh: CreateAgentRefresh? {
+    guard !deferUnresolved, !current.loading, !current.failed, let agent = current.agent,
+          CreateLogic.canRefreshCapabilities(current.options, agent: agent) else { return nil }
+    let title = String.localizedStringWithFormat(
+      String(localized: "create.runConfig.refreshAgent", bundle: .lody), agent.name)
+    guard let refreshing = refreshingAgent else { return CreateAgentRefresh(title: title) }
+    guard refreshing.agentKey == agent.key else { return CreateAgentRefresh(title: title, disabled: true) }
+    let detail = refreshing.detail.isEmpty
+      ? String(localized: "settings.providers.refreshing", bundle: .lody) : refreshing.detail
+    return CreateAgentRefresh(title: title, detail: detail, running: true)
   }
 
   var canSend: Bool {

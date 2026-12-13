@@ -16,6 +16,9 @@ struct CreateSessionService {
   var persistShare = true
   var workspaceMode: (String) -> WorkspaceContentMode = { WorkspaceModePins.shared.mode($0) }
   var refreshCapability: (_ workspace: String, _ config: String) async throws -> Void = { _, _ in }
+  /// Settings › Agents' Refresh: the machine re-reads the agent's capabilities and every model's
+  /// options (progress arrives as `lodyProviderRefreshProgress`).
+  var probeProvider: (_ target: ProviderTarget) async throws -> ProviderProbe = { _ in throw CancellationError() }
   var cachedOptions: (_ userId: String, _ workspaceId: String, _ projectId: String?) async -> CreationOptions? = { _, _, _ in nil }
   var cachedRoles: (_ userId: String, _ workspaceId: String) async -> [RuntimeContract.AgentRoleItem]? = { _, _ in nil }
   /// Agent Roles readable by this user (runtime `agentRoles` list); none without a runtime.
@@ -110,6 +113,7 @@ struct CreateSessionService {
           RuntimeContract.CreationOptionsParams(workspaceId: workspace, agentConfigId: config)
         }
       },
+      probeProvider: { try await ProviderDetailService.cloud.probe($0) },
       cachedOptions: { userId, workspaceId, projectId in
         let key = optionsKey(userId: userId, workspaceId: workspaceId, projectId: projectId)
         let raw: String? = await withCheckedContinuation { continuation in

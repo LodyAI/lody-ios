@@ -3072,13 +3072,15 @@ extension RuntimeContract {
     public var machineName: String
     public var cliType: String
     public var agentType: String
-    public init(id: String, name: String, machineId: String, machineName: String, cliType: String, agentType: String) {
+    public var manageable: Bool?
+    public init(id: String, name: String, machineId: String, machineName: String, cliType: String, agentType: String, manageable: Bool? = nil) {
       self.id = id
       self.name = name
       self.machineId = machineId
       self.machineName = machineName
       self.cliType = cliType
       self.agentType = agentType
+      self.manageable = manageable
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -3088,6 +3090,7 @@ extension RuntimeContract {
       self.machineName = try c.decode(String.self, forKey: Key("machineName"))
       self.cliType = try c.decode(String.self, forKey: Key("cliType"))
       self.agentType = try c.decode(String.self, forKey: Key("agentType"))
+      self.manageable = try c.decodeIfPresent(Bool.self, forKey: Key("manageable"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -3097,6 +3100,7 @@ extension RuntimeContract {
       try c.encode(self.machineName, forKey: Key("machineName"))
       try c.encode(self.cliType, forKey: Key("cliType"))
       try c.encode(self.agentType, forKey: Key("agentType"))
+      try c.encodeIfPresent(self.manageable, forKey: Key("manageable"))
     }
   }
 

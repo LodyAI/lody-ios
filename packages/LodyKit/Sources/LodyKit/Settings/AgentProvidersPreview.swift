@@ -1,3 +1,4 @@
+import LodyCore
 import UIKit
 
 @MainActor
@@ -6,7 +7,23 @@ enum AgentProvidersPreview {
     let fixture = Fixture()
     let details = ProviderDetailService(
       detail: { try fixture.detail($0) },
-      probe: { _ in ProviderProbe(success: true, authRequired: false, capabilities: fixture.capabilities) },
+      probe: { target in
+        // Reads each model's options in turn, as a machine does, so the row's spinner and
+        // "Reading options for …" line are observable.
+        if target.readModelOptions == true {
+          let models = fixture.capabilities.models
+          for (index, model) in models.enumerated() {
+            NotificationCenter.default.post(
+              name: .lodyProviderRefreshProgress,
+              object: RuntimeContract.AgentProviderRefreshProgress(
+                machineId: target.machineId, id: target.id, modelId: model.id, modelName: model.name,
+                index: index + 1, total: models.count),
+              userInfo: ["scopeKey": "fixture:provider-preview"])
+            try await Task.sleep(for: .seconds(2))
+          }
+        }
+        return ProviderProbe(success: true, authRequired: false, capabilities: fixture.capabilities)
+      },
       auth: { request in
         var status = "authorization"
         if request.action == "cancel" { status = "cancelled" }
@@ -20,7 +37,15 @@ enum AgentProvidersPreview {
     )
     return AgentProvidersController(scope: SettingsActor(userId: "fixture", workspaceId: "provider-preview"), service: { request in
       try fixture.perform(request)
-    }, details: details)
+    }, details: details, agentUsage: {
+      // Exercise both the standard provider cell and the custom cell with a quota line.
+      ["studio": AgentUsage(
+        configs: [.init(id: "claude", name: "Claude Code", provider: "claude", eligible: true)],
+        quotas: [.init(id: "claude", provider: "claude", windows: [
+          .init(usedPercent: 32, duration: 18_000, resetsAt: nil),
+          .init(usedPercent: 15, duration: 604_800, resetsAt: nil),
+        ])])]
+    })
   }
 
   private final class Fixture {
