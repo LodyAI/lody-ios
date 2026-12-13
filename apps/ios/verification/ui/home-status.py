@@ -85,14 +85,16 @@ def check_first(first_id, second_id):
     ui.wait(ordered, f'Expected {first_id} first and refreshed accessibility actions')
 
 
-ui.axe('touch', *center(ui.element('focus-a')), '--down', '--up', '--delay', '.85')
+# Both Undo actions returned focus-a to the top. Move the second row ahead of it.
+check_first('focus-a', 'focus-woken')
+ui.axe('touch', *center(ui.element('focus-woken')), '--down', '--up', '--delay', '.85')
 ui.element('session-preview')
 assert not any(i.get('AXLabel') == catalog.text('home.status.reorder') for i in ui.state()), 'Reorder mode is gone'
 ui.axe('tap', *center(menu_action('home.status.moveToTop')))
 ui.open_case('status-catalog-repeat')
-check_first('focus-a', 'focus-woken')
+check_first('focus-woken', 'focus-a')
 ui.open_case('status-catalog-readback')
-check_first('focus-a', 'focus-woken')
+check_first('focus-woken', 'focus-a')
 ui.capture('read-back-move')
 ui.axe('tap', *center(ui.element('label:settled')))
 ui.axe('touch', *center(ui.element('settled-a')), '--down', '--up', '--delay', '.85')

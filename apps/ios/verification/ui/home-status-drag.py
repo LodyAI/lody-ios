@@ -26,9 +26,9 @@ def action(title):
 def drag(row, target, fraction=.5):
     start, end = ui.element(row), ui.element(target)
     x = start['frame']['x'] + start['frame']['width'] * .26
-    # Held until the row lifts, then moved: the system context menu turns into the drag.
+    # Move as the row lifts. Waiting for the preview to finish opening selects a menu item instead.
     ui.axe('drag', '--start-x', str(x), '--start-y', str(y(start)), '--end-x', str(x),
-           '--end-y', str(y(end, fraction)), '--hold', '.67', '--duration', '.85')
+           '--end-y', str(y(end, fraction)), '--hold', '.42', '--duration', '.32')
 
 
 def ordered(*ids):
