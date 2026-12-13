@@ -67,6 +67,7 @@ final class InboxController: UIViewController {
   private let searchDebounce: Duration
   private let runSearch: SearchRunner
   private let pairingService: (SessionListState) -> MachinePairingService?
+  private var pairing: (scope: PairingScope, model: HomeMachinePairing)?
   private var views: [String: Double] = [:]
   private var seenFailures: [String: String] = [:]
   private var viewsKey = ""
@@ -127,10 +128,15 @@ final class InboxController: UIViewController {
     e2eeGateView.isHidden = true
     view.addSubview(e2eeGateView)
     wireChrome()
-    observers = (source.changes + [UIApplication.didBecomeActiveNotification, .lodyHomeGroupingChanged, .lodyProjectGroupsDidChange, .lodyWorkspaceRoleDidChange]).map { name in
+    observers = (source.changes + [UIApplication.willResignActiveNotification, UIApplication.didBecomeActiveNotification, .lodyWorkspaceEncryptionObserved, .lodyHomeGroupingChanged, .lodyProjectGroupsDidChange, .lodyWorkspaceRoleDidChange]).map { name in
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated {
+          if name == UIApplication.willResignActiveNotification {
+            self?.list.setAppActive(false)
+            return
+          }
           self?.render(onlyIfContentChanged: name == .lodyCatalogDidChange || name == .lodySessionCatalogPreviewDidChange)
+          if name == UIApplication.didBecomeActiveNotification { self?.list.setAppActive(true) }
           if name == UIApplication.didBecomeActiveNotification, self?.source === SessionSource.live,
              self?.source.state.workspace?.resolvedMode == .unknown {
             Task { await AuthSession.shared.refreshWorkspaceModes() }
@@ -159,12 +165,13 @@ final class InboxController: UIViewController {
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
     render(onlyIfContentChanged: true)
+    list.setAppActive(UIApplication.shared.applicationState == .active)
     list.setOnboardingVisible(true)
   }
 
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
-    if !(presentedViewController is UIActivityViewController) { list.setOnboardingVisible(false) }
+    list.setOnboardingVisible(false)
   }
 
   override func viewDidLayoutSubviews() {
@@ -185,12 +192,22 @@ final class InboxController: UIViewController {
 
   func render(onlyIfContentChanged: Bool = false) {
     guard isViewLoaded else { return }
+    // A hidden tab defers drawing, but must retire the old account's request immediately.
+    if leaving && pairing == nil {
+      needsRender = true
+      return
+    }
+    let state = source.state
+    let scope = PairingScope(state)
+    if let active = pairing, active.scope != scope {
+      active.model.dismiss()
+      pairing = nil
+    }
     if leaving {
       needsRender = true
       return
     }
     needsRender = false
-    let state = source.state
     let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
     if source === SessionSource.live {
       ProjectGroupStore.shared.ensure(userId: state.userId, workspaceId: state.workspaceId, catalog: state.catalog)
@@ -211,9 +228,12 @@ final class InboxController: UIViewController {
       list.setRetry(unknown && term.isEmpty ? { Task { await AuthSession.shared.refreshWorkspaceModes() } } : nil)
     }
     // The guide follows loading / connection too, so it is set before the content-only guard.
-    let mode = state.workspace?.resolvedMode
-    if list.setOnboarding(scope: term.isEmpty ? onboardingScope(state) : nil,
-                          service: mode == .plaintext ? pairingService(state) : nil) {
+    let showGuide = term.isEmpty && shouldShowOnboarding(state, scope: scope)
+    if showGuide, pairing == nil, let scope {
+      let service = scope.mode == .plaintext ? pairingService(state) : nil
+      pairing = (scope, HomeMachinePairing(service: service))
+    }
+    if list.setOnboarding(showGuide ? pairing?.model : nil) {
       LodyScrollEdges.bind(list.scrollView, to: self)
       chrome.attachScrollEdge(list.scrollView)
     }
@@ -565,19 +585,18 @@ final class InboxController: UIViewController {
   /// with neither a computer nor a conversation. Like web it waits only for the first
   /// loaded, connected catalog of that account/workspace; a later foreground resync or
   /// reconnect keeps it until a computer or conversation appears. Search is excluded by the caller.
-  private func onboardingScope(_ state: SessionListState) -> String? {
+  private func shouldShowOnboarding(_ state: SessionListState, scope: PairingScope?) -> Bool {
     let empty = state.catalog.machineIds.isEmpty && state.catalog.sessions.isEmpty
     if !empty || state.key.isEmpty {
       onboardingSettledKey = nil
     } else if !state.loading, state.connected {
       onboardingSettledKey = state.key
     }
-    guard !state.key.isEmpty, !HomeArchive.shown, let mode = state.workspace?.resolvedMode, mode != .unknown else { return nil }
-    if mode == .e2ee, source === SessionSource.live, !E2EESessionStore.shared.isUnlocked(state.workspaceId) { return nil }
-    let scope = "\(state.key):\(mode.rawValue)"
-    if empty, onboardingSettledKey == state.key { return scope }
+    guard let scope, !HomeArchive.shown else { return false }
+    if scope.mode == .e2ee, source === SessionSource.live, !E2EESessionStore.shared.isUnlocked(state.workspaceId) { return false }
+    if empty, onboardingSettledKey == state.key { return true }
     // A newly registered computer can arrive in the catalog before its pairing status.
-    return list.keepsOnboarding(scope: scope) ? scope : nil
+    return pairing?.model.keepsGuide == true
   }
 
   private func listPlaceholder(_ state: SessionListState) -> String {
@@ -680,5 +699,18 @@ final class InboxController: UIViewController {
       if source === SessionSource.live { Task { await AuthSession.shared.refreshWorkspaceModes() } }
       LodyToastOverlay.shared.show(message: String(localized: "workspace.mode.unknown", bundle: .lody), kind: .neutral)
     }
+  }
+}
+
+private struct PairingScope: Equatable {
+  let userId: String
+  let workspaceId: String
+  let mode: WorkspaceContentMode
+
+  init?(_ state: SessionListState) {
+    guard !state.key.isEmpty, let mode = state.workspace?.resolvedMode, mode != .unknown else { return nil }
+    self.userId = state.userId
+    self.workspaceId = state.workspaceId
+    self.mode = mode
   }
 }

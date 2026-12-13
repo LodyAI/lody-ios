@@ -846,3 +846,46 @@ for sizeClass in [UIUserInterfaceSizeClass.compact, .regular] {
   assert(button.isHidden)
 }
 print("PASS: unknown-workspace Retry is clickable in compact and regular layouts and disappears after admission")
+
+@MainActor
+func waitForPairing(_ message: String, _ ready: () -> Bool) {
+  let timeout = Date().addingTimeInterval(5)
+  while !ready(), Date() < timeout { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+  precondition(ready(), message)
+}
+
+@MainActor
+func verifyPairingWhileHidden() {
+  var creates = 0, reads = 0, cancels = 0
+  var registered = false
+  let model = HomeMachinePairing(service: MachinePairingService(
+    create: {
+      creates += 1
+      return .init(request: .init(id: "fixture", status: .pending, expiresAt: Date().addingTimeInterval(1800)),
+                   token: "example-fixture")
+    },
+    status: { id in
+      precondition(id == "fixture")
+      reads += 1
+      return .init(id: id, status: registered ? .registered : .pending, expiresAt: Date().addingTimeInterval(0.25))
+    },
+    cancel: { _ in cancels += 1 }
+  ))
+  model.setVisible(true)
+  model.setVisible(false) // Creation completes while Chats is offscreen.
+  waitForPairing("Hidden creation must retain the command") { model.command != nil }
+  let command = model.command
+  precondition(reads == 0 && cancels == 0)
+  model.setVisible(true)
+  waitForPairing("Returning must poll the same request") { reads == 1 }
+  precondition(model.command == command && creates == 1)
+  model.setVisible(false)
+  registered = true
+  waitForPairing("The local deadline must clear the hidden command") { model.state == .expired }
+  precondition(model.command == nil && reads == 1 && cancels == 0)
+  model.setVisible(true)
+  waitForPairing("Registration before expiry must be discovered on return") { model.state == .connected }
+  precondition(reads == 2 && creates == 1 && cancels == 0)
+}
+verifyPairingWhileHidden()
+print("PASS: hidden pairing retains the request, pauses polling, expires its command and reconciles registration")
