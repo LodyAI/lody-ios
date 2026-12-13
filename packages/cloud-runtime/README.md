@@ -254,7 +254,7 @@ do not patch the Android vendor copy by hand.
 ## Status view
 
 The catalog snapshot carries `pinSections` (the workspace Flock's `pinSection`
-rows in render order) and `statusView: { mine, team, nowMs, sectionsLoaded }`,
+rows in render order) and `statusView: { mine, team, nowMs, sectionsLoaded, parents }`,
 two `StatusViewLayout`s computed by the shared Lody planner vendored in
 `src/protocol/lody-shared` (see its README). Native hosts render the pinned
 sections and the Focus / Later / Settled rows in the given order and never sort
@@ -264,9 +264,16 @@ the catalog cache.
 `src/runtime/status-view.ts` builds the planner input as the desktop sidebar
 does. Tabs and side chats never list. A conversation's activity is the latest
 `lastMessageAt` (or creation time) of itself and its non-archived Tabs and side
-chats, on any machine, while its unread state stays its own. Same-machine Tabs,
-but not side chats, lend it their running / waiting state. Rows nest under
-`openedBySessionId`, then `openedByRootSessionId`, resolved through Tabs. My
+chats, on any machine, while its unread state stays its own (`unreadMessageAt`:
+`null` keeps it quiet, absent falls back to `lastMessageAt`). Same-machine Tabs,
+but not side chats, lend it their running / waiting state. Rows nest by the
+shared rule `resolveStatusViewParentRowId`: `parentConversationId` (`null`
+detaches), else `openedBySessionId` (the recorded `openedByRootSessionId` when
+that opener is unknown), Tabs resolving to their owner and archived ancestors
+passed over; an archived conversation nests nowhere. `parents` maps each open
+conversation to that parent row, so hosts build their time and project trees and
+the opened sub-conversation question from the same rule. Only an explicit
+`settledAt` settles; seven quiet days set the display-only `idle` mark. My
 tasks lists each conversation the user owns (`session.userId`, desktop
 `isSessionInMyScope`), not whole families, and counts every Pinned-area row it
 hid (pinned roots and the rows they carry) under the pinned root's section.
@@ -293,6 +300,15 @@ Role saves do, and the read restarts at once. Time is the server clock: the
 calibration younger than a minute if wall and monotonic elapsed time still agree. The runtime republishes at
 the layouts' `nextChangeAt` while the host is active, on every foreground, and
 whenever a calibration changes the offset, since hosts learn it from `nowMs`.
+
+`setParentConversation({ workspaceId, sessionId, parentConversationId })` writes
+the logical parent (`null` detaches) after desktop's validation
+(`validateSetParentConversation`, ported in `src/runtime/session-parent.ts`):
+no archived conversation or parent, no Tab, no self or cycle, and management of
+both conversations. `parentConversationCandidates` lists the open root
+conversations that pass. Flock's JSON codec (flock-wasm 0.5.0) reads an
+explicit `null` back as a tombstone, so a detach reads back as the field
+cleared, falling back to `openedBySessionId`, until that codec keeps null.
 
 `statusViewCommand({ workspaceId, command, scope? })` plans against the current
 replicas (`scope` names the list a `move` happened in, default `team`) and

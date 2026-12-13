@@ -1166,8 +1166,9 @@ function publishNow() {
     const mineJson = JSON.stringify(statusView.mine);
     const teamJson = JSON.stringify(statusView.team);
     const loadedJson = JSON.stringify(statusView.sectionsLoaded);
-    statusViewSig = `${mineJson}|${teamJson}|${loadedJson}`;
-    const statusViewField = `"statusView":{"mine":${mineJson},"team":${teamJson},"nowMs":${JSON.stringify(statusView.nowMs)},"sectionsLoaded":${loadedJson}}`;
+    const parentsJson = JSON.stringify(statusView.parents ?? {});
+    statusViewSig = `${mineJson}|${teamJson}|${loadedJson}|${parentsJson}`;
+    const statusViewField = `"statusView":{"mine":${mineJson},"team":${teamJson},"nowMs":${JSON.stringify(statusView.nowMs)},"sectionsLoaded":${loadedJson},"parents":${parentsJson}}`;
     catalogJson =
       baseJson === '{}'
         ? `{${statusViewField}}`
