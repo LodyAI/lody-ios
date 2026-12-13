@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   availableCreationOptions,
+  machineResources,
   onlineMachines,
   presenceURL,
 } from '../../../../packages/cloud-runtime/src/runtime/machine-presence.ts';
@@ -127,5 +128,53 @@ test('creation exposes confirmed machine presence independently of installed ass
       onlineMachineIds: [],
     }).onlineMachineIds,
     undefined,
+  );
+});
+
+test('machineResources selects the freshest valid resource payload per online computer', () => {
+  const now = 200_000;
+  const beat = (machineId, updatedAt, r) => ({
+    kind: 'machine',
+    machineId,
+    instanceId: `inst-${updatedAt}`,
+    updatedAt,
+    ...(r === undefined ? {} : { r }),
+  });
+  assert.deepEqual(
+    machineResources(
+      {
+        old: beat('mac', now - 20_000, { cp: 100, cc: 16, mu: 100, mt: 640 }),
+        fresh: beat('mac', now - 5_000, {
+          cp: 384,
+          cc: 16,
+          mu: 392,
+          mt: 640,
+          df: 1420,
+          dt: 5000,
+        }),
+        stale: beat('gone', now - 90_000, { cp: 50, cc: 8, mu: 80, mt: 160 }),
+        unpairedDisk: beat('bad-disk', now, {
+          cp: 50,
+          cc: 8,
+          mu: 80,
+          mt: 160,
+          df: 100,
+        }),
+        nullDisk: beat('linux', now, {
+          cp: 120,
+          cc: 4,
+          mu: 40,
+          mt: 160,
+          df: null,
+          dt: null,
+        }),
+        invalidCores: beat('bad-cores', now, { cp: 10, cc: 0, mu: 10, mt: 80 }),
+      },
+      now,
+    ),
+    {
+      linux: { cp: 120, cc: 4, mu: 40, mt: 160 },
+      mac: { cp: 384, cc: 16, mu: 392, mt: 640, df: 1420, dt: 5000 },
+    },
   );
 });

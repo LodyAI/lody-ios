@@ -38,6 +38,7 @@ const {
   markSessionRead,
   renameSession,
   setSessionOwner,
+  setCollaborationStopped,
   unlinkPullRequest,
 } = await import(
   `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`
@@ -606,4 +607,61 @@ test("unlinking a PR writes only the user's case-folded link record after acknow
     unlinkPullRequest({ sessionId: 'missing', url }, meta),
     /session_not_found/,
   );
+});
+
+test('setCollaborationStopped atomically updates a session tree and fails closed on missing machine or capability', async () => {
+  const flock = new Flock('collab'),
+    remote = new Flock('collab-remote');
+  flock.set(['m', 'machine-m1'], {
+    id: 'm1',
+    protocolCapabilities: { sessionCollaborationControl: 1 },
+  });
+  flock.set(['m', 'machine-m2'], { id: 'm2', protocolCapabilities: {} });
+  for (const [id, fields] of [
+    ['root', { id: 'root', machineId: 'm1' }],
+    ['child', { id: 'child', machineId: 'm1', parentSessionId: 'root' }],
+    ['orphan-machine', { id: 'orphan-machine' }],
+    ['old-machine', { id: 'old-machine', machineId: 'm2' }],
+  ]) {
+    flock.set(['e', `session-${id}`], true);
+    flock.set(['m', `session-${id}`], fields);
+  }
+  flock.commit();
+  remote.importFile(flock.exportFile());
+  let appends = 0;
+  const meta = {
+    flock,
+    client: {
+      async append({ part }) {
+        appends += 1;
+        remote.importJson(unframe(part.body));
+        return { ok: true };
+      },
+    },
+  };
+
+  await setCollaborationStopped({ sessionId: 'root', stopped: false }, meta);
+  assert.equal(appends, 1);
+  assert.equal(
+    remote.get(['m', 'session-root', 'collaborationStopped']),
+    false,
+  );
+  assert.equal(
+    remote.get(['m', 'session-child', 'collaborationStopped']),
+    false,
+  );
+
+  // Missing machineId or missing sessionCollaborationControl fails closed with zero appends.
+  await assert.rejects(
+    setCollaborationStopped(
+      { sessionId: 'orphan-machine', stopped: false },
+      meta,
+    ),
+    /collaboration_control_unsupported/,
+  );
+  await assert.rejects(
+    setCollaborationStopped({ sessionId: 'old-machine', stopped: false }, meta),
+    /collaboration_control_unsupported/,
+  );
+  assert.equal(appends, 1);
 });

@@ -86,6 +86,7 @@ import type {
   SessionRuntimeEvent,
   ShareRequestParams,
 } from '../contract/methods.ts';
+import { CatalogPublication } from './catalog-publication.ts';
 import { ContractError, createChannel } from './channel.ts';
 import type {
   MetaObserverBatch,
@@ -101,6 +102,7 @@ import { registerSessions } from './handlers/sessions.ts';
 import { registerSettings } from './handlers/settings.ts';
 import { registerSchedules } from './handlers/schedules.ts';
 import { registerProposals } from './handlers/proposals.ts';
+import { registerAutomation } from './handlers/automation.ts';
 import { registerSharing } from './handlers/sharing.ts';
 import { registerStatusView } from './handlers/status-view.ts';
 import { registerToday } from './handlers/today.ts';
@@ -410,6 +412,8 @@ async function resetWorkspaceRepo() {
   lastMetaProjectedFlock = undefined;
   lastMetaProjectedVersion = '';
   machineCatalogVersions.clear();
+  publication.reset();
+  lastPublishedAt = 0;
   const existing = workspaceRepo;
   workspaceRepo = undefined;
   workspaceRepoPending = undefined;
@@ -790,8 +794,16 @@ setSessionUsageReader((sessionId, modelId) => {
   );
 });
 const acquireCatalogBootstrap = catalogBootstrapSlots(2);
-let revision = 0;
-let lastPublished = '';
+const publication = new CatalogPublication();
+e2eeSession.onStateChange((event) => {
+  if (event.workspaceId === state.workspace && event.state !== 'unlocked')
+    publication.reset();
+});
+channel.handle('requestCatalog', () => {
+  publication.reset();
+  publish();
+  return {};
+});
 let lastPublishedAt = 0;
 let lastCreationOptionsSignature = '';
 let lastMetaProjectedFlock: Flock | undefined;
@@ -1062,7 +1074,7 @@ function publish() {
   // while spacing bursty steady-state updates to >=500ms so multi-MB catalog
   // serialization and native bridge decoding do not thrash under live traffic.
   let delayMs = 16;
-  if (lastPublished) {
+  if (lastPublishedAt) {
     const elapsed = Date.now() - lastPublishedAt;
     delayMs = elapsed >= 500 ? 50 : Math.max(50, 500 - elapsed);
   }
@@ -1070,6 +1082,13 @@ function publish() {
     publishTimer = undefined;
     publishNow();
   }, delayMs);
+}
+function flushPublish() {
+  if (publishTimer !== undefined) {
+    clearTimeout(publishTimer);
+    publishTimer = undefined;
+  }
+  publishNow();
 }
 function publishNow() {
   const meta = catalogs.get('meta');
@@ -1114,6 +1133,11 @@ function publishNow() {
     channel.emit('creationOptionsChanged', {});
   }
   if (unhealthy.has('meta')) return;
+  if (
+    state.workspaceMode === 'e2ee' &&
+    e2eeSession.getStatus(state.workspace).state !== 'unlocked'
+  )
+    return;
   const projects = new Map(meta.projects.map((p) => [p.id, p]));
   for (const id of meta.machineIds)
     for (const p of catalogs.get(id)?.projects ?? [])
@@ -1154,38 +1178,18 @@ function publishNow() {
   const sources = statusSources();
   const statusView = sources && catalogStatusView(sources);
   scheduleStatusRefresh(statusView ? statusViewNextChangeAt(statusView) : null);
-  const baseJson = JSON.stringify({
-    ...merged,
-    pinSections: state.pinSections.sections,
-  });
-  // The computation instant alone is not a change worth a new revision, but a
-  // new server-clock calibration is: hosts learn the offset from `nowMs`.
-  let statusViewSig = '';
-  let catalogJson = baseJson;
-  if (statusView) {
-    const mineJson = JSON.stringify(statusView.mine);
-    const teamJson = JSON.stringify(statusView.team);
-    const loadedJson = JSON.stringify(statusView.sectionsLoaded);
-    const parentsJson = JSON.stringify(statusView.parents ?? {});
-    statusViewSig = `${mineJson}|${teamJson}|${loadedJson}|${parentsJson}`;
-    const statusViewField = `"statusView":{"mine":${mineJson},"team":${teamJson},"nowMs":${JSON.stringify(statusView.nowMs)},"sectionsLoaded":${loadedJson},"parents":${parentsJson}}`;
-    catalogJson =
-      baseJson === '{}'
-        ? `{${statusViewField}}`
-        : `${baseJson.slice(0, -1)},${statusViewField}}`;
-  }
-  const signature = `${baseJson}|${statusViewSig}|${serverClock.offset()}`;
-  const catalogChanged = signature !== lastPublished;
+  const catalogChanged = publication.publish(
+    channel,
+    {
+      ...merged,
+      pinSections: state.pinSections.sections,
+      statusView: statusView ?? undefined,
+    },
+    serverClock.offset(),
+    watchers.size,
+  );
   if (catalogChanged) {
-    lastPublished = signature;
     lastPublishedAt = Date.now();
-    channel.emit('catalog', {
-      catalog: catalogJson,
-      revision: ++revision,
-    });
-  }
-  channel.emit('synced', { revision, streams: watchers.size });
-  if (catalogChanged) {
     onCatalogSessionsPublished?.(merged.sessions);
   }
 }
@@ -2278,6 +2282,7 @@ const ctx: RuntimeContext = {
   getGrant,
   broker,
   publish,
+  flushPublish,
   projectMeta(flock) {
     projectMeta(flock);
   },
@@ -2333,6 +2338,7 @@ const getMentions = registerMentions(ctx);
 registerProjects(ctx);
 registerSchedules(ctx);
 registerProposals(ctx);
+registerAutomation(ctx);
 registerSharing(ctx);
 registerStatusView(ctx);
 const today = registerToday(ctx);

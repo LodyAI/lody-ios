@@ -68,6 +68,8 @@ export type RuntimeContext = {
   getGrant: GrantProvider;
   broker: (operation: string, args: object) => Promise<unknown>;
   publish: () => void;
+  /** Emits the current catalog synchronously, cancelling any pending publish debounce. */
+  flushPublish?: () => void;
   /** Re-projects `meta` after a local mutation and dedupes any pending Flock subscriber scan. */
   projectMeta?: (flock: Flock) => void;
   /** Incrementally re-projects specific `session-*` rooms in `meta`, falling back to full scan if needed. */
@@ -185,6 +187,32 @@ export function machineFor(
     getGrant,
     signal: AbortSignal.timeout(35000),
   };
+}
+
+export function machineCapabilities(
+  state: RuntimeState,
+  machineId: string,
+): Record<string, number> | undefined {
+  const flock = state.metaReplica?.flock;
+  if (!flock || !machineId) return undefined;
+  const room = `machine-${machineId}`;
+  const raw =
+    flock.get(['m', room, 'protocolCapabilities']) ??
+    (flock.get(['m', room]) as Record<string, unknown> | undefined)
+      ?.protocolCapabilities;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  return raw as Record<string, number>;
+}
+
+export function machineCapabilityVersion(
+  state: RuntimeState,
+  machineId: string,
+  capability: string,
+): number {
+  const value = Number(
+    machineCapabilities(state, machineId)?.[capability] ?? 0,
+  );
+  return Number.isFinite(value) ? value : 0;
 }
 
 export async function waitCatchUp(

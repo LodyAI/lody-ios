@@ -42,6 +42,7 @@ final class HomeMachinePairing {
   private var activeRequestId: String?
   private var observation: Task<Void, Never>?
   private var countdown: Timer?
+  private var expiry: Timer?
 
   init(service: MachinePairingService?) {
     self.service = service
@@ -51,7 +52,7 @@ final class HomeMachinePairing {
   isolated deinit { stopRequest() }
 
   var supportsPairing: Bool { service != nil }
-  var keepsGuide: Bool { activeRequestId != nil || state == .connected || state == .expired }
+  var keepsGuide: Bool { state == .creating || activeRequestId != nil || state == .connected || state == .expired }
 
   var command: String? {
     switch state {
@@ -73,10 +74,10 @@ final class HomeMachinePairing {
     self.visible = visible
     guard supportsPairing else { return }
     if visible {
-      if !dismissed { generate() }
+      if state == .closed, !dismissed { generate() }
+      else { resumeObservation() }
     } else {
-      stopRequest()
-      state = .closed
+      pauseObservation()
     }
   }
 
@@ -87,11 +88,12 @@ final class HomeMachinePairing {
   }
 
   func generate() {
-    guard visible, let service, activeRequestId == nil, state != .creating else { return }
+    guard visible, let service, [.closed, .expired, .connected, .manual].contains(state) else { return }
+    stopRequest()
     dismissed = false
     state = .creating
     let attempt = generation
-    // Let creation return even if the view closes in flight so its request can be cancelled.
+    // Hiding the guide keeps this attempt. Dismissal or a scope change invalidates it.
     Task { [weak self] in
       do {
         let result = try await service.create()
@@ -106,7 +108,7 @@ final class HomeMachinePairing {
         }
         self.activeRequestId = result.request.id
         self.apply(result.request, command: command)
-        if self.activeRequestId != nil { self.observe(result.request.id, service: service) }
+        self.resumeObservation()
       } catch {
         guard let self, self.generation == attempt else { return }
         self.state = .manual
@@ -114,47 +116,67 @@ final class HomeMachinePairing {
     }
   }
 
-  private func observe(_ id: String, service: MachinePairingService) {
+  private func resumeObservation() {
+    guard visible, observation == nil, let id = activeRequestId, let service else { return }
+    if let deadline, deadline <= Date() {
+      expiry?.invalidate()
+      state = .expired
+    }
+    ticked?()
     observation = Task { [weak self] in
       while !Task.isCancelled {
         do {
           let request = try await service.status(id)
           guard !Task.isCancelled, let self, self.activeRequestId == id else { return }
+          if self.state == .expired {
+            // It may have registered before the deadline while Chats was hidden.
+            self.finish(request?.id == id && request?.status == .registered ? .connected : .expired)
+            return
+          }
           switch request {
           case .some(let request) where request.id == id: self.apply(request, command: self.command)
           case nil: self.finish(.expired)
           default: break
           }
         } catch {
+          guard !Task.isCancelled else { return }
+          if let self, self.state == .expired { self.finish(.expired); return }
           // A transient read failure leaves the last confirmed state and deadline in place.
         }
         try? await Task.sleep(for: .seconds(2))
       }
     }
+    guard deadline != nil else { return }
     countdown = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-      MainActor.assumeIsolated {
-        guard let self, let deadline = self.deadline else { return }
-        if deadline <= Date() {
-          self.stopRequest()
-          self.state = .expired
-        } else { self.ticked?() }
-      }
+      MainActor.assumeIsolated { self?.ticked?() }
     }
   }
 
   private func apply(_ request: MachinePairingService.Request, command: String?) {
+    let previousDeadline = deadline
     switch request.status {
     case .pending:
-      if request.expiresAt <= Date() {
-        stopRequest()
-        state = .expired
-      } else if let command {
-        state = .waiting(command, request.expiresAt)
-      }
-    case .claimed: state = .signingIn(request.expiresAt)
+      if request.expiresAt <= Date() { finish(.expired) }
+      else if let command { state = .waiting(command, request.expiresAt) }
+    case .claimed:
+      if request.expiresAt <= Date() { finish(.expired) }
+      else { state = .signingIn(request.expiresAt) }
     case .registered: finish(.connected)
     case .expired, .cancelled: finish(.expired)
     }
+    guard let deadline, deadline != previousDeadline else { return }
+    expiry?.invalidate()
+    // One wakeup drops the command at its deadline even while polling is paused.
+    let timer = Timer(fire: deadline, interval: 0, repeats: false) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        self.pauseObservation()
+        self.state = .expired
+        self.resumeObservation()
+      }
+    }
+    expiry = timer
+    RunLoop.main.add(timer, forMode: .common)
   }
 
   private func finish(_ state: State) {
@@ -163,12 +185,18 @@ final class HomeMachinePairing {
     self.state = state
   }
 
-  private func stopRequest() {
-    generation += 1
+  private func pauseObservation() {
     observation?.cancel()
     observation = nil
     countdown?.invalidate()
     countdown = nil
+  }
+
+  private func stopRequest() {
+    generation += 1
+    pauseObservation()
+    expiry?.invalidate()
+    expiry = nil
     if let id = activeRequestId, let service {
       activeRequestId = nil
       Task { await service.cancel(id) }

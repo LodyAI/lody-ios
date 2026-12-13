@@ -352,6 +352,11 @@
       "result": "Empty",
       "timeoutMs": 45000
     },
+    "requestCatalog": {
+      "params": "Empty",
+      "result": "Empty",
+      "timeoutMs": 10000
+    },
     "respondPermission": {
       "params": "RespondPermissionParams",
       "result": "RespondPermissionResult",
@@ -387,6 +392,11 @@
       "result": "SendTurnResult",
       "timeoutMs": 90000
     },
+    "sessionAutomation": {
+      "params": "SessionAutomationParams",
+      "result": "SessionAutomationResult",
+      "timeoutMs": 45000
+    },
     "sessionLiveStatus": {
       "params": "SessionLiveStatusParams",
       "result": "SessionLiveStatusResult",
@@ -411,6 +421,11 @@
       "params": "SetActiveParams",
       "result": "Empty",
       "timeoutMs": 10000
+    },
+    "setCollaborationStopped": {
+      "params": "SetCollaborationStoppedParams",
+      "result": "Empty",
+      "timeoutMs": 45000
     },
     "setParentConversation": {
       "params": "SetParentConversationParams",
@@ -544,6 +559,7 @@
     "agentProvidersChanged": "AgentProvidersChangedEvent",
     "agentRolesChanged": "Empty",
     "catalog": "CatalogEvent",
+    "catalogDelta": "CatalogDeltaEvent",
     "creationOptionsChanged": "Empty",
     "diagnostic": "DiagnosticEvent",
     "e2eeStateChanged": "E2eeStateEvent",
@@ -1566,6 +1582,77 @@
       },
       "required": ["workspaceId", "sessionId", "archived"]
     },
+    "AutomationAutoDeliverOptions": {
+      "type": "object",
+      "properties": {
+        "fixCi": { "type": "boolean" },
+        "resolveConflicts": { "type": "boolean" },
+        "merge": { "type": "boolean" },
+        "mergeMethod": {
+          "type": "string",
+          "enum": ["auto", "squash", "merge", "rebase"]
+        },
+        "prUrls": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      },
+      "required": ["fixCi", "resolveConflicts", "merge"]
+    },
+    "AutomationCompactWhenIdle": {
+      "type": "object",
+      "properties": {
+        "contextTokens": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cacheTtlMs": {
+          "type": "integer",
+          "minimum": 60000,
+          "maximum": 86400000
+        },
+        "leadTimeMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["contextTokens", "cacheTtlMs", "leadTimeMs"]
+    },
+    "AutomationSettings": {
+      "type": "object",
+      "properties": {
+        "recoverCapacity": { "type": "boolean" },
+        "archiveAfterMerge": { "type": "boolean" },
+        "compactWhenIdleEnabled": { "type": "boolean" },
+        "compactWhenIdle": { "$ref": "AutomationCompactWhenIdle" },
+        "autoDeliverEnabled": { "type": "boolean" },
+        "autoDeliver": { "$ref": "AutomationAutoDeliverOptions" }
+      }
+    },
+    "AutomationWait": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "sessionId": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" },
+        "state": { "type": "string", "minLength": 1 },
+        "nextCheckAt": { "type": "number" },
+        "expiresAt": { "type": "number" },
+        "lastError": { "type": "string" },
+        "continuation": { "$ref": "AutomationWaitContinuation" }
+      },
+      "required": ["id", "sessionId", "state", "nextCheckAt"]
+    },
+    "AutomationWaitContinuation": {
+      "type": "object",
+      "properties": {
+        "state": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" }
+      },
+      "required": ["state"]
+    },
     "BillingEntitlement": {
       "type": "object",
       "properties": {
@@ -1651,6 +1738,45 @@
       },
       "required": ["key", "configOptionFields"]
     },
+    "CatalogDeltaEvent": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "baseRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "nowMs": { "type": "number" },
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "total": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "table": {
+          "type": "string",
+          "enum": ["sessions", "projects", "metadata"]
+        },
+        "runs": { "type": "array", "items": { "$ref": "CatalogRun" } }
+      },
+      "required": [
+        "revision",
+        "baseRevision",
+        "index",
+        "total",
+        "table",
+        "runs"
+      ]
+    },
     "CatalogEvent": {
       "type": "object",
       "properties": {
@@ -1662,6 +1788,41 @@
         }
       },
       "required": ["catalog", "revision"]
+    },
+    "CatalogRun": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "copy" },
+            "source": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "count": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": ["type", "source", "count"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "insert" },
+            "rows": {
+              "minItems": 1,
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          },
+          "required": ["type", "rows"],
+          "additionalProperties": false
+        }
+      ]
     },
     "CatalogStatusView": {
       "type": "object",
@@ -2055,7 +2216,8 @@
               "machineId": { "type": "string" },
               "machineName": { "type": "string" },
               "cliType": { "type": "string" },
-              "agentType": { "type": "string" }
+              "agentType": { "type": "string" },
+              "manageable": { "type": "boolean" }
             },
             "required": [
               "id",
@@ -3533,6 +3695,14 @@
       },
       "required": ["sessionId", "inputId"]
     },
+    "ForkSessionConfirmationReason": {
+      "type": "string",
+      "enum": ["source_worktree_dirty"]
+    },
+    "ForkSessionDestination": {
+      "type": "string",
+      "enum": ["shared", "new_worktree"]
+    },
     "ForkSessionParams": {
       "type": "object",
       "properties": {
@@ -3544,7 +3714,9 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        }
+        },
+        "destination": { "$ref": "ForkSessionDestination" },
+        "acknowledgeDirtySource": { "type": "boolean" }
       },
       "required": ["workspaceId", "sourceSessionId", "sourceTurnId", "action"]
     },
@@ -3555,20 +3727,33 @@
         "archived",
         "read_only",
         "turn_unavailable",
-        "not_ready"
+        "not_ready",
+        "worktree_unavailable",
+        "worktree_failed"
       ]
     },
     "ForkSessionResult": {
       "oneOf": [
         {
           "type": "object",
-          "properties": { "state": { "type": "string", "const": "ready" } },
+          "properties": {
+            "state": { "type": "string", "const": "ready" },
+            "worktreeAvailable": { "type": "boolean" }
+          },
           "required": ["state"]
         },
         {
           "type": "object",
           "properties": { "state": { "type": "string", "const": "created" } },
           "required": ["state"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": { "type": "string", "const": "confirmation_required" },
+            "reason": { "$ref": "ForkSessionConfirmationReason" }
+          },
+          "required": ["state", "reason"]
         },
         {
           "type": "object",
@@ -3697,7 +3882,8 @@
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
-        }
+        },
+        "catalogDeltas": { "type": "boolean" }
       },
       "required": ["protocol", "gen"]
     },
@@ -4166,6 +4352,11 @@
         "onlineMachineIds": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 }
+        },
+        "machineResources": {
+          "type": "object",
+          "propertyNames": { "type": "string", "minLength": 1 },
+          "additionalProperties": { "$ref": "MachineResources" }
         }
       },
       "required": ["state", "onlineMachineIds"]
@@ -4180,6 +4371,18 @@
         }
       },
       "required": ["otherKeys", "capabilities"]
+    },
+    "MachineResources": {
+      "type": "object",
+      "properties": {
+        "cp": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "cc": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "mu": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "mt": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "df": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "dt": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+      },
+      "required": ["cp", "cc", "mu", "mt"]
     },
     "MachineSettingsAgent": {
       "type": "object",
@@ -6450,6 +6653,61 @@
         }
       ]
     },
+    "SessionAutomationCommand": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": { "action": { "type": "string", "const": "list" } },
+          "required": ["action"]
+        },
+        {
+          "type": "object",
+          "properties": { "action": { "type": "string", "const": "settings" } },
+          "required": ["action"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": { "type": "string", "const": "configure" },
+            "settings": { "$ref": "AutomationSettings" }
+          },
+          "required": ["action", "settings"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": { "type": "string", "const": "cancel" },
+            "id": { "type": "string", "minLength": 1 }
+          },
+          "required": ["action", "id"]
+        }
+      ]
+    },
+    "SessionAutomationParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "sessionId": { "type": "string", "minLength": 1 },
+        "userId": { "type": "string" },
+        "command": { "$ref": "SessionAutomationCommand" }
+      },
+      "required": ["workspaceId", "sessionId", "userId", "command"]
+    },
+    "SessionAutomationResult": {
+      "type": "object",
+      "properties": {
+        "ok": { "type": "boolean" },
+        "waits": { "type": "array", "items": { "$ref": "AutomationWait" } },
+        "settings": { "$ref": "AutomationSettings" },
+        "error": { "type": "string" },
+        "status": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["ok"]
+    },
     "SessionBackgroundWork": {
       "type": "object",
       "properties": {
@@ -6667,6 +6925,15 @@
       "type": "object",
       "properties": { "active": { "type": "boolean" } },
       "required": ["active"]
+    },
+    "SetCollaborationStoppedParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "sessionId": { "type": "string", "minLength": 1 },
+        "stopped": { "type": "boolean" }
+      },
+      "required": ["workspaceId", "sessionId", "stopped"]
     },
     "SetParentConversationParams": {
       "type": "object",
@@ -6981,6 +7248,60 @@
                     "runtimeNonce",
                     "requestId",
                     "operation"
+                  ]
+                }
+              },
+              "required": ["intent"]
+            }
+          },
+          "required": ["workspaceId", "operation", "args"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "operation": { "type": "string", "const": "automationToken" },
+            "args": {
+              "type": "object",
+              "properties": {
+                "intent": {
+                  "type": "object",
+                  "properties": {
+                    "workspaceId": { "type": "string", "minLength": 1 },
+                    "machineId": { "type": "string", "minLength": 1 },
+                    "sessionId": { "type": "string", "minLength": 1 },
+                    "runtimeNonce": { "type": "string" },
+                    "requestId": { "type": "string", "minLength": 1 },
+                    "operation": {
+                      "type": "object",
+                      "propertyNames": { "type": "string" },
+                      "additionalProperties": {}
+                    },
+                    "responseKey": {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "rpc-secret-public-key-v2"
+                        },
+                        "algorithm": {
+                          "type": "string",
+                          "const": "XWING-HPKE-CHACHA20POLY1305"
+                        },
+                        "keyId": { "type": "string", "minLength": 1 },
+                        "publicKey": { "type": "string", "minLength": 1 }
+                      },
+                      "required": ["type", "algorithm", "keyId", "publicKey"]
+                    }
+                  },
+                  "required": [
+                    "workspaceId",
+                    "machineId",
+                    "sessionId",
+                    "runtimeNonce",
+                    "requestId",
+                    "operation",
+                    "responseKey"
                   ]
                 }
               },

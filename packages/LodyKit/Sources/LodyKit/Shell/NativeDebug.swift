@@ -20,6 +20,16 @@ enum NativeDebug {
       root = SessionPreviewController(scenario: "mentions")
     } else if LodyUIVerify.has("--ui-review-queue") {
       root = SessionPreviewController(scenario: "queue")
+    } else if LodyUIVerify.has("--ui-review-automation") {
+      root = SessionPreviewController(scenario: "automation")
+    } else if LodyUIVerify.has("--ui-review-automation-detail") {
+      root = SessionPreviewController(scenario: "automation-detail")
+    } else if LodyUIVerify.has("--ui-review-automation-wait-detail") {
+      root = SessionPreviewController(scenario: "automation-wait-detail")
+    } else if LodyUIVerify.has("--ui-review-automation-settings") {
+      root = SessionPreviewController(scenario: "automation-settings")
+    } else if LodyUIVerify.has("--ui-review-automation-start") {
+      root = SessionPreviewController(scenario: "automation-start")
     } else if LodyUIVerify.has("--ui-review-usage") || LodyUIVerify.has("--ui-review-usage-popup") {
       root = SessionPreviewController(scenario: LodyUIVerify.has("--ui-review-usage-popup") ? "usage-popup" : "usage")
     } else if let review = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--ui-review-bar=") }) {
@@ -189,7 +199,7 @@ enum NativeDebug {
         if let enabled { sharing = enabled }
         return sharing
       }
-    } else if ["create-parity", "create-recovery", "create-run-config-offline", "create-scope", "model-memory", "project-picker-preview"].contains(scenario) {
+    } else if ["create-overview", "create-parity", "create-agent-refresh", "create-recovery", "create-run-config-offline", "create-scope", "model-memory", "project-picker-preview"].contains(scenario) {
       content = CreateSessionPreviewController(scenario: scenario == "project-picker-preview" ? "create-parity" : scenario)
     } else {
       guard let page = LodyNativePages.make(id, params: SessionController.json(fields)) else {
@@ -197,7 +207,7 @@ enum NativeDebug {
       }
       content = page
     }
-    if id == "home-machine-pairing-preview" {
+    if id == "home-machine-pairing-preview" || scenario == "create-overview" {
       LodyShell.shared.presentNative(content, title: "", style: "fullScreen", headerShown: false)
       return
     }

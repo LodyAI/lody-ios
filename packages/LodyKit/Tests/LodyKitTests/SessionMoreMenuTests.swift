@@ -636,4 +636,135 @@ final class SessionMoreMenuTests: XCTestCase {
     let staleCopied = await controller.copyMarkdown(throughMessageId: "turn-2")
     XCTAssertFalse(staleCopied)
   }
+
+  private func findSubview(in root: UIView, identifier: String) -> UIView? {
+    if root.accessibilityIdentifier == identifier { return root }
+    for child in root.subviews {
+      if let hit = findSubview(in: child, identifier: identifier) { return hit }
+    }
+    return nil
+  }
+
+  func testMessageForkControllerSupportsWorktreeDestinationAndDirtyConfirmation() async {
+    struct ForkCall: Equatable {
+      let action: RuntimeContract.ForkSessionParamsAction
+      let destination: RuntimeContract.ForkSessionDestination?
+      let acknowledgeDirtySource: Bool?
+    }
+
+    var calls: [ForkCall] = []
+    var capturedTargets: [String] = []
+    var openedSessionId: String?
+    var nextSendOutcome: RuntimeContract.ForkSessionResult = .confirmationRequired(.init(reason: .sourceWorktreeDirty))
+    var renderCount = 0
+    var waitCondition: (() -> Bool)?
+    var pendingWait: CheckedContinuation<Void, Never>?
+
+    func signalWaiter() {
+      guard let check = waitCondition, check() else { return }
+      waitCondition = nil
+      let continuation = pendingWait
+      pendingWait = nil
+      continuation?.resume()
+    }
+
+    func waitUntil(_ condition: @escaping () -> Bool) async {
+      if condition() { return }
+      await withCheckedContinuation { continuation in
+        waitCondition = condition
+        pendingWait = continuation
+      }
+    }
+
+    let controller = MessageForkController(
+      sessionId: "s-source",
+      entryId: "turn-1",
+      copyContext: { false },
+      fork: { action, targetSessionId, destination, acknowledgeDirtySource in
+        calls.append(ForkCall(action: action, destination: destination, acknowledgeDirtySource: acknowledgeDirtySource))
+        if let targetSessionId { capturedTargets.append(targetSessionId) }
+        if action == .read {
+          return .ready(.init(worktreeAvailable: true))
+        }
+        return nextSendOutcome
+      },
+      openSession: { id in
+        openedSessionId = id
+        signalWaiter()
+      }
+    )
+    controller.onStateRendered = {
+      renderCount += 1
+      signalWaiter()
+    }
+
+    // Load view -> initial .loading render + async .ready(worktreeAvailable: true) render.
+    controller.loadViewIfNeeded()
+    let worktreeRow = findSubview(in: controller.view, identifier: "message-fork-new-worktree") as? UIControl
+    let confirmButton = findSubview(in: controller.view, identifier: "message-fork-dirty-confirm") as? UIButton
+    let cancelButton = findSubview(in: controller.view, identifier: "message-fork-dirty-cancel") as? UIButton
+    XCTAssertNotNil(worktreeRow)
+    XCTAssertNotNil(confirmButton)
+    XCTAssertNotNil(cancelButton)
+
+    await waitUntil { worktreeRow?.superview?.superview?.isHidden == false && worktreeRow?.isHidden == false }
+    XCTAssertEqual(worktreeRow?.superview?.superview?.isHidden, false)
+    XCTAssertEqual(worktreeRow?.isHidden, false)
+
+    // Tap Fork to new worktree -> CLI replies confirmation_required -> inline dirty confirmation shown.
+    worktreeRow?.sendActions(for: .touchUpInside)
+    await waitUntil { confirmButton?.superview?.isHidden == false }
+    XCTAssertEqual(calls.last, ForkCall(action: .send, destination: .newWorktree, acknowledgeDirtySource: nil))
+
+    // Cancel returns to ready with worktree option still available.
+    cancelButton?.sendActions(for: .touchUpInside)
+    XCTAssertEqual(confirmButton?.superview?.isHidden, true)
+    XCTAssertEqual(worktreeRow?.isHidden, false)
+
+    // Re-tap Fork to new worktree -> confirmation_required again, then confirm with acknowledgeDirtySource: true.
+    worktreeRow?.sendActions(for: .touchUpInside)
+    await waitUntil { confirmButton?.superview?.isHidden == false }
+
+    nextSendOutcome = .created(.init())
+    let beforeConfirmRenders = renderCount
+    confirmButton?.sendActions(for: .touchUpInside)
+    await waitUntil { openedSessionId != nil }
+    XCTAssertGreaterThan(renderCount, beforeConfirmRenders)
+    XCTAssertEqual(calls.last, ForkCall(action: .send, destination: .newWorktree, acknowledgeDirtySource: true))
+    XCTAssertEqual(capturedTargets.count, 3)
+    XCTAssertEqual(Set(capturedTargets).count, 1, "Dirty confirmation must reuse the exact target session ID")
+    XCTAssertEqual(openedSessionId, capturedTargets.first)
+  }
+
+  func testMessageForkControllerHidesWorktreeOptionWhenUnavailable() async {
+    var pendingWait: CheckedContinuation<Void, Never>?
+    var waitCondition: (() -> Bool)?
+    let controller = MessageForkController(
+      sessionId: "s-source",
+      entryId: "turn-1",
+      copyContext: { false },
+      fork: { action, _, _, _ in
+        if action == .read { return .ready(.init(worktreeAvailable: false)) }
+        return .created(.init())
+      },
+      openSession: { _ in }
+    )
+    controller.onStateRendered = {
+      guard let check = waitCondition, check() else { return }
+      waitCondition = nil
+      let continuation = pendingWait
+      pendingWait = nil
+      continuation?.resume()
+    }
+    controller.loadViewIfNeeded()
+    let optionsRow = findSubview(in: controller.view, identifier: "message-fork-new-tab")
+    if optionsRow?.superview?.superview?.isHidden != false {
+      await withCheckedContinuation { continuation in
+        waitCondition = { optionsRow?.superview?.superview?.isHidden == false }
+        pendingWait = continuation
+      }
+    }
+    let worktreeRow = findSubview(in: controller.view, identifier: "message-fork-new-worktree")
+    XCTAssertEqual(worktreeRow?.isHidden, true)
+  }
 }

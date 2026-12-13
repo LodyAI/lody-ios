@@ -1951,3 +1951,109 @@ test('runtime coalesces :mf:* and :wf:workspace bursts and skips redundant 404 r
     '5 :mf:* burst updates must coalesce into 1 scan',
   );
 });
+
+test('negotiated catalog revisions send only changed rows and rebase after a gap', async () => {
+  const { CatalogPublication } =
+    await import('../../../../packages/cloud-runtime/src/runtime/catalog-publication.ts');
+  const { createChannel } =
+    await import('../../../../packages/cloud-runtime/src/runtime/channel.ts');
+  const messages = [];
+  const channel = createChannel((text) => messages.push(JSON.parse(text)));
+  channel.receive(
+    JSON.stringify({
+      v: 1,
+      gen: 2,
+      kind: 'request',
+      method: 'hello',
+      id: 'hello',
+      payload: { gen: 2, protocol: 1, catalogDeltas: true },
+    }),
+  );
+  const publisher = new CatalogPublication();
+  const baseline = Array.from({ length: 10000 }, (_, i) => ({
+    id: String(i),
+    title: '目录 😀'.repeat(80),
+  }));
+  const layout = {
+    canManageSections: true,
+    nextChangeAt: null,
+    pinned: [],
+    focus: [{ id: '1' }],
+    later: [],
+    settled: [],
+  };
+  const catalog = {
+    statusView: {
+      mine: layout,
+      team: layout,
+      sectionsLoaded: true,
+      nowMs: 123,
+    },
+    sessions: baseline,
+    projects: [{ id: 'p' }],
+    machineIds: ['m'],
+  };
+  const tables = {};
+  let nowMs;
+  function publish(next, revision, baseRevision) {
+    messages.length = 0;
+    publisher.publish(channel, next, 0, 2);
+    assert.deepEqual(messages.pop().payload, { revision, streams: 2 });
+    const update = {};
+    for (const [index, message] of messages.entries()) {
+      assert.equal(message.method, 'catalogDelta');
+      const frame = message.payload;
+      assert.equal(frame.index, index);
+      assert.equal(frame.total, messages.length);
+      assert.equal(frame.revision, revision);
+      assert.equal(frame.baseRevision, baseRevision);
+      const rows = (update[frame.table] ??= []);
+      for (const run of frame.runs) {
+        if (run.type === 'insert') rows.push(...run.rows);
+        else
+          rows.push(
+            ...tables[frame.table].slice(run.source, run.source + run.count),
+          );
+      }
+    }
+    Object.assign(tables, update);
+    const decoded = {
+      ...JSON.parse(tables.metadata.join('')),
+      projects: tables.projects.map((row) => JSON.parse(row)),
+      sessions: tables.sessions.map((row) => JSON.parse(row)),
+    };
+    if (messages.length) nowMs = messages[0].payload.nowMs;
+    decoded.statusView.nowMs = nowMs;
+    assert.deepEqual(decoded, next);
+  }
+  publish(catalog, 1, 0);
+  assert.ok(messages.length > 3);
+  publish(catalog, 1, 1);
+  assert.equal(messages.length, 0);
+  const sessions = baseline.slice();
+  sessions[5000] = { id: '5000', title: 'edited' };
+  publish(
+    { ...catalog, statusView: { ...catalog.statusView, nowMs: 234 }, sessions },
+    2,
+    1,
+  );
+  assert.equal(messages.length, 1);
+  assert.ok(JSON.stringify(messages).length < 512);
+  const changed = {
+    ...catalog,
+    projects: [],
+    sessions: [sessions.at(-1), { id: 'new' }, ...sessions.slice(1, -1)],
+    machineNames: { m: 'computer' },
+    statusView: {
+      ...catalog.statusView,
+      team: { ...layout, focus: [], later: [{ id: '2' }] },
+    },
+  };
+  publish(changed, 3, 2);
+  assert.ok(JSON.stringify(messages).length < 1500);
+  publisher.reset();
+  publish(changed, 4, 0);
+  assert.ok(
+    messages.every((m) => m.payload.runs.every((run) => run.type === 'insert')),
+  );
+});

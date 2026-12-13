@@ -12,7 +12,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   let modePins: WorkspaceModePins
   private let clientFactory: ClientFactory
   private let authTokenProvider: @Sendable (String) throws -> String?
-  private let onStatePublish: (_ state: String, _ reason: String, _ catalog: String?) -> Void
+  private let onStatePublish: (_ state: String, _ reason: String) -> Void
   private let onE2eeState: (_ event: MobileE2eeState) -> Void
   private let onTodayPageUpdated: (_ payload: RuntimeContract.TodayPageSnapshotPayload) -> Void
   private let onTodayDatesChanged: (_ event: RuntimeContract.TodayDatesChangedEvent) -> Void
@@ -43,7 +43,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     modePins: WorkspaceModePins = .shared,
     clientFactory: @escaping ClientFactory = { try MobileLodyClientFactory.makeClient(config: $0) },
     authTokenProvider: @escaping @Sendable (String) throws -> String? = { _ in try AuthKeychain.read() },
-    onStatePublish: @escaping (_ state: String, _ reason: String, _ catalog: String?) -> Void = { _, _, _ in },
+    onStatePublish: @escaping (_ state: String, _ reason: String) -> Void = { _, _ in },
     onE2eeState: @escaping (_ event: MobileE2eeState) -> Void = { _ in },
     onTodayPageUpdated: @escaping (_ payload: RuntimeContract.TodayPageSnapshotPayload) -> Void = { _ in },
     onTodayDatesChanged: @escaping (_ event: RuntimeContract.TodayDatesChangedEvent) -> Void = { _ in }
@@ -245,10 +245,10 @@ final class RustRuntimeBackend: DataRuntimeBackend {
 
   // MARK: - Private
 
-  private func publish(_ state: String, reason: String, catalog: String? = nil) {
+  private func publish(_ state: String, reason: String) {
     self.phase = state
     self.reason = reason
-    onStatePublish(state, reason, catalog)
+    onStatePublish(state, reason)
   }
 
   private func handleClientEvent(_ event: MobileClientEvent) {

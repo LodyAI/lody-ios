@@ -33,6 +33,19 @@ export type ProjectRun = {
   /** Placement order: each root followed by its submodules. */
   members: ProjectRunMember[];
 };
+/** Auto delivery progress written by the owning machine (`SessionMeta.autoDelivery`). */
+export type SessionAutoDelivery = {
+  state:
+    'pr' | 'ci' | 'fix' | 'conflict' | 'merge' | 'ready' | 'merged' | 'stalled';
+  attempt?: number;
+  reason?: string;
+  blockReason?: string;
+  prUrl?: string;
+  prIndex?: number;
+  prTotal?: number;
+  updatedAt: number;
+};
+
 export type Session = {
   lastModel?: { modelId?: string; name?: string } | null;
   /** Session meta `contextWindowUsage`, written by the owner CLI (web composer usage). */
@@ -106,6 +119,8 @@ export type Session = {
   /** Uncommitted changes / local commits the remote lacks; drive the action bar's Commit & Push. */
   workspaceDirty?: boolean;
   workspaceUnpushed?: boolean;
+  /** Auto delivery progress for this session's pull request (`SessionMeta.autoDelivery`). */
+  autoDelivery?: SessionAutoDelivery;
   /** Present for Project group conversations. */
   projectRun?: ProjectRun;
 };

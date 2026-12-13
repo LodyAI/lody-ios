@@ -1,5 +1,21 @@
 import { z } from 'zod/v4';
 
+const MachineTokenIntentBase = z.object({
+  workspaceId: z.string().min(1),
+  machineId: z.string().min(1),
+  sessionId: z.string().min(1),
+  runtimeNonce: z.string(),
+  requestId: z.string().min(1),
+  operation: z.record(z.string(), z.unknown()),
+});
+
+const RpcSecretPublicKeyV2 = z.object({
+  type: z.literal('rpc-secret-public-key-v2'),
+  algorithm: z.literal('XWING-HPKE-CHACHA20POLY1305'),
+  keyId: z.string().min(1),
+  publicKey: z.string().min(1),
+});
+
 export const ShareRequestParams = z
   .discriminatedUnion('operation', [
     z.object({
@@ -81,14 +97,14 @@ export const ShareRequestParams = z
     z.object({
       workspaceId: z.string().min(1),
       operation: z.literal('previewToken'),
+      args: z.object({ intent: MachineTokenIntentBase }),
+    }),
+    z.object({
+      workspaceId: z.string().min(1),
+      operation: z.literal('automationToken'),
       args: z.object({
-        intent: z.object({
-          workspaceId: z.string().min(1),
-          machineId: z.string().min(1),
-          sessionId: z.string().min(1),
-          runtimeNonce: z.string(),
-          requestId: z.string().min(1),
-          operation: z.record(z.string(), z.unknown()),
+        intent: MachineTokenIntentBase.extend({
+          responseKey: RpcSecretPublicKeyV2,
         }),
       }),
     }),

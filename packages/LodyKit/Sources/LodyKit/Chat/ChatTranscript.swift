@@ -405,6 +405,8 @@ struct ChatRow: Equatable {
   var agentAuthor: ChatMessageAuthor? = nil
   var authorSourceNavigable = false
   var authorSourceTitle = ""
+  /// Trailing in-conversation automation note (Auto delivery or continuation wait).
+  var automationNote: ChatAutomationNoteItem? = nil
 }
 
 /// Formatting shared by user-turn headers and local sends.

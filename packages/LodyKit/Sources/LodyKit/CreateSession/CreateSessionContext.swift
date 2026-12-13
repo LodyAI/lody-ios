@@ -493,6 +493,7 @@ enum CreateSessionContext {
 @MainActor
 final class CreatePanelState: ObservableObject {
   @Published var panel = CreatePanel()
+  @Published var overview: CreateMachineOverview?
   @Published var runConfig: [CreatePicker] = []
   /// Recently used configurations atop the run-config sheet; empty hides the group.
   @Published var recents: [CreateOption] = []
@@ -501,8 +502,12 @@ final class CreatePanelState: ObservableObject {
     didSet { if oldValue != open { onOpenChange?(open != nil) } }
   }
   @Published var openInSheet: String?
+  /// "Refresh <agent>" at the foot of the sheet's Agent list; nil hides it.
+  @Published var agentRefresh: CreateAgentRefresh?
   var onPick: (String, String) -> Void = { _, _ in }
+  var onRefreshAgent: () -> Void = {}
   var onWorktree: (Bool) -> Void = { _ in }
+  var onInspectQuota: (MachineAgentQuotaItem) -> Void = { _ in }
   var onCollapsedHeight: ((CGFloat) -> Void)?
   var onOpenChange: ((Bool) -> Void)?
 }
@@ -532,9 +537,22 @@ struct CreateContextPanel: View {
 
   var body: some View {
     GeometryReader { geometry in
+      let availableForOverview = geometry.size.height - collapsedHeight
+      let showOverview = state.open == nil
+        && state.overview != nil
+        && !(state.overview?.isEmpty ?? true)
+        && availableForOverview >= (state.overview?.minimumHeight ?? 120)
       ScrollView {
         VStack(spacing: 0) {
-          Spacer(minLength: 0)
+          if showOverview, let overview = state.overview {
+            Spacer(minLength: LodySpacing.md)
+            CreateMachineOverviewView(overview: overview, onInspectQuota: state.onInspectQuota)
+              .padding(.horizontal, LodyLayout.screenPaddingX)
+              .transition(.opacity)
+            Spacer(minLength: LodySpacing.lg)
+          } else {
+            Spacer(minLength: 0)
+          }
           VStack(alignment: .leading, spacing: LodySpacing.sm) {
             ForEach(state.panel.cards) { picker in
               VStack(spacing: 0) {
@@ -803,9 +821,14 @@ struct CreateRunConfigSheet: View {
             VStack(spacing: LodySpacing.xs) {
               rowFace(row)
               if state.openInSheet == row.id {
-                OptionList(picker: row, expandsToContent: true) { id in
-                  state.openInSheet = nil
-                  state.onPick(row.id, id)
+                VStack(spacing: 0) {
+                  OptionList(picker: row, expandsToContent: true) { id in
+                    state.openInSheet = nil
+                    state.onPick(row.id, id)
+                  }
+                  if row.id == "agent", let refresh = state.agentRefresh {
+                    AgentRefreshRow(refresh: refresh, onRefresh: state.onRefreshAgent)
+                  }
                 }
                 .transition(.lodyBlurReplace)
               }
@@ -881,6 +904,11 @@ struct CreateRunConfigSheet: View {
             .foregroundStyle(valueColor(row))
           // The value is a choice only with options: a quiet disclosure says so, turning while its
           // list is open in place; a fixed line (the conversation's locked Agent) has none.
+          if row.id == "agent", state.agentRefresh?.running == true, state.openInSheet != row.id {
+            ProgressView()
+              .controlSize(.small)
+              .accessibilityHidden(true)
+          }
           if !row.options.isEmpty {
             Image(systemName: "chevron.down")
               .font(.system(size: 12, weight: .semibold))
@@ -905,6 +933,62 @@ struct CreateRunConfigSheet: View {
   private func valueColor(_ row: CreatePicker) -> Color {
     if row.placeholder { return LodyColor.textTertiary }
     return row.options.isEmpty ? LodyColor.textSecondary : LodyColor.textPrimary
+  }
+}
+
+/// The Agent list's last line, set apart from the agents by a hairline: an action, not an option.
+/// It re-reads the selected agent's models and modes on its computer; while that runs the glyph
+/// turns into a spinner, the progress reads underneath and the line cannot be tapped again.
+private struct AgentRefreshRow: View {
+  let refresh: CreateAgentRefresh
+  let onRefresh: () -> Void
+
+  // PlainButtonStyle also dims the progress text when the button is disabled.
+  private struct RefreshStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+      configuration.label.opacity(configuration.isPressed ? 0.5 : 1)
+    }
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      Divider().padding(.vertical, LodySpacing.xs)
+      Button(action: onRefresh) {
+        HStack(spacing: LodySpacing.md) {
+          ZStack {
+            if refresh.running {
+              ProgressView().controlSize(.small).tint(LodyColor.iconSecondary)
+            } else {
+              Image(systemName: "arrow.clockwise")
+                .font(.system(size: LodyIconSize.md * 0.75, weight: .medium))
+                .foregroundStyle(refresh.disabled ? LodyColor.iconTertiary : LodyColor.iconSecondary)
+            }
+          }
+          .frame(width: LodyIconSize.md, height: LodyIconSize.md)
+          VStack(alignment: .leading, spacing: 0) {
+            Text(refresh.title).lodyTextStyle(.body).lineLimit(1)
+              .foregroundStyle(refresh.disabled ? LodyColor.textTertiary : LodyColor.textPrimary)
+            if !refresh.detail.isEmpty {
+              Text(refresh.detail).lodyTextStyle(.footnote).lineLimit(1).truncationMode(.middle)
+                .monospacedDigit()
+                .foregroundStyle(LodyColor.textSecondary)
+                .contentTransition(.numericText())
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, LodySpacing.xs)
+        // A compact floating sheet scales its contents down slightly on iPhone.
+        .frame(minHeight: LodySize.controlLg)
+        .contentShape(Rectangle())
+        .animation(.smooth(duration: 0.2), value: refresh)
+      }
+      .buttonStyle(RefreshStyle())
+      .disabled(refresh.running || refresh.disabled)
+      .accessibilityLabel(refresh.title)
+      .accessibilityValue(refresh.detail)
+      .accessibilityIdentifier("run-config-agent-refresh")
+    }
   }
 }
 

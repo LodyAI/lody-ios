@@ -13,6 +13,7 @@ import {
 import { z } from 'zod/v4';
 import {
   CatalogEvent,
+  CatalogDeltaEvent,
   Empty,
   EnsureSessionParams,
   Grant,
@@ -74,6 +75,10 @@ import {
 } from './e2ee.ts';
 import { GitHubMentionsParams, GitHubMentionsResult } from './github.ts';
 import { MentionCatalog, MentionCatalogParams } from './mentions.ts';
+import {
+  SessionAutomationParams,
+  SessionAutomationResult,
+} from './automation.ts';
 import {
   AndroidEmulatorControlParams,
   AndroidEmulatorControlResult,
@@ -183,6 +188,7 @@ import {
 import {
   ArchiveSessionParams,
   SetTabClosedParams,
+  SetCollaborationStoppedParams,
   UnlinkPullRequestParams,
   CheckTurnQuotaParams,
   CheckTurnQuotaResult,
@@ -275,6 +281,7 @@ export const runtimeCalls = {
     result: Empty,
     timeoutMs: 10_000,
   },
+  requestCatalog: { params: Empty, result: Empty, timeoutMs: 10_000 },
   ping: { params: Empty, result: Empty, timeoutMs: 5_000 },
   promptShortcuts: {
     params: PromptShortcutsParams,
@@ -383,6 +390,11 @@ export const runtimeCalls = {
     result: SessionPreviewResult,
     timeoutMs: 330_000,
   },
+  sessionAutomation: {
+    params: SessionAutomationParams,
+    result: SessionAutomationResult,
+    timeoutMs: 45_000,
+  },
   iosSimulatorControl: {
     params: IosSimulatorControlParams,
     result: IosSimulatorControlResult,
@@ -438,6 +450,11 @@ export const runtimeCalls = {
   },
   setTabClosed: {
     params: SetTabClosedParams,
+    result: Empty,
+    timeoutMs: 45_000,
+  },
+  setCollaborationStopped: {
+    params: SetCollaborationStoppedParams,
     result: Empty,
     timeoutMs: 45_000,
   },
@@ -769,6 +786,7 @@ export const runtimeEvents = {
   agentRolesChanged: Empty,
   mcpCatalogChanged: Empty,
   catalog: CatalogEvent,
+  catalogDelta: CatalogDeltaEvent,
   shareProgress: ShareProgressEvent,
   creationOptionsChanged: Empty,
   e2eeStateChanged: E2eeStateEvent,

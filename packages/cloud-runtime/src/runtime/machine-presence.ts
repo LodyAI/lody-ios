@@ -4,7 +4,7 @@ import {
   EphemeralStreamCrdt,
 } from '@loro-dev/streams-crdt/loro';
 import { streamsWebSocket, streamsWebSocketEnabled } from './live-read.ts';
-import type { MachinePresence } from '../models/machines.ts';
+import type { MachinePresence, MachineResources } from '../models/machines.ts';
 import type { CreationOptions } from '../models/send.ts';
 import {
   parseLiveSessionStatus,
@@ -45,6 +45,81 @@ export function availableCreationOptions(
     availability,
     onlineMachineIds: presence.state === 'live' ? [...online] : undefined,
   };
+}
+
+const nonNegativeInt = (value: unknown): number | undefined =>
+  typeof value === 'number' &&
+  Number.isFinite(value) &&
+  Number.isInteger(value) &&
+  value >= 0
+    ? value
+    : undefined;
+
+const positiveInt = (value: unknown): number | undefined => {
+  const parsed = nonNegativeInt(value);
+  return parsed !== undefined && parsed >= 1 ? parsed : undefined;
+};
+
+function parseMachineResources(raw: unknown): MachineResources | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const cp = nonNegativeInt(r.cp);
+  const cc = positiveInt(r.cc);
+  const mu = nonNegativeInt(r.mu);
+  const mt = positiveInt(r.mt);
+  if (
+    cp === undefined ||
+    cc === undefined ||
+    mu === undefined ||
+    mt === undefined
+  )
+    return undefined;
+  const hasDf = r.df !== undefined && r.df !== null;
+  const hasDt = r.dt !== undefined && r.dt !== null;
+  if (hasDf !== hasDt) return undefined;
+  if (hasDf) {
+    const df = nonNegativeInt(r.df);
+    const dt = positiveInt(r.dt);
+    if (df === undefined || dt === undefined) return undefined;
+    return { cp, cc, mu, mt, df, dt };
+  }
+  return { cp, cc, mu, mt };
+}
+
+export function machineResources(
+  states: Record<string, unknown>,
+  now: number,
+): Record<string, MachineResources> {
+  const latest = new Map<
+    string,
+    { resources: MachineResources; updatedAt: number }
+  >();
+  for (const value of Object.values(states)) {
+    if (!value || typeof value !== 'object') continue;
+    const state = value as Record<string, unknown>;
+    if (
+      state.kind !== 'machine' ||
+      typeof state.machineId !== 'string' ||
+      !state.machineId ||
+      typeof state.instanceId !== 'string' ||
+      !state.instanceId ||
+      typeof state.updatedAt !== 'number' ||
+      !Number.isFinite(state.updatedAt)
+    )
+      continue;
+    if (now - state.updatedAt >= machinePresenceTTL) continue;
+    const resources = parseMachineResources(state.r);
+    if (!resources) continue;
+    const prev = latest.get(state.machineId);
+    if (!prev || state.updatedAt > prev.updatedAt) {
+      latest.set(state.machineId, { resources, updatedAt: state.updatedAt });
+    }
+  }
+  const result: Record<string, MachineResources> = {};
+  for (const id of [...latest.keys()].sort()) {
+    result[id] = latest.get(id)!.resources;
+  }
+  return result;
 }
 
 export function onlineMachines(
@@ -257,9 +332,13 @@ export function watchMachinePresence(
         for (const [sessionId, entry] of nextEntries) {
           nextStatuses.set(sessionId, entry.status);
         }
+        const resources = machineResources(allStates, now);
         emit({
           state: 'live',
           onlineMachineIds: onlineMachines(allStates, now),
+          ...(Object.keys(resources).length > 0
+            ? { machineResources: resources }
+            : {}),
         });
         emitSessionStatuses(nextStatuses, readLiveSessionStatus);
       };

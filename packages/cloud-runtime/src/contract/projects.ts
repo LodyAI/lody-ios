@@ -106,6 +106,8 @@ export const CreationOptions = z
         machineName: z.string(),
         cliType: z.string(),
         agentType: z.string(),
+        /** This account may refresh the agent's capabilities on its machine (owner or cloud machine). */
+        manageable: z.boolean().optional(),
       }),
     ),
     capabilities: z.array(Capability),

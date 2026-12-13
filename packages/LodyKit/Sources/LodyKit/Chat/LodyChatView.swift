@@ -111,6 +111,15 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   /// Accept (`true`) or dismiss an Agent's proposal row; the owner reports back through `setProposalState`.
   var onProposalDecision: (_ row: ChatRow, _ accept: Bool) -> Void = { _, _ in }
   var onProposalOpenSchedule: (String) -> Void = { _ in }
+  var automationNotes: [ChatAutomationNoteItem] = []
+  var onAutomationNotePress: (ChatAutomationNoteItem) -> Void = { _ in }
+  var onAutomationNoteResume: (ChatAutomationNoteItem) -> Void = { _ in }
+  var onAutomationNoteSecondaryAction: (ChatAutomationNoteItem) -> Void = { _ in }
+  func setAutomationNotes(_ notes: [ChatAutomationNoteItem]) {
+    guard automationNotes != notes else { return }
+    automationNotes = notes
+    applyRows()
+  }
   /// Web's sign-in beside an `acp_auth_required` failure; set when the session's agent can authenticate.
   var agentSignInAvailable = false
   var onAgentSignIn: () -> Void = {}
@@ -395,6 +404,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
 
   static func cellKind(for row: ChatRow) -> String {
     if row.kind == "chat_failed" || row.kind == "agent_warning" { return "error" }
+    if row.kind == "automation_note" { return "automation-note" }
     if row.kind == "proposal" { return "proposal" }
     if row.kind == "file", row.file != nil { return "file-card" }
     if row.kind.hasPrefix("operation") { return "operation" }
@@ -483,6 +493,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     collection.register(ChatHistoryHeader.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader, withReuseIdentifier: "history")
     collection.register(ChatErrorCell.self, forCellWithReuseIdentifier: "error")
     collection.register(ChatProposalCell.self, forCellWithReuseIdentifier: "proposal")
+    collection.register(ChatAutomationCell.self, forCellWithReuseIdentifier: "automation-note")
     collection.register(ChatFileCardCell.self, forCellWithReuseIdentifier: "file-card")
     collection.register(ChatOperationCell.self, forCellWithReuseIdentifier: "operation")
     collection.register(ChatSubagentCell.self, forCellWithReuseIdentifier: "subagent")
@@ -502,6 +513,14 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         cell.onDetail = { [weak self] in self?.onActivityPress(["entryId": row.entryID, "itemId": row.itemID]) }
         cell.onRetry = { [weak self] in self?.onErrorRetry(["entryId": row.entryID, "itemId": row.itemID, "id": UUID().uuidString.lowercased()]) }
         cell.onSignIn = { [weak self] in self?.onAgentSignIn() }
+        return cell
+      }
+      if row.kind == "automation_note", let note = row.automationNote {
+        let cell = collection.dequeueReusableCell(withReuseIdentifier: "automation-note", for: index) as! ChatAutomationCell
+        cell.configure(note)
+        cell.onPress = { [weak self] in self?.onAutomationNotePress(note) }
+        cell.onResume = { [weak self] in self?.onAutomationNoteResume(note) }
+        cell.onSecondaryAction = { [weak self] in self?.onAutomationNoteSecondaryAction(note) }
         return cell
       }
       if row.kind == "proposal" {

@@ -26,8 +26,68 @@ private final class RowSwitch: UISwitch {
   var rowID = ""
 }
 
+/// A list row's quiet, icon-only trailing button (a provider's Refresh): a 44-point target drawn
+/// in the row's secondary ink like its other accessories, never a filled button. While running it
+/// shows a small spinner in place of the glyph and cannot be tapped.
+final class LodyListAccessoryButton: UIButton {
+  static let side: CGFloat = 44
+  var onTap: (() -> Void)?
+  private let glyph = UIImageView()
+  private let spinner = UIActivityIndicatorView(style: .medium)
+  override var intrinsicContentSize: CGSize { CGSize(width: Self.side, height: Self.side) }
+  override var isHighlighted: Bool {
+    didSet { glyph.alpha = isHighlighted || !isEnabled ? 0.4 : 1 }
+  }
+
+  override init(frame: CGRect) {
+    super.init(frame: CGRect(x: 0, y: 0, width: Self.side, height: Self.side))
+    tintColor = .lodySecondary
+    // Keep both views on the same center. A button's own symbol baseline shifts the accessory.
+    glyph.preferredSymbolConfiguration = .init(textStyle: .subheadline)
+    glyph.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(glyph)
+    spinner.hidesWhenStopped = true
+    spinner.isUserInteractionEnabled = false
+    spinner.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(spinner)
+    NSLayoutConstraint.activate([
+      widthAnchor.constraint(equalToConstant: Self.side),
+      heightAnchor.constraint(equalToConstant: Self.side),
+      glyph.centerXAnchor.constraint(equalTo: centerXAnchor),
+      glyph.centerYAnchor.constraint(equalTo: centerYAnchor),
+      spinner.centerXAnchor.constraint(equalTo: centerXAnchor),
+      spinner.centerYAnchor.constraint(equalTo: centerYAnchor),
+    ])
+    addAction(UIAction { [weak self] _ in self?.onTap?() }, for: .touchUpInside)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError() }
+
+  func update(_ action: LodyListAction, state: LodyListTrailingState) {
+    let running = state == .running
+    glyph.image = running ? nil : UIImage(systemName: action.symbol)
+    glyph.alpha = state == .ready ? 1 : 0.4
+    spinner.color = tintColor
+    if running { spinner.startAnimating() } else { spinner.stopAnimating() }
+    isEnabled = state == .ready
+    accessibilityLabel = action.title
+  }
+
+  /// UIKit orders trailing accessories from the content toward the trailing edge.
+  var accessory: UICellAccessory {
+    .customView(configuration: .init(
+      customView: self,
+      placement: .trailing(at: UICellAccessory.Placement.position(before: .disclosureIndicator())),
+      reservedLayoutWidth: .actual,
+      maintainsFixedSize: true))
+  }
+}
+
 private final class SettingsListCell: UICollectionViewListCell {
   let optionButton = UIButton(type: .system)
+  /// Reused like `optionIndicator`, so a running spinner survives a re-render.
+  lazy var trailingButton = LodyListAccessoryButton()
   /// Reused across reconfigures: a fresh accessory view would animate in from the
   /// trailing edge every time a choice re-renders the list.
   let optionIndicator: UIImageView = {
@@ -170,6 +230,7 @@ final class LodyGroupedList: LodyAppearanceView, UICollectionViewDelegate, UISea
   private func configureSettingsCell(_ cell: SettingsListCell, _ row: LodyListRow) {
     Self.configureSystem(cell, row, toggle: toggle(for: row), flat: flatSystem)
     if flatSystem { flatten(cell, row) }
+    applyTrailingAction(cell, row)
     if reordering { cell.accessories.append(.reorder(displayed: .always)) }
     let button = cell.optionButton
     button.isHidden = row.options.isEmpty
@@ -191,6 +252,28 @@ final class LodyGroupedList: LodyAppearanceView, UICollectionViewDelegate, UISea
       cell.accessories.append(.customView(configuration: .init(customView: indicator, placement: .trailing(at: { $0.count }))))
       cell.bringSubviewToFront(button)
     }
+  }
+
+  /// The row's trailing action sits just before its disclosure; the whole row stays one
+  /// VoiceOver element that offers the action by name.
+  private func applyTrailingAction(_ cell: SettingsListCell, _ row: LodyListRow) {
+    guard let action = row.trailingAction else {
+      cell.accessibilityCustomActions = nil
+      return
+    }
+    let button = cell.trailingButton
+    button.tintColor = flatSystem ? .lodySecondary : .secondaryLabel
+    button.update(action, state: row.trailingActionState)
+    button.accessibilityIdentifier = row.id + ":" + action.id
+    let id = row.id
+    button.onTap = { [weak self] in self?.emitRowAction(["id": id, "actionId": action.id]) }
+    cell.accessories.append(button.accessory)
+    cell.accessibilityCustomActions = row.trailingActionState == .ready
+      ? [UIAccessibilityCustomAction(name: action.title) { [weak self] _ in
+          MainActor.assumeIsolated { self?.emitRowAction(["id": id, "actionId": action.id]) }
+          return true
+        }]
+      : nil
   }
 
   private func flatten(_ cell: SettingsListCell, _ row: LodyListRow) {

@@ -8,6 +8,10 @@ struct SessionPullRequest: Decodable, Equatable, Sendable {
   var url: String? = nil
   /// GitHub merge state: `c` clean, `b` blocked, `d` conflicts, `h` behind, `u` unstable.
   var merge: String? = nil
+
+  var resolvedURL: String {
+    url ?? "https://github.com/\(repository)/pull/\(number)"
+  }
 }
 
 /// A PR link the computer has not associated yet (web `SessionPullRequestLinkListItem` pending):
@@ -113,6 +117,8 @@ struct SessionItem: Equatable, Sendable {
   /// Uncommitted changes / local commits the remote lacks (the action bar's Commit & Push).
   var workspaceDirty = false
   var workspaceUnpushed = false
+  /// Auto delivery progress written by the owning machine (`SessionMeta.autoDelivery`).
+  var autoDelivery: SessionAutoDelivery?
   /// Present for Project group conversations.
   var projectRun: SessionProjectRun?
   /// A local creation the catalog has not read back yet (Outbox); the runtime layout cannot list it.
@@ -164,7 +170,7 @@ extension SessionItem: Decodable {
     case childSessionPlacement, parentSessionId, lastMessageAt, unreadMessageAt, lastReadAt, awaitingUserSince, branchName, baseBranch, lastModel, diff, machineId
     case latestUserMsgId, lastHandledUserMsgId, lastFailedUserMsgId, lastSeenFailedUserMsgId
     case cliType, agentType, resume, pullRequests, pullRequestLinks, iosSimulatorPreviewRequestId, androidEmulatorPreviewRequestId, userId, agentConfigId
-    case workspaceDirty, workspaceUnpushed, projectRun
+    case workspaceDirty, workspaceUnpushed, autoDelivery, projectRun
   }
 
   private struct Model: Decodable {
@@ -217,6 +223,7 @@ extension SessionItem: Decodable {
     androidEmulatorPreviewRequestId = present(value(.androidEmulatorPreviewRequestId))
     workspaceDirty = value(.workspaceDirty) ?? false
     workspaceUnpushed = value(.workspaceUnpushed) ?? false
+    autoDelivery = value(.autoDelivery)
     projectRun = value(.projectRun)
     modelNeverRan = values.contains(.lastModel) && ((try? values.decodeNil(forKey: .lastModel)) ?? false)
     if let model: Model = value(.lastModel) {
@@ -339,10 +346,13 @@ struct SessionCatalog: Equatable, Sendable {
       var catalog: Shape
       /// Device time the catalog was received (`CatalogSession` wraps every saved catalog with it).
       var syncedAt: Double?
+      // Delta snapshots sample the server clock independently of reusable layout rows.
+      var statusNowMs: Double?
     }
     guard let wrapper = try? JSONDecoder().decode(Saved.self, from: saved) else { return nil }
     let shape = wrapper.catalog
     var statusView = shape.statusView?.value
+    if let sample = wrapper.statusNowMs { statusView?.nowMs = sample }
     statusView?.receivedAt = wrapper.syncedAt
     return SessionCatalog(
       projects: shape.projects.compactMap(\.value), sessions: shape.sessions.compactMap(\.value) + pending,
