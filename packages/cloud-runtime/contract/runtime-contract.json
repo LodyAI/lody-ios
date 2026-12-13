@@ -3518,6 +3518,14 @@
       },
       "required": ["sessionId", "inputId"]
     },
+    "ForkSessionConfirmationReason": {
+      "type": "string",
+      "enum": ["source_worktree_dirty"]
+    },
+    "ForkSessionDestination": {
+      "type": "string",
+      "enum": ["shared", "new_worktree"]
+    },
     "ForkSessionParams": {
       "type": "object",
       "properties": {
@@ -3529,7 +3537,9 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        }
+        },
+        "destination": { "$ref": "ForkSessionDestination" },
+        "acknowledgeDirtySource": { "type": "boolean" }
       },
       "required": ["workspaceId", "sourceSessionId", "sourceTurnId", "action"]
     },
@@ -3540,20 +3550,33 @@
         "archived",
         "read_only",
         "turn_unavailable",
-        "not_ready"
+        "not_ready",
+        "worktree_unavailable",
+        "worktree_failed"
       ]
     },
     "ForkSessionResult": {
       "oneOf": [
         {
           "type": "object",
-          "properties": { "state": { "type": "string", "const": "ready" } },
+          "properties": {
+            "state": { "type": "string", "const": "ready" },
+            "worktreeAvailable": { "type": "boolean" }
+          },
           "required": ["state"]
         },
         {
           "type": "object",
           "properties": { "state": { "type": "string", "const": "created" } },
           "required": ["state"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": { "type": "string", "const": "confirmation_required" },
+            "reason": { "$ref": "ForkSessionConfirmationReason" }
+          },
+          "required": ["state", "reason"]
         },
         {
           "type": "object",

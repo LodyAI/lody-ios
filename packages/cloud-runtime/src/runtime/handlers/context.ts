@@ -68,6 +68,8 @@ export type RuntimeContext = {
   getGrant: GrantProvider;
   broker: (operation: string, args: object) => Promise<unknown>;
   publish: () => void;
+  /** Emits the current catalog synchronously, cancelling any pending publish debounce. */
+  flushPublish?: () => void;
   /** Re-projects `meta` after a local mutation and dedupes any pending Flock subscriber scan. */
   projectMeta?: (flock: Flock) => void;
   /** Incrementally re-projects specific `session-*` rooms in `meta`, falling back to full scan if needed. */

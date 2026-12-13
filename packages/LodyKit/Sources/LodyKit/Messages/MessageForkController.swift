@@ -6,21 +6,25 @@ import UIKit
 final class MessageForkController: UIViewController {
   typealias ForkAction = @MainActor (
     _ action: RuntimeContract.ForkSessionParamsAction,
-    _ targetSessionId: String?
+    _ targetSessionId: String?,
+    _ destination: RuntimeContract.ForkSessionDestination?,
+    _ acknowledgeDirtySource: Bool?
   ) async throws -> RuntimeContract.ForkSessionResult
 
   /// Single state machine: `forking` and `loading` cannot copy, and `fallback` has no path back
   /// to `ready`, structurally preventing uncertain-fork replays.
   private enum State: Equatable {
     case loading
-    case ready(copying: Bool = false)
-    case forking
+    case ready(worktreeAvailable: Bool, copying: Bool = false)
+    case forking(destination: RuntimeContract.ForkSessionDestination, worktreeAvailable: Bool)
+    case confirmingDirtyWorktree
     case fallback(message: String, copying: Bool = false)
   }
 
   private let target = UUID().uuidString.lowercased()
   private let copyContext: @MainActor () async -> Bool
   private let fork: ForkAction
+  private let openSession: @MainActor (String) -> Void
 
   private let scrollView = UIScrollView()
   private let rootStack = UIStackView()
@@ -29,17 +33,31 @@ final class MessageForkController: UIViewController {
 
   private let optionsCard = UIView()
   private let forkRow = ForkOptionRow(
-    icon: LodyIcon.branch.uiImage ?? UIImage(systemName: "arrow.triangle.branch"),
+    icon: LodyIcon.folder.uiImage ?? UIImage(systemName: "folder"),
     title: String(localized: "message.fork.newTab", bundle: .lody),
     subtitle: String(localized: "message.fork.explanation", bundle: .lody),
     accessibilityIdentifier: "message-fork-new-tab"
   )
+  private let worktreeDivider = LodyFormGroup.hairline(leading: 64)
+  private let worktreeRow = ForkOptionRow(
+    icon: LodyIcon.branch.uiImage ?? UIImage(systemName: "arrow.triangle.branch"),
+    title: String(localized: "message.fork.newWorktree", bundle: .lody),
+    subtitle: String(localized: "message.fork.newWorktreeHint", bundle: .lody),
+    accessibilityIdentifier: "message-fork-new-worktree"
+  )
+  private let copyDivider = LodyFormGroup.hairline(leading: 64)
   private let copyRow = ForkOptionRow(
     icon: LodyIcon.copy.uiImage ?? UIImage(systemName: "doc.on.doc"),
     title: String(localized: "message.fork.copyContext", bundle: .lody),
     subtitle: String(localized: "message.fork.copyContextHint", bundle: .lody),
     accessibilityIdentifier: "message-fork-copy-row"
   )
+
+  private let confirmContainer = UIStackView()
+  private let confirmTitleLabel = UILabel()
+  private let confirmBodyLabel = UILabel()
+  private let confirmContinueButton = UIButton(type: .system)
+  private let confirmCancelButton = UIButton(type: .system)
 
   private let fallbackContainer = UIStackView()
   private let noticeLabel = UILabel()
@@ -49,15 +67,18 @@ final class MessageForkController: UIViewController {
   private var state: State = .loading
   private var loadTask: Task<Void, Never>?
   private var copyTask: Task<Void, Never>?
+  var onStateRendered: (() -> Void)?
 
   init(
     sessionId: String,
     entryId: String,
     copyContext: @escaping @MainActor () async -> Bool,
-    fork: ForkAction? = nil
+    fork: ForkAction? = nil,
+    openSession: (@MainActor (String) -> Void)? = nil
   ) {
     self.copyContext = copyContext
-    self.fork = fork ?? { action, targetSessionId in
+    self.openSession = openSession ?? { LodyShell.shared.openSessionFromExternal($0) }
+    self.fork = fork ?? { action, targetSessionId, destination, acknowledgeDirtySource in
       guard let runtime = DataRuntime.current, runtime.sessionId == sessionId else {
         throw OutboxError.scopeExpired
       }
@@ -67,7 +88,9 @@ final class MessageForkController: UIViewController {
           sourceSessionId: sessionId,
           sourceTurnId: entryId,
           action: action,
-          targetSessionId: targetSessionId
+          targetSessionId: targetSessionId,
+          destination: destination,
+          acknowledgeDirtySource: acknowledgeDirtySource
         )
       }
     }
@@ -94,6 +117,10 @@ final class MessageForkController: UIViewController {
       key = "message.fork.readOnly"
     case .notReady:
       key = "message.fork.syncing"
+    case .worktreeUnavailable:
+      key = "message.fork.worktreeUnavailable"
+    case .worktreeFailed:
+      key = "message.fork.worktreeFailed"
     case .turnUnavailable, nil:
       key = "message.fork.turnUnavailable"
     }
@@ -134,10 +161,17 @@ final class MessageForkController: UIViewController {
     optionsCard.layer.cornerCurve = .continuous
     optionsCard.clipsToBounds = true
 
-    forkRow.addAction(UIAction { [weak self] _ in self?.sendFork() }, for: .touchUpInside)
+    forkRow.addAction(
+      UIAction { [weak self] _ in self?.sendFork(destination: .shared, acknowledgeDirtySource: false) },
+      for: .touchUpInside
+    )
+    worktreeRow.addAction(
+      UIAction { [weak self] _ in self?.sendFork(destination: .newWorktree, acknowledgeDirtySource: false) },
+      for: .touchUpInside
+    )
     copyRow.addAction(UIAction { [weak self] _ in self?.copyContextMarkdown() }, for: .touchUpInside)
 
-    let cardStack = UIStackView(arrangedSubviews: [forkRow, LodyFormGroup.hairline(leading: 64), copyRow])
+    let cardStack = UIStackView(arrangedSubviews: [forkRow, worktreeDivider, worktreeRow, copyDivider, copyRow])
     cardStack.axis = .vertical
     cardStack.spacing = 0
     cardStack.translatesAutoresizingMaskIntoConstraints = false
@@ -148,6 +182,56 @@ final class MessageForkController: UIViewController {
       cardStack.trailingAnchor.constraint(equalTo: optionsCard.trailingAnchor),
       cardStack.bottomAnchor.constraint(equalTo: optionsCard.bottomAnchor),
     ])
+
+    confirmTitleLabel.numberOfLines = 0
+    confirmTitleLabel.font = .dynamic(of: 17, weight: .semibold)
+    confirmTitleLabel.textColor = .label
+    confirmTitleLabel.text = String(localized: "message.fork.dirtyTitle", bundle: .lody)
+    confirmTitleLabel.accessibilityIdentifier = "message-fork-dirty-title"
+
+    confirmBodyLabel.numberOfLines = 0
+    confirmBodyLabel.font = .preferredFont(forTextStyle: .subheadline)
+    confirmBodyLabel.adjustsFontForContentSizeCategory = true
+    confirmBodyLabel.textColor = .secondaryLabel
+    confirmBodyLabel.text = String(localized: "message.fork.dirtyDescription", bundle: .lody)
+    confirmBodyLabel.accessibilityIdentifier = "message-fork-dirty-description"
+
+    var continueConfig = UIButton.Configuration.lodyProminent(font: .dynamic(of: 15, weight: .semibold))
+    continueConfig.cornerStyle = .capsule
+    continueConfig.title = String(localized: "message.fork.dirtyConfirm", bundle: .lody)
+    continueConfig.contentInsets = .init(top: 14, leading: 20, bottom: 14, trailing: 20)
+    confirmContinueButton.configuration = continueConfig
+    confirmContinueButton.accessibilityIdentifier = "message-fork-dirty-confirm"
+    confirmContinueButton.addAction(
+      UIAction { [weak self] _ in self?.sendFork(destination: .newWorktree, acknowledgeDirtySource: true) },
+      for: .touchUpInside
+    )
+
+    var cancelConfig = UIButton.Configuration.gray()
+    cancelConfig.cornerStyle = .capsule
+    cancelConfig.baseForegroundColor = .label
+    cancelConfig.title = String(localized: "common.cancel", bundle: .lody)
+    cancelConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+      var out = incoming
+      out.font = .dynamic(of: 15, weight: .medium)
+      return out
+    }
+    cancelConfig.contentInsets = .init(top: 12, leading: 20, bottom: 12, trailing: 20)
+    confirmCancelButton.configuration = cancelConfig
+    confirmCancelButton.accessibilityIdentifier = "message-fork-dirty-cancel"
+    confirmCancelButton.addAction(
+      UIAction { [weak self] _ in self?.cancelDirtyConfirmation() },
+      for: .touchUpInside
+    )
+
+    confirmContainer.axis = .vertical
+    confirmContainer.spacing = 12
+    confirmContainer.setCustomSpacing(8, after: confirmTitleLabel)
+    confirmContainer.setCustomSpacing(20, after: confirmBodyLabel)
+    confirmContainer.addArrangedSubview(confirmTitleLabel)
+    confirmContainer.addArrangedSubview(confirmBodyLabel)
+    confirmContainer.addArrangedSubview(confirmContinueButton)
+    confirmContainer.addArrangedSubview(confirmCancelButton)
 
     noticeLabel.numberOfLines = 0
     noticeLabel.font = .preferredFont(forTextStyle: .subheadline)
@@ -192,6 +276,7 @@ final class MessageForkController: UIViewController {
 
     rootStack.addArrangedSubview(loadingContainer)
     rootStack.addArrangedSubview(optionsCard)
+    rootStack.addArrangedSubview(confirmContainer)
     rootStack.addArrangedSubview(fallbackContainer)
   }
 
@@ -211,12 +296,15 @@ final class MessageForkController: UIViewController {
       rootStack.leadingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.leadingAnchor, constant: 20),
       rootStack.trailingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.trailingAnchor, constant: -20),
       rootStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -24),
+      confirmContinueButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 50),
+      confirmCancelButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
       fallbackCopyButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 50),
     ])
   }
 
   private func render() {
-    let isForking = state == .forking
+    let isForking: Bool
+    if case .forking = state { isForking = true } else { isForking = false }
     isModalInPresentation = isForking
     parent?.isModalInPresentation = isForking
 
@@ -225,34 +313,53 @@ final class MessageForkController: UIViewController {
       loadingContainer.isHidden = false
       loadingSpinner.startAnimating()
       optionsCard.isHidden = true
+      confirmContainer.isHidden = true
       fallbackContainer.isHidden = true
-    case .ready(let copying):
+    case .ready(let worktreeAvailable, let copying):
       loadingContainer.isHidden = true
       loadingSpinner.stopAnimating()
       optionsCard.isHidden = false
+      confirmContainer.isHidden = true
       fallbackContainer.isHidden = true
+      worktreeDivider.isHidden = !worktreeAvailable
+      worktreeRow.isHidden = !worktreeAvailable
       forkRow.isEnabled = !copying
       forkRow.isBusy = false
+      worktreeRow.isEnabled = !copying
+      worktreeRow.isBusy = false
       copyRow.isEnabled = !copying
       copyRow.isBusy = copying
-    case .forking:
+    case .forking(let destination, let worktreeAvailable):
       loadingContainer.isHidden = true
       loadingSpinner.stopAnimating()
       optionsCard.isHidden = false
+      confirmContainer.isHidden = true
       fallbackContainer.isHidden = true
+      worktreeDivider.isHidden = !worktreeAvailable
+      worktreeRow.isHidden = !worktreeAvailable
       forkRow.isEnabled = false
-      forkRow.isBusy = true
+      forkRow.isBusy = destination == .shared
+      worktreeRow.isEnabled = false
+      worktreeRow.isBusy = destination == .newWorktree
       copyRow.isEnabled = false
       copyRow.isBusy = false
+    case .confirmingDirtyWorktree:
+      loadingContainer.isHidden = true
+      loadingSpinner.stopAnimating()
+      optionsCard.isHidden = true
+      confirmContainer.isHidden = false
+      fallbackContainer.isHidden = true
     case .fallback(let message, let copying):
       loadingContainer.isHidden = true
       loadingSpinner.stopAnimating()
       optionsCard.isHidden = true
+      confirmContainer.isHidden = true
       fallbackContainer.isHidden = false
       noticeLabel.text = message
       fallbackCopyButton.isEnabled = !copying
       fallbackCopyButton.configuration?.showsActivityIndicator = copying
     }
+    onStateRendered?()
   }
 
   private func loadAvailability() {
@@ -260,14 +367,14 @@ final class MessageForkController: UIViewController {
     loadTask = Task { [weak self] in
       guard let self else { return }
       do {
-        switch try await self.fork(.read, nil) {
-        case .ready:
+        switch try await self.fork(.read, nil, nil, nil) {
+        case .ready(let ready):
           guard !Task.isCancelled else { return }
-          self.state = .ready()
+          self.state = .ready(worktreeAvailable: ready.worktreeAvailable == true)
         case .rejected(let rejected):
           guard !Task.isCancelled else { return }
           self.state = .fallback(message: Self.unavailableMessage(for: rejected.reason))
-        case .created, .unknown:
+        case .created, .confirmationRequired, .unknown:
           guard !Task.isCancelled else { return }
           self.state = .fallback(message: Self.unavailableMessage(for: nil))
         }
@@ -279,20 +386,44 @@ final class MessageForkController: UIViewController {
     }
   }
 
-  private func sendFork() {
-    guard case .ready(copying: false) = state else { return }
-    state = .forking
+  private func cancelDirtyConfirmation() {
+    guard case .confirmingDirtyWorktree = state else { return }
+    state = .ready(worktreeAvailable: true)
+    render()
+  }
+
+  private func sendFork(
+    destination: RuntimeContract.ForkSessionDestination,
+    acknowledgeDirtySource: Bool
+  ) {
+    let worktreeAvailable: Bool
+    if acknowledgeDirtySource {
+      guard case .confirmingDirtyWorktree = state else { return }
+      worktreeAvailable = true
+    } else {
+      guard case .ready(let available, copying: false) = state else { return }
+      if destination == .newWorktree && !available { return }
+      worktreeAvailable = available
+    }
+    state = .forking(destination: destination, worktreeAvailable: worktreeAvailable)
     render()
 
     Task { [weak self] in
       guard let self else { return }
       do {
-        switch try await self.fork(.send, self.target) {
+        let acknowledge: Bool? = acknowledgeDirtySource ? true : nil
+        switch try await self.fork(.send, self.target, destination, acknowledge) {
         case .created:
           self.isModalInPresentation = false
           self.parent?.isModalInPresentation = false
-          LodyShell.shared.openSessionFromExternal(self.target)
+          self.openSession(self.target)
           return
+        case .confirmationRequired:
+          if !acknowledgeDirtySource && destination == .newWorktree {
+            self.state = .confirmingDirtyWorktree
+          } else {
+            self.state = .fallback(message: Self.unavailableMessage(for: .worktreeFailed))
+          }
         case .rejected(let rejected):
           self.state = .fallback(message: Self.unavailableMessage(for: rejected.reason))
         case .ready, .unknown:
@@ -307,11 +438,11 @@ final class MessageForkController: UIViewController {
 
   private func copyContextMarkdown() {
     switch state {
-    case .ready(copying: false):
-      state = .ready(copying: true)
+    case .ready(let worktreeAvailable, copying: false):
+      state = .ready(worktreeAvailable: worktreeAvailable, copying: true)
     case .fallback(let message, copying: false):
       state = .fallback(message: message, copying: true)
-    case .loading, .forking, .ready(copying: true), .fallback(_, copying: true):
+    case .loading, .forking, .confirmingDirtyWorktree, .ready(_, copying: true), .fallback(_, copying: true):
       return
     }
     render()
@@ -326,8 +457,8 @@ final class MessageForkController: UIViewController {
         return
       }
       switch self.state {
-      case .ready(copying: true):
-        self.state = .ready(copying: false)
+      case .ready(let worktreeAvailable, copying: true):
+        self.state = .ready(worktreeAvailable: worktreeAvailable, copying: false)
       case .fallback(let message, copying: true):
         self.state = .fallback(message: message, copying: false)
       default:

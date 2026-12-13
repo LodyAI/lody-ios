@@ -6390,6 +6390,15 @@ extension RuntimeContract {
     }
   }
 
+  public enum ForkSessionConfirmationReason: String, Codable, Sendable, Equatable, CaseIterable {
+    case sourceWorktreeDirty = "source_worktree_dirty"
+  }
+
+  public enum ForkSessionDestination: String, Codable, Sendable, Equatable, CaseIterable {
+    case shared = "shared"
+    case newWorktree = "new_worktree"
+  }
+
   public enum ForkSessionParamsAction: String, Codable, Sendable, Equatable, CaseIterable {
     case read = "read"
     case send = "send"
@@ -6401,12 +6410,16 @@ extension RuntimeContract {
     public var sourceTurnId: String
     public var action: ForkSessionParamsAction
     public var targetSessionId: String?
-    public init(workspaceId: String, sourceSessionId: String, sourceTurnId: String, action: ForkSessionParamsAction, targetSessionId: String? = nil) {
+    public var destination: ForkSessionDestination?
+    public var acknowledgeDirtySource: Bool?
+    public init(workspaceId: String, sourceSessionId: String, sourceTurnId: String, action: ForkSessionParamsAction, targetSessionId: String? = nil, destination: ForkSessionDestination? = nil, acknowledgeDirtySource: Bool? = nil) {
       self.workspaceId = workspaceId
       self.sourceSessionId = sourceSessionId
       self.sourceTurnId = sourceTurnId
       self.action = action
       self.targetSessionId = targetSessionId
+      self.destination = destination
+      self.acknowledgeDirtySource = acknowledgeDirtySource
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -6415,6 +6428,8 @@ extension RuntimeContract {
       self.sourceTurnId = try c.decode(String.self, forKey: Key("sourceTurnId"))
       self.action = try c.decode(ForkSessionParamsAction.self, forKey: Key("action"))
       self.targetSessionId = try c.decodeIfPresent(String.self, forKey: Key("targetSessionId"))
+      self.destination = try c.decodeIfPresent(ForkSessionDestination.self, forKey: Key("destination"))
+      self.acknowledgeDirtySource = try c.decodeIfPresent(Bool.self, forKey: Key("acknowledgeDirtySource"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -6423,6 +6438,8 @@ extension RuntimeContract {
       try c.encode(self.sourceTurnId, forKey: Key("sourceTurnId"))
       try c.encode(self.action, forKey: Key("action"))
       try c.encodeIfPresent(self.targetSessionId, forKey: Key("targetSessionId"))
+      try c.encodeIfPresent(self.destination, forKey: Key("destination"))
+      try c.encodeIfPresent(self.acknowledgeDirtySource, forKey: Key("acknowledgeDirtySource"))
     }
   }
 
@@ -6432,16 +6449,22 @@ extension RuntimeContract {
     case readOnly = "read_only"
     case turnUnavailable = "turn_unavailable"
     case notReady = "not_ready"
+    case worktreeUnavailable = "worktree_unavailable"
+    case worktreeFailed = "worktree_failed"
   }
 
   public struct ForkSessionResultReady: Codable, Sendable, Equatable {
-    public init() {
+    public var worktreeAvailable: Bool?
+    public init(worktreeAvailable: Bool? = nil) {
+      self.worktreeAvailable = worktreeAvailable
     }
     public init(from decoder: any Decoder) throws {
-      _ = try decoder.container(keyedBy: Key.self)
+      let c = try decoder.container(keyedBy: Key.self)
+      self.worktreeAvailable = try c.decodeIfPresent(Bool.self, forKey: Key("worktreeAvailable"))
     }
     public func encode(to encoder: any Encoder) throws {
-      _ = encoder.container(keyedBy: Key.self)
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encodeIfPresent(self.worktreeAvailable, forKey: Key("worktreeAvailable"))
     }
   }
 
@@ -6453,6 +6476,21 @@ extension RuntimeContract {
     }
     public func encode(to encoder: any Encoder) throws {
       _ = encoder.container(keyedBy: Key.self)
+    }
+  }
+
+  public struct ForkSessionResultConfirmationRequired: Codable, Sendable, Equatable {
+    public var reason: ForkSessionConfirmationReason
+    public init(reason: ForkSessionConfirmationReason) {
+      self.reason = reason
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.reason = try c.decode(ForkSessionConfirmationReason.self, forKey: Key("reason"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.reason, forKey: Key("reason"))
     }
   }
 
@@ -6485,6 +6523,7 @@ extension RuntimeContract {
   public enum ForkSessionResult: Codable, Sendable, Equatable {
     case ready(ForkSessionResultReady)
     case created(ForkSessionResultCreated)
+    case confirmationRequired(ForkSessionResultConfirmationRequired)
     case rejected(ForkSessionResultRejected)
     case unknown(ForkSessionResultUnknown)
     public init(from decoder: any Decoder) throws {
@@ -6493,6 +6532,7 @@ extension RuntimeContract {
       switch tag {
       case "ready": self = .ready(try ForkSessionResultReady(from: decoder))
       case "created": self = .created(try ForkSessionResultCreated(from: decoder))
+      case "confirmation_required": self = .confirmationRequired(try ForkSessionResultConfirmationRequired(from: decoder))
       case "rejected": self = .rejected(try ForkSessionResultRejected(from: decoder))
       case "unknown": self = .unknown(try ForkSessionResultUnknown(from: decoder))
       default: throw DecodingError.dataCorruptedError(forKey: Key("state"), in: c, debugDescription: "Unknown state \(tag)")
@@ -6506,6 +6546,9 @@ extension RuntimeContract {
         try value.encode(to: encoder)
       case .created(let value):
         try c.encode("created", forKey: Key("state"))
+        try value.encode(to: encoder)
+      case .confirmationRequired(let value):
+        try c.encode("confirmation_required", forKey: Key("state"))
         try value.encode(to: encoder)
       case .rejected(let value):
         try c.encode("rejected", forKey: Key("state"))

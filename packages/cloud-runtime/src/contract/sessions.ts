@@ -629,6 +629,12 @@ export type EditSessionResult = z.input<typeof EditSessionResult>;
 export type ControlTurnResult = z.input<typeof ControlTurnResult>;
 export type ManageMessageQueueResult = z.input<typeof ManageMessageQueueResult>;
 
+export const ForkSessionDestination = z
+  .enum(['shared', 'new_worktree'])
+  .meta({ id: 'ForkSessionDestination' });
+export const ForkSessionConfirmationReason = z
+  .enum(['source_worktree_dirty'])
+  .meta({ id: 'ForkSessionConfirmationReason' });
 export const ForkSessionRejectReason = z
   .enum([
     'unsupported_provider',
@@ -636,6 +642,8 @@ export const ForkSessionRejectReason = z
     'read_only',
     'turn_unavailable',
     'not_ready',
+    'worktree_unavailable',
+    'worktree_failed',
   ])
   .meta({ id: 'ForkSessionRejectReason' });
 export const ForkSessionParams = z
@@ -645,12 +653,21 @@ export const ForkSessionParams = z
     sourceTurnId: z.string().min(1),
     action: z.enum(['read', 'send']),
     targetSessionId: z.string().uuid().optional(),
+    destination: ForkSessionDestination.optional(),
+    acknowledgeDirtySource: z.boolean().optional(),
   })
   .meta({ id: 'ForkSessionParams' });
 export const ForkSessionResult = z
   .discriminatedUnion('state', [
-    z.object({ state: z.literal('ready') }),
+    z.object({
+      state: z.literal('ready'),
+      worktreeAvailable: z.boolean().optional(),
+    }),
     z.object({ state: z.literal('created') }),
+    z.object({
+      state: z.literal('confirmation_required'),
+      reason: ForkSessionConfirmationReason,
+    }),
     z.object({
       state: z.literal('rejected'),
       reason: ForkSessionRejectReason.optional(),
