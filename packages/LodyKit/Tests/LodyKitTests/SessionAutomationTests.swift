@@ -130,6 +130,9 @@ final class SessionAutomationTests: XCTestCase {
       nextCheckAt: 1_700_000_045_000
     )
 
+    let cancelEntered = expectation(description: "cancel entered")
+    var pollScheduled: XCTestExpectation?
+
     let service = SessionAutomationService(
       call: { params in
         switch params.command {
@@ -141,6 +144,7 @@ final class SessionAutomationTests: XCTestCase {
         case .cancel:
           return try await withCheckedThrowingContinuation { cont in
             cancelContinuation = cont
+            cancelEntered.fulfill()
           }
         case .configure:
           return .init(ok: false, error: "failed")
@@ -154,6 +158,10 @@ final class SessionAutomationTests: XCTestCase {
       nowMs: { 1_700_000_000_000 },
       sleepSeconds: { delay in
         sleepDelays.append(delay)
+        if delay == 47, let pending = pollScheduled {
+          pollScheduled = nil
+          pending.fulfill()
+        }
         try await Task.sleep(for: .seconds(600))
       },
       showErrorToast: { toasts.append($0) }
@@ -161,6 +169,8 @@ final class SessionAutomationTests: XCTestCase {
 
     // 1. Foreground load -> background stop() clears visible -> foreground update re-fetches.
     let firstLoad = expectation(description: "initial load")
+    let firstPoll = expectation(description: "first poll scheduled")
+    pollScheduled = firstPoll
     store.onChange = {
       if store.waits.count == 1 && store.settings?.recoverCapacity == true {
         store.onChange = nil
@@ -168,7 +178,7 @@ final class SessionAutomationTests: XCTestCase {
       }
     }
     store.update(target: targetA, visible: true, autoDelivery: nil)
-    await fulfillment(of: [firstLoad], timeout: 2.0)
+    await fulfillment(of: [firstLoad, firstPoll], timeout: 5.0)
     XCTAssertEqual(listCalls, ["s-a"])
     XCTAssertTrue(sleepDelays.contains(47))
 
@@ -183,12 +193,12 @@ final class SessionAutomationTests: XCTestCase {
       }
     }
     store.update(target: targetA, visible: true, autoDelivery: nil)
-    await fulfillment(of: [resumedLoad], timeout: 2.0)
+    await fulfillment(of: [resumedLoad], timeout: 5.0)
     XCTAssertEqual(listCalls, ["s-a", "s-a"])
 
     // 2. Switching target mid-mutation resets busy immediately and fences the late reply.
     let mutationTask = Task { await store.cancelWait(id: "w-a") }
-    while cancelContinuation == nil { await Task.yield() }
+    await fulfillment(of: [cancelEntered], timeout: 5.0)
     XCTAssertTrue(store.busy)
 
     store.update(target: targetB, visible: true, autoDelivery: nil)
