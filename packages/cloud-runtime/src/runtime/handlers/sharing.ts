@@ -12,7 +12,13 @@ import { sessionActionMeta } from '../fork-session';
 import { readMobileRoostSnapshot } from '../upstream-roost-history';
 import { readShareHistory } from '../sharing/history.ts';
 import { createSharingRuntime } from '../sharing/runtime.ts';
-import { machineFor, type RuntimeContext } from './context.ts';
+import {
+  machineCapabilities,
+  machineCapabilityVersion,
+  machineFor,
+  waitCatchUp,
+  type RuntimeContext,
+} from './context.ts';
 
 export function registerSharing(ctx: RuntimeContext) {
   const { channel, state, getGrant } = ctx;
@@ -51,20 +57,6 @@ export function registerSharing(ctx: RuntimeContext) {
     progress: (progress) => channel.emit('shareProgress', progress),
     broker: ctx.broker,
   });
-  async function waitMetaCatchUp(workspaceId: string) {
-    if (!workspaceId || workspaceId !== state.workspace) return;
-    if (state.metaReplica && !state.unhealthy.has('meta')) return;
-    const wait = state.catchingUp?.get('meta');
-    if (!wait) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      wait,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, 3000);
-      }),
-    ]);
-    if (timer !== undefined) clearTimeout(timer);
-  }
   function previewControl(sessionId: string, userId: string) {
     const { workspaceId, machineId, getGrant } = machineFor(
       ctx,
@@ -96,7 +88,8 @@ export function registerSharing(ctx: RuntimeContext) {
     return {
       ...control,
       directWeb:
-        (machineCapabilities(control.machineId)?.previewControl ?? 0) >= 2,
+        machineCapabilityVersion(state, control.machineId, 'previewControl') >=
+        2,
     };
   }
   channel.handle('sessionSharing', async (args) => {
@@ -112,19 +105,24 @@ export function registerSharing(ctx: RuntimeContext) {
     const doc = sessionDoc(args.sessionId);
     const target = doc && previewTarget(doc);
     if (args.action === 'status') {
-      await waitMetaCatchUp(workspace);
+      await waitCatchUp(state, ['meta']);
       if (state.workspace !== workspace) throw new Error('workspace_changed');
       const control = webPreviewControl(args.sessionId, args.userId);
       return statusPreview({ ...control, target });
     }
     if (args.action === 'revoke') {
-      await waitMetaCatchUp(workspace);
+      await waitCatchUp(state, ['meta']);
       if (state.workspace !== workspace) throw new Error('workspace_changed');
       const control = webPreviewControl(args.sessionId, args.userId);
       const stopProcess = args.stopProcess === true;
       if (stopProcess) {
-        const capabilities = machineCapabilities(control.machineId);
-        if (!((capabilities?.previewStopProcess ?? 0) >= 1)) {
+        if (
+          machineCapabilityVersion(
+            state,
+            control.machineId,
+            'previewStopProcess',
+          ) < 1
+        ) {
           return { error: 'unsupported' };
         }
       }
@@ -134,26 +132,19 @@ export function registerSharing(ctx: RuntimeContext) {
       });
     }
     if (!target) return { error: 'unavailable' };
-    await waitMetaCatchUp(workspace);
+    await waitCatchUp(state, ['meta']);
     if (state.workspace !== workspace) throw new Error('workspace_changed');
     const control = webPreviewControl(args.sessionId, args.userId);
     return createPreview({ ...control, target, restart: args.restart });
   });
-  function machineCapabilities(machineId: string) {
-    const room = `machine-${machineId}`;
-    const meta = state.metaReplica!.flock;
-    return (meta.get(['m', room, 'protocolCapabilities']) ??
-      (meta.get(['m', room]) as Record<string, unknown>)
-        ?.protocolCapabilities) as Record<string, number> | undefined;
-  }
   channel.handle('iosSimulatorControl', async (args) => {
     if (args.workspaceId !== state.workspace)
       throw new Error('metadata_not_ready');
-    await waitMetaCatchUp(args.workspaceId);
+    await waitCatchUp(state, ['meta']);
     if (args.workspaceId !== state.workspace)
       throw new Error('metadata_not_ready');
     const control = previewControl(args.sessionId, args.userId);
-    const capabilities = machineCapabilities(control.machineId);
+    const capabilities = machineCapabilities(state, control.machineId);
     // Older CLIs drop unknown methods without replying.
     if (!((capabilities?.iosSimulator ?? 0) >= 1))
       return { error: 'unsupported', capabilities };
@@ -173,11 +164,11 @@ export function registerSharing(ctx: RuntimeContext) {
   channel.handle('androidEmulatorControl', async (args) => {
     if (args.workspaceId !== state.workspace)
       throw new Error('metadata_not_ready');
-    await waitMetaCatchUp(args.workspaceId);
+    await waitCatchUp(state, ['meta']);
     if (args.workspaceId !== state.workspace)
       throw new Error('metadata_not_ready');
     const control = previewControl(args.sessionId, args.userId);
-    const capabilities = machineCapabilities(control.machineId);
+    const capabilities = machineCapabilities(state, control.machineId);
     if (!((capabilities?.androidEmulator ?? 0) >= 1))
       return { error: 'unsupported', capabilities };
     let command = args.command;

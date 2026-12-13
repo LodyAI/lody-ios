@@ -1,6 +1,15 @@
 import type { LoroDoc } from 'loro-crdt/base64';
 import type { RpcReply } from './machine-rpc';
-import { createRpcSecretRecipient } from './rpc-secret.ts';
+import {
+  createRpcSecretRecipient,
+  withRpcSecretRecipient,
+  type RpcSecretRecipient,
+} from './rpc-secret.ts';
+import {
+  createRuntimeNonceCache,
+  parseMintedRequestToken,
+  rpcResponseContext,
+} from './machine-control.ts';
 
 export type PreviewTarget = {
   protocol: 'http' | 'https';
@@ -25,18 +34,19 @@ type ControlResult = {
   message?: string;
   status?: number;
 };
-type Recipient = {
-  key: Record<string, unknown>;
-  decrypt: (env: Record<string, any>, ctx: string) => Promise<string>;
-};
-
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 const TUNNEL = /^[a-z0-9]+(?:-[a-z0-9]+)*\.trycloudflare\.com$/;
-const nonces = new Map<string, string>();
-const inFlight = new Map<string, Promise<string | undefined>>();
-let publicOnlyRecipient: Promise<Recipient> | undefined;
+const previewNonceCache = createRuntimeNonceCache(
+  'machine/preview-control',
+  (reply) => {
+    const n = (reply.result as Record<string, unknown> | undefined)
+      ?.runtimeNonce;
+    return typeof n === 'string' && n.length > 0 ? n : undefined;
+  },
+);
+let publicOnlyRecipient: Promise<RpcSecretRecipient> | undefined;
 
-export const clearRuntimeNonceCache = () => (nonces.clear(), inFlight.clear());
+export const clearRuntimeNonceCache = () => previewNonceCache.clear();
 
 function target(v: any): PreviewTarget | undefined {
   if (
@@ -113,34 +123,8 @@ const expiresAt = (r: Record<string, any>) => {
   return (pos(ts) ? ts : Date.now()) + 3_600_000;
 };
 
-async function responseRecipient(): Promise<Recipient> {
-  const { key, decrypt } = await createRpcSecretRecipient();
-  return { key, decrypt };
-}
-
-function getNonce(args: ControlArgs, force: boolean) {
-  const k = `${args.workspaceId}:${args.machineId}`;
-  if (!force) {
-    const c = nonces.get(k);
-    if (c) return Promise.resolve({ nonce: c, fromCache: true });
-    const p = inFlight.get(k);
-    if (p) return p.then((nonce) => ({ nonce, fromCache: false }));
-  } else nonces.delete(k);
-  const task = args
-    .rpc('machine/preview-control', {}, 15_000)
-    .then((r) => {
-      const n = (r.result as Record<string, unknown> | undefined)?.runtimeNonce;
-      if (typeof n !== 'string') return undefined;
-      nonces.set(k, n);
-      return n;
-    })
-    .catch(() => undefined)
-    .finally(() => {
-      if (inFlight.get(k) === task) inFlight.delete(k);
-    });
-  inFlight.set(k, task);
-  return task.then((nonce) => ({ nonce, fromCache: false }));
-}
+const getNonce = (args: ControlArgs, force: boolean) =>
+  previewNonceCache.get(args.workspaceId, args.machineId, args.rpc, force);
 
 async function signedRpc(
   args: ControlArgs,
@@ -158,25 +142,29 @@ async function signedRpc(
       : getNonce(args, force));
     if (!nonce) return { fail: { error: 'unsupported' } as ControlResult };
     const requestId = crypto.randomUUID();
-    const token = await args.mintToken({
-      workspaceId: args.workspaceId,
-      machineId: args.machineId,
-      sessionId: args.sessionId,
-      runtimeNonce: nonce,
-      requestId,
-      operation,
-    });
-    if (typeof token !== 'string') {
-      const status = (token as { status?: number } | undefined)?.status;
-      if (!status) return { fail: { error: 'unauthorized' } as ControlResult };
+    const minted = parseMintedRequestToken(
+      await args.mintToken({
+        workspaceId: args.workspaceId,
+        machineId: args.machineId,
+        sessionId: args.sessionId,
+        runtimeNonce: nonce,
+        requestId,
+        operation,
+      }),
+    );
+    if (!minted.ok) {
       return {
         fail: {
-          error: status === 400 ? 'backend_rejected' : 'unauthorized',
-          status,
+          error: minted.error,
+          ...(minted.status !== undefined ? { status: minted.status } : {}),
         },
       };
     }
-    const proof = { runtimeNonce: nonce, requestId, requestToken: token };
+    const proof = {
+      runtimeNonce: nonce,
+      requestId,
+      requestToken: minted.token,
+    };
     const reply = await args.rpc(
       method,
       {
@@ -214,35 +202,44 @@ async function deviceControl(
   const method = `${platform}/control`;
   const needsSecret =
     args.command.action !== 'list' && args.command.action !== 'stop';
-  const recTask = needsSecret
-    ? responseRecipient()
-    : (publicOnlyRecipient ??= responseRecipient());
   const nonceTask = getNonce(args, false);
-  const rec = await recTask;
-  const op = { action: platform, command: args.command, responseKey: rec.key };
-  const sent = await signedRpc(
-    args,
-    method,
-    op,
-    { command: args.command, responseKey: rec.key },
-    45_000,
-    nonceTask,
-  );
-  if ('fail' in sent) return sent.fail;
-  const r = sent.result;
-  if (!r.preview) return r;
-  const { viewerUrlEnvelope, ...preview } = r.preview;
-  if (!viewerUrlEnvelope) return { ...r, preview };
-  const ctx = JSON.stringify([
-    method,
-    args.workspaceId,
-    args.machineId,
-    args.sessionId,
-    sent.requestId,
-  ]);
-  const url = parseTunnel(await rec.decrypt(viewerUrlEnvelope, ctx));
-  if (!url) throw new Error('invalid_viewer_url');
-  return { ...r, preview: { ...preview, viewerUrl: url.href } };
+
+  const runWith = async (rec: RpcSecretRecipient) => {
+    const op = {
+      action: platform,
+      command: args.command,
+      responseKey: rec.key,
+    };
+    const sent = await signedRpc(
+      args,
+      method,
+      op,
+      { command: args.command, responseKey: rec.key },
+      45_000,
+      nonceTask,
+    );
+    if ('fail' in sent) return sent.fail;
+    const r = sent.result;
+    if (!r.preview) return r;
+    const { viewerUrlEnvelope, ...preview } = r.preview;
+    if (!viewerUrlEnvelope) return { ...r, preview };
+    const ctx = rpcResponseContext(
+      method,
+      args.workspaceId,
+      args.machineId,
+      args.sessionId,
+      sent.requestId,
+    );
+    const url = parseTunnel(await rec.decrypt(viewerUrlEnvelope, ctx));
+    if (!url) throw new Error('invalid_viewer_url');
+    return { ...r, preview: { ...preview, viewerUrl: url.href } };
+  };
+
+  if (needsSecret) {
+    return withRpcSecretRecipient(runWith);
+  }
+  const rec = await (publicOnlyRecipient ??= createRpcSecretRecipient());
+  return runWith(rec);
 }
 
 export const iosSimulatorControl = (

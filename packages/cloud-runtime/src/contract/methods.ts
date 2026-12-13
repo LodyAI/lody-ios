@@ -76,6 +76,10 @@ import {
 import { GitHubMentionsParams, GitHubMentionsResult } from './github.ts';
 import { MentionCatalog, MentionCatalogParams } from './mentions.ts';
 import {
+  SessionAutomationParams,
+  SessionAutomationResult,
+} from './automation.ts';
+import {
   AndroidEmulatorControlParams,
   AndroidEmulatorControlResult,
   IosSimulatorControlParams,
@@ -181,6 +185,7 @@ import {
 import {
   ArchiveSessionParams,
   SetTabClosedParams,
+  SetCollaborationStoppedParams,
   UnlinkPullRequestParams,
   CheckTurnQuotaParams,
   CheckTurnQuotaResult,
@@ -382,6 +387,11 @@ export const runtimeCalls = {
     result: SessionPreviewResult,
     timeoutMs: 330_000,
   },
+  sessionAutomation: {
+    params: SessionAutomationParams,
+    result: SessionAutomationResult,
+    timeoutMs: 45_000,
+  },
   iosSimulatorControl: {
     params: IosSimulatorControlParams,
     result: IosSimulatorControlResult,
@@ -437,6 +447,11 @@ export const runtimeCalls = {
   },
   setTabClosed: {
     params: SetTabClosedParams,
+    result: Empty,
+    timeoutMs: 45_000,
+  },
+  setCollaborationStopped: {
+    params: SetCollaborationStoppedParams,
     result: Empty,
     timeoutMs: 45_000,
   },

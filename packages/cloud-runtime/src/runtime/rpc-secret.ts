@@ -93,6 +93,19 @@ export async function createRpcSecretRecipient(): Promise<RpcSecretRecipient> {
   };
 }
 
+/** Runs `work` with an ephemeral request-scoped X-Wing recipient and always zeroes its seed on exit. */
+export async function withRpcSecretRecipient<T>(
+  work: (recipient: RpcSecretRecipient) => Promise<T>,
+  create: () => Promise<RpcSecretRecipient> = createRpcSecretRecipient,
+): Promise<T> {
+  const recipient = await create();
+  try {
+    return await work(recipient);
+  } finally {
+    recipient.dispose();
+  }
+}
+
 /** Seals to a machine-issued v2 key; any other key shape is refused. */
 export async function sealRpcSecret(
   keyValue: unknown,

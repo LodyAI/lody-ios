@@ -76,6 +76,61 @@ final class SessionPreviewController: SessionController {
     }
   )
 
+  /// Offline automation fixture for `--ui-review-automation*` screenshot reviews.
+  static func automationFixture(autoDeliverEnabled: Bool = true, recoverCapacity: Bool = true) -> SessionAutomationService {
+    var settings = RuntimeContract.AutomationSettings(
+      recoverCapacity: recoverCapacity,
+      archiveAfterMerge: true,
+      compactWhenIdleEnabled: true,
+      compactWhenIdle: .init(contextTokens: 300_000, cacheTtlMs: 600_000, leadTimeMs: 60_000),
+      autoDeliverEnabled: autoDeliverEnabled,
+      autoDeliver: autoDeliverEnabled ? .init(fixCi: true, resolveConflicts: true, merge: false, mergeMethod: .squash) : nil
+    )
+    var waits: [RuntimeContract.AutomationWait] = [
+      .init(
+        id: "preview-wait-ci",
+        sessionId: SessionPreviewFixture.sessionId,
+        reason: "Wait for CI checks to pass before merging PR #31",
+        state: "waiting",
+        nextCheckAt: Date().timeIntervalSince1970 * 1000 + 185_000,
+        expiresAt: Date().timeIntervalSince1970 * 1000 + 3_600_000
+      ),
+      .init(
+        id: "preview-wait-blocked",
+        sessionId: SessionPreviewFixture.sessionId,
+        reason: "Resume review follow-up after sub-session completes",
+        state: "matched",
+        nextCheckAt: Date().timeIntervalSince1970 * 1000,
+        expiresAt: Date().timeIntervalSince1970 * 1000 + 7_200_000,
+        continuation: .init(state: "blocked", reason: "target_stopped")
+      ),
+    ]
+    return SessionAutomationService(
+      call: { params in
+        switch params.command {
+        case .list:
+          return .init(ok: true, waits: waits)
+        case .settings:
+          return .init(ok: true, settings: settings)
+        case .configure(let cfg):
+          settings = cfg.settings
+          return .init(ok: true, settings: settings)
+        case .cancel(let req):
+          waits.removeAll { $0.id == req.id }
+          return .init(ok: true)
+        }
+      },
+      resumeCollaboration: { _, _ in
+        waits = waits.map { wait in
+          guard wait.id == "preview-wait-blocked" else { return wait }
+          var next = wait
+          next.continuation = .init(state: "queued")
+          return next
+        }
+      }
+    )
+  }
+
   override var persistsDraft: Bool { false }
 
   override var resourceItems: [[String: Any]] {
@@ -120,6 +175,11 @@ final class SessionPreviewController: SessionController {
     probe.accessibilityIdentifier = "session-preview-probe"
     probe.accessibilityLabel = scenario.hasPrefix("cards-") ? "Offline card review: " + scenario : "Native session preview"
     copyService = Self.copyFixture
+    if scenario.hasPrefix("automation") {
+      let autoDeliverOn = scenario != "automation-start"
+      let recoverOn = scenario != "automation-settings"
+      automationStore = SessionAutomationStore(service: Self.automationFixture(autoDeliverEnabled: autoDeliverOn, recoverCapacity: recoverOn))
+    }
     super.viewDidLoad()
     // Two members make Change owner available, as in a team workspace.
     chat.members = [
@@ -207,6 +267,32 @@ final class SessionPreviewController: SessionController {
     if scenario == "bar-tabs" {
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.chat.onTitlePress([:]) }
     }
+    if scenario == "automation-detail" {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+        guard let self else { return }
+        if let first = self.chat.automationNotes.first {
+          self.presentAutomationDetail(first)
+        }
+      }
+    }
+    if scenario == "automation-wait-detail" {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+        guard let self else { return }
+        if let stopped = self.chat.automationNotes.last {
+          self.presentAutomationDetail(stopped)
+        }
+      }
+    }
+    if scenario == "automation-settings" {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+        self?.presentAutomationSettings()
+      }
+    }
+    if scenario == "automation-start" {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+        self?.presentAutoDeliveryStart()
+      }
+    }
   }
 
   private func updateProbe() {
@@ -273,6 +359,24 @@ private final class SessionPreviewFixture {
     }
     if bar == "simulator" { catalog.sessions[0].iosSimulatorPreviewRequestId = "native-fixture" }
     if bar == "archived" { catalog.sessions[0].archived = true }
+    if bar.hasPrefix("automation") {
+      catalog.projects[0].repoFullName = "LodyAI/Lody"
+      catalog.machineCapabilities["preview-mac"] = ["remoteAutomationControl": 1, "sessionCollaborationControl": 1]
+      catalog.sessions[0].pullRequests = [
+        .init(repository: "LodyAI/Lody", number: 31, status: "open", ci: "f", url: "https://github.com/LodyAI/Lody/pull/31"),
+        .init(repository: "LodyAI/lody-ios", number: 128, status: "open", ci: "s", url: "https://github.com/LodyAI/lody-ios/pull/128"),
+      ]
+      if bar != "automation-start" {
+        catalog.sessions[0].autoDelivery = SessionAutoDelivery(
+          state: .fix,
+          attempt: 2,
+          prUrl: "https://github.com/LodyAI/Lody/pull/31",
+          prIndex: 1,
+          prTotal: 2,
+          updatedAt: now
+        )
+      }
+    }
     if bar == "bar-tabs", let root = catalog.sessions.first {
       var tab = root
       tab.id = "preview-second-tab"

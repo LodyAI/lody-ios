@@ -66,11 +66,15 @@ import Security
       let bytes = try Data(contentsOf: file)
       return ["base64": bytes.base64EncodedString(), "mediaType": response.mimeType ?? "application/octet-stream"]
     }
-    if operation == "previewToken" {
+    let tokenPaths = [
+      "previewToken": "/api/session-preview/request-token",
+      "automationToken": "/api/session-automation/request-token",
+    ]
+    if let path = tokenPaths[operation] {
       guard let intent = args["intent"] as? [String: Any], intent["workspaceId"] as? String == workspace else { throw failure() }
       let response: [String: Any]
       do {
-        response = try await request("\(BackendEnvironment.site)/api/session-preview/request-token", credential: credential, body: intent, transport: transport)
+        response = try await request("\(BackendEnvironment.site)\(path)", credential: credential, body: intent, transport: transport)
       } catch let error as HTTPStatus {
         return ["status": error.code]
       }

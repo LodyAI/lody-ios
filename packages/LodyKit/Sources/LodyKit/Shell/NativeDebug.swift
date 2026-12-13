@@ -20,6 +20,16 @@ enum NativeDebug {
       root = SessionPreviewController(scenario: "mentions")
     } else if LodyUIVerify.has("--ui-review-queue") {
       root = SessionPreviewController(scenario: "queue")
+    } else if LodyUIVerify.has("--ui-review-automation") {
+      root = SessionPreviewController(scenario: "automation")
+    } else if LodyUIVerify.has("--ui-review-automation-detail") {
+      root = SessionPreviewController(scenario: "automation-detail")
+    } else if LodyUIVerify.has("--ui-review-automation-wait-detail") {
+      root = SessionPreviewController(scenario: "automation-wait-detail")
+    } else if LodyUIVerify.has("--ui-review-automation-settings") {
+      root = SessionPreviewController(scenario: "automation-settings")
+    } else if LodyUIVerify.has("--ui-review-automation-start") {
+      root = SessionPreviewController(scenario: "automation-start")
     } else if LodyUIVerify.has("--ui-review-usage") || LodyUIVerify.has("--ui-review-usage-popup") {
       root = SessionPreviewController(scenario: LodyUIVerify.has("--ui-review-usage-popup") ? "usage-popup" : "usage")
     } else if let review = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--ui-review-bar=") }) {

@@ -116,6 +116,9 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   private var browsingVisible = false
   var isQueueEditVisible: Bool { browsingVisible }
   let queueEditState = SessionQueueEditState()
+  lazy var automationStore = SessionAutomationStore()
+  weak var automationDetailSheet: SessionAutomationDetailController?
+  weak var automationSettingsSheet: SessionAutomationSettingsController?
   var navigationVisit = UUID()
   var renderedEntries: String?
   private var memberScope = ""
@@ -234,6 +237,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     displayErrorScheduler.cancel()
     browserCheckTask?.cancel()
     queueEditState.leaseTask?.cancel()
+    automationStore.stop()
     feed?.finish()
     for store in devicePreviews.values where !previewCache.isDeviceCached(store) { store.finish() }
     if sender != nil { environment.foreground(sessionId, false) }
@@ -300,6 +304,22 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     chat.onPreview = { [weak self] body in
       if let action = body["action"] as? String { self?.contextAction(action) }
     }
+    chat.onAutomationNotePress = { [weak self] note in
+      self?.presentAutomationDetail(note)
+    }
+    chat.onAutomationNoteResume = { [weak self] _ in
+      self?.handleAutomationResume()
+    }
+    chat.onAutomationNoteSecondaryAction = { [weak self] note in
+      self?.handleAutomationSecondaryAction(note)
+    }
+    automationStore.onChange = { [weak self] in
+      guard let self else { return }
+      self.renderAutomationNotes()
+      self.renderComposer()
+      self.automationDetailSheet?.reload()
+      self.automationSettingsSheet?.reload()
+    }
     wireMentionEvents()
     observers = (source.changes + [UIApplication.didBecomeActiveNotification, UIApplication.didEnterBackgroundNotification, .lodyPreferencesDidChange, .lodyWorkspaceRoleDidChange, .lodyWorkspaceEncryptionObserved]).map { name in
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
@@ -312,6 +332,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
             self?.stopQueueEditLeaseRenewal()
             self?.feed?.setAutoReconnectActive(false)
             self?.displayErrorScheduler.cancel()
+            self?.automationStore.stop()
             return
           }
           self?.render()
@@ -345,6 +366,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     chat.rereadProposals()
     feed?.setAutoReconnectActive(!isDraftTab)
     rearmDisplayErrorIfNeeded()
+    renderAutomation()
   }
 
   override func viewDidAppear(_ animated: Bool) {
@@ -368,6 +390,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     stopQueueEditLeaseRenewal()
     feed?.setAutoReconnectActive(false)
     displayErrorScheduler.cancel()
+    automationStore.stop()
     navigationVisit = UUID()
     PushNotifications.shared.visibleRoute = ""
     if SettingsPage.leaving(self) {
@@ -494,6 +517,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     }
     renderMentions(state, session)
     renderFeed(session)
+    renderAutomation()
     updateHeaderButtons()
   }
 
@@ -875,6 +899,14 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     children += sessionMenuItems(session, canManage: canManage)
     if let remotePreview = remotePreviewMenu(session) {
       children.append(remotePreview)
+    }
+    if automationStore.supported, !session.archived, !session.isTabClosed {
+      children.append(UIAction(
+        title: SessionAutomationPresentation.localized("session.automation.tweaks.title"),
+        image: UIImage(systemName: "slider.horizontal.3")
+      ) { [weak self] _ in
+        self?.presentAutomationSettings()
+      })
     }
     if !session.archived,
        E2EESessionStore.shared.allowsWorkspaceContent(

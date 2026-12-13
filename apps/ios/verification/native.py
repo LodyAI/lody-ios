@@ -47,6 +47,7 @@ LODY_KIT_SUITES = {
     'markdown-links': 'MarkdownLinkTests',
     'home-create': 'HomeCreateButtonTests',
     'machines': 'MachinesSettingsTests',
+    'session-automation': 'SessionAutomationTests',
     'session-composer': 'SessionComposerModelTests',
     'session-more-menu': 'SessionMoreMenuTests',
     'permission-question': 'PermissionQuestionViewTests',
@@ -167,6 +168,8 @@ for files in checks.values():
         continue
     if 'Sessions/SessionCatalog.swift' in files:
         files.append('Sessions/StatusView.swift')
+        if 'Chat/ChatAutomationNoteItem.swift' not in files:
+            files.append('Chat/ChatAutomationNoteItem.swift')
     if files and 'LodyLocalization.swift' not in files:
         files.append('LodyLocalization.swift')
     if 'LodyTint.swift' in files and 'Appearance/LodyDesign.swift' not in files:
@@ -181,7 +184,8 @@ for files in checks.values():
     if 'Sessions/SessionEnvelope.swift' in files and 'Sessions/QueuedMessageModels.swift' not in files:
         files.append('Sessions/QueuedMessageModels.swift')
     if 'Chat/ChatTranscript.swift' in files:
-        for dependency in ['Chat/ChatPendingSend.swift', 'Chat/ChatTurnMetadata.swift', 'Chat/ChatImageGallery.swift',
+        for dependency in ['Chat/ChatAutomationNoteItem.swift',
+                           'Chat/ChatPendingSend.swift', 'Chat/ChatTurnMetadata.swift', 'Chat/ChatImageGallery.swift',
                            'Chat/ChatCarriedPlan.swift', 'Chat/ChatMessageQuote.swift']:
             if dependency not in files:
                 files.append(dependency)

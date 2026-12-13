@@ -20,7 +20,12 @@ extension SessionController {
     let session = githubUpdates.apply(session)
     let project = state.catalog.projects.first { $0.id == session.projectId }
     let repository = project?.repoFullName ?? (session.projectId.hasPrefix("github:") ? String(session.projectId.dropFirst(7)) : "")
-    let bar = SessionInfoBar(session: session, repository: repository, busy: busy)
+    let canAutoDeliver = automationStore.supported
+      && !StatusViewActions.readOnly(state)
+      && !automationStore.settingsUnavailable
+      && automationStore.settings != nil
+      && automationStore.settings?.autoDeliverEnabled != true
+    let bar = SessionInfoBar(session: session, repository: repository, busy: busy, canAutoDeliver: canAutoDeliver)
     infoBar = bar
     var result: [String: Any] = [:]
     var items = resourceItems
@@ -193,6 +198,7 @@ extension SessionController {
     case .fixCi: "wrench.and.screwdriver"
     case .readyForReview: "eye"
     case .merge: "arrow.triangle.merge"
+    case .autoDeliver: "paperplane"
     }
   }
 
@@ -284,6 +290,7 @@ extension SessionController {
     switch action {
     case .merge: chooseMergeMethod()
     case .readyForReview: writePullRequest("ready")
+    case .autoDeliver: presentAutoDeliveryStart()
     default: sendInfoBarPrompt(action)
     }
   }

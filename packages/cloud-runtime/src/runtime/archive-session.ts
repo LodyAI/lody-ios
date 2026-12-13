@@ -360,3 +360,41 @@ export async function setTabClosed(
     staged.set(['m', room, 'isTabClosed'], args.closed);
   });
 }
+
+/**
+ * Stops or resumes collaboration across a conversation tree (Web `setTreeCollaborationStopped`).
+ * Fails closed (`collaboration_control_unsupported`) if any target lacks a `machineId` or
+ * its machine does not advertise `sessionCollaborationControl >= 1`.
+ */
+export async function setCollaborationStopped(
+  args: { sessionId: string; stopped: boolean },
+  meta: { flock: Flock; client: StreamsClient },
+) {
+  if (!args.sessionId || typeof args.stopped !== 'boolean')
+    throw new Error('invalid_session');
+  const room = `session-${args.sessionId}`;
+  if (!sessionPresent(meta.flock, room)) throw new Error('session_not_found');
+  const ids = lifecycleSessionIds(meta.flock, args.sessionId);
+  const machines = new Set<string>();
+  for (const id of ids) {
+    const machineId = String(
+      docFields(meta.flock, `session-${id}`).machineId ?? '',
+    ).trim();
+    if (!machineId) throw new Error('collaboration_control_unsupported');
+    machines.add(machineId);
+  }
+  for (const machineId of machines) {
+    const machineFields = docFields(meta.flock, `machine-${machineId}`);
+    const caps = object(machineFields.protocolCapabilities);
+    const version = Number(caps.sessionCollaborationControl ?? 0);
+    if (!Number.isFinite(version) || version < 1) {
+      throw new Error('collaboration_control_unsupported');
+    }
+  }
+  // Single atomic Flock append commits the entire conversation tree together.
+  await stageFlockAppend(meta.flock, meta.client, (staged) => {
+    for (const id of ids) {
+      staged.set(['m', `session-${id}`, 'collaborationStopped'], args.stopped);
+    }
+  });
+}
