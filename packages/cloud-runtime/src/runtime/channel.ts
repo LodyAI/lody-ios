@@ -99,6 +99,7 @@ export function createChannel(
 ) {
   const nextId = options.id ?? (() => crypto.randomUUID());
   let gen = 0;
+  let catalogDeltas = false;
   const handlers = new Map<string, (params: unknown) => unknown>();
   const pending = new Map<string, Pending>();
   const write = (message: Envelope) => post(JSON.stringify(message));
@@ -311,6 +312,7 @@ export function createChannel(
 
   handle('hello', (params) => {
     gen = params.gen;
+    catalogDeltas = params.catalogDeltas === true;
     if (params.protocol !== PROTOCOL_VERSION)
       throw new ContractError('protocol_mismatch');
     return { protocol: PROTOCOL_VERSION, methods: [...handlers.keys()] };
@@ -321,6 +323,9 @@ export function createChannel(
     request,
     emit,
     receive,
+    get catalogDeltas() {
+      return catalogDeltas;
+    },
     get gen() {
       return gen;
     },

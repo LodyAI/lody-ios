@@ -208,7 +208,15 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private(set) var activeBackend: any DataRuntimeBackend = PlaceholderInitBackend.shared
   var backendKind: DataRuntimeBackendKind { activeBackend.kind }
   private(set) var lifecycleCoordinator: RuntimeLifecycleCoordinator!
-  var onCatalogUpdate: ((_ owner: String, _ state: String, _ catalog: String?) -> Void)?
+  private struct CatalogWait {
+    let refreshing: Bool
+    var deadline: TimeInterval
+  }
+  private var catalogDecoder = CatalogDecoder()
+  private var catalogWait: CatalogWait?
+  private var catalogSuspendedAt: TimeInterval?
+  private var catalogFailureEpoch = 0
+  var onCatalogUpdate: ((_ owner: String, _ state: String, _ update: CatalogDelta.Update?) -> Void)?
   var onMachinePresence: ((_ owner: String, _ presence: RuntimeContract.MachinePresence?) -> Void)?
   var knownRepos: [String: String] = [:]
   private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -306,7 +314,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     case .rust:
       return RustRuntimeBackend(
         modePins: modePins,
-        onStatePublish: { [weak self] state, reason, catalog in
+        onStatePublish: { [weak self] state, reason in
           guard let self else { return }
           if state == "starting" {
             self.health.started(at: self.now)
@@ -317,7 +325,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
           } else if state == "stopped" {
             self.contractReady = false
           }
-          self.publish(state, reason: reason, catalog: catalog)
+          self.publish(state, reason: reason)
         },
         onE2eeState: { [weak self] state in
           E2EESessionStore.shared.apply(state.toRuntimeEvent())
@@ -383,6 +391,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
 
   fileprivate func suspendWebView() {
+    catalogSuspendedAt = now
     health.suspend(at: now)
     publishPresenceUnknown()
     dispatch(RuntimeContract.Calls.SetActive.self, .init(active: false))
@@ -726,11 +735,11 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     }
     return value
   }
-  private func publish(_ state: String, reason: String, catalog: String? = nil) {
+  private func publish(_ state: String, reason: String, update: CatalogDelta.Update? = nil) {
     if state != phase { recordRuntime("runtime_phase", phase: state, reason: reason) }
     self.phase = state; self.reason = reason
     emitStatus()
-    onCatalogUpdate?(owner, state, catalog)
+    onCatalogUpdate?(owner, state, update)
   }
   private func emitStatus(_ extra: [String: Any] = [:]) {
     let event = (status() as [String: Any]).merging(extra, uniquingKeysWith: { _, new in new })
@@ -780,6 +789,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     timer = nil
   }
   private func disposeView() {
+    resetCatalogDecoder()
     flushPendingSessionWrites()
     SessionBackgroundTasks.shared.finishAll(owner: owner)
     for task in attachmentTasks.values { task.cancel() }
@@ -828,6 +838,18 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
   private func tick() {
     guard !backgrounded, webView != nil else { return }
+    if let suspended = catalogSuspendedAt {
+      catalogWait?.deadline += max(0, now - suspended)
+      catalogSuspendedAt = nil
+    }
+    if let wait = catalogWait, now >= wait.deadline {
+      if wait.refreshing {
+        resetCatalogDecoder()
+        publish("offline", reason: "catalog_refresh_timeout")
+      } else {
+        requestCatalogBaseline()
+      }
+    }
     if health.timedOut(at: now) { recover(health.ready ? "heartbeat_timeout" : "startup_timeout"); return }
     guard health.ready, contractReady, !pingPending, let channel else { return }
     // Skip redundant cross-WebView Ping IPC when recent JS traffic already proved liveness.
@@ -1158,7 +1180,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     let generation = self.generation
     Task { @MainActor [weak self, weak view] in
       let outcome: Result<RuntimeContract.HelloResult, RuntimeFailure>
-      do { outcome = .success(try await channel.call(RuntimeContract.Calls.Hello.self, .init(protocol: RuntimeContract.version, gen: generation))) }
+      do { outcome = .success(try await channel.call(RuntimeContract.Calls.Hello.self, .init(protocol: RuntimeContract.version, gen: generation, catalogDeltas: true))) }
       catch { outcome = .failure(error as? RuntimeFailure ?? RuntimeFailure(code: "handshake_failed")) }
       guard let self, let view, self.webView === view, self.channel === channel else { return }
       if case .success(let hello) = outcome, hello.protocol == RuntimeContract.version,
@@ -1217,11 +1239,70 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         historyStart: self.sessionHistoryStart, historyAnchorId: self.sessionHistoryAnchorId))
     }
   }
+  func resetCatalogDecoder() {
+    catalogDecoder = CatalogDecoder()
+    catalogWait = nil
+    catalogSuspendedAt = nil
+  }
+
+  private func requestCatalogBaseline() {
+    guard catalogWait?.refreshing != true, let channel else { return }
+    // Replacing the decoder fences queued work and any earlier refresh reply.
+    let decoder = CatalogDecoder()
+    catalogDecoder = decoder
+    catalogWait = CatalogWait(refreshing: true, deadline: (catalogSuspendedAt ?? now) + 30)
+    publish("syncing", reason: "catalog_revision_gap")
+    Task { @MainActor [weak self] in
+      do { _ = try await channel.call(RuntimeContract.Calls.RequestCatalog.self, .init()) }
+      catch {
+        guard let self, self.channel === channel, self.catalogDecoder === decoder,
+              self.catalogWait?.refreshing == true else { return }
+        self.resetCatalogDecoder()
+        self.publish("offline", reason: "catalog_refresh_failed")
+      }
+    }
+  }
+
+  private func receiveCatalog(_ input: CatalogDelta.Input) {
+    let decoder = catalogDecoder
+    let epoch = catalogFailureEpoch
+    decoder.submit(input) { [weak self, weak decoder] output in
+      guard let self, self.catalogDecoder === decoder else { return }
+      switch output {
+      case .started:
+        if self.catalogWait == nil {
+          self.catalogWait = CatalogWait(refreshing: false, deadline: (self.catalogSuspendedAt ?? self.now) + 30)
+        }
+      case .gap:
+        if epoch == self.catalogFailureEpoch { self.requestCatalogBaseline() }
+      case .limit:
+        self.catalogWait = nil
+        self.publish("failed", reason: "catalog_limit")
+      case .committed(let update):
+        self.catalogWait = nil
+        // A sync failure may have reached the UI while this revision was decoding.
+        guard epoch == self.catalogFailureEpoch else {
+          if let update { self.onCatalogUpdate?(self.owner, self.phase, update) }
+          return
+        }
+        if self.phase != "live" || update != nil { self.publish("live", reason: "synced", update: update) }
+        self.emitStatus(["creationOptionsChanged": true])
+      }
+    }
+  }
+
   private func handle(_ event: RuntimeContract.Event) {
     switch event {
-    case .catalog(let value):
-      guard value.catalog.utf8.count <= 12 * 1024 * 1024 else { return }
-      publish("live", reason: "catalog", catalog: value.catalog)
+    case .catalog:
+      requestCatalogBaseline()
+    case .catalogDelta(let frame):
+      receiveCatalog(.frame(frame))
+    case .synced(let value):
+      receiveCatalog(.synced(value.revision))
+    case .syncError(let value):
+      catalogFailureEpoch += 1
+      if value.reason == .catalogLimit { resetCatalogDecoder() }
+      publish("offline", reason: value.reason.rawValue)
     case .agentProvidersChanged(let value):
       NotificationCenter.default.post(name: .lodyProvidersChanged, object: value, userInfo: ["scopeKey": "\(userId):\(workspace ?? "")"])
     case .agentRolesChanged:
@@ -1260,11 +1341,6 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       }
       E2EESessionStore.shared.apply(value)
       NotificationCenter.default.post(name: .lodyE2EEStateChanged, object: value)
-    case .synced:
-      if phase != "live" { publish("live", reason: "synced") }
-      emitStatus(["creationOptionsChanged": true])
-    case .syncError(let value):
-      publish("offline", reason: value.reason.rawValue)
     case .sessionSubscriptions(let value):
       retainedSessions = value.ids
       reservedSessions = value.reserved

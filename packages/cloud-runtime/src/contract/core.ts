@@ -6,6 +6,7 @@ export const HelloParams = z
   .object({
     protocol: z.number().int(),
     gen: z.number().int().positive(),
+    catalogDeltas: z.boolean().optional(),
   })
   .meta({ id: 'HelloParams' });
 
@@ -36,3 +37,29 @@ export const CatalogEvent = z
     revision: z.number().int().nonnegative(),
   })
   .meta({ id: 'CatalogEvent' });
+
+export const CatalogRun = z
+  .discriminatedUnion('type', [
+    z.strictObject({
+      type: z.literal('copy'),
+      source: z.number().int().nonnegative(),
+      count: z.number().int().positive(),
+    }),
+    z.strictObject({
+      type: z.literal('insert'),
+      rows: z.array(z.string()).min(1),
+    }),
+  ])
+  .meta({ id: 'CatalogRun' });
+
+export const CatalogDeltaEvent = z
+  .object({
+    revision: z.number().int().positive(),
+    baseRevision: z.number().int().nonnegative(),
+    nowMs: z.number().optional(),
+    index: z.number().int().nonnegative(),
+    total: z.number().int().positive(),
+    table: z.enum(['sessions', 'projects', 'metadata']),
+    runs: z.array(CatalogRun),
+  })
+  .meta({ id: 'CatalogDeltaEvent' });

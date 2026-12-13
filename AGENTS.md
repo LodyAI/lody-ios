@@ -17,6 +17,7 @@ its rules. These triggers bind callers outside the owning directory as well.
 - The new-session page, creation options, new-chat Agent Roles, GitHub branches or project groups: read [Create session](docs/rules/create-session.md).
 - Settings pages or their caches: read [Settings](docs/rules/settings.md).
 - Login, the data runtime, the offscreen WebView and watchdog, the host↔runtime contract, Streams grants or local persistence: read [Cloud runtime](docs/rules/cloud-runtime.md).
+- For catalog sync, copy only from the same generation’s confirmed revision. Publish and cache a complete revision only after its matching `synced`. Recover gaps with a fresh baseline.
 - The Share Extension or its App Group snapshot: read [Share Extension](docs/rules/share-extension.md).
 - Push registration, the Notification Service Extension, notification navigation or Live Activities: read [Push notifications](docs/rules/push-notifications.md).
 - Repository identity, PR marks, the new-chat permission face, creation keyboard handling or the conversation Tab panel: read the [cross-platform rules](../docs/rules/cross-platform.md), shared with Android.

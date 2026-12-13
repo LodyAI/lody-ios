@@ -1,4 +1,5 @@
 import Foundation
+import LodyCore
 
 let badgeCurrent = SessionItem(id: "current", lastMessageAt: 2, lastReadAt: 1)
 var badgeOther = SessionItem(id: "other")
@@ -784,3 +785,59 @@ let fixtureFocusIds = fixtureLayout.focus.flatMap(\.family).map(\.id).filter { i
 precondition(fixtureFocus == fixtureFocusIds, "\(fixtureFocus) vs \(fixtureFocusIds)")
 precondition(Array(fixtureSections.prefix(fixtureLayout.pinned.count).map(\.id)) == fixtureLayout.pinned.map { StatusViewArea.pinned($0.sectionId).sectionId })
 print("PASS: Status view layout decodes, renders in runtime order, plans drops and holds them until read-back")
+
+// A new revision reuses the old immutable rows in the runtime's order.
+do {
+  var delta = CatalogDelta()
+  func commit(_ frames: [CatalogDelta.Frame], synced: Int, at time: Int) throws -> CatalogDelta.Update {
+    for frame in frames { _ = delta.receive(.frame(frame), at: time) }
+    guard case .committed(let update?) = delta.receive(.synced(synced), at: time) else {
+      throw CatalogDelta.Failure.gap
+    }
+    return update
+  }
+  let rows = [#"{"id":"a","title":"A"}"#, #"{"id":"b","title":"B"}"#, #"{"id":false}"#, #"{"id":"c","title":"C"}"#]
+  let frames: [CatalogDelta.Frame] = [
+    .init(revision: 1, baseRevision: 0, nowMs: 100, index: 0, total: 3, table: .projects, runs: []),
+    .init(revision: 1, baseRevision: 0, index: 1, total: 3, table: .sessions, runs: [.insert(.init(rows: rows))]),
+    .init(revision: 1, baseRevision: 0, index: 2, total: 3, table: .metadata, runs: [.insert(.init(rows: [#"{"statusView":{"mine":{},"team":{}},"machineIds":["m"]}"#]))]),
+  ]
+  let partial = try? commit(Array(frames.prefix(2)), synced: 1, at: 5)
+  precondition(partial == nil)
+  guard case .gap = delta.receive(.synced(1), at: 6) else { fatalError("Partial catalog confirmed") }
+  let initial = try commit(frames, synced: 1, at: 10)
+  let patch = CatalogDelta.Frame(revision: 2, baseRevision: 1, nowMs: 200, index: 0, total: 1, table: .sessions, runs: [
+    .copy(.init(source: 3, count: 1)), .insert(.init(rows: [#"{"id":"b","title":"updated"}"#, #"{"id":"d","title":"D"}"#])),
+  ])
+  let missing = try? commit([patch], synced: 3, at: 20)
+  precondition(missing == nil)
+  let changed = try commit([patch], synced: 2, at: 30)
+  precondition(initial.catalog.sessions.map(\.id) == ["a", "b", "c"])
+  precondition(changed.catalog.sessions.map(\.id) == ["c", "b", "d"])
+  precondition(changed.catalog.sessions[1].title == "updated")
+  precondition(changed.catalog.statusView?.nowMs == 200)
+  precondition(SessionCatalog.decode(saved: Data(changed.saved().utf8)) == changed.catalog)
+  let recovered = try commit(frames.map { var frame = $0; frame.revision = 5; return frame }, synced: 5, at: 40)
+  precondition(recovered.catalog.sessions == initial.catalog.sessions)
+
+  // Cross the old 12 MiB limit with independent, bounded session frames.
+  let title = String(repeating: "目录 😀", count: 300)
+  let count = 128
+  var large = [CatalogDelta.Frame(revision: 6, baseRevision: 0, index: 0, total: count + 2, table: .projects, runs: [])]
+  for part in 0..<count {
+    let rows = (0..<32).map { i in #"{"id":"\#(part * 32 + i)","title":"\#(title)"}"# }
+    large.append(.init(revision: 6, baseRevision: 0, index: part + 1, total: count + 2, table: .sessions, runs: [.insert(.init(rows: rows))]))
+  }
+  large.append(.init(revision: 6, baseRevision: 0, index: count + 1, total: count + 2, table: .metadata,
+                     runs: [.insert(.init(rows: [#"{"machineIds":["m"]}"#]))]))
+  let full = try commit(large, synced: 6, at: 50)
+  precondition(full.saved().utf8.count > 12 * 1024 * 1024)
+  precondition(full.catalog.sessions.count == 4096)
+  let edit = CatalogDelta.Frame(revision: 7, baseRevision: 6, index: 0, total: 1, table: .sessions, runs: [
+    .insert(.init(rows: [#"{"id":"0","title":"updated"}"#])), .copy(.init(source: 1, count: 4095)),
+  ])
+  let latest = try commit([edit], synced: 7, at: 60)
+  precondition(latest.catalog.sessions.first?.title == "updated")
+  precondition(latest.catalog.sessions.last?.title == title && latest.catalog.sessions.last?.id == "4095")
+  print("PASS: incremental catalogs commit large baselines, preserve offsets and recover missing revisions")
+} catch { fatalError("Catalog revision failed: \(error)") }

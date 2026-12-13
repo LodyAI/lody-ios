@@ -105,12 +105,12 @@ struct SavedCatalogDigest: Decodable, Sendable {
 final class CatalogPublished: @unchecked Sendable {
   private let lock = NSLock()
   private var state = CatalogSnapshot().json
-  private var catalog = "null"
+  private var catalog: @Sendable () -> String = { "null" }
 
   var json: String { lock.withLock { state } }
-  var raw: String { lock.withLock { catalog } }
+  var raw: String { lock.withLock { catalog }() }
 
-  func set(_ json: String, catalog: String) -> Bool {
+  func set(_ json: String, catalog: @escaping @Sendable () -> String) -> Bool {
     lock.withLock {
       let changed = state != json
       state = json
