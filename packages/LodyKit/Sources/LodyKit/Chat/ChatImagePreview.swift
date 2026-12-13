@@ -526,20 +526,14 @@ final class ChatImagePreview: UIViewController, UIGestureRecognizerDelegate, UIC
     guard frame.contains(location) else { return nil }
     return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
       guard let self else { return nil }
-      return UIMenu(children: [
-        UIAction(
-          title: String(localized: "native.chat.image.copy", bundle: .lody),
-          image: UIImage(systemName: "doc.on.doc")
-        ) { [weak self] _ in self?.copyCurrent() },
-        UIAction(
-          title: String(localized: "native.chat.image.save", bundle: .lody),
-          image: UIImage(systemName: "square.and.arrow.down")
-        ) { [weak self] _ in self?.saveCurrent() },
-        UIAction(
-          title: String(localized: "native.chat.image.share", bundle: .lody),
-          image: UIImage(systemName: "square.and.arrow.up")
-        ) { [weak self] _ in self?.shareCurrent() },
-      ])
+      return UIMenu(children: ChatImageActions.menuActions(
+        anchor: self.share,
+        presenter: { [weak self] in self },
+        load: { [weak self] completion in
+          guard let page = self?.currentPage else { completion(nil); return }
+          page.fullImage(completion)
+        }
+      ))
     }
   }
 
@@ -548,45 +542,18 @@ final class ChatImagePreview: UIViewController, UIGestureRecognizerDelegate, UIC
     previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
   ) -> UITargetedPreview? {
     guard let photo = currentPage?.photo, photo.window != nil else { return nil }
-    let parameters = UIPreviewParameters()
-    parameters.backgroundColor = .clear
-    parameters.visiblePath = UIBezierPath(roundedRect: photo.bounds, cornerRadius: photo.layer.cornerRadius)
-    return UITargetedPreview(view: photo, parameters: parameters)
-  }
-
-  private func withFullImage(_ action: @escaping @MainActor @Sendable (UIImage) -> Void) {
-    guard let page = currentPage else { return }
-    page.fullImage { image in
-      guard let image else {
-        LodyToastOverlay.shared.show(message: String(localized: "native.chat.image.unavailable", bundle: .lody), kind: .error)
-        return
-      }
-      action(image)
-    }
-  }
-
-  private func copyCurrent() {
-    withFullImage { image in
-      UIPasteboard.general.image = image
-      LodyToastOverlay.shared.show(message: String(localized: "native.chat.image.copied", bundle: .lody), kind: .success)
-    }
-  }
-
-  private func saveCurrent() {
-    withFullImage { image in
-      ChatImageSaver.save(image)
-    }
+    return ChatImageActions.targetedPreview(for: photo)
   }
 
   private func shareCurrent() {
-    let anchor = share
-    withFullImage { [weak self] image in
-      guard let self, self.presentedViewController == nil else { return }
-      let sheet = UIActivityViewController(activityItems: [image], applicationActivities: nil)
-      sheet.popoverPresentationController?.sourceView = anchor
-      sheet.popoverPresentationController?.sourceRect = anchor.bounds
-      self.present(sheet, animated: true)
-    }
+    ChatImageActions.share(
+      from: share,
+      in: self,
+      load: { [weak self] completion in
+        guard let page = self?.currentPage else { completion(nil); return }
+        page.fullImage(completion)
+      }
+    )
   }
 
   private var pageWidth: CGFloat {
@@ -600,6 +567,151 @@ final class ChatImagePreview: UIViewController, UIGestureRecognizerDelegate, UIC
     let view = sourceView(items[page].id)
     guard let view, view.window != nil else { return nil }
     return view
+  }
+}
+
+/// Shared original-image fetch, Copy, Save to Photos, and Share actions used by both
+/// `ChatImagePreview` and inline conversation / tool-detail image surfaces.
+@MainActor
+enum ChatImageActions {
+  static func loadFullImage(
+    item: ChatImagePreviewItem,
+    workspace: String,
+    session: String,
+    fallback: UIImage?,
+    completion: @escaping @MainActor @Sendable (UIImage?) -> Void
+  ) {
+    if let uri = item.localURI, let url = URL(string: uri), url.isFileURL {
+      completion(UIImage(contentsOfFile: url.path) ?? fallback)
+      return
+    }
+    if LodyUIVerify.enabled, ChatImageCell.isVerifyImage(item.image.id) {
+      completion(fallback ?? ChatImageCell.verifyBitmap())
+      return
+    }
+    if let remote = item.remoteURL {
+      Task { @MainActor in
+        let image = await ChatRemoteImageLoader.fetchImage(url: remote)
+        completion(image ?? fallback)
+      }
+      return
+    }
+    guard !workspace.isEmpty, !session.isEmpty, !item.image.id.isEmpty else {
+      completion(fallback)
+      return
+    }
+    let storage = item.image.storageSessionId ?? session
+    switch WorkspaceModePins.shared.mode(workspace) {
+    case .plaintext:
+      let url = SessionAttachments.imageDownloadURL(
+        workspace: workspace, session: storage, imageId: item.image.id
+      )
+      Task { @MainActor in
+        let image = await ChatRemoteImageLoader.fetchImage(url: url)
+        completion(image ?? fallback)
+      }
+    case .e2ee:
+      Task { @MainActor [workspace, storage, image = item.image] in
+        let decrypted = try? await SessionAttachments.downloadEncryptedImage(
+          workspace: workspace,
+          session: storage,
+          image: image
+        )
+        completion(decrypted ?? fallback)
+      }
+    case .unknown:
+      completion(fallback)
+    }
+  }
+
+  static func copy(_ load: (@escaping @MainActor @Sendable (UIImage?) -> Void) -> Void) {
+    withImage(load) { image in
+      UIPasteboard.general.image = image
+      LodyToastOverlay.shared.show(message: String(localized: "native.chat.image.copied", bundle: .lody), kind: .success)
+    }
+  }
+
+  static func save(_ load: (@escaping @MainActor @Sendable (UIImage?) -> Void) -> Void) {
+    withImage(load) { image in
+      ChatImageSaver.save(image)
+    }
+  }
+
+  static func share(
+    from anchor: UIView,
+    in presenter: UIViewController?,
+    load: (@escaping @MainActor @Sendable (UIImage?) -> Void) -> Void
+  ) {
+    withImage(load) { [weak anchor, weak presenter] image in
+      guard let presenter, presenter.presentedViewController == nil else { return }
+      let sheet = UIActivityViewController(activityItems: [image], applicationActivities: nil)
+      if let anchor, anchor.window != nil {
+        sheet.popoverPresentationController?.sourceView = anchor
+        sheet.popoverPresentationController?.sourceRect = anchor.bounds
+      } else {
+        sheet.popoverPresentationController?.sourceView = presenter.view
+        sheet.popoverPresentationController?.sourceRect = CGRect(
+          x: presenter.view.bounds.midX,
+          y: presenter.view.bounds.midY,
+          width: 1,
+          height: 1
+        )
+      }
+      presenter.present(sheet, animated: true)
+    }
+  }
+
+  static func menuActions(
+    anchor: UIView,
+    presenter: @escaping @MainActor () -> UIViewController?,
+    load: @escaping (@escaping @MainActor @Sendable (UIImage?) -> Void) -> Void
+  ) -> [UIAction] {
+    [
+      UIAction(
+        title: String(localized: "native.chat.image.copy", bundle: .lody),
+        image: UIImage(systemName: "doc.on.doc")
+      ) { _ in copy(load) },
+      UIAction(
+        title: String(localized: "native.chat.image.save", bundle: .lody),
+        image: UIImage(systemName: "square.and.arrow.down")
+      ) { _ in save(load) },
+      UIAction(
+        title: String(localized: "native.chat.image.share", bundle: .lody),
+        image: UIImage(systemName: "square.and.arrow.up")
+      ) { [weak anchor] _ in
+        guard let anchor else { return }
+        share(from: anchor, in: presenter(), load: load)
+      },
+    ]
+  }
+
+  static func presenter(for view: UIView) -> UIViewController? {
+    var responder: UIResponder? = view
+    while let next = responder {
+      if let controller = next as? UIViewController { return controller }
+      responder = next.next
+    }
+    return nil
+  }
+
+  static func targetedPreview(for view: UIView) -> UITargetedPreview {
+    let parameters = UIPreviewParameters()
+    parameters.backgroundColor = .clear
+    parameters.visiblePath = UIBezierPath(roundedRect: view.bounds, cornerRadius: view.layer.cornerRadius)
+    return UITargetedPreview(view: view, parameters: parameters)
+  }
+
+  private static func withImage(
+    _ load: (@escaping @MainActor @Sendable (UIImage?) -> Void) -> Void,
+    action: @escaping @MainActor @Sendable (UIImage) -> Void
+  ) {
+    load { image in
+      guard let image else {
+        LodyToastOverlay.shared.show(message: String(localized: "native.chat.image.unavailable", bundle: .lody), kind: .error)
+        return
+      }
+      action(image)
+    }
   }
 }
 

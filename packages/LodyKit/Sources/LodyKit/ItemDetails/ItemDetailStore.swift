@@ -219,3 +219,50 @@ final class ItemDetailStore {
     var isAutoRefreshRetryable: Bool { false }
   }
 }
+
+/// Decodes safe inline raster tool images (base64 `data` or `data:` URI) with strict bounds.
+enum ItemDetailImageDecoder {
+  struct DecodedImage: Equatable {
+    var mimeType: String
+    var bytes: Data
+    var name: String
+  }
+
+  private static let maxBase64Chars = 20 * 1024 * 1024
+  private static let maxBytes = 15 * 1024 * 1024
+  private static let safeExtensions: [String: String] = [
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/gif": "gif",
+    "image/webp": "webp",
+  ]
+
+  static func decode(mimeType: String?, data: String?, uri: String?) -> DecodedImage? {
+    let rawMime: String
+    let rawBase64: String
+    if let data, !data.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      guard let mimeType else { return nil }
+      rawMime = mimeType
+      rawBase64 = data
+    } else if let uri, uri.lowercased().hasPrefix("data:"), let comma = uri.firstIndex(of: ",") {
+      let headerStart = uri.index(uri.startIndex, offsetBy: 5)
+      let header = String(uri[headerStart..<comma])
+      let parts = header.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+      guard parts.last?.lowercased() == "base64", let first = parts.first else { return nil }
+      rawMime = first
+      rawBase64 = String(uri[uri.index(after: comma)...])
+    } else {
+      return nil
+    }
+    var normalized = rawMime.split(separator: ";", maxSplits: 1).first.map {
+      $0.trimmingCharacters(in: .whitespaces).lowercased()
+    } ?? ""
+    if normalized == "image/jpg" { normalized = "image/jpeg" }
+    guard let ext = safeExtensions[normalized] else { return nil }
+    let cleaned = String(rawBase64.filter { !$0.isWhitespace })
+    guard !cleaned.isEmpty, cleaned.count <= maxBase64Chars,
+          let bytes = Data(base64Encoded: cleaned),
+          !bytes.isEmpty, bytes.count <= maxBytes else { return nil }
+    return DecodedImage(mimeType: normalized, bytes: bytes, name: "image.\(ext)")
+  }
+}

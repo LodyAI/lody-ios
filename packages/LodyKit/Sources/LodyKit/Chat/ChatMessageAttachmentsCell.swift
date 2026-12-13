@@ -22,16 +22,45 @@ final class ChatMessageAttachmentsCell: UICollectionViewCell, UIContextMenuInter
       }] : []
     }
   }
+  private weak var contextMenuTile: ChatImageCell?
+
   func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-    guard canEdit?() == true else { return nil }
+    let hitTile = tiles.compactMap { $0 as? ChatImageCell }.first { tile in
+      !tile.isHidden && tile.displayedImage != nil && tile.frame.contains(location)
+    }
+    contextMenuTile = hitTile
+    let editable = canEdit?() == true
+    guard hitTile != nil || editable else { return nil }
     let edit = onEdit
     let eligible = canEdit
-    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-      UIMenu(children: [UIAction(title: String(localized: "native.chat.editAction", bundle: .lody), image: UIImage(systemName: "pencil")) { _ in
-        guard eligible?() == true else { return }
-        edit?()
-      }])
+    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self, weak hitTile] _ in
+      var actions: [UIAction] = []
+      if let self, let hitTile {
+        actions.append(contentsOf: ChatImageActions.menuActions(
+          anchor: hitTile.zoomSource,
+          presenter: { [weak self] in self.flatMap(ChatImageActions.presenter(for:)) },
+          load: { [weak hitTile] completion in
+            guard let hitTile else { completion(nil); return }
+            hitTile.fullImage(completion)
+          }
+        ))
+      }
+      if eligible?() == true {
+        actions.append(UIAction(title: String(localized: "native.chat.editAction", bundle: .lody), image: UIImage(systemName: "pencil")) { _ in
+          guard eligible?() == true else { return }
+          edit?()
+        })
+      }
+      return UIMenu(children: actions)
     }
+  }
+
+  func contextMenuInteraction(
+    _ interaction: UIContextMenuInteraction,
+    previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
+  ) -> UITargetedPreview? {
+    guard let photo = contextMenuTile?.zoomSource, photo.window != nil else { return nil }
+    return ChatImageActions.targetedPreview(for: photo)
   }
   static let tileHeight: CGFloat = 76
   static let gap: CGFloat = 8
@@ -108,6 +137,7 @@ final class ChatMessageAttachmentsCell: UICollectionViewCell, UIContextMenuInter
         if let image = attachment.image {
           let cell = ChatImageCell()
           cell.compact = true
+          cell.allowsContextMenu = false
           cell.configure(ChatRow(id: row.entryID + ":attachment:" + (attachment.localID ?? attachment.id),
             entryID: row.entryID, kind: "image", text: attachment.fileName,
             localImageURI: attachment.localURI, image: image), workspace: workspace, session: session)

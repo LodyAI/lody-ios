@@ -1,9 +1,11 @@
 import UIKit
 
 /// A separate row keeps image geometry out of text measurement and message bubbles.
-final class ChatImageCell: UICollectionViewCell {
+final class ChatImageCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
   private var photo = UIImageView()
   var compact = false
+  /// Parent cells with their own combined menu (e.g. `ChatMessageAttachmentsCell`) disable this.
+  var allowsContextMenu = true
   /// Stack cards crop to their uniform card instead of letterboxing inside it.
   var fills = false {
     didSet { photo.contentMode = fills ? .scaleAspectFill : .scaleAspectFit }
@@ -13,6 +15,9 @@ final class ChatImageCell: UICollectionViewCell {
   private let remoteLoader = ChatRemoteImageLoader()
   private var encryptedTask: Task<Void, Never>?
   private var image: ChatImage?
+  private var itemID = ""
+  private var workspace = ""
+  private var session = ""
   private var localURL: URL?
   private var handoffEntryID: String?
 
@@ -33,6 +38,7 @@ final class ChatImageCell: UICollectionViewCell {
     contentView.addSubview(photo)
     photo.addSubview(spinner)
     photo.addSubview(failure)
+    contentView.addInteraction(UIContextMenuInteraction(delegate: self))
     isAccessibilityElement = true
     accessibilityTraits = [.image, .button]
     accessibilityHint = String(localized: "native.chat.image.openPreview", bundle: .lody)
@@ -49,6 +55,9 @@ final class ChatImageCell: UICollectionViewCell {
     guard let image = row.image else { return }
     let hadLocalImage = localURL != nil && handoffEntryID == row.entryID
     self.image = image
+    self.itemID = row.id
+    self.workspace = workspace
+    self.session = session
     if row.localImageURI != nil { handoffEntryID = row.entryID }
     else if !hadLocalImage { handoffEntryID = nil }
     accessibilityIdentifier = row.id
@@ -144,6 +153,10 @@ final class ChatImageCell: UICollectionViewCell {
     remoteLoader.cancel()
     encryptedTask?.cancel()
     encryptedTask = nil
+    image = nil
+    itemID = ""
+    workspace = ""
+    session = ""
     localURL = nil
     handoffEntryID = nil
     photo.image = nil
@@ -153,6 +166,49 @@ final class ChatImageCell: UICollectionViewCell {
 
   var zoomSource: UIView { photo }
   var displayedImage: UIImage? { photo.image }
+
+  /// Reads the original full-resolution image for inline Copy / Save / Share actions.
+  func fullImage(_ completion: @escaping @MainActor @Sendable (UIImage?) -> Void) {
+    guard let image else { completion(photo.image); return }
+    let item = ChatImagePreviewItem(
+      id: itemID,
+      image: image,
+      localURI: localURL?.absoluteString
+    )
+    ChatImageActions.loadFullImage(
+      item: item,
+      workspace: workspace,
+      session: session,
+      fallback: photo.image,
+      completion: completion
+    )
+  }
+
+  func contextMenuInteraction(
+    _ interaction: UIContextMenuInteraction,
+    configurationForMenuAtLocation location: CGPoint
+  ) -> UIContextMenuConfiguration? {
+    guard allowsContextMenu, photo.image != nil, photo.frame.contains(location) else { return nil }
+    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+      guard let self else { return nil }
+      return UIMenu(children: ChatImageActions.menuActions(
+        anchor: self.photo,
+        presenter: { [weak self] in self.flatMap(ChatImageActions.presenter(for:)) },
+        load: { [weak self] completion in
+          guard let self else { completion(nil); return }
+          self.fullImage(completion)
+        }
+      ))
+    }
+  }
+
+  func contextMenuInteraction(
+    _ interaction: UIContextMenuInteraction,
+    previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
+  ) -> UITargetedPreview? {
+    guard photo.window != nil else { return nil }
+    return ChatImageActions.targetedPreview(for: photo)
+  }
 
   static func isVerifyImage(_ id: String) -> Bool {
     id.hasPrefix("ui-verify-image")

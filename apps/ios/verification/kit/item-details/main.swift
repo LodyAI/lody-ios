@@ -172,6 +172,22 @@ struct Check {
                  "DetailError must fail immediately without retrying")
     mismatched.finish()
 
-    print("Item detail: retry, pagination, nested revisions, stale responses, recovery, close and cursor validation passed")
+    // Tool-call inline image decoder: accepts safe raster base64 & data: URIs, rejects SVG/remote/malformed.
+    let pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+    let pngBase64 = pngBytes.base64EncodedString()
+    let splitBase64 = String(pngBase64.prefix(4)) + "\n" + String(pngBase64.dropFirst(4))
+    let decodedPng = ItemDetailImageDecoder.decode(mimeType: "image/png", data: splitBase64, uri: nil)
+    precondition(decodedPng == .init(mimeType: "image/png", bytes: pngBytes, name: "image.png"))
+
+    let jpegBytes = Data([0xFF, 0xD8, 0xFF, 0xE0])
+    let jpegUri = "data:image/jpg;base64," + jpegBytes.base64EncodedString()
+    let decodedJpeg = ItemDetailImageDecoder.decode(mimeType: nil, data: nil, uri: jpegUri)
+    precondition(decodedJpeg == .init(mimeType: "image/jpeg", bytes: jpegBytes, name: "image.jpg"))
+
+    precondition(ItemDetailImageDecoder.decode(mimeType: "image/svg+xml", data: "PHN2Zy8+", uri: nil) == nil)
+    precondition(ItemDetailImageDecoder.decode(mimeType: "image/png", data: nil, uri: "https://evil.example/a.png") == nil)
+    precondition(ItemDetailImageDecoder.decode(mimeType: "image/png", data: "not***base64", uri: nil) == nil)
+
+    print("Item detail: retry, pagination, nested revisions, stale responses, recovery, close, cursor and image decoding passed")
   }
 }

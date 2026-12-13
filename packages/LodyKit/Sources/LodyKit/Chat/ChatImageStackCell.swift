@@ -4,7 +4,7 @@ import UIKit
 /// Swiping the top card left sends it to the back (the next image comes up); swiping right
 /// brings the previous image back on top. A tap (the collection's selection) opens the preview
 /// at the top image, which pages through the whole conversation's images as before.
-final class ChatImageStackCell: UICollectionViewCell, UIGestureRecognizerDelegate {
+final class ChatImageStackCell: UICollectionViewCell, UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate {
   private var items: [ChatImagePreviewItem] = []
   private var cards: [String: ChatImageCell] = [:]
   private var top = 0
@@ -33,6 +33,7 @@ final class ChatImageStackCell: UICollectionViewCell, UIGestureRecognizerDelegat
     pan.delegate = self
     pan.maximumNumberOfTouches = 1
     contentView.addGestureRecognizer(pan)
+    contentView.addInteraction(UIContextMenuInteraction(delegate: self))
     isAccessibilityElement = true
     accessibilityHint = String(localized: "native.chat.image.stackHint", bundle: .lody)
   }
@@ -89,6 +90,7 @@ final class ChatImageStackCell: UICollectionViewCell, UIGestureRecognizerDelegat
     for item in items where cards[item.id] == nil {
       let card = ChatImageCell()
       card.compact = true
+      card.allowsContextMenu = false
       card.fills = true
       card.isUserInteractionEnabled = false
       card.isAccessibilityElement = false
@@ -121,6 +123,34 @@ final class ChatImageStackCell: UICollectionViewCell, UIGestureRecognizerDelegat
     super.prepareForReuse()
     dragging = nil
     onTopChange = nil
+  }
+
+  func contextMenuInteraction(
+    _ interaction: UIContextMenuInteraction,
+    configurationForMenuAtLocation location: CGPoint
+  ) -> UIContextMenuConfiguration? {
+    guard dragging == nil, let card = topCard, card.displayedImage != nil, card.frame.contains(location) else {
+      return nil
+    }
+    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self, weak card] _ in
+      guard let self, let card else { return nil }
+      return UIMenu(children: ChatImageActions.menuActions(
+        anchor: card.zoomSource,
+        presenter: { [weak self] in self.flatMap(ChatImageActions.presenter(for:)) },
+        load: { [weak card] completion in
+          guard let card else { completion(nil); return }
+          card.fullImage(completion)
+        }
+      ))
+    }
+  }
+
+  func contextMenuInteraction(
+    _ interaction: UIContextMenuInteraction,
+    previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
+  ) -> UITargetedPreview? {
+    guard let photo = topCard?.zoomSource, photo.window != nil else { return nil }
+    return ChatImageActions.targetedPreview(for: photo)
   }
 
   override func layoutSubviews() {
