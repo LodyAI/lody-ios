@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/LodyAI/Lody",
-  "branch": "feat/status-view-explicit-settled-alignment",
-  "commit": "bc8c09e092c09bde2d33b1cb3035c40a1be060c3",
+  "branch": "main",
+  "commit": "266d50695d9492415f17c609cf27def5348c9723",
   "license": "AGPL-3.0-only (fractional index: MIT, see its header)",
   "files": [
     {
