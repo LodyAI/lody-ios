@@ -323,7 +323,7 @@ final class InboxController: UIViewController {
       setSections(InboxSections.archived(catalog, owner: HomeScope.stored == .mine ? state.userId : nil), for: state)
       return
     }
-    // Every size class groups by the view menu's choice (time / project / status).
+    // Every size class groups by the view menu's choice.
     let owner = HomeScope.stored == .mine ? state.userId : nil
     // Layout times are on the server clock, so its rows age and count down against it.
     setSections(InboxSections.home(

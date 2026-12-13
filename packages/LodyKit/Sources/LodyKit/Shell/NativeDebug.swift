@@ -390,13 +390,14 @@ enum NativeHomeFixture {
     if LodyUIVerify.has("--ui-verify-sticky-groups") {
       HomeGrouping.store(.project)
       let names = ["Alpha project", "Beta project", "Gamma project"]
+      let machines = ["ui", "mini", "studio"]
       catalog["projects"] = names.enumerated().map { index, name in
-        ["id": "sticky-\(index)", "name": name, "machineId": "ui", "rootPath": "/tmp/sticky-\(index)"]
+        ["id": "sticky-\(index)", "name": name, "machineId": machines[index], "rootPath": "/tmp/sticky-\(index)"]
       }
       catalog["sessions"] = names.indices.flatMap { group in
         (0..<18).map { row -> [String: Any] in
           ["id": "sticky-\(group)-\(row)", "title": "Conversation \(group + 1).\(row + 1) — scrolling behind header",
-           "projectId": "sticky-\(group)", "machineId": "ui", "status": "completed",
+           "projectId": "sticky-\(group)", "machineId": machines[group], "status": "completed",
            "createdAt": "2026-09-0\(7 - group)T10:00:00Z", "archived": false, "pinned": false]
         }
       }

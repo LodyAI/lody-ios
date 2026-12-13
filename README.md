@@ -225,7 +225,10 @@ the visible 56 pt rail intercepts touches; no index recognizer is installed on r
 It stays visible through dragging/deceleration and for 0.8 seconds after scrolling
 or scrubbing ends. Renewed interaction invalidates pending dismissal. Snapshot
 replacement, backgrounding, detachment and size changes cancel the interaction.
-Search and time/status groupings retain their existing lists.
+Search and the time, status and machine groupings have no project index.
+Choose **Home View → Group by → Machine** to see conversations by computer, most
+recently active first. Opened chats stay with their parent across machines.
+Project names remain available in the row details.
 VoiceOver adjustment follows rendered group order. Repository identities flow from
 catalog `repoFullName` through the root row to cached GitHub owner avatars, displayed
 in dedicated 24 pt image views at full opacity; projects without artwork use one

@@ -1,10 +1,9 @@
 import Foundation
 
-/// How iPhone Home groups chats; chosen in the view menu, stored per device. Time and project
-/// groups list chats newest activity first; Status lists the runtime's Focus / Later / Settled
-/// layout in its order. Defaults to status.
+/// Home's view menu stores one grouping per device. Status follows the runtime's order;
+/// the other groupings list chats by newest activity.
 enum HomeGrouping: String, CaseIterable, Sendable {
-  case time, project, status
+  case time, project, status, machine
 
   private static let key = "homeChatGrouping"
 
