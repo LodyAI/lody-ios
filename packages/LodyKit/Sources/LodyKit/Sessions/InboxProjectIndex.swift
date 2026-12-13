@@ -34,8 +34,6 @@ final class InboxProjectIndex: UIView {
   private var generation = 0
   private var cancelDismiss: (() -> Void)?
   private let surface = UIView()
-  // Positions in the full destination list, one per on-screen landmark.
-  private var landmarks: [Int] = []
   private var cells: [Landmark] = []
   private var needsBinding = false
   private let selection = UIView()
@@ -85,6 +83,7 @@ final class InboxProjectIndex: UIView {
     private let photo = UIImageView()
     private let dot = UIView()
     private var item: Item?
+    private(set) var position = 0
 
     init() {
       super.init(frame: CGRect(x: 0, y: 0, width: 48, height: 48))
@@ -109,7 +108,8 @@ final class InboxProjectIndex: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func bind(_ next: Item) {
+    func bind(_ next: Item, at position: Int) {
+      self.position = position
       guard item != next else { return }
       let sameImage = item?.image == next.image && item?.symbol == next.symbol
       item = next
@@ -147,7 +147,6 @@ final class InboxProjectIndex: UIView {
     if items.isEmpty {
       cells.forEach { $0.removeFromSuperview() }
       cells.removeAll()
-      landmarks.removeAll()
       accessibilityValue = nil
     }
     needsBinding = true
@@ -173,7 +172,6 @@ final class InboxProjectIndex: UIView {
     surface.center = CGPoint(x: rail.midX, y: rail.midY)
     if needsBinding || count != cells.count {
       needsBinding = false
-      landmarks = (0..<count).map { Int((Double($0) * Double(items.count - 1) / Double(count - 1)).rounded()) }
       while cells.count > count { cells.removeLast().removeFromSuperview() }
       while cells.count < count {
         let cell = Landmark()
@@ -181,13 +179,15 @@ final class InboxProjectIndex: UIView {
         surface.addSubview(cell)
         cells.append(cell)
       }
-      for (slot, position) in landmarks.enumerated() {
-        cells[slot].bind(items[position])
+      // Keep both endpoints and distribute the remaining 48 pt landmarks evenly.
+      for (slot, cell) in cells.enumerated() {
+        let position = Int((Double(slot) * Double(items.count - 1) / Double(count - 1)).rounded())
+        cell.bind(items[position], at: position)
       }
     }
     let selected = self.current.flatMap { positions[$0] }
-    if let selected, let slot = landmarks.firstIndex(of: selected) {
-      selection.frame = cells[slot].frame.insetBy(dx: 4, dy: 4)
+    if let selected, let cell = cells.first(where: { $0.position == selected }) {
+      selection.frame = cell.frame.insetBy(dx: 4, dy: 4)
       selection.layer.cornerRadius = 20
       selection.isHidden = false
     } else {
@@ -218,8 +218,8 @@ final class InboxProjectIndex: UIView {
     scrolling = false
     feedback.prepare()
     let localY = y - rail.minY
-    guard let slot = cells.indices.min(by: { abs(cells[$0].frame.midY - localY) < abs(cells[$1].frame.midY - localY) }) else { return }
-    let index = landmarks[slot]
+    guard let cell = cells.min(by: { abs($0.frame.midY - localY) < abs($1.frame.midY - localY) }) else { return }
+    let index = cell.position
     scrubOrigin = (y, index)
     select(index)
   }

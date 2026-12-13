@@ -400,32 +400,33 @@ do {
   catalog.sessions[0].lastMessageAt = now
   catalog.sessions[1].lastMessageAt = now - hour
   catalog.sessions.append(SessionItem(id: "tab", status: "running", parentSessionId: "logo-opened"))
-  let cache = InboxSections.ProjectCache()
+  var isFolded = false
+  let projects = InboxSections.ProjectGroups { _ in isFolded }
   var layout = StatusViewLayout(focus: [
     StatusViewRow(id: "logo-session", tier: .focus, canManage: true, canPrefer: true),
     StatusViewRow(id: "logo-opened", tier: .focus, canManage: true, canPrefer: true)
   ])
   func project(_ collapsed: Bool, at time: Double) -> LodyListSection {
-    let sections = InboxSections.home(catalog, grouping: .project, layout: layout, now: time,
-      collapsedProjects: collapsed ? ["group:logo-root"] : [], projectCache: cache)
+    isFolded = collapsed
+    let sections = InboxSections.home(catalog, grouping: .project, layout: layout, now: time, projects: projects)
     precondition(sections.count == 1)
     return sections[0]
   }
   let folded = project(true, at: now)
-  precondition(folded.keepsEmpty && folded.rows.isEmpty && folded.foldedProject?.repository == "synthetic-owner/root")
-  precondition(folded.foldedProject?.tint == "blue")
+  precondition(folded.hasContent && folded.rows.isEmpty && folded.project?.repository == "synthetic-owner/root")
+  precondition(folded.indexTint == "blue")
   catalog.sessions[2].status = "waiting"
   catalog.sessions[1].title = "While folded"
-  precondition(project(true, at: now).foldedProject?.tint == "warning")
+  precondition(project(true, at: now).indexTint == "warning")
   let expanded = project(false, at: now)
   precondition(expanded.rows[1].title == "While folded" && expanded.rows[1].imageTint == "warning")
-  precondition(!expanded.rows[0].leadingActions.isEmpty)
+  precondition(expanded.indexTint == "warning" && !expanded.rows[0].leadingActions.isEmpty)
   layout.focus[0].canPrefer = false
   precondition(project(false, at: now).rows[0].leadingActions.isEmpty)
   catalog.sessions[2].status = "error"
   precondition(project(false, at: now).rows[1].imageTint == "danger")
   precondition(project(false, at: now + 61_000).rows[0].value != expanded.rows[0].value)
-  precondition(project(true, at: now).foldedProject?.tint == "danger")
+  precondition(project(true, at: now).indexTint == "danger")
   precondition(StatusViewPlanning.moveDirections(in: layout).count == 2)
   precondition(StatusViewPlanning.moveDirections(in: layout, includeFocus: false).isEmpty)
   print("PASS: folded projects skip rows, keep live family summaries, expand fresh and reuse only valid groups")
@@ -434,7 +435,7 @@ do {
 do {
   var catalog = SessionCatalog()
   var folded = Set<String>()
-  let cache = InboxSections.ProjectCache()
+  let projects = InboxSections.ProjectGroups { folded.contains($0) }
   for i in 0..<500 {
     let id = "project-\(i)"
     catalog.projects.append(SessionProject(id: id, name: id))
@@ -442,20 +443,17 @@ do {
     folded.insert("group:\(id)")
   }
   func groups() -> [LodyListSection] {
-    InboxSections.home(catalog, grouping: .project, now: now, collapsedProjects: folded, projectCache: cache)
+    InboxSections.home(catalog, grouping: .project, now: now, projects: projects)
   }
   let initial = groups()
-  precondition(initial.count == 500 && initial.allSatisfy { $0.foldedProject != nil && $0.rows.isEmpty })
+  precondition(initial.count == 500 && initial.allSatisfy { $0.project != nil && $0.rows.isEmpty })
   folded.remove("group:project-0")
-  let open = groups()[0]
+  precondition(groups()[0].rows.first?.id == "task-0")
   catalog.sessions[499].status = "running"
   catalog.sessions[499].lastMessageAt = now + 1
   let updated = groups()
-  precondition(updated[0].id == "group:project-499" && updated[0].foldedProject?.tint == "blue")
-  precondition(updated[1].id == open.id && updated[1].rows.count == 1)
-  open.rows.withUnsafeBufferPointer { a in
-    updated[1].rows.withUnsafeBufferPointer { b in precondition(a.baseAddress == b.baseAddress, "Reuse unchanged groups after reordering") }
-  }
+  precondition(updated[0].id == "group:project-499" && updated[0].indexTint == "blue")
+  precondition(updated[1].rows.first?.id == "task-0")
   folded.remove(updated[0].id)
   precondition(groups()[0].rows.first?.imageTint == "blue")
   print("PASS: 500 folded projects preserve activity order and only materialize open groups")

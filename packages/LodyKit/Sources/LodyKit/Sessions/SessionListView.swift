@@ -4,10 +4,9 @@ import UIKit
 // iPad / iPhone Duo split only adds the highlight of the conversation shown beside it.
 @MainActor
 final class SessionListView: UIView {
-  private let list = ChatListView(frame: .zero)
+  let chats = ChatListView(frame: .zero)
   private let retry = UIButton(type: .system)
   private var retryAction: (() -> Void)?
-  private var hasRows = false
   private var onboarding: HomeOnboardingView?
   private var onboardingVisible = false
   private var appActive = UIApplication.shared.applicationState == .active
@@ -16,15 +15,15 @@ final class SessionListView: UIView {
   var onboardingDismissed: (() -> Void)?
   var forwarded: ((String, [String: Any]) -> Void)?
   var selectedSessionId: String {
-    get { list.selectedRowId }
-    set { list.selectedRowId = newValue }
+    get { chats.selectedRowId }
+    set { chats.selectedRowId = newValue }
   }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    list.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    list.forwarded = { [weak self] name, body in self?.forwarded?(name, body) }
-    addSubview(list)
+    chats.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    chats.forwarded = { [weak self] name, body in self?.forwarded?(name, body) }
+    addSubview(chats)
     retry.setTitle(String(localized: "workspace.mode.retry", bundle: .lody), for: .normal)
     retry.accessibilityIdentifier = "workspace-mode-retry"
     retry.isHidden = true
@@ -37,13 +36,13 @@ final class SessionListView: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    list.frame = bounds
+    chats.frame = bounds
     retry.frame = CGRect(x: 20, y: bounds.midY + 60, width: max(0, bounds.width - 40), height: 44)
     onboarding?.frame = bounds
   }
 
-  /// The visible scroll view: the first-run guide while it stands in for the empty list.
-  var scrollView: UIScrollView { onboarding?.scrollView ?? list.collection }
+  /// The visible scroll view: the first-run guide while it stands in for the empty chats.
+  var scrollView: UIScrollView { onboarding?.scrollView ?? chats.collection }
 
   func setOnboardingVisible(_ visible: Bool) {
     onboardingVisible = visible
@@ -72,42 +71,21 @@ final class SessionListView: UIView {
       onboarding = guide
       setAppActive(appActive)
     }
-    list.isHidden = pairing != nil
+    chats.isHidden = pairing != nil
     return true
   }
   func setRetry(_ action: (() -> Void)?) {
     retryAction = action
-    retry.isHidden = action == nil || hasRows
+    retry.isHidden = action == nil || chats.hasRows
   }
-  func setOwners(_ value: [String: WorkspaceMember]) { list.owners = value }
-  /// Status view menus, handle drag-and-drop and accessibility moves; nil outside Home.
-  func setStatusHooks(_ value: ChatListStatusHooks?) { list.status = value }
-  /// Provides a conversation tail preview view controller for long-press context menus.
-  func setPreviewControllerProvider(_ value: ((_ row: LodyListRow, _ width: CGFloat) -> UIViewController?)?) {
-    list.previewControllerProvider = value
-  }
-  /// Toggles explicit handle-based reorder mode on the Home list.
-  func setReordering(_ value: Bool) { list.isReordering = value }
-  var archiveSelection: ChatListView { list }
   func deselectOnReturn(animated: Bool, coordinator: UIViewControllerTransitionCoordinator?) {
-    guard !list.selectingArchive else { return }
-    list.collection.deselectOnReturn(animated: animated, coordinator: coordinator)
+    guard !chats.selectingArchive else { return }
+    chats.collection.deselectOnReturn(animated: animated, coordinator: coordinator)
   }
-  func clearSelection() { list.collection.clearSelection(animated: true) }
-  /// Archived mode: darker, greyer page and grey rows.
-  func setArchivedStyle(_ value: Bool) { list.archivedStyle = value }
-  var collapsedProjects: Set<String> { list.collapsedProjects }
-  var onProjectFoldChanged: (() -> Void)? {
-    get { list.onProjectFoldChanged }
-    set { list.onProjectFoldChanged = newValue }
-  }
-  func setProjectIndexEnabled(_ value: Bool) { list.projectIndexEnabled = value }
-  /// Home pins and collapses group labels; search labels stay in the flow.
-  func setPinsGroupLabels(_ value: Bool) { list.pinsGroupLabels = value }
-  func setPlaceholder(_ value: String) { list.setPlaceholder(value) }
+  func clearSelection() { chats.collection.clearSelection(animated: true) }
+  func setPlaceholder(_ value: String) { chats.setPlaceholder(value) }
   func setSections(_ value: [LodyListSection]) {
-    hasRows = value.contains { !$0.rows.isEmpty || $0.foldedProject != nil }
-    list.setSections(value)
+    chats.setSections(value)
     setRetry(retryAction)
   }
 }

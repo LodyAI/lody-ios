@@ -30,6 +30,9 @@
 
 ## Project index
 
+- Keep folded and expanded projects on the same summary. The root supplies the repository and the full family supplies attention. Folded projects retain no display rows. Scope cached groups to the current Home account and workspace, and discard them when leaving project grouping.
+- Keep marker positions stable during a scrub. A dot update must not cancel the gesture. A replacement that changes destinations must cancel it before another jump.
+
 - The Chats project index follows the [project index rules](../../../../../docs/rules/home.md#chats-project-index), including its touch, landmark, artwork and motion constraints.
 
 - Operation receipts and the relations tree use compact conversation-list rows with provider marks, trailing status and curved child rails. Preserve separate reply and exact-target actions; receipt status belongs to its creating turn, while tree status follows the live catalog.

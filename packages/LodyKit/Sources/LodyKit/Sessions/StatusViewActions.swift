@@ -57,7 +57,7 @@ final class StatusViewActions {
     guard let layout, let row = layout.index[id] else { return [] }
     let pinned = isPinned(row)
     let isRoot = layout.root(of: id)?.row.id == id
-    let canReorder = reorders && isRoot && enterReorder != nil && (row.tier == .pinned ? row.canPrefer : row.canManage || row.canPrefer)
+    let canReorder = reorders && isRoot && enterReorder != nil && row.canReorder
 
     var quickItems: [UIMenuElement] = []
     var organizeItems: [UIMenuElement] = []

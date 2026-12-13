@@ -24,6 +24,9 @@ struct StatusViewRow: Equatable, Sendable {
   /// Pin, unpin and pin placement.
   var canPrefer = false
 
+  /// A pin can only move with preference rights. Other rows may also change tier.
+  var canReorder: Bool { tier == .pinned ? canPrefer : canManage || canPrefer }
+
   /// This row and its children, depth first.
   var family: [StatusViewRow] { [self] + children.flatMap(\.family) }
 

@@ -39,13 +39,24 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   private var dataSource: UICollectionViewDiffableDataSource<String, Item>!
   private var entries: [Item: Entry] = [:]
   private var moveDirections: [String: StatusViewMoveDirections] = [:]
-  private var titles: [String: String] = [:]
-  /// Each labelled section's row count, shown beside a collapsed label.
-  private var titleCounts: [String: String] = [:]
-  /// Each labelled section's ⋯ menu (pin section management).
-  private var titleMenus: [String: [LodyListAction]] = [:]
-  /// Repository of each project group's label (project grouping), drawn as its logo.
-  private var titleRepositories: [String: String] = [:]
+  /// Both the inline and pinned label render this same value. Index-only
+  /// changes must not cause a header reload or interrupt a scrub.
+  private struct Header: Equatable {
+    let title: String
+    let isProject: Bool
+    let repository: String
+    let count: String
+    let menu: [LodyListAction]
+
+    init(_ section: LodyListSection) {
+      title = section.rows.first?.parent == true ? "" : section.header
+      isProject = section.project != nil
+      repository = section.project?.repository ?? ""
+      count = section.headerValue
+      menu = section.headerMenu
+    }
+  }
+  private var labels: [String: Header] = [:]
   private static let topFadeTail = LodySpacing.xxxl
   private static let topFadeMask = LodyEdgeFade.mask(fadeHeight: topFadeTail, solidEdge: .top)
   private static var topFadeOpacity: CGFloat {
@@ -63,7 +74,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   private var pinnedSlotHeight: CGFloat = 0
   private var usesPinnedTopSlot: Bool {
     guard pinsGroupLabels, let first = dataSource?.snapshot().sectionIdentifiers.first else { return false }
-    return !(titles[first] ?? "").isEmpty
+    return !(labels[first]?.title ?? "").isEmpty
   }
   private var placeholderText = ""
   var owners: [String: WorkspaceMember] = [:] { didSet { if owners != oldValue { detailsChanged() } } }
@@ -75,10 +86,21 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   private static let foldedKey = "homeFoldedOpeners"
   /// Home group labels the person collapsed; their headers stay, their rows leave the list.
   private let groupFolds = ChatGroupFolds()
-  var collapsedProjects: Set<String> { groupFolds.collapsed }
+  /// The same scope owns folding, cached rows and index availability.
+  /// Leave project grouping or change accounts to discard the previous projection.
+  var projectScope: String? {
+    didSet {
+      guard projectScope != oldValue else { return }
+      projectGroups = projectScope.map { _ in InboxSections.ProjectGroups(isCollapsed: groupFolds.isCollapsed) }
+      projectIndex.update([])
+      collection.showsVerticalScrollIndicator = true
+    }
+  }
+  private(set) var projectGroups: InboxSections.ProjectGroups?
+  private var projectIndexEnabled: Bool { projectGroups != nil && !isReordering }
   var onProjectFoldChanged: (() -> Void)?
   /// Whether the projection has any row, collapsed or not (the empty-state text hides otherwise).
-  private var hasRows = false
+  private(set) var hasRows = false
   /// UIKit owns a single section header and its push-off at the next section.
   /// Search labels remain in the flow and never collapse.
   var pinsGroupLabels = true {
@@ -87,13 +109,6 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       groupFolds.enabled = pinsGroupLabels
       collection.collectionViewLayout.invalidateLayout()
       updateTopFade()
-    }
-  }
-  var projectIndexEnabled = false {
-    didSet {
-      guard projectIndexEnabled != oldValue else { return }
-      projectIndex.cancel()
-      rebuildProjectIndex()
     }
   }
   /// Archived mode: a darker, greyer page and grey titles, so the archive never reads as the inbox.
@@ -134,7 +149,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     didSet {
       guard isReordering != oldValue else { return }
       if !isReordering { cancelHandleDrag() }
-      projectIndex.cancel()
+      rebuildProjectIndex()
       var snapshot = dataSource.snapshot()
       let sessions = snapshot.itemIdentifiers.filter { entries[$0]?.kind == .session }
       if !sessions.isEmpty { snapshot.reconfigureItems(sessions) }
@@ -176,7 +191,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     config.leadingSwipeActionsConfigurationProvider = { [weak self] path in self?.swipe(path, leading: true) }
     let layout = UICollectionViewCompositionalLayout { [weak self] index, environment in
       let id = self?.dataSource?.sectionIdentifier(for: index)
-      let title = id.flatMap { self?.titles[$0] } ?? ""
+      let title = id.flatMap { self?.labels[$0]?.title } ?? ""
       var sectionConfig = config
       // Untitled first sections start at the navigation safe area without a blank header.
       // When pinning is active on a titled first section, `pinnedHeader` owns its slot above
@@ -242,20 +257,15 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       elementKind: UICollectionView.elementKindSectionHeader
     ) { [weak self] view, _, path in
       let id = self?.dataSource.sectionIdentifier(for: path.section)
-      let title = id.flatMap { self?.titles[$0] } ?? ""
-      let repository = id.flatMap { self?.titleRepositories[$0] } ?? ""
-      let count = id.flatMap { self?.titleCounts[$0] } ?? ""
-      let menu = id.flatMap { self?.titleMenus[$0] } ?? []
-      guard let folds = self?.groupFolds else { return }
-      let reordering = self?.isReordering == true
-      let hasMenu = !reordering && !title.isEmpty && folds.enabled && !menu.isEmpty
-      view.sectionId = id ?? ""
-      view.setMenu(hasMenu ? menu : [], groupId: id ?? "") { [weak self] action in
-        if let id { self?.forwarded?("sectionAction", ["id": id, "actionId": action]) }
+      guard let id, let folds = self?.groupFolds, let label = self?.labels[id] else { return }
+      let hasMenu = self?.isReordering == false && !label.title.isEmpty && folds.enabled && !label.menu.isEmpty
+      view.sectionId = id
+      view.setMenu(hasMenu ? label.menu : [], groupId: id) { [weak self] action in
+        self?.forwarded?("sectionAction", ["id": id, "actionId": action])
       }
       view.contentConfiguration = UIHostingConfiguration {
-        SectionTitle(text: title, repository: repository, count: count, hasMenu: hasMenu, folds: folds, groupId: id ?? "") { [weak self] in
-          if let id { self?.toggleGroup(id) }
+        SectionTitle(text: label.title, repository: label.repository, count: label.count, hasMenu: hasMenu, folds: folds, groupId: id) { [weak self] in
+          self?.toggleGroup(id)
         }
       }
       .margins(.all, 0)
@@ -344,31 +354,20 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   }
 
   private func apply(_ sections: [LodyListSection]) {
-    let foldedTintsChanged = projectIndexEnabled && !lastSections.elementsEqual(sections) {
-      $0.foldedProject?.tint == $1.foldedProject?.tint
+    let indexChanged = projectIndexEnabled && !lastSections.elementsEqual(sections) {
+      $0.project?.tint == $1.project?.tint
     }
     lastSections = sections
-    hasRows = sections.contains { !$0.rows.isEmpty || $0.foldedProject != nil }
+    hasRows = sections.contains(where: \.hasContent)
     var snapshot = NSDiffableDataSourceSnapshot<String, Item>()
     var next: [Item: Entry] = [:]
-    var nextTitles: [String: String] = [:]
-    var nextRepositories: [String: String] = [:]
-    var nextCounts: [String: String] = [:]
-    var nextMenus: [String: [LodyListAction]] = [:]
-    let displayed = sections.lazy.filter { !$0.rows.isEmpty || ($0.keepsEmpty && !$0.header.isEmpty) }
+    var nextLabels: [String: Header] = [:]
+    let displayed = sections.lazy.filter { $0.hasContent || ($0.keepsEmpty && !$0.header.isEmpty) }
     snapshot.appendSections(displayed.map(\.id))
     for section in displayed {
-      // Only flat sections (inbox buckets, search) carry a text header; groups use their parent row.
-      nextTitles[section.id] = section.rows.first?.parent == true ? "" : section.header
-      nextCounts[section.id] = section.headerValue
-      if !section.headerMenu.isEmpty { nextMenus[section.id] = section.headerMenu }
-      // Project grouping: the root row keeps its raw repository, never a cross-project child's.
-      if section.id.hasPrefix("group:"), section.id != "group:\(InboxSections.chatId)",
-         let repository = section.foldedProject?.repository ?? section.rows.first?.repository, !repository.isEmpty {
-        nextRepositories[section.id] = repository
-      }
-      // A collapsed group keeps its label, which UIKit still lays out for an empty section.
-      if !(nextTitles[section.id] ?? "").isEmpty, groupFolds.isCollapsed(section.id) { continue }
+      let label = Header(section)
+      nextLabels[section.id] = label
+      if !label.title.isEmpty && groupFolds.isCollapsed(section.id) { continue }
       let children = section.rows.contains { !$0.parent }
       var previous: String?
       for row in section.rows {
@@ -410,11 +409,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       guard let old = entries[key], let new = next[key] else { return false }
       return old.row.actions != new.row.actions || old.row.leadingActions != new.row.leadingActions
     }
-    // Header content is not part of the item snapshot; reload labels whose count or menu changed.
-    let headersChanged = Set(nextTitles.keys).filter {
-      nextCounts[$0] != titleCounts[$0] || nextMenus[$0] != titleMenus[$0]
-        || nextTitles[$0] != titles[$0] || nextRepositories[$0] != titleRepositories[$0]
-    }
+    let headersChanged = Set(nextLabels.keys.filter { nextLabels[$0] != labels[$0] })
     let currentSnapshot = dataSource.snapshot()
     // Item identity includes its section. Compare the flattened order once,
     // without querying two arrays for every empty project.
@@ -424,12 +419,9 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       && moveDirections == nextMoveDirections
     entries = next
     moveDirections = nextMoveDirections
-    titles = nextTitles
-    titleRepositories = nextRepositories
-    titleCounts = nextCounts
-    titleMenus = nextMenus
+    labels = nextLabels
     if unchanged {
-      if foldedTintsChanged { rebuildProjectIndex() }
+      if projectIndexEnabled && (indexChanged || projectIndex.items.isEmpty) { rebuildProjectIndex() }
       updatePlaceholder()
       return
     }
@@ -455,21 +447,18 @@ final class ChatListView: UIView, UICollectionViewDelegate {
 
   private func rebuildProjectIndex() {
     guard !applyingSections else { return }
-    let snapshot = dataSource.snapshot()
+    guard projectIndexEnabled else {
+      projectIndex.update([])
+      collection.showsVerticalScrollIndicator = true
+      return
+    }
     let sections = Dictionary(lastSections.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    let items: [InboxProjectIndex.Item] = projectIndexEnabled ? snapshot.sectionIdentifiers.compactMap { id in
-      // Collapsed groups have no items but stay destinations through their label.
+    let items = dataSource.snapshot().sectionIdentifiers.compactMap { id -> InboxProjectIndex.Item? in
       guard let section = sections[id] else { return nil }
-      let tints = section.rows.flatMap { [$0.imageTint, $0.collapsedImageTint] }
-      let tint = section.foldedProject?.tint ?? ["danger", "warning", "blue"].first(where: tints.contains)
-        ?? (section.rows.contains(where: \.unread) ? "blue" : "")
-      let symbol = ["pinned": "pin.fill", "group:chat": "bubble.left" ][id] ?? ""
-      // HomeRows preserves raw repository identity even when grouping hides row.place.
-      // Use the root, never a cross-project opened child or Pinned's first row.
-      let repository = section.foldedProject?.repository ?? section.rows.first?.repository ?? ""
-      let image = symbol.isEmpty ? RepositoryImages.url(repository)?.absoluteString ?? "" : ""
-      return InboxProjectIndex.Item(id: id, title: section.header, symbol: symbol, tint: tint, image: image)
-    } : []
+      let symbol = ["pinned": "pin.fill", "group:chat": "bubble.left"][id] ?? ""
+      let image = section.project.flatMap { RepositoryImages.url($0.repository) }?.absoluteString ?? ""
+      return .init(id: id, title: section.header, symbol: symbol, tint: section.indexTint, image: image)
+    }
     projectIndex.update(items)
     collection.showsVerticalScrollIndicator = items.count < 2
     refreshProjectIndex()
@@ -539,7 +528,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   /// The label's chevron turns while the group's rows animate out of or into the list.
   private func toggleGroup(_ id: String) {
     groupFolds.toggle(id)
-    if id.hasPrefix("group:"), let onProjectFoldChanged {
+    if labels[id]?.isProject == true, let onProjectFoldChanged {
       // Only Home omits folded project rows. Expand against the latest catalog.
       onProjectFoldChanged()
       return
@@ -553,10 +542,8 @@ final class ChatListView: UIView, UICollectionViewDelegate {
 
   private struct PinnedHeaderState: Equatable {
     let id: String
-    let title: String
-    let repository: String
-    let count: String
-    let menu: [LodyListAction]
+    let label: Header
+    let hasMenu: Bool
     let foldsEnabled: Bool
     let collapsed: Bool
   }
@@ -652,16 +639,11 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       header.accessibilityElementsHidden = hide
     }
 
-    let title = titles[activeId] ?? ""
-    if !title.isEmpty {
-      let repository = titleRepositories[activeId] ?? ""
-      let count = titleCounts[activeId] ?? ""
-      let menu = titleMenus[activeId] ?? []
+    if let label = labels[activeId], !label.title.isEmpty {
       let collapsed = groupFolds.isCollapsed(activeId)
-      let hasMenu = !isReordering && groupFolds.enabled && !menu.isEmpty
+      let hasMenu = !isReordering && groupFolds.enabled && !label.menu.isEmpty
       let state = PinnedHeaderState(
-        id: activeId, title: title, repository: repository, count: count,
-        menu: hasMenu ? menu : [], foldsEnabled: groupFolds.enabled, collapsed: collapsed
+        id: activeId, label: label, hasMenu: hasMenu, foldsEnabled: groupFolds.enabled, collapsed: collapsed
       )
       if pinnedHeaderState != state {
         pinnedHeaderState = state
@@ -669,22 +651,22 @@ final class ChatListView: UIView, UICollectionViewDelegate {
         if groupFolds.enabled {
           let stateKey: String.LocalizationValue = collapsed ? "native.list.collapsed" : "native.list.expanded"
           let stateLabel = String(localized: stateKey, bundle: .lody)
-          let countLabel = collapsed ? count : ""
+          let countLabel = collapsed ? label.count : ""
           headingValue = [stateLabel, countLabel].filter { !$0.isEmpty }.joined(separator: ", ")
         } else {
           headingValue = nil
         }
         pinnedHeader.configure(
-          title: title,
+          title: label.title,
           accessibilityValue: headingValue,
-          menu: hasMenu ? menu : [],
+          menu: hasMenu ? label.menu : [],
           groupId: activeId,
           onToggle: groupFolds.enabled ? { [weak self] in self?.toggleGroup(activeId) } : nil,
           onAction: { [weak self] action in
             self?.forwarded?("sectionAction", ["id": activeId, "actionId": action])
           },
           content: SectionTitle(
-            text: title, repository: repository, count: count,
+            text: label.title, repository: label.repository, count: label.count,
             hasMenu: hasMenu, folds: groupFolds, groupId: activeId
           ) { [weak self] in
             self?.toggleGroup(activeId)
@@ -1853,7 +1835,7 @@ private final class ChatGroupFolds: ObservableObject {
   private static let key = "homeCollapsedGroups"
   /// Groups that start collapsed (Later, Settled) and the person opened.
   private static let expandedKey = "homeExpandedGroups"
-  @Published private(set) var collapsed = Set(UserDefaults.standard.stringArray(forKey: ChatGroupFolds.key) ?? [])
+  @Published private var collapsed = Set(UserDefaults.standard.stringArray(forKey: ChatGroupFolds.key) ?? [])
   @Published private var expanded = Set(UserDefaults.standard.stringArray(forKey: ChatGroupFolds.expandedKey) ?? [])
   /// Home labels collapse; search labels do not.
   @Published var enabled = true

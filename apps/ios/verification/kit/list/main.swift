@@ -810,25 +810,15 @@ print("PASS: cached circular avatars preserve Retina resolution and image detail
 
 // The underlying chat list is stubbed here; retry ownership, UIButton and trait switching
 // run through the production SessionListView wrapper.
-struct WorkspaceMember: Equatable {}
-struct LodyListSection { var rows: [LodyListRow] = []; var foldedProject: (repository: String, tint: String)? }
-struct ChatListStatusHooks {}
+struct LodyListSection { var rows: [LodyListRow] = [] }
 @MainActor final class ChatListView: UIView {
   let collection = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
   var forwarded: ((String, [String: Any]) -> Void)?
-  var owners: [String: WorkspaceMember] = [:]
-  var status: ChatListStatusHooks?
-  var previewControllerProvider: ((_ row: LodyListRow, _ width: CGFloat) -> UIViewController?)?
-  var isReordering = false
   var selectingArchive = false
-  var archivedStyle = false
-  var projectIndexEnabled = false
-  var collapsedProjects: Set<String> = []
-  var onProjectFoldChanged: (() -> Void)?
-  var pinsGroupLabels = false
+  var hasRows = false
   var selectedRowId = ""
   func setPlaceholder(_ value: String) {}
-  func setSections(_ value: [LodyListSection]) {}
+  func setSections(_ value: [LodyListSection]) { hasRows = !value.isEmpty }
 }
 let retryList = SessionListView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
 var retries = 0

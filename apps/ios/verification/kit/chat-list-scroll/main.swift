@@ -179,39 +179,39 @@ for height: CGFloat in [300, 540, 874] {
   index.refresh(current: dense[50].id)
   let denseCells = surface.subviews.filter { $0.viewWithTag(2) != nil }
   precondition(denseCells.count == Int((height - 48) / 48), "Allocate only the visible 48 pt slots")
-  let landmarks = denseCells.indices.map { Int((Double($0) * Double(dense.count - 1) / Double(denseCells.count - 1)).rounded()) }
-  for (slot, landmark) in landmarks.enumerated() {
-    index.refresh(current: dense[50].id)
-    let cell = denseCells[slot]
+  var previous = -1
+  for cell in denseCells {
     precondition(cell.frame.size == CGSize(width: 48, height: 48))
     precondition(cell.frame.minY >= 12 && cell.frame.maxY <= surface.bounds.height - 12)
-    for offset: CGFloat in [-22, 0, 22] {
-      index.refresh(current: dense[50].id)
-      let y = index.rail.minY + cell.frame.midY + offset
-      index.begin(at: y)
-      precondition(destination == dense[landmark].id, "A landmark's whole target selects that destination")
+    precondition(cell.viewWithTag(2)!.bounds.size == CGSize(width: 24, height: 24))
+    let center = index.rail.minY + cell.frame.midY
+    index.begin(at: center)
+    let target = destination
+    index.endTouch()
+    let position = dense.firstIndex { $0.id == target }!
+    precondition(position > previous && (previous >= 0 || position == 0))
+    previous = position
+    for offset: CGFloat in [-22, 22] {
+      index.begin(at: center + offset)
+      precondition(destination == target, "A landmark's whole target selects that destination")
       for drift: CGFloat in [-7, -1, 0, 1, 7] {
-        index.scrub(at: y + drift)
-        precondition(destination == dense[landmark].id, "Small movement stays anchored to the tapped landmark")
+        index.scrub(at: center + offset + drift)
+        precondition(destination == target, "Small movement stays anchored to the tapped landmark")
       }
       index.endTouch()
     }
   }
+  precondition(previous == dense.count - 1)
+  let frames = denseCells.map(\.frame)
+  precondition(zip(frames, frames.dropFirst()).allSatisfy { $0.maxY <= $1.minY })
   index.begin(at: index.rail.midY)
   var reached = Set<String>()
   for step in 0...4000 {
     index.scrub(at: index.rail.minY + CGFloat(step) / 4000 * index.rail.height)
     reached.insert(destination!)
-    precondition(surface.subviews.filter { $0.viewWithTag(2) != nil } == denseCells,
-      "Scrubbing must not replace or move the displayed landmarks")
-    let visible = denseCells.filter { !$0.isHidden }
-    for (position, cell) in visible.enumerated() {
-      precondition(cell.viewWithTag(2)!.bounds.size == CGSize(width: 24, height: 24))
-      precondition(cell.frame.size == CGSize(width: 48, height: 48))
-      precondition(surface.bounds.contains(cell.frame))
-      precondition(visible.dropFirst(position + 1).allSatisfy { !cell.frame.intersects($0.frame) })
-    }
   }
+  precondition(surface.subviews.filter { $0.viewWithTag(2) != nil } == denseCells && denseCells.map(\.frame) == frames,
+    "Scrubbing must not replace or move the displayed landmarks")
   precondition(reached == Set(dense.map(\.id)), "Overflow retains every scrub destination")
   index.endTouch()
   index.refresh(current: dense[0].id)

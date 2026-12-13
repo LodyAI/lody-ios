@@ -9,7 +9,6 @@ final class InboxController: UIViewController {
   private lazy var actions = SessionActions(source: source)
   private lazy var status = StatusViewActions(source: source)
   private var query = ""
-  private let projectCache = InboxSections.ProjectCache()
   /// Settled shows every conversation; not persisted, so it opens folded.
   private var settledExpanded = false
   /// A dropped row's order, held until the catalog reads the move back.
@@ -19,7 +18,6 @@ final class InboxController: UIViewController {
   /// The layout the list shows (hold applied); drag, drop and accessibility moves resolve against it.
   private var shownLayout: StatusViewLayout?
   /// Explicit handle-based reorder mode entered from a row's context menu and exited via top-right Done.
-  private var isReordering = false
   /// Re-renders Later countdowns each minute while any are listed.
   private var countdownTimer: Timer?
   private struct SearchKey: Equatable {
@@ -122,7 +120,7 @@ final class InboxController: UIViewController {
       sheet.popoverPresentationController?.sourceView = source
       self?.present(sheet, animated: true)
     }
-    list.onProjectFoldChanged = { [weak self] in self?.render() }
+    list.chats.onProjectFoldChanged = { [weak self] in self?.render() }
     list.onboardingDismissed = { [weak self] in self?.render(onlyIfContentChanged: true) }
     view.addSubview(list)
     e2eeGateView.frame = view.bounds
@@ -247,10 +245,6 @@ final class InboxController: UIViewController {
         && renderedInput.pendingEmpty && state.pendingSessionIds.isEmpty
       if sameRevision || renderedInput.catalog == state.catalog { return }
     }
-    if renderedInput?.userId != state.userId || renderedInput?.workspaceId != state.workspaceId
-      || !term.isEmpty || HomeArchive.shown || HomeGrouping.stored != .project {
-      projectCache.clear()
-    }
     renderedInput = (state.userId, state.workspaceId, state.catalogRevision, state.pendingSessionIds.isEmpty, state.catalog)
     if memberScope != state.key {
       memberTask?.cancel()
@@ -290,25 +284,25 @@ final class InboxController: UIViewController {
     e2eeGateView.isHidden = !showE2eeGate
     list.isHidden = showE2eeGate
     let canSelect = HomeArchive.shown && !showE2eeGate && !state.key.isEmpty && term.isEmpty && !StatusViewActions.readOnly(state)
-    list.archiveSelection.archiveScope = canSelect ? state.key : nil
-    chrome.selectArchives = canSelect ? { [weak self] in self?.list.archiveSelection.beginSelection() } : nil
+    list.chats.archiveScope = canSelect ? state.key : nil
+    chrome.selectArchives = canSelect ? { [weak self] in self?.list.chats.beginSelection() } : nil
+    let showsProjects = !showE2eeGate && !state.userId.isEmpty && !HomeArchive.shown && term.isEmpty && HomeGrouping.stored == .project
+    list.chats.projectScope = showsProjects ? state.key : nil
     if showE2eeGate {
-      projectCache.clear()
       list.setSections([])
       return
     }
-    list.setProjectIndexEnabled(!state.userId.isEmpty && !HomeArchive.shown && term.isEmpty && !isReordering && HomeGrouping.stored == .project)
     guard !state.userId.isEmpty else {
-      if isReordering { setReordering(false) }
-      list.setPreviewControllerProvider(nil)
-      list.setOwners([:])
+      setReordering(false)
+      list.chats.previewControllerProvider = nil
+      list.chats.owners = [:]
       list.setSections([])
       return
     }
     let userId = state.userId
     let workspaceId = state.workspaceId
     let usesPreviewFixture = StatusViewPreview.matches(workspaceId)
-    list.setPreviewControllerProvider { row, width in
+    list.chats.previewControllerProvider = { row, width in
       let fixture = usesPreviewFixture ? StatusViewPreview.previewJSON(for: row.id) : nil
       return ChatTranscriptPreviewController(
         sessionId: row.id,
@@ -321,23 +315,21 @@ final class InboxController: UIViewController {
       )
     }
     let archived = HomeArchive.shown
-    list.setArchivedStyle(archived)
+    list.chats.archivedStyle = archived
     var catalog = state.catalog.viewed(views, seenFailures: seenFailures)
     // The Archived switch narrows every view, search included, to archived chats.
     if archived { catalog.sessions = catalog.sessions.filter(\.archived) }
     let owners: [String: WorkspaceMember] = HomeScope.stored == .team ? Dictionary(catalog.sessions.map { session in
       (session.id, identities[session.userId ?? ""] ?? WorkspaceMember(id: session.userId ?? "", name: "", image: nil))
     }, uniquingKeysWith: { _, new in new }) : [:]
-    list.setOwners(owners)
-    list.setPinsGroupLabels(term.isEmpty)
+    list.chats.owners = owners
+    list.chats.pinsGroupLabels = term.isEmpty
     let layout = statusLayout(state)
     shownLayout = term.isEmpty && !archived ? layout : nil
-    if isReordering && !canReorderCurrentList(state: state, term: term, archived: archived) {
-      isReordering = false
-      chrome.isReordering = false
-      list.setReordering(false)
+    if list.chats.isReordering && !canReorderCurrentList(state: state, term: term, archived: archived) {
+      setReordering(false)
     }
-    list.setStatusHooks(shownLayout == nil ? nil : statusHooks)
+    list.chats.status = shownLayout == nil ? nil : statusHooks
     scheduleCountdown(shownLayout)
     guard term.isEmpty else {
       renderSearch(term, state: state, catalog: catalog, archived: archived)
@@ -356,7 +348,7 @@ final class InboxController: UIViewController {
     setSections(InboxSections.home(
       catalog, grouping: HomeGrouping.stored, owner: owner, layout: layout, settledExpanded: settledExpanded,
       now: layout == nil ? LodyRelativeTime.now() : StatusViewActions.now,
-      collapsedProjects: list.collapsedProjects, projectCache: projectCache
+      projects: list.chats.projectGroups
     ), for: state)
   }
 
@@ -395,7 +387,7 @@ final class InboxController: UIViewController {
     },
     canDrag: { [weak self] id in
       guard let self, self.movable(id), let row = self.shownLayout?.index[id] else { return false }
-      return row.tier == .pinned ? row.canPrefer : row.canManage || row.canPrefer
+      return row.canReorder
     },
     drop: { [weak self] id, sectionId, beforeId in
       guard let layout = self?.shownLayout, let row = layout.index[id], let area = StatusViewArea(sectionId: sectionId) else { return nil }
@@ -469,9 +461,10 @@ final class InboxController: UIViewController {
 
   private func canReorderCurrentList(state: SessionListState, term: String, archived: Bool) -> Bool {
     guard term.isEmpty, !archived, !StatusViewActions.readOnly(state), let layout = shownLayout else { return false }
-    let roots = layout.pinned.flatMap(\.rows) + layout.focus + layout.later + layout.settled
-    return roots.contains { row in
-      movable(row.id) && (row.tier == .pinned ? row.canPrefer : row.canManage || row.canPrefer)
+    if layout.pinned.contains(where: { $0.rows.contains(where: \.canReorder) }) { return true }
+    guard HomeGrouping.stored == .status else { return false }
+    return [layout.focus, layout.later, layout.settled].contains { rows in
+      rows.contains(where: \.canReorder)
     }
   }
 
@@ -481,24 +474,22 @@ final class InboxController: UIViewController {
       term: query.trimmingCharacters(in: .whitespacesAndNewlines),
       archived: HomeArchive.shown
     )
-    guard isReordering != next else { return }
-    isReordering = next
+    guard list.chats.isReordering != next else { return }
     chrome.isReordering = next
-    list.setReordering(next)
-    list.setProjectIndexEnabled(!source.state.userId.isEmpty && !HomeArchive.shown && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isReordering && HomeGrouping.stored == .project)
+    list.chats.isReordering = next
   }
 
   private func wireChrome() {
     chrome.selectWorkspace = { [weak self] id in self?.selectWorkspace(id) }
-    list.archiveSelection.selectionChanged = { [weak self] count, all in
+    list.chats.selectionChanged = { [weak self] count, all in
       self?.chrome.selection = count.map { ($0, all) }
     }
-    chrome.cancelSelection = { [weak self] in self?.list.archiveSelection.endSelection() }
-    chrome.toggleAll = { [weak self] in self?.list.archiveSelection.toggleAll() }
+    chrome.cancelSelection = { [weak self] in self?.list.chats.endSelection() }
+    chrome.toggleAll = { [weak self] in self?.list.chats.toggleAll() }
     chrome.deleteSelection = { [weak self] in
       guard let self else { return }
-      self.actions.deleteArchives(self.list.archiveSelection.selectedArchives, from: self) { [weak self] in
-        self?.list.archiveSelection.endSelection()
+      self.actions.deleteArchives(self.list.chats.selectedArchives, from: self) { [weak self] in
+        self?.list.chats.endSelection()
       }
     }
     chrome.finishReordering = { [weak self] in self?.setReordering(false) }
@@ -519,7 +510,7 @@ final class InboxController: UIViewController {
   func setQuery(_ text: String) {
     guard text != query else { return }
     query = text
-    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, isReordering {
+    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, list.chats.isReordering {
       setReordering(false)
     }
     render()
@@ -676,7 +667,7 @@ final class InboxController: UIViewController {
   }
 
   private func selectWorkspace(_ id: String) {
-    if isReordering { setReordering(false) }
+    setReordering(false)
     guard NativeHomeFixture.active else {
       CatalogSession.shared.selectWorkspace(id)
       return
