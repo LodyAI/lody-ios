@@ -199,7 +199,7 @@ enum NativeDebug {
         if let enabled { sharing = enabled }
         return sharing
       }
-    } else if ["create-parity", "create-agent-refresh", "create-recovery", "create-run-config-offline", "create-scope", "model-memory", "project-picker-preview"].contains(scenario) {
+    } else if ["create-overview", "create-parity", "create-agent-refresh", "create-recovery", "create-run-config-offline", "create-scope", "model-memory", "project-picker-preview"].contains(scenario) {
       content = CreateSessionPreviewController(scenario: scenario == "project-picker-preview" ? "create-parity" : scenario)
     } else {
       guard let page = LodyNativePages.make(id, params: SessionController.json(fields)) else {
@@ -207,7 +207,7 @@ enum NativeDebug {
       }
       content = page
     }
-    if id == "home-machine-pairing-preview" {
+    if id == "home-machine-pairing-preview" || scenario == "create-overview" {
       LodyShell.shared.presentNative(content, title: "", style: "fullScreen", headerShown: false)
       return
     }

@@ -1,56 +1,6 @@
 import Foundation
 import LodyCore
 
-/// Visual tone for an in-conversation automation status chip (matches Web `SessionContinuationTone`).
-enum ChatAutomationTone: String, Equatable, Sendable {
-  case calm
-  case active
-  case attention
-}
-
-/// One visible automation status note rendered at the tail of a conversation transcript.
-struct ChatAutomationNoteItem: Equatable, Sendable {
-  enum Kind: Equatable, Sendable {
-    case autoDelivery(SessionAutoDelivery)
-    case continuation(RuntimeContract.AutomationWait, statusUnavailable: Bool)
-  }
-
-  let id: String
-  let kind: Kind
-  let tone: ChatAutomationTone
-  let symbolName: String
-  let title: String
-  let detail: String
-  let timeText: String?
-  let isStoppedNudge: Bool
-  let canCancel: Bool
-  let busy: Bool
-
-  init(
-    id: String,
-    kind: Kind,
-    tone: ChatAutomationTone,
-    symbolName: String,
-    title: String,
-    detail: String,
-    timeText: String?,
-    isStoppedNudge: Bool = false,
-    canCancel: Bool = false,
-    busy: Bool = false
-  ) {
-    self.id = id
-    self.kind = kind
-    self.tone = tone
-    self.symbolName = symbolName
-    self.title = title
-    self.detail = detail
-    self.timeText = timeText
-    self.isStoppedNudge = isStoppedNudge
-    self.canCancel = canCancel
-    self.busy = busy
-  }
-}
-
 extension RuntimeContract.AutomationWait {
   /// Whether the daemon is actively polling this wait (drives periodic refresh and 10s countdown ticks).
   var isPollingActive: Bool {

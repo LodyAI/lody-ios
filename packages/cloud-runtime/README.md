@@ -258,7 +258,7 @@ rows in render order) and `statusView: { mine, team, nowMs, sectionsLoaded }`,
 two `StatusViewLayout`s computed by the shared Lody planner vendored in
 `src/protocol/lody-shared` (see its README). Native hosts render the pinned
 sections and the Focus / Later / Settled rows in the given order and never sort
-or classify them. Layout and rows arrive in one catalog event and restore with
+or classify them. Layout and rows commit in one catalog revision and restore with
 the catalog cache.
 
 `src/runtime/status-view.ts` builds the planner input as the desktop sidebar
@@ -318,8 +318,28 @@ and replica. A limit after a previously synchronized replica discards it and
 bootstraps the latest snapshot; a fresh bootstrap that still exceeds the limit
 stops that stream. Writes are never replayed.
 
-Healthy `:meta` publishes `catalog` / `synced` pairs independently of machine
-streams. Machine projections remain at their last synchronized value while
+Both native WebViews negotiate `hello.catalogDeltas`. The runtime emits ordered
+`catalogDelta` frames and then `synced` for a revision. Base zero replaces all
+three tables (projects, sessions, metadata). Later revisions omit unchanged
+tables. Each run has a single operation. `copy` reuses a disjoint range of
+the preceding confirmed revision (`source`, `count`) and `insert` carries new JSON strings (`rows`). Removed rows
+are absent from the new order. Empty runs clear a table. Metadata strings
+concatenate to a JSON object with machine settings, usage, pins and the two
+Status layouts. The first frame carries the current Status clock sample
+separately so a new time alone never retransmits the layouts.
+
+Hosts commit only a complete matching revision from their current generation.
+An unchanged revision can repeat `synced`. A missing base or incomplete batch
+requests a new baseline via `requestCatalog` on the existing channel. Cached
+snapshots are for display until the first live baseline arrives. Hosts without
+delta negotiation receive the legacy catalog string.
+
+Each source row can be copied once. A decoder that skips an unreadable
+record must preserve its slot for future offsets. The publisher caches row
+JSON by object identity, so changes must replace the row object. Metadata
+fragment boundaries carry no meaning. Only the concatenation is JSON.
+
+Healthy `:meta` publishes independently of machine streams. Machine projections remain at their last synchronized value while
 pending or failed; a machine with no projection contributes no projects.
 `syncError` describes metadata unavailability, while machine failures emit
 `diagnostic` with `sync_error:<reason>` and clear only that target's readiness.

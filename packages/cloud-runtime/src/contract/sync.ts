@@ -1,9 +1,21 @@
 import { z } from 'zod/v4';
 
+export const MachineResources = z
+  .object({
+    cp: z.number().int().nonnegative(),
+    cc: z.number().int().min(1),
+    mu: z.number().int().nonnegative(),
+    mt: z.number().int().min(1),
+    df: z.number().int().nonnegative().optional(),
+    dt: z.number().int().min(1).optional(),
+  })
+  .meta({ id: 'MachineResources' });
+
 export const MachinePresence = z
   .object({
     state: z.enum(['live', 'unknown']),
     onlineMachineIds: z.array(z.string().min(1)),
+    machineResources: z.record(z.string().min(1), MachineResources).optional(),
   })
   .meta({ id: 'MachinePresence' });
 

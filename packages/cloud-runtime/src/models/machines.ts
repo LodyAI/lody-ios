@@ -1,7 +1,16 @@
 export type MachineState = 'online' | 'offline' | 'unknown';
+export type MachineResources = {
+  cp: number;
+  cc: number;
+  mu: number;
+  mt: number;
+  df?: number;
+  dt?: number;
+};
 export type MachinePresence = {
   state: 'live' | 'unknown';
   onlineMachineIds: string[];
+  machineResources?: Record<string, MachineResources>;
 };
 
 export const unknownPresence: MachinePresence = {

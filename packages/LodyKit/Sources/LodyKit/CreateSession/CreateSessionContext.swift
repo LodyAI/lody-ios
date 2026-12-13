@@ -493,6 +493,7 @@ enum CreateSessionContext {
 @MainActor
 final class CreatePanelState: ObservableObject {
   @Published var panel = CreatePanel()
+  @Published var overview: CreateMachineOverview?
   @Published var runConfig: [CreatePicker] = []
   /// Recently used configurations atop the run-config sheet; empty hides the group.
   @Published var recents: [CreateOption] = []
@@ -506,6 +507,7 @@ final class CreatePanelState: ObservableObject {
   var onPick: (String, String) -> Void = { _, _ in }
   var onRefreshAgent: () -> Void = {}
   var onWorktree: (Bool) -> Void = { _ in }
+  var onInspectQuota: (MachineAgentQuotaItem) -> Void = { _ in }
   var onCollapsedHeight: ((CGFloat) -> Void)?
   var onOpenChange: ((Bool) -> Void)?
 }
@@ -535,9 +537,22 @@ struct CreateContextPanel: View {
 
   var body: some View {
     GeometryReader { geometry in
+      let availableForOverview = geometry.size.height - collapsedHeight
+      let showOverview = state.open == nil
+        && state.overview != nil
+        && !(state.overview?.isEmpty ?? true)
+        && availableForOverview >= (state.overview?.minimumHeight ?? 120)
       ScrollView {
         VStack(spacing: 0) {
-          Spacer(minLength: 0)
+          if showOverview, let overview = state.overview {
+            Spacer(minLength: LodySpacing.md)
+            CreateMachineOverviewView(overview: overview, onInspectQuota: state.onInspectQuota)
+              .padding(.horizontal, LodyLayout.screenPaddingX)
+              .transition(.opacity)
+            Spacer(minLength: LodySpacing.lg)
+          } else {
+            Spacer(minLength: 0)
+          }
           VStack(alignment: .leading, spacing: LodySpacing.sm) {
             ForEach(state.panel.cards) { picker in
               VStack(spacing: 0) {

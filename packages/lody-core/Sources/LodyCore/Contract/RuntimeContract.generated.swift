@@ -3,7 +3,7 @@ import Foundation
 
 extension RuntimeContract {
   public static let version = 1
-  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","machineSettings","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","ping","pinSession","probeSchema","projectGroups","projectSettings","promptShortcuts","readFile","readFileChunk","releaseReserve","remoteSettings","renameSession","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionAutomation","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setCollaborationStopped","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","turnDiff","unlinkPullRequest","workspaceChanges"]
+  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","machineSettings","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","ping","pinSession","probeSchema","projectGroups","projectSettings","promptShortcuts","readFile","readFileChunk","releaseReserve","remoteSettings","renameSession","requestCatalog","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionAutomation","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setCollaborationStopped","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","turnDiff","unlinkPullRequest","workspaceChanges"]
 
   public struct AgentProviderAuthParamsStart: Codable, Sendable, Equatable {
     public var workspaceId: String
@@ -2355,6 +2355,51 @@ extension RuntimeContract {
     }
   }
 
+  public enum CatalogDeltaEventTable: String, Codable, Sendable, Equatable, CaseIterable {
+    case sessions = "sessions"
+    case projects = "projects"
+    case metadata = "metadata"
+  }
+
+  public struct CatalogDeltaEvent: Codable, Sendable, Equatable {
+    public var revision: Int
+    public var baseRevision: Int
+    public var nowMs: Double?
+    public var index: Int
+    public var total: Int
+    public var table: CatalogDeltaEventTable
+    public var runs: [CatalogRun]
+    public init(revision: Int, baseRevision: Int, nowMs: Double? = nil, index: Int, total: Int, table: CatalogDeltaEventTable, runs: [CatalogRun]) {
+      self.revision = revision
+      self.baseRevision = baseRevision
+      self.nowMs = nowMs
+      self.index = index
+      self.total = total
+      self.table = table
+      self.runs = runs
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.revision = try c.decode(Int.self, forKey: Key("revision"))
+      self.baseRevision = try c.decode(Int.self, forKey: Key("baseRevision"))
+      self.nowMs = try c.decodeIfPresent(Double.self, forKey: Key("nowMs"))
+      self.index = try c.decode(Int.self, forKey: Key("index"))
+      self.total = try c.decode(Int.self, forKey: Key("total"))
+      self.table = try c.decode(CatalogDeltaEventTable.self, forKey: Key("table"))
+      self.runs = try c.decode([CatalogRun].self, forKey: Key("runs"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.revision, forKey: Key("revision"))
+      try c.encode(self.baseRevision, forKey: Key("baseRevision"))
+      try c.encodeIfPresent(self.nowMs, forKey: Key("nowMs"))
+      try c.encode(self.index, forKey: Key("index"))
+      try c.encode(self.total, forKey: Key("total"))
+      try c.encode(self.table, forKey: Key("table"))
+      try c.encode(self.runs, forKey: Key("runs"))
+    }
+  }
+
   public struct CatalogEvent: Codable, Sendable, Equatable {
     public var catalog: String
     public var revision: Int
@@ -2371,6 +2416,65 @@ extension RuntimeContract {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.catalog, forKey: Key("catalog"))
       try c.encode(self.revision, forKey: Key("revision"))
+    }
+  }
+
+  public struct CatalogRunCopy: Codable, Sendable, Equatable {
+    public var source: Int
+    public var count: Int
+    public init(source: Int, count: Int) {
+      self.source = source
+      self.count = count
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.source = try c.decode(Int.self, forKey: Key("source"))
+      self.count = try c.decode(Int.self, forKey: Key("count"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.source, forKey: Key("source"))
+      try c.encode(self.count, forKey: Key("count"))
+    }
+  }
+
+  public struct CatalogRunInsert: Codable, Sendable, Equatable {
+    public var rows: [String]
+    public init(rows: [String]) {
+      self.rows = rows
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.rows = try c.decode([String].self, forKey: Key("rows"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.rows, forKey: Key("rows"))
+    }
+  }
+
+  public enum CatalogRun: Codable, Sendable, Equatable {
+    case copy(CatalogRunCopy)
+    case insert(CatalogRunInsert)
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      let tag = try c.decode(String.self, forKey: Key("type"))
+      switch tag {
+      case "copy": self = .copy(try CatalogRunCopy(from: decoder))
+      case "insert": self = .insert(try CatalogRunInsert(from: decoder))
+      default: throw DecodingError.dataCorruptedError(forKey: Key("type"), in: c, debugDescription: "Unknown type \(tag)")
+      }
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      switch self {
+      case .copy(let value):
+        try c.encode("copy", forKey: Key("type"))
+        try value.encode(to: encoder)
+      case .insert(let value):
+        try c.encode("insert", forKey: Key("type"))
+        try value.encode(to: encoder)
+      }
     }
   }
 
@@ -6973,19 +7077,23 @@ extension RuntimeContract {
   public struct HelloParams: Codable, Sendable, Equatable {
     public var `protocol`: Int
     public var gen: Int
-    public init(`protocol`: Int, gen: Int) {
+    public var catalogDeltas: Bool?
+    public init(`protocol`: Int, gen: Int, catalogDeltas: Bool? = nil) {
       self.`protocol` = `protocol`
       self.gen = gen
+      self.catalogDeltas = catalogDeltas
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.`protocol` = try c.decode(Int.self, forKey: Key("protocol"))
       self.gen = try c.decode(Int.self, forKey: Key("gen"))
+      self.catalogDeltas = try c.decodeIfPresent(Bool.self, forKey: Key("catalogDeltas"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.`protocol`, forKey: Key("protocol"))
       try c.encode(self.gen, forKey: Key("gen"))
+      try c.encodeIfPresent(self.catalogDeltas, forKey: Key("catalogDeltas"))
     }
   }
 
@@ -8076,19 +8184,23 @@ extension RuntimeContract {
   public struct MachinePresence: Codable, Sendable, Equatable {
     public var state: MachinePresenceState
     public var onlineMachineIds: [String]
-    public init(state: MachinePresenceState, onlineMachineIds: [String]) {
+    public var machineResources: [String: MachineResources]?
+    public init(state: MachinePresenceState, onlineMachineIds: [String], machineResources: [String: MachineResources]? = nil) {
       self.state = state
       self.onlineMachineIds = onlineMachineIds
+      self.machineResources = machineResources
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.state = try c.decode(MachinePresenceState.self, forKey: Key("state"))
       self.onlineMachineIds = try c.decode([String].self, forKey: Key("onlineMachineIds"))
+      self.machineResources = try c.decodeIfPresent([String: MachineResources].self, forKey: Key("machineResources"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.state, forKey: Key("state"))
       try c.encode(self.onlineMachineIds, forKey: Key("onlineMachineIds"))
+      try c.encodeIfPresent(self.machineResources, forKey: Key("machineResources"))
     }
   }
 
@@ -8108,6 +8220,41 @@ extension RuntimeContract {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.otherKeys, forKey: Key("otherKeys"))
       try c.encode(self.capabilities, forKey: Key("capabilities"))
+    }
+  }
+
+  public struct MachineResources: Codable, Sendable, Equatable {
+    public var cp: Int
+    public var cc: Int
+    public var mu: Int
+    public var mt: Int
+    public var df: Int?
+    public var dt: Int?
+    public init(cp: Int, cc: Int, mu: Int, mt: Int, df: Int? = nil, dt: Int? = nil) {
+      self.cp = cp
+      self.cc = cc
+      self.mu = mu
+      self.mt = mt
+      self.df = df
+      self.dt = dt
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.cp = try c.decode(Int.self, forKey: Key("cp"))
+      self.cc = try c.decode(Int.self, forKey: Key("cc"))
+      self.mu = try c.decode(Int.self, forKey: Key("mu"))
+      self.mt = try c.decode(Int.self, forKey: Key("mt"))
+      self.df = try c.decodeIfPresent(Int.self, forKey: Key("df"))
+      self.dt = try c.decodeIfPresent(Int.self, forKey: Key("dt"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.cp, forKey: Key("cp"))
+      try c.encode(self.cc, forKey: Key("cc"))
+      try c.encode(self.mu, forKey: Key("mu"))
+      try c.encode(self.mt, forKey: Key("mt"))
+      try c.encodeIfPresent(self.df, forKey: Key("df"))
+      try c.encodeIfPresent(self.dt, forKey: Key("dt"))
     }
   }
 
@@ -17184,6 +17331,16 @@ extension RuntimeContract {
         return nil
       }
     }
+    public enum RequestCatalog: RuntimeCall {
+      public typealias Params = RuntimeContract.Empty
+      public typealias Result = RuntimeContract.Empty
+      public static let method = "requestCatalog"
+      public static let timeout: Double = 10
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .requestCatalog(let result) = value { return result }
+        return nil
+      }
+    }
     public enum RespondPermission: RuntimeCall {
       public typealias Params = RuntimeContract.RespondPermissionParams
       public typealias Result = RuntimeContract.RespondPermissionResult
@@ -17614,6 +17771,7 @@ extension RuntimeContract {
     case releaseReserve(RuntimeContract.Empty)
     case remoteSettings(RuntimeContract.RemoteSettingsResult)
     case renameSession(RuntimeContract.Empty)
+    case requestCatalog(RuntimeContract.Empty)
     case respondPermission(RuntimeContract.RespondPermissionResult)
     case restoreSessions(RuntimeContract.Empty)
     case retryPendingInput(RuntimeContract.RetryPendingInputResult)
@@ -17678,6 +17836,7 @@ extension RuntimeContract {
     case agentProvidersChanged(RuntimeContract.AgentProvidersChangedEvent)
     case agentRolesChanged(RuntimeContract.Empty)
     case catalog(RuntimeContract.CatalogEvent)
+    case catalogDelta(RuntimeContract.CatalogDeltaEvent)
     case creationOptionsChanged(RuntimeContract.Empty)
     case diagnostic(RuntimeContract.DiagnosticEvent)
     case e2eeStateChanged(RuntimeContract.E2eeStateEvent)
@@ -17799,6 +17958,7 @@ extension RuntimeContract {
         case "releaseReserve": message = .result(id: id, .releaseReserve(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "remoteSettings": message = .result(id: id, .remoteSettings(try c.decode(RuntimeContract.RemoteSettingsResult.self, forKey: Key("payload"))))
         case "renameSession": message = .result(id: id, .renameSession(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
+        case "requestCatalog": message = .result(id: id, .requestCatalog(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "respondPermission": message = .result(id: id, .respondPermission(try c.decode(RuntimeContract.RespondPermissionResult.self, forKey: Key("payload"))))
         case "restoreSessions": message = .result(id: id, .restoreSessions(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "retryPendingInput": message = .result(id: id, .retryPendingInput(try c.decode(RuntimeContract.RetryPendingInputResult.self, forKey: Key("payload"))))
@@ -17841,6 +18001,7 @@ extension RuntimeContract {
         case "agentProvidersChanged": message = .event(.agentProvidersChanged(try c.decode(RuntimeContract.AgentProvidersChangedEvent.self, forKey: Key("payload"))))
         case "agentRolesChanged": message = .event(.agentRolesChanged(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "catalog": message = .event(.catalog(try c.decode(RuntimeContract.CatalogEvent.self, forKey: Key("payload"))))
+        case "catalogDelta": message = .event(.catalogDelta(try c.decode(RuntimeContract.CatalogDeltaEvent.self, forKey: Key("payload"))))
         case "creationOptionsChanged": message = .event(.creationOptionsChanged(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "diagnostic": message = .event(.diagnostic(try c.decode(RuntimeContract.DiagnosticEvent.self, forKey: Key("payload"))))
         case "e2eeStateChanged": message = .event(.e2eeStateChanged(try c.decode(RuntimeContract.E2eeStateEvent.self, forKey: Key("payload"))))
