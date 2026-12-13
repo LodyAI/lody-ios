@@ -86,6 +86,7 @@ extension SessionController {
     let state = source.state
     guard chat.agentSignInAvailable, let session = state.catalog.session(sessionId),
       let config = session.agentConfigId, !config.isEmpty else { return }
+    wakeSessionCloudMachineAutomatic(machineId: session.machineId)
     let target = ProviderTarget(workspaceId: state.workspaceId, machineId: session.machineId, id: config)
     let page = AgentProviderAuthController(target: target, methods: [], scope: .live(["userId": state.userId, "workspaceId": state.workspaceId]),
       service: .cloud)
@@ -189,6 +190,7 @@ extension SessionController {
 
   private func turn(id: String, text: String, choice: ModelChoice) async throws -> String {
     guard let session = source.state.catalog.session(sessionId) else { throw OutboxError.scopeExpired }
+    wakeSessionCloudMachineAutomatic(machineId: session.machineId)
     let payload = SessionDecision.turnPayload(
       id: id, sessionId: sessionId, session: session, userId: source.state.userId,
       text: text, choice: choice, capability: composerModel.capability

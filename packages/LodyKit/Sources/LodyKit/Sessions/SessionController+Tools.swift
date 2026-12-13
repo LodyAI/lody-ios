@@ -68,8 +68,9 @@ extension SessionController {
     let state = source.state
     guard let session = state.catalog.session(sessionId) else { return }
     let presence = state.presence.status(of: session.machineId)
+    let readyCloud = CloudMachinesStore.shared.readyCloudMachineIds(for: state.workspaceId).contains(session.machineId)
     let machineOnline: Bool?
-    if presence == "online" {
+    if presence == "online" || readyCloud {
       machineOnline = true
     } else if presence == "offline" {
       machineOnline = false
@@ -167,6 +168,7 @@ extension SessionController {
       let alert = UIAlertController(title: String(localized: "simulator.menu", bundle: .lody), message: String(localized: "simulator.upgradeRequired", bundle: .lody), preferredStyle: .alert)
       alert.addAction(UIAlertAction(title: String(localized: "common.ok", bundle: .lody), style: .default)); present(alert, animated: true); return
     }
+    wakeSessionCloudMachineAutomatic(machineId: session.machineId)
     devicePreviewOrder.removeAll { $0 == platform }
     devicePreviewOrder.insert(platform, at: 0)
     simulator.revealPreview()
@@ -345,6 +347,9 @@ extension SessionController {
       return
     }
     guard !browserBusy else { return }
+    if opening {
+      wakeSessionCloudMachineAutomatic(machineId: activeSession?.machineId)
+    }
     let panel = opening ? (retrying ?? BrowserPreviewController()) : nil
     if let panel {
       connectingBrowser = panel
@@ -473,6 +478,7 @@ extension SessionController {
 
   private func regenerateBrowserPreview(state: SessionListState, sessionKey: SessionPreviewCache.SessionKey) {
     guard !browserBusy, let entry = previewCache.browser(for: sessionKey) else { return }
+    wakeSessionCloudMachineAutomatic(machineId: activeSession?.machineId)
     browserCheckTask?.cancel()
     browserCheckTask = nil
     browserBusy = true; renderComposer()

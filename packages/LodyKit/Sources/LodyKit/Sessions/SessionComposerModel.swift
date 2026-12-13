@@ -19,6 +19,7 @@ struct SessionComposerService {
   /// The agent config's configured name from the computer's synced configs, whether or not it is
   /// online (creation options list only online agents).
   var configName: @MainActor (_ machineId: String, _ agentConfigId: String) -> String? = { _, _ in nil }
+  var isMachineSleeping: @MainActor (_ workspaceId: String, _ machineId: String) -> Bool = { _, _ in false }
 
   static let live = SessionComposerService(
     options: { workspaceId, projectId in
@@ -27,8 +28,22 @@ struct SessionComposerService {
       if let projectId { body["projectId"] = projectId }
       let payload = SessionController.json(body)
       let json: String = try await withCheckedThrowingContinuation { runtime.creationOptions(payload, sink: .continuation($0)) }
-      guard let options = CreateJSON.decode(CreationOptions.self, json) else { throw OutboxError.invalidRecord }
-      return options
+      guard let baseOptions = CreateJSON.decode(CreationOptions.self, json) else { throw OutboxError.invalidRecord }
+      let readyIds = CloudMachinesStore.shared.readyCloudMachineIds(for: workspaceId)
+      guard !readyIds.isEmpty else { return baseOptions }
+      var offlineBody: [String: Any] = ["workspaceId": workspaceId, "includeOffline": true]
+      if let projectId { offlineBody["projectId"] = projectId }
+      let offlinePayload = SessionController.json(offlineBody)
+      if let offlineJson: String = try? await withCheckedThrowingContinuation({ runtime.creationOptions(offlinePayload, sink: .continuation($0)) }),
+         let offlineOptions = CreateJSON.decode(CreationOptions.self, offlineJson) {
+        return mergeReadyCloudCreationOptions(
+          base: baseOptions,
+          offline: offlineOptions,
+          readyCloudMachineIds: readyIds,
+          realOnlineMachineIds: CloudMachinesStore.shared.realOnlineMachineIds(for: workspaceId)
+        )
+      }
+      return baseOptions
     },
     tier: { workspaceId, userId in
       guard let runtime = DataRuntime.current, runtime.workspace == workspaceId, runtime.userId == userId else { return nil }
@@ -56,6 +71,9 @@ struct SessionComposerService {
     },
     configName: { machineId, agentConfigId in
       RemoteSettingsContext.current().agentUsage[machineId]?.configs.first { $0.id == agentConfigId }?.name
+    },
+    isMachineSleeping: { workspaceId, machineId in
+      CloudMachinesStore.shared.isSleepingOrStopping(workspaceId: workspaceId, machineId: machineId)
     }
   )
 }
@@ -395,6 +413,15 @@ final class SessionComposerModel {
     readOptions(read, key: key, retry: true)
   }
 
+  func cloudStateChanged() {
+    if (capability == nil || agentName == nil || machineAgents.isEmpty),
+       let read = lastRead, let key = capabilityKey {
+      readOptions(read, key: key, retry: true)
+    } else {
+      probeIfNeeded()
+    }
+  }
+
   /// The workspace's Role rows changed: refresh the composer's Role list while keeping the last one on error.
   func rolesChanged() {
     guard !rolesKey.isEmpty else { return }
@@ -447,6 +474,7 @@ final class SessionComposerModel {
 
   private func probeIfNeeded() {
     guard capability == nil, !probed, let read = lastRead,
+          !service.isMachineSleeping(read.workspaceId, read.session.machineId),
           let id = read.session.agentConfigId, online.contains(id) else { return }
     probed = true
     let service = service

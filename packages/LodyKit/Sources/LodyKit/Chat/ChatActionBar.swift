@@ -25,6 +25,7 @@ struct ChatActionBarState: Decodable, Equatable {
     let workspaceId: String
     let status: String
     let members: [WorkspaceMember]
+    var cloud: CloudMachineDisplayInfo? = nil
   }
 
   #endif
@@ -967,40 +968,122 @@ struct MergeOptionsContent: View {
 struct ChatMachinePanel: View {
   let name: String
   let machine: ChatActionBarState.Machine
+  var allowsPlaintextCloud: @MainActor (_ workspaceId: String) -> Bool = { _ in true }
+  var cloudDisplay: (@MainActor (_ workspaceId: String, _ machineId: String) -> CloudMachineDisplayInfo?)? = nil
+  var onRefreshCloud: (@MainActor (_ workspaceId: String) async -> Void)? = nil
+  var onWakeCloud: (@MainActor (_ workspaceId: String, _ machineId: String) async throws -> Void)? = nil
   @State private var ownerID: String?
   private var owner: WorkspaceMember? { machine.members.first { $0.id == ownerID } }
   @State private var shared: Bool?
+  @State private var waking = false
+  @State private var cloudRevision = 0
 
   var body: some View {
+    let _ = cloudRevision
+    let resolvedCloud: CloudMachineDisplayInfo? = allowsPlaintextCloud(machine.workspaceId)
+      ? (cloudDisplay?(machine.workspaceId, machine.id) ?? machine.cloud)
+      : nil
     VStack(alignment: .leading, spacing: 12) {
       HStack(spacing: 8) {
-        Image(systemName: "desktopcomputer")
+        Image(systemName: resolvedCloud != nil ? "cloud" : "desktopcomputer")
         Text(name).fontWeight(.medium).lineLimit(1)
         Spacer(minLength: 8)
-        Label(String(localized: String.LocalizationValue("devices." + machine.status), bundle: .lody),
-          systemImage: statusSymbol)
+        if let resolvedCloud {
+          Label(
+            CloudMachineFormatting.displayStateShortLabel(resolvedCloud.displayState),
+            systemImage: cloudStatusSymbol(resolvedCloud.displayState)
+          )
           .font(.caption)
-          .foregroundStyle(isOffline ? LodyColor.warningDefault : LodyColor.textSecondary)
-      }
-      HStack(spacing: 8) {
-        if let owner {
-          ChatOwnerAvatar(member: owner)
-          Text(owner.name)
+          .foregroundStyle(resolvedCloud.displayState == .error ? LodyColor.warningDefault : LodyColor.textSecondary)
         } else {
-          Image(systemName: "person.crop.circle")
-          Text(String(localized: "devices.ownerUnknown", bundle: .lody))
+          Label(String(localized: String.LocalizationValue("devices." + machine.status), bundle: .lody),
+            systemImage: statusSymbol)
+            .font(.caption)
+            .foregroundStyle(isOffline ? LodyColor.warningDefault : LodyColor.textSecondary)
         }
       }
-      Label(visibilityLabel, systemImage: visibilitySymbol)
-        .foregroundStyle(.secondary)
+      if let resolvedCloud {
+        HStack(spacing: 8) {
+          Image(systemName: "cpu")
+            .foregroundStyle(.secondary)
+          Text(CloudMachineFormatting.shapeLabel(resolvedCloud.shape))
+          if let region = CloudMachineFormatting.regionDisplayLabel(resolvedCloud.region) {
+            Text("·")
+              .foregroundStyle(.secondary)
+            Text(region)
+              .foregroundStyle(.secondary)
+          }
+        }
+        if resolvedCloud.displayState == .error, let errorText = resolvedCloud.sanitizedLastError {
+          Text(errorText)
+            .font(.caption)
+            .foregroundStyle(LodyColor.warningDefault)
+        }
+        if resolvedCloud.isWakeable || waking || resolvedCloud.displayState == .waking,
+           let onWakeCloud {
+          Button {
+            Task { @MainActor in
+              guard !waking else { return }
+              waking = true
+              defer { waking = false }
+              do {
+                try await onWakeCloud(machine.workspaceId, machine.id)
+              } catch {
+                let msg = CloudMachineFormatting.mapOperationError(
+                  error,
+                  fallback: String(localized: "cloudMachines.compute.wakeFailed", bundle: .lody)
+                )
+                LodyToastOverlay.shared.show(message: msg, kind: .error)
+              }
+            }
+          } label: {
+            HStack(spacing: 6) {
+              if waking || resolvedCloud.displayState == .waking {
+                ProgressView()
+                  .controlSize(.small)
+                Text(CloudMachineFormatting.wakingIndicatorLabel())
+              } else {
+                Image(systemName: "bolt.fill")
+                Text(CloudMachineFormatting.wakeActionLabel())
+              }
+            }
+            .frame(maxWidth: .infinity)
+          }
+          .disabled(waking || resolvedCloud.displayState == .waking)
+          .lodyGlassButtonStyle()
+        }
+      }
+      if resolvedCloud == nil {
+        HStack(spacing: 8) {
+          if let owner {
+            ChatOwnerAvatar(member: owner)
+            Text(owner.name)
+          } else {
+            Image(systemName: "person.crop.circle")
+            Text(String(localized: "devices.ownerUnknown", bundle: .lody))
+          }
+        }
+        Label(visibilityLabel, systemImage: visibilitySymbol)
+          .foregroundStyle(.secondary)
+      }
     }
     .font(.subheadline)
     .padding(16)
     .frame(idealWidth: 300, maxWidth: 360)
+    .onReceive(NotificationCenter.default.publisher(for: .lodyCloudMachinesDidChange)) { _ in
+      cloudRevision += 1
+    }
+    .onReceive(NotificationCenter.default.publisher(for: .lodyWorkspaceEncryptionObserved)) { _ in
+      cloudRevision += 1
+    }
     .task(id: machine.workspaceId + ":" + machine.id) {
       ownerID = nil
       shared = nil
       guard !LodyUIVerify.enabled else { return }
+      if resolvedCloud != nil {
+        await onRefreshCloud?(machine.workspaceId)
+        return
+      }
       do {
         let rows = try await GitHubCloud.call("query", path: "machines:listVisibleMachines",
           args: ["workspaceId": machine.workspaceId]) as? [[String: Any]]
@@ -1013,6 +1096,16 @@ struct ChatMachinePanel: View {
       } catch {
         // Unknown is not private; never infer visibility from ownership or connectivity.
       }
+    }
+  }
+
+  private func cloudStatusSymbol(_ state: CloudMachineDisplayState) -> String {
+    switch state {
+    case .awake: return "checkmark.circle.fill"
+    case .asleep, .stopping: return "moon.fill"
+    case .waking: return "bolt.fill"
+    case .updatingSpec, .provisioning: return "cloud"
+    case .error: return "exclamationmark.triangle.fill"
     }
   }
 

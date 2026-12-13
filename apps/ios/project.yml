@@ -245,6 +245,7 @@ targets:
           - CreateSession/CreateSessionPickers.swift
           - CreateSession/ShareStore.swift
           - Cloud/BackendEnvironment.swift
+          - Cloud/CloudMachineModels.swift
           - Resources/Localizable.xcstrings
       - App/Icons.xcassets
       - App/Colors.xcassets

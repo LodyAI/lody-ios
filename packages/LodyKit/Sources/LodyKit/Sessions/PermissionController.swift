@@ -204,6 +204,19 @@ class PermissionController: UIViewController {
     busy = true
     error = ""
     render()
+    let sessionState = SessionPublished.state()
+    let workspaceId = sessionState.workspaceId
+    if !workspaceId.isEmpty,
+       let machineId = sessionState.catalog.session(sessionId)?.machineId,
+       !machineId.isEmpty {
+      Task { @MainActor in
+        _ = try? await CloudMachinesStore.shared.ensureAwake(
+          workspaceId: workspaceId,
+          machineId: machineId,
+          reason: .send
+        )
+      }
+    }
     let requestRevision = revision
     let params = RuntimeContract.RespondPermissionParams(
       sessionId: sessionId, entryId: target.entryId, itemId: target.itemId,

@@ -66,10 +66,30 @@ struct CreateSessionService {
         let result = try await runtime.workspaceCall(RuntimeContract.Calls.CreationOptions.self) { workspace, _ in
           RuntimeContract.CreationOptionsParams(workspaceId: workspace, projectId: projectId)
         }
-        let options = try JSONDecoder().decode(CreationOptions.self, from: JSONEncoder().encode(result))
-        guard options.availability != "unknown" else {
+        let baseOptions = try JSONDecoder().decode(CreationOptions.self, from: JSONEncoder().encode(result))
+        guard baseOptions.availability != "unknown" else {
           throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
         }
+        let options: CreationOptions
+        #if !LODY_SHARE_EXTENSION
+        let readyIds = CloudMachinesStore.shared.readyCloudMachineIds(for: workspaceId)
+        if !readyIds.isEmpty,
+           let offlineResult = try? await runtime.workspaceCall(RuntimeContract.Calls.CreationOptions.self, { workspace, _ in
+             RuntimeContract.CreationOptionsParams(workspaceId: workspace, projectId: projectId, includeOffline: true)
+           }),
+           let offlineOptions = try? JSONDecoder().decode(CreationOptions.self, from: JSONEncoder().encode(offlineResult)) {
+          options = mergeReadyCloudCreationOptions(
+            base: baseOptions,
+            offline: offlineOptions,
+            readyCloudMachineIds: readyIds,
+            realOnlineMachineIds: CloudMachinesStore.shared.realOnlineMachineIds(for: workspaceId)
+          )
+        } else {
+          options = baseOptions
+        }
+        #else
+        options = baseOptions
+        #endif
         let value = CreateJSON.encode(options)
         LocalStore.queue.async { try? LocalStore.shared.write(cacheKey, value, generation: generation) }
         return options

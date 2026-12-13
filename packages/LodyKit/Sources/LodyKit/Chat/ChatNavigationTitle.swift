@@ -317,6 +317,30 @@ enum ChatNavigationTitle {
         symbol = "checkmark.circle"
         color = secondaryColor
         displayName = machine
+      case "cloud_awake":
+        symbol = "cloud"
+        color = secondaryColor
+        displayName = machine
+      case "cloud_asleep":
+        symbol = "moon.fill"
+        color = secondaryColor
+        displayName = machine + " · " + CloudMachineFormatting.displayStateShortLabel(.asleep)
+      case "cloud_stopping":
+        symbol = "moon.fill"
+        color = secondaryColor
+        displayName = machine + " · " + CloudMachineFormatting.displayStateShortLabel(.stopping)
+      case "cloud_waking":
+        symbol = "cloud"
+        color = secondaryColor
+        displayName = machine + " · " + CloudMachineFormatting.displayStateLabel(.waking)
+      case "cloud_updating":
+        symbol = "cloud"
+        color = secondaryColor
+        displayName = machine + " · " + CloudMachineFormatting.displayStateShortLabel(.updatingSpec)
+      case "cloud_error":
+        symbol = "exclamationmark.triangle.fill"
+        color = LodyUIColor.warningDefault
+        displayName = machine + " · " + CloudMachineFormatting.displayStateLabel(.error)
       case "offline":
         symbol = "exclamationmark.triangle.fill"
         color = LodyUIColor.warningDefault

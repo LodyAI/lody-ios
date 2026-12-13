@@ -301,11 +301,12 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       if let action = body["action"] as? String { self?.contextAction(action) }
     }
     wireMentionEvents()
-    observers = (source.changes + [UIApplication.didBecomeActiveNotification, UIApplication.didEnterBackgroundNotification, .lodyPreferencesDidChange, .lodyWorkspaceRoleDidChange, .lodyWorkspaceEncryptionObserved]).map { name in
+    observers = (source.changes + [UIApplication.didBecomeActiveNotification, UIApplication.didEnterBackgroundNotification, .lodyPreferencesDidChange, .lodyWorkspaceRoleDidChange, .lodyWorkspaceEncryptionObserved, .lodyCloudMachinesDidChange]).map { name in
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
         let activated = note.name == UIApplication.didBecomeActiveNotification
         let backgrounded = note.name == UIApplication.didEnterBackgroundNotification
         let viewsChanged = note.name == .lodySessionViewsDidChange
+        let cloudChanged = note.name == .lodyCloudMachinesDidChange
         MainActor.assumeIsolated {
           if viewsChanged { self?.loadTabViews() }
           if backgrounded {
@@ -313,6 +314,9 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
             self?.feed?.setAutoReconnectActive(false)
             self?.displayErrorScheduler.cancel()
             return
+          }
+          if cloudChanged {
+            self?.composerModel.cloudStateChanged()
           }
           self?.render()
           if activated {
@@ -438,8 +442,9 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       startFeed(state)
     }
     chat.setAttachmentContext(Self.json(["workspaceId": state.workspaceId, "sessionId": sessionId]))
-    let signIn = !draft && (fixtureSignIn || state.presence.status(of: session.machineId) == "online" && !session.archived
-      && SessionDecision.canAuthenticate(session, capabilities: state.catalog.machineCapabilities[session.machineId]))
+    let isCloudOperational = CloudMachinesStore.shared.readyCloudMachineIds(for: state.workspaceId).contains(session.machineId)
+    let signIn = !draft && (fixtureSignIn || ((state.presence.status(of: session.machineId) == "online" || isCloudOperational) && !session.archived
+      && SessionDecision.canAuthenticate(session, capabilities: state.catalog.machineCapabilities[session.machineId])))
     if chat.proposalUserID != state.userId || chat.agentSignInAvailable != signIn {
       chat.proposalUserID = state.userId
       chat.agentSignInAvailable = signIn
@@ -450,7 +455,25 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     let tabs = DirectoryTabs.sessions(current: session, all: tabSessions)
     chat.setDirectoryTabs("", symbol: "")
     chat.setNavigationMachine(state.catalog.machineNames[session.machineId] ?? "")
-    chat.setNavigationMachineState(state.presence.status(of: session.machineId))
+    let realOnlineIds = Set(state.presence.onlineMachineIds)
+    if let cloud = CloudMachinesStore.shared.displayInfo(
+      workspaceId: state.workspaceId,
+      machineId: session.machineId,
+      realOnlineIds: realOnlineIds
+    ) {
+      let navState: String
+      switch cloud.displayState {
+      case .awake: navState = "cloud_awake"
+      case .asleep: navState = "cloud_asleep"
+      case .stopping: navState = "cloud_stopping"
+      case .waking: navState = "cloud_waking"
+      case .updatingSpec, .provisioning: navState = "cloud_updating"
+      case .error: navState = "cloud_error"
+      }
+      chat.setNavigationMachineState(navState)
+    } else {
+      chat.setNavigationMachineState(state.presence.status(of: session.machineId))
+    }
     let viewedTabs = tabs.map { session in
       var viewed = session
       if let at = tabViews[session.id] { viewed.lastViewedMessageAt = max(viewed.lastViewedMessageAt ?? -.infinity, at) }
@@ -1089,9 +1112,39 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
     guard let session = activeSession,
       let name = state.catalog.machineNames[session.machineId], !name.isEmpty,
       (parent ?? self).presentedViewController == nil else { return }
-    let panel = UIHostingController(rootView: ChatMachinePanel(name: name, machine: .init(
-      id: session.machineId, workspaceId: state.workspaceId,
-      status: state.presence.status(of: session.machineId), members: Array(chat.members.values))))
+    let realOnlineIds = Set(state.presence.onlineMachineIds)
+    let cloud = CloudMachinesStore.shared.displayInfo(
+      workspaceId: state.workspaceId,
+      machineId: session.machineId,
+      realOnlineIds: realOnlineIds
+    )
+    let panel = UIHostingController(rootView: ChatMachinePanel(
+      name: name,
+      machine: .init(
+        id: session.machineId, workspaceId: state.workspaceId,
+        status: state.presence.status(of: session.machineId), members: Array(chat.members.values),
+        cloud: cloud
+      ),
+      allowsPlaintextCloud: { WorkspaceModePins.shared.allowsPlaintextOnlyFeature($0) },
+      cloudDisplay: { wsId, mId in
+        CloudMachinesStore.shared.displayInfo(
+          workspaceId: wsId,
+          machineId: mId,
+          realOnlineIds: Set(self.source.state.presence.onlineMachineIds)
+        )
+      },
+      onRefreshCloud: { wsId in
+        _ = await CloudMachinesStore.shared.refresh(workspaceId: wsId)
+      },
+      onWakeCloud: { wsId, mId in
+        _ = try await CloudMachinesStore.shared.ensureAwake(
+          workspaceId: wsId,
+          machineId: mId,
+          reason: .manual,
+          force: true
+        )
+      }
+    ))
     panel.modalPresentationStyle = .popover
     panel.view.accessibilityIdentifier = "machine-details-popover"
     panel.popoverPresentationController?.delegate = self

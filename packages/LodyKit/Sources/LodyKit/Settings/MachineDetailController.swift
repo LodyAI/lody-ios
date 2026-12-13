@@ -11,12 +11,15 @@ final class MachineDetailController: UIViewController {
   private let onMutated: @MainActor () -> Void
 
   private var busy = false
+  private var cloudBusy = false
   private var pinging = false
   private var pingLatencyMs: Int?
   private var pingFailed = false
   private var revocableCredentials = 0
   private var pendingShare: Bool?
   private var version = 0
+  private var cloudObserver: NSObjectProtocol?
+  private var roleObserver: NSObjectProtocol?
 
   private lazy var heroRegistration = UICollectionView.CellRegistration<UICollectionViewListCell, MachineHeroContent> { cell, _, content in
     cell.contentConfiguration = content
@@ -48,8 +51,32 @@ final class MachineDetailController: UIViewController {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
 
-  private var canRename: Bool { live && machine.access.isOwn && !busy }
-  private var isOnline: Bool { machine.online(presenceState: snapshot.presenceState) == true }
+  private var canRename: Bool { live && machine.access.isOwn && !isCloudMachine && !busy }
+  private var isCloudMachine: Bool { machine.isCloud || resolvedCloud != nil }
+  private var isOnline: Bool {
+    if let cloud = resolvedCloud { return cloud.displayState == .awake }
+    return machine.online(presenceState: snapshot.presenceState) == true
+  }
+  private var resolvedCloud: CloudMachineDisplayInfo? {
+    guard !snapshot.encrypted, machine.isCloud else { return nil }
+    if let liveInfo = CloudMachinesStore.shared.displayInfo(workspaceId: snapshot.workspaceId, machineId: machine.id) {
+      return liveInfo
+    }
+    guard WorkspaceModePins.shared.allowsPlaintextOnlyFeature(snapshot.workspaceId) else { return nil }
+    return machine.cloud
+  }
+  private var canAdminCloud: Bool {
+    if live && !snapshot.overlay.memberNames.isEmpty {
+      return snapshot.overlay.isWorkspaceAdmin
+    }
+    return snapshot.overlay.isWorkspaceAdmin
+      || WorkspaceMembers.isAdmin(userId: snapshot.userId, workspaceId: snapshot.workspaceId) == true
+  }
+
+  isolated deinit {
+    if let cloudObserver { NotificationCenter.default.removeObserver(cloudObserver) }
+    if let roleObserver { NotificationCenter.default.removeObserver(roleObserver) }
+  }
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -60,8 +87,23 @@ final class MachineDetailController: UIViewController {
     list.setRefreshEnabled(true)
     list.setPlaceholder("")
     view.addSubview(list)
+    cloudObserver = NotificationCenter.default.addObserver(forName: .lodyCloudMachinesDidChange, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { self?.render() }
+    }
+    roleObserver = NotificationCenter.default.addObserver(forName: .lodyWorkspaceRoleDidChange, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { self?.render() }
+    }
     render()
     loadCredentials()
+    if !snapshot.encrypted && machine.isCloud {
+      let workspaceId = snapshot.workspaceId
+      let userId = snapshot.userId
+      Task { @MainActor [weak self] in
+        _ = await CloudMachinesStore.shared.refresh(workspaceId: workspaceId)
+        await WorkspaceMembers.load(userId: userId, workspaceId: workspaceId) { _ in }
+        self?.render()
+      }
+    }
   }
 
   override func didMove(toParent parent: UIViewController?) {
@@ -102,12 +144,16 @@ final class MachineDetailController: UIViewController {
     let userId = snapshot.userId, workspaceId = snapshot.workspaceId, encrypted = snapshot.encrypted
     let machineId = machine.id
     Task { [weak self, service] in
+      if !encrypted && self?.machine.isCloud == true {
+        _ = await CloudMachinesStore.shared.refresh(workspaceId: workspaceId, force: true)
+      }
       let next = try? await service.load(userId, workspaceId, encrypted)
       guard let self, self.version == current else { return }
       if let next {
         self.snapshot = next
         self.live = true
-        if let updated = MachinesProjection.resolve(next).first(where: { $0.id == machineId }) {
+        let cloudMap = next.encrypted ? [:] : CloudMachinesStore.shared.displayInfoMap(for: next.workspaceId)
+        if let updated = MachinesProjection.resolve(next, cloudMachines: cloudMap).first(where: { $0.id == machineId }) {
           self.machine = updated
         }
         self.onMutated()
@@ -141,6 +187,10 @@ final class MachineDetailController: UIViewController {
     renderHeader()
     var sections: [LodyListSection] = [heroSection()]
 
+    if let cloudSection = cloudComputeSection() {
+      sections.append(cloudSection)
+    }
+
     if MachinesProjection.sharingApplies(machine, snapshot: snapshot), live {
       var share = LodyListRow()
       share.id = "share-toggle"
@@ -160,7 +210,7 @@ final class MachineDetailController: UIViewController {
     }
     if !resources.isEmpty { sections.append(section("resources", resources)) }
 
-    if live, machine.access.isOwn, isOnline {
+    if live, !isCloudMachine, machine.access.isOwn, isOnline {
       var ping = LodyListRow()
       ping.id = "ping"
       ping.image = "waveform.path.ecg"
@@ -177,10 +227,10 @@ final class MachineDetailController: UIViewController {
     }
 
     var danger: [LodyListRow] = []
-    if live, !snapshot.encrypted, machine.access.isOwn, revocableCredentials > 0 {
+    if live, !isCloudMachine, !snapshot.encrypted, machine.access.isOwn, revocableCredentials > 0 {
       danger.append(destructiveRow("revoke-credentials", symbol: "key.slash", title: MachinesProjection.text("revoke")))
     }
-    if live, machine.access.canDeleteOffline {
+    if live, !isCloudMachine, machine.access.canDeleteOffline {
       danger.append(destructiveRow("remove-offline", symbol: "trash", title: MachinesProjection.text("remove")))
     }
     if !danger.isEmpty { sections.append(section("danger", danger)) }
@@ -188,16 +238,89 @@ final class MachineDetailController: UIViewController {
     list.setSections(sections, animated: false)
   }
 
+  private func cloudComputeSection() -> LodyListSection? {
+    guard isCloudMachine, !snapshot.encrypted else { return nil }
+    guard let cloud = resolvedCloud else { return nil }
+
+    var rows: [LodyListRow] = []
+
+    var powerRow = LodyListRow()
+    powerRow.id = "cloud-power"
+    powerRow.image = cloud.displayState == .asleep || cloud.displayState == .stopping ? "moon.fill" : "bolt.fill"
+    powerRow.title = String(localized: "cloudMachines.compute.powerStateLabel", bundle: .lody)
+    let stateLabel = cloud.displayState == .provisioning
+      ? CloudMachineFormatting.provisionStageLabel(cloud.provisionStage)
+      : CloudMachineFormatting.displayStateLabel(cloud.displayState)
+    powerRow.value = stateLabel
+    rows.append(powerRow)
+
+    var specRow = LodyListRow()
+    specRow.id = "cloud-spec"
+    specRow.image = "cpu"
+    specRow.title = String(localized: "cloudMachines.compute.specLabel", bundle: .lody)
+    specRow.value = CloudMachineFormatting.shapeLabel(cloud.shape)
+    rows.append(specRow)
+
+    if let region = CloudMachineFormatting.regionDisplayLabel(cloud.region) {
+      var regionRow = LodyListRow()
+      regionRow.id = "cloud-region"
+      regionRow.image = "globe"
+      regionRow.title = String(localized: "cloudMachines.regionLabel", bundle: .lody)
+      regionRow.value = region
+      rows.append(regionRow)
+    }
+
+    if cloud.displayState == .error, let errorText = cloud.sanitizedLastError {
+      var errorRow = LodyListRow()
+      errorRow.id = "cloud-error"
+      errorRow.image = "exclamationmark.triangle.fill"
+      errorRow.imageTint = "orange"
+      errorRow.title = CloudMachineFormatting.displayStateLabel(.error)
+      errorRow.subtitle = errorText
+      errorRow.wrapSubtitle = true
+      rows.append(errorRow)
+    }
+
+    if cloud.isWakeable || cloud.displayState == .waking {
+      var wakeRow = LodyListRow()
+      wakeRow.id = "cloud-wake"
+      wakeRow.image = "bolt.fill"
+      wakeRow.title = cloud.displayState == .waking
+        ? CloudMachineFormatting.wakingIndicatorLabel()
+        : CloudMachineFormatting.wakeActionLabel()
+      wakeRow.action = cloud.isWakeable && !cloudBusy && !busy
+      rows.append(wakeRow)
+    }
+
+    if cloud.displayState == .awake && canAdminCloud {
+      var sleepRow = LodyListRow()
+      sleepRow.id = "cloud-sleep"
+      sleepRow.image = "moon.fill"
+      sleepRow.title = CloudMachineFormatting.sleepActionLabel()
+      sleepRow.action = !cloudBusy && !busy
+      rows.append(sleepRow)
+    }
+
+    var section = section("cloud-compute", rows)
+    section.header = String(localized: "cloudMachines.compute.title", bundle: .lody)
+    section.footer = String(localized: "cloudMachines.compute.autoSleepNote", bundle: .lody)
+    return section
+  }
+
   private func heroSection() -> LodyListSection {
+    let cloud = resolvedCloud
+    var effectiveMachine = machine
+    if let cloud { effectiveMachine.cloud = cloud }
     var hero = LodyListRow()
     hero.id = "hero"
-    hero.title = machine.displayName
+    hero.title = effectiveMachine.displayName
     hero.action = canRename
     let content = MachineHeroContent(
-      name: machine.displayName,
-      detail: machine.detailLine,
-      symbol: machine.symbol,
-      online: machine.online(presenceState: snapshot.presenceState)
+      name: effectiveMachine.displayName,
+      detail: effectiveMachine.detailLine,
+      symbol: effectiveMachine.symbol,
+      online: effectiveMachine.online(presenceState: snapshot.presenceState),
+      statusOverride: cloud.map { CloudMachineFormatting.listStatus(for: $0) }
     )
     let registration = heroRegistration
     let editable = canRename
@@ -257,7 +380,60 @@ final class MachineDetailController: UIViewController {
     case "agents": openResources(.agents)
     case "revoke-credentials": confirmRevoke()
     case "remove-offline": confirmRemove()
+    case "cloud-wake": wakeCloudMachine()
+    case "cloud-sleep": sleepCloudMachine()
     default: break
+    }
+  }
+
+  private func wakeCloudMachine() {
+    guard isCloudMachine, !cloudBusy, !busy, !snapshot.encrypted else { return }
+    let workspaceId = snapshot.workspaceId
+    let machineId = machine.id
+    cloudBusy = true
+    render()
+    Task { @MainActor [weak self] in
+      defer {
+        self?.cloudBusy = false
+        self?.render()
+      }
+      do {
+        _ = try await CloudMachinesStore.shared.ensureAwake(
+          workspaceId: workspaceId,
+          machineId: machineId,
+          reason: .manual,
+          force: true
+        )
+      } catch {
+        let message = CloudMachineFormatting.mapOperationError(
+          error,
+          fallback: String(localized: "cloudMachines.compute.wakeFailed", bundle: .lody)
+        )
+        LodyToastOverlay.shared.show(message: message, kind: .error)
+      }
+    }
+  }
+
+  private func sleepCloudMachine() {
+    guard isCloudMachine, !cloudBusy, !busy, !snapshot.encrypted, canAdminCloud else { return }
+    let workspaceId = snapshot.workspaceId
+    let machineId = machine.id
+    cloudBusy = true
+    render()
+    Task { @MainActor [weak self] in
+      defer {
+        self?.cloudBusy = false
+        self?.render()
+      }
+      do {
+        try await CloudMachinesStore.shared.sleep(workspaceId: workspaceId, machineId: machineId)
+      } catch {
+        let message = CloudMachineFormatting.mapOperationError(
+          error,
+          fallback: String(localized: "cloudMachines.compute.sleepFailed", bundle: .lody)
+        )
+        LodyToastOverlay.shared.show(message: message, kind: .error)
+      }
     }
   }
 
@@ -395,6 +571,7 @@ struct MachineHeroContent: UIContentConfiguration, Hashable {
   var detail: String
   var symbol: String
   var online: Bool?
+  var statusOverride: String? = nil
 
   var accessibilityLabel: String {
     var parts = [name, detail]
@@ -488,7 +665,12 @@ final class MachineHeroView: UIView, UIContentView {
     detail.text = current.detail
     detail.isHidden = current.detail.isEmpty
     glyph.image = UIImage(systemName: current.symbol)
-    ring.isHidden = current.online == nil
-    dot.backgroundColor = current.online == true ? .systemGreen : .systemGray3
+    if let overrideStatus = current.statusOverride, let color = LodyListStatus.color(overrideStatus) {
+      ring.isHidden = false
+      dot.backgroundColor = color
+    } else {
+      ring.isHidden = current.online == nil
+      dot.backgroundColor = current.online == true ? .systemGreen : .systemGray3
+    }
   }
 }

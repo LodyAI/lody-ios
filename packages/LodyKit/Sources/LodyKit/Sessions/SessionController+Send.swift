@@ -85,6 +85,7 @@ extension SessionController {
         return
       }
       guard !self.composerModel.awaitingAgent else { return }
+      self.wakeSessionCloudMachineAutomatic(machineId: self.activeSession?.machineId)
       self.sender?.submit(
         body,
         choice: self.composerModel.sendChoice,
@@ -101,6 +102,7 @@ extension SessionController {
         if let record = self.sender?.record, record.sendId == id, record.phase == "failed", record.creation != nil {
           self.presentFailedCreationActions(record)
         } else {
+          self.wakeSessionCloudMachineAutomatic(machineId: self.activeSession?.machineId)
           self.sender?.retry(id)
         }
       }
@@ -122,6 +124,7 @@ extension SessionController {
       self.present(alert, animated: true)
     }
     chat.composer.onRunConfig = { [weak self] in self?.presentRunConfig() }
+    chat.composer.onCloudWake = { [weak self] in self?.wakeSessionCloudMachine() }
     chat.composer.onMcpSelectionChange = { [weak self] ids in self?.composerModel.setSelectedMcpIds(ids) }
     // Quotes need the conversation's computer to advertise `messageQuotes` (web gate).
     chat.composer.quotesSupported = { [weak self] in self?.supportsMessageQuotes == true }
@@ -182,6 +185,7 @@ extension SessionController {
 
   private func retryPendingInput(_ id: String) {
     let workspace = source.state.workspaceId, user = source.state.userId
+    wakeSessionCloudMachineAutomatic(machineId: activeSession?.machineId)
     Task { @MainActor [weak self] in
       guard let self, self.source.state.workspaceId == workspace, self.source.state.userId == user else { return }
       do {
@@ -302,6 +306,9 @@ extension SessionController {
 
   func controlTurn(_ action: String, messageId: String? = nil) {
     guard let session = source.state.catalog.session(sessionId), let state = feed?.state else { return }
+    if action == "steer" {
+      wakeSessionCloudMachineAutomatic(machineId: session.machineId)
+    }
     control.act(
       action, messageId: messageId, session: session, transcript: state.transcript, live: state.controlReady,
       overflow: state.overflow, steerable: composerModel.steerable
@@ -344,6 +351,7 @@ extension SessionController {
       return
     }
     let message = body["text"] as? String ?? ""
+    wakeSessionCloudMachineAutomatic(machineId: draft.machineId)
     let shown = (body["displayText"] as? String).flatMap { $0.isEmpty ? nil : $0 }
     let title = CreateDraftRecord.title(shown ?? message, fallback: String(localized: "session.tabs.defaultTitle", bundle: .lody))
     let createdAt = CreateDraftRecord.now()
@@ -455,6 +463,44 @@ extension SessionController {
     let busy = control.running || sender?.awaitingReply == true || sender?.sending == true || OutboxDispatcher.busy.contains(session.status)
     composer["actionBar"] = draft ? [:] : actionBarState(session, busy: busy)
     composer["usage"] = sessionUsage(session, feed: feed)
+    if let cloud = CloudMachinesStore.shared.displayInfo(
+      workspaceId: state.workspaceId,
+      machineId: session.machineId,
+      realOnlineIds: Set(state.presence.onlineMachineIds)
+    ) {
+      switch cloud.displayState {
+      case .asleep, .stopping:
+        composer["cloudStatus"] = [
+          "text": CloudMachineFormatting.sleepingHintLabel(),
+          "busy": false,
+          "canWake": true,
+          "isError": false,
+        ] as [String: Any]
+      case .waking:
+        composer["cloudStatus"] = [
+          "text": CloudMachineFormatting.wakingIndicatorLabel(),
+          "busy": true,
+          "canWake": false,
+          "isError": false,
+        ] as [String: Any]
+      case .updatingSpec:
+        composer["cloudStatus"] = [
+          "text": CloudMachineFormatting.updatingSpecIndicatorLabel(),
+          "busy": true,
+          "canWake": false,
+          "isError": false,
+        ] as [String: Any]
+      case .error:
+        composer["cloudStatus"] = [
+          "text": cloud.sanitizedLastError ?? CloudMachineFormatting.displayStateLabel(.error),
+          "busy": false,
+          "canWake": false,
+          "isError": true,
+        ] as [String: Any]
+      case .awake, .provisioning:
+        break
+      }
+    }
     adjustComposer(&composer)
     apply("composer", Self.json(composer), chat.setComposerState)
     chat.setLiveStatusLabel(draft ? nil : SessionLiveStatusLabel.text(for: feed.liveStatus))
@@ -603,6 +649,40 @@ extension SessionController {
     guard live, let remaining = SessionQuota.remaining(count: count, tier: composerModel.tier) else { return "" }
     if remaining == 0 { return String(localized: "chat.composer.freeTurnLimit", bundle: .lody) }
     return String.localizedStringWithFormat(String(localized: "chat.composer.freeTurnsRemaining", bundle: .lody), remaining)
+  }
+
+  func wakeSessionCloudMachineAutomatic(machineId: String? = nil) {
+    let workspaceId = source.state.workspaceId
+    let targetMachineId = machineId ?? activeSession?.machineId ?? ""
+    guard !workspaceId.isEmpty, !targetMachineId.isEmpty else { return }
+    Task { @MainActor in
+      _ = try? await CloudMachinesStore.shared.ensureAwake(
+        workspaceId: workspaceId,
+        machineId: targetMachineId,
+        reason: .send
+      )
+    }
+  }
+
+  func wakeSessionCloudMachine() {
+    let workspaceId = source.state.workspaceId
+    guard let machineId = activeSession?.machineId, !workspaceId.isEmpty, !machineId.isEmpty else { return }
+    Task { @MainActor in
+      do {
+        _ = try await CloudMachinesStore.shared.ensureAwake(
+          workspaceId: workspaceId,
+          machineId: machineId,
+          reason: .manual,
+          force: true
+        )
+      } catch {
+        let message = CloudMachineFormatting.mapOperationError(
+          error,
+          fallback: String(localized: "cloudMachines.compute.wakeFailed", bundle: .lody)
+        )
+        LodyToastOverlay.shared.show(message: message, kind: .error)
+      }
+    }
   }
 
   private func announceQuota(live: Bool, locked: Bool) {

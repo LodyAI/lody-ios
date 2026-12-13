@@ -47,6 +47,7 @@ final class AgentProvidersController: UIViewController {
   private var observer: NSObjectProtocol?
   private var providersObserver: NSObjectProtocol?
   private var refreshObserver: NSObjectProtocol?
+  private var cloudObserver: NSObjectProtocol?
   private var retryTask: Task<Void, Never>?
   private var refreshing: (machineId: String, id: String, text: String)?
   private var trailingButtons: [String: LodyListAccessoryButton] = [:]
@@ -97,6 +98,7 @@ final class AgentProvidersController: UIViewController {
     if let observer { NotificationCenter.default.removeObserver(observer) }
     if let providersObserver { NotificationCenter.default.removeObserver(providersObserver) }
     if let refreshObserver { NotificationCenter.default.removeObserver(refreshObserver) }
+    if let cloudObserver { NotificationCenter.default.removeObserver(cloudObserver) }
   }
 
   override func viewDidLoad() {
@@ -155,6 +157,9 @@ final class AgentProvidersController: UIViewController {
         }
       }
     }
+    cloudObserver = NotificationCenter.default.addObserver(forName: .lodyCloudMachinesDidChange, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { self?.render() }
+    }
     restoreThenRefresh()
   }
 
@@ -178,7 +183,19 @@ final class AgentProvidersController: UIViewController {
   }
 
   private var machine: AgentProviderMachine? {
-    snapshot.flatMap { AgentProviderSections.selected($0, id: selectedID) }
+    snapshot.map(withCloudState).flatMap { AgentProviderSections.selected($0, id: selectedID) }
+  }
+
+  private func withCloudState(_ raw: AgentProviderSnapshot) -> AgentProviderSnapshot {
+    let cloudMap = CloudMachinesStore.shared.displayInfoMap(for: scope.workspaceId)
+    guard !cloudMap.isEmpty else { return raw }
+    var next = raw
+    next.machines = raw.machines.map { item in
+      var copy = item
+      copy.cloud = cloudMap[item.id]
+      return copy
+    }
+    return next
   }
 
   private func refresh(machineID: String? = nil, retryAttempt: Int = 0) {
@@ -247,7 +264,8 @@ final class AgentProvidersController: UIViewController {
     ), to: list)
     list.setRefreshing(false)
     list.setPlaceholder(snapshot?.machines.isEmpty == true ? AgentProviderSections.text("noMachines") : "")
-    list.setSections(snapshot.map { snapshot -> [LodyListSection] in
+    list.setSections(snapshot.map { rawSnapshot -> [LodyListSection] in
+      let snapshot = withCloudState(rawSnapshot)
       let usage = agentUsage()
       let sections = AgentProviderSections.make(snapshot, selectedID: selectedID, busy: busy || !live, usage: usage, refreshing: refreshing)
       guard let machine else { return sections }
@@ -366,7 +384,7 @@ final class AgentProvidersController: UIViewController {
   }
 
   private func renderHeader() {
-    addItem.isEnabled = live && !busy && machine.map { $0.canManage && $0.online } == true
+    addItem.isEnabled = live && !busy && machine.map { $0.canManage && $0.isOperational } == true
     if parent?.navigationItem.rightBarButtonItems?.first !== addItem {
       parent?.navigationItem.rightBarButtonItems = [addItem]
     }
@@ -376,7 +394,7 @@ final class AgentProvidersController: UIViewController {
     if ["refresh", "noticeAction", "unavailableAction"].contains(name) { refresh(); return }
     guard let id = body["id"] as? String else { return }
     guard !busy, let machine else { return }
-    if id == "providers-empty", live, machine.canManage, machine.online {
+    if id == "providers-empty", live, machine.canManage, machine.isOperational {
       startAddFlow()
       return
     }
@@ -388,14 +406,15 @@ final class AgentProvidersController: UIViewController {
       case "edit": pushEditor(for: item, selectedOption: nil, from: self)
       case "delete" where live && !item.readOnly && machine.canManage:
         confirmDelete(name: item.name) { [weak self] in self?.mutate("delete", item: item) }
-      case "refresh" where live && machine.online && !item.readOnly && !machine.readOnly:
+      case "refresh" where live && machine.isOperational && !item.readOnly && !machine.readOnly:
         refreshModels(item, machine: machine)
       default: break
       }
     } else if let setup = snapshot?.setups.first(where: { "provider-setup:\($0.id)" == id && $0.machineId == machine.id }) {
       if name == "rowAction", body["actionId"] as? String == "deleteSetup", setup.canDelete {
         confirmDelete(name: setup.name) { [weak self] in self?.mutate("deleteSetup", setup: setup) }
-      } else if setup.status == "awaiting-auth", machine.online, !machine.readOnly, machine.supportsAuthentication == true {
+      } else if setup.status == "awaiting-auth", machine.isOperational, !machine.readOnly, machine.supportsAuthentication == true {
+        triggerCloudWakeIfNeeded(machineId: machine.id)
         let target = ProviderTarget(workspaceId: scope.workspaceId, machineId: machine.id, id: setup.id)
         let controller = AgentProviderAuthController(target: target, methods: [], scope: scope, service: details)
         controller.authenticated = { [weak self] in self?.refresh() }
@@ -427,7 +446,7 @@ final class AgentProvidersController: UIViewController {
 
   /// Level 1 -> Level 2A (Type Picker) -> Level 2B (Configure), popping straight back to Level 1 on Create.
   private func startAddFlow() {
-    guard let machine, !busy, live, machine.canManage, machine.online else { return }
+    guard let machine, !busy, live, machine.canManage, machine.isOperational else { return }
     let options = availableCatalog(for: machine)
     var pickerRef: AgentProviderTypePickerController?
     let picker = AgentProviderTypePickerController(options: options) { [weak self] chosen in
@@ -440,7 +459,7 @@ final class AgentProvidersController: UIViewController {
 
   private func pushEditor(for item: AgentProviderItem?, selectedOption: AgentProviderCatalogItem?, from source: UIViewController) {
     guard let machine, !busy else { return }
-    if item == nil && (!live || !machine.canManage || !machine.online) { return }
+    if item == nil && (!live || !machine.canManage || !machine.isOperational) { return }
     let key = scope.key
     let editor = AgentProviderEditorController(
       machine: machine,
@@ -493,6 +512,7 @@ final class AgentProvidersController: UIViewController {
 
   private func mutate(_ action: String, item: AgentProviderItem? = nil, setup: AgentProviderSetup? = nil) {
     guard !busy, live, let machine, machine.canManage else { return }
+    triggerCloudWakeIfNeeded(machineId: machine.id)
     generation += 1
     let version = generation, key = scope.key
     let previous = snapshot
@@ -530,6 +550,7 @@ final class AgentProvidersController: UIViewController {
 
   private func refreshModels(_ item: AgentProviderItem, machine: AgentProviderMachine) {
     guard !busy, live else { return }
+    triggerCloudWakeIfNeeded(machineId: machine.id)
     generation += 1
     let version = generation, key = scope.key
     busy = true
@@ -561,6 +582,18 @@ final class AgentProvidersController: UIViewController {
 
   static func cloud(_ request: AgentProviderRequest) async throws -> AgentProviderSnapshot {
     try await DataRuntime.settingsCall(RuntimeContract.Calls.AgentProviders.self, request, as: AgentProviderSnapshot.self)
+  }
+
+  private func triggerCloudWakeIfNeeded(machineId: String) {
+    let workspaceId = scope.workspaceId
+    guard !workspaceId.isEmpty, !machineId.isEmpty else { return }
+    Task { @MainActor in
+      _ = try? await CloudMachinesStore.shared.ensureAwake(
+        workspaceId: workspaceId,
+        machineId: machineId,
+        reason: .send
+      )
+    }
   }
 }
 
@@ -669,11 +702,19 @@ private final class AgentMachineChip: UIControl {
     accessibilityIdentifier = "provider-machine-chip:\(machine.id)"
     isAccessibilityElement = true
     let name = machine.name.isEmpty ? machine.id : machine.name
-    let status = String(localized: String.LocalizationValue(machine.online ? "devices.online" : "devices.offline"), bundle: .lody)
+    let status: String
+    let dotColor: UIColor
+    if let cloud = machine.cloud {
+      status = CloudMachineFormatting.displayStateShortLabel(cloud.displayState)
+      dotColor = LodyListStatus.color(CloudMachineFormatting.listStatus(for: cloud)) ?? .tertiaryLabel
+    } else {
+      status = String(localized: String.LocalizationValue(machine.online ? "devices.online" : "devices.offline"), bundle: .lody)
+      dotColor = machine.online ? .systemGreen : .tertiaryLabel
+    }
     accessibilityLabel = [name, status, (machine.readOnly && (machine.agentBlock ?? "not-owner") == "not-owner") ? AgentProviderSections.text("teammateMachine") : ""].filter { !$0.isEmpty }.joined(separator: ", ")
 
     dot.layer.cornerRadius = 3.5
-    dot.backgroundColor = machine.online ? .systemGreen : .tertiaryLabel
+    dot.backgroundColor = dotColor
 
     icon.image = UIImage(systemName: AgentProviderSections.machineSymbol(machine))
     icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)

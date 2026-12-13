@@ -27,12 +27,14 @@ public final class LodyApplication {
     push.applicationDidBecomeActive(.shared)
     let auth = AuthSession.shared.snapshot
     shares.requestWake(ready: auth.localReady && !auth.busy)
+    CloudMachinesStore.shared.setForeground(true)
     if !LodyUIVerify.enabled { activities.handleDidBecomeActive() }
   }
   public func pushToken(_ data: Data) { PushNotifications.shared.deviceToken(data) }
   public func pushRegistrationFailed() { DiagnosticsStore.shared.record("notification", "apns_registration_failed") }
   public func background() {
     push.applicationDidEnterBackground(.shared)
+    CloudMachinesStore.shared.setForeground(false)
     if !LodyUIVerify.enabled { activities.handleDidEnterBackground() }
   }
   public func geometryChanged(in scene: UIWindowScene) { HomeController.current?.geometryChanged(in: scene) }
@@ -61,6 +63,7 @@ public final class LodyApplication {
     AuthSession.shared.stopRuntime = { [weak self] in
       self?.clearPendingLinkTimeout()
       if self?.link?.user != nil { self?.link = nil }
+      CloudMachinesStore.shared.reset()
       E2EESessionStore.shared.clearAll()
       SessionPreviewCache.shared.clearAll()
       LodyImagePipeline.clearAuthenticatedMemoryCache()
@@ -87,6 +90,9 @@ public final class LodyApplication {
         MainActor.assumeIsolated { self?.reconcile() }
       })
     }
+    observers.append(NotificationCenter.default.addObserver(forName: .lodyWorkspaceEncryptionObserved, object: nil, queue: .main) { _ in
+      MainActor.assumeIsolated { CloudMachinesStore.shared.handleWorkspaceModeChanged() }
+    })
     // After `CatalogSession`, which has cleared the list by now.
     observers.append(NotificationCenter.default.addObserver(forName: .lodyE2EEWorkspaceDidClose, object: nil, queue: .main) { note in
       guard let id = note.userInfo?["workspaceId"] as? String else { return }

@@ -176,6 +176,8 @@ struct CreateSessionForm {
   var machineNames: [String: String] = [:]
   /// Computer id to OS, for the computer's icon.
   var machineOs: [String: String] = [:]
+  /// Cloud machine metadata keyed by `lodyMachineId`, for status and wake affordances.
+  var cloudDisplayByMachineId: [String: CloudMachineDisplayInfo] = [:]
   var prefs: CreatePrefs?
   /// The workspace's Agent Roles readable by this user; nil until listed (no Role row then).
   var roles: [RuntimeContract.AgentRoleItem]?
@@ -206,6 +208,9 @@ struct CreateSessionForm {
     var ids: [String] = []
     for id in machineIds where !id.isEmpty && seen.insert(id).inserted { ids.append(id) }
     for id in machineNames.keys.sorted() where !id.isEmpty && seen.insert(id).inserted { ids.append(id) }
+    for id in cloudDisplayByMachineId.keys.sorted() where !id.isEmpty && seen.insert(id).inserted {
+      ids.append(id)
+    }
     return ids
   }
 

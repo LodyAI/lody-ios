@@ -64,6 +64,17 @@ final class AgentProviderReviewController: LodyFormController {
 
   private func decide(_ decision: String) {
     guard let review, !busy, scope.key == scopeKey else { return }
+    let workspaceId = scope.workspaceId
+    let machineId = machine.id
+    if !workspaceId.isEmpty, !machineId.isEmpty {
+      Task { @MainActor in
+        _ = try? await CloudMachinesStore.shared.ensureAwake(
+          workspaceId: workspaceId,
+          machineId: machineId,
+          reason: .send
+        )
+      }
+    }
     busy = true
     status.text = nil
     render()

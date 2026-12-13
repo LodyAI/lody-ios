@@ -15,11 +15,19 @@ import UIKit
 import UniformTypeIdentifiers
 
 private struct ChatComposerState: Decodable {
+  struct CloudStatus: Decodable, Equatable {
+    var text = ""
+    var busy = false
+    var canWake = false
+    var isError = false
+  }
+
   var mentionItems: [ChatMentionItem]?
   var actionBar: ChatActionBarState?
 #if !LODY_SHARE_EXTENSION
   var usage: ChatSessionUsage?
 #endif
+  var cloudStatus: CloudStatus?
   var editable = true
   var canSend = false
   var canMutateQueue: Bool?
@@ -617,6 +625,11 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   private let editorView = ChatComposerInput.makeEditorView()
   private lazy var input = editorView.textView as! ChatComposerInput
   private let hint = UILabel()
+  private let cloudStrip = UIStackView()
+  private let cloudIcon = UIImageView()
+  private let cloudSpinner = UIActivityIndicatorView(style: .medium)
+  private let cloudLabel = UILabel()
+  private let cloudWakeButton = UIButton(type: .system)
   private let notice = UIButton(type: .system)
   private let quotaNotice = UILabel()
   private let send = UIButton(type: .system)
@@ -699,6 +712,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   private var accessoryHeight: NSLayoutConstraint!
   private var hintLeading: NSLayoutConstraint!
   private var hintTop: NSLayoutConstraint!
+  private var cloudStripHeight: NSLayoutConstraint!
   private var noticeHeight: NSLayoutConstraint!
   private var quotaNoticeHeight: NSLayoutConstraint!
   private var quotaGap: NSLayoutConstraint!
@@ -786,6 +800,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   var previewBeforeSubmit: (() -> Bool)?
   var onStop: (() -> Void)?
   var onSteer: ((String) -> Void)?
+  var onCloudWake: (() -> Void)?
   var onQueueAction: ((ChatQueueAction) -> Void)?
   var onQueueEditSave: (([String: Any]) -> Void)?
   var onQueueEditCancel: ((String) -> Void)?
@@ -891,6 +906,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     guard previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory else { return }
     input.font = .dynamic(of: 17, compatibleWith: traitCollection)
     hint.font = input.font
+    cloudLabel.font = .dynamic(of: 13, compatibleWith: traitCollection)
     notice.titleLabel?.font = .dynamic(of: 13, compatibleWith: traitCollection)
     quotaNotice.font = .dynamic(of: 13, compatibleWith: traitCollection)
     updateComposer()
@@ -984,6 +1000,39 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       self.updateComposer()
       if removedQuote { self.saveDraft() }
     }
+    cloudStrip.axis = .horizontal
+    cloudStrip.alignment = .center
+    cloudStrip.spacing = 8
+    cloudStrip.isHidden = true
+    cloudIcon.contentMode = .scaleAspectFit
+    cloudIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+    cloudIcon.setContentHuggingPriority(.required, for: .horizontal)
+    cloudIcon.isHidden = true
+    cloudSpinner.hidesWhenStopped = true
+    cloudSpinner.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
+    cloudSpinner.setContentHuggingPriority(.required, for: .horizontal)
+    cloudLabel.font = .dynamic(of: 13)
+    cloudLabel.textColor = .secondaryLabel
+    cloudLabel.numberOfLines = 2
+    cloudLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    var wakeConfig = UIButton.Configuration.lodyGlass()
+    wakeConfig.title = CloudMachineFormatting.wakeActionLabel()
+    wakeConfig.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
+    wakeConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
+      var next = attrs
+      next.font = .dynamic(of: 12, weight: .medium)
+      return next
+    }
+    cloudWakeButton.configuration = wakeConfig
+    cloudWakeButton.setContentHuggingPriority(.required, for: .horizontal)
+    cloudWakeButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+    cloudWakeButton.isHidden = true
+    cloudWakeButton.addAction(UIAction { [weak self] _ in self?.onCloudWake?() }, for: .primaryActionTriggered)
+    cloudStrip.addArrangedSubview(cloudIcon)
+    cloudStrip.addArrangedSubview(cloudSpinner)
+    cloudStrip.addArrangedSubview(cloudLabel)
+    cloudStrip.addArrangedSubview(cloudWakeButton)
+
     notice.titleLabel?.font = .dynamic(of: 13)
     notice.titleLabel?.numberOfLines = 0
     notice.addTarget(self, action: #selector(restoreFailedDraft), for: .touchUpInside)
@@ -1025,6 +1074,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     // Its own glass panel: it must not also contribute to the composer's merged glass.
     addSubview(actionBar)
     actionBar.onAction = { [weak self] in self?.onPreview?("bar:" + $0) }
+    composer.contentView.addSubview(cloudStrip)
     composer.contentView.addSubview(notice)
     composer.contentView.addSubview(quotaNotice)
     composer.contentView.addSubview(inputSurface)
@@ -1045,7 +1095,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     for view in [queueEditBanner, attachmentBar, editorView, hint, accessoryBar, attach, attachmentStack, controls, collapsedMark, switchWarning, usageButton, send, grabber] {
       inputSurface.contentView.addSubview(view)
     }
-    for view in [composer, mentionPanel, mentionButton, permissionButton, queueView, queueEditBanner, actionBar, inputSurface, attachmentStack, notice, attachmentBar, quotaNotice, editorView, hint, accessoryBar, send, attach, modelButton, controls, collapsedMark, switchWarning, usageButton, grabber] {
+    for view in [composer, cloudStrip, mentionPanel, mentionButton, permissionButton, queueView, queueEditBanner, actionBar, inputSurface, attachmentStack, notice, attachmentBar, quotaNotice, editorView, hint, accessoryBar, send, attach, modelButton, controls, collapsedMark, switchWarning, usageButton, grabber] {
       view.translatesAutoresizingMaskIntoConstraints = false
     }
     switchWarning.setImage(UIImage(systemName: "exclamationmark.triangle.fill"), for: .normal)
@@ -1067,6 +1117,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     accessoryHeight = accessoryBar.heightAnchor.constraint(equalToConstant: 0)
     hintLeading = hint.leadingAnchor.constraint(equalTo: editorView.leadingAnchor, constant: 21)
     hintTop = hint.topAnchor.constraint(equalTo: editorView.topAnchor, constant: 13)
+    cloudStripHeight = cloudStrip.heightAnchor.constraint(equalToConstant: 0)
     noticeHeight = notice.heightAnchor.constraint(equalToConstant: 0)
     quotaNoticeHeight = quotaNotice.heightAnchor.constraint(equalToConstant: 0)
     quotaGap = inputSurface.topAnchor.constraint(equalTo: quotaNotice.bottomAnchor)
@@ -1097,7 +1148,11 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       mentionPanel.bottomAnchor.constraint(equalTo: bottomAnchor), mentionHeight,
       queueHeight, queueGap,
       actionBar.topAnchor.constraint(equalTo: notice.bottomAnchor), actionBarHeight,
-      notice.topAnchor.constraint(equalTo: composer.topAnchor), notice.leadingAnchor.constraint(equalTo: composer.leadingAnchor, constant: 20),
+      cloudStrip.topAnchor.constraint(equalTo: composer.topAnchor),
+      cloudStrip.leadingAnchor.constraint(equalTo: composer.leadingAnchor, constant: 20),
+      cloudStrip.trailingAnchor.constraint(equalTo: composer.trailingAnchor, constant: -20),
+      cloudStripHeight,
+      notice.topAnchor.constraint(equalTo: cloudStrip.bottomAnchor), notice.leadingAnchor.constraint(equalTo: composer.leadingAnchor, constant: 20),
       notice.trailingAnchor.constraint(equalTo: composer.trailingAnchor, constant: -20), noticeHeight,
       attachmentTop,
       attachmentBar.leadingAnchor.constraint(equalTo: inputSurface.contentView.leadingAnchor, constant: 16),
@@ -1991,6 +2046,30 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     // One row of capsules; the stacked fallback at very large text is taller.
     actionBarHeight.constant = showsBar ? actionBar.fittingHeight(width: max(0, bounds.width - 2 * laneInset)) : 0
     queueGap.constant = showsBar && queueHeight.constant > 0 ? 8 : 0
+    if !editing, let cloud = state.cloudStatus, !cloud.text.isEmpty {
+      cloudStrip.isHidden = false
+      cloudLabel.text = cloud.text
+      cloudLabel.textColor = cloud.isError ? LodyUIColor.warningDefault : .secondaryLabel
+      cloudIcon.isHidden = cloud.busy
+      if cloud.busy {
+        cloudSpinner.startAnimating()
+      } else {
+        cloudSpinner.stopAnimating()
+        let symbol = cloud.isError ? "exclamationmark.triangle.fill" : "moon.fill"
+        cloudIcon.image = UIImage(systemName: symbol)
+        cloudIcon.tintColor = cloud.isError ? LodyUIColor.warningDefault : .secondaryLabel
+      }
+      cloudWakeButton.isHidden = !cloud.canWake
+      let labelWidth = max(1, bounds.width - 40 - 24 - (cloud.canWake ? 80 : 0))
+      let textSize = cloudLabel.sizeThatFits(CGSize(width: labelWidth, height: .greatestFiniteMagnitude))
+      cloudStripHeight.constant = max(36, ceil(textSize.height) + 12)
+    } else {
+      cloudSpinner.stopAnimating()
+      cloudIcon.isHidden = true
+      cloudWakeButton.isHidden = true
+      cloudStrip.isHidden = true
+      cloudStripHeight.constant = 0
+    }
     let noticeText = failedDraft == nil ? (displayError ?? state.notice) : String(localized: "native.chat.composer.failedDraft", bundle: .lody)
     let canRestoreDraft = failedDraft != nil
     notice.setTitle(noticeText, for: .normal)
@@ -2045,7 +2124,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     hintLeading.constant = leadingInset + input.textContainer.lineFragmentPadding
     hintTop.constant = topInset
     let height = input.sizeThatFits(CGSize(width: max(1, input.bounds.width), height: .greatestFiniteMagnitude)).height
-    let others = queueHeight.constant + queueGap.constant + actionBarHeight.constant + noticeHeight.constant + queueEditBannerHeight.constant + attachmentTop.constant + attachmentHeight.constant + quotaNoticeHeight.constant + accessoryHeight.constant + grabberHeight.constant + (expanded ? 8 : 16)
+    let others = queueHeight.constant + queueGap.constant + actionBarHeight.constant + cloudStripHeight.constant + noticeHeight.constant + queueEditBannerHeight.constant + attachmentTop.constant + attachmentHeight.constant + quotaNoticeHeight.constant + accessoryHeight.constant + grabberHeight.constant + (expanded ? 8 : 16)
     // Attached media takes the third line's room so larger previews grow upward
     // without adding an empty writing line. Typed text can still grow naturally.
     var minimumHeight: CGFloat = 132
