@@ -10,25 +10,26 @@ struct CatalogDelta {
 
   struct Update: Sendable {
     let catalog: SessionCatalog
-    let syncedAt: Int
-    let saved: @Sendable () -> String
+    let rows: CatalogRows<CatalogRow>
+    var syncedAt: Int { rows.syncedAt }
+    func saved() -> String { rows.saved(json: \.json) }
   }
 
   // Keep the wire slot even for an unreadable record. Later copy offsets
   // refer to the sender's array, while the UI follows the cache's lossy decode.
   private final class Row<Value: Decodable & Sendable>: Sendable {
-    let json: String
+    let storage: CatalogRow
     let value: Value?
 
     init(_ json: String) throws {
-      self.json = json
+      storage = CatalogRow(json: json)
       value = try JSONDecoder().decode(Lossy<Value>.self, from: Data(json.utf8)).value
     }
   }
 
   private var projects = [Row<SessionProject>]()
   private var sessions = [Row<SessionItem>]()
-  private var metadata = [String]()
+  private var metadata = [CatalogRow]()
   private var projection = SessionCatalog()
   private var revision = 0
 
@@ -107,10 +108,10 @@ struct CatalogDelta {
     else { throw Failure.gap }
     let newProjects = try apply(changes[.projects], to: reset ? [] : projects, decode: Row<SessionProject>.init)
     let newSessions = try apply(changes[.sessions], to: reset ? [] : sessions, decode: Row<SessionItem>.init)
-    let newMetadata = try apply(changes[.metadata], to: reset ? [] : metadata) { $0 }
+    let newMetadata = try apply(changes[.metadata], to: reset ? [] : metadata, decode: CatalogRow.init)
     var next = projection
     if changes[.metadata] != nil {
-      let meta = newMetadata.joined()
+      let meta = newMetadata.map(\.json).joined()
       guard meta.last == "}", let decoded = SessionCatalog.decode(saved:
         Data(#"{"catalog":\#(meta.dropLast()),"projects":[],"sessions":[]},"syncedAt":\#(time)}"#.utf8)
       ) else { throw Failure.gap }
@@ -130,15 +131,9 @@ struct CatalogDelta {
     metadata = newMetadata
     projection = next
     revision = synced
-    // Preserve fields used by settings and offline restore without encoding
-    // the whole list on every incoming update.
-    return Update(catalog: next, syncedAt: time) {
-      let prefix = newMetadata.joined().dropLast()
-      let clock = nowMs.map { #","statusNowMs":\#($0)"# } ?? ""
-      let projects = newProjects.lazy.map(\.json).joined(separator: ",")
-      let sessions = newSessions.lazy.map(\.json).joined(separator: ",")
-      return #"{"catalog":\#(prefix),"projects":[\#(projects)],"sessions":[\#(sessions)]},"syncedAt":\#(time)\#(clock)}"#
-    }
+    let rows = CatalogRows(metadata: newMetadata, projects: newProjects.map(\.storage),
+                           sessions: newSessions.map(\.storage), syncedAt: time, nowMs: nowMs)
+    return Update(catalog: next, rows: rows)
   }
 }
 

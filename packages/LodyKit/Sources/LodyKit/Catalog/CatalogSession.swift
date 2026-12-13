@@ -44,7 +44,7 @@ final class CatalogSession {
     let key: String
     let workspaceId: String
     let mode: WorkspaceContentMode
-    let value: @Sendable () -> String
+    let rows: CatalogRows<CatalogRow>
     let generation: Int
     let owner: String
   }
@@ -276,7 +276,7 @@ final class CatalogSession {
         userId: snapshot.userId, workspaceId: watch.workspaceId,
         revision: snapshot.catalogRevision, catalog: catalog
       )
-      persist(update.saved, watch: watch)
+      persist(update.rows, watch: watch)
     }
     if ["starting", "failed", "stopped", "background"].contains(phase) {
       snapshot.presence = CatalogPresence(workspaceId: watch.workspaceId)
@@ -299,13 +299,12 @@ final class CatalogSession {
     publish()
   }
 
-  private func persist(_ value: @escaping @Sendable () -> String, watch: Watch) {
+  private func persist(_ rows: CatalogRows<CatalogRow>, watch: Watch) {
     guard Self.allowsCache(watch.workspaceId, mode: watch.mode) else { return }
-    // Coalesce bursty foreground catalog updates into bounded SQLite writes while flushing
-    // immediately on app resign/background so multi-MB catalog blobs do not thrash flash I/O.
+    // Coalesce confirmed revisions in the foreground and flush on app resign/background.
     let hadPending = persistTask != nil
     pendingPersist = PendingPersist(
-      key: watch.key, workspaceId: watch.workspaceId, mode: watch.mode, value: value,
+      key: watch.key, workspaceId: watch.workspaceId, mode: watch.mode, rows: rows,
       generation: watch.generation, owner: watch.owner
     )
     if hadPending { return }
@@ -330,7 +329,7 @@ final class CatalogSession {
       watch.persistedOnce = true
     }
     LocalStore.queue.async {
-      do { try LocalStore.shared.write(pending.key, pending.value(), generation: pending.generation) } catch {
+      do { try LocalStore.shared.writeCatalog(pending.key, pending.rows, generation: pending.generation) } catch {
         DispatchQueue.main.async {
           MainActor.assumeIsolated { CatalogSession.shared.saveFailed(owner: pending.owner) }
         }

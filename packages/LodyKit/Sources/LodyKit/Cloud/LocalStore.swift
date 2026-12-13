@@ -77,14 +77,28 @@ final class LocalStore: @unchecked Sendable {
     }
     return statement
   }
-  func read(_ key: String) throws -> String? {
+  private func readableProtection(_ key: String) -> Protection? {
     let protection = Self.protection(forCacheKey: key)
     switch protection {
-    case .none: break
+    case .none: return protection
     case .refused: return nil
-    case .sealed(let scope): guard vault.isUnlocked(scope.workspaceId) else { return nil }
+    case .sealed(let scope): return vault.isUnlocked(scope.workspaceId) ? protection : nil
     }
+  }
+
+  func read(_ key: String) throws -> String? {
+    guard let protection = readableProtection(key) else { return nil }
     try open()
+    guard let value = try readValue(key, protection) else { return nil }
+    guard key.hasPrefix("catalog:"), value.hasPrefix("rows:") else { return value }
+    let index = try JSONDecoder().decode(CatalogRows<String>.self, from: Data(value.dropFirst(5).utf8))
+    return try index.saved { id in
+      guard let row = try readValue(Self.catalogRowKey(key, id), protection) else { throw failure() }
+      return row
+    }
+  }
+
+  private func readValue(_ key: String, _ protection: Protection) throws -> String? {
     let statement = try prepare("SELECT value FROM cache WHERE key = ?", [key])
     defer { sqlite3_finalize(statement) }
     let result = sqlite3_step(statement)
@@ -130,7 +144,12 @@ final class LocalStore: @unchecked Sendable {
 
   func remove(_ key: String) throws {
     try open()
-    try execute("DELETE FROM cache WHERE key = ?", [key])
+    try transaction {
+      try execute("DELETE FROM cache WHERE key = ?", [key])
+      if key.hasPrefix("catalog:") {
+        try execute("DELETE FROM cache WHERE substr(key, 1, length(?1)) = ?1", [Self.catalogRowKey(key, "")])
+      }
+    }
     writtenDigests[key] = nil
   }
 
@@ -153,8 +172,14 @@ final class LocalStore: @unchecked Sendable {
   func sealOldRows(observed: String? = nil) throws {
     try open()
     var finished = Set([observed].compactMap { $0 }), unfinished: Set<String> = []
+    // Workspace mode reads a pin file. Check it once per workspace per sweep,
+    // even when a single catalog contributes thousands of records.
+    var encrypted: [String: Bool] = [:]
     for key in try keys(withPrefix: "") {
-      guard case .sealed(let scope) = Self.protection(forCacheKey: key) else { continue }
+      guard let scope = Self.cacheScope(key) else { continue }
+      let id = scope.workspaceId
+      if encrypted[id] == nil { encrypted[id] = WorkspaceModePins.shared.mode(id) == .e2ee }
+      guard encrypted[id] == true else { continue }
       do {
         try sealOldRow(key, scope)
         finished.insert(scope.workspaceId)
@@ -231,7 +256,7 @@ final class LocalStore: @unchecked Sendable {
 
   private static func cacheScope(_ key: String) -> CacheScope? {
     // `draft:user:workspace:session`, `remote-settings:user:workspace:kind`, `create:user:workspace`
-    if key.hasPrefix("draft:") || key.hasPrefix("remote-settings:") || key.hasPrefix("create:") {
+    if key.hasPrefix("catalog-row:") || key.hasPrefix("draft:") || key.hasPrefix("remote-settings:") || key.hasPrefix("create:") {
       let parts = key.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false)
       return parts.count >= 3 && !parts[2].isEmpty ? CacheScope(userId: String(parts[1]), workspaceId: String(parts[2])) : nil
     }
@@ -257,8 +282,6 @@ final class LocalStore: @unchecked Sendable {
   func write(_ key: String, _ value: String) throws {
     let protection = Self.protection(forCacheKey: key)
     if case .refused = protection { return }
-    // ponytail: one complete projection per workspace, bounded by the runtime's 12 MiB output limit.
-    // Move to indexed rows and paged reads if measured catalog restore exceeds the startup budget.
     guard key.utf8.count <= 1024, value.utf8.count <= 12 * 1024 * 1024 else {
       throw NSError(domain: "Lody.LocalStoreLimit", code: 1)
     }
@@ -268,19 +291,57 @@ final class LocalStore: @unchecked Sendable {
     if writtenDigests[key] == digest {
       return
     }
-    let compressedBlob = Self.compressCacheBlobIfSmaller(rawData)
-    if case .sealed(let scope) = protection {
+    try transaction {
+      try put(key, value, protection, raw: rawData)
       // The prose index is plaintext, so sealed conversations stay out of it.
-      let sealed = try vault.seal(compressedBlob ?? rawData, name: key, userId: scope.userId, workspaceId: scope.workspaceId)
-      try writeCacheRow(key: key, text: "", blob: sealed)
-    } else {
-      try transaction {
-        try writeCacheRow(key: key, text: value, blob: compressedBlob)
-        try indexSession(key, value)
-      }
+      if case .none = protection { try indexSession(key, value) }
     }
     writtenDigests[key] = digest
     cacheWriteCount += 1
+  }
+
+  private func put(_ key: String, _ value: String, _ protection: Protection, raw: Data? = nil) throws {
+    let raw = raw ?? Data(value.utf8)
+    let compressed = Self.compressCacheBlobIfSmaller(raw)
+    switch protection {
+    case .sealed(let scope):
+      let sealed = try vault.seal(compressed ?? raw, name: key, userId: scope.userId, workspaceId: scope.workspaceId)
+      try writeCacheRow(key: key, text: "", blob: sealed)
+    case .none: try writeCacheRow(key: key, text: value, blob: compressed)
+    case .refused: return
+    }
+  }
+
+  private static func catalogRowKey(_ key: String, _ id: String) -> String {
+    "catalog-row:\(key.dropFirst("catalog:".count)):\(id)"
+  }
+
+  /// Compare against the committed index, not the previous delivery: writes are coalesced.
+  func writeCatalog(_ key: String, _ rows: CatalogRows<CatalogRow>, generation expected: Int) throws {
+    guard expected == generation, key.hasPrefix("catalog:"), let protection = readableProtection(key) else { return }
+    try open()
+    try transaction {
+      var obsolete = Set<String>()
+      if let old = try readValue(key, protection), old.hasPrefix("rows:") {
+        let index = try JSONDecoder().decode(CatalogRows<String>.self, from: Data(old.dropFirst(5).utf8))
+        obsolete = Set([index.metadata, index.projects, index.sessions].joined())
+      }
+      var bytes = 0
+      let index = try rows.map { row in
+        bytes += row.json.utf8.count
+        guard bytes <= 64 * 1024 * 1024 else { throw NSError(domain: "Lody.LocalStoreLimit", code: 1) }
+        if obsolete.remove(row.id) == nil {
+          try put(Self.catalogRowKey(key, row.id), row.json, protection)
+        }
+        return row.id
+      }
+      for id in obsolete {
+        try execute("DELETE FROM cache WHERE key = ?", [Self.catalogRowKey(key, id)])
+      }
+      let encoded = try JSONEncoder().encode(index)
+      try put(key, "rows:" + String(decoding: encoded, as: UTF8.self), protection)
+    }
+    writtenDigests[key] = nil
   }
 
   private func writeCacheRow(key: String, text: String, blob: Data?) throws {

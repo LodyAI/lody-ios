@@ -209,7 +209,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   var backendKind: DataRuntimeBackendKind { activeBackend.kind }
   private(set) var lifecycleCoordinator: RuntimeLifecycleCoordinator!
   private struct CatalogWait {
-    let refreshing: Bool
+    enum Phase { case receiving, refreshing, deferred }
+    let phase: Phase
     var deadline: TimeInterval
   }
   private var catalogDecoder = CatalogDecoder()
@@ -251,6 +252,13 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       onBeforeSuspend: { [weak self] in
         guard let self else { return }
         self.backgrounded = true
+        self.catalogSuspendedAt = self.now
+        // A channel call can time out while WebKit is suspended. Fence its reply
+        // and let the first foreground tick request the baseline again.
+        if self.catalogWait?.phase == .refreshing {
+          self.catalogDecoder = CatalogDecoder()
+          self.catalogWait = CatalogWait(phase: .deferred, deadline: self.now)
+        }
         self.disarmTimer()
         self.flushPendingSessionWrites()
       },
@@ -391,7 +399,6 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
 
   fileprivate func suspendWebView() {
-    catalogSuspendedAt = now
     health.suspend(at: now)
     publishPresenceUnknown()
     dispatch(RuntimeContract.Calls.SetActive.self, .init(active: false))
@@ -842,8 +849,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       catalogWait?.deadline += max(0, now - suspended)
       catalogSuspendedAt = nil
     }
-    if let wait = catalogWait, now >= wait.deadline {
-      if wait.refreshing {
+    if let wait = catalogWait, wait.phase == .deferred || now >= wait.deadline {
+      if wait.phase == .refreshing {
         resetCatalogDecoder()
         publish("offline", reason: "catalog_refresh_timeout")
       } else {
@@ -1246,17 +1253,22 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
 
   private func requestCatalogBaseline() {
-    guard catalogWait?.refreshing != true, let channel else { return }
+    guard catalogWait?.phase != .refreshing, let channel else { return }
+    guard !backgrounded else {
+      catalogWait = CatalogWait(phase: .deferred, deadline: now)
+      return
+    }
     // Replacing the decoder fences queued work and any earlier refresh reply.
     let decoder = CatalogDecoder()
     catalogDecoder = decoder
-    catalogWait = CatalogWait(refreshing: true, deadline: (catalogSuspendedAt ?? now) + 30)
+    catalogWait = CatalogWait(phase: .refreshing, deadline: now + 30)
     publish("syncing", reason: "catalog_revision_gap")
     Task { @MainActor [weak self] in
+      guard self?.catalogDecoder === decoder else { return }
       do { _ = try await channel.call(RuntimeContract.Calls.RequestCatalog.self, .init()) }
       catch {
         guard let self, self.channel === channel, self.catalogDecoder === decoder,
-              self.catalogWait?.refreshing == true else { return }
+              self.catalogWait?.phase == .refreshing else { return }
         self.resetCatalogDecoder()
         self.publish("offline", reason: "catalog_refresh_failed")
       }
@@ -1271,7 +1283,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       switch output {
       case .started:
         if self.catalogWait == nil {
-          self.catalogWait = CatalogWait(refreshing: false, deadline: (self.catalogSuspendedAt ?? self.now) + 30)
+          self.catalogWait = CatalogWait(phase: .receiving, deadline: (self.catalogSuspendedAt ?? self.now) + 30)
         }
       case .gap:
         if epoch == self.catalogFailureEpoch { self.requestCatalogBaseline() }
