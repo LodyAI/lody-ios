@@ -2,6 +2,17 @@ import LodyDesignSystem
 import SwiftUI
 import UIKit
 
+private extension HomeGrouping {
+  var symbol: String {
+    switch self {
+    case .time: "clock"
+    case .project: "folder"
+    case .status: "circle.dashed"
+    case .machine: "desktopcomputer"
+    }
+  }
+}
+
 @MainActor
 final class InboxChrome {
   struct Model: Equatable {
@@ -374,16 +385,6 @@ final class InboxChrome {
         }
       })
     }]
-    // Single choice; uncached so the check follows the stored value after each pick.
-    let groupings = UIDeferredMenuElement.uncached { completion in
-      let current = HomeGrouping.stored
-      completion([(HomeGrouping.time, "clock"), (.project, "folder"), (.status, "circle.dashed")].map { grouping, symbol in
-        UIAction(
-          title: String(localized: String.LocalizationValue("home.grouping." + grouping.rawValue), bundle: .lody),
-          image: UIImage(systemName: symbol), state: current == grouping ? .on : .off
-        ) { _ in HomeGrouping.store(grouping) }
-      })
-    }
     let scopes = UIDeferredMenuElement.uncached { completion in
       let current = HomeScope.stored
       completion([(HomeScope.mine, "person"), (.team, "person.2")].map { scope, symbol in
@@ -397,12 +398,11 @@ final class InboxChrome {
     // their options side by side (.medium) to keep every row on screen without scrolling.
     let scopeMenu = UIMenu(title: String(localized: "home.view.scope", bundle: .lody), options: [.displayInline, .singleSelection], children: [scopes])
     scopeMenu.preferredElementSize = .medium
-    let groupingMenu = UIMenu(title: String(localized: "home.view.grouping", bundle: .lody), options: [.displayInline, .singleSelection], children: [groupings])
-    groupingMenu.preferredElementSize = .medium
     return UIMenu(
       children: [
         scopeMenu,
-        groupingMenu,
+        Self.groupingRow([.time, .project], title: String(localized: "home.view.grouping", bundle: .lody)),
+        Self.groupingRow([.status, .machine]),
         UIMenu(title: String(localized: "home.view.details", bundle: .lody), options: .displayInline, children: toggles),
         Self.archiveToggle(),
         UIDeferredMenuElement.uncached { [weak self] completion in
@@ -411,6 +411,23 @@ final class InboxChrome {
         },
       ]
     )
+  }
+
+  // UIKit displays a fourth medium action as a full-width list item. Use two pairs
+  // that share one stored selection and refresh together whenever the menu opens.
+  private static func groupingRow(_ choices: [HomeGrouping], title: String = "") -> UIMenu {
+    let actions = UIDeferredMenuElement.uncached { completion in
+      let current = HomeGrouping.stored
+      completion(choices.map { grouping in
+        UIAction(
+          title: String(localized: String.LocalizationValue("home.grouping." + grouping.rawValue), bundle: .lody),
+          image: UIImage(systemName: grouping.symbol), state: current == grouping ? .on : .off
+        ) { _ in HomeGrouping.store(grouping) }
+      })
+    }
+    let menu = UIMenu(title: title, options: [.displayInline, .singleSelection], children: [actions])
+    menu.preferredElementSize = .medium
+    return menu
   }
 
   /// Centre pill, as on the web mobile header: syncing / connecting, plus a brief "connected" flash on recovery.

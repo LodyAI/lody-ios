@@ -58,12 +58,14 @@ these actions after its offline send, failure and reply scenarios.
 | `toast`                                 | Archive/restore completion, archive failure, warning and copy notifications: localized accessibility labels, rendered glyph colors and dismissal        |
 
 `home-grouping-crash` (also in `pages`) launches the offline Home fixture with
-`--ui-verify-sticky-groups`: 54 conversations across three projects. It switches
-time/project/status grouping eight times while scrolled and checks that rows,
-semantic headings and the app process survive. Run it in light and dark with:
+`--ui-verify-sticky-groups`: 54 conversations across three projects and machines.
+It switches between time, project, status and machine grouping eight times while
+scrolled and checks that rows, semantic headings and the app process survive.
+Run it in light and dark with
 
 ```sh
 pnpm verify:ui --case home-grouping-crash --require-video --app /absolute/path/to/Lody.app
+pnpm verify:simulator --device ipad --name 'iPad grouping' -- pnpm verify:ui --case home-grouping-crash --require-video --app /absolute/path/to/Lody.app
 ```
 
 `home-status-drag` uses AXe 2.1 or newer for `drag --hold`. It checks a straight
