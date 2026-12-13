@@ -516,7 +516,7 @@ extension LodyChatView {
     // initial bulk sync. Only fold in place for a live completion at the tail.
     let folding = completing && hasPositionedContent && !insertingHistory && catchingUpEntries.isEmpty
       && deferredRows[previousLive ?? ""] == nil && processEntryID.isEmpty && window != nil
-      && projected.last?.entryID == previousLive
+      && projected.last(where: { $0.entryID != "__automation__" })?.entryID == previousLive
     let toggled = toggleAnchor.flatMap { id in projected.contains { $0.id == id } ? id : nil }
     toggleAnchor = nil
     let anchorID = toggled ?? (folding && following

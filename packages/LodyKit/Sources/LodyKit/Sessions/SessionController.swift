@@ -116,6 +116,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   var isQueueEditVisible: Bool { browsingVisible }
   let queueEditState = SessionQueueEditState()
   lazy var automationStore = SessionAutomationStore()
+  weak var automationDetailSheet: SessionAutomationDetailController?
   weak var automationSettingsSheet: SessionAutomationSettingsController?
   var navigationVisit = UUID()
   var renderedEntries: String?
@@ -315,6 +316,7 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
       guard let self else { return }
       self.renderAutomationNotes()
       self.renderComposer()
+      self.automationDetailSheet?.reload()
       self.automationSettingsSheet?.reload()
     }
     wireMentionEvents()

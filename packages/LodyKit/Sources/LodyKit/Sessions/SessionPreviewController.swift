@@ -360,7 +360,7 @@ private final class SessionPreviewFixture {
       ]
       if bar != "automation-start" {
         catalog.sessions[0].autoDelivery = SessionAutoDelivery(
-          state: "fix",
+          state: .fix,
           attempt: 2,
           prUrl: "https://github.com/LodyAI/Lody/pull/31",
           prIndex: 1,

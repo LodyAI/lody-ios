@@ -1,32 +1,42 @@
+import type { z } from 'zod/v4';
+import type { RpcReply } from './machine-rpc';
 import {
-  createRpcSecretRecipient,
+  withRpcSecretRecipient,
   type RpcSecretPublicKey,
   type RpcSecretRecipient,
 } from './rpc-secret.ts';
-import type { RpcReply } from './machine-rpc.ts';
-import type { z } from 'zod/v4';
-import type {
+import {
+  createRuntimeNonceCache,
+  parseMintedRequestToken,
+  rpcResponseContext,
+} from './machine-control.ts';
+import {
   AutomationAutoDeliverOptions,
   AutomationCompactWhenIdle,
-  AutomationSettings,
   AutomationWait,
-  SessionAutomationCommand,
-  SessionAutomationResult,
+  type AutomationSettings,
+  type SessionAutomationCommand,
+  type SessionAutomationResult,
 } from '../contract/automation.ts';
 
-type ContractSettings = z.infer<typeof AutomationSettings>;
-type ContractAutoDeliver = z.infer<typeof AutomationAutoDeliverOptions>;
-type ContractCompact = z.infer<typeof AutomationCompactWhenIdle>;
-type ContractWait = z.infer<typeof AutomationWait>;
-type ContractCommand = z.infer<typeof SessionAutomationCommand>;
-type ContractResult = z.infer<typeof SessionAutomationResult>;
+type AutoDeliverOptions = z.output<typeof AutomationAutoDeliverOptions>;
+type Settings = z.output<typeof AutomationSettings>;
+type Wait = z.output<typeof AutomationWait>;
+type Command = z.output<typeof SessionAutomationCommand>;
+type Result = z.output<typeof SessionAutomationResult>;
+
+type RemoteAutomationWireOperation =
+  | { type: 'list'; after?: string }
+  | { type: 'settings' }
+  | { type: 'configure'; settings: Record<string, unknown> }
+  | { type: 'cancel'; id: string };
 
 type AutomationControlArgs = {
   workspaceId: string;
   machineId: string;
   sessionId: string;
   userId: string;
-  command: ContractCommand;
+  command: Command;
   rpc: (method: string, params: object, timeoutMs: number) => Promise<RpcReply>;
   sealedRpc: (
     method: string,
@@ -41,154 +51,107 @@ type AutomationControlArgs = {
     runtimeNonce: string;
     requestId: string;
     responseKey: RpcSecretPublicKey;
-    operation: Record<string, unknown>;
+    operation: RemoteAutomationWireOperation;
   }) => Promise<unknown>;
   createRecipient?: () => Promise<RpcSecretRecipient>;
 };
 
-const DEFAULT_COMPACT_WHEN_IDLE: ContractCompact = {
+const AUTOMATION_HANDSHAKE_METHOD = 'machine/automation-control';
+const AUTOMATION_CONTROL_METHOD = 'session/automation-control';
+const AUTOMATION_RESPONSE_TYPE = 'session/automation-control_response';
+const AUTOMATION_ENCRYPTED_RESPONSE_TYPE =
+  'session/automation-control_encrypted';
+const AUTOMATION_RUNTIME_CHANGED_ERROR = 'AUTOMATION_RUNTIME_CHANGED';
+const MAX_WAIT_PAGES = 50;
+
+const DEFAULT_COMPACT_WHEN_IDLE = {
   contextTokens: 300_000,
   cacheTtlMs: 600_000,
   leadTimeMs: 60_000,
-};
+} as const;
 
-const DEFAULT_AUTO_DELIVER: ContractAutoDeliver = {
+const DEFAULT_AUTO_DELIVER: AutoDeliverOptions = {
   fixCi: true,
   resolveConflicts: true,
   merge: true,
   mergeMethod: 'auto',
 };
 
-const MERGE_METHODS = new Set(['auto', 'squash', 'merge', 'rebase']);
-const MAX_LIST_PAGES = 50;
+const automationNonceCache = createRuntimeNonceCache(
+  AUTOMATION_HANDSHAKE_METHOD,
+  (reply) => {
+    const res = asObject(reply.result);
+    if (!res || res.success !== true) return undefined;
+    const nonce = asString(res.runtimeNonce);
+    return nonce && nonce.length > 0 ? nonce : undefined;
+  },
+);
 
-const nonces = new Map<string, string>();
-const inFlight = new Map<string, Promise<string | undefined>>();
-
-export function clearAutomationRuntimeNonceCache() {
-  nonces.clear();
-  inFlight.clear();
-}
+export const clearAutomationRuntimeNonceCache = () =>
+  automationNonceCache.clear();
 
 function asObject(value: unknown): Record<string, unknown> | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-  return value as Record<string, unknown>;
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
 }
 
 function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-function asFiniteNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value)
-    ? value
-    : undefined;
-}
-
-function getNonce(
-  args: AutomationControlArgs,
-  force: boolean,
-): Promise<{ nonce: string | undefined; fromCache: boolean }> {
-  const key = `${args.workspaceId}:${args.machineId}`;
-  if (!force) {
-    const cached = nonces.get(key);
-    if (cached) return Promise.resolve({ nonce: cached, fromCache: true });
-    const pending = inFlight.get(key);
-    if (pending) return pending.then((nonce) => ({ nonce, fromCache: false }));
-  } else {
-    nonces.delete(key);
-  }
-  const task = args
-    .rpc('machine/automation-control', {}, 15_000)
-    .then((reply) => {
-      const result = asObject(reply.result);
-      if (result?.success !== true) return undefined;
-      const runtimeNonce = asString(result.runtimeNonce);
-      if (!runtimeNonce) return undefined;
-      nonces.set(key, runtimeNonce);
-      return runtimeNonce;
-    })
-    .catch(() => undefined)
-    .finally(() => {
-      if (inFlight.get(key) === task) inFlight.delete(key);
-    });
-  inFlight.set(key, task);
-  return task.then((nonce) => ({ nonce, fromCache: false }));
-}
-
-function responseContext(
-  workspaceId: string,
-  machineId: string,
-  sessionId: string,
-  requestId: string,
-): string {
-  return JSON.stringify([
-    'session/automation-control',
-    workspaceId,
-    machineId,
-    sessionId,
-    requestId,
-  ]);
-}
-
-function normalizeAutoDeliver(raw: unknown): ContractAutoDeliver | undefined {
+function normalizeAutoDeliver(raw: unknown): AutoDeliverOptions | undefined {
   const obj = asObject(raw);
   if (!obj) return undefined;
-  const methodRaw = asString(obj.mergeMethod);
-  const mergeMethod =
-    methodRaw && MERGE_METHODS.has(methodRaw)
-      ? (methodRaw as ContractAutoDeliver['mergeMethod'])
-      : undefined;
   const prUrls = Array.isArray(obj.prUrls)
     ? obj.prUrls.filter(
-        (entry): entry is string =>
-          typeof entry === 'string' && entry.length > 0,
+        (u): u is string => typeof u === 'string' && u.length > 0,
       )
     : undefined;
-  return {
+  const candidate = {
     fixCi: obj.fixCi !== false,
     resolveConflicts: obj.resolveConflicts !== false,
     merge: obj.merge !== false,
-    ...(mergeMethod ? { mergeMethod } : {}),
+    ...(obj.mergeMethod === 'squash' ||
+    obj.mergeMethod === 'merge' ||
+    obj.mergeMethod === 'rebase' ||
+    obj.mergeMethod === 'auto'
+      ? { mergeMethod: obj.mergeMethod }
+      : {}),
     ...(prUrls && prUrls.length > 0 ? { prUrls } : {}),
   };
+  const parsed = AutomationAutoDeliverOptions.safeParse(candidate);
+  return parsed.success ? parsed.data : undefined;
 }
 
-function normalizeCompact(raw: unknown): ContractCompact | undefined {
+function normalizeCompact(raw: unknown) {
+  const parsed = AutomationCompactWhenIdle.safeParse(raw);
+  return parsed.success ? parsed.data : undefined;
+}
+
+export function normalizeAutomationSettings(raw: unknown): Settings {
   const obj = asObject(raw);
-  if (!obj) return undefined;
-  const contextTokens = asFiniteNumber(obj.contextTokens);
-  const cacheTtlMs = asFiniteNumber(obj.cacheTtlMs);
-  const leadTimeMs = asFiniteNumber(obj.leadTimeMs);
-  if (
-    contextTokens === undefined ||
-    cacheTtlMs === undefined ||
-    leadTimeMs === undefined
-  )
-    return undefined;
-  return {
-    contextTokens: Math.trunc(contextTokens),
-    cacheTtlMs: Math.trunc(cacheTtlMs),
-    leadTimeMs: Math.trunc(leadTimeMs),
-  };
-}
-
-export function normalizeAutomationSettings(raw: unknown): ContractSettings {
-  const obj = asObject(raw) ?? {};
-  const compactWhenIdle = normalizeCompact(obj.compactWhenIdle);
+  if (!obj) {
+    return { compactWhenIdleEnabled: false, autoDeliverEnabled: false };
+  }
+  const compact = normalizeCompact(obj.compactWhenIdle);
   const autoDeliver = normalizeAutoDeliver(obj.autoDeliver);
   return {
-    recoverCapacity: obj.recoverCapacity === true,
-    archiveAfterMerge: obj.archiveAfterMerge === true,
-    compactWhenIdleEnabled: compactWhenIdle !== undefined,
-    ...(compactWhenIdle ? { compactWhenIdle } : {}),
-    autoDeliverEnabled: autoDeliver !== undefined,
+    ...(typeof obj.recoverCapacity === 'boolean'
+      ? { recoverCapacity: obj.recoverCapacity }
+      : {}),
+    ...(typeof obj.archiveAfterMerge === 'boolean'
+      ? { archiveAfterMerge: obj.archiveAfterMerge }
+      : {}),
+    compactWhenIdleEnabled: Boolean(compact),
+    ...(compact ? { compactWhenIdle: compact } : {}),
+    autoDeliverEnabled: Boolean(autoDeliver),
     ...(autoDeliver ? { autoDeliver } : {}),
   };
 }
 
 export function toWireAutomationSettings(
-  settings: ContractSettings,
+  settings: Settings,
 ): Record<string, unknown> {
   const wire: Record<string, unknown> = {};
   if (settings.recoverCapacity !== undefined) {
@@ -201,166 +164,225 @@ export function toWireAutomationSettings(
     wire.compactWhenIdle = false;
   } else if (
     settings.compactWhenIdleEnabled === true ||
-    settings.compactWhenIdle !== undefined
+    settings.compactWhenIdle
   ) {
     wire.compactWhenIdle =
       settings.compactWhenIdle ?? DEFAULT_COMPACT_WHEN_IDLE;
   }
   if (settings.autoDeliverEnabled === false) {
     wire.autoDeliver = false;
-  } else if (
-    settings.autoDeliverEnabled === true ||
-    settings.autoDeliver !== undefined
-  ) {
+  } else if (settings.autoDeliverEnabled === true || settings.autoDeliver) {
     wire.autoDeliver = settings.autoDeliver ?? DEFAULT_AUTO_DELIVER;
   }
   return wire;
 }
 
-function normalizeWait(raw: unknown): ContractWait | undefined {
-  const obj = asObject(raw);
-  if (!obj) return undefined;
-  const id = asString(obj.id);
-  const sessionId = asString(obj.sessionId);
-  const state = asString(obj.state);
-  const nextCheckAt = asFiniteNumber(obj.nextCheckAt);
-  if (!id || !sessionId || !state || nextCheckAt === undefined)
-    return undefined;
-  const continuationRaw = asObject(obj.continuation);
-  const continuationState = asString(continuationRaw?.state);
-  const continuationReason = asString(continuationRaw?.reason);
-  const expiresAt = asFiniteNumber(obj.expiresAt);
-  const reason = typeof obj.reason === 'string' ? obj.reason : undefined;
-  const lastError =
-    typeof obj.lastError === 'string' ? obj.lastError : undefined;
-  return {
-    id,
-    sessionId,
-    ...(reason !== undefined ? { reason } : {}),
-    state,
-    nextCheckAt,
-    ...(expiresAt !== undefined ? { expiresAt } : {}),
-    ...(lastError !== undefined ? { lastError } : {}),
-    ...(continuationState
-      ? {
-          continuation: {
-            state: continuationState,
-            ...(continuationReason ? { reason: continuationReason } : {}),
-          },
-        }
-      : {}),
-  };
+function normalizeWaits(raw: unknown): Wait[] {
+  if (!Array.isArray(raw)) return [];
+  const out: Wait[] = [];
+  for (const item of raw) {
+    const obj = asObject(item);
+    if (!obj) continue;
+    // Strip empty-string optional metadata from older hosts before strict Zod validation.
+    const continuation = asObject(obj.continuation);
+    const candidate = {
+      id: obj.id,
+      sessionId: obj.sessionId,
+      state: obj.state,
+      nextCheckAt: obj.nextCheckAt,
+      ...(typeof obj.reason === 'string' && obj.reason.length > 0
+        ? { reason: obj.reason }
+        : {}),
+      ...(typeof obj.expiresAt === 'number' && Number.isFinite(obj.expiresAt)
+        ? { expiresAt: obj.expiresAt }
+        : {}),
+      ...(typeof obj.lastError === 'string' && obj.lastError.length > 0
+        ? { lastError: obj.lastError }
+        : {}),
+      ...(continuation &&
+      typeof continuation.state === 'string' &&
+      continuation.state.length > 0
+        ? {
+            continuation: {
+              state: continuation.state,
+              ...(typeof continuation.reason === 'string' &&
+              continuation.reason.length > 0
+                ? { reason: continuation.reason }
+                : {}),
+            },
+          }
+        : {}),
+    };
+    const parsed = AutomationWait.safeParse(candidate);
+    if (parsed.success) out.push(parsed.data);
+  }
+  return out;
 }
 
+/**
+ * Executes one authenticated, X-Wing-encrypted remote automation control operation.
+ *
+ * Invariants:
+ * - Never auto-replays on network/timeout errors or deterministic host rejections.
+ * - Retries at most once strictly when a cached runtime nonce is rejected with
+ *   `AUTOMATION_RUNTIME_CHANGED` (before the host consumes or executes the request).
+ * - Requires X-Wing encrypted `session/automation-control_encrypted` envelopes for
+ *   `success: true` replies (rejects plaintext downgrade) and verifies
+ *   `decoded.sessionId === args.sessionId`.
+ */
 async function sendOperation(
   args: AutomationControlArgs,
-  operation: Record<string, unknown>,
+  operation: RemoteAutomationWireOperation,
 ): Promise<
   | { ok: true; result: Record<string, unknown> }
   | { ok: false; error: string; status?: number }
 > {
-  const makeRecipient = args.createRecipient ?? createRpcSecretRecipient;
-
   const attempt = async (
     forceNonce: boolean,
   ): Promise<
     | { ok: true; result: Record<string, unknown> }
     | { ok: false; error: string; status?: number }
   > => {
-    const { nonce, fromCache } = await getNonce(args, forceNonce);
+    const { nonce, fromCache } = await automationNonceCache.get(
+      args.workspaceId,
+      args.machineId,
+      args.rpc,
+      forceNonce,
+    );
     if (!nonce) return { ok: false, error: 'unsupported' };
-    const recipient = await makeRecipient();
-    try {
+
+    return withRpcSecretRecipient(async (recipient) => {
       const requestId = crypto.randomUUID();
-      const token = await args.mintToken({
-        workspaceId: args.workspaceId,
-        machineId: args.machineId,
-        sessionId: args.sessionId,
-        runtimeNonce: nonce,
-        requestId,
-        responseKey: recipient.key,
-        operation,
-      });
-      if (typeof token !== 'string' || !token) {
-        const status = asObject(token)?.status;
-        if (typeof status === 'number' && Number.isInteger(status)) {
-          return {
-            ok: false,
-            error: status === 400 ? 'backend_rejected' : 'unauthorized',
-            status,
-          };
-        }
-        return { ok: false, error: 'unauthorized' };
-      }
-      const rawReply = await args.sealedRpc(
-        'session/automation-control',
-        args.sessionId,
-        {
+      const minted = parseMintedRequestToken(
+        await args.mintToken({
+          workspaceId: args.workspaceId,
+          machineId: args.machineId,
           sessionId: args.sessionId,
-          requesterUserId: args.userId,
-          operation,
-          proof: { runtimeNonce: nonce, requestId, requestToken: token },
+          runtimeNonce: nonce,
+          requestId,
           responseKey: recipient.key,
-        },
-        30_000,
+          operation,
+        }),
       );
-      let decoded = asObject(rawReply);
-      if (decoded?.type === 'session/automation-control_encrypted') {
-        const payload = asObject(decoded.payload);
-        if (!payload) return { ok: false, error: 'invalid_response' };
-        const plaintext = await recipient.decrypt(
-          payload,
-          responseContext(
-            args.workspaceId,
-            args.machineId,
-            args.sessionId,
-            requestId,
-          ),
-        );
-        decoded = asObject(JSON.parse(plaintext));
+      if (!minted.ok) {
+        return {
+          ok: false,
+          error: minted.error,
+          ...(minted.status !== undefined ? { status: minted.status } : {}),
+        };
       }
-      if (decoded?.type !== 'session/automation-control_response') {
-        if (fromCache) return attempt(true);
+
+      let rawReply: unknown;
+      try {
+        rawReply = await args.sealedRpc(
+          AUTOMATION_CONTROL_METHOD,
+          args.sessionId,
+          {
+            sessionId: args.sessionId,
+            requesterUserId: args.userId,
+            operation,
+            proof: {
+              runtimeNonce: nonce,
+              requestId,
+              requestToken: minted.token,
+            },
+            responseKey: recipient.key,
+          },
+          30_000,
+        );
+      } catch (error) {
+        const message =
+          error instanceof Error && error.message ? error.message : 'failed';
+        return { ok: false, error: message };
+      }
+
+      const raw = asObject(rawReply);
+      if (!raw) return { ok: false, error: 'invalid_response' };
+
+      let decoded: Record<string, unknown> | undefined;
+      let encrypted = false;
+      if (raw.type === AUTOMATION_ENCRYPTED_RESPONSE_TYPE) {
+        const payload = asObject(raw.payload);
+        if (!payload) return { ok: false, error: 'invalid_response' };
+        try {
+          const plaintext = await recipient.decrypt(
+            payload,
+            rpcResponseContext(
+              AUTOMATION_CONTROL_METHOD,
+              args.workspaceId,
+              args.machineId,
+              args.sessionId,
+              requestId,
+            ),
+          );
+          decoded = asObject(JSON.parse(plaintext));
+          encrypted = true;
+        } catch {
+          return { ok: false, error: 'invalid_response' };
+        }
+      } else if (
+        raw.type === AUTOMATION_RESPONSE_TYPE &&
+        raw.success === false
+      ) {
+        // Plaintext `session/automation-control_response` is only valid for error replies;
+        // never accept an unencrypted `success: true` downgrade.
+        decoded = raw;
+      } else {
         return { ok: false, error: 'invalid_response' };
       }
-      if (decoded.success !== true) {
-        if (fromCache) return attempt(true);
-        return { ok: false, error: asString(decoded.error) ?? 'failed' };
+
+      if (
+        !decoded ||
+        decoded.type !== AUTOMATION_RESPONSE_TYPE ||
+        decoded.sessionId !== args.sessionId
+      ) {
+        return { ok: false, error: 'invalid_response' };
       }
-      const result = asObject(decoded.result);
-      if (!result) return { ok: false, error: 'invalid_response' };
-      return { ok: true, result };
-    } catch (error) {
-      if (fromCache) return attempt(true);
-      const message =
-        error instanceof Error && error.message ? error.message : 'failed';
-      return { ok: false, error: message };
-    } finally {
-      recipient.dispose();
-    }
+
+      if (decoded.success === true) {
+        if (!encrypted) return { ok: false, error: 'invalid_response' };
+        const result = asObject(decoded.result);
+        if (!result) return { ok: false, error: 'invalid_response' };
+        return { ok: true, result };
+      }
+
+      if (
+        fromCache &&
+        decoded.success === false &&
+        decoded.error === AUTOMATION_RUNTIME_CHANGED_ERROR
+      ) {
+        return attempt(true);
+      }
+
+      return { ok: false, error: asString(decoded.error) ?? 'failed' };
+    }, args.createRecipient);
   };
 
   return attempt(false);
 }
 
+/** Executes a remote `session/automation-control` command (list, settings, configure, cancel). */
 export async function sessionAutomationControl(
   args: AutomationControlArgs,
-): Promise<ContractResult> {
+): Promise<Result> {
   switch (args.command.action) {
     case 'list': {
-      const waits: ContractWait[] = [];
+      const waits: Wait[] = [];
       const seenCursors = new Set<string>();
       let after: string | undefined;
-      for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
-        const operation = after ? { type: 'list', after } : { type: 'list' };
-        const reply = await sendOperation(args, operation);
+      for (let page = 0; page < MAX_WAIT_PAGES; page += 1) {
+        const op: RemoteAutomationWireOperation = after
+          ? { type: 'list', after }
+          : { type: 'list' };
+        const reply = await sendOperation(args, op);
         if (!reply.ok) return reply;
-        if (reply.result.type !== 'list' || !Array.isArray(reply.result.waits))
+        if (
+          reply.result.type !== 'list' ||
+          !Array.isArray(reply.result.waits)
+        ) {
           return { ok: false, error: 'invalid_response' };
-        for (const item of reply.result.waits) {
-          const wait = normalizeWait(item);
-          if (wait) waits.push(wait);
         }
+        waits.push(...normalizeWaits(reply.result.waits));
         const next = asString(reply.result.next);
         if (!next || seenCursors.has(next)) break;
         seenCursors.add(next);
@@ -371,22 +393,23 @@ export async function sessionAutomationControl(
     case 'settings': {
       const reply = await sendOperation(args, { type: 'settings' });
       if (!reply.ok) return reply;
-      if (reply.result.type !== 'settings')
+      if (reply.result.type !== 'settings') {
         return { ok: false, error: 'invalid_response' };
+      }
       return {
         ok: true,
         settings: normalizeAutomationSettings(reply.result.settings),
       };
     }
     case 'configure': {
-      const wireSettings = toWireAutomationSettings(args.command.settings);
       const reply = await sendOperation(args, {
         type: 'configure',
-        settings: wireSettings,
+        settings: toWireAutomationSettings(args.command.settings),
       });
       if (!reply.ok) return reply;
-      if (reply.result.type !== 'settings')
+      if (reply.result.type !== 'settings') {
         return { ok: false, error: 'invalid_response' };
+      }
       return {
         ok: true,
         settings: normalizeAutomationSettings(reply.result.settings),
@@ -398,8 +421,9 @@ export async function sessionAutomationControl(
         id: args.command.id,
       });
       if (!reply.ok) return reply;
-      if (reply.result.type !== 'cancel')
+      if (reply.result.type !== 'cancel') {
         return { ok: false, error: 'invalid_response' };
+      }
       return { ok: true };
     }
   }

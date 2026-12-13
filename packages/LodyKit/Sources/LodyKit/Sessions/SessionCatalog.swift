@@ -8,6 +8,10 @@ struct SessionPullRequest: Decodable, Equatable, Sendable {
   var url: String? = nil
   /// GitHub merge state: `c` clean, `b` blocked, `d` conflicts, `h` behind, `u` unstable.
   var merge: String? = nil
+
+  var resolvedURL: String {
+    url ?? "https://github.com/\(repository)/pull/\(number)"
+  }
 }
 
 /// A PR link the computer has not associated yet (web `SessionPullRequestLinkListItem` pending):
@@ -62,7 +66,52 @@ struct SessionProjectRun: Decodable, Equatable, Sendable {
 
 /// Auto delivery progress for a conversation's pull request (`SessionMeta.autoDelivery`).
 struct SessionAutoDelivery: Decodable, Equatable, Sendable {
-  var state: String
+  enum State: Equatable, Sendable, Decodable {
+    case pr
+    case ci
+    case fix
+    case conflict
+    case merge
+    case ready
+    case merged
+    case stalled
+    case unknown(String)
+
+    init(rawValue: String) {
+      switch rawValue {
+      case "pr": self = .pr
+      case "ci": self = .ci
+      case "fix": self = .fix
+      case "conflict": self = .conflict
+      case "merge": self = .merge
+      case "ready": self = .ready
+      case "merged": self = .merged
+      case "stalled": self = .stalled
+      default: self = .unknown(rawValue)
+      }
+    }
+
+    init(from decoder: Decoder) throws {
+      let container = try decoder.singleValueContainer()
+      self.init(rawValue: try container.decode(String.self))
+    }
+
+    var rawValue: String {
+      switch self {
+      case .pr: return "pr"
+      case .ci: return "ci"
+      case .fix: return "fix"
+      case .conflict: return "conflict"
+      case .merge: return "merge"
+      case .ready: return "ready"
+      case .merged: return "merged"
+      case .stalled: return "stalled"
+      case .unknown(let value): return value
+      }
+    }
+  }
+
+  var state: State
   var attempt: Int?
   var reason: String?
   var blockReason: String?
@@ -70,6 +119,10 @@ struct SessionAutoDelivery: Decodable, Equatable, Sendable {
   var prIndex: Int?
   var prTotal: Int?
   var updatedAt: Double = 0
+
+  var isStalled: Bool { state == .stalled }
+  var isMerged: Bool { state == .merged }
+  var isStoppedNudge: Bool { state == .stalled && reason == "stopped" }
 }
 
 struct SessionItem: Equatable, Sendable {

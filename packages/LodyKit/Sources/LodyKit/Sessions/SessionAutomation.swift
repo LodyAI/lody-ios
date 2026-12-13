@@ -24,6 +24,7 @@ struct ChatAutomationNoteItem: Equatable, Sendable {
   let timeText: String?
   let isStoppedNudge: Bool
   let canCancel: Bool
+  let busy: Bool
 
   init(
     id: String,
@@ -34,7 +35,8 @@ struct ChatAutomationNoteItem: Equatable, Sendable {
     detail: String,
     timeText: String?,
     isStoppedNudge: Bool = false,
-    canCancel: Bool = false
+    canCancel: Bool = false,
+    busy: Bool = false
   ) {
     self.id = id
     self.kind = kind
@@ -45,14 +47,20 @@ struct ChatAutomationNoteItem: Equatable, Sendable {
     self.timeText = timeText
     self.isStoppedNudge = isStoppedNudge
     self.canCancel = canCancel
+    self.busy = busy
+  }
+}
+
+extension RuntimeContract.AutomationWait {
+  /// Whether the daemon is actively polling this wait (drives periodic refresh and 10s countdown ticks).
+  var isPollingActive: Bool {
+    state == "waiting" || state == "checking"
   }
 }
 
 /// Pure presentation helpers mirroring Web `session-continuation.ts` and `session-auto-delivery.tsx`.
 enum SessionAutomationPresentation {
   private static let nowSoonMs: Double = 5_000
-  private static let minuteMs: Double = 60_000
-  private static let hourMs: Double = 60 * 60_000
   private static let dayMs: Double = 24 * 60 * 60_000
 
   static let defaultAutoDeliverOptions = RuntimeContract.AutomationAutoDeliverOptions(
@@ -61,6 +69,67 @@ enum SessionAutomationPresentation {
     merge: true,
     mergeMethod: .auto
   )
+
+  private enum WaitPhase {
+    case waiting
+    case matched
+    case failed
+    case expired
+    case cancelled
+    case unknown
+
+    init(state: String, continuation: ContinuationState?) {
+      let normalized = state == "checking" ? "waiting" : state
+      if normalized == "matched", continuation == .failed {
+        self = .failed
+      } else if normalized == "matched", continuation == .cancelled || continuation == .superseded {
+        self = .cancelled
+      } else {
+        switch normalized {
+        case "waiting": self = .waiting
+        case "matched": self = .matched
+        case "failed": self = .failed
+        case "expired": self = .expired
+        case "cancelled": self = .cancelled
+        default: self = .unknown
+        }
+      }
+    }
+  }
+
+  private enum ContinuationState: String {
+    case queued
+    case running
+    case blocked
+    case settled
+    case failed
+    case cancelled
+    case superseded
+  }
+
+  private static func threadCached<T: AnyObject>(_ key: String, make: () -> T) -> T {
+    if let cached = Thread.current.threadDictionary[key] as? T { return cached }
+    let created = make()
+    Thread.current.threadDictionary[key] = created
+    return created
+  }
+
+  private static func relativeFormatter() -> RelativeDateTimeFormatter {
+    threadCached("lody.automation.relativeDateFormatter") {
+      let formatter = RelativeDateTimeFormatter()
+      formatter.unitsStyle = .abbreviated
+      return formatter
+    }
+  }
+
+  private static func absoluteFormatter() -> DateFormatter {
+    threadCached("lody.automation.absoluteDateFormatter") {
+      let formatter = DateFormatter()
+      formatter.dateStyle = .short
+      formatter.timeStyle = .short
+      return formatter
+    }
+  }
 
   static func localized(_ key: String) -> String {
     String(localized: String.LocalizationValue(key), bundle: .lody)
@@ -109,28 +178,28 @@ enum SessionAutomationPresentation {
 
   static func autoDeliveryStatusLabel(_ status: SessionAutoDelivery) -> String {
     switch status.state {
-    case "pr":
+    case .pr:
       return localized("session.automation.autoDelivery.state.pr")
-    case "ci":
+    case .ci:
       return localized("session.automation.autoDelivery.state.ci")
-    case "fix":
+    case .fix:
       return String(format: localized("session.automation.autoDelivery.state.fix"), status.attempt ?? 1)
-    case "conflict":
+    case .conflict:
       return String(format: localized("session.automation.autoDelivery.state.conflict"), status.attempt ?? 1)
-    case "merge":
+    case .merge:
       return localized("session.automation.autoDelivery.state.merge")
-    case "ready":
+    case .ready:
       return localized("session.automation.autoDelivery.state.ready")
-    case "merged":
+    case .merged:
       return localized("session.automation.autoDelivery.state.merged")
-    case "stalled":
+    case .stalled:
       return String(format: localized("session.automation.autoDelivery.state.stalled"), autoDeliveryStallReasonLabel(status))
-    default:
-      return status.state
+    case .unknown(let raw):
+      return raw
     }
   }
 
-  static func autoDeliveryNote(_ status: SessionAutoDelivery) -> ChatAutomationNoteItem {
+  static func autoDeliveryNote(_ status: SessionAutoDelivery, busy: Bool = false) -> ChatAutomationNoteItem {
     let baseTitle = localized("session.automation.autoDelivery.title")
     let title: String
     if let total = status.prTotal, total > 1 {
@@ -141,20 +210,19 @@ enum SessionAutomationPresentation {
     let tone: ChatAutomationTone
     let symbol: String
     switch status.state {
-    case "stalled":
+    case .stalled:
       tone = .attention
       symbol = "exclamationmark.triangle"
-    case "fix", "conflict", "merge":
+    case .fix, .conflict, .merge:
       tone = .active
       symbol = "paperplane"
-    case "merged":
+    case .merged:
       tone = .calm
       symbol = "checkmark.circle"
-    default:
+    case .pr, .ci, .ready, .unknown:
       tone = .calm
       symbol = "paperplane"
     }
-    let isStoppedNudge = status.state == "stalled" && status.reason == "stopped"
     return ChatAutomationNoteItem(
       id: "auto-delivery",
       kind: .autoDelivery(status),
@@ -163,8 +231,9 @@ enum SessionAutomationPresentation {
       title: title,
       detail: autoDeliveryStatusLabel(status),
       timeText: nil,
-      isStoppedNudge: isStoppedNudge,
-      canCancel: status.state != "merged"
+      isStoppedNudge: status.isStoppedNudge,
+      canCancel: !status.isMerged,
+      busy: busy
     )
   }
 
@@ -174,19 +243,13 @@ enum SessionAutomationPresentation {
       return localized("session.automation.continuation.soon")
     }
     if remaining < dayMs {
-      let formatter = RelativeDateTimeFormatter()
-      formatter.unitsStyle = .abbreviated
-      return formatter.localizedString(fromTimeInterval: remaining / 1000)
+      return relativeFormatter().localizedString(fromTimeInterval: remaining / 1000)
     }
     return formatAbsoluteDate(ms: atMs)
   }
 
   static func formatAbsoluteDate(ms: Double) -> String {
-    let date = Date(timeIntervalSince1970: ms / 1000)
-    let formatter = DateFormatter()
-    formatter.dateStyle = .short
-    formatter.timeStyle = .short
-    return formatter.string(from: date)
+    absoluteFormatter().string(from: Date(timeIntervalSince1970: ms / 1000))
   }
 
   struct WaitDescriptor: Equatable {
@@ -196,8 +259,8 @@ enum SessionAutomationPresentation {
     let detailKey: String
     let detail: String
     let timeText: String?
+    let isStoppedNudge: Bool
     let canCancel: Bool
-    let canAskAgent: Bool
   }
 
   static func describeWait(
@@ -205,95 +268,70 @@ enum SessionAutomationPresentation {
     nowMs: Double,
     statusUnavailable: Bool
   ) -> WaitDescriptor? {
-    let rawPhase = wait.state == "checking" ? "waiting" : wait.state
-    let continuationState = wait.continuation?.state
-    let phase: String
-    if rawPhase == "matched" && continuationState == "failed" {
-      phase = "failed"
-    } else if rawPhase == "matched" && (continuationState == "cancelled" || continuationState == "superseded") {
-      phase = "cancelled"
-    } else if ["waiting", "matched", "failed", "expired", "cancelled"].contains(rawPhase) {
-      phase = rawPhase
-    } else {
-      phase = "unknown"
-    }
-    if phase == "expired" || phase == "cancelled" {
-      return nil
-    }
-    if phase == "matched" && continuationState == "settled" {
-      return nil
-    }
+    let continuation = wait.continuation.flatMap { ContinuationState(rawValue: $0.state) }
+    let phase = WaitPhase(state: wait.state, continuation: continuation)
+    if phase == .expired || phase == .cancelled { return nil }
+    if phase == .matched, continuation == .settled { return nil }
 
     let trimmedReason = wait.reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let title = trimmedReason.isEmpty ? localized("session.automation.continuation.fallbackTitle") : trimmedReason
-    let isStoppedBlock = continuationState == "blocked" && wait.continuation?.reason == "target_stopped"
+    let isStoppedBlock = continuation == .blocked && wait.continuation?.reason == "target_stopped"
 
     let tone: ChatAutomationTone
     let detailKey: String
     let timeText: String?
     let canCancel: Bool
-    let canAskAgent: Bool
 
     switch phase {
-    case "failed":
+    case .failed:
       tone = .attention
       detailKey = "session.automation.continuation.detail.failed"
       timeText = nil
       canCancel = true
-      canAskAgent = true
-    case "unknown":
+    case .unknown:
       tone = .calm
       detailKey = "session.automation.continuation.detail.sourceUnknown"
       timeText = nil
       canCancel = true
-      canAskAgent = false
-    case "waiting":
+    case .waiting:
       tone = .calm
-      if statusUnavailable {
-        detailKey = "session.automation.continuation.detail.sourceUnknown"
-      } else {
-        detailKey = "session.automation.continuation.detail.waiting"
-      }
+      detailKey = statusUnavailable
+        ? "session.automation.continuation.detail.sourceUnknown"
+        : "session.automation.continuation.detail.waiting"
       timeText = nextCheckText(atMs: wait.nextCheckAt, nowMs: nowMs)
       canCancel = true
-      canAskAgent = false
-    default:
-      // matched
+    case .matched:
       timeText = nil
       if isStoppedBlock {
         tone = .attention
         detailKey = "session.automation.continuation.detail.blockedStopped"
         canCancel = true
-        canAskAgent = false
       } else if statusUnavailable {
         tone = .attention
         detailKey = "session.automation.continuation.detail.blockedUnavailable"
         canCancel = true
-        canAskAgent = false
       } else {
-        switch continuationState {
-        case "running":
+        switch continuation {
+        case .running:
           tone = .active
           detailKey = "session.automation.continuation.detail.running"
           canCancel = false
-          canAskAgent = false
-        case "blocked":
+        case .blocked:
           tone = .attention
           detailKey = "session.automation.continuation.detail.blockedUnavailable"
           canCancel = true
-          canAskAgent = false
-        case "queued":
+        case .queued:
           tone = .active
           detailKey = "session.automation.continuation.detail.queued"
           canCancel = true
-          canAskAgent = false
         default:
           tone = .active
           detailKey = "session.automation.continuation.detail.deliveryUnknown"
           canCancel = false
-          canAskAgent = true
         }
       }
+    case .expired, .cancelled:
+      return nil
     }
 
     let symbolName: String
@@ -318,8 +356,8 @@ enum SessionAutomationPresentation {
       detailKey: detailKey,
       detail: detail,
       timeText: timeText,
-      canCancel: canCancel,
-      canAskAgent: canAskAgent
+      isStoppedNudge: !statusUnavailable && isStoppedBlock,
+      canCancel: canCancel
     )
   }
 
@@ -327,17 +365,15 @@ enum SessionAutomationPresentation {
     autoDelivery: SessionAutoDelivery?,
     waits: [RuntimeContract.AutomationWait],
     statusUnavailable: Bool,
-    nowMs: Double
+    nowMs: Double,
+    busy: Bool = false
   ) -> [ChatAutomationNoteItem] {
     var result: [ChatAutomationNoteItem] = []
     if let autoDelivery {
-      result.append(autoDeliveryNote(autoDelivery))
+      result.append(autoDeliveryNote(autoDelivery, busy: busy))
     }
     for wait in waits {
       guard let descriptor = describeWait(wait, nowMs: nowMs, statusUnavailable: statusUnavailable) else { continue }
-      let isStoppedNudge = !statusUnavailable
-        && wait.continuation?.state == "blocked"
-        && wait.continuation?.reason == "target_stopped"
       result.append(ChatAutomationNoteItem(
         id: "wait:\(wait.id)",
         kind: .continuation(wait, statusUnavailable: statusUnavailable),
@@ -346,8 +382,9 @@ enum SessionAutomationPresentation {
         title: descriptor.title,
         detail: descriptor.detail,
         timeText: descriptor.timeText,
-        isStoppedNudge: isStoppedNudge,
-        canCancel: descriptor.canCancel
+        isStoppedNudge: descriptor.isStoppedNudge,
+        canCancel: descriptor.canCancel,
+        busy: busy
       ))
     }
     return result
@@ -389,6 +426,16 @@ struct SessionAutomationService {
 
 /// Manages remote automation wait/settings polling and serialized mutations for one open Session,
 /// mirroring Web `useLocalSessionContinuation`.
+///
+/// Invariants:
+/// - **Generation fencing**: every target change increments `generation`, clears cached state,
+///   and resets `inFlightMutations = 0; busy = false` so stale polls or mutations from a prior
+///   session can never overwrite state or leak `busy = true`.
+/// - **Visibility lifecycle**: `stop()` clears `visible = false` alongside cancelling timers so
+///   returning to foreground always triggers a fresh read and resumes polling/countdown ticks.
+/// - **Serialized mutations**: all writes (`cancelWait`, `configure`, `resumeCollaboration`)
+///   execute strictly in FIFO order; failed mutations report an error toast and re-sync from
+///   the host without auto-replaying.
 @MainActor
 final class SessionAutomationStore {
   struct Target: Equatable {
@@ -398,7 +445,22 @@ final class SessionAutomationStore {
     let userId: String
   }
 
+  private enum DeliveryKey: Equatable {
+    case none
+    case active
+    case merged
+
+    init(_ autoDelivery: SessionAutoDelivery?) {
+      guard let autoDelivery else { self = .none; return }
+      self = autoDelivery.isMerged ? .merged : .active
+    }
+  }
+
   private let service: SessionAutomationService
+  private let nowMs: @MainActor () -> Double
+  private let sleepSeconds: @MainActor (Double) async throws -> Void
+  private let showErrorToast: @MainActor (String) -> Void
+
   private(set) var target: Target?
   private(set) var visible = false
   private(set) var waits: [RuntimeContract.AutomationWait] = []
@@ -412,12 +474,22 @@ final class SessionAutomationStore {
   private var mutationQueue: Task<Void, Never>?
   private var inFlightMutations = 0
   private var generation = 0
-  private var lastAutoDeliveryKey = "none"
+  private var lastAutoDeliveryKey: DeliveryKey = .none
 
   var onChange: (() -> Void)?
 
-  init(service: SessionAutomationService = .live) {
+  init(
+    service: SessionAutomationService = .live,
+    nowMs: @escaping @MainActor () -> Double = { Date().timeIntervalSince1970 * 1000 },
+    sleepSeconds: @escaping @MainActor (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+    showErrorToast: @escaping @MainActor (String) -> Void = { key in
+      LodyToastOverlay.shared.show(message: SessionAutomationPresentation.localized(key), kind: .error)
+    }
+  ) {
     self.service = service
+    self.nowMs = nowMs
+    self.sleepSeconds = sleepSeconds
+    self.showErrorToast = showErrorToast
   }
 
   deinit {
@@ -429,14 +501,9 @@ final class SessionAutomationStore {
   var supported: Bool { target != nil }
 
   func update(target nextTarget: Target?, visible nextVisible: Bool, autoDelivery: SessionAutoDelivery?) {
-    let autoDeliveryKey: String
-    if let autoDelivery {
-      autoDeliveryKey = autoDelivery.state == "merged" ? "merged" : "active"
-    } else {
-      autoDeliveryKey = "none"
-    }
-    let deliveryChanged = autoDeliveryKey != lastAutoDeliveryKey
-    lastAutoDeliveryKey = autoDeliveryKey
+    let deliveryKey = DeliveryKey(autoDelivery)
+    let deliveryChanged = deliveryKey != lastAutoDeliveryKey
+    lastAutoDeliveryKey = deliveryKey
 
     let targetChanged = nextTarget != target
     let becameVisible = nextVisible && !visible
@@ -445,23 +512,19 @@ final class SessionAutomationStore {
 
     if targetChanged {
       generation += 1
-      pollTask?.cancel()
-      pollTask = nil
-      tickTask?.cancel()
-      tickTask = nil
+      cancelTimers()
       waits = []
       settings = nil
       listError = false
       settingsUnavailable = false
       settingsLoaded = false
+      inFlightMutations = 0
+      busy = false
       onChange?()
     }
 
     guard nextTarget != nil, nextVisible else {
-      pollTask?.cancel()
-      pollTask = nil
-      tickTask?.cancel()
-      tickTask = nil
+      cancelTimers()
       return
     }
 
@@ -482,6 +545,11 @@ final class SessionAutomationStore {
   }
 
   func stop() {
+    visible = false
+    cancelTimers()
+  }
+
+  private func cancelTimers() {
     pollTask?.cancel()
     pollTask = nil
     tickTask?.cancel()
@@ -489,11 +557,41 @@ final class SessionAutomationStore {
   }
 
   func cancelWait(id: String) async -> Bool {
-    await enqueueMutation(command: .cancel(.init(id: id)), isCancel: true)
+    await runSerializedMutation(refreshAfterSuccess: true) { [weak self] target in
+      guard let self else { return false }
+      let result = try await self.service.call(.init(
+        workspaceId: target.workspaceId,
+        sessionId: target.sessionId,
+        userId: target.userId,
+        command: .cancel(.init(id: id))
+      ))
+      return result.ok
+    } onFailure: { [weak self] in
+      self?.listError = true
+      self?.showErrorToast("session.automation.continuation.cancelUnknown")
+    }
   }
 
   func configure(_ patch: RuntimeContract.AutomationSettings) async -> Bool {
-    await enqueueMutation(command: .configure(.init(settings: patch)), isCancel: false)
+    await runSerializedMutation(refreshAfterSuccess: false) { [weak self] target in
+      guard let self else { return false }
+      let result = try await self.service.call(.init(
+        workspaceId: target.workspaceId,
+        sessionId: target.sessionId,
+        userId: target.userId,
+        command: .configure(.init(settings: patch))
+      ))
+      guard result.ok else { return false }
+      if let updated = result.settings {
+        self.settings = updated
+        self.settingsLoaded = true
+        self.settingsUnavailable = false
+      }
+      return true
+    } onFailure: { [weak self] in
+      self?.settingsUnavailable = true
+      self?.showErrorToast("session.automation.continuation.settingsUnknown")
+    }
   }
 
   func setAutoDeliver(_ options: RuntimeContract.AutomationAutoDeliverOptions?) async -> Bool {
@@ -503,7 +601,22 @@ final class SessionAutomationStore {
     return await configure(.init(autoDeliverEnabled: false))
   }
 
-  private func enqueueMutation(command: RuntimeContract.SessionAutomationCommand, isCancel: Bool) async -> Bool {
+  /// Resumes collaboration on a stopped conversation tree (Web `setTreeCollaborationStopped(sessionId, false)`).
+  func resumeCollaboration() async -> Bool {
+    await runSerializedMutation(refreshAfterSuccess: true) { [weak self] target in
+      guard let self else { return false }
+      try await self.service.resumeCollaboration(target.workspaceId, target.sessionId)
+      return true
+    } onFailure: { [weak self] in
+      self?.showErrorToast("session.relations.controlFailed")
+    }
+  }
+
+  private func runSerializedMutation(
+    refreshAfterSuccess: Bool,
+    operation: @escaping @MainActor (Target) async throws -> Bool,
+    onFailure: @escaping @MainActor () -> Void
+  ) async -> Bool {
     guard let target else { return false }
     let currentGen = generation
     inFlightMutations += 1
@@ -516,85 +629,29 @@ final class SessionAutomationStore {
       await previous?.value
       guard let self, self.generation == currentGen, self.target == target else { return }
       do {
-        let result = try await self.service.call(.init(
-          workspaceId: target.workspaceId,
-          sessionId: target.sessionId,
-          userId: target.userId,
-          command: command
-        ))
+        let succeeded = try await operation(target)
         guard self.generation == currentGen, self.target == target else { return }
-        if result.ok {
+        if succeeded {
           outcome = true
-          if let updated = result.settings {
-            self.settings = updated
-            self.settingsLoaded = true
-            self.settingsUnavailable = false
-          }
         } else {
-          self.markMutationFailure(isCancel: isCancel)
+          onFailure()
         }
       } catch {
         guard self.generation == currentGen, self.target == target else { return }
-        self.markMutationFailure(isCancel: isCancel)
+        onFailure()
       }
       self.inFlightMutations = max(0, self.inFlightMutations - 1)
       if self.inFlightMutations == 0 {
         self.busy = false
       }
       self.onChange?()
-      if !outcome || isCancel {
+      if !outcome || refreshAfterSuccess {
         self.refresh(includeSettings: true)
       }
     }
     mutationQueue = task
     await task.value
     return outcome
-  }
-
-  /// Resumes collaboration on a stopped conversation tree (Web `setTreeCollaborationStopped(sessionId, false)`).
-  func resumeCollaboration() async -> Bool {
-    guard let target else { return false }
-    let currentGen = generation
-    inFlightMutations += 1
-    busy = true
-    onChange?()
-
-    let previous = mutationQueue
-    var outcome = false
-    let task = Task { @MainActor [weak self] in
-      await previous?.value
-      guard let self, self.generation == currentGen, self.target == target else { return }
-      do {
-        try await self.service.resumeCollaboration(target.workspaceId, target.sessionId)
-        guard self.generation == currentGen, self.target == target else { return }
-        outcome = true
-      } catch {
-        guard self.generation == currentGen, self.target == target else { return }
-        LodyToastOverlay.shared.show(
-          message: SessionAutomationPresentation.localized("session.relations.controlFailed"),
-          kind: .error
-        )
-      }
-      self.inFlightMutations = max(0, self.inFlightMutations - 1)
-      if self.inFlightMutations == 0 {
-        self.busy = false
-      }
-      self.onChange?()
-      self.refresh(includeSettings: true)
-    }
-    mutationQueue = task
-    await task.value
-    return outcome
-  }
-
-  private func markMutationFailure(isCancel: Bool) {
-    if isCancel {
-      listError = true
-    } else {
-      settingsUnavailable = true
-    }
-    let key = isCancel ? "session.automation.continuation.cancelUnknown" : "session.automation.continuation.settingsUnknown"
-    LodyToastOverlay.shared.show(message: SessionAutomationPresentation.localized(key), kind: .error)
   }
 
   private func readOnce(target: Target, generation currentGen: Int, fetchSettings: Bool) async {
@@ -645,11 +702,11 @@ final class SessionAutomationStore {
       schedulePoll(delaySeconds: 15, target: target, generation: currentGen, includeSettings: settingsFailed || !settingsLoaded)
       return
     }
-    let activeWaits = (loadedWaits ?? []).filter { $0.state == "waiting" || $0.state == "checking" }
+    let activeWaits = (loadedWaits ?? []).filter(\.isPollingActive)
     guard !activeWaits.isEmpty else { return }
-    let nowMs = Date().timeIntervalSince1970 * 1000
+    let now = nowMs()
     let soonestMs = activeWaits.reduce(60_000.0) { currentMin, wait in
-      min(currentMin, max(0, wait.nextCheckAt - nowMs))
+      min(currentMin, max(0, wait.nextCheckAt - now))
     }
     let delayMs = max(30_000, min(60_000, soonestMs + 2_000))
     schedulePoll(delaySeconds: delayMs / 1000, target: target, generation: currentGen, includeSettings: false)
@@ -658,14 +715,19 @@ final class SessionAutomationStore {
   private func schedulePoll(delaySeconds: Double, target: Target, generation currentGen: Int, includeSettings: Bool) {
     pollTask?.cancel()
     pollTask = Task { @MainActor [weak self] in
-      try? await Task.sleep(for: .seconds(delaySeconds))
-      guard !Task.isCancelled, let self, self.generation == currentGen, self.target == target, self.visible else { return }
+      guard let self else { return }
+      do {
+        try await self.sleepSeconds(delaySeconds)
+      } catch {
+        return
+      }
+      guard !Task.isCancelled, self.generation == currentGen, self.target == target, self.visible else { return }
       await self.readOnce(target: target, generation: currentGen, fetchSettings: includeSettings)
     }
   }
 
   private func updateTicker() {
-    let hasWaiting = waits.contains { $0.state == "waiting" || $0.state == "checking" }
+    let hasWaiting = waits.contains(where: \.isPollingActive)
     guard visible && hasWaiting else {
       tickTask?.cancel()
       tickTask = nil
@@ -674,8 +736,13 @@ final class SessionAutomationStore {
     guard tickTask == nil else { return }
     tickTask = Task { @MainActor [weak self] in
       while !Task.isCancelled {
-        try? await Task.sleep(for: .seconds(10))
-        guard !Task.isCancelled, let self, self.visible else { break }
+        guard let self else { break }
+        do {
+          try await self.sleepSeconds(10)
+        } catch {
+          break
+        }
+        guard !Task.isCancelled, self.visible else { break }
         self.onChange?()
       }
       self?.tickTask = nil

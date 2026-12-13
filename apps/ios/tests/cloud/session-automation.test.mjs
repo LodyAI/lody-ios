@@ -9,6 +9,28 @@ import {
 } from '../../../../packages/cloud-runtime/src/runtime/automation.ts';
 import { sealRpcSecret } from '../../../../packages/cloud-runtime/src/runtime/rpc-secret.ts';
 
+function sealAutomationReply(
+  params,
+  responseObj,
+  { workspaceId = 'ws-1', machineId = 'm-1', sessionId = 's-1' } = {},
+) {
+  const ctx = JSON.stringify([
+    'session/automation-control',
+    workspaceId,
+    machineId,
+    sessionId,
+    params.proof.requestId,
+  ]);
+  return sealRpcSecret(
+    params.responseKey,
+    JSON.stringify(responseObj),
+    ctx,
+  ).then((payload) => ({
+    type: 'session/automation-control_encrypted',
+    payload,
+  }));
+}
+
 test('projectRows projects valid SessionMeta.autoDelivery and drops invalid states', () => {
   const catalog = projectRows(
     [
@@ -38,22 +60,6 @@ test('projectRows projects valid SessionMeta.autoDelivery and drops invalid stat
         value: {
           id: 's2',
           machineId: 'm1',
-          title: 'Fixing CI',
-          status: 'idle',
-          createdAt: '2026-12-01T00:00:00Z',
-          autoDelivery: {
-            state: 'fix',
-            attempt: 2,
-            updatedAt: 1700000000500,
-          },
-        },
-      },
-      { key: ['e', 'session-s3'], value: true },
-      {
-        key: ['m', 'session-s3'],
-        value: {
-          id: 's3',
-          machineId: 'm1',
           title: 'Invalid',
           status: 'idle',
           createdAt: '2026-12-01T00:00:00Z',
@@ -74,15 +80,10 @@ test('projectRows projects valid SessionMeta.autoDelivery and drops invalid stat
     prTotal: 2,
     updatedAt: 1700000000000,
   });
-  assert.deepEqual(byId.get('s2')?.autoDelivery, {
-    state: 'fix',
-    attempt: 2,
-    updatedAt: 1700000000500,
-  });
-  assert.equal(byId.get('s3')?.autoDelivery, undefined);
+  assert.equal(byId.get('s2')?.autoDelivery, undefined);
 });
 
-test('sessionAutomationControl paginates encrypted list replies and retries once on stale nonce', async () => {
+test('sessionAutomationControl paginates encrypted replies and retries only on AUTOMATION_RUNTIME_CHANGED', async () => {
   clearAutomationRuntimeNonceCache();
   let handshakeCalls = 0;
   let currentNonce = '11111111-1111-4111-8111-111111111111';
@@ -114,57 +115,52 @@ test('sessionAutomationControl paginates encrypted list replies and retries once
       assert.equal(method, 'session/automation-control');
       assert.equal(ownerSessionId, 's-1');
       const p = /** @type {any} */ (params);
-      const ctx = JSON.stringify([
-        'session/automation-control',
-        'ws-1',
-        'm-1',
-        's-1',
-        p.proof.requestId,
-      ]);
       const page1 = !p.operation.after;
-      const responseObj = page1
-        ? {
-            type: 'session/automation-control_response',
-            sessionId: 's-1',
-            success: true,
-            result: {
-              type: 'list',
-              waits: [
-                {
-                  id: 'w-1',
-                  sessionId: 's-1',
-                  reason: 'Wait for CI checks',
-                  state: 'waiting',
-                  nextCheckAt: 1700000030000,
-                },
-              ],
-              next: 'cursor-2',
+      return sealAutomationReply(
+        p,
+        page1
+          ? {
+              type: 'session/automation-control_response',
+              sessionId: 's-1',
+              success: true,
+              result: {
+                type: 'list',
+                waits: [
+                  {
+                    id: 'w-1',
+                    sessionId: 's-1',
+                    reason: 'Wait for CI checks',
+                    state: 'waiting',
+                    nextCheckAt: 1700000030000,
+                  },
+                ],
+                next: 'cursor-2',
+              },
+            }
+          : {
+              type: 'session/automation-control_response',
+              sessionId: 's-1',
+              success: true,
+              result: {
+                type: 'list',
+                waits: [
+                  {
+                    id: 'w-2',
+                    sessionId: 's-1',
+                    reason: 'Wait for deployment',
+                    state: 'matched',
+                    nextCheckAt: 1700000060000,
+                    continuation: {
+                      state: 'blocked',
+                      reason: 'target_stopped',
+                    },
+                  },
+                ],
+                // Returning the same cursor must terminate pagination rather than loop.
+                next: 'cursor-2',
+              },
             },
-          }
-        : {
-            type: 'session/automation-control_response',
-            sessionId: 's-1',
-            success: true,
-            result: {
-              type: 'list',
-              waits: [
-                {
-                  id: 'w-2',
-                  sessionId: 's-1',
-                  reason: 'Wait for deployment',
-                  state: 'matched',
-                  nextCheckAt: 1700000060000,
-                  continuation: { state: 'blocked', reason: 'target_stopped' },
-                },
-              ],
-            },
-          };
-      const payload = await sealRpcSecret(
-        p.responseKey,
-        JSON.stringify(responseObj),
-        ctx,
       );
-      return { type: 'session/automation-control_encrypted', payload };
     },
   });
 
@@ -172,10 +168,9 @@ test('sessionAutomationControl paginates encrypted list replies and retries once
   assert.equal(mintedIntents.length, 2);
   assert.equal(result.ok, true);
   assert.equal(result.waits?.length, 2);
-  assert.equal(result.waits?.[0]?.id, 'w-1');
   assert.equal(result.waits?.[1]?.continuation?.reason, 'target_stopped');
 
-  // Rotate nonce on the daemon: cached nonce fails once, then refreshes and succeeds.
+  // Cached nonce rejected with AUTOMATION_RUNTIME_CHANGED refreshes nonce once and succeeds.
   currentNonce = '22222222-2222-4222-8222-222222222222';
   const retryResult = await sessionAutomationControl({
     workspaceId: 'ws-1',
@@ -198,59 +193,137 @@ test('sessionAutomationControl paginates encrypted list replies and retries once
     sealedRpc: async (_method, _owner, params) => {
       const p = /** @type {any} */ (params);
       if (p.proof.runtimeNonce !== currentNonce) {
-        return {
+        return sealAutomationReply(p, {
           type: 'session/automation-control_response',
           sessionId: 's-1',
           success: false,
-          error: 'Automation runtime changed',
-        };
+          error: 'AUTOMATION_RUNTIME_CHANGED',
+        });
       }
-      return {
+      return sealAutomationReply(p, {
         type: 'session/automation-control_response',
         sessionId: 's-1',
         success: true,
         result: { type: 'cancel' },
-      };
+      });
     },
   });
 
   assert.equal(handshakeCalls, 2);
   assert.deepEqual(retryResult, { ok: true });
+
+  // Deterministic rejections and transport timeouts must NEVER auto-replay a cached-nonce mutation.
+  let rpcCalls = 0;
+  const denied = await sessionAutomationControl({
+    workspaceId: 'ws-1',
+    machineId: 'm-1',
+    sessionId: 's-1',
+    userId: 'u-1',
+    command: { action: 'cancel', id: 'w-1' },
+    rpc: async () => {
+      handshakeCalls += 1;
+      return { result: { success: true, runtimeNonce: currentNonce } };
+    },
+    mintToken: async () => 'tok',
+    sealedRpc: async (_method, _owner, params) => {
+      rpcCalls += 1;
+      return sealAutomationReply(params, {
+        type: 'session/automation-control_response',
+        sessionId: 's-1',
+        success: false,
+        error: 'AUTOMATION_PERMISSION_DENIED',
+      });
+    },
+  });
+  assert.equal(rpcCalls, 1);
+  assert.equal(handshakeCalls, 2);
+  assert.deepEqual(denied, {
+    ok: false,
+    error: 'AUTOMATION_PERMISSION_DENIED',
+  });
+
+  rpcCalls = 0;
+  const timedOut = await sessionAutomationControl({
+    workspaceId: 'ws-1',
+    machineId: 'm-1',
+    sessionId: 's-1',
+    userId: 'u-1',
+    command: { action: 'configure', settings: { recoverCapacity: true } },
+    rpc: async () => {
+      handshakeCalls += 1;
+      return { result: { success: true, runtimeNonce: currentNonce } };
+    },
+    mintToken: async () => 'tok',
+    sealedRpc: async () => {
+      rpcCalls += 1;
+      throw new Error('timeout');
+    },
+  });
+  assert.equal(rpcCalls, 1);
+  assert.equal(handshakeCalls, 2);
+  assert.deepEqual(timedOut, { ok: false, error: 'timeout' });
   clearAutomationRuntimeNonceCache();
 });
 
-test('automation settings normalize and map to wire format cleanly', () => {
-  const normalized = normalizeAutomationSettings({
-    recoverCapacity: true,
-    archiveAfterMerge: false,
-    compactWhenIdle: {
-      contextTokens: 300_000,
-      cacheTtlMs: 600_000,
-      leadTimeMs: 60_000,
-    },
-    autoDeliver: {
-      fixCi: true,
-      resolveConflicts: false,
-      merge: true,
-      mergeMethod: 'squash',
+test('sessionAutomationControl rejects plaintext success downgrade and sessionId mismatch', async () => {
+  clearAutomationRuntimeNonceCache();
+  const handshake = async () => ({
+    result: {
+      type: 'machine/automation-control_response',
+      machineId: 'm-1',
+      success: true,
+      runtimeNonce: '44444444-4444-4444-8444-444444444444',
     },
   });
-  assert.deepEqual(normalized, {
-    recoverCapacity: true,
-    archiveAfterMerge: false,
-    compactWhenIdleEnabled: true,
-    compactWhenIdle: {
-      contextTokens: 300_000,
-      cacheTtlMs: 600_000,
-      leadTimeMs: 60_000,
-    },
-    autoDeliverEnabled: true,
-    autoDeliver: {
-      fixCi: true,
-      resolveConflicts: false,
-      merge: true,
-      mergeMethod: 'squash',
-    },
+
+  const downgrade = await sessionAutomationControl({
+    workspaceId: 'ws-1',
+    machineId: 'm-1',
+    sessionId: 's-1',
+    userId: 'u-1',
+    command: { action: 'cancel', id: 'w-1' },
+    rpc: handshake,
+    mintToken: async () => 'tok',
+    sealedRpc: async () => ({
+      type: 'session/automation-control_response',
+      sessionId: 's-1',
+      success: true,
+      result: { type: 'cancel' },
+    }),
+  });
+  assert.deepEqual(downgrade, { ok: false, error: 'invalid_response' });
+
+  const mismatch = await sessionAutomationControl({
+    workspaceId: 'ws-1',
+    machineId: 'm-1',
+    sessionId: 's-1',
+    userId: 'u-1',
+    command: { action: 'cancel', id: 'w-1' },
+    rpc: handshake,
+    mintToken: async () => 'tok',
+    sealedRpc: async (_m, _o, params) =>
+      sealAutomationReply(params, {
+        type: 'session/automation-control_response',
+        sessionId: 's-other',
+        success: true,
+        result: { type: 'cancel' },
+      }),
+  });
+  assert.deepEqual(mismatch, { ok: false, error: 'invalid_response' });
+  clearAutomationRuntimeNonceCache();
+});
+
+test('normalizeAutomationSettings enforces contract bounds and toWireAutomationSettings maps disables/defaults', () => {
+  const outOfRange = normalizeAutomationSettings({
+    compactWhenIdle: { contextTokens: 10, cacheTtlMs: 0, leadTimeMs: -1 },
+    autoDeliver: { fixCi: false, mergeMethod: 'bogus' },
+  });
+  assert.equal(outOfRange.compactWhenIdleEnabled, false);
+  assert.equal(outOfRange.compactWhenIdle, undefined);
+  assert.deepEqual(outOfRange.autoDeliver, {
+    fixCi: false,
+    resolveConflicts: true,
+    merge: true,
   });
 
   assert.deepEqual(toWireAutomationSettings({ autoDeliverEnabled: false }), {

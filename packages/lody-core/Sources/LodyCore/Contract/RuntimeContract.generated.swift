@@ -14292,16 +14292,16 @@ extension RuntimeContract {
     public var sessionId: String
     public var runtimeNonce: String
     public var requestId: String
-    public var responseKey: ShareRequestParamsAutomationTokenArgsIntentResponseKey
     public var operation: [String: JSONValue]
-    public init(workspaceId: String, machineId: String, sessionId: String, runtimeNonce: String, requestId: String, responseKey: ShareRequestParamsAutomationTokenArgsIntentResponseKey, operation: [String: JSONValue]) {
+    public var responseKey: ShareRequestParamsAutomationTokenArgsIntentResponseKey
+    public init(workspaceId: String, machineId: String, sessionId: String, runtimeNonce: String, requestId: String, operation: [String: JSONValue], responseKey: ShareRequestParamsAutomationTokenArgsIntentResponseKey) {
       self.workspaceId = workspaceId
       self.machineId = machineId
       self.sessionId = sessionId
       self.runtimeNonce = runtimeNonce
       self.requestId = requestId
-      self.responseKey = responseKey
       self.operation = operation
+      self.responseKey = responseKey
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -14310,8 +14310,8 @@ extension RuntimeContract {
       self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
       self.runtimeNonce = try c.decode(String.self, forKey: Key("runtimeNonce"))
       self.requestId = try c.decode(String.self, forKey: Key("requestId"))
-      self.responseKey = try c.decode(ShareRequestParamsAutomationTokenArgsIntentResponseKey.self, forKey: Key("responseKey"))
       self.operation = try c.decode([String: JSONValue].self, forKey: Key("operation"))
+      self.responseKey = try c.decode(ShareRequestParamsAutomationTokenArgsIntentResponseKey.self, forKey: Key("responseKey"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -14320,8 +14320,8 @@ extension RuntimeContract {
       try c.encode(self.sessionId, forKey: Key("sessionId"))
       try c.encode(self.runtimeNonce, forKey: Key("runtimeNonce"))
       try c.encode(self.requestId, forKey: Key("requestId"))
-      try c.encode(self.responseKey, forKey: Key("responseKey"))
       try c.encode(self.operation, forKey: Key("operation"))
+      try c.encode(self.responseKey, forKey: Key("responseKey"))
     }
   }
 

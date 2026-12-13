@@ -19,6 +19,10 @@ final class ChatAutomationCell: UICollectionViewCell {
   private let resumeButton = UIButton(type: .system)
   private let secondaryButton = UIButton(type: .system)
 
+  private var pillConstraints: [NSLayoutConstraint] = []
+  private var nudgeConstraints: [NSLayoutConstraint] = []
+  private var activeMode: Bool? // true = nudge, false = pill
+
   private var note: ChatAutomationNoteItem?
   var onPress: (() -> Void)?
   var onResume: (() -> Void)?
@@ -108,16 +112,7 @@ final class ChatAutomationCell: UICollectionViewCell {
     headerRow.translatesAutoresizingMaskIntoConstraints = false
     nudgeCard.addSubview(headerRow)
 
-    var resumeConfig = UIButton.Configuration.filled()
-    resumeConfig.cornerStyle = .capsule
-    resumeConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14)
-    resumeButton.configuration = resumeConfig
     resumeButton.addAction(UIAction { [weak self] _ in self?.onResume?() }, for: .touchUpInside)
-
-    var secondaryConfig = UIButton.Configuration.gray()
-    secondaryConfig.cornerStyle = .capsule
-    secondaryConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
-    secondaryButton.configuration = secondaryConfig
     secondaryButton.addAction(UIAction { [weak self] _ in self?.onSecondaryAction?() }, for: .touchUpInside)
 
     let buttonRow = UIStackView(arrangedSubviews: [resumeButton, secondaryButton, UIView()])
@@ -127,19 +122,21 @@ final class ChatAutomationCell: UICollectionViewCell {
     buttonRow.translatesAutoresizingMaskIntoConstraints = false
     nudgeCard.addSubview(buttonRow)
 
-    NSLayoutConstraint.activate([
+    pillConstraints = [
       pill.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: margin),
       pill.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -margin),
       pill.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
       pill.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
-      pill.heightAnchor.constraint(greaterThanOrEqualToConstant: 40),
+      pill.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
       stack.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 12),
       stack.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -10),
       stack.topAnchor.constraint(equalTo: pill.topAnchor, constant: 8),
       stack.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -8),
       iconView.widthAnchor.constraint(equalToConstant: 15),
       iconView.heightAnchor.constraint(equalToConstant: 15),
+    ]
 
+    nudgeConstraints = [
       nudgeCard.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: margin),
       nudgeCard.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -margin),
       nudgeCard.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
@@ -157,7 +154,11 @@ final class ChatAutomationCell: UICollectionViewCell {
       buttonRow.trailingAnchor.constraint(equalTo: nudgeCard.trailingAnchor, constant: -12),
       buttonRow.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 8),
       buttonRow.bottomAnchor.constraint(equalTo: nudgeCard.bottomAnchor, constant: -10),
-    ])
+      resumeButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
+      secondaryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
+    ]
+
+    setLayoutMode(isNudge: false)
 
     lodyObserveTraitChanges([.preferredContentSizeCategory, .userInterfaceStyle]) { (cell: ChatAutomationCell, _) in
       if let note = cell.note { cell.configure(note) }
@@ -174,16 +175,32 @@ final class ChatAutomationCell: UICollectionViewCell {
     onSecondaryAction = nil
   }
 
-  func configure(_ note: ChatAutomationNoteItem, busy: Bool = false) {
-    self.note = note
-    let scale = UIFont.dynamicScale(compatibleWith: traitCollection)
-    let fontSize = round(13 * scale)
-
-    if note.isStoppedNudge {
+  private func setLayoutMode(isNudge: Bool) {
+    guard activeMode != isNudge else { return }
+    activeMode = isNudge
+    if isNudge {
+      NSLayoutConstraint.deactivate(pillConstraints)
+      NSLayoutConstraint.activate(nudgeConstraints)
       pill.isHidden = true
       nudgeCard.isHidden = false
+    } else {
+      NSLayoutConstraint.deactivate(nudgeConstraints)
+      NSLayoutConstraint.activate(pillConstraints)
+      pill.isHidden = false
+      nudgeCard.isHidden = true
+    }
+  }
+
+  func configure(_ note: ChatAutomationNoteItem) {
+    self.note = note
+    accessibilityIdentifier = "chat-automation-note-\(note.id)"
+    let scale = UIFont.dynamicScale(compatibleWith: traitCollection)
+    let fontSize = round(13 * scale)
+    setLayoutMode(isNudge: note.isStoppedNudge)
+
+    if note.isStoppedNudge {
       nudgeCard.backgroundColor = UIColor.lodyAttention.withAlphaComponent(0.11)
-      nudgeCard.layer.borderColor = UIColor.lodyAttention.withAlphaComponent(0.28).cgColor
+      nudgeCard.layer.borderColor = UIColor.lodyAttention.withAlphaComponent(0.28).resolvedColor(with: traitCollection).cgColor
 
       let symbolConfig = UIImage.SymbolConfiguration(pointSize: round(14 * scale), weight: .semibold)
       nudgeIcon.image = UIImage(systemName: "exclamationmark.triangle.fill", withConfiguration: symbolConfig)
@@ -194,24 +211,16 @@ final class ChatAutomationCell: UICollectionViewCell {
       nudgeReason.font = .systemFont(ofSize: round(12 * scale), weight: .regular)
       nudgeReason.textColor = .lodySecondary
 
-      switch note.kind {
-      case .autoDelivery:
-        nudgeTitle.text = note.detail
-        nudgeReason.text = note.title
-      case .continuation:
-        nudgeTitle.text = note.detail
-        nudgeReason.text = note.title
-      }
+      nudgeTitle.text = note.detail
+      nudgeReason.text = note.title
 
-      var resumeConfig = resumeButton.configuration ?? .filled()
+      // Use `lodyProminent` so the filled Resume button keeps readable contrast in Dark Mode.
+      var resumeConfig = UIButton.Configuration.lodyProminent(font: .systemFont(ofSize: round(12 * scale), weight: .semibold))
+      resumeConfig.cornerStyle = .capsule
+      resumeConfig.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14)
       resumeConfig.title = SessionAutomationPresentation.localized("session.automation.continuation.resume")
-      resumeConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-        var out = incoming
-        out.font = .systemFont(ofSize: round(12 * scale), weight: .semibold)
-        return out
-      }
       resumeButton.configuration = resumeConfig
-      resumeButton.isEnabled = !busy
+      resumeButton.isEnabled = !note.busy
 
       let secondaryKey: String
       switch note.kind {
@@ -221,7 +230,9 @@ final class ChatAutomationCell: UICollectionViewCell {
         secondaryKey = "session.automation.continuation.cancel"
       }
       secondaryButton.isHidden = !note.canCancel
-      var secondaryConfig = secondaryButton.configuration ?? .gray()
+      var secondaryConfig = UIButton.Configuration.gray()
+      secondaryConfig.cornerStyle = .capsule
+      secondaryConfig.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)
       secondaryConfig.title = SessionAutomationPresentation.localized(secondaryKey)
       secondaryConfig.baseForegroundColor = .lodyInk
       secondaryConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
@@ -230,12 +241,13 @@ final class ChatAutomationCell: UICollectionViewCell {
         return out
       }
       secondaryButton.configuration = secondaryConfig
-      secondaryButton.isEnabled = !busy
+      secondaryButton.isEnabled = !note.busy
+
+      nudgeTap.accessibilityLabel = [note.detail, note.title].filter { !$0.isEmpty }.joined(separator: ", ")
+      accessibilityElements = note.canCancel ? [nudgeTap, resumeButton, secondaryButton] : [nudgeTap, resumeButton]
       return
     }
 
-    pill.isHidden = false
-    nudgeCard.isHidden = true
     titleLabel.font = .systemFont(ofSize: fontSize, weight: .semibold)
     detailLabel.font = .systemFont(ofSize: fontSize, weight: .regular)
     timeLabel.font = .monospacedDigitSystemFont(ofSize: round(12 * scale), weight: .regular)
@@ -275,6 +287,7 @@ final class ChatAutomationCell: UICollectionViewCell {
     let parts = [note.title, note.detail, note.timeText ?? ""].filter { !$0.isEmpty }
     pill.accessibilityLabel = parts.joined(separator: ", ")
     pill.accessibilityTraits = .button
+    accessibilityElements = [pill]
   }
 
   static func height(_ note: ChatAutomationNoteItem, width: CGFloat, traits: UITraitCollection) -> CGFloat {
@@ -295,8 +308,8 @@ final class ChatAutomationCell: UICollectionViewCell {
         attributes: [.font: reasonFont],
         context: nil
       )
-      return max(92, ceil(titleRect.height) + ceil(reasonRect.height) + 64)
+      return max(98, ceil(titleRect.height) + ceil(reasonRect.height) + 70)
     }
-    return max(48, ceil(titleFont.lineHeight) + 24)
+    return max(52, ceil(titleFont.lineHeight) + 28)
   }
 }

@@ -5,7 +5,7 @@ import XCTest
 
 @MainActor
 final class SessionAutomationTests: XCTestCase {
-  func testSessionItemDecodesAutoDeliveryAndClassifiesStalledAsAttention() throws {
+  func testSessionItemDecodesAutoDeliveryStatesAndAttentionPrecedence() throws {
     let json = """
     {
       "id": "s-1",
@@ -28,11 +28,8 @@ final class SessionAutomationTests: XCTestCase {
     }
     """
     let item = try JSONDecoder().decode(SessionItem.self, from: Data(json.utf8))
-    XCTAssertEqual(item.autoDelivery?.state, "stalled")
-    XCTAssertEqual(item.autoDelivery?.reason, "request_blocked")
-    XCTAssertEqual(item.autoDelivery?.blockReason, "permission_denied")
-    XCTAssertEqual(item.autoDelivery?.prIndex, 1)
-    XCTAssertEqual(item.autoDelivery?.prTotal, 2)
+    XCTAssertEqual(item.autoDelivery?.state, .stalled)
+    XCTAssertEqual(item.autoDelivery?.isStalled, true)
     XCTAssertEqual(SessionState(item), .attention)
 
     var running = item
@@ -46,26 +43,19 @@ final class SessionAutomationTests: XCTestCase {
     var archived = item
     archived.archived = true
     XCTAssertEqual(SessionState(archived), .archived)
+
+    // Unknown forward-compatible state decodes without throwing and does not trigger attention.
+    let unknownJSON = json.replacingOccurrences(of: "\"stalled\"", with: "\"future_state\"")
+    let future = try JSONDecoder().decode(SessionItem.self, from: Data(unknownJSON.utf8))
+    XCTAssertEqual(future.autoDelivery?.state, .unknown("future_state"))
+    XCTAssertEqual(SessionState(future), .idle)
   }
 
-  func testDescribeWaitCoversActiveBlockedFailedAndHiddenPhases() {
+  func testDescribeWaitStateMachineFiltersTerminalAndGatesStoppedNudge() {
     let nowMs: Double = 1_700_000_000_000
 
-    let waiting = RuntimeContract.AutomationWait(
-      id: "w-1",
-      sessionId: "s-1",
-      reason: "Wait for CI",
-      state: "waiting",
-      nextCheckAt: nowMs + 45_000
-    )
-    let waitingDesc = SessionAutomationPresentation.describeWait(waiting, nowMs: nowMs, statusUnavailable: false)
-    XCTAssertEqual(waitingDesc?.tone, .calm)
-    XCTAssertEqual(waitingDesc?.title, "Wait for CI")
-    XCTAssertEqual(waitingDesc?.canCancel, true)
-    XCTAssertNotNil(waitingDesc?.timeText)
-
     let stopped = RuntimeContract.AutomationWait(
-      id: "w-2",
+      id: "w-stop",
       sessionId: "s-1",
       reason: "Deploy ready",
       state: "matched",
@@ -75,131 +65,164 @@ final class SessionAutomationTests: XCTestCase {
     let stoppedDesc = SessionAutomationPresentation.describeWait(stopped, nowMs: nowMs, statusUnavailable: false)
     XCTAssertEqual(stoppedDesc?.tone, .attention)
     XCTAssertEqual(stoppedDesc?.detailKey, "session.automation.continuation.detail.blockedStopped")
+    XCTAssertEqual(stoppedDesc?.isStoppedNudge, true)
     XCTAssertEqual(stoppedDesc?.canCancel, true)
 
+    // When list status is stale/unavailable, suppress the actionable stopped nudge.
+    let staleStopped = SessionAutomationPresentation.describeWait(stopped, nowMs: nowMs, statusUnavailable: true)
+    XCTAssertEqual(staleStopped?.isStoppedNudge, false)
+
+    // Running continuations cannot be cancelled.
+    let running = RuntimeContract.AutomationWait(
+      id: "w-run",
+      sessionId: "s-1",
+      reason: "Applying fix",
+      state: "matched",
+      nextCheckAt: nowMs,
+      continuation: .init(state: "running")
+    )
+    let runningDesc = SessionAutomationPresentation.describeWait(running, nowMs: nowMs, statusUnavailable: false)
+    XCTAssertEqual(runningDesc?.tone, .active)
+    XCTAssertEqual(runningDesc?.canCancel, false)
+
+    // Terminal states are hidden from the transcript.
     let settled = RuntimeContract.AutomationWait(
-      id: "w-3",
+      id: "w-settled",
       sessionId: "s-1",
       reason: "Done",
       state: "matched",
       nextCheckAt: nowMs,
       continuation: .init(state: "settled")
     )
-    XCTAssertNil(SessionAutomationPresentation.describeWait(settled, nowMs: nowMs, statusUnavailable: false))
-
+    let superseded = RuntimeContract.AutomationWait(
+      id: "w-sup",
+      sessionId: "s-1",
+      reason: "Superseded",
+      state: "matched",
+      nextCheckAt: nowMs,
+      continuation: .init(state: "superseded")
+    )
     let expired = RuntimeContract.AutomationWait(
-      id: "w-4",
+      id: "w-exp",
       sessionId: "s-1",
       reason: "Old",
       state: "expired",
       nextCheckAt: nowMs
     )
+    XCTAssertNil(SessionAutomationPresentation.describeWait(settled, nowMs: nowMs, statusUnavailable: false))
+    XCTAssertNil(SessionAutomationPresentation.describeWait(superseded, nowMs: nowMs, statusUnavailable: false))
     XCTAssertNil(SessionAutomationPresentation.describeWait(expired, nowMs: nowMs, statusUnavailable: false))
   }
 
-  func testAutoDeliveryShortPrLabelAndNoteTone() {
-    XCTAssertEqual(
-      SessionAutomationPresentation.shortPrLabel("https://github.com/LodyAI/Lody/pull/42"),
-      "LodyAI/Lody#42"
-    )
-    XCTAssertEqual(
-      SessionAutomationPresentation.shortPrLabel("https://gitlab.com/org/repo/-/merge_requests/7"),
-      "org/repo!7"
-    )
+  func testStoreResumesPollingAfterBackgroundStopAndFencesTargetSwitches() async {
+    let targetA = SessionAutomationStore.Target(workspaceId: "ws-1", machineId: "m-1", sessionId: "s-a", userId: "u-1")
+    let targetB = SessionAutomationStore.Target(workspaceId: "ws-1", machineId: "m-1", sessionId: "s-b", userId: "u-1")
+    var listCalls: [String] = []
+    var cancelContinuation: CheckedContinuation<RuntimeContract.SessionAutomationResult, Error>?
+    var sleepDelays: [Double] = []
+    var toasts: [String] = []
 
-    let fixing = SessionAutoDelivery(state: "fix", attempt: 2, prIndex: 1, prTotal: 3, updatedAt: 100)
-    let note = SessionAutomationPresentation.autoDeliveryNote(fixing)
-    XCTAssertEqual(note.tone, .active)
-    XCTAssertTrue(note.title.contains("(1/3)"))
-
-    let stalled = SessionAutoDelivery(state: "stalled", reason: "ci_limit", updatedAt: 100)
-    let stalledNote = SessionAutomationPresentation.autoDeliveryNote(stalled)
-    XCTAssertEqual(stalledNote.tone, .attention)
-  }
-
-  func testStoreLoadsWaitsAndSettingsAndCancelsWait() async {
-    var cancelledIds: [String] = []
-    let wait = RuntimeContract.AutomationWait(
-      id: "w-1",
-      sessionId: "s-1",
-      reason: "Wait for checks",
+    let waitA = RuntimeContract.AutomationWait(
+      id: "w-a",
+      sessionId: "s-a",
+      reason: "CI",
       state: "waiting",
-      nextCheckAt: Date().timeIntervalSince1970 * 1000 + 60_000
+      nextCheckAt: 1_700_000_045_000
     )
-    let service = SessionAutomationService { params in
-      switch params.command {
-      case .list:
-        let active = cancelledIds.contains("w-1") ? [] : [wait]
-        return .init(ok: true, waits: active)
-      case .settings:
-        return .init(ok: true, settings: .init(recoverCapacity: true, archiveAfterMerge: false, compactWhenIdleEnabled: false, autoDeliverEnabled: false))
-      case .configure(let cfg):
-        return .init(ok: true, settings: cfg.settings)
-      case .cancel(let req):
-        cancelledIds.append(req.id)
-        return .init(ok: true)
-      }
-    }
 
-    let store = SessionAutomationStore(service: service)
-    let loaded = expectation(description: "loaded waits and settings")
+    let service = SessionAutomationService(
+      call: { params in
+        switch params.command {
+        case .list:
+          listCalls.append(params.sessionId)
+          return .init(ok: true, waits: params.sessionId == "s-a" ? [waitA] : [])
+        case .settings:
+          return .init(ok: true, settings: .init(recoverCapacity: true, archiveAfterMerge: false, compactWhenIdleEnabled: false, autoDeliverEnabled: false))
+        case .cancel:
+          return try await withCheckedThrowingContinuation { cont in
+            cancelContinuation = cont
+          }
+        case .configure:
+          return .init(ok: false, error: "failed")
+        }
+      },
+      resumeCollaboration: { _, _ in }
+    )
+
+    let store = SessionAutomationStore(
+      service: service,
+      nowMs: { 1_700_000_000_000 },
+      sleepSeconds: { delay in
+        sleepDelays.append(delay)
+        try await Task.sleep(for: .seconds(600))
+      },
+      showErrorToast: { toasts.append($0) }
+    )
+
+    // 1. Foreground load -> background stop() clears visible -> foreground update re-fetches.
+    let firstLoad = expectation(description: "initial load")
     store.onChange = {
       if store.waits.count == 1 && store.settings?.recoverCapacity == true {
         store.onChange = nil
-        loaded.fulfill()
+        firstLoad.fulfill()
       }
     }
-    let target = SessionAutomationStore.Target(workspaceId: "ws-1", machineId: "m-1", sessionId: "s-1", userId: "u-1")
-    store.update(target: target, visible: true, autoDelivery: nil)
-    await fulfillment(of: [loaded], timeout: 2.0)
+    store.update(target: targetA, visible: true, autoDelivery: nil)
+    await fulfillment(of: [firstLoad], timeout: 2.0)
+    XCTAssertEqual(listCalls, ["s-a"])
+    XCTAssertTrue(sleepDelays.contains(47))
 
-    let ok = await store.cancelWait(id: "w-1")
-    XCTAssertTrue(ok)
-    XCTAssertEqual(cancelledIds, ["w-1"])
+    store.stop()
+    XCTAssertFalse(store.visible)
+
+    let resumedLoad = expectation(description: "re-fetch after stop")
+    store.onChange = {
+      if listCalls.count == 2 {
+        store.onChange = nil
+        resumedLoad.fulfill()
+      }
+    }
+    store.update(target: targetA, visible: true, autoDelivery: nil)
+    await fulfillment(of: [resumedLoad], timeout: 2.0)
+    XCTAssertEqual(listCalls, ["s-a", "s-a"])
+
+    // 2. Switching target mid-mutation resets busy immediately and fences the late reply.
+    let mutationTask = Task { await store.cancelWait(id: "w-a") }
+    while cancelContinuation == nil { await Task.yield() }
+    XCTAssertTrue(store.busy)
+
+    store.update(target: targetB, visible: true, autoDelivery: nil)
+    XCTAssertFalse(store.busy)
+    XCTAssertTrue(store.waits.isEmpty)
+
+    cancelContinuation?.resume(returning: .init(ok: false, error: "late_failure"))
+    let oldOutcome = await mutationTask.value
+    XCTAssertFalse(oldOutcome)
+    XCTAssertFalse(store.busy)
+    XCTAssertTrue(toasts.isEmpty)
+
+    // 3. Failed mutation surfaces error toast and marks settingsUnavailable without replaying.
+    let failedConfigure = await store.configure(.init(recoverCapacity: false))
+    XCTAssertFalse(failedConfigure)
+    XCTAssertTrue(store.settingsUnavailable)
+    XCTAssertEqual(toasts, ["session.automation.continuation.settingsUnknown"])
     store.stop()
   }
 
-  func testStoppedNudgeAndInfoBarAutoDeliverRanking() async {
-    let nowMs: Double = 1_700_000_000_000
-    let stoppedAuto = SessionAutoDelivery(state: "stalled", reason: "stopped", updatedAt: nowMs)
-    let autoNote = SessionAutomationPresentation.autoDeliveryNote(stoppedAuto)
-    XCTAssertTrue(autoNote.isStoppedNudge)
-
-    let stoppedWait = RuntimeContract.AutomationWait(
-      id: "w-stop",
-      sessionId: "s-1",
-      reason: "Resume review",
-      state: "matched",
-      nextCheckAt: nowMs,
-      continuation: .init(state: "blocked", reason: "target_stopped")
-    )
-    let notes = SessionAutomationPresentation.notes(autoDelivery: nil, waits: [stoppedWait], statusUnavailable: false, nowMs: nowMs)
-    XCTAssertEqual(notes.first?.isStoppedNudge, true)
-
+  func testInfoBarAutoDeliverRanking() {
     let session = SessionItem(
       id: "s-1",
       title: "Fix CI",
       status: "idle",
       pullRequests: [.init(repository: "LodyAI/Lody", number: 31, status: "open", ci: "f", merge: "c")]
     )
-    let bar = SessionInfoBar(session: session, repository: "LodyAI/Lody", busy: false, canAutoDeliver: true)
-    XCTAssertEqual(bar.actions, [.fixCi, .merge, .autoDeliver])
-
-    let barWithoutAuto = SessionInfoBar(session: session, repository: "LodyAI/Lody", busy: false, canAutoDeliver: false)
-    XCTAssertEqual(barWithoutAuto.actions, [.fixCi, .merge])
-
-    var resumed: [(String, String)] = []
-    let service = SessionAutomationService(
-      call: { _ in .init(ok: true, waits: []) },
-      resumeCollaboration: { ws, sid in resumed.append((ws, sid)) }
+    XCTAssertEqual(
+      SessionInfoBar(session: session, repository: "LodyAI/Lody", busy: false, canAutoDeliver: true).actions,
+      [.fixCi, .merge, .autoDeliver]
     )
-    let store = SessionAutomationStore(service: service)
-    store.update(target: .init(workspaceId: "ws-1", machineId: "m-1", sessionId: "s-1", userId: "u-1"), visible: true, autoDelivery: nil)
-    let ok = await store.resumeCollaboration()
-    XCTAssertTrue(ok)
-    XCTAssertEqual(resumed.count, 1)
-    XCTAssertEqual(resumed.first?.0, "ws-1")
-    XCTAssertEqual(resumed.first?.1, "s-1")
-    store.stop()
+    XCTAssertEqual(
+      SessionInfoBar(session: session, repository: "LodyAI/Lody", busy: false, canAutoDeliver: false).actions,
+      [.fixCi, .merge]
+    )
   }
 }

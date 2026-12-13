@@ -264,7 +264,6 @@ struct SessionInfoBar: Equatable {
   ].joined(separator: " ")
 
   var pullRequestURL: String {
-    guard let pullRequest else { return "" }
-    return pullRequest.url ?? "https://github.com/\(pullRequest.repository)/pull/\(pullRequest.number)"
+    pullRequest?.resolvedURL ?? ""
   }
 }

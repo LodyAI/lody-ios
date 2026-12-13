@@ -363,7 +363,8 @@ export async function setTabClosed(
 
 /**
  * Stops or resumes collaboration across a conversation tree (Web `setTreeCollaborationStopped`).
- * Requires every involved machine to advertise `sessionCollaborationControl >= 1`.
+ * Fails closed (`collaboration_control_unsupported`) if any target lacks a `machineId` or
+ * its machine does not advertise `sessionCollaborationControl >= 1`.
  */
 export async function setCollaborationStopped(
   args: { sessionId: string; stopped: boolean },
@@ -378,8 +379,9 @@ export async function setCollaborationStopped(
   for (const id of ids) {
     const machineId = String(
       docFields(meta.flock, `session-${id}`).machineId ?? '',
-    );
-    if (machineId) machines.add(machineId);
+    ).trim();
+    if (!machineId) throw new Error('collaboration_control_unsupported');
+    machines.add(machineId);
   }
   for (const machineId of machines) {
     const machineFields = docFields(meta.flock, `machine-${machineId}`);
@@ -389,9 +391,9 @@ export async function setCollaborationStopped(
       throw new Error('collaboration_control_unsupported');
     }
   }
-  const ordered = args.stopped ? ids : [...ids].reverse();
+  // Single atomic Flock append commits the entire conversation tree together.
   await stageFlockAppend(meta.flock, meta.client, (staged) => {
-    for (const id of ordered) {
+    for (const id of ids) {
       staged.set(['m', `session-${id}`, 'collaborationStopped'], args.stopped);
     }
   });

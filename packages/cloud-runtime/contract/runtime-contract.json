@@ -7106,6 +7106,11 @@
                     "sessionId": { "type": "string", "minLength": 1 },
                     "runtimeNonce": { "type": "string" },
                     "requestId": { "type": "string", "minLength": 1 },
+                    "operation": {
+                      "type": "object",
+                      "propertyNames": { "type": "string" },
+                      "additionalProperties": {}
+                    },
                     "responseKey": {
                       "type": "object",
                       "properties": {
@@ -7121,11 +7126,6 @@
                         "publicKey": { "type": "string", "minLength": 1 }
                       },
                       "required": ["type", "algorithm", "keyId", "publicKey"]
-                    },
-                    "operation": {
-                      "type": "object",
-                      "propertyNames": { "type": "string" },
-                      "additionalProperties": {}
                     }
                   },
                   "required": [
@@ -7134,8 +7134,8 @@
                     "sessionId",
                     "runtimeNonce",
                     "requestId",
-                    "responseKey",
-                    "operation"
+                    "operation",
+                    "responseKey"
                   ]
                 }
               },
