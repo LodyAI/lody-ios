@@ -139,7 +139,21 @@ let providerSnapshot = AgentProviderSnapshot(
   setups: [], catalog: [])
 let providerSections = AgentProviderSections.make(providerSnapshot, selectedID: "m1", busy: false, usage: ["m1": subscription])
 precondition(providerSections[0].rows[0].id == "provider-machine-picker")
-precondition(providerSections[1].rows[0].menuActions.map(\.id) == ["edit", "refresh", "delete"])
+precondition(providerSections[1].rows[0].menuActions.map(\.id) == ["edit", "delete"], "Refresh is the row's own button, not a menu entry")
+precondition(providerSections[1].rows[0].trailingAction?.id == "refresh" && providerSections[1].rows[0].trailingAction?.symbol == "arrow.clockwise"
+             && providerSections[1].rows[0].trailingActionState == .ready, "An online manageable provider shows a ready Refresh button")
+var reviewSnapshot = providerSnapshot
+reviewSnapshot.providers[0].needsReview = true
+precondition(AgentProviderSections.make(reviewSnapshot, selectedID: "m1", busy: false)[1].rows[0].trailingAction == nil,
+             "A provider awaiting review cannot be refreshed")
+var offlineSnapshot = providerSnapshot
+offlineSnapshot.machines[0].online = false
+precondition(AgentProviderSections.make(offlineSnapshot, selectedID: "m1", busy: false)[1].rows[0].trailingAction == nil,
+             "An offline machine offers no Refresh")
+var teammateSnapshot = providerSnapshot
+teammateSnapshot.machines[0].readOnly = true
+precondition(AgentProviderSections.make(teammateSnapshot, selectedID: "m1", busy: false)[1].rows.allSatisfy { $0.trailingAction == nil },
+             "A teammate's machine offers no Refresh")
 precondition(providerSections.map(\.id) == ["provider-machine", "providers"], "Quota windows no longer form a separate section")
 precondition(!providerSections[1].rows[0].accessibilityValue.isEmpty, "A provider with windows carries its compact quota line")
 precondition(AgentProviderSections.make(providerSnapshot, selectedID: "m1", busy: false)[1].rows[0].accessibilityValue.isEmpty, "Rows without quota show no quota line")
@@ -160,10 +174,14 @@ precondition(emptyProviderSections[1].rows.map(\.id) == ["providers-empty"], "Re
 precondition(AgentProviderSections.picker(providerSnapshot.machines, selectedID: "empty")[0].rows.count == 2)
 let staleProviders = AgentProviderSections.make(providerSnapshot, selectedID: "m1", busy: true)
 precondition(staleProviders[1].rows.allSatisfy { $0.menuActions.isEmpty }, "Cached providers cannot authorize mutation actions")
+precondition(staleProviders[1].rows.allSatisfy { $0.trailingAction == nil || $0.trailingActionState == .disabled },
+             "Refresh stays in place but unavailable while another change runs")
 let refreshingProviders = AgentProviderSections.make(providerSnapshot, selectedID: "m1", busy: true,
                                                     refreshing: (id: "codex-one", text: "Reading options for GPT-6 Astra (2/7)"))
 precondition(refreshingProviders[1].rows.first { $0.id == "provider:codex-one" }?.subtitle == "Reading options for GPT-6 Astra (2/7)",
              "A provider being refreshed names the model whose options are being read")
+precondition(refreshingProviders[1].rows.first { $0.id == "provider:codex-one" }?.trailingActionState == .running,
+             "The provider being refreshed spins in place of its Refresh glyph")
 var mixedSnapshot = providerSnapshot
 mixedSnapshot.providers.append(AgentProviderItem(id: "codex-two", machineId: "m1", name: "Second", cliType: "builtin", agentType: "codex"))
 var mixedUsage = AgentUsage(configs: [

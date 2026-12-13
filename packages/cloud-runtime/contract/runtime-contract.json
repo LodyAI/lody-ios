@@ -2040,7 +2040,8 @@
               "machineId": { "type": "string" },
               "machineName": { "type": "string" },
               "cliType": { "type": "string" },
-              "agentType": { "type": "string" }
+              "agentType": { "type": "string" },
+              "manageable": { "type": "boolean" }
             },
             "required": [
               "id",

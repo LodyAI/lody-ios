@@ -9,6 +9,14 @@ struct LodyListAction: Equatable {
   var selected: Bool = false
 }
 
+/// A row's trailing action button: tappable, shown but unavailable while other work runs, or
+/// running (a spinner in place of its glyph, not tappable).
+enum LodyListTrailingState: Equatable {
+  case ready
+  case disabled
+  case running
+}
+
 struct LodyListValueSegment {
   var text: String = ""
   var tint: String = ""
@@ -63,6 +71,10 @@ struct LodyListRow {
   var status: String = ""
   var trailingSymbol: String = ""
   var trailingSymbolLabel: String = ""
+  /// A quiet icon-only button just before the disclosure (a provider's Refresh). A tap reports
+  /// `rowAction` with its id; VoiceOver offers it as a custom action named by its title.
+  var trailingAction: LodyListAction? = nil
+  var trailingActionState: LodyListTrailingState = .ready
   var valueSymbol: String = ""
   /// Chat list second line (`ChatListView`): project name (or localized "Chat" for project-less
   /// conversations), whether it is a GitHub repository or plain chat, branch, and the latest pull

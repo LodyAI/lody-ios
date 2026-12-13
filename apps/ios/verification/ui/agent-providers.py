@@ -41,6 +41,24 @@ ui.element('provider-machine-chip:studio')
 ui.element('provider:codex')
 ui.capture('01-agents-list')
 
+# Level 1: each provider's persistent Refresh button sits just inside its chevron (no menu entry).
+refresh_label = catalog.text('settings.providers.refreshModels')
+codex = visible('provider:codex')
+assert refresh_label in (codex.get('custom_actions') or []), 'VoiceOver offers Refresh models and modes'
+assert catalog.text('settings.providers.refresh') not in (codex.get('custom_actions') or []), 'Refresh is not duplicated'
+frame = codex['frame']
+# Chevron at the trailing edge, the 44-point button just inside it.
+ui.axe('tap', '-x', str(frame['x'] + frame['width'] - 52), '-y', str(frame['y'] + frame['height'] / 2), '--post-delay', '.3')
+reading = catalog.text('settings.providers.readingModelOptions').split('%1$@')[0]
+ui.wait(lambda items: any(i.get('AXUniqueId') == 'provider:codex' and reading in (i.get('AXLabel') or '') + (i.get('AXValue') or '')
+                          for i in items), 'The refreshing row names the model being read')
+assert all(refresh_label not in (i.get('custom_actions') or []) for i in ui.state() if i.get('AXUniqueId') == 'provider:claude'), \
+    'Other providers cannot refresh while one runs'
+ui.capture('01b-provider-refreshing', reuse_state=True)
+ui.wait(lambda items: any(i.get('AXUniqueId') == 'provider:codex' and refresh_label in (i.get('custom_actions') or [])
+                          for i in items), 'Refresh did not finish', timeout=30)
+ui.element('provider-machine-chip:studio')
+
 # Level 2B: Open Codex detail (clean icon-led layout, inline refresh, zero default labels)
 tap('provider:codex')
 ui.element('provider-name')

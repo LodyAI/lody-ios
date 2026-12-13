@@ -714,6 +714,14 @@ public enum CreateLogic {
 
   // MARK: - Capability matching & preferences
 
+  /// The new-chat Agent picker's "Refresh <agent>": re-reading the selected agent's capabilities
+  /// needs a live online snapshot that still lists it (agents there are on online computers) and
+  /// an account that may manage its computer. Older runtimes omit `manageable` and hide it.
+  public static func canRefreshCapabilities(_ options: CreationOptions?, agent: CreationAgent?) -> Bool {
+    guard let options, let agent, options.availability == "online", agent.manageable == true else { return false }
+    return options.agents.contains { $0.key == agent.key && $0.manageable == true }
+  }
+
   public static func capabilityFor(_ options: CreationOptions?, _ agent: CreationAgent?) -> Capability? {
     guard let options, let agent else { return nil }
     return capability(in: options.capabilities, machineId: agent.machineId, configId: agent.id, cliType: agent.cliType, agentType: agent.agentType)

@@ -27,6 +27,7 @@ import {
   machineSupportsE2eeRoostStreams,
   resolveNewSessionHistoryBackend,
 } from './upstream-roost.js';
+import { managesMachine } from './provider-settings';
 import {
   quotaReason,
   workspaceSessionCount,
@@ -637,6 +638,21 @@ export function creationOptions(
           : capability;
       },
     ),
+  };
+}
+
+/** Marks each agent this account may refresh on its machine (the new-chat picker's Refresh). */
+export function withManageableAgents(
+  options: CreationOptions,
+  meta: Flock,
+  userId: string | undefined,
+): CreationOptions {
+  return {
+    ...options,
+    agents: options.agents.map((agent) => ({
+      ...agent,
+      manageable: managesMachine(meta, agent.machineId, userId),
+    })),
   };
 }
 

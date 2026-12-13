@@ -31,15 +31,20 @@ public struct CreationAgent: Codable, Equatable, Sendable {
   public var machineName: String
   public var cliType: String
   public var agentType: String
+  /// This account may refresh the agent's capabilities on its machine (its owner, or a workspace
+  /// cloud machine); nil from older runtimes and caches, which hide Refresh.
+  public var manageable: Bool?
   public var key: String { "\(machineId):\(id)" }
 
-  public init(id: String, name: String, machineId: String, machineName: String, cliType: String, agentType: String) {
+  public init(id: String, name: String, machineId: String, machineName: String, cliType: String, agentType: String,
+              manageable: Bool? = nil) {
     self.id = id
     self.name = name
     self.machineId = machineId
     self.machineName = machineName
     self.cliType = cliType
     self.agentType = agentType
+    self.manageable = manageable
   }
 }
 

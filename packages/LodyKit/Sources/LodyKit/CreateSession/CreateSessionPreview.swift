@@ -31,6 +31,9 @@ struct CreateSessionFixture {
       params.projects = [Self.alpha]
       params.initialText = "Keep this draft"
       params.initialAttachmentsJSON = ##"[{"id":"device-draft","name":"notes.txt","kind":"file","uri":"file:///tmp/device-recovery-notes.txt"}]"##
+    case "create-agent-refresh":
+      params.workspaceId = "ui-agent-refresh"
+      params.projects = [Self.alpha]
     case "create-run-config-offline":
       params.workspaceId = "ui-home"
       params.projects = [Self.alpha]
@@ -59,10 +62,28 @@ struct CreateSessionFixture {
         Self.options("ui-create-cached", project: params.projects.first { $0.id == projectId })
       }
     }
+    if scenario == "create-agent-refresh" {
+      Self.write("ui-agent-refreshed", "false")
+      // Settings' machine re-read: three models' options in turn, then the agent offers Model C.
+      service.probeProvider = { target in
+        let models = ["Model A", "Model B", "Model C"]
+        for (index, name) in models.enumerated() {
+          NotificationCenter.default.post(
+            name: .lodyProviderRefreshProgress,
+            object: RuntimeContract.AgentProviderRefreshProgress(
+              machineId: target.machineId, id: target.id, modelId: name, modelName: name, index: index + 1, total: models.count),
+            userInfo: ["scopeKey": "\(params.userId):\(params.workspaceId)"])
+          try await Task.sleep(for: .milliseconds(900))
+        }
+        Self.write("ui-agent-refreshed", "true")
+        return ProviderProbe(success: true, authRequired: false, capabilities: ProviderCapabilities())
+      }
+    }
     service.options = { _, projectId in
       let project = params.projects.first { $0.id == projectId }
       switch scenario {
       case "model-memory": return Self.options("ui-model-memory", project: params.projects.first)
+      case "create-agent-refresh": return await Self.refreshable(project: project)
       case "create-recovery": return try await Self.recovery(project: projectId == nil ? nil : project)
       case "create-run-config-offline":
         while await Self.read("ui-create-live-gate") == "hold", !Task.isCancelled {
@@ -81,6 +102,19 @@ struct CreateSessionFixture {
     var options = CreateJSON.decode(CreationOptions.self, optionsJSON) ?? CreationOptions(sessionId: sessionId, agents: [], capabilities: [])
     options.sessionId = sessionId
     options.project = project
+    return options
+  }
+
+  /// A live online read whose agents this account may refresh; after a refresh Codex offers Model C.
+  private static func refreshable(project: CreateProject?) async -> CreationOptions {
+    var options = options("ui-agent-refresh", project: project)
+    options.availability = "online"
+    for index in options.agents.indices { options.agents[index].manageable = true }
+    if await read("ui-agent-refreshed") == "true",
+       let codex = options.capabilities.firstIndex(where: { $0.agentType == "codex" }) {
+      options.capabilities[codex].models.append(CapabilityChoice(id: "c", name: "Model C"))
+      options.capabilities[codex].reasoningEfforts["c"] = ["low", "high"]
+    }
     return options
   }
 

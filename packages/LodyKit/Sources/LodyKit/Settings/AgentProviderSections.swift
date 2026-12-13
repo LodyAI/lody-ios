@@ -96,7 +96,8 @@ enum AgentProviderSections {
     snapshot.machines.first { $0.id == id } ?? snapshot.machines.first
   }
 
-  /// The selected computer's line and its providers (tap to open; long-press for actions). A provider
+  /// The selected computer's line and its providers (tap to open; long-press for actions; a trailing
+  /// Refresh button where the machine can read the provider's models and modes). A provider
   /// with subscription windows carries their compact summary as its accessibility value; the page draws
   /// it as the row's quota line (`AgentProviderRowContent`). Adding lives in the bar's "+".
   /// `refreshing` names the provider whose capabilities are being refreshed and the progress
@@ -161,12 +162,17 @@ enum AgentProviderSections {
       row.action = true
       row.disclosure = true
       row.navigates = true
-      if !busy, !locked, !provider.readOnly {
-        if manage && provider.needsReview != true { row.menuActions = [action("edit", "edit", "pencil")] }
-        if machine.online && provider.needsReview != true { row.menuActions.append(action("refresh", "refresh", "arrow.clockwise")) }
-        if manage && provider.needsReview != true { row.menuActions.append(action("delete", "delete", "trash", destructive: true)) }
+      if !busy, !locked, !provider.readOnly, manage, provider.needsReview != true {
+        row.menuActions = [action("edit", "edit", "pencil"), action("delete", "delete", "trash", destructive: true)]
       }
       row.actions = row.menuActions
+      // Refresh is the row's own button, not a menu entry, offered on the terms the menu had; it
+      // stays in place (unavailable) while another change runs, and spins on the provider it reads.
+      if !locked, !provider.readOnly, machine.online, provider.needsReview != true {
+        row.trailingAction = action("refresh", "refreshModels", "arrow.clockwise")
+        if refreshing?.id == provider.id { row.trailingActionState = .running }
+        else if busy { row.trailingActionState = .disabled }
+      }
       return row
     }
     providers.rows = blocked + providers.rows
@@ -298,6 +304,11 @@ enum AgentProviderSections {
 
   static func text(_ key: String) -> String {
     String(localized: String.LocalizationValue("settings.providers." + key), bundle: .lody)
+  }
+
+  /// "Reading options for GPT-6 Astra (2/7)": the model a capability refresh is reading.
+  static func refreshProgress(modelName: String, index: Int, total: Int) -> String {
+    String.localizedStringWithFormat(text("readingModelOptions"), modelName, index, total)
   }
 
   /// The machine keeps every launch field itself; this says why this device may not change them.

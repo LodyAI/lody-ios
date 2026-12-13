@@ -48,6 +48,7 @@ final class AgentProvidersController: UIViewController {
   private var refreshObserver: NSObjectProtocol?
   private var retryTask: Task<Void, Never>?
   private var refreshing: (id: String, text: String)?
+  private var trailingButtons: [String: LodyListAccessoryButton] = [:]
   private var pendingMachines: Set<String> = []
   private var live = false
   private var lastContext = RemoteSettingsContext()
@@ -127,7 +128,8 @@ final class AgentProvidersController: UIViewController {
       let eventScope = notification.userInfo?["scopeKey"] as? String
       MainActor.assumeIsolated {
         guard let self, self.scope.valid, eventScope == self.scope.key, self.refreshing?.id == progress.id else { return }
-        self.refreshing = (progress.id, "\(progress.index)/\(progress.total) · \(progress.modelName)")
+        self.refreshing = (progress.id, AgentProviderSections.refreshProgress(
+          modelName: progress.modelName, index: progress.index, total: progress.total))
         self.render()
       }
     }
@@ -300,6 +302,8 @@ final class AgentProvidersController: UIViewController {
         let registration = quotaRowRegistration
         let id = row.id, title = row.title, subtitle = row.subtitle, summary = row.accessibilityValue
         let usageLabel = AgentProviderSections.text("usage")
+        let trailing = row.trailingAction, trailingState = row.trailingActionState
+        let button = trailing.map { _ in trailingButton(for: id) }
         row.customCell = { [weak self] collection, index in
           let cell = collection.dequeueConfiguredReusableCell(using: registration, for: index, item: content)
           cell.accessibilityIdentifier = id
@@ -311,12 +315,33 @@ final class AgentProvidersController: UIViewController {
             MainActor.assumeIsolated { self?.showUsage(provider) }
             return true
           }]
+          if let trailing, let button {
+            // The same quiet Refresh button the system rows draw, just inside the chevron.
+            button.update(trailing, state: trailingState)
+            button.accessibilityIdentifier = id + ":" + trailing.id
+            button.onTap = { self?.event("rowAction", ["id": id, "actionId": trailing.id]) }
+            cell.accessories = [.disclosureIndicator(options: .init(tintColor: .lodyTertiary)), button.accessory]
+            if trailingState == .ready {
+              cell.accessibilityCustomActions?.append(UIAccessibilityCustomAction(name: trailing.title) { _ in
+                MainActor.assumeIsolated { self?.event("rowAction", ["id": id, "actionId": trailing.id]) }
+                return true
+              })
+            }
+          }
           return cell
         }
         return row
       }
       return next
     }
+  }
+
+  /// One Refresh button per quota row, kept across renders so a running spinner does not restart.
+  private func trailingButton(for id: String) -> LodyListAccessoryButton {
+    if let button = trailingButtons[id] { return button }
+    let button = LodyListAccessoryButton()
+    trailingButtons[id] = button
+    return button
   }
 
   private func showUsage(_ provider: AgentProviderItem) {
@@ -503,21 +528,26 @@ final class AgentProvidersController: UIViewController {
     render()
     let target = ProviderTarget(workspaceId: scope.workspaceId, machineId: machine.id, id: item.id, readModelOptions: true)
     Task { [weak self, details] in
-      var message = "operationUnknown"
-      var kind: LodyToastKind = .error
-      do {
-        let result = try await details.probe(target)
-        message = result.success ? "refreshDone" : "operationFailed"
-        kind = result.success ? .success : .warning
-        if result.authRequired { message = "authRequired" }
-      } catch {}
+      let result: Result<ProviderProbe, Error>
+      do { result = .success(try await details.probe(target)) } catch { result = .failure(error) }
+      let outcome = Self.refreshOutcome(result)
       guard let self, self.generation == version, self.scope.key == key else { return }
       self.busy = false
       self.refreshing = nil
-      LodyToastOverlay.shared.show(message: AgentProviderSections.text(message), kind: kind)
+      LodyToastOverlay.shared.show(message: outcome.message, kind: outcome.kind)
       self.render()
       self.refresh()
     }
+  }
+
+  /// How a capability refresh ends, for Settings › Agents and the new-chat Agent picker alike:
+  /// refreshed, sign in on that computer first, the agent failed, or an unconfirmed result.
+  static func refreshOutcome(_ result: Result<ProviderProbe, Error>) -> (message: String, kind: LodyToastKind) {
+    guard case .success(let probe) = result else { return (AgentProviderSections.text("operationUnknown"), .error) }
+    if probe.authRequired { return (AgentProviderSections.text("authRequired"), .warning) }
+    return probe.success
+      ? (AgentProviderSections.text("refreshDone"), .success)
+      : (AgentProviderSections.text("operationFailed"), .warning)
   }
 
   static func cloud(_ request: AgentProviderRequest) async throws -> AgentProviderSnapshot {
