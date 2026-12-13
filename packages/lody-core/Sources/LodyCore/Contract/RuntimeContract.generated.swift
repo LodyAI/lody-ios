@@ -7918,19 +7918,23 @@ extension RuntimeContract {
   public struct MachinePresence: Codable, Sendable, Equatable {
     public var state: MachinePresenceState
     public var onlineMachineIds: [String]
-    public init(state: MachinePresenceState, onlineMachineIds: [String]) {
+    public var machineResources: [String: MachineResources]?
+    public init(state: MachinePresenceState, onlineMachineIds: [String], machineResources: [String: MachineResources]? = nil) {
       self.state = state
       self.onlineMachineIds = onlineMachineIds
+      self.machineResources = machineResources
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.state = try c.decode(MachinePresenceState.self, forKey: Key("state"))
       self.onlineMachineIds = try c.decode([String].self, forKey: Key("onlineMachineIds"))
+      self.machineResources = try c.decodeIfPresent([String: MachineResources].self, forKey: Key("machineResources"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.state, forKey: Key("state"))
       try c.encode(self.onlineMachineIds, forKey: Key("onlineMachineIds"))
+      try c.encodeIfPresent(self.machineResources, forKey: Key("machineResources"))
     }
   }
 
@@ -7950,6 +7954,41 @@ extension RuntimeContract {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.otherKeys, forKey: Key("otherKeys"))
       try c.encode(self.capabilities, forKey: Key("capabilities"))
+    }
+  }
+
+  public struct MachineResources: Codable, Sendable, Equatable {
+    public var cp: Int
+    public var cc: Int
+    public var mu: Int
+    public var mt: Int
+    public var df: Int?
+    public var dt: Int?
+    public init(cp: Int, cc: Int, mu: Int, mt: Int, df: Int? = nil, dt: Int? = nil) {
+      self.cp = cp
+      self.cc = cc
+      self.mu = mu
+      self.mt = mt
+      self.df = df
+      self.dt = dt
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.cp = try c.decode(Int.self, forKey: Key("cp"))
+      self.cc = try c.decode(Int.self, forKey: Key("cc"))
+      self.mu = try c.decode(Int.self, forKey: Key("mu"))
+      self.mt = try c.decode(Int.self, forKey: Key("mt"))
+      self.df = try c.decodeIfPresent(Int.self, forKey: Key("df"))
+      self.dt = try c.decodeIfPresent(Int.self, forKey: Key("dt"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.cp, forKey: Key("cp"))
+      try c.encode(self.cc, forKey: Key("cc"))
+      try c.encode(self.mu, forKey: Key("mu"))
+      try c.encode(self.mt, forKey: Key("mt"))
+      try c.encodeIfPresent(self.df, forKey: Key("df"))
+      try c.encodeIfPresent(self.dt, forKey: Key("dt"))
     }
   }
 
