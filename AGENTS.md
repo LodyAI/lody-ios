@@ -17,6 +17,7 @@ its rules. These triggers bind callers outside the owning directory as well.
 - The new-session page, creation options, new-chat Agent Roles, GitHub branches or project groups: read [Create session](docs/rules/create-session.md).
 - Settings pages or their caches: read [Settings](docs/rules/settings.md).
 - Login, the data runtime, the offscreen WebView and watchdog, the host↔runtime contract, Streams grants or local persistence: read [Cloud runtime](docs/rules/cloud-runtime.md).
+- Session document observers that read Loro history must use `LoroHistoryIndex.subscribeDocument`. Update the index before notifying observers, including for batches that only change controls or the queue. Release room listeners before replacing the document.
 - For catalog sync, copy only from the same generation’s confirmed revision. Publish and cache a complete revision only after its matching `synced`. Recover gaps with a fresh baseline in the foreground. A heartbeat for the previous revision must never clear a pending refresh. Commit the row changes and their order in one SQLite transaction against the last saved revision, since writes can be coalesced.
 - The Share Extension or its App Group snapshot: read [Share Extension](docs/rules/share-extension.md).
 - Push registration, the Notification Service Extension, notification navigation or Live Activities: read [Push notifications](docs/rules/push-notifications.md).

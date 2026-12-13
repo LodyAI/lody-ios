@@ -127,35 +127,34 @@ export function readShallowInputConfig(
   return undefined;
 }
 
+// Use the same keys to read strings and to invalidate in-place LoroText edits.
+const textFields = [
+  'id',
+  'role',
+  'status',
+  'userTurnId',
+  'acpTurnId',
+  'userId',
+] as const;
+
 function readMetaRow(list: LoroList, index: number): HistoryMetaRow {
   const entry = list.get(index);
-  const id = readString(readField(entry, 'id'));
-  const role = readString(readField(entry, 'role'));
-  const status = readString(readField(entry, 'status'));
-  const finishedRaw = readField(entry, 'finished');
-  const finished = typeof finishedRaw === 'boolean' ? finishedRaw : undefined;
-  const endedAtRaw = readField(entry, 'endedAt');
-  const endedAt = typeof endedAtRaw === 'number' ? endedAtRaw : undefined;
-  const userTurnId = readString(readField(entry, 'userTurnId'));
-  const acpTurnId = readString(readField(entry, 'acpTurnId'));
-  const userId = readString(readField(entry, 'userId'));
-  const readRaw = readField(entry, 'read');
-  const read = typeof readRaw === 'boolean' ? readRaw : undefined;
-  const inputConfig =
-    role === 'user' ? readShallowInputConfig(entry) : undefined;
-  return {
-    index,
-    ...(id !== undefined ? { id } : {}),
-    ...(role !== undefined ? { role } : {}),
-    ...(status !== undefined ? { status } : {}),
-    ...(finished !== undefined ? { finished } : {}),
-    ...(endedAt !== undefined ? { endedAt } : {}),
-    ...(userTurnId !== undefined ? { userTurnId } : {}),
-    ...(acpTurnId !== undefined ? { acpTurnId } : {}),
-    ...(userId !== undefined ? { userId } : {}),
-    ...(read !== undefined ? { read } : {}),
-    ...(inputConfig !== undefined ? { inputConfig } : {}),
-  };
+  const row: HistoryMetaRow = { index };
+  for (const field of textFields) {
+    const value = readString(readField(entry, field));
+    if (value !== undefined) row[field] = value;
+  }
+  const finished = readField(entry, 'finished');
+  if (typeof finished === 'boolean') row.finished = finished;
+  const endedAt = readField(entry, 'endedAt');
+  if (typeof endedAt === 'number') row.endedAt = endedAt;
+  const read = readField(entry, 'read');
+  if (typeof read === 'boolean') row.read = read;
+  if (row.role === 'user') {
+    const config = readShallowInputConfig(entry);
+    if (config) row.inputConfig = config;
+  }
+  return row;
 }
 
 function scanEntryCompaction(entry: unknown): CompactionState {
@@ -231,6 +230,7 @@ export class LoroHistoryIndex {
   private _finishedCount = 0;
   private readonly _landedUserIds = new Set<string>();
   private readonly _entryIds = new Set<string>();
+  private readonly listeners = new Set<() => void>();
   private disposed = false;
 
   constructor(doc: LoroDoc) {
@@ -240,7 +240,15 @@ export class LoroHistoryIndex {
     this.observedPendingTxn = doc.getPendingTxnLength();
     this.unsubscribe = doc.subscribe((batch) => {
       this.onBatch(batch);
+      // Control, permission and queue updates may leave history untouched.
+      for (const listener of this.listeners) listener();
     });
+  }
+
+  /** Observe every document batch after its metadata and counters are current. */
+  subscribeDocument(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
   }
 
   get generation(): number {
@@ -249,31 +257,26 @@ export class LoroHistoryIndex {
   }
 
   get userTurnCount(): number {
-    this.ensureFresh();
     this.ensureRows();
     return this._userTurnCount;
   }
 
   get finishedCount(): number {
-    this.ensureFresh();
     this.ensureRows();
     return this._finishedCount;
   }
 
   get landedUserIds(): ReadonlySet<string> {
-    this.ensureFresh();
     this.ensureRows();
     return this._landedUserIds;
   }
 
   get entryIds(): ReadonlySet<string> {
-    this.ensureFresh();
     this.ensureRows();
     return this._entryIds;
   }
 
   getRows(): readonly HistoryMetaRow[] {
-    this.ensureFresh();
     this.ensureRows();
     return this.rows;
   }
@@ -324,11 +327,11 @@ export class LoroHistoryIndex {
     if (this.disposed) return;
     this.disposed = true;
     this.unsubscribe();
+    this.listeners.clear();
     this.containerVersions.clear();
     this.turnCompaction.clear();
     this.rows = [];
-    this._landedUserIds.clear();
-    this._entryIds.clear();
+    this.rebuildStats();
   }
 
   private invalidateAll(): void {
@@ -352,27 +355,16 @@ export class LoroHistoryIndex {
   }
 
   private ensureRows(): void {
+    this.ensureFresh();
     if (this.rowsBuilt && this.rows.length === this.list.length) return;
-    this.rebuildRows();
-  }
-
-  private rebuildRows(): void {
-    const length = this.list.length;
-    const next: HistoryMetaRow[] = new Array(length);
-    this._userTurnCount = 0;
-    this._finishedCount = 0;
-    this._landedUserIds.clear();
-    this._entryIds.clear();
-    for (let index = 0; index < length; index += 1) {
-      const row = readMetaRow(this.list, index);
-      next[index] = row;
-      this.addRowToSets(row);
-    }
-    this.rows = next;
+    this.rows = Array.from({ length: this.list.length }, (_, i) =>
+      readMetaRow(this.list, i),
+    );
+    this.rebuildStats();
     this.rowsBuilt = true;
   }
 
-  private addRowToSets(row: HistoryMetaRow): void {
+  private addToStats(row: HistoryMetaRow): void {
     if (row.finished) this._finishedCount += 1;
     if (row.id) this._entryIds.add(row.id);
     if (row.role === 'user') {
@@ -381,12 +373,12 @@ export class LoroHistoryIndex {
     }
   }
 
-  private rebuildSets(): void {
+  private rebuildStats(): void {
     this._userTurnCount = 0;
     this._finishedCount = 0;
     this._landedUserIds.clear();
     this._entryIds.clear();
-    for (const row of this.rows) this.addRowToSets(row);
+    for (const row of this.rows) this.addToStats(row);
   }
 
   private onBatch(batch: LoroEventBatch): void {
@@ -438,7 +430,15 @@ export class LoroHistoryIndex {
         continue;
       }
 
-      if (event.path.length <= 2 || event.path[2] === 'inputConfig') {
+      // A scalar stored as LoroText can change without a diff on its map.
+      const field = event.path[2];
+      if (
+        event.path.length <= 2 ||
+        field === 'inputConfig' ||
+        (event.path.length === 3 &&
+          event.diff.type === 'text' &&
+          textFields.some((key) => key === field))
+      ) {
         dirtyMetaIndices.add(turnIndex);
       }
     }
@@ -457,11 +457,11 @@ export class LoroHistoryIndex {
       for (let index = oldLength; index < this.list.length; index += 1) {
         const row = readMetaRow(this.list, index);
         this.rows.push(row);
-        this.addRowToSets(row);
+        this.addToStats(row);
       }
     }
 
-    let setsDirty = false;
+    let identityChanged = false;
     for (const index of dirtyMetaIndices) {
       if (index < 0 || index >= oldLength) continue;
       const previous = this.rows[index];
@@ -470,10 +470,10 @@ export class LoroHistoryIndex {
       this._finishedCount +=
         Number(next.finished === true) - Number(previous.finished === true);
       if (previous.id !== next.id || previous.role !== next.role) {
-        setsDirty = true;
+        identityChanged = true;
       }
     }
-    if (setsDirty) this.rebuildSets();
+    if (identityChanged) this.rebuildStats();
   }
 }
 

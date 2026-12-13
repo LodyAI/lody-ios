@@ -1836,18 +1836,9 @@ function backgroundStatus(
 function backgroundProgress(state: SessionState) {
   const work = state.backgroundWork;
   if (!work || work.guide) return undefined;
-  const history = historyMetadataRows(state);
-  let reply: { finished?: boolean } | undefined;
-  for (let i = history.length - 1; i >= 0; i -= 1) {
-    const entry = history[i];
-    if (entry.role === 'assistant' && entry.userTurnId === work.turnId) {
-      const finishedRaw = entry.finished;
-      reply = {
-        finished: typeof finishedRaw === 'boolean' ? finishedRaw : undefined,
-      };
-      break;
-    }
-  }
+  const reply = historyMetadataRows(state).findLast(
+    (entry) => entry.role === 'assistant' && entry.userTurnId === work.turnId,
+  );
   const status = backgroundStatus(state, reply);
   if (['completed', 'waiting', 'failed'].includes(status))
     state.backgroundWork = undefined;
@@ -2471,6 +2462,26 @@ export async function openSession(
       repoErrorGraceTimer = undefined;
     }
   };
+  const teardownRepoRoom = () => {
+    clearRepoErrorGrace();
+    unsubRepoDoc?.();
+    unsubRepoDoc = undefined;
+    unsubRepoStatus?.();
+    unsubRepoStatus = undefined;
+    repoSubscription?.unsubscribe();
+    repoSubscription = undefined;
+  };
+  const useStandaloneDoc = (repo: WorkspaceRepoSession) => {
+    teardownRepoRoom();
+    // A failed join may still own the original standalone document.
+    if (state.repo) {
+      const previous = state.doc;
+      state.doc = LoroDoc.fromSnapshot(previous.export({ mode: 'snapshot' }));
+      state.repo = undefined;
+      disposeProjection(previous);
+    }
+    void repo.unloadSessionDoc(id);
+  };
   let repoSession: WorkspaceRepoSession | undefined;
   const releaseSessionDoc = holdDoc(state);
   void (async () => {
@@ -2545,15 +2556,6 @@ export async function openSession(
       let repoRoomLost: Promise<never> | undefined;
       let repoRoomLostError: Error | undefined;
       const attachRepoRoom = async (stage: 'bootstrap' | 'poll') => {
-        const teardownRepoRoom = () => {
-          clearRepoErrorGrace();
-          unsubRepoDoc?.();
-          unsubRepoDoc = undefined;
-          unsubRepoStatus?.();
-          unsubRepoStatus = undefined;
-          repoSubscription?.unsubscribe();
-          repoSubscription = undefined;
-        };
         await retrySessionRead(
           controller.signal,
           () =>
@@ -2714,10 +2716,7 @@ export async function openSession(
           retryStream,
         );
         if (sessions.get(id) !== state || controller.signal.aborted) return;
-        // Install the incremental observer before reading its counters in the
-        // session callback, otherwise ensureFresh can see an unprocessed batch.
-        getHistoryIndex(state.doc);
-        unsubRepoDoc = state.doc.subscribe(() => {
+        unsubRepoDoc = getHistoryIndex(state.doc).subscribeDocument(() => {
           if (controller.signal.aborted || sessions.get(id) !== state) return;
           state.roostReader?.wake();
           if (state.streamReady) event(state.ready ? 'live' : 'syncing');
@@ -2733,12 +2732,9 @@ export async function openSession(
           await attachRepoRoom('bootstrap');
         } catch (error) {
           if (!isWorkspaceRepoStorageError(error)) throw error;
-          const oldRepo = repoSession;
-          const snapshot = state.doc.export({ mode: 'snapshot' });
-          state.doc = LoroDoc.fromSnapshot(snapshot);
-          state.repo = undefined;
+          if (controller.signal.aborted || sessions.get(id) !== state) return;
+          useStandaloneDoc(repoSession);
           repoSession = undefined;
-          void oldRepo.unloadSessionDoc(id);
         }
         if (sessions.get(id) !== state || controller.signal.aborted) return;
       }
@@ -3129,20 +3125,8 @@ export async function openSession(
             }
           }
           if (isWorkspaceRepoStorageError(lostError)) {
-            clearRepoErrorGrace();
-            unsubRepoDoc?.();
-            unsubRepoDoc = undefined;
-            unsubRepoStatus?.();
-            unsubRepoStatus = undefined;
-            repoSubscription?.unsubscribe();
-            repoSubscription = undefined;
-            const snapshot = state.doc.export({ mode: 'snapshot' });
-            const standaloneDoc = LoroDoc.fromSnapshot(snapshot);
-            const oldRepo = repoSession;
-            state.doc = standaloneDoc;
-            state.repo = undefined;
+            useStandaloneDoc(repoSession);
             repoSession = undefined;
-            void oldRepo.unloadSessionDoc(id);
             const bootstrapData = await retrySessionRead(
               controller.signal,
               () =>
@@ -3284,10 +3268,7 @@ export async function openSession(
       state.ready = false;
       event('offline', failed.message);
     } finally {
-      clearRepoErrorGrace();
-      unsubRepoDoc?.();
-      unsubRepoStatus?.();
-      repoSubscription?.unsubscribe();
+      teardownRepoRoom();
       tail?.close();
       releaseSessionDoc();
     }
