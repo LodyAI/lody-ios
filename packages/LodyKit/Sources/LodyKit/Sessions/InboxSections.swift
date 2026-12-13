@@ -260,6 +260,8 @@ enum InboxSections {
       row.actions = [SessionRows.archive(false), listAction(statusActions.focus, "home.status.focus", "arrow.uturn.backward.circle")]
     case .pinned:
       // Settling a pinned conversation unpins it into Settled (the planner writes both).
+      // Do not inherit the generic Archive / Mark Read swipe in the Pinned area.
+      row.actions = []
       if customPin && session.pinned {
         row.actions = [listAction(statusActions.settle, "home.status.settle", "checkmark.circle")]
       }

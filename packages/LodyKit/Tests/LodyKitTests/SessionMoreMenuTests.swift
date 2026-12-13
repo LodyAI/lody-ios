@@ -116,7 +116,7 @@ final class SessionMoreMenuTests: XCTestCase {
     )
     XCTAssertNil(archivedController.moreMenuElements().first { $0.title == statusTitle })
 
-    // Pinned conversation hides the status submenu.
+    // Settling a pinned conversation also unpins it.
     let pinnedSession = SessionItem(id: "s-pinned", title: "Pinned", status: "idle", pinned: true)
     let pinnedController = makeController(
       session: pinnedSession,
@@ -126,7 +126,8 @@ final class SessionMoreMenuTests: XCTestCase {
         ]),
       ])
     )
-    XCTAssertNil(pinnedController.moreMenuElements().first { $0.title == statusTitle })
+    let pinnedStatus = pinnedController.moreMenuElements().first { $0.title == statusTitle } as? UIMenu
+    XCTAssertEqual(pinnedStatus?.children.map(\.title), [settleTitle])
 
     // Read-only / non-manageable row hides the status submenu.
     let readOnlyController = makeController(

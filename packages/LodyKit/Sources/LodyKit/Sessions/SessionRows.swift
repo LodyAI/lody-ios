@@ -163,7 +163,8 @@ enum SessionRows {
       parent.treeParent = true
       parent.childCount = group.children.count
       parent.collapsedValue = String.localizedStringWithFormat(String(localized: "inbox.session.children", bundle: .lody), group.children.count)
-      parent.collapsedBadge = summary.top?.badge ?? ""
+      // Archived families retain their archive badge without contributing to live attention.
+      parent.collapsedBadge = summary.top?.badge ?? (group.session.archived ? parent.badge : "")
       parent.collapsedImageTint = summary.top?.tint ?? ""
       parent.collapsedUnread = summary.top == nil && summary.unread > 0
       parent.collapsedSummary = summary.label

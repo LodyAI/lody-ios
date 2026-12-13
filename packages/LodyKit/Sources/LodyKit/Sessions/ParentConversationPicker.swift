@@ -1,3 +1,4 @@
+import LodyDesignSystem
 import UIKit
 
 /// Set / Change parent conversation…: a searchable list of the conversations the runtime allows as
@@ -40,7 +41,7 @@ final class ParentConversationPicker: UITableViewController, UISearchResultsUpda
     navigationItem.searchController = search
     navigationItem.hidesSearchBarWhenScrolling = false
     navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in
-      self?.dismiss(animated: true)
+      self?.closePicker()
     })
     reload()
   }
@@ -48,6 +49,12 @@ final class ParentConversationPicker: UITableViewController, UISearchResultsUpda
   func updateSearchResults(for searchController: UISearchController) {
     term = (searchController.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     reload()
+  }
+
+  private func closePicker(completion: (() -> Void)? = nil) {
+    // With search active, dismissing from the table closes only the search controller.
+    // Dismiss the entire navigation sheet, including any search presentation above it.
+    navigationController?.presentingViewController?.dismiss(animated: true, completion: completion)
   }
 
   private func reload() {
@@ -98,9 +105,9 @@ final class ParentConversationPicker: UITableViewController, UISearchResultsUpda
     let id = shown[indexPath.row].id
     tableView.deselectRow(at: indexPath, animated: true)
     guard id != current else {
-      dismiss(animated: true)
+      closePicker()
       return
     }
-    dismiss(animated: true) { [pick] in pick(id) }
+    closePicker { [pick] in pick(id) }
   }
 }

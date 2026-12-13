@@ -1153,6 +1153,9 @@ extension ChatListView: UICollectionViewDragDelegate, UICollectionViewDropDelega
 
   func collectionView(_ collectionView: UICollectionView, dragSessionWillBegin session: UIDragSession) {
     guard let item = session.localContext as? Item else { return }
+    // The sticky heading is a sibling covering the collection. Let the collection receive
+    // drops there while dropTarget uses the heading's frame to resolve the first slot.
+    pinnedHeader.isUserInteractionEnabled = false
     lastDropTarget = nil
     dropFeedback.prepare()
     // Opened children travel with their opener: they leave the list for the drag and return with
@@ -1177,6 +1180,7 @@ extension ChatListView: UICollectionViewDragDelegate, UICollectionViewDropDelega
   }
 
   func collectionView(_ collectionView: UICollectionView, dragSessionDidEnd session: UIDragSession) {
+    pinnedHeader.isUserInteractionEnabled = true
     stopDragScroll()
     hideDropIndicators()
     dragging = nil
@@ -1406,7 +1410,7 @@ private struct ChatRowContent: View {
     row.wrapSubtitle && !row.subtitle.isEmpty ? row.subtitle : nil
   }
 
-  var body: some View {
+  private var rowContent: some View {
     // Reserve separate space for navigation and disclosure; the family target must not
     // consume the opener's bottom padding.
     VStack(alignment: .leading, spacing: 0) {
@@ -1473,6 +1477,19 @@ private struct ChatRowContent: View {
       }
       .allowsHitTesting(false)
     }
+  }
+
+  @ViewBuilder private var accessibleRow: some View {
+    // Keep the full bounds without changing how the disclosure and opener handle touches.
+    if #available(iOS 17, *) {
+      rowContent.contentShape(.accessibility, Rectangle())
+    } else {
+      rowContent
+    }
+  }
+
+  var body: some View {
+    accessibleRow
     .accessibilityElement(children: .ignore)
     .accessibilityLabel([owner?.name, row.title].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
     .accessibilityValue(
