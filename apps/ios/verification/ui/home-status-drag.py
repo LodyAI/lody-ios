@@ -1,4 +1,4 @@
-"""Explicit reorder mode with leading handles, plus long-press context menu with tail preview."""
+"""Long-press-then-move drags (no separate reorder mode), the context menu with tail preview, and swipes."""
 import sys
 
 import catalog
@@ -25,9 +25,10 @@ def action(title):
 
 def drag(row, target, fraction=.5):
     start, end = ui.element(row), ui.element(target)
-    x = start['frame']['x'] + 24
+    x = start['frame']['x'] + start['frame']['width'] * .26
+    # Held until the row lifts, then moved: the system context menu turns into the drag.
     ui.axe('drag', '--start-x', str(x), '--start-y', str(y(start)), '--end-x', str(x),
-           '--end-y', str(y(end, fraction)), '--duration', '.6')
+           '--end-y', str(y(end, fraction)), '--hold', '.67', '--duration', '.85')
 
 
 def ordered(*ids):
@@ -50,14 +51,13 @@ ui.axe('tap', '-x', str(focus['frame']['x'] + focus['frame']['width'] / 2), '-y'
 ordered('label:focus', 'settled-a', 'label:later')
 
 ordered('focus-woken', 'focus-a')
-# Long press opens the context menu with conversation tail preview, and Reorder enters handle drag mode.
+# A stationary long press opens the context menu with the conversation tail preview; there is no Reorder mode.
 focus_row = ui.element('focus-a')
 ui.axe('touch', *center(focus_row), '--down', '--up', '--delay', '.85')
 ui.element('session-preview')
+assert not any(node.get('AXLabel') == catalog.text('home.status.reorder') for node in ui.state())
 ui.capture('context-menu-preview')
-ui.axe('tap', *center(action(catalog.text('home.status.reorder'))))
-done_btn = ui.element('home-reorder-done')
-ui.capture('reorder-mode')
+ui.axe('tap', '-x', str(focus_row['frame']['width'] - 12), '-y', str(y(focus_row)))
 
 drag('focus-a', 'focus-woken', .12)
 ordered('label:focus', 'focus-a', 'focus-woken')
@@ -69,9 +69,6 @@ ui.capture('pin-moved-into-empty-section')
 
 drag('pin-a', 'focus-a', .12)
 ordered('label:pinned:review', 'label:focus', 'pin-a', 'focus-a')
-
-# Exit reorder mode via top-right Done button.
-ui.axe('tap', *center(done_btn))
 
 row = ui.element('pin-a')
 ui.axe('touch', *center(row), '--down', '--up', '--delay', '.85')
@@ -87,7 +84,7 @@ ui.axe('touch', *center(row), '--down', '--up', '--delay', '.85')
 action(catalog.text('home.status.later'))
 ui.capture('stationary-row-menu')
 
-# Dismiss the menu outside its bounds and swipe on the same list after exiting reorder mode.
+# Dismiss the menu outside its bounds and swipe on the same list after the drags.
 ui.axe('tap', '-x', str(width - 12), '-y', str(y(row)))
 ui.axe('drag', '--start-x', str(width * .26), '--start-y', str(y(row)),
        '--end-x', str(width * .72), '--end-y', str(y(row)), '--duration', '.4')

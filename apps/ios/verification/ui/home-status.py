@@ -87,15 +87,8 @@ def check_first(first_id, second_id):
 
 ui.axe('touch', *center(ui.element('focus-a')), '--down', '--up', '--delay', '.85')
 ui.element('session-preview')
-assert not any(i.get('AXLabel') == catalog.text('home.status.moveToTop') for i in ui.state()), 'Move to Top should be replaced by Reorder'
-ui.axe('tap', *center(menu_action('home.status.reorder')))
-done = ui.element('home-reorder-done')
-start_row = ui.element('focus-a')
-end_row = ui.element('focus-woken')
-handle_x = start_row['frame']['x'] + 24
-ui.axe('drag', '--start-x', str(handle_x), '--start-y', str(start_row['frame']['y'] + start_row['frame']['height'] / 2),
-       '--end-x', str(handle_x), '--end-y', str(end_row['frame']['y'] + end_row['frame']['height'] * 0.12), '--duration', '.6')
-ui.axe('tap', *center(done))
+assert not any(i.get('AXLabel') == catalog.text('home.status.reorder') for i in ui.state()), 'Reorder mode is gone'
+ui.axe('tap', *center(menu_action('home.status.moveToTop')))
 ui.open_case('status-catalog-repeat')
 check_first('focus-a', 'focus-woken')
 ui.open_case('status-catalog-readback')

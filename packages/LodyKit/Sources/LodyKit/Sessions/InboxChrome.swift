@@ -44,16 +44,6 @@ final class InboxChrome {
   var toggleAll: (() -> Void)?
   var deleteSelection: (() -> Void)?
   var selection: (count: Int, all: Bool)? { didSet { update(lastModel) } }
-  /// Exits explicit reorder mode from the top-right Done button.
-  var finishReordering: (() -> Void)?
-  /// While true, the navigation bar shows the Reorder title and a top-right Done button,
-  /// hiding the workspace capsule, search, and view menu.
-  var isReordering = false {
-    didSet {
-      guard isReordering != oldValue else { return }
-      update(lastModel)
-    }
-  }
 
   private weak var host: UIViewController?
   private var header: LodyNavigationHeader?
@@ -64,7 +54,6 @@ final class InboxChrome {
   private lazy var workspaceSlot = InboxBarSlot(workspace)
   private var workspaceItem: UIBarButtonItem?
   private var filterItem: UIBarButtonItem?
-  private var doneItem: UIBarButtonItem?
   private var toolbar: [UIBarButtonItem] = []
   private var naturalWidth: CGFloat = 44
   private var waitingForTransition = false
@@ -162,29 +151,16 @@ final class InboxChrome {
     if filterItem == nil || pageMenu != nil || compactMenu != nil {
       filter.menu = pageMenu?() ?? compactMenu?() ?? viewMenu()
     }
-    let done: UIBarButtonItem
-    if let existing = doneItem {
-      done = existing
-    } else {
-      let label = String(localized: "common.done", bundle: .lody)
-      let button = LodyFormController.barButton(title: label, label: label, prominent: true) { [weak self] in
-        self?.finishReordering?()
-      }
-      button.accessibilityIdentifier = "home-reorder-done"
-      done = button
-      doneItem = button
-    }
-    let reorderingBar = isReordering && detailTitle == nil
-    if reorderingBar || selection != nil {
+    if selection != nil {
       if header.search != nil { header.search = nil }
     } else if header.search !== search {
       header.search = search
     }
     // Destinations (including Today), Settings and create sit in the iPhone tab bar, or in `InboxPadBar` at regular width.
-    var right = reorderingBar ? [done] : [filter]
+    var right = [filter]
     (workspaceItem, filterItem) = (left[0], filter)
-    var shownLeft = reorderingBar || searching || detailTitle != nil ? [] : left
-    var navTitle: String? = reorderingBar ? String(localized: "home.status.reorder", bundle: .lody) : detailTitle
+    var shownLeft = searching || detailTitle != nil ? [] : left
+    var navTitle: String? = detailTitle
     if let selection {
       let all = selection.all ? String(localized: "home.batch.none", bundle: .lody) : String(localized: "home.batch.all", bundle: .lody)
       shownLeft = [UIBarButtonItem(title: all, primaryAction: UIAction { [weak self] _ in self?.toggleAll?() })]
@@ -231,7 +207,7 @@ final class InboxChrome {
     workspace.setLabelHidden(false)
     guard let header else { return }
     if let item = workspaceItem, header.leftItems == [item] { header.leftItems = nil }
-    if let right = header.rightItems, right.contains(where: { $0 === filterItem || $0 === doneItem }) {
+    if let right = header.rightItems, right.contains(where: { $0 === filterItem }) {
       header.rightItems = nil
     }
     if header.search === search { header.search = nil }
@@ -258,7 +234,7 @@ final class InboxChrome {
       return
     }
     let regular = host.traitCollection.horizontalSizeClass == .regular
-    showPadBar(regular && detailTitle == nil && !isReordering)
+    showPadBar(regular && detailTitle == nil)
     // iPhone's search lives in the navigation bar and new chat in the system tab bar, so no bottom toolbar on either layout.
     if !toolbar.isEmpty, host.toolbarItems ?? [] == toolbar { host.setToolbarItems(nil, animated: false) }
     toolbar = []

@@ -17,8 +17,6 @@ final class InboxController: UIViewController {
   private var holdGeneration = 0
   /// The layout the list shows (hold applied); drag, drop and accessibility moves resolve against it.
   private var shownLayout: StatusViewLayout?
-  /// Explicit handle-based reorder mode entered from a row's context menu and exited via top-right Done.
-  private var isReordering = false
   /// Re-renders Later countdowns each minute while any are listed.
   private var countdownTimer: Timer?
   private struct SearchKey: Equatable {
@@ -114,7 +112,6 @@ final class InboxController: UIViewController {
     list.accessibilityIdentifier = "ipad-inbox-list"
     list.forwarded = { [weak self] name, body in self?.event(name, body) }
     status.runMove = { [weak self] command in self?.runMove(command) }
-    status.enterReorder = { [weak self] in self?.setReordering(true) }
     list.shareOnboarding = { [weak self] items, source in
       let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
       sheet.popoverPresentationController?.sourceView = source
@@ -270,9 +267,8 @@ final class InboxController: UIViewController {
       list.setSections([])
       return
     }
-    list.setProjectIndexEnabled(!state.userId.isEmpty && !HomeArchive.shown && term.isEmpty && !isReordering && HomeGrouping.stored == .project)
+    list.setProjectIndexEnabled(!state.userId.isEmpty && !HomeArchive.shown && term.isEmpty && HomeGrouping.stored == .project)
     guard !state.userId.isEmpty else {
-      if isReordering { setReordering(false) }
       list.setPreviewControllerProvider(nil)
       list.setOwners([:])
       list.setSections([])
@@ -305,11 +301,6 @@ final class InboxController: UIViewController {
     list.setPinsGroupLabels(term.isEmpty)
     let layout = statusLayout(state)
     shownLayout = term.isEmpty && !archived ? layout : nil
-    if isReordering && !canReorderCurrentList(state: state, term: term, archived: archived) {
-      isReordering = false
-      chrome.isReordering = false
-      list.setReordering(false)
-    }
     list.setStatusHooks(shownLayout == nil ? nil : statusHooks)
     scheduleCountdown(shownLayout)
     guard term.isEmpty else {
@@ -353,7 +344,8 @@ final class InboxController: UIViewController {
     return StatusViewHold.apply(holds.map(\.value), to: published)
   }
 
-  /// Outside the Status grouping only the Pinned area is on screen, so only its rows reorder there.
+  /// Outside the Status grouping only the Pinned area is on screen, so only its rows (and the rows
+  /// they carry) move there.
   private func movable(_ id: String) -> Bool {
     guard HomeGrouping.stored != .status else { return true }
     guard let area = shownLayout?.root(of: id)?.area, case .pinned = area else { return false }
@@ -417,6 +409,10 @@ final class InboxController: UIViewController {
       guard let index = self.holds.firstIndex(where: { $0.generation == generation }) else { return }
       // 0 writes: the planner refused the move or it changed nothing, so no read-back will come.
       if let writes, writes > 0 { self.holds[index].value.acknowledged = true } else { self.holds[index].value.failed = true }
+      // The planner refused the drop (a failed write already warned): say so, as desktop does.
+      if writes == 0 {
+        LodyToastOverlay.shared.show(message: String(localized: "home.status.toast.refused", bundle: .lody), kind: .neutral)
+      }
       self.render()
       guard (writes ?? 0) > 0 else { return }
       // An accepted write that never moves the published row (another device won the race) must not
@@ -439,27 +435,6 @@ final class InboxController: UIViewController {
       : nil
   }
 
-  private func canReorderCurrentList(state: SessionListState, term: String, archived: Bool) -> Bool {
-    guard term.isEmpty, !archived, !StatusViewActions.readOnly(state), let layout = shownLayout else { return false }
-    let roots = layout.pinned.flatMap(\.rows) + layout.focus + layout.later + layout.settled
-    return roots.contains { row in
-      movable(row.id) && (row.tier == .pinned ? row.canPrefer : row.canManage || row.canPrefer)
-    }
-  }
-
-  private func setReordering(_ value: Bool) {
-    let next = value && canReorderCurrentList(
-      state: source.state,
-      term: query.trimmingCharacters(in: .whitespacesAndNewlines),
-      archived: HomeArchive.shown
-    )
-    guard isReordering != next else { return }
-    isReordering = next
-    chrome.isReordering = next
-    list.setReordering(next)
-    list.setProjectIndexEnabled(!source.state.userId.isEmpty && !HomeArchive.shown && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isReordering && HomeGrouping.stored == .project)
-  }
-
   private func wireChrome() {
     chrome.selectWorkspace = { [weak self] id in self?.selectWorkspace(id) }
     list.archiveSelection.selectionChanged = { [weak self] count, all in
@@ -473,7 +448,6 @@ final class InboxController: UIViewController {
         self?.list.archiveSelection.endSelection()
       }
     }
-    chrome.finishReordering = { [weak self] in self?.setReordering(false) }
     // The application shell owns these presentations so external links can dismiss them.
     chrome.openSettings = { [weak self] in
       LodyShell.shared.openPage("settings", options: ["present": true], from: self?.parent)
@@ -491,9 +465,6 @@ final class InboxController: UIViewController {
   func setQuery(_ text: String) {
     guard text != query else { return }
     query = text
-    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, isReordering {
-      setReordering(false)
-    }
     render()
   }
 
@@ -649,7 +620,6 @@ final class InboxController: UIViewController {
   }
 
   private func selectWorkspace(_ id: String) {
-    if isReordering { setReordering(false) }
     guard NativeHomeFixture.active else {
       CatalogSession.shared.selectWorkspace(id)
       return
