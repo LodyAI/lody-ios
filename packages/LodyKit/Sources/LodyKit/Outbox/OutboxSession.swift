@@ -150,6 +150,9 @@ final class OutboxSession {
     guard Self.allowsSend(workspace) else { return Task { throw WorkspaceContentError.blocked } }
     guard let store = store(user: user, workspace: workspace) else { return Task { throw OutboxError.scopeExpired } }
     guard let record = OutboxRecord.decode(json), !record.sessionId.isEmpty else { return Task { throw OutboxError.invalidRecord } }
+    if let machineId = Self.machineId(for: record) {
+      triggerCloudWake(workspaceId: workspace, machineId: machineId)
+    }
     return store.put(record)
   }
 
@@ -196,6 +199,7 @@ final class OutboxSession {
   var services: OutboxServices {
     OutboxServices(
       createSession: { [weak self] payload in
+        self?.triggerCloudWake(fromJSON: payload)
         guard let runtime = self?.runtime else { throw OutboxError.scopeExpired }
         return try await withCheckedThrowingContinuation { runtime.createSession(payload, sink: .continuation($0)) }
       },
@@ -204,10 +208,12 @@ final class OutboxSession {
         try await runtime.ensureSession(id)
       },
       sendSessionTurn: { [weak self] payload in
+        self?.triggerCloudWake(fromJSON: payload)
         guard let runtime = self?.runtime else { throw OutboxError.scopeExpired }
         return try await withCheckedThrowingContinuation { runtime.sendTurn(payload, sink: .continuation($0)) }
       },
       reconcilePendingInput: { [weak self] sessionId, inputId in
+        self?.triggerCloudWake(forSessionId: sessionId)
         guard let runtime = self?.runtime else { throw OutboxError.scopeExpired }
         let result = try await runtime.workspaceCall(RuntimeContract.Calls.RetryPendingInput.self) { _, _ in
           RuntimeContract.ForgetPendingInputParams(sessionId: sessionId, inputId: inputId)
@@ -237,5 +243,54 @@ final class OutboxSession {
     })
     window.makeKeyAndVisible()
     window.rootViewController?.present(alert, animated: true)
+  }
+
+  private static func machineId(for record: OutboxRecord) -> String? {
+    if let id = record.session["machineId"]?.string, !id.isEmpty {
+      return id
+    }
+    if let creation = record.creation,
+       let data = creation.data(using: .utf8),
+       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       let id = json["machineId"] as? String, !id.isEmpty {
+      return id
+    }
+    return nil
+  }
+
+  private func triggerCloudWake(fromJSON payload: String) {
+    guard let data = payload.data(using: .utf8),
+          let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let machineId = dict["machineId"] as? String, !machineId.isEmpty else { return }
+    let workspaceId = (dict["workspaceId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? scope.workspace
+    triggerCloudWake(workspaceId: workspaceId, machineId: machineId)
+  }
+
+  private func triggerCloudWake(forSessionId sessionId: String) {
+    let workspaceId = scope.workspace
+    guard !workspaceId.isEmpty, !sessionId.isEmpty else { return }
+    if let store = store(user: scope.user, workspace: workspaceId),
+       let record = store.snapshot.records.first(where: { $0.sessionId == sessionId }),
+       let machineId = Self.machineId(for: record) {
+      triggerCloudWake(workspaceId: workspaceId, machineId: machineId)
+      return
+    }
+    let sessionState = SessionPublished.state()
+    if sessionState.workspaceId == workspaceId,
+       let session = sessionState.catalog.session(sessionId),
+       !session.machineId.isEmpty {
+      triggerCloudWake(workspaceId: workspaceId, machineId: session.machineId)
+    }
+  }
+
+  private func triggerCloudWake(workspaceId: String, machineId: String) {
+    guard !workspaceId.isEmpty, !machineId.isEmpty else { return }
+    Task { @MainActor in
+      _ = try? await CloudMachinesStore.shared.ensureAwake(
+        workspaceId: workspaceId,
+        machineId: machineId,
+        reason: .send
+      )
+    }
   }
 }

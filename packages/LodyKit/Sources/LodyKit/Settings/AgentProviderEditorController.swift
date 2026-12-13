@@ -140,6 +140,7 @@ final class AgentProviderEditorController: LodyFormController {
   private var failureMessage = AgentProviderSections.text("writeFailed")
   private var draftObserverID: UUID?
   private var refreshObserver: NSObjectProtocol?
+  private var cloudObserver: NSObjectProtocol?
   private var detailRetryTask: Task<Void, Never>?
 
   private lazy var saveItem = Self.barButton(
@@ -188,6 +189,7 @@ final class AgentProviderEditorController: LodyFormController {
     detailRetryTask?.cancel()
     if let draftObserverID { draft.removeObserver(draftObserverID) }
     if let refreshObserver { NotificationCenter.default.removeObserver(refreshObserver) }
+    if let cloudObserver { NotificationCenter.default.removeObserver(cloudObserver) }
   }
 
   override func viewDidLoad() {
@@ -327,6 +329,25 @@ final class AgentProviderEditorController: LodyFormController {
       }
     }
 
+    cloudObserver = NotificationCenter.default.addObserver(
+      forName: .lodyCloudMachinesDidChange,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        if let updated = CloudMachinesStore.shared.displayInfo(
+          workspaceId: self.scope.workspaceId,
+          machineId: self.draft.machine.id
+        ) {
+          self.draft.machine.cloud = updated
+          self.draft.notifyChanged()
+        } else {
+          self.render()
+        }
+      }
+    }
+
     render()
     if !draft.isNew { loadDetail(attempt: 0) }
   }
@@ -358,7 +379,7 @@ final class AgentProviderEditorController: LodyFormController {
   private var editable: Bool { operable && draft.machine.agentBlock == nil }
 
   private var canOperate: Bool {
-    operable && draft.machine.online && !draft.isNew
+    operable && draft.machine.isOperational && !draft.isNew
   }
 
   private var target: ProviderTarget {
@@ -587,6 +608,7 @@ final class AgentProviderEditorController: LodyFormController {
 
   private func openSignIn() {
     guard canOperate else { return }
+    triggerCloudWakeIfNeeded()
     let controller = AgentProviderAuthController(
       target: target,
       methods: draft.capabilities.authMethods,
@@ -612,7 +634,7 @@ final class AgentProviderEditorController: LodyFormController {
       item: item,
       scope: scope,
       details: details,
-      canRefresh: !draft.isReadOnly && draft.machine.online && !invalid,
+      canRefresh: !draft.isReadOnly && draft.machine.isOperational && !invalid,
       supported: supported
     )
     LodyShell.shared.pushNative(controller, title: AgentProviderUsageController.sheetTitle(item), from: self)
@@ -653,6 +675,7 @@ final class AgentProviderEditorController: LodyFormController {
 
   private func refreshModels() {
     guard canOperate, !draft.refreshingModels, scope.key == scopeKey else { return }
+    triggerCloudWakeIfNeeded()
     draft.refreshingModels = true
     draft.refreshModelName = ""
     draft.refreshIndex = 0
@@ -687,6 +710,7 @@ final class AgentProviderEditorController: LodyFormController {
 
   private func save() {
     guard saveItem.isEnabled, scope.key == scopeKey, let fields = draft.buildFields() else { return }
+    triggerCloudWakeIfNeeded()
     view.endEditing(true)
     saving = true
     render()
@@ -759,6 +783,19 @@ final class AgentProviderEditorController: LodyFormController {
     guard let item = draft.item, let reported = RemoteSettingsContext.current().agentUsage[draft.machine.id] else { return [] }
     let setting = RemoteSetting(kind: "agent", id: item.id, name: item.name, machineId: draft.machine.id, detail: item.agentType)
     return RemoteSettingsSections.rings(setting, reported, now: LodyRelativeTime.now())
+  }
+
+  private func triggerCloudWakeIfNeeded() {
+    let workspaceId = scope.workspaceId
+    let machineId = draft.machine.id
+    guard !workspaceId.isEmpty, !machineId.isEmpty else { return }
+    Task { @MainActor in
+      _ = try? await CloudMachinesStore.shared.ensureAwake(
+        workspaceId: workspaceId,
+        machineId: machineId,
+        reason: .send
+      )
+    }
   }
 }
 
@@ -938,7 +975,11 @@ final class AgentProviderHeaderCard: UIView {
     let image = asset.isEmpty ? nil : UIImage(named: asset, in: .main, compatibleWith: nil)
     mark.image = (image ?? UIImage(systemName: custom ? "terminal" : "sparkles"))?.withRenderingMode(.alwaysTemplate)
 
-    presenceDot.backgroundColor = machine.online ? .systemGreen : .tertiaryLabel
+    if let cloud = machine.cloud {
+      presenceDot.backgroundColor = LodyListStatus.color(CloudMachineFormatting.listStatus(for: cloud)) ?? .tertiaryLabel
+    } else {
+      presenceDot.backgroundColor = machine.online ? .systemGreen : .tertiaryLabel
+    }
     machineIcon.image = UIImage(systemName: AgentProviderSections.machineSymbol(machine))
     machineLabel.text = machine.name.isEmpty ? machine.id : machine.name
     lockIcon.isHidden = !machine.readOnly
@@ -948,7 +989,7 @@ final class AgentProviderHeaderCard: UIView {
     let showStatus = !draft.isNew
     statusDivider.isHidden = !showStatus
     statusRow.isHidden = !showStatus
-    refreshButton.isHidden = draft.isReadOnly || !machine.online
+    refreshButton.isHidden = draft.isReadOnly || !machine.isOperational
     refreshButton.isEnabled = canRefresh
 
     if !showStatus {

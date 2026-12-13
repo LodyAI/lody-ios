@@ -46,13 +46,58 @@ final class MachinesSettingsTests: XCTestCase {
     XCTAssertTrue(reassigned.isOwn)
   }
 
-  func testCloudMachinesAreHidden() {
-    let resolved = MachinesProjection.resolve(snapshot([
+  func testCloudMachinesAreResolvedWithWakeMetadataAndCannotDeleteOrShare() {
+    let cloudInfo = CloudMachineDisplayInfo(
+      machineId: "cloud-host",
+      displayName: "Cloud Box",
+      shape: .m4,
+      region: "iad",
+      lifecycleState: .ready,
+      powerState: .asleep,
+      displayState: .asleep,
+      provisionStage: nil,
+      lastError: nil
+    )
+    let provisioningInfo = CloudMachineDisplayInfo(
+      machineId: "cloud-prov",
+      displayName: "Provisioning Box",
+      shape: .m8,
+      region: "sjc",
+      lifecycleState: .provisioning,
+      powerState: .waking,
+      displayState: .provisioning,
+      provisionStage: .bootingDaemon,
+      lastError: nil
+    )
+    let snap = snapshot([
       item("own", owner: "u1", online: true),
-      item("cloud-host", owner: "u2", online: true, os: "linux", hostType: "cloud"),
+      item("cloud-host", owner: "u2", online: false, os: "linux", hostType: "cloud"),
       item("cloud-owner", owner: "svc_ws_ws1", online: false, os: "linux"),
-    ]))
-    XCTAssertEqual(resolved.map(\.id), ["own"])
+    ])
+    let resolved = MachinesProjection.resolve(snap, cloudMachines: [
+      "cloud-host": cloudInfo,
+      "cloud-prov": provisioningInfo,
+    ])
+    XCTAssertEqual(Set(resolved.map(\.id)), Set(["own", "cloud-host", "cloud-owner", "cloud-prov"]))
+    let own = resolved.first { $0.id == "own" }!
+    let cloudHost = resolved.first { $0.id == "cloud-host" }!
+    let cloudOwner = resolved.first { $0.id == "cloud-owner" }!
+    let cloudProv = resolved.first { $0.id == "cloud-prov" }!
+    XCTAssertFalse(own.isCloud)
+    XCTAssertTrue(cloudHost.isCloud)
+    XCTAssertTrue(cloudOwner.isCloud)
+    XCTAssertTrue(cloudProv.isCloud)
+    XCTAssertEqual(cloudHost.symbol, "cloud")
+    XCTAssertEqual(cloudHost.cloud?.displayState, .asleep)
+    XCTAssertFalse(cloudHost.access.canDeleteOffline)
+    XCTAssertFalse(MachinesProjection.sharingApplies(cloudHost, snapshot: snap))
+    XCTAssertEqual(cloudProv.cloud?.provisionStage, .bootingDaemon)
+
+    let encryptedSnap = snapshot([
+      item("cloud-host", owner: "u2", online: false, os: "linux", hostType: "cloud"),
+    ], encrypted: true)
+    let encryptedResolved = MachinesProjection.resolve(encryptedSnap, cloudMachines: ["cloud-host": cloudInfo])
+    XCTAssertTrue(encryptedResolved.isEmpty)
   }
 
   func testGroupsMineThenTeamOnlineFirst() {

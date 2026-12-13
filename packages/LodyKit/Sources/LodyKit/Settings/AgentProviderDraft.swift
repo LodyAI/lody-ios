@@ -8,7 +8,7 @@ final class AgentProviderDraft {
   static let deepSeekOfficialURL = "https://api.deepseek.com/anthropic"
   static let codexDefaultURL = "https://api.openai.com/v1"
 
-  let machine: AgentProviderMachine
+  var machine: AgentProviderMachine
   var item: AgentProviderItem?
   let presets: [ProviderPreset]
   let newID: String
@@ -106,7 +106,7 @@ final class AgentProviderDraft {
   var hasCredentials: Bool { preset != nil || isDeepSeek }
 
   var supportsAuthentication: Bool {
-    guard !isNew, !isReadOnly, machine.online, let detail else { return false }
+    guard !isNew, !isReadOnly, machine.isOperational, let detail else { return false }
     return detail.supportsAuthentication
   }
 

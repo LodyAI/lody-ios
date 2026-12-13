@@ -583,6 +583,16 @@ final class SchedulesController: UIViewController, UICollectionViewDelegate {
   private func perform(_ action: ScheduleAction, _ item: ScheduleItem) {
     let workspaceId = source.state.workspaceId
     guard !workspaceId.isEmpty, actions(item).contains(action), cache.pending.insert(item.scheduleId).inserted else { return }
+    if action == .run && !item.machineId.isEmpty {
+      let machineId = item.machineId
+      Task { @MainActor in
+        _ = try? await CloudMachinesStore.shared.ensureAwake(
+          workspaceId: workspaceId,
+          machineId: machineId,
+          reason: .send
+        )
+      }
+    }
     let owner = cache
     let original = items[item.scheduleId] ?? item
     version += 1 // A read started before this intent must not undo its preview.

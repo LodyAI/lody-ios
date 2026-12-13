@@ -129,6 +129,19 @@ class EditMessageController: UIViewController {
     replacement = value.id
     errorLabel.text = nil
     render()
+    let sessionState = SessionPublished.state()
+    let workspaceId = sessionState.workspaceId
+    if !workspaceId.isEmpty,
+       let machineId = sessionState.catalog.session(scope.sessionId)?.machineId,
+       !machineId.isEmpty {
+      Task { @MainActor in
+        _ = try? await CloudMachinesStore.shared.ensureAwake(
+          workspaceId: workspaceId,
+          machineId: machineId,
+          reason: .send
+        )
+      }
+    }
     let originals = Set(draft!.attachments.map(\.id))
     task = Task { [weak self, service, scope] in
       let result: RuntimeContract.EditSessionResult

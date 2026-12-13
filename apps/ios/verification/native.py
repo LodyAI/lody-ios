@@ -47,6 +47,7 @@ LODY_KIT_SUITES = {
     'markdown-links': 'MarkdownLinkTests',
     'home-create': 'HomeCreateButtonTests',
     'machines': 'MachinesSettingsTests',
+    'cloud-machines': 'CloudMachinesTests',
     'session-composer': 'SessionComposerModelTests',
     'session-more-menu': 'SessionMoreMenuTests',
     'permission-question': 'PermissionQuestionViewTests',
@@ -173,6 +174,14 @@ for files in checks.values():
         files.append('Appearance/LodyDesign.swift')
     if 'CreateSession/CreateSessionForm.swift' in files and 'Chat/ChatMcpSelection.swift' not in files:
         files.append('Chat/ChatMcpSelection.swift')
+    if any(dep in files for dep in (
+        'CreateSession/CreateSessionForm.swift',
+        'Chat/ChatComposerView.swift',
+        'Chat/ChatActionBar.swift',
+        'Chat/ChatNavigationTitle.swift',
+        'Settings/AgentProviderSections.swift',
+    )) and 'Cloud/CloudMachineModels.swift' not in files:
+        files.append('Cloud/CloudMachineModels.swift')
     if 'Chat/ChatComposerView.swift' in files:
         files.append('Chat/ChatActionBar.swift')
         files.extend(['Chat/ChatQueueSheet.swift', 'Sessions/QueuedMessageModels.swift'])

@@ -13,9 +13,11 @@ struct AgentProviderMachine: Codable, Equatable, Sendable {
   var supportsPiExtensions: Bool?
   /// Why this device cannot manage the machine's Agents: `not-owner` or `outdated`.
   var agentBlock: String?
+  var cloud: CloudMachineDisplayInfo? = nil
 
   /// Whether Agent configuration may be changed here; refreshing and signing in only need `!readOnly`.
   var canManage: Bool { !readOnly && agentBlock == nil }
+  var isOperational: Bool { online || cloud?.isReadyLifecycle == true }
 }
 
 struct AgentProviderItem: Codable, Equatable, Sendable {
@@ -138,7 +140,7 @@ enum AgentProviderSections {
       row.image = "sparkles"
       row.subtitle = text("setup.\(setup.status)")
       row.wrapSubtitle = true
-      let canAuthenticate = setup.status == "awaiting-auth" && machine.online && !locked && machine.supportsAuthentication == true
+      let canAuthenticate = setup.status == "awaiting-auth" && machine.isOperational && !locked && machine.supportsAuthentication == true
       if !busy {
         if canAuthenticate { row.menuActions.append(action("authenticate", "signIn", "person.crop.circle")) }
         if setup.canRetry && manage { row.menuActions.append(action("retry", "retry", "arrow.clockwise")) }
@@ -170,20 +172,30 @@ enum AgentProviderSections {
       row.actions = row.menuActions
       // Refresh is the row's own button, not a menu entry, offered on the terms the menu had; it
       // stays in place (unavailable) while another change runs, and spins on the provider it reads.
-      if !locked, !provider.readOnly, machine.online, provider.needsReview != true {
+      if !locked, !provider.readOnly, machine.isOperational, provider.needsReview != true {
         row.trailingAction = action("refresh", "refreshModels", "arrow.clockwise")
         if refreshing?.id == provider.id { row.trailingActionState = .running }
         else if busy { row.trailingActionState = .disabled }
       }
       return row
     }
-    providers.rows = blocked + providers.rows
+    var wakingNotice: [LodyListRow] = []
+    if let cloud = machine.cloud, cloud.displayState == .waking {
+      var info = LodyListRow()
+      info.id = "cloud-waking-hint"
+      info.image = "moon.stars"
+      info.title = CloudMachineFormatting.wakingIndicatorLabel()
+      info.subtitle = CloudMachineFormatting.wakingAgentConfigHintLabel()
+      info.wrapSubtitle = true
+      wakingNotice.append(info)
+    }
+    providers.rows = wakingNotice + blocked + providers.rows
     if providers.rows.isEmpty {
       var empty = LodyListRow()
       empty.id = "providers-empty"
-      empty.title = text(locked || !machine.online ? "empty" : "emptyAdd")
+      empty.title = text(locked || !machine.isOperational ? "empty" : "emptyAdd")
       if locked { empty.image = "lock" }
-      else if machine.online { empty.image = "plus.circle" }
+      else if machine.isOperational { empty.image = "plus.circle" }
       else { empty.image = "wifi.slash" }
       empty.wrapSubtitle = true
       providers.rows = [empty]
@@ -281,7 +293,12 @@ enum AgentProviderSections {
     var row = LodyListRow()
     row.title = machine.name.isEmpty ? machine.id : machine.name
     row.image = machineSymbol(machine)
-    row.status = machine.online ? "online" : "offline"
+    if let cloud = machine.cloud {
+      row.status = CloudMachineFormatting.listStatus(for: cloud)
+      row.subtitle = CloudMachineFormatting.displayStateShortLabel(cloud.displayState)
+    } else {
+      row.status = machine.online ? "online" : "offline"
+    }
     if machine.readOnly {
       row.trailingSymbol = "lock.fill"
       row.trailingSymbolLabel = text("teammateMachine")
@@ -290,6 +307,7 @@ enum AgentProviderSections {
   }
 
   static func machineSymbol(_ machine: AgentProviderMachine) -> String {
+    if machine.cloud != nil { return "cloud" }
     let os = (machine.os ?? "").lowercased()
     if os.contains("win") { return "pc" }
     if os.contains("linux") { return "server.rack" }

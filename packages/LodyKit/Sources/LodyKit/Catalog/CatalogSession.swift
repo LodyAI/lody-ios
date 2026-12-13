@@ -164,6 +164,7 @@ final class CatalogSession {
     snapshot.workspaceId = selected?.id ?? ""
     snapshot.presence = CatalogPresence(workspaceId: selected?.id ?? "")
     guard let account, let selected else {
+      CloudMachinesStore.shared.setActiveWorkspace(nil)
       setCatalog("null", sessions: [:])
       snapshot.key = ""
       snapshot.loading = false
@@ -175,6 +176,7 @@ final class CatalogSession {
     }
     let resolvedMode = selected.resolvedMode
     guard resolvedMode == .plaintext || resolvedMode == .e2ee else {
+      CloudMachinesStore.shared.setActiveWorkspace(nil)
       setCatalog("null", sessions: [:])
       snapshot.key = key
       snapshot.loading = false
@@ -185,6 +187,12 @@ final class CatalogSession {
       return
     }
     let allowsPlaintextCache = resolvedMode == .plaintext && WorkspaceModePins.shared.allowsPlaintextOnlyFeature(selected.id)
+    if allowsPlaintextCache {
+      CloudMachinesStore.shared.setActiveWorkspace(selected.id)
+    } else {
+      CloudMachinesStore.shared.setActiveWorkspace(nil)
+      CloudMachinesStore.shared.clearWorkspace(selected.id)
+    }
     let allowsCache = Self.allowsCache(selected.id, mode: resolvedMode)
     owners += 1
     let watch = Watch(owner: "catalog-\(owners)", key: key, workspaceId: selected.id, mode: resolvedMode, generation: LocalStore.shared.generation)
@@ -226,6 +234,7 @@ final class CatalogSession {
 
   /// Drops the list from memory. A later unlock reads the saved copy again.
   private func closeContent(_ workspaceId: String) {
+    CloudMachinesStore.shared.clearWorkspace(workspaceId)
     guard let watch, watch.workspaceId == workspaceId else { return }
     persistTask?.cancel()
     persistTask = nil
@@ -326,6 +335,7 @@ final class CatalogSession {
   private func applyPhase(_ phase: String, watch: Watch) {
     if ["starting", "failed", "stopped", "background"].contains(phase) {
       snapshot.presence = CatalogPresence(workspaceId: watch.workspaceId)
+      CloudMachinesStore.shared.updateRealOnlineMachineIds([], for: watch.workspaceId)
     }
     let loading = ["starting", "syncing", "background"].contains(phase)
     let connected = !["offline", "failed", "stopped"].contains(phase)
@@ -342,6 +352,7 @@ final class CatalogSession {
   private func receive(owner: String, presence: RuntimeContract.MachinePresence?) {
     guard let watch, watch.owner == owner else { return }
     snapshot.presence = CatalogPresence(workspaceId: watch.workspaceId, presence: presence ?? CatalogPresence.unknown)
+    CloudMachinesStore.shared.updateRealOnlineMachineIds(Set(presence?.onlineMachineIds ?? []), for: watch.workspaceId)
     publish()
   }
 

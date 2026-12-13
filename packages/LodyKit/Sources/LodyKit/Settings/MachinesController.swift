@@ -20,6 +20,7 @@ class MachinesController: UIViewController {
   private var live = false
   private var version = 0
   private var observer: NSObjectProtocol?
+  private var cloudObserver: NSObjectProtocol?
 
   private var store: SettingsSnapshotStore<MachinesSnapshot>? {
     guard !fixedScope, !userId.isEmpty, !workspaceId.isEmpty else { return nil }
@@ -40,6 +41,7 @@ class MachinesController: UIViewController {
 
   isolated deinit {
     if let observer { NotificationCenter.default.removeObserver(observer) }
+    if let cloudObserver { NotificationCenter.default.removeObserver(cloudObserver) }
   }
 
   override func viewDidLoad() {
@@ -70,6 +72,14 @@ class MachinesController: UIViewController {
     if !fixedScope {
       observer = NotificationCenter.default.addObserver(forName: .lodyCatalogDidChange, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated { self?.syncScope() }
+      }
+      cloudObserver = NotificationCenter.default.addObserver(forName: .lodyCloudMachinesDidChange, object: nil, queue: .main) { [weak self] note in
+        let changedWorkspace = note.userInfo?["workspaceId"] as? String
+        MainActor.assumeIsolated {
+          guard let self else { return }
+          if let changedWorkspace, !self.workspaceId.isEmpty, changedWorkspace != self.workspaceId { return }
+          self.reapplyCloudMachines()
+        }
       }
     }
     syncScope(force: true)
@@ -141,6 +151,11 @@ class MachinesController: UIViewController {
     loading = true
     pulled = userInitiated
     render()
+    if !isEncrypted && !fixedScope {
+      Task { @MainActor in
+        _ = await CloudMachinesStore.shared.refresh(workspaceId: currentWorkspace, force: userInitiated)
+      }
+    }
     Task { [weak self, service] in
       let result: Result<MachinesSnapshot, Error>
       do {
@@ -165,8 +180,18 @@ class MachinesController: UIViewController {
 
   private func apply(_ next: MachinesSnapshot, live: Bool) {
     snapshot = next
-    resolved = MachinesProjection.resolve(next)
+    let cloudMap = next.encrypted ? [:] : CloudMachinesStore.shared.displayInfoMap(for: next.workspaceId)
+    resolved = MachinesProjection.resolve(next, cloudMachines: cloudMap)
     if live { self.live = true }
+  }
+
+  private func reapplyCloudMachines() {
+    guard let snapshot else { return }
+    let cloudMap = snapshot.encrypted ? [:] : CloudMachinesStore.shared.displayInfoMap(for: snapshot.workspaceId)
+    let nextResolved = MachinesProjection.resolve(snapshot, cloudMachines: cloudMap)
+    guard nextResolved != resolved else { return }
+    resolved = nextResolved
+    render()
   }
 
   private func renderHeader() {
@@ -243,7 +268,20 @@ class MachinesController: UIViewController {
     row.disclosure = true
     if !machine.access.isOwn { row.subtitle = machine.ownerDisplayName }
     var spoken: [String] = []
-    if let online = machine.online(presenceState: snapshot.presenceState) {
+    if machine.isCloud {
+      if let cloud = machine.cloud {
+        row.status = CloudMachineFormatting.listStatus(for: cloud)
+        let stateLabel = cloud.displayState == .provisioning
+          ? CloudMachineFormatting.provisionStageLabel(cloud.provisionStage)
+          : CloudMachineFormatting.displayStateShortLabel(cloud.displayState)
+        row.subtitle = "\(CloudMachineFormatting.shapeCompactLabel(cloud.shape)) · \(stateLabel)"
+        spoken.append(CloudMachineFormatting.badgeLabel())
+        spoken.append(stateLabel)
+      } else {
+        row.subtitle = CloudMachineFormatting.badgeLabel()
+        spoken.append(CloudMachineFormatting.badgeLabel())
+      }
+    } else if let online = machine.online(presenceState: snapshot.presenceState) {
       row.status = online ? "online" : "offline"
       spoken.append(String(localized: String.LocalizationValue(online ? "devices.online" : "devices.offline"), bundle: .lody))
     }

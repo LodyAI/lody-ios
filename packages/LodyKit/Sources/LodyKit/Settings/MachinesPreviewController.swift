@@ -1,6 +1,6 @@
 import UIKit
 
-/// Offline Machines fixtures for UI verification. A cloud machine is always present to prove it stays hidden.
+/// Offline Machines fixtures for UI verification. A cloud machine is present to prove plaintext visibility and E2EE exclusion.
 @MainActor
 enum MachinesPreview {
   @MainActor

@@ -58,11 +58,22 @@ struct CreatePicker: Identifiable, Equatable {
   var searchable: Bool { searchOptions != nil || options.count > 8 }
 }
 
+struct CreateCloudStatus: Equatable {
+  var machineId: String
+  var displayState: CloudMachineDisplayState
+  var symbol: String
+  var label: String
+  var canWake: Bool
+  var isBusy: Bool
+  var isError: Bool
+}
+
 struct CreatePanel: Equatable {
   var cards: [CreatePicker] = []
   /// Local projects: the worktree chip's state; nil hides it.
   var worktree: Bool?
   var branch: CreatePicker?
+  var cloudStatus: CreateCloudStatus?
   var note = ""
   var noteWarning = false
 }
@@ -93,19 +104,36 @@ enum CreateSessionContext {
     var machineOptions: [CreateOption] = []
     if !form.locked && (machines.count > 1 || (machines.count == 1 && selectedMachine == nil)) {
       machineOptions = machines.map { machine in
-        let offline = online.map { !$0.contains(machine.id) } ?? false
+        let cloud = form.cloudDisplayByMachineId[machine.id]
+        let offline = (online.map { !$0.contains(machine.id) } ?? false) && (cloud == nil || cloud?.isReadyForNewChat != true)
         let unsynced = cachedMachines.map { !$0.contains(machine.id) } ?? false
         let subtitle: String
-        if offline {
+        let disabled: Bool
+        if let cloud {
+          if cloud.displayState == .provisioning {
+            subtitle = CloudMachineFormatting.provisionStageLabel(cloud.provisionStage)
+          } else if cloud.displayState == .error {
+            subtitle = cloud.sanitizedLastError ?? CloudMachineFormatting.displayStateLabel(.error)
+          } else {
+            subtitle = [
+              CloudMachineFormatting.shapeCompactLabel(cloud.shape),
+              CloudMachineFormatting.displayStateShortLabel(cloud.displayState),
+            ].joined(separator: " · ")
+          }
+          disabled = !cloud.isReadyForNewChat
+        } else if offline {
           subtitle = text("create.context.offline")
+          disabled = true
         } else if unsynced {
           subtitle = text("create.context.notSynced")
+          disabled = false
         } else {
           subtitle = ""
+          disabled = false
         }
         return CreateOption(
           id: machine.id, title: machine.name, subtitle: subtitle,
-          glyph: machineGlyph(form, machine.id, name: machine.name), selected: machine.id == selectedMachine, disabled: offline)
+          glyph: machineGlyph(form, machine.id, name: machine.name), selected: machine.id == selectedMachine, disabled: disabled)
       }
     }
     panel.cards.append(CreatePicker(
@@ -138,7 +166,67 @@ enum CreateSessionContext {
       panel.note = message
       panel.noteWarning = true
     }
+    if let selectedMachine, let cloud = form.cloudDisplayByMachineId[selectedMachine] {
+      panel.cloudStatus = cloudStatus(for: cloud)
+    }
     return panel
+  }
+
+  private static func cloudStatus(for cloud: CloudMachineDisplayInfo) -> CreateCloudStatus? {
+    switch cloud.displayState {
+    case .asleep, .stopping:
+      return CreateCloudStatus(
+        machineId: cloud.machineId,
+        displayState: cloud.displayState,
+        symbol: "moon.fill",
+        label: CloudMachineFormatting.sleepingHintLabel(),
+        canWake: true,
+        isBusy: false,
+        isError: false
+      )
+    case .waking:
+      return CreateCloudStatus(
+        machineId: cloud.machineId,
+        displayState: cloud.displayState,
+        symbol: "bolt.fill",
+        label: CloudMachineFormatting.wakingIndicatorLabel(),
+        canWake: false,
+        isBusy: true,
+        isError: false
+      )
+    case .updatingSpec:
+      return CreateCloudStatus(
+        machineId: cloud.machineId,
+        displayState: cloud.displayState,
+        symbol: "slider.horizontal.3",
+        label: CloudMachineFormatting.updatingSpecIndicatorLabel(),
+        canWake: false,
+        isBusy: true,
+        isError: false
+      )
+    case .error:
+      return CreateCloudStatus(
+        machineId: cloud.machineId,
+        displayState: cloud.displayState,
+        symbol: "exclamationmark.triangle.fill",
+        label: cloud.sanitizedLastError ?? CloudMachineFormatting.displayStateLabel(.error),
+        canWake: false,
+        isBusy: false,
+        isError: true
+      )
+    case .provisioning:
+      return CreateCloudStatus(
+        machineId: cloud.machineId,
+        displayState: cloud.displayState,
+        symbol: "cloud",
+        label: CloudMachineFormatting.provisionStageLabel(cloud.provisionStage),
+        canWake: false,
+        isBusy: true,
+        isError: false
+      )
+    case .awake:
+      return nil
+    }
   }
 
   private static func branchPicker(_ form: CreateSessionForm) -> CreatePicker {
@@ -186,7 +274,10 @@ enum CreateSessionContext {
   }
 
   static func machineGlyph(_ form: CreateSessionForm, _ id: String, name: String) -> CreateGlyph {
-    .symbol(machineSymbol(os: form.machineOs[id], name: name))
+    if form.cloudDisplayByMachineId[id] != nil {
+      return .symbol("cloud")
+    }
+    return .symbol(machineSymbol(os: form.machineOs[id], name: name))
   }
 
   private static func projectGlyph(_ id: String) -> CreateGlyph {
@@ -246,7 +337,7 @@ enum CreateSessionContext {
     var seen = Set<String>()
     let fallbackName = text("create.machine.unnamed")
     let known = form.knownMachineIds.map { id -> (id: String, name: String) in
-      let raw = form.machineNames[id]
+      let raw = form.machineNames[id] ?? form.cloudDisplayByMachineId[id]?.displayName
       let name = (raw?.isEmpty == false) ? raw! : fallbackName
       return (id: id, name: name)
     }.sorted { lhs, rhs in
@@ -506,6 +597,7 @@ final class CreatePanelState: ObservableObject {
   var onPick: (String, String) -> Void = { _, _ in }
   var onRefreshAgent: () -> Void = {}
   var onWorktree: (Bool) -> Void = { _ in }
+  var onWakeCloud: (String) -> Void = { _ in }
   var onCollapsedHeight: ((CGFloat) -> Void)?
   var onOpenChange: ((Bool) -> Void)?
 }
@@ -516,6 +608,7 @@ struct CreateContextPanel: View {
   @ObservedObject var state: CreatePanelState
   @State private var cardHeights: [String: CGFloat] = [:]
   @State private var branchRowHeight: CGFloat = 0
+  @State private var cloudRowHeight: CGFloat = 0
   @State private var noteHeight: CGFloat = 0
 
   private var collapsedHeight: CGFloat {
@@ -525,6 +618,9 @@ struct CreateContextPanel: View {
     }
     if (state.panel.worktree != nil || state.panel.branch != nil), branchRowHeight > 0 {
       heights.append(branchRowHeight)
+    }
+    if state.panel.cloudStatus != nil, cloudRowHeight > 0 {
+      heights.append(cloudRowHeight)
     }
     if !state.panel.note.isEmpty, noteHeight > 0 {
       heights.append(noteHeight)
@@ -549,6 +645,12 @@ struct CreateContextPanel: View {
               }
             }
             if state.panel.worktree != nil || state.panel.branch != nil { branchLine }
+            if let status = state.panel.cloudStatus {
+              cloudRow(status)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                  if abs(cloudRowHeight - height) > 0.5 { cloudRowHeight = height }
+                }
+            }
             if !state.panel.note.isEmpty {
               noteRow
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
@@ -569,6 +671,36 @@ struct CreateContextPanel: View {
     }
     .onChange(of: collapsedHeight) { height in state.onCollapsedHeight?(height) }
     .onAppear { if collapsedHeight > 0 { state.onCollapsedHeight?(collapsedHeight) } }
+  }
+
+  private func cloudRow(_ status: CreateCloudStatus) -> some View {
+    HStack(spacing: LodySpacing.sm) {
+      if status.isBusy {
+        ProgressView()
+          .controlSize(.small)
+      } else {
+        Image(systemName: status.symbol)
+          .font(.system(size: LodyIconSize.xs))
+          .foregroundStyle(status.isError ? LodyColor.warningDefault : LodyColor.textSecondary)
+      }
+      Text(status.label)
+        .lodyTextStyle(.footnote)
+        .foregroundStyle(status.isError ? LodyColor.warningDefault : LodyColor.textSecondary)
+        .lineLimit(2)
+      Spacer(minLength: LodySpacing.xs)
+      if status.canWake {
+        Button { state.onWakeCloud(status.machineId) } label: {
+          Text(CloudMachineFormatting.wakeActionLabel())
+            .lodyTextStyle(.caption)
+            .fontWeight(.medium)
+            .padding(.horizontal, LodySpacing.sm)
+            .padding(.vertical, 5)
+        }
+        .foregroundStyle(LodyColor.textPrimary)
+        .lodyGlass(interactive: true, in: Capsule())
+      }
+    }
+    .padding(.horizontal, LodySpacing.xs)
   }
 
   private var noteRow: some View {

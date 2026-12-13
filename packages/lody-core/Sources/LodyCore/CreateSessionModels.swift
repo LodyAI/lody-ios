@@ -246,13 +246,15 @@ public struct Capability: Codable, Equatable, Sendable {
 
 public struct CreationOptions: Codable, Equatable, Sendable {
   public var availability: String? = nil
+  public var onlineMachineIds: [String]? = nil
   public var sessionId: String
   public var project: CreateProject?
   public var agents: [CreationAgent]
   public var capabilities: [Capability]
 
-  public init(availability: String? = nil, sessionId: String, project: CreateProject? = nil, agents: [CreationAgent], capabilities: [Capability]) {
+  public init(availability: String? = nil, onlineMachineIds: [String]? = nil, sessionId: String, project: CreateProject? = nil, agents: [CreationAgent], capabilities: [Capability]) {
     self.availability = availability
+    self.onlineMachineIds = onlineMachineIds
     self.sessionId = sessionId
     self.project = project
     self.agents = agents

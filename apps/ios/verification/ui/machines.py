@@ -61,17 +61,25 @@ def has_search(items):
 unavailable(ui, 'machines.unavailableTitle')
 try_again(ui)
 
-# 2. Headerless groups: mine (online first) then teammates; cloud machine, filters, add button and search absent
+# 2. Headerless groups: mine (online first) then teammates + cloud; filters, add button and search absent
 ui.element('machine:m-studio')
 items = ui.state()
 frames = {i.get('AXUniqueId'): i['frame']['y'] for i in items if str(i.get('AXUniqueId', '')).startswith('machine:')}
-assert 'machine:m-cloud-1' not in frames, 'Cloud machine must stay hidden'
-assert frames['machine:m-studio'] < frames['machine:m-build'] < frames['machine:m-alice'] < frames['machine:m-ben'], frames
+assert 'machine:m-cloud-1' in frames, 'Plaintext cloud machine must be visible'
+assert frames['machine:m-studio'] < frames['machine:m-build'] < frames['machine:m-alice'] < frames['machine:m-cloud-1'] < frames['machine:m-ben'], frames
 assert 'machines-add-cloud' not in ids(items), 'Cloud creation must not be offered'
 assert not has_search(items), 'Search is only for large fleets'
 build = next(i for i in items if i.get('AXUniqueId') == 'machine:m-build')
 assert text('private') in spoken(build), 'Unshared own machine lacks the private mark'
 ui.capture('machines-list')
+
+# 2b. Cloud machine detail: read-only, no personal controls
+tap('machine:m-cloud-1')
+ui.element('hero')
+cloud_visible = ids()
+for control in ('share-toggle', 'revoke-credentials', 'remove-offline', 'ping'):
+    assert control not in cloud_visible, f'Cloud machine exposes {control}'
+back()
 
 # 3. Own online machine: hero, ping
 tap('machine:m-studio')
@@ -125,8 +133,14 @@ ui.wait(lambda items: any(i.get('AXLabel') == text('removeTitle') for i in items
 button(text('removeAction'))
 gone('machine:m-build', 'Removed machine still listed')
 
-# 10. E2EE: no sharing, no revoke
+# 10. E2EE: cloud machines hidden, no sharing, no revoke
 ui.open_case('machines-e2ee-preview')
+# m-build was removed in step 9, so its reappearance guarantees the E2EE sheet is loaded.
+ui.element('machine:m-build')
+e2ee_all = ui.state()
+headers = [idx for idx, item in enumerate(e2ee_all) if item.get('AXUniqueId') == 'Machines']
+e2ee_front = e2ee_all[headers[-1]:] if headers else e2ee_all
+assert 'machine:m-cloud-1' not in ids(e2ee_front), 'Cloud machine must stay hidden in E2EE'
 tap('machine:m-studio')
 ui.element('hero')
 visible = ids()
@@ -140,7 +154,7 @@ ui.wait(has_search, 'Large fleet lacks search')
 ui.capture('machines-many')
 
 print(json.dumps({
-    'loadRetry': True, 'cloudHidden': True, 'groups': True, 'ping': True, 'folders': True,
+    'loadRetry': True, 'cloudVisiblePlaintext': True, 'groups': True, 'ping': True, 'folders': True,
     'renameDiscardGuard': True, 'renamePersisted': True, 'revoke': True, 'teammateReadOnly': True,
     'offlineRemove': True, 'e2ee': True, 'search': True,
 }))

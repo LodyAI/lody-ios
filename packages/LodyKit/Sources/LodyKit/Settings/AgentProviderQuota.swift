@@ -270,7 +270,7 @@ final class AgentProviderUsageController: LodyFormController {
     self.scope = scope
     scopeKey = scope.key
     self.details = details
-    self.canRefresh = canRefresh && !machine.readOnly && !item.readOnly && machine.online
+    self.canRefresh = canRefresh && !machine.readOnly && !item.readOnly && machine.isOperational
     self.supported = supported
     super.init(nibName: nil, bundle: nil)
   }
@@ -358,6 +358,17 @@ final class AgentProviderUsageController: LodyFormController {
 
   private func refreshUsage() {
     guard canRefresh, supported == true, !busy, scope.key == scopeKey else { return }
+    let workspaceId = scope.workspaceId
+    let machineId = machine.id
+    if !workspaceId.isEmpty, !machineId.isEmpty {
+      Task { @MainActor in
+        _ = try? await CloudMachinesStore.shared.ensureAwake(
+          workspaceId: workspaceId,
+          machineId: machineId,
+          reason: .send
+        )
+      }
+    }
     busy = true
     status.text = AgentProviderSections.text("working")
     render()

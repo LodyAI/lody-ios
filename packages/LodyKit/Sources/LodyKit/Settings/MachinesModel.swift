@@ -52,7 +52,7 @@ struct MachinesSnapshot: Codable, Sendable, Equatable {
   var overlay: MachineOverlay
 }
 
-/// Personal machines only: cloud machines are not managed on mobile.
+/// Machine access & metadata resolution (includes cloud machines with wake/sleep metadata).
 struct MachineAccess: Equatable, Sendable {
   var ownerUserId: String
   var isOwn: Bool
@@ -81,9 +81,11 @@ struct ResolvedMachine: Equatable, Sendable {
   var access: MachineAccess
   var ownerDisplayName: String
   var sharedWithTeam: Bool
+  var isCloud: Bool = false
+  var cloud: CloudMachineDisplayInfo? = nil
 
   var id: String { item.id }
-  var displayName: String { item.name.isEmpty ? item.id : item.name }
+  var displayName: String { cloud?.displayName ?? (item.name.isEmpty ? item.id : item.name) }
 
   var osLabel: String {
     switch item.os.lowercased() {
@@ -95,6 +97,7 @@ struct ResolvedMachine: Equatable, Sendable {
   }
 
   var symbol: String {
+    if isCloud { return "cloud" }
     switch item.os.lowercased() {
     case "darwin": return "laptopcomputer"
     case "win32", "windows": return "desktopcomputer"
@@ -102,8 +105,21 @@ struct ResolvedMachine: Equatable, Sendable {
     }
   }
 
-  /// `Alice · macOS · v0.120.0` for a teammate, `macOS · v0.120.0` for the user's own machine.
+  /// `Cloud · 4C · 8G · IAD` for cloud machines, else `Alice · macOS · v0.120.0`.
   var detailLine: String {
+    if let cloud {
+      var parts = [
+        CloudMachineFormatting.badgeLabel(),
+        CloudMachineFormatting.shapeCompactLabel(cloud.shape),
+      ]
+      if let region = CloudMachineFormatting.regionDisplayLabel(cloud.region) {
+        parts.append(region)
+      }
+      return parts.joined(separator: " · ")
+    }
+    if isCloud {
+      return CloudMachineFormatting.badgeLabel()
+    }
     var parts: [String] = []
     if !access.isOwn { parts.append(ownerDisplayName) }
     if !osLabel.isEmpty { parts.append(osLabel) }
@@ -113,7 +129,10 @@ struct ResolvedMachine: Equatable, Sendable {
 
   /// Online only counts while presence is live; otherwise the state is unknown.
   func online(presenceState: String) -> Bool? {
-    presenceState == "live" ? item.online : nil
+    if let cloud {
+      return cloud.displayState == .awake
+    }
+    return presenceState == "live" ? item.online : nil
   }
 }
 
@@ -126,27 +145,76 @@ enum MachinesProjection {
     return owner.hasPrefix("svc_ws_") || item.ownerUserId.hasPrefix("svc_ws_")
   }
 
-  static func resolve(_ snapshot: MachinesSnapshot) -> [ResolvedMachine] {
+  static func resolve(
+    _ snapshot: MachinesSnapshot,
+    cloudMachines: [String: CloudMachineDisplayInfo] = [:]
+  ) -> [ResolvedMachine] {
     let visibilityById = Dictionary(
       snapshot.overlay.visibility.map { ($0.machineId, $0) },
       uniquingKeysWith: { _, last in last }
     )
-    return snapshot.machines.compactMap { item in
+    var seenIds = Set<String>()
+    var results: [ResolvedMachine] = snapshot.machines.compactMap { item in
       let visibility = visibilityById[item.id]
-      guard !isCloud(item, visibility: visibility) else { return nil }
-      let access = MachineAccess.resolve(
+      if snapshot.encrypted && isCloud(item, visibility: visibility) {
+        return nil
+      }
+      seenIds.insert(item.id)
+      let cloudInfo = snapshot.encrypted ? nil : cloudMachines[item.id]
+      let cloudFlag = isCloud(item, visibility: visibility) || cloudInfo != nil
+      var access = MachineAccess.resolve(
         machine: item, visibility: visibility,
         currentUserId: snapshot.userId,
         isWorkspaceAdmin: snapshot.overlay.isWorkspaceAdmin,
         isOnline: snapshot.presenceState == "live" && item.online
       )
-      let owner = snapshot.overlay.memberNames[access.ownerUserId].flatMap { $0.isEmpty ? nil : $0 }
-        ?? text("ownerUnknown")
+      if cloudFlag {
+        access.canDeleteOffline = false
+      }
+      let owner: String
+      if cloudFlag {
+        owner = CloudMachineFormatting.badgeLabel()
+      } else {
+        owner = snapshot.overlay.memberNames[access.ownerUserId].flatMap { $0.isEmpty ? nil : $0 }
+          ?? text("ownerUnknown")
+      }
       return ResolvedMachine(
-        item: item, access: access, ownerDisplayName: owner,
-        sharedWithTeam: visibility?.sharedWithTeam ?? false
+        item: item,
+        access: access,
+        ownerDisplayName: owner,
+        sharedWithTeam: cloudFlag ? false : (visibility?.sharedWithTeam ?? false),
+        isCloud: cloudFlag,
+        cloud: cloudInfo
       )
     }
+
+    if !snapshot.encrypted {
+      let extraClouds = cloudMachines.values
+        .filter { !seenIds.contains($0.machineId) }
+        .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+      for cloudInfo in extraClouds {
+        let placeholder = MachineItemRecord(
+          id: cloudInfo.machineId,
+          name: cloudInfo.displayName,
+          os: "linux",
+          cliVersion: "",
+          ownerUserId: "",
+          hostType: "cloud",
+          online: cloudInfo.displayState == .awake,
+          projects: [],
+          agents: []
+        )
+        results.append(ResolvedMachine(
+          item: placeholder,
+          access: MachineAccess(ownerUserId: "", isOwn: false, canDeleteOffline: false),
+          ownerDisplayName: CloudMachineFormatting.badgeLabel(),
+          sharedWithTeam: false,
+          isCloud: true,
+          cloud: cloudInfo
+        ))
+      }
+    }
+    return results
   }
 
   /// The user's machines, then teammates'; each online first, then by name.
@@ -171,7 +239,7 @@ enum MachinesProjection {
 
   /// Sharing is meaningful only for the owner, in a plaintext team workspace, once visibility is known.
   static func sharingApplies(_ machine: ResolvedMachine, snapshot: MachinesSnapshot) -> Bool {
-    machine.access.isOwn && !snapshot.encrypted && snapshot.overlay.isMultiMember && snapshot.overlay.visibilityLoaded
+    !machine.isCloud && machine.access.isOwn && !snapshot.encrypted && snapshot.overlay.isMultiMember && snapshot.overlay.visibilityLoaded
   }
 
   static func showsPrivateMark(_ machine: ResolvedMachine, snapshot: MachinesSnapshot) -> Bool {

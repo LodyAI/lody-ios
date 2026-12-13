@@ -14,13 +14,20 @@ import Foundation
     roles[key(userId: userId, workspaceId: workspaceId)]
   }
 
+  static func isAdmin(userId: String, workspaceId: String) -> Bool? {
+    adminRoles[key(userId: userId, workspaceId: workspaceId)]
+  }
+
   private static var roles: [String: Bool] = [:]
+  private static var adminRoles: [String: Bool] = [:]
 
   private static func learn(_ members: [String: WorkspaceMember], userId: String, workspaceId: String) {
     guard let me = members[userId], me.role != nil else { return }
     let scope = key(userId: userId, workspaceId: workspaceId)
-    guard roles[scope] != me.readOnly else { return }
+    let nextIsAdmin = WorkspaceRole(rawRole: me.role ?? "").canEditWorkspace
+    guard roles[scope] != me.readOnly || adminRoles[scope] != nextIsAdmin else { return }
     roles[scope] = me.readOnly
+    adminRoles[scope] = nextIsAdmin
     NotificationCenter.default.post(name: .lodyWorkspaceRoleDidChange, object: nil)
   }
 

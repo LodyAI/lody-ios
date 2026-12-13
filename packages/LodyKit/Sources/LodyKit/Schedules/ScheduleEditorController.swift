@@ -894,6 +894,17 @@ final class ScheduleEditorController: LodyFormController {
   private func command(_ action: ScheduleAction) {
     guard cache.valid, !cache.pending.contains(scheduleId), let item, item.isOwner, !busy else { return }
     if action == .resume || action == .run, !supported { return }
+    if action == .run && !item.machineId.isEmpty {
+      let workspaceId = self.workspaceId
+      let machineId = item.machineId
+      Task { @MainActor in
+        _ = try? await CloudMachinesStore.shared.ensureAwake(
+          workspaceId: workspaceId,
+          machineId: machineId,
+          reason: .send
+        )
+      }
+    }
     let params = RuntimeContract.ScheduleCommandParams(
       workspaceId: workspaceId, action: action, scheduleId: item.scheduleId, requestId: ScheduleService.requestId()
     )

@@ -67,6 +67,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   private var searchingConstraints: [NSLayoutConstraint] = []
 #if !LODY_SHARE_EXTENSION
   private var catalogObserver: NSObjectProtocol?
+  private var cloudObserver: NSObjectProtocol?
 #endif
   isolated deinit {
     branchTask?.cancel()
@@ -77,6 +78,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     groupsTask?.cancel()
 #if !LODY_SHARE_EXTENSION
     if let catalogObserver { NotificationCenter.default.removeObserver(catalogObserver) }
+    if let cloudObserver { NotificationCenter.default.removeObserver(cloudObserver) }
 #endif
   }
 
@@ -115,6 +117,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     dismissKeyboard.delegate = self
     view.addGestureRecognizer(dismissKeyboard)
     panelState.onPick = { [weak self] id, option in self?.optionPicked(id, option) }
+    panelState.onWakeCloud = { [weak self] machineId in self?.wakeCloudMachine(machineId) }
     panelState.onWorktree = { [weak self] on in
       guard let self, !self.sending else { return }
       self.form.current.worktree = on
@@ -202,6 +205,16 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     // Subscription windows arrive with the catalog's machine meta; follow it while the page is open.
     catalogObserver = NotificationCenter.default.addObserver(forName: .lodyCatalogDidChange, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.renderComposer() }
+    }
+    cloudObserver = NotificationCenter.default.addObserver(forName: .lodyCloudMachinesDidChange, object: nil, queue: .main) { [weak self] note in
+      let changedWorkspace = note.userInfo?["workspaceId"] as? String
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        if let changedWorkspace, !self.form.workspaceId.isEmpty, changedWorkspace != self.form.workspaceId {
+          return
+        }
+        self.syncCloudMachines(reloadOptionsIfReadyChanged: true)
+      }
     }
 #endif
     render()
@@ -810,5 +823,49 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     let alert = UIAlertController(title: text, message: nil, preferredStyle: .alert)
     alert.addAction(UIAlertAction(title: String(localized: "common.ok", bundle: .lody), style: .default))
     present(alert, animated: true)
+  }
+
+  private func syncCloudMachines(reloadOptionsIfReadyChanged: Bool = false) {
+#if !LODY_SHARE_EXTENSION
+    guard !form.workspaceId.isEmpty else { return }
+    let previousMap = form.cloudDisplayByMachineId
+    let previousReady = Set(previousMap.filter { $0.value.isReadyForNewChat }.keys)
+    let nextMap = CloudMachinesStore.shared.displayInfoMap(for: form.workspaceId)
+    guard previousMap != nextMap else { return }
+    form.cloudDisplayByMachineId = nextMap
+    let nextReady = Set(nextMap.filter { $0.value.isReadyForNewChat }.keys)
+    render()
+    if reloadOptionsIfReadyChanged && previousReady != nextReady {
+      load(background: true)
+    } else {
+      let selectedId = form.current.machine?.id ?? (form.current.machineId.isEmpty ? nil : form.current.machineId)
+      if let selectedId,
+         previousMap[selectedId]?.displayState != .awake,
+         nextMap[selectedId]?.displayState == .awake {
+        onSelection?(form)
+      }
+    }
+#endif
+  }
+
+  private func wakeCloudMachine(_ machineId: String) {
+#if !LODY_SHARE_EXTENSION
+    let workspaceId = form.workspaceId
+    guard !workspaceId.isEmpty, !machineId.isEmpty else { return }
+    Task { @MainActor [weak self] in
+      do {
+        _ = try await CloudMachinesStore.shared.ensureAwake(
+          workspaceId: workspaceId,
+          machineId: machineId,
+          reason: .manual,
+          force: true
+        )
+      } catch {
+        let fallback = String(localized: "cloudMachines.compute.wakeFailed", bundle: .lody)
+        let text = CloudMachineFormatting.mapOperationError(error, fallback: fallback)
+        self?.message(text, kind: .error)
+      }
+    }
+#endif
   }
 }

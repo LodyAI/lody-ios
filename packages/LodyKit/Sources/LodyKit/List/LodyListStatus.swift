@@ -4,6 +4,9 @@ enum LodyListStatus {
   static func color(_ status: String) -> UIColor? {
     switch status {
     case "online": .systemGreen
+    case "sleeping": .systemIndigo
+    case "waking", "updating", "provisioning": .systemBlue
+    case "error": .systemOrange
     case "offline": .systemGray
     case "unknown": .systemGray3
     default: nil

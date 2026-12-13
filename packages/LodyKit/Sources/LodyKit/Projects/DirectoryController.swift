@@ -86,6 +86,7 @@ class DirectoryController: UIViewController {
   private var activity: Activity = .loading
   private(set) var error = ""
   private var activeTask: Task<Void, Never>?
+  private var cloudObserver: NSObjectProtocol?
 
   private lazy var useItem = LodyFormController.barButton(symbol: "checkmark", label: Self.text("accessibility.use"), prominent: true) {
     [weak self] in self?.confirm()
@@ -115,12 +116,16 @@ class DirectoryController: UIViewController {
 
   isolated deinit {
     activeTask?.cancel()
+    if let cloudObserver { NotificationCenter.default.removeObserver(cloudObserver) }
   }
 
   override func viewDidLoad() {
     super.viewDidLoad()
     SettingsPage.host(list, in: self) { [weak self] name, body in self?.event(name, body) }
     list.setTransparent(true)
+    cloudObserver = NotificationCenter.default.addObserver(forName: .lodyCloudMachinesDidChange, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { self?.render() }
+    }
     load()
   }
 
@@ -166,7 +171,10 @@ class DirectoryController: UIViewController {
         case .machines(_, let initialMachineId, let appliedInitial):
           let next = try await controller.browser.service.machines()
           guard !Task.isCancelled else { return }
-          if next.count == 1, Self.isMachineSelectable(next[0]) {
+          let readyCloudIds = controller.browser.service.workspaceId.map {
+            CloudMachinesStore.shared.readyCloudMachineIds(for: $0)
+          } ?? []
+          if next.count == 1, Self.isMachineSelectable(next[0], readyCloudIds: readyCloudIds) {
             controller.mode = .folder(machine: next[0], requestedPath: nil, listing: nil)
             controller.title = next[0].name
             controller.load()
@@ -174,7 +182,7 @@ class DirectoryController: UIViewController {
           }
           if !appliedInitial,
              let preferred = initialMachineId,
-             let matched = next.first(where: { $0.id == preferred && Self.isMachineSelectable($0) }) {
+             let matched = next.first(where: { $0.id == preferred && Self.isMachineSelectable($0, readyCloudIds: readyCloudIds) }) {
             controller.mode = .machines(items: next, initialMachineId: initialMachineId, appliedInitial: true)
             controller.activity = .idle
             controller.render()
@@ -289,7 +297,19 @@ class DirectoryController: UIViewController {
         render()
         return
       }
-      guard picked.online != false else { return }
+      let readyCloudIds = browser.service.workspaceId.map {
+        CloudMachinesStore.shared.readyCloudMachineIds(for: $0)
+      } ?? []
+      guard Self.isMachineSelectable(picked, readyCloudIds: readyCloudIds) else { return }
+      if let workspaceId = browser.service.workspaceId {
+        Task { @MainActor in
+          _ = try? await CloudMachinesStore.shared.ensureAwake(
+            workspaceId: workspaceId,
+            machineId: picked.id,
+            reason: .send
+          )
+        }
+      }
       error = ""
       LodyShell.shared.pushNative(DirectoryController(browser: browser, machine: picked), title: picked.name, from: self)
     case .folder(_, _, let listing):
@@ -414,19 +434,25 @@ class DirectoryController: UIViewController {
   }
 
   private func machineSections(_ items: [DirectoryMachine]) -> [LodyListSection] {
+    let workspaceId = browser.service.workspaceId
+    let cloudMap = workspaceId.map { CloudMachinesStore.shared.displayInfoMap(for: $0) } ?? [:]
+    let readyCloudIds = workspaceId.map { CloudMachinesStore.shared.readyCloudMachineIds(for: $0) } ?? []
     var rows = items.map { item -> LodyListRow in
-      let selectable = Self.isMachineSelectable(item)
+      let cloud = cloudMap[item.id]
+      let selectable = Self.isMachineSelectable(item, readyCloudIds: readyCloudIds)
       let subtitle: String
       if !item.canAdd {
         subtitle = Self.text("machine.ownerOnly")
+      } else if let cloud {
+        subtitle = "\(CloudMachineFormatting.shapeCompactLabel(cloud.shape)) · \(CloudMachineFormatting.displayStateShortLabel(cloud.displayState))"
       } else if item.online == false {
         subtitle = String(localized: "create.context.offline", bundle: .lody)
       } else {
         subtitle = ""
       }
-      let icon = CreateSessionContext.machineSymbol(os: item.os, name: item.name)
+      let icon = cloud != nil ? "cloud" : CreateSessionContext.machineSymbol(os: item.os, name: item.name)
       let canTap = selectable || !item.canAdd
-      return LodyListRow.item(
+      var row = LodyListRow.item(
         item.id,
         item.name,
         subtitle: subtitle,
@@ -435,6 +461,12 @@ class DirectoryController: UIViewController {
         disclosure: selectable,
         navigates: selectable
       )
+      if let cloud {
+        row.status = CloudMachineFormatting.listStatus(for: cloud)
+      } else {
+        row.status = item.online == true ? "online" : "offline"
+      }
+      return row
     }
     if !error.isEmpty { rows.append(.item("retry", String(localized: "common.retry", bundle: .lody))) }
     return [.group("machines", footer: error, rows)]
@@ -504,8 +536,8 @@ class DirectoryController: UIViewController {
     return sections
   }
 
-  private static func isMachineSelectable(_ machine: DirectoryMachine) -> Bool {
-    machine.canAdd && machine.online != false
+  private static func isMachineSelectable(_ machine: DirectoryMachine, readyCloudIds: Set<String> = []) -> Bool {
+    machine.canAdd && (machine.online != false || readyCloudIds.contains(machine.id))
   }
 
   private static func isValidFolderName(_ name: String) -> Bool {

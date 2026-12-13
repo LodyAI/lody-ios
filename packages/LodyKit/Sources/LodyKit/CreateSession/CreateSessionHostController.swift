@@ -322,6 +322,15 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
   /// model's options), with its per-model progress and the same outcome toast, including the
   /// sign-in-on-that-computer warning. The form then reads options again.
   private func refreshCapabilities(_ agent: CreationAgent, progress: @escaping @MainActor (String) -> Void) async {
+    if service.persistShare {
+      Task { @MainActor [workspaceId = params.workspaceId, machineId = agent.machineId] in
+        _ = try? await CloudMachinesStore.shared.ensureAwake(
+          workspaceId: workspaceId,
+          machineId: machineId,
+          reason: .send
+        )
+      }
+    }
     let scopeKey = "\(params.userId):\(params.workspaceId)"
     let observer = NotificationCenter.default.addObserver(forName: .lodyProviderRefreshProgress, object: nil, queue: .main) { note in
       guard let value = note.object as? RuntimeContract.AgentProviderRefreshProgress,
@@ -344,7 +353,16 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
     controller.form = CreateSessionForm(
       userId: params.userId, workspaceId: params.workspaceId, projects: params.projects,
       machineIds: params.machineIds, machineNames: params.machineNames, machineOs: params.machineOs, prefs: prefs)
+    if service.persistShare {
+      controller.form.cloudDisplayByMachineId = CloudMachinesStore.shared.displayInfoMap(for: params.workspaceId)
+    }
     controller.form.open(projectId: params.projectId, context: params.context, seeded: params.initialSelection)
+    if service.persistShare {
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        await CloudMachinesStore.shared.refresh(workspaceId: self.params.workspaceId)
+      }
+    }
     if let text = params.initialText, !text.isEmpty { input.composer.setInitialDraft(text) }
     if let attachments = params.initialAttachmentsJSON, !attachments.isEmpty { input.composer.setInitialAttachments(attachments) }
     persistDraft()
@@ -380,7 +398,11 @@ class CreateSessionHostController: UIViewController, LodyPageOwnedHeader {
 
   private func selectionChanged(_ form: CreateSessionForm) {
     let page = form.current
+    let isSleepingCloud = page.agent.map {
+      CloudMachinesStore.shared.isSleepingOrStopping(workspaceId: params.workspaceId, machineId: $0.machineId)
+    } ?? false
     if page.options?.availability == "online", let agent = page.agent,
+       !isSleepingCloud,
        capabilityConfig != agent.id {
       capabilityConfig = agent.id
       capabilityTask?.cancel()

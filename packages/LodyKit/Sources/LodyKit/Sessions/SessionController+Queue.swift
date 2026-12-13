@@ -216,6 +216,7 @@ extension SessionController {
 
   private func sendQueuedItemNow(_ draft: ChatQueuedDraft) {
     guard !queueEditState.busy, let session = activeSession else { return }
+    wakeSessionCloudMachineAutomatic(machineId: session.machineId)
     queueEditState.busy = true
     renderComposer()
     var body: [String: Any] = [

@@ -23,6 +23,7 @@ class AgentRolesController: UIViewController {
   private var observer: NSObjectProtocol?
   private var rolesObserver: NSObjectProtocol?
   private var foregroundObserver: NSObjectProtocol?
+  private var cloudObserver: NSObjectProtocol?
   private var store: SettingsSnapshotStore<AgentRoleSnapshot> {
     SettingsSnapshotStore(kind: "agent-roles", userId: workspace.userId, workspaceId: workspace.workspaceId)
   }
@@ -43,6 +44,7 @@ class AgentRolesController: UIViewController {
     if let observer { NotificationCenter.default.removeObserver(observer) }
     if let rolesObserver { NotificationCenter.default.removeObserver(rolesObserver) }
     if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
+    if let cloudObserver { NotificationCenter.default.removeObserver(cloudObserver) }
   }
 
   override func viewDidLoad() {
@@ -78,6 +80,9 @@ class AgentRolesController: UIViewController {
     }
     foregroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.handleForeground() }
+    }
+    cloudObserver = NotificationCenter.default.addObserver(forName: .lodyCloudMachinesDidChange, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { self?.render() }
     }
     sync(force: true)
   }
@@ -206,13 +211,14 @@ class AgentRolesController: UIViewController {
         }
       }
       list.setPlaceholder(visibleRoles.isEmpty ? AgentRoleSections.text(needle.isEmpty ? "empty" : "noMatchingRoles") : "")
+      let effective = effectiveSnapshot(snapshot)
       list.setSections(
         AgentRoleSections.make(
           visibleRoles,
           userId: workspace.userId,
-          agents: snapshot.agents,
-          capabilities: snapshot.capabilities ?? [],
-          onlineMachineIds: snapshot.onlineMachineIds.map(Set.init)
+          agents: effective.agents,
+          capabilities: effective.capabilities ?? [],
+          onlineMachineIds: effective.onlineMachineIds.map(Set.init)
         ),
         animated: false
       )
@@ -249,7 +255,8 @@ class AgentRolesController: UIViewController {
   }
 
   private func edit(_ role: AgentRole?) {
-    guard let snapshot else { return }
+    guard let rawSnapshot = snapshot else { return }
+    let snapshot = effectiveSnapshot(rawSnapshot)
     if role == nil, !live { return }
     let key = workspace.key
     let editor = AgentRoleEditorController(
@@ -301,6 +308,15 @@ class AgentRolesController: UIViewController {
     }
     let pageTitle = role?.name.isEmpty == false ? (role?.name ?? "") : AgentRoleSections.text("add")
     LodyShell.shared.pushNative(editor, title: pageTitle, from: self)
+  }
+
+  private func effectiveSnapshot(_ raw: AgentRoleSnapshot) -> AgentRoleSnapshot {
+    let readyCloudIds = CloudMachinesStore.shared.readyCloudMachineIds(for: workspace.workspaceId)
+    guard !readyCloudIds.isEmpty else { return raw }
+    var next = raw
+    let merged = Set(raw.onlineMachineIds ?? []).union(readyCloudIds)
+    next.onlineMachineIds = Array(merged).sorted()
+    return next
   }
 
   static func cloud(_ request: AgentRoleRequest) async throws -> AgentRoleSnapshot {
