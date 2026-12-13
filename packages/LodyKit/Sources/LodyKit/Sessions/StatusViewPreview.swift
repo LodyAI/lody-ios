@@ -75,7 +75,10 @@ enum StatusViewPreview {
 
   static func project(into catalog: inout SessionCatalog) {
     let now = snapshotNow > 0 ? snapshotNow : LodyRelativeTime.now()
-    catalog.statusView = .init(mine: layout, team: layout, nowMs: now)
+    var view = StatusViewLayouts(mine: layout, team: layout, nowMs: now)
+    // The runtime's parent rule for the fixture's open conversations.
+    view.parents = Dictionary(uniqueKeysWithValues: layout.index.keys.compactMap { id in opener(of: id).map { (id, $0) } })
+    catalog.statusView = view
     catalog.pinSections = layout.pinned.compactMap { section in
       guard let id = section.sectionId, let name = section.name else { return nil }
       return .init(id: id, name: name, orderKey: nil)

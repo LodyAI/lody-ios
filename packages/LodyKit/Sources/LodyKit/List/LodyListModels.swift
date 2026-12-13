@@ -51,6 +51,10 @@ struct LodyListRow {
   var collapsedValue: String = ""
   var collapsedBadge: String = ""
   var collapsedImageTint: String = ""
+  /// A folded family whose most urgent hidden status is unread output (the dot).
+  var collapsedUnread: Bool = false
+  /// Hidden children's status counts for VoiceOver, most urgent first ("Waiting: 1, Working: 2").
+  var collapsedSummary: String = ""
   var monogram: String = ""
   /// A glyph drawn in place of the leading icon (an Agent Role's emoji).
   var emoji: String = ""

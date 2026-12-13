@@ -61,13 +61,15 @@ enum InboxSections {
     var home = HomeRows(catalog, now: now)
     let index = layout.index
     let pinnedIds = layout.pinnedIds
+    // Time and project groupings end with one global Settled section, as the runtime classifies it.
+    let settledIds = grouping == .status ? Set<String>() : Set(layout.settled.flatMap(\.family).map(\.id))
     let pinned = pinnedArea(layout, home: home, index: index, sections: catalog.pinSections.map(\.id))
     if let owner {
       home.families = home.families.filter { family in ([family.session] + family.children).contains { $0.userId == owner } }
     }
     let bucketed: [SessionRows.Family] = home.families.compactMap { family in
-      guard !pinnedIds.contains(family.session.id) else { return nil }
-      return (family.session, family.children.filter { !pinnedIds.contains($0.id) })
+      guard !pinnedIds.contains(family.session.id), !settledIds.contains(family.session.id) else { return nil }
+      return (family.session, family.children.filter { !pinnedIds.contains($0.id) && !settledIds.contains($0.id) })
     }
     var buckets = home
     buckets.families = bucketed
@@ -84,9 +86,12 @@ enum InboxSections {
           guard let source = index[row.id] else { return row }
           var row = restrict(row, source)
           row.menuActions.removeAll { $0.id == "pin" }
-          return row
+          return markIdle(row, source)
         }
         return section
+      }
+      if !layout.settled.isEmpty {
+        sections.append(settledSection(layout, home: home, index: index, expanded: settledExpanded))
       }
     }
     return pinned + sections
@@ -133,7 +138,7 @@ enum InboxSections {
       let header = pinned.sectionId == nil
         ? String(localized: "inbox.section.pinned", bundle: .lody)
         : pinned.name ?? ""
-      var rows = layoutRows(pinned.rows, home: home, index: index)
+      var rows = layoutRows(pinned.rows, home: home, index: index, customPin: pinned.sectionId != nil)
       if pinned.hiddenCount > 0 {
         var hidden = LodyListRow()
         hidden.id = hiddenRowPrefix + area.sectionId
@@ -171,27 +176,47 @@ enum InboxSections {
     focus.headerValue = String(layout.focus.flatMap(\.family).count + pending.count)
     var later = section(laterId, header: header("later"), rows: layoutRows(layout.later, home: home, index: index))
     later.headerValue = String(layout.later.flatMap(\.family).count)
+    let settled = settledSection(layout, home: home, index: index, expanded: settledExpanded)
+    return [focus, later, settled]
+  }
+
+  /// Settled, newest settle first as the runtime orders it, folding past `settledLimit` roots. Rows
+  /// keep their project label in every grouping.
+  private static func settledSection(
+    _ layout: StatusViewLayout, home: HomeRows, index: [String: StatusViewRow], expanded: Bool
+  ) -> LodyListSection {
     let roots = layout.settled.count
-    var settledRows = layoutRows(layout.settled, home: home, index: index, maxRoots: settledExpanded ? .max : settledLimit)
+    var rows = layoutRows(layout.settled, home: home, index: index, maxRoots: expanded ? .max : settledLimit)
     if roots > settledLimit {
       var toggle = LodyListRow()
       toggle.id = settledMoreId
-      toggle.title = settledExpanded
+      toggle.title = expanded
         ? String(localized: "home.group.showLess", bundle: .lody)
         : String.localizedStringWithFormat(String(localized: "home.group.showAll", bundle: .lody), roots)
       toggle.action = true
-      settledRows.append(toggle)
+      rows.append(toggle)
     }
-    var settled = section(settledId, header: header("settled"), rows: settledRows)
+    var settled = section(settledId, header: String(localized: "home.status.settled", bundle: .lody), rows: rows)
     settled.headerValue = String(layout.settled.flatMap(\.family).count)
-    return [focus, later, settled]
+    return settled
+  }
+
+  /// A Focus or pinned row quiet for seven days shows a subtle moon before its age; it is only a
+  /// mark (the runtime never settles it for being quiet).
+  static func markIdle(_ row: LodyListRow, _ source: StatusViewRow) -> LodyListRow {
+    guard source.idle, row.valueSymbol.isEmpty else { return row }
+    var row = row
+    row.valueSymbol = "moon.zzz"
+    let idle = String(localized: "home.status.idle", bundle: .lody)
+    row.accessibilityValue = [idle, row.accessibilityValue].filter { !$0.isEmpty }.joined(separator: ", ")
+    return row
   }
 
   /// Rows in the layout's order. Session content (title, project, PR, status mark) comes from the
   /// catalog; unread, activity time, the Later countdown and the offered actions come from the
   /// layout row. Rows the catalog does not have are skipped.
   private static func layoutRows(
-    _ rows: [StatusViewRow], home: HomeRows, index: [String: StatusViewRow], maxRoots: Int = .max
+    _ rows: [StatusViewRow], home: HomeRows, index: [String: StatusViewRow], maxRoots: Int = .max, customPin: Bool = false
   ) -> [LodyListRow] {
     let families: [SessionRows.Family] = rows.compactMap { row in
       guard let session = home.sessions[row.id] else { return nil }
@@ -199,11 +224,15 @@ enum InboxSections {
     }
     return home.rows(families, maxRoots: maxRoots).map { row in
       guard let source = index[row.id], let session = home.sessions[row.id] else { return row }
-      return decorate(row, source, session, now: home.now)
+      return decorate(row, source, session, now: home.now, customPin: customPin)
     }
   }
 
-  static func decorate(_ row: LodyListRow, _ source: StatusViewRow, _ session: SessionItem, now: Double) -> LodyListRow {
+  /// `customPin`: the row renders in a user pin section, where a pinned row offers a quick Settle
+  /// swipe as desktop's hover Settle (the default Pinned section keeps only pin and unpin).
+  static func decorate(
+    _ row: LodyListRow, _ source: StatusViewRow, _ session: SessionItem, now: Double, customPin: Bool = false
+  ) -> LodyListRow {
     var row = row
     // `row.unread` arrives with the conversation's own and its internal Tabs' unread output
     // (`SessionRows.treeRows`); the layout adds a woken snooze. Either keeps the dot.
@@ -230,11 +259,14 @@ enum InboxSections {
     case .settled:
       row.actions = [SessionRows.archive(false), listAction(statusActions.focus, "home.status.focus", "arrow.uturn.backward.circle")]
     case .pinned:
-      break
+      // Settling a pinned conversation unpins it into Settled (the planner writes both).
+      if customPin && session.pinned {
+        row.actions = [listAction(statusActions.settle, "home.status.settle", "checkmark.circle")]
+      }
     }
     // Pin moves into the status menu beside Move to section; the rest of the menu stays.
     row.menuActions.removeAll { $0.id == "pin" }
-    return restrict(row, source)
+    return markIdle(restrict(row, source), source)
   }
 
   /// Offers only what the layout row permits: pin and unpin need `canPrefer`; status actions and
@@ -350,7 +382,7 @@ enum InboxSections {
       repositories = Dictionary(catalog.projects.compactMap { project in project.repoFullName.map { (project.id, $0) } }, uniquingKeysWith: { first, _ in first })
       repos = Set(catalog.projects.filter { !($0.repoFullName ?? "").isEmpty }.map(\.id))
       let visible = catalog.sessions.filter { $0.archived == archived }.sorted { $0.activityAt > $1.activityAt }
-      families = SessionRows.tree(visible, indexed: indexed)
+      families = SessionRows.tree(visible, indexed: indexed, parents: archived ? nil : catalog.statusView?.parents)
     }
 
     func rows(_ families: [SessionRows.Family], showsPlace: Bool = true, maxRoots: Int = .max) -> [LodyListRow] {

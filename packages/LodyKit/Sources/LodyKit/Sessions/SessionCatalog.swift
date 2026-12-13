@@ -78,6 +78,10 @@ struct SessionItem: Equatable, Sendable {
   var childSessionPlacement: String?
   var parentSessionId: String?
   var lastMessageAt: Double?
+  /// Session meta `unreadMessageAt`: the latest human-alertable message. Absent falls back to
+  /// `lastMessageAt`; an explicit null (`unreadQuiet`) means only Agent-consumed output ran.
+  var unreadMessageAt: Double?
+  var unreadQuiet = false
   var lastReadAt: Double?
   var awaitingUserSince: Double?
   /// Latest user turn id recorded in `:meta` (for Outbox reconciliation).
@@ -115,6 +119,9 @@ struct SessionItem: Equatable, Sendable {
   var pending = false
 
   var activityAt: Double { lastMessageAt ?? SessionItem.parse(createdAt) }
+
+  /// The message time that drives unread (shared `resolveSessionEffectiveUnreadAt`).
+  var unreadAt: Double? { unreadQuiet ? nil : unreadMessageAt ?? lastMessageAt }
 
   private static func parse(_ value: String) -> Double {
     let precise = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
@@ -154,7 +161,7 @@ extension SessionItem {
 extension SessionItem: Decodable {
   private enum CodingKeys: String, CodingKey {
     case id, title, status, isTabClosed, archived, pinned, projectId, createdAt, openedBySessionId, openedByRootSessionId
-    case childSessionPlacement, parentSessionId, lastMessageAt, lastReadAt, awaitingUserSince, branchName, baseBranch, lastModel, diff, machineId
+    case childSessionPlacement, parentSessionId, lastMessageAt, unreadMessageAt, lastReadAt, awaitingUserSince, branchName, baseBranch, lastModel, diff, machineId
     case latestUserMsgId, lastHandledUserMsgId, lastFailedUserMsgId, lastSeenFailedUserMsgId
     case cliType, agentType, resume, pullRequests, pullRequestLinks, iosSimulatorPreviewRequestId, androidEmulatorPreviewRequestId, userId, agentConfigId
     case workspaceDirty, workspaceUnpushed, projectRun
@@ -190,6 +197,8 @@ extension SessionItem: Decodable {
     parentSessionId = present(value(.parentSessionId))
     childSessionPlacement = present(value(.childSessionPlacement))
     lastMessageAt = value(.lastMessageAt)
+    unreadMessageAt = value(.unreadMessageAt)
+    unreadQuiet = values.contains(.unreadMessageAt) && ((try? values.decodeNil(forKey: .unreadMessageAt)) ?? false)
     lastReadAt = value(.lastReadAt)
     awaitingUserSince = value(.awaitingUserSince)
     latestUserMsgId = value(.latestUserMsgId)
