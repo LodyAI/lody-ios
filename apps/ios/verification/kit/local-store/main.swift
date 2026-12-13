@@ -136,6 +136,62 @@ do {
   }
   assert(sqlite3_step(prepared) == SQLITE_DONE)
 }
+do {
+  let key = "catalog:a:first"
+  let generation = reopened.generation
+  let payload = String(repeating: "x", count: 2048)
+  let sessions = (0..<6500).map { CatalogRow(json: #"{"id":"\#($0)","title":"\#(payload)"}"#) }
+  let full = CatalogRows(metadata: [CatalogRow(json: #"{"machineIds":[]}"#)], projects: [],
+                         sessions: sessions, syncedAt: 1, nowMs: nil)
+  try reopened.writeCatalog(key, full, generation: generation)
+  let cold = LocalStore(url: url)
+  let saved = try cold.read(key)
+  assert((saved?.utf8.count ?? 0) > 12 * 1024 * 1024 && saved == full.saved(json: \.json))
+
+  // Reject any attempt to rewrite a copied row, even when its position changes.
+  sql("CREATE TRIGGER preserve_copy BEFORE INSERT ON cache WHEN NEW.key = 'catalog-row:a:first:\(sessions[1].id)' BEGIN SELECT RAISE(ABORT, 'copy rewritten'); END")
+  let delta = CatalogRows(metadata: full.metadata, projects: [],
+                          sessions: [sessions[1], CatalogRow(json: #"{"id":"changed"}"#)], syncedAt: 3, nowMs: 42)
+  sql("CREATE TRIGGER reject_index BEFORE UPDATE ON cache WHEN OLD.key = 'catalog:a:first' BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+  do { try reopened.writeCatalog(key, delta, generation: generation); assertionFailure("expected rollback") } catch {}
+  try check(try cold.read(key) == saved)
+  sql("DROP TRIGGER reject_index")
+  try reopened.writeCatalog(key, delta, generation: generation)
+  try check(try cold.read(key) == delta.saved(json: \.json))
+  try check(try cold.keys(withPrefix: "catalog-row:a:first:").count == 3)
+  sql("DROP TRIGGER preserve_copy")
+  try reopened.write("account", account)
+  sql("DELETE FROM cache WHERE key = ?", ["catalog-row:a:first:\(sessions[1].id)"])
+  let offline = try cold.startup()
+  assert(offline["account"] == account && offline["workspace"] == "first" && offline["catalog"] == "null")
+  try reopened.remove(key)
+  try check(try cold.keys(withPrefix: "catalog-row:a:first:").isEmpty)
+  print("PASS: large catalog cold restore, copied rows, transaction rollback and pruning")
+}
+do {
+  struct FixtureKeychain: E2EEKeychain.Backend {
+    func read(service: String, account: String) throws -> Data? { Data(repeating: 7, count: 32) }
+    func write(service: String, account: String, data: Data) throws { fatalError() }
+    func delete(service: String, account: String) throws { fatalError() }
+    func deleteMatching(service: String, accountPrefix: String?) throws { fatalError() }
+  }
+  try WorkspaceModePins.shared.observe("private-catalog", mode: .e2ee)
+  let vault = WorkspaceCacheVault(keychain: E2EEKeychain(backend: FixtureKeychain()))
+  let store = LocalStore(url: url, vault: vault)
+  let key = "catalog:a:private-catalog"
+  let item = CatalogRow(json: #"{"id":"private-title"}"#)
+  let rows = CatalogRows(metadata: [CatalogRow(json: #"{"machineIds":[]}"#)], projects: [], sessions: [item], syncedAt: 4, nowMs: nil)
+  vault.setUnlocked(["private-catalog"])
+  try store.writeCatalog(key, rows, generation: store.generation)
+  vault.setUnlocked([])
+  try check(try store.read(key) == nil)
+  try check(try store.read("catalog-row:a:private-catalog:\(item.id)") == nil)
+  vault.setUnlocked(["private-catalog"])
+  try check(try store.read(key) == rows.saved(json: \.json))
+  try store.removeWorkspace(userId: "a", workspaceId: "private-catalog")
+  try check(try store.keys(withPrefix: "catalog-row:a:private-catalog:").isEmpty)
+  print("PASS: encrypted catalog index and records respect lock and workspace removal")
+}
 // Old installs have KV envelopes but no prose rows or completed migration.
 sql("INSERT INTO cache VALUES (?, ?)", [#"session:["a","w","old"]"#, envelope("用**项目**分组。")])
 sql("INSERT INTO cache VALUES (?, ?)", [#"session:["b","w","other"]"#, envelope("别人的秘密")])

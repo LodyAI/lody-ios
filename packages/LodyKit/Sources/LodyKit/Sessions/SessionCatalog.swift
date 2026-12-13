@@ -330,10 +330,13 @@ struct SessionCatalog: Equatable, Sendable {
       var catalog: Shape
       /// Device time the catalog was received (`CatalogSession` wraps every saved catalog with it).
       var syncedAt: Double?
+      // Delta snapshots sample the server clock independently of reusable layout rows.
+      var statusNowMs: Double?
     }
     guard let wrapper = try? JSONDecoder().decode(Saved.self, from: saved) else { return nil }
     let shape = wrapper.catalog
     var statusView = shape.statusView?.value
+    if let sample = wrapper.statusNowMs { statusView?.nowMs = sample }
     statusView?.receivedAt = wrapper.syncedAt
     return SessionCatalog(
       projects: shape.projects.compactMap(\.value), sessions: shape.sessions.compactMap(\.value) + pending,

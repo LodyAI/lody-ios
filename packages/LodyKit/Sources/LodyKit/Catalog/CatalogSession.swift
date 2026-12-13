@@ -20,10 +20,16 @@ final class CatalogSession {
     var state = "syncing"
     var machines = 0
     var syncedAt: Int?
-    var decodeSeq = 0
     var persistedOnce = false
     var readLocal = false
-    var lastPersistedCatalog: String?
+    var pendingRows: CatalogRows<CatalogRow>?
+    var persistTask: Task<Void, Never>?
+
+    func cancelPersist() {
+      persistTask?.cancel()
+      persistTask = nil
+      pendingRows = nil
+    }
 
     init(owner: String, key: String, workspaceId: String, mode: WorkspaceContentMode, generation: Int) {
       self.owner = owner
@@ -42,16 +48,6 @@ final class CatalogSession {
     let mode: WorkspaceContentMode
   }
 
-  private struct PendingPersist {
-    let key: String
-    let workspaceId: String
-    let mode: WorkspaceContentMode
-    let value: String
-    let rawCatalog: String
-    let generation: Int
-    let owner: String
-  }
-
   private weak var runtime: DataRuntime?
   private var observer: NSObjectProtocol?
   private var modeObserver: NSObjectProtocol?
@@ -64,21 +60,16 @@ final class CatalogSession {
   private var owners = 0
   private var watch: Watch?
   private var snapshot = CatalogSnapshot()
-  private var raw = "null"
+  private var raw: @Sendable () -> String = { "null" }
   private var latestUserMessages: [String: String] = [:]
-  /// Background catalog decodes run on `.utility` (efficiency cores); the initial
-  /// workspace decode elevates per work item so cold startup remains responsive.
-  private static let decodeQueue = DispatchQueue(label: "ai.lody.mobile.catalog-decode", qos: .utility)
-  private var pendingPersist: PendingPersist?
-  private var persistTask: Task<Void, Never>?
 
   func attach(_ runtime: DataRuntime) {
     if self.runtime !== runtime {
       self.runtime?.onCatalogUpdate = nil
       self.runtime?.onMachinePresence = nil
       self.runtime = runtime
-      runtime.onCatalogUpdate = { [weak self] owner, state, catalog in
-        self?.receive(owner: owner, state: state, catalog: catalog)
+      runtime.onCatalogUpdate = { [weak self] owner, phase, update in
+        self?.receive(owner: owner, phase: phase, update: update)
       }
       runtime.onMachinePresence = { [weak self] owner, presence in
         self?.receive(owner: owner, presence: presence)
@@ -156,9 +147,7 @@ final class CatalogSession {
     trigger = next
     let previous = watch
     watch = nil
-    persistTask?.cancel()
-    persistTask = nil
-    pendingPersist = nil
+    previous?.cancelPersist()
     if let previous { runtime.stop(owner: previous.owner) }
     snapshot.userId = userId
     snapshot.workspaceId = selected?.id ?? ""
@@ -227,10 +216,8 @@ final class CatalogSession {
   /// Drops the list from memory. A later unlock reads the saved copy again.
   private func closeContent(_ workspaceId: String) {
     guard let watch, watch.workspaceId == workspaceId else { return }
-    persistTask?.cancel()
-    persistTask = nil
-    pendingPersist = nil
-    watch.decodeSeq += 1
+    watch.cancelPersist()
+    runtime?.resetCatalogDecoder()
     watch.received = false
     watch.readLocal = false
     watch.machines = 0
@@ -269,61 +256,21 @@ final class CatalogSession {
     publish()
   }
 
-  private func receive(owner: String, state phase: String, catalog: String?) {
+  private func receive(owner: String, phase: String, update: CatalogDelta.Update?) {
     guard let watch, watch.owner == owner else { return }
-    if let catalog {
-      watch.decodeSeq += 1
-      let seq = watch.decodeSeq
-      let syncedAt = Int(Date().timeIntervalSince1970 * 1000)
-      let saved = #"{"catalog":"# + catalog + #","syncedAt":\#(syncedAt)}"#
-      // Decode multi-MB catalog payloads once off the main actor and pre-seed SessionPublished
-      // so neither catalog metadata extraction nor SessionCatalog blocks UI/outbox main-thread work.
-      let decodeQoS: DispatchQoS = watch.received ? .utility : .userInitiated
-      Self.decodeQueue.async(qos: decodeQoS) {
-        let decoded = SessionCatalog.decode(saved: Data(saved.utf8))
-        DispatchQueue.main.async {
-          MainActor.assumeIsolated {
-            CatalogSession.shared.finishReceive(
-              owner: owner, seq: seq, phase: phase, syncedAt: syncedAt,
-              saved: saved, rawCatalog: catalog, decoded: decoded
-            )
-          }
-        }
-      }
-      return
-    }
-    applyPhase(phase, watch: watch)
-  }
-
-  private func finishReceive(
-    owner: String,
-    seq: Int,
-    phase: String,
-    syncedAt: Int,
-    saved: String,
-    rawCatalog: String,
-    decoded: SessionCatalog?
-  ) {
-    guard let watch, watch.owner == owner, watch.decodeSeq == seq else { return }
-    var phase = phase
-    if let decoded {
-      runtime?.knownRepos = decoded.repos
+    if let update {
+      let catalog = update.catalog
+      runtime?.knownRepos = catalog.repos
       watch.received = true
-      watch.syncedAt = syncedAt
-      watch.machines = decoded.machineIds.count
-      setCatalog(saved, sessions: decoded.latestUserMessages)
+      watch.syncedAt = update.syncedAt
+      watch.machines = catalog.machineIds.count
+      setCatalog(update.saved, sessions: catalog.latestUserMessages)
       SessionPublished.seed(
         userId: snapshot.userId, workspaceId: watch.workspaceId,
-        revision: snapshot.catalogRevision, catalog: decoded
+        revision: snapshot.catalogRevision, catalog: catalog
       )
-      persist(saved, rawCatalog: rawCatalog, watch: watch)
-    } else {
-      phase = "failed"
+      persist(update.rows, watch: watch)
     }
-    applyPhase(phase, watch: watch)
-  }
-
-  private func applyPhase(_ phase: String, watch: Watch) {
     if ["starting", "failed", "stopped", "background"].contains(phase) {
       snapshot.presence = CatalogPresence(workspaceId: watch.workspaceId)
     }
@@ -345,42 +292,28 @@ final class CatalogSession {
     publish()
   }
 
-  private func persist(_ value: String, rawCatalog: String, watch: Watch) {
+  private func persist(_ rows: CatalogRows<CatalogRow>, watch: Watch) {
     guard Self.allowsCache(watch.workspaceId, mode: watch.mode) else { return }
-    // Coalesce bursty foreground catalog updates into bounded SQLite writes while flushing
-    // immediately on app resign/background so multi-MB catalog blobs do not thrash flash I/O.
-    guard watch.lastPersistedCatalog != rawCatalog else { return }
-    let hadPending = persistTask != nil
-    pendingPersist = PendingPersist(
-      key: watch.key, workspaceId: watch.workspaceId, mode: watch.mode, value: value, rawCatalog: rawCatalog,
-      generation: watch.generation, owner: watch.owner
-    )
-    if hadPending { return }
-    let delayNanoseconds: UInt64 = watch.persistedOnce ? 60_000_000_000 : 2_000_000_000
-    persistTask = Task { @MainActor [weak self] in
-      do {
-        try await Task.sleep(nanoseconds: delayNanoseconds)
-      } catch {
-        return
-      }
-      self?.flushPendingPersist()
+    // Coalesce confirmed revisions in the foreground and flush on app resign/background.
+    watch.pendingRows = rows
+    guard watch.persistTask == nil else { return }
+    let delay: Duration = watch.persistedOnce ? .seconds(60) : .seconds(2)
+    watch.persistTask = Task { @MainActor [weak self, weak watch] in
+      do { try await Task.sleep(for: delay) } catch { return }
+      guard let self, self.watch === watch else { return }
+      self.flushPendingPersist()
     }
   }
 
   func flushPendingPersist() {
-    persistTask?.cancel()
-    persistTask = nil
-    guard let pending = pendingPersist else { return }
-    pendingPersist = nil
-    guard Self.allowsCache(pending.workspaceId, mode: pending.mode) else { return }
-    if let watch, watch.owner == pending.owner {
-      watch.persistedOnce = true
-      watch.lastPersistedCatalog = pending.rawCatalog
-    }
-    LocalStore.queue.async {
-      do { try LocalStore.shared.write(pending.key, pending.value, generation: pending.generation) } catch {
+    guard let watch, let rows = watch.pendingRows else { return }
+    watch.cancelPersist()
+    guard Self.allowsCache(watch.workspaceId, mode: watch.mode) else { return }
+    watch.persistedOnce = true
+    LocalStore.queue.async { [key = watch.key, generation = watch.generation, owner = watch.owner] in
+      do { try LocalStore.shared.writeCatalog(key, rows, generation: generation) } catch {
         DispatchQueue.main.async {
-          MainActor.assumeIsolated { CatalogSession.shared.saveFailed(owner: pending.owner) }
+          MainActor.assumeIsolated { CatalogSession.shared.saveFailed(owner: owner) }
         }
       }
     }
@@ -397,6 +330,10 @@ final class CatalogSession {
   }
 
   private func setCatalog(_ value: String, sessions: [String: String]) {
+    setCatalog({ value }, sessions: sessions)
+  }
+
+  private func setCatalog(_ value: @escaping @Sendable () -> String, sessions: [String: String]) {
     raw = value
     latestUserMessages = sessions
     snapshot.catalogRevision += 1

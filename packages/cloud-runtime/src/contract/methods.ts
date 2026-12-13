@@ -13,6 +13,7 @@ import {
 import { z } from 'zod/v4';
 import {
   CatalogEvent,
+  CatalogDeltaEvent,
   Empty,
   EnsureSessionParams,
   Grant,
@@ -272,6 +273,7 @@ export const runtimeCalls = {
     result: Empty,
     timeoutMs: 10_000,
   },
+  requestCatalog: { params: Empty, result: Empty, timeoutMs: 10_000 },
   ping: { params: Empty, result: Empty, timeoutMs: 5_000 },
   promptShortcuts: {
     params: PromptShortcutsParams,
@@ -756,6 +758,7 @@ export const runtimeEvents = {
   agentRolesChanged: Empty,
   mcpCatalogChanged: Empty,
   catalog: CatalogEvent,
+  catalogDelta: CatalogDeltaEvent,
   shareProgress: ShareProgressEvent,
   creationOptionsChanged: Empty,
   e2eeStateChanged: E2eeStateEvent,

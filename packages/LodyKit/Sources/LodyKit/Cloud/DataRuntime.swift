@@ -54,7 +54,7 @@ final class WebViewRuntimeBackend: DataRuntimeBackend {
   }
 
   func resume() {
-    runtime.resumeWebView()
+    runtime.resumeWebView(wasSuspended: true)
   }
 
   func trimMemory() {
@@ -209,7 +209,14 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private(set) var activeBackend: any DataRuntimeBackend = PlaceholderInitBackend.shared
   var backendKind: DataRuntimeBackendKind { activeBackend.kind }
   private(set) var lifecycleCoordinator: RuntimeLifecycleCoordinator!
-  var onCatalogUpdate: ((_ owner: String, _ state: String, _ catalog: String?) -> Void)?
+  private enum CatalogWait: Equatable {
+    case idle, receiving(until: TimeInterval), paused(remaining: TimeInterval)
+    case deferred, refreshing(until: TimeInterval)
+  }
+  private var catalogDecoder = CatalogDecoder()
+  private var catalogWait = CatalogWait.idle
+  private var catalogFailureEpoch = 0
+  var onCatalogUpdate: ((_ owner: String, _ state: String, _ update: CatalogDelta.Update?) -> Void)?
   var onMachinePresence: ((_ owner: String, _ presence: RuntimeContract.MachinePresence?) -> Void)?
   var knownRepos: [String: String] = [:]
   private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -244,6 +251,14 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       onBeforeSuspend: { [weak self] in
         guard let self else { return }
         self.backgrounded = true
+        switch self.catalogWait {
+        case .receiving(let deadline): self.catalogWait = .paused(remaining: deadline - self.now)
+        case .refreshing:
+          // The channel timeout continues in the background. Discard its reply.
+          self.catalogDecoder = CatalogDecoder()
+          self.catalogWait = .deferred
+        default: break
+        }
         self.disarmTimer()
         self.flushPendingSessionWrites()
       },
@@ -251,7 +266,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         guard let self else { return }
         self.backgrounded = false
         if self.activeBackend.kind == .webview {
-          self.restoreWebViewFromDrain()
+          self.resumeWebView(wasSuspended: false)
         } else {
           self.emitStatus()
         }
@@ -307,7 +322,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     case .rust:
       return RustRuntimeBackend(
         modePins: modePins,
-        onStatePublish: { [weak self] state, reason, catalog in
+        onStatePublish: { [weak self] state, reason in
           guard let self else { return }
           if state == "starting" {
             self.health.started(at: self.now)
@@ -318,7 +333,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
           } else if state == "stopped" {
             self.contractReady = false
           }
-          self.publish(state, reason: reason, catalog: catalog)
+          self.publish(state, reason: reason)
         },
         onE2eeState: { [weak self] state in
           E2EESessionStore.shared.apply(state.toRuntimeEvent())
@@ -389,43 +404,28 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     dispatch(RuntimeContract.Calls.SetActive.self, .init(active: false))
   }
 
-  fileprivate func resumeWebView() {
-    recordRuntime("runtime_resume", phase: phase, reason: reason, extra: [
-      "hasView": String(webView != nil), "contractReady": String(contractReady),
-      "handshakeDeferred": String(handshakeDeferred),
-    ])
+  fileprivate func resumeWebView(wasSuspended: Bool) {
+    if wasSuspended {
+      recordRuntime("runtime_resume", phase: phase, reason: reason, extra: [
+        "hasView": String(webView != nil), "contractReady": String(contractReady),
+        "handshakeDeferred": String(handshakeDeferred),
+      ])
+    }
     health.resume(at: now)
-    if webView == nil {
+    guard let view = webView else {
       guard !restartLimitReached else { return }
       if health.startupExpired(at: now) { publish("failed", reason: "restart_limit"); return }
       build(reason: "foreground")
-    } else {
-      if let view = webView { attachToHostWindow(view) }
-      armTimer()
-      dispatch(RuntimeContract.Calls.SetActive.self, .init(active: true))
-      if handshakeDeferred, let view = webView {
-        handshakeDeferred = false
-        handshake(view)
-      }
-      tick()
+      return
     }
-  }
-
-  fileprivate func restoreWebViewFromDrain() {
-    health.resume(at: now)
-    if webView == nil {
-      guard !restartLimitReached else { return }
-      if health.startupExpired(at: now) { publish("failed", reason: "restart_limit"); return }
-      build(reason: "foreground")
-    } else {
-      if let view = webView { attachToHostWindow(view) }
-      armTimer()
-      if handshakeDeferred, let view = webView {
-        handshakeDeferred = false
-        handshake(view)
-      }
-      tick()
+    attachToHostWindow(view)
+    armTimer()
+    if wasSuspended { dispatch(RuntimeContract.Calls.SetActive.self, .init(active: true)) }
+    if handshakeDeferred {
+      handshakeDeferred = false
+      handshake(view)
     }
+    tick()
   }
 
   func start(workspace: String, owner: String, userId: String, genesisHash: String? = nil) {
@@ -727,11 +727,11 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     }
     return value
   }
-  private func publish(_ state: String, reason: String, catalog: String? = nil) {
+  private func publish(_ state: String, reason: String, update: CatalogDelta.Update? = nil) {
     if state != phase { recordRuntime("runtime_phase", phase: state, reason: reason) }
     self.phase = state; self.reason = reason
     emitStatus()
-    onCatalogUpdate?(owner, state, catalog)
+    onCatalogUpdate?(owner, state, update)
   }
   private func emitStatus(_ extra: [String: Any] = [:]) {
     let event = (status() as [String: Any]).merging(extra, uniquingKeysWith: { _, new in new })
@@ -782,6 +782,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     timer = nil
   }
   private func disposeView() {
+    resetCatalogDecoder()
     flushPendingSessionWrites()
     SessionBackgroundTasks.shared.finishAll(owner: owner)
     for task in attachmentTasks.values { task.cancel() }
@@ -830,6 +831,15 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
   private func tick() {
     guard !backgrounded, webView != nil else { return }
+    switch catalogWait {
+    case .paused(let remaining): catalogWait = .receiving(until: now + remaining)
+    case .deferred: requestCatalogBaseline()
+    case .receiving(let deadline) where now >= deadline: requestCatalogBaseline()
+    case .refreshing(let deadline) where now >= deadline:
+      resetCatalogDecoder()
+      publish("offline", reason: "catalog_refresh_timeout")
+    default: break
+    }
     if health.timedOut(at: now) { recover(health.ready ? "heartbeat_timeout" : "startup_timeout"); return }
     guard health.ready, contractReady, !pingPending, let channel else { return }
     // Skip redundant cross-WebView Ping IPC when recent JS traffic already proved liveness.
@@ -1160,7 +1170,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     let generation = self.generation
     Task { @MainActor [weak self, weak view] in
       let outcome: Result<RuntimeContract.HelloResult, RuntimeFailure>
-      do { outcome = .success(try await channel.call(RuntimeContract.Calls.Hello.self, .init(protocol: RuntimeContract.version, gen: generation))) }
+      do { outcome = .success(try await channel.call(RuntimeContract.Calls.Hello.self, .init(protocol: RuntimeContract.version, gen: generation, catalogDeltas: true))) }
       catch { outcome = .failure(error as? RuntimeFailure ?? RuntimeFailure(code: "handshake_failed")) }
       guard let self, let view, self.webView === view, self.channel === channel else { return }
       if case .success(let hello) = outcome, hello.protocol == RuntimeContract.version,
@@ -1219,11 +1229,77 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         historyStart: self.sessionHistoryStart, historyAnchorId: self.sessionHistoryAnchorId))
     }
   }
+  func resetCatalogDecoder() {
+    catalogDecoder = CatalogDecoder()
+    catalogWait = .idle
+  }
+
+  private func requestCatalogBaseline() {
+    if case .refreshing = catalogWait { return }
+    guard let channel else { return }
+    guard !backgrounded else {
+      catalogWait = .deferred
+      return
+    }
+    // Replacing the decoder fences queued work and any earlier refresh reply.
+    let decoder = CatalogDecoder()
+    catalogDecoder = decoder
+    catalogWait = .refreshing(until: now + 30)
+    publish("syncing", reason: "catalog_revision_gap")
+    Task { @MainActor [weak self] in
+      guard self?.catalogDecoder === decoder else { return }
+      do { _ = try await channel.call(RuntimeContract.Calls.RequestCatalog.self, .init()) }
+      catch {
+        guard let self, self.channel === channel, self.catalogDecoder === decoder,
+              case .refreshing = self.catalogWait else { return }
+        self.resetCatalogDecoder()
+        self.publish("offline", reason: "catalog_refresh_failed")
+      }
+    }
+  }
+
+  private func receiveCatalog(_ input: CatalogDelta.Input) {
+    let decoder = catalogDecoder
+    let epoch = catalogFailureEpoch
+    decoder.submit(input) { [weak self, weak decoder] output in
+      guard let self, self.catalogDecoder === decoder else { return }
+      switch output {
+      case .started:
+        if self.catalogWait == .idle {
+          self.catalogWait = self.backgrounded ? .paused(remaining: 30) : .receiving(until: self.now + 30)
+        }
+      case .gap:
+        if epoch == self.catalogFailureEpoch { self.requestCatalogBaseline() }
+      case .limit:
+        self.catalogWait = .idle
+        self.publish("failed", reason: "catalog_limit")
+      case .committed(let update):
+        // An old revision's heartbeat cannot satisfy a pending baseline request.
+        guard update != nil || self.catalogWait == .idle else { return }
+        self.catalogWait = .idle
+        // A sync failure may have reached the UI while this revision was decoding.
+        guard epoch == self.catalogFailureEpoch else {
+          if let update { self.onCatalogUpdate?(self.owner, self.phase, update) }
+          return
+        }
+        if self.phase != "live" || update != nil { self.publish("live", reason: "synced", update: update) }
+        self.emitStatus(["creationOptionsChanged": true])
+      }
+    }
+  }
+
   private func handle(_ event: RuntimeContract.Event) {
     switch event {
-    case .catalog(let value):
-      guard value.catalog.utf8.count <= 12 * 1024 * 1024 else { return }
-      publish("live", reason: "catalog", catalog: value.catalog)
+    case .catalog:
+      requestCatalogBaseline()
+    case .catalogDelta(let frame):
+      receiveCatalog(.frame(frame))
+    case .synced(let value):
+      receiveCatalog(.synced(value.revision))
+    case .syncError(let value):
+      catalogFailureEpoch += 1
+      if value.reason == .catalogLimit { resetCatalogDecoder() }
+      publish("offline", reason: value.reason.rawValue)
     case .agentProvidersChanged(let value):
       NotificationCenter.default.post(name: .lodyProvidersChanged, object: value, userInfo: ["scopeKey": "\(userId):\(workspace ?? "")"])
     case .agentRolesChanged:
@@ -1267,11 +1343,6 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       }
       E2EESessionStore.shared.apply(value)
       NotificationCenter.default.post(name: .lodyE2EEStateChanged, object: value)
-    case .synced:
-      if phase != "live" { publish("live", reason: "synced") }
-      emitStatus(["creationOptionsChanged": true])
-    case .syncError(let value):
-      publish("offline", reason: value.reason.rawValue)
     case .sessionSubscriptions(let value):
       retainedSessions = value.ids
       reservedSessions = value.reserved
