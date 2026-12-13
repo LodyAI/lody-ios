@@ -28,6 +28,7 @@ export type StatusViewRow = {
   unread: boolean;
   snoozedUntil: number | null;
   woken: boolean;
+  idle: boolean;
   canManage: boolean;
   canPrefer: boolean;
 };
@@ -36,7 +37,7 @@ export const StatusViewRow: z.ZodType<StatusViewRow> = z
   .object({
     id: z.string().min(1),
     tier: StatusViewTier,
-    /** Opened-by children rendered under this row. */
+    /** Logical child rows (`resolveStatusViewParentRowId`) rendered under this row. */
     get children() {
       return z.array(StatusViewRow);
     },
@@ -47,6 +48,8 @@ export const StatusViewRow: z.ZodType<StatusViewRow> = z
     snoozedUntil: z.number().nullable(),
     /** An expired snooze floating at the top of Focus. */
     woken: z.boolean(),
+    /** Quiet for seven days in Focus or the Pinned area; a display mark only (never settles). */
+    idle: z.boolean(),
     /** Later / Settle / Move to Focus / reorder in Focus. */
     canManage: z.boolean(),
     /** Pin, unpin, pin placement. */

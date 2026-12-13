@@ -14492,9 +14492,10 @@ extension RuntimeContract {
     public var unread: Bool
     public var snoozedUntil: Double?
     public var woken: Bool
+    public var idle: Bool
     public var canManage: Bool
     public var canPrefer: Bool
-    public init(id: String, tier: StatusViewTier, children: [StatusViewRow], activityAt: Double, unread: Bool, snoozedUntil: Double?, woken: Bool, canManage: Bool, canPrefer: Bool) {
+    public init(id: String, tier: StatusViewTier, children: [StatusViewRow], activityAt: Double, unread: Bool, snoozedUntil: Double?, woken: Bool, idle: Bool, canManage: Bool, canPrefer: Bool) {
       self.id = id
       self.tier = tier
       self.children = children
@@ -14502,6 +14503,7 @@ extension RuntimeContract {
       self.unread = unread
       self.snoozedUntil = snoozedUntil
       self.woken = woken
+      self.idle = idle
       self.canManage = canManage
       self.canPrefer = canPrefer
     }
@@ -14514,6 +14516,7 @@ extension RuntimeContract {
       self.unread = try c.decode(Bool.self, forKey: Key("unread"))
       self.snoozedUntil = try c.decode(Double?.self, forKey: Key("snoozedUntil"))
       self.woken = try c.decode(Bool.self, forKey: Key("woken"))
+      self.idle = try c.decode(Bool.self, forKey: Key("idle"))
       self.canManage = try c.decode(Bool.self, forKey: Key("canManage"))
       self.canPrefer = try c.decode(Bool.self, forKey: Key("canPrefer"))
     }
@@ -14526,6 +14529,7 @@ extension RuntimeContract {
       try c.encode(self.unread, forKey: Key("unread"))
       try c.encode(self.snoozedUntil, forKey: Key("snoozedUntil"))
       try c.encode(self.woken, forKey: Key("woken"))
+      try c.encode(self.idle, forKey: Key("idle"))
       try c.encode(self.canManage, forKey: Key("canManage"))
       try c.encode(self.canPrefer, forKey: Key("canPrefer"))
     }

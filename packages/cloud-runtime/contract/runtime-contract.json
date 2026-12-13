@@ -7177,6 +7177,7 @@
         "unread": { "type": "boolean" },
         "snoozedUntil": { "type": ["number", "null"] },
         "woken": { "type": "boolean" },
+        "idle": { "type": "boolean" },
         "canManage": { "type": "boolean" },
         "canPrefer": { "type": "boolean" }
       },
@@ -7188,6 +7189,7 @@
         "unread",
         "snoozedUntil",
         "woken",
+        "idle",
         "canManage",
         "canPrefer"
       ]

@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/LodyAI/Lody",
-  "branch": "main",
-  "commit": "7895c4102d22ed9fd28b43451ae79a65e4781b8b",
+  "branch": "feat/status-view-explicit-settled-alignment",
+  "commit": "bc8c09e092c09bde2d33b1cb3035c40a1be060c3",
   "license": "AGPL-3.0-only (fractional index: MIT, see its header)",
   "files": [
     {
@@ -31,7 +31,7 @@
     {
       "path": "status-view/index.ts",
       "upstream": "packages/shared/src/status-view/index.ts",
-      "sha256": "c8e4555d524526cec2b76afcecc5466ecbf2882e9b3c05521042efb0cabe5c9a",
+      "sha256": "7b1be7dfa5d64a44970471023da7b14a63fa6bfce0b63ebc43c7a2b73a83487c",
       "adapt": [
         [
           "from './command';",
@@ -48,25 +48,29 @@
         [
           "from './tiers';",
           "from './tiers.ts';"
+        ],
+        [
+          "export * from './meta';",
+          "// meta.ts is not vendored: it needs ../schema (SessionMeta); the runtime projects its own rows."
         ]
       ]
     },
     {
       "path": "status-view/tiers.ts",
       "upstream": "packages/shared/src/status-view/tiers.ts",
-      "sha256": "08a7474e7130544171c4576dd1e47f8fcc3c1051a40b86a94a9782bc0c3ee2e4",
+      "sha256": "ef467f16b6473f928cd284f747396e8728fb7ef44a2dee234d71cdf63bb73c90",
       "adapt": []
     },
     {
       "path": "status-view/opened-by-tree.ts",
       "upstream": "packages/shared/src/status-view/opened-by-tree.ts",
-      "sha256": "6750b15d5004e04cde6547227b87b7ed3768cf0a31e9bbaf0267d11d1a531b24",
+      "sha256": "4cd82aee8fe53d232a734dadc3e16b430caf84783e9696656f3dfb65ec40b2f0",
       "adapt": []
     },
     {
       "path": "status-view/layout.ts",
       "upstream": "packages/shared/src/status-view/layout.ts",
-      "sha256": "c9a4692b2961a83ffe5afb037b6da089c47494f3b00f496f295ff72477d586ff",
+      "sha256": "b6ecd560f6718b5f6ca3990f1ad88d54d2c2d8bb414c284c8e28045600def3d5",
       "adapt": [
         [
           "from '../pinned-sections';",
@@ -85,7 +89,7 @@
     {
       "path": "status-view/command.ts",
       "upstream": "packages/shared/src/status-view/command.ts",
-      "sha256": "75aecaa1c735994fb3e5a5919066ad1c834606aa0dd213cf9d7011e4640caeea",
+      "sha256": "253fd82b640e48759e893808df69ddb07ede615f75001008d9689e7616c2bacd",
       "adapt": [
         [
           "from '../pinned-sections';",
@@ -108,13 +112,13 @@
     {
       "path": "status-view/vectors/layout.json",
       "upstream": "packages/shared/src/status-view/vectors/layout.json",
-      "sha256": "579dd1c05f2c7f9e6f7123e0f32b10ccc2c9fd42a294cdf528b25365212be449",
+      "sha256": "b576b72a8ffd7893cd0d7559af3b020031206783cb396a242fc1ee7005b5aedc",
       "adapt": []
     },
     {
       "path": "status-view/vectors/commands.json",
       "upstream": "packages/shared/src/status-view/vectors/commands.json",
-      "sha256": "9da18d567e9d3d5ade8c265d9e74acba0a2e5af6bc4cd802bcf17d8a86aacc3f",
+      "sha256": "b7ac7616d2ea453e9fc2ffb5c89b2ca3b2d21e3dcd3bd8f1528e3b1f84175b76",
       "adapt": []
     }
   ]
