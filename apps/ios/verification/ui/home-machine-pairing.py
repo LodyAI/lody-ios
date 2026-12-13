@@ -53,6 +53,20 @@ ui.wait(lambda items: (expiry := visible(items, EXPIRY)) and expiry.get('AXLabel
         'The expiration countdown did not update')
 ui.capture('waiting')
 
+# On compact Home, switching tabs really removes Chats from the screen.
+if not is_ipad:
+    def leave_chats():
+        ui.tap_frame(ui.element('home-tab-today')['frame'])
+        ui.element('today-stream-page')
+
+    def return_to_chats():
+        ui.tap_frame(ui.element('home-tab-chats')['frame'])
+        status('waiting')
+
+    leave_chats()
+    return_to_chats()
+    assert ui.element(COMMAND)['AXValue'] == command(1), 'A tab switch replaced the active command'
+
 tap(DISMISS)
 ui.wait(lambda items: visible(items, GENERATE) and not visible(items, COMMAND), 'Cancelled command stayed visible')
 tap(GENERATE)
@@ -95,4 +109,15 @@ for scenario in ('failure', 'encrypted'):
     assert ui.element(COMMAND)['AXValue'] == INSTALL
     ui.capture(f'fallback-{scenario}')
 
-print('PASS: clipboard, countdown, cancellation, renewal, live states and tokenless fallbacks')
+if not is_ipad:
+    ui.open_case('home-machine-pairing-preview-account')
+    status('waiting')
+    assert ui.element(COMMAND)['AXValue'] == command(1)
+    leave_chats()
+    # Both account changes happen offscreen. The original request must already be cancelled
+    # before Chats returns to the original account and creates attempt two.
+    ui.open_case('home-machine-pairing-step-switch-account-back')
+    return_to_chats()
+    assert ui.element(COMMAND)['AXValue'] == command(2), 'An account switch kept the old request'
+
+print('PASS: tab restoration, account switch, clipboard, countdown, cancellation, renewal, live states and tokenless fallbacks')

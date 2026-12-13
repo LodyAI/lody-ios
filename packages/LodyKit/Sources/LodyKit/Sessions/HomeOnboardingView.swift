@@ -31,8 +31,8 @@ final class HomeOnboardingView: UIView {
 
   private var downloadURL: String { Self.text("home.onboarding.downloadUrl") }
 
-  init(frame: CGRect, service: MachinePairingService?) {
-    pairing = HomeMachinePairing(service: service)
+  init(frame: CGRect, pairing: HomeMachinePairing) {
+    self.pairing = pairing
     super.init(frame: frame)
     backgroundColor = LodyUIColor.bgBase
     scrollView.alwaysBounceVertical = true

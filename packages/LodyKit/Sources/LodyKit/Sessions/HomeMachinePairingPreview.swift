@@ -21,8 +21,16 @@ final class HomeMachinePairingPreview {
   }
 
   static func advance(_ step: String) {
-    guard let next = Step(rawValue: step) else { return }
-    current?.step = next
+    guard let current else { return }
+    if step == "switch-account-back" {
+      let original = current.state.userId
+      current.state.userId = "other-pairing-preview"
+      NotificationCenter.default.post(name: catalogChanged, object: nil)
+      current.state.userId = original
+      NotificationCenter.default.post(name: catalogChanged, object: nil)
+    } else if let next = Step(rawValue: step) {
+      current.step = next
+    }
   }
 
   private init(scenario: String) {

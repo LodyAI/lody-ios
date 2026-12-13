@@ -9,8 +9,8 @@ final class SessionListView: UIView {
   private var retryAction: (() -> Void)?
   private var hasRows = false
   private var onboarding: HomeOnboardingView?
-  private var onboardingScope: String?
   private var onboardingVisible = false
+  private var appActive = UIApplication.shared.applicationState == .active
   /// Presents the first-run guide's share sheet.
   var shareOnboarding: (([Any], UIView) -> Void)?
   var onboardingDismissed: (() -> Void)?
@@ -45,32 +45,34 @@ final class SessionListView: UIView {
   /// The visible scroll view: the first-run guide while it stands in for the empty list.
   var scrollView: UIScrollView { onboarding?.scrollView ?? list.collection }
 
-  func keepsOnboarding(scope: String) -> Bool {
-    onboardingScope == scope && onboarding?.pairing.keepsGuide == true
-  }
-
   func setOnboardingVisible(_ visible: Bool) {
     onboardingVisible = visible
-    onboarding?.pairing.setVisible(visible)
+    onboarding?.pairing.setVisible(visible && appActive)
+  }
+
+  func setAppActive(_ active: Bool) {
+    appActive = active
+    // Keep the command out of the app switcher's background snapshot.
+    onboarding?.isHidden = !active
+    onboarding?.pairing.setVisible(onboardingVisible && active)
   }
 
   /// Replaces the empty Chats list with the first-run guide; returns whether the scroll view changed.
   @discardableResult
-  func setOnboarding(scope: String?, service: @autoclosure () -> MachinePairingService?) -> Bool {
-    guard scope != onboardingScope else { return false }
+  func setOnboarding(_ pairing: HomeMachinePairing?) -> Bool {
+    guard pairing !== onboarding?.pairing else { return false }
     onboarding?.pairing.setVisible(false)
     onboarding?.removeFromSuperview()
     onboarding = nil
-    onboardingScope = scope
-    if scope != nil {
-      let guide = HomeOnboardingView(frame: bounds, service: service())
+    if let pairing {
+      let guide = HomeOnboardingView(frame: bounds, pairing: pairing)
       guide.share = { [weak self] items, source in self?.shareOnboarding?(items, source) }
       guide.pairingDismissed = { [weak self] in self?.onboardingDismissed?() }
       addSubview(guide)
       onboarding = guide
-      guide.pairing.setVisible(onboardingVisible)
+      setAppActive(appActive)
     }
-    list.isHidden = scope != nil
+    list.isHidden = pairing != nil
     return true
   }
   func setRetry(_ action: (() -> Void)?) {
