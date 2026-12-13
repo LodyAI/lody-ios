@@ -162,6 +162,9 @@ import {
 } from './files.ts';
 import { ItemDetail, ItemDetailParams } from './item-detail.ts';
 import {
+  ParentConversationCandidatesParams,
+  ParentConversationCandidatesResult,
+  SetParentConversationParams,
   SnoozePresetsResult,
   StatusViewCommandParams,
   StatusViewCommandResult,
@@ -469,6 +472,16 @@ export const runtimeCalls = {
   snoozePresets: {
     params: Empty,
     result: SnoozePresetsResult,
+    timeoutMs: 10_000,
+  },
+  setParentConversation: {
+    params: SetParentConversationParams,
+    result: StatusViewCommandResult,
+    timeoutMs: 45_000,
+  },
+  parentConversationCandidates: {
+    params: ParentConversationCandidatesParams,
+    result: ParentConversationCandidatesResult,
     timeoutMs: 10_000,
   },
   markSessionRead: {

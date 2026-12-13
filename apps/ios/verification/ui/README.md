@@ -70,6 +70,15 @@ pnpm verify:ui --case home-grouping-crash --require-video --app /absolute/path/t
 vertical drag within Focus, a drop onto an empty pin section, and the native menu
 on a stationary long press. Run it with `--case home-status-drag --require-video`.
 
+`home-status-parity` checks an eight-day idle conversation and two explicitly
+settled conversations across Status, Time and Project. It exercises pinned
+Settle, Undo, parent search, changing and detaching a parent, and the pinned
+conversation's status menu. `home-status-children` folds the same family after
+moving each child to a pin section, checks the remaining attention counts and
+verifies the notice and rollback for a refused drop. Both use the offline
+catalog. Run each separately with `--case home-status-parity --require-video`
+and `--case home-status-children --require-video`.
+
 `pad-layout` checks rotation and size-class changes with a retained conversation,
 its draft and sheets, and returns to Chats to exercise a row after each compact
 handoff. Its width overrides preserve window bounds and do not simulate a held

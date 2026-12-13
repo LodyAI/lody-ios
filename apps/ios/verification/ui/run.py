@@ -35,7 +35,7 @@ SUITES = {
 CORE_SUITES = {name for name in SUITES if name.startswith('core')}
 PHONE_CASES = [case for batch in BATCHES.values() for case in batch]
 PAD_CASES = ['devices-pad', 'session-delete-pad', 'ipad', 'ipad-create', 'ipad-chrome', 'ipad-sidebar', 'ipad-today-pin', 'session-search-pad', 'wide-panel', 'pad-layout']
-STATUS_CASES = ('home-status', 'home-status-drag')
+STATUS_CASES = ('home-status', 'home-status-drag', 'home-status-parity', 'home-status-children')
 CASES = PHONE_CASES + PAD_CASES + list(STATUS_CASES) + ['toast', 'thinking', 'home-create', 'session-delete', 'session-search', 'devices', 'workspace-general', 'workspace-lifecycle', 'morph', 'sheet-zoom-project', 'mentions-production', 'mentions-room', 'create-composer-resize', 'today', 'today-move', 'markdown-links', 'e2ee-onboarding', 'e2ee-pairing', 'e2ee-pairing-scan', 'e2ee-recovery', 'e2ee-management-and-gates']
 HOME_CASES = {'home-grouping-crash', 'home-create', 'schedules', 'home-states', 'session-search', 'session-search-pad', 'morph', 'sheet-zoom-project', 'mentions-production', 'mentions-room', 'home', 'home-settings', 'home-workspace', 'licenses', 'navigation', 'ipad', 'ipad-create', 'ipad-chrome', 'ipad-sidebar', 'ipad-today-pin', 'wide-panel', 'pad-layout', 'session-delete', 'session-delete-pad', 'devices', 'devices-pad', 'workspace-general', 'workspace-lifecycle', *STATUS_CASES}
 PREVIEW = {
@@ -492,6 +492,10 @@ try:
                         launch.append('--ui-review-status')
                     if case == 'home-status':
                         launch.extend(('--ui-review-status-hold', '--ui-review-status-undo'))
+                    if case in ('home-status-parity', 'home-status-children'):
+                        launch.append('--ui-review-' + case.removeprefix('home-'))
+                    if case == 'home-status-parity':
+                        launch.append('--ui-review-status-undo')
                     if case == 'navigation':
                         launch.append('--ui-verify-session-tabs')
                     if case in {'session-delete', 'session-delete-pad'}:
@@ -658,6 +662,8 @@ try:
                 if case in ('agents-presets', 'agents-pi', 'agents-auth-methods'):
                     command.append(case)
                 check_timeout = 180
+                if case == 'home-status-parity':
+                    check_timeout = 360
                 if case == 'home-machine-pairing':
                     # Pairing visits three Home scenes and reads back clipboard and live status.
                     check_timeout = 360

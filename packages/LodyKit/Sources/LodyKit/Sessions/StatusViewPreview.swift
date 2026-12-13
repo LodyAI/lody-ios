@@ -67,27 +67,70 @@ enum StatusViewPreview {
       settled: [row("settled-a", .settled)],
       canManageSections: true
     )
-    if LodyUIVerify.has("--ui-review-status-undo") { layout.later.append(row("later-child", .later, until: now + 3 * hour)) }
-    initialIds = layout.index.keys.sorted().filter { $0 != "ui-design" }
+    if LodyUIVerify.has("--ui-review-status-parity") {
+      var quiet = row("quiet-week", .focus)
+      quiet.activityAt = now - 8 * 24 * hour
+      quiet.idle = true
+      layout.pinned = [
+        // Navigation needs the raw session in DebugHome as well as the projected row.
+        .init(rows: [row("ui-pinned", .pinned)]),
+        .init(sectionId: "maintenance", name: "Maintenance", rows: [row("pin-b", .pinned)]),
+      ]
+      layout.focus = [row("focus-a", .focus), row("focus-b", .focus), quiet]
+      layout.later = []
+      layout.settled = [row("settled-new", .settled), row("settled-old", .settled)]
+    } else if LodyUIVerify.has("--ui-review-status-undo") {
+      layout.later.append(row("later-child", .later, until: now + 3 * hour))
+    }
+    if LodyUIVerify.has("--ui-review-status-children") {
+      var parent = row("parent", .focus)
+      parent.children = ["waiting", "running", "error", "unread"].map { row($0, .focus) }
+      layout.pinned = [.init(sectionId: "review", name: "Review")]
+      layout.focus = [parent, row("refused", .focus)]
+      layout.later = []
+      layout.settled = []
+    }
+    initialIds = layout.index.keys.sorted().filter { $0 != "ui-design" && $0 != "ui-pinned" }
     archivedIds = []
     pendingMove = nil
   }
 
   static func project(into catalog: inout SessionCatalog) {
     let now = snapshotNow > 0 ? snapshotNow : LodyRelativeTime.now()
-    catalog.statusView = .init(mine: layout, team: layout, nowMs: now)
+    var view = StatusViewLayouts(mine: layout, team: layout, nowMs: now)
+    // The runtime's parent rule for the fixture's open conversations.
+    view.parents = Dictionary(uniqueKeysWithValues: layout.index.keys.compactMap { id in opener(of: id).map { (id, $0) } })
+    catalog.statusView = view
     catalog.pinSections = layout.pinned.compactMap { section in
       guard let id = section.sectionId, let name = section.name else { return nil }
       return .init(id: id, name: name, orderKey: nil)
     }
     let index = layout.index
+    let parity = LodyUIVerify.has("--ui-review-status-parity")
+    let children = LodyUIVerify.has("--ui-review-status-children")
+    if parity {
+      catalog.projects.append(.init(id: "ui:docs", name: "Docs"))
+      if let pin = catalog.sessions.firstIndex(where: { $0.id == "ui-pinned" }) {
+        catalog.sessions[pin].userId = "ui-home"
+      }
+    }
     catalog.sessions += initialIds.map { id in
       let activity = index[id]?.activityAt
       let message = id == "focus-woken" ? activity.map { $0 - hour } : activity
-      return SessionItem(id: id, title: id, archived: archivedIds.contains(id),
+      var item = SessionItem(id: id, title: id, archived: archivedIds.contains(id),
         pinned: id != "pin-child" && index[id]?.tier == .pinned, userId: "ui-home",
         openedBySessionId: opener(of: id), lastMessageAt: message,
         lastReadAt: id == "focus-woken" ? message : nil)
+      if parity {
+        item.projectId = ["focus-b", "settled-old"].contains(id) ? "ui:docs" : "ui:local:lody"
+        item.lastReadAt = message
+        item.machineId = "ui"
+      }
+      if children {
+        if ["waiting", "running", "error"].contains(id) { item.status = id }
+        if id != "unread" { item.lastReadAt = message }
+      }
+      return item
     }
     if let wake = index["ui-design"], wake.woken, let root = catalog.sessions.firstIndex(where: { $0.id == wake.id }) {
       let message = wake.activityAt - hour
@@ -120,7 +163,8 @@ enum StatusViewPreview {
   static func apply(_ command: StatusViewCommand) -> Int {
     let before = layout
     switch command {
-    case .move:
+    case .move(let id, _, _):
+      if id == "refused" { return 0 }
       let base = pendingMove ?? layout
       guard let hold = StatusViewHold(command, base: base) else { return 0 }
       let next = hold.apply(to: base)
@@ -174,8 +218,30 @@ enum StatusViewPreview {
     switch id {
     case "pin-child": return "pin-a"
     case "later-child": return "focus-a"
+    case "waiting", "running", "error", "unread": return "parent"
+    case "focus-a", "focus-b", "quiet-week":
+      return layout.focus.first { $0.children.contains { $0.id == id } }?.id
     default: return nil
     }
+  }
+
+  // Scripted responses for the picker in the small Focus fixture.
+  static func parentCandidates(_ id: String) -> [String] {
+    layout.focus.map(\.id).filter { $0 != id }
+  }
+
+  static func setParent(_ id: String, to parent: String?) -> Int {
+    guard let child = layout.index[id], child.tier == .focus,
+          parent.map({ parentCandidates(id).contains($0) }) ?? true else { return 0 }
+    layout.focus.removeAll { $0.id == id }
+    for index in layout.focus.indices { layout.focus[index].children.removeAll { $0.id == id } }
+    if let index = layout.focus.firstIndex(where: { $0.id == parent }) {
+      layout.focus[index].children.append(child)
+    } else {
+      layout.focus.append(child)
+    }
+    publish()
+    return 1
   }
 
   private static func changeTier(_ id: String, includeOpened: Bool, until: Double?) {
@@ -186,7 +252,7 @@ enum StatusViewPreview {
       removeRow(id)
       row.tier = until == nil ? .settled : .later
       row.snoozedUntil = until
-      if until == nil { layout.settled.append(row) } else { layout.later.append(row) }
+      if until == nil { layout.settled.insert(row, at: 0) } else { layout.later.append(row) }
     }
   }
 

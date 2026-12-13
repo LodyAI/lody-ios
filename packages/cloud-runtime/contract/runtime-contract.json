@@ -296,6 +296,11 @@
       "result": "Empty",
       "timeoutMs": 10000
     },
+    "parentConversationCandidates": {
+      "params": "ParentConversationCandidatesParams",
+      "result": "ParentConversationCandidatesResult",
+      "timeoutMs": 10000
+    },
     "ping": { "params": "Empty", "result": "Empty", "timeoutMs": 5000 },
     "pinSession": {
       "params": "PinSessionParams",
@@ -420,6 +425,11 @@
     "setCollaborationStopped": {
       "params": "SetCollaborationStoppedParams",
       "result": "Empty",
+      "timeoutMs": 45000
+    },
+    "setParentConversation": {
+      "params": "SetParentConversationParams",
+      "result": "StatusViewCommandResult",
       "timeoutMs": 45000
     },
     "setSessionOwner": {
@@ -1820,7 +1830,12 @@
         "mine": { "$ref": "StatusViewLayout" },
         "team": { "$ref": "StatusViewLayout" },
         "nowMs": { "type": "number" },
-        "sectionsLoaded": { "type": "boolean" }
+        "sectionsLoaded": { "type": "boolean" },
+        "parents": {
+          "type": "object",
+          "propertyNames": { "type": "string" },
+          "additionalProperties": { "type": "string" }
+        }
       },
       "required": ["mine", "team", "nowMs", "sectionsLoaded"]
     },
@@ -4720,6 +4735,21 @@
       },
       "required": ["sessionId"]
     },
+    "ParentConversationCandidatesParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 200 }
+      },
+      "required": ["workspaceId", "sessionId"]
+    },
+    "ParentConversationCandidatesResult": {
+      "type": "object",
+      "properties": {
+        "ids": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["ids"]
+    },
     "PinSection": {
       "type": "object",
       "properties": {
@@ -6905,6 +6935,20 @@
       },
       "required": ["workspaceId", "sessionId", "stopped"]
     },
+    "SetParentConversationParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "parentConversationId": {
+          "anyOf": [
+            { "type": "string", "minLength": 1, "maxLength": 200 },
+            { "type": "null" }
+          ]
+        }
+      },
+      "required": ["workspaceId", "sessionId", "parentConversationId"]
+    },
     "SetSessionOwnerParams": {
       "type": "object",
       "properties": {
@@ -7498,6 +7542,7 @@
         "unread": { "type": "boolean" },
         "snoozedUntil": { "type": ["number", "null"] },
         "woken": { "type": "boolean" },
+        "idle": { "type": "boolean" },
         "canManage": { "type": "boolean" },
         "canPrefer": { "type": "boolean" }
       },
@@ -7509,6 +7554,7 @@
         "unread",
         "snoozedUntil",
         "woken",
+        "idle",
         "canManage",
         "canPrefer"
       ]

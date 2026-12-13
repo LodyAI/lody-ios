@@ -73,6 +73,11 @@ assert any(item.get('AXUniqueId') == 'home-tab-today' for item in ui.state()), '
 assert not any(item.get('AXUniqueId') == 'home-today-button' for item in ui.state()), 'Today button must live in the bottom bar, not the top bar'
 assert not any(item.get('AXUniqueId') == 'OverflowBarButtonItem' for item in ui.state()), 'Home navigation bar overflowed'
 
+# DebugHome's legacy rows have no owner. A fresh install and the Status fixture both select My tasks.
+view_label = catalog.text('inbox.settings.section.view')
+ui.axe('tap', '--label', view_label, '--post-delay', '.45')
+tap_menu_option(catalog.text('home.scope.team'))
+
 # Every grouping starts with the Pinned group: its label, then its rows, above the other chats.
 pinned = ui.element('label:pinned')['frame']
 pinned_row = ui.element('ui-pinned')['frame']
@@ -284,7 +289,6 @@ ui.element('ui-design')
 assert not any(i.get('AXUniqueId') == 'ui-search' for i in ui.state())
 ui.capture('cancelled')
 
-view_label = catalog.text('inbox.settings.section.view')
 ui.axe('tap', '--label', view_label, '--post-delay', '.8')
 for key in ('scope.mine', 'scope.team', 'grouping.time', 'grouping.project', 'grouping.status', 'view.project', 'view.archived'):
     ui.wait(lambda items, key=key: any(i.get('AXLabel') == catalog.text('home.' + key) for i in items), f'Missing view option {key}')

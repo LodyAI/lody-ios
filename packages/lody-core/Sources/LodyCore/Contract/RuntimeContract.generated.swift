@@ -3,7 +3,7 @@ import Foundation
 
 extension RuntimeContract {
   public static let version = 1
-  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","machineSettings","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","ping","pinSession","probeSchema","projectGroups","projectSettings","promptShortcuts","readFile","readFileChunk","releaseReserve","remoteSettings","renameSession","requestCatalog","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionAutomation","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setCollaborationStopped","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","turnDiff","unlinkPullRequest","workspaceChanges"]
+  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","machineSettings","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","parentConversationCandidates","ping","pinSession","probeSchema","projectGroups","projectSettings","promptShortcuts","readFile","readFileChunk","releaseReserve","remoteSettings","renameSession","requestCatalog","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionAutomation","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setCollaborationStopped","setParentConversation","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","turnDiff","unlinkPullRequest","workspaceChanges"]
 
   public struct AgentProviderAuthParamsStart: Codable, Sendable, Equatable {
     public var workspaceId: String
@@ -2483,11 +2483,13 @@ extension RuntimeContract {
     public var team: StatusViewLayout
     public var nowMs: Double
     public var sectionsLoaded: Bool
-    public init(mine: StatusViewLayout, team: StatusViewLayout, nowMs: Double, sectionsLoaded: Bool) {
+    public var parents: [String: String]?
+    public init(mine: StatusViewLayout, team: StatusViewLayout, nowMs: Double, sectionsLoaded: Bool, parents: [String: String]? = nil) {
       self.mine = mine
       self.team = team
       self.nowMs = nowMs
       self.sectionsLoaded = sectionsLoaded
+      self.parents = parents
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -2495,6 +2497,7 @@ extension RuntimeContract {
       self.team = try c.decode(StatusViewLayout.self, forKey: Key("team"))
       self.nowMs = try c.decode(Double.self, forKey: Key("nowMs"))
       self.sectionsLoaded = try c.decode(Bool.self, forKey: Key("sectionsLoaded"))
+      self.parents = try c.decodeIfPresent([String: String].self, forKey: Key("parents"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -2502,6 +2505,7 @@ extension RuntimeContract {
       try c.encode(self.team, forKey: Key("team"))
       try c.encode(self.nowMs, forKey: Key("nowMs"))
       try c.encode(self.sectionsLoaded, forKey: Key("sectionsLoaded"))
+      try c.encodeIfPresent(self.parents, forKey: Key("parents"))
     }
   }
 
@@ -9080,6 +9084,40 @@ extension RuntimeContract {
     }
   }
 
+  public struct ParentConversationCandidatesParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var sessionId: String
+    public init(workspaceId: String, sessionId: String) {
+      self.workspaceId = workspaceId
+      self.sessionId = sessionId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.sessionId, forKey: Key("sessionId"))
+    }
+  }
+
+  public struct ParentConversationCandidatesResult: Codable, Sendable, Equatable {
+    public var ids: [String]
+    public init(ids: [String]) {
+      self.ids = ids
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.ids = try c.decode([String].self, forKey: Key("ids"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.ids, forKey: Key("ids"))
+    }
+  }
+
   public struct PinSection: Codable, Sendable, Equatable {
     public var id: String
     public var name: String
@@ -13835,6 +13873,29 @@ extension RuntimeContract {
     }
   }
 
+  public struct SetParentConversationParams: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var sessionId: String
+    public var parentConversationId: String?
+    public init(workspaceId: String, sessionId: String, parentConversationId: String?) {
+      self.workspaceId = workspaceId
+      self.sessionId = sessionId
+      self.parentConversationId = parentConversationId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
+      self.parentConversationId = try c.decode(String?.self, forKey: Key("parentConversationId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.sessionId, forKey: Key("sessionId"))
+      try c.encode(self.parentConversationId, forKey: Key("parentConversationId"))
+    }
+  }
+
   public struct SetSessionOwnerParams: Codable, Sendable, Equatable {
     public var workspaceId: String
     public var sessionId: String
@@ -15117,9 +15178,10 @@ extension RuntimeContract {
     public var unread: Bool
     public var snoozedUntil: Double?
     public var woken: Bool
+    public var idle: Bool
     public var canManage: Bool
     public var canPrefer: Bool
-    public init(id: String, tier: StatusViewTier, children: [StatusViewRow], activityAt: Double, unread: Bool, snoozedUntil: Double?, woken: Bool, canManage: Bool, canPrefer: Bool) {
+    public init(id: String, tier: StatusViewTier, children: [StatusViewRow], activityAt: Double, unread: Bool, snoozedUntil: Double?, woken: Bool, idle: Bool, canManage: Bool, canPrefer: Bool) {
       self.id = id
       self.tier = tier
       self.children = children
@@ -15127,6 +15189,7 @@ extension RuntimeContract {
       self.unread = unread
       self.snoozedUntil = snoozedUntil
       self.woken = woken
+      self.idle = idle
       self.canManage = canManage
       self.canPrefer = canPrefer
     }
@@ -15139,6 +15202,7 @@ extension RuntimeContract {
       self.unread = try c.decode(Bool.self, forKey: Key("unread"))
       self.snoozedUntil = try c.decode(Double?.self, forKey: Key("snoozedUntil"))
       self.woken = try c.decode(Bool.self, forKey: Key("woken"))
+      self.idle = try c.decode(Bool.self, forKey: Key("idle"))
       self.canManage = try c.decode(Bool.self, forKey: Key("canManage"))
       self.canPrefer = try c.decode(Bool.self, forKey: Key("canPrefer"))
     }
@@ -15151,6 +15215,7 @@ extension RuntimeContract {
       try c.encode(self.unread, forKey: Key("unread"))
       try c.encode(self.snoozedUntil, forKey: Key("snoozedUntil"))
       try c.encode(self.woken, forKey: Key("woken"))
+      try c.encode(self.idle, forKey: Key("idle"))
       try c.encode(self.canManage, forKey: Key("canManage"))
       try c.encode(self.canPrefer, forKey: Key("canPrefer"))
     }
@@ -17221,6 +17286,16 @@ extension RuntimeContract {
         return nil
       }
     }
+    public enum ParentConversationCandidates: RuntimeCall {
+      public typealias Params = RuntimeContract.ParentConversationCandidatesParams
+      public typealias Result = RuntimeContract.ParentConversationCandidatesResult
+      public static let method = "parentConversationCandidates"
+      public static let timeout: Double = 10
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .parentConversationCandidates(let result) = value { return result }
+        return nil
+      }
+    }
     public enum Ping: RuntimeCall {
       public typealias Params = RuntimeContract.Empty
       public typealias Result = RuntimeContract.Empty
@@ -17478,6 +17553,16 @@ extension RuntimeContract {
       public static let timeout: Double = 45
       public static func result(_ value: RuntimeContract.CallResult) -> Result? {
         if case .setCollaborationStopped(let result) = value { return result }
+        return nil
+      }
+    }
+    public enum SetParentConversation: RuntimeCall {
+      public typealias Params = RuntimeContract.SetParentConversationParams
+      public typealias Result = RuntimeContract.StatusViewCommandResult
+      public static let method = "setParentConversation"
+      public static let timeout: Double = 45
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .setParentConversation(let result) = value { return result }
         return nil
       }
     }
@@ -17760,6 +17845,7 @@ extension RuntimeContract {
     case mcpCatalog(RuntimeContract.McpCatalogResult)
     case mentionCatalog(RuntimeContract.MentionCatalog)
     case openSession(RuntimeContract.Empty)
+    case parentConversationCandidates(RuntimeContract.ParentConversationCandidatesResult)
     case ping(RuntimeContract.Empty)
     case pinSession(RuntimeContract.Empty)
     case probeSchema(RuntimeContract.ProbeSchemaReport)
@@ -17786,6 +17872,7 @@ extension RuntimeContract {
     case sessionWorkspacePath(RuntimeContract.SessionWorkspacePathResult)
     case setActive(RuntimeContract.Empty)
     case setCollaborationStopped(RuntimeContract.Empty)
+    case setParentConversation(RuntimeContract.StatusViewCommandResult)
     case setSessionOwner(RuntimeContract.Empty)
     case setTabClosed(RuntimeContract.Empty)
     case snoozePresets(RuntimeContract.SnoozePresetsResult)
@@ -17947,6 +18034,7 @@ extension RuntimeContract {
         case "mcpCatalog": message = .result(id: id, .mcpCatalog(try c.decode(RuntimeContract.McpCatalogResult.self, forKey: Key("payload"))))
         case "mentionCatalog": message = .result(id: id, .mentionCatalog(try c.decode(RuntimeContract.MentionCatalog.self, forKey: Key("payload"))))
         case "openSession": message = .result(id: id, .openSession(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
+        case "parentConversationCandidates": message = .result(id: id, .parentConversationCandidates(try c.decode(RuntimeContract.ParentConversationCandidatesResult.self, forKey: Key("payload"))))
         case "ping": message = .result(id: id, .ping(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "pinSession": message = .result(id: id, .pinSession(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "probeSchema": message = .result(id: id, .probeSchema(try c.decode(RuntimeContract.ProbeSchemaReport.self, forKey: Key("payload"))))
@@ -17973,6 +18061,7 @@ extension RuntimeContract {
         case "sessionWorkspacePath": message = .result(id: id, .sessionWorkspacePath(try c.decode(RuntimeContract.SessionWorkspacePathResult.self, forKey: Key("payload"))))
         case "setActive": message = .result(id: id, .setActive(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "setCollaborationStopped": message = .result(id: id, .setCollaborationStopped(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
+        case "setParentConversation": message = .result(id: id, .setParentConversation(try c.decode(RuntimeContract.StatusViewCommandResult.self, forKey: Key("payload"))))
         case "setSessionOwner": message = .result(id: id, .setSessionOwner(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "setTabClosed": message = .result(id: id, .setTabClosed(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "snoozePresets": message = .result(id: id, .snoozePresets(try c.decode(RuntimeContract.SnoozePresetsResult.self, forKey: Key("payload"))))

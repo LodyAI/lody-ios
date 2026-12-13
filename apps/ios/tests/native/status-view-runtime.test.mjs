@@ -322,9 +322,13 @@ test(
       const ready = await runtime.catalog(
         (c) =>
           c.statusView?.sectionsLoaded &&
-          c.statusView.team.settled.some((row) => row.id === 'recent'),
+          c.statusView.team.focus.some(
+            (row) => row.id === 'recent' && row.idle,
+          ),
       );
-      // Eleven quiet days on the server clock settle a row the device sees as recent.
+      // Eleven quiet days on the server clock mark a row the device sees as
+      // recent idle; only an explicit settle moves it to Settled.
+      assert.deepEqual(ready.statusView.team.settled, []);
       assert.ok(ready.statusView.nowMs >= Date.now() + serverOffset - 60_000);
       assert.deepEqual(
         ready.pinSections.map((s) => s.id),
@@ -335,8 +339,15 @@ test(
         [null, 's1'],
       );
       assert.deepEqual(
-        ready.statusView.mine.focus.map((row) => [row.id, row.canManage]),
-        [['other', true]],
+        ready.statusView.mine.focus.map((row) => [
+          row.id,
+          row.canManage,
+          row.idle,
+        ]),
+        [
+          ['other', true, false],
+          ['recent', true, true],
+        ],
       );
       assert.equal(ready.statusView.team.canManageSections, true);
 

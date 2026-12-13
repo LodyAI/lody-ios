@@ -80,14 +80,12 @@ final class SessionListView: UIView {
     retry.isHidden = action == nil || hasRows
   }
   func setOwners(_ value: [String: WorkspaceMember]) { list.owners = value }
-  /// Status view menus, handle drag-and-drop and accessibility moves; nil outside Home.
+  /// Status view menus, long-press drag and drop and accessibility moves; nil outside Home.
   func setStatusHooks(_ value: ChatListStatusHooks?) { list.status = value }
   /// Provides a conversation tail preview view controller for long-press context menus.
   func setPreviewControllerProvider(_ value: ((_ row: LodyListRow, _ width: CGFloat) -> UIViewController?)?) {
     list.previewControllerProvider = value
   }
-  /// Toggles explicit handle-based reorder mode on the Home list.
-  func setReordering(_ value: Bool) { list.isReordering = value }
   var archiveSelection: ChatListView { list }
   func deselectOnReturn(animated: Bool, coordinator: UIViewControllerTransitionCoordinator?) {
     guard !list.selectingArchive else { return }
