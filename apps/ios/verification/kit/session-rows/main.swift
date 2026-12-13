@@ -24,9 +24,9 @@ let now = Date().timeIntervalSince1970 * 1000
 
 // A family belongs exclusively to its parent's bucket, even across projects and dates. Tabs
 // (`parentSessionId`) belong to their conversation and never list (web `sessionListAtom`).
-var bucketParent = SessionItem(id: "bucket-parent", projectId: "p")
+var bucketParent = SessionItem(id: "bucket-parent", projectId: "p", machineId: "studio")
 bucketParent.createdAt = Date(timeIntervalSince1970: (now - 3 * 86_400_000) / 1000).ISO8601Format()
-var bucketChild = SessionItem(id: "bucket-child", projectId: "other", openedBySessionId: "bucket-parent")
+var bucketChild = SessionItem(id: "bucket-child", projectId: "other", openedBySessionId: "bucket-parent", machineId: "laptop")
 bucketChild.status = "running"
 bucketChild.createdAt = Date().ISO8601Format()
 var bucketTab = SessionItem(id: "bucket-tab", projectId: "other")
@@ -34,7 +34,7 @@ bucketTab.parentSessionId = "bucket-parent"
 bucketTab.status = "waiting"
 bucketTab.createdAt = Date().ISO8601Format()
 let bucketCatalog = SessionCatalog(sessions: [bucketChild, bucketTab, bucketParent])
-for grouping in [HomeGrouping.time, .status, .project] {
+for grouping in HomeGrouping.allCases {
   let sections = InboxSections.home(bucketCatalog, grouping: grouping, now: now)
   precondition(sections.count == 1, "Children must never create their own bucket")
   precondition(sections[0].rows.map(\.id) == ["bucket-parent", "bucket-child"], "Tabs never list")
@@ -44,10 +44,34 @@ precondition(InboxSections.home(bucketCatalog, grouping: .time, now: now)[0].id 
 // Without the runtime's layout (an older runtime or cache) Status lists time buckets: Swift never classifies tiers.
 precondition(InboxSections.home(bucketCatalog, grouping: .status, now: now)[0].id == "week")
 
+guard let machineGrouping = HomeGrouping(rawValue: "machine") else { fatalError("Home must support grouping by machine") }
+let machineCatalog = SessionCatalog(
+  projects: [SessionProject(id: "p", name: "Atlas")],
+  sessions: [
+    SessionItem(id: "old", userId: "me", projectId: "p", lastMessageAt: 10, machineId: "studio"),
+    SessionItem(id: "other", userId: "other", projectId: "p", lastMessageAt: 30, machineId: "laptop"),
+    SessionItem(id: "recent", userId: "me", projectId: "p", lastMessageAt: 40, machineId: "studio"),
+    SessionItem(id: "child", openedBySessionId: "recent", lastMessageAt: 50, machineId: "laptop"),
+    SessionItem(id: "missing-name", lastMessageAt: 20, machineId: "offline"),
+    SessionItem(id: "missing-id", lastMessageAt: 5),
+  ],
+  machineNames: ["studio": "Mac", "laptop": "Mac", "offline": ""]
+)
+for layout in [nil, StatusViewLayout()] {
+  let groups = InboxSections.home(machineCatalog, grouping: machineGrouping, layout: layout, now: now)
+  precondition(groups.map { $0.rows.map(\.id) } == [["recent", "child", "old"], ["other"], ["missing-name"], ["missing-id"]])
+  precondition(groups.prefix(3).map(\.header) == ["Mac", "Mac", "offline"] && !groups[3].header.isEmpty)
+  precondition(Set(groups.map(\.id)).count == 4, "Equal machine names must fold independently")
+  precondition(groups[0].rows.first?.place == "Atlas", "Machine grouping keeps the project detail")
+  let mine = InboxSections.home(machineCatalog, grouping: machineGrouping, owner: "me", layout: layout, now: now)
+  precondition(mine.flatMap(\.rows).map(\.id) == ["recent", "child", "old"], "Scope keeps the whole matching family")
+}
+print("PASS: machine groups retain families, activity order, distinct computers, project labels and scope")
+
 var pinnedParent = bucketParent
 pinnedParent.pinned = true
 let pinnedCatalog = SessionCatalog(sessions: [bucketChild, bucketTab, pinnedParent, SessionItem(id: "ordinary", projectId: "p")])
-for grouping in [HomeGrouping.time, .status, .project] {
+for grouping in HomeGrouping.allCases {
   let sections = InboxSections.home(pinnedCatalog, grouping: grouping, now: now)
   precondition(sections.first?.id == "pinned", "Pin group leads every view")
   precondition(sections[0].rows.map(\.id) == ["bucket-parent", "bucket-child"], "Pinned families stay together")
@@ -454,7 +478,7 @@ precondition(!limitedSettled.contains { $0.id == "settled-root-20" })
 precondition(settledRows(settledLayout, expanded: true).count == 23)
 settledLayout.settled.removeLast()
 precondition(!settledRows(settledLayout).contains { $0.id == InboxSections.settledMoreId })
-for grouping in [HomeGrouping.time, .project, .status] {
+for grouping in HomeGrouping.allCases {
   let cycleRows = InboxSections.home(SessionCatalog(sessions: [cycleA, cycleB]), grouping: grouping, now: now).flatMap(\.rows)
   precondition(cycleRows.map(\.id) == ["a", "b"] && cycleRows.allSatisfy { $0.parentId.isEmpty })
 }
@@ -563,8 +587,8 @@ viewedStatus.sessions = viewedStatus.sessions.map { session in
 }
 precondition(InboxSections.home(viewedStatus, grouping: .status, layout: statusLayout, now: now)[3].rows[1].unread == false)
 
-// Time and project buckets keep native grouping but never repeat a pinned conversation.
-for grouping in [HomeGrouping.time, .project] {
+// Native buckets never repeat a pinned conversation.
+for grouping in HomeGrouping.allCases where grouping != .status {
   let sections = InboxSections.home(statusCatalog, grouping: grouping, layout: statusLayout, now: now)
   precondition(Array(sections.prefix(3).map(\.id)) == ["pinned", "pinned:maint", "pinned:empty"])
   let ids = sections.flatMap(\.rows).map(\.id)
