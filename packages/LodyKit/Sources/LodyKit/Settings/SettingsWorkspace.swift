@@ -1,14 +1,21 @@
 import Foundation
+import LodyCore
 
 struct SettingsMachinePresence: Decodable, Equatable, Sendable {
   var state = "unknown"
   var onlineMachineIds: [String] = []
+  var machineResources: [String: RuntimeContract.MachineResources]? = nil
 
   static let unknown = SettingsMachinePresence()
 
   func status(of machine: String) -> String {
     guard state == "live" else { return "unknown" }
     return onlineMachineIds.contains(machine) ? "online" : "offline"
+  }
+
+  func resources(of machine: String) -> RuntimeContract.MachineResources? {
+    guard state == "live", onlineMachineIds.contains(machine) else { return nil }
+    return machineResources?[machine]
   }
 }
 

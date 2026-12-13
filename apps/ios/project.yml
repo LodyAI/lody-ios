@@ -242,6 +242,7 @@ targets:
           - CreateSession/CreateModelOptions.swift
           - CreateSession/CreateSessionController.swift
           - CreateSession/CreateSessionContext.swift
+          - CreateSession/CreateMachineOverview.swift
           - CreateSession/CreateSessionPickers.swift
           - CreateSession/ShareStore.swift
           - Cloud/BackendEnvironment.swift

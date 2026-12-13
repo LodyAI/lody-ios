@@ -170,6 +170,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   var backgrounded = false
   private var phase = "stopped"
   private var reason = ""
+  private var lastPresenceLiveness: (state: RuntimeContract.MachinePresenceState, online: [String])?
   private var restartLimitReached: Bool { phase == "failed" && reason == "restart_limit" }
   private var lastStartReason = ""
   private var acknowledgements = 0
@@ -741,6 +742,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     NotificationCenter.default.post(name: .lodyDataRuntimeEvent, object: self, userInfo: event)
   }
   private func publishPresenceUnknown() {
+    lastPresenceLiveness = nil
     emitStatus()
     onMachinePresence?(owner, nil)
   }
@@ -1238,8 +1240,13 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       NotificationCenter.default.post(name: .lodyShareProgress, object: value)
     case .machinePresence(let value):
       guard !backgrounded, value.onlineMachineIds.reduce(0, { $0 + $1.utf8.count }) <= 1024 * 1024 else { return }
-      reason = "machine_presence"
-      emitStatus(["creationOptionsChanged": true])
+      let nextLiveness = (state: value.state, online: value.onlineMachineIds)
+      let livenessChanged = lastPresenceLiveness?.state != nextLiveness.state || lastPresenceLiveness?.online != nextLiveness.online
+      lastPresenceLiveness = nextLiveness
+      if livenessChanged {
+        reason = "machine_presence"
+        emitStatus(["creationOptionsChanged": true])
+      }
       onMachinePresence?(owner, value)
     case .creationOptionsChanged:
       emitStatus(["creationOptionsChanged": true])

@@ -35,6 +35,10 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   var showMessage: ((String, LodyToastKind) -> Void)?
   var restoreDraft: ((Int) -> Void)?
   var presentSheet: ((UIViewController, Bool) -> Void)?
+#if !LODY_SHARE_EXTENSION
+  /// Supplies live machine presence and agent usage for the selected computer's overview.
+  var overviewContext: (() -> RemoteSettingsContext)?
+#endif
   var onBeforeRetry: (() -> Void)?
   var retryDelays: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(8)]
   private(set) var sending = false
@@ -128,6 +132,11 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     panelState.onOpenChange = { [weak self] _ in
       self?.updateComposerReservedHeight()
     }
+#if !LODY_SHARE_EXTENSION
+    panelState.onInspectQuota = { [weak self] item in
+      self?.presentQuotaDetail(item)
+    }
+#endif
     composer.onRunConfig = { [weak self] in self?.presentRunConfig() }
     composer.onMcpSelectionChange = { [weak self] ids in
       guard let self, !self.sending else { return }
@@ -199,9 +208,12 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     composer.setInputIdentifier("create-session-input")
     composer.setComposerState(CreateJSON.encode(["placeholder": String(localized: "create.composer.placeholder", bundle: .lody)]))
 #if !LODY_SHARE_EXTENSION
-    // Subscription windows arrive with the catalog's machine meta; follow it while the page is open.
+    // Subscription windows and live machine telemetry arrive via catalog/presence updates.
     catalogObserver = NotificationCenter.default.addObserver(forName: .lodyCatalogDidChange, object: nil, queue: .main) { [weak self] _ in
-      MainActor.assumeIsolated { self?.renderComposer() }
+      MainActor.assumeIsolated {
+        self?.renderOverview()
+        self?.renderComposer()
+      }
     }
 #endif
     render()
@@ -308,12 +320,49 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       }
     } else {
       if panelState.open != nil { panelState.open = nil }
+      if panelState.overview != nil { panelState.overview = nil }
       if !panelState.runConfig.isEmpty { panelState.runConfig = [] }
       if !panelState.recents.isEmpty { panelState.recents = [] }
       dismissRunConfigSheet()
     }
+    renderOverview()
     renderComposer()
   }
+
+  private func renderOverview() {
+#if !LODY_SHARE_EXTENSION
+    guard isViewLoaded, !form.signedOut, !form.deferUnresolved else {
+      if panelState.overview != nil { panelState.overview = nil }
+      return
+    }
+    let page = form.current
+    let machineId = page.machine?.id ?? page.machineId
+    let machineName = page.machine?.name ?? form.machineNames[machineId] ?? ""
+    let context = overviewContext?() ?? RemoteSettingsContext.current()
+    let next = CreateMachineOverview.make(
+      machineId: machineId,
+      machineName: machineName,
+      os: form.machineOs[machineId],
+      presence: context.presence,
+      agentUsage: context.agentUsage[machineId],
+      activeAgentConfigId: page.agent?.id
+    )
+    if panelState.overview != next { panelState.overview = next }
+#endif
+  }
+
+#if !LODY_SHARE_EXTENSION
+  private func presentQuotaDetail(_ item: MachineAgentQuotaItem) {
+    guard !sending, !form.signedOut, presentedViewController == nil, !item.allWindows.isEmpty else { return }
+    view.endEditing(true)
+    let sheet = CreateQuotaDetailSheetController(item: item)
+    if let presentSheet {
+      presentSheet(sheet, UIView.areAnimationsEnabled)
+    } else {
+      present(sheet, animated: UIView.areAnimationsEnabled)
+    }
+  }
+#endif
 
   private func dismissRunConfigSheet(animated: Bool = UIView.areAnimationsEnabled) {
     guard let sheet = runConfigSheet else { return }
@@ -448,8 +497,9 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   /// against the exact computer, agent config and model (no context occupancy before a turn).
   private var usage: [String: Any]? {
     let page = form.current
+    let context = overviewContext?() ?? RemoteSettingsContext.current()
     guard let agent = page.agent,
-          let quota = SessionUsageSelection.quota(RemoteSettingsContext.current().agentUsage[agent.machineId],
+          let quota = SessionUsageSelection.quota(context.agentUsage[agent.machineId],
                                                   configId: agent.id, provider: agent.agentType, model: page.choice.modelId)
     else { return nil }
     let model = page.choice.modelId
