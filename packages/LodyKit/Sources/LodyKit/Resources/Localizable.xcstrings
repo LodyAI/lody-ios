@@ -122348,6 +122348,377 @@
         }
       }
     },
+    "message.fork.newWorktree": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fork to new worktree"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分叉到新 worktree"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分岔至新 worktree"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しい worktree にフォーク"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 worktree로 포크"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bifurcar en un nuevo worktree"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Forker dans un nouveau worktree"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ответвить в новый worktree"
+          }
+        }
+      }
+    },
+    "message.fork.newWorktreeHint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Starts a new session in a separate Git worktree from the latest committed HEAD. Uncommitted changes stay here."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "基于最新提交的 HEAD 在独立的 Git worktree 中开启新对话，未提交的更改会留在当前目录。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "從最新提交的 HEAD 在獨立的 Git worktree 中開始新對話，未提交的變更會留在目前目錄。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最新のコミット HEAD から別の Git worktree で新しい会話を開始します。未コミットの変更はここに残ります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "최신 커밋 HEAD에서 별도의 Git worktree로 새 대화를 시작합니다. 커밋되지 않은 변경 사항은 여기에 남습니다."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inicia una nueva conversación en un worktree de Git independiente desde el último commit HEAD. Los cambios sin confirmar permanecen aquí."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Démarre une nouvelle conversation dans un worktree Git séparé à partir du dernier commit HEAD. Les modifications non validées restent ici."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запускает новый диалог в отдельном Git worktree от последнего коммита HEAD. Незакоммиченные изменения останутся здесь."
+          }
+        }
+      }
+    },
+    "message.fork.dirtyTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uncommitted changes found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发现未提交的更改"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "發現未提交的變更"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未コミットの変更があります"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "커밋되지 않은 변경 사항이 있습니다"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se encontraron cambios sin confirmar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modifications non validées détectées"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обнаружены незакоммиченные изменения"
+          }
+        }
+      }
+    },
+    "message.fork.dirtyDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The new worktree starts from the latest committed HEAD. Uncommitted and untracked files will not be copied."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新 worktree 将基于最新提交的 HEAD 创建，未提交和未跟踪的文件不会被复制。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新的 worktree 會從最新提交的 HEAD 建立，未提交與未追蹤的檔案不會被複製。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しい worktree は最新のコミット HEAD から作成されます。未コミットおよび未追跡のファイルはコピーされません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 worktree는 최신 커밋 HEAD에서 시작합니다. 커밋되지 않았거나 추적되지 않은 파일은 복사되지 않습니다."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El nuevo worktree comienza desde el último commit HEAD. Los archivos sin confirmar y sin seguimiento no se copiarán."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le nouveau worktree démarre à partir du dernier commit HEAD. Les fichiers non validés et non suivis ne seront pas copiés."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новый worktree создаётся от последнего коммита HEAD. Незакоммиченные и неотслеживаемые файлы скопированы не будут."
+          }
+        }
+      }
+    },
+    "message.fork.dirtyConfirm": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continue from committed HEAD"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从已提交的 HEAD 继续"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "從已提交的 HEAD 繼續"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コミット済みの HEAD から続行"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "커밋된 HEAD에서 계속"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continuar desde HEAD confirmado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continuer depuis le HEAD validé"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Продолжить от коммита HEAD"
+          }
+        }
+      }
+    },
+    "message.fork.worktreeUnavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This project can’t be forked into a new Git worktree right now. You can still copy the context as Markdown."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前项目暂时无法分叉到新的 Git worktree。你仍可复制上下文为 Markdown。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前專案暫時無法分岔至新的 Git worktree。你仍可將上下文複製為 Markdown。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このプロジェクトは現在、新しい Git worktree にフォークできません。コンテキストを Markdown としてコピーすることはできます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 프로젝트는 지금 새 Git worktree로 포크할 수 없습니다. 컨텍스트를 Markdown으로 복사할 수 있습니다."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este proyecto no se puede bifurcar en un nuevo worktree de Git en este momento. Aún puedes copiar el contexto como Markdown."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ce projet ne peut pas être forké dans un nouveau worktree Git pour le moment. Vous pouvez toujours copier le contexte en Markdown."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этот проект сейчас нельзя ответвить в новый Git worktree. Вы по-прежнему можете скопировать контекст как Markdown."
+          }
+        }
+      }
+    },
+    "message.fork.worktreeFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t create the new worktree session. You can copy the context as Markdown to continue in a new conversation."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法创建新的 worktree 对话。你可以复制上下文为 Markdown，在新对话中继续。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法建立新的 worktree 對話。你可以將上下文複製為 Markdown，在新對話中繼續。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しい worktree 会話を作成できませんでした。コンテキストを Markdown としてコピーして新しい会話で続けられます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 worktree 대화를 만들지 못했습니다. 컨텍스트를 Markdown으로 복사해 새 대화에서 계속할 수 있습니다."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo crear la nueva conversación en worktree. Puedes copiar el contexto como Markdown para continuar en una nueva conversación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible de créer la nouvelle conversation dans un worktree. Vous pouvez copier le contexte en Markdown pour continuer dans une nouvelle conversation."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось создать новый диалог в worktree. Вы можете скопировать контекст как Markdown, чтобы продолжить в новом диалоге."
+          }
+        }
+      }
+    },
     "e2ee.create.title": {
       "extractionState": "manual",
       "localizations": {

@@ -1,10 +1,23 @@
+import { LoroDoc } from 'loro-crdt/base64';
+import { decodeFrames } from '../../frames';
 import { referenceSpans } from '../../protocol/message-references.ts';
 import type { MentionItem } from '../../models/mentions.ts';
 import {
   forkTurnRejectReason,
+  forkWorktreeAvailability,
   forkOnce,
+  mapForkErrorCode,
   sessionActionMeta,
+  settleWorktreeFork,
+  type ForkDestination,
+  type ForkOutcome,
+  type ForkRejectReason,
 } from '../fork-session';
+import {
+  createTailReader,
+  streamsWebSocket,
+  streamsWebSocketEnabled,
+} from '../live-read.ts';
 import { runGenerateSessionTitle } from '../generate-session-title';
 import { machineRpc } from '../machine-rpc';
 import type { Value } from '@loro-dev/flock-wasm/base64';
@@ -40,6 +53,7 @@ import { expandMentions } from '../mention-expansion';
 import { expandShortcuts, shortcutAccess } from '../prompt-shortcuts';
 import {
   checkTurnQuota,
+  clientFor,
   controlTurn,
   manageMessageQueue,
   actOnPendingInput,
@@ -201,7 +215,157 @@ export function registerSessions(
     }
     ctx.publish();
   }
-  const forkAttempts = new Map<string, 'created' | 'rejected' | 'unknown'>();
+  const forkAttempts = new Map<string, ForkOutcome>();
+  const delaySignal = (ms: number, signal: AbortSignal) =>
+    new Promise<void>((resolve) => {
+      if (signal.aborted) {
+        resolve();
+        return;
+      }
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  async function watchWorktreeForkFailure(
+    workspaceId: string,
+    targetSessionId: string,
+    signal: AbortSignal,
+  ): Promise<ForkRejectReason | undefined> {
+    const doc = new LoroDoc();
+    const streamId = `${workspaceId}:s:${targetSessionId}`;
+    const inspect = (): ForkRejectReason | undefined => {
+      const raw = doc.getMap('forkOperation').toJSON() as
+        { state?: unknown; error?: { code?: unknown } } | undefined;
+      if (raw?.state !== 'failed') return undefined;
+      return (
+        mapForkErrorCode(raw.error?.code, 'new_worktree') ?? 'worktree_failed'
+      );
+    };
+    const importBytes = (bytes: Uint8Array) => {
+      for (const frame of decodeFrames(bytes)) doc.import(frame);
+    };
+    try {
+      let failures = 0;
+      while (!signal.aborted && state.workspace === workspaceId) {
+        let tail: ReturnType<typeof createTailReader> | undefined;
+        try {
+          const grant = await getGrant();
+          if (signal.aborted || state.workspace !== workspaceId)
+            return undefined;
+          const client = await clientFor(streamId, getGrant);
+          const reader = (tail =
+            streamsWebSocketEnabled && !grant.encrypted
+              ? createTailReader(
+                  client,
+                  streamsWebSocket(getGrant, grant.gatewayBaseUrl, workspaceId),
+                )
+              : undefined);
+          const initial = await client.bootstrap({ signal });
+          if (signal.aborted || state.workspace !== workspaceId)
+            return undefined;
+          if (!initial.ok) {
+            if (initial.result.code === 'not_found') {
+              await delaySignal(1000, signal);
+              continue;
+            }
+            throw new Error(initial.result.code);
+          }
+          const data = initial.result;
+          if (data.snapshotOffset !== '-1' && data.snapshot?.body.length)
+            importBytes(data.snapshot.body);
+          for (const part of data.updates)
+            if (part.body.length) importBytes(part.body);
+          const failedNow = inspect();
+          if (failedNow) return failedNow;
+          let offset = data.nextOffset;
+          let cursor = data.cursor;
+          let upToDate = data.upToDate;
+          while (!signal.aborted && state.workspace === workspaceId) {
+            const read = { offset, cursor, signal };
+            const response =
+              upToDate && reader
+                ? await reader.read(read)
+                : await client.readOnce({
+                    ...read,
+                    ...(upToDate ? { live: 'long-poll' as const } : {}),
+                  });
+            if (signal.aborted || state.workspace !== workspaceId)
+              return undefined;
+            if (!response.ok) throw new Error(response.result.code);
+            const next = response.result;
+            if (next.payload?.body.length) {
+              importBytes(next.payload.body);
+              const failed = inspect();
+              if (failed) return failed;
+            }
+            offset = next.nextOffset;
+            cursor = next.cursor;
+            upToDate = next.upToDate;
+            if (upToDate) failures = 0;
+          }
+        } catch {
+          if (signal.aborted || state.workspace !== workspaceId)
+            return undefined;
+          failures += 1;
+          await delaySignal(
+            Math.min(5000, 500 * 2 ** Math.min(failures - 1, 3)),
+            signal,
+          );
+        } finally {
+          tail?.close();
+        }
+      }
+      return undefined;
+    } finally {
+      doc.free();
+    }
+  }
+  function publishForkTargetRoom(workspaceId: string, targetSessionId: string) {
+    if (state.workspace !== workspaceId || !state.metaReplica) return;
+    const targetRoom = `session-${targetSessionId}`;
+    if (ctx.projectMetaRooms) {
+      ctx.projectMetaRooms(state.metaReplica.flock, [targetRoom]);
+    } else if (ctx.projectMeta) {
+      ctx.projectMeta(state.metaReplica.flock);
+    } else {
+      state.catalogs.set(
+        'meta',
+        projectRows(
+          state.metaReplica.flock.scan({ includeRaw: false }),
+          'meta',
+        ),
+      );
+    }
+    if (ctx.flushPublish) ctx.flushPublish();
+    else ctx.publish();
+  }
+  async function waitForForkSettlement(
+    workspaceId: string,
+    targetSessionId: string,
+    timeoutMs: number,
+    watchDocFailure: boolean,
+  ): Promise<ForkOutcome> {
+    const targetRoom = `session-${targetSessionId}`;
+    const hasTargetMeta = () =>
+      state.workspace === workspaceId &&
+      Boolean(state.metaReplica && metaOf(state.metaReplica.flock, targetRoom));
+    return settleWorktreeFork({
+      hasTargetMeta,
+      observeMeta: (onChange) => ctx.observeMeta(() => onChange()),
+      watchFailure: watchDocFailure
+        ? (signal) =>
+            watchWorktreeForkFailure(workspaceId, targetSessionId, signal)
+        : undefined,
+      onTargetReady: () => publishForkTargetRoom(workspaceId, targetSessionId),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  }
   const titleGenerations = new Map<
     string,
     { workspaceId: string; controller: AbortController }
@@ -312,11 +476,68 @@ export function registerSessions(
       { readOnly: state.workspaceReadOnly, machineReady },
     );
     if (reason) return { state: 'rejected', reason };
-    if (args.action === 'read') return { state: 'ready' };
+    const localProjectId =
+      meta?.project &&
+      typeof meta.project === 'object' &&
+      !Array.isArray(meta.project) &&
+      meta.project.kind === 'local'
+        ? text(meta.project.localProjectId)
+        : '';
+    const localProject =
+      localProjectId && machineId
+        ? (state.machineReplicas
+            .get(machineId)
+            ?.get(['localProject', localProjectId]) as
+            Record<string, any> | undefined)
+        : undefined;
+    const worktreeStatus = forkWorktreeAvailability(
+      meta,
+      capability,
+      localProject,
+    );
+    if (args.action === 'read') {
+      let worktreeAvailable = worktreeStatus === 'available';
+      if (worktreeStatus === 'probe_local_git' && localProjectId && machineId) {
+        try {
+          const gitReply = await machineRpc(
+            state.workspace,
+            machineId,
+            'local-project/git-state',
+            { localProjectId, requestedByUserId: state.userId },
+            getGrant,
+            AbortSignal.timeout(8_000),
+          );
+          if (state.workspace !== args.workspaceId)
+            return { state: 'rejected', reason: 'not_ready' as const };
+          const gitResult = gitReply.result as
+            { success?: boolean; state?: { git?: boolean } } | undefined;
+          worktreeAvailable =
+            gitResult?.success === true && gitResult.state?.git === true;
+        } catch {
+          if (state.workspace !== args.workspaceId)
+            return { state: 'rejected', reason: 'not_ready' as const };
+          worktreeAvailable = false;
+        }
+      }
+      return { state: 'ready', worktreeAvailable };
+    }
+    const destination: ForkDestination = args.destination ?? 'shared';
+    if (destination === 'new_worktree' && worktreeStatus === 'unavailable') {
+      return { state: 'rejected', reason: 'worktree_unavailable' as const };
+    }
     const target = args.targetSessionId;
     if (!target || target === args.sourceSessionId)
       return { state: 'rejected', reason: 'turn_unavailable' as const };
     const key = `${state.workspace}:${target}`;
+    const targetContext =
+      destination === 'new_worktree'
+        ? {
+            kind: 'new-worktree' as const,
+            ...(args.acknowledgeDirtySource === true
+              ? { acknowledgeDirtySource: true as const }
+              : {}),
+          }
+        : undefined;
     const e2eeIntent = await signE2eeIntent({
       workspaceId: state.workspace,
       targetMachineId: meta!.machineId,
@@ -326,6 +547,7 @@ export function registerSessions(
         sourceSessionId: args.sourceSessionId,
         sourceTurnId: args.sourceTurnId,
         targetSessionId: target,
+        ...(targetContext ? { targetContext } : {}),
       },
     });
     const request = {
@@ -333,17 +555,35 @@ export function registerSessions(
       sourceTurnId: args.sourceTurnId,
       targetSessionId: target,
       requestedByUserId: state.userId,
+      ...(targetContext ? { targetContext } : {}),
       ...(e2eeIntent ? { e2eeIntent } : {}),
     };
-    return forkOnce(forkAttempts, key, request, () =>
-      machineRpc(
-        state.workspace,
-        meta!.machineId,
-        'session/fork',
-        request,
-        getGrant,
-        AbortSignal.timeout(120_000),
-      ),
+    const workspaceId = state.workspace;
+    return forkOnce(
+      forkAttempts,
+      key,
+      request,
+      () =>
+        machineRpc(
+          workspaceId,
+          meta!.machineId,
+          'session/fork',
+          request,
+          getGrant,
+          AbortSignal.timeout(
+            destination === 'new_worktree' ? 25_000 : 115_000,
+          ),
+        ),
+      {
+        destination,
+        awaitAccepted:
+          destination === 'new_worktree'
+            ? () => waitForForkSettlement(workspaceId, target, 95_000, true)
+            : undefined,
+        awaitCompleted: async () => {
+          await waitForForkSettlement(workspaceId, target, 5_000, false);
+        },
+      },
     );
   });
   function readTabContext(replica: MetaReplica, parentSessionId: string) {
