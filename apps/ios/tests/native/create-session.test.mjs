@@ -634,6 +634,22 @@ test('chat and fresh GitHub repositories can use workspace machines while local 
     github.agents.map((agent) => agent.machineId),
     ['m1', 'm2'],
   );
+  // New-chat Refresh: only the owner (or any member for a workspace cloud machine) may re-read capabilities.
+  meta.set(['m', 'machine-m1', 'ownerUserId'], 'me');
+  meta.set(['m', 'machine-m2'], {
+    name: 'Teammate Mac',
+    ownerUserId: 'other-user',
+  });
+  const manageable = (userId) =>
+    Object.fromEntries(
+      runtime
+        .withManageableAgents(github, meta, userId)
+        .agents.map((agent) => [agent.machineId, agent.manageable]),
+    );
+  assert.deepEqual(manageable('me'), { m1: true, m2: false });
+  assert.deepEqual(manageable(undefined), { m1: false, m2: false });
+  meta.set(['m', 'machine-m2', 'ownerUserId'], 'svc_ws_team');
+  assert.deepEqual(manageable('me'), { m1: true, m2: true });
   for (const repo of [
     'owner/..',
     'owner/repo/extra',

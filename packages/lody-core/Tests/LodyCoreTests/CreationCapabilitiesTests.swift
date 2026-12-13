@@ -148,4 +148,24 @@ final class CreationCapabilitiesTests: XCTestCase {
     XCTAssertEqual(CreateLogic.chosenEffort(customThought, persisted), "medium")
     XCTAssertEqual(CreateLogic.resolvedEffort(customThought, persisted), "medium")
   }
+
+  func testCapabilityRefreshNeedsALiveOnlineSnapshotAndAManageableComputer() throws {
+    let wire = #"{"availability":"online","sessionId":"s","agents":[{"id":"c1","name":"Codex","machineId":"m1","machineName":"Mac","cliType":"builtin","agentType":"codex","manageable":true},{"id":"c2","name":"Claude","machineId":"m2","machineName":"Team","cliType":"builtin","agentType":"claude","manageable":false},{"id":"c3","name":"Old","machineId":"m3","machineName":"Old","cliType":"builtin","agentType":"codex"}],"capabilities":[]}"#
+    let options = try JSONDecoder().decode(CreationOptions.self, from: Data(wire.utf8))
+    let restored = try JSONDecoder().decode(CreationOptions.self, from: JSONEncoder().encode(options))
+    XCTAssertEqual(restored.agents.map(\.manageable), [true, false, nil], "manageable survives the options cache")
+    XCTAssertTrue(CreateLogic.canRefreshCapabilities(options, agent: options.agents[0]))
+    XCTAssertFalse(CreateLogic.canRefreshCapabilities(options, agent: options.agents[1]), "a teammate's computer is read-only")
+    XCTAssertFalse(CreateLogic.canRefreshCapabilities(options, agent: options.agents[2]), "older runtimes hide Refresh")
+    XCTAssertFalse(CreateLogic.canRefreshCapabilities(options, agent: nil), "no agent selected")
+    var offline = options
+    offline.availability = "offline"
+    XCTAssertFalse(CreateLogic.canRefreshCapabilities(offline, agent: options.agents[0]))
+    var unknown = options
+    unknown.availability = nil
+    XCTAssertFalse(CreateLogic.canRefreshCapabilities(unknown, agent: options.agents[0]))
+    var gone = options
+    gone.agents.removeFirst()
+    XCTAssertFalse(CreateLogic.canRefreshCapabilities(gone, agent: options.agents[0]), "its computer went offline")
+  }
 }

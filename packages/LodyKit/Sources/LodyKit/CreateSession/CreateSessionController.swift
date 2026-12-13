@@ -25,6 +25,9 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
   private var branchTask: Task<Void, Never>?
   private weak var branchPicker: CreateBranchController?
   var browseProject: ((_ machineId: String?) async -> CreateProject?)?
+  /// Re-reads an agent's capabilities on its computer, reporting each progress line, and returns
+  /// when done (the host shows the outcome). Nil (the Share Extension) hides "Refresh <agent>".
+  var refreshAgent: ((_ agent: CreationAgent, _ progress: @escaping @MainActor (String) -> Void) async -> Void)?
   var onPrefs: ((CreatePrefs) -> Void)?
   var onSelection: ((CreateSessionForm) -> Void)?
   var onSubmit: ((CreateSessionDraft?, [String: Any]) -> Void)?
@@ -289,6 +292,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       }
       let rows = CreateSessionContext.runConfig(form)
       let recents = CreateSessionContext.recents(form)
+      let refresh = agentRefresh
       if panelState.runConfig != rows { panelState.runConfig = rows }
       if panelState.recents != recents { panelState.recents = recents }
       if rows.isEmpty {
@@ -296,6 +300,7 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       } else if let sheet = runConfigSheet, !sheet.isDismissPending {
         if sheet.state.runConfig != rows { sheet.state.runConfig = rows }
         if sheet.state.recents != recents { sheet.state.recents = recents }
+        if sheet.state.agentRefresh != refresh { sheet.state.agentRefresh = refresh }
         if let open = sheet.state.openInSheet,
            !rows.contains(where: { $0.id == open && !$0.options.isEmpty }) {
           sheet.state.openInSheet = nil
@@ -326,7 +331,9 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
     let state = CreatePanelState()
     state.runConfig = rows
     state.recents = CreateSessionContext.recents(form)
+    state.agentRefresh = agentRefresh
     state.onPick = { [weak self] id, option in self?.optionPicked(id, option) }
+    state.onRefreshAgent = { [weak self] in self?.refreshSelectedAgent() }
     let sheet = CreateRunConfigSheetController(state: state)
     sheet.view.accessibilityIdentifier = "create-run-config"
     runConfigSheet = sheet
@@ -334,6 +341,30 @@ final class CreateSessionController: UIViewController, UIGestureRecognizerDelega
       presentSheet(sheet, UIView.areAnimationsEnabled)
     } else {
       present(sheet, animated: UIView.areAnimationsEnabled)
+    }
+  }
+
+  /// "Refresh <agent>" under the sheet's Agent list, when the host can refresh it.
+  private var agentRefresh: CreateAgentRefresh? { refreshAgent == nil ? nil : form.agentRefresh }
+
+  /// Re-reads the selected agent's models and modes on its computer, one refresh at a time; then
+  /// reads options again so Model, Reasoning and Mode follow the new capabilities in place.
+  private func refreshSelectedAgent() {
+    guard !sending, let refreshAgent, let refresh = agentRefresh, !refresh.running, !refresh.disabled,
+          let agent = form.current.agent else { return }
+    let key = agent.key
+    form.refreshingAgent = CreateAgentRefreshing(agentKey: key)
+    render()
+    Task { [weak self] in
+      await refreshAgent(agent) { [weak self] detail in
+        guard let self, self.form.refreshingAgent?.agentKey == key else { return }
+        self.form.refreshingAgent?.detail = detail
+        self.render()
+      }
+      guard let self, self.form.refreshingAgent?.agentKey == key else { return }
+      self.form.refreshingAgent = nil
+      self.render()
+      self.load(background: true)
     }
   }
 

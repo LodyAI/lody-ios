@@ -40,7 +40,14 @@ final class SessionPreviewController: SessionController {
         return .init(success: true, preview: .init(operationId: "native-fixture", udid: "native-fixture-phone", phase: .ready, transport: .remote, viewerUrl: "lody-simulator-fixture://stream"))
       },
       pullRequest: { reference, _ in PullRequestPreviewController(params: scenario.hasPrefix("bar-") ? ["state": reference.status, "reference": reference] : [:]) },
-      browser: { _, _, _, _ in .init(url: "https://native-fixture.trycloudflare.com", active: true) },
+      browser: { _, _, _, _ in
+        if scenario == "simulator" {
+          fixture.browserAttempts += 1
+          if fixture.browserAttempts == 1 { return .init(error: "port_not_listening") }
+          return .init(error: "failed", message: "Fixture tunnel unavailable")
+        }
+        return .init(url: "https://native-fixture.trycloudflare.com", active: true)
+      },
       previewCache: SessionPreviewCache(observeMemoryWarning: false)
     )
   }
@@ -306,6 +313,7 @@ private final class SessionPreviewFixture {
   private var catalog: SessionCatalog
   private var receive: (@MainActor (SessionRuntimeEvent) -> Void)?
   private var revision = 1
+  var browserAttempts = 0
   private var thinkingStage = 0
   nonisolated(unsafe) private var thinkingObserver: NSObjectProtocol?
   private var cardOutcomes: [String: String] = [:]

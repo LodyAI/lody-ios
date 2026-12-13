@@ -23,6 +23,7 @@ type ControlArgs = {
   sessionId: string;
   userId: string;
   rpc: (method: string, params: object, timeoutMs: number) => Promise<RpcReply>;
+  directWeb?: boolean;
   mintToken: (intent: object) => Promise<unknown>;
 };
 type ControlResult = {
@@ -248,6 +249,32 @@ export const androidEmulatorControl = (
   args: ControlArgs & { command: { action: string } },
 ) => deviceControl(args, 'android-emulator');
 
+// v2 uses workspace RPC directly. Device control and stopping a process
+// always require a signed intent, even on v2 machines.
+async function webRpc(
+  args: ControlArgs,
+  method: string,
+  operation: object,
+  extra: Record<string, unknown>,
+  timeoutMs: number,
+) {
+  if (!args.directWeb || extra.stopProcess)
+    return signedRpc(args, method, operation, extra, timeoutMs);
+  const reply = await args.rpc(
+    method,
+    { sessionId: args.sessionId, requestedByUserId: args.userId, ...extra },
+    timeoutMs,
+  );
+  const result = reply.result as Record<string, any> | undefined;
+  if (result?.success === true) return { result };
+  return {
+    fail: {
+      error: result?.error ?? reply.error?.code ?? 'failed',
+      message: result?.message ?? reply.error?.message,
+    } as ControlResult,
+  };
+}
+
 export async function createPreview(
   args: ControlArgs & { target: PreviewTarget; restart?: boolean },
 ): Promise<ControlResult> {
@@ -262,7 +289,7 @@ export async function createPreview(
   const extra = restart
     ? { target: args.target, approval, restart: true }
     : { target: args.target, approval };
-  const sent = await signedRpc(
+  const sent = await webRpc(
     args,
     'session/preview-create',
     { action: 'create', target: args.target, restart },
@@ -279,7 +306,7 @@ export async function createPreview(
 export async function statusPreview(
   args: ControlArgs & { target?: PreviewTarget },
 ): Promise<ControlResult> {
-  const sent = await signedRpc(
+  const sent = await webRpc(
     args,
     'session/preview-status',
     { action: 'status' },
@@ -304,7 +331,7 @@ export async function revokePreview(
   const op = stop
     ? { action: 'revoke', stopProcess: true }
     : { action: 'revoke' };
-  const sent = await signedRpc(
+  const sent = await webRpc(
     args,
     'session/preview-revoke',
     op,

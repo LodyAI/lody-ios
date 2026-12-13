@@ -41,6 +41,41 @@ ui.element('provider-machine-chip:studio')
 ui.element('provider:codex')
 ui.capture('01-agents-list')
 
+# Level 1: each provider's persistent Refresh button sits just inside its chevron (no menu entry).
+refresh_label = catalog.text('settings.providers.refreshModels')
+reading = catalog.text('settings.providers.readingModelOptions').split('%1$@')[0]
+
+
+def refresh_provider(identifier, other, capture):
+    provider = visible(identifier)
+    actions = provider.get('custom_actions') or []
+    assert refresh_label in actions, 'VoiceOver offers Refresh models and modes'
+    assert catalog.text('settings.providers.refresh') not in actions, 'Refresh is not duplicated'
+    frame = provider['frame']
+    button = ui.element(identifier + ':refresh')['frame']
+    assert button['width'] >= 44 and button['height'] >= 44, button
+    assert abs(button['y'] + button['height'] / 2 - frame['y'] - frame['height'] / 2) <= 1, button
+    # The 16-point margin alone means the button displaced the disclosure to its left.
+    assert frame['x'] + frame['width'] - button['x'] - button['width'] >= 24, button
+    ui.tap_frame(button, post_delay='.3')
+    items = ui.wait(lambda items: items if any(i.get('AXUniqueId') == identifier and
+                    reading in (i.get('AXLabel') or '') + (i.get('AXValue') or '') for i in items) else None,
+                    'The refreshing row names the model being read')
+    for row_id in (identifier, other):
+        row = next(i for i in items if i.get('AXUniqueId') == row_id)
+        assert refresh_label not in (row.get('custom_actions') or []), 'Only one refresh can run'
+    spinner = next(i for i in items if i.get('AXUniqueId') == identifier + ':refresh')
+    assert not spinner['enabled'] and all(abs(spinner['frame'][k] - button[k]) <= 1 for k in button), spinner
+    ui.capture(capture, reuse_state=True)
+    ui.wait(lambda items: any(i.get('AXUniqueId') == identifier and refresh_label in (i.get('custom_actions') or [])
+                              for i in items), 'Refresh did not finish', timeout=30)
+
+
+refresh_provider('provider:codex', 'provider:claude', '01b-provider-refreshing')
+assert catalog.text('settings.providers.usage') in (visible('provider:claude').get('custom_actions') or [])
+refresh_provider('provider:claude', 'provider:codex', '01c-quota-provider-refreshing')
+ui.element('provider-machine-chip:studio')
+
 # Level 2B: Open Codex detail (clean icon-led layout, inline refresh, zero default labels)
 tap('provider:codex')
 ui.element('provider-name')

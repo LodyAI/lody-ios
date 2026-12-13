@@ -10,7 +10,8 @@ final class BrowserPreviewController: UIViewController, WKNavigationDelegate, WK
 
   private static let ownedButtonPrefix = "browser-preview-"
 
-  private(set) var url: URL
+  private(set) var url: URL?
+  private let notice = LodyEmptyStateView()
   var linkStatus: LinkStatus = .idle { didSet { if oldValue != linkStatus { renderNavigationItems() } } }
   var canStopProcess = false { didSet { if oldValue != canStopProcess { renderNavigationItems() } } }
   var onRegenerate: (() -> Void)?
@@ -31,9 +32,9 @@ final class BrowserPreviewController: UIViewController, WKNavigationDelegate, WK
   private let progress = UIProgressView(progressViewStyle: .bar)
   private var observations: [NSKeyValueObservation] = []
 
-  var currentPageURL: URL { webViewCreated ? (webView.url ?? url) : url }
+  var currentPageURL: URL? { webViewCreated ? (webView.url ?? url) : url }
 
-  init(url: URL) {
+  init(url: URL? = nil) {
     self.url = url
     super.init(nibName: nil, bundle: nil)
     title = String(localized: "session.preview.title", bundle: .lody)
@@ -45,6 +46,45 @@ final class BrowserPreviewController: UIViewController, WKNavigationDelegate, WK
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = .lodyBackground
+    if url != nil { mountBrowser(); return }
+    notice.frame = view.bounds
+    notice.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    view.addSubview(notice)
+  }
+
+  func showConnecting() {
+    var cfg = LodyEmptyConfiguration()
+    cfg.loading = true
+    cfg.text = String(localized: "session.preview.connecting", bundle: .lody)
+    notice.configuration = cfg
+    notice.accessibilityIdentifier = "browser-preview-connecting"
+  }
+
+  func showFailure(_ message: String, retry: @escaping @MainActor () -> Void, insert: (@MainActor () -> Void)? = nil) {
+    var cfg = LodyEmptyConfiguration()
+    cfg.image = UIImage(systemName: "exclamationmark.triangle")
+    cfg.text = String(localized: "session.preview.failed", bundle: .lody)
+    cfg.secondaryText = message
+    cfg.button.title = String(localized: "common.retry", bundle: .lody)
+    cfg.buttonAction = retry
+    if let insert {
+      cfg.secondaryButton.title = String(localized: "session.remotePreview.browserEmpty.insert", bundle: .lody)
+      cfg.secondaryButtonAction = insert
+    }
+    notice.accessibilityIdentifier = "browser-preview-error"
+    notice.configuration = cfg
+  }
+
+  func connected(to url: URL) {
+    self.url = url
+    if viewIfLoaded?.window != nil { mountBrowser() }
+  }
+
+  private func mountBrowser() {
+    guard let url else { return }
+    notice.removeFromSuperview()
+    notice.configuration = .init()
+    renderNavigationItems()
     for child in [webView, progress] as [UIView] {
       child.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(child)
@@ -72,6 +112,7 @@ final class BrowserPreviewController: UIViewController, WKNavigationDelegate, WK
 
   override func viewIsAppearing(_ animated: Bool) {
     super.viewIsAppearing(animated)
+    if url != nil, !webViewCreated { mountBrowser() }
     renderNavigationItems()
   }
 
@@ -111,7 +152,7 @@ final class BrowserPreviewController: UIViewController, WKNavigationDelegate, WK
   }
 
   private func renderNavigationItems() {
-    guard let item = parent?.navigationItem else { return }
+    guard url != nil, let item = parent?.navigationItem else { return }
     let preserved = (item.rightBarButtonItems ?? []).filter {
       !($0.accessibilityIdentifier?.hasPrefix(Self.ownedButtonPrefix) ?? false)
     }
@@ -148,7 +189,7 @@ final class BrowserPreviewController: UIViewController, WKNavigationDelegate, WK
     }
     let reload = barItem(symbol: "arrow.clockwise", labelKey: "session.preview.reload", id: "reload") { [weak self] in self?.webView.reload() }
     let safari = barItem(symbol: "safari", labelKey: "session.preview.openInSafari", id: "safari") { [weak self] in
-      guard let self else { return }
+      guard let self, let currentPageURL else { return }
       present(SFSafariViewController(url: currentPageURL), animated: true)
     }
     item.rightBarButtonItems = preserved + owned + [safari, reload]

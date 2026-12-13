@@ -130,16 +130,15 @@ extension SessionController {
     }
   }
 
-  private func presentBrowserPreviewEmpty(stoppedLabel: String?) {
-    let message: String
-    if let stoppedLabel, !stoppedLabel.isEmpty {
-      message = String(
-        format: String(localized: "session.remotePreview.browserStopped.message", bundle: .lody),
-        stoppedLabel
-      )
-    } else {
-      message = String(localized: "session.remotePreview.browserEmpty.message", bundle: .lody)
+  private func browserEmptyMessage(_ label: String?) -> String {
+    guard let label, !label.isEmpty else {
+      return String(localized: "session.remotePreview.browserEmpty.message", bundle: .lody)
     }
+    return String(format: String(localized: "session.remotePreview.browserStopped.message", bundle: .lody), label)
+  }
+
+  private func presentBrowserPreviewEmpty(stoppedLabel: String?) {
+    let message = browserEmptyMessage(stoppedLabel)
     let alert = UIAlertController(
       title: String(localized: "session.remotePreview.browserEmpty.title", bundle: .lody),
       message: message,
@@ -150,36 +149,39 @@ extension SessionController {
       style: .default
     ) { [weak self] _ in
       guard let self else { return }
-      let prompt = String(localized: "session.remotePreview.browserPrompt", bundle: .lody)
-      self.chat.composer.appendDraft(Self.json(["id": UUID().uuidString, "text": prompt]))
-      self.chat.composer.focusDraft()
+      insertBrowserPrompt()
     })
     alert.addAction(UIAlertAction(title: String(localized: "common.cancel", bundle: .lody), style: .cancel))
     present(alert, animated: true)
   }
 
+  private func insertBrowserPrompt() {
+    let prompt = String(localized: "session.remotePreview.browserPrompt", bundle: .lody)
+    chat.composer.appendDraft(Self.json(["id": UUID().uuidString, "text": prompt]))
+    chat.composer.focusDraft()
+  }
+
   func openSimulator(_ platform: DevicePlatform) {
-    guard !openingSimulator, let session = source.state.catalog.session(sessionId), let simulator = devicePreviews[platform] else { return }
+    guard simulatorPicker == nil, let session = source.state.catalog.session(sessionId), let simulator = devicePreviews[platform] else { return }
     if deviceAvailability(platform, source.state.catalog, session) == "upgrade-required" {
       let alert = UIAlertController(title: String(localized: "simulator.menu", bundle: .lody), message: String(localized: "simulator.upgradeRequired", bundle: .lody), preferredStyle: .alert)
       alert.addAction(UIAlertAction(title: String(localized: "common.ok", bundle: .lody), style: .default)); present(alert, animated: true); return
     }
-    openingSimulator = true
     devicePreviewOrder.removeAll { $0 == platform }
     devicePreviewOrder.insert(platform, at: 0)
-    Task { [weak self] in
-      guard let self else { return }
-      defer { openingSimulator = false }
-      do {
-        simulator.revealPreview()
-        if simulator.running { showSimulator(platform); return }
-        if try await simulator.resume() { showSimulator(platform); return }
-        let picker = SimulatorPickerController(store: simulator) { [weak self] device in
-          simulator.start(device); self?.showSimulator(platform)
-        }
-        LodyShell.shared.presentNative(picker, title: String(localized: Self.deviceKey(platform, "choose"), bundle: .lody), grabber: true)
-      } catch { toolError(error) }
+    simulator.revealPreview()
+    if simulator.running, simulator.preview != nil || simulator.phase != "connecting" { showSimulator(platform); return }
+    let key = source.state.key
+    let picker = SimulatorPickerController(store: simulator, onResume: { [weak self] in
+      guard let self, source.state.key == key, viewIfLoaded?.window != nil else { return }
+      showSimulator(platform)
+    }) { [weak self] device in
+      guard let self, source.state.key == key, viewIfLoaded?.window != nil else { return }
+      simulator.start(device)
+      showSimulator(platform)
     }
+    simulatorPicker = picker
+    LodyShell.shared.presentNative(picker, title: String(localized: Self.deviceKey(platform, "choose"), bundle: .lody), grabber: true)
   }
   private func showSimulator(_ platform: DevicePlatform) {
     guard let simulator = devicePreviews[platform] else { return }
@@ -254,7 +256,7 @@ extension SessionController {
         ])
       }
     }
-    return ["id": "browser", "symbol": "safari", "busy": browserBusy, "tap": true, "tint": "primary", "menuTitle": preview.label, "actions": actions,
+    return ["id": "browser", "symbol": "safari", "busy": browserBusy && connectingBrowser == nil, "tap": true, "tint": "primary", "menuTitle": preview.label, "actions": actions,
       "accessibilityLabel": String.localizedStringWithFormat(String(localized: "session.preview.open", bundle: .lody), String(describing: preview.label))]
   }
 
@@ -313,7 +315,7 @@ extension SessionController {
     } else { openSimulator(platform) }
   }
 
-  private func browserAction(_ action: String) {
+  private func browserAction(_ action: String, retrying: BrowserPreviewController? = nil) {
     let state = source.state
     let sessionKey = previewSessionKey(state)
     let isStop = action == "stop" || action == "stop-process"
@@ -326,7 +328,7 @@ extension SessionController {
     }
 
     if !isStop, action != "copy", let cached = previewCache.browser(for: sessionKey) {
-      presentCachedBrowser(cached, state: state, sessionKey: sessionKey)
+      presentBrowser(cached.controller, state: state, sessionKey: sessionKey)
       if cached.isValid() {
         verifyCachedBrowserPreview(cached, state: state, sessionKey: sessionKey)
       } else {
@@ -337,11 +339,27 @@ extension SessionController {
       return
     }
 
+    let opening = !isStop && action != "copy"
+    if opening, let connectingBrowser {
+      presentBrowser(connectingBrowser, state: state, sessionKey: sessionKey)
+      return
+    }
     guard !browserBusy else { return }
-    browserBusy = true; renderComposer()
+    let panel = opening ? (retrying ?? BrowserPreviewController()) : nil
+    if let panel {
+      connectingBrowser = panel
+      panel.showConnecting()
+      if retrying == nil { presentBrowser(panel, state: state, sessionKey: sessionKey) }
+    }
+    browserBusy = true
+    if !opening { renderComposer() }
     Task { [weak self] in
       guard let self else { return }
-      defer { browserBusy = false; renderComposer() }
+      defer {
+        connectingBrowser = nil
+        browserBusy = false
+        renderComposer()
+      }
       do {
         if isStop {
           browserCheckTask?.cancel()
@@ -350,10 +368,13 @@ extension SessionController {
         let command: RuntimeContract.SessionPreviewParamsAction = isStop ? .revoke : .create
         let reply = try await requestBrowserPreview(state, command, false, stopProcess)
         guard source.state.key == state.key else { throw OutboxError.scopeExpired }
-        guard viewIfLoaded?.window != nil else { return }
+        guard panel != nil || viewIfLoaded?.window != nil else { return }
         if let error = reply.error {
           if !isStop, SessionRemotePreview.isBrowserServerStoppedError(error) {
-            presentBrowserPreviewEmpty(stoppedLabel: feed?.state.preview?.label)
+            let label = feed?.state.preview?.label
+            if let panel {
+              showOpeningError(panel, browserEmptyMessage(label), state: state, stopped: true)
+            } else { presentBrowserPreviewEmpty(stoppedLabel: label) }
             return
           }
           let message = error == "unsupported" ? String(localized: "session.preview.unsupported", bundle: .lody) : reply.message ?? String(localized: "session.preview.generic", bundle: .lody)
@@ -372,32 +393,41 @@ extension SessionController {
           throw SettingsError(String(localized: "session.preview.generic", bundle: .lody))
         }
         let expiresAt = SessionPreviewCache.resolveExpiresAt(reply.expiresAt)
-        let entry: SessionPreviewCache.BrowserEntry
-        if let existing = previewCache.browser(for: sessionKey) {
+        if let panel {
+          previewCache.storeBrowser(url: url, expiresAt: expiresAt, controller: panel, for: sessionKey)
+          panel.connected(to: url)
+        } else if let existing = previewCache.browser(for: sessionKey) {
           existing.url = url
           existing.expiresAt = expiresAt
           existing.controller.updateCachedURL(url)
-          entry = existing
         } else {
-          let controller = BrowserPreviewController(url: url)
-          entry = previewCache.storeBrowser(url: url, expiresAt: expiresAt, controller: controller, for: sessionKey)
+          previewCache.storeBrowser(url: url, expiresAt: expiresAt, controller: BrowserPreviewController(url: url), for: sessionKey)
         }
         if action == "copy" {
           UIPasteboard.general.string = url.absoluteString
           LodyToastOverlay.shared.show(message: String(localized: "session.preview.copied", bundle: .lody), kind: .neutral)
-        } else {
-          entry.controller.linkStatus = .idle
-          presentCachedBrowser(entry, state: state, sessionKey: sessionKey)
         }
       } catch {
-        guard viewIfLoaded?.window != nil else { return }
-        presentBrowserError(error)
+        if let panel {
+          showOpeningError(panel, SessionRemotePreview.browserErrorMessage(for: error), state: state)
+        } else if viewIfLoaded?.window != nil { presentBrowserError(error) }
       }
     }
   }
 
-  private func presentCachedBrowser(_ entry: SessionPreviewCache.BrowserEntry, state: SessionListState, sessionKey: SessionPreviewCache.SessionKey) {
-    let controller = entry.controller
+  private func showOpeningError(_ panel: BrowserPreviewController, _ message: String, state: SessionListState, stopped: Bool = false) {
+    let insert: @MainActor () -> Void = { [weak self, weak panel] in
+      guard let self, let panel, source.state.key == state.key else { return }
+      LodyShell.shared.close(from: panel)
+      insertBrowserPrompt()
+    }
+    panel.showFailure(message, retry: { [weak self, weak panel] in
+      guard let self, let panel, source.state.key == state.key else { return }
+      browserAction("open", retrying: panel)
+    }, insert: stopped ? insert : nil)
+  }
+
+  private func presentBrowser(_ controller: BrowserPreviewController, state: SessionListState, sessionKey: SessionPreviewCache.SessionKey) {
     controller.canStopProcess = supportsPreviewStopProcess(state)
     controller.onRegenerate = { [weak self] in
       self?.regenerateBrowserPreview(state: state, sessionKey: sessionKey)
