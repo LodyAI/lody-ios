@@ -10,7 +10,7 @@ minimumReleaseAgeExclude:
   - '@loro-dev/streams-client@0.16.0 || 0.17.1'
   - '@loro-dev/streams-crdt@0.24.0 || 0.26.2'
   - 'loro-repo@0.29.2'
-  - 'loro-crdt@1.19.1'
+  - 'loro-crdt@1.21.0'
 
 overrides:
   happy-dom: 21.0.4
