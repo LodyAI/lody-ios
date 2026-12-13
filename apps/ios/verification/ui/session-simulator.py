@@ -57,3 +57,13 @@ ui.wait(lambda items: not any(i.get('AXUniqueId') == 'simulator-preview-expand' 
 ui.element('session-input')
 ui.capture('closed')
 print('PASS: native full-screen and PiP reuse one decoder, both returns zoom into a visible stand-in, and Close hides the preview.')
+
+# A cold browser failure stays in the panel. Retry replaces it in place.
+ui.axe('tap', '--label', catalog.text('session.preview.open', target='localhost:5173'))
+insert = catalog.text('session.remotePreview.browserEmpty.insert')
+ui.wait(lambda items: any(i.get('AXLabel') == insert for i in items), 'Stopped server action missing')
+ui.capture('browser-stopped')
+ui.axe('tap', '--label', catalog.text('common.retry'))
+ui.wait(lambda items: any(i.get('AXLabel') == 'Fixture tunnel unavailable' for i in items)
+        and not any(i.get('AXLabel') == insert for i in items), 'Retry did not update the panel')
+ui.capture('browser-retry')

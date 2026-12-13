@@ -136,7 +136,12 @@ final class SimulatorPickerController: UIViewController {
   private let store: SessionSimulator, selected: (SessionSimulator.Device) -> Void, list = LodyGroupedList(frame: .zero)
   private var devices: [SessionSimulator.Device] = [], error = "", task: Task<Void, Never>?
 
-  init(store: SessionSimulator, selected: @escaping (SessionSimulator.Device) -> Void) {
+  private let onResume: (@MainActor () -> Void)?
+  private var appeared = false
+  private var resumed = false
+
+  init(store: SessionSimulator, onResume: (@MainActor () -> Void)? = nil, selected: @escaping (SessionSimulator.Device) -> Void) {
+    self.onResume = onResume
     self.store = store; self.selected = selected; super.init(nibName: nil, bundle: nil)
   }
   @available(*, unavailable)
@@ -154,10 +159,34 @@ final class SimulatorPickerController: UIViewController {
     load()
   }
 
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    appeared = true
+    showResumedDevice()
+  }
+
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    appeared = false
+  }
+
+  private func showResumedDevice() {
+    guard resumed, appeared, let onResume, let navigationController, !navigationController.isBeingDismissed else { return }
+    resumed = false
+    navigationController.dismiss(animated: true, completion: onResume)
+  }
+
   private func load() {
     task?.cancel(); error = ""; list.setLoading(true)
     task = Task { [weak self, store] in
       do {
+        if self?.onResume != nil, try await store.resume() {
+          guard !Task.isCancelled, let self else { return }
+          resumed = true
+          showResumedDevice()
+          return
+        }
+        guard !Task.isCancelled, self != nil else { return }
         let d = try await store.devices(); guard !Task.isCancelled, let self else { return }; self.devices = d
       } catch { guard !Task.isCancelled, let self else { return }; self.error = error.localizedDescription }
       self?.render()
