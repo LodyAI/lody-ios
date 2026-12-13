@@ -78,6 +78,18 @@ import Security
       guard response["requesterUserId"] as? String == userId, let token = response["requestToken"] as? String, !token.isEmpty else { throw failure() }
       return token
     }
+    if operation == "automationToken" {
+      guard let intent = args["intent"] as? [String: Any], intent["workspaceId"] as? String == workspace else { throw failure() }
+      let response: [String: Any]
+      do {
+        response = try await request("\(BackendEnvironment.site)/api/session-automation/request-token", credential: credential, body: intent, transport: transport)
+      } catch let error as HTTPStatus {
+        return ["status": error.code]
+      }
+      try check()
+      guard response["requesterUserId"] as? String == userId, let token = response["requestToken"] as? String, !token.isEmpty else { throw failure() }
+      return token
+    }
     guard operation == "api", let method = args["method"] as? String,
       ["getManagement", "beginDeployment", "publishDeployment", "resetCredential", "revoke"].contains(method),
       let values = args["args"] as? [String: Any] else { throw failure() }

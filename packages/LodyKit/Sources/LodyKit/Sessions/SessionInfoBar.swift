@@ -96,9 +96,10 @@ struct SessionInfoBar: Equatable {
     case fixCi = "fix-ci-errors"
     case readyForReview = "ready-for-review"
     case merge
+    case autoDeliver = "auto-deliver"
 
     /// Direct GitHub writes rather than agent prompts.
-    var direct: Bool { self == .merge || self == .readyForReview }
+    var direct: Bool { self == .merge || self == .readyForReview || self == .autoDeliver }
   }
 
   /// One row of the linked-PR list (web `SessionPullRequestLinkListItem`).
@@ -129,13 +130,13 @@ struct SessionInfoBar: Equatable {
   /// of one repository, and the actions apply to the whole group.
   var group: SessionProjectRun?
 
-  init(session: SessionItem, repository: String, busy: Bool) {
+  init(session: SessionItem, repository: String, busy: Bool, canAutoDeliver: Bool = false) {
     added = session.diff["add"] ?? 0
     removed = session.diff["del"] ?? 0
     files = session.diff["files"]
     if let run = session.projectRun, !run.members.isEmpty {
       group = run
-      actions = busy ? [] : Self.groupActions(session: session, run: run)
+      actions = busy ? [] : Self.groupActions(session: session, run: run, canAutoDeliver: canAutoDeliver)
       return
     }
     self.repository = repository
@@ -147,7 +148,7 @@ struct SessionInfoBar: Equatable {
       ?? session.pullRequests.last
     pullRequest = primary
     links = Self.links(session: session, primary: primary)
-    actions = Self.actions(session: session, pullRequest: pullRequest, repository: repository, busy: busy)
+    actions = Self.actions(session: session, pullRequest: pullRequest, repository: repository, busy: busy, canAutoDeliver: canAutoDeliver)
   }
 
   static func links(session: SessionItem, primary: SessionPullRequest?) -> [LinkItem] {
@@ -176,7 +177,7 @@ struct SessionInfoBar: Equatable {
   /// Web keeps Create PR and Commit & Push conversation-wide for a group (scoped by
   /// `withProjectGroupPrScope`); PR-bound actions (merge, ready, CI, conflicts) belong to one
   /// member's PR and are reached from that member's PR page.
-  static func groupActions(session: SessionItem, run: SessionProjectRun) -> [Action] {
+  static func groupActions(session: SessionItem, run: SessionProjectRun, canAutoDeliver: Bool = false) -> [Action] {
     let unpublished = session.workspaceDirty || session.workspaceUnpushed
       || run.members.contains { $0.dirty == true || $0.unpushed == true }
     let reported = run.members.contains { $0.diff != nil || $0.dirty != nil || $0.unpushed != nil }
@@ -193,16 +194,25 @@ struct SessionInfoBar: Equatable {
     let commit: [Action] = unpublished ? [.commitAndPush] : []
     // Without any PR, creating one leads as for a single repository; once PRs exist,
     // unpublished work outranks opening the remaining ones.
-    return run.pullRequests.isEmpty ? create + commit : commit + create
+    var list = run.pullRequests.isEmpty ? create + commit : commit + create
+    let hasOpenPr = run.pullRequests.contains { ["open", "draft"].contains($0.status) }
+    if canAutoDeliver, hasOpenPr || needsPullRequest || unpublished {
+      list.append(.autoDeliver)
+    }
+    return list
   }
 
-  static func actions(session: SessionItem, pullRequest: SessionPullRequest?, repository: String, busy: Bool) -> [Action] {
+  static func actions(session: SessionItem, pullRequest: SessionPullRequest?, repository: String, busy: Bool, canAutoDeliver: Bool = false) -> [Action] {
     guard !repository.isEmpty, !busy else { return [] }
     let dirty = session.workspaceDirty
     guard let pullRequest else {
       // Create PR needs anything to base a PR on, committed or not; Commit & Push needs uncommitted work.
       let changed = dirty || hasChanges(session.diff)
-      return (changed ? [.createPr, .createDraftPr] : []) + (dirty ? [.commitAndPush] : [])
+      var list: [Action] = []
+      if changed { list.append(contentsOf: [.createPr, .createDraftPr]) }
+      if dirty { list.append(.commitAndPush) }
+      if changed, canAutoDeliver { list.append(.autoDeliver) }
+      return list
     }
     if ["merged", "closed"].contains(pullRequest.status) { return [] }
     // Unpublished work outranks everything: the PR head is not the author's latest work.
@@ -214,6 +224,7 @@ struct SessionInfoBar: Equatable {
     // Web `resolveSessionInfoBarGitHubActionIds`: Merge whenever GitHub would accept it, clean or
     // unstable (checks running or failing but not required). A demoted merge stays in the menu.
     if ["c", "u"].contains(pullRequest.merge) { actions.append(.merge) }
+    if canAutoDeliver { actions.append(.autoDeliver) }
     return actions
   }
 
@@ -240,7 +251,7 @@ struct SessionInfoBar: Equatable {
     case .fixCi:
       guard let pullRequest else { return "" }
       return String(format: text("fixCi"), pullRequest.repository, "#\(pullRequest.number)", pullRequestURL)
-    case .readyForReview, .merge:
+    case .readyForReview, .merge, .autoDeliver:
       return ""
     }
   }

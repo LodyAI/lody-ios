@@ -60,6 +60,18 @@ struct SessionProjectRun: Decodable, Equatable, Sendable {
   var pullRequests: [SessionPullRequest] { members.compactMap(\.pullRequest) }
 }
 
+/// Auto delivery progress for a conversation's pull request (`SessionMeta.autoDelivery`).
+struct SessionAutoDelivery: Decodable, Equatable, Sendable {
+  var state: String
+  var attempt: Int?
+  var reason: String?
+  var blockReason: String?
+  var prUrl: String?
+  var prIndex: Int?
+  var prTotal: Int?
+  var updatedAt: Double = 0
+}
+
 struct SessionItem: Equatable, Sendable {
   var id: String
   var title = ""
@@ -109,6 +121,8 @@ struct SessionItem: Equatable, Sendable {
   /// Uncommitted changes / local commits the remote lacks (the action bar's Commit & Push).
   var workspaceDirty = false
   var workspaceUnpushed = false
+  /// Auto delivery progress written by the owning machine (`SessionMeta.autoDelivery`).
+  var autoDelivery: SessionAutoDelivery?
   /// Present for Project group conversations.
   var projectRun: SessionProjectRun?
   /// A local creation the catalog has not read back yet (Outbox); the runtime layout cannot list it.
@@ -157,7 +171,7 @@ extension SessionItem: Decodable {
     case childSessionPlacement, parentSessionId, lastMessageAt, lastReadAt, awaitingUserSince, branchName, baseBranch, lastModel, diff, machineId
     case latestUserMsgId, lastHandledUserMsgId, lastFailedUserMsgId, lastSeenFailedUserMsgId
     case cliType, agentType, resume, pullRequests, pullRequestLinks, iosSimulatorPreviewRequestId, androidEmulatorPreviewRequestId, userId, agentConfigId
-    case workspaceDirty, workspaceUnpushed, projectRun
+    case workspaceDirty, workspaceUnpushed, autoDelivery, projectRun
   }
 
   private struct Model: Decodable {
@@ -208,6 +222,7 @@ extension SessionItem: Decodable {
     androidEmulatorPreviewRequestId = present(value(.androidEmulatorPreviewRequestId))
     workspaceDirty = value(.workspaceDirty) ?? false
     workspaceUnpushed = value(.workspaceUnpushed) ?? false
+    autoDelivery = value(.autoDelivery)
     projectRun = value(.projectRun)
     modelNeverRan = values.contains(.lastModel) && ((try? values.decodeNil(forKey: .lastModel)) ?? false)
     if let model: Model = value(.lastModel) {

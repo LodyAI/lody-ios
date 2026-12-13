@@ -19,6 +19,7 @@ import { resolveSessionWorkspacePath } from '../../protocol/session-workspace-pa
 import {
   archiveSession,
   setTabClosed,
+  setCollaborationStopped,
   deleteSession,
   markSessionRead,
   markSessionUnread,
@@ -679,6 +680,12 @@ export function registerSessions(
   channel.handle('setTabClosed', async (args) => {
     const replica = metaWrite(args);
     await setTabClosed(args, replica);
+    republish(replica);
+    return {};
+  });
+  channel.handle('setCollaborationStopped', async (args) => {
+    const replica = metaWrite(args);
+    await setCollaborationStopped(args, replica);
     republish(replica);
     return {};
   });

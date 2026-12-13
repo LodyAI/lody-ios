@@ -382,6 +382,11 @@
       "result": "SendTurnResult",
       "timeoutMs": 90000
     },
+    "sessionAutomation": {
+      "params": "SessionAutomationParams",
+      "result": "SessionAutomationResult",
+      "timeoutMs": 45000
+    },
     "sessionLiveStatus": {
       "params": "SessionLiveStatusParams",
       "result": "SessionLiveStatusResult",
@@ -406,6 +411,11 @@
       "params": "SetActiveParams",
       "result": "Empty",
       "timeoutMs": 10000
+    },
+    "setCollaborationStopped": {
+      "params": "SetCollaborationStoppedParams",
+      "result": "Empty",
+      "timeoutMs": 45000
     },
     "setSessionOwner": {
       "params": "SetSessionOwnerParams",
@@ -1555,6 +1565,77 @@
         "archived": { "type": "boolean" }
       },
       "required": ["workspaceId", "sessionId", "archived"]
+    },
+    "AutomationAutoDeliverOptions": {
+      "type": "object",
+      "properties": {
+        "fixCi": { "type": "boolean" },
+        "resolveConflicts": { "type": "boolean" },
+        "merge": { "type": "boolean" },
+        "mergeMethod": {
+          "type": "string",
+          "enum": ["auto", "squash", "merge", "rebase"]
+        },
+        "prUrls": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      },
+      "required": ["fixCi", "resolveConflicts", "merge"]
+    },
+    "AutomationCompactWhenIdle": {
+      "type": "object",
+      "properties": {
+        "contextTokens": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cacheTtlMs": {
+          "type": "integer",
+          "minimum": 60000,
+          "maximum": 86400000
+        },
+        "leadTimeMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["contextTokens", "cacheTtlMs", "leadTimeMs"]
+    },
+    "AutomationSettings": {
+      "type": "object",
+      "properties": {
+        "recoverCapacity": { "type": "boolean" },
+        "archiveAfterMerge": { "type": "boolean" },
+        "compactWhenIdleEnabled": { "type": "boolean" },
+        "compactWhenIdle": { "$ref": "AutomationCompactWhenIdle" },
+        "autoDeliverEnabled": { "type": "boolean" },
+        "autoDeliver": { "$ref": "AutomationAutoDeliverOptions" }
+      }
+    },
+    "AutomationWait": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "sessionId": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" },
+        "state": { "type": "string", "minLength": 1 },
+        "nextCheckAt": { "type": "number" },
+        "expiresAt": { "type": "number" },
+        "lastError": { "type": "string" },
+        "continuation": { "$ref": "AutomationWaitContinuation" }
+      },
+      "required": ["id", "sessionId", "state", "nextCheckAt"]
+    },
+    "AutomationWaitContinuation": {
+      "type": "object",
+      "properties": {
+        "state": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" }
+      },
+      "required": ["state"]
     },
     "BillingEntitlement": {
       "type": "object",
@@ -6420,6 +6501,61 @@
         }
       ]
     },
+    "SessionAutomationCommand": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": { "action": { "type": "string", "const": "list" } },
+          "required": ["action"]
+        },
+        {
+          "type": "object",
+          "properties": { "action": { "type": "string", "const": "settings" } },
+          "required": ["action"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": { "type": "string", "const": "configure" },
+            "settings": { "$ref": "AutomationSettings" }
+          },
+          "required": ["action", "settings"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": { "type": "string", "const": "cancel" },
+            "id": { "type": "string", "minLength": 1 }
+          },
+          "required": ["action", "id"]
+        }
+      ]
+    },
+    "SessionAutomationParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "sessionId": { "type": "string", "minLength": 1 },
+        "userId": { "type": "string" },
+        "command": { "$ref": "SessionAutomationCommand" }
+      },
+      "required": ["workspaceId", "sessionId", "userId", "command"]
+    },
+    "SessionAutomationResult": {
+      "type": "object",
+      "properties": {
+        "ok": { "type": "boolean" },
+        "waits": { "type": "array", "items": { "$ref": "AutomationWait" } },
+        "settings": { "$ref": "AutomationSettings" },
+        "error": { "type": "string" },
+        "status": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["ok"]
+    },
     "SessionBackgroundWork": {
       "type": "object",
       "properties": {
@@ -6637,6 +6773,15 @@
       "type": "object",
       "properties": { "active": { "type": "boolean" } },
       "required": ["active"]
+    },
+    "SetCollaborationStoppedParams": {
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "sessionId": { "type": "string", "minLength": 1 },
+        "stopped": { "type": "boolean" }
+      },
+      "required": ["workspaceId", "sessionId", "stopped"]
     },
     "SetSessionOwnerParams": {
       "type": "object",
@@ -6936,6 +7081,60 @@
                     "sessionId",
                     "runtimeNonce",
                     "requestId",
+                    "operation"
+                  ]
+                }
+              },
+              "required": ["intent"]
+            }
+          },
+          "required": ["workspaceId", "operation", "args"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "operation": { "type": "string", "const": "automationToken" },
+            "args": {
+              "type": "object",
+              "properties": {
+                "intent": {
+                  "type": "object",
+                  "properties": {
+                    "workspaceId": { "type": "string", "minLength": 1 },
+                    "machineId": { "type": "string", "minLength": 1 },
+                    "sessionId": { "type": "string", "minLength": 1 },
+                    "runtimeNonce": { "type": "string" },
+                    "requestId": { "type": "string", "minLength": 1 },
+                    "responseKey": {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "rpc-secret-public-key-v2"
+                        },
+                        "algorithm": {
+                          "type": "string",
+                          "const": "XWING-HPKE-CHACHA20POLY1305"
+                        },
+                        "keyId": { "type": "string", "minLength": 1 },
+                        "publicKey": { "type": "string", "minLength": 1 }
+                      },
+                      "required": ["type", "algorithm", "keyId", "publicKey"]
+                    },
+                    "operation": {
+                      "type": "object",
+                      "propertyNames": { "type": "string" },
+                      "additionalProperties": {}
+                    }
+                  },
+                  "required": [
+                    "workspaceId",
+                    "machineId",
+                    "sessionId",
+                    "runtimeNonce",
+                    "requestId",
+                    "responseKey",
                     "operation"
                   ]
                 }

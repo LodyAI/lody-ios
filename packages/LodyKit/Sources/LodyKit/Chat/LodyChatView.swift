@@ -111,6 +111,17 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
   /// Accept (`true`) or dismiss an Agent's proposal row; the owner reports back through `setProposalState`.
   var onProposalDecision: (_ row: ChatRow, _ accept: Bool) -> Void = { _, _ in }
   var onProposalOpenSchedule: (String) -> Void = { _ in }
+  var automationNotes: [ChatAutomationNoteItem] = []
+  var automationBusy = false
+  var onAutomationNotePress: (ChatAutomationNoteItem) -> Void = { _ in }
+  var onAutomationNoteResume: (ChatAutomationNoteItem) -> Void = { _ in }
+  var onAutomationNoteSecondaryAction: (ChatAutomationNoteItem) -> Void = { _ in }
+  func setAutomationNotes(_ notes: [ChatAutomationNoteItem], busy: Bool = false) {
+    guard automationNotes != notes || automationBusy != busy else { return }
+    automationNotes = notes
+    automationBusy = busy
+    applyRows()
+  }
   /// Web's sign-in beside an `acp_auth_required` failure; set when the session's agent can authenticate.
   var agentSignInAvailable = false
   var onAgentSignIn: () -> Void = {}
@@ -483,6 +494,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
     collection.register(ChatHistoryHeader.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader, withReuseIdentifier: "history")
     collection.register(ChatErrorCell.self, forCellWithReuseIdentifier: "error")
     collection.register(ChatProposalCell.self, forCellWithReuseIdentifier: "proposal")
+    collection.register(ChatAutomationCell.self, forCellWithReuseIdentifier: "automation-note")
     collection.register(ChatFileCardCell.self, forCellWithReuseIdentifier: "file-card")
     collection.register(ChatOperationCell.self, forCellWithReuseIdentifier: "operation")
     collection.register(ChatSubagentCell.self, forCellWithReuseIdentifier: "subagent")
@@ -502,6 +514,14 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         cell.onDetail = { [weak self] in self?.onActivityPress(["entryId": row.entryID, "itemId": row.itemID]) }
         cell.onRetry = { [weak self] in self?.onErrorRetry(["entryId": row.entryID, "itemId": row.itemID, "id": UUID().uuidString.lowercased()]) }
         cell.onSignIn = { [weak self] in self?.onAgentSignIn() }
+        return cell
+      }
+      if row.kind == "automation_note", let note = row.automationNote {
+        let cell = collection.dequeueReusableCell(withReuseIdentifier: "automation-note", for: index) as! ChatAutomationCell
+        cell.configure(note, busy: automationBusy)
+        cell.onPress = { [weak self] in self?.onAutomationNotePress(note) }
+        cell.onResume = { [weak self] in self?.onAutomationNoteResume(note) }
+        cell.onSecondaryAction = { [weak self] in self?.onAutomationNoteSecondaryAction(note) }
         return cell
       }
       if row.kind == "proposal" {

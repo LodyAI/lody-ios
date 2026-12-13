@@ -1,9 +1,19 @@
 import { projectAgentUsage, legacyAgentQuotas } from './agent-usage.ts';
 import { pullRequestLinks, pullRequestReferences } from './pull-request.ts';
 import { projectRunOf } from './project-run.ts';
-import type { Catalog, Project, Session } from '../models/catalog.ts';
+import type {
+  Catalog,
+  Project,
+  Session,
+  SessionAutoDelivery,
+} from '../models/catalog.ts';
 
-export type { Catalog, Project, Session } from '../models/catalog.ts';
+export type {
+  Catalog,
+  Project,
+  Session,
+  SessionAutoDelivery,
+} from '../models/catalog.ts';
 
 /** A connected repository can host its first session without a catalog entry. */
 export function githubProject(repo: string): Project | undefined {
@@ -84,6 +94,43 @@ const diffOf = (value: unknown) => {
   return files !== undefined || add || del
     ? { add, del, ...(files === undefined ? {} : { files }) }
     : undefined;
+};
+const AUTO_DELIVERY_STATES = new Set<SessionAutoDelivery['state']>([
+  'pr',
+  'ci',
+  'fix',
+  'conflict',
+  'merge',
+  'ready',
+  'merged',
+  'stalled',
+]);
+const positiveInt = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isInteger(value) && value > 0
+    ? value
+    : undefined;
+const autoDeliveryOf = (value: unknown): SessionAutoDelivery | undefined => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  const raw = object(value);
+  const state = text(raw.state).trim() as SessionAutoDelivery['state'];
+  if (!AUTO_DELIVERY_STATES.has(state)) return;
+  const updatedAt = stamp(raw.updatedAt);
+  const attempt = positiveInt(raw.attempt);
+  const reason = text(raw.reason).trim() || undefined;
+  const blockReason = text(raw.blockReason).trim() || undefined;
+  const prUrl = text(raw.prUrl).trim() || undefined;
+  const prIndex = positiveInt(raw.prIndex);
+  const prTotal = positiveInt(raw.prTotal);
+  return {
+    state,
+    ...(attempt !== undefined ? { attempt } : {}),
+    ...(reason !== undefined ? { reason } : {}),
+    ...(blockReason !== undefined ? { blockReason } : {}),
+    ...(prUrl !== undefined ? { prUrl } : {}),
+    ...(prIndex !== undefined ? { prIndex } : {}),
+    ...(prTotal !== undefined ? { prTotal } : {}),
+    updatedAt: updatedAt !== undefined && updatedAt >= 0 ? updatedAt : 0,
+  };
 };
 export function projectRows(
   rows: Row[],
@@ -208,6 +255,7 @@ export function projectRows(
     );
     const links = pullRequestLinks(value, pullRequests);
     const projectRun = runId ? projectRunOf(run, pullRequests) : undefined;
+    const autoDelivery = autoDeliveryOf(value.autoDelivery);
     sessions.push({
       lastModel: modelOf(value.lastModel),
       contextWindowUsage: contextWindowOf(value.contextWindowUsage),
@@ -259,6 +307,7 @@ export function projectRows(
       diff: diffOf(value.diffStats),
       workspaceDirty: value.workspaceDirty === true || undefined,
       workspaceUnpushed: value.workspaceUnpushed === true || undefined,
+      ...(autoDelivery ? { autoDelivery } : {}),
       ...(projectRun ? { projectRun } : {}),
     });
     if (runId) {

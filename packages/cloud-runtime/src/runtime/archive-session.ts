@@ -360,3 +360,39 @@ export async function setTabClosed(
     staged.set(['m', room, 'isTabClosed'], args.closed);
   });
 }
+
+/**
+ * Stops or resumes collaboration across a conversation tree (Web `setTreeCollaborationStopped`).
+ * Requires every involved machine to advertise `sessionCollaborationControl >= 1`.
+ */
+export async function setCollaborationStopped(
+  args: { sessionId: string; stopped: boolean },
+  meta: { flock: Flock; client: StreamsClient },
+) {
+  if (!args.sessionId || typeof args.stopped !== 'boolean')
+    throw new Error('invalid_session');
+  const room = `session-${args.sessionId}`;
+  if (!sessionPresent(meta.flock, room)) throw new Error('session_not_found');
+  const ids = lifecycleSessionIds(meta.flock, args.sessionId);
+  const machines = new Set<string>();
+  for (const id of ids) {
+    const machineId = String(
+      docFields(meta.flock, `session-${id}`).machineId ?? '',
+    );
+    if (machineId) machines.add(machineId);
+  }
+  for (const machineId of machines) {
+    const machineFields = docFields(meta.flock, `machine-${machineId}`);
+    const caps = object(machineFields.protocolCapabilities);
+    const version = Number(caps.sessionCollaborationControl ?? 0);
+    if (!Number.isFinite(version) || version < 1) {
+      throw new Error('collaboration_control_unsupported');
+    }
+  }
+  const ordered = args.stopped ? ids : [...ids].reverse();
+  await stageFlockAppend(meta.flock, meta.client, (staged) => {
+    for (const id of ordered) {
+      staged.set(['m', `session-${id}`, 'collaborationStopped'], args.stopped);
+    }
+  });
+}

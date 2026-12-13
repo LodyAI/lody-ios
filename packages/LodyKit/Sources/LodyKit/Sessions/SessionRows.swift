@@ -22,7 +22,7 @@ enum SessionState: String, Sendable {
       self = state
       return
     }
-    if session.awaitingUserSince != nil {
+    if session.awaitingUserSince != nil || (!session.isTabClosed && session.autoDelivery?.state == "stalled") {
       self = .attention
       return
     }

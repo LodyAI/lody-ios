@@ -127,6 +127,10 @@ export const SetTabClosedParams = z
   .object({ workspaceId, sessionId, closed: z.boolean() })
   .meta({ id: 'SetTabClosedParams' });
 
+export const SetCollaborationStoppedParams = z
+  .object({ workspaceId, sessionId, stopped: z.boolean() })
+  .meta({ id: 'SetCollaborationStoppedParams' });
+
 export const UnlinkPullRequestParams = z
   .object({ workspaceId, sessionId, url: z.string() })
   .meta({ id: 'UnlinkPullRequestParams' });

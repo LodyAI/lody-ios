@@ -464,6 +464,18 @@ extension LodyChatView {
     expandedPlans.formIntersection(retainedIDs)
     awaitingPlansOpened.formIntersection(retainedIDs)
     projected = prepareHistory(projected)
+    if !tabClosed, processEntryID.isEmpty, !automationNotes.isEmpty {
+      for note in automationNotes {
+        projected.append(ChatRow(
+          id: "__automation__:" + note.id,
+          entryID: "__automation__",
+          kind: "automation_note",
+          text: note.title,
+          detail: note.detail,
+          automationNote: note
+        ))
+      }
+    }
     let insertingHistory = previousHistoryStart != nil && previousHistoryStart != historyStartID
     // Starting/waiting for a page changes only the header, not the collection.
     if preparingHistory, projected.count == rows.count,
