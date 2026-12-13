@@ -84,9 +84,19 @@ export function registerSharing(ctx: RuntimeContext) {
           params,
           getGrant,
           AbortSignal.timeout(timeoutMs),
+          undefined,
+          timeoutMs,
         ),
       mintToken: (intent: object) =>
         ctx.broker('previewToken', { intent }).catch(() => undefined),
+    };
+  }
+  function webPreviewControl(sessionId: string, userId: string) {
+    const control = previewControl(sessionId, userId);
+    return {
+      ...control,
+      directWeb:
+        (machineCapabilities(control.machineId)?.previewControl ?? 0) >= 2,
     };
   }
   channel.handle('sessionSharing', async (args) => {
@@ -104,13 +114,13 @@ export function registerSharing(ctx: RuntimeContext) {
     if (args.action === 'status') {
       await waitMetaCatchUp(workspace);
       if (state.workspace !== workspace) throw new Error('workspace_changed');
-      const control = previewControl(args.sessionId, args.userId);
+      const control = webPreviewControl(args.sessionId, args.userId);
       return statusPreview({ ...control, target });
     }
     if (args.action === 'revoke') {
       await waitMetaCatchUp(workspace);
       if (state.workspace !== workspace) throw new Error('workspace_changed');
-      const control = previewControl(args.sessionId, args.userId);
+      const control = webPreviewControl(args.sessionId, args.userId);
       const stopProcess = args.stopProcess === true;
       if (stopProcess) {
         const capabilities = machineCapabilities(control.machineId);
@@ -126,7 +136,7 @@ export function registerSharing(ctx: RuntimeContext) {
     if (!target) return { error: 'unavailable' };
     await waitMetaCatchUp(workspace);
     if (state.workspace !== workspace) throw new Error('workspace_changed');
-    const control = previewControl(args.sessionId, args.userId);
+    const control = webPreviewControl(args.sessionId, args.userId);
     return createPreview({ ...control, target, restart: args.restart });
   });
   function machineCapabilities(machineId: string) {

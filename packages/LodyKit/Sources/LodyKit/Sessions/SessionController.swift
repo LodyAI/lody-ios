@@ -45,7 +45,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   var devicePreviews: [DevicePlatform: SessionSimulator] = [:]
   /// Most recently opened platform first; the floating preview shows the first that is live.
   var devicePreviewOrder: [DevicePlatform] = []
-  var openingSimulator = false
+  weak var simulatorPicker: SimulatorPickerController?
+  var connectingBrowser: BrowserPreviewController?
   var browserBusy = false
   var browserCheckTask: Task<Void, Never>?
   let previewCache: SessionPreviewCache

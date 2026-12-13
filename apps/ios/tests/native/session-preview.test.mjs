@@ -447,7 +447,8 @@ test('device control reuses key for secretless list/stop and mints fresh keys fo
 
 const sharingBundle = await build({
   stdin: {
-    contents: "export { registerSharing } from './handlers/sharing.ts';",
+    contents:
+      "export { registerSharing } from './handlers/sharing.ts'; export { setSessionDoc } from './session'; export { setRpcHandler } from './machine-rpc';",
     resolveDir: new URL(
       '../../../../packages/cloud-runtime/src/runtime/',
       import.meta.url,
@@ -462,22 +463,20 @@ const sharingBundle = await build({
     {
       name: 'sharing-handler-stubs',
       setup(b) {
-        b.onResolve({ filter: /^\.\.\/machine-rpc$/ }, () => ({
+        b.onResolve({ filter: /^\.\.?\/machine-rpc$/ }, () => ({
           path: 'machine-rpc',
           namespace: 'stub',
         }));
         b.onLoad({ filter: /^machine-rpc$/, namespace: 'stub' }, () => ({
           contents: `
-            export const rpcCalls = [];
             export let rpcHandler = async () => ({ result: { success: true } });
             export function setRpcHandler(fn) { rpcHandler = fn; }
-            export async function machineRpc(workspaceId, machineId, method, params) {
-              rpcCalls.push({ workspaceId, machineId, method, params });
-              return rpcHandler({ workspaceId, machineId, method, params });
+            export async function machineRpc(workspaceId, machineId, method, params, grant, signal, progress, timeoutMs) {
+              return rpcHandler({ workspaceId, machineId, method, params, timeoutMs });
             }
           `,
         }));
-        b.onResolve({ filter: /^\.\.\/session$/ }, () => ({
+        b.onResolve({ filter: /^\.\.?\/session$/ }, () => ({
           path: 'session',
           namespace: 'stub',
         }));
@@ -511,9 +510,82 @@ const sharingBundle = await build({
     },
   ],
 });
-const { registerSharing } = await import(
+const { registerSharing, setSessionDoc, setRpcHandler } = await import(
   `data:text/javascript;base64,${Buffer.from(sharingBundle.outputFiles[0].text).toString('base64')}`
 );
+
+test('v2 browser opens with one direct request and keeps signed stop-process control', async () => {
+  const handlers = new Map();
+  const capabilities = { previewControl: 2, previewStopProcess: 1 };
+  const state = {
+    workspace: 'w',
+    userId: 'u',
+    unhealthy: new Set(),
+    metaReplica: { flock: { get: () => capabilities } },
+    catalogs: new Map([
+      ['meta', { sessions: [{ id: 's', machineId: 'm', projectId: 'p' }] }],
+    ]),
+  };
+  setSessionDoc(
+    's',
+    docWith({ candidate: { status: 'available', target: args().target } }),
+  );
+  registerSharing({
+    state,
+    channel: { handle: (name, fn) => handlers.set(name, fn), emit() {} },
+    getGrant: async () => 'grant',
+    broker: async (name, { intent }) => {
+      assert.equal(name, 'previewToken');
+      assert.equal(intent.operation.stopProcess, true);
+      return 'signed';
+    },
+  });
+  const request = (action, extra = {}) =>
+    handlers.get('sessionPreview')({
+      sessionId: 's',
+      userId: 'u',
+      action,
+      ...extra,
+    });
+  const connection = {
+    status: 'active',
+    publicUrl: 'https://preview-demo.trycloudflare.com/',
+  };
+  setRpcHandler(({ method, params, timeoutMs }) => {
+    assert.equal(method, 'session/preview-create');
+    assert.equal(timeoutMs, 290000);
+    assert.equal(params.proof, undefined);
+    assert.deepEqual(params.approval.target, args().target);
+    return { result: { success: true, connection } };
+  });
+  assert.equal((await request('create')).url, connection.publicUrl + 'app');
+  setRpcHandler(({ method, params, timeoutMs }) => {
+    assert.equal(method, 'session/preview-status');
+    assert.equal(timeoutMs, 20000);
+    assert.equal(params.proof, undefined);
+    return { result: { success: true, connection } };
+  });
+  assert.equal((await request('status')).active, true);
+  setRpcHandler(({ method, params }) => {
+    assert.equal(method, 'session/preview-revoke');
+    assert.equal(params.proof, undefined);
+    return { error: { code: 'denied', message: 'Not available' } };
+  });
+  assert.deepEqual(await request('revoke'), {
+    error: 'denied',
+    message: 'Not available',
+  });
+  setRpcHandler(({ method, params, timeoutMs }) => {
+    if (method === 'machine/preview-control')
+      return { result: { runtimeNonce: nonce } };
+    assert.equal(method, 'session/preview-revoke');
+    assert.equal(timeoutMs, 35000);
+    assert.equal(params.proof.requestToken, 'signed');
+    assert.equal(params.stopProcess, true);
+    return { result: { success: true } };
+  });
+  assert.deepEqual(await request('revoke', { stopProcess: true }), {});
+});
 
 test('sessionPreview and simulator control wait for active meta catch-up and fail fast when unhealthy without catch-up', async () => {
   const handlers = new Map();
