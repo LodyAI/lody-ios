@@ -90,10 +90,10 @@ final class LocalStore: @unchecked Sendable {
     guard let protection = readableProtection(key) else { return nil }
     try open()
     guard let value = try readValue(key, protection) else { return nil }
-    guard key.hasPrefix("catalog:"), value.hasPrefix("rows:") else { return value }
-    let index = try JSONDecoder().decode(CatalogRows<String>.self, from: Data(value.dropFirst(5).utf8))
+    guard key.hasPrefix("catalog:"), let index = try CatalogIndex(stored: value) else { return value }
+    let prefix = Self.catalogRowPrefix(key)
     return try index.saved { id in
-      guard let row = try readValue(Self.catalogRowKey(key, id), protection) else { throw failure() }
+      guard let row = try readValue(prefix + id.uuidString, protection) else { throw failure() }
       return row
     }
   }
@@ -147,7 +147,7 @@ final class LocalStore: @unchecked Sendable {
     try transaction {
       try execute("DELETE FROM cache WHERE key = ?", [key])
       if key.hasPrefix("catalog:") {
-        try execute("DELETE FROM cache WHERE substr(key, 1, length(?1)) = ?1", [Self.catalogRowKey(key, "")])
+        try execute("DELETE FROM cache WHERE substr(key, 1, length(?1)) = ?1", [Self.catalogRowPrefix(key)])
       }
     }
     writtenDigests[key] = nil
@@ -312,8 +312,8 @@ final class LocalStore: @unchecked Sendable {
     }
   }
 
-  private static func catalogRowKey(_ key: String, _ id: String) -> String {
-    "catalog-row:\(key.dropFirst("catalog:".count)):\(id)"
+  private static func catalogRowPrefix(_ key: String) -> String {
+    "catalog-row:\(key.dropFirst("catalog:".count)):"
   }
 
   /// Compare against the committed index, not the previous delivery: writes are coalesced.
@@ -321,25 +321,21 @@ final class LocalStore: @unchecked Sendable {
     guard expected == generation, key.hasPrefix("catalog:"), let protection = readableProtection(key) else { return }
     try open()
     try transaction {
-      var obsolete = Set<String>()
-      if let old = try readValue(key, protection), old.hasPrefix("rows:") {
-        let index = try JSONDecoder().decode(CatalogRows<String>.self, from: Data(old.dropFirst(5).utf8))
-        obsolete = Set([index.metadata, index.projects, index.sessions].joined())
-      }
+      let prefix = Self.catalogRowPrefix(key)
+      var obsolete = try CatalogIndex(stored: readValue(key, protection))?.ids ?? []
       var bytes = 0
       let index = try rows.map { row in
         bytes += row.json.utf8.count
         guard bytes <= 64 * 1024 * 1024 else { throw NSError(domain: "Lody.LocalStoreLimit", code: 1) }
         if obsolete.remove(row.id) == nil {
-          try put(Self.catalogRowKey(key, row.id), row.json, protection)
+          try put(prefix + row.id.uuidString, row.json, protection)
         }
         return row.id
       }
       for id in obsolete {
-        try execute("DELETE FROM cache WHERE key = ?", [Self.catalogRowKey(key, id)])
+        try execute("DELETE FROM cache WHERE key = ?", [prefix + id.uuidString])
       }
-      let encoded = try JSONEncoder().encode(index)
-      try put(key, "rows:" + String(decoding: encoded, as: UTF8.self), protection)
+      try put(key, index.encoded(), protection)
     }
     writtenDigests[key] = nil
   }
@@ -565,7 +561,8 @@ final class LocalStore: @unchecked Sendable {
     let workspace = (workspaces.first { $0["id"] as? String == selected } ?? workspaces.first)?["id"] as? String ?? ""
     let catalog: String
     if WorkspaceModePins.shared.mode(workspace) == .plaintext {
-      catalog = try read("catalog:\(id):\(workspace)") ?? "null"
+      // An unreadable display cache must not hide the offline account or workspace.
+      catalog = (try? read("catalog:\(id):\(workspace)")) ?? "null"
     } else {
       catalog = "null"
     }

@@ -111,21 +111,17 @@ struct CatalogDelta {
     let newMetadata = try apply(changes[.metadata], to: reset ? [] : metadata, decode: CatalogRow.init)
     var next = projection
     if changes[.metadata] != nil {
-      let meta = newMetadata.map(\.json).joined()
-      guard meta.last == "}", let decoded = SessionCatalog.decode(saved:
-        Data(#"{"catalog":\#(meta.dropLast()),"projects":[],"sessions":[]},"syncedAt":\#(time)}"#.utf8)
-      ) else { throw Failure.gap }
+      let fields = CatalogRows(metadata: newMetadata, projects: [], sessions: [], syncedAt: time, nowMs: nil)
+      guard let decoded = SessionCatalog.decode(saved: Data(fields.saved(json: \.json).utf8)) else { throw Failure.gap }
       next = decoded
-      next.projects = projection.projects
-      next.sessions = projection.sessions
     }
     let nowMs = next.statusView == nil ? nil : first.nowMs
     if let nowMs {
       next.statusView?.nowMs = nowMs
       next.statusView?.receivedAt = Double(time)
     }
-    if changes[.projects] != nil { next.projects = newProjects.compactMap(\.value) }
-    if changes[.sessions] != nil { next.sessions = newSessions.compactMap(\.value) }
+    next.projects = changes[.projects] == nil ? projection.projects : newProjects.compactMap(\.value)
+    next.sessions = changes[.sessions] == nil ? projection.sessions : newSessions.compactMap(\.value)
     projects = newProjects
     sessions = newSessions
     metadata = newMetadata

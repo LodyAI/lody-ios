@@ -22,6 +22,14 @@ final class CatalogSession {
     var syncedAt: Int?
     var persistedOnce = false
     var readLocal = false
+    var pendingRows: CatalogRows<CatalogRow>?
+    var persistTask: Task<Void, Never>?
+
+    func cancelPersist() {
+      persistTask?.cancel()
+      persistTask = nil
+      pendingRows = nil
+    }
 
     init(owner: String, key: String, workspaceId: String, mode: WorkspaceContentMode, generation: Int) {
       self.owner = owner
@@ -40,15 +48,6 @@ final class CatalogSession {
     let mode: WorkspaceContentMode
   }
 
-  private struct PendingPersist {
-    let key: String
-    let workspaceId: String
-    let mode: WorkspaceContentMode
-    let rows: CatalogRows<CatalogRow>
-    let generation: Int
-    let owner: String
-  }
-
   private weak var runtime: DataRuntime?
   private var observer: NSObjectProtocol?
   private var modeObserver: NSObjectProtocol?
@@ -63,8 +62,6 @@ final class CatalogSession {
   private var snapshot = CatalogSnapshot()
   private var raw: @Sendable () -> String = { "null" }
   private var latestUserMessages: [String: String] = [:]
-  private var pendingPersist: PendingPersist?
-  private var persistTask: Task<Void, Never>?
 
   func attach(_ runtime: DataRuntime) {
     if self.runtime !== runtime {
@@ -150,9 +147,7 @@ final class CatalogSession {
     trigger = next
     let previous = watch
     watch = nil
-    persistTask?.cancel()
-    persistTask = nil
-    pendingPersist = nil
+    previous?.cancelPersist()
     if let previous { runtime.stop(owner: previous.owner) }
     snapshot.userId = userId
     snapshot.workspaceId = selected?.id ?? ""
@@ -221,9 +216,7 @@ final class CatalogSession {
   /// Drops the list from memory. A later unlock reads the saved copy again.
   private func closeContent(_ workspaceId: String) {
     guard let watch, watch.workspaceId == workspaceId else { return }
-    persistTask?.cancel()
-    persistTask = nil
-    pendingPersist = nil
+    watch.cancelPersist()
     runtime?.resetCatalogDecoder()
     watch.received = false
     watch.readLocal = false
@@ -302,36 +295,25 @@ final class CatalogSession {
   private func persist(_ rows: CatalogRows<CatalogRow>, watch: Watch) {
     guard Self.allowsCache(watch.workspaceId, mode: watch.mode) else { return }
     // Coalesce confirmed revisions in the foreground and flush on app resign/background.
-    let hadPending = persistTask != nil
-    pendingPersist = PendingPersist(
-      key: watch.key, workspaceId: watch.workspaceId, mode: watch.mode, rows: rows,
-      generation: watch.generation, owner: watch.owner
-    )
-    if hadPending { return }
-    let delayNanoseconds: UInt64 = watch.persistedOnce ? 60_000_000_000 : 2_000_000_000
-    persistTask = Task { @MainActor [weak self] in
-      do {
-        try await Task.sleep(nanoseconds: delayNanoseconds)
-      } catch {
-        return
-      }
-      self?.flushPendingPersist()
+    watch.pendingRows = rows
+    guard watch.persistTask == nil else { return }
+    let delay: Duration = watch.persistedOnce ? .seconds(60) : .seconds(2)
+    watch.persistTask = Task { @MainActor [weak self, weak watch] in
+      do { try await Task.sleep(for: delay) } catch { return }
+      guard let self, self.watch === watch else { return }
+      self.flushPendingPersist()
     }
   }
 
   func flushPendingPersist() {
-    persistTask?.cancel()
-    persistTask = nil
-    guard let pending = pendingPersist else { return }
-    pendingPersist = nil
-    guard Self.allowsCache(pending.workspaceId, mode: pending.mode) else { return }
-    if let watch, watch.owner == pending.owner {
-      watch.persistedOnce = true
-    }
-    LocalStore.queue.async {
-      do { try LocalStore.shared.writeCatalog(pending.key, pending.rows, generation: pending.generation) } catch {
+    guard let watch, let rows = watch.pendingRows else { return }
+    watch.cancelPersist()
+    guard Self.allowsCache(watch.workspaceId, mode: watch.mode) else { return }
+    watch.persistedOnce = true
+    LocalStore.queue.async { [key = watch.key, generation = watch.generation, owner = watch.owner] in
+      do { try LocalStore.shared.writeCatalog(key, rows, generation: generation) } catch {
         DispatchQueue.main.async {
-          MainActor.assumeIsolated { CatalogSession.shared.saveFailed(owner: pending.owner) }
+          MainActor.assumeIsolated { CatalogSession.shared.saveFailed(owner: owner) }
         }
       }
     }

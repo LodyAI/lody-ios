@@ -78,10 +78,6 @@ struct CatalogDigest: Decodable, Sendable {
       return (id, repo)
     }, uniquingKeysWith: { _, last in last })
   }
-
-  static func decode(_ json: String) -> CatalogDigest? {
-    try? JSONDecoder().decode(CatalogDigest.self, from: Data(json.utf8))
-  }
 }
 
 struct SavedCatalogDigest: Decodable, Sendable {
