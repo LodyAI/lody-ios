@@ -13,8 +13,8 @@ import UIKit
 // content is SwiftUI on design-system tokens.
 //
 // With `status` hooks (Home), a long press opens the native context menu with a tail preview
-// of the conversation; tapping "Reorder" enters handle-based reorder mode where dragging the
-// leading handle moves rows across sections and incoming layouts wait until the drag lands.
+// of the conversation, and moving while still pressed lifts the row into a UIKit drag across
+// sections (as desktop, a nested row moves on its own); incoming layouts wait until it lands.
 @MainActor
 final class ChatListView: UIView, UICollectionViewDelegate {
   private enum Kind { case header, link, session, more }
@@ -97,7 +97,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     }
   }
   private(set) var projectGroups: InboxSections.ProjectGroups?
-  private var projectIndexEnabled: Bool { projectGroups != nil && !isReordering }
+  private var projectIndexEnabled: Bool { projectGroups != nil }
   var onProjectFoldChanged: (() -> Void)?
   /// Whether the projection has any row, collapsed or not (the empty-state text hides otherwise).
   private(set) var hasRows = false
@@ -139,45 +139,28 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   private var applyingSections = false
   private var sectionGeneration = 0
   private var detailsObserver: NSObjectProtocol?
-  /// Status view hooks; nil leaves rows unreorderable and the context menu flat.
-  var status: ChatListStatusHooks?
+  /// Status view hooks; nil leaves rows undraggable and the context menu flat.
+  var status: ChatListStatusHooks? {
+    didSet { collection.dragInteractionEnabled = status != nil }
+  }
   /// Provides a conversation tail preview view controller for long-press context menus.
   var previewControllerProvider: ((_ row: LodyListRow, _ width: CGFloat) -> UIViewController?)?
-  /// Explicit handle-based reorder mode toggled from a row's context menu ("Reorder") and exited
-  /// via the top-right "Done" button.
-  var isReordering = false {
-    didSet {
-      guard isReordering != oldValue else { return }
-      if !isReordering { cancelHandleDrag() }
-      rebuildProjectIndex()
-      var snapshot = dataSource.snapshot()
-      let sessions = snapshot.itemIdentifiers.filter { entries[$0]?.kind == .session }
-      if !sessions.isEmpty { snapshot.reconfigureItems(sessions) }
-      let sections = snapshot.sectionIdentifiers
-      if !sections.isEmpty { snapshot.reloadSections(sections) }
-      dataSource.apply(snapshot, animatingDifferences: window != nil && !UIAccessibility.isReduceMotionEnabled)
-      pinnedHeaderState = nil
-      updateTopFade()
-    }
-  }
-  /// The root row being dragged; incoming sections wait in `deferredSections` until it lands.
+  /// The row being dragged; incoming sections wait in `deferredSections` until it lands.
   private var dragging: Item?
   private var deferredSections: [LodyListSection]?
   private var lastDropTarget: StatusViewCommand?
   private let dropFeedback = UISelectionFeedbackGenerator()
-  private let liftFeedback = UIImpactFeedbackGenerator(style: .medium)
   private var dragScroll: CADisplayLink?
   private var dragScrollSpeed: CGFloat = 0
-  private var dragLocationInSelf: CGPoint?
-  private var dragTouchOffsetY: CGFloat = 0
-  private var dragPreviewView: UIView?
+  /// The drop session the edge scroll belongs to, so the target and haptics follow the rows that
+  /// scroll under a finger that stays still.
+  private weak var scrollingDrop: UIDropSession?
   private let dropIndicatorLine = UIView()
   private let dropIndicatorDot = UIView()
   private let dropHeaderHighlight = UIView()
   /// The opener whose opened children leave the list while it is dragged, so the family moves as one.
   private var liftedFamily: String?
   private var resignObserver: NSObjectProtocol?
-  private lazy var handleDragPan = UIPanGestureRecognizer(target: self, action: #selector(handleReorderPan(_:)))
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -222,9 +205,9 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     collection.allowsMultipleSelectionDuringEditing = true
     collection.accessibilityIdentifier = "home-chat-list"
     addSubview(collection)
-    handleDragPan.maximumNumberOfTouches = 1
-    handleDragPan.delegate = self
-    collection.addGestureRecognizer(handleDragPan)
+    collection.dragDelegate = self
+    collection.dropDelegate = self
+    collection.dragInteractionEnabled = false
     if #available(iOS 26.0, *) {
       collection.topEdgeEffect.isHidden = false
       collection.topEdgeEffect.style = .soft
@@ -258,7 +241,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     ) { [weak self] view, _, path in
       let id = self?.dataSource.sectionIdentifier(for: path.section)
       guard let id, let folds = self?.groupFolds, let label = self?.labels[id] else { return }
-      let hasMenu = self?.isReordering == false && !label.title.isEmpty && folds.enabled && !label.menu.isEmpty
+      let hasMenu = !label.title.isEmpty && folds.enabled && !label.menu.isEmpty
       view.sectionId = id
       view.setMenu(hasMenu ? label.menu : [], groupId: id) { [weak self] action in
         self?.forwarded?("sectionAction", ["id": id, "actionId": action])
@@ -293,9 +276,9 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     detailsObserver = NotificationCenter.default.addObserver(forName: .lodyChatRowDetailsChanged, object: nil, queue: .main) {
       [weak self] _ in MainActor.assumeIsolated { self?.detailsChanged() }
     }
-    // A modal, the app switcher or a call interrupts the drag; cancel and restore cleanly.
+    // A modal, the app switcher or a call interrupts the drag; the edge scroll must not keep running.
     resignObserver = NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) {
-      [weak self] _ in MainActor.assumeIsolated { self?.cancelHandleDrag() }
+      [weak self] _ in MainActor.assumeIsolated { self?.stopDragScroll() }
     }
     lodyObserveTraitChanges([.preferredContentSizeCategory]) { (view: ChatListView, _: UITraitCollection) in
       view.pinnedSlotHeight = 0
@@ -335,7 +318,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window == nil { cancelHandleDrag() }
+    if window == nil { stopDragScroll() }
   }
 
   func setPlaceholder(_ value: String) {
@@ -355,7 +338,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
 
   private func apply(_ sections: [LodyListSection]) {
     let indexChanged = projectIndexEnabled && !lastSections.elementsEqual(sections) {
-      $0.project?.tint == $1.project?.tint
+      $0.indexTint == $1.indexTint
     }
     lastSections = sections
     hasRows = sections.contains(where: \.hasContent)
@@ -641,7 +624,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
 
     if let label = labels[activeId], !label.title.isEmpty {
       let collapsed = groupFolds.isCollapsed(activeId)
-      let hasMenu = !isReordering && groupFolds.enabled && !label.menu.isEmpty
+      let hasMenu = groupFolds.enabled && !label.menu.isEmpty
       let state = PinnedHeaderState(
         id: activeId, label: label, hasMenu: hasMenu, foldsEnabled: groupFolds.enabled, collapsed: collapsed
       )
@@ -698,6 +681,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     a.title == b.title && a.subtitle == b.subtitle && a.unread == b.unread && a.imageTint == b.imageTint
       && a.value == b.value && a.place == b.place && a.placeIsRepo == b.placeIsRepo && a.placeIsChat == b.placeIsChat && a.repository == b.repository && a.branch == b.branch && a.prStatus == b.prStatus && a.prCI == b.prCI
       && a.collapsedImageTint == b.collapsedImageTint && a.collapsedBadge == b.collapsedBadge
+      && a.collapsedUnread == b.collapsedUnread && a.collapsedSummary == b.collapsedSummary
       && a.valueSymbol == b.valueSymbol && a.accessibilityValue == b.accessibilityValue && a.menuActions == b.menuActions
       && a.badge == b.badge && a.pinned == b.pinned && a.parentId == b.parentId && a.lastChild == b.lastChild && a.treeParent == b.treeParent && a.childCount == b.childCount && a.highlight == b.highlight && ea == eb
   }
@@ -728,7 +712,6 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       case .session:
         ChatRowContent(
           row: entry.row, details: details, owner: owners[entry.row.id], muted: muted,
-          showReorderHandle: isReordering && draggable(item),
           expanded: entry.canToggle && !selectingArchive ? entry.expanded : nil,
           onOpen: { [weak self] in self?.openSelecting(item, id: entry.row.id) },
           onToggle: { [weak self] in self?.toggleOpener(entry.row.id) },
@@ -750,11 +733,9 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     // The SwiftUI content is the row's one accessibility element (label, value, selection, actions);
     // the cell stays a container so VoiceOver and UI checks never find a second, unlabelled button.
     cell.isAccessibilityElement = false
-    cell.alpha = dragging == item ? 0 : 1
-    let reordering = isReordering
     cell.configurationUpdateHandler = { cell, state in
       var background = UIBackgroundConfiguration.clear()
-      if !reordering && (state.isHighlighted || state.isSelected) {
+      if state.isHighlighted || state.isSelected {
         background.backgroundColor = pressed
       } else if current {
         background.backgroundColor = LodyUIColor.fillSelected
@@ -847,10 +828,6 @@ final class ChatListView: UIView, UICollectionViewDelegate {
 
   func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
     if selectingArchive { refreshSelection(); return }
-    if isReordering {
-      collectionView.deselectItem(at: indexPath, animated: false)
-      return
-    }
     guard let item = dataSource.itemIdentifier(for: indexPath), let entry = entries[item] else {
       collectionView.deselectItem(at: indexPath, animated: true)
       return
@@ -870,13 +847,12 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       refreshSelection()
       return
     }
-    guard !isReordering else { return }
     if let path = dataSource.indexPath(for: item) { collection.selectItem(at: path, animated: false, scrollPosition: []) }
     forwarded?("rowPress", ["id": id])
   }
 
   private func swipe(_ path: IndexPath, leading: Bool) -> UISwipeActionsConfiguration? {
-    guard !selectingArchive, !isReordering else { return nil }
+    guard !selectingArchive else { return nil }
     guard let item = dataSource.itemIdentifier(for: path), let entry = entries[item], entry.kind == .session else { return nil }
     let actions = (leading ? entry.row.leadingActions : entry.row.actions).map { action in
       let contextual = UIContextualAction(style: action.destructive ? .destructive : .normal, title: action.title) { [weak self] _, _, done in
@@ -900,7 +876,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   func collectionView(
     _ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint
   ) -> UIContextMenuConfiguration? {
-    guard !selectingArchive, !isReordering, let path = indexPaths.first, let item = dataSource.itemIdentifier(for: path),
+    guard !selectingArchive, dragging == nil, let path = indexPaths.first, let item = dataSource.itemIdentifier(for: path),
       let entry = entries[item], let menu = rowMenu(item)
     else { return nil }
     let row = entry.row
@@ -955,44 +931,19 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     return UIMenu(children: children)
   }
 
-  override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-    guard gestureRecognizer === handleDragPan else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
-    guard isReordering, dragging == nil else { return false }
-    let location = gestureRecognizer.location(in: collection)
-    guard let path = collection.indexPathForItem(at: location),
-      let item = dataSource.itemIdentifier(for: path),
-      draggable(item),
-      let cell = collection.cellForItem(at: path)
-    else { return false }
-    let inCell = gestureRecognizer.location(in: cell)
-    let handleWidth: CGFloat = 60
-    if effectiveUserInterfaceLayoutDirection == .rightToLeft {
-      return inCell.x >= cell.bounds.width - handleWidth
-    }
-    return inCell.x <= handleWidth
-  }
 }
 
-extension ChatListView: UIGestureRecognizerDelegate {
-  func gestureRecognizer(
-    _ gestureRecognizer: UIGestureRecognizer,
-    shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
-  ) -> Bool {
-    gestureRecognizer === handleDragPan && otherGestureRecognizer === collection.panGestureRecognizer
-  }
-}
-
-// MARK: - Handle Reordering
+// MARK: - Drag and drop
 
 /// What Home's Status view adds to the list: the status part of a row's context menu, which drops
 /// are allowed, accessibility moves, and running the resulting command (which holds the dropped
 /// order until the catalog reads it back).
 struct ChatListStatusHooks {
-  /// Leading context menu elements for a row: compact quick actions + organize actions (including Reorder).
+  /// Leading context menu elements for a row: compact quick actions + organize actions.
   var menu: @MainActor (_ rowId: String) -> [UIMenuElement]
-  /// Whether a root row may be reordered at all.
+  /// Whether a row (top-level or nested) may be lifted at all.
   var canDrag: @MainActor (_ rowId: String) -> Bool
-  /// The command for dropping root row `rowId` into list section `sectionId` in front of `beforeId`; nil forbids the drop.
+  /// The command for dropping row `rowId` into list section `sectionId` in front of `beforeId`; nil forbids the drop.
   var drop: @MainActor (_ rowId: String, _ sectionId: String, _ beforeId: String?) -> StatusViewCommand?
   var moveDirections: @MainActor () -> [String: StatusViewMoveDirections]
   /// Accessibility Move up / Move down; nil at an edge.
@@ -1012,207 +963,15 @@ private extension ChatListView {
   }
 
   private func draggable(_ item: Item) -> Bool {
-    // Only top-level conversations move; opened children travel with their opener.
-    guard let entry = entries[item], entry.kind == .session, entry.row.parentId.isEmpty else { return false }
+    // Any conversation row moves on its own, nested ones included (desktop); an expanded opener
+    // carries its opened children out of the list while it is lifted.
+    guard let entry = entries[item], entry.kind == .session else { return false }
     return status?.canDrag(item.row) == true
   }
 
-  @objc func handleReorderPan(_ pan: UIPanGestureRecognizer) {
-    switch pan.state {
-    case .began:
-      beginHandleDrag(pan)
-    case .changed:
-      updateHandleDrag(pan)
-    case .ended:
-      finishHandleDrag(pan)
-    case .cancelled, .failed:
-      cancelHandleDrag()
-    default:
-      break
-    }
-  }
-
-  func beginHandleDrag(_ pan: UIPanGestureRecognizer) {
-    guard isReordering, dragging == nil else { return }
-    let locationInCollection = pan.location(in: collection)
-    guard let path = collection.indexPathForItem(at: locationInCollection),
-      let item = dataSource.itemIdentifier(for: path),
-      draggable(item),
-      let cell = collection.cellForItem(at: path)
-    else { return }
-    liftFeedback.impactOccurred()
-    dropFeedback.prepare()
-    lastDropTarget = nil
-    let cellFrameInSelf = convert(cell.bounds, from: cell)
-    let locationInSelf = pan.location(in: self)
-    dragLocationInSelf = locationInSelf
-    dragTouchOffsetY = cellFrameInSelf.midY - locationInSelf.y
-
-    let preview = makeFloatingSnapshot(for: cell, frameInSelf: cellFrameInSelf)
-    addSubview(preview)
-    dragPreviewView = preview
-    UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
-      preview.transform = CGAffineTransform(scaleX: 1.02, y: 1.02)
-      preview.alpha = 0.96
-    }
-
-    if entries[item]?.row.treeParent == true, !foldedOpeners.contains(item.row) {
-      liftedFamily = item.row
-      apply(lastSections)
-    }
-    dragging = item
-    if let currentPath = dataSource.indexPath(for: item) {
-      collection.cellForItem(at: currentPath)?.alpha = 0
-    } else {
-      cell.alpha = 0
-    }
-    updateDropFeedbackAndIndicator(atSelfPoint: locationInSelf)
-  }
-
-  func updateHandleDrag(_ pan: UIPanGestureRecognizer) {
-    guard dragging != nil, let preview = dragPreviewView else { return }
-    let locationInSelf = pan.location(in: self)
-    dragLocationInSelf = locationInSelf
-    let minCenterY = safeAreaInsets.top + preview.bounds.height / 2
-    let maxCenterY = max(minCenterY, bounds.height - safeAreaInsets.bottom - preview.bounds.height / 2)
-    preview.center = CGPoint(x: bounds.midX, y: min(maxCenterY, max(minCenterY, locationInSelf.y + dragTouchOffsetY)))
-    updateDragScroll(at: convert(locationInSelf, to: collection))
-    updateDropFeedbackAndIndicator(atSelfPoint: locationInSelf)
-  }
-
-  func finishHandleDrag(_ pan: UIPanGestureRecognizer) {
-    stopDragScroll()
-    hideDropIndicators()
-    let locationInSelf = pan.location(in: self)
-    dragLocationInSelf = nil
-    guard let moving = dragging else {
-      cleanupDragVisuals()
-      return
-    }
-    let result = dropTarget(atSelfPoint: locationInSelf)
-    dragging = nil
-    lastDropTarget = nil
-    let restoresFamily = liftedFamily != nil
-    liftedFamily = nil
-    let preview = dragPreviewView
-    dragPreviewView = nil
-
-    if let command = result?.command, case let .move(_, area, _) = command {
-      status?.perform(command)
-      collection.layoutIfNeeded()
-      let destinationFrame: CGRect?
-      if let path = dataSource.indexPath(for: Item(section: area.sectionId, row: moving.row)),
-        let cell = collection.cellForItem(at: path) {
-        destinationFrame = convert(cell.bounds, from: cell)
-      } else if let label = headerFrameInSelf(of: area.sectionId) {
-        destinationFrame = label
-      } else {
-        destinationFrame = nil
-      }
-      settleFloatingSnapshot(preview, to: destinationFrame, moving: moving)
-    } else {
-      if let deferredSections {
-        setSections(deferredSections)
-      } else if restoresFamily {
-        apply(lastSections)
-      }
-      collection.layoutIfNeeded()
-      let originFrame = dataSource.indexPath(for: moving).flatMap { collection.cellForItem(at: $0) }.map { convert($0.bounds, from: $0) }
-      settleFloatingSnapshot(preview, to: originFrame, moving: moving)
-    }
-  }
-
-  func cancelHandleDrag() {
-    stopDragScroll()
-    hideDropIndicators()
-    dragLocationInSelf = nil
-    lastDropTarget = nil
-    let moving = dragging
-    dragging = nil
-    let restoresFamily = liftedFamily != nil
-    liftedFamily = nil
-    let preview = dragPreviewView
-    dragPreviewView = nil
-    if let deferredSections {
-      setSections(deferredSections)
-    } else if restoresFamily {
-      apply(lastSections)
-    }
-    if let preview {
-      preview.removeFromSuperview()
-    }
-    if let moving, let path = dataSource.indexPath(for: moving) {
-      collection.cellForItem(at: path)?.alpha = 1
-    }
-    for cell in collection.visibleCells where cell.alpha < 1 {
-      cell.alpha = 1
-    }
-  }
-
-  func cleanupDragVisuals() {
-    hideDropIndicators()
-    dragPreviewView?.removeFromSuperview()
-    dragPreviewView = nil
-    for cell in collection.visibleCells where cell.alpha < 1 {
-      cell.alpha = 1
-    }
-  }
-
-  func makeFloatingSnapshot(for cell: UICollectionViewCell, frameInSelf: CGRect) -> UIView {
-    let container = UIView(frame: frameInSelf)
-    container.backgroundColor = archivedStyle ? LodyUIColor.bgArchived : LodyUIColor.bgBase
-    container.layer.cornerRadius = LodyRadius.md
-    container.layer.cornerCurve = .continuous
-    container.layer.shadowColor = UIColor.black.cgColor
-    container.layer.shadowOpacity = traitCollection.userInterfaceStyle == .dark ? 0.45 : 0.14
-    container.layer.shadowRadius = 12
-    container.layer.shadowOffset = CGSize(width: 0, height: 6)
-    container.isUserInteractionEnabled = false
-    if let snapshot = cell.snapshotView(afterScreenUpdates: false) {
-      snapshot.frame = container.bounds
-      snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-      snapshot.layer.cornerRadius = LodyRadius.md
-      snapshot.layer.cornerCurve = .continuous
-      snapshot.clipsToBounds = true
-      container.addSubview(snapshot)
-    }
-    return container
-  }
-
-  private func settleFloatingSnapshot(_ preview: UIView?, to frame: CGRect?, moving: Item) {
-    let revealCells = {
-      if let path = self.dataSource.indexPath(for: moving) {
-        self.collection.cellForItem(at: path)?.alpha = 1
-      }
-      for cell in self.collection.visibleCells where cell.alpha < 1 {
-        cell.alpha = 1
-      }
-    }
-    guard let preview else {
-      revealCells()
-      return
-    }
-    if UIAccessibility.isReduceMotionEnabled {
-      preview.removeFromSuperview()
-      revealCells()
-      return
-    }
-    UIView.animate(
-      withDuration: 0.2,
-      delay: 0,
-      options: [.curveEaseOut, .beginFromCurrentState],
-      animations: {
-        preview.transform = .identity
-        if let frame {
-          preview.center = CGPoint(x: frame.midX, y: frame.midY)
-        }
-        preview.alpha = 0
-      },
-      completion: { _ in
-        preview.removeFromSuperview()
-        revealCells()
-      }
-    )
+  /// The drop location in this view's coordinates.
+  func selfPoint(_ session: UIDropSession) -> CGPoint {
+    convert(session.location(in: collection), from: collection)
   }
 
   func updateDropFeedbackAndIndicator(atSelfPoint pointInSelf: CGPoint) {
@@ -1237,18 +996,14 @@ private extension ChatListView {
       )
       dropIndicatorLine.isHidden = false
       dropIndicatorDot.isHidden = false
-      if let preview = dragPreviewView {
-        insertSubview(dropIndicatorLine, belowSubview: preview)
-        insertSubview(dropIndicatorDot, belowSubview: preview)
-      }
+      bringSubviewToFront(dropIndicatorLine)
+      bringSubviewToFront(dropIndicatorDot)
     case .header(let frameInSelf):
       dropIndicatorLine.isHidden = true
       dropIndicatorDot.isHidden = true
       dropHeaderHighlight.frame = frameInSelf.insetBy(dx: LodySpacing.sm, dy: 0)
       dropHeaderHighlight.isHidden = false
-      if let preview = dragPreviewView {
-        insertSubview(dropHeaderHighlight, belowSubview: preview)
-      }
+      insertSubview(dropHeaderHighlight, aboveSubview: collection)
     }
   }
 
@@ -1309,8 +1064,8 @@ private extension ChatListView {
     let y = min(maximum, max(minimum, offset.y + dragScrollSpeed * (link.targetTimestamp - link.timestamp)))
     guard y != offset.y else { return stopDragScroll() }
     collection.contentOffset.y = y
-    if let point = dragLocationInSelf, dragging != nil {
-      updateDropFeedbackAndIndicator(atSelfPoint: point)
+    if let session = scrollingDrop, dragging != nil {
+      updateDropFeedbackAndIndicator(atSelfPoint: selfPoint(session))
     }
   }
 
@@ -1384,6 +1139,103 @@ private extension ChatListView {
     let roots = Set(items.filter { entries[$0]?.kind == .session && entries[$0]?.row.parentId.isEmpty == true }.map(\.row))
     let family = Set(items.filter { entries[$0]?.row.parentId == id }.map(\.row))
     return StatusViewPlanning.beforeId(moving: id, family: family, items: items.map(\.row), roots: roots, index: 0)
+  }
+}
+
+extension ChatListView: UICollectionViewDragDelegate, UICollectionViewDropDelegate {
+  func collectionView(_ collectionView: UICollectionView, itemsForBeginning session: UIDragSession, at indexPath: IndexPath) -> [UIDragItem] {
+    guard dragging == nil, !selectingArchive, let item = dataSource.itemIdentifier(for: indexPath), draggable(item) else { return [] }
+    let drag = UIDragItem(itemProvider: NSItemProvider(object: "" as NSString))
+    drag.localObject = item.row
+    session.localContext = item
+    return [drag]
+  }
+
+  func collectionView(_ collectionView: UICollectionView, dragSessionWillBegin session: UIDragSession) {
+    guard let item = session.localContext as? Item else { return }
+    // The sticky heading is a sibling covering the collection. Let the collection receive
+    // drops there while dropTarget uses the heading's frame to resolve the first slot.
+    pinnedHeader.isUserInteractionEnabled = false
+    lastDropTarget = nil
+    dropFeedback.prepare()
+    // Opened children travel with their opener: they leave the list for the drag and return with
+    // the next projection, instead of staying behind while the opener moves.
+    if entries[item]?.row.treeParent == true, !foldedOpeners.contains(item.row) {
+      liftedFamily = item.row
+      apply(lastSections)
+    }
+    dragging = item
+  }
+
+  func collectionView(_ collectionView: UICollectionView, dragSessionIsRestrictedToDraggingApplication session: UIDragSession) -> Bool { true }
+
+  func collectionView(_ collectionView: UICollectionView, dragSessionAllowsMoveOperation session: UIDragSession) -> Bool { true }
+
+  func collectionView(_ collectionView: UICollectionView, dragPreviewParametersForItemAt indexPath: IndexPath) -> UIDragPreviewParameters? {
+    guard let cell = collectionView.cellForItem(at: indexPath) else { return nil }
+    let parameters = UIDragPreviewParameters()
+    parameters.visiblePath = UIBezierPath(roundedRect: cell.bounds, cornerRadius: LodyRadius.md)
+    parameters.backgroundColor = archivedStyle ? LodyUIColor.bgArchived : LodyUIColor.bgBase
+    return parameters
+  }
+
+  func collectionView(_ collectionView: UICollectionView, dragSessionDidEnd session: UIDragSession) {
+    pinnedHeader.isUserInteractionEnabled = true
+    stopDragScroll()
+    hideDropIndicators()
+    dragging = nil
+    lastDropTarget = nil
+    scrollingDrop = nil
+    let restoresFamily = liftedFamily != nil
+    liftedFamily = nil
+    if let deferredSections {
+      setSections(deferredSections)
+    } else if restoresFamily {
+      apply(lastSections)
+    }
+  }
+
+  func collectionView(_ collectionView: UICollectionView, canHandle session: UIDropSession) -> Bool {
+    session.localDragSession != nil && dragging != nil
+  }
+
+  func collectionView(_ collectionView: UICollectionView, dropSessionDidExit session: UIDropSession) {
+    stopDragScroll()
+    hideDropIndicators()
+    lastDropTarget = nil
+  }
+
+  func collectionView(
+    _ collectionView: UICollectionView, dropSessionDidUpdate session: UIDropSession, withDestinationIndexPath destinationIndexPath: IndexPath?
+  ) -> UICollectionViewDropProposal {
+    guard dragging != nil else { return UICollectionViewDropProposal(operation: .forbidden) }
+    scrollingDrop = session
+    updateDragScroll(at: session.location(in: collectionView))
+    let point = selfPoint(session)
+    updateDropFeedbackAndIndicator(atSelfPoint: point)
+    // The list draws its own insertion line; UIKit's gap would shift the rows the target is read from.
+    guard dropTarget(atSelfPoint: point) != nil else { return UICollectionViewDropProposal(operation: .forbidden) }
+    return UICollectionViewDropProposal(operation: .move, intent: .unspecified)
+  }
+
+  func collectionView(_ collectionView: UICollectionView, performDropWith coordinator: UICollectionViewDropCoordinator) {
+    stopDragScroll()
+    hideDropIndicators()
+    guard let status, let moving = dragging, let command = dropTarget(atSelfPoint: selfPoint(coordinator.session))?.command,
+      case let .move(_, area, _) = command, let drag = coordinator.items.first?.dragItem
+    else { return }
+    // Apply the held order now, then settle the lifted row into its new cell.
+    dragging = nil
+    liftedFamily = nil
+    status.perform(command)
+    if let path = dataSource.indexPath(for: Item(section: area.sectionId, row: moving.row)) {
+      coordinator.drop(drag, toItemAt: path)
+    } else if let label = headerFrameInSelf(of: area.sectionId) {
+      // A collapsed group has no cell for the row: settle the lifted copy into its label, never the
+      // cancel animation that would read as a refused drop.
+      let center = convert(CGPoint(x: label.midX, y: label.midY), to: collectionView)
+      coordinator.drop(drag, to: UIDragPreviewTarget(container: collectionView, center: center, transform: CGAffineTransform(scaleX: 0.1, y: 0.1)))
+    }
   }
 }
 
@@ -1531,8 +1383,6 @@ private struct ChatRowContent: View {
   var owner: WorkspaceMember?
   /// Archived list: the title drops to grey ink so every row reads as archived.
   var muted = false
-  /// Shows a native-style leading drag handle while the list is in Reorder mode.
-  var showReorderHandle = false
   /// Set on a row with nested chats: whether they are shown. While folded, a "› 4 opened chats"
   /// line below the row stands for the family; once expanded that line gives way to the children,
   /// the first of which carries the collapse chevron. Parent and child status marks stay trailing.
@@ -1560,7 +1410,7 @@ private struct ChatRowContent: View {
     row.wrapSubtitle && !row.subtitle.isEmpty ? row.subtitle : nil
   }
 
-  private var rowLayout: some View {
+  private var rowContent: some View {
     // Reserve separate space for navigation and disclosure; the family target must not
     // consume the opener's bottom padding.
     VStack(alignment: .leading, spacing: 0) {
@@ -1630,12 +1480,11 @@ private struct ChatRowContent: View {
   }
 
   @ViewBuilder private var accessibleRow: some View {
-    // Include the row padding in the VoiceOver target without intercepting
-    // the separate disclosure or UIKit swipe gestures.
+    // Keep the full bounds without changing how the disclosure and opener handle touches.
     if #available(iOS 17, *) {
-      rowLayout.contentShape(.accessibility, Rectangle())
+      rowContent.contentShape(.accessibility, Rectangle())
     } else {
-      rowLayout
+      rowContent
     }
   }
 
@@ -1663,14 +1512,6 @@ private struct ChatRowContent: View {
   /// `gutter: false` drops the leading inset when the first child's collapse target owns it.
   private func content(gutter: Bool = true) -> some View {
     HStack(alignment: .center, spacing: 0) {
-      if showReorderHandle {
-        Image(systemName: "line.3.horizontal")
-          .font(.system(size: 15, weight: .medium))
-          .foregroundStyle(LodyColor.iconTertiary)
-          .frame(width: 24, height: LodySize.controlMd, alignment: .leading)
-          .padding(.trailing, LodySpacing.xs)
-          .accessibilityHidden(true)
-      }
       if nested, gutter { Color.clear.frame(width: Self.childLevel, height: 1) }
       VStack(alignment: .leading, spacing: LodySpacing.xxs) {
         HStack(alignment: .center, spacing: LodySpacing.sm) {
@@ -1722,7 +1563,8 @@ private struct ChatRowContent: View {
     guard let expanded else { return "" }
     let count = String.localizedStringWithFormat(String(localized: "home.tree.count", bundle: .lody), row.childCount)
     let state = String(localized: String.LocalizationValue(expanded ? "home.tree.expanded" : "home.tree.collapsed"), bundle: .lody)
-    return count + ", " + state
+    // Folded, the hidden children's statuses and counts (the line shows only the most urgent mark).
+    return [count, state, expanded ? "" : row.collapsedSummary].filter { !$0.isEmpty }.joined(separator: ", ")
   }
 
   /// The family chevron sits at the opener's title edge; the rail runs down its centre.
@@ -1752,7 +1594,7 @@ private struct ChatRowContent: View {
           .foregroundStyle(LodyColor.textSecondary)
           .monospacedDigit()
         Spacer(minLength: LodySpacing.sm)
-        if let status = Attention(tint: row.collapsedImageTint, unread: false) {
+        if let status = Attention(tint: row.collapsedImageTint, unread: row.collapsedUnread) {
           AttentionGlyph(attention: status)
             .frame(width: LodyIconSize.md, height: LodyIconSize.md)
         }

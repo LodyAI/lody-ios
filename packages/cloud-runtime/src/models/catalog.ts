@@ -58,6 +58,11 @@ export type Session = {
   title: string;
   openedBySessionId?: string;
   openedByRootSessionId?: string;
+  /**
+   * Mutable logical parent (session meta `parentConversationId`): a conversation id,
+   * `null` when explicitly standalone, absent to fall back to `openedBySessionId`.
+   */
+  parentConversationId?: string | null;
   parentSessionId?: string;
   childSessionPlacement?: string;
   status: string;
@@ -82,6 +87,11 @@ export type Session = {
   createdAt: string;
   latestUserMsgId?: string;
   lastMessageAt?: number;
+  /**
+   * Latest human-alertable message (session meta `unreadMessageAt`): `null` keeps the
+   * conversation quiet (Agent-consumed output only), absent falls back to `lastMessageAt`.
+   */
+  unreadMessageAt?: number | null;
   lastReadAt?: number;
   lastRunningSeen?: number;
   awaitingUserSince?: number;

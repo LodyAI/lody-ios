@@ -250,7 +250,8 @@ final class LodySessionRowView: UIView, UIContentView {
       NSLayoutConstraint.deactivate(withReview)
     }
     isAccessibilityElement = true
-    accessibilityLabel = [content.accessibilityLabel, showsChildren ? row.collapsedValue : ""].filter { !$0.isEmpty }.joined(separator: ", ")
+    accessibilityLabel = [content.accessibilityLabel, showsChildren ? row.collapsedValue : "", showsChildren ? row.collapsedSummary : ""]
+      .filter { !$0.isEmpty }.joined(separator: ", ")
     accessibilityValue = showsChildren
       ? String(localized: String.LocalizationValue(content.expanded ? "native.list.expanded" : "native.list.collapsed"), bundle: .lody)
       : nil

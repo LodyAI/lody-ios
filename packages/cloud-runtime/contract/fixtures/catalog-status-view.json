@@ -134,6 +134,7 @@
               "unread": false,
               "snoozedUntil": null,
               "woken": false,
+              "idle": false,
               "canManage": true,
               "canPrefer": true
             }
@@ -152,6 +153,7 @@
               "unread": false,
               "snoozedUntil": null,
               "woken": false,
+              "idle": false,
               "canManage": false,
               "canPrefer": true
             }
@@ -172,6 +174,7 @@
               "unread": false,
               "snoozedUntil": null,
               "woken": false,
+              "idle": false,
               "canManage": true,
               "canPrefer": true
             }
@@ -180,6 +183,7 @@
           "unread": true,
           "snoozedUntil": null,
           "woken": true,
+          "idle": false,
           "canManage": true,
           "canPrefer": true
         },
@@ -191,6 +195,7 @@
           "unread": false,
           "snoozedUntil": null,
           "woken": false,
+          "idle": false,
           "canManage": true,
           "canPrefer": true
         }
@@ -204,6 +209,7 @@
           "unread": false,
           "snoozedUntil": 1763730000000,
           "woken": false,
+          "idle": false,
           "canManage": true,
           "canPrefer": true
         }
@@ -217,6 +223,7 @@
           "unread": false,
           "snoozedUntil": null,
           "woken": false,
+          "idle": false,
           "canManage": true,
           "canPrefer": true
         }
@@ -238,6 +245,7 @@
               "unread": false,
               "snoozedUntil": null,
               "woken": false,
+              "idle": false,
               "canManage": true,
               "canPrefer": true
             }
@@ -256,6 +264,7 @@
               "unread": false,
               "snoozedUntil": null,
               "woken": false,
+              "idle": false,
               "canManage": false,
               "canPrefer": true
             }
@@ -276,6 +285,7 @@
               "unread": false,
               "snoozedUntil": null,
               "woken": false,
+              "idle": false,
               "canManage": true,
               "canPrefer": true
             }
@@ -284,6 +294,7 @@
           "unread": true,
           "snoozedUntil": null,
           "woken": true,
+          "idle": false,
           "canManage": true,
           "canPrefer": true
         },
@@ -295,6 +306,7 @@
           "unread": false,
           "snoozedUntil": null,
           "woken": false,
+          "idle": false,
           "canManage": true,
           "canPrefer": true
         },
@@ -306,6 +318,7 @@
           "unread": false,
           "snoozedUntil": null,
           "woken": false,
+          "idle": false,
           "canManage": false,
           "canPrefer": false
         }
@@ -319,6 +332,7 @@
           "unread": false,
           "snoozedUntil": 1763730000000,
           "woken": false,
+          "idle": false,
           "canManage": true,
           "canPrefer": true
         }
@@ -332,6 +346,7 @@
           "unread": false,
           "snoozedUntil": null,
           "woken": false,
+          "idle": false,
           "canManage": true,
           "canPrefer": true
         }

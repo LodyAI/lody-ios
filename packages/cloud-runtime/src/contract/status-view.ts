@@ -28,6 +28,7 @@ export type StatusViewRow = {
   unread: boolean;
   snoozedUntil: number | null;
   woken: boolean;
+  idle: boolean;
   canManage: boolean;
   canPrefer: boolean;
 };
@@ -36,7 +37,7 @@ export const StatusViewRow: z.ZodType<StatusViewRow> = z
   .object({
     id: z.string().min(1),
     tier: StatusViewTier,
-    /** Opened-by children rendered under this row. */
+    /** Logical child rows (`resolveStatusViewParentRowId`) rendered under this row. */
     get children() {
       return z.array(StatusViewRow);
     },
@@ -47,6 +48,8 @@ export const StatusViewRow: z.ZodType<StatusViewRow> = z
     snoozedUntil: z.number().nullable(),
     /** An expired snooze floating at the top of Focus. */
     woken: z.boolean(),
+    /** Quiet for seven days in Focus or the Pinned area; a display mark only (never settles). */
+    idle: z.boolean(),
     /** Later / Settle / Move to Focus / reorder in Focus. */
     canManage: z.boolean(),
     /** Pin, unpin, pin placement. */
@@ -88,6 +91,12 @@ export const CatalogStatusView = z
     nowMs: z.number(),
     /** False until the workspace `pinSection` rows have been read once. */
     sectionsLoaded: z.boolean(),
+    /**
+     * Each open conversation's parent row by the shared rule
+     * (`resolveStatusViewParentRowId`); roots are absent. Hosts use it for the
+     * time and project trees and the opened sub-conversation question.
+     */
+    parents: z.record(z.string(), z.string()).optional(),
   })
   .meta({ id: 'CatalogStatusView' });
 export type CatalogStatusView = z.infer<typeof CatalogStatusView>;
@@ -186,3 +195,24 @@ export const SnoozePreset = z
 export const SnoozePresetsResult = z
   .object({ nowMs: z.number(), presets: z.array(SnoozePreset) })
   .meta({ id: 'SnoozePresetsResult' });
+
+/** Set or clear a conversation's logical parent (session meta `parentConversationId`). */
+export const SetParentConversationParams = z
+  .object({
+    workspaceId: z.string().min(1),
+    sessionId,
+    /** The new parent conversation; `null` detaches it as standalone. */
+    parentConversationId: sessionId.nullable(),
+  })
+  .meta({ id: 'SetParentConversationParams' });
+
+export const ParentConversationCandidatesParams = z
+  .object({ workspaceId: z.string().min(1), sessionId })
+  .meta({ id: 'ParentConversationCandidatesParams' });
+
+export const ParentConversationCandidatesResult = z
+  .object({
+    /** Open root conversations that can become the parent without a cycle. */
+    ids: z.array(z.string()),
+  })
+  .meta({ id: 'ParentConversationCandidatesResult' });

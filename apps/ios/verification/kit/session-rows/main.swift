@@ -132,6 +132,24 @@ let family = [failedParent, runningChild]
 let familyRows = SessionRows.treeRows(family, all: family) { SessionRows.row($0, now: now) }
 precondition(familyRows[0].imageTint == "danger", "Parent keeps its own state")
 precondition(familyRows[0].collapsedImageTint == "blue", "Collapsed summary uses children only")
+// Folded: Waiting > Working > Failed > Unread, with every count for VoiceOver.
+var waitingChild = SessionItem(id: "family-waiting", projectId: "p", openedBySessionId: "family-parent")
+waitingChild.status = "requestPermission"
+var unreadChild = SessionItem(id: "family-unread", projectId: "p", openedBySessionId: "family-parent")
+unreadChild.lastMessageAt = 5
+let busyFamily = [failedParent, runningChild, waitingChild, unreadChild]
+let busyRows = SessionRows.treeRows(busyFamily, all: busyFamily) { SessionRows.row($0, now: now) }
+precondition(busyRows[0].collapsedImageTint == "warning" && !busyRows[0].collapsedUnread, "Waiting outranks working")
+precondition(busyRows[0].collapsedSummary == "home.tree.waiting, home.tree.working, home.tree.unread", busyRows[0].collapsedSummary)
+let quietFamily = [failedParent, unreadChild]
+let quietRows = SessionRows.treeRows(quietFamily, all: quietFamily) { SessionRows.row($0, now: now) }
+precondition(quietRows[0].collapsedImageTint.isEmpty && quietRows[0].collapsedUnread, "Unread alone shows the dot")
+// unreadMessageAt: null keeps a conversation quiet; a value drives unread instead of lastMessageAt.
+let quietJSON = #"{"id":"q","lastMessageAt":10,"lastReadAt":5,"unreadMessageAt":null}"#
+let quietItem = try! JSONDecoder().decode(SessionItem.self, from: Data(quietJSON.utf8))
+precondition(quietItem.unreadQuiet && !SessionRows.isUnread(quietItem))
+let alertJSON = #"{"id":"a","lastMessageAt":10,"lastReadAt":5,"unreadMessageAt":4}"#
+precondition(!SessionRows.isUnread(try! JSONDecoder().decode(SessionItem.self, from: Data(alertJSON.utf8))))
 var foldedRow = rows[0]
 foldedRow.value = "1h"
 foldedRow.collapsedBadge = "attention"
@@ -421,6 +439,8 @@ do {
   let expanded = project(false, at: now)
   precondition(expanded.rows[1].title == "While folded" && expanded.rows[1].imageTint == "warning")
   precondition(expanded.indexTint == "warning" && !expanded.rows[0].leadingActions.isEmpty)
+  layout.focus[0].idle = true
+  precondition(project(false, at: now).rows[0].valueSymbol == "moon.zzz")
   layout.focus[0].canPrefer = false
   precondition(project(false, at: now).rows[0].leadingActions.isEmpty)
   catalog.sessions[2].status = "error"
@@ -627,13 +647,36 @@ viewedStatus.sessions = viewedStatus.sessions.map { session in
 }
 precondition(InboxSections.home(viewedStatus, grouping: .status, layout: statusLayout, now: now)[3].rows[1].unread == false)
 
-// Time and project buckets keep native grouping but never repeat a pinned conversation.
+// Time and project buckets keep native grouping but never repeat a pinned conversation, and end with
+// one global Settled section the runtime classified.
 for grouping in [HomeGrouping.time, .project] {
   let sections = InboxSections.home(statusCatalog, grouping: grouping, layout: statusLayout, now: now)
   precondition(Array(sections.prefix(3).map(\.id)) == ["pinned", "pinned:maint", "pinned:empty"])
   let ids = sections.flatMap(\.rows).map(\.id)
-  precondition(ids.filter { $0 == "pin-maint" }.count == 1 && ids.contains("settled-a"))
+  precondition(ids.filter { $0 == "pin-maint" }.count == 1 && ids.filter { $0 == "settled-a" }.count == 1)
+  precondition(sections.last?.id == InboxSections.settledId && sections.last?.rows.map(\.id) == ["settled-a"])
+  precondition(sections.last?.rows[0].actions.map(\.id) == ["archive", InboxSections.statusActions.focus])
 }
+// A user pin section's row offers a quick Settle swipe; the default Pinned section does not.
+let pinnedSections = InboxSections.home(statusCatalog, grouping: .status, layout: statusLayout, now: now)
+precondition(pinnedSections[1].rows[0].actions.map(\.id) == [InboxSections.statusActions.settle])
+precondition(pinnedSections[0].rows[0].actions.isEmpty)
+// The idle mark is display only: a moon before the age.
+var idleLayout = statusLayout
+idleLayout.focus[0].idle = true
+let idleRow = InboxSections.home(statusCatalog, grouping: .status, layout: idleLayout, now: now)[3].rows[0]
+precondition(idleRow.valueSymbol == "moon.zzz" && idleRow.accessibilityValue.hasPrefix("home.status.idle"))
+// Undo of a settled pinned row restores it, then pins it back in place, in that order.
+precondition(StatusViewPlanning.undo([statusLayout.pinned[1].rows[0]], now: now, pins: ["pin-maint": (.pinned("maint"), nil)])
+  == [.moveToFocus(sessionId: "pin-maint", includeOpened: false), .move(sessionId: "pin-maint", to: .pinned("maint"), beforeId: nil)])
+// A nested row moves on its own: the hold lifts it out of its opener into the target area.
+let childHold = StatusViewHold(.move(sessionId: "focus-child", to: .pinned("empty"), beforeId: nil), base: statusLayout)!
+let childMoved = childHold.apply(to: statusLayout)
+precondition(childMoved.focus[1].children.isEmpty && childMoved.rows(in: .pinned("empty")).map(\.id) == ["focus-child"])
+// The runtime's parent map drives the opened sub-conversation question, recursively.
+var parentViews = statusLayouts
+parentViews.parents = ["b": "a", "c": "b", "d": "x"]
+precondition(parentViews.descendants(of: "a") == ["b", "c"] && parentViews.descendants(of: "c").isEmpty)
 
 // A creation the catalog has not read back opens at the top of Focus.
 var pendingCatalog = statusCatalog

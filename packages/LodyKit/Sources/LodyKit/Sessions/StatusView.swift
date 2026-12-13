@@ -19,13 +19,12 @@ struct StatusViewRow: Equatable, Sendable {
   var snoozedUntil: Double?
   /// An expired snooze floating at the top of Focus.
   var woken = false
+  /// Quiet for seven days in Focus or the Pinned area: a subtle display mark, never a tier.
+  var idle = false
   /// Later / Settle / Move to Focus / reorder in Focus.
   var canManage = false
   /// Pin, unpin and pin placement.
   var canPrefer = false
-
-  /// A pin can only move with preference rights. Other rows may also change tier.
-  var canReorder: Bool { tier == .pinned ? canPrefer : canManage || canPrefer }
 
   /// This row and its children, depth first.
   var family: [StatusViewRow] { [self] + children.flatMap(\.family) }
@@ -35,13 +34,13 @@ struct StatusViewRow: Equatable, Sendable {
     left.id == right.id && left.tier == right.tier && left.children == right.children
       && (left.activityAt == right.activityAt || (left.activityAt.isNaN && right.activityAt.isNaN))
       && left.unread == right.unread && left.snoozedUntil == right.snoozedUntil
-      && left.woken == right.woken && left.canManage == right.canManage && left.canPrefer == right.canPrefer
+      && left.woken == right.woken && left.idle == right.idle && left.canManage == right.canManage && left.canPrefer == right.canPrefer
   }
 }
 
 extension StatusViewRow: Decodable {
   private enum CodingKeys: String, CodingKey {
-    case id, tier, children, activityAt, unread, snoozedUntil, woken, canManage, canPrefer
+    case id, tier, children, activityAt, unread, snoozedUntil, woken, idle, canManage, canPrefer
   }
 
   init(from decoder: any Decoder) throws {
@@ -55,6 +54,7 @@ extension StatusViewRow: Decodable {
     unread = value(.unread) ?? false
     snoozedUntil = value(.snoozedUntil)
     woken = value(.woken) ?? false
+    idle = value(.idle) ?? false
     canManage = value(.canManage) ?? false
     canPrefer = value(.canPrefer) ?? false
   }
@@ -179,8 +179,12 @@ struct StatusViewLayouts: Decodable, Equatable, Sendable {
   /// Device-clock instant this catalog was received (the saved catalog's `syncedAt`), so `nowMs`
   /// calibrates the clock correctly even when the catalog is restored from cache later.
   var receivedAt: Double?
+  /// Each open conversation's parent row by the shared rule (`resolveStatusViewParentRowId`):
+  /// `parentConversationId`, else the opener, through Tabs and past archived ancestors. Roots are
+  /// absent. nil from a runtime older than the field.
+  var parents: [String: String]?
 
-  private enum CodingKeys: String, CodingKey { case mine, team, nowMs, sectionsLoaded }
+  private enum CodingKeys: String, CodingKey { case mine, team, nowMs, sectionsLoaded, parents }
 
   init(mine: StatusViewLayout, team: StatusViewLayout, nowMs: Double = .nan, sectionsLoaded: Bool = true) {
     self.mine = mine
@@ -195,6 +199,25 @@ struct StatusViewLayouts: Decodable, Equatable, Sendable {
     team = try values.decode(StatusViewLayout.self, forKey: .team)
     nowMs = (try? values.decodeIfPresent(Double.self, forKey: .nowMs)) ?? .nan
     sectionsLoaded = (try? values.decodeIfPresent(Bool.self, forKey: .sectionsLoaded)) ?? true
+    parents = (try? values.decodeIfPresent([String: String].self, forKey: .parents)) ?? nil
+  }
+
+  /// Every open conversation below `id` by the runtime's parent rule, nearest first; what an
+  /// "apply to opened sub-conversations" choice reaches (the planner's opened tree).
+  func descendants(of id: String) -> [String] {
+    var children: [String: [String]] = [:]
+    for (child, parent) in (parents ?? [:]).sorted(by: { $0.key < $1.key }) { children[parent, default: []].append(child) }
+    var result: [String] = []
+    var seen: Set = [id]
+    var queue = [id]
+    while !queue.isEmpty {
+      let next = queue.removeFirst()
+      for child in children[next] ?? [] where seen.insert(child).inserted {
+        result.append(child)
+        queue.append(child)
+      }
+    }
+    return result
   }
 
   /// The layout a Home scope renders. A read-only member (the host knows the role, the runtime
@@ -213,7 +236,7 @@ struct StatusViewLayouts: Decodable, Equatable, Sendable {
 
   static func == (left: StatusViewLayouts, right: StatusViewLayouts) -> Bool {
     // `nowMs` is NaN until a runtime sends it; compare it by value so equal snapshots stay equal.
-    left.mine == right.mine && left.team == right.team && left.sectionsLoaded == right.sectionsLoaded
+    left.mine == right.mine && left.team == right.team && left.sectionsLoaded == right.sectionsLoaded && left.parents == right.parents
       && (left.nowMs == right.nowMs || (left.nowMs.isNaN && right.nowMs.isNaN))
   }
 }
@@ -414,9 +437,18 @@ enum StatusViewPlanning {
   /// The commands that undo a Settle or Later, one per conversation it changed, each restoring that
   /// conversation's own prior tier (an opened child already settled stays settled). `previous` is
   /// the acted-on row followed by the opened sub-conversations it carried, as they were rendered.
-  static func undo(_ previous: [StatusViewRow], now: Double) -> [StatusViewCommand] {
+  /// `pins` holds where each pinned row sat (its section and the row after it): settling a pinned
+  /// row unpins it, so its Undo restores it to Focus state and pins it back in place. The commands
+  /// run in order.
+  static func undo(
+    _ previous: [StatusViewRow], now: Double, pins: [String: (area: StatusViewArea, beforeId: String?)] = [:]
+  ) -> [StatusViewCommand] {
     var seen = Set<String>()
-    return previous.filter { seen.insert($0.id).inserted }.map { undo($0, includeOpened: false, now: now) }
+    return previous.filter { seen.insert($0.id).inserted }.flatMap { row -> [StatusViewCommand] in
+      let restore = undo(row, includeOpened: false, now: now)
+      guard row.tier == .pinned, let pin = pins[row.id] else { return [restore] }
+      return [restore, .move(sessionId: row.id, to: pin.area, beforeId: pin.beforeId)]
+    }
   }
 
   /// The command that undoes a Settle or Later on `previous` (the row as it was rendered).
@@ -491,14 +523,18 @@ struct StatusViewHold: Equatable, Sendable {
   }
 
   func apply(to layout: StatusViewLayout) -> StatusViewLayout {
-    guard let root = layout.root(of: sessionId)?.row, root.id == sessionId else { return layout }
+    // A nested row moves on its own (desktop): it leaves its opener's children for the target area.
+    guard let row = layout.index[sessionId] else { return layout }
     var result = layout
-    func remove(_ rows: inout [StatusViewRow]) { rows.removeAll { $0.id == sessionId } }
+    func remove(_ rows: inout [StatusViewRow]) {
+      rows.removeAll { $0.id == sessionId }
+      for index in rows.indices { remove(&rows[index].children) }
+    }
     remove(&result.focus)
     remove(&result.later)
     remove(&result.settled)
     for index in result.pinned.indices { remove(&result.pinned[index].rows) }
-    var moved = root
+    var moved = row
     var rows = result.rows(in: area)
     switch area {
     case .focus:

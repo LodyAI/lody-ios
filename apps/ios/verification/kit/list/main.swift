@@ -158,33 +158,6 @@ assert(LodyListCellBackground.railConfiguration(for: tappedState).backgroundColo
 assert(LodyListCellBackground.railConfiguration(for: swipedState).backgroundColor != .clear, "A swiped outline row must carry an opaque background with it")
 assert(LodySectionCardView(frame: .zero).layer.cornerRadius > 0, "The section card must be rounded")
 
-struct LodyListRow {
-  var title = ""
-  var subtitle = ""
-  var modelName = ""
-  var value = ""
-  var accessibilityValue = ""
-  var unread = false
-  var destructive = false
-  var badge = ""
-  var subtitleMono = false
-  var pinned = false
-  var diff: [String: Int] = [:]
-  var monogram = ""
-  var image = ""
-  var imageTint = ""
-  var parent = false
-  var parentId = ""
-  var lastChild = false
-  var collapsedValue = ""
-  var highlight = ""
-  var wrapSubtitle = false
-  var imageAsset = ""
-  var filePath = ""
-}
-
-
-
 @MainActor func laidOutSessionRow(_ content: LodySessionRowContent) -> LodySessionRowView {
   laidOut(LodySessionRowView(content))
 }
@@ -241,7 +214,7 @@ func reviewButton(in view: UIView) -> UIButton? {
 }
 
 let primary = laidOutSessionRow(LodySessionRowContent(
-  row: LodyListRow(title: "Ship 0.42 release", subtitle: "lody-ios · main", modelName: "Opus", value: "6m", subtitleMono: true, imageTint: "blue")
+  row: LodyListRow(title: "Ship 0.42 release", subtitle: "lody-ios · main", modelName: "Opus", value: "6m", imageTint: "blue", subtitleMono: true)
 ))
 let primaryGlyph = frame(statusGlyph(in: primary), in: primary)
 let primaryTitle = sessionLabel(primary, "Ship 0.42 release")
@@ -296,7 +269,7 @@ assert(down.minY > frame(statusGlyph(in: parent), in: parent).maxY - 0.5 && down
 
 var reviewed = 0
 let attention = laidOutSessionRow(LodySessionRowContent(
-  row: LodyListRow(title: "Migrate auth middleware", subtitle: "lody-cloud", value: "2m", badge: "Needs approval", imageTint: "warning"),
+  row: LodyListRow(title: "Migrate auth middleware", subtitle: "lody-cloud", value: "2m", imageTint: "warning", badge: "Needs approval"),
   onReview: { reviewed += 1 }
 ))
 let review = reviewButton(in: attention)!
@@ -335,7 +308,7 @@ assert(abs(frame(pinnedSymbol, in: pinnedHeader).midX - 24) < 0.5, "A symbol hea
 assert(statusGlyph(in: pinnedHeader).isHidden, "A symbol header replaces the folder glyph")
 
 let railProject = laidOut(LodyProjectRowView(LodyProjectRowContent(
-  row: LodyListRow(title: "lody-ios", subtitle: "~/git/lody-ios", value: "2 running", badge: "7", subtitleMono: true, monogram: "L", imageTint: "blue")
+  row: LodyListRow(title: "lody-ios", subtitle: "~/git/lody-ios", value: "2 running", imageTint: "blue", subtitleMono: true, badge: "7", monogram: "L")
 )))
 let railProjectGlyph = statusGlyph(in: railProject)
 assert(railProjectGlyph.kind == .project && !railProjectGlyph.isHidden)
@@ -391,7 +364,7 @@ assert(projectAvatar(reused) == nil && !statusGlyph(in: reused).isHidden, "A reu
 let searchHit = laidOutSessionRow(LodySessionRowContent(
   row: LodyListRow(
     title: "Refactor Catalog sync", subtitle: "…the catalog now resumes from the last durable cursor watermark instead of replaying every replica",
-    modelName: "Codex", value: "1h", highlight: "CATALOG", wrapSubtitle: true
+    modelName: "Codex", value: "1h", wrapSubtitle: true, highlight: "CATALOG"
   )
 ))
 let snippetLabel = visibleLabel(searchHit, containing: "watermark")!
@@ -553,7 +526,7 @@ let resizingSession = LodySessionRowView(LodySessionRowContent(
 ))
 for badgeText in ["Running", "", "Completed"] {
   resizingSession.configuration = LodySessionRowContent(
-    row: LodyListRow(title: "Steer E2E", value: "Now", badge: badgeText, imageTint: badgeText.isEmpty ? "" : "blue")
+    row: LodyListRow(title: "Steer E2E", value: "Now", imageTint: badgeText.isEmpty ? "" : "blue", badge: badgeText)
   )
   let fitting = resizingSession.systemLayoutSizeFitting(
     CGSize(width: 370, height: CGFloat.greatestFiniteMagnitude),
@@ -597,7 +570,7 @@ assert(LodyStatusGlyph.kind(for: LodyListRow(imageTint: "warning")) == .attentio
 assert(LodyStatusGlyph.kind(for: LodyListRow(imageTint: "blue")) == .live)
 assert(LodyStatusGlyph.kind(for: LodyListRow(imageTint: "danger")) == .failed)
 assert(LodyStatusGlyph.kind(for: LodyListRow(unread: true)) == .unread)
-assert(LodyStatusGlyph.kind(for: LodyListRow(unread: true, imageTint: "warning")) == .attention, "Attention outranks unread")
+assert(LodyStatusGlyph.kind(for: LodyListRow(imageTint: "warning", unread: true)) == .attention, "Attention outranks unread")
 assert(LodyStatusGlyph.kind(for: LodyListRow()) == .done)
 assert(LodyStatusGlyph.kind(for: LodyListRow(parent: true)) == .project)
 assert(LodyStatusGlyphView.rotates(kind: .live, reduceMotion: false, inWindow: true))
@@ -810,7 +783,6 @@ print("PASS: cached circular avatars preserve Retina resolution and image detail
 
 // The underlying chat list is stubbed here; retry ownership, UIButton and trait switching
 // run through the production SessionListView wrapper.
-struct LodyListSection { var rows: [LodyListRow] = [] }
 @MainActor final class ChatListView: UIView {
   let collection = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
   var forwarded: ((String, [String: Any]) -> Void)?
@@ -818,7 +790,7 @@ struct LodyListSection { var rows: [LodyListRow] = [] }
   var hasRows = false
   var selectedRowId = ""
   func setPlaceholder(_ value: String) {}
-  func setSections(_ value: [LodyListSection]) { hasRows = !value.isEmpty }
+  func setSections(_ value: [LodyListSection]) { hasRows = value.contains(where: \.hasContent) }
 }
 let retryList = SessionListView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
 var retries = 0

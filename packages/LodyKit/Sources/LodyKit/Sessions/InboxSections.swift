@@ -86,7 +86,10 @@ enum InboxSections {
     let pinned: [LodyListSection]
     if let layout {
       pinned = pinnedArea(layout, home: home, sections: catalog.pinSections.map(\.id))
-      let ids = layout.pinnedIds
+      var ids = layout.pinnedIds
+      if grouping != .status {
+        for row in layout.settled { ids.formUnion(row.family.map(\.id)) }
+      }
       if !ids.isEmpty {
         home.families.removeAll { ids.contains($0.session.id) }
         for i in home.families.indices {
@@ -106,7 +109,11 @@ enum InboxSections {
       ]
       home.families.removeAll(where: isPinned)
     }
-    return pinned + (grouping == .project ? (projects ?? ProjectGroups()).sections(home) : timeline(home))
+    var sections = pinned + (grouping == .project ? (projects ?? ProjectGroups()).sections(home) : timeline(home))
+    if let layout, !layout.settled.isEmpty {
+      sections.append(settledSection(layout, home: home, expanded: settledExpanded))
+    }
+    return sections
   }
 
   // MARK: Status view layout
@@ -139,7 +146,7 @@ enum InboxSections {
       let header = pinned.sectionId == nil
         ? String(localized: "inbox.section.pinned", bundle: .lody)
         : pinned.name ?? ""
-      var rows = layoutRows(pinned.rows, home: home)
+      var rows = layoutRows(pinned.rows, home: home, customPin: pinned.sectionId != nil)
       if pinned.hiddenCount > 0 {
         var hidden = LodyListRow()
         hidden.id = hiddenRowPrefix + area.sectionId
@@ -177,27 +184,47 @@ enum InboxSections {
     focus.headerValue = String(layout.focus.flatMap(\.family).count + pending.count)
     var later = section(laterId, header: header("later"), rows: layoutRows(layout.later, home: home))
     later.headerValue = String(layout.later.flatMap(\.family).count)
+    let settled = settledSection(layout, home: home, expanded: settledExpanded)
+    return [focus, later, settled]
+  }
+
+  /// Settled, newest settle first as the runtime orders it, folding past `settledLimit` roots. Rows
+  /// keep their project label in every grouping.
+  private static func settledSection(
+    _ layout: StatusViewLayout, home: HomeRows, expanded: Bool
+  ) -> LodyListSection {
     let roots = layout.settled.count
-    var settledRows = layoutRows(layout.settled, home: home, maxRoots: settledExpanded ? .max : settledLimit)
+    var rows = layoutRows(layout.settled, home: home, maxRoots: expanded ? .max : settledLimit)
     if roots > settledLimit {
       var toggle = LodyListRow()
       toggle.id = settledMoreId
-      toggle.title = settledExpanded
+      toggle.title = expanded
         ? String(localized: "home.group.showLess", bundle: .lody)
         : String.localizedStringWithFormat(String(localized: "home.group.showAll", bundle: .lody), roots)
       toggle.action = true
-      settledRows.append(toggle)
+      rows.append(toggle)
     }
-    var settled = section(settledId, header: header("settled"), rows: settledRows)
+    var settled = section(settledId, header: String(localized: "home.status.settled", bundle: .lody), rows: rows)
     settled.headerValue = String(layout.settled.flatMap(\.family).count)
-    return [focus, later, settled]
+    return settled
+  }
+
+  /// A Focus or pinned row quiet for seven days shows a subtle moon before its age; it is only a
+  /// mark (the runtime never settles it for being quiet).
+  static func markIdle(_ row: LodyListRow, _ source: StatusViewRow) -> LodyListRow {
+    guard source.idle, row.valueSymbol.isEmpty else { return row }
+    var row = row
+    row.valueSymbol = "moon.zzz"
+    let idle = String(localized: "home.status.idle", bundle: .lody)
+    row.accessibilityValue = [idle, row.accessibilityValue].filter { !$0.isEmpty }.joined(separator: ", ")
+    return row
   }
 
   /// Rows in the layout's order. Session content (title, project, PR, status mark) comes from the
   /// catalog; unread, activity time, the Later countdown and the offered actions come from the
   /// layout row. Rows the catalog does not have are skipped.
   private static func layoutRows(
-    _ rows: [StatusViewRow], home: HomeRows, maxRoots: Int = .max
+    _ rows: [StatusViewRow], home: HomeRows, maxRoots: Int = .max, customPin: Bool = false
   ) -> [LodyListRow] {
     let families: [SessionRows.Family] = rows.compactMap { row in
       guard let session = home.sessions[row.id] else { return nil }
@@ -205,11 +232,15 @@ enum InboxSections {
     }
     return home.rows(families, maxRoots: maxRoots).map { row in
       guard let source = home.index[row.id], let session = home.sessions[row.id] else { return row }
-      return decorate(row, source, session, now: home.now)
+      return decorate(row, source, session, now: home.now, customPin: customPin)
     }
   }
 
-  static func decorate(_ row: LodyListRow, _ source: StatusViewRow, _ session: SessionItem, now: Double) -> LodyListRow {
+  /// `customPin`: the row renders in a user pin section, where a pinned row offers a quick Settle
+  /// swipe as desktop's hover Settle (the default Pinned section keeps only pin and unpin).
+  static func decorate(
+    _ row: LodyListRow, _ source: StatusViewRow, _ session: SessionItem, now: Double, customPin: Bool = false
+  ) -> LodyListRow {
     var row = row
     // `row.unread` arrives with the conversation's own and its internal Tabs' unread output
     // (`SessionRows.treeRows`); the layout adds a woken snooze. Either keeps the dot.
@@ -236,11 +267,16 @@ enum InboxSections {
     case .settled:
       row.actions = [SessionRows.archive(false), listAction(statusActions.focus, "home.status.focus", "arrow.uturn.backward.circle")]
     case .pinned:
-      break
+      // Settling a pinned conversation unpins it into Settled (the planner writes both).
+      // Do not inherit the generic Archive / Mark Read swipe in the Pinned area.
+      row.actions = []
+      if customPin && session.pinned {
+        row.actions = [listAction(statusActions.settle, "home.status.settle", "checkmark.circle")]
+      }
     }
     // Pin moves into the status menu beside Move to section; the rest of the menu stays.
     row.menuActions.removeAll { $0.id == "pin" }
-    return restrict(row, source)
+    return markIdle(restrict(row, source), source)
   }
 
   /// Offers only what the layout row permits: pin and unpin need `canPrefer`; status actions and
@@ -312,7 +348,7 @@ enum InboxSections {
       self.isCollapsed = isCollapsed
     }
 
-    /// Ordered family boundaries, Tab attention and action permissions all affect rows.
+    /// Keep every layout input used by bucketRows here, including the display-only idle mark.
     private struct Member: Equatable {
       let session: SessionItem
       let isRoot: Bool
@@ -321,6 +357,7 @@ enum InboxSections {
       let repository: String?
       let canManage: Bool?
       let canPrefer: Bool?
+      let idle: Bool
       let ageMinutes: Double?
     }
 
@@ -350,7 +387,7 @@ enum InboxSections {
           let elapsed = home.now - session.activityAt
           members.append(Member(
             session: session, isRoot: root, attention: attention, name: home.names[session.projectId],
-            repository: home.repositories[session.projectId], canManage: source?.canManage, canPrefer: source?.canPrefer,
+            repository: home.repositories[session.projectId], canManage: source?.canManage, canPrefer: source?.canPrefer, idle: source?.idle == true,
             ageMinutes: elapsed.isFinite ? floor(elapsed / 60_000) : nil
           ))
         }
@@ -395,7 +432,7 @@ enum InboxSections {
       names = InboxSections.projectNames(catalog)
       repositories = Dictionary(catalog.projects.compactMap { project in project.repoFullName.map { (project.id, $0) } }, uniquingKeysWith: { first, _ in first })
       let visible = catalog.sessions.filter { $0.archived == archived }.sorted { $0.activityAt > $1.activityAt }
-      families = SessionRows.tree(visible, indexed: indexed)
+      families = SessionRows.tree(visible, indexed: indexed, parents: archived ? nil : catalog.statusView?.parents)
       // Determine ownership on the complete family, before removing pinned members.
       if let owner {
         families.removeAll { $0.session.userId != owner && !$0.children.contains { $0.userId == owner } }
@@ -414,7 +451,7 @@ enum InboxSections {
         guard let source = index[row.id] else { return row }
         var row = restrict(row, source)
         row.menuActions.removeAll { $0.id == "pin" }
-        return row
+        return markIdle(row, source)
       }
     }
 

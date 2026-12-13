@@ -11,8 +11,6 @@ final class StatusViewActions {
   private let source: SessionSource
   /// Runs a move so the list can hold the dropped order (Home); nil runs moves directly.
   var runMove: (@MainActor (StatusViewCommand) -> Void)?
-  /// Enters explicit handle-based reorder mode on the Home list.
-  var enterReorder: (@MainActor () -> Void)?
   private var presets: (at: Date, items: [StatusViewSnoozePreset], workspaceId: String)?
 
   /// The runtime's server clock; layouts, countdowns and presets are all on it.
@@ -49,15 +47,14 @@ final class StatusViewActions {
 
   /// A Home row's status menu, laid out cleanly below the conversation tail preview:
   /// - Top compact quick-action bar (`.medium` tiles when 2+ items): Later ▸ / Settle or Focus / Pin
-  ///   (or Unpin / Move to Section ▸ on pinned rows).
-  /// - Organize section below: Move to Section ▸ (when non-pinned) and Reorder (replacing Move to Top).
-  /// `reorders` is false where the row cannot enter reorder mode (non-pinned rows outside Status grouping,
-  /// or opened child rows).
+  ///   (or Unpin / Settle / Move to Section ▸ on pinned rows; settling unpins).
+  /// - Organize section below: Move to Section ▸ (when non-pinned), Move to Top (the menu form of a
+  ///   drag) and the parent conversation actions.
+  /// `reorders` is false where the row cannot move in this grouping (non-pinned rows outside the
+  /// Status grouping).
   func menu(_ id: String, from controller: UIViewController, reorders: Bool = true) -> [UIMenuElement] {
     guard let layout, let row = layout.index[id] else { return [] }
     let pinned = isPinned(row)
-    let isRoot = layout.root(of: id)?.row.id == id
-    let canReorder = reorders && isRoot && enterReorder != nil && row.canReorder
 
     var quickItems: [UIMenuElement] = []
     var organizeItems: [UIMenuElement] = []
@@ -67,6 +64,14 @@ final class StatusViewActions {
         quickItems.append(UIAction(
           title: text("session.action.unpin"), image: UIImage(systemName: "pin.slash")
         ) { [weak self] _ in self?.run(.setPinned(sessionId: id, pinned: false)) })
+      }
+      if row.canManage {
+        quickItems.append(UIAction(title: text("home.status.settle"), image: UIImage(systemName: "checkmark.circle")) { [weak self, weak controller] _ in
+          guard let controller else { return }
+          self?.settle(id, from: controller)
+        })
+      }
+      if row.canPrefer {
         quickItems.append(sectionMenu(row, layout: layout, from: controller))
       }
     } else {
@@ -98,14 +103,12 @@ final class StatusViewActions {
       }
     }
 
-    if canReorder {
-      organizeItems.append(UIAction(
-        title: text("home.status.reorder"),
-        image: UIImage(systemName: "arrow.up.arrow.down")
-      ) { [weak self] _ in
-        self?.enterReorder?()
+    if reorders, let top = StatusViewPlanning.moveToTop(id, in: layout) {
+      organizeItems.append(UIAction(title: text("home.status.moveToTop"), image: UIImage(systemName: "arrow.up.to.line")) { [weak self] _ in
+        self?.move(top)
       })
     }
+    organizeItems += parentItems(row, from: controller)
 
     var sections: [UIMenuElement] = []
     if !quickItems.isEmpty {
@@ -135,9 +138,10 @@ final class StatusViewActions {
     // Spec: Later is offered on every tier; Settled adds Move to Focus instead of Settle.
     case .settled: return [laterMenu(row, from: controller), focusAction(id, from: controller)]
     case .pinned:
-      // A pinned conversation leaves the tiers; an unpinned child carried under a pinned opener keeps
-      // its own status, which the layout does not show, so it gets every status action.
-      guard !isPinned(row) else { return [] }
+      // Settle is offered on any pinned conversation (it unpins into Settled). An unpinned child
+      // carried under a pinned opener keeps its own status, which the layout does not show, so it
+      // gets every status action.
+      guard !isPinned(row) else { return [settle] }
       return [laterMenu(row, from: controller), settle, focusAction(id, from: controller)]
     }
   }
@@ -216,6 +220,72 @@ final class StatusViewActions {
     return UIMenu(title: text("home.status.moveToSection"), image: UIImage(systemName: "folder"), children: children)
   }
 
+  // MARK: Parent conversation
+
+  /// The row's parent by the runtime's rule; nil for a root (or a runtime older than the field).
+  private func parentId(_ id: String) -> String? {
+    source.state.catalog.statusView?.parents?[id]
+  }
+
+  /// Set / Change parent conversation… and Detach as standalone (desktop's row menu), for a managed
+  /// conversation; Tabs are never rows. Detach shows only while the row has a parent.
+  func parentItems(_ row: StatusViewRow, from controller: UIViewController) -> [UIMenuElement] {
+    guard row.canManage, source.state.catalog.statusView?.parents != nil else { return [] }
+    let id = row.id
+    let hasParent = parentId(id) != nil
+    var items: [UIMenuElement] = [
+      UIAction(
+        title: text(hasParent ? "session.parent.change" : "session.parent.set"), image: UIImage(systemName: "arrow.triangle.branch")
+      ) { [weak self, weak controller] _ in
+        guard let controller else { return }
+        self?.presentParentPicker(id, from: controller)
+      },
+    ]
+    if hasParent {
+      items.append(UIAction(title: text("session.parent.detach"), image: UIImage(systemName: "link.badge.plus")) { [weak self] _ in
+        self?.setParent(id, to: nil)
+      })
+    }
+    return items
+  }
+
+  /// A searchable list of the conversations the runtime says may become the parent.
+  func presentParentPicker(_ id: String, from controller: UIViewController) {
+    let workspaceId = source.state.workspaceId
+    let picker = ParentConversationPicker(current: parentId(id)) { [weak self] parent in
+      self?.setParent(id, to: parent)
+    }
+    let navigation = UINavigationController(rootViewController: picker)
+    navigation.sheetPresentationController?.detents = [.medium(), .large()]
+    navigation.sheetPresentationController?.prefersGrabberVisible = true
+    controller.present(navigation, animated: true)
+    Task { [weak self, weak picker] in
+      guard let self else { return }
+      do {
+        let ids = try await StatusViewRuntime.parentCandidates(workspaceId, sessionId: id)
+        guard self.source.state.workspaceId == workspaceId else { return }
+        let sessions = Dictionary(self.source.state.catalog.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        picker?.candidates = ids.compactMap { sessions[$0] }.sorted { $0.activityAt > $1.activityAt }
+      } catch {
+        picker?.failed = true
+      }
+    }
+  }
+
+  /// Writes the new parent (nil detaches); the runtime validates as desktop and refuses cycles.
+  func setParent(_ id: String, to parent: String?) {
+    let workspaceId = source.state.workspaceId
+    guard !workspaceId.isEmpty, !Self.readOnly(source.state) else { return }
+    Task {
+      do {
+        _ = try await StatusViewRuntime.setParent(workspaceId, sessionId: id, parentId: parent)
+      } catch {
+        guard self.source.state.workspaceId == workspaceId else { return }
+        LodyToastOverlay.shared.show(message: self.text("session.parent.failed"), kind: .error)
+      }
+    }
+  }
+
   // MARK: Row actions
 
   /// `rowAction` ids from swipe actions (`InboxSections.statusActions`).
@@ -233,10 +303,20 @@ final class StatusViewActions {
   }
 
   func settle(_ id: String, from controller: UIViewController) {
-    guard row(id) != nil else { return }
+    guard let current = row(id) else { return }
+    // Settling a pinned row unpins it; Undo pins it back where it sat.
+    var pins: [String: (area: StatusViewArea, beforeId: String?)] = [:]
+    if isPinned(current), let layout, let found = layout.root(of: id), found.row.id == id, let area = found.area {
+      let ids = layout.rows(in: area).map(\.id)
+      let next = ids.firstIndex(of: id).flatMap { $0 + 1 < ids.count ? ids[$0 + 1] : nil }
+      pins[id] = (area, next)
+    }
     askOpened(id, action: "settle", from: controller) { [weak self] opened in
       guard let self else { return }
-      self.confirming(.settle(sessionId: id, includeOpened: opened), previous: self.snapshot(id, opened: opened), message: self.text("home.status.toast.settled"))
+      self.confirming(
+        .settle(sessionId: id, includeOpened: opened), previous: self.snapshot(id, opened: opened),
+        message: self.text("home.status.toast.settled"), pins: pins
+      )
     }
   }
 
@@ -378,22 +458,34 @@ final class StatusViewActions {
   }
 
   /// Settle and Later confirm with an Undo notice that puts every changed conversation back where it was.
-  private func confirming(_ command: StatusViewCommand, previous: [StatusViewRow], message: String) {
+  private func confirming(
+    _ command: StatusViewCommand, previous: [StatusViewRow], message: String,
+    pins: [String: (area: StatusViewArea, beforeId: String?)] = [:]
+  ) {
     Task {
       // Nothing written (already settled, or refused) has nothing to undo.
       guard (await perform(command) ?? 0) > 0 else { return }
       LodyToastOverlay.shared.show(message: message, kind: .neutral, actionTitle: text("home.status.toast.undo")) { [weak self] in
-        for undo in StatusViewPlanning.undo(previous, now: Self.now) { self?.run(undo) }
+        let undo = StatusViewPlanning.undo(previous, now: Self.now, pins: pins)
+        // In order: a pinned row returns to Focus state before it is pinned back.
+        Task { [weak self] in
+          for command in undo { _ = await self?.perform(command) }
+        }
       }
     }
   }
 
-  /// Active (not archived) conversations opened from `id`, Tabs excluded.
+  /// Active (not archived) conversations below `id` by the runtime's parent rule (the planner's
+  /// opened tree), Tabs excluded. A runtime older than `parents` falls back to direct openers.
   private func openedSessions(_ id: String) -> [SessionItem] {
-    source.state.catalog.sessions.filter { session in
-      !session.archived && !SessionRows.isTab(session) && session.id != id
-        && (session.openedBySessionId == id || session.openedByRootSessionId == id)
+    let catalog = source.state.catalog
+    guard let view = catalog.statusView, view.parents != nil else {
+      return catalog.sessions.filter { session in
+        !session.archived && !SessionRows.isTab(session) && session.id != id
+          && (session.openedBySessionId == id || session.openedByRootSessionId == id)
+      }
     }
+    return view.descendants(of: id).compactMap { catalog.session($0) }.filter { !$0.archived && !SessionRows.isTab($0) }
   }
 
   /// Desktop's "apply to opened sub-conversations too?" question, asked only when the conversation

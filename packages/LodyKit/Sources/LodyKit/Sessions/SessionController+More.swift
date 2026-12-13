@@ -121,13 +121,16 @@ extension SessionController {
     )
   }
 
-  /// The row's tier actions (Later / Settle / Move to Focus) grouped under one Conversation status
-  /// submenu, placed directly above Archive in the More menu.
+  /// The row's tier actions (Later / Settle / Move to Focus; Settle on a pinned row) and its parent
+  /// conversation actions grouped under one Conversation status submenu, directly above Archive.
   /// A Tab never lists; its status is its conversation's, so the menu acts on that root.
   func statusMenu(_ session: SessionItem) -> UIMenu? {
     let root = DirectoryTabs.root(session, all: source.state.catalog.sessions)
     guard !session.archived, let row = statusActions.row(root) else { return nil }
-    let status = statusActions.tierItems(row, from: self)
+    var status = statusActions.tierItems(row, from: self)
+    // Set / Change parent conversation… and Detach, as desktop's conversation header menu.
+    let parent = statusActions.parentItems(row, from: self)
+    if !parent.isEmpty { status.append(UIMenu(options: .displayInline, children: parent)) }
     guard !status.isEmpty else { return nil }
     return UIMenu(
       title: text("session.status.title"),

@@ -14,7 +14,9 @@ import { stageFlockAppend } from './flock-stage.ts';
 import {
   buildSnoozePresets,
   buildStatusViewLayout,
+  normalizeUnreadMessageAt,
   planStatusViewCommand,
+  resolveStatusViewParentRowId,
   statusViewPinnedIds,
   type StatusViewCommand,
   type StatusViewLayoutInput,
@@ -101,6 +103,26 @@ const isWaiting = (session: Session) =>
   !isLive(session) &&
   (ATTENTION.has(session.status) || session.awaitingUserSince !== undefined);
 const isTab = (session: Session) => !!session.parentSessionId;
+/** `unreadMessageAt` for the layout input; absent stays absent (legacy fallback). */
+const unreadInput = (value: unknown): { unreadMessageAt?: number | null } => {
+  const unreadMessageAt = normalizeUnreadMessageAt(value);
+  return unreadMessageAt === undefined ? {} : { unreadMessageAt };
+};
+/**
+ * The listed row a conversation nests under, by the one shared parent rule. Rows
+ * are open conversations; Tabs resolve to their owner and archived ancestors are
+ * passed over.
+ */
+export function statusViewParentOf(
+  session: Session,
+  lookup: (id: string) => Session | undefined,
+): string | null {
+  return resolveStatusViewParentRowId(
+    session,
+    lookup,
+    (record) => !isTab(record) && !record.archived,
+  );
+}
 const createdMs = (session: Session) => {
   const value = Date.parse(session.createdAt);
   return Number.isFinite(value) ? value : null;
@@ -123,13 +145,18 @@ export type StatusViewScope = 'mine' | 'team';
 /**
  * The layout input for one scope, built the way the native lists group today
  * (Sessions/AGENTS.md): Tabs and side chats (`parentSessionId`) never list and
- * lend their running / waiting state to their conversation; a row nests under
- * `openedBySessionId`, then `openedByRootSessionId`, resolved through Tabs to a
- * listed conversation. As on desktop, a conversation's activity is the latest of
- * its own and its non-archived Tabs' and side chats' (`getEffectiveLatestMessageAt`),
- * while unread stays its own; My tasks lists each conversation the user owns
- * (`isSessionInMyScope`) and counts, by pinned root section, the Pinned-area
- * rows it hid. Archived and scope-hidden rows stay reachable as `related`.
+ * lend their running / waiting state to their conversation. A row nests under
+ * the shared parent rule (`resolveStatusViewParentRowId`, as desktop):
+ * `parentConversationId` (`null` detaches), else `openedBySessionId` (the
+ * recorded `openedByRootSessionId` when that opener is unknown), Tabs mapping to
+ * their owner and archived ancestors passed over; an archived conversation
+ * nests nowhere, so opened-tree actions never reach it. As on desktop, a
+ * conversation's activity is the latest of its own and its non-archived Tabs'
+ * and side chats' (`getEffectiveLatestMessageAt`), while unread stays its own
+ * (`unreadMessageAt` tri-state kept); My tasks lists each conversation the user
+ * owns (`isSessionInMyScope`) and counts, by pinned root section, the
+ * Pinned-area rows it hid. Archived and scope-hidden rows stay reachable as
+ * `related`.
  */
 export function statusViewState(
   sources: StatusViewSources,
@@ -150,18 +177,10 @@ export function statusViewState(
   const listed = new Map(
     catalog.sessions.filter((s) => !isTab(s)).map((s) => [s.id, s]),
   );
-  const openerOf = (session: Session) => {
-    for (const candidate of [
-      session.openedBySessionId,
-      session.openedByRootSessionId,
-    ]) {
-      if (!candidate) continue;
-      const id = conversation(candidate);
-      if (id !== session.id && listed.get(id)?.archived === session.archived)
-        return id;
-    }
-    return null;
-  };
+  const openerOf = (session: Session) =>
+    session.archived
+      ? null
+      : statusViewParentOf(session, (id) => indexed.get(id));
   // Internal Tabs on the same machine contribute their status (not side chats).
   const tabs = new Map<string, Session[]>();
   const childActivity = new Map<string, number>();
@@ -187,6 +206,7 @@ export function statusViewState(
       id: session.id,
       title: session.title,
       lastMessageAt: session.lastMessageAt ?? null,
+      ...unreadInput(session.unreadMessageAt),
       activityAt: Math.max(
         session.lastMessageAt ?? createdMs(session) ?? 0,
         childActivity.get(session.id) ?? 0,
@@ -254,11 +274,18 @@ export function catalogStatusView(
     const { related: _related, ...input } = statusViewState(sources, scope);
     return buildStatusViewLayout(input satisfies StatusViewLayoutInput);
   };
+  const team = statusViewState(sources, 'team');
+  // Every open conversation's parent row, so hosts follow the same tree outside
+  // the layout (time and project groupings, the opened sub-conversation question).
+  const parents: Record<string, string> = {};
+  for (const session of team.sessions)
+    if (session.openedById) parents[session.id] = session.openedById;
   return {
     mine: layout('mine'),
     team: layout('team'),
     nowMs: sources.nowMs,
     sectionsLoaded: sources.sectionsLoaded,
+    parents,
   };
 }
 

@@ -47,12 +47,12 @@ enum SessionRows {
   static func isChat(_ projectId: String) -> Bool { projectId.hasSuffix(":unassigned") }
 
   static func isUnread(_ session: SessionItem) -> Bool {
-    guard let message = session.lastMessageAt else { return false }
+    guard let message = session.unreadAt else { return false }
     return !session.isTabClosed && (session.lastReadAt.map { message > $0 } ?? true)
   }
 
   static func needsEmphasis(_ session: SessionItem) -> Bool {
-    guard isUnread(session), let message = session.lastMessageAt else { return false }
+    guard isUnread(session), let message = session.unreadAt else { return false }
     return session.lastViewedMessageAt.map { message > $0 } ?? true
   }
 
@@ -163,16 +163,15 @@ enum SessionRows {
     return families.prefix(maxRoots).flatMap { group -> [LodyListRow] in
       var parent = displayRow(group.session)
       guard !group.children.isEmpty else { return [parent] }
-      let members = group.children
-      let urgent = [SessionState.attention, .live, .failed].lazy.compactMap { state in
-        members.first { (attention[$0.id]?.state ?? SessionState($0)) == state }
-      }.first
-      let status = displayRow(urgent ?? group.children[0])
+      let summary = familySummary(group.children, attention: attention)
       parent.treeParent = true
       parent.childCount = group.children.count
       parent.collapsedValue = String.localizedStringWithFormat(String(localized: "inbox.session.children", bundle: .lody), group.children.count)
-      parent.collapsedBadge = status.badge
-      parent.collapsedImageTint = status.imageTint
+      // Archived families retain their archive badge without contributing to live attention.
+      parent.collapsedBadge = summary.top?.badge ?? (group.session.archived ? parent.badge : "")
+      parent.collapsedImageTint = summary.top?.tint ?? ""
+      parent.collapsedUnread = summary.top == nil && summary.unread > 0
+      parent.collapsedSummary = summary.label
       return [parent] + group.children.enumerated().map { index, child in
         var item = displayRow(child)
         item.parentId = group.session.id
@@ -187,6 +186,28 @@ enum SessionRows {
     }
   }
 
+  /// What a folded family's line shows for its hidden children (desktop's collapsed opener mark):
+  /// the highest status among them, Waiting > Working > Failed > Unread, and every count for
+  /// VoiceOver. Archived children do not count.
+  static func familySummary(
+    _ children: [SessionItem], attention: [String: ListAttention]
+  ) -> (top: SessionState?, unread: Int, label: String) {
+    var counts: [SessionState: Int] = [:]
+    var unread = 0
+    for child in children where !child.archived {
+      let state = attention[child.id]?.state ?? SessionState(child)
+      if [.attention, .live, .failed].contains(state) { counts[state, default: 0] += 1 }
+      if attention[child.id]?.emphasis ?? needsEmphasis(child) { unread += 1 }
+    }
+    let order: [(SessionState, String)] = [(.attention, "home.tree.waiting"), (.live, "home.tree.working"), (.failed, "home.tree.failed")]
+    let top = order.first { (counts[$0.0] ?? 0) > 0 }?.0
+    var parts = order.compactMap { state, key in
+      counts[state].map { String.localizedStringWithFormat(String(localized: String.LocalizationValue(key), bundle: .lody), $0) }
+    }
+    if unread > 0 { parts.append(String.localizedStringWithFormat(String(localized: "home.tree.unread", bundle: .lody), unread)) }
+    return (top, unread, parts.joined(separator: ", "))
+  }
+
   /// A Tab or side chat (`parentSessionId`) belongs to its parent conversation, not the list
   /// (web `sessionListAtom` drops them from the sidebar entirely).
   static func isTab(_ session: SessionItem) -> Bool { !(session.parentSessionId ?? "").isEmpty }
@@ -197,7 +218,8 @@ enum SessionRows {
     tree(sessions, indexed: Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }))
   }
 
-  static func tree(_ sessions: [SessionItem], indexed: [String: SessionItem]) -> [Family] {
+  /// Runtime parents take precedence, including explicit detachments (no entry).
+  static func tree(_ sessions: [SessionItem], indexed: [String: SessionItem], parents: [String: String]? = nil) -> [Family] {
     // Keep positions, not a second copy of every catalog record. The first
     // visible occurrence still owns the family, including for filtered lists.
     var visible: [String: Int] = [:]
@@ -213,24 +235,27 @@ enum SessionRows {
       return current
     }
     func parent(of session: SessionItem) -> String? {
-      // Opened chats join their opener's family, even across projects/computers; one opened from
-      // inside a Tab joins that Tab's conversation.
-      let candidates = [session.openedBySessionId, session.openedByRootSessionId]
-      return candidates.compactMap { $0 }.map(conversation).first { id in
+      func visibleParent(_ id: String) -> Bool {
         id != session.id && visible[id].map { sessions[$0].archived } == session.archived
       }
+      if let parents, !session.archived {
+        guard let parent = parents[session.id].map(conversation), visibleParent(parent) else { return nil }
+        return parent
+      }
+      // Older catalogs and archived rows follow the opener, resolving Tabs to conversations.
+      if let opener = session.openedBySessionId.map(conversation), visibleParent(opener) { return opener }
+      if let root = session.openedByRootSessionId.map(conversation), visibleParent(root) { return root }
+      return nil
     }
     func root(of session: SessionItem) -> String {
-      guard session.openedBySessionId != nil || session.openedByRootSessionId != nil else { return session.id }
+      guard var id = parent(of: session) else { return session.id }
       var seen: Set = [session.id]
-      var current = session
-      while let id = parent(of: current) {
-        if seen.contains(id) { return session.id }
-        seen.insert(id)
-        guard let next = visible[id] else { break }
-        current = sessions[next]
+      while let next = visible[id] {
+        guard seen.insert(id).inserted else { return session.id }
+        guard let parent = parent(of: sessions[next]) else { return id }
+        id = parent
       }
-      return current.id
+      return session.id
     }
     var positions: [String: Int] = [:]
     var groups: [Family] = []
