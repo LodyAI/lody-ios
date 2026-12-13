@@ -177,11 +177,16 @@ precondition(staleProviders[1].rows.allSatisfy { $0.menuActions.isEmpty }, "Cach
 precondition(staleProviders[1].rows.allSatisfy { $0.trailingAction == nil || $0.trailingActionState == .disabled },
              "Refresh stays in place but unavailable while another change runs")
 let refreshingProviders = AgentProviderSections.make(providerSnapshot, selectedID: "m1", busy: true,
-                                                    refreshing: (id: "codex-one", text: "Reading options for GPT-6 Astra (2/7)"))
+                                                    refreshing: (machineId: "m1", id: "codex-one", text: "Reading options for GPT-6 Astra (2/7)"))
 precondition(refreshingProviders[1].rows.first { $0.id == "provider:codex-one" }?.subtitle == "Reading options for GPT-6 Astra (2/7)",
              "A provider being refreshed names the model whose options are being read")
 precondition(refreshingProviders[1].rows.first { $0.id == "provider:codex-one" }?.trailingActionState == .running,
              "The provider being refreshed spins in place of its Refresh glyph")
+let otherMachine = AgentProviderSections.make(providerSnapshot, selectedID: "m1", busy: true,
+                                              refreshing: (machineId: "m2", id: "codex-one", text: "Other machine"))
+precondition(otherMachine[1].rows[0].trailingActionState == .disabled
+             && otherMachine[1].rows[0].subtitle == staleProviders[1].rows[0].subtitle,
+             "Switching computers must not transfer progress to a matching provider ID")
 var mixedSnapshot = providerSnapshot
 mixedSnapshot.providers.append(AgentProviderItem(id: "codex-two", machineId: "m1", name: "Second", cliType: "builtin", agentType: "codex"))
 var mixedUsage = AgentUsage(configs: [

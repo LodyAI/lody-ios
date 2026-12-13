@@ -19,7 +19,7 @@ enum AgentProvidersPreview {
                 machineId: target.machineId, id: target.id, modelId: model.id, modelName: model.name,
                 index: index + 1, total: models.count),
               userInfo: ["scopeKey": "fixture:provider-preview"])
-            try await Task.sleep(nanoseconds: 700_000_000)
+            try await Task.sleep(for: .seconds(2))
           }
         }
         return ProviderProbe(success: true, authRequired: false, capabilities: fixture.capabilities)
@@ -37,7 +37,15 @@ enum AgentProvidersPreview {
     )
     return AgentProvidersController(scope: SettingsActor(userId: "fixture", workspaceId: "provider-preview"), service: { request in
       try fixture.perform(request)
-    }, details: details)
+    }, details: details, agentUsage: {
+      // Exercise both the standard provider cell and the custom cell with a quota line.
+      ["studio": AgentUsage(
+        configs: [.init(id: "claude", name: "Claude Code", provider: "claude", eligible: true)],
+        quotas: [.init(id: "claude", provider: "claude", windows: [
+          .init(usedPercent: 32, duration: 18_000, resetsAt: nil),
+          .init(usedPercent: 15, duration: 604_800, resetsAt: nil),
+        ])])]
+    })
   }
 
   private final class Fixture {

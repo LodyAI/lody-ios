@@ -36,6 +36,7 @@ final class AgentProvidersController: UIViewController {
   private let scope: SettingsActor
   private let service: AgentProviderService
   private let details: ProviderDetailService
+  private let agentUsage: @MainActor () -> [String: AgentUsage]
   private var snapshot: AgentProviderSnapshot?
   private var selectedID: String?
   private var loading = false
@@ -47,7 +48,7 @@ final class AgentProvidersController: UIViewController {
   private var providersObserver: NSObjectProtocol?
   private var refreshObserver: NSObjectProtocol?
   private var retryTask: Task<Void, Never>?
-  private var refreshing: (id: String, text: String)?
+  private var refreshing: (machineId: String, id: String, text: String)?
   private var trailingButtons: [String: LodyListAccessoryButton] = [:]
   private var pendingMachines: Set<String> = []
   private var live = false
@@ -77,10 +78,13 @@ final class AgentProvidersController: UIViewController {
     SettingsSnapshotStore(kind: "agent-providers", userId: scope.userId, workspaceId: scope.workspaceId)
   }
 
-  init(scope: SettingsActor, service: @escaping AgentProviderService = AgentProvidersController.cloud, details: ProviderDetailService = .cloud) {
+  init(scope: SettingsActor, service: @escaping AgentProviderService = AgentProvidersController.cloud,
+       details: ProviderDetailService = .cloud,
+       agentUsage: @escaping @MainActor () -> [String: AgentUsage] = { RemoteSettingsContext.current().agentUsage }) {
     self.scope = scope
     self.service = service
     self.details = details
+    self.agentUsage = agentUsage
     super.init(nibName: nil, bundle: nil)
     title = RemoteSettingsSections.remote("agent")
   }
@@ -109,6 +113,7 @@ final class AgentProvidersController: UIViewController {
       self.snapshot = nil
       self.selectedID = nil
       self.busy = false
+      self.refreshing = nil
       self.loading = false
       self.loadedAt = nil
       self.live = false
@@ -127,9 +132,10 @@ final class AgentProvidersController: UIViewController {
       guard let progress = notification.object as? RuntimeContract.AgentProviderRefreshProgress else { return }
       let eventScope = notification.userInfo?["scopeKey"] as? String
       MainActor.assumeIsolated {
-        guard let self, self.scope.valid, eventScope == self.scope.key, self.refreshing?.id == progress.id else { return }
-        self.refreshing = (progress.id, AgentProviderSections.refreshProgress(
-          modelName: progress.modelName, index: progress.index, total: progress.total))
+        guard let self, self.scope.valid, eventScope == self.scope.key,
+              self.refreshing?.machineId == progress.machineId, self.refreshing?.id == progress.id else { return }
+        self.refreshing?.text = AgentProviderSections.refreshProgress(
+          modelName: progress.modelName, index: progress.index, total: progress.total)
         self.render()
       }
     }
@@ -242,7 +248,7 @@ final class AgentProvidersController: UIViewController {
     list.setRefreshing(false)
     list.setPlaceholder(snapshot?.machines.isEmpty == true ? AgentProviderSections.text("noMachines") : "")
     list.setSections(snapshot.map { snapshot -> [LodyListSection] in
-      let usage = RemoteSettingsContext.current().agentUsage
+      let usage = agentUsage()
       let sections = AgentProviderSections.make(snapshot, selectedID: selectedID, busy: busy || !live, usage: usage, refreshing: refreshing)
       guard let machine else { return sections }
       let withStrip = withMachineStrip(sections, snapshot: snapshot, selectedMachine: machine)
@@ -295,8 +301,11 @@ final class AgentProvidersController: UIViewController {
               let provider = snapshot.providers.first(where: { "provider:\($0.id)" == row.id && $0.machineId == machine.id }),
               let quota = windows[provider.id], !quota.isEmpty else { return row }
         var row = row
+        // When the quota is the only subtitle, show progress in that same slot.
+        let useQuotaLine = row.trailingActionState == .running && AgentProviderSections.subtitle(provider).isEmpty
         let content = AgentProviderRowContent(
-          title: row.title, subtitle: row.subtitle, asset: row.imageAsset, symbol: row.image, windows: quota,
+          title: row.title, subtitle: useQuotaLine ? "" : row.subtitle, asset: row.imageAsset, symbol: row.image,
+          windows: quota, progress: useQuotaLine ? row.subtitle : nil,
           onQuota: { [weak self] in self?.showUsage(provider) }
         )
         let registration = quotaRowRegistration
@@ -524,7 +533,7 @@ final class AgentProvidersController: UIViewController {
     generation += 1
     let version = generation, key = scope.key
     busy = true
-    refreshing = (item.id, AgentProviderSections.text("refreshing"))
+    refreshing = (machine.id, item.id, AgentProviderSections.text("refreshing"))
     render()
     let target = ProviderTarget(workspaceId: scope.workspaceId, machineId: machine.id, id: item.id, readModelOptions: true)
     Task { [weak self, details] in

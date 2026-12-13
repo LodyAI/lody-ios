@@ -28,11 +28,12 @@ ui.wait(lambda items: has_label(items, 'Model B'), 'Missing Model B')
 assert not has_label(ui.state(), 'Model C'), 'Model C appears only after the refresh'
 tap_id('run-config-model')
 
-# The action closes the Agent list, named for the selected agent.
+# The last action in the Agent list names the selection.
 tap_id('run-config-agent')
 row = ui.element('run-config-agent-refresh')
 assert row.get('AXLabel') == catalog.text('create.runConfig.refreshAgent').replace('%@', 'Fixture Agent'), row
 assert row.get('enabled', True), 'Refresh is offered for a manageable online agent'
+assert row['frame']['height'] >= 44, row
 ui.capture('01-agent-refresh-offered', reuse_state=True)
 
 # Running: per-model progress, and a second tap is impossible.
@@ -41,6 +42,7 @@ reading = catalog.text('settings.providers.readingModelOptions').split('%1$@')[0
 running = ui.wait(lambda items: (lambda r: r if r and (r.get('AXValue') or '').startswith(reading) else None)(refresh_row(items)),
                   'Missing per-model progress')
 assert not running.get('enabled', True), 'A running refresh cannot be started again'
+assert all(abs(running['frame'][k] - row['frame'][k]) <= 1 for k in row['frame']), running
 ui.capture('02-agent-refresh-running', reuse_state=True)
 ui.wait(lambda items: (lambda r: r if r and r.get('enabled', True) and not r.get('AXValue') else None)(refresh_row(items)),
         'Refresh did not finish', timeout=30)
@@ -48,7 +50,14 @@ ui.wait(lambda items: (lambda r: r if r and r.get('enabled', True) and not r.get
 # The refreshed model reaches the Model row without leaving the page.
 tap_id('run-config-agent')
 tap_id('run-config-model')
-ui.wait(lambda items: has_label(items, 'Model C'), 'Refreshed model missing from the Model row', timeout=20)
+model = ui.wait(lambda items: next((i for i in items if i.get('type') == 'Button' and i.get('AXLabel') == 'Model C'), None),
+                'Refreshed model missing from the Model row', timeout=20)
 ui.capture('03-agent-refresh-applied', reuse_state=True)
+ui.tap_frame(model['frame'], post_delay='.6')
+assert ui.element('run-config-model')['AXValue'] == 'Model C'
+tap_id('run-config-effort')
+ui.wait(lambda items: has_label(items, 'low') and has_label(items, 'high'), 'Missing Model C reasoning options')
+tap_id('run-config-permission')
+ui.wait(lambda items: has_label(items, 'Read Only') and has_label(items, 'Full Access'), 'Missing modes after refresh')
 
 print('PASS: new-chat Agent list refreshes the selected agent with progress, once at a time, and applies its new models in place')

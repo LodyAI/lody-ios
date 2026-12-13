@@ -104,8 +104,10 @@ enum AgentProviderSections {
   /// line shown in place of its subtitle.
   static func make(_ snapshot: AgentProviderSnapshot, selectedID: String?, busy: Bool, usage: [String: AgentUsage] = [:],
                    now: Double = Date().timeIntervalSince1970 * 1000,
-                   refreshing: (id: String, text: String)? = nil) -> [LodyListSection] {
+                   refreshing: (machineId: String, id: String, text: String)? = nil) -> [LodyListSection] {
     guard let machine = selected(snapshot, id: selectedID) else { return [] }
+    // Built-in config IDs can be identical on two computers.
+    let refreshing = refreshing?.machineId == machine.id ? refreshing : nil
     var computers = LodyListSection()
     computers.id = "provider-machine"
     var selector = machineRow(machine)
@@ -203,7 +205,7 @@ enum AgentProviderSections {
     return result
   }
 
-  private static func subtitle(_ provider: AgentProviderItem) -> String {
+  static func subtitle(_ provider: AgentProviderItem) -> String {
     var parts: [String] = []
     if provider.cliType == "custom" {
       parts.append(provider.command.isEmpty ? text("custom") : provider.command)

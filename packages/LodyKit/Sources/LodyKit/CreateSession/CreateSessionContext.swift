@@ -928,6 +928,13 @@ private struct AgentRefreshRow: View {
   let refresh: CreateAgentRefresh
   let onRefresh: () -> Void
 
+  // PlainButtonStyle also dims the progress text when the button is disabled.
+  private struct RefreshStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+      configuration.label.opacity(configuration.isPressed ? 0.5 : 1)
+    }
+  }
+
   var body: some View {
     VStack(spacing: 0) {
       Divider().padding(.vertical, LodySpacing.xs)
@@ -935,7 +942,7 @@ private struct AgentRefreshRow: View {
         HStack(spacing: LodySpacing.md) {
           ZStack {
             if refresh.running {
-              ProgressView().controlSize(.small)
+              ProgressView().controlSize(.small).tint(LodyColor.iconSecondary)
             } else {
               Image(systemName: "arrow.clockwise")
                 .font(.system(size: LodyIconSize.md * 0.75, weight: .medium))
@@ -945,22 +952,23 @@ private struct AgentRefreshRow: View {
           .frame(width: LodyIconSize.md, height: LodyIconSize.md)
           VStack(alignment: .leading, spacing: 0) {
             Text(refresh.title).lodyTextStyle(.body).lineLimit(1)
-              .foregroundStyle(refresh.running || refresh.disabled ? LodyColor.textTertiary : LodyColor.textPrimary)
+              .foregroundStyle(refresh.disabled ? LodyColor.textTertiary : LodyColor.textPrimary)
             if !refresh.detail.isEmpty {
               Text(refresh.detail).lodyTextStyle(.footnote).lineLimit(1).truncationMode(.middle)
                 .monospacedDigit()
-                .foregroundStyle(LodyColor.textTertiary)
+                .foregroundStyle(LodyColor.textSecondary)
                 .contentTransition(.numericText())
             }
           }
           .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, LodySpacing.xs)
-        .frame(minHeight: LodySize.listRow)
+        // A compact floating sheet scales its contents down slightly on iPhone.
+        .frame(minHeight: LodySize.controlLg)
         .contentShape(Rectangle())
         .animation(.smooth(duration: 0.2), value: refresh)
       }
-      .buttonStyle(.plain)
+      .buttonStyle(RefreshStyle())
       .disabled(refresh.running || refresh.disabled)
       .accessibilityLabel(refresh.title)
       .accessibilityValue(refresh.detail)

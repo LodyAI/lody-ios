@@ -73,7 +73,7 @@ struct CreateSessionFixture {
             object: RuntimeContract.AgentProviderRefreshProgress(
               machineId: target.machineId, id: target.id, modelId: name, modelName: name, index: index + 1, total: models.count),
             userInfo: ["scopeKey": "\(params.userId):\(params.workspaceId)"])
-          try await Task.sleep(for: .milliseconds(900))
+          try await Task.sleep(for: .seconds(2))
         }
         Self.write("ui-agent-refreshed", "true")
         return ProviderProbe(success: true, authRequired: false, capabilities: ProviderCapabilities())

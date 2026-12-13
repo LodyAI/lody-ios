@@ -32,15 +32,20 @@ private final class RowSwitch: UISwitch {
 final class LodyListAccessoryButton: UIButton {
   static let side: CGFloat = 44
   var onTap: (() -> Void)?
+  private let glyph = UIImageView()
   private let spinner = UIActivityIndicatorView(style: .medium)
+  override var intrinsicContentSize: CGSize { CGSize(width: Self.side, height: Self.side) }
+  override var isHighlighted: Bool {
+    didSet { glyph.alpha = isHighlighted || !isEnabled ? 0.4 : 1 }
+  }
 
   override init(frame: CGRect) {
     super.init(frame: CGRect(x: 0, y: 0, width: Self.side, height: Self.side))
-    var configuration = UIButton.Configuration.plain()
-    configuration.contentInsets = .zero
-    configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .subheadline)
-    self.configuration = configuration
     tintColor = .lodySecondary
+    // Keep both views on the same center. A button's own symbol baseline shifts the accessory.
+    glyph.preferredSymbolConfiguration = .init(textStyle: .subheadline)
+    glyph.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(glyph)
     spinner.hidesWhenStopped = true
     spinner.isUserInteractionEnabled = false
     spinner.translatesAutoresizingMaskIntoConstraints = false
@@ -48,6 +53,8 @@ final class LodyListAccessoryButton: UIButton {
     NSLayoutConstraint.activate([
       widthAnchor.constraint(equalToConstant: Self.side),
       heightAnchor.constraint(equalToConstant: Self.side),
+      glyph.centerXAnchor.constraint(equalTo: centerXAnchor),
+      glyph.centerYAnchor.constraint(equalTo: centerYAnchor),
       spinner.centerXAnchor.constraint(equalTo: centerXAnchor),
       spinner.centerYAnchor.constraint(equalTo: centerYAnchor),
     ])
@@ -59,19 +66,19 @@ final class LodyListAccessoryButton: UIButton {
 
   func update(_ action: LodyListAction, state: LodyListTrailingState) {
     let running = state == .running
-    configuration?.image = running ? nil : UIImage(systemName: action.symbol)
+    glyph.image = running ? nil : UIImage(systemName: action.symbol)
+    glyph.alpha = state == .ready ? 1 : 0.4
     spinner.color = tintColor
     if running { spinner.startAnimating() } else { spinner.stopAnimating() }
     isEnabled = state == .ready
     accessibilityLabel = action.title
   }
 
-  /// This button as a trailing cell accessory, just inside the row's disclosure chevron (an edge's
-  /// accessories are ordered from the outside in, so "after" the chevron is nearer the content).
+  /// UIKit orders trailing accessories from the content toward the trailing edge.
   var accessory: UICellAccessory {
     .customView(configuration: .init(
       customView: self,
-      placement: .trailing(at: UICellAccessory.Placement.position(after: .disclosureIndicator())),
+      placement: .trailing(at: UICellAccessory.Placement.position(before: .disclosureIndicator())),
       reservedLayoutWidth: .actual,
       maintainsFixedSize: true))
   }
@@ -80,7 +87,7 @@ final class LodyListAccessoryButton: UIButton {
 private final class SettingsListCell: UICollectionViewListCell {
   let optionButton = UIButton(type: .system)
   /// Reused like `optionIndicator`, so a running spinner survives a re-render.
-  let trailingButton = LodyListAccessoryButton()
+  lazy var trailingButton = LodyListAccessoryButton()
   /// Reused across reconfigures: a fresh accessory view would animate in from the
   /// trailing edge every time a choice re-renders the list.
   let optionIndicator: UIImageView = {
