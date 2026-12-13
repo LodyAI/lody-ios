@@ -12,15 +12,15 @@ struct ChatStream {
   private var settling: Set<String> = []
   var hasPending: Bool { !settling.isEmpty || reveals.values.contains { $0.hasPending } }
 
-  /// Keep offscreen Markdown geometry, but never hide permission/error/tool updates.
+  /// Keep offscreen Markdown geometry for rows that remain visible, while preserving disclosure,
+  /// folding, ordering, and permission/error/tool updates.
   static func deferringMarkdown(_ projected: [ChatRow], previous: [ChatRow]) -> [ChatRow] {
-    let latest = Dictionary(projected.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-    let ids = Set(previous.map(\.id))
-    let retained = previous.compactMap { row -> ChatRow? in
-      if row.kind == "text" || row.kind == "thought" { return row }
-      return latest[row.id]
+    let frozen = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+    return projected.compactMap { row -> ChatRow? in
+      guard row.kind == "text" || row.kind == "thought" else { return row }
+      if let prior = frozen[row.id], prior.kind == row.kind { return prior }
+      return row.streaming ? nil : row
     }
-    return retained + projected.filter { !ids.contains($0.id) && $0.kind != "text" && $0.kind != "thought" }
   }
 
   static func commitInterval(tailLength: Int) -> Double {
