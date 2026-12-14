@@ -576,4 +576,45 @@ final class TextViewTests: XCTestCase {
     XCTAssertEqual(textView.text, baseline.text)
     XCTAssertEqual(textView.selectedRange, baseline.selectedRange)
   }
+
+  func testSetMarkedTextDoesNotEmitIntermediateNonZeroSelectionToExternalDelegate() throws {
+    final class DelegateSpy: NSObject, UITextViewDelegate {
+      var selectionSnapshots: [(range: NSRange, hasMarkedText: Bool)] = []
+      var changeSnapshots: [(text: String, range: NSRange, hasMarkedText: Bool)] = []
+
+      func textViewDidChangeSelection(_ textView: UITextView) {
+        selectionSnapshots.append((textView.selectedRange, textView.markedTextRange != nil))
+      }
+
+      func textViewDidChange(_ textView: UITextView) {
+        changeSnapshots.append((textView.text ?? "", textView.selectedRange, textView.markedTextRange != nil))
+      }
+    }
+
+    let view = LexicalView(editorConfig: EditorConfig(theme: Theme(), plugins: []), featureFlags: FeatureFlags())
+    let textView = view.textView
+    let spy = DelegateSpy()
+    textView.delegate = spy
+
+    textView.insertText("@")
+    spy.selectionSnapshots.removeAll()
+    spy.changeSnapshots.removeAll()
+
+    textView.setMarkedText("ne\u{2006}on", selectedRange: NSRange(location: 5, length: 0))
+
+    XCTAssertTrue(
+      spy.selectionSnapshots.allSatisfy { !($0.range.length > 0 && !$0.hasMarkedText) },
+      "Reconciler temporary selection must not leak to externalDelegate during setMarkedText: \(spy.selectionSnapshots)"
+    )
+    XCTAssertGreaterThanOrEqual(spy.changeSnapshots.count, 1)
+    XCTAssertTrue(
+      spy.changeSnapshots.allSatisfy { $0.text == "@ne\u{2006}on" && $0.range == NSRange(location: 6, length: 0) && $0.hasMarkedText },
+      "Every textViewDidChange snapshot during setMarkedText must reflect the final marked state: \(spy.changeSnapshots)"
+    )
+
+    textView.unmarkText()
+    XCTAssertNil(textView.markedTextRange)
+    XCTAssertFalse(textView.editor.isComposing())
+    XCTAssertNil(textView.interceptNextSelectionChangeAndReplaceWithRange)
+  }
 }

@@ -177,33 +177,123 @@ final class ChatMentionPanel: UIView {
     }
   }
 
+  struct ActiveToken: Equatable {
+    let range: NSRange
+    let trigger: String
+    let query: String
+  }
+
+  static func markedRange(in input: UITextView) -> NSRange? {
+    guard let marked = input.markedTextRange else { return nil }
+    let location = input.offset(from: input.beginningOfDocument, to: marked.start)
+    let length = input.offset(from: marked.start, to: marked.end)
+    guard location != NSNotFound, length != NSNotFound, location >= 0, length > 0 else { return nil }
+    return NSRange(location: location, length: length)
+  }
+
   // NSString ranges match UITextView selections, including emoji before the trigger.
-  static func activeRange(text: String, selection: NSRange) -> NSRange? {
-    let text = text as NSString
-    guard selection.length == 0, selection.location > 0, selection.location <= text.length else { return nil }
-    let prefix = text.substring(to: selection.location)
+  static func activeRange(text: String, selection: NSRange, markedRange: NSRange? = nil) -> NSRange? {
+    activeToken(text: text, selection: selection, markedRange: markedRange)?.range
+  }
+
+  static func activeToken(text: String, selection: NSRange, markedRange: NSRange? = nil) -> ActiveToken? {
+    let nsText = text as NSString
+    if let markedRange, markedRange.length > 0 {
+      let markedEnd = NSMaxRange(markedRange)
+      guard markedRange.location >= 0, markedEnd <= nsText.length,
+            selection.location >= markedRange.location, NSMaxRange(selection) <= markedEnd else { return nil }
+      let committedPrefix = nsText.substring(to: markedRange.location)
+      let markedText = nsText.substring(with: markedRange)
+      let (normalizedMarked, markedOffsets) = normalizeMarkedText(markedText, startOffset: markedRange.location)
+      let normalizedPrefix = committedPrefix + normalizedMarked
+      guard let token = normalizedPrefix.range(of: "(?:^|\\s)[@$￥¥][^\\s@$￥¥]*$|^/[^\\s/]*$", options: .regularExpression),
+            let at = normalizedPrefix[token].firstIndex(where: { "@$￥¥/".contains($0) }) else { return nil }
+      let normalizedStart = NSRange(at..<normalizedPrefix.endIndex, in: normalizedPrefix).location
+      let originalStart: Int
+      if normalizedStart < markedRange.location {
+        originalStart = normalizedStart
+      } else {
+        let markedIndex = normalizedStart - markedRange.location
+        guard markedIndex >= 0, markedIndex < markedOffsets.count else { return nil }
+        originalStart = markedOffsets[markedIndex]
+      }
+      let trigger = String(normalizedPrefix[at])
+      let query = String(normalizedPrefix[normalizedPrefix.index(after: at)...])
+      return ActiveToken(
+        range: NSRange(location: originalStart, length: markedEnd - originalStart),
+        trigger: trigger,
+        query: query
+      )
+    }
+    guard selection.length == 0, selection.location > 0, selection.location <= nsText.length else { return nil }
+    let prefix = nsText.substring(to: selection.location)
     guard let token = prefix.range(of: "(?:^|\\s)[@$￥¥][^\\s@$￥¥]*$|^/[^\\s/]*$", options: .regularExpression),
           let at = prefix[token].firstIndex(where: { "@$￥¥/".contains($0) }) else { return nil }
-    return NSRange(at..<prefix.endIndex, in: prefix)
+    let range = NSRange(at..<prefix.endIndex, in: prefix)
+    return ActiveToken(
+      range: range,
+      trigger: String(prefix[at]),
+      query: String(prefix[prefix.index(after: at)...])
+    )
+  }
+
+  /// Strips Chinese IME Pinyin syllable separators inside marked text (such as iOS Pinyin's
+  /// U+2006 six-per-em space, spaces between syllables, and WeType apostrophes) while mapping
+  /// each kept UTF-16 code unit back to its original UTF-16 offset in the composer text.
+  private static func normalizeMarkedText(_ markedText: String, startOffset: Int) -> (String, [Int]) {
+    let scalars = Array(markedText.unicodeScalars)
+    var normalized = String()
+    normalized.reserveCapacity(markedText.count)
+    var offsets: [Int] = []
+    offsets.reserveCapacity((markedText as NSString).length)
+    var utf16Offset = startOffset
+    var inMarkedWord = false
+
+    for index in scalars.indices {
+      let scalar = scalars[index]
+      let utf16Length = scalar.utf16.count
+      let skip: Bool
+      if !inMarkedWord {
+        skip = false
+      } else if scalar.value == 0x2006 || scalar.value == 0x200B || scalar.value == 0x0027 || scalar.value == 0x2019 {
+        skip = true
+      } else if scalar.value == 0x0020 || scalar.value == 0x00A0 {
+        skip = scalars[(index + 1)...].contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+      } else {
+        skip = false
+      }
+      if !skip {
+        normalized.unicodeScalars.append(scalar)
+        for delta in 0..<utf16Length {
+          offsets.append(utf16Offset + delta)
+        }
+        let isBreak = CharacterSet.whitespacesAndNewlines.contains(scalar) || "@$￥¥/".unicodeScalars.contains(scalar)
+        inMarkedWord = !isBreak
+      }
+      utf16Offset += utf16Length
+    }
+    return (normalized, offsets)
   }
 
   func update(input: UITextView, items: [ChatMentionItem], enabled: Bool = true) {
     guard !applyingEdit else { return }
     self.input = input
     catalog = items
-    range = Self.activeRange(text: input.text ?? "", selection: input.selectedRange)
+    let marked = Self.markedRange(in: input)
+    let active = Self.activeToken(text: input.text ?? "", selection: input.selectedRange, markedRange: marked)
+    range = active?.range
     let correction: UITextAutocorrectionType = range != nil && enabled ? .no : .default
-    if input.autocorrectionType != correction {
+    if marked == nil, input.autocorrectionType != correction {
       input.autocorrectionType = correction
       input.reloadInputViews()
     }
-    guard input.isFirstResponder, input.markedTextRange == nil, browserDraft == nil,
-          enabled, let range, dismissedText != input.text else {
+    guard input.isFirstResponder, browserDraft == nil,
+          enabled, let active, dismissedText != input.text else {
       reset(animated: true)
       return
     }
-    query = ((input.text ?? "") as NSString).substring(with: NSRange(location: range.location + 1, length: range.length - 1))
-    let trigger = ((input.text ?? "") as NSString).substring(with: NSRange(location: range.location, length: 1))
+    query = active.query
+    let trigger = active.trigger
     scoped = nil
     if ["$", "￥", "¥"].contains(trigger) { scoped = "skill" }
     if trigger == "/" { scoped = "cmd" }
@@ -397,7 +487,8 @@ final class ChatMentionPanel: UIView {
   func open(input: UITextView) {
     dismissedText = nil
     input.becomeFirstResponder()
-    if Self.activeRange(text: input.text ?? "", selection: input.selectedRange) == nil {
+    if Self.activeRange(text: input.text ?? "", selection: input.selectedRange, markedRange: Self.markedRange(in: input)) == nil {
+      if input.markedTextRange != nil { input.unmarkText() }
       let text = (input.text ?? "") as NSString
       let caret = input.selectedRange.location
       var prefix = ""
@@ -433,8 +524,18 @@ final class ChatMentionPanel: UIView {
       onChange?()
       return
     }
-    input.selectedRange = range
-    input.insertText(text)
+    if input.markedTextRange != nil {
+      input.inputDelegate?.textWillChange(input)
+      input.inputDelegate?.selectionWillChange(input)
+      input.unmarkText()
+      input.selectedRange = range
+      input.insertText(text)
+      input.inputDelegate?.textDidChange(input)
+      input.inputDelegate?.selectionDidChange(input)
+    } else {
+      input.selectedRange = range
+      input.insertText(text)
+    }
     applyingEdit = false
     input.textStorage.addAttribute(.foregroundColor, value: UIColor.lodyAccent, range: NSRange(location: range.location, length: (text as NSString).length - 1))
     input.typingAttributes[.foregroundColor] = UIColor.label

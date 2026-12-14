@@ -24,6 +24,7 @@ protocol LexicalTextViewDelegate: NSObjectProtocol {
   internal let pasteboard = UIPasteboard.general
   internal let pasteboardIdentifier = "x-lexical-nodes"
   internal var isUpdatingNativeSelection = false
+  fileprivate var isApplyingMarkedText = false
   private let textLayoutManagerDelegate = TextLayoutManagerDelegate()
   fileprivate weak var externalDelegate: UITextViewDelegate?
 
@@ -364,6 +365,9 @@ protocol LexicalTextViewDelegate: NSObjectProtocol {
 
   private func setMarkedTextInternal(_ markedText: String, selectedRange: NSRange) {
     editor.log(.TextView, .verbose)
+    let wasApplyingMarkedText = isApplyingMarkedText
+    isApplyingMarkedText = true
+    defer { isApplyingMarkedText = wasApplyingMarkedText }
     guard let textStorage = textStorage as? TextStorage else {
       // This should never happen, we will always have a custom text storage.
       editor.log(.TextView, .error, "Missing custom text storage")
@@ -452,6 +456,7 @@ protocol LexicalTextViewDelegate: NSObjectProtocol {
     isUpdatingNativeSelection = true
     super.unmarkText()
     isUpdatingNativeSelection = oldIsUpdatingNative
+    editor.compositionKey = nil
     if let previousMarkedRange {
       // find all nodes in selection. Mark dirty. Reconcile. This should correct all the attributes to be what we expect.
       do {
@@ -575,6 +580,9 @@ private final class TextViewDelegate: NSObject, UITextViewDelegate {
 
   public func textViewDidChangeSelection(_ textView: UITextView) {
     guard let textView = textView as? TextView else { return }
+    if textView.isApplyingMarkedText {
+      return
+    }
     defer { textView.externalDelegate?.textViewDidChangeSelection?(textView) }
 
     if textView.isUpdatingNativeSelection {
