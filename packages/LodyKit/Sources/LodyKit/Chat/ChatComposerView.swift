@@ -265,40 +265,12 @@ final class ChatComposerInput: TextView {
   /// as chips), then a space. Returns the inserted chips' node keys.
   @discardableResult
   func insertSegments(_ segments: [ChatComposerSegment], replacing range: NSRange) -> [NodeKey] {
-    let hadMarkedText = markedTextRange != nil
-    if hadMarkedText {
-      inputDelegate?.textWillChange(self)
-      inputDelegate?.selectionWillChange(self)
-      unmarkText()
-    }
-    let currentLength = ((text ?? "") as NSString).length
-    guard range.location >= 0, NSMaxRange(range) <= currentLength else {
-      if hadMarkedText {
-        inputDelegate?.textDidChange(self)
-        inputDelegate?.selectionDidChange(self)
-      }
-      return []
-    }
     var keys: [NodeKey] = []
-    try? editor.update {
-      let selection: RangeSelection
-      if let existing = try getSelection() as? RangeSelection {
-        selection = existing
-      } else if let created = try getRoot()?.selectEnd() {
-        selection = created
-      } else {
-        return
-      }
-      try selection.applyNativeSelection(NativeSelection(range: range, affinity: .forward))
+    performProgrammaticUpdate(replacing: range) { selection in
       let nodes = try makeNodes(segments) + [createTextNode(text: " ")]
       _ = try selection.insertNodes(nodes: nodes, selectStart: false)
       keys = nodes.compactMap { ($0 as? ChatReferenceNode)?.key }
     }
-    if hadMarkedText {
-      inputDelegate?.textDidChange(self)
-      inputDelegate?.selectionDidChange(self)
-    }
-    delegate?.textViewDidChange?(self)
     return keys
   }
 

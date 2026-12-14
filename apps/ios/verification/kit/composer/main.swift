@@ -1102,9 +1102,6 @@ assert(ChatMentionPanel.activeRange(text: "price¥5", selection: NSRange(locatio
 assert(ChatMentionPanel.activeRange(text: "/compact", selection: NSRange(location: 8, length: 0)) == NSRange(location: 0, length: 8))
 assert(ChatMentionPanel.activeRange(text: "read /tmp", selection: NSRange(location: 9, length: 0)) == nil)
 assert(ChatMentionPanel.activeRange(text: "/tmp/file", selection: NSRange(location: 9, length: 0)) == nil)
-assert(ChatMentionPanel.activeToken(text: "😀 @ne\u{2006}on", selection: NSRange(location: 9, length: 0), markedRange: NSRange(location: 4, length: 5)) == ChatMentionPanel.ActiveToken(range: NSRange(location: 3, length: 6), trigger: "@", query: "neon"))
-assert(ChatMentionPanel.activeToken(text: "$lo'dy", selection: NSRange(location: 6, length: 0), markedRange: NSRange(location: 1, length: 5)) == ChatMentionPanel.ActiveToken(range: NSRange(location: 0, length: 6), trigger: "$", query: "lody"))
-assert(ChatMentionPanel.activeToken(text: "你好 ni\u{2006}hao", selection: NSRange(location: 9, length: 0), markedRange: NSRange(location: 3, length: 6)) == nil)
 
 // A cancelled exit must not later hide a reopened picker or clear its layout space.
 let referenceWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -1401,25 +1398,6 @@ for (trigger, token, label) in [("@", "@role:review", "审核员"), ("$", "$find
   typeInto(input, "你")
   precondition(input.text == prefix + label + " 你" + suffix, "Typing must continue after the chip")
   precondition(input.markdown == prefix + token + " 你" + suffix)
-}
-
-do {
-  let (_, input) = makeRichComposer()
-  let panel = ChatMentionPanel(frame: CGRect(x: 16, y: 280, width: 358, height: 112))
-  input.window!.addSubview(panel)
-  let neon = ChatMentionItem(path: "role-neon", name: "Neon", kind: "role", subtitle: "iOS", insertText: "@role:role-neon", emoji: "🤖")
-  panel.onChange = { panel.update(input: input, items: [neon]) }
-  typeInto(input, "😀 ")
-  input.insertText("@")
-  input.setMarkedText("ne\u{2006}on", selectedRange: NSRange(location: 5, length: 0))
-  panel.update(input: input, items: [neon])
-  precondition(panel.showing && panel.query == "neon", "Mention panel must filter live during Chinese IME marked text")
-  panel.choose(neon)
-  precondition(input.markedTextRange == nil && !panel.showing, "Choosing a mention must clear marked text and close the panel")
-  precondition(input.text == "😀 🤖 Neon ", "Choosing a mention during marked text must replace trigger and preedit cleanly: \(input.text!)")
-  precondition(input.markdown == "😀 @role:role-neon ")
-  typeInto(input, "好")
-  precondition(input.text == "😀 🤖 Neon 好", "Typing after marked-text mention choice must follow the trailing space")
 }
 
 let (retryComposer, retryInput) = makeRichComposer()

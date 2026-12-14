@@ -617,4 +617,30 @@ final class TextViewTests: XCTestCase {
     XCTAssertFalse(textView.editor.isComposing())
     XCTAssertNil(textView.interceptNextSelectionChangeAndReplaceWithRange)
   }
+
+  func testPerformProgrammaticUpdateValidatesBoundsAndClearsMarkedTextInOnePass() throws {
+    let view = LexicalView(editorConfig: EditorConfig(theme: Theme(), plugins: []), featureFlags: FeatureFlags())
+    let textView = view.textView
+    textView.insertText("前缀 @")
+    textView.setMarkedText("ne\u{2006}on", selectedRange: NSRange(location: 5, length: 0))
+    XCTAssertNotNil(textView.markedTextRange)
+
+    // Out-of-bounds range must fail before touching active IME marked text.
+    let rejected = textView.performProgrammaticUpdate(replacing: NSRange(location: 0, length: 99)) { selection in
+      try selection.insertText("bad")
+    }
+    XCTAssertFalse(rejected)
+    XCTAssertNotNil(textView.markedTextRange)
+    XCTAssertEqual(textView.text, "前缀 @ne\u{2006}on")
+
+    // Valid range clears marked text and applies replacement in a single reconcile pass.
+    let applied = textView.performProgrammaticUpdate(replacing: NSRange(location: 3, length: 6)) { selection in
+      try selection.insertText("Neon ")
+    }
+    XCTAssertTrue(applied)
+    XCTAssertNil(textView.markedTextRange)
+    XCTAssertFalse(textView.editor.isComposing())
+    XCTAssertEqual(textView.text, "前缀 Neon ")
+    XCTAssertEqual(textView.selectedRange, NSRange(location: 8, length: 0))
+  }
 }
