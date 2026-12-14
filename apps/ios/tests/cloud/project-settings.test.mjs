@@ -396,3 +396,101 @@ test('deleteLocalProject enforces owner and stages deleteLocalProject command', 
   assert.equal(cmd.requestedBy, 'u1');
   assert.equal(cmd.projectName, 'Demo');
 });
+
+test('shared plaintext Cloud Machine allows default MCP and deleteLocalProject while E2EE and cross-workspace fail closed', async () => {
+  appends.length = 0;
+  const meta = new Flock('test-meta-cloud');
+  meta.set(['e', 'machine-cloud1'], true);
+  meta.set(['m', 'machine-cloud1'], { ownerUserId: 'svc_ws_ws1' });
+  meta.commit();
+  const mf = new Flock('test-mf-cloud');
+  mf.commit();
+  const wf = new Flock('test-wf-cloud');
+  wf.set(['mcpServer', 'srv1'], {
+    id: 'srv1',
+    name: 'GitHub',
+    enabledByDefault: true,
+  });
+  wf.commit();
+
+  const plaintextMcp = await runProjectSettings(
+    {
+      workspaceId: 'ws1',
+      userId: 'member-1',
+      action: 'getDefaultMcp',
+      projectKind: 'local',
+      machineId: 'cloud1',
+      localProjectId: 'p1',
+    },
+    {
+      meta,
+      machineFlocks: new Map([['cloud1', mf]]),
+      workspaceReplica: () => ({ flock: wf, synced: true }),
+      workspaceMode: 'plaintext',
+      grant: async () => ({ token: 't', gatewayBaseUrl: 'https://x' }),
+      checkScope: () => {},
+    },
+  );
+  assert.equal(plaintextMcp.state.canManage, true);
+
+  const e2eeMcp = await runProjectSettings(
+    {
+      workspaceId: 'ws1',
+      userId: 'member-1',
+      action: 'getDefaultMcp',
+      projectKind: 'local',
+      machineId: 'cloud1',
+      localProjectId: 'p1',
+    },
+    {
+      meta,
+      machineFlocks: new Map([['cloud1', mf]]),
+      workspaceReplica: () => ({ flock: wf, synced: true }),
+      workspaceMode: 'e2ee',
+      grant: async () => ({ token: 't', gatewayBaseUrl: 'https://x' }),
+      checkScope: () => {},
+    },
+  );
+  assert.equal(e2eeMcp.state.canManage, false);
+  assert.equal(e2eeMcp.state.readOnlyReason, 'not_owner');
+
+  await assert.rejects(
+    runProjectSettings(
+      {
+        workspaceId: 'ws1',
+        userId: 'member-1',
+        action: 'deleteLocalProject',
+        machineId: 'cloud1',
+        localProjectId: 'p1',
+      },
+      {
+        meta,
+        machineFlocks: new Map([['cloud1', mf]]),
+        workspaceReplica: () => undefined,
+        workspaceMode: 'e2ee',
+        grant: async () => ({ token: 't', gatewayBaseUrl: 'https://x' }),
+        checkScope: () => {},
+      },
+    ),
+    /project_delete_forbidden/,
+  );
+
+  const deleted = await runProjectSettings(
+    {
+      workspaceId: 'ws1',
+      userId: 'member-1',
+      action: 'deleteLocalProject',
+      machineId: 'cloud1',
+      localProjectId: 'p1',
+    },
+    {
+      meta,
+      machineFlocks: new Map([['cloud1', mf]]),
+      workspaceReplica: () => undefined,
+      workspaceMode: 'plaintext',
+      grant: async () => ({ token: 't', gatewayBaseUrl: 'https://x' }),
+      checkScope: () => {},
+    },
+  );
+  assert.equal(deleted.outcome, 'deleted');
+});

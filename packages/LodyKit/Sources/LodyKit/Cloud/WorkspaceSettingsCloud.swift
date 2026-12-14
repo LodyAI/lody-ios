@@ -60,8 +60,13 @@ import Foundation
     let scope: [String: Any] = ["workspaceId": workspace]
     let rows = try projectRows(await call("query", "localProjects:listVisibleLocalProjects", scope))
     // Like desktop, a project on the user's own machine without a registration is private and
-    // may be shared; a failed machine read only leaves those projects unknown.
-    let owned = try? ownedMachines(await call("query", "machines:listVisibleMachines", scope), user: user)
+    // may be shared, and a shared workspace Cloud Machine opens all of its local projects to
+    // plaintext workspace members; a failed machine read only leaves those projects unknown.
+    let visibleMachines = try? await call("query", "machines:listVisibleMachines", scope)
+    let owned = visibleMachines.flatMap { try? ownedMachines($0, user: user) }
+    let sharedCloud = visibleMachines.flatMap {
+      try? sharedCloudMachines($0, workspace: workspace)
+    }
     if request["action"] as? String == "set" {
       guard let machine = request["machineId"] as? String,
             let project = request["localProjectId"] as? String,
@@ -77,7 +82,7 @@ import Foundation
       let fresh = try projectRows(await call("query", "localProjects:listVisibleLocalProjects", scope))
       guard fresh.contains(where: { $0["machineId"] as? String == machine && $0["localProjectId"] as? String == project && $0["sharedWithTeam"] as? Bool == shared }) else { throw GitHubCloud.failure() }
       let githubRepos = try? await enabledGitHubProjectRepos(workspace: workspace, call: call)
-      return snapshot(fresh, user: user, owned: owned, githubRepos: githubRepos)
+      return snapshot(fresh, user: user, owned: owned, sharedCloud: sharedCloud, githubRepos: githubRepos)
     }
     if request["action"] as? String == "setGithubWorktree" {
       guard let repo = request["repoFullName"] as? String, GitHubCloud.validRepository(repo),
@@ -87,11 +92,11 @@ import Foundation
       let result = try await call("mutation", path, ["workspaceId": workspace, "repoFullName": repo, "config": config]) as? [String: Any]
       guard result?["updated"] as? Bool == true else { throw GitHubCloud.failure() }
       let githubRepos = try await enabledGitHubProjectRepos(workspace: workspace, call: call)
-      return snapshot(rows, user: user, owned: owned, githubRepos: githubRepos)
+      return snapshot(rows, user: user, owned: owned, sharedCloud: sharedCloud, githubRepos: githubRepos)
     }
     guard request["action"] as? String == "list" else { throw GitHubCloud.failure() }
     let githubRepos = try? await enabledGitHubProjectRepos(workspace: workspace, call: call)
-    return snapshot(rows, user: user, owned: owned, githubRepos: githubRepos)
+    return snapshot(rows, user: user, owned: owned, sharedCloud: sharedCloud, githubRepos: githubRepos)
   }
 
   private static func worktreeConfigPayload(_ raw: Any?) -> [String: Any]? {
@@ -126,9 +131,16 @@ import Foundation
     return projected
   }
 
-  private static func snapshot(_ rows: [[String: Any]], user: String, owned: [String]?, githubRepos: [[String: Any]]? = nil) -> [String: Any] {
+  private static func snapshot(
+    _ rows: [[String: Any]],
+    user: String,
+    owned: [String]?,
+    sharedCloud: [String]? = nil,
+    githubRepos: [[String: Any]]? = nil
+  ) -> [String: Any] {
     var value: [String: Any] = ["rows": rows, "userId": user]
     if let owned { value["ownedMachineIds"] = owned }
+    if let sharedCloud { value["sharedCloudMachineIds"] = sharedCloud }
     if let githubRepos { value["githubRepos"] = githubRepos }
     return value
   }
@@ -139,6 +151,24 @@ import Foundation
     var seen = Set<String>()
     return rows.compactMap { row in
       guard let machine = row["machineId"] as? String, !machine.isEmpty, row["ownerUserId"] as? String == user,
+            seen.insert(machine).inserted else { return nil }
+      return machine
+    }
+  }
+
+  /// Registered workspace-service Cloud Machines shared with the team in this plaintext workspace.
+  static func sharedCloudMachines(_ value: Any, workspace: String) throws -> [String] {
+    guard !workspace.isEmpty, let rows = value as? [[String: Any]], rows.count <= 10000 else {
+      throw GitHubCloud.failure()
+    }
+    let principal = "svc_ws_\(workspace)"
+    var seen = Set<String>()
+    return rows.compactMap { row in
+      guard let machine = row["machineId"] as? String, !machine.isEmpty,
+            row["ownerUserId"] as? String == principal,
+            row["sharedWithTeam"] as? Bool == true,
+            let updatedAt = (row["updatedAt"] as? NSNumber)?.doubleValue,
+            updatedAt.isFinite, updatedAt > 0,
             seen.insert(machine).inserted else { return nil }
       return machine
     }

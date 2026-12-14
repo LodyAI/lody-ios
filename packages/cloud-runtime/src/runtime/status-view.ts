@@ -46,26 +46,39 @@ export function pinSectionRows(rows: readonly Row[]): PinSection[] {
  * Port of the web session-management guard (`isSessionEditableToUser`) with
  * what the runtime knows. The machine's owner may always manage. Another member
  * may manage once the machine stream was readable (a catalog exists for it),
- * except for a local-project conversation, a Project group with a local member
- * included: whether that project is shared with the team is server access
- * state the runtime cannot read, and a machine Flock lists private projects
- * too. Preferences (pin) additionally admit the session's own author. Read
- * grants on another member's machine are not discoverable here and are refused.
+ * except for a local-project conversation on a personal machine (or a Project
+ * group with a local member): whether that project is shared with the team is
+ * server access state the runtime cannot read, and a machine Flock lists
+ * private projects too. Shared plaintext workspace Cloud Machines
+ * (`svc_ws_<workspaceId>`) open all local projects to active workspace members
+ * by policy, so they admit local-project management once readable. Preferences
+ * (pin) additionally admit the session's own author. Read grants on another
+ * member's machine are not discoverable here and are refused.
  */
 export function sessionPermissions(
   session: Pick<Session, 'machineId' | 'projectId' | 'userId' | 'projectRun'>,
   meta: Pick<Catalog, 'machineOwners'>,
   machineCatalogs: ReadonlyMap<string, unknown>,
   userId: string,
+  options?: {
+    workspaceId?: string;
+    workspaceMode?: 'plaintext' | 'e2ee';
+  },
 ): { canManage: boolean; canPrefer: boolean } {
   const machineId = session.machineId;
-  const owned =
-    !!userId && !!machineId && meta.machineOwners?.[machineId] === userId;
+  const owner = machineId ? meta.machineOwners?.[machineId] : undefined;
+  const owned = !!userId && !!owner && owner === userId;
+  const sharedCloud =
+    !!userId &&
+    options?.workspaceMode !== 'e2ee' &&
+    !!options?.workspaceId &&
+    owner === `svc_ws_${options.workspaceId}`;
   const local =
     session.projectId.startsWith(`${machineId}:local:`) ||
     !!session.projectRun?.members.some((member) => member.kind === 'local');
   const canManage =
-    owned || (!!machineId && machineCatalogs.has(machineId) && !local);
+    owned ||
+    (!!machineId && machineCatalogs.has(machineId) && (sharedCloud || !local));
   const canPrefer = canManage || (!!userId && session.userId === userId);
   return { canManage, canPrefer };
 }
@@ -134,6 +147,8 @@ export type StatusViewSources = {
   /** Machine catalogs whose stream was readable. */
   machineCatalogs: ReadonlyMap<string, Pick<Catalog, 'projects'>>;
   userId: string;
+  workspaceId?: string;
+  workspaceMode?: 'plaintext' | 'e2ee';
   readOnly: boolean;
   sections: PinSection[];
   sectionsLoaded: boolean;
@@ -201,7 +216,10 @@ export function statusViewState(
     const working = family.some(isLive);
     const permissions = readOnly
       ? { canManage: false, canPrefer: false }
-      : sessionPermissions(session, catalog, machineCatalogs, userId);
+      : sessionPermissions(session, catalog, machineCatalogs, userId, {
+          workspaceId: sources.workspaceId,
+          workspaceMode: sources.workspaceMode,
+        });
     return {
       id: session.id,
       title: session.title,

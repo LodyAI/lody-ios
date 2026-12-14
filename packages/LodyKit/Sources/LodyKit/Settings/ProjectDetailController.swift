@@ -108,7 +108,7 @@ final class ProjectDetailController: LodyFormController {
     if target.isLocal { configRows.append(historyRow) }
     stack.addArrangedSubview(LodyFormGroup(rows: configRows))
 
-    if case .local(let item) = target, item.owned {
+    if case .local(let item) = target, item.canManageResources {
       deleteRow.update(chevron: false)
       deleteRow.addAction(UIAction { [weak self] _ in self?.confirmDelete() }, for: .touchUpInside)
       let group = LodyFormGroup(deleteRow)
@@ -343,7 +343,7 @@ final class ProjectDetailController: LodyFormController {
   }
 
   private func confirmDelete() {
-    guard case .local(let item) = target, item.owned, !deleting else { return }
+    guard case .local(let item) = target, item.canManageResources, !deleting else { return }
     let alert = UIAlertController(
       title: ProjectVisibilitySections.text("deleteConfirmTitle"),
       message: ProjectVisibilitySections.text("deleteConfirmMessage"),

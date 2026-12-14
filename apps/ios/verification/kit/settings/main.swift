@@ -29,6 +29,14 @@ enum AuthKeychain { static func read() throws -> String? { "fixture" } }
     }
     let read=try await WorkspaceSettingsCloud.execute(["page":"projects","action":"list"],workspace:"w",user:"owner",call:call)
     precondition((read["rows"] as? [[String:Any]])?.count==2 && writes==0)
+    let cloudMachineRows:[[String:Any]] = [
+      ["machineId":"m1","ownerUserId":"owner","sharedWithTeam":false,"updatedAt":1.0],
+      ["machineId":"cloud1","ownerUserId":"svc_ws_w","sharedWithTeam":true,"updatedAt":2.0],
+      ["machineId":"cloud-other","ownerUserId":"svc_ws_other","sharedWithTeam":true,"updatedAt":2.0],
+      ["machineId":"cloud-unshared","ownerUserId":"svc_ws_w","sharedWithTeam":false,"updatedAt":2.0],
+    ]
+    let sharedCloud = try WorkspaceSettingsCloud.sharedCloudMachines(cloudMachineRows, workspace: "w")
+    precondition(sharedCloud == ["cloud1"])
     let target:[String:Any] = ["page":"projects","action":"set","machineId":"m2","localProjectId":"same","sharedWithTeam":false]
     do { _=try await WorkspaceSettingsCloud.execute(target,workspace:"w",user:"owner",call:call);fatalError("foreign write allowed") } catch {}
     precondition(writes==0)
