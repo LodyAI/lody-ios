@@ -96,7 +96,7 @@ final class MentionPickerView: UIView, UICollectionViewDataSource, UICollectionV
 
   func configure(category: String, items: [ChatMentionItem], query: String, notice text: String) {
     self.category = category
-    self.items = items.filter { $0.category == category }
+    self.items = items
     self.query = query
     notice.setTitle(text, for: .normal)
     notice.isHidden = text.isEmpty
@@ -104,7 +104,9 @@ final class MentionPickerView: UIView, UICollectionViewDataSource, UICollectionV
     render()
   }
 
-  static func filteredRows(category: String, items: [ChatMentionItem], path: String, query: String) -> [ChatMentionItem] {
+  /// Filters and ranks picker rows for one category. Empty/whitespace file queries browse only
+  /// direct children of `path`; non-empty queries search flat across the entire category.
+  nonisolated static func filteredRows(category: String, items: [ChatMentionItem], path: String, query: String) -> [ChatMentionItem] {
     let scoped = items.filter { $0.category == category }
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
     if category == "file" && trimmed.isEmpty {

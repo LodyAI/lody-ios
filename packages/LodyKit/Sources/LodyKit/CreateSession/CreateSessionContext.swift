@@ -56,6 +56,15 @@ struct CreatePicker: Identifiable, Equatable {
   /// A run-config switch (web's Plan / Fast) instead of a list; picks report "on" / "off".
   var toggle: Bool?
   var searchable: Bool { searchOptions != nil || options.count > 8 }
+
+  /// Empty/whitespace queries keep `options` (e.g. recent projects + "More…") in original order;
+  /// non-empty queries rank `searchOptions ?? options` by relevance with stable tie-breaking.
+  func filteredOptions(for query: String) -> [CreateOption] {
+    guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return options }
+    return ChatMentionMatcher.rank(searchOptions ?? options, query: query) { option in
+      [.primary(option.title), .path(option.searchText), .subtitle(option.subtitle)]
+    }
+  }
 }
 
 struct CreatePanel: Equatable {
@@ -713,21 +722,7 @@ struct OptionList: View {
   let onPick: (String) -> Void
   @State private var query = ""
 
-  static func filter(_ options: [CreateOption], query: String) -> [CreateOption] {
-    ChatMentionMatcher.rank(options, query: query) { option in
-      ChatMentionMatcher.Fields(
-        primary: option.title.isEmpty ? [] : [option.title],
-        path: option.searchText.isEmpty ? [] : [option.searchText],
-        subtitle: option.subtitle.isEmpty ? [] : [option.subtitle]
-      )
-    }
-  }
-
-  private var shown: [CreateOption] {
-    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return picker.options }
-    return Self.filter(picker.searchOptions ?? picker.options, query: trimmed)
-  }
+  private var shown: [CreateOption] { picker.filteredOptions(for: query) }
 
   var body: some View {
     VStack(spacing: 0) {

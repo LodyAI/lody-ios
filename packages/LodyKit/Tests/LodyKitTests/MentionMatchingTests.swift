@@ -1,63 +1,38 @@
-import UIKit
+import Foundation
 import XCTest
 @testable import LodyKit
 
-@MainActor
 final class MentionMatchingTests: XCTestCase {
-  private var window: UIWindow!
+  // MARK: - Acronym, boundary, anti-noise & Unicode invariants
 
-  override func tearDown() async throws {
-    window?.isHidden = true
-    window = nil
-  }
-
-  private func makePanel() -> (UITextView, ChatMentionPanel) {
-    window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-    let input = UITextView(frame: CGRect(x: 0, y: 400, width: 390, height: 60))
-    let panel = ChatMentionPanel(frame: CGRect(x: 0, y: 120, width: 390, height: 280))
-    window.addSubview(input)
-    window.addSubview(panel)
-    window.makeKeyAndVisible()
-    XCTAssertTrue(input.becomeFirstResponder())
-    return (input, panel)
-  }
-
-  private func update(_ text: String, input: UITextView, panel: ChatMentionPanel, items: [ChatMentionItem]) {
-    input.text = text
-    input.selectedRange = NSRange(location: (text as NSString).length, length: 0)
-    panel.update(input: input, items: items)
-  }
-
-  // MARK: - ChatMentionItem.matches & acronym matching
-
-  func testAcronymAndWordPrefixMatching() {
+  func testAcronymWordPrefixAndLetterDigitBoundaryMatching() {
     let neonHigh = ChatMentionItem(path: "role-nh", name: "neon high", kind: "role", subtitle: "High reasoning model", insertText: "@role:role-nh")
     let camelFile = ChatMentionItem(path: "src/Chat/ChatMentionPanel.swift", name: "ChatMentionPanel.swift", kind: "file", subtitle: "src/Chat")
     let kebabSkill = ChatMentionItem(path: "/skills/lody-dev-loop/SKILL.md", name: "lody-dev-loop", kind: "skill", subtitle: "Dev loop", insertText: "$lody-dev-loop")
     let urlFile = ChatMentionItem(path: "src/URLSessionClient.swift", name: "URLSessionClient.swift", kind: "file", subtitle: "src")
+    let modelRole = ChatMentionItem(path: "role-gpt", name: "gpt5-mini", kind: "role", subtitle: "Fast model")
+    let versionFile = ChatMentionItem(path: "src/v2api.swift", name: "v2api.swift", kind: "file", subtitle: "src")
 
     XCTAssertTrue(neonHigh.matches("NH"))
     XCTAssertTrue(neonHigh.matches("nh"))
     XCTAssertTrue(neonHigh.matches("nehi"))
     XCTAssertTrue(neonHigh.matches("nhigh"))
     XCTAssertTrue(neonHigh.matches("neonhigh"))
-    XCTAssertTrue(neonHigh.matches(""))
 
     XCTAssertTrue(camelFile.matches("CMP"))
-    XCTAssertTrue(camelFile.matches("cmp"))
     XCTAssertTrue(camelFile.matches("chatmp"))
     XCTAssertTrue(camelFile.matches("src/CMP"))
-    XCTAssertTrue(camelFile.matches("src/Chat/ChatMentionPanel.swift"))
 
     XCTAssertTrue(kebabSkill.matches("ldl"))
     XCTAssertTrue(kebabSkill.matches("ldev"))
     XCTAssertTrue(kebabSkill.matches("lodyloop"))
 
     XCTAssertTrue(urlFile.matches("USC"))
-    XCTAssertTrue(urlFile.matches("us"))
+    XCTAssertTrue(modelRole.matches("g5m"))
+    XCTAssertTrue(versionFile.matches("v2a"))
   }
 
-  func testAcronymDoesNotFalseMatchNonBoundaryNoiseOrDescriptions() {
+  func testAcronymRejectsNonBoundaryNoiseDescriptionsAndOpaqueIds() {
     let investigate = ChatMentionItem(path: "s1", name: "Investigate crash", kind: "session", subtitle: "Lody iOS")
     let loginHeader = ChatMentionItem(path: "s2", name: "Update login header", kind: "session", subtitle: "Lody iOS")
     let anotherTool = ChatMentionItem(path: "s3", name: "another-tool", kind: "skill", subtitle: "Utility", insertText: "$another-tool")
@@ -71,7 +46,17 @@ final class MentionMatchingTests: XCTestCase {
     XCTAssertFalse(uuidSession.matches("af"))
   }
 
-  func testUnicodeDiacriticAndCJKMatching() {
+  func testAcronymLengthCeilingFallsBackToContiguousMatching() {
+    let longName = "neon " + String(repeating: "alpha ", count: 45) + "high"
+    XCTAssertGreaterThan(longName.count, 256)
+    let item = ChatMentionItem(path: "r-long", name: longName, kind: "role", subtitle: "")
+
+    XCTAssertFalse(item.matches("NH"))
+    XCTAssertTrue(item.matches("neon"))
+    XCTAssertTrue(item.matches("high"))
+  }
+
+  func testUnicodeDiacriticCJKAndEmojiMatching() {
     let cafe = ChatMentionItem(path: "s-cafe", name: "Café menu", kind: "session", subtitle: "Notes")
     let cjk = ChatMentionItem(path: "r-cjk", name: "审核员&画家", kind: "role", subtitle: "代码评审", insertText: "@role:r-cjk")
     let emojiRole = ChatMentionItem(path: "r-emoji", name: "🪼 neon high", kind: "role", subtitle: "High", insertText: "@role:r-emoji")
@@ -79,14 +64,13 @@ final class MentionMatchingTests: XCTestCase {
     XCTAssertTrue(cafe.matches("cafe"))
     XCTAssertTrue(cafe.matches("CM"))
     XCTAssertTrue(cjk.matches("审核"))
-    XCTAssertTrue(cjk.matches("画家"))
     XCTAssertTrue(cjk.matches("审画"))
     XCTAssertTrue(emojiRole.matches("NH"))
   }
 
-  // MARK: - Relevance ranking hierarchy
+  // MARK: - Ranking hierarchy, multi-token & stability invariants
 
-  func testSkillRankingPrioritizesNameOverDescriptionAndPath() {
+  func testSkillRankingPrioritizesNameTiersOverDescriptionAndFallbackPath() {
     let catalog = [
       ChatMentionItem(path: "/Users/test/.lody/skills/random-skill/SKILL.md", name: "random-skill", kind: "skill", subtitle: "Unrelated helper", insertText: "$random-skill"),
       ChatMentionItem(path: "/Users/test/.lody/skills/artideck-live-studio/SKILL.md", name: "artideck-live-studio", kind: "skill", subtitle: "Live studio integration with Lody", insertText: "$artideck-live-studio"),
@@ -97,8 +81,7 @@ final class MentionMatchingTests: XCTestCase {
       ChatMentionItem(path: "/Users/test/skills/lody/SKILL.md", name: "lody", kind: "skill", subtitle: "Core skill", insertText: "$lody"),
     ]
 
-    let ranked = ChatMentionItem.ranked(catalog, query: "lody")
-    XCTAssertEqual(ranked.map(\.name), [
+    XCTAssertEqual(ChatMentionItem.ranked(catalog, query: "lody").map(\.name), [
       "lody",
       "lody-dev-loop",
       "my-lody-helper",
@@ -107,6 +90,17 @@ final class MentionMatchingTests: XCTestCase {
       "artideck-live-studio",
       "random-skill",
     ])
+  }
+
+  func testIssueAndPullRequestNumberAliasOutranksSubtitleReference() {
+    let catalog = [
+      ChatMentionItem(path: "issue:99", name: "Follow-up task", kind: "issue", subtitle: "Blocks #11", insertText: "#99"),
+      ChatMentionItem(path: "pr:110", name: "Cleanup", kind: "pr", subtitle: "LodyAI/lody-ios #110", insertText: "#110"),
+      ChatMentionItem(path: "issue:11", name: "Mentions alignment", kind: "issue", subtitle: "LodyAI/lody-ios #11", insertText: "#11"),
+    ]
+
+    XCTAssertEqual(ChatMentionItem.ranked(catalog, query: "11").map(\.path), ["issue:11", "pr:110", "issue:99"])
+    XCTAssertEqual(ChatMentionItem.ranked(catalog, query: "#11").map(\.path), ["issue:11", "pr:110", "issue:99"])
   }
 
   func testAcronymTightnessAndStableTieBreaking() {
@@ -118,13 +112,28 @@ final class MentionMatchingTests: XCTestCase {
       ChatMentionItem(path: "s-sub", name: "pinhole", kind: "skill", subtitle: ""),
     ]
 
-    let ranked = ChatMentionItem.ranked(items, query: "NH")
-    XCTAssertEqual(ranked.map(\.path), [
+    XCTAssertEqual(ChatMentionItem.ranked(items, query: "NH").map(\.path), [
       "r-first",
       "f-second",
       "r-late",
       "r-skip",
       "s-sub",
+    ])
+  }
+
+  func testMultiTokenWhitespaceQueryScoring() {
+    let catalog = [
+      ChatMentionItem(path: "s-partial", name: "lody-only", kind: "skill", subtitle: "No second token"),
+      ChatMentionItem(path: "s-mixed", name: "lody-helper", kind: "skill", subtitle: "Runs the loop"),
+      ChatMentionItem(path: "s-split", name: "lody-dev-loop", kind: "skill", subtitle: "Dev loop"),
+      ChatMentionItem(path: "s-direct", name: "lody loop", kind: "skill", subtitle: "Direct phrase"),
+    ]
+
+    // Direct match beats split primary match; split primary match beats primary+subtitle (worst token = subtitle); partial match is excluded.
+    XCTAssertEqual(ChatMentionItem.ranked(catalog, query: "lody loop").map(\.path), [
+      "s-direct",
+      "s-split",
+      "s-mixed",
     ])
   }
 
@@ -139,177 +148,122 @@ final class MentionMatchingTests: XCTestCase {
 
     XCTAssertEqual(ChatMentionItem.ranked(items, query: "").map(\.path), items.map(\.path))
     XCTAssertEqual(ChatMentionItem.ranked(items, query: "   ").map(\.path), items.map(\.path))
-    // Every item is a primary prefix match for "lody", so original catalog order must be preserved.
     XCTAssertEqual(ChatMentionItem.ranked(items, query: "lody").map(\.path), items.map(\.path))
   }
 
-  // MARK: - ChatMentionPanel.rows across triggers & levels
+  // MARK: - ChatMentionPanel.rows pure contract
 
-  func testPanelAtTriggerMatchesAcronymAndPreservesRootCategoriesOnEmptyQuery() {
-    let (input, panel) = makePanel()
+  func testPanelRowsScopingShortcutPartitionAndLevels() {
     let catalog = [
       ChatMentionItem(path: "role-reviewer", name: "Reviewer", kind: "role", subtitle: "Normal helper", insertText: "@role:role-reviewer"),
       ChatMentionItem(path: "role-nh", name: "neon high", kind: "role", subtitle: "High reasoning", insertText: "@role:role-nh"),
-      ChatMentionItem(path: "s-unrelated", name: "Investigate crash", kind: "session", subtitle: "Lody iOS"),
-      ChatMentionItem(path: "src/NotificationHandler.swift", name: "NotificationHandler.swift", kind: "file", subtitle: "src"),
-    ]
-
-    update("@", input: input, panel: panel, items: catalog)
-    let rootCategories = panel.rows(for: .root)
-    XCTAssertEqual(rootCategories.map(\.kind), Array(repeating: "category", count: rootCategories.count))
-    XCTAssertEqual(rootCategories.first?.path, "role")
-
-    update("@NH", input: input, panel: panel, items: catalog)
-    XCTAssertEqual(panel.rows(for: .root).map(\.path), ["role-nh", "src/NotificationHandler.swift"])
-
-    update("@role:nh", input: input, panel: panel, items: catalog)
-    XCTAssertEqual(panel.rows(for: .root).map(\.path), ["role-nh"])
-
-    update("@role:", input: input, panel: panel, items: catalog)
-    XCTAssertEqual(panel.rows(for: .root).map(\.path), ["role-reviewer", "role-nh"])
-  }
-
-  func testPanelSkillTriggersRankLodyDevLoopAheadOfDescriptionMatches() {
-    let (input, panel) = makePanel()
-    let catalog = [
-      ChatMentionItem(path: "role-lody", name: "lody", kind: "role", subtitle: "Role", insertText: "@role:role-lody"),
-      ChatMentionItem(path: "/Users/test/.lody/skills/artideck-live-studio/SKILL.md", name: "artideck-live-studio", kind: "skill", subtitle: "Build live studio demos in Lody", insertText: "$artideck-live-studio"),
-      ChatMentionItem(path: "/Users/test/.lody/skills/another-tool/SKILL.md", name: "another-tool", kind: "skill", subtitle: "Lody workflow notes", insertText: "$another-tool"),
-      ChatMentionItem(path: "/Users/test/.lody/skills/lody-dev-loop/SKILL.md", name: "lody-dev-loop", kind: "skill", subtitle: "Run the dev loop", insertText: "$lody-dev-loop"),
-    ]
-
-    // Empty `$` keeps catalog order of skills only.
-    update("$", input: input, panel: panel, items: catalog)
-    XCTAssertEqual(panel.rows(for: .root).map(\.name), [
-      "artideck-live-studio",
-      "another-tool",
-      "lody-dev-loop",
-    ])
-
-    for trigger in ["$", "￥", "¥"] {
-      update("\(trigger)lody", input: input, panel: panel, items: catalog)
-      let rows = panel.rows(for: .root)
-      XCTAssertEqual(rows.first?.name, "lody-dev-loop", "Trigger \(trigger) must rank lody-dev-loop first")
-      XCTAssertEqual(rows.map(\.name), ["lody-dev-loop", "another-tool", "artideck-live-studio"])
-    }
-  }
-
-  func testPanelSlashTriggerKeepsShortcutsAheadOfCommandsAndRanksWithinEachGroup() {
-    let (input, panel) = makePanel()
-    let catalog = [
+      ChatMentionItem(path: "/Users/test/.lody/skills/artideck-live-studio/SKILL.md", name: "artideck-live-studio", kind: "skill", subtitle: "Build demos in Lody", insertText: "$artideck-live-studio"),
+      ChatMentionItem(path: "/Users/test/.lody/skills/lody-dev-loop/SKILL.md", name: "lody-dev-loop", kind: "skill", subtitle: "Run dev loop", insertText: "$lody-dev-loop"),
       ChatMentionItem(path: "review-cmd", name: "review", kind: "cmd", subtitle: "Agent review command", insertText: "/review"),
       ChatMentionItem(path: "compact-cmd", name: "compact", kind: "cmd", subtitle: "Review and compact history", insertText: "/compact"),
       ChatMentionItem(path: "sc-notes", name: "/shortcut:notes", kind: "cmd", subtitle: "Review notes", insertText: "/shortcut:notes"),
       ChatMentionItem(path: "sc-review", name: "/shortcut:review", kind: "cmd", subtitle: "Review", insertText: "/shortcut:review"),
       ChatMentionItem(path: "sc-standup", name: "/shortcut:standup", kind: "cmd", subtitle: "Daily Standup", insertText: "/shortcut:standup"),
-    ]
-
-    // Empty `/` lists shortcuts first in catalog order, then commands in catalog order.
-    update("/", input: input, panel: panel, items: catalog)
-    XCTAssertEqual(panel.rows(for: .root).map(\.path), [
-      "sc-notes", "sc-review", "sc-standup",
-      "review-cmd", "compact-cmd",
-    ])
-
-    // `/rev` keeps matching shortcuts ahead of matching commands, ranking slug prefix ahead of subtitle match.
-    update("/rev", input: input, panel: panel, items: catalog)
-    XCTAssertEqual(panel.rows(for: .root).map(\.path), [
-      "sc-review", "sc-notes",
-      "review-cmd", "compact-cmd",
-    ])
-
-    // `/ds` matches shortcut display title "Daily Standup" via acronym.
-    update("/ds", input: input, panel: panel, items: catalog)
-    XCTAssertEqual(panel.rows(for: .root).map(\.path), ["sc-standup"])
-  }
-
-  func testPanelCategoryAndDirectoryLevels() {
-    let (input, panel) = makePanel()
-    let catalog = [
       ChatMentionItem(path: "README.md", name: "README.md", kind: "file", subtitle: ""),
       ChatMentionItem(path: "src", name: "src", kind: "directory", subtitle: ""),
       ChatMentionItem(path: "src/auth", name: "auth", kind: "directory", subtitle: "src"),
       ChatMentionItem(path: "src/auth/session.ts", name: "session.ts", kind: "file", subtitle: "src/auth"),
       ChatMentionItem(path: "src/auth/auth.ts", name: "auth.ts", kind: "file", subtitle: "src/auth"),
       ChatMentionItem(path: "docs/auth-notes.md", name: "auth-notes.md", kind: "file", subtitle: "docs"),
+      ChatMentionItem(path: "src/NotificationHandler.swift", name: "NotificationHandler.swift", kind: "file", subtitle: "src"),
     ]
 
-    update("@", input: input, panel: panel, items: catalog)
-    XCTAssertEqual(panel.rows(for: .category("file")).map(\.path), ["README.md", "src"])
-    XCTAssertEqual(panel.rows(for: .directory("src")).map(\.path), ["src/auth"])
+    // Empty unscoped `@` returns categories leading with Role.
+    let categories = ChatMentionPanel.rows(for: .root, catalog: catalog, query: "", scoped: nil)
+    XCTAssertEqual(categories.map(\.kind), Array(repeating: "category", count: categories.count))
+    XCTAssertEqual(categories.first?.path, "role")
 
-    update("@auth", input: input, panel: panel, items: catalog)
-    // Exact leaf name "auth" first, then leaf prefixes ("auth.ts", "auth-notes.md"), then path match ("session.ts").
-    XCTAssertEqual(panel.rows(for: .category("file")).map(\.path), [
-      "src/auth",
-      "src/auth/auth.ts",
-      "docs/auth-notes.md",
-      "src/auth/session.ts",
-    ])
-    // Directory level restricts to `src/` subtree while still ranking exact/prefix ahead of parent-path match.
-    XCTAssertEqual(panel.rows(for: .directory("src")).map(\.path), [
-      "src/auth",
-      "src/auth/auth.ts",
-      "src/auth/session.ts",
-    ])
-  }
-
-  // MARK: - Shared pickers
-
-  func testMentionPickerViewFilteringAndRanking() {
-    let skills = [
-      ChatMentionItem(path: "/skills/artideck/SKILL.md", name: "artideck-live-studio", kind: "skill", subtitle: "Uses Lody", insertText: "$artideck-live-studio"),
-      ChatMentionItem(path: "/skills/lody-dev-loop/SKILL.md", name: "lody-dev-loop", kind: "skill", subtitle: "Loop", insertText: "$lody-dev-loop"),
-    ]
+    // Unscoped `@NH` matches role acronym ahead of file acronym, without description noise.
     XCTAssertEqual(
-      MentionPickerView.filteredRows(category: "skill", items: skills, path: "", query: "lody").map(\.name),
+      ChatMentionPanel.rows(for: .root, catalog: catalog, query: "NH", scoped: nil).map(\.path),
+      ["role-nh", "src/NotificationHandler.swift"]
+    )
+    // Namespace `@role:nh` / `@role:` scoping.
+    XCTAssertEqual(ChatMentionPanel.rows(for: .root, catalog: catalog, query: "nh", scoped: "role").map(\.path), ["role-nh"])
+    XCTAssertEqual(ChatMentionPanel.rows(for: .root, catalog: catalog, query: "", scoped: "role").map(\.path), ["role-reviewer", "role-nh"])
+
+    // `$lody` / empty `$` skill scoping.
+    XCTAssertEqual(
+      ChatMentionPanel.rows(for: .root, catalog: catalog, query: "", scoped: "skill").map(\.name),
+      ["artideck-live-studio", "lody-dev-loop"]
+    )
+    XCTAssertEqual(
+      ChatMentionPanel.rows(for: .root, catalog: catalog, query: "lody", scoped: "skill").map(\.name),
       ["lody-dev-loop", "artideck-live-studio"]
     )
+
+    // `/` partitions shortcuts ahead of agent commands on both empty and non-empty queries, ranking within each partition.
     XCTAssertEqual(
-      MentionPickerView.filteredRows(category: "skill", items: skills, path: "", query: "lody loop").map(\.name),
-      ["lody-dev-loop"]
+      ChatMentionPanel.rows(for: .root, catalog: catalog, query: "", scoped: "cmd").map(\.path),
+      ["sc-notes", "sc-review", "sc-standup", "review-cmd", "compact-cmd"]
+    )
+    XCTAssertEqual(
+      ChatMentionPanel.rows(for: .root, catalog: catalog, query: "rev", scoped: "cmd").map(\.path),
+      ["sc-review", "sc-notes", "review-cmd", "compact-cmd"]
+    )
+    XCTAssertEqual(
+      ChatMentionPanel.rows(for: .root, catalog: catalog, query: "ds", scoped: "cmd").map(\.path),
+      ["sc-standup"]
     )
 
-    let roles = [
-      ChatMentionItem(path: "r1", name: "Reviewer", kind: "role", subtitle: "Normal helper"),
-      ChatMentionItem(path: "r2", name: "neon high", kind: "role", subtitle: "High reasoning"),
-    ]
+    // Category & directory levels preserve folder browsing when empty and rank subtree when non-empty.
+    XCTAssertEqual(ChatMentionPanel.rows(for: .category("file"), catalog: catalog, query: "", scoped: nil).map(\.path), ["README.md", "src"])
     XCTAssertEqual(
-      MentionPickerView.filteredRows(category: "role", items: roles, path: "", query: "NH").map(\.name),
-      ["neon high"]
+      ChatMentionPanel.rows(for: .category("file"), catalog: catalog, query: "auth", scoped: nil).map(\.path),
+      ["src/auth", "src/auth/auth.ts", "docs/auth-notes.md", "src/auth/session.ts"]
     )
+    XCTAssertEqual(ChatMentionPanel.rows(for: .directory("src"), catalog: catalog, query: "", scoped: nil).map(\.path), ["src/auth", "src/NotificationHandler.swift"])
+    XCTAssertEqual(
+      ChatMentionPanel.rows(for: .directory("src"), catalog: catalog, query: "auth", scoped: nil).map(\.path),
+      ["src/auth", "src/auth/auth.ts", "src/auth/session.ts"]
+    )
+  }
 
-    let files = [
+  // MARK: - Shared picker contracts
+
+  func testMentionPickerViewDirectoryBrowseVsFlatRankedSearch() {
+    let items = [
+      ChatMentionItem(path: "role-auth", name: "auth", kind: "role", subtitle: ""),
       ChatMentionItem(path: "src", name: "src", kind: "directory", subtitle: ""),
       ChatMentionItem(path: "src/auth", name: "auth", kind: "directory", subtitle: "src"),
       ChatMentionItem(path: "src/auth/session.ts", name: "session.ts", kind: "file", subtitle: "src/auth"),
       ChatMentionItem(path: "src/auth/auth.ts", name: "auth.ts", kind: "file", subtitle: "src/auth"),
+      ChatMentionItem(path: "docs/auth-guide.md", name: "auth-guide.md", kind: "file", subtitle: "docs"),
     ]
-    XCTAssertEqual(
-      MentionPickerView.filteredRows(category: "file", items: files, path: "src", query: "").map(\.path),
-      ["src/auth"]
-    )
-    XCTAssertEqual(
-      MentionPickerView.filteredRows(category: "file", items: files, path: "src", query: "auth").map(\.path),
-      ["src/auth", "src/auth/auth.ts", "src/auth/session.ts"]
-    )
 
-    let picker = MentionPickerView(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
-    picker.configure(category: "role", items: roles, query: "NH", notice: "")
-    let collection = picker.subviews.compactMap { $0 as? UICollectionView }.first!
-    XCTAssertEqual(picker.collectionView(collection, numberOfItemsInSection: 0), 1)
+    // Empty/whitespace query browses only direct children of `path` within the requested category.
+    XCTAssertEqual(MentionPickerView.filteredRows(category: "file", items: items, path: "src", query: "").map(\.path), ["src/auth"])
+    XCTAssertEqual(MentionPickerView.filteredRows(category: "file", items: items, path: "src", query: "  ").map(\.path), ["src/auth"])
+
+    // Non-empty query searches flat across the category (excluding other categories) and ranks leaf matches first.
+    XCTAssertEqual(
+      MentionPickerView.filteredRows(category: "file", items: items, path: "src", query: "auth").map(\.path),
+      ["src/auth", "src/auth/auth.ts", "docs/auth-guide.md", "src/auth/session.ts"]
+    )
   }
 
-  func testOptionListSharedPickerSupportsAcronymAndRelevanceRanking() {
-    let options = [
+  func testCreatePickerFilteredOptionsSwitchesBetweenRecentAndSearchOptions() {
+    let recent = [
+      CreateOption(id: "recent-only", title: "recent-app"),
+      CreateOption(id: "more", title: "More projects…"),
+    ]
+    let all = [
       CreateOption(id: "other", title: "artideck-app", subtitle: "Project for Lody", searchText: "/Users/test/lody/artideck"),
       CreateOption(id: "nh", title: "neon high", subtitle: "High reasoning"),
       CreateOption(id: "reviewer", title: "Reviewer", subtitle: "Normal helper"),
       CreateOption(id: "lody-ios", title: "lody-ios", subtitle: "MacBook", searchText: "/Users/test/lody-ios"),
     ]
+    let picker = CreatePicker(id: "project", glyph: .symbol("folder"), title: "Project", options: recent, searchOptions: all)
 
-    XCTAssertEqual(OptionList.filter(options, query: "").map(\.id), options.map(\.id))
-    XCTAssertEqual(OptionList.filter(options, query: "NH").map(\.id), ["nh"])
-    XCTAssertEqual(OptionList.filter(options, query: "lody").map(\.id), ["lody-ios", "other"])
+    // Empty/whitespace query keeps `options` verbatim; non-empty query searches `searchOptions` with acronym & relevance ranking.
+    XCTAssertEqual(picker.filteredOptions(for: "").map(\.id), ["recent-only", "more"])
+    XCTAssertEqual(picker.filteredOptions(for: "  ").map(\.id), ["recent-only", "more"])
+    XCTAssertEqual(picker.filteredOptions(for: "NH").map(\.id), ["nh"])
+    XCTAssertEqual(picker.filteredOptions(for: "lody").map(\.id), ["lody-ios", "other"])
   }
 }

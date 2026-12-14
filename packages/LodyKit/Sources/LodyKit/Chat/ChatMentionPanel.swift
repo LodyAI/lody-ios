@@ -42,13 +42,7 @@ struct ChatMentionItem: Decodable, Equatable {
   }
 
   func matches(_ query: String) -> Bool {
-    guard let prepared = ChatMentionMatcher.prepare(query) else { return true }
-    return ChatMentionMatcher.rank(fields: searchFields, query: prepared) != nil
-  }
-
-  func matchRank(for query: String) -> ChatMentionMatcher.Rank? {
-    guard let prepared = ChatMentionMatcher.prepare(query) else { return nil }
-    return ChatMentionMatcher.rank(fields: searchFields, query: prepared)
+    !Self.ranked([self], query: query).isEmpty
   }
 
   /// Filters and ranks items for a non-empty query, preserving input order when the query is empty
@@ -57,70 +51,61 @@ struct ChatMentionItem: Decodable, Equatable {
     ChatMentionMatcher.rank(items, query: query) { $0.searchFields }
   }
 
-  private var searchFields: ChatMentionMatcher.Fields {
-    var primary: [String] = []
-    var secondaryPrimary: [String] = []
-    var pathFields: [String] = []
-    var subtitleFields: [String] = []
-    var fallbackFields: [String] = []
+  private var searchFields: [ChatMentionMatcher.Field] {
+    var fields: [ChatMentionMatcher.Field] = []
+    var seen: Set<String> = []
 
-    func appendUnique(_ value: String?, to list: inout [String]) {
-      guard let value, !value.isEmpty, !list.contains(value) else { return }
-      list.append(value)
+    // Inserted strictly in priority order (primary -> alias -> path -> subtitle -> fallback),
+    // so cross-tier dedup never drops a higher-priority match for an identical string.
+    func add(_ value: String?, as make: (String) -> ChatMentionMatcher.Field) {
+      guard let value, !value.isEmpty, seen.insert(value).inserted else { return }
+      fields.append(make(value))
     }
 
     switch category {
     case "shortcut":
       let token = insertText ?? name
       if token.hasPrefix("/shortcut:") {
-        appendUnique(String(token.dropFirst("/shortcut:".count)), to: &primary)
+        add(String(token.dropFirst("/shortcut:".count)), as: ChatMentionMatcher.Field.primary)
       }
       if name.hasPrefix("/") {
-        appendUnique(String(name.dropFirst()), to: &primary)
+        add(String(name.dropFirst()), as: ChatMentionMatcher.Field.primary)
       }
-      appendUnique(name, to: &primary)
-      appendUnique(insertText, to: &primary)
+      add(name, as: ChatMentionMatcher.Field.primary)
+      add(insertText, as: ChatMentionMatcher.Field.primary)
       // A prompt shortcut's subtitle holds its human display name (`entry.name`), not long prose.
-      appendUnique(subtitle, to: &secondaryPrimary)
-      appendUnique(path, to: &fallbackFields)
+      add(subtitle, as: ChatMentionMatcher.Field.alias)
+      add(path, as: ChatMentionMatcher.Field.fallback)
     case "file":
-      let leaf = (path as NSString).lastPathComponent
-      appendUnique(leaf, to: &primary)
-      appendUnique(name, to: &primary)
-      appendUnique(path, to: &pathFields)
-      appendUnique(subtitle, to: &subtitleFields)
+      add((path as NSString).lastPathComponent, as: ChatMentionMatcher.Field.primary)
+      add(name, as: ChatMentionMatcher.Field.primary)
+      add(path, as: ChatMentionMatcher.Field.path)
+      add(subtitle, as: ChatMentionMatcher.Field.subtitle)
     case "skill", "cmd":
-      appendUnique(name, to: &primary)
+      add(name, as: ChatMentionMatcher.Field.primary)
       if let token = insertText {
-        let stripped = String(token.drop(while: { $0 == "$" || $0 == "/" || $0 == "@" }))
-        appendUnique(stripped, to: &secondaryPrimary)
-        appendUnique(token, to: &secondaryPrimary)
+        add(String(token.drop(while: { $0 == "$" || $0 == "/" || $0 == "@" })), as: ChatMentionMatcher.Field.alias)
+        add(token, as: ChatMentionMatcher.Field.alias)
       }
-      appendUnique(subtitle, to: &subtitleFields)
-      appendUnique(path, to: &fallbackFields)
+      add(subtitle, as: ChatMentionMatcher.Field.subtitle)
+      add(path, as: ChatMentionMatcher.Field.fallback)
     case "issue", "pr":
-      appendUnique(name, to: &primary)
+      add(name, as: ChatMentionMatcher.Field.primary)
       if let token = insertText {
-        appendUnique(token, to: &secondaryPrimary)
+        add(token, as: ChatMentionMatcher.Field.alias)
         if token.hasPrefix("#") {
-          appendUnique(String(token.dropFirst()), to: &secondaryPrimary)
+          add(String(token.dropFirst()), as: ChatMentionMatcher.Field.alias)
         }
       }
-      appendUnique(subtitle, to: &subtitleFields)
-      appendUnique(path, to: &fallbackFields)
+      add(subtitle, as: ChatMentionMatcher.Field.subtitle)
+      add(path, as: ChatMentionMatcher.Field.fallback)
     default:
-      appendUnique(name, to: &primary)
-      appendUnique(subtitle, to: &subtitleFields)
-      appendUnique(path, to: &fallbackFields)
+      add(name, as: ChatMentionMatcher.Field.primary)
+      add(subtitle, as: ChatMentionMatcher.Field.subtitle)
+      add(path, as: ChatMentionMatcher.Field.fallback)
     }
 
-    return ChatMentionMatcher.Fields(
-      primary: primary,
-      secondaryPrimary: secondaryPrimary,
-      path: pathFields,
-      subtitle: subtitleFields,
-      fallback: fallbackFields
-    )
+    return fields
   }
 
   var content: UIListContentConfiguration {
@@ -141,495 +126,6 @@ struct ChatMentionItem: Decodable, Equatable {
     content.imageProperties.reservedLayoutSize = CGSize(width: 32, height: 32)
     content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 9, leading: 14, bottom: 9, trailing: 14)
     return content
-  }
-}
-
-/// Relevance-ranked matcher shared by mention filtering (`@`, `$`, `/`) and searchable pickers.
-/// Prioritizes exact/prefix/word-boundary/acronym matches on names ahead of path and description
-/// matches while preserving catalog order on ties and empty queries.
-enum ChatMentionMatcher {
-  struct Fields: Sendable {
-    let primary: [String]
-    let secondaryPrimary: [String]
-    let path: [String]
-    let subtitle: [String]
-    let fallback: [String]
-
-    init(primary: [String], secondaryPrimary: [String] = [], path: [String] = [], subtitle: [String] = [], fallback: [String] = []) {
-      self.primary = primary
-      self.secondaryPrimary = secondaryPrimary
-      self.path = path
-      self.subtitle = subtitle
-      self.fallback = fallback
-    }
-  }
-
-  struct Rank: Comparable, Sendable {
-    /// 0 = primary name / alias, 1 = meaningful path, 2 = subtitle / description, 3 = fallback id/path.
-    let fieldGroup: Int
-    /// 0 = direct query match, 1 = multi-word whitespace-split token match.
-    let multiToken: Int
-    /// 0 = exact, 1 = prefix, 2 = wordBoundary, 3 = acronym, 4 = substring.
-    let matchKind: Int
-    /// 0 = primary name/slug, 1 = secondary primary alias (shortcut title, issue number, token).
-    let subRank: Int
-    /// Acronym tightness: 0 = consecutive from word 0, 1 = consecutive later, 2 = skipped words.
-    let detail: Int
-
-    static func < (lhs: Rank, rhs: Rank) -> Bool {
-      (lhs.fieldGroup, lhs.multiToken, lhs.matchKind, lhs.subRank, lhs.detail)
-        < (rhs.fieldGroup, rhs.multiToken, rhs.matchKind, rhs.subRank, rhs.detail)
-    }
-  }
-
-  struct PreparedQuery: Sendable {
-    let raw: String
-    let unicode: [QueryToken<Character>]
-    let ascii: [QueryToken<UInt8>]?
-    let tokens: [PreparedQuery]
-  }
-
-  struct QueryToken<Element: Equatable & Sendable>: Sendable {
-    let value: Element
-    let isSeparator: Bool
-  }
-
-  private struct TargetToken<Element: Equatable> {
-    let value: Element
-    let isBoundary: Bool
-    let isSeparator: Bool
-    let wordIndex: Int
-  }
-
-  private struct FieldMatch: Comparable {
-    let kind: Int
-    let detail: Int
-
-    static func < (lhs: FieldMatch, rhs: FieldMatch) -> Bool {
-      (lhs.kind, lhs.detail) < (rhs.kind, rhs.detail)
-    }
-  }
-
-  private struct AcronymState: Comparable {
-    let startsAfterFirstWord: Int
-    let skippedWords: Int
-    let jumps: Int
-    let firstIndex: Int
-    let lastIndex: Int
-
-    var span: Int { lastIndex - firstIndex }
-
-    static func < (lhs: AcronymState, rhs: AcronymState) -> Bool {
-      (lhs.startsAfterFirstWord, lhs.skippedWords, lhs.jumps, lhs.firstIndex, lhs.span)
-        < (rhs.startsAfterFirstWord, rhs.skippedWords, rhs.jumps, rhs.firstIndex, rhs.span)
-    }
-  }
-
-  private static let maxAcronymQueryLength = 64
-  private static let maxAcronymTargetLength = 256
-
-  static func prepare(_ query: String) -> PreparedQuery? {
-    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return nil }
-    return prepareSingle(trimmed, splitWhitespace: true)
-  }
-
-  static func rank<Item>(_ items: [Item], query: String, fields: (Item) -> Fields) -> [Item] {
-    guard let prepared = prepare(query) else { return items }
-    var scored: [(item: Item, rank: Rank, index: Int)] = []
-    scored.reserveCapacity(items.count)
-    for (index, item) in items.enumerated() {
-      if let itemRank = rank(fields: fields(item), query: prepared) {
-        scored.append((item, itemRank, index))
-      }
-    }
-    scored.sort { lhs, rhs in
-      if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
-      return lhs.index < rhs.index
-    }
-    return scored.map(\.item)
-  }
-
-  static func rank(fields: Fields, query: PreparedQuery) -> Rank? {
-    var best = directRank(fields: fields, query: query)
-    if query.tokens.count > 1 {
-      var worstTokenRank: Rank?
-      var allMatched = true
-      for token in query.tokens {
-        guard let tokenRank = directRank(fields: fields, query: token) else {
-          allMatched = false
-          break
-        }
-        if let current = worstTokenRank {
-          if tokenRank > current { worstTokenRank = tokenRank }
-        } else {
-          worstTokenRank = tokenRank
-        }
-      }
-      if allMatched, let worst = worstTokenRank {
-        let combined = Rank(
-          fieldGroup: worst.fieldGroup,
-          multiToken: 1,
-          matchKind: worst.matchKind,
-          subRank: worst.subRank,
-          detail: worst.detail
-        )
-        if let existing = best {
-          if combined < existing { best = combined }
-        } else {
-          best = combined
-        }
-      }
-    }
-    return best
-  }
-
-  private static func directRank(fields: Fields, query: PreparedQuery) -> Rank? {
-    var best: Rank?
-
-    func consider(_ values: [String], fieldGroup: Int, subRank: Int, allowAcronym: Bool) {
-      if let current = best, current.fieldGroup < fieldGroup { return }
-      for value in values {
-        guard let match = matchField(value, query: query, allowAcronym: allowAcronym) else { continue }
-        let candidate = Rank(
-          fieldGroup: fieldGroup,
-          multiToken: 0,
-          matchKind: match.kind,
-          subRank: subRank,
-          detail: match.detail
-        )
-        if let current = best {
-          if candidate < current { best = candidate }
-        } else {
-          best = candidate
-        }
-      }
-    }
-
-    consider(fields.primary, fieldGroup: 0, subRank: 0, allowAcronym: true)
-    consider(fields.secondaryPrimary, fieldGroup: 0, subRank: 1, allowAcronym: true)
-    consider(fields.path, fieldGroup: 1, subRank: 0, allowAcronym: true)
-    consider(fields.subtitle, fieldGroup: 2, subRank: 0, allowAcronym: false)
-    consider(fields.fallback, fieldGroup: 3, subRank: 0, allowAcronym: false)
-    return best
-  }
-
-  private static func prepareSingle(_ raw: String, splitWhitespace: Bool) -> PreparedQuery {
-    let ascii: [QueryToken<UInt8>]?
-    if raw.utf8.allSatisfy({ $0 < 128 }) {
-      ascii = raw.utf8.map { byte in
-        let lowered = asciiLower(byte)
-        return QueryToken(value: lowered, isSeparator: !isASCIIAlphaNum(lowered))
-      }
-    } else {
-      ascii = nil
-    }
-    var unicode: [QueryToken<Character>] = []
-    unicode.reserveCapacity(raw.count)
-    for character in raw {
-      let separator = !(character.isLetter || character.isNumber)
-      let folded = String(character).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-      for foldedChar in folded {
-        unicode.append(QueryToken(value: foldedChar, isSeparator: separator))
-      }
-    }
-    let tokens: [PreparedQuery]
-    if splitWhitespace {
-      let parts = raw.split(whereSeparator: \.isWhitespace).map(String.init)
-      tokens = parts.count > 1 ? parts.map { prepareSingle($0, splitWhitespace: false) } : []
-    } else {
-      tokens = []
-    }
-    return PreparedQuery(raw: raw, unicode: unicode, ascii: ascii, tokens: tokens)
-  }
-
-  private static func matchField(_ target: String, query: PreparedQuery, allowAcronym: Bool) -> FieldMatch? {
-    guard !target.isEmpty, !query.unicode.isEmpty else { return nil }
-    if let queryASCII = query.ascii, target.utf8.allSatisfy({ $0 < 128 }) {
-      return matchASCII(target, query: queryASCII, allowAcronym: allowAcronym)
-    }
-    return matchUnicode(target, query: query, allowAcronym: allowAcronym)
-  }
-
-  private static func matchASCII(_ target: String, query: [QueryToken<UInt8>], allowAcronym: Bool) -> FieldMatch? {
-    let bytes = Array(target.utf8)
-    guard bytes.count >= query.count else { return nil }
-    if allowAcronym {
-      var qi = 0
-      for raw in bytes {
-        if asciiLower(raw) == query[qi].value {
-          qi += 1
-          if qi == query.count { break }
-        }
-      }
-      if qi < query.count { return nil }
-    } else if !containsASCIIContiguous(bytes, query: query) {
-      return nil
-    }
-
-    var tokens: [TargetToken<UInt8>] = []
-    tokens.reserveCapacity(bytes.count)
-    var wordIndex = -1
-    for i in 0..<bytes.count {
-      let byte = bytes[i]
-      let alphaNum = isASCIIAlphaNum(byte)
-      var boundary = false
-      if alphaNum {
-        if i == 0 {
-          boundary = true
-        } else {
-          let prev = bytes[i - 1]
-          let prevAlphaNum = isASCIIAlphaNum(prev)
-          if !prevAlphaNum {
-            boundary = true
-          } else if isASCIILower(prev) && isASCIIUpper(byte) {
-            boundary = true
-          } else if isASCIIUpper(prev) && isASCIIUpper(byte) && i + 1 < bytes.count && isASCIILower(bytes[i + 1]) {
-            boundary = true
-          } else if (isASCIILetter(prev) && isASCIIDigit(byte)) || (isASCIIDigit(prev) && isASCIILetter(byte)) {
-            boundary = true
-          }
-        }
-      }
-      if boundary { wordIndex += 1 }
-      tokens.append(TargetToken(
-        value: asciiLower(byte),
-        isBoundary: boundary,
-        isSeparator: !alphaNum,
-        wordIndex: max(0, wordIndex)
-      ))
-    }
-    return matchTokens(target: tokens, query: query, allowAcronym: allowAcronym)
-  }
-
-  private static func containsASCIIContiguous(_ bytes: [UInt8], query: [QueryToken<UInt8>]) -> Bool {
-    let qCount = query.count
-    let limit = bytes.count - qCount
-    guard limit >= 0 else { return false }
-    let first = query[0].value
-    for start in 0...limit {
-      if asciiLower(bytes[start]) != first { continue }
-      var matched = true
-      for offset in 1..<qCount where asciiLower(bytes[start + offset]) != query[offset].value {
-        matched = false
-        break
-      }
-      if matched { return true }
-    }
-    return false
-  }
-
-  private static func matchUnicode(_ target: String, query: PreparedQuery, allowAcronym: Bool) -> FieldMatch? {
-    if !allowAcronym,
-       target.range(of: query.raw, options: [.caseInsensitive, .diacriticInsensitive], locale: .current) == nil {
-      return nil
-    }
-    let chars = Array(target)
-    var tokens: [TargetToken<Character>] = []
-    tokens.reserveCapacity(chars.count)
-    var wordIndex = -1
-    for i in 0..<chars.count {
-      let ch = chars[i]
-      let alphaNum = ch.isLetter || ch.isNumber
-      var boundary = false
-      if alphaNum {
-        if i == 0 {
-          boundary = true
-        } else {
-          let prev = chars[i - 1]
-          let prevAlphaNum = prev.isLetter || prev.isNumber
-          if !prevAlphaNum {
-            boundary = true
-          } else if prev.isLowercase && ch.isUppercase {
-            boundary = true
-          } else if prev.isUppercase && ch.isUppercase && i + 1 < chars.count && chars[i + 1].isLowercase {
-            boundary = true
-          } else if (prev.isLetter && ch.isNumber) || (prev.isNumber && ch.isLetter) {
-            boundary = true
-          }
-        }
-      }
-      if boundary { wordIndex += 1 }
-      let folded = String(ch).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-      var firstFolded = true
-      for foldedChar in folded {
-        tokens.append(TargetToken(
-          value: foldedChar,
-          isBoundary: boundary && firstFolded,
-          isSeparator: !alphaNum,
-          wordIndex: max(0, wordIndex)
-        ))
-        firstFolded = false
-      }
-    }
-    return matchTokens(target: tokens, query: query.unicode, allowAcronym: allowAcronym)
-  }
-
-  private static func matchTokens<Element: Equatable>(
-    target: [TargetToken<Element>],
-    query: [QueryToken<Element>],
-    allowAcronym: Bool
-  ) -> FieldMatch? {
-    let tCount = target.count
-    let qCount = query.count
-    guard qCount > 0, tCount >= qCount else { return nil }
-
-    var startsWithQuery = true
-    for i in 0..<qCount where target[i].value != query[i].value {
-      startsWithQuery = false
-      break
-    }
-    if startsWithQuery {
-      return FieldMatch(kind: tCount == qCount ? 0 : 1, detail: 0)
-    }
-
-    var foundSubstring = false
-    if tCount > qCount {
-      let first = query[0].value
-      for start in 1...(tCount - qCount) {
-        if target[start].value != first { continue }
-        var matched = true
-        for offset in 1..<qCount where target[start + offset].value != query[offset].value {
-          matched = false
-          break
-        }
-        if matched {
-          if target[start].isBoundary {
-            return FieldMatch(kind: 2, detail: 0)
-          }
-          foundSubstring = true
-        }
-      }
-    }
-
-    if allowAcronym, qCount >= 2, qCount <= maxAcronymQueryLength, tCount <= maxAcronymTargetLength,
-       let detail = matchAcronym(target: target, query: query) {
-      return FieldMatch(kind: 3, detail: detail)
-    }
-
-    if foundSubstring {
-      return FieldMatch(kind: 4, detail: 0)
-    }
-    return nil
-  }
-
-  /// Word-boundary-anchored acronym / word-prefix DP: each query character matches either a word
-  /// boundary (or matching separator) or continues immediately after the previous matched character.
-  private static func matchAcronym<Element: Equatable>(
-    target: [TargetToken<Element>],
-    query: [QueryToken<Element>]
-  ) -> Int? {
-    let tCount = target.count
-    let qCount = query.count
-    var prevRow = Array<AcronymState?>(repeating: nil, count: tCount)
-    var hasAny = false
-
-    let firstQuery = query[0]
-    for ti in 0..<tCount {
-      guard target[ti].value == firstQuery.value else { continue }
-      let anchored = target[ti].isBoundary || (firstQuery.isSeparator && target[ti].isSeparator)
-      guard anchored else { continue }
-      prevRow[ti] = AcronymState(
-        startsAfterFirstWord: target[ti].wordIndex == 0 ? 0 : 1,
-        skippedWords: 0,
-        jumps: 0,
-        firstIndex: ti,
-        lastIndex: ti
-      )
-      hasAny = true
-    }
-    guard hasAny else { return nil }
-
-    for qi in 1..<qCount {
-      let qToken = query[qi]
-      var currRow = Array<AcronymState?>(repeating: nil, count: tCount)
-      var rowHasAny = false
-
-      for ti in qi..<tCount {
-        guard target[ti].value == qToken.value else { continue }
-        var best: AcronymState?
-
-        // Adjacent continuation inside the same word or immediately after a matched separator.
-        if let prev = prevRow[ti - 1] {
-          best = AcronymState(
-            startsAfterFirstWord: prev.startsAfterFirstWord,
-            skippedWords: prev.skippedWords,
-            jumps: prev.jumps,
-            firstIndex: prev.firstIndex,
-            lastIndex: ti
-          )
-        }
-
-        // Jump to a word boundary (or matching separator) from any earlier matched position.
-        let canJumpHere = target[ti].isBoundary || (qToken.isSeparator && target[ti].isSeparator)
-        if canJumpHere {
-          let targetWord = target[ti].wordIndex
-          let isSep = target[ti].isSeparator
-          for p in 0..<(ti - 1) {
-            guard let prev = prevRow[p] else { continue }
-            let rawGap = isSep ? (targetWord - target[p].wordIndex) : (targetWord - target[p].wordIndex - 1)
-            let candidate = AcronymState(
-              startsAfterFirstWord: prev.startsAfterFirstWord,
-              skippedWords: prev.skippedWords + max(0, rawGap),
-              jumps: prev.jumps + 1,
-              firstIndex: prev.firstIndex,
-              lastIndex: ti
-            )
-            if let existing = best {
-              if candidate < existing { best = candidate }
-            } else {
-              best = candidate
-            }
-          }
-        }
-
-        if let best {
-          currRow[ti] = best
-          rowHasAny = true
-        }
-      }
-
-      guard rowHasAny else { return nil }
-      prevRow = currRow
-    }
-
-    var bestFinal: AcronymState?
-    for state in prevRow {
-      guard let state else { continue }
-      if let existing = bestFinal {
-        if state < existing { bestFinal = state }
-      } else {
-        bestFinal = state
-      }
-    }
-    guard let bestFinal else { return nil }
-    if bestFinal.startsAfterFirstWord == 0 && bestFinal.skippedWords == 0 { return 0 }
-    if bestFinal.skippedWords == 0 { return 1 }
-    return 2
-  }
-
-  private static func asciiLower(_ byte: UInt8) -> UInt8 {
-    (byte >= 65 && byte <= 90) ? byte + 32 : byte
-  }
-
-  private static func isASCIIUpper(_ byte: UInt8) -> Bool {
-    byte >= 65 && byte <= 90
-  }
-
-  private static func isASCIILower(_ byte: UInt8) -> Bool {
-    byte >= 97 && byte <= 122
-  }
-
-  private static func isASCIILetter(_ byte: UInt8) -> Bool {
-    isASCIIUpper(byte) || isASCIILower(byte)
-  }
-
-  private static func isASCIIDigit(_ byte: UInt8) -> Bool {
-    byte >= 48 && byte <= 57
-  }
-
-  private static func isASCIIAlphaNum(_ byte: UInt8) -> Bool {
-    isASCIILetter(byte) || isASCIIDigit(byte)
   }
 }
 
@@ -795,6 +291,18 @@ final class ChatMentionPanel: UIView {
 
   /// The rows one level shows for the current query.
   func rows(for level: ChatMentionLevel) -> [ChatMentionItem] {
+    Self.rows(for: level, catalog: catalog, query: query, scoped: scoped)
+  }
+
+  /// Pure projection of visible rows for one mention level.
+  /// `/` (`scoped == "cmd"`) always partitions prompt shortcuts ahead of agent commands and ranks
+  /// within each partition independently.
+  nonisolated static func rows(
+    for level: ChatMentionLevel,
+    catalog: [ChatMentionItem],
+    query: String,
+    scoped: String?
+  ) -> [ChatMentionItem] {
     let items = catalog.filter { $0.kind != "category" }
     switch level {
     case .root:
@@ -824,11 +332,11 @@ final class ChatMentionPanel: UIView {
     }
   }
 
-  static func title(_ category: String) -> String {
+  nonisolated static func title(_ category: String) -> String {
     String(localized: String.LocalizationValue("native.chat.mention." + (ChatMentionItem.labels[category] ?? category)), bundle: .lody)
   }
 
-  private static func parent(_ path: String) -> String { (path as NSString).deletingLastPathComponent }
+  private nonisolated static func parent(_ path: String) -> String { (path as NSString).deletingLastPathComponent }
 
   /// A row was chosen: categories and folders open their level; anything else is inserted.
   func choose(_ item: ChatMentionItem) {
