@@ -215,7 +215,6 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
   var onInteraction: (() -> Void)?
   var canEdit: (() -> Bool)?
   var onEdit: (() -> Void)?
-  var copyPasteboard: UIPasteboard = .general
   var onInspectAuthor: ((ChatMessageAuthor, UIView) -> Void)? {
     get { author.onInspectAuthor }
     set { author.onInspectAuthor = newValue }
@@ -227,8 +226,8 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
   func updateEditAccessibility() {
     var actions = label.linkActions
     if let row, row.kind == "user" {
-      actions.append(UIAccessibilityCustomAction(name: String(localized: "native.chat.copy", bundle: .lody)) { [weak self] _ in
-        (self?.copyPasteboard ?? .general).setMessageMarkdown(row.copiedText)
+      actions.append(UIAccessibilityCustomAction(name: String(localized: "native.chat.copy", bundle: .lody)) { _ in
+        UIPasteboard.general.setMessageMarkdown(row.copiedText)
         return true
       })
       if let agentAuthor = row.agentAuthor {
@@ -518,9 +517,9 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     }
     icon.tintColor = tint
   }
-  func contextMenu(for row: ChatRow) -> UIMenu {
-    var actions = [UIAction(title: String(localized: "native.chat.copy", bundle: .lody), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
-      (self?.copyPasteboard ?? .general).setMessageMarkdown(row.copiedText)
+  private func contextMenu(for row: ChatRow) -> UIMenu {
+    var actions = [UIAction(title: String(localized: "native.chat.copy", bundle: .lody), image: UIImage(systemName: "doc.on.doc")) { _ in
+      UIPasteboard.general.setMessageMarkdown(row.copiedText)
     }]
     if canEdit?() == true {
       let edit = onEdit

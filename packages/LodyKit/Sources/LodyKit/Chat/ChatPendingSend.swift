@@ -46,9 +46,33 @@ struct ChatPendingSend: Decodable {
   var quotes: [ChatMessageQuote]? = nil
 }
 
-/// Portable reference text matching `cloud-runtime` `mentionPrompt` (`mention-expansion.ts`).
-/// Lives here because the Share Extension and standalone chat kits compile this file.
+/// Portable reference text matching `cloud-runtime` `mentionPrompt` (`protocol/message-references.ts`).
+/// Lives here because the Share Extension and standalone transcript checks compile this file
+/// without `Lexical`, `ChatReferenceNode.swift`, or `ChatShortcutInsertion.swift`.
 enum ChatReferenceCopy {
+  static let codeBlockPattern = #"```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`+[^`\n]*`+"#
+  static let skillWirePattern = #"(?<!\S)use \/([^\s]+) \[Skill Path\]\(((?:\\.|[^\\)\n])+)\)"#
+  static let sessionWirePattern = #"\[@((?:\\.|[^\]\\\n])*)\]\(lody:\/\/session\/([^)\s]+)\)"#
+  static let roleWirePattern = #"\[Agent Role: ([^\n\]]+?)\s*\(agentRoleId: ([^)\s]+)(?:, agentRoleMachineId: ([^)\s]+))?\)\]"#
+
+  static func unescapeMarkdown(_ text: String) -> String {
+    var result = ""
+    result.reserveCapacity(text.count)
+    var escaped = false
+    for character in text {
+      if escaped {
+        result.append(character)
+        escaped = false
+      } else if character == "\\" {
+        escaped = true
+      } else {
+        result.append(character)
+      }
+    }
+    if escaped { result.append("\\") }
+    return result
+  }
+
   static func skillPrompt(token: String, path: String) -> String {
     let cleanToken = token.hasPrefix("$") ? String(token.dropFirst()) : token
     let destination = path
@@ -139,140 +163,5 @@ enum ChatReferenceCopy {
     }
     result += ns.substring(from: cursor)
     return result
-  }
-
-  /// True when pasted Markdown carries Lody's expanded reference or quote wire syntax,
-  /// which `MarkdownImporter` would otherwise unescape or turn into a broken link node.
-  static func containsExpandedReference(_ text: String) -> Bool {
-    text.contains("[Skill Path](")
-      || text.contains("](lody://session/")
-      || text.contains("[Agent Role: ")
-      || text.contains("<message-quote>")
-      || text.contains("@\"")
-  }
-
-  struct ParsedPart: Equatable {
-    let text: String
-    let token: String?
-    let copyText: String?
-    let roleId: String?
-    let roleName: String?
-  }
-
-  private static let expandedReferenceRegex: NSRegularExpression? = {
-    let pattern = [
-      #"```[\s\S]*?(?:```|$)"#,
-      #"~~~[\s\S]*?(?:~~~|$)"#,
-      #"`+[^`\n]*`+"#,
-      #"(?<!\S)use \/([^\s]+) \[Skill Path\]\(((?:\\.|[^\\)\n])+)\)"#,
-      #"\[@((?:\\.|[^\]\\\n])*)\]\(lody:\/\/session\/([^)\s]+)\)"#,
-      #"\[Agent Role: ([^\n\]]+?)\s*\(agentRoleId: ([^)\s]+)(?:, agentRoleMachineId: ([^)\s]+))?\)\]"#,
-    ].joined(separator: "|")
-    return try? NSRegularExpression(pattern: pattern, options: [])
-  }()
-
-  private static let roleOnlyRegex = try? NSRegularExpression(
-    pattern: #"^\[Agent Role: ([^\n\]]+?)\s*\(agentRoleId: ([^)\s]+)(?:, agentRoleMachineId: ([^)\s]+))?\)\]$"#,
-    options: []
-  )
-
-  private static func unescapeMarkdown(_ text: String) -> String {
-    var result = ""
-    result.reserveCapacity(text.count)
-    var escaped = false
-    for character in text {
-      if escaped {
-        result.append(character)
-        escaped = false
-      } else if character == "\\" {
-        escaped = true
-      } else {
-        result.append(character)
-      }
-    }
-    if escaped { result.append("\\") }
-    return result
-  }
-
-  /// Extracts `(id, name)` from an expanded `[Agent Role: <name> (agentRoleId: <id>...)]` wire token.
-  static func expandedRoleInfo(from token: String) -> (id: String, name: String)? {
-    guard let regex = roleOnlyRegex else { return nil }
-    let ns = token as NSString
-    guard let match = regex.firstMatch(in: token, range: NSRange(location: 0, length: ns.length)),
-          match.range(at: 1).location != NSNotFound,
-          match.range(at: 2).location != NSNotFound else { return nil }
-    let name = ns.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces)
-    let id = ns.substring(with: match.range(at: 2))
-    guard !id.isEmpty, !name.isEmpty else { return nil }
-    return (id, name)
-  }
-
-  /// Parses pasted text containing Lody's expanded Skill, Session, or Agent Role references
-  /// back into display chip parts while keeping code fences/inline code literal.
-  /// Returns `nil` when no expanded references appear outside code.
-  static func parseExpandedReferences(_ text: String, roleEmojis: [String: String] = [:]) -> [ParsedPart]? {
-    guard text.contains("[Skill Path](")
-      || text.contains("](lody://session/")
-      || text.contains("[Agent Role: "),
-      let regex = expandedReferenceRegex else { return nil }
-    let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
-    let ns = normalized as NSString
-    let matches = regex.matches(in: normalized, range: NSRange(location: 0, length: ns.length))
-    guard !matches.isEmpty else { return nil }
-
-    var parts: [ParsedPart] = []
-    var plainBuffer = ""
-    var cursor = 0
-    var foundReference = false
-
-    func flushPlain() {
-      guard !plainBuffer.isEmpty else { return }
-      parts.append(ParsedPart(text: plainBuffer, token: nil, copyText: nil, roleId: nil, roleName: nil))
-      plainBuffer = ""
-    }
-
-    for match in matches {
-      let fullRange = match.range
-      if fullRange.location > cursor {
-        plainBuffer += ns.substring(with: NSRange(location: cursor, length: fullRange.location - cursor))
-      }
-      let raw = ns.substring(with: fullRange)
-      if match.range(at: 1).location != NSNotFound {
-        let skillToken = ns.substring(with: match.range(at: 1))
-        flushPlain()
-        parts.append(ParsedPart(text: "$" + skillToken, token: raw, copyText: raw, roleId: nil, roleName: nil))
-        foundReference = true
-      } else if match.range(at: 3).location != NSNotFound, match.range(at: 4).location != NSNotFound {
-        let escapedTitle = ns.substring(with: match.range(at: 3))
-        let title = unescapeMarkdown(escapedTitle)
-        flushPlain()
-        parts.append(ParsedPart(text: "@" + title, token: raw, copyText: raw, roleId: nil, roleName: nil))
-        foundReference = true
-      } else if match.range(at: 5).location != NSNotFound, match.range(at: 6).location != NSNotFound {
-        let roleName = ns.substring(with: match.range(at: 5)).trimmingCharacters(in: .whitespaces)
-        let roleId = ns.substring(with: match.range(at: 6))
-        let emoji = roleEmojis[roleId].flatMap { $0.isEmpty ? nil : $0 } ?? "🪼"
-        flushPlain()
-        parts.append(ParsedPart(
-          text: "\(emoji) \(roleName)",
-          token: raw,
-          copyText: raw,
-          roleId: roleId,
-          roleName: roleName
-        ))
-        foundReference = true
-      } else {
-        // Code fence or inline code span: keep literal.
-        plainBuffer += raw
-      }
-      cursor = NSMaxRange(fullRange)
-    }
-
-    guard foundReference else { return nil }
-    if cursor < ns.length {
-      plainBuffer += ns.substring(from: cursor)
-    }
-    flushPlain()
-    return parts
   }
 }

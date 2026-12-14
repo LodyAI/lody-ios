@@ -44,11 +44,13 @@ final class ChatReferenceNode: TextNode {
     return node
   }
 
+  func resolvedWireToken(legacy: [String: String]) -> String {
+    referenceToken ?? legacy[getTextContent()] ?? getTextContent()
+  }
+
   func resolvedCopyText(legacy: [String: String]) -> String {
     if let copyText, !copyText.isEmpty { return copyText }
-    let label = getTextContent()
-    let token = referenceToken ?? legacy[label] ?? label
-    return ChatReferenceCopy.derivedCopyText(token: token, label: label)
+    return ChatReferenceCopy.derivedCopyText(token: resolvedWireToken(legacy: legacy), label: getTextContent())
   }
 
   override func getAttributedStringAttributes(theme: Theme) -> [NSAttributedString.Key: Any] {

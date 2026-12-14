@@ -15,28 +15,30 @@ struct ChatMentionItem: Decodable, Equatable {
   /// A prompt shortcut's listed revision; a body read ahead belongs to exactly this revision.
   var revision: String?
 
-  /// Portable expanded copy text matching `cloud-runtime` `mentionPrompt` (`mention-expansion.ts`).
-  var expandedCopyText: String? {
+  /// Display label (if distinct from token), wire token, and portable copy text matching `mentionPrompt`.
+  var resolvedReference: (label: String?, token: String, copyText: String?) {
+    let token = insertText ?? ("@" + path)
     switch kind {
     case "skill":
-      guard !path.isEmpty else { return insertText }
-      let token: String
+      guard !path.isEmpty else { return (nil, token, insertText) }
+      let skillToken: String
       if let insertText, insertText.hasPrefix("$") {
-        token = String(insertText.dropFirst())
+        skillToken = String(insertText.dropFirst())
       } else {
-        token = name
+        skillToken = name
           .trimmingCharacters(in: .whitespacesAndNewlines)
           .replacingOccurrences(of: #"\s+"#, with: "-", options: .regularExpression)
       }
-      return ChatReferenceCopy.skillPrompt(token: token, path: path)
+      return (nil, token, ChatReferenceCopy.skillPrompt(token: skillToken, path: path))
     case "session":
-      guard !path.isEmpty else { return insertText }
-      return ChatReferenceCopy.sessionPrompt(title: name, sessionId: path)
+      let copy = path.isEmpty ? insertText : ChatReferenceCopy.sessionPrompt(title: name, sessionId: path)
+      return ("@" + name, token, copy)
     case "role":
-      guard !path.isEmpty else { return insertText }
-      return ChatReferenceCopy.rolePrompt(name: roleName ?? name, target: path)
+      let label = ChatRoleLabel(emoji: emoji ?? "🪼", name: name, roleName: roleName).text
+      let copy = path.isEmpty ? insertText : ChatReferenceCopy.rolePrompt(name: roleName ?? name, target: path)
+      return (label, token, copy)
     default:
-      return insertText
+      return (nil, token, insertText)
     }
   }
 
@@ -454,17 +456,13 @@ final class ChatMentionPanel: UIView {
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
     applyingEdit = true
     if let composer = input as? ChatComposerInput {
-      // An Agent Role reads as its emoji and name; it still sends `@role:<id>` (web).
-      let label: String?
-      if item.kind == "role" {
-        let emoji = item.emoji.flatMap { $0.isEmpty ? nil : $0 } ?? "🪼"
-        label = ChatRoleLabel(emoji: emoji, name: item.name, roleName: item.roleName).text
-      } else if item.kind == "session" {
-        label = "@" + item.name
-      } else {
-        label = nil
-      }
-      composer.insertReference(String(text.dropLast()), label: label, copyText: item.expandedCopyText, replacing: range)
+      let resolved = item.resolvedReference
+      composer.insertReference(
+        resolved.token,
+        label: resolved.label,
+        copyText: resolved.copyText,
+        replacing: range
+      )
       applyingEdit = false
       onChange?()
       return

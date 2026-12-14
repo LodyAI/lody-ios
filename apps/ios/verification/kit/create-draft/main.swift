@@ -26,16 +26,4 @@ for item in cases {
   let recovered = built.record.flatMap(CreateDraftRecord.selectionSnapshot(from:))
   precondition(recovered == ShareSelectionSnapshot(draft: draft), "\(name) selectionSnapshot does not round-trip draft")
 }
-
-// Verify copyText persists in CreateDraftRecord when present in composer payload.
-if let first = cases.first {
-  let draftData = try JSONSerialization.data(withJSONObject: first["draft"]!)
-  let draft = try JSONDecoder().decode(CreateSessionDraft.self, from: draftData)
-  var payload = first["payload"] as! [String: Any]
-  let expandedCopy = "use /auth [Skill Path](/skills/auth/SKILL.md) [@Other](lody://session/s1) [Agent Role: Reviewer (agentRoleId: r1, agentRoleMachineId: m2)]"
-  payload["displayText"] = "$auth @Other 🧪 Reviewer"
-  payload["copyText"] = expandedCopy
-  let built = CreateDraftRecord(draft: draft, payload: payload, createdAt: first["createdAt"] as! String, text: { english[$0] ?? $0 })
-  precondition(built.record?.send["copyText"]?.string == expandedCopy, "CreateDraftRecord must persist copyText for pending bubble copy")
-}
-print("PASS: CreateDraftRecord matches createDraft.ts byte for byte, persists copyText, and round-trips ShareSelectionSnapshot")
+print("PASS: CreateDraftRecord matches createDraft.ts byte for byte and round-trips ShareSelectionSnapshot")

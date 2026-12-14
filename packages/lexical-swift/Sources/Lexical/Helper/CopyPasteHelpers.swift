@@ -17,9 +17,8 @@ internal func setPasteboard(selection: BaseSelection, pasteboard: UIPasteboard) 
   if let rangeSelection = selection as? RangeSelection, rangeSelection.isCollapsed() {
     return
   }
-  let nodes = try generateArrayFromSelectedNodes(editor: editor, selection: selection).nodes
-  guard !nodes.isEmpty else { return }
-  let encodedData = try JSONEncoder().encode(nodes)
+  let encodedData = try encodeSelectedNodes(editor: editor, selection: selection)
+  guard !encodedData.isEmpty else { return }
   let plainText = try selection.getTextContent()
 
   if #available(iOS 14.0, *) {
@@ -259,7 +258,8 @@ func appendNodesToArray(
   editor: Editor,
   selection: BaseSelection?,
   currentNode: Node,
-  targetArray: [Node] = []
+  targetArray: [Node] = [],
+  temporaryKeys: inout [NodeKey]
 ) throws -> (shouldInclude: Bool, outArray: [Node]) {
   var array = targetArray
   var shouldInclude = selection != nil ? try currentNode.isSelected() : true
@@ -283,6 +283,7 @@ func appendNodesToArray(
     throw LexicalError.invariantViolation("Could not generate key")
   }
   clone.key = key
+  temporaryKeys.append(key)
 
   let children = (currentNode as? ElementNode)?.getChildren() ?? []
   var cloneChildren: [Node] = []
@@ -293,7 +294,8 @@ func appendNodesToArray(
       editor: editor,
       selection: selection,
       currentNode: childNode,
-      targetArray: internalCloneChildren
+      targetArray: internalCloneChildren,
+      temporaryKeys: &temporaryKeys
     )
 
     if !shouldInclude && shouldIncludeChild.shouldInclude && ((currentNode as? ElementNode)?.extractWithChild(child: childNode, selection: selection, destination: .clone) ?? false) {
@@ -320,6 +322,38 @@ func appendNodesToArray(
   return (shouldInclude, array)
 }
 
+/// Encodes the selected nodes as a detached `SerializedNodeArray` without leaking temporary
+/// clones into `nodeMap` or marking nodes dirty (so `EditorHistoryPlugin` ignores Copy).
+public func encodeSelectedNodes(editor: Editor, selection: BaseSelection?) throws -> Data {
+  let previousDirtyType = editor.dirtyType
+  let previousDirtyNodes = editor.dirtyNodes
+  let previousCloneNotNeeded = editor.cloneNotNeeded
+  var temporaryKeys: [NodeKey] = []
+  defer {
+    if let state = getActiveEditorState() {
+      for key in temporaryKeys {
+        state.nodeMap.removeValue(forKey: key)
+      }
+    }
+    editor.dirtyType = previousDirtyType
+    editor.dirtyNodes = previousDirtyNodes
+    editor.cloneNotNeeded = previousCloneNotNeeded
+  }
+  guard let root = getRoot() else { return Data() }
+  var nodes: [Node] = []
+  for topLevelNode in root.getChildren() {
+    let batch = try appendNodesToArray(
+      editor: editor,
+      selection: selection,
+      currentNode: topLevelNode,
+      temporaryKeys: &temporaryKeys
+    ).outArray
+    nodes.append(contentsOf: batch)
+  }
+  guard !nodes.isEmpty else { return Data() }
+  return try JSONEncoder().encode(nodes)
+}
+
 public func generateArrayFromSelectedNodes(
   editor: Editor, selection: BaseSelection?
 ) throws -> (
@@ -327,12 +361,19 @@ public func generateArrayFromSelectedNodes(
   nodes: [Node]
 ) {
   var nodes: [Node] = []
+  var temporaryKeys: [NodeKey] = []
   guard let root = getRoot() else {
     return ("", [])
   }
   for topLevelNode in root.getChildren() {
     var nodeArray: [Node] = []
-    nodeArray = try appendNodesToArray(editor: editor, selection: selection, currentNode: topLevelNode, targetArray: nodeArray).outArray
+    nodeArray = try appendNodesToArray(
+      editor: editor,
+      selection: selection,
+      currentNode: topLevelNode,
+      targetArray: nodeArray,
+      temporaryKeys: &temporaryKeys
+    ).outArray
     nodes.append(contentsOf: nodeArray)
   }
   return (

@@ -37,6 +37,7 @@ COMPOSER = ['Chrome/LodyGlass.swift', 'Chrome/LodyScrollEdges.swift', 'Chrome/Lo
 LODY_KIT_SUITES = {
     'auto-refresh': 'AutoRefreshTests',
     'chat-message-author': 'ChatMessageAuthorTests',
+    'chat-reference-copy': 'ChatReferenceCopyTests',
     'chat-snapshot-reentrancy': 'ChatSnapshotReentrancyTests',
     'data-runtime-cache-chrome': 'DataRuntimeCacheAndChromeTests',
     'e2ee-foundation': 'E2EEFoundationTests',

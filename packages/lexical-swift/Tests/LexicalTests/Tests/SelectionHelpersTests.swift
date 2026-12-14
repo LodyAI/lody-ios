@@ -128,6 +128,8 @@ final class SelectionHelpersTests: XCTestCase {
       let afterNodes = try JSONDecoder().decode(SerializedNodeArray.self, from: afterData).nodeArray
       XCTAssertEqual(afterNodes.map { $0.getTextContent() }, [" aft"])
     }
+    XCTAssertTrue(editor.dirtyNodes.isEmpty, "Copy must not leave dirty clone keys behind")
+    XCTAssertEqual(editor.getEditorState().nodeMap.count, 5, "Copy must not leak temporary clones into nodeMap")
   }
 
   func testCutAcrossMultipleTokenNodesPreservesSurroundingText() throws {
