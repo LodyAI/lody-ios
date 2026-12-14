@@ -215,6 +215,7 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
   var onInteraction: (() -> Void)?
   var canEdit: (() -> Bool)?
   var onEdit: (() -> Void)?
+  var copyPasteboard: UIPasteboard = .general
   var onInspectAuthor: ((ChatMessageAuthor, UIView) -> Void)? {
     get { author.onInspectAuthor }
     set { author.onInspectAuthor = newValue }
@@ -226,8 +227,8 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
   func updateEditAccessibility() {
     var actions = label.linkActions
     if let row, row.kind == "user" {
-      actions.append(UIAccessibilityCustomAction(name: String(localized: "native.chat.copy", bundle: .lody)) { _ in
-        UIPasteboard.general.setMessageMarkdown(row.text)
+      actions.append(UIAccessibilityCustomAction(name: String(localized: "native.chat.copy", bundle: .lody)) { [weak self] _ in
+        (self?.copyPasteboard ?? .general).setMessageMarkdown(row.copiedText)
         return true
       })
       if let agentAuthor = row.agentAuthor {
@@ -517,22 +518,26 @@ final class ChatCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     }
     icon.tintColor = tint
   }
+  func contextMenu(for row: ChatRow) -> UIMenu {
+    var actions = [UIAction(title: String(localized: "native.chat.copy", bundle: .lody), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+      (self?.copyPasteboard ?? .general).setMessageMarkdown(row.copiedText)
+    }]
+    if canEdit?() == true {
+      let edit = onEdit
+      let canEdit = canEdit
+      actions.append(UIAction(title: String(localized: "native.chat.editAction", bundle: .lody), image: UIImage(systemName: "pencil")) { _ in
+        guard canEdit?() == true else { return }
+        edit?()
+      })
+    }
+    return UIMenu(children: actions)
+  }
+
   func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
     guard let row, row.kind == "user" || row.kind == "text", messageContent.frame.contains(location) else { return nil }
     onInteraction?()
-    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-      var actions = [UIAction(title: String(localized: "native.chat.copy", bundle: .lody), image: UIImage(systemName: "doc.on.doc")) { _ in
-        UIPasteboard.general.setMessageMarkdown(row.text)
-      }]
-      if self.canEdit?() == true {
-        let edit = self.onEdit
-        let canEdit = self.canEdit
-        actions.append(UIAction(title: String(localized: "native.chat.editAction", bundle: .lody), image: UIImage(systemName: "pencil")) { _ in
-          guard canEdit?() == true else { return }
-          edit?()
-        })
-      }
-      return UIMenu(children: actions)
+    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+      self?.contextMenu(for: row)
     }
   }
 

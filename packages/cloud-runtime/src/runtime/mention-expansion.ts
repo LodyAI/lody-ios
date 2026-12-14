@@ -5,12 +5,13 @@ import type {
 } from '../models/mentions';
 
 // Explicit session/Role IDs survive native text-only draft restoration and
-// renames. Code spans/fences and quoted file references own their text,
-// including any dollar signs. A session/Role chip may follow non-ASCII text
-// with no space (`让@role:<id>`); a skill keeps its whitespace boundary and
-// requires a letter so prose like `价格$5`, `costs $100`, or `$1` stays prose.
+// renames. Code spans/fences, quoted file references, and already-expanded
+// skill/session/Role blocks own their text so copied prompts never re-expand.
+// A session/Role chip may follow non-ASCII text with no space (`让@role:<id>`);
+// a skill keeps its whitespace boundary and requires a letter so prose like
+// `价格$5`, `costs $100`, or `$1` stays prose.
 const referencePattern =
-  /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`+[^`\n]*`+|@"(?:\\.|[^"\\])*"|(^|\s)(\$(?=[^\s$@]*\p{L})[^\s$@]+)(?=\s|$)|(^|\s|(?<![\w$@./:-]))(@session:[^\s@]+|@role:[^\s@]+(?:@[^\s@]+)?)(?=\s|$)/gu;
+  /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`+[^`\n]*`+|@"(?:\\.|[^"\\])*"|(?<!\S)use \/[^\s]+ \[Skill Path\]\((?:\\.|[^\\)\n])+\)|\[@(?:\\.|[^\]\\\n])*\]\(lody:\/\/session\/[^)\s]+\)|\[Agent Role: [^\n\]]+?\(agentRoleId: [^)\s]+(?:, agentRoleMachineId: [^)\s]+)?\)\]|(^|\s)(\$(?=[^\s$@]*\p{L})[^\s$@]+)(?=\s|$)|(^|\s|(?<![\w$@./:-]))(@session:[^\s@]+|@role:[^\s@]+(?:@[^\s@]+)?)(?=\s|$)/gu;
 
 function categoryOf(token: string): MentionCategory {
   if (token.startsWith('$')) return 'skill';

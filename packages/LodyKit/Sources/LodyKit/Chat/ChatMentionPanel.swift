@@ -8,10 +8,37 @@ struct ChatMentionItem: Decodable, Equatable {
   let kind: String
   let subtitle: String
   var insertText: String?
+  /// The Role's own name without a multi-machine suffix (`agent-roles.ts`).
+  var roleName: String? = nil
   /// A Role's emoji: it leads the row instead of a symbol (as the run-config Role row).
   var emoji: String?
   /// A prompt shortcut's listed revision; a body read ahead belongs to exactly this revision.
   var revision: String?
+
+  /// Portable expanded copy text matching `cloud-runtime` `mentionPrompt` (`mention-expansion.ts`).
+  var expandedCopyText: String? {
+    switch kind {
+    case "skill":
+      guard !path.isEmpty else { return insertText }
+      let token: String
+      if let insertText, insertText.hasPrefix("$") {
+        token = String(insertText.dropFirst())
+      } else {
+        token = name
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+          .replacingOccurrences(of: #"\s+"#, with: "-", options: .regularExpression)
+      }
+      return ChatReferenceCopy.skillPrompt(token: token, path: path)
+    case "session":
+      guard !path.isEmpty else { return insertText }
+      return ChatReferenceCopy.sessionPrompt(title: name, sessionId: path)
+    case "role":
+      guard !path.isEmpty else { return insertText }
+      return ChatReferenceCopy.rolePrompt(name: roleName ?? name, target: path)
+    default:
+      return insertText
+    }
+  }
 
   /// Folders browse with the files; prompt shortcuts (the runtime lists them with the agent's
   /// commands, inserting `/shortcut:<slug>`) are their own category, as web's mention menu.
@@ -277,7 +304,8 @@ final class ChatMentionPanel: UIView {
   /// A Role's chip: its emoji and name, as the catalog lists it (web).
   private func roleLabel(_ id: String) -> ChatRoleLabel? {
     guard let role = catalog.first(where: { $0.kind == "role" && ($0.path == id || $0.path.hasPrefix(id + "@")) }) else { return nil }
-    return ChatRoleLabel(emoji: role.emoji.flatMap { $0.isEmpty ? nil : $0 } ?? "🪼", name: role.name)
+    let emoji = role.emoji.flatMap { $0.isEmpty ? nil : $0 } ?? "🪼"
+    return ChatRoleLabel(emoji: emoji, name: role.name, roleName: role.roleName)
   }
 
   /// Writes the shortcut's body over the trigger at once when it was read ahead. Otherwise the
@@ -427,8 +455,16 @@ final class ChatMentionPanel: UIView {
     applyingEdit = true
     if let composer = input as? ChatComposerInput {
       // An Agent Role reads as its emoji and name; it still sends `@role:<id>` (web).
-      let label = item.kind == "role" ? ChatRoleLabel(emoji: item.emoji.flatMap { $0.isEmpty ? nil : $0 } ?? "🪼", name: item.name).text : item.kind == "session" ? "@" + item.name : nil
-      composer.insertReference(String(text.dropLast()), label: label, replacing: range)
+      let label: String?
+      if item.kind == "role" {
+        let emoji = item.emoji.flatMap { $0.isEmpty ? nil : $0 } ?? "🪼"
+        label = ChatRoleLabel(emoji: emoji, name: item.name, roleName: item.roleName).text
+      } else if item.kind == "session" {
+        label = "@" + item.name
+      } else {
+        label = nil
+      }
+      composer.insertReference(String(text.dropLast()), label: label, copyText: item.expandedCopyText, replacing: range)
       applyingEdit = false
       onChange?()
       return

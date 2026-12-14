@@ -191,3 +191,34 @@ private func markdown(_ editor: Editor) throws -> String {
   #expect(items == 1)
   #expect(try markdown(list).hasPrefix("- xa"))
 }
+
+@Test func lexicalPasteTakesPriorityOverMarkdownAndSkipsInPlainTextOnly() async throws {
+  let source = try makeEditor()
+  var encoded = ""
+  try source.update {
+    guard let paragraph = getRoot()?.getFirstChild() as? ParagraphNode else { return }
+    try paragraph.getChildren().forEach { try $0.remove() }
+    let bold = createTextNode(text: "selected")
+    _ = try bold.setBold(true)
+    try paragraph.append([bold])
+    let data = try JSONEncoder().encode([bold])
+    encoded = String(decoding: data, as: UTF8.self)
+  }
+  let item = provider([
+    (PasteboardReader.lexicalType, encoded),
+    (PasteboardReader.markdownType, "markdown"),
+    (UTType.utf8PlainText.identifier, "plain"),
+  ])
+  let richSources = await PasteboardReader.sources([item])
+  #expect(richSources.map(\.kind) == [.lexical, .markdown, .plain])
+  let plainSources = await PasteboardReader.sources([item], plainTextOnly: true)
+  #expect(plainSources.map(\.kind) == [.plain])
+
+  let target = try makeEditor("hi ")
+  try select(target, offset: 3)
+  let trial = try RichPaste.gfm.trial(richSources, for: target)
+  #expect(trial.source == .lexical)
+  #expect(trial.markdown == "**selected**")
+  try RichPaste.gfm.insert(trial, into: target)
+  #expect(try markdown(target) == "hi **selected**")
+}

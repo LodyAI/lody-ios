@@ -120,7 +120,7 @@ function label(s: MessageReference): string {
 export function presentMessageText(
   text: string,
   input?: unknown,
-): { text: string; references: MessageReference[] } {
+): { text: string; references: MessageReference[]; copyText?: string } {
   // A valid quote block is shown as its snapshot. Blank it out (offsets kept)
   // so no reference is recognized inside it and its code fences protect nothing.
   const quotes = messageQuoteSpans(text, input);
@@ -205,5 +205,10 @@ export function presentMessageText(
     }
     cursor = span.end;
   }
-  return { text: result + text.slice(cursor), references };
+  const presented = result + text.slice(cursor);
+  return {
+    text: presented,
+    references,
+    ...(presented !== text ? { copyText: text } : {}),
+  };
 }

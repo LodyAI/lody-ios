@@ -133,7 +133,13 @@ export type ItemSummary =
         output: string;
       }[];
     }
-  | { itemId: string; rev: number; type: 'text'; text: string }
+  | {
+      itemId: string;
+      rev: number;
+      type: 'text';
+      text: string;
+      copyText?: string;
+    }
   | { itemId: string; rev: number; type: 'thought'; text: string }
   | {
       itemId: string;
@@ -593,11 +599,16 @@ function summarizeItem(
 
   if (type === 'text' || type === 'thought') {
     const text = typeof raw.text === 'string' ? raw.text : '';
+    const copyText =
+      typeof raw.copyText === 'string' && raw.copyText !== text
+        ? raw.copyText
+        : undefined;
     return {
       itemId,
-      rev: bump(projection, key, text),
+      rev: bump(projection, key, copyText ? `${text}\0${copyText}` : text),
       type,
       text,
+      ...(copyText ? { copyText } : {}),
       ...(raw.references?.length ? { references: raw.references } : {}),
     } as ItemSummary;
   }

@@ -53,6 +53,7 @@ public struct RichPaste: Sendable {
       guard let root = getRoot() else { return }
       let nodes: [Node]
       switch source.kind {
+      case .lexical: nodes = try JSONDecoder().decode(SerializedNodeArray.self, from: Data(source.text.utf8)).nodeArray
       case .html: nodes = try generateNodes(fromHTML: source.text, using: html)
       case .markdown: nodes = try markdown.generateNodes(source.text)
       case .plain: nodes = try plainTextNodes(source.text)

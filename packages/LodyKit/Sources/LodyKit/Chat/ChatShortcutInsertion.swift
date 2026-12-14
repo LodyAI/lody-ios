@@ -1,11 +1,12 @@
 import Foundation
 import LodyCore
 
-/// A piece of composer text: plain text, or a reference chip that shows `text` and sends `token`
-/// (nil: it sends its text).
+/// A piece of composer text: plain text, or a reference chip that shows `text`, sends `token`
+/// (nil: it sends its text), and copies as `copyText` (nil: derived from `token`/`text`).
 struct ChatComposerSegment: Equatable {
   var text: String
   var token: String?
+  var copyText: String? = nil
   var reference = false
 }
 
@@ -13,6 +14,7 @@ struct ChatComposerSegment: Equatable {
 struct ChatRoleLabel: Equatable {
   let emoji: String
   let name: String
+  var roleName: String? = nil
   var text: String { [emoji, name].filter { !$0.isEmpty }.joined(separator: " ") }
 }
 
@@ -45,13 +47,20 @@ enum ChatShortcutInsertion {
     switch target {
     case .file(let file):
       return ChatComposerSegment(text: "@" + file.path, reference: true)
-    case .skill:
+    case .skill(let skill):
       let name = label.hasPrefix("$") ? label : "$" + label
-      return ChatComposerSegment(text: name, reference: true)
+      let copyText = skill.path.isEmpty ? nil : ChatReferenceCopy.skillPrompt(token: name, path: skill.path)
+      return ChatComposerSegment(text: name, token: name, copyText: copyText, reference: true)
     case .agentRole(let value):
       let token = "@role:" + value.agentRoleId
-      let shown = role(value.agentRoleId)?.text ?? label
-      return ChatComposerSegment(text: shown, token: token, reference: true)
+      let resolved = role(value.agentRoleId)
+      let shown = resolved?.text ?? label
+      let roleName = resolved?.roleName ?? resolved?.name ?? ChatReferenceCopy.stripRoleEmoji(label)
+      let copyText = ChatReferenceCopy.rolePrompt(
+        name: roleName.isEmpty ? value.agentRoleId : roleName,
+        target: value.agentRoleId
+      )
+      return ChatComposerSegment(text: shown, token: token, copyText: copyText, reference: true)
     case .issue(let issue):
       return ChatComposerSegment(text: "#\(issue.number)", reference: true)
     case .pullRequest(let pull):

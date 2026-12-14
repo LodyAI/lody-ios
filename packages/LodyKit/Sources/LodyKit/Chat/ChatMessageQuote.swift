@@ -77,6 +77,18 @@ struct ChatMessageQuote: Codable, Equatable {
 
   static var upgradeMessage: String { String(localized: "native.chat.quote.upgrade", bundle: .lody) }
   static var tooLongMessage: String { String(localized: "native.chat.quote.tooLong", bundle: .lody) }
+
+  /// Wire format matching `cloud-runtime` `formatMessageQuote` (`message-quotes.ts`).
+  static func wireFormat(_ snapshot: String) -> String {
+    let normalized = snapshot
+      .replacingOccurrences(of: "\r\n", with: "\n")
+      .replacingOccurrences(of: "\r", with: "\n")
+    let quoted = normalized
+      .components(separatedBy: "\n")
+      .map { "> " + $0 }
+      .joined(separator: "\n")
+    return "<message-quote>\nQuoted message (context):\n\(quoted)\n</message-quote>"
+  }
 }
 
 #if canImport(UIKit)

@@ -107,7 +107,7 @@ final class MentionPickerController: UIViewController {
       return
     }
     let items = (catalog?.items ?? []).map {
-      ChatMentionItem(path: $0.path, name: $0.name, kind: $0.kind.rawValue, subtitle: $0.subtitle, insertText: $0.insertText, emoji: $0.emoji)
+      ChatMentionItem(path: $0.path, name: $0.name, kind: $0.kind.rawValue, subtitle: $0.subtitle, insertText: $0.insertText, roleName: $0.roleName, emoji: $0.emoji)
     }
     let notice = retrying ? "" : MentionCatalogStore.notice(catalog)
     picker.configure(category: category, items: items, query: query, notice: notice)

@@ -95,7 +95,10 @@ final class ChatComposerInput: TextView {
     let view = LexicalView(editorConfig: config, featureFlags: FeatureFlags(), textViewType: ChatComposerInput.self)
     try? view.editor.registerNode(nodeType: .lodyReference, class: ChatReferenceNode.self)
     ChatReferenceNode.registerChipDrawing(in: view.editor)
-    (view.textView as? ChatComposerInput)?.history = history
+    if let input = view.textView as? ChatComposerInput {
+      input.history = history
+      input.installCopyCutCommands()
+    }
     return view
   }
 
@@ -150,6 +153,106 @@ final class ChatComposerInput: TextView {
     return (try? exporter.export(editor)) ?? (text ?? "")
   }
 
+  /// Portable expanded copy text: each chip rendered with its Skill path, session link or Role ID.
+  var copyMarkdown: String {
+    (try? copyMarkdownExporter(legacy: labelledReferences).export(editor)) ?? (text ?? "")
+  }
+
+  private func copyMarkdownExporter(legacy: [String: String]) -> MarkdownExporter {
+    MarkdownExporter(transformers: [.textMatch { node, _, _ in
+      guard let reference = node as? ChatReferenceNode else { return nil }
+      return reference.resolvedCopyText(legacy: legacy)
+    }] + MarkdownExporter.gfm.transformers, escapesText: false, preservesNewlines: true)
+  }
+
+  private func installCopyCutCommands() {
+    _ = editor.registerCommand(type: .copy, listener: { [weak self] payload in
+      guard let self, let pasteboard = payload as? UIPasteboard else { return false }
+      _ = self.copySelectionToPasteboard(pasteboard)
+      return true
+    }, priority: .High, shouldWrapInUpdateBlock: false)
+    _ = editor.registerCommand(type: .cut, listener: { [weak self] payload in
+      guard let self, let pasteboard = payload as? UIPasteboard else { return false }
+      guard self.copySelectionToPasteboard(pasteboard) else { return true }
+      try? self.editor.update {
+        if let selection = try? getSelection() as? RangeSelection, !selection.isCollapsed() {
+          try selection.insertText("")
+        }
+      }
+      return true
+    }, priority: .High, shouldWrapInUpdateBlock: false)
+  }
+
+  private func copySelectionToPasteboard(_ pasteboard: UIPasteboard) -> Bool {
+    guard selectedRange.length > 0 else { return false }
+    let rangeToCopy = selectedRange
+    var encodedNodes: Data?
+    try? editor.update {
+      guard let selection = try? getSelection() else { return }
+      if let range = selection as? RangeSelection {
+        try? range.applyNativeSelection(NativeSelection(range: rangeToCopy, affinity: .forward))
+        if range.isCollapsed() { return }
+      }
+      guard let nodes = try? generateArrayFromSelectedNodes(editor: editor, selection: selection).nodes,
+            !nodes.isEmpty else { return }
+      encodedNodes = try? JSONEncoder().encode(nodes)
+    }
+    guard let encodedNodes else { return false }
+    let copyText = Self.exportEncodedNodes(
+      encodedNodes,
+      registrations: editor.registeredNodeTypes,
+      using: copyMarkdownExporter(legacy: labelledReferences)
+    )
+    pasteboard.items = [[
+      UTType.utf8PlainText.identifier: copyText,
+      PasteboardReader.markdownType: Data(copyText.utf8),
+      LexicalConstants.pasteboardIdentifier: encodedNodes,
+    ]]
+    return true
+  }
+
+  private static func exportEncodedNodes(
+    _ encodedNodes: Data,
+    registrations: [NodeType: Node.Type],
+    using exporter: MarkdownExporter
+  ) -> String {
+    let peer = Editor.createHeadless(editorConfig: EditorConfig(theme: Theme(), plugins: []))
+    for (type, klass) in registrations where peer.registeredNodeTypes[type] == nil {
+      try? peer.registerNode(nodeType: type, class: klass)
+    }
+    var output = ""
+    try? peer.update {
+      guard let root = getRoot(),
+            let nodes = try? JSONDecoder().decode(SerializedNodeArray.self, from: encodedNodes).nodeArray
+      else { return }
+      try root.getChildren().forEach { try $0.remove() }
+      var blocks: [Node] = []
+      var current: ParagraphNode?
+      for node in nodes {
+        let inline: Bool
+        if let element = node as? ElementNode {
+          inline = element.isInline()
+        } else {
+          inline = node is TextNode || node is LineBreakNode
+        }
+        if inline {
+          if current == nil {
+            let paragraph = createParagraphNode()
+            blocks.append(paragraph)
+            current = paragraph
+          }
+          try current?.append([node])
+        } else {
+          blocks.append(node)
+          current = nil
+        }
+      }
+      try root.append(blocks)
+      output = exporter.export(root)
+    }
+    return output
+  }
+
   /// The chips' UTF-16 ranges in `text`, so the sent bubble draws the same chips over the
   /// shown text before the runtime's own reference spans arrive.
   var chipReferences: [[String: Any]] {
@@ -176,14 +279,40 @@ final class ChatComposerInput: TextView {
 
   func hydrateReferences(_ items: [ChatMentionItem]) {
     let labels = Dictionary(items.filter { $0.kind == "session" || $0.kind == "role" }.map { item in
-      (item.insertText ?? "@" + item.path, item.kind == "session" ? "@" + item.name : ChatRoleLabel(emoji: item.emoji ?? "🪼", name: item.name).text)
+      let label: String
+      if item.kind == "session" {
+        label = "@" + item.name
+      } else {
+        label = ChatRoleLabel(emoji: item.emoji ?? "🪼", name: item.name, roleName: item.roleName).text
+      }
+      return (item.insertText ?? "@" + item.path, label)
     }, uniquingKeysWith: { first, _ in first })
+    var copyTexts: [String: String] = [:]
+    var skillCopyTexts: [String: String] = [:]
+    var ambiguousSkills: Set<String> = []
+    for item in items {
+      guard let copy = item.expandedCopyText, !copy.isEmpty else { continue }
+      let token = item.insertText ?? ("@" + item.path)
+      if item.kind == "session" || item.kind == "role" {
+        if copyTexts[token] == nil { copyTexts[token] = copy }
+      } else if item.kind == "skill" {
+        if skillCopyTexts[token] != nil {
+          ambiguousSkills.insert(token)
+        } else {
+          skillCopyTexts[token] = copy
+        }
+      }
+    }
+    for token in ambiguousSkills { skillCopyTexts.removeValue(forKey: token) }
+    let legacy = labelledReferences
     var needsUpdate = false
     try? editor.read {
       func inspect(_ node: Node) {
         if let reference = node as? ChatReferenceNode {
-          let token = reference.referenceToken ?? labelledReferences[reference.getTextContent()] ?? reference.getTextContent()
+          let token = reference.referenceToken ?? legacy[reference.getTextContent()] ?? reference.getTextContent()
           if let label = labels[token], label != reference.getTextContent() { needsUpdate = true }
+          if let copy = copyTexts[token], copy != reference.copyText { needsUpdate = true }
+          if reference.copyText == nil, skillCopyTexts[token] != nil { needsUpdate = true }
         }
         (node as? ElementNode)?.getChildren().forEach(inspect)
       }
@@ -193,11 +322,16 @@ final class ChatComposerInput: TextView {
     try? editor.update {
       func visit(_ node: Node) throws {
         if let reference = node as? ChatReferenceNode {
-          let token = reference.referenceToken ?? labelledReferences[reference.getTextContent()] ?? reference.getTextContent()
-          if let label = labels[token], label != reference.getTextContent() {
+          let token = reference.referenceToken ?? legacy[reference.getTextContent()] ?? reference.getTextContent()
+          let nextLabel = labels[token]
+          let nextCopy = copyTexts[token] ?? (reference.copyText == nil ? skillCopyTexts[token] : nil)
+          let labelChanged = nextLabel != nil && nextLabel != reference.getTextContent()
+          let copyChanged = nextCopy != nil && nextCopy != reference.copyText
+          if labelChanged || copyChanged {
             let writable: ChatReferenceNode = try reference.getWritable()
             writable.referenceToken = token
-            try writable.setText(label)
+            if let nextCopy { writable.copyText = nextCopy }
+            if let nextLabel, labelChanged { try writable.setText(nextLabel) }
           }
         }
         for child in (node as? ElementNode)?.getChildren() ?? [] { try visit(child) }
@@ -257,8 +391,8 @@ final class ChatComposerInput: TextView {
 
   /// Inserts a reference chip over `range`. With a `label` the chip shows it and sends `token`.
   @discardableResult
-  func insertReference(_ token: String, label: String? = nil, replacing range: NSRange) -> NodeKey? {
-    insertSegments([ChatComposerSegment(text: label ?? token, token: label == nil ? nil : token, reference: true)], replacing: range).first
+  func insertReference(_ token: String, label: String? = nil, copyText: String? = nil, replacing range: NSRange) -> NodeKey? {
+    insertSegments([ChatComposerSegment(text: label ?? token, token: label == nil ? nil : token, copyText: copyText, reference: true)], replacing: range).first
   }
 
   /// Inserts text and reference chips over `range` (a prompt shortcut's body, with its references
@@ -314,6 +448,7 @@ final class ChatComposerInput: TextView {
         if let token = segment.token, token != segment.text { labelledReferences[segment.text] = token }
         let node = ChatReferenceNode(text: segment.text, key: nil)
         node.referenceToken = segment.token ?? segment.text
+        node.copyText = segment.copyText
         nodes.append(node)
         continue
       }
@@ -367,15 +502,24 @@ final class ChatComposerInput: TextView {
     pasteContent(providers, plainTextOnly: true)
   }
 
+  private var composerRichPaste: RichPaste {
+    RichPaste(html: .gfm, markdown: .gfm, exporter: copyMarkdownExporter(legacy: labelledReferences))
+  }
+
   private func pasteContent(_ providers: [NSItemProvider], plainTextOnly: Bool) {
     guard isEditable else { return }
     if !plainTextOnly, onPasteItems?(providers) == true { return }
     unmarkText()
     let job = ComposerPasteJob(editor: editor, providers: providers)
-    let plain = plainTextOnly || ((try? RichPaste.gfm.prefersPlainText(in: editor)) ?? false)
+    let richPaste = composerRichPaste
+    let plain = plainTextOnly || ((try? richPaste.prefersPlainText(in: editor)) ?? false)
     Task { @MainActor [weak self] in
-      let sources = await PasteboardReader.sources(job.providers, plainTextOnly: plain)
-      let trial = await Task.detached { try? RichPaste.gfm.trial(sources, for: job.editor) }.value
+      let rawSources = await PasteboardReader.sources(job.providers, plainTextOnly: plain)
+      let hasLexical = rawSources.contains { $0.kind == .lexical }
+      let sources = hasLexical ? rawSources : rawSources.filter { source in
+        !(source.kind == .markdown && ChatReferenceCopy.containsExpandedReference(source.text))
+      }
+      let trial = await Task.detached { try? richPaste.trial(sources, for: job.editor) }.value
       guard let self, self.isEditable else { return }
       guard let trial else {
         if !plainTextOnly && sources.isEmpty { self.pasteProviders(providers) }
@@ -1273,6 +1417,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   /// Non-destructive snapshot of the current draft text and attachments (for Share "Edit in App").
   func draftSnapshot() -> [String: Any] {
     let body = input.markdown
+    let copyBody = input.copyMarkdown
     let shown = input.text ?? body
     let refs = input.text == nil ? [] : input.chipReferences
     var payload: [String: Any] = [
@@ -1283,6 +1428,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
         ["id": $0.id, "name": $0.name, "uri": $0.url.absoluteString, "kind": $0.isImage ? "image" : "file"]
       },
     ]
+    if copyBody != shown { payload["copyText"] = copyBody }
     if !quotes.isEmpty { payload["quotes"] = quotes.map(\.json) }
     return payload
   }
@@ -2498,14 +2644,17 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     let guiding = guidesSubmission
     let id = UUID().uuidString.lowercased()
     let body = input.markdown
+    let copyBody = input.copyMarkdown
+    let shown = input.text ?? body
     var payload: [String: Any] = [
-      "id": id, "queue": queued, "guide": guiding, "text": body, "displayText": input.text ?? body,
+      "id": id, "queue": queued, "guide": guiding, "text": body, "displayText": shown,
       "references": input.text == nil ? [] : input.chipReferences,
       "startedAt": Date().timeIntervalSince1970 * 1000,
       "attachments": attachments.map {
         ["id": $0.id, "name": $0.name, "uri": $0.url.absoluteString, "kind": $0.isImage ? "image" : "file"]
       },
     ]
+    if copyBody != shown { payload["copyText"] = copyBody }
     if !quotes.isEmpty { payload["quotes"] = quotes.map(\.json) }
     if relaying || prepareSend?(payload) == true { return }
     commitSend(payload)
