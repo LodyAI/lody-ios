@@ -155,6 +155,13 @@ struct LodyListSection {
   /// Chats list: keep the labelled section while it has no rows (an empty pin section or Focus
   /// stays visible and a drop target).
   var keepsEmpty: Bool = false
+  /// Project headers are destinations even when no chat rows are materialized.
+  struct Project {
+    let repository: String
+    let tint: String
+  }
+  var project: Project?
+  var hasContent: Bool { project != nil || !rows.isEmpty }
   /// Chats list: the label's ⋯ menu (pin section management), emitted as `sectionAction`.
   var headerMenu: [LodyListAction] = []
 }

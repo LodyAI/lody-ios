@@ -114,6 +114,7 @@ checks = {
     'attachments': ['LodyLocalization.swift', 'Diagnostics/DiagnosticsStore.swift', 'Cloud/AutoRefresh.swift', 'Cloud/SessionAttachments.swift', 'Auth/WorkspaceModePins.swift'],
     'inline-diff': ['UIFont+Dynamic.swift', 'Diff/InlineDiffModel.swift', 'Diff/InlineDiffRenderer.swift', 'Diff/DiffDocumentModel.swift', 'Diff/DiffDocumentLayout.swift'],
     'list': [
+        'List/LodyListModels.swift',
         'Chrome/LodyGlass.swift',
         'Chrome/LodyAnimate.swift',
         'Chrome/LodyMenuButtonStyle.swift',

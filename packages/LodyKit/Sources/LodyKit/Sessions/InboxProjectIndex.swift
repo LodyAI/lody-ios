@@ -23,6 +23,7 @@ final class InboxProjectIndex: UIView {
     return { work.cancel() }
   }
   private(set) var items: [Item] = []
+  private var positions: [String: Int] = [:]
   private(set) var rail = CGRect.zero
   private(set) var touching = false
   private var scrolling = false
@@ -33,7 +34,8 @@ final class InboxProjectIndex: UIView {
   private var generation = 0
   private var cancelDismiss: (() -> Void)?
   private let surface = UIView()
-  private var cells: [UIView] = []
+  private var cells: [Landmark] = []
+  private var needsBinding = false
   private let selection = UIView()
   private let feedback = UISelectionFeedbackGenerator()
   private weak var scroll: UIScrollView?
@@ -76,47 +78,78 @@ final class InboxProjectIndex: UIView {
     refresh(current: current)
   }
 
-  func update(_ next: [Item]) {
-    guard next != items else { return }
-    cancel()
-    items = next
-    cells.forEach { $0.removeFromSuperview() }
-    cells = next.map { item in
-      let cell = UIView()
-      let label = UILabel()
+  private final class Landmark: UIView {
+    private let label = UILabel()
+    private let photo = UIImageView()
+    private let dot = UIView()
+    private var item: Item?
+    private(set) var position = 0
+
+    init() {
+      super.init(frame: CGRect(x: 0, y: 0, width: 48, height: 48))
+      let glyph = CGRect(x: 12, y: 12, width: 24, height: 24)
       label.tag = 1
+      label.frame = glyph
       label.textAlignment = .center
       label.font = .preferredFont(forTextStyle: .caption1)
       label.textColor = .secondaryLabel
-      label.text = String(item.title.prefix(1)).uppercased()
-      let photo = UIImageView()
       photo.tag = 2
+      photo.frame = glyph
       photo.contentMode = .scaleAspectFit
       photo.tintColor = .secondaryLabel
       photo.clipsToBounds = true
       photo.layer.cornerRadius = 4
-      if !item.symbol.isEmpty {
-        photo.image = UIImage(systemName: item.symbol)
-        label.isHidden = true
-      } else if let url = LodyListPhoto.url(item.image) {
-        // Keep the image in a real image view, independent of UILabel text drawing.
-        if let image = LodyListPhoto.image(for: url, shape: .original, ready: { [weak label, weak photo] image in
-          photo?.image = image
-          label?.isHidden = true
-        }) {
-          photo.image = image
-          label.isHidden = true
-        }
-      }
-      let dot = UIView()
       dot.tag = 3
+      dot.frame = CGRect(x: glyph.maxX - 3, y: glyph.minY, width: 6, height: 6)
       dot.layer.cornerRadius = 3
-      dot.backgroundColor = ["danger": UIColor.systemRed, "warning": .systemOrange, "blue": .systemBlue][item.tint]
-      dot.isHidden = item.tint.isEmpty
-      for view in [label, photo, dot] { cell.addSubview(view) }
-      surface.addSubview(cell)
-      return cell
+      for view in [label, photo, dot] { addSubview(view) }
     }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func bind(_ next: Item, at position: Int) {
+      self.position = position
+      guard item != next else { return }
+      let sameImage = item?.image == next.image && item?.symbol == next.symbol
+      item = next
+      dot.backgroundColor = ["danger": UIColor.systemRed, "warning": .systemOrange, "blue": .systemBlue][next.tint]
+      dot.isHidden = next.tint.isEmpty
+      label.text = String(next.title.prefix(1)).uppercased()
+      guard !sameImage else { return }
+      photo.image = nil
+      label.isHidden = false
+      if !next.symbol.isEmpty {
+        photo.image = UIImage(systemName: next.symbol)
+        label.isHidden = true
+      } else if let url = LodyListPhoto.url(next.image) {
+        let source = next.image
+        photo.image = LodyListPhoto.image(for: url, shape: .original) { [weak self] image in
+          guard let self, self.item?.image == source, self.item?.symbol.isEmpty == true else { return }
+          self.photo.image = image
+          self.label.isHidden = true
+        }
+        label.isHidden = photo.image != nil
+      }
+    }
+  }
+
+  func update(_ next: [Item]) {
+    guard next != items else { return }
+    // A running task can change a folded project's dot during a scrub.
+    // Keep the gesture anchored while the committed destinations stay put.
+    if !items.elementsEqual(next, by: { $0.id == $1.id }) {
+      cancel()
+      positions.removeAll(keepingCapacity: !next.isEmpty)
+      for (position, item) in next.enumerated() { positions[item.id] = position }
+    }
+    items = next
+    if items.isEmpty {
+      cells.forEach { $0.removeFromSuperview() }
+      cells.removeAll()
+      accessibilityValue = nil
+    }
+    needsBinding = true
     refresh(current: current)
   }
 
@@ -137,25 +170,30 @@ final class InboxProjectIndex: UIView {
     rail = CGRect(x: trailingX - 64, y: inset.top + 12 + (available - height) / 2, width: 56, height: height)
     surface.bounds = CGRect(origin: .zero, size: rail.size)
     surface.center = CGPoint(x: rail.midX, y: rail.midY)
-    // Landmarks stay fixed as selection changes, including throughout a scrub.
-    // Omitted destinations remain reachable through anchored scrubbing and VoiceOver.
-    let landmarks = (0..<count).map { Int((Double($0) * Double(items.count - 1) / Double(count - 1)).rounded()) }
-    let selected = items.firstIndex { $0.id == self.current }
-    for (index, cell) in cells.enumerated() {
-      guard let slot = landmarks.firstIndex(of: index) else { cell.isHidden = true; continue }
-      cell.isHidden = false
-      cell.frame = CGRect(x: 4, y: padding + CGFloat(slot) * pitch, width: 48, height: pitch)
-      let glyph = CGRect(x: 12, y: 12, width: 24, height: 24)
-      cell.viewWithTag(1)?.frame = glyph
-      cell.viewWithTag(2)?.frame = glyph
-      cell.viewWithTag(3)?.frame = CGRect(x: glyph.maxX - 3, y: glyph.minY, width: 6, height: 6)
-      if index == selected {
-        selection.frame = cell.frame.insetBy(dx: 4, dy: 4)
-        selection.layer.cornerRadius = 20
+    if needsBinding || count != cells.count {
+      needsBinding = false
+      while cells.count > count { cells.removeLast().removeFromSuperview() }
+      while cells.count < count {
+        let cell = Landmark()
+        cell.frame.origin = CGPoint(x: 4, y: padding + CGFloat(cells.count) * pitch)
+        surface.addSubview(cell)
+        cells.append(cell)
+      }
+      // Keep both endpoints and distribute the remaining 48 pt landmarks evenly.
+      for (slot, cell) in cells.enumerated() {
+        let position = Int((Double(slot) * Double(items.count - 1) / Double(count - 1)).rounded())
+        cell.bind(items[position], at: position)
       }
     }
-    selection.isHidden = !landmarks.contains { $0 == selected }
-    accessibilityValue = items.first { $0.id == self.current }?.title
+    let selected = self.current.flatMap { positions[$0] }
+    if let selected, let cell = cells.first(where: { $0.position == selected }) {
+      selection.frame = cell.frame.insetBy(dx: 4, dy: 4)
+      selection.layer.cornerRadius = 20
+      selection.isHidden = false
+    } else {
+      selection.isHidden = true
+    }
+    accessibilityValue = selected.map { items[$0].title }
     accessibilityFrame = UIAccessibility.convertToScreenCoordinates(rail, in: self)
   }
 
@@ -180,8 +218,8 @@ final class InboxProjectIndex: UIView {
     scrolling = false
     feedback.prepare()
     let localY = y - rail.minY
-    let visible = cells.indices.filter { !cells[$0].isHidden }
-    guard let index = visible.min(by: { abs(cells[$0].frame.midY - localY) < abs(cells[$1].frame.midY - localY) }) else { return }
+    guard let cell = cells.min(by: { abs($0.frame.midY - localY) < abs($1.frame.midY - localY) }) else { return }
+    let index = cell.position
     scrubOrigin = (y, index)
     select(index)
   }
@@ -296,7 +334,7 @@ final class InboxProjectIndex: UIView {
   override func accessibilityDecrement() { adjust(-1) }
   private func adjust(_ delta: Int) {
     guard presented, !isHidden, !items.isEmpty else { return }
-    let index = min(items.count - 1, max(0, (items.firstIndex { $0.id == current } ?? 0) + delta))
+    let index = min(items.count - 1, max(0, (current.flatMap { positions[$0] } ?? 0) + delta))
     current = items[index].id
     refresh(current: current)
     jump?(items[index].id)

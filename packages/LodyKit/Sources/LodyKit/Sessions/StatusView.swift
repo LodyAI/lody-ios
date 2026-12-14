@@ -94,9 +94,17 @@ struct StatusViewLayout: Equatable, Sendable {
   /// Every row by id, children included, each with the tier it renders in.
   var index: [String: StatusViewRow] {
     var result: [String: StatusViewRow] = [:]
-    for row in (pinned.flatMap(\.rows) + focus + later + settled).flatMap(\.family) where result[row.id] == nil {
-      result[row.id] = row
+    result.reserveCapacity(focus.count + later.count + settled.count)
+    func add(_ rows: [StatusViewRow]) {
+      for row in rows {
+        if result[row.id] == nil { result[row.id] = row }
+        if !row.children.isEmpty { add(row.children) }
+      }
     }
+    for section in pinned { add(section.rows) }
+    add(focus)
+    add(later)
+    add(settled)
     return result
   }
 
@@ -388,7 +396,7 @@ enum StatusViewPlanning {
     return .move(sessionId: id, to: area, beforeId: position + 2 < ids.count ? ids[position + 2] : nil)
   }
 
-  static func moveDirections(in layout: StatusViewLayout) -> [String: StatusViewMoveDirections] {
+  static func moveDirections(in layout: StatusViewLayout, includeFocus: Bool = true) -> [String: StatusViewMoveDirections] {
     var result: [String: StatusViewMoveDirections] = [:]
     func add(_ rows: [StatusViewRow], in area: StatusViewArea) {
       guard rows.count > 1 else { return }
@@ -396,7 +404,7 @@ enum StatusViewPlanning {
         result[row.id] = .init(up: index > 0, down: index < rows.count - 1)
       }
     }
-    add(layout.focus, in: .focus)
+    if includeFocus { add(layout.focus, in: .focus) }
     for section in layout.pinned {
       add(section.rows, in: .pinned(section.sectionId))
     }

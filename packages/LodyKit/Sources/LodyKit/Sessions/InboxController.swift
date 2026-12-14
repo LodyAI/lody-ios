@@ -118,6 +118,7 @@ final class InboxController: UIViewController {
       sheet.popoverPresentationController?.sourceView = source
       self?.present(sheet, animated: true)
     }
+    list.chats.onProjectFoldChanged = { [weak self] in self?.render() }
     list.onboardingDismissed = { [weak self] in self?.render(onlyIfContentChanged: true) }
     view.addSubview(list)
     e2eeGateView.frame = view.bounds
@@ -281,23 +282,24 @@ final class InboxController: UIViewController {
     e2eeGateView.isHidden = !showE2eeGate
     list.isHidden = showE2eeGate
     let canSelect = HomeArchive.shown && !showE2eeGate && !state.key.isEmpty && term.isEmpty && !StatusViewActions.readOnly(state)
-    list.archiveSelection.archiveScope = canSelect ? state.key : nil
-    chrome.selectArchives = canSelect ? { [weak self] in self?.list.archiveSelection.beginSelection() } : nil
+    list.chats.archiveScope = canSelect ? state.key : nil
+    chrome.selectArchives = canSelect ? { [weak self] in self?.list.chats.beginSelection() } : nil
+    let showsProjects = !showE2eeGate && !state.userId.isEmpty && !HomeArchive.shown && term.isEmpty && HomeGrouping.stored == .project
+    list.chats.projectScope = showsProjects ? state.key : nil
     if showE2eeGate {
       list.setSections([])
       return
     }
-    list.setProjectIndexEnabled(!state.userId.isEmpty && !HomeArchive.shown && term.isEmpty && HomeGrouping.stored == .project)
     guard !state.userId.isEmpty else {
-      list.setPreviewControllerProvider(nil)
-      list.setOwners([:])
+      list.chats.previewControllerProvider = nil
+      list.chats.owners = [:]
       list.setSections([])
       return
     }
     let userId = state.userId
     let workspaceId = state.workspaceId
     let usesPreviewFixture = StatusViewPreview.matches(workspaceId)
-    list.setPreviewControllerProvider { row, width in
+    list.chats.previewControllerProvider = { row, width in
       let fixture = usesPreviewFixture ? StatusViewPreview.previewJSON(for: row.id) : nil
       return ChatTranscriptPreviewController(
         sessionId: row.id,
@@ -310,18 +312,18 @@ final class InboxController: UIViewController {
       )
     }
     let archived = HomeArchive.shown
-    list.setArchivedStyle(archived)
+    list.chats.archivedStyle = archived
     var catalog = state.catalog.viewed(views, seenFailures: seenFailures)
     // The Archived switch narrows every view, search included, to archived chats.
     if archived { catalog.sessions = catalog.sessions.filter(\.archived) }
     let owners: [String: WorkspaceMember] = HomeScope.stored == .team ? Dictionary(catalog.sessions.map { session in
       (session.id, identities[session.userId ?? ""] ?? WorkspaceMember(id: session.userId ?? "", name: "", image: nil))
     }, uniquingKeysWith: { _, new in new }) : [:]
-    list.setOwners(owners)
-    list.setPinsGroupLabels(term.isEmpty)
+    list.chats.owners = owners
+    list.chats.pinsGroupLabels = term.isEmpty
     let layout = statusLayout(state)
     shownLayout = term.isEmpty && !archived ? layout : nil
-    list.setStatusHooks(shownLayout == nil ? nil : statusHooks)
+    list.chats.status = shownLayout == nil ? nil : statusHooks
     scheduleCountdown(shownLayout)
     guard term.isEmpty else {
       renderSearch(term, state: state, catalog: catalog, archived: archived)
@@ -339,7 +341,8 @@ final class InboxController: UIViewController {
     // Layout times are on the server clock, so its rows age and count down against it.
     setSections(InboxSections.home(
       catalog, grouping: HomeGrouping.stored, owner: owner, layout: layout, settledExpanded: settledExpanded,
-      now: layout == nil ? LodyRelativeTime.now() : StatusViewActions.now
+      now: layout == nil ? LodyRelativeTime.now() : StatusViewActions.now,
+      projects: list.chats.projectGroups
     ), for: state)
   }
 
@@ -388,7 +391,7 @@ final class InboxController: UIViewController {
     },
     moveDirections: { [weak self] in
       guard let self, let layout = self.shownLayout else { return [:] }
-      return StatusViewPlanning.moveDirections(in: layout).filter { self.movable($0.key) }
+      return StatusViewPlanning.moveDirections(in: layout, includeFocus: HomeGrouping.stored == .status)
     },
     step: { [weak self] id, up in
       guard let self, self.movable(id) else { return nil }
@@ -457,15 +460,15 @@ final class InboxController: UIViewController {
 
   private func wireChrome() {
     chrome.selectWorkspace = { [weak self] id in self?.selectWorkspace(id) }
-    list.archiveSelection.selectionChanged = { [weak self] count, all in
+    list.chats.selectionChanged = { [weak self] count, all in
       self?.chrome.selection = count.map { ($0, all) }
     }
-    chrome.cancelSelection = { [weak self] in self?.list.archiveSelection.endSelection() }
-    chrome.toggleAll = { [weak self] in self?.list.archiveSelection.toggleAll() }
+    chrome.cancelSelection = { [weak self] in self?.list.chats.endSelection() }
+    chrome.toggleAll = { [weak self] in self?.list.chats.toggleAll() }
     chrome.deleteSelection = { [weak self] in
       guard let self else { return }
-      self.actions.deleteArchives(self.list.archiveSelection.selectedArchives, from: self) { [weak self] in
-        self?.list.archiveSelection.endSelection()
+      self.actions.deleteArchives(self.list.chats.selectedArchives, from: self) { [weak self] in
+        self?.list.chats.endSelection()
       }
     }
     // The application shell owns these presentations so external links can dismiss them.

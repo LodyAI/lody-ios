@@ -18,6 +18,8 @@ Read before changing Home: its tabs and bottom bar, the workspace capsule, the S
 
 ## Chats project index
 
+Project summaries survive folding. An empty row array can still represent a nonempty project. Keep its title, root repository and index destination, and compute the dot from all families after resolving Tab attention. Across conversations, failure takes priority over waiting, then running or unread. Reopen against the current catalog. Reuse expanded rows only while family order, permissions, idle marks, project metadata, attention and displayed times agree. Search, archive, workspace changes and a locked workspace end the cache lifetime.
+
 These rules bind `Sessions/InboxProjectIndex` and every caller that renders, scrolls or replaces the Chats list.
 
 - The Chats project index (compact and split column alike) appears while scrolling over the list, accepts direct tap/scrub only inside its visible opaque rail, and resolves jumps against committed rendered sections. Never attach an index long-press recognizer to the list. Linger dismissal must be invalidated by renewed scrolling/touch, snapshot replacement, backgrounding and detachment; search and other groupings retain their existing behavior.

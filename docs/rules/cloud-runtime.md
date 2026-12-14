@@ -1,5 +1,7 @@
 # Cloud runtime (iOS)
 
+For a live Loro session, the history index processes each document batch before the session reads completion or delivery state. Subscribe through `getHistoryIndex(doc).subscribeDocument`. Separate subscriptions can observe the same batch in the opposite order and force a full history scan for every text edit. Keep non-history notifications, handle appends and edits in the same batch, and unsubscribe on room replacement or close. A repository owns its documents even when a session switches to a standalone copy.
+
 Read before changing login, the data runtime, the offscreen WebView and watchdog, the host↔runtime contract, Streams grants or local persistence. These rules bind every caller of the area, not only files in its directory.
 
 - A same-session reopen carries the start (`historyStart` for Loro, `historyAnchorId` for Roost) of the last readable transcript window under the active account, workspace and session. The runtime rebuilds the window from current history through the existing pagination rules. The native transcript stays readable while the replacement window loads.

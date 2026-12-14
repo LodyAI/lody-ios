@@ -14,6 +14,30 @@ enum InboxSort: String, CaseIterable, Sendable {
   case name, activity, urgency
 }
 
+/// Project and pin-section priority is applied after each conversation has
+/// resolved its own Tab attention. An unread chat uses the same dot as live work.
+private struct ProjectTint {
+  private(set) var value = ""
+
+  mutating func include(_ tint: String, unread: Bool = false) {
+    if tint == "danger" { value = tint }
+    else if tint == "warning" && value != "danger" { value = tint }
+    else if value.isEmpty && (tint == "blue" || unread) { value = "blue" }
+  }
+}
+
+extension LodyListSection {
+  var indexTint: String {
+    if let project { return project.tint }
+    var tint = ProjectTint()
+    for row in rows {
+      tint.include(row.imageTint, unread: row.unread)
+      tint.include(row.collapsedImageTint)
+    }
+    return tint.value
+  }
+}
+
 enum InboxSections {
   static let chatId = "chat"
   static let pinnedId = "pinned"
@@ -55,57 +79,41 @@ enum InboxSections {
   ///   chats owned by this user id; the layout is already scoped by the runtime.
   static func home(
     _ catalog: SessionCatalog, grouping: HomeGrouping, owner: String? = nil, layout: StatusViewLayout? = nil,
-    settledExpanded: Bool = false, now: Double = LodyRelativeTime.now()
+    settledExpanded: Bool = false, now: Double = LodyRelativeTime.now(),
+    projects: ProjectGroups? = nil
   ) -> [LodyListSection] {
-    guard let layout else { return legacyHome(catalog, grouping: grouping, owner: owner, now: now) }
-    var home = HomeRows(catalog, now: now)
-    let index = layout.index
-    let pinnedIds = layout.pinnedIds
-    // Time and project groupings end with one global Settled section, as the runtime classifies it.
-    let settledIds = grouping == .status ? Set<String>() : Set(layout.settled.flatMap(\.family).map(\.id))
-    let pinned = pinnedArea(layout, home: home, index: index, sections: catalog.pinSections.map(\.id))
-    if let owner {
-      home.families = home.families.filter { family in ([family.session] + family.children).contains { $0.userId == owner } }
-    }
-    let bucketed: [SessionRows.Family] = home.families.compactMap { family in
-      guard !pinnedIds.contains(family.session.id), !settledIds.contains(family.session.id) else { return nil }
-      return (family.session, family.children.filter { !pinnedIds.contains($0.id) && !settledIds.contains($0.id) })
-    }
-    var buckets = home
-    buckets.families = bucketed
-    var sections: [LodyListSection] = switch grouping {
-    case .time: timeline(buckets)
-    case .project: byProject(buckets)
-    case .status: tiers(layout, home: home, index: index, pending: bucketed.filter { $0.session.pending && index[$0.session.id] == nil }, settledExpanded: settledExpanded)
-    }
-    if grouping != .status {
-      // Time and project rows keep their native actions, but never offer management the layout withholds.
-      sections = sections.map { section in
-        var section = section
-        section.rows = section.rows.map { row in
-          guard let source = index[row.id] else { return row }
-          var row = restrict(row, source)
-          row.menuActions.removeAll { $0.id == "pin" }
-          return markIdle(row, source)
+    var home = HomeRows(catalog, now: now, owner: owner, layout: layout)
+    let pinned: [LodyListSection]
+    if let layout {
+      pinned = pinnedArea(layout, home: home, sections: catalog.pinSections.map(\.id))
+      var ids = layout.pinnedIds
+      if grouping != .status {
+        for row in layout.settled { ids.formUnion(row.family.map(\.id)) }
+      }
+      if !ids.isEmpty {
+        home.families.removeAll { ids.contains($0.session.id) }
+        for i in home.families.indices {
+          home.families[i].children.removeAll { ids.contains($0.id) }
         }
-        return section
       }
-      if !layout.settled.isEmpty {
-        sections.append(settledSection(layout, home: home, index: index, expanded: settledExpanded))
+      if grouping == .status {
+        let pending = home.families.filter { $0.session.pending && home.index[$0.session.id] == nil }
+        return pinned + tiers(layout, home: home, pending: pending, settledExpanded: settledExpanded)
       }
+    } else {
+      // Older catalogs pin whole families by flag and fall back to time buckets.
+      func isPinned(_ family: SessionRows.Family) -> Bool { family.session.pinned || family.children.contains(where: \.pinned) }
+      let pins = home.families.filter(isPinned)
+      pinned = pins.isEmpty ? [] : [
+        section(pinnedId, header: String(localized: "inbox.section.pinned", bundle: .lody), rows: home.rows(pins))
+      ]
+      home.families.removeAll(where: isPinned)
     }
-    return pinned + sections
-  }
-
-  private static func legacyHome(_ catalog: SessionCatalog, grouping: HomeGrouping, owner: String?, now: Double) -> [LodyListSection] {
-    var catalog = catalog
-    if let owner { catalog.sessions = owned(catalog.sessions, by: owner) }
-    var home = HomeRows(catalog, now: now)
-    let pinned = home.families.filter { $0.session.pinned || $0.children.contains(where: \.pinned) }
-    home.families.removeAll { $0.session.pinned || $0.children.contains(where: \.pinned) }
-    let sections = grouping == .project ? byProject(home) : timeline(home)
-    guard !pinned.isEmpty else { return sections }
-    return [section(pinnedId, header: String(localized: "inbox.section.pinned", bundle: .lody), rows: home.rows(pinned))] + sections
+    var sections = pinned + (grouping == .project ? (projects ?? ProjectGroups()).sections(home) : timeline(home))
+    if let layout, !layout.settled.isEmpty {
+      sections.append(settledSection(layout, home: home, expanded: settledExpanded))
+    }
+    return sections
   }
 
   // MARK: Status view layout
@@ -129,7 +137,7 @@ enum InboxSections {
 
   /// `sections` are the pin section definitions in render order; Move Up / Move Down follow them.
   private static func pinnedArea(
-    _ layout: StatusViewLayout, home: HomeRows, index: [String: StatusViewRow], sections: [String]
+    _ layout: StatusViewLayout, home: HomeRows, sections: [String]
   ) -> [LodyListSection] {
     let userSections = sections.isEmpty ? layout.pinned.compactMap(\.sectionId) : sections
     let manages = layout.canManageSections
@@ -138,7 +146,7 @@ enum InboxSections {
       let header = pinned.sectionId == nil
         ? String(localized: "inbox.section.pinned", bundle: .lody)
         : pinned.name ?? ""
-      var rows = layoutRows(pinned.rows, home: home, index: index, customPin: pinned.sectionId != nil)
+      var rows = layoutRows(pinned.rows, home: home, customPin: pinned.sectionId != nil)
       if pinned.hiddenCount > 0 {
         var hidden = LodyListRow()
         hidden.id = hiddenRowPrefix + area.sectionId
@@ -167,26 +175,26 @@ enum InboxSections {
   }
 
   private static func tiers(
-    _ layout: StatusViewLayout, home: HomeRows, index: [String: StatusViewRow], pending: [SessionRows.Family], settledExpanded: Bool
+    _ layout: StatusViewLayout, home: HomeRows, pending: [SessionRows.Family], settledExpanded: Bool
   ) -> [LodyListSection] {
     func header(_ key: String) -> String { String(localized: String.LocalizationValue("home.status." + key), bundle: .lody) }
     // Creations the catalog has not read back yet have no layout row; they open at the top of Focus.
-    var focus = section(focusId, header: header("focus"), rows: home.rows(pending) + layoutRows(layout.focus, home: home, index: index))
+    var focus = section(focusId, header: header("focus"), rows: home.rows(pending) + layoutRows(layout.focus, home: home))
     focus.keepsEmpty = true
     focus.headerValue = String(layout.focus.flatMap(\.family).count + pending.count)
-    var later = section(laterId, header: header("later"), rows: layoutRows(layout.later, home: home, index: index))
+    var later = section(laterId, header: header("later"), rows: layoutRows(layout.later, home: home))
     later.headerValue = String(layout.later.flatMap(\.family).count)
-    let settled = settledSection(layout, home: home, index: index, expanded: settledExpanded)
+    let settled = settledSection(layout, home: home, expanded: settledExpanded)
     return [focus, later, settled]
   }
 
   /// Settled, newest settle first as the runtime orders it, folding past `settledLimit` roots. Rows
   /// keep their project label in every grouping.
   private static func settledSection(
-    _ layout: StatusViewLayout, home: HomeRows, index: [String: StatusViewRow], expanded: Bool
+    _ layout: StatusViewLayout, home: HomeRows, expanded: Bool
   ) -> LodyListSection {
     let roots = layout.settled.count
-    var rows = layoutRows(layout.settled, home: home, index: index, maxRoots: expanded ? .max : settledLimit)
+    var rows = layoutRows(layout.settled, home: home, maxRoots: expanded ? .max : settledLimit)
     if roots > settledLimit {
       var toggle = LodyListRow()
       toggle.id = settledMoreId
@@ -216,14 +224,14 @@ enum InboxSections {
   /// catalog; unread, activity time, the Later countdown and the offered actions come from the
   /// layout row. Rows the catalog does not have are skipped.
   private static func layoutRows(
-    _ rows: [StatusViewRow], home: HomeRows, index: [String: StatusViewRow], maxRoots: Int = .max, customPin: Bool = false
+    _ rows: [StatusViewRow], home: HomeRows, maxRoots: Int = .max, customPin: Bool = false
   ) -> [LodyListRow] {
     let families: [SessionRows.Family] = rows.compactMap { row in
       guard let session = home.sessions[row.id] else { return nil }
       return (session, row.children.flatMap(\.family).compactMap { home.sessions[$0.id] })
     }
     return home.rows(families, maxRoots: maxRoots).map { row in
-      guard let source = index[row.id], let session = home.sessions[row.id] else { return row }
+      guard let source = home.index[row.id], let session = home.sessions[row.id] else { return row }
       return decorate(row, source, session, now: home.now, customPin: customPin)
     }
   }
@@ -312,26 +320,10 @@ enum InboxSections {
   /// The view menu's Archived switch: only archived chats, in activity buckets, newest first.
   /// No Pinned group; rows offer unarchive as their swipe action.
   static func archived(_ catalog: SessionCatalog, owner: String? = nil, now: Double = LodyRelativeTime.now()) -> [LodyListSection] {
-    var catalog = catalog
-    if let owner { catalog.sessions = owned(catalog.sessions, by: owner) }
-    return timeline(HomeRows(catalog, now: now, archived: true))
-  }
-
-  /// Keep complete families containing the owner's chats, including parent context.
-  static func owned(_ sessions: [SessionItem], by owner: String) -> [SessionItem] {
-    let indexed = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    let included = Set(SessionRows.tree(sessions, indexed: indexed).flatMap { family in
-      let members = [family.session] + family.children
-      return members.contains { $0.userId == owner } ? members.map(\.id) : []
-    })
-    return sessions.filter { included.contains(DirectoryTabs.root($0, indexed: indexed)) }
+    timeline(HomeRows(catalog, now: now, owner: owner, archived: true))
   }
 
   /// Activity buckets only (no pinned / status groups).
-  static func timeline(_ catalog: SessionCatalog, now: Double = LodyRelativeTime.now()) -> [LodyListSection] {
-    timeline(HomeRows(catalog, now: now))
-  }
-
   private static func timeline(_ home: HomeRows) -> [LodyListSection] {
     var buckets: [String: [SessionRows.Family]] = [:]
     for family in home.families {
@@ -339,35 +331,91 @@ enum InboxSections {
     }
     return ["today", "yesterday", "week", "month", "older"].compactMap { id in
       guard let sessions = buckets[id], !sessions.isEmpty else { return nil }
-      return section(id, header: String(localized: String.LocalizationValue("inbox.section." + id), bundle: .lody), rows: home.rows(sessions))
+      return section(id, header: String(localized: String.LocalizationValue("inbox.section." + id), bundle: .lody), rows: home.bucketRows(sessions))
     }
   }
 
   /// One group per project, most recently active first; unassigned chats form the "Chat" group.
   /// The header names the project, so rows drop it from their detail line.
-  static func byProject(_ catalog: SessionCatalog, now: Double = LodyRelativeTime.now()) -> [LodyListSection] {
-    byProject(HomeRows(catalog, now: now))
-  }
+  /// Keep expanded groups for one projection within the current account and workspace.
+  final class ProjectGroups {
+    private let isCollapsed: (String) -> Bool
+    private typealias Entry = (members: [Member], section: LodyListSection)
+    private var previous: [String: Entry] = [:]
+    private var day: Date?
 
-  private static func byProject(_ home: HomeRows) -> [LodyListSection] {
-    var order: [String] = []
-    var groups: [String: [SessionRows.Family]] = [:]
-    for family in home.families {
-      let key = SessionRows.isChat(family.session.projectId) ? chatId : family.session.projectId
-      if groups[key] == nil { order.append(key) }
-      groups[key, default: []].append(family)
+    init(isCollapsed: @escaping (String) -> Bool = { _ in false }) {
+      self.isCollapsed = isCollapsed
     }
-    return order.map { key in
-      let header = key == chatId ? String(localized: "inbox.section.chat", bundle: .lody) : home.names[key] ?? ""
-      return section("group:\(key)", header: header, rows: home.rows(groups[key] ?? [], showsPlace: false))
+
+    /// Keep every layout input used by bucketRows here, including the display-only idle mark.
+    private struct Member: Equatable {
+      let session: SessionItem
+      let isRoot: Bool
+      let attention: SessionRows.ListAttention?
+      let name: String?
+      let repository: String?
+      let canManage: Bool?
+      let canPrefer: Bool?
+      let idle: Bool
+      let ageMinutes: Double?
+    }
+
+    fileprivate func sections(_ home: HomeRows) -> [LodyListSection] {
+      var order: [String] = []
+      var groups: [String: [SessionRows.Family]] = [:]
+      for family in home.families {
+        let key = home.projectKey(family.session)
+        if groups[key] == nil { order.append(key) }
+        groups[key, default: []].append(family)
+      }
+      let today = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: home.now / 1000))
+      if day != today { previous.removeAll(); day = today }
+      var next: [String: Entry] = [:]
+      let result = order.compactMap { key -> LodyListSection? in
+        guard let families = groups[key], let root = families.first?.session else { return nil }
+        let id = "group:\(key)"
+        let header = InboxSections.place(root, home.names)
+        let folded = !header.isEmpty && isCollapsed(id)
+        var members: [Member] = []
+        var tint = ProjectTint()
+        func include(_ session: SessionItem, root: Bool) {
+          let attention = home.attention[session.id]
+          if let attention { tint.include(attention.state.tint, unread: attention.emphasis) }
+          guard !folded else { return }
+          let source = home.index[session.id]
+          let elapsed = home.now - session.activityAt
+          members.append(Member(
+            session: session, isRoot: root, attention: attention, name: home.names[session.projectId],
+            repository: home.repositories[session.projectId], canManage: source?.canManage, canPrefer: source?.canPrefer, idle: source?.idle == true,
+            ageMinutes: elapsed.isFinite ? floor(elapsed / 60_000) : nil
+          ))
+        }
+        for family in families {
+          include(family.session, root: true)
+          for child in family.children { include(child, root: false) }
+        }
+        if !folded, let old = previous[id], old.members == members {
+          next[id] = old
+          return old.section
+        }
+        let rows = folded ? [] : home.bucketRows(families, hidingProject: key)
+        var group = section(id, header: header, rows: rows)
+        // Cross-project children contribute attention, never the project logo.
+        group.project = .init(repository: home.repositories[key] ?? "", tint: tint.value)
+        if !folded { next[id] = (members, group) }
+        return group
+      }
+      previous = next
+      return result
     }
   }
 
   /// Shared row building for the Home groupings.
-  private struct HomeRows {
+  fileprivate struct HomeRows {
+    let index: [String: StatusViewRow]
     let now: Double
     let names: [String: String]
-    let repos: Set<String>
     let repositories: [String: String]
     var families: [SessionRows.Family]
     let attention: [String: SessionRows.ListAttention]
@@ -375,36 +423,53 @@ enum InboxSections {
     let sessions: [String: SessionItem]
 
     /// `archived` lists only archived chats (the view menu's Archived switch) instead of open ones.
-    init(_ catalog: SessionCatalog, now: Double, archived: Bool = false) {
+    init(_ catalog: SessionCatalog, now: Double, owner: String? = nil, layout: StatusViewLayout? = nil, archived: Bool = false) {
+      index = layout?.index ?? [:]
       let indexed = Dictionary(catalog.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
       attention = SessionRows.conversationAttention(catalog.sessions, indexed: indexed)
       sessions = indexed
       self.now = now
       names = InboxSections.projectNames(catalog)
       repositories = Dictionary(catalog.projects.compactMap { project in project.repoFullName.map { (project.id, $0) } }, uniquingKeysWith: { first, _ in first })
-      repos = Set(catalog.projects.filter { !($0.repoFullName ?? "").isEmpty }.map(\.id))
       let visible = catalog.sessions.filter { $0.archived == archived }.sorted { $0.activityAt > $1.activityAt }
       families = SessionRows.tree(visible, indexed: indexed, parents: archived ? nil : catalog.statusView?.parents)
+      // Determine ownership on the complete family, before removing pinned members.
+      if let owner {
+        families.removeAll { $0.session.userId != owner && !$0.children.contains { $0.userId == owner } }
+      }
     }
 
-    func rows(_ families: [SessionRows.Family], showsPlace: Bool = true, maxRoots: Int = .max) -> [LodyListRow] {
-      let rootKeys = Set(families.map { SessionRows.isChat($0.session.projectId) ? InboxSections.chatId : $0.session.projectId })
+    func projectKey(_ session: SessionItem) -> String {
+      SessionRows.isChat(session.projectId) ? chatId : session.projectId
+    }
+
+    /// Time and project rows keep their native actions, subject to layout permissions.
+    func bucketRows(_ families: [SessionRows.Family], hidingProject: String? = nil) -> [LodyListRow] {
+      let rows = rows(families, hidingProject: hidingProject)
+      guard !index.isEmpty else { return rows }
+      return rows.map { row in
+        guard let source = index[row.id] else { return row }
+        var row = restrict(row, source)
+        row.menuActions.removeAll { $0.id == "pin" }
+        return markIdle(row, source)
+      }
+    }
+
+    func rows(_ families: [SessionRows.Family], hidingProject: String? = nil, maxRoots: Int = .max) -> [LodyListRow] {
       return SessionRows.treeRows(families, attention: attention, maxRoots: maxRoots) { session in
-        var row = SessionRows.row(session, projectName: InboxSections.place(session, names), now: now)
-        let isChat = SessionRows.isChat(session.projectId)
-        let key = isChat ? InboxSections.chatId : session.projectId
-        if showsPlace || !rootKeys.contains(key) {
-          row.place = isChat ? String(localized: "inbox.section.chat", bundle: .lody) : names[session.projectId] ?? ""
-          row.placeIsChat = isChat
+        let place = InboxSections.place(session, names)
+        var row = SessionRows.row(session, projectName: place, now: now)
+        if projectKey(session) != hidingProject {
+          row.place = place
+          row.placeIsChat = SessionRows.isChat(session.projectId)
         }
-        row.placeIsRepo = repos.contains(session.projectId)
         row.repository = repositories[session.projectId] ?? ""
+        row.placeIsRepo = !row.repository.isEmpty
         return row
       }
     }
   }
 
-  /// iPhone Projects tab: one row per project with its open chat count and most urgent state.
   static func search(
     _ catalog: SessionCatalog, hits: InboxSearchHits, query: String = "", now: Double = LodyRelativeTime.now()
   ) -> [LodyListSection] {

@@ -1802,17 +1802,13 @@ export function traceSessionResume() {
   });
 }
 function signalOf(state: SessionState, status: string) {
-  const history = historyList(state);
-  let finished = 0;
-  for (let i = 0; i < history.length; i++) {
-    const entry = history.get(i);
-    if (
-      (entry instanceof LoroMap
-        ? entry.get('finished')
-        : (entry as any)?.finished) === true
-    )
-      finished++;
-  }
+  // This runs before coalescing, including on every streamed text delta.
+  const finished = state.roostWindow
+    ? state.roostWindow.turns.reduce(
+        (count, entry) => count + Number(entry.finished === true),
+        0,
+      )
+    : getHistoryIndex(state.doc).finishedCount;
   const awaiting = state.doc.getMap('session').get('awaitingUserSince') != null;
   const live = JSON.stringify(resolveLiveStatus(state) ?? null);
   const historySync = state.historySync;
@@ -1840,21 +1836,9 @@ function backgroundStatus(
 function backgroundProgress(state: SessionState) {
   const work = state.backgroundWork;
   if (!work || work.guide) return undefined;
-  const history = historyList(state);
-  let reply: { finished?: boolean } | undefined;
-  for (let i = history.length - 1; i >= 0; i -= 1) {
-    const entry = history.get(i);
-    if (
-      readString(readField(entry, 'role')) === 'assistant' &&
-      readString(readField(entry, 'userTurnId')) === work.turnId
-    ) {
-      const finishedRaw = readField(entry, 'finished');
-      reply = {
-        finished: typeof finishedRaw === 'boolean' ? finishedRaw : undefined,
-      };
-      break;
-    }
-  }
+  const reply = historyMetadataRows(state).findLast(
+    (entry) => entry.role === 'assistant' && entry.userTurnId === work.turnId,
+  );
   const status = backgroundStatus(state, reply);
   if (['completed', 'waiting', 'failed'].includes(status))
     state.backgroundWork = undefined;
@@ -2017,23 +2001,23 @@ const envelopeBytes = (json: string) =>
     : encoder.encode(json).length;
 function isWorking(state: SessionState) {
   if (state.doc.getMovableList('mq').length) return true;
-  const history = historyList(state);
+  // An idle session can reach the beginning of history. Stay in the cached
+  // metadata instead of crossing into Loro for every entry and field.
+  const history = historyMetadataRows(state);
   let replied = false;
   let latestUser = true;
   for (let i = history.length - 1; i >= 0; i--) {
-    const entry = history.get(i);
-    const get = (key: string) =>
-      entry instanceof LoroMap ? entry.get(key) : (entry as any)?.[key];
-    if (get('role') === 'assistant') {
-      if (!get('finished')) return true;
+    const entry = history[i];
+    if (entry.role === 'assistant') {
+      if (!entry.finished) return true;
       replied = true;
     }
-    if (get('role') === 'user' && latestUser) {
+    if (entry.role === 'user' && latestUser) {
       // A submitted turn is working before its first assistant event arrives.
       if (
         !replied &&
         ['pending', 'seen', 'processing', 'pending_apply'].includes(
-          get('status'),
+          entry.status,
         )
       )
         return true;
@@ -2478,6 +2462,26 @@ export async function openSession(
       repoErrorGraceTimer = undefined;
     }
   };
+  const teardownRepoRoom = () => {
+    clearRepoErrorGrace();
+    unsubRepoDoc?.();
+    unsubRepoDoc = undefined;
+    unsubRepoStatus?.();
+    unsubRepoStatus = undefined;
+    repoSubscription?.unsubscribe();
+    repoSubscription = undefined;
+  };
+  const useStandaloneDoc = (repo: WorkspaceRepoSession) => {
+    teardownRepoRoom();
+    // A failed join may still own the original standalone document.
+    if (state.repo) {
+      const previous = state.doc;
+      state.doc = LoroDoc.fromSnapshot(previous.export({ mode: 'snapshot' }));
+      state.repo = undefined;
+      disposeProjection(previous);
+    }
+    void repo.unloadSessionDoc(id);
+  };
   let repoSession: WorkspaceRepoSession | undefined;
   const releaseSessionDoc = holdDoc(state);
   void (async () => {
@@ -2552,15 +2556,6 @@ export async function openSession(
       let repoRoomLost: Promise<never> | undefined;
       let repoRoomLostError: Error | undefined;
       const attachRepoRoom = async (stage: 'bootstrap' | 'poll') => {
-        const teardownRepoRoom = () => {
-          clearRepoErrorGrace();
-          unsubRepoDoc?.();
-          unsubRepoDoc = undefined;
-          unsubRepoStatus?.();
-          unsubRepoStatus = undefined;
-          repoSubscription?.unsubscribe();
-          repoSubscription = undefined;
-        };
         await retrySessionRead(
           controller.signal,
           () =>
@@ -2721,7 +2716,7 @@ export async function openSession(
           retryStream,
         );
         if (sessions.get(id) !== state || controller.signal.aborted) return;
-        unsubRepoDoc = state.doc.subscribe(() => {
+        unsubRepoDoc = getHistoryIndex(state.doc).subscribeDocument(() => {
           if (controller.signal.aborted || sessions.get(id) !== state) return;
           state.roostReader?.wake();
           if (state.streamReady) event(state.ready ? 'live' : 'syncing');
@@ -2737,12 +2732,9 @@ export async function openSession(
           await attachRepoRoom('bootstrap');
         } catch (error) {
           if (!isWorkspaceRepoStorageError(error)) throw error;
-          const oldRepo = repoSession;
-          const snapshot = state.doc.export({ mode: 'snapshot' });
-          state.doc = LoroDoc.fromSnapshot(snapshot);
-          state.repo = undefined;
+          if (controller.signal.aborted || sessions.get(id) !== state) return;
+          useStandaloneDoc(repoSession);
           repoSession = undefined;
-          void oldRepo.unloadSessionDoc(id);
         }
         if (sessions.get(id) !== state || controller.signal.aborted) return;
       }
@@ -3133,20 +3125,8 @@ export async function openSession(
             }
           }
           if (isWorkspaceRepoStorageError(lostError)) {
-            clearRepoErrorGrace();
-            unsubRepoDoc?.();
-            unsubRepoDoc = undefined;
-            unsubRepoStatus?.();
-            unsubRepoStatus = undefined;
-            repoSubscription?.unsubscribe();
-            repoSubscription = undefined;
-            const snapshot = state.doc.export({ mode: 'snapshot' });
-            const standaloneDoc = LoroDoc.fromSnapshot(snapshot);
-            const oldRepo = repoSession;
-            state.doc = standaloneDoc;
-            state.repo = undefined;
+            useStandaloneDoc(repoSession);
             repoSession = undefined;
-            void oldRepo.unloadSessionDoc(id);
             const bootstrapData = await retrySessionRead(
               controller.signal,
               () =>
@@ -3288,10 +3268,7 @@ export async function openSession(
       state.ready = false;
       event('offline', failed.message);
     } finally {
-      clearRepoErrorGrace();
-      unsubRepoDoc?.();
-      unsubRepoStatus?.();
-      repoSubscription?.unsubscribe();
+      teardownRepoRoom();
       tail?.close();
       releaseSessionDoc();
     }
