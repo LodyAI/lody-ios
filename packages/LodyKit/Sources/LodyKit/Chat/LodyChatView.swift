@@ -572,6 +572,7 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         let cell = collection.dequeueReusableCell(withReuseIdentifier: "attachments", for: index) as! ChatMessageAttachmentsCell
         cell.canEdit = { [weak self] in self?.editableMessageID == row.entryID }
         cell.onEdit = { [weak self] in self?.onEditMessage(["entryId": row.entryID]) }
+        cell.onInteraction = { [weak self] in self?.pauseTracking() }
         cell.onInspectAuthor = { [weak self] author, sourceView in
           self?.presentAuthorDetails(author, canOpenSource: row.authorSourceNavigable, from: sourceView)
         }
@@ -592,11 +593,13 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
         let cell = collection.dequeueReusableCell(withReuseIdentifier: "image-stack", for: index) as! ChatImageStackCell
         cell.configure(row, topID: self.imageStackTops[row.id], workspace: self.imageWorkspace, session: self.imageSession)
         cell.onTopChange = { [weak self] top in self?.imageStackTops[row.id] = top }
+        cell.onInteraction = { [weak self] in self?.pauseTracking() }
         return cell
       }
       if row.image != nil {
         let cell = collection.dequeueReusableCell(withReuseIdentifier: "image", for: index) as! ChatImageCell
         cell.configure(row, workspace: self.imageWorkspace, session: self.imageSession)
+        cell.onInteraction = { [weak self] in self?.pauseTracking() }
         return cell
       }
       if row.kind == "proposed_plan" {

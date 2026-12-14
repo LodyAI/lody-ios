@@ -521,18 +521,28 @@ final class ChatImagePreview: UIViewController, UIGestureRecognizerDelegate, UIC
     _ interaction: UIContextMenuInteraction,
     configurationForMenuAtLocation location: CGPoint
   ) -> UIContextMenuConfiguration? {
-    guard let page = currentPage, page.photo.image != nil else { return nil }
-    let frame = page.photo.convert(page.photo.bounds, to: pagesHost)
+    guard items.indices.contains(page), let pageView = currentPage, pageView.photo.image != nil else { return nil }
+    let frame = pageView.photo.convert(pageView.photo.bounds, to: pagesHost)
     guard frame.contains(location) else { return nil }
+    let item = items[page]
+    let fallback = pageView.photo.image
+    let workspace = self.workspace
+    let session = self.session
+    let load: (@escaping @MainActor @Sendable (UIImage?) -> Void) -> Void = { completion in
+      ChatImageActions.loadFullImage(
+        item: item,
+        workspace: workspace,
+        session: session,
+        fallback: fallback,
+        completion: completion
+      )
+    }
     return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
       guard let self else { return nil }
       return UIMenu(children: ChatImageActions.menuActions(
         anchor: self.share,
         presenter: { [weak self] in self },
-        load: { [weak self] completion in
-          guard let page = self?.currentPage else { completion(nil); return }
-          page.fullImage(completion)
-        }
+        load: load
       ))
     }
   }
@@ -638,12 +648,14 @@ enum ChatImageActions {
   }
 
   static func share(
-    from anchor: UIView,
+    from anchor: UIView?,
     in presenter: UIViewController?,
     load: (@escaping @MainActor @Sendable (UIImage?) -> Void) -> Void
   ) {
     withImage(load) { [weak anchor, weak presenter] image in
-      guard let presenter, presenter.presentedViewController == nil else { return }
+      guard let presenter,
+            presenter.viewIfLoaded?.window != nil,
+            presenter.presentedViewController == nil else { return }
       let sheet = UIActivityViewController(activityItems: [image], applicationActivities: nil)
       if let anchor, anchor.window != nil {
         sheet.popoverPresentationController?.sourceView = anchor
@@ -662,7 +674,7 @@ enum ChatImageActions {
   }
 
   static func menuActions(
-    anchor: UIView,
+    anchor: UIView?,
     presenter: @escaping @MainActor () -> UIViewController?,
     load: @escaping (@escaping @MainActor @Sendable (UIImage?) -> Void) -> Void
   ) -> [UIAction] {
@@ -679,7 +691,6 @@ enum ChatImageActions {
         title: String(localized: "native.chat.image.share", bundle: .lody),
         image: UIImage(systemName: "square.and.arrow.up")
       ) { [weak anchor] _ in
-        guard let anchor else { return }
         share(from: anchor, in: presenter(), load: load)
       },
     ]

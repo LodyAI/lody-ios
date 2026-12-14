@@ -16,6 +16,7 @@ final class ChatImageStackCell: UICollectionViewCell, UIGestureRecognizerDelegat
   private var dragging: ChatImageCell?
   /// Reports the top image's id so the conversation can restore it after cell reuse.
   var onTopChange: ((String) -> Void)?
+  var onInteraction: (() -> Void)?
 
   /// Cards beyond this depth stay hidden; they still keep their loaded image.
   private static let visibleDepth = 3
@@ -123,6 +124,7 @@ final class ChatImageStackCell: UICollectionViewCell, UIGestureRecognizerDelegat
     super.prepareForReuse()
     dragging = nil
     onTopChange = nil
+    onInteraction = nil
   }
 
   func contextMenuInteraction(
@@ -132,15 +134,15 @@ final class ChatImageStackCell: UICollectionViewCell, UIGestureRecognizerDelegat
     guard dragging == nil, let card = topCard, card.displayedImage != nil, card.frame.contains(location) else {
       return nil
     }
-    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self, weak card] _ in
-      guard let self, let card else { return nil }
-      return UIMenu(children: ChatImageActions.menuActions(
-        anchor: card.zoomSource,
-        presenter: { [weak self] in self.flatMap(ChatImageActions.presenter(for:)) },
-        load: { [weak card] completion in
-          guard let card else { completion(nil); return }
-          card.fullImage(completion)
-        }
+    onInteraction?()
+    let load = card.fullImageLoader()
+    let anchor = card.zoomSource
+    let presenter = ChatImageActions.presenter(for: self)
+    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak anchor, weak presenter] _ in
+      UIMenu(children: ChatImageActions.menuActions(
+        anchor: anchor,
+        presenter: { presenter },
+        load: load
       ))
     }
   }

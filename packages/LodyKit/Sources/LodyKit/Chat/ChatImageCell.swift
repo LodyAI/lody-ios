@@ -6,6 +6,7 @@ final class ChatImageCell: UICollectionViewCell, UIContextMenuInteractionDelegat
   var compact = false
   /// Parent cells with their own combined menu (e.g. `ChatMessageAttachmentsCell`) disable this.
   var allowsContextMenu = true
+  var onInteraction: (() -> Void)?
   /// Stack cards crop to their uniform card instead of letterboxing inside it.
   var fills = false {
     didSet { photo.contentMode = fills ? .scaleAspectFill : .scaleAspectFit }
@@ -159,6 +160,7 @@ final class ChatImageCell: UICollectionViewCell, UIContextMenuInteractionDelegat
     session = ""
     localURL = nil
     handoffEntryID = nil
+    onInteraction = nil
     photo.image = nil
     spinner.stopAnimating()
     failure.isHidden = true
@@ -167,21 +169,34 @@ final class ChatImageCell: UICollectionViewCell, UIContextMenuInteractionDelegat
   var zoomSource: UIView { photo }
   var displayedImage: UIImage? { photo.image }
 
-  /// Reads the original full-resolution image for inline Copy / Save / Share actions.
-  func fullImage(_ completion: @escaping @MainActor @Sendable (UIImage?) -> Void) {
-    guard let image else { completion(photo.image); return }
+  /// Captures an immutable snapshot of this cell's image identity so async menu actions never
+  /// export a recycled cell's later image if the list scrolls while the menu is open.
+  func fullImageLoader() -> (@escaping @MainActor @Sendable (UIImage?) -> Void) -> Void {
+    let fallback = photo.image
+    guard let image else {
+      return { completion in completion(fallback) }
+    }
     let item = ChatImagePreviewItem(
       id: itemID,
       image: image,
       localURI: localURL?.absoluteString
     )
-    ChatImageActions.loadFullImage(
-      item: item,
-      workspace: workspace,
-      session: session,
-      fallback: photo.image,
-      completion: completion
-    )
+    let workspace = self.workspace
+    let session = self.session
+    return { completion in
+      ChatImageActions.loadFullImage(
+        item: item,
+        workspace: workspace,
+        session: session,
+        fallback: fallback,
+        completion: completion
+      )
+    }
+  }
+
+  /// Reads the original full-resolution image for inline Copy / Save / Share actions.
+  func fullImage(_ completion: @escaping @MainActor @Sendable (UIImage?) -> Void) {
+    fullImageLoader()(completion)
   }
 
   func contextMenuInteraction(
@@ -189,15 +204,15 @@ final class ChatImageCell: UICollectionViewCell, UIContextMenuInteractionDelegat
     configurationForMenuAtLocation location: CGPoint
   ) -> UIContextMenuConfiguration? {
     guard allowsContextMenu, photo.image != nil, photo.frame.contains(location) else { return nil }
-    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-      guard let self else { return nil }
-      return UIMenu(children: ChatImageActions.menuActions(
-        anchor: self.photo,
-        presenter: { [weak self] in self.flatMap(ChatImageActions.presenter(for:)) },
-        load: { [weak self] completion in
-          guard let self else { completion(nil); return }
-          self.fullImage(completion)
-        }
+    onInteraction?()
+    let load = fullImageLoader()
+    let anchor = photo
+    let presenter = ChatImageActions.presenter(for: self)
+    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak anchor, weak presenter] _ in
+      UIMenu(children: ChatImageActions.menuActions(
+        anchor: anchor,
+        presenter: { presenter },
+        load: load
       ))
     }
   }

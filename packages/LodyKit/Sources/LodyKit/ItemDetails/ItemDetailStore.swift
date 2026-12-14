@@ -229,6 +229,7 @@ enum ItemDetailImageDecoder {
   }
 
   private static let maxBase64Chars = 20 * 1024 * 1024
+  private static let maxRawChars = 22 * 1024 * 1024
   private static let maxBytes = 15 * 1024 * 1024
   private static let safeExtensions: [String: String] = [
     "image/png": "png",
@@ -239,18 +240,22 @@ enum ItemDetailImageDecoder {
 
   static func decode(mimeType: String?, data: String?, uri: String?) -> DecodedImage? {
     let rawMime: String
-    let rawBase64: String
-    if let data, !data.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    let rawBase64: Substring
+    if let data, data.utf8.count > maxRawChars { return nil }
+    if let data, data.contains(where: { !$0.isWhitespace }) {
       guard let mimeType else { return nil }
       rawMime = mimeType
-      rawBase64 = data
-    } else if let uri, uri.lowercased().hasPrefix("data:"), let comma = uri.firstIndex(of: ",") {
+      rawBase64 = data[...]
+    } else if let uri,
+              uri.utf8.count <= maxRawChars,
+              uri.prefix(5).lowercased() == "data:",
+              let comma = uri.firstIndex(of: ",") {
       let headerStart = uri.index(uri.startIndex, offsetBy: 5)
-      let header = String(uri[headerStart..<comma])
+      let header = uri[headerStart..<comma]
       let parts = header.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
       guard parts.last?.lowercased() == "base64", let first = parts.first else { return nil }
       rawMime = first
-      rawBase64 = String(uri[uri.index(after: comma)...])
+      rawBase64 = uri[uri.index(after: comma)...]
     } else {
       return nil
     }

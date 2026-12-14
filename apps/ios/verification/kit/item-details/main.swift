@@ -185,8 +185,11 @@ struct Check {
     precondition(decodedJpeg == .init(mimeType: "image/jpeg", bytes: jpegBytes, name: "image.jpg"))
 
     precondition(ItemDetailImageDecoder.decode(mimeType: "image/svg+xml", data: "PHN2Zy8+", uri: nil) == nil)
+    precondition(ItemDetailImageDecoder.decode(mimeType: nil, data: nil, uri: "DATA:image/svg+xml;base64,PHN2Zy8+") == nil)
     precondition(ItemDetailImageDecoder.decode(mimeType: "image/png", data: nil, uri: "https://evil.example/a.png") == nil)
     precondition(ItemDetailImageDecoder.decode(mimeType: "image/png", data: "not***base64", uri: nil) == nil)
+    precondition(ItemDetailImageDecoder.decode(mimeType: "image/png", data: String(repeating: " ", count: 23 * 1024 * 1024), uri: nil) == nil)
+    precondition(ItemDetailImageDecoder.decode(mimeType: nil, data: nil, uri: "DATA:image/png;base64," + pngBase64) == .init(mimeType: "image/png", bytes: pngBytes, name: "image.png"))
 
     print("Item detail: retry, pagination, nested revisions, stale responses, recovery, close, cursor and image decoding passed")
   }

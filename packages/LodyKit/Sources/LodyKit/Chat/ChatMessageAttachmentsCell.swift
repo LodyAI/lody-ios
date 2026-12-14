@@ -13,6 +13,7 @@ private final class ChatAttachmentAccessibilityElement: UIAccessibilityElement {
 final class ChatMessageAttachmentsCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
   var canEdit: (() -> Bool)?
   var onEdit: (() -> Void)?
+  var onInteraction: (() -> Void)?
   func updateEditAccessibility() {
     for tile in accessibleTiles {
       tile.accessibilityCustomActions = canEdit?() == true ? [UIAccessibilityCustomAction(name: String(localized: "native.chat.editAction", bundle: .lody)) { [weak self] _ in
@@ -31,18 +32,19 @@ final class ChatMessageAttachmentsCell: UICollectionViewCell, UIContextMenuInter
     contextMenuTile = hitTile
     let editable = canEdit?() == true
     guard hitTile != nil || editable else { return nil }
+    onInteraction?()
+    let load = hitTile?.fullImageLoader()
+    let anchor = hitTile?.zoomSource
+    let presenter = ChatImageActions.presenter(for: self)
     let edit = onEdit
     let eligible = canEdit
-    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self, weak hitTile] _ in
+    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak anchor, weak presenter] _ in
       var actions: [UIAction] = []
-      if let self, let hitTile {
+      if let load {
         actions.append(contentsOf: ChatImageActions.menuActions(
-          anchor: hitTile.zoomSource,
-          presenter: { [weak self] in self.flatMap(ChatImageActions.presenter(for:)) },
-          load: { [weak hitTile] completion in
-            guard let hitTile else { completion(nil); return }
-            hitTile.fullImage(completion)
-          }
+          anchor: anchor,
+          presenter: { presenter },
+          load: load
         ))
       }
       if eligible?() == true {
@@ -53,6 +55,12 @@ final class ChatMessageAttachmentsCell: UICollectionViewCell, UIContextMenuInter
       }
       return UIMenu(children: actions)
     }
+  }
+
+  override func prepareForReuse() {
+    super.prepareForReuse()
+    contextMenuTile = nil
+    onInteraction = nil
   }
 
   func contextMenuInteraction(

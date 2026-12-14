@@ -71,7 +71,7 @@ enum ItemDetailBlockView {
           if let decoded = ItemDetailImageDecoder.decode(mimeType: content.mimeType, data: content.data, uri: content.uri),
              let image = UIImage(data: decoded.bytes) {
             sections.append(section(ItemDetailImageView(image: image, name: decoded.name)))
-          } else if let fallback = contentText(content) {
+          } else if let fallback = imageFallbackText(content) {
             sections.append(section(fallback))
           } else {
             sections.append(section(caption(String(localized: "native.chat.image.unavailable", bundle: .lody))))
@@ -229,6 +229,18 @@ enum ItemDetailBlockView {
     return view
   }
 
+  /// Fallback label for an unrenderable image block: never dump raw `data:` URIs into `UITextView`.
+  private static func imageFallbackText(_ content: Block.Content) -> UITextView? {
+    let safeURI = content.uri.flatMap { uri -> String? in
+      uri.prefix(5).lowercased() == "data:" ? nil : uri
+    }
+    let lines = [content.name ?? content.title, safeURI].compactMap { $0 }.filter { !$0.isEmpty }
+    guard !lines.isEmpty else { return nil }
+    let view = verbatim(lines.joined(separator: "\n"))
+    view.dataDetectorTypes = [.link]
+    return view
+  }
+
   static func text(_ string: String, color: UIColor = .label, monospaced: Bool = true) -> UITextView {
     let view = UITextView()
     view.text = string
@@ -379,6 +391,8 @@ private final class ItemDetailImageView: UIView, UIContextMenuInteractionDelegat
     imageView.layer.borderWidth = 0.5
     imageView.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
     imageView.translatesAutoresizingMaskIntoConstraints = false
+    imageView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+    imageView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     addSubview(imageView)
 
     let ratio: CGFloat
@@ -388,7 +402,7 @@ private final class ItemDetailImageView: UIView, UIContextMenuInteractionDelegat
       ratio = 0.75
     }
     let aspect = imageView.heightAnchor.constraint(equalTo: imageView.widthAnchor, multiplier: ratio)
-    aspect.priority = .defaultHigh
+    aspect.priority = UILayoutPriority(999)
     NSLayoutConstraint.activate([
       imageView.topAnchor.constraint(equalTo: topAnchor),
       imageView.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -430,11 +444,12 @@ private final class ItemDetailImageView: UIView, UIContextMenuInteractionDelegat
     configurationForMenuAtLocation location: CGPoint
   ) -> UIContextMenuConfiguration? {
     let photo = image
-    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-      guard let self else { return nil }
-      return UIMenu(children: ChatImageActions.menuActions(
-        anchor: self.imageView,
-        presenter: { [weak self] in self.flatMap(ChatImageActions.presenter(for:)) },
+    let anchor = imageView
+    let presenter = ChatImageActions.presenter(for: self)
+    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak anchor, weak presenter] _ in
+      UIMenu(children: ChatImageActions.menuActions(
+        anchor: anchor,
+        presenter: { presenter },
         load: { completion in completion(photo) }
       ))
     }
