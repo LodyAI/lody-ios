@@ -850,3 +850,93 @@ test('registerSchedules projects bound session ids and fences sessionLiveStatus 
   );
   delete globalThis.__machineRpc;
 });
+
+test('schedules admits shared plaintext Cloud Machines in ownedMachineIds and schedule creation while E2EE fails closed', async () => {
+  fresh();
+  const meta = new Flock('meta-cloud-schedules');
+  meta.set(['e', 'machine-cloud1'], true);
+  meta.set(['m', 'machine-cloud1'], {
+    name: 'Lody Cloud',
+    ownerUserId: `svc_ws_${WS}`,
+    protocolCapabilities: { schedules: 2 },
+  });
+  meta.set(['e', 'machine-wrong-ws'], true);
+  meta.set(['m', 'machine-wrong-ws'], {
+    name: 'Other Cloud',
+    ownerUserId: 'svc_ws_other',
+    protocolCapabilities: { schedules: 2 },
+  });
+  const cloudFlock = new Flock('mf-cloud1');
+  cloudFlock.set(['agentConfig', 'codex-cloud'], {
+    id: 'codex-cloud',
+    machineId: 'cloud1',
+    name: 'Codex',
+    cliType: 'builtin',
+    agentType: 'codex',
+  });
+  cloudFlock.commit();
+
+  const handlers = new Map();
+  const state = {
+    workspace: WS,
+    workspaceMode: 'plaintext',
+    userId: OWNER,
+    workspaceReadOnly: false,
+    metaReplica: { flock: meta, client: {} },
+    presence: { state: 'live', onlineMachineIds: ['cloud1'] },
+    getLiveSessionPresence: () => undefined,
+    knownProjects: [],
+    machineReplicas: new Map([['cloud1', cloudFlock]]),
+    catalogs: new Map([
+      [
+        'meta',
+        { projects: [], sessions: [], machineIds: ['cloud1', 'wrong-ws'] },
+      ],
+    ]),
+    unhealthy: new Set(),
+    workspaceReplica: undefined,
+    pinSections: { sections: [], loaded: false },
+  };
+  registerSchedules({
+    channel: {
+      handle(method, fn) {
+        handlers.set(method, fn);
+      },
+    },
+    state,
+    getGrant: grant,
+  });
+
+  const plaintextList = await handlers.get('schedules')({ workspaceId: WS });
+  assert.deepEqual(plaintextList.ownedMachineIds, ['cloud1']);
+
+  const created = await handlers.get('scheduleCommand')({
+    workspaceId: WS,
+    action: 'create',
+    scheduleId: 'cloud-sched-1',
+    requestId: 'create-cloud-1',
+    draft: draft({
+      machineId: 'cloud1',
+      agentConfigId: 'codex-cloud',
+    }),
+  });
+  assert.deepEqual(created, { scheduleId: 'cloud-sched-1' });
+
+  // E2EE workspaces fail closed for svc_ws_* principals.
+  state.workspaceMode = 'e2ee';
+  const e2eeList = await handlers.get('schedules')({ workspaceId: WS });
+  assert.deepEqual(e2eeList.ownedMachineIds, []);
+  await assert.rejects(
+    handlers.get('scheduleCommand')({
+      workspaceId: WS,
+      action: 'create',
+      scheduleId: 'cloud-sched-e2ee',
+      requestId: 'create-cloud-e2ee',
+      draft: draft({
+        machineId: 'cloud1',
+        agentConfigId: 'codex-cloud',
+      }),
+    }),
+    /schedule_not_owner/,
+  );
+});

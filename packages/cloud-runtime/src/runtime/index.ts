@@ -617,6 +617,8 @@ function statusSources(): StatusViewSources | undefined {
     catalog: meta,
     machineCatalogs,
     userId: state.userId,
+    workspaceId: state.workspace,
+    workspaceMode: state.workspaceMode,
     readOnly: state.workspaceReadOnly,
     sections: state.pinSections.sections,
     sectionsLoaded: state.pinSections.loaded,

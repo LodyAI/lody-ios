@@ -175,6 +175,21 @@ function readMachineMcpDefault(
   return normalizeServerIdList(row.ids);
 }
 
+function canManageLocalProjectMachine(options: {
+  userId: string;
+  machineOwnerUserId: string;
+  workspaceId?: string;
+  workspaceMode?: 'plaintext' | 'e2ee';
+}): boolean {
+  if (!options.userId || !options.machineOwnerUserId) return false;
+  if (options.machineOwnerUserId === options.userId) return true;
+  return (
+    options.workspaceMode !== 'e2ee' &&
+    Boolean(options.workspaceId) &&
+    options.machineOwnerUserId === `svc_ws_${options.workspaceId}`
+  );
+}
+
 function resolveDefaultMcpState(options: {
   workspaceRows: Iterable<{ key: unknown[]; value?: unknown }>;
   machineDefaultIds: string[] | undefined;
@@ -182,6 +197,8 @@ function resolveDefaultMcpState(options: {
   mobileKey: string | undefined;
   userId: string;
   machineOwnerUserId: string;
+  workspaceId?: string;
+  workspaceMode?: 'plaintext' | 'e2ee';
 }): ProjectDefaultMcpState {
   const parsed = mcpCatalogFromRows(options.workspaceRows);
   const validIds = new Set(parsed.servers.map((server) => server.id));
@@ -220,8 +237,12 @@ function resolveDefaultMcpState(options: {
     readOnlyReason = 'signed_out';
   } else if (options.projectKind === 'local') {
     if (
-      options.machineOwnerUserId &&
-      options.machineOwnerUserId === options.userId
+      canManageLocalProjectMachine({
+        userId: options.userId,
+        machineOwnerUserId: options.machineOwnerUserId,
+        workspaceId: options.workspaceId,
+        workspaceMode: options.workspaceMode,
+      })
     ) {
       canManage = true;
     } else {
@@ -642,6 +663,7 @@ export async function runProjectSettings(
     meta: Flock;
     machineFlocks: Map<string, Flock>;
     workspaceReplica: () => WorkspaceMcpFallback | undefined;
+    workspaceMode?: 'plaintext' | 'e2ee';
     grant: Grant;
     checkScope: () => void;
     onWorkspaceWritten?: (flock: Flock, created: boolean) => void;
@@ -767,6 +789,8 @@ export async function runProjectSettings(
         mobileKey: keyInfo?.mobileKey,
         userId: request.userId,
         machineOwnerUserId: ownerId,
+        workspaceId: request.workspaceId,
+        workspaceMode: options.workspaceMode,
       }),
     };
   }
@@ -779,7 +803,14 @@ export async function runProjectSettings(
       const ownerId = request.machineId
         ? machineOwner(meta, request.machineId)
         : '';
-      if (!ownerId || ownerId !== request.userId) {
+      if (
+        !canManageLocalProjectMachine({
+          userId: request.userId,
+          machineOwnerUserId: ownerId,
+          workspaceId: request.workspaceId,
+          workspaceMode: options.workspaceMode,
+        })
+      ) {
         throw new Error('project_mcp_forbidden');
       }
     }
@@ -869,6 +900,8 @@ export async function runProjectSettings(
         mobileKey: keyInfo.mobileKey,
         userId: request.userId,
         machineOwnerUserId: ownerId,
+        workspaceId: request.workspaceId,
+        workspaceMode: options.workspaceMode,
       }),
     };
   }
@@ -1072,7 +1105,14 @@ export async function runProjectSettings(
 
   // action === 'deleteLocalProject'
   const ownerId = machineOwner(meta, request.machineId);
-  if (!request.userId || !ownerId || ownerId !== request.userId) {
+  if (
+    !canManageLocalProjectMachine({
+      userId: request.userId,
+      machineOwnerUserId: ownerId,
+      workspaceId: request.workspaceId,
+      workspaceMode: options.workspaceMode,
+    })
+  ) {
     throw new Error('project_delete_forbidden');
   }
   const machineFlock = machineFlocks.get(request.machineId);

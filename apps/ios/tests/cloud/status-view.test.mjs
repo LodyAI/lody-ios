@@ -625,3 +625,45 @@ test('the server time read honours the caller signal without AbortSignal.any', a
   await assert.rejects(fetchLodyServerTime(caller.signal), /scope_changed/);
   assert.equal(await fetchLodyServerTime(), 42);
 });
+
+test('sessionPermissions allows managing local-project sessions on shared plaintext Cloud Machines only', () => {
+  const localSession = {
+    machineId: 'cloud-1',
+    projectId: 'cloud-1:local:folder-1',
+    userId: 'teammate',
+  };
+  const meta = { machineOwners: { 'cloud-1': 'svc_ws_ws1' } };
+  const readable = new Map([['cloud-1', {}]]);
+
+  assert.deepEqual(
+    sessionPermissions(localSession, meta, readable, 'me', {
+      workspaceId: 'ws1',
+      workspaceMode: 'plaintext',
+    }),
+    { canManage: true, canPrefer: true },
+  );
+  // E2EE workspaces fail closed for svc_ws_* principals.
+  assert.deepEqual(
+    sessionPermissions(localSession, meta, readable, 'me', {
+      workspaceId: 'ws1',
+      workspaceMode: 'e2ee',
+    }),
+    { canManage: false, canPrefer: false },
+  );
+  // Service principals from another workspace never match.
+  assert.deepEqual(
+    sessionPermissions(localSession, meta, readable, 'me', {
+      workspaceId: 'ws2',
+      workspaceMode: 'plaintext',
+    }),
+    { canManage: false, canPrefer: false },
+  );
+  // Unreadable machine streams still fail closed.
+  assert.deepEqual(
+    sessionPermissions(localSession, meta, new Map(), 'me', {
+      workspaceId: 'ws1',
+      workspaceMode: 'plaintext',
+    }),
+    { canManage: false, canPrefer: false },
+  );
+});

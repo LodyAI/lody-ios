@@ -15,9 +15,12 @@ enum ProjectSettingsTarget: Equatable, Sendable {
     var name: String
     var rootPath: String
     var owned: Bool
+    var sharedCloud: Bool = false
     /// Nil when registration state is unknown (before live read or machine list failure).
     var visibilityRow: VisibilityRow?
     var conversationCount: Int
+
+    var canManageResources: Bool { owned || sharedCloud }
   }
 
   var title: String {
@@ -29,7 +32,7 @@ enum ProjectSettingsTarget: Equatable, Sendable {
 
   var location: String {
     switch self {
-    case .local(let item): return item.owned ? item.rootPath : ""
+    case .local(let item): return item.canManageResources ? item.rootPath : ""
     case .github(let repo): return repo.repoFullName
     }
   }

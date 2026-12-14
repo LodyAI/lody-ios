@@ -229,6 +229,7 @@ class ProjectVisibilityController: UIViewController {
       let projectId = "\(row.machineId):local:\(row.localProjectId)"
       let project = catalog.projects.first { $0.id == projectId }
       let owned = row.ownerUserId == snapshot?.userId
+      let sharedCloud = snapshot?.isSharedCloudMachine(row.machineId) == true
       let target = ProjectSettingsTarget.LocalProjectTarget(
         machineId: row.machineId,
         machineName: catalog.machineNames[row.machineId].flatMap { $0.isEmpty ? nil : $0 } ?? row.machineId,
@@ -236,8 +237,9 @@ class ProjectVisibilityController: UIViewController {
         machineStatus: presence.status(of: row.machineId),
         localProjectId: row.localProjectId,
         name: project.flatMap { $0.name.isEmpty ? nil : $0.name } ?? row.localProjectId,
-        rootPath: owned ? (project?.rootPath ?? "") : "",
+        rootPath: (owned || sharedCloud) ? (project?.rootPath ?? "") : "",
         owned: owned,
+        sharedCloud: sharedCloud,
         visibilityRow: row,
         conversationCount: catalog.sessionCounts[projectId] ?? 0
       )
@@ -250,6 +252,10 @@ class ProjectVisibilityController: UIViewController {
             let localId = ProjectVisibilitySections.localId(project) else { return }
       let ownerId = catalog.machineOwners[project.machineId] ?? ""
       let owned = !workspace.userId.isEmpty && ownerId == workspace.userId
+      let sharedCloud =
+        WorkspaceModePins.shared.allowsPlaintextOnlyFeature(workspace.workspaceId) &&
+        !workspace.workspaceId.isEmpty &&
+        ownerId == "svc_ws_\(workspace.workspaceId)"
       let target = ProjectSettingsTarget.LocalProjectTarget(
         machineId: project.machineId,
         machineName: catalog.machineNames[project.machineId].flatMap { $0.isEmpty ? nil : $0 } ?? project.machineId,
@@ -259,6 +265,7 @@ class ProjectVisibilityController: UIViewController {
         name: project.name.isEmpty ? localId : project.name,
         rootPath: project.rootPath,
         owned: owned,
+        sharedCloud: sharedCloud,
         visibilityRow: nil,
         conversationCount: catalog.sessionCounts[projectId] ?? 0
       )
