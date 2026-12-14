@@ -104,11 +104,17 @@ final class MentionPickerView: UIView, UICollectionViewDataSource, UICollectionV
     render()
   }
 
-  private func render() {
-    rows = items.filter { item in
-      if category == "file" && query.isEmpty { return (item.path as NSString).deletingLastPathComponent == path }
-      return item.matches(query)
+  static func filteredRows(category: String, items: [ChatMentionItem], path: String, query: String) -> [ChatMentionItem] {
+    let scoped = items.filter { $0.category == category }
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    if category == "file" && trimmed.isEmpty {
+      return scoped.filter { ($0.path as NSString).deletingLastPathComponent == path }
     }
+    return ChatMentionItem.ranked(scoped, query: trimmed)
+  }
+
+  private func render() {
+    rows = Self.filteredRows(category: category, items: items, path: path, query: query)
     location.setImage(path.isEmpty ? nil : UIImage(systemName: "chevron.left"), for: .normal)
     location.setTitle(path.isEmpty ? String(localized: String.LocalizationValue("native.chat.mention." + (ChatMentionItem.labels[category] ?? category)), bundle: .lody) : "  " + path, for: .normal)
     location.isEnabled = !path.isEmpty

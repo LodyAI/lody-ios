@@ -713,12 +713,20 @@ struct OptionList: View {
   let onPick: (String) -> Void
   @State private var query = ""
 
-  private var shown: [CreateOption] {
-    let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    guard !term.isEmpty else { return picker.options }
-    return (picker.searchOptions ?? picker.options).filter {
-      "\($0.title) \($0.subtitle) \($0.searchText)".lowercased().contains(term)
+  static func filter(_ options: [CreateOption], query: String) -> [CreateOption] {
+    ChatMentionMatcher.rank(options, query: query) { option in
+      ChatMentionMatcher.Fields(
+        primary: option.title.isEmpty ? [] : [option.title],
+        path: option.searchText.isEmpty ? [] : [option.searchText],
+        subtitle: option.subtitle.isEmpty ? [] : [option.subtitle]
+      )
     }
+  }
+
+  private var shown: [CreateOption] {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return picker.options }
+    return Self.filter(picker.searchOptions ?? picker.options, query: trimmed)
   }
 
   var body: some View {

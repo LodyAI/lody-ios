@@ -47,6 +47,7 @@ LODY_KIT_SUITES = {
     'markdown-links': 'MarkdownLinkTests',
     'home-create': 'HomeCreateButtonTests',
     'machines': 'MachinesSettingsTests',
+    'mention-matching': 'MentionMatchingTests',
     'session-automation': 'SessionAutomationTests',
     'session-composer': 'SessionComposerModelTests',
     'session-more-menu': 'SessionMoreMenuTests',
