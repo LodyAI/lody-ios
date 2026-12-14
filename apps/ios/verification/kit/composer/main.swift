@@ -1864,7 +1864,7 @@ do {
   _ = sourceInput.editor.dispatchCommand(type: .copy, payload: leadBoard)
   precondition(leadBoard.string == "Lead @Same title ", "Prefix-only copy leaked adjacent chips: \(leadBoard.string ?? "nil")")
 
-  // 4. Pasting a copied user bubble (setMessageMarkdown) into a new session preserves escapes verbatim.
+  // 4. Pasting a copied user bubble (or external note) restores native mention chips while keeping exact wire/copy targets.
   let bubbleBoard = UIPasteboard.withUniqueName()
   let bubbleExpanded =
     "Check use /auth [Skill Path](/home/My Skills/auth\\)/SKILL.md) "
@@ -1877,9 +1877,58 @@ do {
   defer { _ = bubbleWindow }
   bubbleTarget.paste(itemProviders: providers(from: bubbleBoard))
   waitFor { !bubbleTarget.text.isEmpty }
+  let expectedBubbleDisplay = "Check $auth @Fix [auth] 🪼 Reviewer @\"docs/My \\\"File\\\".md\""
   precondition(
-    bubbleTarget.markdown == bubbleExpanded && bubbleTarget.text == bubbleExpanded,
-    "Pasting copied user bubble corrupted escapes or link nodes: text=\(bubbleTarget.text ?? "nil") md=\(bubbleTarget.markdown)"
+    bubbleTarget.text == expectedBubbleDisplay,
+    "Pasting copied user bubble must restore mention chips: text=\(bubbleTarget.text ?? "nil")"
+  )
+  precondition(
+    bubbleTarget.chipReferences.count == 3,
+    "Pasting copied user bubble must create 3 chip ranges, got \(bubbleTarget.chipReferences.count)"
+  )
+  precondition(
+    bubbleTarget.markdown == bubbleExpanded && bubbleTarget.copyMarkdown == bubbleExpanded,
+    "Restored mention chips must preserve exact wire & copy targets: md=\(bubbleTarget.markdown) copy=\(bubbleTarget.copyMarkdown)"
+  )
+  // Hydrating with workspace role metadata upgrades the chip emoji without touching wire/copy targets.
+  bubbleTarget.hydrateReferences([
+    ChatMentionItem(
+      path: "role-multi@m2",
+      name: "Reviewer",
+      kind: "role",
+      subtitle: "Mac mini",
+      insertText: "@role:role-multi@m2",
+      roleName: "Reviewer",
+      emoji: "🧪",
+      revision: nil
+    ),
+  ])
+  precondition(
+    bubbleTarget.text == "Check $auth @Fix [auth] 🧪 Reviewer @\"docs/My \\\"File\\\".md\""
+      && bubbleTarget.markdown == bubbleExpanded
+      && bubbleTarget.copyMarkdown == bubbleExpanded,
+    "Hydrating restored Role chip must only upgrade emoji: text=\(bubbleTarget.text ?? "nil") md=\(bubbleTarget.markdown)"
+  )
+
+  // 4b. Code spans and fenced code blocks containing expanded syntax stay literal text, while real references on other lines become chips.
+  let codeBoard = UIPasteboard.withUniqueName()
+  let codeMixed = "```\nuse /literal [Skill Path](/tmp/SKILL.md)\n```\nKeep `[Agent Role: Demo (agentRoleId: r0)]` and use /real [Skill Path](/real/SKILL.md)"
+  codeBoard.string = codeMixed
+  let (_, codeTarget) = makeRichComposer()
+  let codeWindow = codeTarget.window
+  defer { _ = codeWindow }
+  codeTarget.paste(itemProviders: providers(from: codeBoard))
+  waitFor { !codeTarget.text.isEmpty }
+  precondition(
+    codeTarget.chipReferences.count == 1
+      && codeTarget.text.contains("use /literal [Skill Path](/tmp/SKILL.md)")
+      && codeTarget.text.contains("`[Agent Role: Demo (agentRoleId: r0)]`")
+      && codeTarget.text.hasSuffix("and $real"),
+    "Code blocks/spans must stay literal while real references restore chips: text=\(codeTarget.text ?? "nil") chips=\(codeTarget.chipReferences.count)"
+  )
+  precondition(
+    codeTarget.markdown == codeMixed && codeTarget.copyMarkdown == codeMixed,
+    "Multiline code + reference paste must preserve exact text: md=\(codeTarget.markdown)"
   )
 
   // 5. Cut removes only the selected range and writes the expanded copy text.

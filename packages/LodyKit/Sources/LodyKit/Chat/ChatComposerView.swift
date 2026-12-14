@@ -277,7 +277,32 @@ final class ChatComposerInput: TextView {
     return labels
   }
 
+  nonisolated private static func hydratedLabel(
+    for token: String,
+    labels: [String: String],
+    roleEmojis: [String: String]
+  ) -> String? {
+    if let direct = labels[token] { return direct }
+    if let info = ChatReferenceCopy.expandedRoleInfo(from: token),
+       let emoji = roleEmojis[info.id], !emoji.isEmpty {
+      return "\(emoji) \(info.name)"
+    }
+    return nil
+  }
+
+  /// Cached role ID -> emoji from the latest catalog hydration, used to restore real role emojis on paste.
+  private var knownRoleEmojis: [String: String] = [:]
+
   func hydrateReferences(_ items: [ChatMentionItem]) {
+    var roleEmojis = knownRoleEmojis
+    for item in items where item.kind == "role" {
+      guard let emoji = item.emoji, !emoji.isEmpty else { continue }
+      let raw = item.insertText ?? ("@" + item.path)
+      let trimmed = raw.hasPrefix("@role:") ? String(raw.dropFirst("@role:".count)) : item.path
+      let roleId = String(trimmed.split(separator: "@", maxSplits: 1)[0])
+      if !roleId.isEmpty { roleEmojis[roleId] = emoji }
+    }
+    knownRoleEmojis = roleEmojis
     let labels = Dictionary(items.filter { $0.kind == "session" || $0.kind == "role" }.map { item in
       let label: String
       if item.kind == "session" {
@@ -310,7 +335,8 @@ final class ChatComposerInput: TextView {
       func inspect(_ node: Node) {
         if let reference = node as? ChatReferenceNode {
           let token = reference.referenceToken ?? legacy[reference.getTextContent()] ?? reference.getTextContent()
-          if let label = labels[token], label != reference.getTextContent() { needsUpdate = true }
+          if let label = Self.hydratedLabel(for: token, labels: labels, roleEmojis: roleEmojis),
+             label != reference.getTextContent() { needsUpdate = true }
           if let copy = copyTexts[token], copy != reference.copyText { needsUpdate = true }
           if reference.copyText == nil, skillCopyTexts[token] != nil { needsUpdate = true }
         }
@@ -323,7 +349,7 @@ final class ChatComposerInput: TextView {
       func visit(_ node: Node) throws {
         if let reference = node as? ChatReferenceNode {
           let token = reference.referenceToken ?? legacy[reference.getTextContent()] ?? reference.getTextContent()
-          let nextLabel = labels[token]
+          let nextLabel = Self.hydratedLabel(for: token, labels: labels, roleEmojis: roleEmojis)
           let nextCopy = copyTexts[token] ?? (reference.copyText == nil ? skillCopyTexts[token] : nil)
           let labelChanged = nextLabel != nil && nextLabel != reference.getTextContent()
           let copyChanged = nextCopy != nil && nextCopy != reference.copyText
@@ -506,19 +532,87 @@ final class ChatComposerInput: TextView {
     RichPaste(html: .gfm, markdown: .gfm, exporter: copyMarkdownExporter(legacy: labelledReferences))
   }
 
+  nonisolated private static func encodeExpandedReferenceNodes(
+    _ text: String,
+    roleEmojis: [String: String],
+    registrations: [NodeType: Node.Type]
+  ) -> String? {
+    guard let parts = ChatReferenceCopy.parseExpandedReferences(text, roleEmojis: roleEmojis) else { return nil }
+    var lines: [[ChatReferenceCopy.ParsedPart]] = [[]]
+    for part in parts {
+      if part.token != nil {
+        lines[lines.count - 1].append(part)
+        continue
+      }
+      let sublines = part.text.components(separatedBy: "\n")
+      for (index, sub) in sublines.enumerated() {
+        if index > 0 { lines.append([]) }
+        if !sub.isEmpty {
+          lines[lines.count - 1].append(
+            ChatReferenceCopy.ParsedPart(text: sub, token: nil, copyText: nil, roleId: nil, roleName: nil)
+          )
+        }
+      }
+    }
+    let peer = Editor.createHeadless(editorConfig: EditorConfig(theme: Theme(), plugins: []))
+    for (type, klass) in registrations where peer.registeredNodeTypes[type] == nil {
+      try? peer.registerNode(nodeType: type, class: klass)
+    }
+    var encoded: String?
+    try? peer.update {
+      func buildLine(_ lineParts: [ChatReferenceCopy.ParsedPart]) -> [Node] {
+        lineParts.map { part in
+          if let token = part.token {
+            let node = ChatReferenceNode(text: part.text, key: nil)
+            node.referenceToken = token
+            node.copyText = part.copyText
+            return node
+          }
+          return createTextNode(text: part.text)
+        }
+      }
+      let nodes: [Node]
+      if lines.count == 1 {
+        nodes = buildLine(lines[0])
+      } else {
+        nodes = try lines.map { lineParts in
+          let paragraph = createParagraphNode()
+          let children = buildLine(lineParts)
+          if !children.isEmpty { try paragraph.append(children) }
+          return paragraph
+        }
+      }
+      guard !nodes.isEmpty else { return }
+      let data = try JSONEncoder().encode(nodes)
+      encoded = String(data: data, encoding: .utf8)
+    }
+    return encoded
+  }
+
   private func pasteContent(_ providers: [NSItemProvider], plainTextOnly: Bool) {
     guard isEditable else { return }
     if !plainTextOnly, onPasteItems?(providers) == true { return }
     unmarkText()
     let job = ComposerPasteJob(editor: editor, providers: providers)
     let richPaste = composerRichPaste
+    let roleEmojis = knownRoleEmojis
     let plain = plainTextOnly || ((try? richPaste.prefersPlainText(in: editor)) ?? false)
     Task { @MainActor [weak self] in
       let rawSources = await PasteboardReader.sources(job.providers, plainTextOnly: plain)
       let hasLexical = rawSources.contains { $0.kind == .lexical }
-      let sources = hasLexical ? rawSources : rawSources.filter { source in
+      var preparedSources = hasLexical ? rawSources : rawSources.filter { source in
         !(source.kind == .markdown && ChatReferenceCopy.containsExpandedReference(source.text))
       }
+      if !plain && !hasLexical,
+         let candidate = rawSources.first(where: { $0.kind == .plain }) ?? rawSources.first(where: { $0.kind == .markdown }),
+         let encoded = Self.encodeExpandedReferenceNodes(
+           candidate.text,
+           roleEmojis: roleEmojis,
+           registrations: job.editor.registeredNodeTypes
+         ) {
+        preparedSources.insert(PasteSource(kind: .lexical, text: encoded), at: 0)
+      }
+      let sources = preparedSources
       let trial = await Task.detached { try? richPaste.trial(sources, for: job.editor) }.value
       guard let self, self.isEditable else { return }
       guard let trial else {
