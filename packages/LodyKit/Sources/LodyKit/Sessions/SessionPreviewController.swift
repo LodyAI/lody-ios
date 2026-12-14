@@ -762,6 +762,10 @@ private final class SessionPreviewFixture {
       "userTurnId": "live-user",
       "modelInfo": ["name": "Claude Sonnet 4.5", "thoughtLevel": "High"],
     ]
+    if stage >= 1 {
+      liveItems.append(["itemId": "live-read", "type": "tool_call", "kind": "read",
+        "title": "Read ChatStream.swift", "status": "completed", "hasDetail": true])
+    }
     if stage >= 2 {
       liveItems.append(["itemId": "live-reply", "type": "text", "text": "Streaming verification complete."])
       liveEntry["endedAt"] = Int((liveStart.timeIntervalSince1970 + 8) * 1000)

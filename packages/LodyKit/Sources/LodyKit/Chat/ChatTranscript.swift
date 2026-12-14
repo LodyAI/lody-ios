@@ -810,6 +810,7 @@ struct ChatTranscript {
       }
       var visible: [Int] = []
       var groups: [Int: [Int]] = [:]
+      var inlineGroups = Set<Int>()
       if entry.role != "assistant" {
         if processOnly { return [] }
         visible = Array(entry.items.indices)
@@ -850,35 +851,35 @@ struct ChatTranscript {
         })
         visible.sort()
       } else {
-        // Keep prose in place, folding consecutive runs of thoughts and tools separately.
-        var toolStart: Int?
-        var thoughtStart: Int?
+        // Prose and standalone cards split activity. A thought/tool transition does not.
+        var start: Int?
         for index in entry.items.indices {
           let item = entry.items[index]
           if item.hidesFromTranscript || (item.type == "tool_call" && item.kind == "think") { continue }
-          if item.type == "thought" {
-            toolStart = nil
-            if let start = thoughtStart {
-              groups[start, default: []].append(index)
-            } else {
-              thoughtStart = index
-              groups[index] = [index]
-              visible.append(index)
-            }
-          } else if item.type == "tool_call", item.kind != "switch_mode", !item.isContextCompaction {
-            thoughtStart = nil
-            if let start = toolStart {
-              groups[start, default: []].append(index)
-            } else {
-              toolStart = index
-              groups[index] = [index]
-              visible.append(index)
-            }
+          if item.type == "thought" || (item.type == "tool_call" && item.kind != "switch_mode" && !item.isContextCompaction) {
+            let first = start ?? index
+            groups[first, default: []].append(index)
+            if item.type == "thought" { inlineGroups.insert(first) }
+            if start != nil { continue }
+            start = first
           } else {
-            toolStart = nil
-            thoughtStart = nil
-            visible.append(index)
+            start = nil
           }
+          visible.append(index)
+        }
+      }
+      let firstGroup = groups.keys.min()
+      func groupID(_ index: Int) -> String {
+        entry.id + ":process" + (index == firstGroup ? "" : ":" + entry.items[index].itemId)
+      }
+      let collapsedWork = folds && !expandedWork.contains(entry.id)
+      // Reuse the normal item renderer so inline tools keep their details and permission actions.
+      if !expandedThoughts.isEmpty && !inlineGroups.isEmpty {
+        visible = visible.flatMap { index -> [Int] in
+          if inlineGroups.contains(index), expandedThoughts.contains(groupID(index)), let indices = groups[index] {
+            return indices
+          }
+          return [index]
         }
       }
       var result: [ChatRow] = []
@@ -930,7 +931,7 @@ struct ChatTranscript {
             if !row.disclosed { absorbed = groups.keys.min() }
           } else if !entry.finished, entry.holdOpen != true, entry.executionId == nil,
                     let first = visible.first(where: { entry.items[$0].type != "subagent_task" }),
-                    let indices = groups[first], entry.items[first].type != "thought" {
+                    let indices = groups[first], !inlineGroups.contains(first) {
             let process = indices.map { entry.items[$0] }
             let tail = entry.items.indices.last {
               let item = entry.items[$0]
@@ -955,32 +956,26 @@ struct ChatTranscript {
             return !item.hidesFromTranscript && !(item.type == "tool_call" && item.kind == "think")
           }
           let running = entry.isRunning && indices.last == tail
-          let firstGroup = index == groups.keys.min()
           // Only a step waiting on the person flags the summary; a failed command needs no special
           // treatment (its own row says it failed).
           let attention = needsPermission
-          var title = ChatProcessSummary.title(items: process, running: running)
+          // Desktop uses the tool counts alone when the group also contains thoughts.
+          let mixed = inlineGroups.contains(index) && process.contains { $0.type == "tool_call" }
+          var title = ChatProcessSummary.title(items: process, running: running, includesThought: !mixed)
           if !running, !folds, let duration = process.first?.processDurationMs {
             let summary = ChatProcessSummary.title(items: process, running: false, includesThought: false)
             title = ChatWorkDuration.title(duration, running: false)
             if !summary.isEmpty { title += " · " + summary }
           }
-          let isThoughtGroup = process.allSatisfy { $0.type == "thought" } && !(folds && !expandedWork.contains(entry.id))
-          var groupRow = ChatRow(id: entry.id + ":process" + (firstGroup ? "" : ":" + entry.items[index].itemId), entryID: entry.id, kind: "summary",
+          let startID = collapsedWork ? "" : entry.items[index].itemId
+          var groupRow = ChatRow(id: groupID(index), entryID: entry.id, kind: "summary",
             text: title,
             symbol: ChatProcessSummary.mark(attention: attention),
-            processStartID: isThoughtGroup ? "__thought__" : (folds && !expandedWork.contains(entry.id) ? "" : entry.items[index].itemId),
+            processStartID: inlineGroups.contains(index) ? "__thought__" : startID,
             actionable: true, running: running, attention: attention)
-          groupRow.disclosed = isThoughtGroup && expandedThoughts.contains(groupRow.id)
+          groupRow.disclosed = inlineGroups.contains(index) && expandedThoughts.contains(groupRow.id)
           result.append(groupRow)
-          if groupRow.disclosed {
-            for item in process {
-              result.append(ChatRow(id: entry.id + ":" + item.itemId, entryID: entry.id, kind: "thought",
-                text: item.text ?? "", symbol: "", itemID: item.itemId,
-                streaming: entry.isRunning && item.itemId == entry.textTailID))
-            }
-          }
-          continue
+          if !groupRow.disclosed { continue }
         }
         let item = entry.items[index]
         if let operation = item.operation {
@@ -1062,7 +1057,7 @@ struct ChatTranscript {
             }?.itemId ?? ""
           }
         case "text": break
-        case "thought": row.symbol = "brain"
+        case "thought": row.symbol = processOnly ? "brain" : ""
         case "tool_call" where item.isContextCompaction:
           // Web `ToolCallBlock` compaction status: live while pending, then its outcome.
           let compacting = item.status == "pending" || item.status == "in_progress"
