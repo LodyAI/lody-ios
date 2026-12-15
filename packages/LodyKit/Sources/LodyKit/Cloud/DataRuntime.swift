@@ -1,4 +1,5 @@
 import LodyRuntime
+import os
 import LodyCore
 import WebKit
 import UIKit
@@ -19,8 +20,7 @@ protocol DataRuntimeBackend: AnyObject {
   func trimMemory()
   func lockE2EE(reason: E2EELockReason)
   func recoverIfRestartLimitReached()
-  func reconnectSession(_ id: String, recoverRestartLimit: Bool)
-  func openSession(_ id: String)
+  func openSession(_ params: RuntimeContract.OpenSessionParams)
   func loadOlderSession(_ id: String)
   func closeSession(_ id: String)
   func ensureSession(_ id: String) async throws
@@ -71,12 +71,8 @@ final class WebViewRuntimeBackend: DataRuntimeBackend {
     runtime.recoverWebViewIfRestartLimitReached()
   }
 
-  func reconnectSession(_ id: String, recoverRestartLimit: Bool) {
-    runtime.reconnectWebViewSession(id, recoverRestartLimit: recoverRestartLimit)
-  }
-
-  func openSession(_ id: String) {
-    runtime.openWebViewSession(id)
+  func openSession(_ params: RuntimeContract.OpenSessionParams) {
+    runtime.dispatch(RuntimeContract.Calls.OpenSession.self, params)
   }
 
   func loadOlderSession(_ id: String) {
@@ -88,7 +84,8 @@ final class WebViewRuntimeBackend: DataRuntimeBackend {
   }
 
   func ensureSession(_ id: String) async throws {
-    try await runtime.ensureWebViewSession(id)
+    guard let channel = runtime.channel else { throw RuntimeFailure(code: "not_ready", retryable: true) }
+    _ = try await channel.call(RuntimeContract.Calls.EnsureSession.self, .init(sessionId: id))
   }
 
   func status() -> [String: any Sendable] {
@@ -1055,9 +1052,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     build(reason: "create_retry")
   }
   func reconnectSession(_ id: String, recoverRestartLimit: Bool = false) {
-    activeBackend.reconnectSession(id, recoverRestartLimit: recoverRestartLimit)
-  }
-  fileprivate func reconnectWebViewSession(_ id: String, recoverRestartLimit: Bool = false) {
+    if backendKind == .rust { openSession(id); return }
     guard workspace != nil, phase != "stopped", reason != "protocol_mismatch" else { return }
     if restartLimitReached {
       guard recoverRestartLimit, !backgrounded, sessionId == id else { return }
@@ -1070,10 +1065,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   func openSession(_ id: String) {
     if sessionId != id { sessionHistoryStart = nil; sessionHistoryAnchorId = nil; sessionSnapshot = nil; overflowReported = nil }
     sessionId = id
-    activeBackend.openSession(id)
-  }
-  fileprivate func openWebViewSession(_ id: String) {
-    dispatch(RuntimeContract.Calls.OpenSession.self, .init(sessionId: id, historyStart: sessionHistoryStart, historyAnchorId: sessionHistoryAnchorId))
+    activeBackend.openSession(.init(sessionId: id, historyStart: sessionHistoryStart, historyAnchorId: sessionHistoryAnchorId))
   }
   func loadOlderSession(_ id: String) {
     activeBackend.loadOlderSession(id)
@@ -1108,16 +1100,12 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     dispatch(RuntimeContract.Calls.CloseSession.self, .init())
   }
   func ensureSession(_ id: String) async throws {
-    try await activeBackend.ensureSession(id)
-  }
-  fileprivate func ensureWebViewSession(_ id: String) async throws {
-    guard let workspace, !id.isEmpty, WorkspaceModePins.shared.allowsRuntime(workspace),
-          health.ready, contractReady, let channel else {
+    guard let workspace, !id.isEmpty, modePins.allowsRuntime(workspace), sessionCallsReady else {
       throw RuntimeFailure(code: "not_ready", retryable: true)
     }
     externalReserveCounts[id, default: 0] += 1
     do {
-      _ = try await channel.call(RuntimeContract.Calls.EnsureSession.self, .init(sessionId: id))
+      try await activeBackend.ensureSession(id)
     } catch {
       let next = (externalReserveCounts[id] ?? 1) - 1
       if next > 0 { externalReserveCounts[id] = next } else { externalReserveCounts.removeValue(forKey: id) }
@@ -1134,7 +1122,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   /// Non-disruptively loads a session's latest window for context-menu preview without replacing
   /// the foreground session or sending read receipts. Returns a cancel closure to release the peek.
   func peekSession(_ id: String, onUpdate: @escaping @MainActor (String) -> Void) -> @MainActor () -> Void {
-    guard let workspace, !userId.isEmpty, !id.isEmpty, WorkspaceModePins.shared.allowsRuntime(workspace) else {
+    guard let workspace, !userId.isEmpty, !id.isEmpty, modePins.allowsRuntime(workspace) else {
       return {}
     }
     let token = UUID()
@@ -1145,14 +1133,14 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     }
     let needsFetch = sessionId != id && !previewReserved.contains(id)
     var fetchTask: Task<Void, Never>?
-    if needsFetch, health.ready, contractReady, let channel {
+    if needsFetch, sessionCallsReady {
       previewReserved.insert(id)
       let scopeWorkspace = workspace
       let scopeGeneration = generation
       fetchTask = Task { @MainActor [weak self] in
-        guard let self else { return }
+        guard let self, !Task.isCancelled, self.workspace == scopeWorkspace, self.generation == scopeGeneration else { return }
         do {
-          _ = try await channel.call(RuntimeContract.Calls.EnsureSession.self, .init(sessionId: id))
+          try await self.activeBackend.ensureSession(id)
         } catch {
           // Preview falls back gracefully to cached or empty state on failure.
         }
@@ -1311,11 +1299,17 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
           self.armTimer()
         }
       case .gap:
+        if DataRuntimeDiagnostics.webViewForbidden {
+          Logger(subsystem: "ai.lody.mobile", category: "DataRuntime").error("CatalogDelta.gap")
+        }
         if epoch == self.catalogFailureEpoch { self.requestCatalogBaseline() }
       case .limit:
         self.catalogWait = .idle
         self.publish("failed", reason: "catalog_limit")
       case .committed(let update):
+        if DataRuntimeDiagnostics.webViewForbidden, let catalog = update?.catalog {
+          Logger(subsystem: "ai.lody.mobile", category: "DataRuntime").notice("Catalog committed machines=\(catalog.machineIds.count) projects=\(catalog.projects.count) sessions=\(catalog.sessions.count)")
+        }
         // An old revision's heartbeat cannot satisfy a pending baseline request.
         guard update != nil || self.catalogWait == .idle else { return }
         self.catalogWait = .idle
@@ -1436,8 +1430,7 @@ private final class PlaceholderInitBackend: DataRuntimeBackend {
   func trimMemory() {}
   func lockE2EE(reason: E2EELockReason) {}
   func recoverIfRestartLimitReached() {}
-  func reconnectSession(_ id: String, recoverRestartLimit: Bool) {}
-  func openSession(_ id: String) {}
+  func openSession(_ params: RuntimeContract.OpenSessionParams) {}
   func loadOlderSession(_ id: String) {}
   func closeSession(_ id: String) {}
   func ensureSession(_ id: String) async throws {}

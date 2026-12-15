@@ -22,6 +22,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
 
   private var client: (any MobileLodyClientProtocol)?
   private var activation: Task<Void, Never>?
+  private var sessionDispatch: Task<Void, Never>?
   private enum Attachment { case detached, verified, ready }
   private var attachment: Attachment = .detached
   private var authBridge: HostAuthBridge?
@@ -185,6 +186,8 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   }
 
   private func releaseClient() {
+    sessionDispatch?.cancel()
+    sessionDispatch = nil
     activation?.cancel()
     activation = nil
     attachment = .detached
@@ -288,34 +291,31 @@ final class RustRuntimeBackend: DataRuntimeBackend {
 
   func recoverIfRestartLimitReached() {}
 
-  func reconnectSession(_ id: String, recoverRestartLimit: Bool) {
-    _ = recoverRestartLimit
-    openSession(id)
-  }
-
-  func openSession(_ id: String) {
-    executeSessionCommand(action: "open", sessionId: id, operation: "open_session")
+  func openSession(_ params: RuntimeContract.OpenSessionParams) {
+    guard !params.sessionId.isEmpty else { return }
+    dispatchRuntimeCall(RuntimeContract.Calls.OpenSession.self, params, operation: "open_session")
   }
 
   func loadOlderSession(_ id: String) {
-    executeSessionCommand(action: "load_older", sessionId: id, operation: "load_older_session")
+    guard !id.isEmpty else { return }
+    dispatchRuntimeCall(RuntimeContract.Calls.LoadOlderSession.self, .init(sessionId: id), operation: "load_older_session")
   }
 
   func closeSession(_ id: String) {
-    executeSessionCommand(action: "close", sessionId: id, operation: "close_session")
+    guard !id.isEmpty else { return }
+    dispatchRuntimeCall(RuntimeContract.Calls.CloseSession.self, .init(), operation: "close_session")
   }
 
   func ensureSession(_ id: String) async throws {
-    guard let client, let workspace, !id.isEmpty, modePins.allowsRuntime(workspace) else {
-      throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-    }
+    guard !id.isEmpty else { throw RuntimeFailure(code: "not_ready", retryable: true) }
     do {
-      let command = try Self.encodeSessionCommand(action: "ensure", workspaceId: workspace, sessionId: id)
-      _ = try await runClientBlocking {
-        try client.executeJson(commandJson: command)
-      }
+      _ = try await performRuntimeCall(RuntimeContract.Calls.EnsureSession.self, .init(sessionId: id))
     } catch {
       recordBackendError(operation: "ensure_session", error: error)
+      // Outbox retries only typed, explicitly unwritten ensure failures.
+      if let code = (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String {
+        throw RuntimeFailure(code: code)
+      }
       throw error
     }
   }
@@ -332,16 +332,6 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   }
 
   // MARK: - Private
-
-  private func executeSessionCommand(action: String, sessionId: String, operation: String) {
-    guard let client, let workspace, !sessionId.isEmpty else { return }
-    do {
-      let command = try Self.encodeSessionCommand(action: action, workspaceId: workspace, sessionId: sessionId)
-      _ = try client.executeJson(commandJson: command)
-    } catch {
-      recordBackendError(operation: operation, error: error)
-    }
-  }
 
   func recordBackendError(operation: String, error: any Error) {
     let rawCode: String
@@ -391,19 +381,28 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     }
   }
 
-  func dispatchRuntimeCall<C: RuntimeCall>(_ call: C.Type, _ params: C.Params) {
+  func dispatchRuntimeCall<C: RuntimeCall>(_ call: C.Type, _ params: C.Params, operation: String? = nil) {
     let scope = generation
-    Task { [weak self] in
-      guard let self, self.generation == scope, self.isStarted else { return }
+    // closeSession has no ID. A late close must never overtake the next open.
+    let ordered = [RuntimeContract.Calls.OpenSession.method, RuntimeContract.Calls.CloseSession.method,
+      RuntimeContract.Calls.LoadOlderSession.method, RuntimeContract.Calls.RestoreSessions.method].contains(C.method)
+    let previous = ordered ? sessionDispatch : nil
+    let task = Task { [weak self] in
+      await previous?.value
+      guard let self, !Task.isCancelled, self.generation == scope, self.isStarted else { return }
       let isCatalog = C.method == RuntimeContract.Calls.RequestCatalog.method
       if isCatalog && self.attachment != .ready { return }
       do {
         _ = try await self.performRuntimeCall(call, params)
+        if isCatalog, DataRuntimeDiagnostics.webViewForbidden, self.generation == scope {
+          Self.logger.notice("Rust requestCatalog succeeded")
+        }
       } catch {
         guard self.generation == scope, self.isStarted else { return }
-        self.recordBackendError(operation: isCatalog ? "request_catalog" : C.method.lowercased(), error: error)
+        self.recordBackendError(operation: operation ?? (isCatalog ? "request_catalog" : C.method.lowercased()), error: error)
       }
     }
+    if ordered { sessionDispatch = task }
   }
 
   private func handleClientEvent(_ event: MobileClientEvent) {
@@ -413,6 +412,17 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         let envelope = try JSONDecoder().decode(RuntimeEventEnvelope.self, from: Data(eventJson.utf8))
         guard attachment != .detached, envelope.workspaceId == nil || envelope.workspaceId == workspace else {
           throw MobileClientError.failed(code: "runtime_scope_mismatch", message: "Inactive workspace")
+        }
+        if DataRuntimeDiagnostics.webViewForbidden {
+          switch envelope.event {
+          case .catalogDelta(let frame):
+            Self.logger.notice("Rust catalogDelta table=\(frame.table.rawValue, privacy: .public) revision=\(frame.revision) index=\(frame.index) total=\(frame.total)")
+          case .synced(let sync):
+            Self.logger.notice("Rust synced revision=\(sync.revision)")
+          case .machinePresence(let presence):
+            Self.logger.notice("Rust machinePresence state=\(presence.state.rawValue, privacy: .public) online=\(presence.onlineMachineIds.count)")
+          default: break
+          }
         }
         onRuntimeEvent(envelope.event)
       } catch {
@@ -494,21 +504,6 @@ final class RustRuntimeBackend: DataRuntimeBackend {
             modePins.allowsRuntime(workspace) else { return }
       onTodayDatesChanged(changed.toContract())
     }
-  }
-
-  private static func encodeSessionCommand(action: String, workspaceId: String, sessionId: String) throws -> String {
-    let payload: [String: Any] = [
-      "schemaVersion": 1,
-      "command": [
-        "domain": "session",
-        "action": action,
-        "workspace_id": workspaceId,
-        "session_id": sessionId,
-        "payload": [String: Any](),
-      ],
-    ]
-    let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
-    return String(decoding: data, as: UTF8.self)
   }
 }
 

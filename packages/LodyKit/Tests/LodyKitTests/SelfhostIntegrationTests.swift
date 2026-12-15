@@ -41,7 +41,7 @@ struct SelfhostIntegrationTests {
 
   @Test("RustRuntimeBackend records client errors instead of swallowing them")
   @MainActor
-  func rustRuntimeBackendRecordsErrors() throws {
+  func rustRuntimeBackendRecordsErrors() async throws {
     let tempDir = FileManager.default.temporaryDirectory
       .appendingPathComponent("lody-selfhost-test-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -67,7 +67,11 @@ struct SelfhostIntegrationTests {
     backend.start(workspace: "ws-err", owner: "owner-1", userId: "user-1", genesisHash: nil)
     #expect(backend.errorCount == 0)
 
-    backend.openSession("sess-1")
+    backend.openSession(.init(sessionId: "sess-1"))
+    let deadline = ContinuousClock.now + .seconds(3)
+    while backend.errorCount == 0, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(5))
+    }
     #expect(backend.errorCount == 1)
     #expect(backend.lastErrorOperation == "open_session")
     #expect(backend.lastErrorCode == "session_open_failed")
@@ -271,11 +275,13 @@ private final class FailingMobileLodyClient: MobileLodyClientProtocol, @unchecke
   func trimMemory() throws {}
   func stop() throws {}
   func runtimeCall(method: String, paramsJson: String) throws -> String {
+    if method == "openSession" {
+      throw MobileClientError.failed(code: "session_open_failed", message: "injected open error")
+    }
     throw MobileClientError.failed(code: "unsupported_method", message: method)
   }
   func executeJson(commandJson: String) throws -> String {
-    _ = commandJson
-    throw MobileClientError.failed(code: "session_open_failed", message: "injected open error")
+    return "{}"
   }
   func openExternalDoc(workspaceId: String, docId: String) throws -> MobileOpenedDoc {
     MobileOpenedDoc(handleId: "h", workspaceId: workspaceId, docId: docId, snapshotBytes: Data())

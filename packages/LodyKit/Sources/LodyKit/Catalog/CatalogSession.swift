@@ -274,7 +274,10 @@ final class CatalogSession {
     if ["starting", "failed", "stopped", "background"].contains(phase) {
       snapshot.presence = CatalogPresence(workspaceId: watch.workspaceId)
     }
-    let loading = ["starting", "syncing", "background"].contains(phase)
+    // Rust can accept calls before its first synced revision. Publishing an empty,
+    // loaded catalog here would start pairing even for a populated workspace.
+    let awaitingBaseline = phase == "live" && runtime?.backendKind == .rust && !watch.received
+    let loading = awaitingBaseline || ["starting", "syncing", "background"].contains(phase)
     let connected = !["offline", "failed", "stopped"].contains(phase)
     if !connected { watch.state = "offline" }
     else if loading { watch.state = "syncing" }

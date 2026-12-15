@@ -120,6 +120,7 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     var todayListener: (any MobileTodayEventListener)?
     private var calls: [(method: String, params: String)] = []
     var runtimeCalls: [(method: String, params: String)] { lock.withLock { calls } }
+    var runtimeReplies: [String: String] = [:]
     var unsupportedMethods: Set<String> = []
     var jsonReplyProvider: ((String) throws -> String)?
 
@@ -183,7 +184,7 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
         if unsupportedMethods.contains(method) {
           throw MobileClientError.failed(code: "unsupported_method", message: method)
         }
-        return "{}"
+        return runtimeReplies[method] ?? "{}"
       }
     }
 
@@ -692,6 +693,195 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     if DataRuntimeDiagnostics.webViewForbidden {
       XCTAssertEqual(DataRuntimeDiagnostics.webViewInstantiationCount, 0)
     }
+  }
+
+  func testRustSessionEventsReachLiveFeedAndRestoreHistoryWithoutWebView() async throws {
+    let before = DataRuntimeDiagnostics.webViewInstantiationCount
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let client = MockMobileLodyClient()
+    let runtime = try startCatalogRuntime(in: dir, client: client)
+    let previous = DataRuntime.current
+    DataRuntime.current = runtime
+    defer { DataRuntime.current = previous; runtime.stop() }
+    let listener = try XCTUnwrap(client.eventListener)
+    try await waitForBridge { client.runtimeCalls.count == 1 }
+
+    var updates: [SessionRuntimeEvent] = []
+    let cancel = SessionFeedService.live.watch("s") { event in
+      if event.sessionId == "s" { updates.append(event) }
+    }
+    defer { cancel() }
+    try await waitForBridge { client.runtimeCalls.last?.method == "openSession" }
+    let transcript = """
+    {"v":1,"revision":7,"status":"idle","entries":[
+      {"id":"u","role":"user","text":"Hello"},
+      {"id":"a","role":"assistant","userTurnId":"u","finished":true,"items":[{"type":"text","text":"Hi"}]}
+    ]}
+    """
+    try sendRuntimeEvent(listener, seq: 4, method: "sessionSubscriptions",
+      payload: RuntimeContract.SessionSubscriptionsEvent(ids: ["s", "other"], reserved: ["other"]))
+    try sendRuntimeEvent(listener, seq: 5, method: "session",
+      payload: RuntimeContract.SessionEvent(sessionId: "s", session: transcript, synced: true,
+        historyStart: 8, historyAnchorId: "u"))
+    let preview = #"{"v":1,"revision":4,"entries":[]}"#
+    try sendRuntimeEvent(listener, seq: 6, method: "sessionCache",
+      payload: RuntimeContract.SessionCacheEvent(sessionId: "other", session: preview, synced: true))
+    try await waitForBridge {
+      runtime.cachedPreviewJSON(userId: "user", workspaceId: "ws", sessionId: "other") == preview
+    }
+    XCTAssertEqual(runtime.reservedSessions, ["other"])
+    let snapshot = try XCTUnwrap(runtime.sessionSnapshot)
+    XCTAssertEqual(snapshot.generation, runtime.generation)
+    XCTAssertEqual(snapshot.json, transcript)
+    let facts = try XCTUnwrap(SessionEnvelope.prepare(snapshot.json)).transcript
+    XCTAssertEqual(facts.entryIds, ["u", "a"])
+    XCTAssertEqual(facts.replied, ["u"])
+    XCTAssertEqual(updates.map(\.session), [transcript])
+    XCTAssertEqual(updates.first?.generation, runtime.generation)
+    runtime.reconnectSession("s")
+    try await waitForBridge { client.runtimeCalls.count == 3 }
+    let open = try XCTUnwrap(client.runtimeCalls.last)
+    XCTAssertEqual(open.method, "openSession")
+    let reopened = try JSONDecoder().decode(RuntimeContract.OpenSessionParams.self, from: Data(open.params.utf8))
+    XCTAssertEqual(reopened, .init(sessionId: "s", historyStart: 8, historyAnchorId: "u"))
+
+    runtime.start(workspace: "ws", owner: "owner", userId: "user")
+    let next = try XCTUnwrap(client.eventListener)
+    next.onClientEvent(event: .init(seq: 2, timestampMs: 0, kind: .catalog(event:
+      .workspaceAttached(workspaceId: "ws", securityMode: .plaintext))))
+    next.onClientEvent(event: .init(seq: 3, timestampMs: 0, kind: .status(status: .ready(activeWorkspace: "ws"))))
+    try await waitForBridge { client.runtimeCalls.contains { $0.method == "restoreSessions" } }
+    let restore = try XCTUnwrap(client.runtimeCalls.first { $0.method == "restoreSessions" })
+    let restored = try JSONDecoder().decode(RuntimeContract.RestoreSessionsParams.self, from: Data(restore.params.utf8))
+    XCTAssertEqual(restored, .init(ids: ["s", "other"], current: "s", reserved: ["other"], historyStart: 8, historyAnchorId: "u"))
+    XCTAssertNil(runtime.channel)
+    XCTAssertNil(runtime.webView)
+    XCTAssertEqual(DataRuntimeDiagnostics.webViewInstantiationCount, before)
+  }
+
+  func testRustSessionCallsUseContractMethodsAndRawParamsWithoutWebView() async throws {
+    let before = DataRuntimeDiagnostics.webViewInstantiationCount
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let client = MockMobileLodyClient()
+    client.runtimeReplies = [
+      "sendTurn": #"{"state":"queued","id":"turn"}"#,
+      "controlTurn": #"{"state":"stopped"}"#,
+      "respondPermission": #"{"state":"accepted"}"#,
+      "checkTurnQuota": #"{"state":"not_sent","reason":"free_session_turn_limit_reached"}"#,
+      "createSession": #"{"state":"rejected","reason":"machine_not_ready"}"#,
+    ]
+    let runtime = try startCatalogRuntime(in: dir, client: client)
+    defer { runtime.stop() }
+    try await waitForBridge { client.runtimeCalls.count == 1 }
+    runtime.openSession("s")
+    try await waitForBridge { client.runtimeCalls.last?.method == "openSession" }
+    try await runtime.ensureSession("s")
+    XCTAssertEqual(runtime.externalReserveCounts["s"], 1)
+    runtime.loadOlderSession("s")
+    try await waitForBridge { client.runtimeCalls.last?.method == "loadOlderSession" }
+    let send: String = try await withCheckedThrowingContinuation {
+      runtime.sendTurn(#"{"sessionId":"s","id":"turn","machineId":"m","text":"Hello","modelId":null}"#, sink: .continuation($0))
+    }
+    XCTAssertEqual(DataRuntime.scope(send)?["state"] as? String, "queued")
+    let control: String = try await withCheckedThrowingContinuation {
+      runtime.controlTurn(#"{"sessionId":"s","machineId":"m","turnId":"turn","action":"stop"}"#, sink: .continuation($0))
+    }
+    XCTAssertEqual(DataRuntime.scope(control)?["state"] as? String, "stopped")
+    let permission = RuntimeContract.RespondPermissionParams(
+      sessionId: "s", entryId: "e", itemId: "i", requestId: "r", optionId: "allow")
+    let response = try await runtime.perform(RuntimeContract.Calls.RespondPermission.self, permission)
+    XCTAssertEqual(response.state, .accepted)
+    let quota: String = try await withCheckedThrowingContinuation {
+      runtime.sendTurn(#"{"sessionId":"s","machineId":"m","text":"File","attachments":[{"id":"file"}]}"#, sink: .continuation($0))
+    }
+    XCTAssertEqual(DataRuntime.scope(quota)?["reason"] as? String, "free_session_turn_limit_reached")
+    let creation: String = try await withCheckedThrowingContinuation {
+      runtime.createSession(#"{"workspaceId":"ws","sessionId":"new","machineId":"m","userId":"user","title":"New","agentConfigId":"cfg"}"#, sink: .continuation($0))
+    }
+    XCTAssertEqual(DataRuntime.scope(creation)?["reason"] as? String, "machine_not_ready")
+    runtime.closeSession("s")
+    try await waitForBridge { client.runtimeCalls.last?.method == "closeSession" }
+    let calls = client.runtimeCalls
+    XCTAssertEqual(calls.map(\.method), ["requestCatalog", "openSession", "ensureSession", "loadOlderSession",
+      "sendTurn", "controlTurn", "respondPermission", "checkTurnQuota", "createSession", "closeSession"])
+    func params(_ method: String) throws -> Data {
+      Data(try XCTUnwrap(calls.first { $0.method == method }).params.utf8)
+    }
+    let decoder = JSONDecoder()
+    for method in ["openSession", "ensureSession", "loadOlderSession"] {
+      XCTAssertEqual(try decoder.decode([String: String].self, from: params(method)), ["sessionId": "s"])
+    }
+    XCTAssertEqual(try decoder.decode([String: String].self, from: params("closeSession")), [:])
+    let sent = try decoder.decode(RuntimeContract.SendTurnParams.self, from: params("sendTurn"))
+    XCTAssertEqual(sent.sessionId, "s")
+    XCTAssertEqual(sent.id, "turn")
+    XCTAssertEqual(sent.text, "Hello")
+    XCTAssertEqual(sent.modelId, .init(value: nil))
+    XCTAssertEqual(try decoder.decode(RuntimeContract.ControlTurnParams.self, from: params("controlTurn")),
+      .init(action: .stop, sessionId: "s", machineId: "m", turnId: "turn"))
+    XCTAssertEqual(try decoder.decode(RuntimeContract.RespondPermissionParams.self, from: params("respondPermission")), permission)
+    XCTAssertFalse(client.executedCommands.contains { $0.contains(#""domain":"session""#) })
+    runtime.openSession("first")
+    runtime.closeSession("first")
+    runtime.openSession("second")
+    try await waitForBridge { client.runtimeCalls.count == calls.count + 3 }
+    XCTAssertEqual(client.runtimeCalls.suffix(3).map(\.method), ["openSession", "closeSession", "openSession"])
+    XCTAssertNil(runtime.webView)
+    XCTAssertNil(runtime.channel)
+    XCTAssertEqual(DataRuntimeDiagnostics.webViewInstantiationCount, before)
+    if DataRuntimeDiagnostics.webViewForbidden { XCTAssertEqual(before, 0) }
+  }
+
+  func testRustSessionErrorsPreserveCodeAndRollBackReserve() async throws {
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let client = MockMobileLodyClient()
+    client.unsupportedMethods = ["ensureSession", "sendTurn", "controlTurn", "respondPermission", "itemDetail", "sessionLiveStatus"]
+    let runtime = try startCatalogRuntime(in: dir, client: client)
+    defer { runtime.stop() }
+    try await waitForBridge { client.runtimeCalls.count == 1 }
+    runtime.openSession("s")
+    try await waitForBridge { client.runtimeCalls.last?.method == "openSession" }
+    do {
+      try await runtime.ensureSession("s")
+      XCTFail("Expected ensure failure")
+    } catch let failure as RuntimeFailure {
+      XCTAssertEqual(failure.code, "unsupported_method")
+    }
+    XCTAssertNil(runtime.externalReserveCounts["s"])
+    func expectUnsupported(_ method: String, _ work: @MainActor () async throws -> Void) async {
+      do {
+        try await work()
+        XCTFail("Expected unsupported_method for \(method)")
+      } catch {
+        XCTAssertEqual((error as NSError).userInfo[DataRuntime.failureCodeKey] as? String, "unsupported_method")
+      }
+      XCTAssertEqual(client.runtimeCalls.last?.method, method)
+    }
+    await expectUnsupported("sendTurn") {
+      let _: String = try await withCheckedThrowingContinuation {
+        runtime.sendTurn(#"{"sessionId":"s","machineId":"m","text":"Hello"}"#, sink: .continuation($0))
+      }
+    }
+    await expectUnsupported("controlTurn") {
+      let _: String = try await withCheckedThrowingContinuation {
+        runtime.controlTurn(#"{"sessionId":"s","machineId":"m","turnId":"t","action":"stop"}"#, sink: .continuation($0))
+      }
+    }
+    await expectUnsupported("respondPermission") {
+      _ = try await runtime.perform(RuntimeContract.Calls.RespondPermission.self,
+        .init(sessionId: "s", entryId: "e", itemId: "i", requestId: "r", optionId: "allow"))
+    }
+    await expectUnsupported("itemDetail") {
+      _ = try await runtime.perform(RuntimeContract.Calls.ItemDetail.self, .init(sessionId: "s", entryId: "e", itemId: "i"))
+    }
+    await expectUnsupported("sessionLiveStatus") {
+      _ = try await runtime.perform(RuntimeContract.Calls.SessionLiveStatus.self, .init(workspaceId: "ws", sessionId: "s"))
+    }
+    XCTAssertNil(runtime.channel)
+    XCTAssertNil(runtime.webView)
   }
 
   func testRustRuntimeRejectsAttachmentWithMismatchedSecurityMode() async throws {
