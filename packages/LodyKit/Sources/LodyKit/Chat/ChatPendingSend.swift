@@ -29,6 +29,8 @@ struct ChatPendingSend: Decodable {
   let attachments: [Attachment]
   let status: String
   var displayText: String? = nil
+  /// Portable expanded copy text for the pending bubble (Skill paths, session links, Roles).
+  var copyText: String? = nil
   /// The composer's chips as ranges of `displayText`.
   var references: [ChatTextReference]? = nil
   var startedAt: Double? = nil
@@ -42,4 +44,124 @@ struct ChatPendingSend: Decodable {
   var uploadProgress: [String: ChatAttachmentUploadProgress]? = nil
   /// The composer's quote cards, sent after the text (`ChatMessageQuote`).
   var quotes: [ChatMessageQuote]? = nil
+}
+
+/// Portable reference text matching `cloud-runtime` `mentionPrompt` (`protocol/message-references.ts`).
+/// Lives here because the Share Extension and standalone transcript checks compile this file
+/// without `Lexical`, `ChatReferenceNode.swift`, or `ChatShortcutInsertion.swift`.
+enum ChatReferenceCopy {
+  static let codeBlockPattern = #"```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`+[^`\n]*`+"#
+  static let skillWirePattern = #"(?<!\S)use \/([^\s]+) \[Skill Path\]\(((?:\\.|[^\\)\n])+)\)"#
+  static let sessionWirePattern = #"\[@((?:\\.|[^\]\\\n])*)\]\(lody:\/\/session\/([^)\s]+)\)"#
+  static let roleWirePattern = #"\[Agent Role: ([^\n\]]+?)\s*\(agentRoleId: ([^)\s]+)(?:, agentRoleMachineId: ([^)\s]+))?\)\]"#
+
+  static func unescapeMarkdown(_ text: String) -> String {
+    var result = ""
+    result.reserveCapacity(text.count)
+    var escaped = false
+    for character in text {
+      if escaped {
+        result.append(character)
+        escaped = false
+      } else if character == "\\" {
+        escaped = true
+      } else {
+        result.append(character)
+      }
+    }
+    if escaped { result.append("\\") }
+    return result
+  }
+
+  static func skillPrompt(token: String, path: String) -> String {
+    let cleanToken = token.hasPrefix("$") ? String(token.dropFirst()) : token
+    let destination = path
+      .replacingOccurrences(of: "\\", with: "\\\\")
+      .replacingOccurrences(of: ")", with: "\\)")
+    return "use /\(cleanToken) [Skill Path](\(destination))"
+  }
+
+  static func sessionPrompt(title: String, sessionId: String) -> String {
+    let cleanTitle = title.hasPrefix("@") ? String(title.dropFirst()) : title
+    let escaped = cleanTitle
+      .replacingOccurrences(of: "\\", with: "\\\\")
+      .replacingOccurrences(of: "]", with: "\\]")
+    return "[@\(escaped)](lody://session/\(sessionId))"
+  }
+
+  static func rolePrompt(name: String, target: String) -> String {
+    let parts = target.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
+    let id = String(parts[0])
+    let machineId = parts.count > 1 ? String(parts[1]) : ""
+    if !machineId.isEmpty {
+      return "[Agent Role: \(name) (agentRoleId: \(id), agentRoleMachineId: \(machineId))]"
+    }
+    return "[Agent Role: \(name) (agentRoleId: \(id))]"
+  }
+
+  static func stripRoleEmoji(_ label: String) -> String {
+    guard let space = label.firstIndex(of: " ") else { return label }
+    let prefix = label[..<space]
+    let rest = label[label.index(after: space)...].trimmingCharacters(in: .whitespaces)
+    guard !prefix.isEmpty, !rest.isEmpty else { return label }
+    let isEmojiPrefix = prefix.unicodeScalars.allSatisfy { scalar in
+      !(scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || scalar == "@"))
+    }
+    return isEmojiPrefix ? rest : label
+  }
+
+  static func derivedCopyText(token: String, label: String) -> String {
+    if token.hasPrefix("@session:") {
+      let sessionId = String(token.dropFirst("@session:".count))
+      guard !sessionId.isEmpty else { return token }
+      let title = label == token ? sessionId : label
+      return sessionPrompt(title: title, sessionId: sessionId)
+    }
+    if token.hasPrefix("@role:") {
+      let target = String(token.dropFirst("@role:".count))
+      guard !target.isEmpty else { return token }
+      let id = String(target.split(separator: "@", maxSplits: 1)[0])
+      let name = label == token ? id : stripRoleEmoji(label)
+      return rolePrompt(name: name.isEmpty ? id : name, target: target)
+    }
+    return token
+  }
+
+  /// Fallback reconstruction when an older cached `ChatItem` carries `references` without `copyText`.
+  static func reconstruct(text: String, references: [ChatTextReference]) -> String {
+    guard !references.isEmpty else { return text }
+    let ns = text as NSString
+    var result = ""
+    var cursor = 0
+    for reference in references.sorted(by: { $0.start < $1.start }) {
+      guard reference.start >= cursor, reference.end > reference.start, reference.end <= ns.length else { continue }
+      result += ns.substring(with: NSRange(location: cursor, length: reference.start - cursor))
+      let slice = ns.substring(with: NSRange(location: reference.start, length: reference.end - reference.start))
+      if reference.kind == "message_quote", let quote = reference.quote {
+        result += ChatMessageQuote.wireFormat(quote)
+      } else if reference.kind == "skill", let target = reference.target, !target.isEmpty {
+        result += skillPrompt(token: slice, path: target)
+      } else if reference.kind == "session", let target = reference.target, !target.isEmpty {
+        result += sessionPrompt(title: slice, sessionId: target)
+      } else if reference.kind == "agent_role", let target = reference.target, !target.isEmpty {
+        let name = stripRoleEmoji(slice)
+        let id = String(target.split(separator: "@", maxSplits: 1)[0])
+        result += rolePrompt(name: name.isEmpty ? id : name, target: target)
+      } else if (reference.kind == "file" || reference.kind == "dir"), let target = reference.target, !target.isEmpty {
+        if target.rangeOfCharacter(from: .whitespacesAndNewlines) != nil || target.contains("\"") {
+          let escaped = target
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+          result += "@\"\(escaped)\""
+        } else {
+          result += slice
+        }
+      } else {
+        result += slice
+      }
+      cursor = reference.end
+    }
+    result += ns.substring(from: cursor)
+    return result
+  }
 }

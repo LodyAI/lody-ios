@@ -30,16 +30,21 @@ public struct RichPaste: Sendable {
     case noSelection
   }
 
+  private static func headlessPeer(registrations: [NodeType: Node.Type]) -> Editor {
+    let peer = Editor.createHeadless(editorConfig: EditorConfig(theme: Theme(), plugins: []))
+    for (type, klass) in registrations where peer.registeredNodeTypes[type] == nil {
+      try? peer.registerNode(nodeType: type, class: klass)
+    }
+    return peer
+  }
+
   // Runs on a headless peer so the target editor is untouched until insert(_:into:).
   public func trial(_ sources: [PasteSource], for editor: Editor) throws -> Trial {
     let registrations = editor.registeredNodeTypes
     let hasPlainText = sources.contains { $0.kind == .plain && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     for source in sources {
       if source.kind == .html && source.text.utf8.count > Self.maxHTMLBytes { continue }
-      let peer = Editor.createHeadless(editorConfig: EditorConfig(theme: Theme(), plugins: []))
-      for (type, klass) in registrations where peer.registeredNodeTypes[type] == nil {
-        try? peer.registerNode(nodeType: type, class: klass)
-      }
+      let peer = Self.headlessPeer(registrations: registrations)
       guard let trial = try? makeTrial(source, in: peer) else { continue }
       if source.kind != .plain && hasPlainText && trial.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
       return trial
@@ -47,25 +52,58 @@ public struct RichPaste: Sendable {
     throw PasteError.nothingToPaste
   }
 
+  /// Prepares a paste trial directly from caller-built Lexical nodes in a single headless peer.
+  public func trial(
+    for editor: Editor,
+    source: PasteKind = .lexical,
+    buildNodes: () throws -> [Node]
+  ) throws -> Trial {
+    let peer = Self.headlessPeer(registrations: editor.registeredNodeTypes)
+    var built: Trial?
+    try peer.update {
+      built = try finishTrial(nodes: try buildNodes(), source: source, plainText: nil)
+    }
+    guard let built else { throw PasteError.nothingToPaste }
+    return built
+  }
+
+  /// Exports encoded Lexical nodes on an isolated headless peer using `exporter`.
+  public func export(_ encodedNodes: Data, registrations: [NodeType: Node.Type]) -> String? {
+    let peer = Self.headlessPeer(registrations: registrations)
+    var output: String?
+    try? peer.update {
+      guard let root = getRoot() else { return }
+      let nodes = try JSONDecoder().decode(SerializedNodeArray.self, from: encodedNodes).nodeArray
+      try root.getChildren().forEach { try $0.remove() }
+      try root.append(wrapInlines(nodes))
+      output = exporter.export(root)
+    }
+    return output
+  }
+
   private func makeTrial(_ source: PasteSource, in peer: Editor) throws -> Trial? {
     var result: Trial?
     try peer.update {
-      guard let root = getRoot() else { return }
       let nodes: [Node]
       switch source.kind {
+      case .lexical: nodes = try JSONDecoder().decode(SerializedNodeArray.self, from: Data(source.text.utf8)).nodeArray
       case .html: nodes = try generateNodes(fromHTML: source.text, using: html)
       case .markdown: nodes = try markdown.generateNodes(source.text)
       case .plain: nodes = try plainTextNodes(source.text)
       }
-      guard !nodes.isEmpty, source.kind == .plain || count(nodes) <= Self.maxNodes else { return }
-      try flattenNestedCode(nodes)
-      let encoded = try JSONEncoder().encode(nodes)
-      try root.getChildren().forEach { try $0.remove() }
-      try root.append(wrapInlines(nodes))
       let plain = source.kind == .plain ? source.text.replacingOccurrences(of: "\r\n", with: "\n") : nil
-      result = Trial(source: source.kind, nodes: encoded, markdown: exporter.export(root), plainText: plain)
+      result = try finishTrial(nodes: nodes, source: source.kind, plainText: plain)
     }
     return result
+  }
+
+  private func finishTrial(nodes: [Node], source: PasteKind, plainText: String?) throws -> Trial? {
+    guard let root = getRoot(), !nodes.isEmpty, source == .plain || count(nodes) <= Self.maxNodes else { return nil }
+    try flattenNestedCode(nodes)
+    let encoded = try JSONEncoder().encode(nodes)
+    try root.getChildren().forEach { try $0.remove() }
+    try root.append(wrapInlines(nodes))
+    return Trial(source: source, nodes: encoded, markdown: exporter.export(root), plainText: plainText)
   }
 
   public func insert(_ trial: Trial, into editor: Editor) throws {

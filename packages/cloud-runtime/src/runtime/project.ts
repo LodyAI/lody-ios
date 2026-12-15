@@ -133,7 +133,13 @@ export type ItemSummary =
         output: string;
       }[];
     }
-  | { itemId: string; rev: number; type: 'text'; text: string }
+  | {
+      itemId: string;
+      rev: number;
+      type: 'text';
+      text: string;
+      copyText?: string;
+    }
   | { itemId: string; rev: number; type: 'thought'; text: string }
   | {
       itemId: string;
@@ -591,15 +597,30 @@ function summarizeItem(
     } as ItemSummary;
   }
 
-  if (type === 'text' || type === 'thought') {
+  if (type === 'text') {
+    const text = typeof raw.text === 'string' ? raw.text : '';
+    const copyText =
+      typeof raw.copyText === 'string' && raw.copyText !== text
+        ? raw.copyText
+        : undefined;
+    return {
+      itemId,
+      rev: bump(projection, key, copyText ? `${text}\0${copyText}` : text),
+      type: 'text',
+      text,
+      ...(copyText ? { copyText } : {}),
+      ...(raw.references?.length ? { references: raw.references } : {}),
+    } as ItemSummary;
+  }
+
+  if (type === 'thought') {
     const text = typeof raw.text === 'string' ? raw.text : '';
     return {
       itemId,
       rev: bump(projection, key, text),
-      type,
+      type: 'thought',
       text,
-      ...(raw.references?.length ? { references: raw.references } : {}),
-    } as ItemSummary;
+    };
   }
 
   if (type === 'proposed_plan') {
@@ -836,6 +857,12 @@ function summarizeItem(
   return { itemId, rev: bump(projection, key, type), type } as ItemSummary;
 }
 
+function presentUserTextItem(item: any) {
+  if (item?.type !== 'text') return item;
+  const { copyText: _ignored, ...rest } = item;
+  return { ...rest, ...presentMessageText(item.text ?? '', item.spans) };
+}
+
 function summarizeEntry(
   projection: Projection,
   history: LoroList | undefined,
@@ -902,9 +929,7 @@ function summarizeEntry(
       itemIdentities.push(identity);
       return summarizeItem(
         projection,
-        entry.role === 'user' && item?.type === 'text'
-          ? { ...item, ...presentMessageText(item.text ?? '', item.spans) }
-          : item,
+        entry.role === 'user' ? presentUserTextItem(item) : item,
         id,
         identity,
       );
@@ -1232,15 +1257,7 @@ function summarizeLoroItem(
             pendingOutcomes,
           );
       const input =
-        role === 'user' && adjusted.value?.type === 'text'
-          ? {
-              ...adjusted.value,
-              ...presentMessageText(
-                adjusted.value.text ?? '',
-                adjusted.value.spans,
-              ),
-            }
-          : adjusted.value;
+        role === 'user' ? presentUserTextItem(adjusted.value) : adjusted.value;
       value = summarizeItem(projection, input, entryId, identity, parentItemId);
       if (adjusted.overridden) return value;
     }
@@ -1702,12 +1719,7 @@ export function projectSession(
         blockIdentities.push(identity);
         return summarizeItem(
           projectionFor(doc),
-          block?.type === 'text'
-            ? {
-                ...block,
-                ...presentMessageText(block.text ?? '', block.spans),
-              }
-            : block,
+          presentUserTextItem(block),
           queuedId,
           identity,
         );

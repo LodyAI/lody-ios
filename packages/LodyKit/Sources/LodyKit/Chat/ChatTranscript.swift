@@ -298,6 +298,7 @@ struct ChatItem: Decodable {
   var type: String
   let name: String?
   var text: String?
+  var copyText: String? = nil
   let kind: String?
   let title: String?
   var status: String?
@@ -346,7 +347,11 @@ struct ChatRow: Equatable {
   let entryID: String
   var kind: String
   var text: String
+  /// Portable expanded copy text when user references or quotes collapse in `text`.
+  var copyText: String? = nil
   var references: [ChatTextReference] = []
+
+  var copiedText: String { copyText ?? text }
   var errorMeta: ChatItem.NoticeMeta? = nil
   var errorRetry: ChatErrorRetryState? = nil
   /// The failure asks for agent sign-in and this session's agent can start it from here.
@@ -763,10 +768,15 @@ struct ChatTranscript {
           result.append(ChatRow(id: entry.id + ":user", entryID: entry.id, kind: "attachments", text: "", attachments: attachments))
         }
         var text = ""
+        var copyText = ""
+        var hasDistinctCopyText = false
         var references: [ChatTextReference] = []
         for item in entry.items where item.type == "text" {
           guard let value = item.text else { continue }
-          if !text.isEmpty { text += "\n\n" }
+          if !text.isEmpty {
+            text += "\n\n"
+            copyText += "\n\n"
+          }
           let offset = (text as NSString).length
           references += (item.references ?? []).map { reference in
             var shifted = reference
@@ -774,9 +784,19 @@ struct ChatTranscript {
             return shifted
           }
           text += value
+          let itemCopy = item.copyText ?? ChatReferenceCopy.reconstruct(text: value, references: item.references ?? [])
+          if itemCopy != value { hasDistinctCopyText = true }
+          copyText += itemCopy
         }
         if !text.isEmpty {
-          result.append(ChatRow(id: entry.id + (result.isEmpty ? ":user" : ":user-text"), entryID: entry.id, kind: "user", text: text, references: references))
+          result.append(ChatRow(
+            id: entry.id + (result.isEmpty ? ":user" : ":user-text"),
+            entryID: entry.id,
+            kind: "user",
+            text: text,
+            copyText: hasDistinctCopyText ? copyText : nil,
+            references: references
+          ))
         }
         // The turn's first row (its attachments, else its bubble) carries its sender, time and
         // read state (web's header), so attachments read as part of the message.
@@ -1369,6 +1389,7 @@ extension ChatPendingSend {
           attachments: media, uploadProgress: uploadProgress ?? [:]))
       }
       var body = displayText ?? text
+      var copied = copyText ?? text
       var shown: [ChatTextReference] = displayText == nil ? [] : references ?? []
       // Quote cards follow the text as the runtime will send them, drawn as history draws them.
       for quote in quotes ?? [] {
@@ -1377,10 +1398,19 @@ extension ChatPendingSend {
         body += quote.text
         shown.append(ChatTextReference(start: start, end: (body as NSString).length, kind: "message_quote", target: quote.id, quote: quote.text))
         if !quote.comment.isEmpty { body += "\n\n" + quote.comment }
+        if !copied.isEmpty { copied += "\n\n" }
+        copied += ChatMessageQuote.wireFormat(quote.text)
+        if !quote.comment.isEmpty { copied += "\n\n" + quote.comment }
       }
       if !body.isEmpty {
-        result.append(ChatRow(id: id + (result.isEmpty ? ":user" : ":user-text"), entryID: id, kind: "user", text: body,
-          references: shown))
+        result.append(ChatRow(
+          id: id + (result.isEmpty ? ":user" : ":user-text"),
+          entryID: id,
+          kind: "user",
+          text: body,
+          copyText: copied == body ? nil : copied,
+          references: shown
+        ))
       }
       // A local send in flight is the signed-in user's own turn; its first row carries the header.
       if !result.isEmpty {

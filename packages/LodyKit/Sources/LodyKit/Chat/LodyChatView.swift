@@ -1170,6 +1170,9 @@ final class LodyChatView: LodyAppearanceView, UICollectionViewDelegateFlowLayout
       value.displayText = pendingSend?.displayText
       value.references = pendingSend?.references
     }
+    if value.copyText == nil, pendingSend?.id == value.id {
+      value.copyText = pendingSend?.copyText
+    }
     var start = turnStartedAt[value.id]
     if start == nil, let supplied = value.startedAt, supplied.isFinite {
       start = supplied

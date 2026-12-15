@@ -3,14 +3,36 @@ import type {
   MentionCategory,
   MentionItem,
 } from '../models/mentions';
+import {
+  CODE_SPAN_SOURCE,
+  EXPANDED_ROLE_SOURCE,
+  EXPANDED_SESSION_SOURCE,
+  EXPANDED_SKILL_SOURCE,
+  QUOTED_PATH_SOURCE,
+  mentionPrompt,
+} from '../protocol/message-references.ts';
 
 // Explicit session/Role IDs survive native text-only draft restoration and
-// renames. Code spans/fences and quoted file references own their text,
-// including any dollar signs. A session/Role chip may follow non-ASCII text
-// with no space (`让@role:<id>`); a skill keeps its whitespace boundary and
-// requires a letter so prose like `价格$5`, `costs $100`, or `$1` stays prose.
-const referencePattern =
-  /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`+[^`\n]*`+|@"(?:\\.|[^"\\])*"|(^|\s)(\$(?=[^\s$@]*\p{L})[^\s$@]+)(?=\s|$)|(^|\s|(?<![\w$@./:-]))(@session:[^\s@]+|@role:[^\s@]+(?:@[^\s@]+)?)(?=\s|$)/gu;
+// renames. Code spans/fences, quoted file references, and already-expanded
+// skill/session/Role blocks own their text so copied prompts never re-expand.
+// A session/Role chip may follow non-ASCII text with no space (`让@role:<id>`);
+// a skill keeps its whitespace boundary and requires a letter so prose like
+// `价格$5`, `costs $100`, or `$1` stays prose.
+//
+// Invariant: Named capture groups (`skill`, `ref`) keep token extraction
+// immune to capture groups inside shared skip branches (`EXPANDED_SKILL_SOURCE`).
+const referencePattern = new RegExp(
+  [
+    CODE_SPAN_SOURCE,
+    QUOTED_PATH_SOURCE,
+    EXPANDED_SKILL_SOURCE,
+    EXPANDED_SESSION_SOURCE,
+    EXPANDED_ROLE_SOURCE,
+    '(?<skillSpace>^|\\s)(?<skill>\\$(?=[^\\s$@]*\\p{L})[^\\s$@]+)(?=\\s|$)',
+    '(?<refSpace>^|\\s|(?<![\\w$@./:-]))(?<ref>@session:[^\\s@]+|@role:[^\\s@]+(?:@[^\\s@]+)?)(?=\\s|$)',
+  ].join('|'),
+  'gu',
+);
 
 function categoryOf(token: string): MentionCategory {
   if (token.startsWith('$')) return 'skill';
@@ -24,7 +46,7 @@ export async function expandMentions(
 ): Promise<string> {
   const categories = new Set<MentionCategory>();
   for (const match of text.matchAll(referencePattern)) {
-    const token = match[2] ?? match[4];
+    const token = match.groups?.skill ?? match.groups?.ref;
     if (token) categories.add(categoryOf(token));
   }
   try {
@@ -39,12 +61,14 @@ export async function expandMentions(
       }),
     );
     const items = catalogs.flatMap((catalog) => catalog.items);
-    for (const match of text.matchAll(referencePattern))
+    for (const match of text.matchAll(referencePattern)) {
+      const ref = match.groups?.ref;
       if (
-        match[4]?.startsWith('@role:') &&
-        !items.some((item) => item.insertText === match[4])
+        ref?.startsWith('@role:') &&
+        !items.some((item) => item.insertText === ref)
       )
         throw new Error('role_unavailable');
+    }
     return expandMentionText(text, items);
   } catch {
     throw new Error('mention_expansion_failed');
@@ -63,51 +87,27 @@ export function expandMentionText(
     byToken.set(item.insertText, item);
   }
   // One pass over the original text: expansion text is never re-interpreted.
-  return text.replace(
-    referencePattern,
-    (
-      whole,
-      skillSpace: string | undefined,
-      skill: string | undefined,
-      referenceSpace: string | undefined,
-      reference: string | undefined,
-      offset: number,
-    ) => {
-      const token = skill ?? reference;
-      const space = skillSpace ?? referenceSpace ?? '';
-      if (!token) return whole;
-      const item = byToken.get(token);
-      if (!item) return whole;
-      if (ambiguous.has(token)) throw new Error('ambiguous_mention');
-      if (
-        item.kind === 'skill' &&
-        /^\s*\[Skill Path\]\(/.test(text.slice(offset + whole.length))
-      )
-        return whole;
-      return space + mentionPrompt(item);
-    },
-  );
-}
-
-// Web's mention references (`[@Title](lody://session/…)`, `[Agent Role: …]`):
-// they name what the user mentioned, never an action for the agent to take.
-const linkLabel = (name: string) => name.replace(/[\\\]]/g, (c) => `\\${c}`);
-
-export function mentionPrompt(item: MentionItem): string {
-  if (item.kind === 'session')
-    return `[@${linkLabel(item.name)}](lody://session/${item.path})`;
-  if (item.kind === 'role') {
-    const [id, machineId] = item.path.split('@');
-    const name = item.roleName ?? item.name;
-    if (machineId)
-      return `[Agent Role: ${name} (agentRoleId: ${id}, agentRoleMachineId: ${machineId})]`;
-    return `[Agent Role: ${name} (agentRoleId: ${id})]`;
+  let result = '';
+  let cursor = 0;
+  for (const match of text.matchAll(referencePattern)) {
+    const index = match.index ?? 0;
+    const whole = match[0];
+    const skill = match.groups?.skill;
+    const ref = match.groups?.ref;
+    const token = skill ?? ref;
+    if (!token) continue;
+    const item = byToken.get(token);
+    if (!item) continue;
+    if (ambiguous.has(token)) throw new Error('ambiguous_mention');
+    if (
+      item.kind === 'skill' &&
+      /^\s*\[Skill Path\]\(/.test(text.slice(index + whole.length))
+    )
+      continue;
+    const space =
+      (skill ? match.groups?.skillSpace : match.groups?.refSpace) ?? '';
+    result += text.slice(cursor, index) + space + mentionPrompt(item);
+    cursor = index + whole.length;
   }
-  if (item.kind === 'skill') {
-    const destination = item.path.replace(/\\/g, '\\\\').replace(/\)/g, '\\)');
-    const token =
-      item.insertText?.slice(1) ?? item.name.trim().replace(/\s+/g, '-');
-    return `use /${token} [Skill Path](${destination})`;
-  }
-  return item.insertText ?? `@${item.path}`;
+  return result + text.slice(cursor);
 }

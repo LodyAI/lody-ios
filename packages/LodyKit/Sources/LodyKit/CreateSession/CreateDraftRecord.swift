@@ -73,6 +73,9 @@ struct CreateDraftRecord {
       sendFields.append(("displayText", Self.string(shown)))
       if let references = payload["references"] as? [Any] { sendFields.append(("references", Self.raw(references))) }
     }
+    if let copied = (payload["copyText"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) {
+      sendFields.append(("copyText", Self.string(copied)))
+    }
     let send = Self.object(sendFields)
     recordJSON = Self.object([("session", session), ("send", send)])
     let projectName = draft.projectId?.isEmpty == false ? draft.projectName : label("inbox.section.chat")

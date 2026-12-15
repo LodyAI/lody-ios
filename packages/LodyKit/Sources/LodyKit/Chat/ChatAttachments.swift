@@ -60,6 +60,7 @@ struct ChatAttachment: Equatable {
     }
     if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) { return .image }
     if isWebArchiveProvider(provider) { return nil }
+    if provider.hasItemConformingToTypeIdentifier(LexicalConstants.pasteboardIdentifier) { return nil }
     if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) { return .fileURL }
     if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) { return nil }
     return provider.registeredContentTypes.first { type in

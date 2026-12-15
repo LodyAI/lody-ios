@@ -95,7 +95,10 @@ final class ChatComposerInput: TextView {
     let view = LexicalView(editorConfig: config, featureFlags: FeatureFlags(), textViewType: ChatComposerInput.self)
     try? view.editor.registerNode(nodeType: .lodyReference, class: ChatReferenceNode.self)
     ChatReferenceNode.registerChipDrawing(in: view.editor)
-    (view.textView as? ChatComposerInput)?.history = history
+    if let input = view.textView as? ChatComposerInput {
+      input.history = history
+      input.installCopyCutCommands()
+    }
     return view
   }
 
@@ -140,14 +143,68 @@ final class ChatComposerInput: TextView {
   /// friendlier than their token (an Agent Role reads "🧪 Reviewer" but sends `@role:<id>`).
   private(set) var labelledReferences: [String: String] = [:]
 
-  /// The text sent: each labelled chip's token restored in place, chip by chip in order.
+  /// The text sent: each labelled chip's wire token restored in place, chip by chip in order.
   var markdown: String {
     let legacy = labelledReferences
     let exporter = MarkdownExporter(transformers: [.textMatch { node, _, _ in
       guard let reference = node as? ChatReferenceNode else { return nil }
-      return reference.referenceToken ?? legacy[reference.getTextContent()] ?? reference.getTextContent()
+      return reference.resolvedWireToken(legacy: legacy)
     }] + MarkdownExporter.gfm.transformers, escapesText: false, preservesNewlines: true)
     return (try? exporter.export(editor)) ?? (text ?? "")
+  }
+
+  /// Portable expanded copy text: each chip rendered with its Skill path, session link or Role ID.
+  var copyMarkdown: String {
+    (try? copyMarkdownExporter(legacy: labelledReferences).export(editor)) ?? (text ?? "")
+  }
+
+  private func copyMarkdownExporter(legacy: [String: String]) -> MarkdownExporter {
+    MarkdownExporter(transformers: [.textMatch { node, _, _ in
+      guard let reference = node as? ChatReferenceNode else { return nil }
+      return reference.resolvedCopyText(legacy: legacy)
+    }] + MarkdownExporter.gfm.transformers, escapesText: false, preservesNewlines: true)
+  }
+
+  private func installCopyCutCommands() {
+    _ = editor.registerCommand(type: .copy, listener: { [weak self] payload in
+      guard let self, let pasteboard = payload as? UIPasteboard else { return false }
+      _ = self.copySelectionToPasteboard(pasteboard)
+      return true
+    }, priority: .High, shouldWrapInUpdateBlock: false)
+    _ = editor.registerCommand(type: .cut, listener: { [weak self] payload in
+      guard let self, let pasteboard = payload as? UIPasteboard else { return false }
+      guard self.copySelectionToPasteboard(pasteboard) else { return true }
+      try? self.editor.update {
+        if let selection = try? getSelection() as? RangeSelection, !selection.isCollapsed() {
+          try selection.insertText("")
+        }
+      }
+      return true
+    }, priority: .High, shouldWrapInUpdateBlock: false)
+  }
+
+  private func copySelectionToPasteboard(_ pasteboard: UIPasteboard) -> Bool {
+    guard selectedRange.length > 0 else { return false }
+    let rangeToCopy = selectedRange
+    var encodedNodes: Data?
+    try? editor.update {
+      guard let selection = try? getSelection() else { return }
+      if let range = selection as? RangeSelection {
+        try? range.applyNativeSelection(NativeSelection(range: rangeToCopy, affinity: .forward))
+        if range.isCollapsed() { return }
+      }
+      if let data = try? encodeSelectedNodes(editor: editor, selection: selection), !data.isEmpty {
+        encodedNodes = data
+      }
+    }
+    guard let encodedNodes else { return false }
+    let copyText = composerRichPaste.export(encodedNodes, registrations: editor.registeredNodeTypes) ?? ""
+    pasteboard.items = [[
+      UTType.utf8PlainText.identifier: copyText,
+      PasteboardReader.markdownType: Data(copyText.utf8),
+      LexicalConstants.pasteboardIdentifier: encodedNodes,
+    ]]
+    return true
   }
 
   /// The chips' UTF-16 ranges in `text`, so the sent bubble draws the same chips over the
@@ -174,35 +231,102 @@ final class ChatComposerInput: TextView {
     return labels
   }
 
-  func hydrateReferences(_ items: [ChatMentionItem]) {
-    let labels = Dictionary(items.filter { $0.kind == "session" || $0.kind == "role" }.map { item in
-      (item.insertText ?? "@" + item.path, item.kind == "session" ? "@" + item.name : ChatRoleLabel(emoji: item.emoji ?? "🪼", name: item.name).text)
-    }, uniquingKeysWith: { first, _ in first })
-    var needsUpdate = false
-    try? editor.read {
-      func inspect(_ node: Node) {
-        if let reference = node as? ChatReferenceNode {
-          let token = reference.referenceToken ?? labelledReferences[reference.getTextContent()] ?? reference.getTextContent()
-          if let label = labels[token], label != reference.getTextContent() { needsUpdate = true }
-        }
-        (node as? ElementNode)?.getChildren().forEach(inspect)
-      }
-      getRoot().map(inspect)
+  /// Cached role key (`id@machineId` / `id`) -> emoji from the latest catalog hydration.
+  private var knownRoleEmojis: [String: String] = [:]
+
+  private func roleEmoji(id: String, machineId: String?) -> String? {
+    if let machineId, !machineId.isEmpty,
+       let scoped = knownRoleEmojis[ChatExpandedReferenceParser.roleKey(id: id, machineId: machineId)] {
+      return scoped
     }
-    guard needsUpdate else { return }
-    try? editor.update {
-      func visit(_ node: Node) throws {
-        if let reference = node as? ChatReferenceNode {
-          let token = reference.referenceToken ?? labelledReferences[reference.getTextContent()] ?? reference.getTextContent()
-          if let label = labels[token], label != reference.getTextContent() {
-            let writable: ChatReferenceNode = try reference.getWritable()
-            writable.referenceToken = token
-            try writable.setText(label)
+    return knownRoleEmojis[id]
+  }
+
+  func hydrateReferences(_ items: [ChatMentionItem]) {
+    var roleEmojis = knownRoleEmojis
+    var ambiguousBareRoleIds: Set<String> = []
+    var seenBareRoleIds: [String: String] = [:]
+    var labels: [String: String] = [:]
+    var copyTexts: [String: String] = [:]
+    var skillCopyTexts: [String: String] = [:]
+    var ambiguousSkills: Set<String> = []
+    for item in items {
+      let resolved = item.resolvedReference
+      if item.kind == "role", let emoji = item.emoji, !emoji.isEmpty {
+        let raw = item.insertText ?? ("@" + item.path)
+        let target = raw.hasPrefix("@role:") ? String(raw.dropFirst("@role:".count)) : item.path
+        let parts = target.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
+        let roleId = String(parts[0])
+        let machineId = parts.count > 1 ? String(parts[1]) : nil
+        if !roleId.isEmpty {
+          roleEmojis[ChatExpandedReferenceParser.roleKey(id: roleId, machineId: machineId)] = emoji
+          if let existing = seenBareRoleIds[roleId], existing != emoji {
+            ambiguousBareRoleIds.insert(roleId)
+          } else {
+            seenBareRoleIds[roleId] = emoji
           }
         }
-        for child in (node as? ElementNode)?.getChildren() ?? [] { try visit(child) }
       }
-      if let root = getRoot() { try visit(root) }
+      if let label = resolved.label, (item.kind == "session" || item.kind == "role") {
+        if labels[resolved.token] == nil { labels[resolved.token] = label }
+      }
+      guard let copy = resolved.copyText, !copy.isEmpty else { continue }
+      if item.kind == "session" || item.kind == "role" {
+        if copyTexts[resolved.token] == nil { copyTexts[resolved.token] = copy }
+      } else if item.kind == "skill" {
+        if skillCopyTexts[resolved.token] != nil {
+          ambiguousSkills.insert(resolved.token)
+        } else {
+          skillCopyTexts[resolved.token] = copy
+        }
+      }
+    }
+    for (roleId, emoji) in seenBareRoleIds where !ambiguousBareRoleIds.contains(roleId) {
+      roleEmojis[roleId] = emoji
+    }
+    for token in ambiguousSkills { skillCopyTexts.removeValue(forKey: token) }
+    knownRoleEmojis = roleEmojis
+
+    let legacy = labelledReferences
+    var updates: [(key: NodeKey, wire: String, label: String?, copy: String?)] = []
+    try? editor.read {
+      func collect(_ node: Node) {
+        if let reference = node as? ChatReferenceNode {
+          let token = reference.resolvedWireToken(legacy: legacy)
+          let nextLabel: String?
+          if let direct = labels[token] {
+            nextLabel = direct
+          } else if let info = ChatExpandedReferenceParser.roleInfo(from: token),
+                    let emoji = roleEmoji(id: info.id, machineId: info.machineId), !emoji.isEmpty {
+            nextLabel = "\(emoji) \(info.name)"
+          } else {
+            nextLabel = nil
+          }
+          let nextCopy = copyTexts[token] ?? (reference.copyText == nil ? skillCopyTexts[token] : nil)
+          let labelChanged = nextLabel != nil && nextLabel != reference.getTextContent()
+          let copyChanged = nextCopy != nil && nextCopy != reference.copyText
+          if labelChanged || copyChanged {
+            updates.append((
+              key: reference.key,
+              wire: token,
+              label: labelChanged ? nextLabel : nil,
+              copy: copyChanged ? nextCopy : nil
+            ))
+          }
+        }
+        (node as? ElementNode)?.getChildren().forEach(collect)
+      }
+      getRoot().map(collect)
+    }
+    guard !updates.isEmpty else { return }
+    try? editor.update {
+      for item in updates {
+        guard let reference: ChatReferenceNode = getNodeByKey(key: item.key) else { continue }
+        let writable: ChatReferenceNode = try reference.getWritable()
+        writable.referenceToken = item.wire
+        if let copy = item.copy { writable.copyText = copy }
+        if let label = item.label { try writable.setText(label) }
+      }
     }
   }
 
@@ -213,9 +337,7 @@ final class ChatComposerInput: TextView {
   // Drafts persist the editor state; anything else is plain text from an older build.
   var draftEnvelope: String {
     guard let state = serializedState, let json = try? JSONSerialization.jsonObject(with: Data(state.utf8)) else { return text ?? "" }
-    var envelope: [String: Any] = ["v": 1, "lexical": json]
-    // Labelled chips keep their tokens across restores.
-    if !labelledReferences.isEmpty { envelope["references"] = labelledReferences }
+    let envelope: [String: Any] = ["v": 1, "lexical": json]
     guard let data = try? JSONSerialization.data(withJSONObject: envelope), let value = String(data: data, encoding: .utf8) else { return text ?? "" }
     return value
   }
@@ -227,6 +349,7 @@ final class ChatComposerInput: TextView {
       labelledReferences = (object["references"] as? [String: String]) ?? [:]
       return
     }
+    labelledReferences = [:]
     text = stored
   }
 
@@ -257,8 +380,8 @@ final class ChatComposerInput: TextView {
 
   /// Inserts a reference chip over `range`. With a `label` the chip shows it and sends `token`.
   @discardableResult
-  func insertReference(_ token: String, label: String? = nil, replacing range: NSRange) -> NodeKey? {
-    insertSegments([ChatComposerSegment(text: label ?? token, token: label == nil ? nil : token, reference: true)], replacing: range).first
+  func insertReference(_ token: String, label: String? = nil, copyText: String? = nil, replacing range: NSRange) -> NodeKey? {
+    insertSegments([.reference(display: label ?? token, wire: token, copy: copyText)], replacing: range).first
   }
 
   /// Inserts text and reference chips over `range` (a prompt shortcut's body, with its references
@@ -267,7 +390,7 @@ final class ChatComposerInput: TextView {
   func insertSegments(_ segments: [ChatComposerSegment], replacing range: NSRange) -> [NodeKey] {
     var keys: [NodeKey] = []
     performProgrammaticUpdate(replacing: range) { selection in
-      let nodes = try makeNodes(segments) + [createTextNode(text: " ")]
+      let nodes = Self.makeNodes(segments) + [createTextNode(text: " ")]
       _ = try selection.insertNodes(nodes: nodes, selectStart: false)
       keys = nodes.compactMap { ($0 as? ChatReferenceNode)?.key }
     }
@@ -284,41 +407,39 @@ final class ChatComposerInput: TextView {
             chip.getParent() != nil else { return }
       let selection = try getSelection() as? RangeSelection
       let caretOnChip = selection.map { $0.anchor.key == key || $0.focus.key == key } ?? false
-      let label = chip.getTextContent()
-      let nodes = try makeNodes(segments)
+      let nodes = Self.makeNodes(segments)
       guard let first = nodes.first else { return }
       var last = try chip.replace(replaceWith: first)
       for node in nodes.dropFirst() { last = try last.insertAfter(nodeToInsert: node) }
       if caretOnChip { _ = try last.selectNext(anchorOffset: 0, focusOffset: 0) }
-      // The chip's label leaves the draft's references once no chip shows it.
-      var shown = false
-      func find(_ node: Node) {
-        if let reference = node as? ChatReferenceNode, reference.getTextContent() == label { shown = true }
-        (node as? ElementNode)?.getChildren().forEach(find)
-      }
-      getRoot().map(find)
-      if !shown { labelledReferences[label] = nil }
       replaced = true
     }
     if replaced { delegate?.textViewDidChange?(self) }
     return replaced
   }
 
-  private func makeNodes(_ segments: [ChatComposerSegment]) throws -> [Node] {
+  nonisolated private static func referenceNode(display: String, wire: String, copy: String?) -> ChatReferenceNode {
+    let node = ChatReferenceNode(text: display, key: nil)
+    node.referenceToken = wire
+    node.copyText = copy
+    return node
+  }
+
+  nonisolated private static func makeNodes(_ segments: [ChatComposerSegment]) -> [Node] {
     var nodes: [Node] = []
-    for segment in segments where !segment.text.isEmpty {
-      if segment.reference {
-        if let token = segment.token, token != segment.text { labelledReferences[segment.text] = token }
-        let node = ChatReferenceNode(text: segment.text, key: nil)
-        node.referenceToken = segment.token ?? segment.text
-        nodes.append(node)
-        continue
-      }
-      // A body's newlines become line breaks.
-      let lines = segment.text.components(separatedBy: "\n")
-      for (index, line) in lines.enumerated() {
-        if index > 0 { nodes.append(createLineBreakNode()) }
-        if !line.isEmpty { nodes.append(createTextNode(text: line)) }
+    for segment in segments {
+      switch segment {
+      case .reference(let display, let wire, let copy):
+        guard !display.isEmpty else { continue }
+        nodes.append(referenceNode(display: display, wire: wire, copy: copy))
+      case .plain(let content):
+        guard !content.isEmpty else { continue }
+        // A body's newlines become line breaks.
+        let lines = content.components(separatedBy: "\n")
+        for (index, line) in lines.enumerated() {
+          if index > 0 { nodes.append(createLineBreakNode()) }
+          if !line.isEmpty { nodes.append(createTextNode(text: line)) }
+        }
       }
     }
     return nodes
@@ -364,15 +485,68 @@ final class ChatComposerInput: TextView {
     pasteContent(providers, plainTextOnly: true)
   }
 
+  private var composerRichPaste: RichPaste {
+    RichPaste(html: .gfm, markdown: .gfm, exporter: copyMarkdownExporter(legacy: labelledReferences))
+  }
+
+  nonisolated private static func pasteNodes(from segments: [ChatComposerSegment]) throws -> [Node] {
+    var lines: [[Node]] = [[]]
+    for segment in segments {
+      switch segment {
+      case .reference(let display, let wire, let copy):
+        guard !display.isEmpty else { continue }
+        lines[lines.count - 1].append(referenceNode(display: display, wire: wire, copy: copy))
+      case .plain(let content):
+        let parts = content.components(separatedBy: "\n")
+        for (index, part) in parts.enumerated() {
+          if index > 0 { lines.append([]) }
+          if !part.isEmpty { lines[lines.count - 1].append(createTextNode(text: part)) }
+        }
+      }
+    }
+    if lines.count == 1 { return lines[0] }
+    return try lines.map { children in
+      let paragraph = createParagraphNode()
+      if !children.isEmpty { try paragraph.append(children) }
+      return paragraph
+    }
+  }
+
   private func pasteContent(_ providers: [NSItemProvider], plainTextOnly: Bool) {
     guard isEditable else { return }
     if !plainTextOnly, onPasteItems?(providers) == true { return }
     unmarkText()
     let job = ComposerPasteJob(editor: editor, providers: providers)
-    let plain = plainTextOnly || ((try? RichPaste.gfm.prefersPlainText(in: editor)) ?? false)
+    let richPaste = composerRichPaste
+    let roleEmojis = knownRoleEmojis
+    let plain = plainTextOnly || ((try? richPaste.prefersPlainText(in: editor)) ?? false)
     Task { @MainActor [weak self] in
-      let sources = await PasteboardReader.sources(job.providers, plainTextOnly: plain)
-      let trial = await Task.detached { try? RichPaste.gfm.trial(sources, for: job.editor) }.value
+      let rawSources = await PasteboardReader.sources(job.providers, plainTextOnly: plain)
+      let hasLexical = rawSources.contains { $0.kind == .lexical }
+      let parsedSegments: [ChatComposerSegment]?
+      if !plain && !hasLexical,
+         let candidate = rawSources.first(where: { $0.kind == .plain }) ?? rawSources.first(where: { $0.kind == .markdown }) {
+        parsedSegments = ChatExpandedReferenceParser.parse(candidate.text) { id, machineId in
+          if let machineId, !machineId.isEmpty,
+             let scoped = roleEmojis[ChatExpandedReferenceParser.roleKey(id: id, machineId: machineId)] {
+            return scoped
+          }
+          return roleEmojis[id]
+        }
+      } else {
+        parsedSegments = nil
+      }
+      let sources = hasLexical ? rawSources : rawSources.filter { source in
+        !(source.kind == .markdown && (source.text.contains("<message-quote>") || source.text.contains("@\"")))
+      }
+      let trial = await Task.detached {
+        if let parsedSegments {
+          return try? richPaste.trial(for: job.editor) {
+            try Self.pasteNodes(from: parsedSegments)
+          }
+        }
+        return try? richPaste.trial(sources, for: job.editor)
+      }.value
       guard let self, self.isEditable else { return }
       guard let trial else {
         if !plainTextOnly && sources.isEmpty { self.pasteProviders(providers) }
@@ -709,8 +883,10 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   func setMentionItems(_ json: String) {
     usesSeparateMentionItems = true
     separateMentionItems = try? JSONDecoder().decode([ChatMentionItem].self, from: Data(json.utf8))
+    needsMentionHydration = true
     updateComposer()
   }
+  private var needsMentionHydration = true
   private let mentionButton = UIButton(type: .system)
   private let permissionButton = UIButton(type: .system)
   /// Web's mobile composer order after +: @, the run-config chip (assistant mark, model ·
@@ -1194,6 +1370,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       quotes = []
       input.restoreDraft(text)
     }
+    needsMentionHydration = true
     updateComposer()
   }
   /// Restores an edited message's quotes as cards (the edit page).
@@ -1267,21 +1444,30 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     updateComposer()
   }
 
-  /// Non-destructive snapshot of the current draft text and attachments (for Share "Edit in App").
-  func draftSnapshot() -> [String: Any] {
+  private var serializedAttachments: [[String: Any]] {
+    attachments.map {
+      ["id": $0.id, "name": $0.name, "uri": $0.url.absoluteString, "kind": $0.isImage ? "image" : "file"]
+    }
+  }
+
+  private func messageDraftPayload() -> [String: Any] {
     let body = input.markdown
+    let copyBody = input.copyMarkdown
     let shown = input.text ?? body
-    let refs = input.text == nil ? [] : input.chipReferences
     var payload: [String: Any] = [
       "text": body,
       "displayText": shown,
-      "references": refs,
-      "attachments": attachments.map {
-        ["id": $0.id, "name": $0.name, "uri": $0.url.absoluteString, "kind": $0.isImage ? "image" : "file"]
-      },
+      "references": input.text == nil ? [] : input.chipReferences,
+      "attachments": serializedAttachments,
     ]
+    if copyBody != shown { payload["copyText"] = copyBody }
     if !quotes.isEmpty { payload["quotes"] = quotes.map(\.json) }
     return payload
+  }
+
+  /// Non-destructive snapshot of the current draft text and attachments (for Share "Edit in App").
+  func draftSnapshot() -> [String: Any] {
+    messageDraftPayload()
   }
   func clearDraft(token: Int) {
     guard token > lastClearToken else { return }
@@ -1322,6 +1508,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       }
       pendingDraft = nil
     }
+    needsMentionHydration = true
     updateComposer()
   }
   private var pendingSendID: String?
@@ -1752,6 +1939,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   func setComposerState(_ json: String) {
     guard let value = try? JSONDecoder().decode(ChatComposerState.self, from: Data(json.utf8)) else { return }
     if value.sending && !state.sending && !relaying { takeDraft() }
+    if value.mentionItems != state.mentionItems { needsMentionHydration = true }
     state = value
     suppressesComposer = quotaLocked(json)
     updateComposer()
@@ -1858,7 +2046,10 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       dictator.cancel()
       return
     }
-    input.hydrateReferences(activeMentionItems ?? [])
+    if needsMentionHydration {
+      needsMentionHydration = false
+      input.hydrateReferences(activeMentionItems ?? [])
+    }
     mentionPanel.update(input: input, items: activeMentionItems ?? [], enabled: activeMentionItems != nil)
     // Card style (new session) has no @ button, like web: typing @ still opens mentions.
     mentionButton.isHidden = cardStyle || activeMentionItems == nil || !input.isFirstResponder
@@ -2471,9 +2662,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
         "id": edit.id,
         "text": input.markdown,
         "retainedIds": edit.keptAttachments.map(\.editId),
-        "attachments": attachments.map {
-          ["id": $0.id, "name": $0.name, "uri": $0.url.absoluteString, "kind": $0.isImage ? "image" : "file"]
-        },
+        "attachments": serializedAttachments,
       ]
       if !quotes.isEmpty { payload["quotes"] = quotes.map(\.json) }
       onQueueEditSave?(payload)
@@ -2491,19 +2680,12 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     }
     sendFeedback.impactOccurred(intensity: 0.85)
     if fullScreen { UIView.performWithoutAnimation { setFullScreen(false, animated: false) } }
-    let queued = queuesSubmission
-    let guiding = guidesSubmission
     let id = UUID().uuidString.lowercased()
-    let body = input.markdown
-    var payload: [String: Any] = [
-      "id": id, "queue": queued, "guide": guiding, "text": body, "displayText": input.text ?? body,
-      "references": input.text == nil ? [] : input.chipReferences,
-      "startedAt": Date().timeIntervalSince1970 * 1000,
-      "attachments": attachments.map {
-        ["id": $0.id, "name": $0.name, "uri": $0.url.absoluteString, "kind": $0.isImage ? "image" : "file"]
-      },
-    ]
-    if !quotes.isEmpty { payload["quotes"] = quotes.map(\.json) }
+    var payload = messageDraftPayload()
+    payload["id"] = id
+    payload["queue"] = queuesSubmission
+    payload["guide"] = guidesSubmission
+    payload["startedAt"] = Date().timeIntervalSince1970 * 1000
     if relaying || prepareSend?(payload) == true { return }
     commitSend(payload)
     onSend?(payload)

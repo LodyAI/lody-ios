@@ -10,10 +10,11 @@ extension NSAttributedString.Key {
   static let lodyReferenceChip = NSAttributedString.Key("lodyReferenceChip")
 }
 
-// Display text and wire token travel together through editing, undo and draft restoration.
+// Display text, wire token and portable copy text travel together through editing, undo, copy/paste and draft restoration.
 final class ChatReferenceNode: TextNode {
   var referenceToken: String?
-  private enum CodingKeys: String, CodingKey { case referenceToken }
+  var copyText: String?
+  private enum CodingKeys: String, CodingKey { case referenceToken, copyText }
 
   required init(text: String, key: NodeKey?) {
     super.init(text: text, key: key)
@@ -22,13 +23,16 @@ final class ChatReferenceNode: TextNode {
 
   required init(from decoder: Decoder) throws {
     try super.init(from: decoder)
-    referenceToken = try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(String.self, forKey: .referenceToken)
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    referenceToken = try container.decodeIfPresent(String.self, forKey: .referenceToken)
+    copyText = try container.decodeIfPresent(String.self, forKey: .copyText)
   }
 
   override func encode(to encoder: Encoder) throws {
     try super.encode(to: encoder)
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encodeIfPresent(referenceToken, forKey: .referenceToken)
+    try container.encodeIfPresent(copyText, forKey: .copyText)
   }
 
   override class func getType() -> NodeType { .lodyReference }
@@ -36,7 +40,17 @@ final class ChatReferenceNode: TextNode {
   override func clone() -> Self {
     let node = Self(text: getText_dangerousPropertyAccess(), key: key)
     node.referenceToken = referenceToken
+    node.copyText = copyText
     return node
+  }
+
+  func resolvedWireToken(legacy: [String: String]) -> String {
+    referenceToken ?? legacy[getTextContent()] ?? getTextContent()
+  }
+
+  func resolvedCopyText(legacy: [String: String]) -> String {
+    if let copyText, !copyText.isEmpty { return copyText }
+    return ChatReferenceCopy.derivedCopyText(token: resolvedWireToken(legacy: legacy), label: getTextContent())
   }
 
   override func getAttributedStringAttributes(theme: Theme) -> [NSAttributedString.Key: Any] {

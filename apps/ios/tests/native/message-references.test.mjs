@@ -4,6 +4,7 @@ import {
   presentMessageText,
   referenceSpans,
 } from '../../../../packages/cloud-runtime/src/protocol/message-references.ts';
+import { appendMessageQuotes } from '../../../../packages/cloud-runtime/src/protocol/message-quotes.ts';
 const item = {
   kind: 'session',
   path: 'session-123',
@@ -80,6 +81,59 @@ test('legacy skills hide expansion and quoted paths retain readable text', () =>
     'use /review [Skill Path](/skills/review/SKILL.md) @"src/My File.ts"',
   );
   assert.equal(result.text, '$review @src/My File.ts');
+  assert.equal(
+    result.copyText,
+    'use /review [Skill Path](/skills/review/SKILL.md) @"src/My File.ts"',
+  );
   assert.equal(result.references[0].target, '/skills/review/SKILL.md');
   assert.equal(result.references[1].target, 'src/My File.ts');
+});
+
+test('presentMessageText preserves exact expanded copyText and omits it when unchanged', () => {
+  const plain = presentMessageText('plain prompt without references');
+  assert.equal(plain.text, 'plain prompt without references');
+  assert.equal(plain.copyText, undefined);
+
+  const items = [
+    {
+      kind: 'skill',
+      path: '/home/My Skills/auth)/SKILL.md',
+      name: 'auth',
+      insertText: '$auth',
+    },
+    {
+      kind: 'session',
+      path: 'session-a',
+      name: 'Same [title]',
+      insertText: '@session:session-a',
+    },
+    {
+      kind: 'session',
+      path: 'session-b',
+      name: 'Same [title]',
+      insertText: '@session:session-b',
+    },
+    {
+      kind: 'role',
+      path: 'role-multi@m2',
+      name: 'Reviewer · Mac mini',
+      roleName: 'Reviewer',
+      emoji: '🧪',
+      insertText: '@role:role-multi@m2',
+    },
+  ];
+  const raw =
+    'Check use /auth [Skill Path](/home/My Skills/auth\\)/SKILL.md) ' +
+    '[@Same [title\\]](lody://session/session-a) ' +
+    '[@Same [title\\]](lody://session/session-b) ' +
+    '[Agent Role: Reviewer (agentRoleId: role-multi, agentRoleMachineId: m2)]';
+  const spans = referenceSpans(raw, items);
+  const quoted = appendMessageQuotes(raw, spans, [
+    { id: 'q1', text: 'Quoted passage', comment: 'Follow up' },
+  ]);
+  const presented = presentMessageText(quoted.text, quoted.spans);
+  assert.ok(!presented.text.includes('[Skill Path]'));
+  assert.ok(!presented.text.includes('lody://session/'));
+  assert.ok(!presented.text.includes('agentRoleMachineId'));
+  assert.equal(presented.copyText, quoted.text);
 });

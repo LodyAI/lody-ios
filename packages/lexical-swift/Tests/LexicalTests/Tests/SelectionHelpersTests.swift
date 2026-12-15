@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+import UniformTypeIdentifiers
 @testable import Lexical
 import XCTest
 
@@ -82,5 +83,88 @@ final class SelectionHelpersTests: XCTestCase {
       XCTAssertTrue((selectedNodes4.nodeMap[text1.key] as? TextNode)?.getText_dangerousPropertyAccess() == "irst")
       XCTAssertEqual((selectedNodes4.nodeMap[paragraph4.key] as? ParagraphNode)?.getChildrenSize(), 0)
     }
+  }
+
+  func testSetPasteboardCopiesOnlySelectedRangeAndExcludesUnselectedBoundaryTokens() throws {
+    let view = LexicalView(editorConfig: EditorConfig(theme: Theme(), plugins: []), featureFlags: FeatureFlags())
+    let editor = view.editor
+    let pasteboard = UIPasteboard.withUniqueName()
+    pasteboard.string = "initial"
+
+    try editor.update {
+      guard let root = editor.getEditorState().getRootNode() else {
+        XCTFail("Could not get root node")
+        return
+      }
+      try root.getChildren().forEach { try $0.remove() }
+      let paragraph = ParagraphNode()
+      let prefix = TextNode(text: "before ")
+      let token = TextNode(text: "@chip")
+      token.mode = .token
+      let suffix = TextNode(text: " after")
+      try paragraph.append([prefix, token, suffix])
+      try root.append([paragraph])
+
+      // Collapsed selection must not overwrite the pasteboard.
+      let collapsed = try prefix.select(anchorOffset: 2, focusOffset: 2)
+      try setPasteboard(selection: collapsed, pasteboard: pasteboard)
+      XCTAssertEqual(pasteboard.string, "initial")
+
+      // Partial selection ending at offset 0 of an adjacent token must not copy the token or suffix.
+      let beforeToken = try prefix.select(anchorOffset: 1, focusOffset: 1)
+      beforeToken.focus.updatePoint(key: token.key, offset: 0, type: .text)
+      try setPasteboard(selection: beforeToken, pasteboard: pasteboard)
+      XCTAssertEqual(pasteboard.string, "efore ")
+      let beforeData = try XCTUnwrap(pasteboard.data(forPasteboardType: LexicalConstants.pasteboardIdentifier))
+      let beforeNodes = try JSONDecoder().decode(SerializedNodeArray.self, from: beforeData).nodeArray
+      XCTAssertEqual(beforeNodes.map { $0.getTextContent() }, ["efore "])
+
+      // Partial selection starting at the end of an adjacent token must not copy the token or prefix.
+      let afterToken = try token.select(anchorOffset: 5, focusOffset: 5)
+      afterToken.focus.updatePoint(key: suffix.key, offset: 4, type: .text)
+      try setPasteboard(selection: afterToken, pasteboard: pasteboard)
+      XCTAssertEqual(pasteboard.string, " aft")
+      let afterData = try XCTUnwrap(pasteboard.data(forPasteboardType: LexicalConstants.pasteboardIdentifier))
+      let afterNodes = try JSONDecoder().decode(SerializedNodeArray.self, from: afterData).nodeArray
+      XCTAssertEqual(afterNodes.map { $0.getTextContent() }, [" aft"])
+    }
+    XCTAssertTrue(editor.dirtyNodes.isEmpty, "Copy must not leave dirty clone keys behind")
+    XCTAssertEqual(editor.getEditorState().nodeMap.count, 5, "Copy must not leak temporary clones into nodeMap")
+  }
+
+  func testCutAcrossMultipleTokenNodesPreservesSurroundingText() throws {
+    let view = LexicalView(editorConfig: EditorConfig(theme: Theme(), plugins: []), featureFlags: FeatureFlags())
+    let editor = view.editor
+    let pasteboard = UIPasteboard.withUniqueName()
+
+    try editor.update {
+      guard let root = editor.getEditorState().getRootNode() else { return }
+      try root.getChildren().forEach { try $0.remove() }
+      let paragraph = ParagraphNode()
+      let prefix = TextNode(text: "before ")
+      let t1 = TextNode(text: "@one")
+      t1.mode = .token
+      let mid = TextNode(text: " ")
+      let t2 = TextNode(text: "@two")
+      t2.mode = .token
+      let suffix = TextNode(text: " after")
+      try paragraph.append([prefix, t1, mid, t2, suffix])
+      try root.append([paragraph])
+    }
+
+    try editor.update {
+      guard let selection = try getSelection() as? RangeSelection else {
+        XCTFail("Missing selection")
+        return
+      }
+      let ns = view.textView.text as NSString
+      let r1 = ns.range(of: "@one")
+      let r2 = ns.range(of: "@two")
+      let cutRange = NSRange(location: r1.location, length: NSMaxRange(r2) - r1.location)
+      try selection.applyNativeSelection(NativeSelection(range: cutRange, affinity: .forward))
+      try onCutFromUITextView(editor: editor, pasteboard: pasteboard)
+    }
+    XCTAssertEqual(pasteboard.string, "@one @two")
+    XCTAssertEqual(view.textView.text, "before  after")
   }
 }

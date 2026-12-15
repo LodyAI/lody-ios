@@ -593,3 +593,42 @@ test('new-session references wait out active stream catch-up, fall back to live 
     meta.scan = origScan;
   }
 });
+
+test('expandMentionText never double-expands pasted expanded skill, session, or Role references', () => {
+  const items = [
+    {
+      path: '/skills/auth/SKILL.md',
+      name: 'auth',
+      kind: 'skill',
+      subtitle: '',
+      insertText: '$auth',
+    },
+    {
+      path: 'session-1',
+      name: 'Fix $auth bug',
+      kind: 'session',
+      subtitle: '',
+      insertText: '@session:session-1',
+    },
+    {
+      path: 'role-1@m2',
+      name: 'Use $auth helper · Mac mini',
+      roleName: 'Use $auth helper',
+      kind: 'role',
+      subtitle: '',
+      insertText: '@role:role-1@m2',
+    },
+  ];
+  const copied =
+    'use /auth [Skill Path](/Users/$auth skills/SKILL.md) ' +
+    '[@Fix $auth bug](lody://session/session-1) ' +
+    '[Agent Role: Use $auth helper (agentRoleId: role-1, agentRoleMachineId: m2)] ' +
+    'and new $auth';
+  assert.equal(
+    mentions.expandMentionText(copied, items),
+    'use /auth [Skill Path](/Users/$auth skills/SKILL.md) ' +
+      '[@Fix $auth bug](lody://session/session-1) ' +
+      '[Agent Role: Use $auth helper (agentRoleId: role-1, agentRoleMachineId: m2)] ' +
+      'and new use /auth [Skill Path](/skills/auth/SKILL.md)',
+  );
+});

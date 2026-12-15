@@ -4,7 +4,7 @@ import UIKit
 /// the explicit reference syntax; never rewrite the stored or copied message.
 @MainActor enum ChatUserMentions {
   private static let pattern = try! NSRegularExpression(pattern:
-    #"(?s:`{3,}.*?(?:`{3,}|$))|`+[^`\n]*`+|https?://[^\s]+|\\[@#$]|(?<!\S)use /([^\s]+) \[Skill Path\]\(((?:\\.|[^\\)])+)\)|(?<!\S)@(?:"((?:\\.|[^"\\])*)"|([^\s@"`]+))|(?<!\S)#([1-9][0-9]*)(?=$|\s|[.,;:!?\)\]])"#)
+    #"\#(ChatReferenceCopy.codeBlockPattern)|https?://[^\s]+|\\[@#$]|\#(ChatReferenceCopy.skillWirePattern)|(?<!\S)@(?:"((?:\\.|[^"\\])*)"|([^\s@"`]+))|(?<!\S)#([1-9][0-9]*)(?=$|\s|[.,;:!?\)\]])"#)
 
   static func decorate(
     _ source: NSAttributedString,
@@ -119,7 +119,7 @@ import UIKit
       let label: String
       let target: String
       let symbol: String
-      if let name = capture(1), let path = capture(2), let file = fileTarget(unescape(path)) {
+      if let name = capture(1), let path = capture(2), let file = fileTarget(ChatReferenceCopy.unescapeMarkdown(path)) {
         label = "$" + name
         target = file
         symbol = "sparkles"
@@ -129,7 +129,7 @@ import UIKit
           while let last = token.last, ",;!?.".contains(last) { token.removeLast() }
           replacementRange.length -= (raw as NSString).length - (token as NSString).length
         }
-        let path = unescape(token)
+        let path = ChatReferenceCopy.unescapeMarkdown(token)
         guard let file = fileTarget(path) else { continue }
         label = "@" + path
         target = file
@@ -156,10 +156,6 @@ import UIKit
       result.replaceCharacters(in: replacementRange, with: node)
     }
     return result
-  }
-
-  private static func unescape(_ text: String) -> String {
-    text.replacingOccurrences(of: #"\\([\\"\)])"#, with: "$1", options: .regularExpression)
   }
 
   private static func fileTarget(_ path: String) -> String? {

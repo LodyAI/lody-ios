@@ -1,8 +1,10 @@
 import Foundation
+import Lexical
 import UIKit
 import UniformTypeIdentifiers
 
 public enum PasteKind: Sendable, Equatable {
+  case lexical
   case markdown
   case html
   case plain
@@ -19,18 +21,26 @@ public struct PasteSource: Sendable, Equatable {
 }
 
 public enum PasteboardReader {
+  public static let lexicalType = LexicalConstants.pasteboardIdentifier
   public static let markdownType = "net.daringfireball.markdown"
 
   public static func sources(_ providers: [NSItemProvider], plainTextOnly: Bool = false) async -> [PasteSource] {
     var sources: [PasteSource] = []
-    if !plainTextOnly, let rich = providers.first(where: { hasRichText($0) }) {
-      if rich.hasItemConformingToTypeIdentifier(markdownType), let text = await text(rich, markdownType) {
-        sources.append(PasteSource(kind: .markdown, text: text))
+    if !plainTextOnly {
+      if let lexical = providers.first(where: { $0.hasItemConformingToTypeIdentifier(lexicalType) }),
+         let json = await text(lexical, lexicalType)
+      {
+        sources.append(PasteSource(kind: .lexical, text: json))
       }
-      if rich.hasItemConformingToTypeIdentifier(UTType.html.identifier), let html = await text(rich, UTType.html.identifier) {
-        sources.append(PasteSource(kind: .html, text: html))
-      } else if rich.hasItemConformingToTypeIdentifier(UTType.rtf.identifier), let data = await data(rich, UTType.rtf.identifier), let html = html(fromRTF: data) {
-        sources.append(PasteSource(kind: .html, text: html))
+      if let rich = providers.first(where: { hasRichText($0) }) {
+        if rich.hasItemConformingToTypeIdentifier(markdownType), let text = await text(rich, markdownType) {
+          sources.append(PasteSource(kind: .markdown, text: text))
+        }
+        if rich.hasItemConformingToTypeIdentifier(UTType.html.identifier), let html = await text(rich, UTType.html.identifier) {
+          sources.append(PasteSource(kind: .html, text: html))
+        } else if rich.hasItemConformingToTypeIdentifier(UTType.rtf.identifier), let data = await data(rich, UTType.rtf.identifier), let html = html(fromRTF: data) {
+          sources.append(PasteSource(kind: .html, text: html))
+        }
       }
     }
     let textual = providers.filter { provider in

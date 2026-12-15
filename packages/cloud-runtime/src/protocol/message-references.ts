@@ -1,6 +1,37 @@
 import type { MentionItem } from '../models/mentions.ts';
-import { mentionPrompt } from '../runtime/mention-expansion.ts';
 import { messageQuoteSpans } from './message-quotes.ts';
+
+/** Wire syntax constants shared between `presentMessageText` and `mention-expansion.ts`. */
+export const CODE_SPAN_SOURCE =
+  '```[\\s\\S]*?(?:```|$)|~~~[\\s\\S]*?(?:~~~|$)|`+[^`\\n]*`+';
+export const QUOTED_PATH_SOURCE = '@"(?:\\\\.|[^"\\\\])*"';
+export const EXPANDED_SKILL_SOURCE =
+  '(?<!\\S)use \\/([^\\s]+) \\[Skill Path\\]\\(((?:\\\\.|[^\\\\)\\n])+)\\)';
+export const EXPANDED_SESSION_SOURCE =
+  '\\[@(?:\\\\.|[^\\]\\\\\\n])*\\]\\(lody:\\/\\/session\\/[^)\\s]+\\)';
+export const EXPANDED_ROLE_SOURCE =
+  '\\[Agent Role: [^\\n\\]]+?\\(agentRoleId: [^)\\s]+(?:, agentRoleMachineId: [^)\\s]+)?\\)\\]';
+
+const linkLabel = (name: string) => name.replace(/[\\\]]/g, (c) => `\\${c}`);
+
+export function mentionPrompt(item: MentionItem): string {
+  if (item.kind === 'session')
+    return `[@${linkLabel(item.name)}](lody://session/${item.path})`;
+  if (item.kind === 'role') {
+    const [id, machineId] = item.path.split('@');
+    const name = item.roleName ?? item.name;
+    if (machineId)
+      return `[Agent Role: ${name} (agentRoleId: ${id}, agentRoleMachineId: ${machineId})]`;
+    return `[Agent Role: ${name} (agentRoleId: ${id})]`;
+  }
+  if (item.kind === 'skill') {
+    const destination = item.path.replace(/\\/g, '\\\\').replace(/\)/g, '\\)');
+    const token =
+      item.insertText?.slice(1) ?? item.name.trim().replace(/\s+/g, '-');
+    return `use /${token} [Skill Path](${destination})`;
+  }
+  return item.insertText ?? `@${item.path}`;
+}
 
 /** Web-compatible UTF-16 ranges in the original wire text. */
 export type MessageReference = {
@@ -27,7 +58,7 @@ const kinds = new Set([
   'pr',
   'mention',
 ]);
-const code = /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`+[^`\n]*`+/g;
+const code = new RegExp(CODE_SPAN_SOURCE, 'g');
 function protectedRanges(text: string) {
   return [...text.matchAll(code)].map((m) => [
     m.index!,
@@ -120,7 +151,7 @@ function label(s: MessageReference): string {
 export function presentMessageText(
   text: string,
   input?: unknown,
-): { text: string; references: MessageReference[] } {
+): { text: string; references: MessageReference[]; copyText?: string } {
   // A valid quote block is shown as its snapshot. Blank it out (offsets kept)
   // so no reference is recognized inside it and its code fences protect nothing.
   const quotes = messageQuoteSpans(text, input);
@@ -144,8 +175,10 @@ export function presentMessageText(
         label: m[1] ?? (m[0].startsWith('@role:') ? 'Role' : 'Session'),
       });
   }
-  const readable =
-    /(?<!\S)use \/([^\s]+) \[Skill Path\]\(((?:\\.|[^\\)])+)\)|(?<!\S)@(?:"((?:\\.|[^"\\])*)"|([^\s@"`]+))|(?<!\S)(\$[^\s$]+|#[1-9][0-9]*)(?=$|\s|[.,;!?])/g;
+  const readable = new RegExp(
+    `${EXPANDED_SKILL_SOURCE}|(?<!\\S)@(?:"((?:\\\\.|[^"\\\\])*)"|([^\\s@"\`]+))|(?<!\\S)(\\$[^\\s$]+|#[1-9][0-9]*)(?=$|\\s|[.,;!?])`,
+    'g',
+  );
   for (const m of source.matchAll(readable)) {
     const start = m.index!,
       end = start + m[0].length;
@@ -205,5 +238,10 @@ export function presentMessageText(
     }
     cursor = span.end;
   }
-  return { text: result + text.slice(cursor), references };
+  const presented = result + text.slice(cursor);
+  return {
+    text: presented,
+    references,
+    ...(presented !== text ? { copyText: text } : {}),
+  };
 }

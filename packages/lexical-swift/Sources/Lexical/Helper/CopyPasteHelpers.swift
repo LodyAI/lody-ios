@@ -14,36 +14,23 @@ internal func setPasteboard(selection: BaseSelection, pasteboard: UIPasteboard) 
   guard let editor = getActiveEditor() else {
     throw LexicalError.invariantViolation("Could not get editor")
   }
-  let nodes = try generateArrayFromSelectedNodes(editor: editor, selection: selection).nodes
-  let encodedData = try JSONEncoder().encode(nodes)
-  guard let jsonString = String(data: encodedData, encoding: .utf8) else { return }
-
-  let itemProvider = NSItemProvider()
-  itemProvider.registerItem(forTypeIdentifier: LexicalConstants.pasteboardIdentifier) { completionHandler, expectedValueClass, options in
-    let data = NSData(data: jsonString.data(using: .utf8) ?? Data())
-    completionHandler?(data, nil)
+  if let rangeSelection = selection as? RangeSelection, rangeSelection.isCollapsed() {
+    return
   }
+  let encodedData = try encodeSelectedNodes(editor: editor, selection: selection)
+  guard !encodedData.isEmpty else { return }
+  let plainText = try selection.getTextContent()
 
   if #available(iOS 14.0, *) {
-    pasteboard.items =
-      [
-        [
-          (UTType.rtf.identifier): try getAttributedStringFromFrontend().data(
-            from: NSRange(location: 0, length: getAttributedStringFromFrontend().length),
-            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
-        ],
-        [LexicalConstants.pasteboardIdentifier: encodedData],
-      ]
+    pasteboard.items = [[
+      UTType.utf8PlainText.identifier: plainText,
+      LexicalConstants.pasteboardIdentifier: encodedData,
+    ]]
   } else {
-    pasteboard.items =
-      [
-        [
-          (kUTTypeRTF as String): try getAttributedStringFromFrontend().data(
-            from: NSRange(location: 0, length: getAttributedStringFromFrontend().length),
-            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
-        ],
-        [LexicalConstants.pasteboardIdentifier: encodedData],
-      ]
+    pasteboard.items = [[
+      kUTTypeUTF8PlainText as String: plainText,
+      LexicalConstants.pasteboardIdentifier: encodedData,
+    ]]
   }
 }
 
@@ -245,14 +232,42 @@ func basicInsertStrategy(nodes: [Node], selection: RangeSelection) throws {
   _ = try selection.insertNodes(nodes: topLevelBlocks, selectStart: false)
 }
 
+private func isUnselectedBoundaryTextNode(selection: BaseSelection, textNode: TextNode) throws -> Bool {
+  guard let range = selection as? RangeSelection else { return false }
+  if range.isCollapsed() { return true }
+  let anchorNode = try range.anchor.getNode()
+  let focusNode = try range.focus.getNode()
+  let isAnchor = textNode == anchorNode
+  let isFocus = textNode == focusNode
+  guard isAnchor || isFocus else { return false }
+  let isBackward = try range.isBackward()
+  let (anchorOffset, focusOffset) = range.getCharacterOffsets(selection: range)
+  if anchorNode == focusNode {
+    return anchorOffset == focusOffset
+  }
+  let isFirst = textNode == (isBackward ? focusNode : anchorNode)
+  if isFirst {
+    let startOffset = isBackward ? focusOffset : anchorOffset
+    return startOffset >= textNode.getTextContentSize()
+  }
+  let endOffset = isBackward ? anchorOffset : focusOffset
+  return endOffset <= 0
+}
+
 func appendNodesToArray(
   editor: Editor,
   selection: BaseSelection?,
   currentNode: Node,
-  targetArray: [Node] = []
+  targetArray: [Node] = [],
+  temporaryKeys: inout [NodeKey]
 ) throws -> (shouldInclude: Bool, outArray: [Node]) {
   var array = targetArray
   var shouldInclude = selection != nil ? try currentNode.isSelected() : true
+  if shouldInclude, let selection, let textNode = currentNode as? TextNode,
+     try isUnselectedBoundaryTextNode(selection: selection, textNode: textNode)
+  {
+    shouldInclude = false
+  }
   let shouldExclude = (currentNode as? ElementNode)?.excludeFromCopy() ?? false
   var clone = try cloneWithProperties(node: currentNode)
   (clone as? ElementNode)?.children = []
@@ -262,12 +277,13 @@ func appendNodesToArray(
       clone = try sliceSelectedTextNodeContent(selection: selection, textNode: textClone)
     }
   }
+  clone.parent = nil
 
   guard let key = try generateKey(node: clone) else {
     throw LexicalError.invariantViolation("Could not generate key")
   }
   clone.key = key
-  editor.getEditorState().nodeMap[key] = clone
+  temporaryKeys.append(key)
 
   let children = (currentNode as? ElementNode)?.getChildren() ?? []
   var cloneChildren: [Node] = []
@@ -278,7 +294,8 @@ func appendNodesToArray(
       editor: editor,
       selection: selection,
       currentNode: childNode,
-      targetArray: internalCloneChildren
+      targetArray: internalCloneChildren,
+      temporaryKeys: &temporaryKeys
     )
 
     if !shouldInclude && shouldIncludeChild.shouldInclude && ((currentNode as? ElementNode)?.extractWithChild(child: childNode, selection: selection, destination: .clone) ?? false) {
@@ -292,17 +309,49 @@ func appendNodesToArray(
     (clone as? ElementNode)?.children.append(child.key)
   }
 
+  if shouldInclude && !children.isEmpty && cloneChildren.isEmpty {
+    shouldInclude = false
+  }
+
   if shouldInclude && !shouldExclude {
     array.append(clone)
-  } else if let children = (clone as? ElementNode)?.children {
-    for childKey in children {
-      if let childNode = editor.getEditorState().nodeMap[childKey] {
-        array.append(childNode)
-      }
-    }
+  } else if clone is ElementNode {
+    array.append(contentsOf: cloneChildren)
   }
 
   return (shouldInclude, array)
+}
+
+/// Encodes the selected nodes as a detached `SerializedNodeArray` without leaking temporary
+/// clones into `nodeMap` or marking nodes dirty (so `EditorHistoryPlugin` ignores Copy).
+public func encodeSelectedNodes(editor: Editor, selection: BaseSelection?) throws -> Data {
+  let previousDirtyType = editor.dirtyType
+  let previousDirtyNodes = editor.dirtyNodes
+  let previousCloneNotNeeded = editor.cloneNotNeeded
+  var temporaryKeys: [NodeKey] = []
+  defer {
+    if let state = getActiveEditorState() {
+      for key in temporaryKeys {
+        state.nodeMap.removeValue(forKey: key)
+      }
+    }
+    editor.dirtyType = previousDirtyType
+    editor.dirtyNodes = previousDirtyNodes
+    editor.cloneNotNeeded = previousCloneNotNeeded
+  }
+  guard let root = getRoot() else { return Data() }
+  var nodes: [Node] = []
+  for topLevelNode in root.getChildren() {
+    let batch = try appendNodesToArray(
+      editor: editor,
+      selection: selection,
+      currentNode: topLevelNode,
+      temporaryKeys: &temporaryKeys
+    ).outArray
+    nodes.append(contentsOf: batch)
+  }
+  guard !nodes.isEmpty else { return Data() }
+  return try JSONEncoder().encode(nodes)
 }
 
 public func generateArrayFromSelectedNodes(
@@ -312,12 +361,19 @@ public func generateArrayFromSelectedNodes(
   nodes: [Node]
 ) {
   var nodes: [Node] = []
+  var temporaryKeys: [NodeKey] = []
   guard let root = getRoot() else {
     return ("", [])
   }
   for topLevelNode in root.getChildren() {
     var nodeArray: [Node] = []
-    nodeArray = try appendNodesToArray(editor: editor, selection: selection, currentNode: topLevelNode, targetArray: nodeArray).outArray
+    nodeArray = try appendNodesToArray(
+      editor: editor,
+      selection: selection,
+      currentNode: topLevelNode,
+      targetArray: nodeArray,
+      temporaryKeys: &temporaryKeys
+    ).outArray
     nodes.append(contentsOf: nodeArray)
   }
   return (
