@@ -120,6 +120,15 @@ class SelfhostLaunchAndPredicatesTests(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs['env']['SIMCTL_CHILD_LODY_E2E_SESSION_STATUS'], '1')
             self.assertNotIn('--ui-verify', run.call_args.args[0])
 
+    def test_failed_termination_cannot_pass_as_a_restart(self):
+        e2e = load_e2e()
+        with patch.object(e2e.sim_tool, 'run_simctl', side_effect=RuntimeError('terminate failed')) as terminate, \
+                patch.object(e2e.subprocess, 'run') as launch:
+            with self.assertRaisesRegex(RuntimeError, 'terminate failed'):
+                e2e.launch_real_app('UDID-1', 'rust', require_termination=True)
+            terminate.assert_called_once_with('terminate', 'UDID-1', e2e.BUNDLE_ID)
+            launch.assert_not_called()
+
     def test_rust_startup_needs_both_gates_and_a_current_ready_event(self):
         e2e = load_e2e()
         gates = 'Rust runtime linked=1 forbidWebView=1 webViews=0 issuer=https://127.0.0.1:18443'
@@ -168,20 +177,63 @@ class SelfhostLaunchAndPredicatesTests(unittest.TestCase):
         self.assertTrue(e2e.dismiss_system_alert_if_present(ui, items))
         self.assertEqual(ui.tapped[0][0], {'x': 205, 'y': 473, 'width': 140, 'height': 48})
 
-    def test_matching_reply_nodes_ignores_title_and_handles_autocapitalization(self):
+    def test_backend_requires_two_exact_messages_in_one_unambiguous_session(self):
         e2e = load_e2e()
-        nonce = 'e2e-nonce-3d0f2b9f92ee'
-        before_reply = [
-            {'AXUniqueId': 'chat-navigation-title', 'AXLabel': 'E2e-nonce-3d0f2b9f92ee'},
-            {'AXUniqueId': 'turn-1:user', 'AXLabel': 'E2e-nonce-3d0f2b9f92ee'},
-        ]
-        self.assertIsNone(e2e._matching_reply_nodes(before_reply, nonce))
-        with_reply = before_reply + [
-            {'AXUniqueId': 'assistant-turn-1:999:11', 'AXLabel': 'Echo: E2e-nonce-3d0f2b9f92ee'},
-        ]
-        matches = e2e._matching_reply_nodes(with_reply, nonce)
-        self.assertIsNotNone(matches)
-        self.assertTrue(any(uid.startswith('assistant-') for uid, _ in matches))
+        user = {'id': 'one', 'title': 'nonce', 'latestUserText': 'nonce'}
+        assistant = {'id': 'two', 'latestAssistantText': 'Echo: nonce'}
+        pair = {**user, **assistant}
+        def match(rows, sid=None):
+            return e2e.matching_session({'body': {'sessions': rows}}, 'nonce', sid)
+        self.assertIsNone(match([user, assistant]))
+        self.assertIsNone(match([dict(pair, latestAssistantText='Echo: nonce-extra')]))
+        self.assertIsNone(match([dict(pair, latestUserText='Nonce')]))
+        self.assertIsNone(match([pair], 'one'))
+        self.assertIsNone(match([pair, dict(pair, id='three')]))
+        self.assertEqual(match([pair], 'two'), 'two')
+
+    def test_rust_chat_relaunch_needs_own_pid_gates_and_session(self):
+        e2e = load_e2e()
+        with tempfile.TemporaryDirectory() as directory, patch.object(e2e, 'collect_simulator_log'):
+            ui = Mock(output=Path(directory))
+            launch = {'stdout': 'ai.lody.mobile: 42'}
+            lines = ['Rust runtime linked=1 forbidWebView=1 webViews=0 issuer=https://127.0.0.1',
+                     'RustRuntimeBackend state=live reason=rust_ready generation=1 webViews=0',
+                     'Rust openSession succeeded', 'Rust session decoded synced=true bytes=200']
+            def verify(current):
+                log = [f'Lody[41:1] {line}' for line in lines] + [f'Lody[42:1] {line}' for line in current]
+                (ui.output / 'simulator.log').write_text('\n'.join(log))
+                return e2e.verify_rust_chat(ui, launch, '', 0)
+            for i in range(len(lines)):
+                with self.assertRaises(AssertionError):
+                    verify(lines[:i] + lines[i + 1:])
+            with self.assertRaises(AssertionError):
+                verify(lines + ['WKWebView instantiated count=1'])
+            self.assertEqual(verify(lines)['pid'], 42)
+
+    def test_rust_writes_must_succeed_after_tapping_send(self):
+        e2e = load_e2e()
+        with tempfile.TemporaryDirectory() as directory, patch.object(e2e, 'collect_simulator_log'):
+            ui = Mock(output=Path(directory))
+            launch = {'stdout': 'ai.lody.mobile: 42'}
+            before = '2026-01-01 08:00:00.000'
+            after = '2026-01-01 08:00:02.000'
+            startup = ['Rust runtime linked=1 forbidWebView=1 webViews=0 issuer=https://127.0.0.1',
+                       'RustRuntimeBackend state=live reason=rust_ready generation=1 webViews=0',
+                       'Rust machinePresence state=live online=1']
+            writes = ['Rust createSession decoded state=created webViews=0', 'Rust openSession succeeded',
+                      'Rust sendTurn decoded state=accepted webViews=0', 'Rust session decoded synced=true bytes=200']
+
+            def verify(current):
+                lines = [f'{before} Df Lody[42:1] {line}' for line in startup + writes]
+                lines.extend(f'{after} Df Lody[42:1] {line}' for line in current)
+                (ui.output / 'simulator.log').write_text('\n'.join(lines))
+                return e2e.verify_rust_chat(ui, launch, before, 0, created=True, sent_after=after)
+
+            for invalid in (writes[1:], writes[:-1], [line.replace('accepted', 'queued') for line in writes],
+                            writes + ['Rust sendTurn failed [unsupported_method]']):
+                with self.assertRaises(AssertionError):
+                    verify(invalid)
+            self.assertEqual(verify(writes)['pid'], 42)
 
     def test_history_requires_both_exact_bubbles_from_the_same_turn(self):
         e2e = load_e2e()

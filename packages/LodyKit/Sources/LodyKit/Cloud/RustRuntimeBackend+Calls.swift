@@ -11,7 +11,11 @@ extension RustRuntimeBackend {
     if !e2ee, let todayResult: C.Result = try await tryPerformTodayCall(call, params) {
       return todayResult
     }
-    return try await performJsonBackedCall(call, params, allowWithoutActiveWorkspace: e2ee)
+    let result = try await performJsonBackedCall(call, params, allowWithoutActiveWorkspace: e2ee)
+    #if DEBUG
+    traceWriteResult(C.method, result)
+    #endif
+    return result
   }
 
   func performE2EECommand(
