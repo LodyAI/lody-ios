@@ -84,10 +84,11 @@ final class ChatMentionPanel: UIView {
   private let navigation = UINavigationController()
   private let root: ChatMentionLevelController
   private var catalog: [ChatMentionItem] = []
-  private(set) var query = ""
-  private(set) var scoped: String?
+  private(set) var activeMention: ActiveMention?
+  var query: String { activeMention?.query ?? "" }
+  var scoped: String? { activeMention?.scope }
+  private var range: NSRange? { activeMention?.range }
   private var applyingEdit = false
-  private var range: NSRange?
   private var dismissedText: String?
   private var browserDraft: (text: String, range: NSRange)?
   private weak var input: UITextView?
@@ -177,43 +178,170 @@ final class ChatMentionPanel: UIView {
     }
   }
 
+  enum MentionTrigger: Equatable {
+    case at
+    case skill
+    case slash
+
+    init?(character: Character) {
+      switch character {
+      case "@": self = .at
+      case "$", "￥", "¥": self = .skill
+      case "/": self = .slash
+      default: return nil
+      }
+    }
+  }
+
+  struct ActiveMention: Equatable {
+    let range: NSRange
+    let trigger: MentionTrigger
+    let scope: String?
+    let query: String
+  }
+
+  private struct PrefixSlice {
+    let text: String
+    let endOffset: Int
+    private let mapOffset: (Int) -> Int?
+
+    init(text: String, endOffset: Int, mapOffset: @escaping (Int) -> Int?) {
+      self.text = text
+      self.endOffset = endOffset
+      self.mapOffset = mapOffset
+    }
+
+    func originalOffset(forNormalizedUTF16Offset offset: Int) -> Int? {
+      mapOffset(offset)
+    }
+  }
+
+  private static let triggerCharacters = "@$￥¥/"
+  private static let triggerPattern = "(?:^|\\s)[@$￥¥][^\\s@$￥¥]*$|^/[^\\s/]*$"
+
+  private static func markedRange(in input: UITextView) -> NSRange? {
+    guard let marked = input.markedTextRange else { return nil }
+    let location = input.offset(from: input.beginningOfDocument, to: marked.start)
+    let length = input.offset(from: marked.start, to: marked.end)
+    guard location != NSNotFound, length != NSNotFound, location >= 0, length > 0 else { return nil }
+    return NSRange(location: location, length: length)
+  }
+
+  static func activeMention(in input: UITextView) -> ActiveMention? {
+    activeMention(text: input.text ?? "", selection: input.selectedRange, markedRange: markedRange(in: input))
+  }
+
   // NSString ranges match UITextView selections, including emoji before the trigger.
   static func activeRange(text: String, selection: NSRange) -> NSRange? {
-    let text = text as NSString
+    activeMention(text: text, selection: selection)?.range
+  }
+
+  static func activeMention(text: String, selection: NSRange, markedRange: NSRange? = nil) -> ActiveMention? {
+    guard let slice = prefixSlice(text: text as NSString, selection: selection, markedRange: markedRange),
+          let token = slice.text.range(of: triggerPattern, options: .regularExpression),
+          let at = slice.text[token].firstIndex(where: { triggerCharacters.contains($0) }),
+          let trigger = MentionTrigger(character: slice.text[at]) else { return nil }
+    let normalizedStart = NSRange(at..<slice.text.endIndex, in: slice.text).location
+    guard let originalStart = slice.originalOffset(forNormalizedUTF16Offset: normalizedStart) else { return nil }
+    var query = String(slice.text[slice.text.index(after: at)...])
+    var scope: String?
+    switch trigger {
+    case .skill:
+      scope = "skill"
+    case .slash:
+      scope = "cmd"
+    case .at:
+      if let colon = query.firstIndex(of: ":") {
+        let namespace = String(query[..<colon])
+        if ChatMentionItem.categories.contains(namespace) {
+          scope = namespace
+          query = String(query[query.index(after: colon)...])
+        }
+      }
+    }
+    return ActiveMention(
+      range: NSRange(location: originalStart, length: slice.endOffset - originalStart),
+      trigger: trigger,
+      scope: scope,
+      query: query
+    )
+  }
+
+  private static func prefixSlice(text: NSString, selection: NSRange, markedRange: NSRange?) -> PrefixSlice? {
+    if let markedRange, markedRange.length > 0 {
+      let markedEnd = NSMaxRange(markedRange)
+      guard markedRange.location >= 0, markedEnd <= text.length,
+            selection.location >= markedRange.location, NSMaxRange(selection) <= markedEnd else { return nil }
+      let committedPrefix = text.substring(to: markedRange.location)
+      let markedText = text.substring(with: markedRange)
+      let (normalizedMarked, markedOffsets) = normalizeMarkedText(markedText, startOffset: markedRange.location)
+      return PrefixSlice(text: committedPrefix + normalizedMarked, endOffset: markedEnd) { offset in
+        if offset < markedRange.location { return offset }
+        let markedIndex = offset - markedRange.location
+        guard markedIndex >= 0, markedIndex < markedOffsets.count else { return nil }
+        return markedOffsets[markedIndex]
+      }
+    }
     guard selection.length == 0, selection.location > 0, selection.location <= text.length else { return nil }
-    let prefix = text.substring(to: selection.location)
-    guard let token = prefix.range(of: "(?:^|\\s)[@$￥¥][^\\s@$￥¥]*$|^/[^\\s/]*$", options: .regularExpression),
-          let at = prefix[token].firstIndex(where: { "@$￥¥/".contains($0) }) else { return nil }
-    return NSRange(at..<prefix.endIndex, in: prefix)
+    return PrefixSlice(text: text.substring(to: selection.location), endOffset: selection.location) { $0 }
+  }
+
+  /// Strips Chinese IME Pinyin syllable separators inside marked text (such as iOS Pinyin's
+  /// U+2006 six-per-em space, spaces between syllables, and WeType apostrophes) while mapping
+  /// each kept UTF-16 code unit back to its original UTF-16 offset in the composer text.
+  private static func normalizeMarkedText(_ markedText: String, startOffset: Int) -> (String, [Int]) {
+    let scalars = Array(markedText.unicodeScalars)
+    var normalized = String()
+    normalized.reserveCapacity(markedText.count)
+    var offsets: [Int] = []
+    offsets.reserveCapacity((markedText as NSString).length)
+    var utf16Offset = startOffset
+    var inMarkedWord = false
+
+    for index in scalars.indices {
+      let scalar = scalars[index]
+      let utf16Length = scalar.utf16.count
+      let skip: Bool
+      if !inMarkedWord {
+        skip = false
+      } else if scalar.value == 0x2006 || scalar.value == 0x200B || scalar.value == 0x0027 || scalar.value == 0x2019 {
+        skip = true
+      } else if scalar.value == 0x0020 || scalar.value == 0x00A0 {
+        skip = scalars[(index + 1)...].contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+      } else {
+        skip = false
+      }
+      if !skip {
+        normalized.unicodeScalars.append(scalar)
+        for delta in 0..<utf16Length {
+          offsets.append(utf16Offset + delta)
+        }
+        let isBreak = CharacterSet.whitespacesAndNewlines.contains(scalar) || triggerCharacters.unicodeScalars.contains(scalar)
+        inMarkedWord = !isBreak
+      }
+      utf16Offset += utf16Length
+    }
+    return (normalized, offsets)
   }
 
   func update(input: UITextView, items: [ChatMentionItem], enabled: Bool = true) {
     guard !applyingEdit else { return }
     self.input = input
     catalog = items
-    range = Self.activeRange(text: input.text ?? "", selection: input.selectedRange)
-    let correction: UITextAutocorrectionType = range != nil && enabled ? .no : .default
-    if input.autocorrectionType != correction {
+    let detected = Self.activeMention(in: input)
+    let correction: UITextAutocorrectionType = detected != nil && enabled ? .no : .default
+    // Invariant: Never call reloadInputViews() while IME marked text is active — toggling input
+    // views mid-composition resets the keyboard session and drops Pinyin preedit / candidates.
+    if input.markedTextRange == nil, input.autocorrectionType != correction {
       input.autocorrectionType = correction
       input.reloadInputViews()
     }
-    guard input.isFirstResponder, input.markedTextRange == nil, browserDraft == nil,
-          enabled, let range, dismissedText != input.text else {
+    guard input.isFirstResponder, browserDraft == nil,
+          enabled, let detected, dismissedText != input.text else {
       reset(animated: true)
       return
     }
-    query = ((input.text ?? "") as NSString).substring(with: NSRange(location: range.location + 1, length: range.length - 1))
-    let trigger = ((input.text ?? "") as NSString).substring(with: NSRange(location: range.location, length: 1))
-    scoped = nil
-    if ["$", "￥", "¥"].contains(trigger) { scoped = "skill" }
-    if trigger == "/" { scoped = "cmd" }
-    if trigger == "@", let colon = query.firstIndex(of: ":") {
-      let namespace = String(query[..<colon])
-      if ChatMentionItem.categories.contains(namespace) {
-        scoped = namespace
-        query = String(query[query.index(after: colon)...])
-      }
-    }
+    activeMention = detected
     // At the root nothing to offer closes the panel; a pushed level shows its own empty state.
     if navigation.viewControllers.count <= 1 && rows(for: .root).isEmpty {
       reset(animated: true)
@@ -387,6 +515,7 @@ final class ChatMentionPanel: UIView {
 
   /// Hide and return to the categories, so the next trigger starts at the top.
   private func reset(animated: Bool) {
+    activeMention = nil
     shortcutWarmup?.cancel()
     shortcutWarmup = nil
     shortcutBodies = [:]
@@ -394,15 +523,35 @@ final class ChatMentionPanel: UIView {
     if navigation.viewControllers.count > 1 { navigation.popToRootViewController(animated: false) }
   }
 
+  /// Balanced marked-text teardown for plain `UITextView` hosts (Lexical `ChatComposerInput`
+  /// handles this internally via `TextView.performProgrammaticUpdate(replacing:_:)`).
+  private static func performReplacingMarkedTextIfNeeded(in input: UITextView, _ change: () -> Void) {
+    let hadMarkedText = input.markedTextRange != nil
+    if hadMarkedText {
+      input.inputDelegate?.textWillChange(input)
+      input.inputDelegate?.selectionWillChange(input)
+    }
+    defer {
+      if hadMarkedText {
+        input.inputDelegate?.textDidChange(input)
+        input.inputDelegate?.selectionDidChange(input)
+      }
+    }
+    if hadMarkedText { input.unmarkText() }
+    change()
+  }
+
   func open(input: UITextView) {
     dismissedText = nil
     input.becomeFirstResponder()
-    if Self.activeRange(text: input.text ?? "", selection: input.selectedRange) == nil {
-      let text = (input.text ?? "") as NSString
-      let caret = input.selectedRange.location
-      var prefix = ""
-      if caret > 0 && text.substring(to: caret).last?.isWhitespace == false { prefix = " " }
-      input.insertText(prefix + "@")
+    if Self.activeMention(in: input) == nil {
+      Self.performReplacingMarkedTextIfNeeded(in: input) {
+        let text = (input.text ?? "") as NSString
+        let caret = input.selectedRange.location
+        var prefix = ""
+        if caret > 0 && text.substring(to: caret).last?.isWhitespace == false { prefix = " " }
+        input.insertText(prefix + "@")
+      }
     }
     onChange?()
   }
@@ -424,21 +573,27 @@ final class ChatMentionPanel: UIView {
     let currentLength = ((input.text ?? "") as NSString).length
     guard NSMaxRange(range) <= currentLength, currentLength - range.length + (text as NSString).length <= 32000 else { return }
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-    applyingEdit = true
     if let composer = input as? ChatComposerInput {
       // An Agent Role reads as its emoji and name; it still sends `@role:<id>` (web).
-      let label = item.kind == "role" ? ChatRoleLabel(emoji: item.emoji.flatMap { $0.isEmpty ? nil : $0 } ?? "🪼", name: item.name).text : item.kind == "session" ? "@" + item.name : nil
-      composer.insertReference(String(text.dropLast()), label: label, replacing: range)
-      applyingEdit = false
-      onChange?()
+      let label: String?
+      if item.kind == "role" {
+        label = ChatRoleLabel(emoji: item.emoji.flatMap { $0.isEmpty ? nil : $0 } ?? "🪼", name: item.name).text
+      } else if item.kind == "session" {
+        label = "@" + item.name
+      } else {
+        label = nil
+      }
+      edit { composer.insertReference(String(text.dropLast()), label: label, replacing: range) }
       return
     }
-    input.selectedRange = range
-    input.insertText(text)
-    applyingEdit = false
-    input.textStorage.addAttribute(.foregroundColor, value: UIColor.lodyAccent, range: NSRange(location: range.location, length: (text as NSString).length - 1))
-    input.typingAttributes[.foregroundColor] = UIColor.label
-    onChange?()
+    edit {
+      Self.performReplacingMarkedTextIfNeeded(in: input) {
+        input.selectedRange = range
+        input.insertText(text)
+      }
+      input.textStorage.addAttribute(.foregroundColor, value: UIColor.lodyAccent, range: NSRange(location: range.location, length: (text as NSString).length - 1))
+      input.typingAttributes[.foregroundColor] = UIColor.label
+    }
   }
 }
 
