@@ -198,17 +198,17 @@ final class AuthSession {
     await removeMembership(id, accountId: account.user.id, credential: credential, generation: generation)
   }
 
-  private func retireWorkspace(accountId: String, id: String) {
+  private func suspendWorkspaceAccess(accountId: String, id: String) {
     lockWorkspace?(accountId, id)
-    do { try E2EEKeychain.shared.clearScope(accountId: accountId, workspaceId: id) }
-    catch { DiagnosticsStore.shared.record("e2ee", "workspace_custody_remove_failed") }
     SealedNotificationKeys.remove(workspaceId: id)
     E2EESessionStore.shared.clearWorkspace(id)
   }
 
   private func removeMembership(_ id: String, accountId: String, credential: String, generation: Int) async {
     guard self.credential == credential, account?.user.id == accountId, generation == LocalStore.shared.generation else { return }
-    retireWorkspace(accountId: accountId, id: id)
+    suspendWorkspaceAccess(accountId: accountId, id: id)
+    do { try E2EEKeychain.shared.clearScope(accountId: accountId, workspaceId: id) }
+    catch { DiagnosticsStore.shared.record("e2ee", "workspace_custody_remove_failed") }
     await commitWorkspaceChange(accountId: accountId, credential: credential, generation: generation, clearStreamsGrant: true) {
       $0.removeAll { $0.id == id }
     }
@@ -331,16 +331,13 @@ final class AuthSession {
       update(id) { setCatalog(nil); initialWorkspace = "" }
     }
     guard active(id) else { return }
-    let removed = previous?.user.id == fresh.user.id
+    // Even successful membership lists can be incomplete. Suspend access,
+    // but keep device identity and local data until removal is confirmed.
+    let missing = previous?.user.id == fresh.user.id
       ? Set(previous?.workspaces.map(\.id) ?? []).subtracting(fresh.workspaces.map(\.id)) : []
-    if !removed.isEmpty { StreamsGrantKeychain.clear() }
-    for workspace in removed { retireWorkspace(accountId: fresh.user.id, id: workspace) }
+    if !missing.isEmpty { StreamsGrantKeychain.clear() }
+    for workspace in missing { suspendWorkspaceAccess(accountId: fresh.user.id, id: workspace) }
     update(id) { account = fresh; credential = token }
-    for workspace in removed {
-      guard active(id) else { return }
-      await removeWorkspaceStorage?(fresh.user.id, workspace)
-    }
-    guard active(id) else { return }
     await save(fresh)
   }
 

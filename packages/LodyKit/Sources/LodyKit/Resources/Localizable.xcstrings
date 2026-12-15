@@ -133743,6 +133743,59 @@
         }
       }
     },
+    "e2ee.recovery.manageElsewhere": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manage your recovery vault in the desktop app or on the web."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在桌面端或网页版管理恢复保管库。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請在桌面版或網頁版管理復原保管庫。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "復旧用の保管庫はデスクトップアプリまたはウェブで管理してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "데스크톱 앱이나 웹에서 복구 보관함을 관리하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gestiona tu bóveda de recuperación en la aplicación de escritorio o en la web."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gérez votre coffre de récupération dans l’application de bureau ou sur le Web."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Управляйте хранилищем восстановления в приложении для компьютера или в веб-версии."
+          }
+        }
+      }
+    },
     "e2ee.recovery.methodFile": {
       "extractionState": "manual",
       "localizations": {

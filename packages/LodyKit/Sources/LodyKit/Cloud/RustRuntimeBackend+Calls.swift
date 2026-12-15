@@ -7,7 +7,18 @@ extension RustRuntimeBackend {
   func performRuntimeCall<C: RuntimeCall>(
     _ call: C.Type, _ params: C.Params, timeout: Double? = nil, e2ee: Bool = false
   ) async throws -> C.Result {
+    // A sheet may outlive the backend that presented it. Refuse vault writes
+    // before dispatch, even for callers that bypass the recovery page.
+    if let recovery = params as? RuntimeContract.E2eeRecoveryParams {
+      switch recovery.operation {
+      case .vaultPlan, .vaultSecurityEvents, .vaultListPasskeys, .verify: break
+      default:
+        throw DataRuntime.failure("e2ee_recovery_manage_elsewhere",
+          String(localized: "e2ee.recovery.manageElsewhere", bundle: .lody))
+      }
+    }
     // UniFFI owns its deadlines. Pairing may run before a workspace is attached.
+    if e2ee { prepareLockedClientIfNeeded() }
     if !e2ee, let todayResult: C.Result = try await tryPerformTodayCall(call, params) {
       return todayResult
     }

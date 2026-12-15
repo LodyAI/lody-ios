@@ -73,6 +73,30 @@ class SelfhostE2EConfigTests(unittest.TestCase):
             self.assertEqual(cfg['email'], 'e2e@lody.local')
             self.assertEqual(cfg['password'], 'pw-selfhost')
 
+    def test_mobile_server_origins_and_cli_precedence(self):
+        e2e = load_e2e()
+        with tempfile.TemporaryDirectory() as directory:
+            ready = Path(directory) / 'ready.json'
+            public = 'https://localhost:18443'
+            flags = ['--ready-file', str(ready), '--email', 'a@b.c', '--password', 'x']
+            for split in (False, True):
+                site = 'https://localhost:18444' if split else public
+                worker = 'https://localhost:18445' if split else public
+                ready.write_text(json.dumps({
+                    'ready': True, 'httpsOrigin': public, 'convexUrl': public,
+                    'siteUrl': site, 'workerUrl': worker,
+                }))
+                cfg = e2e.resolve_run_config(e2e.build_parser().parse_args(flags))
+                self.assertEqual((cfg['convexUrl'], cfg['convexSiteUrl'], cfg['cfWorkerUrl']), (public, site, worker))
+                self.assertEqual(cfg['stateUrl'], public + '/__state')
+
+            overrides = ['--convex-url', site, '--convex-site-url', worker, '--cf-worker-url', public]
+            cfg = e2e.resolve_run_config(e2e.build_parser().parse_args(flags + overrides))
+            self.assertEqual((cfg['convexUrl'], cfg['convexSiteUrl'], cfg['cfWorkerUrl']), (site, worker, public))
+            ready.write_text(json.dumps({'convexUrl': public, 'workerUrl': 'http://localhost:18445'}))
+            with self.assertRaisesRegex(ValueError, 'CF_WORKER_URL'):
+                e2e.resolve_run_config(e2e.build_parser().parse_args(flags))
+
     def test_rejects_non_https_backend(self):
         e2e = load_e2e()
         args = e2e.build_parser().parse_args(

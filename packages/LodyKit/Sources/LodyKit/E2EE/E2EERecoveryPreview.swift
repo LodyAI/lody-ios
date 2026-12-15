@@ -38,8 +38,8 @@ final class E2EERecoveryPreview {
     )
   }
 
-  func makeModel() -> E2EERecoveryModel {
-    E2EERecoveryModel(workspaceId: Self.workspaceId, canOpen: { self.opened }, perform: { try await self.perform($0) })
+  func makeModel(backend: DataRuntimeBackendKind = .webview) -> E2EERecoveryModel {
+    E2EERecoveryModel(workspaceId: Self.workspaceId, backend: { backend }, canOpen: { self.opened }, perform: { try await self.perform($0) })
   }
 
   private func perform(_ params: RuntimeContract.E2eeRecoveryParams) async throws -> RuntimeContract.E2eeRecoveryResult {

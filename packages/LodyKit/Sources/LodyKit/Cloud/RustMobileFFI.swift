@@ -593,14 +593,6 @@ enum MobileLodyClientFactory {
 }
 
 #if canImport(LodyMobileUniffi)
-// Older generated clients have no attachment export. A concrete UniFFI method
-// takes precedence over this protocol extension as soon as bindings are refreshed.
-private extension LodyMobileUniffi.MobileLodyClientProtocol {
-  func e2eeAttachmentToken(workspaceId: String) throws -> String {
-    throw MobileClientError.failed(code: "capability_unavailable", message: "Attachment token export unavailable")
-  }
-}
-
 private final class UniffiMobileLodyClientAdapter: MobileLodyClientProtocol, @unchecked Sendable {
   private let client: LodyMobileUniffi.MobileLodyClient
 

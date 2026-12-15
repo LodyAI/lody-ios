@@ -101,6 +101,15 @@ final class TodayStore {
     case syncFailed(code: String)
     case datesFailed(code: String)
     case retrying
+
+    var shouldShowErrorToast: Bool {
+      switch self {
+      case .retrying: return false
+      case .writeFailed(let code), .syncFailed(let code), .datesFailed(let code):
+        return !["offline", "network", "network_error", "network_unavailable", "transport_error",
+                 "timeout", "upstream_unavailable"].contains(code)
+      }
+    }
   }
 
   private(set) var saveStates: [String: SaveState] = [:]
@@ -423,6 +432,9 @@ final class TodayStore {
   }
 
   private static func failureCode(_ error: Error) -> String {
+    if let url = error as? URLError,
+       [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost,
+        .cannotConnectToHost, .dnsLookupFailed].contains(url.code) { return "network_error" }
     let info = (error as NSError).userInfo
     let code = info[DataRuntime.runtimeCodeKey] as? String ?? info[DataRuntime.failureCodeKey] as? String
     return code ?? (error as? RuntimeFailure)?.code ?? "command_failed"
@@ -438,6 +450,7 @@ final class TodayStore {
     guard saveStates[date] != state else { return }
     if case .writeFailed = saveStates[date], case .syncFailed = state { return }
     setSaveState(state, date: date)
+    guard state.shouldShowErrorToast else { return }
     let message: String
     if case .writeFailed = state {
       message = String(localized: "today.toast.editFailed", bundle: .lody)
@@ -455,7 +468,8 @@ final class TodayStore {
   // A failed write may already have committed. Reconcile with the document
   // on explicit retry without issuing a second insert, move or delete.
   func retrySync(date: String) {
-    guard isPlaintext, let state = saveStates[date], state != .retrying else { return }
+    let state = saveStates[date]
+    guard isPlaintext, state != .retrying, state != nil || pages[date]?.syncState == .offline else { return }
     setSaveState(.retrying, date: date)
     if case .datesFailed = state {
       let generation = loadGeneration
@@ -464,10 +478,11 @@ final class TodayStore {
         await self.refreshDatesAndOpenInitial()
         guard generation == self.loadGeneration, self.saveStates[date] == .retrying else { return }
         self.setSaveState(nil, date: date)
+        if self.pages[date]?.syncState == .offline { self.retrySync(date: date) }
       }
       return
     }
-    // openPage also returns the latest view of an already open document.
+    // Reopening wakes the WebView reader immediately if it is waiting offline.
     // An asynchronous close could overtake the new open and drop its listener.
     openDates.remove(date)
     ensureDateLoaded(date)
@@ -667,9 +682,9 @@ final class TodayStore {
       || previous?.syncState != stored.syncState
 
     pages[page.date] = stored
-    if stored.syncState == .offline {
-      reportFailure(.syncFailed(code: "offline"), date: page.date)
-    } else if stored.syncState == .live {
+    // The day header already indicates offline and offers Retry. Preserve
+    // actionable write failures even while the connection changes.
+    if stored.syncState == .offline || stored.syncState == .live {
       switch saveStates[page.date] {
       case .syncFailed, .retrying: setSaveState(nil, date: page.date)
       default: break
