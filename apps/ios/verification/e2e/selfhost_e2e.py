@@ -97,9 +97,11 @@ def resolve_run_config(args):
 
     creds = ready_data.get('credentials') if isinstance(ready_data.get('credentials'), dict) else {}
     auth = ready_data.get('auth') if isinstance(ready_data.get('auth'), dict) else {}
+    test_account = ready_data.get('testAccount') if isinstance(ready_data.get('testAccount'), dict) else {}
 
     backend = (
         args.backend
+        or ready_data.get('httpsOrigin')
         or ready_data.get('backend')
         or ready_data.get('backendUrl')
         or ready_data.get('url')
@@ -136,8 +138,22 @@ def resolve_run_config(args):
             candidate = ready_dir / candidate
         ca_path = candidate.resolve()
 
-    email = args.email or ready_data.get('email') or ready_data.get('userEmail') or creds.get('email') or auth.get('email')
-    password = args.password or ready_data.get('password') or ready_data.get('userPassword') or creds.get('password') or auth.get('password')
+    email = (
+        args.email
+        or ready_data.get('email')
+        or ready_data.get('userEmail')
+        or test_account.get('email')
+        or creds.get('email')
+        or auth.get('email')
+    )
+    password = (
+        args.password
+        or ready_data.get('password')
+        or ready_data.get('userPassword')
+        or test_account.get('password')
+        or creds.get('password')
+        or auth.get('password')
+    )
     if not email or not password:
         raise ValueError('Missing --email and --password (or ready-file credentials)')
 
@@ -278,10 +294,14 @@ def launch_real_app(udid, engine):
 
 
 def fetch_backend_state(state_url, ca_path=None):
-    """Query backend /__state snapshot over HTTPS (trusting CA if provided)."""
+    """Query backend /__state snapshot over HTTPS (trusting CA if provided, bypassing env proxies)."""
     context = ssl.create_default_context(cafile=ca_path) if ca_path else ssl.create_default_context()
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPSHandler(context=context),
+    )
     request = urllib.request.Request(state_url, headers={'Accept': 'application/json'})
-    with urllib.request.urlopen(request, timeout=10, context=context) as response:
+    with opener.open(request, timeout=10) as response:
         body = response.read().decode('utf-8', errors='replace')
         status = response.status
     try:
@@ -419,14 +439,19 @@ def perform_login(ui, config, timeout=45.0):
 
 
 def _first_session_row(items):
+    if any(item.get('AXUniqueId') == 'SBSwitcherWindow:Main' for item in items):
+        return None
     reserved = {
         'home', 'ipad-home', 'home-chat-list', 'ipad-inbox-list', 'home-tab-chats',
         'home-tab-today', 'home-tab-schedules', 'home-tab-settings', 'home-new-session',
         'home-create', 'home-sync-status', 'workspace-menu', 'project-index', 'archive-delete',
+        'LodyKit.LodyPage',
     }
     for item in items:
         uid = item.get('AXUniqueId') or ''
-        if not uid or uid in reserved or uid.startswith(('label:', 'label-menu:', 'home-tab-')):
+        if not uid or uid in reserved or uid.startswith(('label:', 'label-menu:', 'home-tab-', 'card:', 'LodyKit.')):
+            continue
+        if item.get('type') not in (None, 'Button', 'Cell'):
             continue
         frame = item.get('frame') or {}
         if frame.get('height', 0) >= 40 and frame.get('width', 0) >= 120:
@@ -434,10 +459,64 @@ def _first_session_row(items):
     return None
 
 
+def _matching_reply_nodes(items, nonce):
+    """Return transcript matches once the remote assistant reply containing nonce is visible."""
+    needle = nonce.casefold()
+    matches = []
+    seen = set()
+    for node in items:
+        uid = node.get('AXUniqueId') or ''
+        if uid in ('session-input', 'create-session-input', 'chat-navigation-title'):
+            continue
+        for key in ('AXLabel', 'AXValue', 'AXTitle'):
+            val = node.get(key)
+            if isinstance(val, str) and needle in val.casefold():
+                entry = (uid, val)
+                if entry not in seen:
+                    seen.add(entry)
+                    matches.append(entry)
+    has_assistant = any(uid.startswith('assistant-') for uid, _ in matches)
+    has_non_user = any(not uid.endswith(':user') for uid, _ in matches)
+    return matches if (has_assistant or (len(matches) >= 2 and has_non_user)) else None
+
+
+def _matching_session_id_from_state(state_snapshot, nonce):
+    needle = nonce.casefold()
+    body = state_snapshot.get('body') if isinstance(state_snapshot, dict) else None
+    sessions = body.get('sessions') if isinstance(body, dict) else None
+    if not isinstance(sessions, list):
+        return None
+    for session in sessions:
+        if isinstance(session, dict) and needle in json.dumps(session).casefold():
+            sid = session.get('id')
+            if isinstance(sid, str) and sid:
+                return sid
+    return None
+
+
+def _wait_clearing_system_alerts(ui, predicate, message, timeout=30.0):
+    def wrapped(cur):
+        if dismiss_system_alert_if_present(ui, cur):
+            return None
+        return predicate(cur)
+
+    return ui.wait(wrapped, message, timeout=timeout)
+
+
 def perform_chat_roundtrip(ui, udid, engine, config, args):
     """Send a runtime random nonce, verify reply in UI + backend /__state, then kill+relaunch to confirm persistence."""
     nonce = f'e2e-nonce-{uuid.uuid4().hex[:12]}'
-    items = ui.state()
+    items = _wait_clearing_system_alerts(
+        ui,
+        lambda cur: cur if (
+            find_element(cur, 'home-new-session')
+            or find_element(cur, 'home-create')
+            or (args.session_id and find_element(cur, args.session_id))
+            or _first_session_row(cur)
+        ) else None,
+        'No create button or existing session row became visible on HomeController',
+        timeout=20.0,
+    )
 
     entered_via = None
     if args.session_id:
@@ -460,49 +539,57 @@ def perform_chat_roundtrip(ui, udid, engine, config, args):
 
     # If we started from CreateSession, confirm we transitioned or sent; if still on CreateSession, check session-input
     if entered_via in ('home-new-session', 'home-create'):
-        ui.wait(
+        _wait_clearing_system_alerts(
+            ui,
             lambda cur: find_element(cur, 'session-input') or UI.find_text(cur, nonce),
             'Message send did not enter active SessionController or show sent nonce',
             timeout=20.0,
         )
     ui.screenshot('04-message-sent')
 
-    # Poll UI for reply containing nonce or echoed/reply text distinct from input
-    def reply_visible(cur):
-        matches = []
-        for node in cur:
-            uid = node.get('AXUniqueId') or ''
-            if uid in ('session-input', 'create-session-input'):
-                continue
-            for key in ('AXLabel', 'AXValue', 'AXTitle'):
-                val = node.get(key)
-                if isinstance(val, str) and nonce in val:
-                    matches.append((uid, val))
-        # Expect at least 2 occurrences (user turn + assistant reply) OR explicit reply marker
-        return matches if len(matches) >= 2 else None
-
-    ui.wait(reply_visible, f'Timed out waiting for remote reply containing nonce {nonce}', timeout=args.reply_timeout)
+    # Poll UI for assistant reply containing nonce (case-insensitive because iOS autocapitalizes first char)
+    _wait_clearing_system_alerts(
+        ui,
+        lambda cur: _matching_reply_nodes(cur, nonce),
+        f'Timed out waiting for remote reply containing nonce {nonce}',
+        timeout=args.reply_timeout,
+    )
     ui.screenshot('05-reply-received')
 
     state_snapshot = fetch_backend_state(config['stateUrl'], ca_path=config['caPath'])
-    if nonce not in json.dumps(state_snapshot['body']):
+    if nonce.casefold() not in json.dumps(state_snapshot['body']).casefold():
         raise AssertionError(f'Backend /__state did not record nonce {nonce}')
+    persisted_session_id = args.session_id or _matching_session_id_from_state(state_snapshot, nonce)
 
     # Force kill & relaunch to verify persistence across process death
     launch_real_app(udid, engine)
     ui.invalidate_axe()
-    ui.wait(lambda cur: is_home_visible(cur) or find_element(cur, 'session-input'), 'Home did not appear after relaunch', timeout=30.0)
-    if args.session_id and not find_element(ui.state(), 'session-input'):
-        ui.tap_id(args.session_id, tap_style='simulator', wait_timeout=10.0)
-    else:
-        cur = ui.state()
-        if not UI.find_text(cur, nonce):
-            row = _first_session_row(cur)
-            if row is not None:
-                ui.tap_frame(row['frame'], tap_style='simulator')
-    ui.wait_for_text(nonce, timeout=20.0)
+    cur = _wait_clearing_system_alerts(
+        ui,
+        lambda cur: cur if (is_home_visible(cur) or find_element(cur, 'session-input')) else None,
+        'Home did not appear after relaunch',
+        timeout=30.0,
+    )
+    if not find_element(cur, 'session-input'):
+        target_row = _wait_clearing_system_alerts(
+            ui,
+            lambda items: (
+                find_element(items, persisted_session_id)
+                if persisted_session_id
+                else _first_session_row(items)
+            ),
+            f'Persisted session row {persisted_session_id or ""} did not appear on Home after relaunch',
+            timeout=30.0,
+        )
+        ui.tap_frame(target_row['frame'], tap_style='simulator')
+    _wait_clearing_system_alerts(
+        ui,
+        lambda items: _matching_reply_nodes(items, nonce),
+        f'Persisted reply containing nonce {nonce} did not render after relaunch',
+        timeout=30.0,
+    )
     ui.screenshot('06-persisted-after-restart')
-    return {'nonce': nonce, 'enteredVia': entered_via, 'backendState': state_snapshot}
+    return {'nonce': nonce, 'sessionId': persisted_session_id, 'enteredVia': entered_via, 'backendState': state_snapshot}
 
 
 def _sign_out_via_settings(ui):
@@ -601,7 +688,8 @@ def main(argv=None):
 
             if args.reset_app:
                 # If Simulator Keychain kept an old token across --reset-app, sign out once and re-restore clean container.
-                items = ui.wait(
+                items = _wait_clearing_system_alerts(
+                    ui,
                     lambda cur: cur if (find_element(cur, 'onboarding-sheet') or is_home_visible(cur)) else None,
                     'App did not settle on Onboarding or Home after launch',
                     timeout=30.0,

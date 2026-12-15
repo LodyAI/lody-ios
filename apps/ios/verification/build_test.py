@@ -180,6 +180,37 @@ class NativeBuildTests(unittest.TestCase):
             command = build.xcodebuild(arguments)
         self.assertIn('COMPILATION_CACHE_ENABLE_CACHING=YES', command)
 
+    def test_sync_rust_xcframework_build_state_invalidates_only_on_change(self):
+        build = load('build')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = root / 'DerivedBuild'
+            lodykit_build = cache / 'Intermediates.noindex' / 'LodyKit.build'
+            lodykit_build.mkdir(parents=True)
+            (lodykit_build / 'marker').write_text('stale')
+
+            # First run records unlinked state and invalidates stale LodyKit.build
+            self.assertTrue(build.sync_rust_xcframework_build_state(cache, root=root))
+            self.assertFalse(lodykit_build.exists())
+
+            # Repeated unlinked build keeps intermediates intact
+            lodykit_build.mkdir(parents=True)
+            self.assertFalse(build.sync_rust_xcframework_build_state(cache, root=root))
+            self.assertTrue(lodykit_build.exists())
+
+            # Linking Rust XCFramework invalidates LodyKit.build again
+            (root / 'packages/LodyKit/Vendor/lody_mobile_uniffiFFI.xcframework').mkdir(parents=True)
+            swift_dir = root / 'packages/LodyKit/Vendor/LodyMobileUniffi'
+            swift_dir.mkdir(parents=True)
+            (swift_dir / 'lody_mobile_uniffi.swift').write_text('// v1')
+            self.assertTrue(build.sync_rust_xcframework_build_state(cache, root=root))
+            self.assertFalse(lodykit_build.exists())
+
+            # Unchanged Rust XCFramework preserves intermediates
+            lodykit_build.mkdir(parents=True)
+            self.assertFalse(build.sync_rust_xcframework_build_state(cache, root=root))
+            self.assertTrue(lodykit_build.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

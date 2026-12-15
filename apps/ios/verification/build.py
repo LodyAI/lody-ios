@@ -23,10 +23,12 @@ import argparse
 from contextlib import contextmanager
 import fcntl
 import functools
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -171,6 +173,27 @@ def build_lock():
             fcntl.flock(lock_file, fcntl.LOCK_UN)
 
 
+def sync_rust_xcframework_build_state(cache, root=ROOT):
+    """Invalidate LodyKit intermediates when LodyMobileUniffi appears, disappears, or changes."""
+    ffi_xcframework = root / 'packages/LodyKit/Vendor/lody_mobile_uniffiFFI.xcframework'
+    swift_binding = root / 'packages/LodyKit/Vendor/LodyMobileUniffi/lody_mobile_uniffi.swift'
+    rust_linked = ffi_xcframework.is_dir() and swift_binding.is_file()
+    digest = hashlib.sha256(swift_binding.read_bytes()).hexdigest() if rust_linked else 'unlinked'
+    state = f'{int(rust_linked)}:{digest}\n'
+
+    intermediates = Path(cache) / 'Intermediates.noindex'
+    stamp_path = intermediates / 'LodyKit-rust-link.stamp'
+    previous = stamp_path.read_text(encoding='utf-8') if stamp_path.is_file() else None
+    if previous != state:
+        lodykit_intermediates = intermediates / 'LodyKit.build'
+        if lodykit_intermediates.exists():
+            shutil.rmtree(lodykit_intermediates)
+        intermediates.mkdir(parents=True, exist_ok=True)
+        stamp_path.write_text(state, encoding='utf-8')
+        return True
+    return False
+
+
 def main(argv=None):
     arguments = parser.parse_args(argv)
     arguments.destination = destination(arguments.destination, arguments.sdk)
@@ -187,6 +210,8 @@ def main(argv=None):
     with build_lock():
         if not arguments.skip_assets:
             generate_assets()
+        if sync_rust_xcframework_build_state(cache):
+            progress('invalidated LodyKit intermediates for Rust XCFramework state change')
         progress(f'xcodebuild    {arguments.configuration} {arguments.destination}')
         if run_build(command, log_path) != 0:
             raise SystemExit(f'build failed; see {log_path}')

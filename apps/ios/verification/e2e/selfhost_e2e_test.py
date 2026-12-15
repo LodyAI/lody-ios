@@ -48,6 +48,31 @@ class SelfhostE2EConfigTests(unittest.TestCase):
             self.assertEqual(cfg['email'], 'cli@lody.local')
             self.assertEqual(cfg['password'], 'pw1')
 
+    def test_resolves_mobile_selfhost_server_ready_file_schema(self):
+        e2e = load_e2e()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ca = root / 'ca-cert.pem'
+            ca.write_text('CA')
+            ready = root / 'ready.json'
+            ready.write_text(
+                json.dumps(
+                    {
+                        'ready': True,
+                        'httpsOrigin': 'https://127.0.0.1:18443',
+                        'wsOrigin': 'wss://127.0.0.1:18443',
+                        'caCertPath': str(ca),
+                        'testAccount': {'email': 'e2e@lody.local', 'password': 'pw-selfhost', 'userId': 'u1'},
+                    }
+                )
+            )
+            args = e2e.build_parser().parse_args(['--ready-file', str(ready)])
+            cfg = e2e.resolve_run_config(args)
+            self.assertEqual(cfg['backend'], 'https://127.0.0.1:18443')
+            self.assertEqual(cfg['caPath'], str(ca.resolve()))
+            self.assertEqual(cfg['email'], 'e2e@lody.local')
+            self.assertEqual(cfg['password'], 'pw-selfhost')
+
     def test_rejects_non_https_backend(self):
         e2e = load_e2e()
         args = e2e.build_parser().parse_args(
@@ -112,6 +137,34 @@ class SelfhostLaunchAndPredicatesTests(unittest.TestCase):
         ui = FakeUI()
         self.assertTrue(e2e.dismiss_system_alert_if_present(ui, items))
         self.assertEqual(ui.tapped[0][0], {'x': 205, 'y': 473, 'width': 140, 'height': 48})
+
+    def test_matching_reply_nodes_ignores_title_and_handles_autocapitalization(self):
+        e2e = load_e2e()
+        nonce = 'e2e-nonce-3d0f2b9f92ee'
+        before_reply = [
+            {'AXUniqueId': 'chat-navigation-title', 'AXLabel': 'E2e-nonce-3d0f2b9f92ee'},
+            {'AXUniqueId': 'turn-1:user', 'AXLabel': 'E2e-nonce-3d0f2b9f92ee'},
+        ]
+        self.assertIsNone(e2e._matching_reply_nodes(before_reply, nonce))
+        with_reply = before_reply + [
+            {'AXUniqueId': 'assistant-turn-1:999:11', 'AXLabel': 'Echo: E2e-nonce-3d0f2b9f92ee'},
+        ]
+        matches = e2e._matching_reply_nodes(with_reply, nonce)
+        self.assertIsNotNone(matches)
+        self.assertTrue(any(uid.startswith('assistant-') for uid, _ in matches))
+
+    def test_first_session_row_ignores_springboard_card_and_page_group(self):
+        e2e = load_e2e()
+        springboard_items = [
+            {'AXUniqueId': 'SBSwitcherWindow:Main', 'type': 'Group', 'frame': {'x': 0, 'y': 0, 'width': 402, 'height': 874}},
+            {'AXUniqueId': 'card:ai.lody.mobile:sceneID:ai.lody.mobile-default', 'type': 'Group', 'frame': {'x': 0, 'y': 0, 'width': 402, 'height': 874}},
+        ]
+        self.assertIsNone(e2e._first_session_row(springboard_items))
+        loading_home_items = [
+            {'AXUniqueId': 'LodyKit.LodyPage', 'type': 'Group', 'frame': {'x': 0, 'y': 0, 'width': 402, 'height': 874}},
+            {'AXUniqueId': 'sess-123', 'type': 'Button', 'frame': {'x': 16, 'y': 140, 'width': 370, 'height': 64}},
+        ]
+        self.assertEqual(e2e._first_session_row(loading_home_items)['AXUniqueId'], 'sess-123')
 
 
 if __name__ == '__main__':
