@@ -781,12 +781,6 @@ private struct AgentQuotaRingTile: View {
         RoundedRectangle(cornerRadius: 16, style: .continuous)
           .fill(LodyColor.fillTertiary)
       )
-      .overlay {
-        if item.active {
-          RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .strokeBorder(LodyColor.borderStrong, lineWidth: 1)
-        }
-      }
       .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
     .buttonStyle(.plain)
@@ -825,12 +819,6 @@ private struct SingleAgentQuotaCard: View {
         RoundedRectangle(cornerRadius: LodyRadius.xl, style: .continuous)
           .fill(LodyColor.fillTertiary)
       )
-      .overlay {
-        if item.active {
-          RoundedRectangle(cornerRadius: LodyRadius.xl, style: .continuous)
-            .strokeBorder(LodyColor.borderStrong, lineWidth: 1)
-        }
-      }
       .contentShape(RoundedRectangle(cornerRadius: LodyRadius.xl, style: .continuous))
     }
     .buttonStyle(.plain)
