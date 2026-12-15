@@ -45,13 +45,13 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
       }
     }
 
-    func deleteMatching(service: String, accountPrefix: String) throws {
+    func deleteScopedItems(service: String, accountPrefix: String) throws {
       try lock.withLock {
         if lockedBeforeFirstUnlock {
           throw KeychainKekCustody.CustodyError.lockedBeforeFirstUnlock
         }
         let prefix = "\(service)|\(accountPrefix)"
-        let matchingKeys = items.keys.filter { $0.hasPrefix(prefix) }
+        let matchingKeys = items.keys.filter { $0.hasPrefix(prefix) && $0.split(separator: ":").count == 3 }
         deleteCallCount += matchingKeys.count
         for key in matchingKeys {
           items.removeValue(forKey: key)
@@ -131,6 +131,21 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     var runtimeReplies: [String: String] = [:]
     var unsupportedMethods: Set<String> = []
     var jsonReplyProvider: ((String) throws -> String)?
+    var providesKeys = false
+    private var exports = 0
+
+    func exportNotificationKeys(workspaceId: String, count: UInt32?) throws -> [(epoch: UInt32, key: Data)] {
+      guard providesKeys else { return [] }
+      guard count == 3 else { throw WorkspaceContentError.blocked }
+      return lock.withLock {
+        exports += 1
+        return [(UInt32(exports), Data(repeating: 42, count: 32))]
+      }
+    }
+
+    func e2eeAttachmentToken(workspaceId: String) throws -> String {
+      "grant-" + workspaceId
+    }
 
     func start(
       authBridge: any MobileAuthBridge,
@@ -405,6 +420,33 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertEqual(try store.read(row), "legacy")
   }
 
+  func testWorkspaceCleanupErasesSealedRowsCacheKeyAndNamespace() async throws {
+    let dir = makeTempDirectory()
+    defer { do { try FileManager.default.removeItem(at: dir) } catch { XCTFail("\(error)") } }
+    let custody = KeychainKekCustody(installationIdURL: dir.appendingPathComponent("installation_id"),
+                                     backend: MockCustodyBackend())
+    let workspace = UUID().uuidString
+    try WorkspaceModePins.shared.observe(workspace, mode: .e2ee)
+    let vault = WorkspaceCacheVault(keychain: E2EEKeychain(backend: EncryptedLocalStoreTests.MemoryKeychain()))
+    vault.configureRust(writes: true) { try custody.cacheKey(accountId: $0, workspaceId: $1, create: $2) }
+    vault.setUnlocked([workspace])
+    let store = LocalStore(url: dir.appendingPathComponent("cache.sqlite"), vault: vault)
+    let row = "catalog:alice:\(workspace)"
+    try store.write(row, "private")
+    XCTAssertEqual(try store.read(row), "private")
+    let path = dir.appendingPathComponent("repo/namespaces")
+    try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+    let file = path.appendingPathComponent("ns_" + workspace.utf8.map { String(format: "%02x", $0) }.joined() + ".sqlite3")
+    try Data([1]).write(to: file)
+    try custody.ensureKek(accountId: "alice", namespace: KeychainKekCustody.cacheNamespace, keyId: "other")
+    await RuntimeStorageCleanup.removeWorkspaceStorage(accountId: "alice", workspaceId: workspace,
+                                                      localStore: store, root: dir, custody: custody)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    XCTAssertNil(try store.read(row))
+    XCTAssertEqual(try custody.status(accountId: "alice", namespace: KeychainKekCustody.cacheNamespace, keyId: workspace), .missing)
+    XCTAssertNoThrow(try custody.cacheKey(accountId: "alice", workspaceId: "other", create: false))
+  }
+
   func testWorkspaceRemovalAndSignOutRetainIdentity() throws {
     let dir = makeTempDirectory()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -496,6 +538,35 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertNotEqual(randomWrap1, randomWrap2)
     XCTAssertEqual(try custody.unwrap(accountId: accountId, aad: sampleAad, wrapped: randomWrap1), samplePlaintext)
     XCTAssertEqual(try custody.unwrap(accountId: accountId, aad: sampleAad, wrapped: randomWrap2), samplePlaintext)
+  }
+
+  func testScopedReinstallPurgesOnlyOrphansAndDoesNotRekeyCorruptOrLockedSlots() throws {
+    let dir = makeTempDirectory()
+    defer { do { try FileManager.default.removeItem(at: dir) } catch { XCTFail("\(error)") } }
+    let url = dir.appendingPathComponent("installation_id")
+    let backend = MockCustodyBackend()
+    let custody = KeychainKekCustody(installationIdURL: url, backend: backend)
+    let original = try custody.ensureKek(accountId: "legacy")
+    let bridge = HostKekCustodyBridge(accountId: "one", custody: custody)
+    let seed = Data(repeating: 4, count: 32)
+    let old = try bridge.wrapKek(namespace: "device", keyId: "slot", plaintextKek: seed)
+    try custody.ensureKek(accountId: "two", namespace: "other", keyId: "slot")
+    try Data("damaged".utf8).write(to: url)
+    XCTAssertThrowsError(try bridge.wrapKek(namespace: "device", keyId: "slot", plaintextKek: seed))
+    try Data(String(repeating: "a", count: 64).utf8).write(to: url)
+    XCTAssertThrowsError(try bridge.wrapKek(namespace: "device", keyId: "slot", plaintextKek: seed))
+    try FileManager.default.removeItem(at: url)
+    backend.lockedBeforeFirstUnlock = true
+    XCTAssertThrowsError(try bridge.wrapKek(namespace: "device", keyId: "slot", plaintextKek: seed))
+    backend.lockedBeforeFirstUnlock = false
+    XCTAssertEqual(backend.deleteCallCount, 0)
+    let new = try bridge.wrapKek(namespace: "device", keyId: "slot", plaintextKek: seed)
+    XCTAssertNotEqual(custody.currentInstallationId(), original)
+    XCTAssertEqual(backend.deleteCallCount, 2)
+    XCTAssertEqual(try custody.status(accountId: "legacy"), .installationMismatch)
+    XCTAssertEqual(try custody.status(accountId: "two", namespace: "other", keyId: "slot"), .missing)
+    XCTAssertThrowsError(try bridge.unwrapKek(namespace: "device", keyId: "slot", wrappedKek: old))
+    XCTAssertEqual(try bridge.unwrapKek(namespace: "device", keyId: "slot", wrappedKek: new), seed)
   }
 
   func testKeychainKekCustodyDetectsInstallationMismatchOnReinstall() throws {
@@ -1171,6 +1242,115 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertEqual(DataRuntimeDiagnostics.webViewInstantiationCount, before)
   }
 
+  func testViewerAndGuestKeepSyncAndScopedAttachmentRefresh() async throws {
+    let dir = makeTempDirectory()
+    defer { do { try FileManager.default.removeItem(at: dir) } catch { XCTFail("\(error)") } }
+    for role in ["viewer", "guest"] {
+      let id = UUID().uuidString
+      let hash = String(repeating: "d", count: 64)
+      let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+      try pins.observe(id, mode: .e2ee, genesis: hash)
+      WorkspaceMembers.learn(["u": .init(id: "u", name: "", image: nil, role: role)], userId: "u", workspaceId: id)
+      XCTAssertEqual(WorkspaceMembers.readOnly(userId: "u", workspaceId: id), true)
+      let client = MockMobileLodyClient()
+      let runtime = DataRuntime(localStore: LocalStore(url: dir.appendingPathComponent("local.sqlite")),
+        preferredBackend: .rust, rustClientFactory: { config in
+          XCTAssertFalse(config.readOnlyOffline)
+          return client
+        }, modePins: pins)
+      defer { runtime.stop(); E2EESessionStore.shared.clearWorkspace(id) }
+      runtime.start(workspace: id, owner: "owner", userId: "u")
+      let listener = try XCTUnwrap(client.eventListener)
+      try sendRuntimeEvent(listener, seq: 2, method: "e2eeStateChanged",
+        payload: RuntimeContract.E2eeStateEvent(workspaceId: id, state: .unlocked, genesisHash: hash), workspace: id)
+      try await waitForBridge { E2EESessionStore.shared.isUnlocked(id) && client.commandActions.contains("set_active") }
+      let token = await E2EESessionStore.shared.resolveAttachmentToken(for: id, forceRefresh: true)
+      XCTAssertEqual(token, "grant-" + id)
+      let wrong = await runtime.refreshE2EEAttachmentToken(for: "other")
+      XCTAssertNil(wrong)
+      E2EESessionStore.shared.clearWorkspace(id)
+      let locked = await runtime.refreshE2EEAttachmentToken(for: id)
+      XCTAssertNil(locked)
+    }
+  }
+
+  func testLedgerOfflineStillAttachesAndForegroundRetriesOnlyLedger() async throws {
+    let dir = makeTempDirectory()
+    defer { do { try FileManager.default.removeItem(at: dir) } catch { XCTFail("\(error)") } }
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    let hash = String(repeating: "e", count: 64)
+    try pins.observe("ws", mode: .e2ee, genesis: hash)
+    let client = MockMobileLodyClient()
+    client.jsonReplyProvider = { json in
+      if json.contains("sync_ledger") { throw MobileClientError.failed(code: "upstream_unavailable", message: "") }
+      return "{}"
+    }
+    let backend = RustRuntimeBackend(rustRepoURL: dir, modePins: pins, clientFactory: { _ in client },
+                                     replaceKeys: { _, _, _ in })
+    defer { backend.stop(owner: nil) }
+    backend.start(workspace: "ws", owner: "one", userId: "u", genesisHash: nil)
+    try await waitForBridge { client.commandActions.contains("set_active") }
+    let listener = try XCTUnwrap(client.eventListener)
+    listener.onClientEvent(event: .init(seq: 2, timestampMs: 0, kind: .catalog(event:
+      .workspaceAttached(workspaceId: "ws", securityMode: .encrypted(genesisHash: hash)))))
+    listener.onClientEvent(event: .init(seq: 3, timestampMs: 0, kind: .status(status: .ready(activeWorkspace: "ws"))))
+    try await waitForBridge { backend.phase == "live" }
+    XCTAssertTrue(backend.needsLedgerSync)
+    XCTAssertEqual(backend.lockCallCount, 0)
+    client.jsonReplyProvider = nil
+    backend.suspend(drainTimeoutMs: 0)
+    backend.resume()
+    try await waitForBridge { !backend.needsLedgerSync }
+    XCTAssertEqual(client.commandActions, ["pin_security_mode", "unlock", "sync_ledger", "set_active", "sync_ledger"])
+  }
+
+  func testNotificationKeysReplacedOnUnlockAndEpochAndRemovedOnRevocation() async throws {
+    let dir = makeTempDirectory()
+    defer { do { try FileManager.default.removeItem(at: dir) } catch { XCTFail("\(error)") } }
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    let hash = String(repeating: "b", count: 64)
+    try pins.observe("ws", mode: .e2ee, genesis: hash)
+    let client = MockMobileLodyClient()
+    client.providesKeys = true
+    var epochs: [UInt32] = []
+    var removed: [String] = []
+    let backend = RustRuntimeBackend(rustRepoURL: dir, modePins: pins, clientFactory: { _ in client },
+      replaceKeys: { id, genesis, keys in
+        XCTAssertEqual(id, "ws")
+        XCTAssertEqual(genesis, hash)
+        XCTAssertEqual(keys.first?.key, Data(repeating: 42, count: 32))
+        epochs += keys.map(\.epoch)
+      }, removeKeys: { removed.append($0) })
+    defer { backend.stop(owner: nil) }
+    backend.start(workspace: "ws", owner: "one", userId: "u", genesisHash: nil)
+    try await waitForBridge { epochs == [1] }
+    let listener = try XCTUnwrap(client.eventListener)
+    try sendRuntimeEvent(listener, seq: 2, method: "e2eeStateChanged",
+      payload: RuntimeContract.E2eeStateEvent(workspaceId: "ws", state: .unlocked, genesisHash: hash, epoch: 2))
+    try await waitForBridge { epochs == [1, 2] }
+    try sendRuntimeEvent(listener, seq: 3, method: "e2eeStateChanged",
+      payload: RuntimeContract.E2eeStateEvent(workspaceId: "ws", state: .revoked))
+    try await waitForBridge { removed == ["ws"] }
+  }
+
+  func testBackgroundRevocationDoesNotLockForeground() async throws {
+    let dir = makeTempDirectory()
+    defer { do { try FileManager.default.removeItem(at: dir) } catch { XCTFail("\(error)") } }
+    let client = MockMobileLodyClient()
+    let runtime = try startCatalogRuntime(in: dir, client: client)
+    let other = UUID().uuidString
+    defer { runtime.stop(); E2EESessionStore.shared.clearWorkspace(other) }
+    let backend = try XCTUnwrap(runtime.activeBackend as? RustRuntimeBackend)
+    try sendRuntimeEvent(try XCTUnwrap(client.eventListener), seq: 4, method: "e2eeStateChanged",
+      payload: RuntimeContract.E2eeStateEvent(workspaceId: other, state: .revoked), workspace: other)
+    try await waitForBridge { E2EESessionStore.shared.state(for: other)?.kind == .revoked }
+    XCTAssertEqual(backend.lockCallCount, 0)
+    XCTAssertEqual(backend.phase, "live")
+    XCTAssertEqual(runtime.workspace, "ws")
+    runtime.lockE2EE(workspaceId: "ws", reason: .memberRemoved)
+    XCTAssertEqual(backend.lockCallCount, 1)
+  }
+
   func testEncryptedStartUnlocksAndVerifiesLedgerBeforeActivation() async throws {
     let dir = makeTempDirectory()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -1337,7 +1517,7 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     LodyPreferences.saveRustRuntimeExperiment(true)
     XCTAssertTrue(LodyPreferences.rustRuntimeEnabled)
     let switchedRuntime = DataRuntime(localStore: LocalStore(url: dir.appendingPathComponent("switched.sqlite")))
-    XCTAssertEqual(switchedRuntime.backendKind, .rust)
+    XCTAssertEqual(switchedRuntime.backendKind, MobileLodyClientFactory.isRustLinked ? .rust : .webview)
   }
 
   func testScopedCustodyKeyRotationAndMultiWorkspaceIsolation() throws {
@@ -1741,12 +1921,14 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     let defaultRuntime = DataRuntime(localStore: LocalStore(url: dir.appendingPathComponent("default.sqlite")))
     XCTAssertEqual(defaultRuntime.backendKind, .webview)
 
-    XCTAssertEqual(DataRuntime.resolvedDefaultBackendKind(environment: ["LODY_USE_RUST_RUNTIME": "1"]), .rust)
-    XCTAssertEqual(DataRuntime.resolvedDefaultBackendKind(environment: ["LODY_USE_RUST_RUNTIME": "true"]), .rust)
+    let enabled: DataRuntimeBackendKind = MobileLodyClientFactory.isRustLinked ? .rust : .webview
+    XCTAssertEqual(DataRuntime.resolvedDefaultBackendKind(environment: ["LODY_USE_RUST_RUNTIME": "1"]), enabled)
+    XCTAssertEqual(DataRuntime(localStore: .shared, preferredBackend: .rust).backendKind, enabled)
+    XCTAssertEqual(DataRuntime.resolvedDefaultBackendKind(environment: ["LODY_USE_RUST_RUNTIME": "true"]), enabled)
 
     LodyPreferences.saveDeveloperMode(true)
     LodyPreferences.saveRustRuntimeExperiment(true)
-    XCTAssertEqual(DataRuntime.resolvedDefaultBackendKind(environment: [:]), .rust)
+    XCTAssertEqual(DataRuntime.resolvedDefaultBackendKind(environment: [:]), enabled)
     XCTAssertEqual(
       DataRuntime.resolvedDefaultBackendKind(environment: ["LODY_USE_RUST_RUNTIME": "0"]),
       .webview
@@ -1756,7 +1938,7 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
       developer: true
     )
     let devRowIds = Set(devSections.flatMap(\.rows).map(\.id))
-    XCTAssertTrue(devRowIds.contains("rust-runtime"))
+    XCTAssertEqual(devRowIds.contains("rust-runtime"), MobileLodyClientFactory.isRustLinked)
     XCTAssertFalse(devRowIds.contains("legacy-webview-runtime"))
 
     // D3 = 3A: lockE2EE sends lock command and clears memory cache, NEVER deleting Keychain KEK.

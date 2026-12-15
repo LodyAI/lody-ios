@@ -220,7 +220,8 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
       case .dayHeader(let date):
         let cell = cv.dequeueReusableCell(withReuseIdentifier: TodayDayHeaderCell.reuseId, for: indexPath) as! TodayDayHeaderCell
         let syncState = self.store.pages[date]?.syncState ?? .idle
-        cell.configure(date: date, syncState: syncState)
+        cell.configure(date: date, syncState: syncState, saveState: self.store.saveStates[date])
+        cell.onRetrySync = { [weak self] in self?.store.retrySync(date: date) }
         cell.onTapDay = { [weak self] in self?.pushDayFocus(date: date) }
         return cell
 
@@ -607,7 +608,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
         if onlyWithMentions { continue }
         if let onlyDates, !onlyDates.contains(date) { continue }
         let syncState = store.pages[date]?.syncState ?? .idle
-        headerCell.configure(date: date, syncState: syncState)
+        headerCell.configure(date: date, syncState: syncState, saveState: store.saveStates[date])
         continue
       }
       guard let rowCell = cell as? TodayRowCell,

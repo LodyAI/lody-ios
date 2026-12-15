@@ -85,6 +85,10 @@ public final class LodyApplication {
     AuthSession.shared.clearRuntimeStorage = {
       await RuntimeStorageCleanup.signOut()
     }
+    AuthSession.shared.lockWorkspace = { [weak self] accountId, workspaceId in
+      guard let runtime = self?.runtime, runtime.userId == accountId else { return }
+      runtime.lockE2EE(workspaceId: workspaceId, reason: .memberRemoved)
+    }
     AuthSession.shared.removeWorkspaceStorage = { accountId, workspaceId in
       await RuntimeStorageCleanup.removeWorkspaceStorage(accountId: accountId, workspaceId: workspaceId)
     }
@@ -97,7 +101,7 @@ public final class LodyApplication {
       self.runtime.billing.warm(workspace: workspaceId, user: userId)
     }
     CatalogSession.shared.attach(runtime)
-    for name in [Notification.Name.lodyAuthDidChange, .lodyCatalogDidChange, .lodyE2EESessionStoreDidChange, UIApplication.didBecomeActiveNotification] {
+    for name in [Notification.Name.lodyAuthDidChange, .lodyCatalogDidChange, .lodyE2EESessionStoreDidChange, .lodyE2EERefreshDidChange, UIApplication.didBecomeActiveNotification] {
       observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated { self?.reconcile() }
       })
@@ -265,6 +269,8 @@ public final class LodyApplication {
     shares.reconcile()
   }
 
+  private var unlockRequest: String?
+
   private func routeNotification() {
     let pending = PushNotifications.shared.readPending()
     let activeLink = link
@@ -285,7 +291,11 @@ public final class LodyApplication {
         connected: state.connected,
         sessionIds: Set(state.catalog.sessions.map(\.id)),
         e2eeWorkspaceIds: e2eeIds,
-        unlockedE2EEWorkspaceIds: E2EESessionStore.shared.unlockedWorkspaceIds
+        unlockedE2EEWorkspaceIds: E2EESessionStore.shared.unlockedWorkspaceIds,
+        pendingE2EEWorkspaceIds: e2eeIds.filter {
+          let store = E2EESessionStore.shared
+          return store.state(for: $0) == nil || store.refreshingWorkspaceIds.contains($0)
+        }
       )
     }
 
@@ -315,9 +325,13 @@ public final class LodyApplication {
       } else { CatalogSession.shared.selectWorkspace(id) }
       return
     case .unlockWorkspace(let id):
-      clearPendingLinkTimeout()
+      if let activeLink { schedulePendingLinkTimeout(for: activeLink) }
+      let request = activeLink?.id.description ?? pending?["id"]
+      guard let request, unlockRequest != request else { return }
+      unlockRequest = request
       DiagnosticsStore.shared.record("notification", "navigation_unlock_required", fields: [:])
       E2EESessionStore.shared.requestUnlock(workspaceId: id)
+      return
     case .session(let id):
       clearPendingLinkTimeout()
       DiagnosticsStore.shared.record("notification", "navigation_opened", fields: [:])
@@ -327,6 +341,7 @@ public final class LodyApplication {
       DiagnosticsStore.shared.record("notification", "navigation_rejected", fields: ["reason": failure.rawValue])
       showRouteFailureToast(failure, fallbackURL: activeLink?.fallbackURL)
     }
+    unlockRequest = nil
     if activeLink != nil { link = nil }
     else if let id = pending?["id"] { PushNotifications.shared.acknowledge(id) }
   }

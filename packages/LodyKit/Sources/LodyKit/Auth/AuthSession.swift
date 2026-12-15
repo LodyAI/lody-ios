@@ -44,6 +44,7 @@ final class AuthSession {
   var lockRuntime: ((E2EELockReason) -> Void)?
   var stopRuntime: (() -> Void)?
   var clearRuntimeStorage: (() async -> Void)?
+  var lockWorkspace: ((_ accountId: String, _ workspaceId: String) -> Void)?
   var removeWorkspaceStorage: ((_ accountId: String, _ workspaceId: String) async -> Void)?
 
   private var account: AuthAccount?
@@ -194,9 +195,25 @@ final class AuthSession {
   func leaveWorkspace(id: String) async throws {
     let (account, credential, generation) = try requireSignedIn()
     try await api.leave(token: credential, workspaceId: id)
-    await commitWorkspaceChange(accountId: account.user.id, credential: credential, generation: generation, clearStreamsGrant: true) { workspaces in
-      workspaces.removeAll { $0.id == id }
+    await removeMembership(id, accountId: account.user.id, credential: credential, generation: generation)
+  }
+
+  private func retireWorkspace(accountId: String, id: String) {
+    lockWorkspace?(accountId, id)
+    do { try E2EEKeychain.shared.clearScope(accountId: accountId, workspaceId: id) }
+    catch { DiagnosticsStore.shared.record("e2ee", "workspace_custody_remove_failed") }
+    SealedNotificationKeys.remove(workspaceId: id)
+    E2EESessionStore.shared.clearWorkspace(id)
+  }
+
+  private func removeMembership(_ id: String, accountId: String, credential: String, generation: Int) async {
+    guard self.credential == credential, account?.user.id == accountId, generation == LocalStore.shared.generation else { return }
+    retireWorkspace(accountId: accountId, id: id)
+    await commitWorkspaceChange(accountId: accountId, credential: credential, generation: generation, clearStreamsGrant: true) {
+      $0.removeAll { $0.id == id }
     }
+    guard self.credential == credential, generation == LocalStore.shared.generation else { return }
+    await removeWorkspaceStorage?(accountId, id)
   }
 
   /// Single deletion entry for both plaintext (Better Auth `/organization/delete`) and E2EE
@@ -217,16 +234,10 @@ final class AuthSession {
       guard (result as? [String: Any])?["deleted"] as? Bool == true else {
         throw AuthFailure(message: String(localized: "auth.error.invalidResponse", bundle: .lody))
       }
-      try? E2EEKeychain.shared.clearScope(accountId: account.user.id, workspaceId: id)
-      SealedNotificationKeys.remove(workspaceId: id)
-      E2EESessionStore.shared.clearWorkspace(id)
     } else {
       try await api.deleteWorkspace(token: credential, workspaceId: id)
     }
-    await commitWorkspaceChange(accountId: account.user.id, credential: credential, generation: generation, clearStreamsGrant: true) { workspaces in
-      workspaces.removeAll { $0.id == id }
-    }
-    await removeWorkspaceStorage?(account.user.id, id)
+    await removeMembership(id, accountId: account.user.id, credential: credential, generation: generation)
   }
 
   private static func mergeWorkspaceMetadata(existing: AuthWorkspace, updated: AuthWorkspace) -> AuthWorkspace {
@@ -312,14 +323,25 @@ final class AuthSession {
     // Match the native grant failure probe without changing product endpoints.
     if LodyUIVerify.offline { throw AuthFailure(message: "Network unavailable") }
     #endif
-    let fresh = try await api.account(token: token)
+    let previous = account
+    let fresh = try await api.account(token: token, previous: previous)
     guard active(id) else { return }
     if let saved = AuthAccount.userID(boot["account"]), saved != fresh.user.id {
       try await clearLocal(lockReason: .accountSwitch)
       update(id) { setCatalog(nil); initialWorkspace = "" }
     }
-    await save(fresh)
+    guard active(id) else { return }
+    let removed = previous?.user.id == fresh.user.id
+      ? Set(previous?.workspaces.map(\.id) ?? []).subtracting(fresh.workspaces.map(\.id)) : []
+    if !removed.isEmpty { StreamsGrantKeychain.clear() }
+    for workspace in removed { retireWorkspace(accountId: fresh.user.id, id: workspace) }
     update(id) { account = fresh; credential = token }
+    for workspace in removed {
+      guard active(id) else { return }
+      await removeWorkspaceStorage?(fresh.user.id, workspace)
+    }
+    guard active(id) else { return }
+    await save(fresh)
   }
 
   private func performLogin(_ id: Int, method: NativeLoginMethod) async {

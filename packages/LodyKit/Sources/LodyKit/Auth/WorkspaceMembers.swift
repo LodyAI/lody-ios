@@ -16,7 +16,7 @@ import Foundation
 
   private static var roles: [String: Bool] = [:]
 
-  private static func learn(_ members: [String: WorkspaceMember], userId: String, workspaceId: String) {
+  static func learn(_ members: [String: WorkspaceMember], userId: String, workspaceId: String) {
     guard let me = members[userId], me.role != nil else { return }
     let scope = key(userId: userId, workspaceId: workspaceId)
     guard roles[scope] != me.readOnly else { return }

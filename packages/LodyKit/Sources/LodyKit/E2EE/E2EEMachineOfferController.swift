@@ -16,6 +16,8 @@ enum NativeMachineOffer: RuntimeCall {
     var ttlMs: Int?
     var deploymentUrl: String?
     var ingressUrl: String?
+    var confirmationSummary: String?
+    var machineLocation: String?
   }
 
   struct Result: Decodable, Sendable {
@@ -27,6 +29,8 @@ enum NativeMachineOffer: RuntimeCall {
     var machineId: String?
     var machineName: String?
     var autoApproved: Bool?
+    var confirmationSummary: String?
+    var machineLocation: String?
   }
 
   static func result(_ value: RuntimeContract.CallResult) -> Result? {
@@ -81,7 +85,8 @@ enum EncryptedMachinePairing {
           return .init(id: id, status: .pending, expiresAt: deadline)
         case "claimed", "awaiting_approval":
           return .init(id: id, status: .claimed, expiresAt: deadline,
-                       machineId: reply.machineId, machineName: reply.machineName)
+                       machineId: reply.machineId, machineName: reply.machineName,
+                       confirmationSummary: reply.confirmationSummary, machineLocation: reply.machineLocation)
         case "expired", "cancelled": return nil
         default: return .init(id: id, status: .registered, expiresAt: deadline)
         }
@@ -89,8 +94,11 @@ enum EncryptedMachinePairing {
       cancel: { id in
         _ = try? await call(.init(operation: .cancel, workspaceId: workspaceId, offerId: id))
       },
-      approve: { id, machine in
-        let reply = try await call(.init(operation: .approve, workspaceId: workspaceId, offerId: id, machineId: machine))
+      approve: { claim in
+        guard let machine = claim.machineId else { throw WorkspaceContentError.blocked }
+        let id = claim.id
+        let reply = try await call(.init(operation: .approve, workspaceId: workspaceId, offerId: id, machineId: machine,
+                                         confirmationSummary: claim.confirmationSummary, machineLocation: claim.machineLocation))
         guard reply.status == "approved", reply.offerId == id, reply.machineId == machine,
               reply.autoApproved != true else { throw WorkspaceContentError.blocked }
         return .init(id: id, status: .registered, expiresAt: .distantFuture, machineId: machine)
@@ -105,7 +113,8 @@ enum EncryptedMachinePairing {
         return .init(status: "pending", offerId: "demo", cliCommand: "lody machine pair --e2ee-offer demo_offer",
                      expiresAt: Date().addingTimeInterval(TimeInterval(lifetime)).timeIntervalSince1970 * 1000)
       case .poll:
-        if claimed() { return .init(status: "claimed", offerId: "demo", machineId: "demo-mac", machineName: "Studio Mac") }
+        if claimed() { return .init(status: "claimed", offerId: "demo", machineId: "demo-mac", machineName: "Studio Mac",
+                                    confirmationSummary: "427 591", machineLocation: "Studio") }
         return .init(status: "pending", offerId: "demo")
       case .approve: return .init(status: "approved", offerId: "demo", machineId: params.machineId)
       case .cancel: return .init(status: "cancelled", offerId: "demo")

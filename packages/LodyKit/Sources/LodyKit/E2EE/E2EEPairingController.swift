@@ -371,6 +371,7 @@ final class E2EEPairingModel: ObservableObject {
     self.outcome = outcome
     unfinished = nil
     if case .failed(_, canCheckAgain: true) = outcome { return }
+    activePairingCode = nil
     codeInput = ""
     approverCodeInput = ""
     generatedCode = nil
@@ -462,7 +463,7 @@ final class E2EEPairingModel: ObservableObject {
   }
 
   func startRequester() {
-    let trimmed = codeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = E2EEPairingQRPayload.code(in: codeInput) ?? codeInput.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, !isBusy else { return }
     begin(.requester, pairingCode: trimmed)
     let attemptId = activeAttempt?.id
@@ -524,8 +525,8 @@ final class E2EEPairingModel: ObservableObject {
         )
         pairingSessionId = result.pairingSessionId
         activeAttempt = nil
-        requesterGeneratedCode = result.pairingCode
-        requesterQrPayload = result.qrPayload
+        requesterGeneratedCode = result.pairingCode ?? result.qrPayload.flatMap(E2EEPairingQRPayload.code)
+        requesterQrPayload = E2EEPairingQRPayload.payload(for: requesterGeneratedCode)
         safetyNumber = result.safetyNumber
         status = result.status
         startPollLoop()
@@ -536,9 +537,10 @@ final class E2EEPairingModel: ObservableObject {
   }
 
   func startApproverWithCode() {
-    let trimmed = approverCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = E2EEPairingQRPayload.code(in: approverCodeInput) ?? approverCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, !isBusy else { return }
     begin(.approver)
+    activePairingCode = trimmed
     Task { @MainActor in
       defer { started() }
       if previewMode {
@@ -603,8 +605,8 @@ final class E2EEPairingModel: ObservableObject {
           timeout: RuntimeContract.Calls.E2eePairStart.timeout
         )
         pairingSessionId = result.pairingSessionId
-        generatedCode = result.pairingCode
-        qrPayload = result.qrPayload
+        generatedCode = result.pairingCode ?? result.qrPayload.flatMap(E2EEPairingQRPayload.code)
+        qrPayload = E2EEPairingQRPayload.payload(for: generatedCode)
         status = result.status
         startPollLoop()
       } catch {
@@ -613,8 +615,14 @@ final class E2EEPairingModel: ObservableObject {
     }
   }
 
+  func decisionParams(sessionId: String, approve: Bool) -> RuntimeContract.E2eePairApproveParams {
+    .init(pairingSessionId: sessionId, pairingCode: activePairingCode ?? generatedCode,
+          workspaceId: workspaceId, approve: approve, autoPairId: approve ? pendingAutoPairId : nil)
+  }
+
   func decideApprover(approve: Bool) {
     guard let sessionId = pairingSessionId, !isBusy else { return }
+    let params = decisionParams(sessionId: sessionId, approve: approve)
     isBusy = true
     errorMessage = nil
     stopPolling()
@@ -629,15 +637,10 @@ final class E2EEPairingModel: ObservableObject {
         guard let runtime = DataRuntime.current else {
           throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
         }
-        let autoPairIdToComplete = approve ? pendingAutoPairId : nil
+        let autoPairIdToComplete = params.autoPairId
         let result = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eePairApprove.self,
-          RuntimeContract.E2eePairApproveParams(
-            pairingSessionId: sessionId,
-            workspaceId: workspaceId,
-            approve: approve,
-            autoPairId: autoPairIdToComplete
-          ),
+          params,
           timeout: RuntimeContract.Calls.E2eePairApprove.timeout
         )
         status = result.status

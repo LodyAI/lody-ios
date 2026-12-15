@@ -132,7 +132,8 @@ ui.capture('encrypted-windows')
 ui.open_case('home-machine-pairing-step-claim')
 approve = 'home-machine-pairing-approve'
 ui.element(approve)
-assert 'demo-mac' in ui.element(STATUS)['AXLabel']
+review = ui.element(STATUS)['AXLabel']
+assert all(field in review.splitlines() for field in ('demo-mac', '427 591', 'Studio')), review
 assert not visible(ui.state(), COMMAND)
 ui.capture('encrypted-review')
 tap(approve)

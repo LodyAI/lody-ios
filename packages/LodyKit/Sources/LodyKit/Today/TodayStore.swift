@@ -96,6 +96,15 @@ final class TodayCoordinator {
 /// Manages Today pages, paginated lazy loading/release, local snapshot caching, member switching, and live runtime updates.
 @MainActor
 final class TodayStore {
+  enum SaveState: Equatable {
+    case writeFailed(code: String)
+    case syncFailed(code: String)
+    case datesFailed(code: String)
+    case retrying
+  }
+
+  private(set) var saveStates: [String: SaveState] = [:]
+
   struct Change: Equatable {
     var changedDates: Set<String> = []
     var structureChanged = false
@@ -210,6 +219,7 @@ final class TodayStore {
 
   func dispose() {
     loadGeneration += 1
+    saveStates.removeAll()
     membersTask?.cancel()
     for task in inFlightLoads.values { task.cancel() }
     inFlightLoads.removeAll()
@@ -231,6 +241,7 @@ final class TodayStore {
   func switchOwner(to nextOwnerUserId: String) {
     guard nextOwnerUserId != ownerUserId else { return }
     loadGeneration += 1
+    saveStates.removeAll()
     for task in inFlightLoads.values { task.cancel() }
     inFlightLoads.removeAll()
     pendingLoadDates.removeAll()
@@ -386,10 +397,12 @@ final class TodayStore {
     if !openDates.contains(date) {
       await ensureLoadedNow(dates: [date])
     }
+    guard loadGeneration == generation, isPlaintext, !Task.isCancelled else { return nil }
     let owner = ownerUserId
     do {
       let result = try await runReopening(date: date, owner: owner, generation: generation, command: command)
-      guard owner == ownerUserId, openDates.contains(date) else { return nil }
+      guard generation == loadGeneration, owner == ownerUserId, openDates.contains(date) else { return nil }
+      setSaveState(nil, date: date)
       if let other = result.otherPage {
         linkedDates = [date, other.date]
         applyPageUpdate(result.page, notifyFocus: false)
@@ -403,11 +416,61 @@ final class TodayStore {
       }
       return result
     } catch {
-      if owner == ownerUserId, Self.isPageNotOpen(error) {
-        LodyToastOverlay.shared.show(message: String(localized: "today.toast.editFailed", bundle: .lody), kind: .error)
-      }
+      guard owner == ownerUserId, generation == loadGeneration, !Task.isCancelled else { return nil }
+      reportFailure(.writeFailed(code: Self.failureCode(error)), date: date)
       return nil
     }
+  }
+
+  private static func failureCode(_ error: Error) -> String {
+    let info = (error as NSError).userInfo
+    let code = info[DataRuntime.runtimeCodeKey] as? String ?? info[DataRuntime.failureCodeKey] as? String
+    return code ?? (error as? RuntimeFailure)?.code ?? "command_failed"
+  }
+
+  private func setSaveState(_ state: SaveState?, date: String) {
+    guard saveStates[date] != state else { return }
+    saveStates[date] = state
+    onChange?(Change(changedDates: [date]))
+  }
+
+  private func reportFailure(_ state: SaveState, date: String) {
+    guard saveStates[date] != state else { return }
+    if case .writeFailed = saveStates[date], case .syncFailed = state { return }
+    setSaveState(state, date: date)
+    let message: String
+    if case .writeFailed = state {
+      message = String(localized: "today.toast.editFailed", bundle: .lody)
+    } else {
+      message = String(localized: "today.toast.syncFailed", bundle: .lody)
+    }
+    let generation = loadGeneration
+    LodyToastOverlay.shared.show(message: message, kind: .error,
+      actionTitle: String(localized: "today.retrySync", bundle: .lody)) { [weak self] in
+        guard let self, self.loadGeneration == generation else { return }
+        self.retrySync(date: date)
+      }
+  }
+
+  // A failed write may already have committed. Reconcile with the document
+  // on explicit retry without issuing a second insert, move or delete.
+  func retrySync(date: String) {
+    guard isPlaintext, let state = saveStates[date], state != .retrying else { return }
+    setSaveState(.retrying, date: date)
+    if case .datesFailed = state {
+      let generation = loadGeneration
+      Task { [weak self] in
+        guard let self, generation == self.loadGeneration else { return }
+        await self.refreshDatesAndOpenInitial()
+        guard generation == self.loadGeneration, self.saveStates[date] == .retrying else { return }
+        self.setSaveState(nil, date: date)
+      }
+      return
+    }
+    // openPage also returns the latest view of an already open document.
+    // An asynchronous close could overtake the new open and drop its listener.
+    openDates.remove(date)
+    ensureDateLoaded(date)
   }
 
   /// The runtime can lose a page this store still counts as open. Opens it again from the
@@ -477,7 +540,14 @@ final class TodayStore {
     let targetOwner = ownerUserId
     let generation = loadGeneration
     let localDates = await service.listLocalDates(accountUserId, workspaceId, targetOwner)
-    let remoteDates = (try? await service.listDates(workspaceId, targetOwner)) ?? []
+    let remoteDates: [String]
+    do {
+      remoteDates = try await service.listDates(workspaceId, targetOwner)
+    } catch {
+      guard ownerUserId == targetOwner, loadGeneration == generation, !Task.isCancelled else { return }
+      remoteDates = []
+      reportFailure(.datesFailed(code: Self.failureCode(error)), date: anchorDate)
+    }
     guard ownerUserId == targetOwner, loadGeneration == generation else { return }
     registeredDates = Set(localDates).union(remoteDates)
     rebuildStreamDates()
@@ -551,6 +621,9 @@ final class TodayStore {
         if self.loadGeneration == generation {
           self.inFlightLoads.removeValue(forKey: date)
           self.failedDates.insert(date)
+          if !Task.isCancelled {
+            self.reportFailure(.syncFailed(code: Self.failureCode(error)), date: date)
+          }
         }
       }
       if self.loadGeneration == generation {
@@ -594,6 +667,14 @@ final class TodayStore {
       || previous?.syncState != stored.syncState
 
     pages[page.date] = stored
+    if stored.syncState == .offline {
+      reportFailure(.syncFailed(code: "offline"), date: page.date)
+    } else if stored.syncState == .live {
+      switch saveStates[page.date] {
+      case .syncFailed, .retrying: setSaveState(nil, date: page.date)
+      default: break
+      }
+    }
     if previous == nil || previous?.visible != stored.visible {
       var index: [String: TodayNodeRow] = [:]
       index.reserveCapacity(stored.visible.count)

@@ -220,7 +220,7 @@ struct AuthAPI: Sendable {
     }
   }
 
-  func account(token: String) async throws -> AuthAccount {
+  func account(token: String, previous: AuthAccount? = nil) async throws -> AuthAccount {
     let session = try await request("/get-session", token: token)
     if session is NSNull { throw Self.expired }
     let user = try Self.record(Self.record(session)["user"])
@@ -228,10 +228,12 @@ struct AuthAPI: Sendable {
       throw AuthFailure(message: String(localized: "auth.error.invalidWorkspaceList", bundle: .lody))
     }
     let email = try Self.requiredString(user["email"])
-    let workspaces = try await workspaceModes(token: token, workspaces: list.map(Self.workspace))
+    let userId = try Self.requiredString(user["id"])
+    let retained = previous?.user.id == userId ? previous?.workspaces ?? [] : []
+    let workspaces = try await workspaceModes(token: token, workspaces: list.map(Self.workspace), previous: retained)
     return AuthAccount(
       user: AuthUser(
-        id: try Self.requiredString(user["id"]),
+        id: userId,
         name: user["name"] as? String ?? email,
         email: email,
         image: Self.optionalHTTPS(user["image"])
@@ -243,22 +245,33 @@ struct AuthAPI: Sendable {
   /// Refresh mode evidence without replacing credentials or account/catalog ownership.
   var modeTimeout: TimeInterval { 6 }
 
-  func workspaceModes(token: String, workspaces: [AuthWorkspace]) async throws -> [AuthWorkspace] {
+  func workspaceModes(token: String, workspaces: [AuthWorkspace], previous: [AuthWorkspace] = []) async throws -> [AuthWorkspace] {
     var rows = workspaces.map { row in
       var next = row
       next.contentMode = (try? modePins.observe(row.id, mode: row.contentMode == .e2ee || row.genesisHash != nil ? .e2ee : .unknown, genesis: row.genesisHash)) ?? modePins.mode(row.id)
       return next
     }
+    // Organization membership alone is incomplete for encrypted-only members.
+    // An unavailable or malformed Convex list is never evidence of removal.
+    let listed = Set(rows.map(\.id))
+    let unconfirmed = previous.filter { $0.resolvedMode != .plaintext && !listed.contains($0.id) }
     let started = ProcessInfo.processInfo.systemUptime
-    let jwt = try? await request("/convex/token", token: token, timeout: modeTimeout)
+    let auth: [String: Any]
+    do {
+      auth = try Self.record(await request("/convex/token", token: token, timeout: modeTimeout))
+    } catch {
+      try Task.checkCancellation()
+      return rows + unconfirmed
+    }
     try Task.checkCancellation()
-    guard let auth = try? Self.record(jwt), let bearer = auth["token"] as? String, !bearer.isEmpty else { return rows }
+    guard let bearer = auth["token"] as? String, !bearer.isEmpty else { return rows + unconfirmed }
 
     // Fetch invited/member E2EE workspaces from Convex (`e2eeMembers:workspaces`) so
     // E2EE-only members (not in BetterAuth's `member` table) see their workspaces.
     let e2eeMemberWorkspaces = await listEncryptedWorkspaces(token: bearer, started: started)
     try Task.checkCancellation()
-    for item in e2eeMemberWorkspaces {
+    if e2eeMemberWorkspaces == nil { rows += unconfirmed }
+    for item in e2eeMemberWorkspaces ?? [] {
       let mode = (try? modePins.observe(item.id, mode: .e2ee, genesis: item.genesisHash)) ?? .e2ee
       if let existingIndex = rows.firstIndex(where: { $0.id == item.id }) {
         rows[existingIndex].contentMode = mode
@@ -293,10 +306,10 @@ struct AuthAPI: Sendable {
     return rows
   }
 
-  private func listEncryptedWorkspaces(token: String, started: TimeInterval) async -> [AuthWorkspace] {
+  private func listEncryptedWorkspaces(token: String, started: TimeInterval) async -> [AuthWorkspace]? {
     do {
       let remaining = modeTimeout - (ProcessInfo.processInfo.systemUptime - started)
-      guard remaining > 0 else { return [] }
+      guard remaining > 0 else { return nil }
       var query = URLRequest(url: URL(string: BackendEnvironment.convex + "/api/query")!, timeoutInterval: remaining)
       query.httpMethod = "POST"
       query.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -308,10 +321,11 @@ struct AuthAPI: Sendable {
       ])
       let (data, status) = try await transport(query)
       try Task.checkCancellation()
-      guard status == 200 else { return [] }
+      guard status == 200 else { return nil }
       let reply = try Self.record(Self.json(data))
       guard reply["status"] as? String == "success",
-            let items = reply["value"] as? [[String: Any]] else { return [] }
+            let items = reply["value"] as? [[String: Any]] else { return nil }
+      guard items.allSatisfy({ ($0["id"] as? String)?.isEmpty == false }) else { return nil }
       return items.compactMap { item -> AuthWorkspace? in
         guard let id = item["id"] as? String, !id.isEmpty else { return nil }
         let slug = (item["slug"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -327,7 +341,7 @@ struct AuthAPI: Sendable {
         )
       }
     } catch {
-      return []
+      return nil
     }
   }
 

@@ -218,6 +218,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   static func resolvedDefaultBackendKind(
     environment: [String: String] = ProcessInfo.processInfo.environment
   ) -> DataRuntimeBackendKind {
+    MobileLodyClientFactory.enforceRustLinkedIfRequired(environment: environment)
+    guard MobileLodyClientFactory.isRustLinked else { return .webview }
     if let raw = environment["LODY_USE_RUST_RUNTIME"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
        !raw.isEmpty {
       if raw == "1" || raw == "true" || raw == "yes" {
@@ -253,7 +255,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     sessionCacheDebounceNanoseconds: UInt64 = 15_000_000_000,
     backend: (any DataRuntimeBackend)? = nil,
     preferredBackend: DataRuntimeBackendKind? = nil,
-    rustClientFactory: @escaping RustRuntimeBackend.ClientFactory = { try MobileLodyClientFactory.makeClient(config: $0) },
+    rustClientFactory: RustRuntimeBackend.ClientFactory? = nil,
     modePins: WorkspaceModePins = .shared,
     backgroundTaskManager: (any BackgroundTaskManaging)? = nil,
     sendDrainTimeoutNanoseconds: UInt64 = RuntimeLifecycleCoordinator.defaultSendDrainTimeoutNanoseconds,
@@ -263,13 +265,15 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     self.sessionCacheDebounceNanoseconds = sessionCacheDebounceNanoseconds
     self.hasCustomBackend = backend != nil || preferredBackend != nil
     self.modePins = modePins
-    self.rustClientFactory = rustClientFactory
+    self.rustClientFactory = rustClientFactory ?? { try MobileLodyClientFactory.makeClient(config: $0) }
+    MobileLodyClientFactory.enforceRustLinkedIfRequired()
     super.init()
     if let backend {
       self.activeBackend = backend
     } else {
       let resolvedKind = preferredBackend ?? Self.resolvedDefaultBackendKind()
-      self.activeBackend = makeBackend(for: resolvedKind)
+      let available = MobileLodyClientFactory.isRustLinked || rustClientFactory != nil
+      self.activeBackend = makeBackend(for: available ? resolvedKind : .webview)
     }
     self.lifecycleCoordinator = RuntimeLifecycleCoordinator(
       backgroundTaskManager: backgroundTaskManager ?? UIApplicationBackgroundTaskManager.shared,
@@ -373,10 +377,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         },
         onRuntimeEvent: { [weak self] event in self?.handle(event) },
         onE2eeState: { [weak self] state in
-          E2EESessionStore.shared.apply(state.toRuntimeEvent())
-          if case .locked(let wsId) = state, WorkspaceModePins.shared.mode(wsId) == .e2ee {
-            self?.clearE2EECredentialCaches()
-          }
+          self?.handle(.e2eeStateChanged(state.toRuntimeEvent()))
         },
         onTodayPageUpdated: { [weak self] payload in
           guard let self,
@@ -420,6 +421,12 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   func resumeFromBackground() {
     guard workspace != nil, backgrounded else { return }
     lifecycleCoordinator.handleForegroundSignal(owner: owner, generation: generation)
+  }
+
+  func lockE2EE(workspaceId: String, reason: E2EELockReason) {
+    guard !workspaceId.isEmpty, workspaceId == workspace else { return }
+    dropPendingSessionWrites()
+    lockE2EE(reason: reason)
   }
 
   func lockE2EE(reason: E2EELockReason) {
@@ -594,7 +601,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     guard !wsId.isEmpty,
           self.workspace == wsId,
           !self.userId.isEmpty,
-          WorkspaceModePins.shared.mode(wsId) == .e2ee,
+          modePins.mode(wsId) == .e2ee,
           E2EESessionStore.shared.isUnlocked(wsId) else {
       return nil
     }
@@ -616,6 +623,21 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       return await existing.value
     }
     let expectedUser = self.userId
+    if let rustBackend = activeBackend as? RustRuntimeBackend {
+      let scope = generation
+      let task = Task<String?, Never> { [weak self] in
+        defer {
+          if !Task.isCancelled { self?.attachmentTokenRefreshTasks.removeValue(forKey: wsId) }
+        }
+        guard let token = await rustBackend.refreshE2EEAttachmentToken(workspaceId: wsId),
+              let self, !Task.isCancelled, self.generation == scope, self.workspace == wsId,
+              self.userId == expectedUser, E2EESessionStore.shared.isUnlocked(wsId) else { return nil }
+        // Rust owns the grant lifetime. Do not invent a TTL for a bare token.
+        return token
+      }
+      attachmentTokenRefreshTasks[wsId] = task
+      return await task.value
+    }
     guard let cred = self.cachedE2EEContentTokenCredential,
           cred.workspaceId == wsId,
           cred.userId == expectedUser,
@@ -639,7 +661,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         guard !Task.isCancelled,
               self.workspace == wsId,
               self.userId == expectedUser,
-              WorkspaceModePins.shared.mode(wsId) == .e2ee,
+              modePins.mode(wsId) == .e2ee,
               E2EESessionStore.shared.isUnlocked(wsId),
               result.ok,
               case .object(let obj)? = result.value,
@@ -697,10 +719,10 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
 
   /// Removes one deleted workspace's rows; sign-out clears everything.
-  static func removeWorkspaceStorage(accountId: String, workspaceId: String) async {
+  static func removeWorkspaceStorage(accountId: String, workspaceId: String, localStore: LocalStore = .shared) async {
     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
       LocalStore.queue.async {
-        do { try LocalStore.shared.removeWorkspace(userId: accountId, workspaceId: workspaceId) }
+        do { try localStore.removeWorkspace(userId: accountId, workspaceId: workspaceId) }
         catch { DiagnosticsStore.shared.record("runtime", "workspace_cache_remove_failed") }
         continuation.resume()
       }
@@ -1396,8 +1418,14 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         }
         E2EESessionStore.shared.invalidateAttachmentToken(for: value.workspaceId)
       }
-      if value.state == .revoked {
-        lockE2EE(reason: .deviceRevoked)
+      if value.state == .revoked, !value.workspaceId.isEmpty {
+        let account = userId
+        let id = value.workspaceId
+        lockE2EE(workspaceId: id, reason: .deviceRevoked)
+        if backendKind != .rust { SealedNotificationKeys.remove(workspaceId: id) }
+        Task { [localStore] in
+          await RuntimeStorageCleanup.removeWorkspaceStorage(accountId: account, workspaceId: id, localStore: localStore)
+        }
       }
       E2EESessionStore.shared.apply(value)
       NotificationCenter.default.post(name: .lodyE2EEStateChanged, object: value)
