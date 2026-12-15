@@ -995,6 +995,20 @@ final class TodayTests: XCTestCase {
     XCTAssertTrue(detailColumn.isNavigationBarHidden)
     XCTAssertTrue(secondaryNav.isNavigationBarHidden)
     XCTAssertTrue(compactNav.interactivePopGestureRecognizer?.delegate is PageHeaderPopGestureDelegate)
+    XCTAssertTrue(home.isShowingSession(session.id))
+
+    UIView.performWithoutAnimation {
+      compactNav.popToRootViewController(animated: false)
+      window.layoutIfNeeded()
+    }
+    XCTAssertFalse(home.isShowingSession(session.id))
+    XCTAssertFalse(allControllers(from: secondaryNav).contains { $0 === sessionVC })
+    UIView.performWithoutAnimation {
+      home.openSession(session.id)
+      window.layoutIfNeeded()
+    }
+    XCTAssertTrue(home.isShowingSession(session.id))
+    XCTAssertTrue(allControllers(from: secondaryNav).contains { $0 is SessionController && $0 !== sessionVC })
   }
 
   func testTodayStoreE2EEGateAllowsUnlockedSurvivesEncryptionObservedAndDisposesOnRevoke() {

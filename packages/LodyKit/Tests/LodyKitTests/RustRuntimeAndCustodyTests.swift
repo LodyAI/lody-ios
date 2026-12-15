@@ -834,6 +834,120 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     if DataRuntimeDiagnostics.webViewForbidden { XCTAssertEqual(before, 0) }
   }
 
+  func testWebViewCallsKeepHandshakeDeadlineAndErrorMapping() async throws {
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    try pins.observe("ws", mode: .plaintext)
+    let runtime = DataRuntime(localStore: LocalStore(url: dir.appendingPathComponent("legacy.sqlite")),
+      preferredBackend: .webview, modePins: pins)
+    runtime.workspace = "ws"
+    runtime.health.acknowledged(at: 1)
+    var timeouts: [Double] = []
+    runtime.channel = RuntimeChannel(generation: 1, post: { _ in }, schedule: { seconds, expire in
+      timeouts.append(seconds)
+      expire()
+    })
+    XCTAssertFalse(runtime.sessionCallsReady)
+    runtime.contractReady = true
+    XCTAssertTrue(runtime.sessionCallsReady)
+    do {
+      _ = try await runtime.perform(RuntimeContract.Calls.Schedules.self, .init(workspaceId: "ws"), timeout: 7)
+      XCTFail("Expected channel timeout")
+    } catch {
+      XCTAssertEqual((error as NSError).userInfo[DataRuntime.failureCodeKey] as? String, "send_timeout")
+      XCTAssertEqual((error as NSError).userInfo[DataRuntime.runtimeCodeKey] as? String, "timeout")
+    }
+    runtime.workspace = nil
+    do {
+      _ = try await runtime.performE2EE(RuntimeContract.Calls.E2eeStatus.self, .init(workspaceId: "ws"))
+      XCTFail("Expected pairing timeout without an active workspace")
+    } catch {
+      XCTAssertEqual((error as NSError).userInfo[DataRuntime.failureCodeKey] as? String, "timeout")
+    }
+    XCTAssertEqual(timeouts, [7, 30])
+    runtime.channel = nil
+    XCTAssertFalse(runtime.sessionCallsReady)
+  }
+
+  func testRustContentAndWorkspaceCallsReachNativeClientWithoutWebView() async throws {
+    let before = DataRuntimeDiagnostics.webViewInstantiationCount
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let client = MockMobileLodyClient()
+    client.runtimeReplies = [
+      "readFile": #"{"status":"ok","path":"doc","kind":"text","text":"body","bytes":4}"#,
+      "readFileChunk": #"{"status":"ok","path":"doc","revision":"rev","sizeBytes":4,"offset":0,"data":"Ym9keQ=="}"#,
+      "fileDiff": #"{"status":"unavailable","path":"doc","base":"current","reason":"missing"}"#,
+      "creationOptions": #"{"sessionId":"new","agents":[],"capabilities":[]}"#,
+      "machineSettings": #"{"machines":[],"presenceState":"live"}"#,
+      "projectSettings": #"{"outcome":"worktree","shell":"bash","setup":{},"cleanup":{}}"#,
+      "remoteSettings": #"{"settings":[]}"#,
+      "schedules": #"{"items":[],"deviceTimeZone":"UTC","machineTimeZones":{},"ownedMachineIds":[]}"#,
+      "sessionLiveStatus": #"{"sessionId":"s","state":"idle","source":"presence"}"#,
+      "promptShortcuts": #"{"action":"list","entries":[]}"#,
+      "mentionCatalog": #"{"items":[],"truncated":false,"incomplete":false}"#,
+    ]
+    let runtime = try startCatalogRuntime(in: dir, client: client)
+    let previous = DataRuntime.current
+    DataRuntime.current = runtime
+    defer {
+      runtime.closeSession("s")
+      runtime.stop()
+      DataRuntime.current = previous
+    }
+    try await waitForBridge { client.runtimeCalls.count == 1 }
+    runtime.openSession("s")
+    try await waitForBridge { client.runtimeCalls.last?.method == "openSession" }
+
+    let content = try await runtime.readFile(#"{"sessionId":"s","path":"doc"}"#)
+    XCTAssertNotNil(DataRuntime.scope(content)?["handle"])
+    XCTAssertNil(DataRuntime.scope(content)?["text"])
+    let chunk = try await runtime.readFileChunk(sessionId: "s", path: "doc", offset: 0)
+    XCTAssertEqual(chunk, .ok(.init(path: "doc", revision: "rev", sizeBytes: 4, offset: 0, data: "Ym9keQ==")))
+    let diff = try await runtime.perform(RuntimeContract.Calls.FileDiff.self, .init(sessionId: "s", path: "doc"))
+    XCTAssertEqual(diff, .unavailable(.init(base: .current, path: "doc", reason: "missing")))
+    let options: String = try await withCheckedThrowingContinuation {
+      runtime.creationOptions(#"{"workspaceId":"ws"}"#, sink: .continuation($0))
+    }
+    XCTAssertEqual(DataRuntime.scope(options)?["sessionId"] as? String, "new")
+    let machines = try await runtime.workspaceCall(RuntimeContract.Calls.MachineSettings.self) {
+      .list(.init(workspaceId: $0, userId: $1))
+    }
+    XCTAssertEqual(machines.presenceState, .live)
+    _ = try await runtime.workspaceCall(RuntimeContract.Calls.ProjectSettings.self) {
+      .getWorktree(.init(workspaceId: $0, userId: $1, machineId: "m", localProjectId: "p"))
+    }
+    _ = try await DataRuntime.settingsCall(RuntimeContract.Calls.RemoteSettings.self,
+      ["workspaceId": "ws", "kind": "machine"], as: RuntimeContract.RemoteSettingsResult.self)
+    let schedules = try await runtime.workspaceCall(RuntimeContract.Calls.Schedules.self) { ws, _ in .init(workspaceId: ws) }
+    XCTAssertEqual(schedules.deviceTimeZone, "UTC")
+    let status = try await runtime.workspaceCall(RuntimeContract.Calls.SessionLiveStatus.self) { ws, _ in
+      .init(workspaceId: ws, sessionId: "s")
+    }
+    XCTAssertEqual(status.state, .idle)
+    _ = try await runtime.workspaceCall(RuntimeContract.Calls.PromptShortcuts.self) {
+      .list(.init(workspaceId: $0, userId: $1))
+    }
+    _ = try await runtime.workspaceCall(RuntimeContract.Calls.MentionCatalog.self) {
+      .init(workspaceId: $0, userId: $1, category: .file, sessionId: "s")
+    }
+    let dates = try await runtime.todayListDates(userId: "user")
+    XCTAssertEqual(dates.dates, ["2026-12-11"])
+    let calls = client.runtimeCalls
+    XCTAssertEqual(calls.map(\.method), ["requestCatalog", "openSession", "readFile", "readFileChunk", "fileDiff",
+      "creationOptions", "machineSettings", "projectSettings", "remoteSettings", "schedules", "sessionLiveStatus",
+      "promptShortcuts", "mentionCatalog"])
+    for call in calls where ["machineSettings", "projectSettings", "remoteSettings", "promptShortcuts", "mentionCatalog"].contains(call.method) {
+      XCTAssertEqual(DataRuntime.scope(call.params)?["workspaceId"] as? String, "ws")
+      XCTAssertEqual(DataRuntime.scope(call.params)?["userId"] as? String, "user")
+    }
+    XCTAssertNil(runtime.channel)
+    XCTAssertNil(runtime.webView)
+    XCTAssertEqual(DataRuntimeDiagnostics.webViewInstantiationCount, before)
+    if DataRuntimeDiagnostics.webViewForbidden { XCTAssertEqual(before, 0) }
+  }
+
   func testRustSessionErrorsPreserveCodeAndRollBackReserve() async throws {
     let dir = makeTempDirectory()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -1575,6 +1689,7 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
   }
 
   func testRustRuntimeAll22E2eeCommandsAndMobileE2eeStateMapping() async throws {
+    let before = DataRuntimeDiagnostics.webViewInstantiationCount
     let dir = makeTempDirectory()
     defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -1691,6 +1806,7 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     }
 
     // Exercise typed E2EE RuntimeContract calls across the 9 E2EE pages via DataRuntime.performE2EE / perform.
+    let typedStart = mockClient.executedCommands.count
     let status = try await runtime.performE2EE(RuntimeContract.Calls.E2eeStatus.self, .init(workspaceId: ws))
     XCTAssertEqual(status.state, .unlocked)
     _ = try await runtime.performE2EE(RuntimeContract.Calls.E2eeRefresh.self, .init(workspaceId: ws))
@@ -1731,6 +1847,16 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
       .init(operation: .create, workspaceId: ws)
     )
     _ = try await runtime.performE2EE(RuntimeContract.Calls.E2eeRecovery.self, .init(operation: .vaultPlan, workspaceId: ws))
+    let typedMethods = mockClient.executedCommands.dropFirst(typedStart).compactMap { json -> String? in
+      let command = DataRuntime.scope(json)?["command"] as? [String: Any]
+      return (command?["payload"] as? [String: Any])?["method"] as? String
+    }
+    XCTAssertEqual(Set(typedMethods).count, 21)
+    XCTAssertFalse(mockClient.runtimeCalls.contains { $0.method.hasPrefix("e2ee") })
+    XCTAssertNil(runtime.channel)
+    XCTAssertNil(runtime.webView)
+    XCTAssertEqual(DataRuntimeDiagnostics.webViewInstantiationCount, before)
+    if DataRuntimeDiagnostics.webViewForbidden { XCTAssertEqual(before, 0) }
 
     // Verify all MobileE2eeState variants and pinRejected canonical prefixes map cleanly.
     XCTAssertEqual(MobileE2eeState.locked(workspaceId: ws).toRuntimeEvent().state, .locked)

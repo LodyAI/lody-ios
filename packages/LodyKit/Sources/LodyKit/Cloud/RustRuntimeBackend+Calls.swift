@@ -2,15 +2,16 @@ import Foundation
 import LodyCore
 
 extension RustRuntimeBackend {
-  func performRuntimeCall<C: RuntimeCall>(_ call: C.Type, _ params: C.Params) async throws -> C.Result {
-    if let todayResult: C.Result = try await tryPerformTodayCall(call, params) {
+  var callsReady: Bool { isStarted }
+
+  func performRuntimeCall<C: RuntimeCall>(
+    _ call: C.Type, _ params: C.Params, timeout: Double? = nil, e2ee: Bool = false
+  ) async throws -> C.Result {
+    // UniFFI owns its deadlines. Pairing may run before a workspace is attached.
+    if !e2ee, let todayResult: C.Result = try await tryPerformTodayCall(call, params) {
       return todayResult
     }
-    return try await performJsonBackedCall(call, params, allowWithoutActiveWorkspace: false)
-  }
-
-  func performE2EECall<C: RuntimeCall>(_ call: C.Type, _ params: C.Params) async throws -> C.Result {
-    return try await performJsonBackedCall(call, params, allowWithoutActiveWorkspace: true)
+    return try await performJsonBackedCall(call, params, allowWithoutActiveWorkspace: e2ee)
   }
 
   func performE2EECommand(

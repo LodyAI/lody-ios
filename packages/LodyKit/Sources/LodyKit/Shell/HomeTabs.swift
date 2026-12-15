@@ -196,6 +196,8 @@ final class HomeTabsController: UITabBarController, UITabBarControllerDelegate {
 /// The tabs already own navigation bars; hide the outer bar whenever they return.
 @MainActor
 final class HomeCompactNavigation: UINavigationController, UINavigationControllerDelegate {
+  var onReturnToTabs: (() -> Void)?
+
   override func viewDidLoad() {
     super.viewDidLoad()
     delegate = self
@@ -203,6 +205,7 @@ final class HomeCompactNavigation: UINavigationController, UINavigationControlle
   }
 
   func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) {
+    if viewController is HomeTabsController { onReturnToTabs?() }
     PageHeaderPopGestureDelegate.install(on: self)
     navigationController.setNeedsStatusBarAppearanceUpdate()
     #if compiler(>=6.4)

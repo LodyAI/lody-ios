@@ -204,7 +204,9 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     updateBookSidebar()
     markListSelection()
     layoutColumns()
-    if split.isCollapsed { split.show(.primary) }
+    if split.isCollapsed && !(compactTabsInstalled && compactNavigation.topViewController === tabsHost) {
+      split.show(.primary)
+    }
   }
   func isShowingSession(_ id: String) -> Bool {
     guard session?.sessionId == id, detailDestination == nil, !listInPopover, !panelOpen,
@@ -342,6 +344,13 @@ final class HomeController: UIViewController, UISplitViewControllerDelegate, UIP
     return controller
   }
   private func configureTabs() {
+    // The split retains its secondary stack after a compact pop. Release the page's
+    // feed only once UIKit commits the return, including an interactive swipe.
+    compactNavigation.onReturnToTabs = { [weak self] in
+      guard let self, self.compactTabsInstalled, self.split.isCollapsed, !self.updatingTabContainer,
+            !self.panelOpen, let session = self.session, !session.isDraftTab else { return }
+      self.clearSession()
+    }
     tabsHost.onSelect = { [weak self] in self?.selectedTab = $0 }
     tabsHost.onCreate = { [weak self] in
       guard let self else { return }

@@ -83,23 +83,7 @@ extension DataRuntime {
   }
   func call<C: RuntimeCall>(_ call: C.Type, _ params: C.Params, sink: ReplySink, timeout: Double? = nil,
     failed: @escaping @MainActor () -> Void = {}, resolve: @escaping @MainActor (C.Result) -> Any?) {
-    if let rust = activeBackend as? RustRuntimeBackend {
-      guard rust.isStarted else {
-        failed()
-        fail(sink, "not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        return
-      }
-      Task { @MainActor in
-        do {
-          sink.resolve(resolve(try await self.perform(C.self, params, timeout: timeout)))
-        } catch {
-          failed()
-          sink.reject(error)
-        }
-      }
-      return
-    }
-    guard health.ready, contractReady, channel != nil else {
+    guard activeBackend.callsReady else {
       failed()
       fail(sink, "not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
       return
@@ -115,26 +99,10 @@ extension DataRuntime {
   }
 
   func perform<C: RuntimeCall>(_ call: C.Type, _ params: C.Params, timeout: Double? = nil) async throws -> C.Result {
-    if let rust = activeBackend as? RustRuntimeBackend {
-      guard let workspace, modePins.allowsRuntime(workspace), rust.isStarted else {
-        throw Self.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-      }
-      return try await rust.performRuntimeCall(call, params)
-    }
-    guard let workspace, modePins.allowsRuntime(workspace), health.ready, contractReady, let channel else {
+    guard let workspace, modePins.allowsRuntime(workspace) else {
       throw Self.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
     }
-    do {
-      return try await channel.call(C.self, params, timeout: timeout)
-    } catch let failure as RuntimeFailure {
-      switch failure.code {
-      case "timeout": throw Self.failure("send_timeout", String(localized: "native.runtime.sendTimeout", bundle: .lody), runtimeCode: "timeout")
-      case "runtime_replaced": throw Self.failure("runtime_replaced", String(localized: "native.runtime.replaced", bundle: .lody), runtimeCode: "runtime_replaced")
-      default: throw Self.failure("command_failed", failure.detail ?? failure.code, runtimeCode: failure.code)
-      }
-    } catch {
-      throw Self.failure("command_failed", error.localizedDescription)
-    }
+    return try await activeBackend.performRuntimeCall(call, params, timeout: timeout, e2ee: false)
   }
 
   func workspaceCall<C: RuntimeCall>(
@@ -146,21 +114,6 @@ extension DataRuntime {
 
   /// Invokes an E2EE 0.21 runtime call (allowed during onboarding/pairing even before a workspace is active).
   func performE2EE<C: RuntimeCall>(_ call: C.Type, _ params: C.Params, timeout: Double? = 30) async throws -> C.Result {
-    if let rust = activeBackend as? RustRuntimeBackend {
-      guard rust.isStarted else {
-        throw Self.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-      }
-      return try await rust.performE2EECall(call, params)
-    }
-    guard health.ready, contractReady, let channel else {
-      throw Self.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-    }
-    do {
-      return try await channel.call(C.self, params, timeout: timeout)
-    } catch let failure as RuntimeFailure {
-      throw Self.failure(failure.code, failure.detail ?? failure.code)
-    } catch {
-      throw Self.failure("command_failed", error.localizedDescription)
-    }
+    try await activeBackend.performRuntimeCall(call, params, timeout: timeout, e2ee: true)
   }
 }

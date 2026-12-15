@@ -115,6 +115,10 @@ class SelfhostLaunchAndPredicatesTests(unittest.TestCase):
             self.assertEqual(env['SIMCTL_CHILD_LODY_USE_RUST_RUNTIME'], '1')
             self.assertEqual(env['SIMCTL_CHILD_LODY_E2E_REQUIRE_RUST_LINKED'], '1')
             self.assertEqual(env['SIMCTL_CHILD_LODY_E2E_FORBID_WEBVIEW'], '1')
+            self.assertNotIn('SIMCTL_CHILD_LODY_E2E_SESSION_STATUS', env)
+            e2e.launch_real_app('UDID-1', 'rust', session_status=True)
+            self.assertEqual(run.call_args.kwargs['env']['SIMCTL_CHILD_LODY_E2E_SESSION_STATUS'], '1')
+            self.assertNotIn('--ui-verify', run.call_args.args[0])
 
     def test_rust_startup_needs_both_gates_and_a_current_ready_event(self):
         e2e = load_e2e()
@@ -178,6 +182,20 @@ class SelfhostLaunchAndPredicatesTests(unittest.TestCase):
         matches = e2e._matching_reply_nodes(with_reply, nonce)
         self.assertIsNotNone(matches)
         self.assertTrue(any(uid.startswith('assistant-') for uid, _ in matches))
+
+    def test_history_requires_both_exact_bubbles_from_the_same_turn(self):
+        e2e = load_e2e()
+        user = {'AXUniqueId': 'u-1:user', 'AXLabel': 'nonce'}
+        answer = {'AXUniqueId': 'assistant-u-1:text', 'AXLabel': 'Echo: nonce'}
+        for unrelated in (
+            {'AXUniqueId': 'chat-navigation-title', 'AXLabel': 'Echo: nonce'},
+            dict(answer, AXUniqueId='assistant-u-2:text'),
+            dict(answer, AXLabel='Echo: nonce-extra'),
+        ):
+            self.assertIsNone(e2e.history_bubbles([user, unrelated], 'nonce'))
+        self.assertIsNone(e2e.history_bubbles([answer], 'nonce'))
+        self.assertEqual(e2e.history_bubbles([user, answer], 'nonce'),
+                         {'user': 'u-1:user', 'assistant': 'assistant-u-1:text'})
 
     def test_first_session_row_ignores_springboard_card_and_page_group(self):
         e2e = load_e2e()
