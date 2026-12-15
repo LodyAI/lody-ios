@@ -89,6 +89,7 @@ public enum MobileSessionEvent: Equatable, Sendable {
 }
 
 public enum MobileClientEventKind: Equatable, Sendable {
+  case runtime(eventJson: String)
   case catalog(event: MobileCatalogEvent)
   case session(event: MobileSessionEvent)
   case e2ee(state: MobileE2eeState)
@@ -473,6 +474,7 @@ public protocol MobileLodyClientProtocol: AnyObject, Sendable {
   func trimMemory() throws
   func stop() throws
   func executeJson(commandJson: String) throws -> String
+  func runtimeCall(method: String, paramsJson: String) throws -> String
   func openExternalDoc(workspaceId: String, docId: String) throws -> MobileOpenedDoc
   func applyExternalDocUpdate(handleId: String, updateBytes: Data) throws
   func closeExternalDoc(handleId: String) throws
@@ -696,6 +698,13 @@ private final class ContractPlaceholderMobileLodyClient: MobileLodyClientProtoco
     emission?.0.onClientEvent(event: emission!.1)
   }
 
+  func runtimeCall(method: String, paramsJson: String) throws -> String {
+    throw MobileClientError.failed(
+      code: "capability_unavailable",
+      message: "LodyMobileUniffi XCFramework is not linked in this build"
+    )
+  }
+
   func executeJson(commandJson: String) throws -> String {
     _ = commandJson
     try lock.withLock {
@@ -910,6 +919,10 @@ private final class UniffiMobileLodyClientAdapter: MobileLodyClientProtocol, @un
     try mapThrow { try client.stop() }
   }
 
+  func runtimeCall(method: String, paramsJson: String) throws -> String {
+    try mapThrow { try client.runtimeCall(method: method, paramsJson: paramsJson) }
+  }
+
   func executeJson(commandJson: String) throws -> String {
     try mapThrow { try client.executeJson(commandJson: commandJson) }
   }
@@ -1114,6 +1127,8 @@ private final class UniffiMobileLodyClientAdapter: MobileLodyClientProtocol, @un
   private static func mapEvent(_ event: LodyMobileUniffi.MobileClientEvent) -> MobileClientEvent {
     let kind: MobileClientEventKind
     switch event.kind {
+    case .runtime(let eventJson):
+      kind = .runtime(eventJson: eventJson)
     case .catalog(let catalogEvent):
       switch catalogEvent {
       case .workspaceAttached(let workspaceId, let securityMode):

@@ -118,6 +118,9 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     var passkeyBridge: (any MobilePasskeyBridge)?
     var eventListener: (any MobileEventListener)?
     var todayListener: (any MobileTodayEventListener)?
+    private var calls: [(method: String, params: String)] = []
+    var runtimeCalls: [(method: String, params: String)] { lock.withLock { calls } }
+    var unsupportedMethods: Set<String> = []
     var jsonReplyProvider: ((String) throws -> String)?
 
     func start(
@@ -171,6 +174,16 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
         started = false
         active = false
         currentStatus = .stopped
+      }
+    }
+
+    func runtimeCall(method: String, paramsJson: String) throws -> String {
+      try lock.withLock {
+        calls.append((method, paramsJson))
+        if unsupportedMethods.contains(method) {
+          throw MobileClientError.failed(code: "unsupported_method", message: method)
+        }
+        return "{}"
       }
     }
 
@@ -525,6 +538,187 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertEqual(authResult.errorCode, "e2ee_recovery_prf-unavailable")
   }
 
+  private func waitForBridge(_ condition: @MainActor () -> Bool,
+                             file: StaticString = #filePath, line: UInt = #line) async throws {
+    let deadline = ContinuousClock.now + .seconds(3)
+    while !condition() && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    XCTAssertTrue(condition(), file: file, line: line)
+  }
+
+  private func startCatalogRuntime(in dir: URL, client: MockMobileLodyClient) throws -> DataRuntime {
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    try pins.observe("ws", mode: .plaintext)
+    let runtime = DataRuntime(
+      localStore: LocalStore(url: dir.appendingPathComponent("catalog.sqlite")),
+      preferredBackend: .rust, rustClientFactory: { _ in client }, modePins: pins
+    )
+    runtime.start(workspace: "ws", owner: "owner", userId: "user")
+    let listener = try XCTUnwrap(client.eventListener)
+    listener.onClientEvent(event: .init(seq: 2, timestampMs: 0, kind: .catalog(event:
+      .workspaceAttached(workspaceId: "ws", securityMode: .plaintext))))
+    listener.onClientEvent(event: .init(seq: 3, timestampMs: 0, kind: .status(status: .ready(activeWorkspace: "ws"))))
+    return runtime
+  }
+
+  private func sendRuntimeEvent(_ listener: any MobileEventListener, seq: UInt64,
+                                method: String, payload: some Encodable, workspace: String = "ws") throws {
+    let json = String(decoding: try JSONEncoder().encode(payload), as: UTF8.self)
+    let event = """
+    {"v":\(RuntimeContract.version),"gen":1,"kind":"event","workspaceId":"\(workspace)","method":"\(method)","payload":\(json)}
+    """
+    listener.onClientEvent(event: .init(seq: seq, timestampMs: 0, kind: .runtime(eventJson: event)))
+  }
+
+  func testRustRuntimeEventsCommitCatalogOnlyOnSyncedAndRecoverGaps() async throws {
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let client = MockMobileLodyClient()
+    let runtime = try startCatalogRuntime(in: dir, client: client)
+    defer { runtime.stop() }
+    let listener = try XCTUnwrap(client.eventListener)
+    var catalogs: [SessionCatalog] = []
+    var machines: [RuntimeContract.MachinePresence] = []
+    runtime.onCatalogUpdate = { owner, state, update in
+      guard let update else { return }
+      XCTAssertEqual(owner, "owner")
+      XCTAssertEqual(state, "live")
+      catalogs.append(update.catalog)
+    }
+    runtime.onMachinePresence = { owner, presence in
+      XCTAssertEqual(owner, "owner")
+      if let presence { machines.append(presence) }
+    }
+    try await waitForBridge { client.runtimeCalls.count == 1 }
+    let rows: [(RuntimeContract.CatalogDeltaEventTable, String)] = [
+      (.projects, #"{"id":"p","name":"Project"}"#),
+      (.sessions, #"{"id":"s","title":"Session","projectId":"p","machineId":"m"}"#),
+      (.metadata, #"{"machineIds":["m"]}"#),
+    ]
+    for (index, row) in rows.enumerated() {
+      let frame = RuntimeContract.CatalogDeltaEvent(
+        revision: 1, baseRevision: 0, index: index, total: rows.count,
+        table: row.0, runs: [.insert(.init(rows: [row.1]))])
+      try sendRuntimeEvent(listener, seq: UInt64(4 + index), method: "catalogDelta", payload: frame)
+    }
+    let presence = RuntimeContract.MachinePresence(state: .live, onlineMachineIds: ["m"])
+    try sendRuntimeEvent(listener, seq: 7, method: "machinePresence", payload: presence)
+    try await waitForBridge { machines == [presence] }
+    XCTAssertTrue(catalogs.isEmpty)
+    try sendRuntimeEvent(listener, seq: 8, method: "synced", payload: RuntimeContract.SyncedEvent(revision: 1, streams: 1))
+    try await waitForBridge { catalogs.count == 1 }
+    XCTAssertEqual(catalogs, [SessionCatalog(
+      projects: [.init(id: "p", name: "Project")],
+      sessions: [.init(id: "s", title: "Session", projectId: "p", machineId: "m")], machineIds: ["m"])])
+    XCTAssertEqual(runtime.phase, "live")
+    try sendRuntimeEvent(listener, seq: 9, method: "syncError",
+                         payload: RuntimeContract.SyncErrorEvent(reason: .networkOrAuth, stream: "metadata"))
+    try await waitForBridge { runtime.phase == "offline" }
+    XCTAssertEqual(runtime.status()["state"] as? String, "offline")
+
+    // A missing revision needs a fresh baseline, even without a WebView channel.
+    try sendRuntimeEvent(listener, seq: 10, method: "synced", payload: RuntimeContract.SyncedEvent(revision: 3, streams: 1))
+    try await waitForBridge { client.runtimeCalls.count == 2 }
+    XCTAssertEqual(client.runtimeCalls.map(\.method), ["requestCatalog", "requestCatalog"])
+    XCTAssertEqual(runtime.phase, "syncing")
+    XCTAssertEqual(catalogs.count, 1)
+    XCTAssertNil(runtime.channel)
+  }
+
+  func testRustRuntimeReportsMalformedEventsAndRejectsOtherWorkspaces() async throws {
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let client = MockMobileLodyClient()
+    let runtime = try startCatalogRuntime(in: dir, client: client)
+    defer { runtime.stop() }
+    let backend = try XCTUnwrap(runtime.activeBackend as? RustRuntimeBackend)
+    let listener = try XCTUnwrap(client.eventListener)
+    try await waitForBridge { client.runtimeCalls.count == 1 }
+    XCTAssertEqual(backend.errorCount, 0)
+    listener.onClientEvent(event: .init(seq: 4, timestampMs: 0, kind: .runtime(eventJson: "{")))
+    try await waitForBridge { backend.errorCount == 1 }
+    XCTAssertEqual(backend.lastErrorOperation, "runtime_event")
+    XCTAssertEqual(backend.lastErrorCode, "invalid_runtime_event")
+    runtime.onMachinePresence = { _, _ in XCTFail("Foreign workspace presence") }
+    try sendRuntimeEvent(listener, seq: 5, method: "machinePresence",
+                         payload: RuntimeContract.MachinePresence(state: .live, onlineMachineIds: ["foreign"]),
+                         workspace: "other")
+    try await waitForBridge { backend.errorCount == 2 }
+    XCTAssertEqual(backend.lastErrorCode, "runtime_scope_mismatch")
+  }
+
+  func testRustRuntimeCatalogCallsUseRawParamsAndPreserveUnsupportedMethod() async throws {
+    let before = DataRuntimeDiagnostics.webViewInstantiationCount
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let client = MockMobileLodyClient()
+    client.unsupportedMethods = ["requestCatalog", "markSessionUnread"]
+    let runtime = try startCatalogRuntime(in: dir, client: client)
+    defer { runtime.stop() }
+    let backend = try XCTUnwrap(runtime.activeBackend as? RustRuntimeBackend)
+    try await waitForBridge { backend.lastErrorOperation == "request_catalog" }
+    XCTAssertEqual(backend.lastErrorCode, "unsupported_method")
+    XCTAssertEqual(runtime.phase, "live")
+    let listener = try XCTUnwrap(client.eventListener)
+    listener.onClientEvent(event: .init(seq: 4, timestampMs: 0, kind: .status(status: .ready(activeWorkspace: nil))))
+    _ = try await runtime.workspaceCall(RuntimeContract.Calls.RenameSession.self) { ws, _ in
+      .init(workspaceId: ws, sessionId: "s", title: "New title")
+    }
+    _ = try await runtime.workspaceCall(RuntimeContract.Calls.ArchiveSession.self) { ws, _ in
+      .init(workspaceId: ws, sessionId: "s", archived: true)
+    }
+    _ = try await runtime.workspaceCall(RuntimeContract.Calls.PinSession.self) { ws, _ in
+      .init(workspaceId: ws, sessionId: "s", pinned: true)
+    }
+    do {
+      _ = try await runtime.perform(RuntimeContract.Calls.MarkSessionUnread.self, .init(workspaceId: "ws", sessionId: "s"))
+      XCTFail("Expected unsupported_method")
+    } catch {
+      XCTAssertEqual((error as NSError).userInfo[DataRuntime.failureCodeKey] as? String, "unsupported_method")
+    }
+    let calls = client.runtimeCalls
+    XCTAssertEqual(calls.map(\.method), ["requestCatalog", "renameSession", "archiveSession", "pinSession", "markSessionUnread"])
+    let params = try calls.map { try JSONDecoder().decode(RuntimeContract.JSONValue.self, from: Data($0.params.utf8)) }
+    let target: [String: RuntimeContract.JSONValue] = ["workspaceId": .string("ws"), "sessionId": .string("s")]
+    XCTAssertEqual(params, [
+      .object([:]), .object(target.merging(["title": .string("New title")]) { _, new in new }),
+      .object(target.merging(["archived": .bool(true)]) { _, new in new }),
+      .object(target.merging(["pinned": .bool(true)]) { _, new in new }), .object(target),
+    ])
+    XCTAssertNil(runtime.channel)
+    XCTAssertNil(runtime.webView)
+    XCTAssertEqual(DataRuntimeDiagnostics.webViewInstantiationCount, before)
+    if DataRuntimeDiagnostics.webViewForbidden {
+      XCTAssertEqual(DataRuntimeDiagnostics.webViewInstantiationCount, 0)
+    }
+  }
+
+  func testRustRuntimeRejectsAttachmentWithMismatchedSecurityMode() async throws {
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let client = MockMobileLodyClient()
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    try pins.observe("ws", mode: .e2ee, genesis: String(repeating: "a", count: 64))
+    let runtime = DataRuntime(
+      localStore: LocalStore(url: dir.appendingPathComponent("catalog.sqlite")),
+      preferredBackend: .rust, rustClientFactory: { _ in client }, modePins: pins
+    )
+    runtime.start(workspace: "ws", owner: "owner", userId: "user")
+    defer { runtime.stop() }
+    let backend = try XCTUnwrap(runtime.activeBackend as? RustRuntimeBackend)
+    let listener = try XCTUnwrap(client.eventListener)
+    listener.onClientEvent(event: .init(seq: 2, timestampMs: 0, kind: .catalog(event:
+      .workspaceAttached(workspaceId: "ws", securityMode: .plaintext))))
+    listener.onClientEvent(event: .init(seq: 3, timestampMs: 0, kind: .status(status: .ready(activeWorkspace: "ws"))))
+    try sendRuntimeEvent(listener, seq: 4, method: "machinePresence",
+                         payload: RuntimeContract.MachinePresence(state: .live, onlineMachineIds: ["m"]))
+    try await waitForBridge { backend.errorCount == 2 }
+    XCTAssertEqual(backend.lastErrorCode, "runtime_scope_mismatch")
+    XCTAssertEqual(runtime.phase, "failed")
+    XCTAssertTrue(client.runtimeCalls.isEmpty)
+  }
+
   func testRustStartupPinsBeforeActivationAndNeverBuildsWebView() async throws {
     let before = DataRuntimeDiagnostics.webViewInstantiationCount
     let dir = makeTempDirectory()
@@ -567,11 +761,13 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertEqual(backend.phase, "syncing")
     runtime.recover("debug_process_loss")
     let listener = try XCTUnwrap(mock.eventListener)
-    listener.onClientEvent(event: .init(seq: 2, timestampMs: 0, kind: .status(status: .ready(activeWorkspace: "plain"))))
+    listener.onClientEvent(event: .init(seq: 2, timestampMs: 0, kind: .catalog(event:
+      .workspaceAttached(workspaceId: "plain", securityMode: .encrypted(genesisHash: hash)))))
+    listener.onClientEvent(event: .init(seq: 3, timestampMs: 0, kind: .status(status: .ready(activeWorkspace: "plain"))))
     let readyDeadline = ContinuousClock.now + .seconds(2)
     while backend.phase != "live", ContinuousClock.now < readyDeadline { await Task.yield() }
     XCTAssertEqual(backend.phase, "live")
-    listener.onClientEvent(event: .init(seq: 3, timestampMs: 0, kind: .status(status: .degraded(reason: "token_expired"))))
+    listener.onClientEvent(event: .init(seq: 4, timestampMs: 0, kind: .status(status: .degraded(reason: "token_expired"))))
     let degradedDeadline = ContinuousClock.now + .seconds(2)
     while backend.phase != "offline", ContinuousClock.now < degradedDeadline { await Task.yield() }
     XCTAssertEqual(backend.phase, "offline")
@@ -1423,7 +1619,7 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     var receivedDatesEvents: [RuntimeContract.TodayDatesChangedEvent] = []
     let token = NotificationCenter.default.addObserver(forName: .lodyTodayDatesChanged, object: nil, queue: .main) { note in
       if let payload = note.object as? RuntimeContract.TodayDatesChangedEvent {
-        receivedDatesEvents.append(payload)
+        MainActor.assumeIsolated { receivedDatesEvents.append(payload) }
       }
     }
     defer { NotificationCenter.default.removeObserver(token) }
@@ -1433,13 +1629,39 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertTrue(rustBackend.isStarted)
     defer { runtime.stop() }
     let deadline = ContinuousClock.now + .seconds(10)
-    while rustBackend.phase == "syncing", ContinuousClock.now < deadline {
+    while ["starting", "syncing"].contains(rustBackend.phase), ContinuousClock.now < deadline {
       try await Task.sleep(for: .milliseconds(20))
     }
     XCTAssertEqual(rustBackend.phase, "live", rustBackend.reason)
     XCTAssertEqual(DataRuntimeDiagnostics.webViewInstantiationCount, webViewsBefore)
     XCTAssertNil(runtime.webView, "Real Rust backend cutover must never allocate WKWebView")
     XCTAssertEqual(runtime.backendKind, .rust)
+
+    let hello = try await runtime.perform(RuntimeContract.Calls.Hello.self,
+      .init(protocol: RuntimeContract.version, gen: runtime.generation, catalogDeltas: true))
+    XCTAssertEqual(hello.protocol, RuntimeContract.version)
+    XCTAssertTrue(hello.methods.contains("ping"))
+    if !hello.methods.contains("requestCatalog") {
+      try await waitForBridge { rustBackend.lastErrorOperation == "request_catalog" }
+      XCTAssertEqual(rustBackend.lastErrorCode, "unsupported_method")
+      XCTAssertEqual(runtime.phase, "live")
+    }
+    let client = try XCTUnwrap(rustBackend.activeClient)
+    for method in ["hello", "ping"] {
+      let response = try await rustBackend.runClientBlocking {
+        try client.runtimeCall(method: method, paramsJson: "{}")
+      }
+      let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any])
+      XCTAssertEqual(payload["engine"] as? String, "rust", method)
+    }
+    do {
+      _ = try await rustBackend.runClientBlocking {
+        try client.runtimeCall(method: "unimplementedTestMethod", paramsJson: "{}")
+      }
+      XCTFail("Expected unsupported_method from UniFFI")
+    } catch MobileClientError.failed(let code, _) {
+      XCTAssertEqual(code, "unsupported_method")
+    }
 
     // Real KeychainKekCustody FFI callback verification via HostKekCustodyBridge.
     let kekBridge = HostKekCustodyBridge(accountId: user, custody: custody)

@@ -270,6 +270,9 @@ private final class FailingMobileLodyClient: MobileLodyClientProtocol, @unchecke
   }
   func trimMemory() throws {}
   func stop() throws {}
+  func runtimeCall(method: String, paramsJson: String) throws -> String {
+    throw MobileClientError.failed(code: "unsupported_method", message: method)
+  }
   func executeJson(commandJson: String) throws -> String {
     _ = commandJson
     throw MobileClientError.failed(code: "session_open_failed", message: "injected open error")

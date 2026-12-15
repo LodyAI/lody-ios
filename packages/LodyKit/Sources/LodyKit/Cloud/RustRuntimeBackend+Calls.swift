@@ -62,13 +62,13 @@ extension RustRuntimeBackend {
 
     switch params {
     case let p as RuntimeContract.TodayListDatesParams:
-      let res = try await runToday {
+      let res = try await runClientCall {
         try client.todayListDates(workspaceId: p.workspaceId, userId: p.userId).toContract()
       }
       return try castResult(res, as: C.self)
 
     case let p as RuntimeContract.TodayOpenPageParams:
-      let res = try await runToday {
+      let res = try await runClientCall {
         try client.todayOpenPage(
           workspaceId: p.workspaceId,
           userId: p.userId,
@@ -79,19 +79,19 @@ extension RustRuntimeBackend {
       return try castResult(res, as: C.self)
 
     case let p as RuntimeContract.TodayClosePageParams:
-      try await runToday {
+      try await runClientCall {
         try client.todayClosePage(workspaceId: p.workspaceId, userId: p.userId, date: p.date)
       }
       return try castResult(RuntimeContract.Empty(), as: C.self)
 
     case _ as RuntimeContract.Empty where C.method == RuntimeContract.Calls.TodayCloseAll.method:
-      try await runToday {
+      try await runClientCall {
         try client.todayCloseAll()
       }
       return try castResult(RuntimeContract.Empty(), as: C.self)
 
     case let p as RuntimeContract.TodayGetSubtreeParams:
-      let res = try await runToday {
+      let res = try await runClientCall {
         try client.todayGetSubtree(
           workspaceId: p.workspaceId,
           userId: p.userId,
@@ -103,7 +103,7 @@ extension RustRuntimeBackend {
 
     case let p as RuntimeContract.TodayCommandParams:
       let command = MobileTodayCommand.fromContract(p.command)
-      let res = try await runToday {
+      let res = try await runClientCall {
         try client.todayCommand(
           workspaceId: p.workspaceId,
           userId: p.userId,
@@ -115,7 +115,7 @@ extension RustRuntimeBackend {
 
     case let p as RuntimeContract.TodayExtractParams:
       let includeAncestors = p.includeAncestors ?? false
-      let res = try await runToday {
+      let res = try await runClientCall {
         try client.todayExtract(
           workspaceId: p.workspaceId,
           userId: p.userId,
@@ -127,7 +127,7 @@ extension RustRuntimeBackend {
       return try castResult(res, as: C.self)
 
     case let p as RuntimeContract.TodayAppendSessionParams:
-      let res = try await runToday {
+      let res = try await runClientCall {
         try client.todayAppendSession(
           workspaceId: p.workspaceId,
           userId: p.userId,
@@ -159,7 +159,7 @@ extension RustRuntimeBackend {
     }
   }
 
-  private func runToday<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+  private func runClientCall<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
     do {
       return try await runClientBlocking(work)
     } catch let error as MobileClientError {
@@ -192,21 +192,23 @@ extension RustRuntimeBackend {
       }
     }
 
-    let payloadObject = try RuntimeJSON.object(params)
-    let commandJson = try buildCommandJson(method: C.method, payload: payloadObject, params: params)
-
-    let replyJson: String
-    do {
-      replyJson = try await runClientBlocking {
+    let replyData: Data
+    if let action = resolveE2eeAction(method: C.method, params: params) {
+      let payload = try RuntimeJSON.object(params)
+      let commandJson = try buildE2eeCommandJson(action: action, method: C.method, payload: payload)
+      let reply = try await runClientCall {
         try client.executeJson(commandJson: commandJson)
       }
-    } catch let error as MobileClientError {
-      throw Self.mapClientError(error)
-    } catch {
-      throw DataRuntime.failure("command_failed", error.localizedDescription)
+      replyData = Self.extractReplyData(reply)
+    } else {
+      let method = C.method
+      let paramsJson = String(decoding: try JSONEncoder().encode(params), as: UTF8.self)
+      let reply = try await runClientCall {
+        try client.runtimeCall(method: method, paramsJson: paramsJson)
+      }
+      replyData = Data(reply.utf8)
     }
 
-    let replyData = Self.extractReplyData(replyJson)
     guard let decodableType = C.Result.self as? any Decodable.Type else {
       throw DataRuntime.failure("command_failed", "invalid_reply: \(C.method)")
     }
@@ -222,31 +224,19 @@ extension RustRuntimeBackend {
     try JSONDecoder().decode(type, from: data)
   }
 
-  private func buildCommandJson<Params>(
+  private func buildE2eeCommandJson(
+    action: RustE2eeCommand,
     method: String,
-    payload: [String: Any],
-    params: Params
+    payload: [String: Any]
   ) throws -> String {
-    let command: [String: Any]
-    if let e2eeAction = resolveE2eeAction(method: method, params: params) {
-      let targetWorkspace = (payload["workspaceId"] as? String) ?? workspace ?? ""
-      var normalizedPayload = payload
-      normalizedPayload["method"] = method
-      command = [
-        "domain": "e2ee",
-        "action": e2eeAction.rawValue,
-        "workspace_id": targetWorkspace,
-        "payload": normalizedPayload,
-      ]
-    } else {
-      command = [
-        "domain": "extended",
-        "namespace": "runtime",
-        "action": method,
-        "schema_version": 1,
-        "payload": payload,
-      ]
-    }
+    var normalizedPayload = payload
+    normalizedPayload["method"] = method
+    let command: [String: Any] = [
+      "domain": "e2ee",
+      "action": action.rawValue,
+      "workspace_id": (payload["workspaceId"] as? String) ?? workspace ?? "",
+      "payload": normalizedPayload,
+    ]
     let envelope: [String: Any] = [
       "schemaVersion": 1,
       "command": command,
