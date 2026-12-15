@@ -291,6 +291,23 @@ final class KeychainKekCustody: @unchecked Sendable {
     }
   }
 
+  // A separate cache slot survives device-key rewraps. Never expose a KEK or
+  // create a replacement for a locked or mismatched installation.
+  static let cacheNamespace = "ios-workspace-cache-v2"
+
+  func cacheKey(accountId: String, workspaceId: String, create: Bool) throws -> SymmetricKey {
+    let account = try keychainAccount(for: accountId, namespace: Self.cacheNamespace, keyId: workspaceId)
+    var key = try lock.withLock { try resolveStoredKey(forAccountKey: account) }
+    if key == nil, create {
+      _ = try ensureKek(forAccountKey: account)
+      key = try lock.withLock { try resolveStoredKey(forAccountKey: account) }
+    }
+    guard let key else { throw CustodyError.kekMissing }
+    return HKDF<SHA256>.deriveKey(
+      inputKeyMaterial: key, info: Data("lody-ios-local-store-v2".utf8), outputByteCount: 32
+    )
+  }
+
   /// Drops in-memory cached keys for D3 `lock()` transitions without deleting Keychain custody items.
   func clearMemoryCache() {
     lock.withLock {

@@ -32,6 +32,7 @@ final class E2EECreateWorkspaceController: UIViewController, UIDocumentPickerDel
 
     let isPreview = previewMode
     model = E2EECreateWorkspaceModel(
+      requiresRecoveryPassword: isPreview || DataRuntime.current?.backendKind == .rust,
       createAction: { name, password in
         if isPreview {
           return RuntimeContract.E2eeCreateWorkspaceResult(
@@ -69,6 +70,8 @@ final class E2EECreateWorkspaceController: UIViewController, UIDocumentPickerDel
 
     if previewMode {
       model.workspaceName = "Quantum Team"
+      model.recoveryPassword = "preview-password"
+      model.confirmPassword = model.recoveryPassword
     }
 
     let hosting = UIHostingController(rootView: E2EECreateWorkspaceView(model: model))

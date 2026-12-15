@@ -88,7 +88,33 @@ final class MachinesSettingsTests: XCTestCase {
     XCTAssertFalse(MachinesProjection.sharingApplies(MachinesProjection.resolve(solo)[0], snapshot: solo))
 
     let encrypted = snapshot(machines, encrypted: true)
-    XCTAssertFalse(MachinesProjection.sharingApplies(MachinesProjection.resolve(encrypted)[0], snapshot: encrypted))
+    let encryptedMachines = MachinesProjection.resolve(encrypted)
+    XCTAssertFalse(MachinesProjection.sharingApplies(encryptedMachines[0], snapshot: encrypted))
+    XCTAssertTrue(MachinesProjection.encryptedSharingApplies(encryptedMachines[0], snapshot: encrypted))
+    XCTAssertFalse(MachinesProjection.encryptedSharingApplies(encryptedMachines[1], snapshot: encrypted))
+    XCTAssertFalse(MachinesProjection.encryptedSharingApplies(resolved[0], snapshot: team))
+  }
+
+  @MainActor
+  func testEncryptedSharingPreservesProjectScopeAndChecksFreshOwnership() async throws {
+    let fixture = MachinesPreview.FixtureStore(scenario: "e2ee")
+    let service = fixture.service().encryptedSharing
+    let original = fixture.policy
+    try await service.change(user: "u-me", workspace: "ws-fixture", previous: original, share: true)
+    XCTAssertTrue(fixture.policy.sharedWithTeam)
+    XCTAssertEqual(fixture.policy.projects, ["p1"])
+    for state in ["stale", "not-owner", "removed"] {
+      fixture.policy = original
+      switch state {
+      case "stale": fixture.policy.revision += 1
+      case "not-owner": fixture.policy.isOwner = false
+      default: fixture.policy.removed = true
+      }
+      do {
+        try await service.change(user: "u-me", workspace: "ws-fixture", previous: original, share: true)
+        XCTFail(state)
+      } catch { XCTAssertFalse(fixture.policy.sharedWithTeam) }
+    }
   }
 
   func testSettingsHomeIncludesWorkspaceMachinesEntry() {

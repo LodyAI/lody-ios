@@ -100908,49 +100908,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "One command — macOS / Linux"
+            "value": "Install from the terminal"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "一条命令 — macOS / Linux"
+            "value": "通过终端安装"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "一行指令 — macOS / Linux"
+            "value": "透過終端機安裝"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ワンコマンド — macOS / Linux"
+            "value": "ターミナルからインストール"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "한 줄 명령어 — macOS / Linux"
+            "value": "터미널에서 설치"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Un comando — macOS / Linux"
+            "value": "Instalar desde la terminal"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Une seule commande — macOS / Linux"
+            "value": "Installer depuis le terminal"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Одна команда — macOS / Linux"
+            "value": "Установка через терминал"
           }
         }
       }
@@ -100961,49 +100961,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Run on the server. Node.js is bundled and no desktop app is required."
+            "value": "Run the command in Terminal or Windows PowerShell. Node.js is included."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请在服务器上运行。已包含 Node.js，无需安装桌面应用。"
+            "value": "在终端或 Windows PowerShell 中运行命令，已包含 Node.js。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請在伺服器上執行。已內含 Node.js，無需安裝桌面應用程式。"
+            "value": "在終端機或 Windows PowerShell 中執行指令，已包含 Node.js。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "サーバーで実行してください。Node.js は同梱されており、デスクトップアプリは不要です。"
+            "value": "ターミナルまたは Windows PowerShell で実行します。Node.js は同梱されています。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "서버에서 실행하세요. Node.js가 포함되어 있으며 데스크톱 앱은 필요하지 않습니다."
+            "value": "터미널 또는 Windows PowerShell에서 실행하세요. Node.js가 포함되어 있습니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ejecuta el comando en el servidor. Incluye Node.js y no requiere la app de escritorio."
+            "value": "Ejecuta el comando en Terminal o Windows PowerShell. Se incluye Node.js."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Exécutez la commande sur le serveur. Node.js est inclus et l’application de bureau est facultative."
+            "value": "Exécutez la commande dans le terminal ou Windows PowerShell. Node.js est inclus."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Выполните команду на сервере. Node.js уже включён, приложение для компьютера не требуется."
+            "value": "Выполните команду в терминале или Windows PowerShell. Node.js уже включён."
           }
         }
       }
@@ -101703,49 +101703,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Or on your computer"
+            "value": "Download Lody Desktop"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "或者在电脑上装桌面端"
+            "value": "下载 Lody 桌面端"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "或在電腦上安裝桌面版"
+            "value": "下載 Lody 桌面版"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "またはコンピューターで"
+            "value": "Lody デスクトップ版をダウンロード"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "또는 내 컴퓨터에서"
+            "value": "Lody 데스크톱 다운로드"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "O en tu equipo"
+            "value": "Descarga Lody Desktop"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ou sur votre ordinateur"
+            "value": "Télécharger Lody Desktop"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Или на компьютере"
+            "value": "Скачать Lody Desktop"
           }
         }
       }
@@ -101756,49 +101756,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Install the desktop app and sign in — it starts the agent runtime automatically."
+            "value": "Install and sign in with the same account to connect automatically. For encrypted workspaces, confirm pairing below."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "安装桌面端并登录，它会自动启动 Agent 运行环境。"
+            "value": "安装后登录同一账号即可自动接入。加密工作区需在下方确认配对。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "安裝桌面版 App 並登入，系統會自動啟動 Agent 執行環境。"
+            "value": "安裝後登入同一帳號即可自動連線。加密工作區需在下方確認配對。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "デスクトップアプリをインストールしてサインインすると、エージェントランタイムが自動的に起動します。"
+            "value": "インストール後、同じアカウントでログインすると自動接続します。暗号化されたワークスペースでは下でペアリングを承認してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "데스크톱 앱을 설치하고 로그인하면 에이전트 런타임이 자동으로 시작됩니다."
+            "value": "설치 후 같은 계정으로 로그인하면 자동으로 연결됩니다. 암호화된 워크스페이스는 아래에서 페어링을 승인하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Instala la app de escritorio e inicia sesión; iniciará el entorno de ejecución del agente automáticamente."
+            "value": "Instala la aplicación e inicia sesión con la misma cuenta para conectarte automáticamente. En espacios cifrados, confirma el enlace abajo."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Installez l’app de bureau et connectez-vous — elle démarre automatiquement l’environnement d’exécution des agents."
+            "value": "Installez l’application et connectez-vous au même compte pour une connexion automatique. Pour un espace chiffré, confirmez le jumelage ci-dessous."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Установите приложение для компьютера и войдите — оно автоматически запустит среду выполнения агентов."
+            "value": "После установки войдите в тот же аккаунт для автоматического подключения. Для зашифрованного пространства подтвердите сопряжение ниже."
           }
         }
       }
@@ -123673,6 +123673,59 @@
         }
       }
     },
+    "e2ee.create.requiredPassword": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recovery Password (Required)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复密码（必填）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "復原密碼（必填）"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "復旧パスワード（必須）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "복구 비밀번호(필수)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Contraseña de recuperación (obligatoria)"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mot de passe de récupération (obligatoire)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пароль восстановления (обязательно)"
+          }
+        }
+      }
+    },
     "e2ee.create.recoverySection": {
       "extractionState": "manual",
       "localizations": {
@@ -127171,6 +127224,112 @@
         }
       }
     },
+    "e2ee.machineOffer.statusApproving": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approving machine…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在批准机器接入…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在批准電腦連線…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端末を承認中…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "컴퓨터 승인 중…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aprobando equipo…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Approbation en cours…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подтверждение устройства…"
+          }
+        }
+      }
+    },
+    "e2ee.gate.incompatible": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This device cannot open the local encryption data. Pair it again or restore access from your Recovery Vault."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备无法读取本地加密数据。请重新配对，或从恢复保险库恢复访问。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此裝置無法讀取本機加密資料。請重新配對，或從復原保險庫還原存取權。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この端末ではローカルの暗号化データを開けません。再度ペアリングするか、復旧用保管庫から復元してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로컬 암호화 데이터를 열 수 없습니다. 다시 페어링하거나 복구 보관함에서 복원하세요."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pueden abrir los datos cifrados locales. Vuelve a emparejar el dispositivo o restaura el acceso desde la bóveda de recuperación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible d’ouvrir les données chiffrées locales. Jumelez à nouveau l’appareil ou restaurez l’accès depuis le coffre de récupération."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось открыть локальные данные шифрования. Повторите сопряжение или восстановите доступ из хранилища восстановления."
+          }
+        }
+      }
+    },
     "e2ee.machineOffer.title": {
       "extractionState": "manual",
       "localizations": {
@@ -127283,49 +127442,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Generates a one-time --offer command with an in-memory claim secret. Auto-approval only proceeds after cryptographic claimMac verification."
+            "value": "Run this private command in Terminal or Windows PowerShell within 30 minutes. Check the machine here before tapping Approve."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "生成携带内存独占 claimSecret 的一次性 --offer 命令，仅在 claimMac 密码学核验通过后才自动批准。"
+            "value": "请在 30 分钟内用终端或 Windows PowerShell 运行此私密命令。核对下方机器信息后，点按批准。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "生成携带内存独占 claimSecret 的一次性 --offer 命令，仅在 claimMac 密码学核验通过后才自动批准。"
+            "value": "請在 30 分鐘內用終端機或 Windows PowerShell 執行此私密指令。核對電腦資訊後點選批准。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Generates a one-time --offer command with an in-memory claim secret. Auto-approval only proceeds after cryptographic claimMac verification."
+            "value": "30 分以内にターミナルまたは Windows PowerShell でこの非公開コマンドを実行し、ここで端末を確認して承認してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Generates a one-time --offer command with an in-memory claim secret. Auto-approval only proceeds after cryptographic claimMac verification."
+            "value": "30분 안에 터미널이나 Windows PowerShell에서 이 비공개 명령을 실행하고 여기서 컴퓨터를 확인한 후 승인하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Generates a one-time --offer command with an in-memory claim secret. Auto-approval only proceeds after cryptographic claimMac verification."
+            "value": "Ejecuta este comando privado en Terminal o Windows PowerShell en 30 minutos. Verifica el equipo antes de aprobar."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Generates a one-time --offer command with an in-memory claim secret. Auto-approval only proceeds after cryptographic claimMac verification."
+            "value": "Exécutez cette commande privée dans le terminal ou Windows PowerShell sous 30 minutes. Vérifiez la machine avant d’approuver."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Generates a one-time --offer command with an in-memory claim secret. Auto-approval only proceeds after cryptographic claimMac verification."
+            "value": "Выполните эту секретную команду в терминале или Windows PowerShell в течение 30 минут. Проверьте устройство перед подтверждением."
           }
         }
       }
@@ -127760,49 +127919,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for machine claim & claimMac verification…"
+            "value": "Approve only if you recognize this machine."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "等待机器认领并核验 claimMac…"
+            "value": "请仅在确认是自己的机器后批准。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "等待机器认领并核验 claimMac…"
+            "value": "請確認這是您的電腦後再批准。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for machine claim & claimMac verification…"
+            "value": "心当たりのある端末のみ承認してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for machine claim & claimMac verification…"
+            "value": "아는 컴퓨터만 승인하세요."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for machine claim & claimMac verification…"
+            "value": "Aprueba solo si reconoces este equipo."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for machine claim & claimMac verification…"
+            "value": "N’approuvez que si vous reconnaissez cette machine."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for machine claim & claimMac verification…"
+            "value": "Подтвердите, только если узнаёте это устройство."
           }
         }
       }
@@ -127813,49 +127972,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "claimMac verified · Machine auto-approved"
+            "value": "Machine approved"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "claimMac 已核验 · 机器已自动批准"
+            "value": "已批准机器接入"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "claimMac 已核验 · 机器已自动批准"
+            "value": "已批准電腦連線"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "claimMac verified · Machine auto-approved"
+            "value": "端末を承認しました"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "claimMac verified · Machine auto-approved"
+            "value": "컴퓨터 승인됨"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "claimMac verified · Machine auto-approved"
+            "value": "Equipo aprobado"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "claimMac verified · Machine auto-approved"
+            "value": "Machine approuvée"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "claimMac verified · Machine auto-approved"
+            "value": "Устройство подтверждено"
           }
         }
       }
@@ -127919,49 +128078,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The claim MAC was missing or invalid. Auto-approval was blocked to prevent MITM."
+            "value": "The pairing request could not be verified."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "缺少或伪造了 claimMac，已拦截自动批准以防中间人攻击。"
+            "value": "无法验证配对请求。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "缺少或伪造了 claimMac，已拦截自动批准以防中间人攻击。"
+            "value": "無法驗證配對要求。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "The claim MAC was missing or invalid. Auto-approval was blocked to prevent MITM."
+            "value": "ペアリング要求を確認できませんでした。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "The claim MAC was missing or invalid. Auto-approval was blocked to prevent MITM."
+            "value": "페어링 요청을 확인할 수 없습니다."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "The claim MAC was missing or invalid. Auto-approval was blocked to prevent MITM."
+            "value": "No se pudo verificar la solicitud de enlace."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "The claim MAC was missing or invalid. Auto-approval was blocked to prevent MITM."
+            "value": "Impossible de vérifier la demande de jumelage."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "The claim MAC was missing or invalid. Auto-approval was blocked to prevent MITM."
+            "value": "Не удалось проверить запрос на сопряжение."
           }
         }
       }

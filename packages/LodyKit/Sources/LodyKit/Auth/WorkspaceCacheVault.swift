@@ -8,7 +8,21 @@ final class WorkspaceCacheVault: @unchecked Sendable {
   static let shared = WorkspaceCacheVault()
   private static let magic = Data("LSC1".utf8)
 
-  static func isSealed(_ value: Data) -> Bool { value.starts(with: magic) }
+  private static let rustMagic = Data("LSC2".utf8)
+  typealias CacheKey = @Sendable (_ account: String, _ workspace: String, _ create: Bool) throws -> SymmetricKey
+  private var rustKey: CacheKey?
+  private var rustWrites = false
+
+  func configureRust(writes: Bool, key: @escaping CacheKey) {
+    lock.withLock {
+      rustKey = key
+      rustWrites = writes
+    }
+  }
+
+  static func isSealed(_ value: Data) -> Bool {
+    value.starts(with: magic) || value.starts(with: rustMagic)
+  }
 
   private let keychain: E2EEKeychain
   private let lock = NSLock()
@@ -42,17 +56,33 @@ final class WorkspaceCacheVault: @unchecked Sendable {
 
   /// `name` identifies the row, so a sealed value cannot be moved to another one.
   func seal(_ value: Data, name: String, userId: String, workspaceId: String) throws -> Data {
-    guard let key = try deriveKey(userId: userId, workspaceId: workspaceId),
+    let provider = lock.withLock { rustWrites ? rustKey : nil }
+    let derived: SymmetricKey?
+    if let provider {
+      derived = try provider(userId, workspaceId, true)
+    } else {
+      derived = try deriveKey(userId: userId, workspaceId: workspaceId)
+    }
+    guard let key = derived,
           let sealed = try AES.GCM.seal(value, using: key, authenticating: Data(name.utf8)).combined else {
       throw WorkspaceContentError.blocked
     }
-    return Self.magic + sealed
+    return (provider == nil ? Self.magic : Self.rustMagic) + sealed
   }
 
   /// `nil` while the workspace is locked, without the account key, or for anything not sealed here.
   func open(_ value: Data, name: String, userId: String, workspaceId: String) -> Data? {
-    guard isUnlocked(workspaceId), value.starts(with: Self.magic),
-          let key = try? deriveKey(userId: userId, workspaceId: workspaceId),
+    guard isUnlocked(workspaceId), Self.isSealed(value) else { return nil }
+    // Read by format, including rows pending when the engine changed. Never try a
+    // different custody key on authentication failure or create one on a read.
+    let derived: SymmetricKey?
+    if value.starts(with: Self.rustMagic) {
+      guard let provider = lock.withLock({ rustKey }) else { return nil }
+      derived = try? provider(userId, workspaceId, false)
+    } else {
+      derived = try? deriveKey(userId: userId, workspaceId: workspaceId)
+    }
+    guard let key = derived,
           let box = try? AES.GCM.SealedBox(combined: Data(value.dropFirst(Self.magic.count))) else { return nil }
     return try? AES.GCM.open(box, using: key, authenticating: Data(name.utf8))
   }

@@ -61,7 +61,7 @@ def has_search(items):
 unavailable(ui, 'machines.unavailableTitle')
 try_again(ui)
 
-# 2. Headerless groups: mine (online first) then teammates; cloud machine, filters, add button and search absent
+# 2. Headerless groups: mine (online first) then teammates; cloud machine, filters and search absent
 ui.element('machine:m-studio')
 items = ui.state()
 frames = {i.get('AXUniqueId'): i['frame']['y'] for i in items if str(i.get('AXUniqueId', '')).startswith('machine:')}
@@ -72,6 +72,11 @@ assert not has_search(items), 'Search is only for large fleets'
 build = next(i for i in items if i.get('AXUniqueId') == 'machine:m-build')
 assert text('private') in spoken(build), 'Unshared own machine lacks the private mark'
 ui.capture('machines-list')
+ui.tap_frame(ui.element('machine-add')['frame'])
+ui.element('home-open-download')
+ui.element('home-copy-install-command')
+ui.capture('machines-add')
+back()
 
 # 3. Own online machine: hero, ping
 tap('machine:m-studio')
@@ -125,13 +130,17 @@ ui.wait(lambda items: any(i.get('AXLabel') == text('removeTitle') for i in items
 button(text('removeAction'))
 gone('machine:m-build', 'Removed machine still listed')
 
-# 10. E2EE: no sharing, no revoke
+# 10. Encrypted sharing has a separate entry. No plaintext visibility or credential revocation.
 ui.open_case('machines-e2ee-preview')
 tap('machine:m-studio')
 ui.element('hero')
 visible = ids()
-assert 'share-toggle' not in visible and 'revoke-credentials' not in visible, 'E2EE must not offer sharing or revoke'
+assert 'share-toggle' not in visible and 'revoke-credentials' not in visible, 'E2EE must not offer plaintext sharing or revoke'
+assert 'e2ee-machine-sharing' in visible, 'Encrypted sharing is missing for an owned machine'
 ui.capture('machine-detail-e2ee')
+tap('e2ee-machine-sharing')
+ui.element('encrypted-team')
+ui.capture('machine-sharing-e2ee')
 
 # 11. Large fleet gets search
 ui.open_case('machines-many-preview')

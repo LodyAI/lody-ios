@@ -31,7 +31,7 @@ public final class LodyApplication {
     push.applicationDidBecomeActive(.shared)
     let auth = AuthSession.shared.snapshot
     shares.requestWake(ready: auth.localReady && !auth.busy)
-    if !LodyUIVerify.enabled { activities.handleDidBecomeActive() }
+    if !LodyUIVerify.enabled { activities.handleDidBecomeActive(); presentEncryptionLink() }
   }
   public func pushToken(_ data: Data) { PushNotifications.shared.deviceToken(data) }
   public func pushRegistrationFailed() { DiagnosticsStore.shared.record("notification", "apns_registration_failed") }
@@ -45,8 +45,16 @@ public final class LodyApplication {
   private var observers: [NSObjectProtocol] = []
   private var onboarding: LodyPageController?
   private var link: PendingSessionLink?
+  private var pendingEncryptionLink: EncryptionLink?
+  private weak var encryptionPage: LodyPageController?
   private var linkTimeoutTask: Task<Void, Never>?
   private let shares = NativeShareCoordinator()
+
+  private func configureCacheVault() {
+    WorkspaceCacheVault.shared.configureRust(writes: runtime.backendKind == .rust) { account, workspace, create in
+      try KeychainKekCustody.shared.cacheKey(accountId: account, workspaceId: workspace, create: create)
+    }
+  }
 
   public func start(in window: UIWindow) {
     precondition(observers.isEmpty, "Lody supports one active scene")
@@ -58,12 +66,15 @@ public final class LodyApplication {
     lodyApplyWindowAccent()
     runtime.hostWindow = window
     DataRuntime.current = runtime
+    configureCacheVault()
     AuthSession.shared.presenter = { LodyShell.shared.presenter }
     AuthSession.shared.lockRuntime = { [weak self] reason in
       self?.runtime.lockE2EE(reason: reason)
     }
     AuthSession.shared.stopRuntime = { [weak self] in
       self?.clearPendingLinkTimeout()
+      if self?.pendingEncryptionLink?.recipient != nil { self?.pendingEncryptionLink = nil }
+      if let page = self?.encryptionPage { LodyShell.shared.close(from: page) }
       if self?.link?.user != nil { self?.link = nil }
       E2EESessionStore.shared.clearAll()
       SessionPreviewCache.shared.clearAll()
@@ -72,10 +83,10 @@ public final class LodyApplication {
       self?.runtime.stop()
     }
     AuthSession.shared.clearRuntimeStorage = {
-      await DataRuntime.clearPersistentStorage()
+      await RuntimeStorageCleanup.signOut()
     }
     AuthSession.shared.removeWorkspaceStorage = { accountId, workspaceId in
-      await DataRuntime.removeWorkspaceStorage(accountId: accountId, workspaceId: workspaceId)
+      await RuntimeStorageCleanup.removeWorkspaceStorage(accountId: accountId, workspaceId: workspaceId)
     }
     OutboxSession.shared.presenter = { LodyShell.shared.presenter }
     OutboxSession.shared.attach(runtime)
@@ -102,6 +113,7 @@ public final class LodyApplication {
       }
     })
     observers.append(NotificationCenter.default.addObserver(forName: .lodyDataRuntimeEvent, object: nil, queue: .main) { [weak self] note in
+      MainActor.assumeIsolated { self?.configureCacheVault() }
       let optionsChanged = note.userInfo?["creationOptionsChanged"] as? Bool == true
       let live = note.userInfo?["state"] as? String == "live"
       guard optionsChanged || live else { return }
@@ -138,10 +150,8 @@ public final class LodyApplication {
     switch AppLink.parse(url.absoluteString) {
     case .session(let workspace, let session):
       acceptSessionLink(workspace: workspace, session: session, fallbackURL: url)
-    case .e2eeInvite(let workspace, let inviteId, let offerJson, let secret):
-      acceptE2EEInvite(workspace: workspace, inviteId: inviteId, offerJson: offerJson, secret: secret)
-    case .e2eePairing(let code):
-      acceptE2EEPairing(code: code)
+    case .e2eeInvite, .e2eePairing:
+      open(url)
     default:
       UIApplication.shared.open(url)
     }
@@ -159,10 +169,9 @@ public final class LodyApplication {
       acceptSessionLink(workspace: workspace, session: session, fallbackURL: fallback)
     case .today(let workspace, let userId, let date):
       TodayCoordinator.shared.openDeepLink(workspaceId: workspace, ownerUserId: userId, date: date)
-    case .e2eeInvite(let workspace, let inviteId, let offerJson, let secret):
-      acceptE2EEInvite(workspace: workspace, inviteId: inviteId, offerJson: offerJson, secret: secret)
-    case .e2eePairing(let code):
-      acceptE2EEPairing(code: code)
+    case .e2eeInvite, .e2eePairing:
+      pendingEncryptionLink = EncryptionLink(destination: destination, recipient: AuthSession.shared.snapshot.account?.user.id)
+      presentEncryptionLink()
     case .page(let id, let params):
       if id == "debug" { NativeDebug.open(params); return }
       var fields: [String: Any] = params
@@ -175,21 +184,44 @@ public final class LodyApplication {
     }
   }
 
-  private func acceptE2EEInvite(workspace: String?, inviteId: String, offerJson: String?, secret: String?) {
-    // Zero-leak: never log `secret` or `offerJson`.
-    DiagnosticsStore.shared.record("e2ee", "deep_link_received", fields: ["kind": "invite"])
-    E2EESessionStore.shared.receivePendingInvite(
-      workspace: workspace,
-      inviteId: inviteId,
-      offerJson: offerJson,
-      secret: secret
-    )
+  // Keep the fragment in memory across cold auth restore, including a required
+  // login. A link received by an existing account cannot follow an account switch.
+  struct EncryptionLink {
+    let destination: AppLink
+    let recipient: String?
+
+    @MainActor func confirmation(user: String?, ready: Bool) -> UIViewController? {
+      guard ready, let user, !user.isEmpty, recipient == nil || recipient == user else { return nil }
+      switch destination {
+      case .e2eeInvite(let workspace, let id, let offer, let secret):
+        return E2EEInviteJoinController(pendingInvite: .init(
+          workspace: workspace, inviteId: id, offerJson: offer, secret: secret
+        ))
+      case .e2eePairing(let code): return E2EEPairingController(initialCode: code)
+      default: return nil
+      }
+    }
   }
 
-  private func acceptE2EEPairing(code: String) {
-    // Zero-leak: never log pairing codes.
-    DiagnosticsStore.shared.record("e2ee", "deep_link_received", fields: ["kind": "pairing"])
-    E2EESessionStore.shared.receivePendingPairing(code: code)
+  private func presentEncryptionLink() {
+    guard let pending = pendingEncryptionLink, !LodyUIVerify.enabled, onboarding == nil, encryptionPage == nil,
+          UIApplication.shared.applicationState == .active,
+          let presenter = LodyShell.shared.presenter, presenter.viewIfLoaded?.window != nil else { return }
+    let auth = AuthSession.shared.snapshot
+    guard auth.localReady, !auth.busy, let user = auth.account?.user.id else { return }
+    if let recipient = pending.recipient, user != recipient { pendingEncryptionLink = nil; return }
+    if let transition = presenter.transitionCoordinator,
+       transition.animate(alongsideTransition: nil, completion: { [weak self] _ in
+         DispatchQueue.main.async { self?.presentEncryptionLink() }
+       }) { return }
+    guard let controller = pending.confirmation(user: user, ready: auth.localReady && !auth.busy) else { return }
+    pendingEncryptionLink = nil
+    let page = LodyShell.shared.presentNative(controller, title: controller.title ?? "", grabber: true)
+    encryptionPage = page
+    page.onClose = { [weak self] in
+      self?.encryptionPage = nil
+      DispatchQueue.main.async { self?.presentEncryptionLink() }
+    }
   }
 
   private func acceptSessionLink(workspace: String?, session: String, fallbackURL: URL?) {
@@ -226,6 +258,7 @@ public final class LodyApplication {
       return
     }
     if let account = auth.account {
+      presentEncryptionLink()
       MobileTelemetry.shared.reconcile(accountId: account.user.id)
     }
     routeNotification()

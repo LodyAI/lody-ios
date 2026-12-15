@@ -147,7 +147,7 @@ final class E2EEKeychain: @unchecked Sendable {
     return bytes.base64EncodedString()
   }
 
-  /// Never creates one, so nothing can be sealed or opened after sign-out removed the key.
+  /// Never creates one, so nothing can be sealed or opened after an explicit reset removed the key.
   func existingKek(accountId: String) throws -> Data? {
     let key = try kekAccount(accountId: accountId)
     return try kekLock.withLock { try readKek(key) }
@@ -193,6 +193,10 @@ final class E2EEKeychain: @unchecked Sendable {
         try backend.delete(service: service, account: "kek:\(acctHash)")
       }
     }
+  }
+
+  func clearMemoryCache() {
+    kekLock.withLock { keks.removeAll() }
   }
 
   func clearAll() {

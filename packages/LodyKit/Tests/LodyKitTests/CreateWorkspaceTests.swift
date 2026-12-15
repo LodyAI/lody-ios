@@ -107,14 +107,16 @@ final class CreateWorkspaceTests: XCTestCase {
     XCTAssertEqual(defaultModel.kind, .standard)
 
     let model = CreateWorkspaceModel(
+      requiresRecoveryPassword: true,
       allowEncrypted: true,
       checkAvailability: { blockedAvailability },
       createStandardAction: { name in
         createdStandardNames.append(name)
         return AuthWorkspace(id: "ws-std", name: name, slug: "ws-std", image: nil, contentMode: .plaintext)
       },
-      createEncryptedAction: { _, _ in
-        RuntimeContract.E2eeCreateWorkspaceResult(
+      createEncryptedAction: { _, password in
+        XCTAssertEqual(password, "secret")
+        return RuntimeContract.E2eeCreateWorkspaceResult(
           workspaceId: "ws-e2ee",
           genesisHash: String(repeating: "a", count: 64),
           deviceId: String(repeating: "b", count: 64),
@@ -139,7 +141,10 @@ final class CreateWorkspaceTests: XCTestCase {
     // Switching to encrypted unblocks creation despite the free standard workspace limit.
     model.kind = .encrypted
     XCTAssertFalse(model.isStandardBlockedByLimit)
-    XCTAssertTrue(model.canSubmit)
+    XCTAssertFalse(model.canSubmit, "Without a password Rust will not issue a recovery file")
+    model.recoveryPassword = "  "
+    model.confirmPassword = "  "
+    XCTAssertFalse(model.canSubmit)
 
     model.recoveryPassword = "secret"
     model.confirmPassword = "other"

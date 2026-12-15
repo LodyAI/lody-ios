@@ -91,6 +91,9 @@ final class InboxController: UIViewController {
     self.runSearch = runSearch
     self.pairingService = pairingService ?? { state in
       guard source === SessionSource.live, !LodyUIVerify.enabled else { return nil }
+      if state.workspace?.resolvedMode == .e2ee {
+        return EncryptedMachinePairing.live(userId: state.userId, workspaceId: state.workspaceId)
+      }
       return MachinePairingCloud.service(userId: state.userId, workspaceId: state.workspaceId)
     }
     super.init(nibName: nil, bundle: nil)
@@ -197,7 +200,8 @@ final class InboxController: UIViewController {
     }
     let state = source.state
     let scope = PairingScope(state)
-    if let active = pairing, active.scope != scope {
+    let locked = scope?.mode == .e2ee && source === SessionSource.live && !E2EESessionStore.shared.isUnlocked(state.workspaceId)
+    if let active = pairing, active.scope != scope || locked {
       active.model.dismiss()
       pairing = nil
     }
@@ -228,8 +232,7 @@ final class InboxController: UIViewController {
     // The guide follows loading / connection too, so it is set before the content-only guard.
     let showGuide = term.isEmpty && shouldShowOnboarding(state, scope: scope)
     if showGuide, pairing == nil, let scope {
-      let service = scope.mode == .plaintext ? pairingService(state) : nil
-      pairing = (scope, HomeMachinePairing(service: service))
+      pairing = (scope, HomeMachinePairing(service: pairingService(state), encrypted: scope.mode == .e2ee))
     }
     if list.setOnboarding(showGuide ? pairing?.model : nil) {
       LodyScrollEdges.bind(list.scrollView, to: self)
@@ -555,7 +558,7 @@ final class InboxController: UIViewController {
     return state.loading ? .syncing : .live
   }
 
-  /// Web mobile Home's first-run guide: a signed-in plaintext workspace, outside Archived,
+  /// Web mobile Home's first-run guide: a signed-in, accessible workspace, outside Archived,
   /// with neither a computer nor a conversation. Like web it waits only for the first
   /// loaded, connected catalog of that account/workspace; a later foreground resync or
   /// reconnect keeps it until a computer or conversation appears. Search is excluded by the caller.
