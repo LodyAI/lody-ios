@@ -92,7 +92,7 @@ extension DataRuntime {
     dispatch(RuntimeContract.Calls.ReleaseReserve.self, .init(sessionId: id))
   }
   var sessionCallsReady: Bool {
-    health.ready && contractReady && (backendKind == .rust || channel != nil)
+    health.ready && contractReady && activeBackend.callsReady
   }
   func createSession(_ payload: String, sink: ReplySink) {
     guard let workspace else {

@@ -382,6 +382,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   }
 
   func dispatchRuntimeCall<C: RuntimeCall>(_ call: C.Type, _ params: C.Params, operation: String? = nil) {
+    guard isStarted else { return }
     let scope = generation
     // closeSession has no ID. A late close must never overtake the next open.
     let ordered = [RuntimeContract.Calls.OpenSession.method, RuntimeContract.Calls.CloseSession.method,
@@ -394,9 +395,26 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       if isCatalog && self.attachment != .ready { return }
       do {
         _ = try await self.performRuntimeCall(call, params)
-        if isCatalog, DataRuntimeDiagnostics.webViewForbidden, self.generation == scope {
-          Self.logger.notice("Rust requestCatalog succeeded")
+        guard DataRuntimeDiagnostics.webViewForbidden, self.generation == scope else { return }
+        if isCatalog || ordered {
+          Self.logger.notice("Rust \(C.method, privacy: .public) succeeded")
         }
+        #if DEBUG
+        // The conversation UI does not normally request the schedule's live status.
+        if C.method == RuntimeContract.Calls.OpenSession.method,
+           let open = params as? RuntimeContract.OpenSessionParams, let workspace = self.workspace,
+           ProcessInfo.processInfo.environment["LODY_E2E_SESSION_STATUS"] == "1" {
+          do {
+            let status = try await self.performRuntimeCall(RuntimeContract.Calls.SessionLiveStatus.self,
+              .init(workspaceId: workspace, sessionId: open.sessionId))
+            guard self.generation == scope, status.sessionId == open.sessionId else { return }
+            Self.logger.notice("Rust sessionLiveStatus succeeded state=\(status.state.rawValue, privacy: .public)")
+          } catch {
+            guard self.generation == scope, self.isStarted else { return }
+            self.recordBackendError(operation: "session_live_status", error: error)
+          }
+        }
+        #endif
       } catch {
         guard self.generation == scope, self.isStarted else { return }
         self.recordBackendError(operation: operation ?? (isCatalog ? "request_catalog" : C.method.lowercased()), error: error)
@@ -415,6 +433,8 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         }
         if DataRuntimeDiagnostics.webViewForbidden {
           switch envelope.event {
+          case .session(let session):
+            Self.logger.notice("Rust session decoded synced=\(session.synced) bytes=\(session.session.utf8.count)")
           case .catalogDelta(let frame):
             Self.logger.notice("Rust catalogDelta table=\(frame.table.rawValue, privacy: .public) revision=\(frame.revision) index=\(frame.index) total=\(frame.total)")
           case .synced(let sync):

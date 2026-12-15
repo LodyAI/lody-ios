@@ -12,6 +12,9 @@ enum DataRuntimeBackendKind: String, Sendable {
 @MainActor
 protocol DataRuntimeBackend: AnyObject {
   var kind: DataRuntimeBackendKind { get }
+  var callsReady: Bool { get }
+  func performRuntimeCall<C: RuntimeCall>(_ call: C.Type, _ params: C.Params, timeout: Double?, e2ee: Bool) async throws -> C.Result
+  func dispatchRuntimeCall<C: RuntimeCall>(_ call: C.Type, _ params: C.Params, operation: String?)
   func start(workspace: String, owner: String, userId: String, genesisHash: String?)
   func stop(owner: String?)
   func setActive(_ active: Bool)
@@ -34,6 +37,31 @@ final class WebViewRuntimeBackend: DataRuntimeBackend {
 
   init(runtime: DataRuntime) {
     self.runtime = runtime
+  }
+
+  var callsReady: Bool { runtime.health.ready && runtime.contractReady && runtime.channel != nil }
+
+  func performRuntimeCall<C: RuntimeCall>(_ call: C.Type, _ params: C.Params, timeout: Double?, e2ee: Bool) async throws -> C.Result {
+    guard callsReady, let channel = runtime.channel else {
+      throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+    }
+    do {
+      return try await channel.call(C.self, params, timeout: timeout)
+    } catch let failure as RuntimeFailure {
+      if e2ee { throw DataRuntime.failure(failure.code, failure.detail ?? failure.code) }
+      switch failure.code {
+      case "timeout": throw DataRuntime.failure("send_timeout", String(localized: "native.runtime.sendTimeout", bundle: .lody), runtimeCode: "timeout")
+      case "runtime_replaced": throw DataRuntime.failure("runtime_replaced", String(localized: "native.runtime.replaced", bundle: .lody), runtimeCode: "runtime_replaced")
+      default: throw DataRuntime.failure("command_failed", failure.detail ?? failure.code, runtimeCode: failure.code)
+      }
+    } catch {
+      throw DataRuntime.failure("command_failed", error.localizedDescription)
+    }
+  }
+
+  func dispatchRuntimeCall<C: RuntimeCall>(_ call: C.Type, _ params: C.Params, operation: String?) {
+    guard runtime.contractReady, let channel = runtime.channel else { return }
+    Task { @MainActor in _ = try? await channel.call(call, params) }
   }
 
   func start(workspace: String, owner: String, userId: String, genesisHash: String?) {
@@ -881,13 +909,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     }
   }
   func dispatch<C: RuntimeCall>(_ call: C.Type, _ params: C.Params) {
-    if let rust = activeBackend as? RustRuntimeBackend {
-      guard rust.isStarted else { return }
-      rust.dispatchRuntimeCall(call, params)
-      return
-    }
-    guard contractReady, let channel else { return }
-    Task { @MainActor in _ = try? await channel.call(call, params) }
+    activeBackend.dispatchRuntimeCall(call, params, operation: nil)
   }
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
     guard let view = webView, message.webView === view, message.frameInfo.isMainFrame,
@@ -1261,7 +1283,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
 
   private func requestCatalogBaseline() {
     if case .refreshing = catalogWait { return }
-    guard channel != nil || backendKind == .rust else { return }
+    guard activeBackend.callsReady else { return }
     guard !backgrounded else {
       catalogWait = .deferred
       return
@@ -1422,6 +1444,11 @@ extension Notification.Name {
 private final class PlaceholderInitBackend: DataRuntimeBackend {
   static let shared = PlaceholderInitBackend()
   let kind: DataRuntimeBackendKind = .webview
+  let callsReady = false
+  func performRuntimeCall<C: RuntimeCall>(_ call: C.Type, _ params: C.Params, timeout: Double?, e2ee: Bool) async throws -> C.Result {
+    throw RuntimeFailure(code: "not_ready", retryable: true)
+  }
+  func dispatchRuntimeCall<C: RuntimeCall>(_ call: C.Type, _ params: C.Params, operation: String?) {}
   func start(workspace: String, owner: String, userId: String, genesisHash: String?) {}
   func stop(owner: String?) {}
   func setActive(_ active: Bool) {}

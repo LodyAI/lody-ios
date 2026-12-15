@@ -52,13 +52,14 @@ def build_parser():
     parser.add_argument('--email', help='Login email address')
     parser.add_argument('--password', help='Login password')
     parser.add_argument('--engine', choices=['webview', 'rust'], default='webview', help='Data runtime engine (default webview)')
-    parser.add_argument('--scenario', choices=['login-smoke', 'chat-roundtrip'], default='login-smoke', help='E2E scenario to execute')
+    parser.add_argument('--scenario', choices=['login-smoke', 'chat-roundtrip', 'rust-history'], default='login-smoke', help='E2E scenario to execute')
     parser.add_argument('--no-rebuild', action='store_true', help='Skip prebuild and xcodebuild; reuse built Lody.app')
     parser.add_argument('--reset-app', action='store_true', help='Restore clean App data container via APFS cp -cR before launch')
     parser.add_argument('--app', type=Path, help='Explicit Lody.app path (optional, resolves DerivedData product by default)')
     parser.add_argument('--udid', default=os.environ.get('LODY_VERIFY_UDID') or None, help='Existing booted Simulator UDID')
     parser.add_argument('--output', type=Path, help='Artifact output directory (default .artifacts/e2e-selfhost/<run-id>)')
-    parser.add_argument('--session-id', help='Optional existing session ID to open in chat-roundtrip')
+    parser.add_argument('--session-id', help='Existing session ID for rust-history or chat-roundtrip')
+    parser.add_argument('--nonce', help='Exact prompt sent to the scripted ACP before rust-history')
     parser.add_argument('--reply-timeout', type=float, default=45.0, help='Seconds to wait for remote reply in chat-roundtrip')
     parser.add_argument('--login-timeout', type=float, default=45.0, help='Seconds to wait for login transition to Home')
     parser.add_argument('--shutdown-on-exit', action='store_true', help='Shutdown leased Simulator on exit instead of keeping warm')
@@ -265,12 +266,15 @@ def ensure_built_app(args, config, udid):
     }
 
 
-def launch_real_app(udid, engine):
+def launch_real_app(udid, engine, *, session_status=False):
     """Launch Lody.app without --ui-verify and with real runtime/gate env variables."""
     sim_tool.terminate_app(udid, BUNDLE_ID)
     launch_env = os.environ.copy()
     launch_env['SIMCTL_CHILD_LODY_USE_RUST_RUNTIME'] = '1' if engine == 'rust' else '0'
+    launch_env.pop('SIMCTL_CHILD_LODY_E2E_SESSION_STATUS', None)
     if engine == 'rust':
+        if session_status:
+            launch_env['SIMCTL_CHILD_LODY_E2E_SESSION_STATUS'] = '1'
         launch_env['SIMCTL_CHILD_LODY_E2E_REQUIRE_RUST_LINKED'] = '1'
         launch_env['SIMCTL_CHILD_LODY_E2E_FORBID_WEBVIEW'] = '1'
     else:
@@ -540,6 +544,60 @@ def _wait_clearing_system_alerts(ui, predicate, message, timeout=30.0):
     return ui.wait(wrapped, message, timeout=timeout)
 
 
+def history_bubbles(items, nonce):
+    """Only accept a message and its scripted reply, never the title or draft."""
+    user = assistant = None
+    for node in items:
+        uid = node.get('AXUniqueId') or ''
+        values = (node.get('AXLabel'), node.get('AXValue'))
+        if uid.endswith((':user', ':user-text')) and nonce in values:
+            user = uid
+        if uid.startswith('assistant-') and f'Echo: {nonce}' in values:
+            assistant = uid
+    if user and assistant and assistant.startswith('assistant-' + user.rsplit(':', 1)[0] + ':'):
+        return {'user': user, 'assistant': assistant}
+
+
+def perform_rust_history(ui, args, launch, start):
+    """Open the exact pre-existing daemon session from Home without sending a turn."""
+    _wait_clearing_system_alerts(ui, lambda items: find_element(items, args.session_id) if is_home_visible(items) else None,
+                                 'Target session missing from Home', timeout=args.reply_timeout)
+    ui.capture('05-home-row', reuse_state=True)
+    opened_after = datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+    ui.tap_id(args.session_id)
+    try:
+        bubbles = _wait_clearing_system_alerts(ui, lambda items: history_bubbles(items, args.nonce),
+                                              'Missing linked user and Echo bubbles', timeout=args.reply_timeout)
+    finally:
+        ui.capture('06-history', reuse_state=True)
+    closed_after = datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+    ui.tap_id('BackButton')
+    _wait_clearing_system_alerts(ui, is_home_visible, 'Back did not return to Home')
+    ui.capture('07-returned', reuse_state=True)
+
+    pid = int(launch['stdout'].rsplit(':', 1)[-1].strip())
+    path = ui.output / 'simulator.log'
+    deadline = time.monotonic() + args.reply_timeout
+    required = ('Rust openSession succeeded', 'Rust session decoded synced=true ', 'Rust sessionLiveStatus succeeded state=',
+                'Rust closeSession succeeded')
+    while True:
+        collect_simulator_log(ui.udid, start, path)
+        lines = [line for line in path.read_text().splitlines() if f'Lody[{pid}:' in line]
+        if any('unsupported_method' in line or 'invalid_runtime_event' in line
+               or ('RustRuntimeBackend' in line and ' failed [' in line) for line in lines):
+            raise AssertionError('Rust runtime error during history verification (see simulator.log)')
+        missing = []
+        for marker in required:
+            earliest = closed_after if marker == 'Rust closeSession succeeded' else opened_after
+            if not any(line[:23] >= earliest and marker in line for line in lines):
+                missing.append(marker)
+        if rust_startup_evidence(lines) and not missing:
+            return {'bubbles': bubbles, 'runtime': list(required)}
+        if time.monotonic() >= deadline:
+            raise AssertionError(f'Missing Rust session evidence {missing} or runtime readiness')
+        time.sleep(.5)
+
+
 def perform_chat_roundtrip(ui, udid, engine, config, args):
     """Send a runtime random nonce, verify reply in UI + backend /__state, then kill+relaunch to confirm persistence."""
     nonce = f'e2e-nonce-{uuid.uuid4().hex[:12]}'
@@ -664,6 +722,9 @@ def main(argv=None):
         argv = argv[1:]
     parser = build_parser()
     args = parser.parse_args(argv)
+    history = args.scenario == 'rust-history'
+    if history and (args.engine != 'rust' or not args.session_id or not args.nonce):
+        parser.error('rust-history requires --engine rust, --session-id and --nonce')
 
     run_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex[:6]
     output_dir = (args.output.expanduser() if args.output else DEFAULT_ARTIFACTS_ROOT / run_id).resolve()
@@ -731,7 +792,7 @@ def main(argv=None):
                 run_step('snapshot_clean_container', lambda: sim_tool.snapshot_app_data(udid, BUNDLE_ID, snapshot_dir=clean_snapshot_dir))
 
             launch_start_log = local_log_timestamp()
-            launch = run_step('launch_app', lambda: launch_real_app(udid, args.engine))
+            launch = run_step('launch_app', lambda: launch_real_app(udid, args.engine, session_status=history))
 
             if args.reset_app:
                 # If Simulator Keychain kept an old token across --reset-app, sign out once and re-restore clean container.
@@ -745,7 +806,7 @@ def main(argv=None):
                     run_step('sign_out_stale_keychain', lambda: (_sign_out_via_settings(ui), {'signedOut': True})[1])
                     run_step('restore_clean_after_signout', lambda: sim_tool.restore_app_data(udid, BUNDLE_ID, snapshot_dir=clean_snapshot_dir))
                     launch_start_log = local_log_timestamp()
-                    launch = run_step('relaunch_clean_app', lambda: launch_real_app(udid, args.engine))
+                    launch = run_step('relaunch_clean_app', lambda: launch_real_app(udid, args.engine, session_status=history))
                     ui.invalidate_axe()
 
             login_detail = run_step('login_smoke', lambda: perform_login(ui, config, timeout=args.login_timeout))
@@ -754,7 +815,9 @@ def main(argv=None):
                     udid, launch, launch_start_log, output_dir / 'simulator.log', args.login_timeout
                 ))
                 ui.screenshot('04-rust-ready')
-            if args.scenario == 'chat-roundtrip':
+            if history:
+                run_step('rust_history', lambda: perform_rust_history(ui, args, launch, launch_start_log))
+            elif args.scenario == 'chat-roundtrip':
                 roundtrip_detail = run_step('chat_roundtrip', lambda: perform_chat_roundtrip(ui, udid, args.engine, config, args))
                 report['nonce'] = roundtrip_detail['nonce']
                 report['backendStateSnapshot'] = roundtrip_detail['backendState']

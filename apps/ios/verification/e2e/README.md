@@ -31,10 +31,29 @@ pnpm e2e:selfhost -- \
   --scenario chat-roundtrip
 ```
 
+### 3. Read an existing scripted ACP turn through Rust
+
+Use a completed daemon session with a unique prompt and a matching `Echo: <prompt>` reply.
+Confirm the title in Meta and read back both turns from the workspace's Roost
+`{ws}:sh:{sid}` stream before launching. The Loro message count in `/__state`
+does not establish Roost history.
+
+```sh
+pnpm e2e:selfhost -- \
+  --ready-file /tmp/lody-s2-ready.json --reset-app \
+  --engine rust --scenario rust-history --session-id "$SESSION_ID" --nonce "$PROMPT"
+```
+
+The driver taps the session row on Home, checks both AX identifiers against the
+same turn, captures `06-history.png` and returns to Home. The Debug build also
+queries `sessionLiveStatus` after opening. The driver checks the launch PID's log
+for the open, decoded session, status and close. Check HTTP statuses in the
+server access log separately. Keep raw logs, AX trees and credentials private.
+
 ### Useful flags
 
 - `--no-rebuild`: Skip `prebuild` / `verify:build` and reuse the already-built `Lody.app` from DerivedData (or `--app <path>`).
 - `--reset-app`: Restore the clean App data container via APFS `cp -cR` before launching.
 - `--engine webview|rust`: Select `SIMCTL_CHILD_LODY_USE_RUST_RUNTIME=0|1`.
-- `--scenario login-smoke|chat-roundtrip`: Run native email/password sign-in into `HomeController`, or full message round-trip with nonce + `/__state` + kill/relaunch persistence check.
+- `--scenario login-smoke|chat-roundtrip|rust-history`: Sign in to Home, send and verify a new turn across relaunch, or open an existing scripted turn.
 - `--udid <udid>`: Run against a caller-owned Simulator instead of leasing a warm pool Simulator.
