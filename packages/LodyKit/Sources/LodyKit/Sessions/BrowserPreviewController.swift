@@ -1,3 +1,4 @@
+import LodyRuntime
 import SafariServices
 import UIKit
 import WebKit
@@ -22,7 +23,7 @@ final class BrowserPreviewController: UIViewController, WKNavigationDelegate, WK
     webViewCreated = true
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
-    let view = WKWebView(frame: .zero, configuration: config)
+    let view = DataRuntimeDiagnostics.makeWebView(frame: .zero, configuration: config)
     view.navigationDelegate = self
     view.uiDelegate = self
     view.allowsBackForwardNavigationGestures = true

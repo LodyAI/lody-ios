@@ -1,5 +1,28 @@
 import Foundation
 import WebKit
+import os
+
+public enum DataRuntimeDiagnostics {
+  private static let count = OSAllocatedUnfairLock(initialState: 0)
+  private static let logger = Logger(subsystem: "ai.lody.mobile", category: "DataRuntime")
+  public static let webViewForbidden = ProcessInfo.processInfo.environment["LODY_E2E_FORBID_WEBVIEW"] == "1"
+  public static var webViewInstantiationCount: Int { count.withLock { $0 } }
+
+  public static func requireWebViewAllowed() {
+    if webViewForbidden {
+      fatalError("LODY_E2E_FORBID_WEBVIEW=1: WKWebView instantiation is forbidden in Rust engine mode")
+    }
+  }
+
+  @MainActor
+  public static func makeWebView(frame: CGRect, configuration: WKWebViewConfiguration) -> WKWebView {
+    requireWebViewAllowed()
+    let view = WKWebView(frame: frame, configuration: configuration)
+    let total = count.withLock { $0 += 1; return $0 }
+    logger.notice("WKWebView instantiated count=\(total, privacy: .public)")
+    return view
+  }
+}
 
 /// Platform owners supply lifecycle, resource location, credentials and messages.
 @MainActor
@@ -8,7 +31,7 @@ public enum RuntimeDocument {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .default()
     configuration.userContentController.add(handler, name: "dataRuntime")
-    let view = WKWebView(frame: .zero, configuration: configuration)
+    let view = DataRuntimeDiagnostics.makeWebView(frame: .zero, configuration: configuration)
     view.navigationDelegate = delegate
     #if DEBUG
     view.isInspectable = true
@@ -17,6 +40,7 @@ public enum RuntimeDocument {
   }
 
   public static func load(in view: WKWebView, bundle: Bundle) throws {
+    DataRuntimeDiagnostics.requireWebViewAllowed()
     guard let url = bundle.url(forResource: "DataRuntime", withExtension: "html")
       ?? Bundle.main.url(forResource: "DataRuntime", withExtension: "html")
     else { throw CocoaError(.fileNoSuchFile) }

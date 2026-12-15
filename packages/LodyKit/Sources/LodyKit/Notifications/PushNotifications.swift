@@ -22,14 +22,7 @@ final class PushNotifications: NSObject, OSNotificationClickListener, OSNotifica
   private var selectedProvider: PushRegistration.Provider?
   private var identityEpoch = 0
   private var launchOptions: [UIApplication.LaunchOptionsKey: Any]?
-  private static var installation: String {
-    let key = "lody.push.installation.v1"
-    if let saved = UserDefaults.standard.string(forKey: key), UUID(uuidString: saved) != nil { return saved }
-    let id = UUID().uuidString
-    UserDefaults.standard.set(id, forKey: key)
-    return id
-  }
-  private lazy var registration: PushRegistration = PushRegistration(installation: Self.installation, call: { session, kind, path, args in
+  private lazy var registration: PushRegistration = PushRegistration(installation: BackendEnvironment.installationId, call: { session, kind, path, args in
     // Capture the credential once: never borrow a newly logged-in account's JWT.
     let auth = try await GitHubCloud.request("\(BackendEnvironment.site)/api/auth/convex/token", token: session.credential) as? [String: Any]
     guard let jwt = auth?["token"] as? String, !jwt.isEmpty else { throw GitHubCloud.failure() }

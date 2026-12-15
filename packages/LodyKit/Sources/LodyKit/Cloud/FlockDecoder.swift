@@ -1,3 +1,4 @@
+import LodyRuntime
 import WebKit
 
 // One isolated, offline WebKit instance per decode. The WASM replica is released with it.
@@ -15,7 +16,7 @@ final class FlockDecoder: NSObject, WKScriptMessageHandler, WKNavigationDelegate
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
     configuration.userContentController.add(self, name: "decoderReady")
-    webView = WKWebView(frame: .zero, configuration: configuration)
+    webView = DataRuntimeDiagnostics.makeWebView(frame: .zero, configuration: configuration)
     webView?.navigationDelegate = self
     let timer = DispatchWorkItem { self.finish(.failure(NSError(domain: "LodyKit.DecoderTimeout", code: 1))) }
     timeout = timer

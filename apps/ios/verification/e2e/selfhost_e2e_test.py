@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 E2E_PATH = Path(__file__).with_name('selfhost_e2e.py')
 
@@ -83,6 +83,17 @@ class SelfhostE2EConfigTests(unittest.TestCase):
 
 
 class SelfhostLaunchAndPredicatesTests(unittest.TestCase):
+    def test_reset_only_accepts_an_interrupted_signout_if_onboarding_returned(self):
+        e2e = load_e2e()
+        ui = Mock()
+        ui.tap_id.side_effect = subprocess.CalledProcessError(1, ['axe', 'tap'])
+        ui.state.return_value = [{'AXUniqueId': 'onboarding-sheet'}]
+        e2e._sign_out_via_settings(ui)
+        ui.invalidate_axe.assert_called_once()
+        ui.state.return_value = []
+        with self.assertRaises(subprocess.CalledProcessError):
+            e2e._sign_out_via_settings(ui)
+
     def test_launch_real_app_never_passes_ui_verify_and_requires_rust_linked_for_rust_engine(self):
         e2e = load_e2e()
         with (
@@ -95,13 +106,28 @@ class SelfhostLaunchAndPredicatesTests(unittest.TestCase):
             self.assertIn('-UITestDisableAnimations', cmd)
             self.assertEqual(env['SIMCTL_CHILD_LODY_USE_RUST_RUNTIME'], '0')
             self.assertNotIn('SIMCTL_CHILD_LODY_E2E_REQUIRE_RUST_LINKED', env)
-
-            e2e.launch_real_app('UDID-1', 'rust')
+            self.assertNotIn('SIMCTL_CHILD_LODY_E2E_FORBID_WEBVIEW', env)
+            detail = e2e.launch_real_app('UDID-1', 'rust')
+            self.assertTrue(detail['webViewForbidden'])
             cmd, env = run.call_args.args[0], run.call_args.kwargs['env']
             self.assertNotIn('--ui-verify', cmd)
             self.assertIn('-UITestDisableAnimations', cmd)
             self.assertEqual(env['SIMCTL_CHILD_LODY_USE_RUST_RUNTIME'], '1')
             self.assertEqual(env['SIMCTL_CHILD_LODY_E2E_REQUIRE_RUST_LINKED'], '1')
+            self.assertEqual(env['SIMCTL_CHILD_LODY_E2E_FORBID_WEBVIEW'], '1')
+
+    def test_rust_startup_needs_both_gates_and_a_current_ready_event(self):
+        e2e = load_e2e()
+        gates = 'Rust runtime linked=1 forbidWebView=1 webViews=0 issuer=https://127.0.0.1:18443'
+        ready = 'RustRuntimeBackend state=live reason=rust_ready generation=1 webViews=0'
+        self.assertFalse(e2e.rust_startup_evidence([ready]))
+        self.assertFalse(e2e.rust_startup_evidence([gates]))
+        self.assertFalse(e2e.rust_startup_evidence([gates, ready, 'RustRuntimeBackend state=offline reason=rust_degraded']))
+        self.assertTrue(e2e.rust_startup_evidence([gates, ready]))
+        with self.assertRaises(AssertionError):
+            e2e.rust_startup_evidence([gates, ready, 'WKWebView instantiated count=1'])
+        with self.assertRaises(AssertionError):
+            e2e.rust_startup_evidence(['RustRuntimeBackend state=failed reason=upstream_unavailable'])
 
     def test_is_home_visible_requires_onboarding_dismissed(self):
         e2e = load_e2e()

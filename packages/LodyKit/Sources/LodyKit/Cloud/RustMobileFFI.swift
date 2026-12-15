@@ -24,17 +24,33 @@ public struct MobileClientConfig: Equatable, Sendable {
   public var baseDataDir: String
   public var initialWorkspaceId: String?
   public var readOnlyOffline: Bool
+  public var instanceId: String
+  public var controlApiUrl: String
+  public var authIssuerUrl: String
+  public var streamsSyncUrl: String?
+  public var userId: String?
 
   public init(
     serverId: String,
     baseDataDir: String,
     initialWorkspaceId: String? = nil,
-    readOnlyOffline: Bool = false
+    readOnlyOffline: Bool = false,
+    instanceId: String? = nil,
+    controlApiUrl: String? = nil,
+    authIssuerUrl: String? = nil,
+    streamsSyncUrl: String? = nil,
+    userId: String? = nil
   ) {
     self.serverId = serverId
     self.baseDataDir = baseDataDir
     self.initialWorkspaceId = initialWorkspaceId
     self.readOnlyOffline = readOnlyOffline
+    self.instanceId = instanceId ?? BackendEnvironment.installationId
+    self.controlApiUrl = controlApiUrl ?? BackendEnvironment.convex
+    self.authIssuerUrl = authIssuerUrl ?? BackendEnvironment.site
+    let streams = (streamsSyncUrl ?? BackendEnvironment.worker).trimmingCharacters(in: .whitespacesAndNewlines)
+    self.streamsSyncUrl = streams.isEmpty ? nil : streams
+    self.userId = userId
   }
 }
 
@@ -478,6 +494,19 @@ public protocol MobileLodyClientProtocol: AnyObject, Sendable {
 }
 
 extension MobileLodyClientProtocol {
+  func executeWorkspaceCommand(
+    _ action: String, workspaceId: String, payload: [String: String] = [:]
+  ) throws {
+    let envelope: [String: Any] = [
+      "schemaVersion": 1,
+      "command": [
+        "domain": "workspace", "action": action, "workspace_id": workspaceId, "payload": payload,
+      ] as [String: Any],
+    ]
+    let data = try JSONSerialization.data(withJSONObject: envelope)
+    _ = try executeJson(commandJson: String(decoding: data, as: UTF8.self))
+  }
+
   func executeE2eeCommand(
     _ action: RustE2eeCommand,
     workspaceId: String?,
@@ -825,14 +854,19 @@ private final class UniffiMobileLodyClientAdapter: MobileLodyClientProtocol, @un
   private let client: LodyMobileUniffi.MobileLodyClient
 
   init(config: MobileClientConfig) throws {
-    let ffiConfig = LodyMobileUniffi.MobileClientConfig(
+    let ffiConfig = LodyMobileUniffi.MobileProductionConfig(
       serverId: config.serverId,
       baseDataDir: config.baseDataDir,
       initialWorkspaceId: config.initialWorkspaceId,
-      readOnlyOffline: config.readOnlyOffline
+      readOnlyOffline: config.readOnlyOffline,
+      instanceId: config.instanceId,
+      controlApiUrl: config.controlApiUrl,
+      authIssuerUrl: config.authIssuerUrl,
+      streamsSyncUrl: config.streamsSyncUrl,
+      userId: config.userId
     )
     do {
-      self.client = try LodyMobileUniffi.createMobileLodyClient(config: ffiConfig)
+      self.client = try LodyMobileUniffi.openMobileLodyClientProduction(config: ffiConfig)
     } catch let err as LodyMobileUniffi.MobileClientError {
       throw Self.mapError(err)
     }

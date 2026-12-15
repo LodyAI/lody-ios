@@ -1,5 +1,6 @@
 import Foundation
 import LodyCore
+import LodyRuntime
 import os
 
 @MainActor
@@ -19,6 +20,8 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   private let onTodayDatesChanged: (_ event: RuntimeContract.TodayDatesChangedEvent) -> Void
 
   private var client: (any MobileLodyClientProtocol)?
+  private var activation: Task<Void, Never>?
+  private var activeWorkspaceReady = false
   private var authBridge: HostAuthBridge?
   private var kekBridge: HostKekCustodyBridge?
   private var passkeyBridge: HostPasskeyBridge?
@@ -78,18 +81,11 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   }
 
   func start(workspace: String, owner: String, userId: String, genesisHash: String?) {
-    _ = genesisHash
-    guard modePins.allowsRuntime(workspace) else {
+    releaseClient()
+    let mode = modePins.mode(workspace)
+    guard mode != .unknown else {
       stop(owner: nil)
       return
-    }
-    if let existingClient = client {
-      do {
-        try existingClient.stop()
-      } catch {
-        recordBackendError(operation: "stop_before_start", error: error)
-      }
-      client = nil
     }
     do {
       try StorageProtection.ensureProtectedDirectory(at: rustRepoURL)
@@ -107,22 +103,41 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     let config = MobileClientConfig(
       serverId: "",
       baseDataDir: rustRepoURL.path,
-      initialWorkspaceId: workspace,
-      readOnlyOffline: WorkspaceMembers.readOnly(userId: userId, workspaceId: workspace) == true
+      // A persisted mode can cause start() to attach immediately. Activate only after pinning.
+      initialWorkspaceId: nil,
+      readOnlyOffline: WorkspaceMembers.readOnly(userId: userId, workspaceId: workspace) == true,
+      userId: userId
     )
+    let scope = generation
+    publish("starting", reason: "rust_start")
     do {
+      let supplied = genesisHash.flatMap { $0.isEmpty ? nil : $0 }
+      let pinned = modePins.genesisHash(workspace)
+      if let supplied, let pinned, supplied != pinned {
+        throw MobileClientError.failed(code: "genesis_mismatch", message: "Workspace genesis changed")
+      }
+      let genesis = supplied ?? pinned
+      if mode == .e2ee && genesis == nil {
+        throw MobileClientError.failed(code: "genesis_missing", message: "Missing encrypted workspace genesis")
+      }
+      if let supplied, pinned == nil {
+        try modePins.observe(workspace, mode: .e2ee, genesis: supplied)
+      }
       let nextClient = try clientFactory(config)
+      self.client = nextClient
       let auth = HostAuthBridge(tokenProvider: authTokenProvider)
       let kek = HostKekCustodyBridge(accountId: userId, custody: kekCustody)
       let passkey = HostPasskeyBridge()
       let listener = HostEventListener { [weak self] event in
         Task { @MainActor [weak self] in
-          self?.handleClientEvent(event)
+          guard let self, self.generation == scope, self.client != nil else { return }
+          self.handleClientEvent(event)
         }
       }
       let todayEventListener = HostTodayEventListener { [weak self] event in
         Task { @MainActor [weak self] in
-          self?.handleTodayEvent(event)
+          guard let self, self.generation == scope, self.client != nil else { return }
+          self.handleTodayEvent(event)
         }
       }
       nextClient.setTodayEventListener(listener: todayEventListener)
@@ -132,7 +147,12 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         passkeyBridge: passkey,
         eventListener: listener
       )
-      if modePins.allowsPlaintextOnlyFeature(workspace) {
+      if let genesis {
+        try nextClient.executeWorkspaceCommand("pin_security_mode", workspaceId: workspace, payload: [
+          "mode": "encrypted", "genesis_hash": genesis,
+        ])
+      } else {
+        try modePins.requirePlaintext(workspace)
         try nextClient.verifyPlaintextWorkspace(workspaceId: workspace)
       }
       self.authBridge = auth
@@ -140,16 +160,30 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       self.passkeyBridge = passkey
       self.eventListener = listener
       self.todayListener = todayEventListener
-      self.client = nextClient
-      publish("starting", reason: "rust_start")
+      let linked = MobileLodyClientFactory.isRustLinked ? 1 : 0
+      let forbidden = DataRuntimeDiagnostics.webViewForbidden ? 1 : 0
+      Self.logger.notice("Rust runtime linked=\(linked) forbidWebView=\(forbidden) webViews=\(DataRuntimeDiagnostics.webViewInstantiationCount) issuer=\(config.authIssuerUrl, privacy: .public) encrypted=\(genesis != nil)")
+      activateWorkspace()
     } catch {
+      releaseClient()
       recordBackendError(operation: "start", error: error)
-      publish("failed", reason: "rust_start_failed")
+      publish("failed", reason: lastErrorCode ?? "rust_start_failed")
     }
   }
 
   func stop(owner: String?) {
     if let owner, self.owner != owner { return }
+    releaseClient()
+    workspace = nil
+    userId = ""
+    publish("stopped", reason: "unsubscribe")
+    self.owner = ""
+  }
+
+  private func releaseClient() {
+    activation?.cancel()
+    activation = nil
+    activeWorkspaceReady = false
     client?.setTodayEventListener(listener: nil)
     if let client {
       do {
@@ -164,10 +198,27 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     passkeyBridge = nil
     eventListener = nil
     todayListener = nil
-    workspace = nil
-    userId = ""
-    publish("stopped", reason: "unsubscribe")
-    self.owner = ""
+  }
+
+  // set_active attaches the namespace, configures RepoEngine and emits a workspace-scoped Ready.
+  // It can block on Streams token exchange, so keep it off the main actor.
+  private func activateWorkspace() {
+    guard activation == nil, let client, let workspace else { return }
+    let scope = generation
+    publish("syncing", reason: "rust_attach")
+    activation = Task { [weak self, weak client] in
+      guard let self, let client, !Task.isCancelled else { return }
+      defer { if self.generation == scope { self.activation = nil } }
+      do {
+        try await self.runClientBlocking {
+          try client.executeWorkspaceCommand("set_active", workspaceId: workspace)
+        }
+      } catch {
+        guard !Task.isCancelled, self.generation == scope else { return }
+        self.recordBackendError(operation: "attach", error: error)
+        self.publish("offline", reason: self.lastErrorCode ?? "rust_attach_failed")
+      }
+    }
   }
 
   func setActive(_ active: Bool) {
@@ -197,7 +248,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     resumeCallCount += 1
     do {
       try client.resume()
-      publish("live", reason: "rust_resume")
+      if !activeWorkspaceReady { activateWorkspace() }
     } catch {
       recordBackendError(operation: "resume", error: error)
       publish("failed", reason: "rust_resume_failed")
@@ -300,7 +351,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     errorCount += 1
     lastErrorOperation = safeStage
     lastErrorCode = safeCode
-    Self.logger.error("RustRuntimeBackend \(safeStage, privacy: .public) failed [\(safeCode, privacy: .public)]: \(error.localizedDescription, privacy: .public)")
+    Self.logger.error("RustRuntimeBackend \(safeStage, privacy: .public) failed [\(safeCode, privacy: .public)]")
     DiagnosticsStore.shared.record(
       "runtime",
       "rust_backend_error",
@@ -309,6 +360,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   }
 
   private func publish(_ state: String, reason: String) {
+    Self.logger.notice("RustRuntimeBackend state=\(state, privacy: .public) reason=\(reason, privacy: .public) generation=\(self.generation) webViews=\(DataRuntimeDiagnostics.webViewInstantiationCount)")
     self.phase = state
     self.reason = reason
     onStatePublish(state, reason)
@@ -319,18 +371,42 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     case .status(let status):
       switch status {
       case .stopped:
+        activeWorkspaceReady = false
         publish("stopped", reason: "rust_stopped")
       case .starting:
         publish("starting", reason: "rust_starting")
-      case .ready:
+      case .ready(let active):
+        // The facade also emits Ready(nil) before any mode pin and on resume.
+        guard active == workspace || (active == nil && activeWorkspaceReady) else { return }
+        activeWorkspaceReady = true
         publish("live", reason: "rust_ready")
       case .suspended:
         publish("background", reason: "rust_suspended")
       case .degraded(let reason):
-        publish("offline", reason: reason)
+        activeWorkspaceReady = false
+        let code = DiagnosticsStore.syncCode(reason) ?? "rust_degraded"
+        recordBackendError(operation: "status", error: MobileClientError.failed(code: code, message: reason))
+        publish("offline", reason: code)
       }
     case .e2ee(let state):
       onE2eeState(state)
+      switch state {
+      case .pinRejected(let id, _) where id == workspace,
+           .upgradeBlocked(let id, _, _) where id == workspace:
+        activeWorkspaceReady = false
+        publish("failed", reason: "rust_security_blocked")
+      case .locked(let id) where id == workspace:
+        activeWorkspaceReady = false
+        publish("offline", reason: "rust_locked")
+      case .unlocked(let id, _) where id == workspace && !activeWorkspaceReady:
+        activateWorkspace()
+      default: break
+      }
+    case .catalog(.workspaceDetached(let id)) where id == workspace:
+      activeWorkspaceReady = false
+      publish("offline", reason: "rust_detached")
+    case .catalog(.workspaceAttached(let id, _)) where id == workspace:
+      Self.logger.notice("RustRuntimeBackend event=workspace_attached generation=\(self.generation)")
     case .catalog, .session:
       break
     }
