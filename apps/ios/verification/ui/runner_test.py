@@ -607,7 +607,44 @@ class SchemePermissionTest(unittest.TestCase):
         self.assertIn('allow_custom_scheme(ui)', handshake)
         self.assertNotIn("ui.axe('tap', '--label', 'Open'", handshake)
 
+    def test_fill_and_submit_uses_single_axe_batch_session(self):
+        with tempfile.TemporaryDirectory() as directory, patch('driver.subprocess.check_output', return_value='ok') as run:
+            ui = UI('UDID', directory)
+            ui.fill_and_submit(
+                [('auth.native.email', 'e2e@lody.local'), ('auth.native.password', 's3cr3t!pass')],
+                submit_id='auth-email-submit',
+            )
+            run.assert_called_once()
+            command = run.call_args.args[0]
+            self.assertEqual(command[:2], ['axe', 'batch'])
+            self.assertIn('--tap-style', command)
+            self.assertEqual(command[command.index('--tap-style') + 1], 'simulator')
+            self.assertEqual(command[command.index('--ax-cache') + 1], 'perStep')
+            steps = [command[i + 1] for i, token in enumerate(command) if token == '--step']
+            self.assertEqual(
+                steps,
+                [
+                    'tap --id auth.native.email',
+                    'sleep .15',
+                    'type e2e@lody.local',
+                    'tap --id auth.native.password',
+                    'sleep .15',
+                    "type 's3cr3t!pass'",
+                    'sleep .1',
+                    'tap --id auth-email-submit',
+                    'sleep .2',
+                ],
+            )
 
+    def test_visible_texts_and_find_text(self):
+        items = [
+            {'AXUniqueId': 'a', 'AXLabel': 'Hello world'},
+            {'AXUniqueId': 'b', 'AXValue': 'Nonce-12345'},
+            {'AXUniqueId': 'c', 'AXTitle': 'Hello world'},
+        ]
+        self.assertEqual(UI.visible_texts(items), ['Hello world', 'Nonce-12345'])
+        self.assertEqual(UI.find_text(items, 'nonce-12345')['AXUniqueId'], 'b')
+        self.assertIsNone(UI.find_text(items, 'nonce-12345', case_sensitive=True))
 
 
 if __name__ == '__main__':

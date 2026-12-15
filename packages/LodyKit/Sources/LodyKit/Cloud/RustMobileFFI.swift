@@ -514,13 +514,45 @@ extension MobileLodyClientProtocol {
 }
 
 enum MobileLodyClientFactory {
-  static func makeClient(config: MobileClientConfig) throws -> any MobileLodyClientProtocol {
+  static let isRustLinked: Bool = {
+    #if canImport(LodyMobileUniffi)
+    return true
+    #else
+    return false
+    #endif
+  }()
+
+  static func requiresRustLinked(
+    environment: [String: String] = ProcessInfo.processInfo.environment
+  ) -> Bool {
+    guard let raw = environment["LODY_E2E_REQUIRE_RUST_LINKED"]?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased(),
+      !raw.isEmpty else {
+      return false
+    }
+    return raw == "1" || raw == "true" || raw == "yes"
+  }
+
+  static func enforceRustLinkedIfRequired(
+    environment: [String: String] = ProcessInfo.processInfo.environment
+  ) {
+    if requiresRustLinked(environment: environment), !isRustLinked {
+      fatalError("LODY_E2E_REQUIRE_RUST_LINKED=1 but LodyMobileUniffi XCFramework is not linked")
+    }
+  }
+
+  static func makeClient(
+    config: MobileClientConfig,
+    environment: [String: String] = ProcessInfo.processInfo.environment
+  ) throws -> any MobileLodyClientProtocol {
     guard !config.baseDataDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
       throw MobileClientError.failed(code: "invalid_input", message: "base_data_dir must not be empty")
     }
     #if canImport(LodyMobileUniffi)
     return try UniffiMobileLodyClientAdapter(config: config)
     #else
+    enforceRustLinkedIfRequired(environment: environment)
     return ContractPlaceholderMobileLodyClient(config: config)
     #endif
   }

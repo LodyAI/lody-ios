@@ -56,6 +56,7 @@ LODY_KIT_SUITES = {
     'repo-store': 'RepoSqliteStoreTests',
     'rust-runtime-custody': 'RustRuntimeAndCustodyTests',
     'sealed-notification': 'SealedNotificationTests',
+    'selfhost-integration': 'SelfhostIntegrationTests',
     'settings-sections': 'SettingsSectionsTests',
     'subagent-task-formatting': 'SubagentTaskFormattingTests',
     'today': 'TodayTests',

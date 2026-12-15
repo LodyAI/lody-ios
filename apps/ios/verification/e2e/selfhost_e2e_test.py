@@ -1,0 +1,118 @@
+"""Unit tests for the selfhost_e2e driver (config resolution, launch guardrails, AX predicates)."""
+
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+E2E_PATH = Path(__file__).with_name('selfhost_e2e.py')
+
+
+def load_e2e():
+    spec = importlib.util.spec_from_file_location('lody_selfhost_e2e', E2E_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class SelfhostE2EConfigTests(unittest.TestCase):
+    def test_resolves_ready_file_and_relative_ca_path_with_cli_overrides(self):
+        e2e = load_e2e()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ca = root / 'certs/rootCA.pem'
+            ca.parent.mkdir(parents=True)
+            ca.write_text('CA')
+            ready = root / 'ready.json'
+            ready.write_text(
+                json.dumps(
+                    {
+                        'backendUrl': 'https://127.0.0.1:18443/',
+                        'caPath': 'certs/rootCA.pem',
+                        'credentials': {'email': 'ready@lody.local', 'password': 'pw1'},
+                    }
+                )
+            )
+            args = e2e.build_parser().parse_args(['--ready-file', str(ready), '--email', 'cli@lody.local'])
+            cfg = e2e.resolve_run_config(args)
+            self.assertEqual(cfg['backend'], 'https://127.0.0.1:18443')
+            self.assertEqual(cfg['convexUrl'], 'https://127.0.0.1:18443')
+            self.assertEqual(cfg['convexSiteUrl'], 'https://127.0.0.1:18443')
+            self.assertEqual(cfg['cfWorkerUrl'], 'https://127.0.0.1:18443')
+            self.assertEqual(cfg['stateUrl'], 'https://127.0.0.1:18443/__state')
+            self.assertEqual(cfg['caPath'], str(ca.resolve()))
+            self.assertEqual(cfg['email'], 'cli@lody.local')
+            self.assertEqual(cfg['password'], 'pw1')
+
+    def test_rejects_non_https_backend(self):
+        e2e = load_e2e()
+        args = e2e.build_parser().parse_args(
+            ['--backend', 'http://127.0.0.1:18443', '--email', 'a@b.c', '--password', 'x']
+        )
+        with self.assertRaises(ValueError):
+            e2e.resolve_run_config(args)
+
+
+class SelfhostLaunchAndPredicatesTests(unittest.TestCase):
+    def test_launch_real_app_never_passes_ui_verify_and_requires_rust_linked_for_rust_engine(self):
+        e2e = load_e2e()
+        with (
+            patch.object(e2e.sim_tool, 'terminate_app'),
+            patch.object(e2e.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'ai.lody.mobile: 123\n', '')) as run,
+        ):
+            e2e.launch_real_app('UDID-1', 'webview')
+            cmd, env = run.call_args.args[0], run.call_args.kwargs['env']
+            self.assertNotIn('--ui-verify', cmd)
+            self.assertIn('-UITestDisableAnimations', cmd)
+            self.assertEqual(env['SIMCTL_CHILD_LODY_USE_RUST_RUNTIME'], '0')
+            self.assertNotIn('SIMCTL_CHILD_LODY_E2E_REQUIRE_RUST_LINKED', env)
+
+            e2e.launch_real_app('UDID-1', 'rust')
+            cmd, env = run.call_args.args[0], run.call_args.kwargs['env']
+            self.assertNotIn('--ui-verify', cmd)
+            self.assertIn('-UITestDisableAnimations', cmd)
+            self.assertEqual(env['SIMCTL_CHILD_LODY_USE_RUST_RUNTIME'], '1')
+            self.assertEqual(env['SIMCTL_CHILD_LODY_E2E_REQUIRE_RUST_LINKED'], '1')
+
+    def test_is_home_visible_requires_onboarding_dismissed(self):
+        e2e = load_e2e()
+        # Home exists underneath OnboardingController; must not report Home visible until onboarding-sheet is gone.
+        with_sheet = [
+            {'AXUniqueId': 'home'},
+            {'AXUniqueId': 'home-chat-list'},
+            {'AXUniqueId': 'onboarding-sheet'},
+        ]
+        self.assertFalse(e2e.is_home_visible(with_sheet))
+        home_only = [
+            {'AXUniqueId': 'home'},
+            {'AXUniqueId': 'home-chat-list'},
+        ]
+        self.assertTrue(e2e.is_home_visible(home_only))
+
+    def test_dismiss_system_alert_taps_localized_allow_button(self):
+        e2e = load_e2e()
+        items = [
+            {'AXUniqueId': 'SBSwitcherWindow:Main', 'type': 'Group'},
+            {'type': 'Sheet', 'AXLabel': '“Lody”想给你发送通知'},
+            {'type': 'Button', 'AXLabel': '不允许', 'frame': {'x': 57, 'y': 473, 'width': 140, 'height': 48}},
+            {'type': 'Button', 'AXLabel': '允许', 'frame': {'x': 205, 'y': 473, 'width': 140, 'height': 48}},
+        ]
+
+        class FakeUI:
+            def __init__(self):
+                self.tapped = []
+
+            def tap_frame(self, frame, **kwargs):
+                self.tapped.append((frame, kwargs))
+
+        ui = FakeUI()
+        self.assertTrue(e2e.dismiss_system_alert_if_present(ui, items))
+        self.assertEqual(ui.tapped[0][0], {'x': 205, 'y': 473, 'width': 140, 'height': 48})
+
+
+if __name__ == '__main__':
+    unittest.main()

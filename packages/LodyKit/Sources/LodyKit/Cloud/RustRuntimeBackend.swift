@@ -1,5 +1,6 @@
 import Foundation
 import LodyCore
+import os
 
 @MainActor
 final class RustRuntimeBackend: DataRuntimeBackend {
@@ -36,6 +37,11 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   private(set) var resumeCallCount = 0
   private(set) var trimMemoryCallCount = 0
   private(set) var lastSuspendDrainTimeoutMs: UInt64?
+  private(set) var errorCount = 0
+  private(set) var lastErrorOperation: String?
+  private(set) var lastErrorCode: String?
+
+  private static let logger = Logger(subsystem: "ai.lody.mobile", category: "RustRuntimeBackend")
 
   init(
     rustRepoURL: URL = StorageProtection.rustRepoDirectory(),
@@ -48,6 +54,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     onTodayPageUpdated: @escaping (_ payload: RuntimeContract.TodayPageSnapshotPayload) -> Void = { _ in },
     onTodayDatesChanged: @escaping (_ event: RuntimeContract.TodayDatesChangedEvent) -> Void = { _ in }
   ) {
+    MobileLodyClientFactory.enforceRustLinkedIfRequired()
     self.rustRepoURL = rustRepoURL
     self.kekCustody = kekCustody
     self.modePins = modePins
@@ -76,13 +83,18 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       stop(owner: nil)
       return
     }
-    if client != nil {
-      try? client?.stop()
+    if let existingClient = client {
+      do {
+        try existingClient.stop()
+      } catch {
+        recordBackendError(operation: "stop_before_start", error: error)
+      }
       client = nil
     }
     do {
       try StorageProtection.ensureProtectedDirectory(at: rustRepoURL)
     } catch {
+      recordBackendError(operation: "rust_storage", error: error)
       publish("failed", reason: "rust_storage_unavailable")
       return
     }
@@ -121,7 +133,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         eventListener: listener
       )
       if modePins.allowsPlaintextOnlyFeature(workspace) {
-        try? nextClient.verifyPlaintextWorkspace(workspaceId: workspace)
+        try nextClient.verifyPlaintextWorkspace(workspaceId: workspace)
       }
       self.authBridge = auth
       self.kekBridge = kek
@@ -131,6 +143,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       self.client = nextClient
       publish("starting", reason: "rust_start")
     } catch {
+      recordBackendError(operation: "start", error: error)
       publish("failed", reason: "rust_start_failed")
     }
   }
@@ -138,7 +151,13 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   func stop(owner: String?) {
     if let owner, self.owner != owner { return }
     client?.setTodayEventListener(listener: nil)
-    try? client?.stop()
+    if let client {
+      do {
+        try client.stop()
+      } catch {
+        recordBackendError(operation: "stop", error: error)
+      }
+    }
     client = nil
     authBridge = nil
     kekBridge = nil
@@ -152,29 +171,47 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   }
 
   func setActive(_ active: Bool) {
-    try? client?.setActive(active: active)
+    guard let client else { return }
+    do {
+      try client.setActive(active: active)
+    } catch {
+      recordBackendError(operation: "set_active", error: error)
+    }
   }
 
   /// D3 = 3A: Background/screen-lock only suspends and preserves in-memory E2EE keys.
   func suspend(drainTimeoutMs: UInt64) {
-    guard client != nil else { return }
+    guard let client else { return }
     suspendCallCount += 1
     lastSuspendDrainTimeoutMs = drainTimeoutMs
-    try? client?.suspend(drainTimeoutMs: drainTimeoutMs)
+    do {
+      try client.suspend(drainTimeoutMs: drainTimeoutMs)
+    } catch {
+      recordBackendError(operation: "suspend", error: error)
+    }
     publish("background", reason: "suspended")
   }
 
   func resume() {
-    guard client != nil else { return }
+    guard let client else { return }
     resumeCallCount += 1
-    try? client?.resume()
-    publish("live", reason: "rust_resume")
+    do {
+      try client.resume()
+      publish("live", reason: "rust_resume")
+    } catch {
+      recordBackendError(operation: "resume", error: error)
+      publish("failed", reason: "rust_resume_failed")
+    }
   }
 
   func trimMemory() {
-    guard client != nil else { return }
+    guard let client else { return }
     trimMemoryCallCount += 1
-    try? client?.trimMemory()
+    do {
+      try client.trimMemory()
+    } catch {
+      recordBackendError(operation: "trim_memory", error: error)
+    }
   }
 
   /// D3 = 3A: Only called on logout, account switch, device revocation, member removal, or explicit user lock.
@@ -183,7 +220,11 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     lastLockReason = reason
     lockCallCount += 1
     if let client {
-      _ = try? client.executeE2eeCommand(.lock, workspaceId: workspace, payload: ["reason": reason.rawValue])
+      do {
+        _ = try client.executeE2eeCommand(.lock, workspaceId: workspace, payload: ["reason": reason.rawValue])
+      } catch {
+        recordBackendError(operation: "e2ee_lock", error: error)
+      }
     }
     kekCustody.clearMemoryCache()
     DiagnosticsStore.shared.record("e2ee", "runtime_locked", fields: ["reason": reason.rawValue])
@@ -197,38 +238,29 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   }
 
   func openSession(_ id: String) {
-    guard let client, let workspace, !id.isEmpty else { return }
-    let command = """
-    {"schemaVersion":1,"command":{"domain":"session","action":"open","workspace_id":"\(escapeJSON(workspace))","session_id":"\(escapeJSON(id))","payload":{}}}
-    """
-    _ = try? client.executeJson(commandJson: command)
+    executeSessionCommand(action: "open", sessionId: id, operation: "open_session")
   }
 
   func loadOlderSession(_ id: String) {
-    guard let client, let workspace, !id.isEmpty else { return }
-    let command = """
-    {"schemaVersion":1,"command":{"domain":"session","action":"load_older","workspace_id":"\(escapeJSON(workspace))","session_id":"\(escapeJSON(id))","payload":{}}}
-    """
-    _ = try? client.executeJson(commandJson: command)
+    executeSessionCommand(action: "load_older", sessionId: id, operation: "load_older_session")
   }
 
   func closeSession(_ id: String) {
-    guard let client, let workspace, !id.isEmpty else { return }
-    let command = """
-    {"schemaVersion":1,"command":{"domain":"session","action":"close","workspace_id":"\(escapeJSON(workspace))","session_id":"\(escapeJSON(id))","payload":{}}}
-    """
-    _ = try? client.executeJson(commandJson: command)
+    executeSessionCommand(action: "close", sessionId: id, operation: "close_session")
   }
 
   func ensureSession(_ id: String) async throws {
     guard let client, let workspace, !id.isEmpty, modePins.allowsRuntime(workspace) else {
       throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
     }
-    let command = """
-    {"schemaVersion":1,"command":{"domain":"session","action":"ensure","workspace_id":"\(escapeJSON(workspace))","session_id":"\(escapeJSON(id))","payload":{}}}
-    """
-    _ = try await runClientBlocking {
-      try client.executeJson(commandJson: command)
+    do {
+      let command = try Self.encodeSessionCommand(action: "ensure", workspaceId: workspace, sessionId: id)
+      _ = try await runClientBlocking {
+        try client.executeJson(commandJson: command)
+      }
+    } catch {
+      recordBackendError(operation: "ensure_session", error: error)
+      throw error
     }
   }
 
@@ -244,6 +276,37 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   }
 
   // MARK: - Private
+
+  private func executeSessionCommand(action: String, sessionId: String, operation: String) {
+    guard let client, let workspace, !sessionId.isEmpty else { return }
+    do {
+      let command = try Self.encodeSessionCommand(action: action, workspaceId: workspace, sessionId: sessionId)
+      _ = try client.executeJson(commandJson: command)
+    } catch {
+      recordBackendError(operation: operation, error: error)
+    }
+  }
+
+  private func recordBackendError(operation: String, error: any Error) {
+    let rawCode: String
+    if case let MobileClientError.failed(code, _) = error {
+      rawCode = code
+    } else {
+      rawCode = "command_failed"
+    }
+    let normalizedCode = rawCode.lowercased().replacingOccurrences(of: "-", with: "_")
+    let safeCode = DiagnosticsStore.syncCode(normalizedCode) ?? "command_failed"
+    let safeStage = DiagnosticsStore.syncCode(operation) ?? "rust_backend"
+    errorCount += 1
+    lastErrorOperation = safeStage
+    lastErrorCode = safeCode
+    Self.logger.error("RustRuntimeBackend \(safeStage, privacy: .public) failed [\(safeCode, privacy: .public)]: \(error.localizedDescription, privacy: .public)")
+    DiagnosticsStore.shared.record(
+      "runtime",
+      "rust_backend_error",
+      fields: ["diagnosticStage": safeStage, "runtimeReason": safeCode]
+    )
+  }
 
   private func publish(_ state: String, reason: String) {
     self.phase = state
@@ -288,13 +351,19 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     }
   }
 
-  private func escapeJSON(_ value: String) -> String {
-    guard let data = try? JSONEncoder().encode(value),
-          let encoded = String(data: data, encoding: .utf8),
-          encoded.count >= 2 else {
-      return ""
-    }
-    return String(encoded.dropFirst().dropLast())
+  private static func encodeSessionCommand(action: String, workspaceId: String, sessionId: String) throws -> String {
+    let payload: [String: Any] = [
+      "schemaVersion": 1,
+      "command": [
+        "domain": "session",
+        "action": action,
+        "workspace_id": workspaceId,
+        "session_id": sessionId,
+        "payload": [String: Any](),
+      ],
+    ]
+    let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+    return String(decoding: data, as: UTF8.self)
   }
 }
 

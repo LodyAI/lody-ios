@@ -22,9 +22,11 @@ log is kept at ``.artifacts/ui-build/build.log``; delete caches with
 import argparse
 from contextlib import contextmanager
 import fcntl
+import functools
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -70,6 +72,31 @@ def destination(explicit, sdk=SDK):
     return GENERIC_DESTINATION
 
 
+@functools.lru_cache(maxsize=1)
+def xcode_major_version():
+    """Return the installed Xcode major version (for example 27), or None."""
+    try:
+        output = subprocess.check_output(['xcodebuild', '-version'], text=True, stderr=subprocess.DEVNULL, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r'Xcode\s+(\d+)', output)
+    return int(match.group(1)) if match else None
+
+
+_UNSET = object()
+
+
+def compilation_cache_enabled(configuration='Debug', major_version=_UNSET):
+    """Enable Xcode 26/27 Swift compilation caching unless explicitly opted out."""
+    override = os.environ.get('LODY_COMPILATION_CACHE', '').strip().lower()
+    if override in {'0', 'false', 'no'}:
+        return False
+    if override in {'1', 'true', 'yes'}:
+        return True
+    major = xcode_major_version() if major_version is _UNSET else major_version
+    return major is not None and major >= 26
+
+
 def xcodebuild(arguments):
     command = [
         'xcodebuild',
@@ -86,6 +113,8 @@ def xcodebuild(arguments):
     ]
     if arguments.destination.startswith('id='):
         command += ['ONLY_ACTIVE_ARCH=YES']
+    if compilation_cache_enabled(arguments.configuration):
+        command += ['COMPILATION_CACHE_ENABLE_CACHING=YES']
     if arguments.derived_data is not None:
         command += ['-derivedDataPath', str(arguments.derived_data)]
     return command

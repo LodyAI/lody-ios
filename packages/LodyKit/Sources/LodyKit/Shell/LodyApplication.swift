@@ -19,6 +19,10 @@ public final class LodyApplication {
   }
 
   public func launch(_ application: UIApplication, options: [UIApplication.LaunchOptionsKey: Any]?) {
+    MobileLodyClientFactory.enforceRustLinkedIfRequired()
+    if CommandLine.arguments.contains("-UITestDisableAnimations") {
+      UIView.setAnimationsEnabled(false)
+    }
     _ = accent.application(application, didFinishLaunchingWithOptions: options)
     _ = push.application(application, didFinishLaunchingWithOptions: options)
   }

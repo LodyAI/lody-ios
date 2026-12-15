@@ -11,6 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IOS_REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 OUT_DIR="${OUT_DIR:-$IOS_REPO_ROOT/packages/LodyKit/Vendor}"
 BINDINGS_DIR=""
+SIM_ONLY=0
 DRY_RUN=0
 
 usage() {
@@ -25,6 +26,8 @@ Options:
   --bindings-dir <path>  Directory for generated UniFFI Swift bindings
                          (default: <out-dir>/LodyMobileUniffi.xcframework/bindings/swift)
   --debug                Build debug profile instead of release
+  --dev-sim              Build Cargo dev-sim profile (--profile dev-sim)
+  --sim-only             Build only aarch64-apple-ios-sim (skip device & x86_64 slices)
   --dry-run              Print resolved paths and commands without building
   -h, --help             Show this help message
 EOF
@@ -48,6 +51,14 @@ while [[ $# -gt 0 ]]; do
       PROFILE="debug"
       shift
       ;;
+    --dev-sim)
+      PROFILE="dev-sim"
+      shift
+      ;;
+    --sim-only)
+      SIM_ONLY=1
+      shift
+      ;;
     --dry-run)
       DRY_RUN=1
       shift
@@ -63,6 +74,10 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ -z "${RUSTC_WRAPPER:-}" ]] && command -v sccache >/dev/null 2>&1; then
+  export RUSTC_WRAPPER="sccache"
+fi
 
 if [[ -z "$LODY_REPO" ]]; then
   for candidate in \
@@ -94,6 +109,8 @@ fi
 echo "==> Lody repo:      $LODY_REPO"
 echo "==> Crate dir:      $CRATE_DIR"
 echo "==> Profile:        $PROFILE"
+echo "==> Sim only:       $SIM_ONLY"
+echo "==> Rustc wrapper:  ${RUSTC_WRAPPER:-none}"
 echo "==> Deployment min: iOS $DEPLOYMENT_TARGET"
 echo "==> FFI XCFramework:$FFI_XCFRAMEWORK_OUT"
 echo "==> Swift target:   $SWIFT_PACKAGE_DIR"
@@ -104,15 +121,20 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   exit 0
 fi
 
-for cmd in cargo rustup xcodebuild xcrun plutil; do
+for cmd in cargo rustup xcodebuild xcrun plutil shasum; do
   command -v "$cmd" >/dev/null 2>&1 || {
     echo "ERROR: Required tool '$cmd' not found in PATH." >&2
     exit 1
   }
 done
 
+REQUIRED_TARGETS=(aarch64-apple-ios-sim)
+if [[ "$SIM_ONLY" -eq 0 ]]; then
+  REQUIRED_TARGETS=(aarch64-apple-ios aarch64-apple-ios-sim)
+fi
+
 INSTALLED_TARGETS="$(rustup target list --installed)"
-for target in aarch64-apple-ios aarch64-apple-ios-sim; do
+for target in "${REQUIRED_TARGETS[@]}"; do
   if ! grep -qx "$target" <<<"$INSTALLED_TARGETS"; then
     echo "ERROR: Rust target '$target' is not installed. Run: rustup target add $target" >&2
     exit 1
@@ -124,6 +146,9 @@ TARGET_SUBDIR="debug"
 if [[ "$PROFILE" == "release" ]]; then
   CARGO_PROFILE_ARGS+=(--release)
   TARGET_SUBDIR="release"
+elif [[ "$PROFILE" != "debug" ]]; then
+  CARGO_PROFILE_ARGS+=(--profile "$PROFILE")
+  TARGET_SUBDIR="$PROFILE"
 fi
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/lody-mobile-uniffi-xcframework.XXXXXX")"
@@ -133,17 +158,19 @@ cd "$CLI_RS_DIR"
 
 export IPHONEOS_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET"
 
-echo "==> Building lody-mobile-uniffi for aarch64-apple-ios ($PROFILE)..."
-cargo build -p lody-mobile-uniffi ${CARGO_PROFILE_ARGS[@]+"${CARGO_PROFILE_ARGS[@]}"} --target aarch64-apple-ios
-
-echo "==> Building lody-mobile-uniffi for aarch64-apple-ios-sim ($PROFILE)..."
-cargo build -p lody-mobile-uniffi ${CARGO_PROFILE_ARGS[@]+"${CARGO_PROFILE_ARGS[@]}"} --target aarch64-apple-ios-sim
-
 IOS_LIB="$CLI_RS_DIR/target/aarch64-apple-ios/$TARGET_SUBDIR/liblody_mobile_uniffi.a"
 SIM_ARM64_LIB="$CLI_RS_DIR/target/aarch64-apple-ios-sim/$TARGET_SUBDIR/liblody_mobile_uniffi.a"
 SIM_LIB="$SIM_ARM64_LIB"
 
-if grep -qx "x86_64-apple-ios" <<<"$INSTALLED_TARGETS"; then
+if [[ "$SIM_ONLY" -eq 0 ]]; then
+  echo "==> Building lody-mobile-uniffi for aarch64-apple-ios ($PROFILE)..."
+  cargo build -p lody-mobile-uniffi ${CARGO_PROFILE_ARGS[@]+"${CARGO_PROFILE_ARGS[@]}"} --target aarch64-apple-ios
+fi
+
+echo "==> Building lody-mobile-uniffi for aarch64-apple-ios-sim ($PROFILE)..."
+cargo build -p lody-mobile-uniffi ${CARGO_PROFILE_ARGS[@]+"${CARGO_PROFILE_ARGS[@]}"} --target aarch64-apple-ios-sim
+
+if [[ "$SIM_ONLY" -eq 0 ]] && grep -qx "x86_64-apple-ios" <<<"$INSTALLED_TARGETS"; then
   echo "==> Building lody-mobile-uniffi for x86_64-apple-ios ($PROFILE)..."
   cargo build -p lody-mobile-uniffi ${CARGO_PROFILE_ARGS[@]+"${CARGO_PROFILE_ARGS[@]}"} --target x86_64-apple-ios
   SIM_X86_LIB="$CLI_RS_DIR/target/x86_64-apple-ios/$TARGET_SUBDIR/liblody_mobile_uniffi.a"
@@ -153,7 +180,11 @@ if grep -qx "x86_64-apple-ios" <<<"$INSTALLED_TARGETS"; then
   fi
 fi
 
-for lib in "$IOS_LIB" "$SIM_LIB"; do
+EXPECTED_LIBS=("$SIM_LIB")
+if [[ "$SIM_ONLY" -eq 0 ]]; then
+  EXPECTED_LIBS=("$IOS_LIB" "$SIM_LIB")
+fi
+for lib in "${EXPECTED_LIBS[@]}"; do
   if [[ ! -f "$lib" ]]; then
     echo "ERROR: Expected static library missing: $lib" >&2
     exit 1
@@ -212,22 +243,42 @@ MAP
   echo "$framework_dir"
 }
 
-FFI_IOS_FRAMEWORK="$(package_framework iphoneos-ffi "$IOS_LIB" lody_mobile_uniffiFFI ai.lody.mobile.lody-mobile-uniffiFFI)"
 FFI_SIM_FRAMEWORK="$(package_framework iphonesimulator-ffi "$SIM_LIB" lody_mobile_uniffiFFI ai.lody.mobile.lody-mobile-uniffiFFI)"
+XCFRAMEWORK_ARGS=(-framework "$FFI_SIM_FRAMEWORK")
+if [[ "$SIM_ONLY" -eq 0 ]]; then
+  FFI_IOS_FRAMEWORK="$(package_framework iphoneos-ffi "$IOS_LIB" lody_mobile_uniffiFFI ai.lody.mobile.lody-mobile-uniffiFFI)"
+  XCFRAMEWORK_ARGS=(-framework "$FFI_IOS_FRAMEWORK" -framework "$FFI_SIM_FRAMEWORK")
+fi
 
-rm -rf "$FFI_XCFRAMEWORK_OUT" "$XCFRAMEWORK_OUT" "$SWIFT_PACKAGE_DIR"
-mkdir -p "$OUT_DIR" "$SWIFT_PACKAGE_DIR"
+rm -rf "$FFI_XCFRAMEWORK_OUT" "$XCFRAMEWORK_OUT"
+mkdir -p "$OUT_DIR" "$SWIFT_PACKAGE_DIR" "$BINDINGS_DIR"
 
 echo "==> Packaging lody_mobile_uniffiFFI.xcframework..."
 xcodebuild -create-xcframework \
-  -framework "$FFI_IOS_FRAMEWORK" \
-  -framework "$FFI_SIM_FRAMEWORK" \
+  "${XCFRAMEWORK_ARGS[@]}" \
   -output "$FFI_XCFRAMEWORK_OUT" >/dev/null
 
-cp "$SWIFT_FILE" "$SWIFT_PACKAGE_DIR/lody_mobile_uniffi.swift"
-mkdir -p "$BINDINGS_DIR"
-cp "$SWIFT_FILE" "$HEADER_FILE" "$MODULEMAP_FILE" "$BINDINGS_DIR/"
+copy_if_changed() {
+  local src="$1"
+  local dst="$2"
+  local src_hash dst_hash
+  src_hash="$(shasum -a 256 "$src" | awk '{print $1}')"
+  if [[ -f "$dst" ]]; then
+    dst_hash="$(shasum -a 256 "$dst" | awk '{print $1}')"
+    if [[ "$src_hash" == "$dst_hash" ]]; then
+      echo "==> Unchanged (mtime preserved): $dst"
+      return 0
+    fi
+  fi
+  cp "$src" "$dst"
+  echo "==> Updated: $dst"
+}
+
+copy_if_changed "$SWIFT_FILE" "$SWIFT_PACKAGE_DIR/lody_mobile_uniffi.swift"
+copy_if_changed "$SWIFT_FILE" "$BINDINGS_DIR/lody_mobile_uniffi.swift"
+copy_if_changed "$HEADER_FILE" "$BINDINGS_DIR/lody_mobile_uniffiFFI.h"
+copy_if_changed "$MODULEMAP_FILE" "$BINDINGS_DIR/lody_mobile_uniffiFFI.modulemap"
 
 echo "==> Built $FFI_XCFRAMEWORK_OUT"
-echo "==> Swift target source written to $SWIFT_PACKAGE_DIR/lody_mobile_uniffi.swift"
-echo "==> Swift bindings written to $BINDINGS_DIR"
+echo "==> Swift target source: $SWIFT_PACKAGE_DIR/lody_mobile_uniffi.swift"
+echo "==> Swift bindings:      $BINDINGS_DIR"
