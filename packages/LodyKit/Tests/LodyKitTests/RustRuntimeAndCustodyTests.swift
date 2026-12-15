@@ -108,6 +108,14 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     var resumeCount = 0
     var trimMemoryCount = 0
     var executedCommands: [String] = []
+    var commandActions: [String] {
+      lock.withLock {
+        executedCommands.compactMap { json in
+          let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+          return (root?["command"] as? [String: Any])?["action"] as? String
+        }
+      }
+    }
     var verifiedPlaintextWorkspaces: [String] = []
     var openedTodayPages: [(workspaceId: String, userId: String, date: String)] = []
     var todayCommands: [MobileTodayCommand] = []
@@ -1143,6 +1151,37 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertEqual(backend.lastErrorCode, "token_expired")
     XCTAssertEqual(runtime.backendKind, .rust)
     XCTAssertEqual(DataRuntimeDiagnostics.webViewInstantiationCount, before)
+  }
+
+  func testEncryptedStartUnlocksAndVerifiesLedgerBeforeActivation() async throws {
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    try pins.observe("ws", mode: .e2ee, genesis: String(repeating: "b", count: 64))
+    for refuse in [false, true] {
+      let client = MockMobileLodyClient()
+      let backend = RustRuntimeBackend(
+        rustRepoURL: dir.appendingPathComponent("repo"), modePins: pins, clientFactory: { _ in client }
+      )
+      defer { backend.stop(owner: nil) }
+      if refuse {
+        client.jsonReplyProvider = { json in
+          if json.contains("\"unlock\"") {
+            throw MobileClientError.failed(code: "unauthorized", message: "locked")
+          }
+          return "{}"
+        }
+      }
+      backend.start(workspace: "ws", owner: "one", userId: "user", genesisHash: nil)
+      if refuse {
+        try await waitForBridge { backend.errorCount == 1 }
+        XCTAssertEqual(client.commandActions, ["pin_security_mode", "unlock"])
+      } else {
+        try await waitForBridge { client.commandActions.contains("set_active") }
+        XCTAssertEqual(client.commandActions, ["pin_security_mode", "unlock", "sync_ledger", "set_active"])
+      }
+      XCTAssertTrue(client.verifiedPlaintextWorkspaces.isEmpty)
+    }
   }
 
   func testRustRejectsMissingOrConflictingEncryptedGenesis() throws {

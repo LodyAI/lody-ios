@@ -50,6 +50,17 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   private static let logger = Logger(subsystem: "ai.lody.mobile", category: "RustRuntimeBackend")
 
   #if DEBUG
+  func traceMachineOffer(_ params: NativeMachineOffer.Params, _ reply: NativeMachineOffer.Result) {
+    guard DataRuntimeDiagnostics.webViewForbidden else { return }
+    let known = ["pending", "claimed", "approved", "cancelled", "expired", "mac_mismatch"]
+    let status = known.contains(reply.status) ? reply.status : "other"
+    let token = reply.offer ?? ""
+    let commandMatches = !token.isEmpty && reply.cliCommand == "lody machine pair --e2ee-offer " + token
+    let remaining = (reply.expiresAt ?? 0) - Date().timeIntervalSince1970 * 1000
+    let approval = reply.autoApproved.map { $0 ? "true" : "false" } ?? "missing"
+    Self.logger.notice("Rust e2eeMachineOffer op=\(params.operation.rawValue, privacy: .public) status=\(status, privacy: .public) autoApproved=\(approval, privacy: .public) offerString=\(!token.isEmpty) commandMatches=\(commandMatches) remainingMs=\(remaining)")
+  }
+
   // Only report contract discriminators after decoding. Never log prompts, IDs or reply bodies.
   func traceWriteResult(_ method: String, _ result: Any) {
     guard DataRuntimeDiagnostics.webViewForbidden else { return }
@@ -195,7 +206,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       let linked = MobileLodyClientFactory.isRustLinked ? 1 : 0
       let forbidden = DataRuntimeDiagnostics.webViewForbidden ? 1 : 0
       Self.logger.notice("Rust runtime linked=\(linked) forbidWebView=\(forbidden) webViews=\(DataRuntimeDiagnostics.webViewInstantiationCount) issuer=\(config.authIssuerUrl, privacy: .public) encrypted=\(genesis != nil)")
-      activateWorkspace()
+      activateWorkspace(restoreCustody: genesis != nil)
     } catch {
       releaseClient()
       recordBackendError(operation: "start", error: error)
@@ -236,7 +247,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
 
   // set_active attaches the namespace, configures RepoEngine and emits a workspace-scoped Ready.
   // It can block on Streams token exchange, so keep it off the main actor.
-  private func activateWorkspace() {
+  private func activateWorkspace(restoreCustody: Bool = false) {
     guard activation == nil, let client, let workspace else { return }
     let scope = generation
     publish("syncing", reason: "rust_attach")
@@ -244,6 +255,15 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       guard let self, let client, !Task.isCancelled else { return }
       defer { if self.generation == scope { self.activation = nil } }
       do {
+        if restoreCustody {
+          // A new client starts locked even when the device already has custody.
+          // Only startup may restore keys. Resume must respect an explicit lock.
+          try await self.runClientBlocking {
+            _ = try client.executeE2eeCommand(.unlock, workspaceId: workspace)
+            _ = try client.executeE2eeCommand(.syncLedger, workspaceId: workspace)
+          }
+          guard !Task.isCancelled, self.generation == scope else { return }
+        }
         try await self.runClientBlocking {
           try client.executeWorkspaceCommand("set_active", workspaceId: workspace)
         }
@@ -455,7 +475,16 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     case .runtime(let eventJson):
       do {
         let envelope = try JSONDecoder().decode(RuntimeEventEnvelope.self, from: Data(eventJson.utf8))
-        guard attachment != .detached, envelope.workspaceId == nil || envelope.workspaceId == workspace else {
+        guard envelope.workspaceId == nil || envelope.workspaceId == workspace else {
+          throw MobileClientError.failed(code: "runtime_scope_mismatch", message: "Inactive workspace")
+        }
+        // Lock and unlock transitions fence the catalog attachment itself.
+        if case .e2eeStateChanged(let value) = envelope.event {
+          guard value.workspaceId == workspace else { return }
+          if DataRuntimeDiagnostics.webViewForbidden {
+            Self.logger.notice("Rust e2eeStateChanged state=\(value.state.rawValue, privacy: .public)")
+          }
+        } else if attachment == .detached {
           throw MobileClientError.failed(code: "runtime_scope_mismatch", message: "Inactive workspace")
         }
         if DataRuntimeDiagnostics.webViewForbidden {

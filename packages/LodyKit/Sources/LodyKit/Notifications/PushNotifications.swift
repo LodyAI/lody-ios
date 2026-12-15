@@ -92,6 +92,11 @@ final class PushNotifications: NSObject, OSNotificationClickListener, OSNotifica
   }
 
   private func startSDK() {
+    #if DEBUG
+    // Loopback self-hosts cannot provision a OneSignal identity for a test account.
+    if let host = URL(string: BackendEnvironment.site)?.host?.lowercased(),
+       ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host) { return }
+    #endif
     guard !sdkStarted, let appId = Bundle.main.object(forInfoDictionaryKey: "LodyOneSignalAppId") as? String,
           UUID(uuidString: appId) != nil else { return }
     sdkStarted = true
