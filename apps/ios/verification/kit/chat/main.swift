@@ -43,7 +43,7 @@ let liveFailedJSON = """
 {"itemId":"tool","type":"tool_call","title":"读取文件","status":"failed"}]}]
 """
 transcript.entries = try JSONDecoder().decode([ChatEntry].self, from: Data(liveFailedJSON.utf8))
-let liveFailed = transcript.rows().first { $0.processStartID == "tool" }!
+let liveFailed = transcript.rows().first { $0.kind == "summary" }!
 assert(!liveFailed.attention, "A failed command needs no special treatment")
 assert(liveFailed.running)
 assert(liveFailed.shines, "A live process with a failed tool must keep the shine")
@@ -75,7 +75,7 @@ let multiStep = """
 {"itemId":"final","type":"text","text":"结论"}]}]
 """
 transcript.entries = try JSONDecoder().decode([ChatEntry].self, from: Data(multiStep.utf8))
-assert(transcript.rows().map(\.kind) == ["text", "summary", "summary", "text", "summary", "summary", "text"])
+assert(transcript.rows().map(\.kind) == ["text", "summary", "text", "summary", "text"])
 assert(transcript.rows(processEntryID: "steps", processStartID: "think1").map(\.itemID) == ["think1", "read"])
 assert(transcript.rows(processEntryID: "steps", processStartID: "think2").map(\.itemID) == ["think2", "write"])
 let closedSegments = transcript.rows().filter { $0.kind == "summary" }
@@ -137,7 +137,7 @@ var segmentEntries = try JSONDecoder().decode([ChatEntry].self, from: Data(multi
 segmentEntries[0].items = Array(segmentEntries[0].items.prefix(3))
 segmentStream.receive(segmentEntries, animate: false, at: 10)
 let activeSegment = ChatTranscript(entries: segmentStream.presentation).rows().first { $0.kind == "summary" }!
-assert(activeSegment.processStartID == "__thought__" && !activeSegment.running)
+assert(activeSegment.processStartID == "__thought__" && activeSegment.running)
 assert(ChatTranscript(entries: segmentStream.presentation).rows().last?.running == true)
 segmentEntries[0].items = Array(try JSONDecoder().decode([ChatEntry].self, from: Data(multiStep.utf8))[0].items.prefix(6))
 segmentStream.receive(segmentEntries, animate: true, at: 33)
@@ -146,7 +146,7 @@ assert(segmentRows[0].id == activeSegment.id && !segmentRows[0].running && !segm
 assert(segmentRows[0].text.contains("native.chat.transcript.status.workedFor") && !segmentRows[0].text.contains("native.chat.transcript.activity.thought"),
   "A completed segment replaces thinking copy with its frozen elapsed time")
 assert(segmentStream.presentation[0].items[1].processDurationMs == 23_000)
-assert(segmentRows.filter(\.running).map(\.processStartID) == ["write"] && segmentRows.last?.shines == true,
+assert(segmentRows.filter(\.running).map(\.id) == ["steps:process:think2"] && segmentRows.last?.shines == true,
   "Only the trailing tool group keeps processing")
 segmentEntries[0].items.append(try JSONDecoder().decode(ChatItem.self, from: Data(
   #"{"itemId":"housekeeping","type":"subagent_task","skipTranscript":true}"#.utf8
@@ -420,7 +420,7 @@ let liveThink = """
 {"itemId":"read","type":"tool_call","kind":"read","status":"in_progress"}]}]
 """
 transcript.entries = try JSONDecoder().decode([ChatEntry].self, from: Data(liveThink.utf8))
-let liveSummary = transcript.rows().first { $0.processStartID == "read" }!
+let liveSummary = transcript.rows().first { $0.kind == "summary" }!
 assert(liveSummary.running && liveSummary.shines)
 assert(!liveSummary.text.contains("native.chat.transcript.status.running"), liveSummary.text)
 // Earlier process groups finish independently while only the latest group stays live.
@@ -431,10 +431,11 @@ transcript.entries[0].items.append(try JSONDecoder().decode(ChatItem.self, from:
   #"{"itemId":"next-thought","type":"thought","text":"Next step"}"#.utf8
 )))
 let liveGroups = transcript.rows().filter { $0.kind == "summary" }
-assert(liveGroups.count == 3)
-assert(liveGroups[0].text.contains("native.chat.transcript.activity.thought"))
+assert(liveGroups.count == 2)
+assert(liveGroups[0].text.contains("native.chat.transcript.activity.readFiles"))
+assert(!liveGroups[0].text.contains("native.chat.transcript.activity.thought"))
 assert(liveGroups.last?.text.contains("native.chat.transcript.activity.thinking") == true)
-assert(liveGroups.map(\.running) == [false, false, true])
+assert(liveGroups.map(\.running) == [false, true])
 transcript.entries[0].finished = true
 let finishedGroup = transcript.rows().first { $0.kind == "summary" }!
 assert(!finishedGroup.running)
@@ -1041,14 +1042,16 @@ let runningHangRows = ChatTranscript(entries: runningHang).rows(now: 30_000)
 assert(runningHangRows.last?.kind == "tasksHeader", "A running turn's task output follows its transcript")
 print("Task output stays below the transcript for finished, held and running turns")
 
-// Thoughts are separate default-closed disclosures across every provider: streaming, toggles and finished work retain their order.
-let dshThoughtsJSON = #"[{"id":"dsh-fold","role":"assistant","status":"running","finished":false,"items":[{"itemId":"think","type":"thought","text":"Private reasoning"},{"itemId":"tool","type":"tool_call","kind":"read","title":"Read"},{"itemId":"reply","type":"text","text":"Answer"}]}]"#
+// Thoughts and tools share default-closed disclosures across every provider: streaming, toggles and finished work retain their order.
+let dshThoughtsJSON = #"[{"id":"dsh-fold","role":"assistant","status":"running","finished":false,"items":[{"itemId":"think","type":"thought","text":"Private reasoning"},{"itemId":"tool","type":"tool_call","kind":"read","title":"Read","hasDetail":true},{"itemId":"again","type":"thought","text":"Next"},{"itemId":"run","type":"tool_call","kind":"execute","title":"Run"},{"itemId":"reply","type":"text","text":"Answer"}]}]"#
 var dshThoughts = ChatTranscript(entries: try JSONDecoder().decode([ChatEntry].self, from: Data(dshThoughtsJSON.utf8)))
 let dshClosed = dshThoughts.rows()
-assert(!dshClosed.contains { $0.itemID == "think" })
+assert(dshClosed.map(\.kind) == ["summary", "text"])
 assert(dshClosed.contains { $0.processStartID == "__thought__" && !$0.disclosed })
 dshThoughts.expandedThoughts.insert("dsh-fold:process")
 let dshOpen = dshThoughts.rows()
+assert(dshOpen.dropFirst().map(\.itemID) == ["think", "tool", "again", "run", "reply"])
+assert(dshOpen.contains { $0.itemID == "tool" && $0.actionable && $0.text == "Read" })
 assert(dshOpen.contains { $0.itemID == "think" && $0.text == "Private reasoning" && $0.symbol.isEmpty })
 assert(dshOpen.contains { $0.processStartID == "__thought__" && $0.disclosed })
 dshThoughts.expandedThoughts.removeAll()

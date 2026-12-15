@@ -576,4 +576,71 @@ final class TextViewTests: XCTestCase {
     XCTAssertEqual(textView.text, baseline.text)
     XCTAssertEqual(textView.selectedRange, baseline.selectedRange)
   }
+
+  func testSetMarkedTextDoesNotEmitIntermediateNonZeroSelectionToExternalDelegate() throws {
+    final class DelegateSpy: NSObject, UITextViewDelegate {
+      var selectionSnapshots: [(range: NSRange, hasMarkedText: Bool)] = []
+      var changeSnapshots: [(text: String, range: NSRange, hasMarkedText: Bool)] = []
+
+      func textViewDidChangeSelection(_ textView: UITextView) {
+        selectionSnapshots.append((textView.selectedRange, textView.markedTextRange != nil))
+      }
+
+      func textViewDidChange(_ textView: UITextView) {
+        changeSnapshots.append((textView.text ?? "", textView.selectedRange, textView.markedTextRange != nil))
+      }
+    }
+
+    let view = LexicalView(editorConfig: EditorConfig(theme: Theme(), plugins: []), featureFlags: FeatureFlags())
+    let textView = view.textView
+    let spy = DelegateSpy()
+    textView.delegate = spy
+
+    textView.insertText("@")
+    spy.selectionSnapshots.removeAll()
+    spy.changeSnapshots.removeAll()
+
+    textView.setMarkedText("ne\u{2006}on", selectedRange: NSRange(location: 5, length: 0))
+
+    XCTAssertTrue(
+      spy.selectionSnapshots.allSatisfy { !($0.range.length > 0 && !$0.hasMarkedText) },
+      "Reconciler temporary selection must not leak to externalDelegate during setMarkedText: \(spy.selectionSnapshots)"
+    )
+    XCTAssertGreaterThanOrEqual(spy.changeSnapshots.count, 1)
+    XCTAssertTrue(
+      spy.changeSnapshots.allSatisfy { $0.text == "@ne\u{2006}on" && $0.range == NSRange(location: 6, length: 0) && $0.hasMarkedText },
+      "Every textViewDidChange snapshot during setMarkedText must reflect the final marked state: \(spy.changeSnapshots)"
+    )
+
+    textView.unmarkText()
+    XCTAssertNil(textView.markedTextRange)
+    XCTAssertFalse(textView.editor.isComposing())
+    XCTAssertNil(textView.interceptNextSelectionChangeAndReplaceWithRange)
+  }
+
+  func testPerformProgrammaticUpdateValidatesBoundsAndClearsMarkedTextInOnePass() throws {
+    let view = LexicalView(editorConfig: EditorConfig(theme: Theme(), plugins: []), featureFlags: FeatureFlags())
+    let textView = view.textView
+    textView.insertText("前缀 @")
+    textView.setMarkedText("ne\u{2006}on", selectedRange: NSRange(location: 5, length: 0))
+    XCTAssertNotNil(textView.markedTextRange)
+
+    // Out-of-bounds range must fail before touching active IME marked text.
+    let rejected = textView.performProgrammaticUpdate(replacing: NSRange(location: 0, length: 99)) { selection in
+      try selection.insertText("bad")
+    }
+    XCTAssertFalse(rejected)
+    XCTAssertNotNil(textView.markedTextRange)
+    XCTAssertEqual(textView.text, "前缀 @ne\u{2006}on")
+
+    // Valid range clears marked text and applies replacement in a single reconcile pass.
+    let applied = textView.performProgrammaticUpdate(replacing: NSRange(location: 3, length: 6)) { selection in
+      try selection.insertText("Neon ")
+    }
+    XCTAssertTrue(applied)
+    XCTAssertNil(textView.markedTextRange)
+    XCTAssertFalse(textView.editor.isComposing())
+    XCTAssertEqual(textView.text, "前缀 Neon ")
+    XCTAssertEqual(textView.selectedRange, NSRange(location: 8, length: 0))
+  }
 }

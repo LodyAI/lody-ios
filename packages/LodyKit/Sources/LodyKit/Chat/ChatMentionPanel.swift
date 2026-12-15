@@ -71,7 +71,70 @@ struct ChatMentionItem: Decodable, Equatable {
   }
 
   func matches(_ query: String) -> Bool {
-    query.isEmpty || (name + " " + path + " " + subtitle).localizedStandardContains(query)
+    !Self.ranked([self], query: query).isEmpty
+  }
+
+  /// Filters and ranks items for a non-empty query, preserving input order when the query is empty
+  /// or when two items tie on match relevance.
+  static func ranked(_ items: [ChatMentionItem], query: String) -> [ChatMentionItem] {
+    ChatMentionMatcher.rank(items, query: query) { $0.searchFields }
+  }
+
+  private var searchFields: [ChatMentionMatcher.Field] {
+    var fields: [ChatMentionMatcher.Field] = []
+    var seen: Set<String> = []
+
+    // Inserted strictly in priority order (primary -> alias -> path -> subtitle -> fallback),
+    // so cross-tier dedup never drops a higher-priority match for an identical string.
+    func add(_ value: String?, as make: (String) -> ChatMentionMatcher.Field) {
+      guard let value, !value.isEmpty, seen.insert(value).inserted else { return }
+      fields.append(make(value))
+    }
+
+    switch category {
+    case "shortcut":
+      let token = insertText ?? name
+      if token.hasPrefix("/shortcut:") {
+        add(String(token.dropFirst("/shortcut:".count)), as: ChatMentionMatcher.Field.primary)
+      }
+      if name.hasPrefix("/") {
+        add(String(name.dropFirst()), as: ChatMentionMatcher.Field.primary)
+      }
+      add(name, as: ChatMentionMatcher.Field.primary)
+      add(insertText, as: ChatMentionMatcher.Field.primary)
+      // A prompt shortcut's subtitle holds its human display name (`entry.name`), not long prose.
+      add(subtitle, as: ChatMentionMatcher.Field.alias)
+      add(path, as: ChatMentionMatcher.Field.fallback)
+    case "file":
+      add((path as NSString).lastPathComponent, as: ChatMentionMatcher.Field.primary)
+      add(name, as: ChatMentionMatcher.Field.primary)
+      add(path, as: ChatMentionMatcher.Field.path)
+      add(subtitle, as: ChatMentionMatcher.Field.subtitle)
+    case "skill", "cmd":
+      add(name, as: ChatMentionMatcher.Field.primary)
+      if let token = insertText {
+        add(String(token.drop(while: { $0 == "$" || $0 == "/" || $0 == "@" })), as: ChatMentionMatcher.Field.alias)
+        add(token, as: ChatMentionMatcher.Field.alias)
+      }
+      add(subtitle, as: ChatMentionMatcher.Field.subtitle)
+      add(path, as: ChatMentionMatcher.Field.fallback)
+    case "issue", "pr":
+      add(name, as: ChatMentionMatcher.Field.primary)
+      if let token = insertText {
+        add(token, as: ChatMentionMatcher.Field.alias)
+        if token.hasPrefix("#") {
+          add(String(token.dropFirst()), as: ChatMentionMatcher.Field.alias)
+        }
+      }
+      add(subtitle, as: ChatMentionMatcher.Field.subtitle)
+      add(path, as: ChatMentionMatcher.Field.fallback)
+    default:
+      add(name, as: ChatMentionMatcher.Field.primary)
+      add(subtitle, as: ChatMentionMatcher.Field.subtitle)
+      add(path, as: ChatMentionMatcher.Field.fallback)
+    }
+
+    return fields
   }
 
   var content: UIListContentConfiguration {
@@ -113,10 +176,11 @@ final class ChatMentionPanel: UIView {
   private let navigation = UINavigationController()
   private let root: ChatMentionLevelController
   private var catalog: [ChatMentionItem] = []
-  private(set) var query = ""
-  private(set) var scoped: String?
+  private(set) var activeMention: ActiveMention?
+  var query: String { activeMention?.query ?? "" }
+  var scoped: String? { activeMention?.scope }
+  private var range: NSRange? { activeMention?.range }
   private var applyingEdit = false
-  private var range: NSRange?
   private var dismissedText: String?
   private var browserDraft: (text: String, range: NSRange)?
   private weak var input: UITextView?
@@ -206,43 +270,170 @@ final class ChatMentionPanel: UIView {
     }
   }
 
+  enum MentionTrigger: Equatable {
+    case at
+    case skill
+    case slash
+
+    init?(character: Character) {
+      switch character {
+      case "@": self = .at
+      case "$", "￥", "¥": self = .skill
+      case "/": self = .slash
+      default: return nil
+      }
+    }
+  }
+
+  struct ActiveMention: Equatable {
+    let range: NSRange
+    let trigger: MentionTrigger
+    let scope: String?
+    let query: String
+  }
+
+  private struct PrefixSlice {
+    let text: String
+    let endOffset: Int
+    private let mapOffset: (Int) -> Int?
+
+    init(text: String, endOffset: Int, mapOffset: @escaping (Int) -> Int?) {
+      self.text = text
+      self.endOffset = endOffset
+      self.mapOffset = mapOffset
+    }
+
+    func originalOffset(forNormalizedUTF16Offset offset: Int) -> Int? {
+      mapOffset(offset)
+    }
+  }
+
+  private static let triggerCharacters = "@$￥¥/"
+  private static let triggerPattern = "(?:^|\\s)[@$￥¥][^\\s@$￥¥]*$|^/[^\\s/]*$"
+
+  private static func markedRange(in input: UITextView) -> NSRange? {
+    guard let marked = input.markedTextRange else { return nil }
+    let location = input.offset(from: input.beginningOfDocument, to: marked.start)
+    let length = input.offset(from: marked.start, to: marked.end)
+    guard location != NSNotFound, length != NSNotFound, location >= 0, length > 0 else { return nil }
+    return NSRange(location: location, length: length)
+  }
+
+  static func activeMention(in input: UITextView) -> ActiveMention? {
+    activeMention(text: input.text ?? "", selection: input.selectedRange, markedRange: markedRange(in: input))
+  }
+
   // NSString ranges match UITextView selections, including emoji before the trigger.
   static func activeRange(text: String, selection: NSRange) -> NSRange? {
-    let text = text as NSString
+    activeMention(text: text, selection: selection)?.range
+  }
+
+  static func activeMention(text: String, selection: NSRange, markedRange: NSRange? = nil) -> ActiveMention? {
+    guard let slice = prefixSlice(text: text as NSString, selection: selection, markedRange: markedRange),
+          let token = slice.text.range(of: triggerPattern, options: .regularExpression),
+          let at = slice.text[token].firstIndex(where: { triggerCharacters.contains($0) }),
+          let trigger = MentionTrigger(character: slice.text[at]) else { return nil }
+    let normalizedStart = NSRange(at..<slice.text.endIndex, in: slice.text).location
+    guard let originalStart = slice.originalOffset(forNormalizedUTF16Offset: normalizedStart) else { return nil }
+    var query = String(slice.text[slice.text.index(after: at)...])
+    var scope: String?
+    switch trigger {
+    case .skill:
+      scope = "skill"
+    case .slash:
+      scope = "cmd"
+    case .at:
+      if let colon = query.firstIndex(of: ":") {
+        let namespace = String(query[..<colon])
+        if ChatMentionItem.categories.contains(namespace) {
+          scope = namespace
+          query = String(query[query.index(after: colon)...])
+        }
+      }
+    }
+    return ActiveMention(
+      range: NSRange(location: originalStart, length: slice.endOffset - originalStart),
+      trigger: trigger,
+      scope: scope,
+      query: query
+    )
+  }
+
+  private static func prefixSlice(text: NSString, selection: NSRange, markedRange: NSRange?) -> PrefixSlice? {
+    if let markedRange, markedRange.length > 0 {
+      let markedEnd = NSMaxRange(markedRange)
+      guard markedRange.location >= 0, markedEnd <= text.length,
+            selection.location >= markedRange.location, NSMaxRange(selection) <= markedEnd else { return nil }
+      let committedPrefix = text.substring(to: markedRange.location)
+      let markedText = text.substring(with: markedRange)
+      let (normalizedMarked, markedOffsets) = normalizeMarkedText(markedText, startOffset: markedRange.location)
+      return PrefixSlice(text: committedPrefix + normalizedMarked, endOffset: markedEnd) { offset in
+        if offset < markedRange.location { return offset }
+        let markedIndex = offset - markedRange.location
+        guard markedIndex >= 0, markedIndex < markedOffsets.count else { return nil }
+        return markedOffsets[markedIndex]
+      }
+    }
     guard selection.length == 0, selection.location > 0, selection.location <= text.length else { return nil }
-    let prefix = text.substring(to: selection.location)
-    guard let token = prefix.range(of: "(?:^|\\s)[@$￥¥][^\\s@$￥¥]*$|^/[^\\s/]*$", options: .regularExpression),
-          let at = prefix[token].firstIndex(where: { "@$￥¥/".contains($0) }) else { return nil }
-    return NSRange(at..<prefix.endIndex, in: prefix)
+    return PrefixSlice(text: text.substring(to: selection.location), endOffset: selection.location) { $0 }
+  }
+
+  /// Strips Chinese IME Pinyin syllable separators inside marked text (such as iOS Pinyin's
+  /// U+2006 six-per-em space, spaces between syllables, and WeType apostrophes) while mapping
+  /// each kept UTF-16 code unit back to its original UTF-16 offset in the composer text.
+  private static func normalizeMarkedText(_ markedText: String, startOffset: Int) -> (String, [Int]) {
+    let scalars = Array(markedText.unicodeScalars)
+    var normalized = String()
+    normalized.reserveCapacity(markedText.count)
+    var offsets: [Int] = []
+    offsets.reserveCapacity((markedText as NSString).length)
+    var utf16Offset = startOffset
+    var inMarkedWord = false
+
+    for index in scalars.indices {
+      let scalar = scalars[index]
+      let utf16Length = scalar.utf16.count
+      let skip: Bool
+      if !inMarkedWord {
+        skip = false
+      } else if scalar.value == 0x2006 || scalar.value == 0x200B || scalar.value == 0x0027 || scalar.value == 0x2019 {
+        skip = true
+      } else if scalar.value == 0x0020 || scalar.value == 0x00A0 {
+        skip = scalars[(index + 1)...].contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+      } else {
+        skip = false
+      }
+      if !skip {
+        normalized.unicodeScalars.append(scalar)
+        for delta in 0..<utf16Length {
+          offsets.append(utf16Offset + delta)
+        }
+        let isBreak = CharacterSet.whitespacesAndNewlines.contains(scalar) || triggerCharacters.unicodeScalars.contains(scalar)
+        inMarkedWord = !isBreak
+      }
+      utf16Offset += utf16Length
+    }
+    return (normalized, offsets)
   }
 
   func update(input: UITextView, items: [ChatMentionItem], enabled: Bool = true) {
     guard !applyingEdit else { return }
     self.input = input
     catalog = items
-    range = Self.activeRange(text: input.text ?? "", selection: input.selectedRange)
-    let correction: UITextAutocorrectionType = range != nil && enabled ? .no : .default
-    if input.autocorrectionType != correction {
+    let detected = Self.activeMention(in: input)
+    let correction: UITextAutocorrectionType = detected != nil && enabled ? .no : .default
+    // Invariant: Never call reloadInputViews() while IME marked text is active — toggling input
+    // views mid-composition resets the keyboard session and drops Pinyin preedit / candidates.
+    if input.markedTextRange == nil, input.autocorrectionType != correction {
       input.autocorrectionType = correction
       input.reloadInputViews()
     }
-    guard input.isFirstResponder, input.markedTextRange == nil, browserDraft == nil,
-          enabled, let range, dismissedText != input.text else {
+    guard input.isFirstResponder, browserDraft == nil,
+          enabled, let detected, dismissedText != input.text else {
       reset(animated: true)
       return
     }
-    query = ((input.text ?? "") as NSString).substring(with: NSRange(location: range.location + 1, length: range.length - 1))
-    let trigger = ((input.text ?? "") as NSString).substring(with: NSRange(location: range.location, length: 1))
-    scoped = nil
-    if ["$", "￥", "¥"].contains(trigger) { scoped = "skill" }
-    if trigger == "/" { scoped = "cmd" }
-    if trigger == "@", let colon = query.firstIndex(of: ":") {
-      let namespace = String(query[..<colon])
-      if ChatMentionItem.categories.contains(namespace) {
-        scoped = namespace
-        query = String(query[query.index(after: colon)...])
-      }
-    }
+    activeMention = detected
     // At the root nothing to offer closes the panel; a pushed level shows its own empty state.
     if navigation.viewControllers.count <= 1 && rows(for: .root).isEmpty {
       reset(animated: true)
@@ -257,14 +448,28 @@ final class ChatMentionPanel: UIView {
 
   /// The rows one level shows for the current query.
   func rows(for level: ChatMentionLevel) -> [ChatMentionItem] {
+    Self.rows(for: level, catalog: catalog, query: query, scoped: scoped)
+  }
+
+  /// Pure projection of visible rows for one mention level.
+  /// `/` (`scoped == "cmd"`) always partitions prompt shortcuts ahead of agent commands and ranks
+  /// within each partition independently.
+  nonisolated static func rows(
+    for level: ChatMentionLevel,
+    catalog: [ChatMentionItem],
+    query: String,
+    scoped: String?
+  ) -> [ChatMentionItem] {
     let items = catalog.filter { $0.kind != "category" }
     switch level {
     case .root:
       guard query.isEmpty && scoped == nil else {
-        let matches = items.filter { $0.inScope(scoped) && $0.matches(query) }
+        let candidates = items.filter { $0.inScope(scoped) }
         // `/` leads with prompt shortcuts, then the agent's commands (web's category order).
-        guard scoped == "cmd" else { return matches }
-        return matches.filter { $0.category == "shortcut" } + matches.filter { $0.category != "shortcut" }
+        guard scoped == "cmd" else { return ChatMentionItem.ranked(candidates, query: query) }
+        let shortcuts = ChatMentionItem.ranked(candidates.filter { $0.category == "shortcut" }, query: query)
+        let commands = ChatMentionItem.ranked(candidates.filter { $0.category != "shortcut" }, query: query)
+        return shortcuts + commands
       }
       let provided = catalog.filter { $0.kind == "category" }
       if !provided.isEmpty { return provided }
@@ -276,19 +481,19 @@ final class ChatMentionPanel: UIView {
     case .category(let category):
       let scopedItems = items.filter { $0.category == category }
       if category == "file" && query.isEmpty { return scopedItems.filter { Self.parent($0.path).isEmpty } }
-      return scopedItems.filter { $0.matches(query) }
+      return ChatMentionItem.ranked(scopedItems, query: query)
     case .directory(let path):
       let files = items.filter { $0.category == "file" }
       if query.isEmpty { return files.filter { Self.parent($0.path) == path } }
-      return files.filter { $0.path.hasPrefix(path + "/") && $0.matches(query) }
+      return ChatMentionItem.ranked(files.filter { $0.path.hasPrefix(path + "/") }, query: query)
     }
   }
 
-  static func title(_ category: String) -> String {
+  nonisolated static func title(_ category: String) -> String {
     String(localized: String.LocalizationValue("native.chat.mention." + (ChatMentionItem.labels[category] ?? category)), bundle: .lody)
   }
 
-  private static func parent(_ path: String) -> String { (path as NSString).deletingLastPathComponent }
+  private nonisolated static func parent(_ path: String) -> String { (path as NSString).deletingLastPathComponent }
 
   /// A row was chosen: categories and folders open their level; anything else is inserted.
   func choose(_ item: ChatMentionItem) {
@@ -417,6 +622,7 @@ final class ChatMentionPanel: UIView {
 
   /// Hide and return to the categories, so the next trigger starts at the top.
   private func reset(animated: Bool) {
+    activeMention = nil
     shortcutWarmup?.cancel()
     shortcutWarmup = nil
     shortcutBodies = [:]
@@ -424,15 +630,35 @@ final class ChatMentionPanel: UIView {
     if navigation.viewControllers.count > 1 { navigation.popToRootViewController(animated: false) }
   }
 
+  /// Balanced marked-text teardown for plain `UITextView` hosts (Lexical `ChatComposerInput`
+  /// handles this internally via `TextView.performProgrammaticUpdate(replacing:_:)`).
+  private static func performReplacingMarkedTextIfNeeded(in input: UITextView, _ change: () -> Void) {
+    let hadMarkedText = input.markedTextRange != nil
+    if hadMarkedText {
+      input.inputDelegate?.textWillChange(input)
+      input.inputDelegate?.selectionWillChange(input)
+    }
+    defer {
+      if hadMarkedText {
+        input.inputDelegate?.textDidChange(input)
+        input.inputDelegate?.selectionDidChange(input)
+      }
+    }
+    if hadMarkedText { input.unmarkText() }
+    change()
+  }
+
   func open(input: UITextView) {
     dismissedText = nil
     input.becomeFirstResponder()
-    if Self.activeRange(text: input.text ?? "", selection: input.selectedRange) == nil {
-      let text = (input.text ?? "") as NSString
-      let caret = input.selectedRange.location
-      var prefix = ""
-      if caret > 0 && text.substring(to: caret).last?.isWhitespace == false { prefix = " " }
-      input.insertText(prefix + "@")
+    if Self.activeMention(in: input) == nil {
+      Self.performReplacingMarkedTextIfNeeded(in: input) {
+        let text = (input.text ?? "") as NSString
+        let caret = input.selectedRange.location
+        var prefix = ""
+        if caret > 0 && text.substring(to: caret).last?.isWhitespace == false { prefix = " " }
+        input.insertText(prefix + "@")
+      }
     }
     onChange?()
   }
@@ -454,25 +680,21 @@ final class ChatMentionPanel: UIView {
     let currentLength = ((input.text ?? "") as NSString).length
     guard NSMaxRange(range) <= currentLength, currentLength - range.length + (text as NSString).length <= 32000 else { return }
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-    applyingEdit = true
     if let composer = input as? ChatComposerInput {
       let resolved = item.resolvedReference
-      composer.insertReference(
-        resolved.token,
-        label: resolved.label,
-        copyText: resolved.copyText,
-        replacing: range
-      )
-      applyingEdit = false
-      onChange?()
+      edit {
+        composer.insertReference(resolved.token, label: resolved.label, copyText: resolved.copyText, replacing: range)
+      }
       return
     }
-    input.selectedRange = range
-    input.insertText(text)
-    applyingEdit = false
-    input.textStorage.addAttribute(.foregroundColor, value: UIColor.lodyAccent, range: NSRange(location: range.location, length: (text as NSString).length - 1))
-    input.typingAttributes[.foregroundColor] = UIColor.label
-    onChange?()
+    edit {
+      Self.performReplacingMarkedTextIfNeeded(in: input) {
+        input.selectedRange = range
+        input.insertText(text)
+      }
+      input.textStorage.addAttribute(.foregroundColor, value: UIColor.lodyAccent, range: NSRange(location: range.location, length: (text as NSString).length - 1))
+      input.typingAttributes[.foregroundColor] = UIColor.label
+    }
   }
 }
 

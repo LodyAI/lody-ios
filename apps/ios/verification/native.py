@@ -48,6 +48,7 @@ LODY_KIT_SUITES = {
     'markdown-links': 'MarkdownLinkTests',
     'home-create': 'HomeCreateButtonTests',
     'machines': 'MachinesSettingsTests',
+    'mention-matching': 'MentionMatchingTests',
     'session-automation': 'SessionAutomationTests',
     'session-composer': 'SessionComposerModelTests',
     'session-more-menu': 'SessionMoreMenuTests',
@@ -199,6 +200,8 @@ for files in checks.values():
         files.append('Chat/ChatReferenceNode.swift')
     if 'LodyUIVerify.swift' not in files and ('Chat/ChatSendHandoff.swift' in files or 'Chat/ChatMentionPanel.swift' in files):
         files.insert(0, 'LodyUIVerify.swift')
+    if 'Chat/ChatMentionPanel.swift' in files and 'Chat/ChatMentionMatcher.swift' not in files:
+        files.append('Chat/ChatMentionMatcher.swift')
     if 'Auth/AuthAPI.swift' in files or 'Cloud/LocalStore.swift' in files:
         if 'Auth/WorkspaceModePins.swift' not in files:
             files.append('Auth/WorkspaceModePins.swift')

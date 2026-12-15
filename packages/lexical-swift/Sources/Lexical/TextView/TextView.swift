@@ -24,6 +24,11 @@ protocol LexicalTextViewDelegate: NSObjectProtocol {
   internal let pasteboard = UIPasteboard.general
   internal let pasteboardIdentifier = "x-lexical-nodes"
   internal var isUpdatingNativeSelection = false
+  // Invariant: Reconciler.updateEditorState installs a transient non-empty selectedRange over
+  // marked text before setMarkedTextFromReconciler sets markedTextRange. Suppress external
+  // textViewDidChangeSelection forwarding during setMarkedTextInternal so observers (e.g.
+  // ChatMentionPanel) never see a bogus unmarked range selection and reset or pop navigation.
+  fileprivate var isApplyingMarkedText = false
   private let textLayoutManagerDelegate = TextLayoutManagerDelegate()
   fileprivate weak var externalDelegate: UITextViewDelegate?
 
@@ -303,28 +308,11 @@ protocol LexicalTextViewDelegate: NSObjectProtocol {
     }
 
     if markedTextRange != nil {
-      let oldIsUpdatingNative = isUpdatingNativeSelection
-      isUpdatingNativeSelection = true
-      unmarkTextWithoutUpdate()
-      isUpdatingNativeSelection = oldIsUpdatingNative
-      editor.compositionKey = nil
+      clearMarkedTextWithoutReconcile()
     }
 
     let expectedSelectionLocation = nsRange.location + text.lengthAsNSString()
-    textStorage.mode = TextStorageEditingMode.controllerMode
-    defer {
-      textStorage.mode = TextStorageEditingMode.none
-    }
-
-    try? editor.update {
-      guard let editorState = getActiveEditorState() else { return }
-      let nativeSelection = NativeSelection(range: nsRange, affinity: .forward)
-      if !(try getSelection() is RangeSelection) {
-        guard let newSelection = RangeSelection(nativeSelection: nativeSelection) else { return }
-        editorState.selection = newSelection
-      }
-      guard let selection = try getSelection() as? RangeSelection else { return }
-      try selection.applyNativeSelection(nativeSelection)
+    try? replaceRangeInEditor(nsRange, textStorage: textStorage) { selection in
       if text == "\n" || text == "\u{2029}" {
         try selection.insertParagraph()
       } else if text == "\u{2028}" {
@@ -333,25 +321,110 @@ protocol LexicalTextViewDelegate: NSObjectProtocol {
         try selection.insertText(text)
       }
     }
-    showPlaceholderText()
 
     if selectedRange.length != 0 || selectedRange.location != expectedSelectionLocation {
       inputDelegateProxy.sendSelectionChangedIgnoringSuspended(self)
     }
   }
 
-  // MARK: Marked text
+  /// Runs a programmatic Lexical mutation over `range` in a single reconcile pass.
+  ///
+  /// Invariants:
+  /// - Validates `range` before touching IME state so out-of-bounds calls never drop marked text.
+  /// - When IME marked text is active, clears it without an extra reconcile pass, dirties any
+  ///   previously marked nodes inside the same `editor.update`, and wraps the edit in balanced
+  ///   `UITextInputDelegate` text+selection notifications (via `defer`) so system Pinyin and
+  ///   third-party keyboards (e.g. WeType) discard their preedit buffer even when the replacement
+  ///   keeps the same UTF-16 length and caret offset.
+  @discardableResult
+  open func performProgrammaticUpdate(
+    replacing range: NSRange,
+    _ mutate: (RangeSelection) throws -> Void
+  ) -> Bool {
+    let currentLength = ((text ?? "") as NSString).length
+    guard range.location >= 0, NSMaxRange(range) <= currentLength,
+      let textStorage = textStorage as? TextStorage
+    else { return false }
 
-  override open func setAttributedMarkedText(_ markedText: NSAttributedString?, selectedRange: NSRange) {
-    editor.log(.UITextView, .verbose)
-    if let markedText {
-      setMarkedTextInternal(markedText.string, selectedRange: selectedRange)
-      externalDelegate?.textViewDidChange?(self)
-    } else {
-      unmarkText()
+    let hadMarkedText = markedTextRange != nil
+    let previousMarkedRange = hadMarkedText ? editor.getNativeSelection().markedRange : nil
+    do {
+      if hadMarkedText {
+        inputDelegate?.textWillChange(self)
+        inputDelegate?.selectionWillChange(self)
+      }
+      defer {
+        if hadMarkedText {
+          inputDelegate?.textDidChange(self)
+          inputDelegate?.selectionDidChange(self)
+        }
+      }
+      if hadMarkedText {
+        clearMarkedTextWithoutReconcile()
+      }
+      try replaceRangeInEditor(range, dirtying: previousMarkedRange, textStorage: textStorage, mutate)
+    } catch {
+      return false
+    }
+    externalDelegate?.textViewDidChange?(self)
+    return true
+  }
+
+  private func clearMarkedTextWithoutReconcile() {
+    interceptNextSelectionChangeAndReplaceWithRange = nil
+    let oldIsUpdatingNative = isUpdatingNativeSelection
+    isUpdatingNativeSelection = true
+    unmarkTextWithoutUpdate()
+    isUpdatingNativeSelection = oldIsUpdatingNative
+    editor.compositionKey = nil
+  }
+
+  private func markNodesDirty(in range: NSRange) throws {
+    guard let anchor = try pointAtStringLocation(range.location, searchDirection: .forward, rangeCache: editor.rangeCache),
+      let focus = try pointAtStringLocation(range.location + range.length, searchDirection: .forward, rangeCache: editor.rangeCache)
+    else { return }
+    let rangeSelection = RangeSelection(anchor: anchor, focus: focus, format: TextFormat())
+    for node in try rangeSelection.getNodes() {
+      internallyMarkNodeAsDirty(node: node, cause: .userInitiated)
     }
   }
 
+  private func replaceRangeInEditor(
+    _ range: NSRange,
+    dirtying previousMarkedRange: NSRange? = nil,
+    textStorage: TextStorage,
+    _ mutate: (RangeSelection) throws -> Void
+  ) throws {
+    textStorage.mode = TextStorageEditingMode.controllerMode
+    defer {
+      textStorage.mode = TextStorageEditingMode.none
+    }
+    try editor.update {
+      if let previousMarkedRange {
+        try? markNodesDirty(in: previousMarkedRange)
+      }
+      guard let editorState = getActiveEditorState() else { return }
+      let nativeSelection = NativeSelection(range: range, affinity: .forward)
+      if !(try getSelection() is RangeSelection) {
+        guard let newSelection = RangeSelection(nativeSelection: nativeSelection) else { return }
+        editorState.selection = newSelection
+      }
+      guard let selection = try getSelection() as? RangeSelection else { return }
+      try selection.applyNativeSelection(nativeSelection)
+      try mutate(selection)
+    }
+    showPlaceholderText()
+  }
+
+  // MARK: Marked text
+
+  override open func setAttributedMarkedText(_ markedText: NSAttributedString?, selectedRange: NSRange) {
+    setMarkedText(markedText?.string, selectedRange: selectedRange)
+  }
+
+  // Invariant: Marked text is reconciled in controllerMode, so UIKit does not reliably emit
+  // textViewDidChange. Always notify externalDelegate after setMarkedTextInternal so live
+  // preedit observers (e.g. mention filtering, empty marked-text clear) see the final state.
   override open func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
     editor.log(.UITextView, .verbose)
     if let markedText {
@@ -364,6 +437,9 @@ protocol LexicalTextViewDelegate: NSObjectProtocol {
 
   private func setMarkedTextInternal(_ markedText: String, selectedRange: NSRange) {
     editor.log(.TextView, .verbose)
+    let wasApplyingMarkedText = isApplyingMarkedText
+    isApplyingMarkedText = true
+    defer { isApplyingMarkedText = wasApplyingMarkedText }
     guard let textStorage = textStorage as? TextStorage else {
       // This should never happen, we will always have a custom text storage.
       editor.log(.TextView, .error, "Missing custom text storage")
@@ -371,31 +447,16 @@ protocol LexicalTextViewDelegate: NSObjectProtocol {
       return
     }
 
+    // Invariant: Chinese IMEs (System Pinyin backspace on the last preedit scalar, WeType
+    // clear) cancel preedit with setMarkedText("", ...). Clear marked text and delete the prior
+    // markedRange directly in controllerMode instead of routing through MarkedTextOperation.
     if markedText.isEmpty {
-      interceptNextSelectionChangeAndReplaceWithRange = nil
       let markedRange = editor.getNativeSelection().markedRange
-      let oldIsUpdatingNative = isUpdatingNativeSelection
-      isUpdatingNativeSelection = true
-      unmarkTextWithoutUpdate()
-      isUpdatingNativeSelection = oldIsUpdatingNative
-      editor.compositionKey = nil
+      clearMarkedTextWithoutReconcile()
       if let markedRange, markedRange.length > 0 {
-        textStorage.mode = TextStorageEditingMode.controllerMode
-        defer {
-          textStorage.mode = TextStorageEditingMode.none
-        }
-        try? editor.update {
-          guard let editorState = getActiveEditorState() else { return }
-          let nativeSelection = NativeSelection(range: markedRange, affinity: .forward)
-          if !(try getSelection() is RangeSelection) {
-            guard let newSelection = RangeSelection(nativeSelection: nativeSelection) else { return }
-            editorState.selection = newSelection
-          }
-          guard let selection = try getSelection() as? RangeSelection else { return }
-          try selection.applyNativeSelection(nativeSelection)
+        try? replaceRangeInEditor(markedRange, textStorage: textStorage) { selection in
           try selection.insertText("")
         }
-        showPlaceholderText()
       }
       return
     }
@@ -446,30 +507,14 @@ protocol LexicalTextViewDelegate: NSObjectProtocol {
 
   override open func unmarkText() {
     editor.log(.UITextView, .verbose)
-    interceptNextSelectionChangeAndReplaceWithRange = nil
     let previousMarkedRange = editor.getNativeSelection().markedRange
-    let oldIsUpdatingNative = isUpdatingNativeSelection
-    isUpdatingNativeSelection = true
-    super.unmarkText()
-    isUpdatingNativeSelection = oldIsUpdatingNative
+    clearMarkedTextWithoutReconcile()
     if let previousMarkedRange {
-      // find all nodes in selection. Mark dirty. Reconcile. This should correct all the attributes to be what we expect.
-      do {
-        try editor.update {
-          guard let anchor = try pointAtStringLocation(previousMarkedRange.location, searchDirection: .forward, rangeCache: editor.rangeCache),
-            let focus = try pointAtStringLocation(previousMarkedRange.location + previousMarkedRange.length, searchDirection: .forward, rangeCache: editor.rangeCache)
-          else {
-            return
-          }
-
-          let markedRangeSelection = RangeSelection(anchor: anchor, focus: focus, format: TextFormat())
-          _ = try markedRangeSelection.getNodes().map { node in
-            internallyMarkNodeAsDirty(node: node, cause: .userInitiated)
-          }
-
-          editor.compositionKey = nil
-        }
-      } catch {}
+      // Find all nodes in the previously marked range, mark dirty, and reconcile to clear marked attributes.
+      try? editor.update {
+        try markNodesDirty(in: previousMarkedRange)
+        editor.compositionKey = nil
+      }
     }
   }
 
@@ -575,6 +620,11 @@ private final class TextViewDelegate: NSObject, UITextViewDelegate {
 
   public func textViewDidChangeSelection(_ textView: UITextView) {
     guard let textView = textView as? TextView else { return }
+    // Must short-circuit before the externalDelegate defer below so Reconciler's transient
+    // fake selection during setMarkedTextInternal never leaks out.
+    if textView.isApplyingMarkedText {
+      return
+    }
     defer { textView.externalDelegate?.textViewDidChangeSelection?(textView) }
 
     if textView.isUpdatingNativeSelection {

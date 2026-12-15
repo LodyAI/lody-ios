@@ -96,7 +96,7 @@ final class MentionPickerView: UIView, UICollectionViewDataSource, UICollectionV
 
   func configure(category: String, items: [ChatMentionItem], query: String, notice text: String) {
     self.category = category
-    self.items = items.filter { $0.category == category }
+    self.items = items
     self.query = query
     notice.setTitle(text, for: .normal)
     notice.isHidden = text.isEmpty
@@ -104,11 +104,19 @@ final class MentionPickerView: UIView, UICollectionViewDataSource, UICollectionV
     render()
   }
 
-  private func render() {
-    rows = items.filter { item in
-      if category == "file" && query.isEmpty { return (item.path as NSString).deletingLastPathComponent == path }
-      return item.matches(query)
+  /// Filters and ranks picker rows for one category. Empty/whitespace file queries browse only
+  /// direct children of `path`; non-empty queries search flat across the entire category.
+  nonisolated static func filteredRows(category: String, items: [ChatMentionItem], path: String, query: String) -> [ChatMentionItem] {
+    let scoped = items.filter { $0.category == category }
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    if category == "file" && trimmed.isEmpty {
+      return scoped.filter { ($0.path as NSString).deletingLastPathComponent == path }
     }
+    return ChatMentionItem.ranked(scoped, query: trimmed)
+  }
+
+  private func render() {
+    rows = Self.filteredRows(category: category, items: items, path: path, query: query)
     location.setImage(path.isEmpty ? nil : UIImage(systemName: "chevron.left"), for: .normal)
     location.setTitle(path.isEmpty ? String(localized: String.LocalizationValue("native.chat.mention." + (ChatMentionItem.labels[category] ?? category)), bundle: .lody) : "  " + path, for: .normal)
     location.isEnabled = !path.isEmpty

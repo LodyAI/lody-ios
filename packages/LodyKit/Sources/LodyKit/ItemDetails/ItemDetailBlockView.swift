@@ -67,6 +67,17 @@ enum ItemDetailBlockView {
         views.append(diff(block))
       case "content":
         guard let content = block.content else { continue }
+        if content.type == "image" {
+          if let decoded = ItemDetailImageDecoder.decode(mimeType: content.mimeType, data: content.data, uri: content.uri),
+             let image = UIImage(data: decoded.bytes) {
+            sections.append(section(ItemDetailImageView(image: image, name: decoded.name)))
+          } else if let fallback = imageFallbackText(content) {
+            sections.append(section(fallback))
+          } else {
+            sections.append(section(caption(String(localized: "native.chat.image.unavailable", bundle: .lody))))
+          }
+          continue
+        }
         guard content.type == "text" else {
           sections.append(section(contentText(content) ?? verbatim(json(value))))
           continue
@@ -218,6 +229,18 @@ enum ItemDetailBlockView {
     return view
   }
 
+  /// Fallback label for an unrenderable image block: never dump raw `data:` URIs into `UITextView`.
+  private static func imageFallbackText(_ content: Block.Content) -> UITextView? {
+    let safeURI = content.uri.flatMap { uri -> String? in
+      uri.prefix(5).lowercased() == "data:" ? nil : uri
+    }
+    let lines = [content.name ?? content.title, safeURI].compactMap { $0 }.filter { !$0.isEmpty }
+    guard !lines.isEmpty else { return nil }
+    let view = verbatim(lines.joined(separator: "\n"))
+    view.dataDetectorTypes = [.link]
+    return view
+  }
+
   static func text(_ string: String, color: UIColor = .label, monospaced: Bool = true) -> UITextView {
     let view = UITextView()
     view.text = string
@@ -335,6 +358,8 @@ enum ItemDetailBlockView {
       var name: String?
       var title: String?
       var uri: String?
+      var mimeType: String?
+      var data: String?
       var resource: Resource?
       struct Resource: Decodable { var uri: String?; var text: String? }
     }
@@ -343,5 +368,98 @@ enum ItemDetailBlockView {
       self.type = type
       self.output = output
     }
+  }
+}
+
+/// Interactive tool-call image block: tap opens `ChatImagePreview`, long-press offers Copy / Save / Share.
+@MainActor
+private final class ItemDetailImageView: UIView, UIContextMenuInteractionDelegate {
+  private let image: UIImage
+  private let name: String
+  private let imageView: UIImageView
+
+  init(image: UIImage, name: String) {
+    self.image = image
+    self.name = name
+    self.imageView = UIImageView(image: image)
+    super.init(frame: .zero)
+    imageView.contentMode = .scaleAspectFit
+    imageView.backgroundColor = .lodyBackground
+    imageView.layer.cornerRadius = 12
+    imageView.layer.cornerCurve = .continuous
+    imageView.clipsToBounds = true
+    imageView.layer.borderWidth = 0.5
+    imageView.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+    imageView.translatesAutoresizingMaskIntoConstraints = false
+    imageView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+    imageView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    addSubview(imageView)
+
+    let ratio: CGFloat
+    if image.size.width > 0, image.size.height > 0 {
+      ratio = image.size.height / image.size.width
+    } else {
+      ratio = 0.75
+    }
+    let aspect = imageView.heightAnchor.constraint(equalTo: imageView.widthAnchor, multiplier: ratio)
+    aspect.priority = UILayoutPriority(999)
+    NSLayoutConstraint.activate([
+      imageView.topAnchor.constraint(equalTo: topAnchor),
+      imageView.bottomAnchor.constraint(equalTo: bottomAnchor),
+      imageView.leadingAnchor.constraint(equalTo: leadingAnchor),
+      imageView.trailingAnchor.constraint(equalTo: trailingAnchor),
+      aspect,
+      imageView.heightAnchor.constraint(greaterThanOrEqualToConstant: 64),
+      imageView.heightAnchor.constraint(lessThanOrEqualToConstant: 280),
+    ])
+
+    lodyObserveTraitChanges([.userInterfaceStyle, .accessibilityContrast]) { (view: ItemDetailImageView, _) in
+      view.imageView.layer.borderColor = UIColor.separator.resolvedColor(with: view.traitCollection).cgColor
+    }
+    addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(openPreview)))
+    addInteraction(UIContextMenuInteraction(delegate: self))
+    isAccessibilityElement = true
+    accessibilityTraits = [.image, .button]
+    accessibilityLabel = String.localizedStringWithFormat(
+      String(localized: "native.chat.image.label", bundle: .lody),
+      name
+    )
+    accessibilityHint = String(localized: "native.chat.image.openPreview", bundle: .lody)
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  override func accessibilityActivate() -> Bool {
+    openPreview()
+    return true
+  }
+
+  @objc private func openPreview() {
+    guard let controller = ChatImageActions.presenter(for: self) else { return }
+    _ = ChatImagePreview.present(from: controller, image: image, name: name, url: nil, sourceView: imageView)
+  }
+
+  func contextMenuInteraction(
+    _ interaction: UIContextMenuInteraction,
+    configurationForMenuAtLocation location: CGPoint
+  ) -> UIContextMenuConfiguration? {
+    let photo = image
+    let anchor = imageView
+    let presenter = ChatImageActions.presenter(for: self)
+    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak anchor, weak presenter] _ in
+      UIMenu(children: ChatImageActions.menuActions(
+        anchor: anchor,
+        presenter: { presenter },
+        load: { completion in completion(photo) }
+      ))
+    }
+  }
+
+  func contextMenuInteraction(
+    _ interaction: UIContextMenuInteraction,
+    previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
+  ) -> UITargetedPreview? {
+    guard imageView.window != nil else { return nil }
+    return ChatImageActions.targetedPreview(for: imageView)
   }
 }

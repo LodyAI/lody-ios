@@ -341,7 +341,14 @@ export function registerSchedules(ctx: RuntimeContext) {
     ])) {
       const host = machine(meta, id);
       if (host.timeZone) machineTimeZones[id] = host.timeZone;
-      if (host.owner && host.owner === state.userId) ownedMachineIds.push(id);
+      if (
+        host.owner &&
+        (host.owner === state.userId ||
+          (state.workspaceMode !== 'e2ee' &&
+            host.owner === `svc_ws_${workspace}`))
+      ) {
+        ownedMachineIds.push(id);
+      }
     }
     const items = await Promise.all(
       rows.map(async (row) => {
@@ -467,7 +474,11 @@ export function registerSchedules(ctx: RuntimeContext) {
     const scheduleId = args.scheduleId;
     const requireMachine = (machineId: string) => {
       const host = machine(meta, machineId);
-      if (host.owner !== actorId) throw new Error('schedule_not_owner');
+      const isSharedCloudMachine =
+        state.workspaceMode !== 'e2ee' && host.owner === `svc_ws_${workspace}`;
+      if (host.owner !== actorId && !isSharedCloudMachine) {
+        throw new Error('schedule_not_owner');
+      }
       if (!host.supported) throw new Error('schedule_machine_unsupported');
       return host;
     };

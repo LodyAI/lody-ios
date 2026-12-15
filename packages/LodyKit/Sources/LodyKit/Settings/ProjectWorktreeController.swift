@@ -220,7 +220,7 @@ final class ProjectWorktreeController: LodyFormController, UITextViewDelegate {
   private var canEdit: Bool {
     if loading || saving { return false }
     switch target {
-    case .local(let item): return item.owned && !isMachineOffline
+    case .local(let item): return item.canManageResources && !isMachineOffline
     case .github: return true
     }
   }

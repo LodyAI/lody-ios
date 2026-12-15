@@ -24,20 +24,18 @@ assert by_id(items, 'history-answer:hist-thought') is None, 'Completed thought m
 assert by_id(items, 'live-answer:live-thought') is None, 'Live thought must default closed'
 ui.capture('initial', reuse_state=True)
 
-# 2. Expand completed history turn's "Worked for …" -> Thought disclosure defaults closed alongside tool summary.
+# 2. History has one closed disclosure for the thought and read.
 ui.axe('tap', '--id', 'history-user:duration', '--post-delay', '.5')
 items = ui.wait(
-    lambda s: s if by_id(s, 'history-answer:process') and by_id(s, 'history-answer:process:hist-read') else None,
-    'Expanding completed work did not reveal Thought disclosure and tool summary',
+    lambda s: s if by_id(s, 'history-answer:process') else None,
+    'Expanding completed work did not reveal its activity group',
 )
-assert by_id(items, 'history-answer:hist-thought') is None, 'Thought inside expanded work must still start closed'
 thought_header = by_id(items, 'history-answer:process')
-tool_summary = by_id(items, 'history-answer:process:hist-read')
-hist_reply = by_id(items, 'history-answer:hist-reply')
-assert thought_header['frame']['y'] < tool_summary['frame']['y'] < hist_reply['frame']['y'], (
-    'Expanded work must preserve thought -> tool -> answer order',
-    thought_header['frame'], tool_summary['frame'], hist_reply['frame'],
-)
+assert by_id(items, 'history-answer:process:hist-read') is None
+assert by_id(items, 'history-answer:hist-thought') is None
+assert by_id(items, 'history-answer:hist-read') is None
+assert 'Read' in label(thought_header), thought_header
+ui.capture('history-grouped', reuse_state=True)
 
 # 3. Tap Thought disclosure -> thinking text expands inline aligned with disclosure label.
 ui.axe('tap', '--id', 'history-answer:process', '--post-delay', '.5')
@@ -50,6 +48,10 @@ assert abs(hist_thought['frame']['x'] - thought_header['frame']['x']) <= 2, (
     'Inline thought prose should align flush with its disclosure label',
     thought_header['frame'], hist_thought['frame'],
 )
+items = ui.state()
+read = by_id(items, 'history-answer:hist-read')
+assert read and 'ChatTranscript.swift' in label(read), read
+assert hist_thought['frame']['y'] < read['frame']['y'] < by_id(items, 'history-answer:hist-reply')['frame']['y']
 ui.capture('history-expanded')
 
 # 4. Scroll down to live streaming turn, open thinking disclosure, receive delta, then finish turn.
@@ -79,6 +81,12 @@ live_thought_updated = ui.wait(
     'Streaming thought did not receive incremental delta inline',
 )
 assert 'survives completion' in label(live_thought_updated), live_thought_updated
+live_read = ui.element('live-answer:live-read')
+assert live_thought_updated['frame']['y'] < live_read['frame']['y']
+assert by_id(ui.state(), 'live-answer:process:live-read') is None
+# Opening a disclosure anchors its header. Scroll the new rows clear of the composer.
+ui.axe('drag', '--start-x', '195', '--start-y', '615', '--end-x', '195', '--end-y', '320', '--duration', '0.35', '--post-delay', '.5')
+assert ui.element('live-answer:live-read')['frame']['y'] < 730
 ui.capture('streaming-expanded')
 
 ui.open_case('thinking-step-finish')
@@ -89,6 +97,7 @@ items = ui.wait(
 assert by_id(items, 'live-answer:live-thought') is not None, (
     'Thought opened during streaming must stay open when the turn completes'
 )
+assert by_id(items, 'live-answer:live-read') is not None
 ui.capture('completed-pinned', reuse_state=True)
 
 # 5. Scroll to top and confirm legacy turn without thinking has no thought disclosure.

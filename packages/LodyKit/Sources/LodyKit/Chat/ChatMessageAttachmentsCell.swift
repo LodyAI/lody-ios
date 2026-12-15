@@ -13,6 +13,7 @@ private final class ChatAttachmentAccessibilityElement: UIAccessibilityElement {
 final class ChatMessageAttachmentsCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
   var canEdit: (() -> Bool)?
   var onEdit: (() -> Void)?
+  var onInteraction: (() -> Void)?
   func updateEditAccessibility() {
     for tile in accessibleTiles {
       tile.accessibilityCustomActions = canEdit?() == true ? [UIAccessibilityCustomAction(name: String(localized: "native.chat.editAction", bundle: .lody)) { [weak self] _ in
@@ -22,16 +23,52 @@ final class ChatMessageAttachmentsCell: UICollectionViewCell, UIContextMenuInter
       }] : []
     }
   }
+  private weak var contextMenuTile: ChatImageCell?
+
   func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-    guard canEdit?() == true else { return nil }
+    let hitTile = tiles.compactMap { $0 as? ChatImageCell }.first { tile in
+      !tile.isHidden && tile.displayedImage != nil && tile.frame.contains(location)
+    }
+    contextMenuTile = hitTile
+    let editable = canEdit?() == true
+    guard hitTile != nil || editable else { return nil }
+    onInteraction?()
+    let load = hitTile?.fullImageLoader()
+    let anchor = hitTile?.zoomSource
+    let presenter = ChatImageActions.presenter(for: self)
     let edit = onEdit
     let eligible = canEdit
-    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-      UIMenu(children: [UIAction(title: String(localized: "native.chat.editAction", bundle: .lody), image: UIImage(systemName: "pencil")) { _ in
-        guard eligible?() == true else { return }
-        edit?()
-      }])
+    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak anchor, weak presenter] _ in
+      var actions: [UIAction] = []
+      if let load {
+        actions.append(contentsOf: ChatImageActions.menuActions(
+          anchor: anchor,
+          presenter: { presenter },
+          load: load
+        ))
+      }
+      if eligible?() == true {
+        actions.append(UIAction(title: String(localized: "native.chat.editAction", bundle: .lody), image: UIImage(systemName: "pencil")) { _ in
+          guard eligible?() == true else { return }
+          edit?()
+        })
+      }
+      return UIMenu(children: actions)
     }
+  }
+
+  override func prepareForReuse() {
+    super.prepareForReuse()
+    contextMenuTile = nil
+    onInteraction = nil
+  }
+
+  func contextMenuInteraction(
+    _ interaction: UIContextMenuInteraction,
+    previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
+  ) -> UITargetedPreview? {
+    guard let photo = contextMenuTile?.zoomSource, photo.window != nil else { return nil }
+    return ChatImageActions.targetedPreview(for: photo)
   }
   static let tileHeight: CGFloat = 76
   static let gap: CGFloat = 8
@@ -108,6 +145,7 @@ final class ChatMessageAttachmentsCell: UICollectionViewCell, UIContextMenuInter
         if let image = attachment.image {
           let cell = ChatImageCell()
           cell.compact = true
+          cell.allowsContextMenu = false
           cell.configure(ChatRow(id: row.entryID + ":attachment:" + (attachment.localID ?? attachment.id),
             entryID: row.entryID, kind: "image", text: attachment.fileName,
             localImageURI: attachment.localURI, image: image), workspace: workspace, session: session)

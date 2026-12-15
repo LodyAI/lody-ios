@@ -389,14 +389,11 @@ final class ChatComposerInput: TextView {
   @discardableResult
   func insertSegments(_ segments: [ChatComposerSegment], replacing range: NSRange) -> [NodeKey] {
     var keys: [NodeKey] = []
-    try? editor.update {
-      guard let selection = try getSelection() as? RangeSelection else { return }
-      try selection.applyNativeSelection(NativeSelection(range: range, affinity: .forward))
+    performProgrammaticUpdate(replacing: range) { selection in
       let nodes = Self.makeNodes(segments) + [createTextNode(text: " ")]
       _ = try selection.insertNodes(nodes: nodes, selectStart: false)
       keys = nodes.compactMap { ($0 as? ChatReferenceNode)?.key }
     }
-    delegate?.textViewDidChange?(self)
     return keys
   }
 

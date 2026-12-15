@@ -331,6 +331,7 @@ export function registerProjects(ctx: RuntimeContext) {
       meta: replica.flock,
       machineFlocks: machines,
       workspaceReplica: () => state.workspaceReplica,
+      workspaceMode: state.workspaceMode,
       grant: scopedWorkspaceGrant(ctx, args.workspaceId, args.userId),
       checkScope,
       onStreamDiscovered: () => ctx.refreshWorkspace(),

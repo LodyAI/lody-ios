@@ -43,6 +43,16 @@ let ownedRows = ProjectVisibilitySections.make(ownedSnapshot, catalog: SettingsC
 let unregistered = ownedRows.first { $0.id == "visibility:m1:unknown" }!
 precondition(unregistered.disclosure && unregistered.action && unregistered.valueSymbol == "lock", "Owned unregistered projects are private")
 precondition(!ownedRows.contains { $0.title == "Hidden" || $0.id.hasPrefix("unknown:") }, "Others' unregistered projects stay hidden")
+// Shared workspace Cloud Machine folders appear as shared with path visible without Convex project rows.
+let cloudSnapshot = VisibilitySnapshot(userId: "owner", rows: [], ownedMachineIds: ["m1"], sharedCloudMachineIds: ["cloud1"])
+let cloudCatalog = SettingsCatalog(
+  projects: [SettingsProject(id: "cloud1:local:app", machineId: "cloud1", name: "Cloud App", rootPath: "/workspace/app")],
+  machineNames: ["cloud1": "Lody Cloud"],
+  machineOwners: ["cloud1": "svc_ws_w"]
+)
+let cloudRows = ProjectVisibilitySections.make(cloudSnapshot, catalog: cloudCatalog, enabled: true).flatMap(\.rows)
+precondition(cloudRows.count == 1 && cloudRows[0].id == "visibility:cloud1:app", "Shared Cloud Machine projects appear without per-project Convex rows")
+precondition(cloudRows[0].valueSymbol == "person.2" && cloudRows[0].subtitle == "/workspace/app" && cloudRows[0].subtitleMono)
 let filtered = ProjectVisibilitySections.make(snapshot, catalog: catalog, enabled: true, query: "  FIR ").flatMap(\.rows)
 precondition(filtered.map(\.id) == ["visibility:m1:same"], "Search filters projects by name, path or machine")
 let githubSection = ProjectVisibilitySections.githubSection([

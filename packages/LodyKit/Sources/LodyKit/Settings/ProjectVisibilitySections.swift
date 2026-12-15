@@ -54,6 +54,8 @@ struct VisibilitySnapshot: Codable, Equatable, Sendable {
   var rows: [VisibilityRow]
   /// The user's own machines; nil when the machine read failed (or a cache predates it).
   var ownedMachineIds: [String]?
+  /// Registered shared workspace Cloud Machines (`svc_ws_<workspaceId>`).
+  var sharedCloudMachineIds: [String]?
   /// Enabled GitHub repositories in this workspace, with their worktree script configs.
   var githubRepos: [GitHubProjectRow]?
 
@@ -61,24 +63,39 @@ struct VisibilitySnapshot: Codable, Equatable, Sendable {
     userId: String,
     rows: [VisibilityRow],
     ownedMachineIds: [String]? = nil,
+    sharedCloudMachineIds: [String]? = nil,
     githubRepos: [GitHubProjectRow]? = nil
   ) {
     self.userId = userId
     self.rows = rows
     self.ownedMachineIds = ownedMachineIds
+    self.sharedCloudMachineIds = sharedCloudMachineIds
     self.githubRepos = githubRepos
   }
 
+  func isSharedCloudMachine(_ machineId: String) -> Bool {
+    sharedCloudMachineIds?.contains(machineId) == true
+  }
+
   /// Registrations plus, as desktop does, a private row for each catalog project on the user's
-  /// own machine that has no registration yet.
+  /// own machine and a shared row for each catalog project on a shared workspace Cloud Machine.
   func effectiveRows(catalog: SettingsCatalog) -> [VisibilityRow] {
-    guard let owned = ownedMachineIds.map({ Set($0) }), !owned.isEmpty else { return rows }
+    let owned = ownedMachineIds.map { Set($0) } ?? []
+    let sharedCloud = sharedCloudMachineIds.map { Set($0) } ?? []
+    guard !owned.isEmpty || !sharedCloud.isEmpty else { return rows }
     var result = rows
     var keys = Set(rows.map(\.id))
-    for project in catalog.projects where owned.contains(project.machineId) {
+    for project in catalog.projects {
       guard let local = ProjectVisibilitySections.localId(project) else { continue }
-      let row = VisibilityRow(machineId: project.machineId, localProjectId: local, ownerUserId: userId, sharedWithTeam: false, updatedAt: 0)
-      if keys.insert(row.id).inserted { result.append(row) }
+      if owned.contains(project.machineId) {
+        let row = VisibilityRow(machineId: project.machineId, localProjectId: local, ownerUserId: userId, sharedWithTeam: false, updatedAt: 0)
+        if keys.insert(row.id).inserted { result.append(row) }
+      } else if sharedCloud.contains(project.machineId) {
+        let cloudOwner = catalog.machineOwners[project.machineId] ?? ""
+        let ownerId = cloudOwner.isEmpty ? "svc_ws" : cloudOwner
+        let row = VisibilityRow(machineId: project.machineId, localProjectId: local, ownerUserId: ownerId, sharedWithTeam: true, updatedAt: 1)
+        if keys.insert(row.id).inserted { result.append(row) }
+      }
     }
     return result
   }
@@ -195,16 +212,18 @@ enum ProjectVisibilitySections {
     for item in effective {
       let project = catalog.projects.first { $0.id == "\(item.machineId):local:\(item.localProjectId)" }
       let owned = item.ownerUserId == snapshot?.userId
+      let sharedCloud = snapshot?.isSharedCloudMachine(item.machineId) == true
+      let canViewPath = owned || sharedCloud
       let title = project.flatMap { $0.name.isEmpty ? nil : $0.name } ?? item.localProjectId
-      let path = owned ? (project?.rootPath ?? "") : ""
+      let path = canViewPath ? (project?.rootPath ?? "") : ""
       let hostName = machineName(for: item.machineId)
       guard matches(title, path, hostName) else { continue }
       let valueLabel = text(item.sharedWithTeam ? "sharedValue" : "private")
       var row = LodyListRow()
       row.id = item.id
       row.title = title
-      row.subtitle = owned ? pathTail(path) : text("othersOwner")
-      row.subtitleMono = owned
+      row.subtitle = canViewPath ? pathTail(path) : text("othersOwner")
+      row.subtitleMono = canViewPath
       row.image = "folder"
       row.accessibilityValue = valueLabel
       // Icon-first: show compact trailing status symbol without repeating verbose prose.

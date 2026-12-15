@@ -149,43 +149,13 @@ final class ChatImagePreviewPage: UIView, UIScrollViewDelegate {
   func fullImage(_ completion: @escaping @MainActor @Sendable (UIImage?) -> Void) {
     let shown = photo.image
     guard let item else { completion(shown); return }
-    if let uri = item.localURI, let url = URL(string: uri), url.isFileURL {
-      completion(UIImage(contentsOfFile: url.path) ?? shown)
-      return
-    }
-    if let remote = item.remoteURL {
-      Task { @MainActor in
-        let image = await ChatRemoteImageLoader.fetchImage(url: remote)
-        completion(image ?? shown)
-      }
-      return
-    }
-    guard !workspace.isEmpty, !session.isEmpty, !item.image.id.isEmpty else {
-      completion(shown)
-      return
-    }
-    let storage = item.image.storageSessionId ?? session
-    switch WorkspaceModePins.shared.mode(workspace) {
-    case .plaintext:
-      let url = SessionAttachments.imageDownloadURL(
-        workspace: workspace, session: storage, imageId: item.image.id
-      )
-      Task { @MainActor in
-        let image = await ChatRemoteImageLoader.fetchImage(url: url)
-        completion(image ?? shown)
-      }
-    case .e2ee:
-      Task { @MainActor [workspace, storage, image = item.image] in
-        let decrypted = try? await SessionAttachments.downloadEncryptedImage(
-          workspace: workspace,
-          session: storage,
-          image: image
-        )
-        completion(decrypted ?? shown)
-      }
-    case .unknown:
-      completion(shown)
-    }
+    ChatImageActions.loadFullImage(
+      item: item,
+      workspace: workspace,
+      session: session,
+      fallback: shown,
+      completion: completion
+    )
   }
 
   func resetZoom() {
