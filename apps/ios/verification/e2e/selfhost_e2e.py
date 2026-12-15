@@ -272,8 +272,10 @@ def launch_real_app(udid, engine):
     launch_env['SIMCTL_CHILD_LODY_USE_RUST_RUNTIME'] = '1' if engine == 'rust' else '0'
     if engine == 'rust':
         launch_env['SIMCTL_CHILD_LODY_E2E_REQUIRE_RUST_LINKED'] = '1'
+        launch_env['SIMCTL_CHILD_LODY_E2E_FORBID_WEBVIEW'] = '1'
     else:
         launch_env.pop('SIMCTL_CHILD_LODY_E2E_REQUIRE_RUST_LINKED', None)
+        launch_env.pop('SIMCTL_CHILD_LODY_E2E_FORBID_WEBVIEW', None)
 
     args = [
         'xcrun',
@@ -290,7 +292,12 @@ def launch_real_app(udid, engine):
     result = subprocess.run(args, env=launch_env, capture_output=True, text=True, timeout=30)
     if result.returncode != 0:
         raise RuntimeError(f'Failed to launch {BUNDLE_ID}: {result.stderr.strip() or result.stdout.strip()}')
-    return {'stdout': result.stdout.strip(), 'engine': engine, 'rustGateRequired': engine == 'rust'}
+    return {
+        'stdout': result.stdout.strip(),
+        'engine': engine,
+        'rustGateRequired': engine == 'rust',
+        'webViewForbidden': engine == 'rust',
+    }
 
 
 def fetch_backend_state(state_url, ca_path=None):
@@ -322,6 +329,36 @@ def collect_simulator_log(udid, start_timestamp, output_path):
     )
     output_path.write_text(result.stdout + ('\n' + result.stderr if result.stderr else ''), encoding='utf-8')
     return str(output_path)
+
+
+def rust_startup_evidence(lines):
+    """Require the app's own gate readings and workspace Ready, not just a visible Home."""
+    gates = False
+    ready = False
+    for line in lines:
+        if 'WKWebView instantiated count=' in line or 'LODY_E2E_FORBID_WEBVIEW=1:' in line:
+            raise AssertionError('WebView construction attempted in Rust mode')
+        if 'RustRuntimeBackend state=' in line:
+            if 'state=failed ' in line:
+                raise AssertionError('Rust runtime failed during startup (see simulator.log)')
+            ready = gates and 'state=live reason=rust_ready ' in line and line.rstrip().endswith('webViews=0')
+        elif 'Rust runtime linked=1 forbidWebView=1 webViews=0 ' in line:
+            gates = True
+    return ready
+
+
+def wait_for_rust_startup(udid, launch, start, output_path, timeout):
+    # log show starts at whole-second resolution. Ignore a previous process on reset/relaunch.
+    pid = int(launch['stdout'].rsplit(':', 1)[-1].strip())
+    deadline = time.monotonic() + timeout
+    while True:
+        collect_simulator_log(udid, start, output_path)
+        lines = output_path.read_text(encoding='utf-8').splitlines()
+        if rust_startup_evidence(line for line in lines if f'Lody[{pid}:' in line):
+            return {'rustLinked': True, 'webViewForbidden': True, 'webViewInstantiationCount': 0, 'state': 'rust_ready'}
+        if time.monotonic() >= deadline:
+            raise AssertionError('Missing linked Rust startup, zero WebView count or workspace Ready (see simulator.log)')
+        time.sleep(0.5)
 
 
 def is_home_visible(items):
@@ -594,9 +631,16 @@ def perform_chat_roundtrip(ui, udid, engine, config, args):
 
 def _sign_out_via_settings(ui):
     """Best-effort UI sign out when Keychain held an older session during --reset-app."""
-    ui.tap_id('home-tab-settings', tap_style='simulator', wait_timeout=5.0)
-    ui.tap_id('account', tap_style='simulator', wait_timeout=5.0)
-    ui.tap_id('logout', tap_style='simulator', wait_timeout=5.0)
+    for target in ('home-tab-settings', 'account', 'logout'):
+        try:
+            ui.tap_id(target, tap_style='simulator', wait_timeout=5.0)
+        except (subprocess.CalledProcessError, AssertionError):
+            # A fresh server can reject the cached session while Home is still visible.
+            ui.invalidate_axe()
+            if find_element(ui.state(), 'onboarding-sheet'):
+                return
+            raise
+
     def find_confirm_button(items):
         candidates = [
             i for i in items
@@ -644,7 +688,10 @@ def main(argv=None):
         t0 = time.monotonic()
         try:
             detail = fn()
-            report['steps'].append({'name': name, 'status': 'passed', 'seconds': round(time.monotonic() - t0, 3), 'detail': detail or {}})
+            recorded = detail or {}
+            if name == 'resolve_config':
+                recorded = {key: value for key, value in detail.items() if key not in ('email', 'password')}
+            report['steps'].append({'name': name, 'status': 'passed', 'seconds': round(time.monotonic() - t0, 3), 'detail': recorded})
             return detail
         except Exception as exc:
             report['steps'].append(
@@ -684,7 +731,7 @@ def main(argv=None):
                 run_step('snapshot_clean_container', lambda: sim_tool.snapshot_app_data(udid, BUNDLE_ID, snapshot_dir=clean_snapshot_dir))
 
             launch_start_log = local_log_timestamp()
-            run_step('launch_app', lambda: launch_real_app(udid, args.engine))
+            launch = run_step('launch_app', lambda: launch_real_app(udid, args.engine))
 
             if args.reset_app:
                 # If Simulator Keychain kept an old token across --reset-app, sign out once and re-restore clean container.
@@ -698,10 +745,15 @@ def main(argv=None):
                     run_step('sign_out_stale_keychain', lambda: (_sign_out_via_settings(ui), {'signedOut': True})[1])
                     run_step('restore_clean_after_signout', lambda: sim_tool.restore_app_data(udid, BUNDLE_ID, snapshot_dir=clean_snapshot_dir))
                     launch_start_log = local_log_timestamp()
-                    run_step('relaunch_clean_app', lambda: launch_real_app(udid, args.engine))
+                    launch = run_step('relaunch_clean_app', lambda: launch_real_app(udid, args.engine))
                     ui.invalidate_axe()
 
             login_detail = run_step('login_smoke', lambda: perform_login(ui, config, timeout=args.login_timeout))
+            if args.engine == 'rust':
+                run_step('rust_startup', lambda: wait_for_rust_startup(
+                    udid, launch, launch_start_log, output_dir / 'simulator.log', args.login_timeout
+                ))
+                ui.screenshot('04-rust-ready')
             if args.scenario == 'chat-roundtrip':
                 roundtrip_detail = run_step('chat_roundtrip', lambda: perform_chat_roundtrip(ui, udid, args.engine, config, args))
                 report['nonce'] = roundtrip_detail['nonce']

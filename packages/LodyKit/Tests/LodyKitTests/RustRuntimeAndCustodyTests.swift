@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import LodyCore
+import LodyRuntime
 import Security
 import UIKit
 import XCTest
@@ -524,6 +525,79 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertEqual(authResult.errorCode, "e2ee_recovery_prf-unavailable")
   }
 
+  func testRustStartupPinsBeforeActivationAndNeverBuildsWebView() async throws {
+    let before = DataRuntimeDiagnostics.webViewInstantiationCount
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    try pins.observe("plain", mode: .plaintext)
+    let mock = MockMobileLodyClient()
+    var configs: [MobileClientConfig] = []
+    let backend = RustRuntimeBackend(
+      rustRepoURL: dir.appendingPathComponent("repo"), modePins: pins,
+      clientFactory: { configs.append($0); return mock }
+    )
+    let runtime = DataRuntime(localStore: LocalStore(url: dir.appendingPathComponent("test.sqlite")),
+                              backend: backend, modePins: pins)
+    defer { runtime.stop() }
+    runtime.start(workspace: "plain", owner: "one", userId: "user")
+    let config = try XCTUnwrap(configs.first)
+    XCTAssertEqual(config.controlApiUrl, BackendEnvironment.convex)
+    XCTAssertEqual(config.authIssuerUrl, BackendEnvironment.site)
+    XCTAssertEqual(config.streamsSyncUrl, BackendEnvironment.worker)
+    XCTAssertEqual(config.userId, "user")
+    XCTAssertNil(config.initialWorkspaceId)
+    XCTAssertEqual(config.instanceId, UserDefaults.standard.string(forKey: "lody.push.installation.v1"))
+    XCTAssertNotNil(UUID(uuidString: config.instanceId))
+    XCTAssertNil(MobileClientConfig(serverId: "", baseDataDir: dir.path, streamsSyncUrl: " ").streamsSyncUrl)
+    XCTAssertEqual(mock.verifiedPlaintextWorkspaces, ["plain"])
+    let stale = try XCTUnwrap(mock.eventListener)
+    let hash = String(repeating: "b", count: 64)
+    runtime.start(workspace: "plain", owner: "two", userId: "user", genesisHash: hash)
+    XCTAssertEqual(configs.last?.instanceId, config.instanceId)
+    XCTAssertEqual(pins.genesisHash("plain"), hash)
+    XCTAssertEqual(mock.verifiedPlaintextWorkspaces, ["plain"])
+    let command = try XCTUnwrap(mock.executedCommands.first)
+    let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(command.utf8)) as? [String: Any])
+    let pin = try XCTUnwrap(root["command"] as? [String: Any])
+    XCTAssertEqual(pin["action"] as? String, "pin_security_mode")
+    XCTAssertEqual(pin["payload"] as? [String: String], ["mode": "encrypted", "genesis_hash": hash])
+    stale.onClientEvent(event: .init(seq: 2, timestampMs: 0, kind: .status(status: .ready(activeWorkspace: "plain"))))
+    await Task.yield()
+    XCTAssertEqual(backend.phase, "syncing")
+    runtime.recover("debug_process_loss")
+    let listener = try XCTUnwrap(mock.eventListener)
+    listener.onClientEvent(event: .init(seq: 2, timestampMs: 0, kind: .status(status: .ready(activeWorkspace: "plain"))))
+    let readyDeadline = ContinuousClock.now + .seconds(2)
+    while backend.phase != "live", ContinuousClock.now < readyDeadline { await Task.yield() }
+    XCTAssertEqual(backend.phase, "live")
+    listener.onClientEvent(event: .init(seq: 3, timestampMs: 0, kind: .status(status: .degraded(reason: "token_expired"))))
+    let degradedDeadline = ContinuousClock.now + .seconds(2)
+    while backend.phase != "offline", ContinuousClock.now < degradedDeadline { await Task.yield() }
+    XCTAssertEqual(backend.phase, "offline")
+    XCTAssertEqual(backend.lastErrorCode, "token_expired")
+    XCTAssertEqual(runtime.backendKind, .rust)
+    XCTAssertEqual(DataRuntimeDiagnostics.webViewInstantiationCount, before)
+  }
+
+  func testRustRejectsMissingOrConflictingEncryptedGenesis() throws {
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    try pins.observe("encrypted", mode: .e2ee)
+    let backend = RustRuntimeBackend(
+      rustRepoURL: dir.appendingPathComponent("repo"), modePins: pins,
+      clientFactory: { _ in XCTFail("Unverified workspace must stay closed"); return MockMobileLodyClient() }
+    )
+    backend.start(workspace: "encrypted", owner: "one", userId: "user", genesisHash: nil)
+    XCTAssertEqual(backend.lastErrorCode, "genesis_missing")
+    try pins.observe("encrypted", mode: .e2ee, genesis: "known")
+    backend.start(workspace: "encrypted", owner: "two", userId: "user", genesisHash: "different")
+    XCTAssertEqual(backend.lastErrorCode, "genesis_mismatch")
+    XCTAssertEqual(backend.phase, "failed")
+    XCTAssertFalse(backend.isStarted)
+  }
+
   // MARK: - 3. Anti-0xdead10cc Background Suspend, Expiration, Resume, Memory Warning
 
   func testLifecycleWillResignActiveDoesNotSuspendAndNormalBackgroundSuspendsImmediately() throws {
@@ -849,7 +923,9 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
       hasInFlightSends: { true }
     )
     webRuntime.backgroundProbe = true
+    let webViewsBefore = DataRuntimeDiagnostics.webViewInstantiationCount
     webRuntime.start(workspace: webWs, owner: "owner-web", userId: "user-1")
+    XCTAssertEqual(DataRuntimeDiagnostics.webViewInstantiationCount, webViewsBefore + 1)
     XCTAssertTrue(webRuntime.isTimerArmed)
     XCTAssertEqual(webRuntime.lifecycleCoordinator.currentState, .foreground)
 
@@ -1323,6 +1399,7 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     let dir = makeTempDirectory()
     defer { try? FileManager.default.removeItem(at: dir) }
 
+    let webViewsBefore = DataRuntimeDiagnostics.webViewInstantiationCount
     let ws = "ws-real-ffi-\(UUID().uuidString)"
     let user = "user-real-ffi"
     let date = "2026-12-11"
@@ -1352,6 +1429,15 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     defer { NotificationCenter.default.removeObserver(token) }
 
     runtime.start(workspace: ws, owner: "ffi-owner", userId: user)
+    XCTAssertEqual(DataRuntimeDiagnostics.webViewInstantiationCount, webViewsBefore)
+    XCTAssertTrue(rustBackend.isStarted)
+    defer { runtime.stop() }
+    let deadline = ContinuousClock.now + .seconds(10)
+    while rustBackend.phase == "syncing", ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    XCTAssertEqual(rustBackend.phase, "live", rustBackend.reason)
+    XCTAssertEqual(DataRuntimeDiagnostics.webViewInstantiationCount, webViewsBefore)
     XCTAssertNil(runtime.webView, "Real Rust backend cutover must never allocate WKWebView")
     XCTAssertEqual(runtime.backendKind, .rust)
 
@@ -1416,7 +1502,6 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     runtime.todayClosePage(userId: user, date: date)
     runtime.todayCloseAll()
     try await Task.sleep(nanoseconds: 50_000_000)
-    runtime.stop()
   }
   #endif
 

@@ -37,6 +37,7 @@ final class WebViewRuntimeBackend: DataRuntimeBackend {
   }
 
   func start(workspace: String, owner: String, userId: String, genesisHash: String?) {
+    DataRuntimeDiagnostics.requireWebViewAllowed()
     runtime.startWebView(workspace: workspace, owner: owner, userId: userId, genesisHash: genesisHash)
   }
 
@@ -326,11 +327,11 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
           guard let self else { return }
           if state == "starting" {
             self.health.started(at: self.now)
-            self.contractReady = true
+            self.contractReady = false
           } else if state == "live" {
             self.health.acknowledged(at: self.now)
             self.contractReady = true
-          } else if state == "stopped" {
+          } else if state == "stopped" || state == "failed" {
             self.contractReady = false
           }
           self.publish(state, reason: reason)
@@ -747,7 +748,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     onMachinePresence?(owner, nil)
   }
   private func build(reason: String) {
-    guard workspace != nil else { return }
+    guard activeBackend.kind == .webview, workspace != nil else { return }
     disposeView(); lastStartReason = reason; generation += 1; lifecycleCoordinator.syncScope(owner: owner, generation: generation); health.started(at: now); acknowledgements = 0
     let view = RuntimeDocument.makeWebView(handler: self, delegate: self)
     // A signature drift silently drops the optional policy witness, and with it the navigation guard.
@@ -823,7 +824,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     return windows.first(where: \.isKeyWindow) ?? windows.first
   }
   func recover(_ reason: String) {
-    guard workspace != nil else { return }
+    guard activeBackend.kind == .webview, workspace != nil else { return }
     recordRuntime("runtime_recover", phase: phase, reason: reason, extra: ["hasView": String(webView != nil)])
     if backgrounded { disposeView(); publish("background", reason: reason); return }
     if health.allowRestart(at: now) { build(reason: reason) }
@@ -1189,6 +1190,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     }
   }
   private func startRuntime(_ view: WKWebView) {
+    DataRuntimeDiagnostics.requireWebViewAllowed()
     guard let workspace, let channel else { return }
     let mode = WorkspaceModePins.shared.mode(workspace)
     guard mode == .plaintext || mode == .e2ee else { stop(); return }

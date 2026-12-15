@@ -59,7 +59,7 @@ final class LodyHTMLPreviewView: LodyAppearanceView, WKNavigationDelegate, WKUID
     if LodyUIVerify.enabled {
       configuration.userContentController.addUserScript(WKUserScript(source: "document.addEventListener('click', () => setTimeout(() => window.webkit.messageHandlers.lodyPreview.postMessage({type:'verify'}), 0), true);", injectionTime: .atDocumentStart, forMainFrameOnly: true))
     }
-    let web = WKWebView(frame: bounds, configuration: configuration)
+    let web = DataRuntimeDiagnostics.makeWebView(frame: bounds, configuration: configuration)
     web.navigationDelegate = self
     web.uiDelegate = self
     web.backgroundColor = .lodyBackground
