@@ -61,6 +61,8 @@ final class ChatMarkdownView: UIView {
     }
   }
   var onLink: ((String) -> Void)?
+  /// A ```genui surface asked to send a prompt (`lody.sendPrompt`).
+  var onGenuiPrompt: ((String) -> Void)?
   var onLayoutChange: (() -> Void)?
   var sessionId: String = "" {
     didSet {
@@ -110,6 +112,7 @@ final class ChatMarkdownView: UIView {
           }
         }
         block.view.trackedScrollView = trackedScrollView
+        block.view.onGenuiPrompt = { [weak self] in self?.onGenuiPrompt?($0) }
         block.label.setDisplayActive(displayActive)
         block.label.setShine(shineEnabled)
         blocks.append(block)

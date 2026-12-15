@@ -56,6 +56,8 @@ final class ChatMarkdownStore {
       heights.removeAll()
       views.removeAll()
       recent.removeAll()
+      // Host-owned ```genui state is session-scoped: a new conversation starts fresh.
+      GenuiSurfaceStateStore.shared.reset()
     }
   }
   var onRowLayoutChange: ((String) -> Void)?
