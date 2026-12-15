@@ -172,7 +172,16 @@ class MachinesController: UIViewController {
   private func renderHeader() {
     guard let item = parent?.navigationItem else { return }
     LodyNavigationHeader.of(item).search = searchable ? search : nil
-    item.rightBarButtonItems = []
+    guard !workspaceId.isEmpty else { item.rightBarButtonItems = []; return }
+    let title = String(localized: "home.onboarding.pairing.open", bundle: .lody)
+    let add = UIBarButtonItem(systemItem: .add, primaryAction: UIAction(title: title) { [weak self] _ in
+      guard let self, !self.workspaceId.isEmpty else { return }
+      let guide = E2EEMachineOfferController(workspaceId: self.workspaceId, previewMode: self.fixedScope, encrypted: self.encrypted)
+      LodyShell.shared.pushNative(guide, title: title, from: self)
+    })
+    add.accessibilityLabel = title
+    add.accessibilityIdentifier = "machine-add"
+    item.rightBarButtonItems = [add]
   }
 
   private func render() {

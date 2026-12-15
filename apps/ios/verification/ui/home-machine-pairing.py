@@ -45,6 +45,12 @@ assert description_frame['x'] + description_frame['width'] <= items[0]['frame'][
 install_button = ui.element(COMMAND)
 assert description_frame['width'] >= install_button['frame']['width'], 'The guide description is too narrow'
 assert install_button['AXValue'] == command(1)
+link = ui.element('home-open-download')
+assert link['AXLabel'] == catalog.text('home.onboarding.downloadUrl')
+assert link['frame']['y'] < install_button['frame']['y']
+tap('home-copy-download')
+ui.wait(lambda _: subprocess.check_output(['xcrun', 'simctl', 'pbpaste', ui.udid], text=True, timeout=10)
+        == catalog.text('home.onboarding.downloadUrl'), 'Wrong desktop link')
 first_countdown = ui.element(EXPIRY)['AXLabel']
 tap(COMMAND)
 ui.wait(lambda _: subprocess.check_output(['xcrun', 'simctl', 'pbpaste', ui.udid], text=True, timeout=10)
@@ -101,13 +107,37 @@ def fallback(items, can_retry):
     return None
 
 
-for scenario in ('failure', 'encrypted'):
-    ui.open_case(f'home-machine-pairing-preview-{scenario}')
-    hint = ui.wait(lambda items: fallback(items, can_retry=scenario == 'failure'),
-                   f'Missing the {scenario} sign-in fallback')
-    assert hint['AXLabel'] == catalog.text('home.onboarding.commandSignIn')
-    assert ui.element(COMMAND)['AXValue'] == INSTALL
-    ui.capture(f'fallback-{scenario}')
+ui.open_case('home-machine-pairing-preview-failure')
+hint = ui.wait(lambda items: fallback(items, can_retry=True), 'Missing the plaintext sign-in fallback')
+assert hint['AXLabel'] == catalog.text('home.onboarding.commandSignIn')
+assert ui.element(COMMAND)['AXValue'] == INSTALL
+ui.capture('fallback-failure')
+
+ui.open_case('home-machine-pairing-preview-encrypted')
+status('waiting')
+assert not visible(ui.state(), SIGN_IN)
+encrypted = ui.element(COMMAND)['AXValue']
+assert '--e2ee-offer' in encrypted and 'demo_offer' in encrypted and '--auth' not in encrypted
+assert '--no-start' in encrypted
+windows = ui.wait(lambda items: next((i for i in items if i.get('AXLabel') == 'Windows'), None),
+                  'Missing Windows platform choice')
+ui.tap_frame(windows['frame'])
+powershell = ui.wait(lambda items: (i := visible(items, COMMAND)) and 'install.ps1' in i.get('AXValue', '') and i['AXValue'],
+                     'Windows command not shown')
+assert '--e2ee-offer' in powershell and 'demo_offer' in powershell and '-NoStart' in powershell
+tap(COMMAND)
+ui.wait(lambda _: subprocess.check_output(['xcrun', 'simctl', 'pbpaste', ui.udid], text=True, timeout=10)
+        == powershell, 'The copied encrypted command was truncated')
+ui.capture('encrypted-windows')
+ui.open_case('home-machine-pairing-step-claim')
+approve = 'home-machine-pairing-approve'
+ui.element(approve)
+assert 'demo-mac' in ui.element(STATUS)['AXLabel']
+assert not visible(ui.state(), COMMAND)
+ui.capture('encrypted-review')
+tap(approve)
+status('connected')
+ui.capture('encrypted-approved')
 
 if not is_ipad:
     ui.open_case('home-machine-pairing-preview-account')
@@ -120,4 +150,4 @@ if not is_ipad:
     return_to_chats()
     assert ui.element(COMMAND)['AXValue'] == command(2), 'An account switch kept the old request'
 
-print('PASS: tab restoration, account switch, clipboard, countdown, cancellation, renewal, live states and tokenless fallbacks')
+print('PASS: tab restoration, account switch, clipboard, countdown, cancellation, renewal, live states and plaintext fallback and explicit encrypted approval')

@@ -151,6 +151,16 @@ final class MachineDetailController: UIViewController {
       sections.append(section("share", [share]))
     }
 
+    if live, MachinesProjection.encryptedSharingApplies(machine, snapshot: snapshot) {
+      var row = LodyListRow()
+      row.id = "e2ee-machine-sharing"
+      row.title = String(localized: "e2ee.security.machineSharingHeader", bundle: .lody)
+      row.image = "person.2.badge.key"
+      row.action = !busy
+      row.disclosure = true
+      sections.append(section("encrypted-share", [row]))
+    }
+
     var resources: [LodyListRow] = []
     if !machine.item.projects.isEmpty {
       resources.append(drillRow("folders", symbol: "folder", title: MachinesProjection.text("folders"), count: machine.item.projects.count))
@@ -253,6 +263,7 @@ final class MachineDetailController: UIViewController {
     switch id {
     case "hero" where canRename: openRename()
     case "ping": runPing()
+    case "e2ee-machine-sharing": openEncryptedSharing()
     case "folders": openResources(.folders)
     case "agents": openResources(.agents)
     case "revoke-credentials": confirmRevoke()
@@ -300,8 +311,14 @@ final class MachineDetailController: UIViewController {
     }
   }
 
+  private func openEncryptedSharing() {
+    guard !busy, live, MachinesProjection.encryptedSharingApplies(machine, snapshot: snapshot) else { return }
+    let page = MachineSharingController(snapshot: snapshot, machine: machine, service: service.encryptedSharing)
+    LodyShell.shared.pushNative(page, title: String(localized: "e2ee.security.machineSharingHeader", bundle: .lody), from: self)
+  }
+
   private func toggleShare(_ next: Bool) {
-    guard !busy else { return }
+    guard !busy, live, MachinesProjection.sharingApplies(machine, snapshot: snapshot) else { return }
     busy = true
     pendingShare = next
     render()

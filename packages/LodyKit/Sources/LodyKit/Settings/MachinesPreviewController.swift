@@ -7,6 +7,10 @@ enum MachinesPreview {
   final class FixtureStore {
     var shouldFailNextLoad: Bool
     var snapshot: MachinesSnapshot
+    var policy = MachineSharingService.Policy(
+      machineId: "m-studio", ownerMembershipId: "owner", isOwner: true, generation: "1",
+      revision: 1, sharedWithTeam: false, projects: ["p1"], signerRevoked: false, needsReSign: false, removed: false
+    )
     var credentials: [String: Int] = ["m-studio": 2, "m-build": 1]
 
     init(scenario: String) {
@@ -99,7 +103,17 @@ enum MachinesPreview {
           let count = self.credentials[machineId] ?? 0
           self.credentials[machineId] = 0
           return count
-        }
+        },
+        encryptedSharing: MachineSharingService(
+          list: { _, _ in [self.policy] },
+          update: { _, params in
+            guard params.projects == self.policy.projects, params.machineId == self.policy.machineId else {
+              throw MachineSettingsError.conflict
+            }
+            self.policy.sharedWithTeam = params.sharedWithTeam
+            self.policy.revision += 1
+          }
+        )
       )
     }
   }

@@ -2,8 +2,7 @@ import LodyDesignSystem
 import UIKit
 
 // First-run guide on Chats for a workspace with no computers and no conversations
-// (web `MobileHomeOnboarding`). The phone never opens the download page: both paths
-// share or copy text for the computer that will run the agents.
+// and the shared Add Machine page.
 @MainActor
 final class HomeOnboardingView: UIView {
   let scrollView = UIScrollView()
@@ -20,6 +19,8 @@ final class HomeOnboardingView: UIView {
   private let signInHint = HomeOnboardingView.label(
     HomeOnboardingView.text("home.onboarding.commandSignIn"), style: .footnote, color: LodyUIColor.textSecondary
   )
+  private let platform = UISegmentedControl(items: ["macOS / Linux", "Windows"])
+  private let approve = UIButton(type: .system)
   private let generate = UIButton(type: .system)
   private let dismiss = UIButton(type: .system)
   private let linkCopy = UIButton(type: .system)
@@ -54,8 +55,8 @@ final class HomeOnboardingView: UIView {
       width,
     ])
     stack.addArrangedSubview(header())
-    stack.addArrangedSubview(commandCard())
     stack.addArrangedSubview(desktopCard())
+    stack.addArrangedSubview(commandCard())
     stack.addArrangedSubview(nextSteps())
     pairing.changed = { [weak self] in self?.render() }
     pairing.ticked = { [weak self] in self?.renderExpiry() }
@@ -136,18 +137,37 @@ final class HomeOnboardingView: UIView {
       self?.pairing.dismiss()
       self?.pairingDismissed?()
     }, for: .primaryActionTriggered)
-    let content = UIStackView(arrangedSubviews: [commandRow, pairingStatus, expiry, signInHint, generate, dismiss])
+    platform.selectedSegmentIndex = pairing.platform == .shell ? 0 : 1
+    platform.accessibilityIdentifier = "home-install-platform"
+    Self.setMinimumHeight(platform)
+    platform.addAction(UIAction { [weak self] _ in
+      guard let self else { return }
+      self.copied = nil
+      self.pairing.platform = self.platform.selectedSegmentIndex == 0 ? .shell : .windows
+    }, for: .valueChanged)
+    approve.accessibilityIdentifier = "home-machine-pairing-approve"
+    approve.setTitle(Self.text("e2ee.pairing.approveButton"), for: .normal)
+    Self.setMinimumHeight(approve)
+    approve.addAction(UIAction { [weak self] _ in self?.pairing.approve() }, for: .primaryActionTriggered)
+    let content = UIStackView(arrangedSubviews: [platform, commandRow, pairingStatus, approve, expiry, signInHint, generate, dismiss])
     content.axis = .vertical
     content.spacing = LodySpacing.xs
-    return card(icon: .terminal, heading: "home.onboarding.commandHeading", control: content, hint: "home.onboarding.commandHint")
+    return card(icon: .terminal, heading: "home.onboarding.commandHeading", control: content, hint: pairing.encrypted ? "e2ee.machineOffer.bannerBody" : "home.onboarding.commandHint")
   }
 
   private func desktopCard() -> UIView {
-    var configuration = Self.iconConfiguration(.share)
-    configuration.baseForegroundColor = LodyUIColor.textPrimary
-    configuration.imagePadding = LodySpacing.sm
-    configuration.attributedTitle = AttributedString(Self.text("home.onboarding.shareDownload"), attributes: AttributeContainer([.font: LodyTextStyle.subhead.uiFont]))
-    let send = UIButton(configuration: configuration)
+    let link = UIButton(type: .system)
+    link.setTitle(downloadURL, for: .normal)
+    link.titleLabel?.font = LodyTextStyle.subhead.uiFont
+    link.contentHorizontalAlignment = .leading
+    link.accessibilityIdentifier = "home-open-download"
+    link.accessibilityTraits.insert(.link)
+    link.addAction(UIAction { [weak self] _ in
+      guard let self, let url = URL(string: self.downloadURL) else { return }
+      UIApplication.shared.open(url)
+    }, for: .primaryActionTriggered)
+    let send = Self.iconButton(.share, label: Self.text("home.onboarding.shareDownload"))
+    linkCopy.accessibilityIdentifier = "home-copy-download"
     send.addAction(UIAction { [weak self, weak send] _ in
       guard let self, let send, let url = URL(string: self.downloadURL) else { return }
       self.share?([url], send)
@@ -158,7 +178,7 @@ final class HomeOnboardingView: UIView {
       guard let self else { return }
       self.copy(self.downloadURL, kind: .link)
     }, for: .primaryActionTriggered)
-    let row = UIStackView(arrangedSubviews: [send, linkCopy])
+    let row = UIStackView(arrangedSubviews: [link, linkCopy, send])
     row.spacing = LodySpacing.sm
     row.alignment = .fill
     send.heightAnchor.constraint(greaterThanOrEqualToConstant: LodySize.touchTarget).isActive = true
@@ -254,6 +274,7 @@ final class HomeOnboardingView: UIView {
     renderPairingState()
     let command = pairing.command
     commandRow.isHidden = command == nil
+    platform.isHidden = command == nil
     commandPill.accessibilityValue = command
     linkCopy.configuration = Self.iconConfiguration(copied == .link ? .check : .copy)
     guard let command else {
@@ -267,7 +288,8 @@ final class HomeOnboardingView: UIView {
     pill.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: LodySpacing.md, bottom: 10, trailing: LodySpacing.md)
     pill.titleAlignment = .leading
     pill.titleLineBreakMode = .byCharWrapping
-    pill.attributedTitle = AttributedString(command, attributes: AttributeContainer([.font: LodyTextStyle.codeSmall.uiFont]))
+    let display = pairing.encrypted ? String(command.prefix(70)) + "…" : command
+    pill.attributedTitle = AttributedString(display, attributes: AttributeContainer([.font: LodyTextStyle.codeSmall.uiFont]))
     pill.image = Self.image(copied == .command ? .check : .copy, size: LodyIconSize.sm)
     pill.imageColorTransformer = UIConfigurationColorTransformer { _ in LodyUIColor.iconSecondary }
     pill.imagePlacement = .trailing
@@ -277,8 +299,14 @@ final class HomeOnboardingView: UIView {
 
   private func renderPairingState() {
     let statusKey: String?
+    approve.isHidden = true
     switch pairing.state {
     case .closed, .manual: statusKey = nil
+    case .failed: statusKey = "e2ee.machineOffer.statusUnusable"
+    case .approval:
+      statusKey = "e2ee.machineOffer.statusPending"
+      approve.isHidden = false
+    case .approving: statusKey = "e2ee.machineOffer.statusApproving"
     case .creating: statusKey = "home.onboarding.pairing.creating"
     case .waiting: statusKey = "home.onboarding.pairing.waiting"
     case .signingIn: statusKey = "home.onboarding.pairing.claimed"
@@ -286,10 +314,13 @@ final class HomeOnboardingView: UIView {
     case .expired: statusKey = "home.onboarding.pairing.expired"
     }
     pairingStatus.text = statusKey.map(Self.text)
+    if case .approval(let id, let name, _) = pairing.state {
+      pairingStatus.text = [pairingStatus.text ?? "", name, id].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
     pairingStatus.isHidden = statusKey == nil
     signInHint.isHidden = pairing.state != .manual
     renderExpiry()
-    let canGenerate = [.closed, .manual, .expired, .connected].contains(pairing.state)
+    let canGenerate = [.closed, .manual, .expired, .connected, .failed].contains(pairing.state)
     generate.isHidden = !pairing.supportsPairing || !canGenerate
     generate.setTitle(Self.text(pairing.state == .closed ? "home.onboarding.pairing.open" : "home.onboarding.pairing.generate"), for: .normal)
     dismiss.isHidden = !pairing.supportsPairing || [.closed, .manual].contains(pairing.state)

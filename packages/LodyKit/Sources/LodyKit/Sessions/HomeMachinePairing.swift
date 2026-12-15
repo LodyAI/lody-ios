@@ -8,6 +8,8 @@ struct MachinePairingService {
     let id: String
     let status: Status
     let expiresAt: Date
+    var machineId: String?
+    var machineName: String?
   }
 
   struct Created: Decodable {
@@ -18,20 +20,45 @@ struct MachinePairingService {
   var create: () async throws -> Created
   var status: (String) async throws -> Request?
   var cancel: (String) async -> Void
+  var approve: ((_ id: String, _ machineId: String) async throws -> Request)?
 }
 
 @MainActor
 final class HomeMachinePairing {
   enum State: Equatable {
-    case closed, creating, waiting(String, Date), signingIn(Date), connected, expired, manual
+    case closed, creating, waiting(String, Date), signingIn(Date), connected, expired, manual, failed
+    case approval(String, String, Date), approving(Date)
   }
 
   private static let installer = "curl -fsSL 'https://api.lody.ai/install.sh' | sh -s -- --channel 'stable'"
-  static func command(token: String) -> String? {
+  enum Platform { case shell, windows }
+  private static let powershell = "& ([scriptblock]::Create((irm 'https://api.lody.ai/install.ps1'))) -Channel 'stable'"
+
+  static func command(token: String, platform: Platform = .shell, encrypted: Bool = false) -> String? {
     guard !token.isEmpty, !token.utf8.contains(where: { $0 < 32 || $0 == 127 }) else { return nil }
-    return "\(installer) --auth '\(token.replacingOccurrences(of: "'", with: "'\"'\"'"))'"
+    if encrypted {
+      // Only an encoded offer can cross the shell boundary. Never run a server-provided command.
+      guard token.utf8.allSatisfy({ byte in
+        (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte)
+          || [45, 46, 95, 61, 43, 47].contains(byte)
+      }), !token.hasPrefix("-") else { return nil }
+      // The stable installers don't accept pairing options. Install without signing in,
+      // then pass the offer to the CLI, including clients spelling the flag --offer.
+      switch platform {
+      case .shell:
+        return #"(\#(installer) --no-start && cli="${XDG_BIN_HOME:-$HOME/.local/bin}/lody" && set -- --e2ee-offer '\#(token)' && { "$cli" machine pair --help | grep -q -- --e2ee-offer || set -- --offer "$2"; } && "$cli" machine pair "$@")"#
+      case .windows:
+        return #"& { \#(powershell) -NoStart; if (!$?) { return }; $bin = if ($env:XDG_BIN_HOME) { $env:XDG_BIN_HOME } else { "$HOME\.local\bin" }; $cli = Join-Path $bin 'lody.cmd'; $flag = '--e2ee-offer'; if (!(& $cli machine pair --help | Select-String -SimpleMatch $flag)) { $flag = '--offer' }; & $cli machine pair $flag '\#(token)' }"#
+      }
+    }
+    switch platform {
+    case .shell: return "\(installer) --auth '\(token.replacingOccurrences(of: "'", with: "'\"'\"'"))'"
+    case .windows: return "\(powershell) -Auth '\(token.replacingOccurrences(of: "'", with: "''"))'"
+    }
   }
 
+  var platform: Platform = .shell { didSet { changed?() } }
+  let encrypted: Bool
   var changed: (() -> Void)?
   var ticked: (() -> Void)?
   private(set) var state: State = .closed { didSet { if state != oldValue { changed?() } } }
@@ -44,9 +71,10 @@ final class HomeMachinePairing {
   private var countdown: Timer?
   private var expiry: Timer?
 
-  init(service: MachinePairingService?) {
+  init(service: MachinePairingService?, encrypted: Bool = false) {
+    self.encrypted = encrypted
     self.service = service
-    if service == nil { state = .manual }
+    if service == nil { state = encrypted ? .failed : .manual }
   }
 
   isolated deinit { stopRequest() }
@@ -56,15 +84,18 @@ final class HomeMachinePairing {
 
   var command: String? {
     switch state {
-    case .waiting(let command, let expiresAt) where expiresAt > Date(): return command
-    case .manual: return Self.installer
+    case .waiting(let token, let expiresAt) where expiresAt > Date():
+      return Self.command(token: token, platform: platform, encrypted: encrypted)
+    case .manual where !encrypted:
+      return platform == .shell ? Self.installer : "irm 'https://api.lody.ai/install.ps1' | iex"
     default: return nil
     }
   }
 
   var deadline: Date? {
     switch state {
-    case .waiting(_, let expiresAt), .signingIn(let expiresAt): return expiresAt
+    case .waiting(_, let expiresAt), .signingIn(let expiresAt), .approval(_, _, let expiresAt), .approving(let expiresAt):
+      return expiresAt
     default: return nil
     }
   }
@@ -88,7 +119,8 @@ final class HomeMachinePairing {
   }
 
   func generate() {
-    guard visible, let service, [.closed, .expired, .connected, .manual].contains(state) else { return }
+    guard visible, let service, [.closed, .expired, .connected, .manual, .failed].contains(state) else { return }
+    guard encrypted == (service.approve != nil) else { state = .failed; return }
     stopRequest()
     dismissed = false
     state = .creating
@@ -101,17 +133,43 @@ final class HomeMachinePairing {
           await service.cancel(result.request.id)
           return
         }
-        guard let command = Self.command(token: result.token), !result.request.id.isEmpty else {
+        guard Self.command(token: result.token, encrypted: self.encrypted) != nil, !result.request.id.isEmpty else {
           if !result.request.id.isEmpty { Task { await service.cancel(result.request.id) } }
-          self.state = .manual
+          self.state = self.encrypted ? .failed : .manual
           return
         }
         self.activeRequestId = result.request.id
-        self.apply(result.request, command: command)
+        self.apply(result.request, token: result.token)
         self.resumeObservation()
       } catch {
         guard let self, self.generation == attempt else { return }
-        self.state = .manual
+        self.state = self.encrypted ? .failed : .manual
+      }
+    }
+  }
+
+  // Only the explicit button action enters this path. Freeze the first claim on
+  // screen until the user confirms that exact machine or cancels.
+  func approve() {
+    guard visible, let approve = service?.approve, let id = activeRequestId,
+          case .approval(let machineId, _, let deadline) = state, deadline > Date() else { return }
+    state = .approving(deadline)
+    let attempt = generation
+    Task { [weak self] in
+      do {
+        guard let self, self.generation == attempt, deadline > Date() else { return }
+        let request = try await approve(id, machineId)
+        guard self.generation == attempt else { return }
+        guard request.id == id, request.status == .registered, request.machineId == machineId else {
+          self.stopRequest()
+          self.state = .failed
+          return
+        }
+        self.finish(.connected)
+      } catch {
+        guard let self, self.generation == attempt else { return }
+        self.stopRequest()
+        self.state = .failed
       }
     }
   }
@@ -119,10 +177,18 @@ final class HomeMachinePairing {
   private func resumeObservation() {
     guard visible, observation == nil, let id = activeRequestId, let service else { return }
     if let deadline, deadline <= Date() {
+      if encrypted { stopRequest(); state = .expired; return }
       expiry?.invalidate()
       state = .expired
     }
     ticked?()
+    if deadline != nil {
+      countdown = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+        MainActor.assumeIsolated { self?.ticked?() }
+      }
+    }
+    if case .approval = state { return }
+    if case .approving = state { return }
     observation = Task { [weak self] in
       while !Task.isCancelled {
         do {
@@ -134,7 +200,9 @@ final class HomeMachinePairing {
             return
           }
           switch request {
-          case .some(let request) where request.id == id: self.apply(request, command: self.command)
+          case .some(let request) where request.id == id:
+            self.apply(request)
+            if case .approval = self.state { self.observation = nil; return }
           case nil: self.finish(.expired)
           default: break
           }
@@ -146,22 +214,27 @@ final class HomeMachinePairing {
         try? await Task.sleep(for: .seconds(2))
       }
     }
-    guard deadline != nil else { return }
-    countdown = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-      MainActor.assumeIsolated { self?.ticked?() }
-    }
   }
 
-  private func apply(_ request: MachinePairingService.Request, command: String?) {
+  private func apply(_ request: MachinePairingService.Request, token: String? = nil) {
     let previousDeadline = deadline
+    let expiresAt = encrypted ? min(previousDeadline ?? .distantFuture, request.expiresAt) : request.expiresAt
     switch request.status {
     case .pending:
-      if request.expiresAt <= Date() { finish(.expired) }
-      else if let command { state = .waiting(command, request.expiresAt) }
+      if expiresAt <= Date() { finish(.expired) }
+      else if let token { state = .waiting(token, expiresAt) }
+      else if case .waiting(let previous, _) = state { state = .waiting(previous, expiresAt) }
     case .claimed:
-      if request.expiresAt <= Date() { finish(.expired) }
-      else { state = .signingIn(request.expiresAt) }
-    case .registered: finish(.connected)
+      if expiresAt <= Date() { finish(.expired) }
+      else if encrypted {
+        guard let machine = request.machineId, !machine.isEmpty else {
+          stopRequest()
+          state = .failed
+          return
+        }
+        state = .approval(machine, request.machineName ?? "", expiresAt)
+      } else { state = .signingIn(expiresAt) }
+    case .registered: finish(encrypted ? .failed : .connected)
     case .expired, .cancelled: finish(.expired)
     }
     guard let deadline, deadline != previousDeadline else { return }
@@ -170,7 +243,7 @@ final class HomeMachinePairing {
     let timer = Timer(fire: deadline, interval: 0, repeats: false) { [weak self] _ in
       MainActor.assumeIsolated {
         guard let self else { return }
-        self.pauseObservation()
+        if self.encrypted { self.stopRequest() } else { self.pauseObservation() }
         self.state = .expired
         self.resumeObservation()
       }

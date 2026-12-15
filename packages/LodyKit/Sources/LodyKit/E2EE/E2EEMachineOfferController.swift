@@ -1,295 +1,144 @@
 import LodyCore
-import SwiftUI
 import UIKit
 
+// The legacy WebView schema only has create/poll/cancel, and polling there can
+// approve a machine. Keep explicit approval strictly on the native RPC.
+enum NativeMachineOffer: RuntimeCall {
+  static let method = RuntimeContract.Calls.E2eeMachineOffer.method
+  static let timeout = RuntimeContract.Calls.E2eeMachineOffer.timeout
+
+  struct Params: Encodable, Sendable {
+    enum Operation: String, Encodable { case create, poll, approve, cancel }
+    let operation: Operation
+    let workspaceId: String
+    var offerId: String?
+    var machineId: String?
+    var ttlMs: Int?
+    var deploymentUrl: String?
+    var ingressUrl: String?
+  }
+
+  struct Result: Decodable, Sendable {
+    let status: String
+    var offerId: String?
+    var cliCommand: String?
+    var offer: String?
+    var expiresAt: Double?
+    var machineId: String?
+    var machineName: String?
+    var autoApproved: Bool?
+  }
+
+  static func result(_ value: RuntimeContract.CallResult) -> Result? {
+    guard let reply = RuntimeContract.Calls.E2eeMachineOffer.result(value) else { return nil }
+    return Result(status: reply.status, offerId: reply.offerId, cliCommand: reply.cliCommand,
+                  machineId: reply.machineId, machineName: reply.machineName, autoApproved: reply.autoApproved)
+  }
+}
+
 @MainActor
-final class E2EEMachineOfferModel: ObservableObject {
-  @Published var label = ""
-  @Published var offerId: String?
-  @Published var cliCommand: String?
-  @Published var status = "idle"
-  @Published var machineName: String?
-  @Published var autoApproved = false
-  @Published var isBusy = false
-  @Published var copied = false
-  @Published var errorMessage: String?
+enum EncryptedMachinePairing {
+  typealias Call = @MainActor (NativeMachineOffer.Params) async throws -> NativeMachineOffer.Result
+  static let lifetime = 30 * 60
 
-  /// `conflict`: the ledger changed during the approval, or another computer used the command.
-  static let unusableStatuses: Set<String> = ["conflict", "expired", "cancelled"]
-  static let finalStatuses = unusableStatuses.union(["approved", "mac_verification_failed", "claim_secret_lost"])
-
-  /// Held strictly in memory for the lifetime of this screen; cleared on close/cancel.
-  private var inMemoryClaimSecret: String?
-  private let workspaceId: String
-  private let previewMode: Bool
-  private var pollTask: Task<Void, Never>?
-
-  init(workspaceId: String, previewMode: Bool = false) {
-    self.workspaceId = workspaceId
-    self.previewMode = previewMode
-    if previewMode {
-      self.offerId = "offer-preview-1"
-      self.cliCommand = "lody machine pair --offer eyJ2ZXJzaW9uIjoyLCJwcmV2aWV3Ijp0cnVlfQ"
-      self.status = "pending"
+  static func live(userId: String, workspaceId: String) -> MachinePairingService {
+    service(workspaceId: workspaceId) { params in
+      guard let runtime = DataRuntime.current, runtime.backendKind == .rust,
+            runtime.userId == userId, runtime.workspace == workspaceId,
+            AuthSession.shared.snapshot.account?.user.id == userId,
+            E2EESessionStore.shared.isUnlocked(workspaceId) else { throw WorkspaceContentError.blocked }
+      return try await runtime.performE2EE(NativeMachineOffer.self, params)
     }
   }
 
-  deinit {
-    pollTask?.cancel()
-  }
-
-  func generateOffer() {
-    guard !isBusy else { return }
-    isBusy = true
-    errorMessage = nil
-    copied = false
-    autoApproved = false
-    Task { @MainActor in
-      defer { isBusy = false }
-      if previewMode {
-        offerId = "offer-preview-1"
-        cliCommand = "lody machine pair --offer eyJ2ZXJzaW9uIjoyLCJwcmV2aWV3Ijp0cnVlfQ"
-        inMemoryClaimSecret = String(repeating: "a", count: 64)
-        status = "pending"
-        return
-      }
-      do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+  static func service(workspaceId: String, call: @escaping Call) -> MachinePairingService {
+    MachinePairingService(
+      create: {
+        let limit = Date().addingTimeInterval(TimeInterval(lifetime))
+        let reply = try await call(.init(operation: .create, workspaceId: workspaceId, ttlMs: lifetime * 1000,
+                                         deploymentUrl: BackendEnvironment.convex, ingressUrl: BackendEnvironment.worker))
+        guard let id = reply.offerId, !id.isEmpty else { throw WorkspaceContentError.blocked }
+        let words = (reply.cliCommand ?? "").split(separator: " ")
+        let flag = words.firstIndex { $0 == "--e2ee-offer" || $0 == "--offer" }
+        let token = reply.offer ?? flag.flatMap { words.indices.contains($0 + 1) ? String(words[$0 + 1]) : nil }
+        // A local timer cannot extend a signed offer. Reject legacy create replies
+        // without a deadline before issuing even the first poll.
+        guard let token, let expiry = reply.expiresAt, expiry.isFinite,
+              Date(timeIntervalSince1970: expiry / 1000) > Date(),
+              ["pending", "offered"].contains(reply.status), reply.autoApproved != true else {
+          _ = try? await call(.init(operation: .cancel, workspaceId: workspaceId, offerId: id))
+          throw WorkspaceContentError.blocked
         }
-        let trimmedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        let result = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeMachineOffer.self,
-          RuntimeContract.E2eeMachineOfferParams(
-            operation: .create,
-            workspaceId: workspaceId,
-            label: trimmedLabel.isEmpty ? nil : trimmedLabel,
-            deploymentUrl: BackendEnvironment.convex,
-            ingressUrl: BackendEnvironment.worker
-          )
-        )
-        offerId = result.offerId
-        cliCommand = result.cliCommand
-        inMemoryClaimSecret = result.claimSecret
-        status = result.status
-        startPolling()
-      } catch {
-        errorMessage = error.localizedDescription
-      }
-    }
-  }
-
-  func copyCommand() {
-    guard let command = cliCommand else { return }
-    UIPasteboard.general.string = command
-    copied = true
-  }
-
-  func cancelAndClearSecret() {
-    pollTask?.cancel()
-    pollTask = nil
-    inMemoryClaimSecret = nil
-    let activeOfferId = offerId
-    offerId = nil
-    cliCommand = nil
-    guard !previewMode, let activeOfferId, let runtime = DataRuntime.current else { return }
-    let wsId = workspaceId
-    Task { @MainActor in
-      _ = try? await runtime.performE2EE(
-        RuntimeContract.Calls.E2eeMachineOffer.self,
-        RuntimeContract.E2eeMachineOfferParams(operation: .cancel, workspaceId: wsId, offerId: activeOfferId)
-      )
-    }
-  }
-
-  private func startPolling() {
-    pollTask?.cancel()
-    guard let activeOfferId = offerId else { return }
-    pollTask = Task { @MainActor [weak self] in
-      while !Task.isCancelled {
-        try? await Task.sleep(nanoseconds: 2_500_000_000)
-        guard let self, !Task.isCancelled else { return }
-        guard let runtime = DataRuntime.current else { continue }
-        do {
-          let result = try await runtime.performE2EE(
-            RuntimeContract.Calls.E2eeMachineOffer.self,
-            RuntimeContract.E2eeMachineOfferParams(
-              operation: .poll,
-              workspaceId: self.workspaceId,
-              offerId: activeOfferId
-            )
-          )
-          self.status = result.status
-          self.machineName = result.machineName ?? result.machineId
-          self.autoApproved = result.autoApproved ?? false
-          if Self.finalStatuses.contains(result.status) {
-            self.inMemoryClaimSecret = nil
-            self.pollTask?.cancel()
-            self.pollTask = nil
-            return
-          }
-        } catch {
-          // Retry on transient poll error.
+        let deadline = min(limit, Date(timeIntervalSince1970: expiry / 1000))
+        return .init(request: .init(id: id, status: .pending, expiresAt: deadline), token: token)
+      },
+      status: { id in
+        let reply = try await call(.init(operation: .poll, workspaceId: workspaceId, offerId: id))
+        guard reply.offerId == id, reply.autoApproved != true else { return nil }
+        let deadline = reply.expiresAt.map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date.distantFuture
+        switch reply.status {
+        case "pending", "offered":
+          return .init(id: id, status: .pending, expiresAt: deadline)
+        case "claimed", "awaiting_approval":
+          return .init(id: id, status: .claimed, expiresAt: deadline,
+                       machineId: reply.machineId, machineName: reply.machineName)
+        case "expired", "cancelled": return nil
+        default: return .init(id: id, status: .registered, expiresAt: deadline)
         }
+      },
+      cancel: { id in
+        _ = try? await call(.init(operation: .cancel, workspaceId: workspaceId, offerId: id))
+      },
+      approve: { id, machine in
+        let reply = try await call(.init(operation: .approve, workspaceId: workspaceId, offerId: id, machineId: machine))
+        guard reply.status == "approved", reply.offerId == id, reply.machineId == machine,
+              reply.autoApproved != true else { throw WorkspaceContentError.blocked }
+        return .init(id: id, status: .registered, expiresAt: .distantFuture, machineId: machine)
+      }
+    )
+  }
+
+  static func preview(workspaceId: String, claimed: @escaping () -> Bool) -> MachinePairingService {
+    service(workspaceId: workspaceId) { params in
+      switch params.operation {
+      case .create:
+        return .init(status: "pending", offerId: "demo", cliCommand: "lody machine pair --e2ee-offer demo_offer",
+                     expiresAt: Date().addingTimeInterval(TimeInterval(lifetime)).timeIntervalSince1970 * 1000)
+      case .poll:
+        if claimed() { return .init(status: "claimed", offerId: "demo", machineId: "demo-mac", machineName: "Studio Mac") }
+        return .init(status: "pending", offerId: "demo")
+      case .approve: return .init(status: "approved", offerId: "demo", machineId: params.machineId)
+      case .cancel: return .init(status: "cancelled", offerId: "demo")
       }
     }
   }
 }
 
-private struct E2EEMachineOfferView: View {
-  @ObservedObject var model: E2EEMachineOfferModel
-  let onShare: (String) -> Void
-
-  var body: some View {
-    Form {
-      Section {
-        VStack(alignment: .leading, spacing: 6) {
-          Label(
-            String(localized: "e2ee.machineOffer.bannerTitle", bundle: .lody),
-            systemImage: "desktopcomputer.and.arrow.down"
-          )
-          .font(.headline)
-          Text(String(localized: "e2ee.machineOffer.bannerBody", bundle: .lody))
-            .font(.footnote)
-            .foregroundColor(.secondary)
-        }
-        .padding(.vertical, 4)
-      }
-
-      if let command = model.cliCommand {
-        Section(header: Text(String(localized: "e2ee.machineOffer.commandHeader", bundle: .lody))) {
-          Text(command)
-            .font(.system(.caption, design: .monospaced))
-            .lineLimit(4)
-            .accessibilityIdentifier("e2ee-machine-offer-command")
-
-          Button(action: model.copyCommand) {
-            Label(
-              model.copied
-                ? String(localized: "e2ee.machineOffer.copiedButton", bundle: .lody)
-                : String(localized: "e2ee.machineOffer.copyButton", bundle: .lody),
-              systemImage: model.copied ? "checkmark" : "doc.on.doc"
-            )
-            .frame(minHeight: 44)
-          }
-          .accessibilityIdentifier("e2ee-machine-offer-copy-button")
-
-          Button {
-            onShare(command)
-          } label: {
-            Label(
-              String(localized: "e2ee.machineOffer.shareButton", bundle: .lody),
-              systemImage: "square.and.arrow.up"
-            )
-            .frame(minHeight: 44)
-          }
-          .accessibilityIdentifier("e2ee-machine-offer-share-button")
-        }
-
-        Section(header: Text(String(localized: "e2ee.machineOffer.statusHeader", bundle: .lody))) {
-          statusRow
-        }
-      } else {
-        Section(header: Text(String(localized: "e2ee.machineOffer.labelSection", bundle: .lody))) {
-          TextField(
-            String(localized: "e2ee.machineOffer.labelPlaceholder", bundle: .lody),
-            text: $model.label
-          )
-          .accessibilityIdentifier("e2ee-machine-offer-label-field")
-
-          Button(action: model.generateOffer) {
-            HStack {
-              Spacer()
-              if model.isBusy {
-                ProgressView().padding(.trailing, 6)
-              }
-              Text(String(localized: "e2ee.machineOffer.generateButton", bundle: .lody))
-                .fontWeight(.semibold)
-              Spacer()
-            }
-            .frame(minHeight: 44)
-          }
-          .disabled(model.isBusy)
-          .accessibilityIdentifier("e2ee-machine-offer-generate-button")
-        }
-      }
-
-      if let error = model.errorMessage {
-        Section {
-          Text(error)
-            .font(.footnote)
-            .foregroundColor(.red)
-        }
-      }
-    }
-  }
-
-  @ViewBuilder
-  private var statusRow: some View {
-    switch model.status {
-    case "approved":
-      Label(
-        String(localized: "e2ee.machineOffer.statusApproved", bundle: .lody),
-        systemImage: "checkmark.shield.fill"
-      )
-      .foregroundColor(.green)
-      .accessibilityIdentifier("e2ee-machine-offer-status")
-    case "mac_verification_failed":
-      VStack(alignment: .leading, spacing: 4) {
-        Label(
-          String(localized: "e2ee.machineOffer.statusMacFailed", bundle: .lody),
-          systemImage: "exclamationmark.shield.fill"
-        )
-        .foregroundColor(.red)
-        Text(String(localized: "e2ee.machineOffer.statusMacFailedHint", bundle: .lody))
-          .font(.footnote)
-          .foregroundColor(.secondary)
-      }
-      .accessibilityIdentifier("e2ee-machine-offer-status")
-    case "claim_secret_lost":
-      VStack(alignment: .leading, spacing: 6) {
-        Label(
-          String(localized: "e2ee.machineOffer.statusSecretLost", bundle: .lody),
-          systemImage: "key.slash.fill"
-        )
-        .foregroundColor(.orange)
-        Button(String(localized: "e2ee.machineOffer.regenerateButton", bundle: .lody), action: model.generateOffer)
-      }
-      .accessibilityIdentifier("e2ee-machine-offer-status")
-    case let status where E2EEMachineOfferModel.unusableStatuses.contains(status):
-      VStack(alignment: .leading, spacing: 6) {
-        Label(
-          String(localized: "e2ee.machineOffer.statusUnusable", bundle: .lody),
-          systemImage: "exclamationmark.triangle.fill"
-        )
-        .foregroundColor(.orange)
-        Button(String(localized: "e2ee.machineOffer.regenerateButton", bundle: .lody), action: model.generateOffer)
-      }
-      .accessibilityIdentifier("e2ee-machine-offer-status")
-    default:
-      HStack(spacing: 10) {
-        ProgressView()
-        Text(String(localized: "e2ee.machineOffer.statusPending", bundle: .lody))
-          .font(.footnote)
-          .foregroundColor(.secondary)
-      }
-      .accessibilityIdentifier("e2ee-machine-offer-status")
-    }
-  }
-}
-
-/// Generates a remote machine `--offer` command with an in-memory 256-bit `claimSecret`,
-/// verifies `claimMac` via upstream `verifyRemoteMachineClaimMacV1`, and wipes `claimSecret`
-/// immediately when the screen closes.
+/// Settings and the empty Home list use the same guide and approval state machine.
 @MainActor
 final class E2EEMachineOfferController: UIViewController {
-  private let model: E2EEMachineOfferModel
-  private var hostingController: UIHostingController<E2EEMachineOfferView>?
+  private let pairing: HomeMachinePairing
+  private let observers = NotificationObservers()
+  private let workspaceId: String
+  private let userId: String
+  private let previewMode: Bool
 
-  init(workspaceId: String, previewMode: Bool = false) {
-    self.model = E2EEMachineOfferModel(workspaceId: workspaceId, previewMode: previewMode)
+  init(workspaceId: String, previewMode: Bool = false, encrypted: Bool = true) {
+    let user = AuthSession.shared.snapshot.account?.user.id ?? ""
+    self.userId = user
+    self.workspaceId = workspaceId
+    self.previewMode = previewMode
+    let service: MachinePairingService?
+    if previewMode {
+      service = encrypted ? EncryptedMachinePairing.preview(workspaceId: workspaceId, claimed: { false }) : nil
+    } else if encrypted {
+      service = EncryptedMachinePairing.live(userId: user, workspaceId: workspaceId)
+    } else {
+      service = MachinePairingCloud.service(userId: user, workspaceId: workspaceId)
+    }
+    pairing = HomeMachinePairing(service: service, encrypted: encrypted)
     super.init(nibName: nil, bundle: nil)
-    title = String(localized: "e2ee.machineOffer.title", bundle: .lody)
+    title = String(localized: "home.onboarding.pairing.open", bundle: .lody)
   }
 
   @available(*, unavailable)
@@ -297,31 +146,43 @@ final class E2EEMachineOfferController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = .systemGroupedBackground
-    let hosting = UIHostingController(
-      rootView: E2EEMachineOfferView(model: model) { [weak self] command in
-        let sheet = UIActivityViewController(activityItems: [command], applicationActivities: nil)
-        self?.present(sheet, animated: true)
-      }
-    )
-    hosting.view.backgroundColor = .clear
-    hosting.view.translatesAutoresizingMaskIntoConstraints = false
-    addChild(hosting)
-    view.addSubview(hosting.view)
-    NSLayoutConstraint.activate([
-      hosting.view.topAnchor.constraint(equalTo: view.topAnchor),
-      hosting.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      hosting.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      hosting.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-    ])
-    hosting.didMove(toParent: self)
-    hostingController = hosting
+    let guide = HomeOnboardingView(frame: view.bounds, pairing: pairing)
+    guide.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    guide.share = { [weak self] items, source in
+      let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
+      sheet.popoverPresentationController?.sourceView = source
+      sheet.popoverPresentationController?.sourceRect = source.bounds
+      self?.present(sheet, animated: true)
+    }
+    view.addSubview(guide)
+    LodyScrollEdges.bind(guide.scrollView, to: self)
+    guard !previewMode else { return }
+    for event in [Notification.Name.lodyAuthDidChange, .lodyCatalogDidChange, .lodyE2EESessionStoreDidChange] {
+      observers.observe(event) { [weak self] in self?.checkScope() }
+    }
   }
 
-  override func viewWillDisappear(_ animated: Bool) {
-    super.viewWillDisappear(animated)
-    if isMovingFromParent || isBeingDismissed {
-      model.cancelAndClearSecret()
+  private func checkScope() {
+    let state = SessionSource.live.state
+    guard state.userId == userId, state.workspaceId == workspaceId,
+          state.workspace?.resolvedMode == (pairing.encrypted ? .e2ee : .plaintext),
+          !pairing.encrypted || E2EESessionStore.shared.isUnlocked(workspaceId) else {
+      pairing.dismiss()
+      pairing.setVisible(false)
+      view.isHidden = true
+      if view.window != nil { LodyShell.shared.close(from: self) }
+      return
     }
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    if !previewMode { checkScope() }
+    pairing.setVisible(!view.isHidden)
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    pairing.setVisible(false)
   }
 }

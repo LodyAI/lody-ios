@@ -43,6 +43,9 @@ final class HomeMachinePairingPreview {
   }
 
   private func service() -> MachinePairingService {
+    if state.workspace?.resolvedMode == .e2ee {
+      return EncryptedMachinePairing.preview(workspaceId: state.workspaceId) { self.step == .claim }
+    }
     precondition(state.workspace?.resolvedMode == .plaintext)
     return MachinePairingService(
       create: {

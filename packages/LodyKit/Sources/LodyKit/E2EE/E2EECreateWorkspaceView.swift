@@ -8,6 +8,7 @@ final class E2EECreateWorkspaceModel: ObservableObject {
     case recovery(RuntimeContract.E2eeCreateWorkspaceResult)
   }
 
+  let requiresRecoveryPassword: Bool
   @Published var workspaceName = ""
   @Published var recoveryPassword = ""
   @Published var confirmPassword = ""
@@ -21,10 +22,12 @@ final class E2EECreateWorkspaceModel: ObservableObject {
   let onComplete: @MainActor (RuntimeContract.E2eeCreateWorkspaceResult) -> Void
 
   init(
+    requiresRecoveryPassword: Bool = false,
     createAction: @escaping @MainActor (String, String?) async throws -> RuntimeContract.E2eeCreateWorkspaceResult,
     onExportRecovery: @escaping @MainActor (String, String, @escaping @MainActor (Bool) -> Void) -> Void,
     onComplete: @escaping @MainActor (RuntimeContract.E2eeCreateWorkspaceResult) -> Void
   ) {
+    self.requiresRecoveryPassword = requiresRecoveryPassword
     self.createAction = createAction
     self.onExportRecovery = onExportRecovery
     self.onComplete = onComplete
@@ -33,10 +36,8 @@ final class E2EECreateWorkspaceModel: ObservableObject {
   var canSubmit: Bool {
     let trimmed = workspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, !isSubmitting else { return false }
-    if !recoveryPassword.isEmpty && recoveryPassword != confirmPassword {
-      return false
-    }
-    return true
+    if requiresRecoveryPassword && recoveryPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
+    return recoveryPassword == confirmPassword
   }
 
   var passwordMismatch: Bool {
@@ -123,7 +124,9 @@ struct E2EECreateWorkspaceView: View {
       }
 
       Section(
-        header: Text(String(localized: "e2ee.create.recoverySection", bundle: .lody)),
+        header: Text(model.requiresRecoveryPassword
+              ? String(localized: "e2ee.create.requiredPassword", bundle: .lody)
+              : String(localized: "e2ee.create.recoverySection", bundle: .lody)),
         footer: Text(String(localized: "e2ee.create.recoveryFooter", bundle: .lody))
       ) {
         SecureField(

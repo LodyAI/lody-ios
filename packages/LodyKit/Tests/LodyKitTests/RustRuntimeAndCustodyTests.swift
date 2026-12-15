@@ -361,6 +361,71 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
 
   // MARK: - 1. Golden Vector & KeychainKekCustody Tests
 
+  func testRustCacheWorksWithoutLegacyKeyAndSurvivesEngineSwitches() throws {
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let backend = MockCustodyBackend()
+    let custody = KeychainKekCustody(installationIdURL: dir.appendingPathComponent("installation_id"), backend: backend)
+    let legacy = E2EEKeychain(backend: EncryptedLocalStoreTests.MemoryKeychain())
+    let workspace = UUID().uuidString
+    try WorkspaceModePins.shared.observe(workspace, mode: .e2ee)
+    let vault = WorkspaceCacheVault(keychain: legacy)
+    let store = LocalStore(url: dir.appendingPathComponent("local.sqlite"), vault: vault)
+    let row = "catalog:alice:\(workspace)"
+    let key: WorkspaceCacheVault.CacheKey = { try custody.cacheKey(accountId: $0, workspaceId: $1, create: $2) }
+    vault.configureRust(writes: true, key: key)
+    vault.setUnlocked([workspace])
+    try store.write(row, "private")
+    XCTAssertNil(try legacy.existingKek(accountId: "alice"))
+    XCTAssertEqual(try store.read(row), "private")
+    vault.setUnlocked([])
+    XCTAssertNil(try store.read(row))
+    vault.setUnlocked([workspace])
+    let sealed = try vault.seal(Data("row".utf8), name: "a", userId: "alice", workspaceId: workspace)
+    XCTAssertNil(vault.open(sealed, name: "b", userId: "alice", workspaceId: workspace))
+    XCTAssertNil(vault.open(sealed, name: "a", userId: "bob", workspaceId: workspace))
+    XCTAssertEqual(backend.items.count, 1)
+    custody.clearMemoryCache()
+    backend.lockedBeforeFirstUnlock = true
+    XCTAssertThrowsError(try store.write(row, "overwrite"))
+    backend.lockedBeforeFirstUnlock = false
+    vault.configureRust(writes: false, key: key)
+    XCTAssertEqual(try store.read(row), "private")
+    _ = try legacy.getOrCreateKek(accountId: "alice")
+    try store.write(row, "legacy")
+    vault.configureRust(writes: true, key: key)
+    XCTAssertEqual(try store.read(row), "legacy")
+  }
+
+  func testWorkspaceRemovalAndSignOutRetainIdentity() throws {
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let backend = MockCustodyBackend()
+    let custody = KeychainKekCustody(installationIdURL: dir.appendingPathComponent("installation_id"), backend: backend)
+    let legacy = E2EEKeychain(backend: EncryptedLocalStoreTests.MemoryKeychain())
+    let original = try legacy.getOrCreateKek(accountId: "alice")
+    try legacy.writeSlot(accountId: "alice", workspaceId: "other", slot: "device", dataBase64: original)
+    try custody.ensureKek(accountId: "alice", namespace: "other", keyId: "device")
+    let namespaces = dir.appendingPathComponent("repo/namespaces")
+    let identity = dir.appendingPathComponent("e2ee.sqlite3")
+    try FileManager.default.createDirectory(at: namespaces, withIntermediateDirectories: true)
+    try Data([42]).write(to: identity)
+    let files = ["ns_7773.sqlite3", "ns_7773.sqlite3-wal", "ns_7773.sqlite3-shm", "ns_7773.search_1.sqlite3",
+                 "ns_777331.sqlite3"]
+    for name in files { try Data([42]).write(to: namespaces.appendingPathComponent(name)) }
+    try RuntimeStorageCleanup.removeRustWorkspace("ws", root: dir)
+    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: namespaces.path), ["ns_777331.sqlite3"])
+    try RuntimeStorageCleanup.clearSessionCaches(root: dir, legacy: legacy, custody: custody)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: namespaces.path))
+    XCTAssertEqual(try Data(contentsOf: identity), Data([42]))
+    XCTAssertEqual(try legacy.existingKek(accountId: "alice")?.base64EncodedString(), original)
+    XCTAssertEqual(try legacy.readSlot(accountId: "alice", workspaceId: "other", slot: "device"), original)
+    XCTAssertEqual(backend.deleteCallCount, 0)
+    guard case .present = try custody.status(accountId: "alice", namespace: "other", keyId: "device") else {
+      return XCTFail("Lost device identity")
+    }
+  }
+
   func testKeychainKekCustodyMatchesClientCustodyGoldenVectors() throws {
     let dir = makeTempDirectory()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -1699,13 +1764,8 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     try pins.observe(ws, mode: .e2ee, genesis: genesis)
 
     let mockClient = MockMobileLodyClient()
-    mockClient.jsonReplyProvider = { commandJson in
-      let data = Data(commandJson.utf8)
-      let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-      let cmd = (obj["command"] as? [String: Any]) ?? [:]
-      let action = (cmd["action"] as? String) ?? ""
-      let payload = (cmd["payload"] as? [String: Any]) ?? [:]
-      let method = (payload["method"] as? String) ?? action
+    let methods = RuntimeContract.runtimeMethods.filter { $0.hasPrefix("e2ee") }
+    for method in methods {
       let replyData: [String: Any]
       switch method {
       case RuntimeContract.Calls.E2eeStatus.method, RuntimeContract.Calls.E2eeRefresh.method:
@@ -1763,13 +1823,11 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
       case RuntimeContract.Calls.E2eeRecovery.method:
         replyData = ["ok": true]
       default:
-        replyData = ["ok": true, "action": action]
+        XCTFail("Missing typed E2EE coverage for \(method)")
+        continue
       }
-      let encoded = try JSONSerialization.data(withJSONObject: [
-        "schemaVersion": 1,
-        "reply": ["kind": "json", "schema_version": 1, "data": replyData],
-      ])
-      return String(decoding: encoded, as: UTF8.self)
+      let encoded = try JSONSerialization.data(withJSONObject: replyData)
+      mockClient.runtimeReplies[method] = String(decoding: encoded, as: UTF8.self)
     }
 
     let custody = KeychainKekCustody(
@@ -1791,6 +1849,10 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     )
     runtime.start(workspace: ws, owner: "owner-1", userId: "user-1", genesisHash: genesis)
     XCTAssertNil(runtime.webView, "Rust E2EE path must run with 0-WebView")
+    let priorRuntime = DataRuntime.current
+    DataRuntime.current = runtime
+    defer { DataRuntime.current = priorRuntime }
+    XCTAssertTrue(CreateWorkspaceController.encryptionAvailable)
 
     // Exercise all 22 RustE2eeCommand enum actions directly through RustRuntimeBackend.
     for action in RustE2eeCommand.allCases {
@@ -1847,12 +1909,23 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
       .init(operation: .create, workspaceId: ws)
     )
     _ = try await runtime.performE2EE(RuntimeContract.Calls.E2eeRecovery.self, .init(operation: .vaultPlan, workspaceId: ws))
-    let typedMethods = mockClient.executedCommands.dropFirst(typedStart).compactMap { json -> String? in
-      let command = DataRuntime.scope(json)?["command"] as? [String: Any]
-      return (command?["payload"] as? [String: Any])?["method"] as? String
-    }
-    XCTAssertEqual(Set(typedMethods).count, 21)
-    XCTAssertFalse(mockClient.runtimeCalls.contains { $0.method.hasPrefix("e2ee") })
+    let calls = mockClient.runtimeCalls.filter { $0.method.hasPrefix("e2ee") }
+    XCTAssertEqual(mockClient.executedCommands.count, typedStart)
+    XCTAssertEqual(calls.map(\.method), [
+      "e2eeStatus", "e2eeRefresh", "e2eeCreateWorkspace", "e2eePairStart", "e2eePairListPending",
+      "e2eePairApprove", "e2eePairPoll", "e2eeAutoPair", "e2eeInviteCreate", "e2eeInviteJoin",
+      "e2eeInviteDecide", "e2eeInviteListPending", "e2eeInviteRevoke", "e2eeManageList",
+      "e2eeManageAction", "e2eeMemberRetire", "e2eeReplaceCheckpoint", "e2eeMachineSharingList",
+      "e2eeMachineSharingUpdate", "e2eeMachineOffer", "e2eeRecovery",
+    ])
+    XCTAssertEqual(Set(calls.map(\.method)), Set(methods))
+    let join = try XCTUnwrap(calls.first { $0.method == "e2eeInviteJoin" })
+    XCTAssertEqual(DataRuntime.scope(join.params)?["inviteToken"] as? String, "INV-1")
+    _ = try await runtime.performE2EE(RuntimeContract.Calls.E2eePairApprove.self,
+      .init(pairingSessionId: "ps-1", workspaceId: ws, approve: false))
+    let decline = try XCTUnwrap(mockClient.runtimeCalls.last)
+    XCTAssertEqual(decline.method, "e2eePairApprove")
+    XCTAssertEqual(DataRuntime.scope(decline.params)?["approve"] as? Bool, false)
     XCTAssertNil(runtime.channel)
     XCTAssertNil(runtime.webView)
     XCTAssertEqual(DataRuntimeDiagnostics.webViewInstantiationCount, before)
@@ -1872,6 +1945,7 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertEqual(MobileE2eeState.pinRejected(workspaceId: ws, reason: "awaiting_approval:wait").toRuntimeEvent().state, .awaitingApproval)
     XCTAssertEqual(MobileE2eeState.pinRejected(workspaceId: ws, reason: "other_error").toRuntimeEvent().state, .error)
     runtime.stop()
+    XCTAssertFalse(CreateWorkspaceController.encryptionAvailable)
   }
 
   func testHostPasskeyBridgeEnforces18_4GateAndMainThreadSafety() async throws {

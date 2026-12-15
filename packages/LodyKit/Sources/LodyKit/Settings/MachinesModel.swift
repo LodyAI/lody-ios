@@ -169,7 +169,11 @@ enum MachinesProjection {
     }
   }
 
-  /// Sharing is meaningful only for the owner, in a plaintext team workspace, once visibility is known.
+  static func encryptedSharingApplies(_ machine: ResolvedMachine, snapshot: MachinesSnapshot) -> Bool {
+    snapshot.encrypted && machine.access.isOwn
+  }
+
+  /// The plaintext switch requires team visibility. Encrypted policies are read separately.
   static func sharingApplies(_ machine: ResolvedMachine, snapshot: MachinesSnapshot) -> Bool {
     machine.access.isOwn && !snapshot.encrypted && snapshot.overlay.isMultiMember && snapshot.overlay.visibilityLoaded
   }
@@ -213,4 +217,5 @@ struct MachinesService {
   var setShared: @MainActor (String, String, Bool) async throws -> Void
   var credentialCount: @MainActor (String, String) async throws -> Int
   var revokeCredentials: @MainActor (String, String) async throws -> Int
+  var encryptedSharing: MachineSharingService = .live
 }

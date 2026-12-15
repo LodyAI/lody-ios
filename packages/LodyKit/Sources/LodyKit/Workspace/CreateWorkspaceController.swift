@@ -8,8 +8,7 @@ enum WorkspaceCreationKind: String, CaseIterable, Sendable {
   case encrypted
 }
 
-/// Workspace creation model. Encrypted workspace creation stays hidden on native mobile until
-/// enabled (`allowEncrypted == false` by default).
+/// The host decides which creation options the current runtime supports.
 @MainActor
 final class CreateWorkspaceModel: ObservableObject {
   enum Step: Equatable {
@@ -25,6 +24,7 @@ final class CreateWorkspaceModel: ObservableObject {
       }
     }
   }
+  let requiresRecoveryPassword: Bool
   @Published var workspaceName = ""
   @Published var recoveryPassword = ""
   @Published var confirmPassword = ""
@@ -45,6 +45,7 @@ final class CreateWorkspaceModel: ObservableObject {
   let onEncryptedComplete: @MainActor (RuntimeContract.E2eeCreateWorkspaceResult) -> Void
 
   init(
+    requiresRecoveryPassword: Bool = false,
     initialKind: WorkspaceCreationKind = .standard,
     allowEncrypted: Bool = false,
     initialAvailability: WorkspaceCreationAvailability? = nil,
@@ -55,6 +56,7 @@ final class CreateWorkspaceModel: ObservableObject {
     onStandardComplete: @escaping @MainActor (AuthWorkspace) -> Void,
     onEncryptedComplete: @escaping @MainActor (RuntimeContract.E2eeCreateWorkspaceResult) -> Void
   ) {
+    self.requiresRecoveryPassword = requiresRecoveryPassword
     self.allowEncrypted = allowEncrypted
     self.kind = allowEncrypted ? initialKind : .standard
     self.availability = initialAvailability
@@ -84,7 +86,9 @@ final class CreateWorkspaceModel: ObservableObject {
     if !allowEncrypted || kind == .standard {
       return availability?.canCreateFree != false
     }
-    return recoveryPassword.isEmpty || recoveryPassword == confirmPassword
+    // Rust only issues the mandatory export bundle when a password is supplied.
+    if requiresRecoveryPassword && recoveryPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
+    return recoveryPassword == confirmPassword
   }
 
   func loadAvailability() async {
@@ -330,7 +334,9 @@ struct CreateWorkspaceView: View {
 
         if model.allowEncrypted && model.kind == .encrypted {
           VStack(alignment: .leading, spacing: 8) {
-            Text(String(localized: "e2ee.create.recoverySection", bundle: .lody))
+            Text(model.requiresRecoveryPassword
+              ? String(localized: "e2ee.create.requiredPassword", bundle: .lody)
+              : String(localized: "e2ee.create.recoverySection", bundle: .lody))
               .font(.system(size: 13, weight: .medium))
               .foregroundStyle(Color(uiColor: .lodySecondary))
               .padding(.leading, 2)
@@ -482,10 +488,14 @@ struct CreateWorkspaceView: View {
 }
 
 /// Sheet controller presenting workspace creation on an opaque `.lodyGround` surface.
-/// Encrypted workspace creation remains hidden by default on native mobile.
 @MainActor
 final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegate {
-  static func present(initialKind: WorkspaceCreationKind = .standard, allowEncrypted: Bool = false) {
+  static var encryptionAvailable: Bool {
+    guard let runtime = DataRuntime.current, !NativeHomeFixture.active else { return false }
+    return runtime.activeBackend.callsReady
+  }
+
+  static func present(initialKind: WorkspaceCreationKind = .standard, allowEncrypted: Bool = encryptionAvailable) {
     let detent: Double = allowEncrypted ? 0.9 : 0.55
     LodyShell.shared.presentNative(
       CreateWorkspaceController(initialKind: initialKind, allowEncrypted: allowEncrypted),
@@ -514,7 +524,7 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
 
   init(
     initialKind: WorkspaceCreationKind = .standard,
-    allowEncrypted: Bool = false,
+    allowEncrypted: Bool = CreateWorkspaceController.encryptionAvailable,
     previewMode: Bool = false,
     previewAvailability: WorkspaceCreationAvailability? = nil
   ) {
@@ -546,6 +556,7 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
       ?? WorkspaceCreationAvailability(canCreateFree: true, current: 1, limit: 2, hasPendingWorkspace: false)
 
     model = CreateWorkspaceModel(
+      requiresRecoveryPassword: !isPreview && DataRuntime.current?.backendKind == .rust,
       initialKind: initialKind,
       allowEncrypted: allowEncrypted,
       initialAvailability: (isPreview || isHomeFixture) ? resolvedPreviewAvailability : nil,

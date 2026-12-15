@@ -90,11 +90,16 @@ final class E2EEGateStateView: UIView {
     refreshing: Bool = false
   ) -> LodyEmptyConfiguration {
     var config = LodyEmptyConfiguration()
-    switch state.kind {
+    let reason = state.reason?.split(separator: ":").first?.lowercased().replacingOccurrences(of: "_", with: "")
+    let incompatible = (state.kind == .error || state.kind == .locked)
+      && (reason == "localdataincompatible" || reason == "e2eelocaldataincompatible")
+    switch incompatible ? .locked : state.kind {
     case .locked:
       config.image = UIImage(systemName: "lock.fill")
       config.text = String(localized: "e2ee.gate.locked.title", bundle: .lody)
-      config.secondaryText = String(localized: "e2ee.gate.locked.body", bundle: .lody)
+      config.secondaryText = incompatible
+        ? String(localized: "e2ee.gate.incompatible", bundle: .lody)
+        : String(localized: "e2ee.gate.locked.body", bundle: .lody)
       config.button.title = String(localized: "e2ee.gate.locked.pairButton", bundle: .lody)
       config.buttonAction = { [weak handlers] in handlers?.onPairDevice?() }
       config.secondaryButton.title = String(localized: "e2ee.gate.locked.recoveryButton", bundle: .lody)

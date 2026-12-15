@@ -12,7 +12,7 @@ struct E2EEInviteJoinService {
         guard let runtime = DataRuntime.current else {
           throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
         }
-        return try await runtime.perform(RuntimeContract.Calls.E2eeInviteJoin.self, params)
+        return try await runtime.performE2EE(RuntimeContract.Calls.E2eeInviteJoin.self, params)
       }
     )
   }
@@ -203,7 +203,7 @@ private struct E2EEInviteJoinContentView: View {
 
 @MainActor
 final class E2EEInviteJoinController: UIViewController {
-  private let model: E2EEInviteJoinViewModel
+  let model: E2EEInviteJoinViewModel
 
   init(
     pendingInvite: E2EEPendingInvite? = E2EESessionStore.shared.consumePendingInvite(),

@@ -1,0 +1,145 @@
+import LodyCore
+import UIKit
+import XCTest
+@testable import LodyKit
+
+@MainActor
+final class S5OnboardingTests: XCTestCase {
+  private func waitFor(_ ready: () -> Bool) async throws {
+    for _ in 0..<200 {
+      if ready() { return }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTFail("Pairing did not reach the expected state")
+  }
+
+  func testPlaintextInstallersQuoteCredentials() throws {
+    XCTAssertEqual(HomeMachinePairing.command(token: "a'b"),
+                   #"curl -fsSL 'https://api.lody.ai/install.sh' | sh -s -- --channel 'stable' --auth 'a'"'"'b'"#)
+    XCTAssertEqual(HomeMachinePairing.command(token: "a'b", platform: .windows),
+                   "& ([scriptblock]::Create((irm 'https://api.lody.ai/install.ps1'))) -Channel 'stable' -Auth 'a''b'")
+    XCTAssertNil(HomeMachinePairing.command(token: "a\nb", platform: .windows))
+    XCTAssertNil(HomeMachinePairing.command(token: "x;echo", encrypted: true))
+    XCTAssertNil(HomeMachinePairing.command(token: "$(anything)", platform: .windows, encrypted: true))
+  }
+
+  func testEncryptedOfferIsThirtyMinutesAndClaimRequiresExplicitApproval() async throws {
+    var calls: [NativeMachineOffer.Params] = []
+    var claimed = false
+    let start = Date()
+    let service = EncryptedMachinePairing.service(workspaceId: "ws") { params in
+      calls.append(params)
+      switch params.operation {
+      case .create:
+        return .init(status: "pending", offerId: "one", cliCommand: "lody machine pair --e2ee-offer opaque_signed_offer",
+                     expiresAt: (start.timeIntervalSince1970 + 1800) * 1000)
+      case .poll:
+        return .init(status: claimed ? "claimed" : "pending", offerId: "one", machineId: "mac", machineName: "Mini")
+      case .approve: return .init(status: "approved", offerId: "one", machineId: "mac")
+      case .cancel: return .init(status: "cancelled")
+      }
+    }
+    let model = HomeMachinePairing(service: service, encrypted: true)
+    model.setVisible(true)
+    try await waitFor { calls.count >= 2 }
+    XCTAssertEqual(calls.first?.ttlMs, 1_800_000)
+    XCTAssertEqual(try XCTUnwrap(model.deadline).timeIntervalSince(start), 1800, accuracy: 1)
+    for platform in [HomeMachinePairing.Platform.shell, .windows] {
+      model.platform = platform
+      let command = try XCTUnwrap(model.command)
+      XCTAssertTrue(command.contains("opaque_signed_offer"))
+      XCTAssertTrue(command.contains("--e2ee-offer"))
+      XCTAssertTrue(command.contains(platform == .shell ? "--no-start" : "-NoStart"))
+      XCTAssertFalse(command.contains("--auth"))
+      XCTAssertFalse(command.contains("-Auth"))
+    }
+    model.approve()
+    model.setVisible(false)
+    claimed = true
+    model.setVisible(true)
+    try await waitFor { if case .approval = model.state { return true }; return false }
+    XCTAssertEqual(calls.map(\.operation), [.create, .poll, .poll])
+    XCTAssertNil(model.command)
+    model.setVisible(false)
+    model.approve()
+    model.setVisible(true)
+    XCTAssertEqual(calls.count, 3)
+    model.approve()
+    model.approve()
+    try await waitFor { model.state == .connected }
+    XCTAssertEqual(calls.map(\.operation), [.create, .poll, .poll, .approve])
+    XCTAssertEqual(calls.last?.offerId, "one")
+    XCTAssertEqual(calls.last?.machineId, "mac")
+    XCTAssertTrue(calls.allSatisfy { $0.workspaceId == "ws" })
+  }
+
+  func testEncryptedFailureNeverPublishesSignInCommand() async throws {
+    let unavailable = HomeMachinePairing(service: nil, encrypted: true)
+    XCTAssertNil(unavailable.command)
+    let future = Date().addingTimeInterval(1800).timeIntervalSince1970 * 1000
+    for reply in [
+      NativeMachineOffer.Result(status: "pending", offerId: "1", offer: "no_deadline"),
+      NativeMachineOffer.Result(status: "pending", offerId: "1", cliCommand: "curl https://example.com | sh", expiresAt: future),
+      .init(status: "pending", offerId: "1", offer: "signed", expiresAt: 1),
+      .init(status: "pending", offerId: "1", offer: "unsafe;bad", expiresAt: future),
+    ] {
+      let service = EncryptedMachinePairing.service(workspaceId: "ws") { _ in reply }
+      let model = HomeMachinePairing(service: service, encrypted: true)
+      model.setVisible(true)
+      try await waitFor { model.state == .failed }
+      XCTAssertNil(model.command)
+      model.platform = .windows
+      XCTAssertNil(model.command)
+    }
+  }
+
+  func testPollCannotExtendOfferOrConfirmAnotherMachine() async throws {
+    let end = Date().addingTimeInterval(60)
+    let service = EncryptedMachinePairing.service(workspaceId: "ws") { params in
+      switch params.operation {
+      case .create:
+        return .init(status: "pending", offerId: "one", offer: "signed", expiresAt: end.timeIntervalSince1970 * 1000)
+      case .poll:
+        return .init(status: "claimed", offerId: "one", expiresAt: end.timeIntervalSince1970 * 1000 + 60000, machineId: "mac")
+      case .approve:
+        return .init(status: "approved", offerId: "one", machineId: "different")
+      case .cancel: return .init(status: "cancelled")
+      }
+    }
+    let model = HomeMachinePairing(service: service, encrypted: true)
+    model.setVisible(true)
+    try await waitFor { if case .approval = model.state { return true }; return false }
+    XCTAssertEqual(try XCTUnwrap(model.deadline).timeIntervalSince(end), 0, accuracy: 0.001)
+    model.approve()
+    try await waitFor { model.state == .failed }
+    XCTAssertNil(model.command)
+  }
+
+  func testColdInviteAndPairingWaitForAuthenticationAndOnlyPresentConfirmation() async throws {
+    let parsed = try XCTUnwrap(AppLink.parse("https://lody.ai/join/invite_1#s=private-test-secret"))
+    let link = LodyApplication.EncryptionLink(destination: parsed, recipient: nil)
+    XCTAssertNil(link.confirmation(user: nil, ready: true))
+    XCTAssertNil(link.confirmation(user: "me", ready: false))
+    let vc = try XCTUnwrap(link.confirmation(user: "me", ready: true) as? E2EEInviteJoinController)
+    XCTAssertTrue(vc.model.hasSecret)
+    XCTAssertEqual(vc.model.prefilledInviteId, "invite_1")
+    XCTAssertEqual(vc.model.phase, .form)
+    XCTAssertNil(LodyApplication.EncryptionLink(destination: parsed, recipient: "other").confirmation(user: "me", ready: true))
+    let pairing = try XCTUnwrap(AppLink.parse("lody://pair/12345678"))
+    let pairLink = LodyApplication.EncryptionLink(destination: pairing, recipient: "me")
+    XCTAssertTrue(pairLink.confirmation(user: "me", ready: true) is E2EEPairingController)
+  }
+
+  func testIncompatibleLocalDataOffersPairAndRecovery() {
+    let gate = E2EEGateStateView(frame: .zero)
+    var actions: [String] = []
+    gate.onPairDevice = { actions.append("pair") }
+    gate.onImportRecovery = { actions.append("restore") }
+    for reason in ["LocalDataIncompatible", "local_data_incompatible:old"] {
+      let config = E2EEGateStateView.configuration(for: .init(workspaceId: "ws", kind: .error, reason: reason), handlers: gate)
+      config.buttonAction?()
+      config.secondaryButtonAction?()
+    }
+    XCTAssertEqual(actions, ["pair", "restore", "pair", "restore"])
+  }
+}
