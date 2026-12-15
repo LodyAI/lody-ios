@@ -187,6 +187,137 @@ class UI:
             args += ['--tap-style', tap_style]
         self.axe(*args)
 
+    def batch(
+        self,
+        steps,
+        *,
+        tap_style=None,
+        type_submission='composite',
+        ax_cache='perStep',
+        wait_timeout=None,
+        poll_interval=None,
+        timeout=45,
+        recover=True,
+    ):
+        """Execute ordered AXe steps in a single HID/accessibility session."""
+        if not steps:
+            return ''
+        args = ['batch']
+        if type_submission is not None:
+            args += ['--type-submission', str(type_submission)]
+        if tap_style is not None:
+            args += ['--tap-style', str(tap_style)]
+        if ax_cache is not None:
+            args += ['--ax-cache', str(ax_cache)]
+        if wait_timeout is not None:
+            args += ['--wait-timeout', str(wait_timeout)]
+        if poll_interval is not None:
+            args += ['--poll-interval', str(poll_interval)]
+        for step in steps:
+            rendered = shlex.join(step) if isinstance(step, (list, tuple)) else str(step)
+            args += ['--step', rendered]
+        return self.axe(*args, timeout=timeout, recover=recover)
+
+    def tap_id(
+        self,
+        identifier,
+        *,
+        tap_style='simulator',
+        post_delay='.2',
+        wait_timeout=5.0,
+        poll_interval='.15',
+        timeout=30,
+        recover=True,
+    ):
+        """Tap an accessibility identifier directly without a prior describe-ui round trip."""
+        args = ['tap', '--id', identifier, '--tap-style', tap_style, '--post-delay', str(post_delay)]
+        if wait_timeout is not None:
+            args += ['--wait-timeout', str(wait_timeout)]
+        if poll_interval is not None:
+            args += ['--poll-interval', str(poll_interval)]
+        return self.axe(*args, timeout=timeout, recover=recover)
+
+    def fill_and_submit(
+        self,
+        fields,
+        submit_id=None,
+        *,
+        tap_style='simulator',
+        wait_timeout=5.0,
+        poll_interval='.15',
+        timeout=45,
+        recover=True,
+    ):
+        """Tap and type into multiple fields (and optionally tap submit) in one AXe batch session."""
+        steps = []
+        for identifier, text in fields:
+            steps.append(['tap', '--id', identifier])
+            steps.append('sleep .15')
+            steps.append(['type', str(text)])
+        if submit_id is not None:
+            steps.append('sleep .1')
+            steps.append(['tap', '--id', submit_id])
+        steps.append('sleep .2')
+        return self.batch(
+            steps,
+            tap_style=tap_style,
+            type_submission='composite',
+            ax_cache='perStep',
+            wait_timeout=wait_timeout,
+            poll_interval=poll_interval,
+            timeout=timeout,
+            recover=recover,
+        )
+
+    @staticmethod
+    def visible_texts(items):
+        """Extract unique visible text strings from AX nodes for lightweight matching and diagnostics."""
+        seen = set()
+        texts = []
+        for item in items:
+            for key in ('AXLabel', 'AXValue', 'AXTitle'):
+                raw = item.get(key)
+                if isinstance(raw, str):
+                    value = raw.strip()
+                    if value and value not in seen:
+                        seen.add(value)
+                        texts.append(value)
+        return texts
+
+    @classmethod
+    def find_text(cls, items, needle, *, case_sensitive=False):
+        target = needle if case_sensitive else needle.casefold()
+        for item in items:
+            for key in ('AXLabel', 'AXValue', 'AXTitle'):
+                raw = item.get(key)
+                if isinstance(raw, str):
+                    haystack = raw if case_sensitive else raw.casefold()
+                    if target in haystack:
+                        return item
+        return None
+
+    def wait_for_text(self, needle, *, timeout=30, case_sensitive=False):
+        return self.wait(
+            lambda items: self.find_text(items, needle, case_sensitive=case_sensitive),
+            f'Missing visible text: {needle!r}',
+            timeout=timeout,
+        )
+
+    def wait_for_any_id(self, identifiers, *, timeout=30):
+        target = set(identifiers)
+        return self.wait(
+            lambda items: next((item for item in items if item.get('AXUniqueId') in target), None),
+            f'Missing any element in {sorted(target)}',
+            timeout=timeout,
+        )
+
+    def wait_absent(self, identifier, *, timeout=30):
+        return self.wait(
+            lambda items: True if not any(item.get('AXUniqueId') == identifier for item in items) else None,
+            f'Element remained visible: {identifier}',
+            timeout=timeout,
+        )
+
     def restore_software_keyboard(self):
         """Undo AXe composite typing's simulated hardware-keyboard attachment.
 

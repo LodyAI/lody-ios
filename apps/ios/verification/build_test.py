@@ -161,6 +161,25 @@ class NativeBuildTests(unittest.TestCase):
         self.assertIn('ONLY_ACTIVE_ARCH=YES', command)
         self.assertFalse(any('CODE_SIGNING_ALLOWED' in value for value in command))
 
+    def test_compilation_cache_enabled_on_xcode_26_and_27_unless_opted_out(self):
+        build = load('build')
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(build.compilation_cache_enabled('Debug', major_version=26))
+            self.assertTrue(build.compilation_cache_enabled('Debug', major_version=27))
+            self.assertFalse(build.compilation_cache_enabled('Debug', major_version=16))
+            self.assertFalse(build.compilation_cache_enabled('Debug', major_version=None))
+        with patch.dict(os.environ, {'LODY_COMPILATION_CACHE': '0'}, clear=True):
+            self.assertFalse(build.compilation_cache_enabled('Debug', major_version=27))
+        with patch.dict(os.environ, {'LODY_COMPILATION_CACHE': '1'}, clear=True):
+            self.assertTrue(build.compilation_cache_enabled('Debug', major_version=16))
+
+    def test_xcodebuild_includes_compilation_cache_when_supported(self):
+        build = load('build')
+        arguments = build.parser.parse_args(['--destination', 'id=DEVICE'])
+        with patch.object(build, 'xcode_major_version', return_value=27), patch.dict(os.environ, {}, clear=True):
+            command = build.xcodebuild(arguments)
+        self.assertIn('COMPILATION_CACHE_ENABLE_CACHING=YES', command)
+
 
 if __name__ == '__main__':
     unittest.main()

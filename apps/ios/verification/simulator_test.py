@@ -620,5 +620,126 @@ class VerifyEntryPointTests(unittest.TestCase):
                 self.assertIn('[--udid UDID]', result.stdout)
 
 
+class FastInfraTests(unittest.TestCase):
+    def test_ensure_root_ca_trusted_reboots_once_and_caches_marker(self):
+        simulator = load_simulator_module()
+        calls = []
+
+        def fake_simctl(*args, check=True, timeout=120):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, '', '')
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ca = root / 'rootCA.pem'
+            ca.write_text('---FAKE CA---\n')
+            markers = root / 'markers'
+
+            first = simulator.ensure_root_ca_trusted('UDID-1', ca, simctl=fake_simctl, marker_dir=markers)
+            self.assertTrue(first['trusted'])
+            self.assertTrue(first['rebooted'])
+            self.assertEqual(
+                calls,
+                [
+                    ('keychain', 'UDID-1', 'add-root-cert', str(ca.resolve())),
+                    ('shutdown', 'UDID-1'),
+                    ('boot', 'UDID-1'),
+                    ('bootstatus', 'UDID-1', '-b'),
+                ],
+            )
+
+            calls.clear()
+            second = simulator.ensure_root_ca_trusted('UDID-1', ca, simctl=fake_simctl, marker_dir=markers)
+            self.assertTrue(second['trusted'])
+            self.assertFalse(second['rebooted'])
+            self.assertEqual(calls, [])
+
+    def test_snapshot_and_restore_app_data_preserves_metadata_and_resets_files(self):
+        simulator = load_simulator_module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            container = root / 'container'
+            (container / 'Library' / 'Preferences').mkdir(parents=True)
+            (container / 'Library' / 'Preferences' / 'prefs.plist').write_text('clean')
+            (container / '.com.apple.mobile_container_manager.metadata.plist').write_text('meta-current')
+            snapshot = root / 'snap'
+
+            def fake_simctl(*args, check=True, timeout=120):
+                if args[:3] == ('spawn', 'UDID-1', 'launchctl'):
+                    return subprocess.CompletedProcess(args, 0, '-\t0\tUIKitApplication:ai.lody.mobile[0]\n', '')
+                if args[:4] == ('get_app_container', 'UDID-1', 'ai.lody.mobile', 'data'):
+                    return subprocess.CompletedProcess(args, 0, f'{container}\n', '')
+                raise AssertionError(f'Unexpected simctl: {args}')
+
+            def portable_copy(cmd, **kwargs):
+                # Emulate cp -cR in temp dir tests even on non-APFS environments.
+                import shutil
+                sources = cmd[2:-1]
+                dest = Path(cmd[-1])
+                if len(sources) == 1 and not dest.exists():
+                    shutil.copytree(sources[0], dest)
+                else:
+                    for src in sources:
+                        s = Path(src)
+                        target = dest / s.name
+                        if s.is_dir():
+                            shutil.copytree(s, target)
+                        else:
+                            shutil.copy2(s, target)
+                return subprocess.CompletedProcess(cmd, 0, '', '')
+
+            snap_res = simulator.snapshot_app_data(
+                'UDID-1', 'ai.lody.mobile', snapshot_dir=snapshot, simctl=fake_simctl, copy_runner=portable_copy
+            )
+            self.assertIn('elapsedMs', snap_res)
+
+            (container / 'Library' / 'Preferences' / 'prefs.plist').write_text('dirty')
+            (container / 'Documents').mkdir()
+            (container / 'Documents' / 'extra.txt').write_text('stale')
+
+            restore_res = simulator.restore_app_data(
+                'UDID-1', 'ai.lody.mobile', snapshot_dir=snapshot, simctl=fake_simctl, copy_runner=portable_copy
+            )
+            self.assertIn('elapsedMs', restore_res)
+            self.assertEqual((container / 'Library' / 'Preferences' / 'prefs.plist').read_text(), 'clean')
+            self.assertFalse((container / 'Documents').exists())
+            self.assertEqual((container / '.com.apple.mobile_container_manager.metadata.plist').read_text(), 'meta-current')
+
+    def test_keep_booted_lease_reuses_warm_simulator_without_reboot(self):
+        simulator = load_simulator_module()
+        inventory = {
+            'devices': {
+                simulator.RUNTIME: [
+                    {
+                        'udid': 'WARM-1',
+                        'name': 'Lody Selfhost E2E Verify',
+                        'state': 'Shutdown',
+                        'isAvailable': True,
+                        'deviceTypeIdentifier': simulator.DEVICE_TYPES['iphone'],
+                    }
+                ]
+            }
+        }
+        simctl = FakeSimctl(inventory)
+        with tempfile.TemporaryDirectory() as directory:
+            pool = simulator.SimulatorPool(simctl=simctl, lock_directory=Path(directory) / 'locks')
+            with pool.lease('Selfhost E2E', keep_booted=True) as udid:
+                self.assertEqual(udid, 'WARM-1')
+                self.assertEqual(simctl.device('WARM-1')['state'], 'Booted')
+            self.assertEqual(simctl.device('WARM-1')['state'], 'Booted')
+
+            # Second warm lease reuses already-booted device without shutting it down.
+            simctl_calls = []
+            orig_call = simctl.__call__
+            def recording(*args, **kwargs):
+                simctl_calls.append(args)
+                return orig_call(*args, **kwargs)
+            pool.simctl = recording
+            with pool.lease('Selfhost E2E', keep_booted=True) as udid:
+                self.assertEqual(udid, 'WARM-1')
+            self.assertNotIn(('shutdown', 'WARM-1'), simctl_calls)
+            self.assertNotIn(('boot', 'WARM-1'), simctl_calls)
+
+
 if __name__ == '__main__':
     unittest.main()

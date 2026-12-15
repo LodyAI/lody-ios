@@ -3,12 +3,15 @@
 import argparse
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import time
 
 
 DEVICE_TYPES = {
@@ -52,6 +55,143 @@ def run_simctl(*command, check=True, timeout=120):
     )
 
 
+def default_cache_directory():
+    return Path.home() / 'Library/Caches/ai.lody.mobile/verify-simulators'
+
+
+def ensure_root_ca_trusted(udid, ca_pem_path, simctl=run_simctl, marker_dir=None):
+    """Idempotently install a Root CA into the Simulator keychain and reboot once if newly added."""
+    ca_path = Path(ca_pem_path).expanduser().resolve()
+    if not ca_path.is_file():
+        raise FileNotFoundError(f'CA certificate not found: {ca_path}')
+    sha256 = hashlib.sha256(ca_path.read_bytes()).hexdigest()
+    markers = Path(marker_dir) if marker_dir is not None else default_cache_directory()
+    markers.mkdir(parents=True, exist_ok=True)
+    marker_file = markers / f'{udid}.trusted-cas.json'
+    trusted = []
+    if marker_file.is_file():
+        try:
+            loaded = json.loads(marker_file.read_text())
+            if isinstance(loaded, list):
+                trusted = [item for item in loaded if isinstance(item, str)]
+        except json.JSONDecodeError:
+            trusted = []
+    if sha256 in trusted:
+        return {'trusted': True, 'rebooted': False, 'sha256': sha256, 'marker': str(marker_file)}
+    try:
+        simctl('keychain', udid, 'add-root-cert', str(ca_path))
+    except subprocess.CalledProcessError as error:
+        stderr = (error.stderr or '').casefold()
+        if 'unable to lookup' in stderr or 'not booted' in stderr or 'current state: shutdown' in stderr:
+            simctl('boot', udid)
+            simctl('bootstatus', udid, '-b', timeout=300)
+            simctl('keychain', udid, 'add-root-cert', str(ca_path))
+        else:
+            raise
+    simctl('shutdown', udid, check=False)
+    simctl('boot', udid)
+    simctl('bootstatus', udid, '-b', timeout=300)
+    if sha256 not in trusted:
+        trusted.append(sha256)
+    marker_file.write_text(json.dumps(trusted, indent=2) + '\n')
+    return {'trusted': True, 'rebooted': True, 'sha256': sha256, 'marker': str(marker_file)}
+
+
+def terminate_app(udid, bundle_id='ai.lody.mobile', simctl=run_simctl):
+    """Terminate an app only when running; avoids simctl terminate hanging on absent UIKit processes."""
+    running = simctl('spawn', udid, 'launchctl', 'list', check=False).stdout.splitlines()
+    marker = f'UIKitApplication:{bundle_id}['
+    if any(parts and parts[0].isdigit() and marker in line for line in running for parts in [line.split()]):
+        simctl('terminate', udid, bundle_id, check=False)
+        return True
+    return False
+
+
+def get_app_container(udid, bundle_id='ai.lody.mobile', container_type='data', simctl=run_simctl):
+    result = simctl('get_app_container', udid, bundle_id, container_type)
+    path = Path(result.stdout.strip())
+    if not path.exists():
+        raise FileNotFoundError(f'App container not found: {path}')
+    return path
+
+
+def _remove_entry(entry):
+    if entry.is_symlink() or not entry.is_dir():
+        entry.unlink()
+    else:
+        shutil.rmtree(entry)
+
+
+def snapshot_app_data(
+    udid,
+    bundle_id='ai.lody.mobile',
+    snapshot_dir=None,
+    simctl=run_simctl,
+    copy_runner=subprocess.run,
+    container_path=None,
+    terminate=True,
+):
+    """Snapshot an app data container using APFS copy-on-write (cp -cR)."""
+    if snapshot_dir is None:
+        raise ValueError('snapshot_dir is required')
+    started = time.monotonic()
+    if terminate:
+        terminate_app(udid, bundle_id, simctl=simctl)
+    container = Path(container_path) if container_path is not None else get_app_container(udid, bundle_id, 'data', simctl=simctl)
+    target = Path(snapshot_dir)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        shutil.rmtree(target)
+    copy_started = time.monotonic()
+    copy_runner(['cp', '-cR', str(container), str(target)], check=True, capture_output=True, text=True)
+    copy_elapsed_ms = round((time.monotonic() - copy_started) * 1000, 2)
+    elapsed_ms = round((time.monotonic() - started) * 1000, 2)
+    return {
+        'snapshot': str(target),
+        'container': str(container),
+        'copyElapsedMs': copy_elapsed_ms,
+        'elapsedMs': elapsed_ms,
+    }
+
+
+def restore_app_data(
+    udid,
+    bundle_id='ai.lody.mobile',
+    snapshot_dir=None,
+    simctl=run_simctl,
+    copy_runner=subprocess.run,
+    container_path=None,
+    terminate=True,
+):
+    """Restore an app data container from an APFS CoW snapshot in <50ms without simctl erase."""
+    if snapshot_dir is None:
+        raise ValueError('snapshot_dir is required')
+    source = Path(snapshot_dir)
+    if not source.is_dir():
+        raise FileNotFoundError(f'App data snapshot not found: {source}')
+    started = time.monotonic()
+    if terminate:
+        terminate_app(udid, bundle_id, simctl=simctl)
+    container = Path(container_path) if container_path is not None else get_app_container(udid, bundle_id, 'data', simctl=simctl)
+    metadata_name = '.com.apple.mobile_container_manager.metadata.plist'
+    copy_started = time.monotonic()
+    for existing in list(container.iterdir()):
+        if existing.name == metadata_name:
+            continue
+        _remove_entry(existing)
+    entries = [str(entry) for entry in sorted(source.iterdir()) if entry.name != metadata_name]
+    if entries:
+        copy_runner(['cp', '-cR', *entries, str(container)], check=True, capture_output=True, text=True)
+    copy_elapsed_ms = round((time.monotonic() - copy_started) * 1000, 2)
+    elapsed_ms = round((time.monotonic() - started) * 1000, 2)
+    return {
+        'snapshot': str(source),
+        'container': str(container),
+        'copyElapsedMs': copy_elapsed_ms,
+        'elapsedMs': elapsed_ms,
+    }
+
+
 def run_simulator_test(udid, *arguments, timeout=300, env=None):
     command = ['xcrun', 'simctl', 'spawn', udid, *arguments]
     result = subprocess.run(command, stderr=subprocess.PIPE, text=True, timeout=timeout, env=env)
@@ -87,7 +227,7 @@ class SimulatorPool:
         return lock_file
 
     @contextmanager
-    def lease(self, verify_name):
+    def lease(self, verify_name, keep_booted=False):
         name = managed_name(verify_name)
         self.lock_directory.mkdir(parents=True, exist_ok=True)
         pool_lock = self.acquire_lock('.pool.lock', blocking=True)
@@ -97,11 +237,16 @@ class SimulatorPool:
             device = None
             candidates = sorted(
                 reusable_devices(inventory, self.device_type, self.runtime),
-                key=lambda candidate: candidate.get('state') != 'Shutdown',
+                key=lambda candidate: (
+                    0 if (keep_booted and candidate.get('state') == 'Booted'
+                          and (self.lock_directory / f"{candidate['udid']}.warm").exists()) else 1,
+                    candidate.get('state') != 'Shutdown',
+                ),
             )
             for candidate in candidates:
                 marker = self.lock_directory / f"{candidate['udid']}.managed"
-                if candidate.get('state') != 'Shutdown' and not marker.exists():
+                warm_marker = self.lock_directory / f"{candidate['udid']}.warm"
+                if candidate.get('state') != 'Shutdown' and not marker.exists() and not warm_marker.exists():
                     continue
                 candidate_lock = self.acquire_lock(
                     f"{candidate['udid']}.lock", blocking=False
@@ -121,12 +266,17 @@ class SimulatorPool:
 
         udid = device['udid']
         marker = self.lock_directory / f'{udid}.managed'
+        warm_marker = self.lock_directory / f'{udid}.warm'
         operation_failed = False
         try:
-            if device.get('state') != 'Shutdown':
-                self.simctl('shutdown', udid)
-            self.simctl('rename', udid, name)
-            self.simctl('boot', udid)
+            already_warm = keep_booted and device.get('state') == 'Booted' and warm_marker.exists()
+            if not already_warm:
+                if device.get('state') != 'Shutdown':
+                    self.simctl('shutdown', udid)
+                self.simctl('rename', udid, name)
+                self.simctl('boot', udid)
+            elif device.get('name') != name:
+                self.simctl('rename', udid, name)
             self.simctl('bootstatus', udid, '-b', timeout=300)
             yield udid
         except BaseException:
@@ -135,22 +285,26 @@ class SimulatorPool:
         finally:
             cleanup_error = None
             try:
-                shutdown = self.simctl('shutdown', udid, check=False)
-                if shutdown.returncode != 0:
-                    inventory = json.loads(
-                        self.simctl('list', 'devices', '--json').stdout
-                    )
-                    current = next(
-                        (
-                            candidate
-                            for devices in inventory.get('devices', {}).values()
-                            for candidate in devices
-                            if candidate.get('udid') == udid
-                        ),
-                        None,
-                    )
-                    if current is None or current.get('state') != 'Shutdown':
-                        shutdown.check_returncode()
+                if keep_booted:
+                    warm_marker.touch()
+                else:
+                    warm_marker.unlink(missing_ok=True)
+                    shutdown = self.simctl('shutdown', udid, check=False)
+                    if shutdown.returncode != 0:
+                        inventory = json.loads(
+                            self.simctl('list', 'devices', '--json').stdout
+                        )
+                        current = next(
+                            (
+                                candidate
+                                for devices in inventory.get('devices', {}).values()
+                                for candidate in devices
+                                if candidate.get('udid') == udid
+                            ),
+                            None,
+                        )
+                        if current is None or current.get('state') != 'Shutdown':
+                            shutdown.check_returncode()
                 marker.unlink(missing_ok=True)
             except Exception as error:
                 cleanup_error = error
