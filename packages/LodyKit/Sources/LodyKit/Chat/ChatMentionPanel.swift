@@ -42,7 +42,70 @@ struct ChatMentionItem: Decodable, Equatable {
   }
 
   func matches(_ query: String) -> Bool {
-    query.isEmpty || (name + " " + path + " " + subtitle).localizedStandardContains(query)
+    !Self.ranked([self], query: query).isEmpty
+  }
+
+  /// Filters and ranks items for a non-empty query, preserving input order when the query is empty
+  /// or when two items tie on match relevance.
+  static func ranked(_ items: [ChatMentionItem], query: String) -> [ChatMentionItem] {
+    ChatMentionMatcher.rank(items, query: query) { $0.searchFields }
+  }
+
+  private var searchFields: [ChatMentionMatcher.Field] {
+    var fields: [ChatMentionMatcher.Field] = []
+    var seen: Set<String> = []
+
+    // Inserted strictly in priority order (primary -> alias -> path -> subtitle -> fallback),
+    // so cross-tier dedup never drops a higher-priority match for an identical string.
+    func add(_ value: String?, as make: (String) -> ChatMentionMatcher.Field) {
+      guard let value, !value.isEmpty, seen.insert(value).inserted else { return }
+      fields.append(make(value))
+    }
+
+    switch category {
+    case "shortcut":
+      let token = insertText ?? name
+      if token.hasPrefix("/shortcut:") {
+        add(String(token.dropFirst("/shortcut:".count)), as: ChatMentionMatcher.Field.primary)
+      }
+      if name.hasPrefix("/") {
+        add(String(name.dropFirst()), as: ChatMentionMatcher.Field.primary)
+      }
+      add(name, as: ChatMentionMatcher.Field.primary)
+      add(insertText, as: ChatMentionMatcher.Field.primary)
+      // A prompt shortcut's subtitle holds its human display name (`entry.name`), not long prose.
+      add(subtitle, as: ChatMentionMatcher.Field.alias)
+      add(path, as: ChatMentionMatcher.Field.fallback)
+    case "file":
+      add((path as NSString).lastPathComponent, as: ChatMentionMatcher.Field.primary)
+      add(name, as: ChatMentionMatcher.Field.primary)
+      add(path, as: ChatMentionMatcher.Field.path)
+      add(subtitle, as: ChatMentionMatcher.Field.subtitle)
+    case "skill", "cmd":
+      add(name, as: ChatMentionMatcher.Field.primary)
+      if let token = insertText {
+        add(String(token.drop(while: { $0 == "$" || $0 == "/" || $0 == "@" })), as: ChatMentionMatcher.Field.alias)
+        add(token, as: ChatMentionMatcher.Field.alias)
+      }
+      add(subtitle, as: ChatMentionMatcher.Field.subtitle)
+      add(path, as: ChatMentionMatcher.Field.fallback)
+    case "issue", "pr":
+      add(name, as: ChatMentionMatcher.Field.primary)
+      if let token = insertText {
+        add(token, as: ChatMentionMatcher.Field.alias)
+        if token.hasPrefix("#") {
+          add(String(token.dropFirst()), as: ChatMentionMatcher.Field.alias)
+        }
+      }
+      add(subtitle, as: ChatMentionMatcher.Field.subtitle)
+      add(path, as: ChatMentionMatcher.Field.fallback)
+    default:
+      add(name, as: ChatMentionMatcher.Field.primary)
+      add(subtitle, as: ChatMentionMatcher.Field.subtitle)
+      add(path, as: ChatMentionMatcher.Field.fallback)
+    }
+
+    return fields
   }
 
   var content: UIListContentConfiguration {
@@ -356,14 +419,28 @@ final class ChatMentionPanel: UIView {
 
   /// The rows one level shows for the current query.
   func rows(for level: ChatMentionLevel) -> [ChatMentionItem] {
+    Self.rows(for: level, catalog: catalog, query: query, scoped: scoped)
+  }
+
+  /// Pure projection of visible rows for one mention level.
+  /// `/` (`scoped == "cmd"`) always partitions prompt shortcuts ahead of agent commands and ranks
+  /// within each partition independently.
+  nonisolated static func rows(
+    for level: ChatMentionLevel,
+    catalog: [ChatMentionItem],
+    query: String,
+    scoped: String?
+  ) -> [ChatMentionItem] {
     let items = catalog.filter { $0.kind != "category" }
     switch level {
     case .root:
       guard query.isEmpty && scoped == nil else {
-        let matches = items.filter { $0.inScope(scoped) && $0.matches(query) }
+        let candidates = items.filter { $0.inScope(scoped) }
         // `/` leads with prompt shortcuts, then the agent's commands (web's category order).
-        guard scoped == "cmd" else { return matches }
-        return matches.filter { $0.category == "shortcut" } + matches.filter { $0.category != "shortcut" }
+        guard scoped == "cmd" else { return ChatMentionItem.ranked(candidates, query: query) }
+        let shortcuts = ChatMentionItem.ranked(candidates.filter { $0.category == "shortcut" }, query: query)
+        let commands = ChatMentionItem.ranked(candidates.filter { $0.category != "shortcut" }, query: query)
+        return shortcuts + commands
       }
       let provided = catalog.filter { $0.kind == "category" }
       if !provided.isEmpty { return provided }
@@ -375,19 +452,19 @@ final class ChatMentionPanel: UIView {
     case .category(let category):
       let scopedItems = items.filter { $0.category == category }
       if category == "file" && query.isEmpty { return scopedItems.filter { Self.parent($0.path).isEmpty } }
-      return scopedItems.filter { $0.matches(query) }
+      return ChatMentionItem.ranked(scopedItems, query: query)
     case .directory(let path):
       let files = items.filter { $0.category == "file" }
       if query.isEmpty { return files.filter { Self.parent($0.path) == path } }
-      return files.filter { $0.path.hasPrefix(path + "/") && $0.matches(query) }
+      return ChatMentionItem.ranked(files.filter { $0.path.hasPrefix(path + "/") }, query: query)
     }
   }
 
-  static func title(_ category: String) -> String {
+  nonisolated static func title(_ category: String) -> String {
     String(localized: String.LocalizationValue("native.chat.mention." + (ChatMentionItem.labels[category] ?? category)), bundle: .lody)
   }
 
-  private static func parent(_ path: String) -> String { (path as NSString).deletingLastPathComponent }
+  private nonisolated static func parent(_ path: String) -> String { (path as NSString).deletingLastPathComponent }
 
   /// A row was chosen: categories and folders open their level; anything else is inserted.
   func choose(_ item: ChatMentionItem) {
