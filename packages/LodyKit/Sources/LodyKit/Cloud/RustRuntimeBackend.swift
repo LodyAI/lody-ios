@@ -15,13 +15,15 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   private let clientFactory: ClientFactory
   private let authTokenProvider: @Sendable (String) throws -> String?
   private let onStatePublish: (_ state: String, _ reason: String) -> Void
+  private let onRuntimeEvent: (RuntimeContract.Event) -> Void
   private let onE2eeState: (_ event: MobileE2eeState) -> Void
   private let onTodayPageUpdated: (_ payload: RuntimeContract.TodayPageSnapshotPayload) -> Void
   private let onTodayDatesChanged: (_ event: RuntimeContract.TodayDatesChangedEvent) -> Void
 
   private var client: (any MobileLodyClientProtocol)?
   private var activation: Task<Void, Never>?
-  private var activeWorkspaceReady = false
+  private enum Attachment { case detached, verified, ready }
+  private var attachment: Attachment = .detached
   private var authBridge: HostAuthBridge?
   private var kekBridge: HostKekCustodyBridge?
   private var passkeyBridge: HostPasskeyBridge?
@@ -53,6 +55,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     clientFactory: @escaping ClientFactory = { try MobileLodyClientFactory.makeClient(config: $0) },
     authTokenProvider: @escaping @Sendable (String) throws -> String? = { _ in try AuthKeychain.read() },
     onStatePublish: @escaping (_ state: String, _ reason: String) -> Void = { _, _ in },
+    onRuntimeEvent: @escaping (RuntimeContract.Event) -> Void = { _ in },
     onE2eeState: @escaping (_ event: MobileE2eeState) -> Void = { _ in },
     onTodayPageUpdated: @escaping (_ payload: RuntimeContract.TodayPageSnapshotPayload) -> Void = { _ in },
     onTodayDatesChanged: @escaping (_ event: RuntimeContract.TodayDatesChangedEvent) -> Void = { _ in }
@@ -64,6 +67,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     self.clientFactory = clientFactory
     self.authTokenProvider = authTokenProvider
     self.onStatePublish = onStatePublish
+    self.onRuntimeEvent = onRuntimeEvent
     self.onE2eeState = onE2eeState
     self.onTodayPageUpdated = onTodayPageUpdated
     self.onTodayDatesChanged = onTodayDatesChanged
@@ -129,7 +133,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       let kek = HostKekCustodyBridge(accountId: userId, custody: kekCustody)
       let passkey = HostPasskeyBridge()
       let listener = HostEventListener { [weak self] event in
-        Task { @MainActor [weak self] in
+        DispatchQueue.main.async { [weak self] in
           guard let self, self.generation == scope, self.client != nil else { return }
           self.handleClientEvent(event)
         }
@@ -183,7 +187,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   private func releaseClient() {
     activation?.cancel()
     activation = nil
-    activeWorkspaceReady = false
+    attachment = .detached
     client?.setTodayEventListener(listener: nil)
     if let client {
       do {
@@ -248,7 +252,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     resumeCallCount += 1
     do {
       try client.resume()
-      if !activeWorkspaceReady { activateWorkspace() }
+      if attachment != .ready { activateWorkspace() }
     } catch {
       recordBackendError(operation: "resume", error: error)
       publish("failed", reason: "rust_resume_failed")
@@ -269,6 +273,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   /// Never calls `KeychainKekCustody.deleteKek`.
   func lockE2EE(reason: E2EELockReason) {
     lastLockReason = reason
+    attachment = .detached
     lockCallCount += 1
     if let client {
       do {
@@ -338,9 +343,13 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     }
   }
 
-  private func recordBackendError(operation: String, error: any Error) {
+  func recordBackendError(operation: String, error: any Error) {
     let rawCode: String
     if case let MobileClientError.failed(code, _) = error {
+      rawCode = code
+    } else if error is DecodingError {
+      rawCode = "invalid_runtime_event"
+    } else if let code = (error as NSError).userInfo[DataRuntime.failureCodeKey] as? String {
       rawCode = code
     } else {
       rawCode = "command_failed"
@@ -366,24 +375,67 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     onStatePublish(state, reason)
   }
 
+  // Rust owns its wire generation. The scoped listener fences replaced clients.
+  private struct RuntimeEventEnvelope: Decodable {
+    let workspaceId: String?
+    let event: RuntimeContract.Event
+
+    init(from decoder: any Decoder) throws {
+      let envelope = try RuntimeContract.Envelope(from: decoder)
+      guard envelope.v == RuntimeContract.version, case .event(let event) = envelope.message else {
+        throw MobileClientError.failed(code: "invalid_runtime_event", message: "Expected a runtime event")
+      }
+      let fields = try decoder.container(keyedBy: RuntimeContract.Key.self)
+      workspaceId = try fields.decodeIfPresent(String.self, forKey: .init("workspaceId"))
+      self.event = event
+    }
+  }
+
+  func dispatchRuntimeCall<C: RuntimeCall>(_ call: C.Type, _ params: C.Params) {
+    let scope = generation
+    Task { [weak self] in
+      guard let self, self.generation == scope, self.isStarted else { return }
+      let isCatalog = C.method == RuntimeContract.Calls.RequestCatalog.method
+      if isCatalog && self.attachment != .ready { return }
+      do {
+        _ = try await self.performRuntimeCall(call, params)
+      } catch {
+        guard self.generation == scope, self.isStarted else { return }
+        self.recordBackendError(operation: isCatalog ? "request_catalog" : C.method.lowercased(), error: error)
+      }
+    }
+  }
+
   private func handleClientEvent(_ event: MobileClientEvent) {
     switch event.kind {
+    case .runtime(let eventJson):
+      do {
+        let envelope = try JSONDecoder().decode(RuntimeEventEnvelope.self, from: Data(eventJson.utf8))
+        guard attachment != .detached, envelope.workspaceId == nil || envelope.workspaceId == workspace else {
+          throw MobileClientError.failed(code: "runtime_scope_mismatch", message: "Inactive workspace")
+        }
+        onRuntimeEvent(envelope.event)
+      } catch {
+        recordBackendError(operation: "runtime_event", error: error)
+      }
     case .status(let status):
       switch status {
       case .stopped:
-        activeWorkspaceReady = false
+        attachment = .detached
         publish("stopped", reason: "rust_stopped")
       case .starting:
         publish("starting", reason: "rust_starting")
       case .ready(let active):
         // The facade also emits Ready(nil) before any mode pin and on resume.
-        guard active == workspace || (active == nil && activeWorkspaceReady) else { return }
-        activeWorkspaceReady = true
+        guard attachment != .detached, active == workspace || (active == nil && attachment == .ready) else { return }
+        let firstReady = attachment != .ready
+        attachment = .ready
         publish("live", reason: "rust_ready")
+        if firstReady { dispatchRuntimeCall(RuntimeContract.Calls.RequestCatalog.self, .init()) }
       case .suspended:
         publish("background", reason: "rust_suspended")
       case .degraded(let reason):
-        activeWorkspaceReady = false
+        attachment = .detached
         let code = DiagnosticsStore.syncCode(reason) ?? "rust_degraded"
         recordBackendError(operation: "status", error: MobileClientError.failed(code: code, message: reason))
         publish("offline", reason: code)
@@ -393,19 +445,36 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       switch state {
       case .pinRejected(let id, _) where id == workspace,
            .upgradeBlocked(let id, _, _) where id == workspace:
-        activeWorkspaceReady = false
+        attachment = .detached
         publish("failed", reason: "rust_security_blocked")
       case .locked(let id) where id == workspace:
-        activeWorkspaceReady = false
+        attachment = .detached
         publish("offline", reason: "rust_locked")
-      case .unlocked(let id, _) where id == workspace && !activeWorkspaceReady:
+      case .unlocked(let id, _) where id == workspace && attachment != .ready:
         activateWorkspace()
       default: break
       }
     case .catalog(.workspaceDetached(let id)) where id == workspace:
-      activeWorkspaceReady = false
+      attachment = .detached
       publish("offline", reason: "rust_detached")
-    case .catalog(.workspaceAttached(let id, _)) where id == workspace:
+    case .catalog(.workspaceAttached(let id, let mode)) where id == workspace:
+      let verified: Bool
+      switch mode {
+      case .plaintext:
+        verified = modePins.mode(id) == .plaintext
+      case .encrypted(let genesis):
+        verified = modePins.mode(id) == .e2ee && modePins.genesisHash(id) == genesis
+      case .unknown:
+        verified = false
+      }
+      guard verified else {
+        attachment = .detached
+        recordBackendError(operation: "attach", error: MobileClientError.failed(
+          code: "security_mode_mismatch", message: "Workspace security mode differs from pin"))
+        publish("failed", reason: "rust_security_blocked")
+        return
+      }
+      if attachment == .detached { attachment = .verified }
       Self.logger.notice("RustRuntimeBackend event=workspace_attached generation=\(self.generation)")
     case .catalog, .session:
       break
@@ -648,13 +717,12 @@ private final class HostEventListener: MobileEventListener, @unchecked Sendable 
   }
 
   func onClientEvent(event: MobileClientEvent) {
-    let accepted = lock.withLock { () -> Bool in
-      guard event.seq > lastSeq else { return false }
+    // Enqueue in sequence order, including back-to-back catalogDelta and synced events.
+    lock.withLock {
+      guard event.seq > lastSeq else { return }
       lastSeq = event.seq
-      return true
+      handler(event)
     }
-    guard accepted else { return }
-    handler(event)
   }
 
   func onExternalDocUpdate(update: MobileExternalDocUpdate) {

@@ -169,7 +169,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   var owner = ""
   var generation = 0
   var backgrounded = false
-  private var phase = "stopped"
+  private(set) var phase = "stopped"
   private var reason = ""
   private var lastPresenceLiveness: (state: RuntimeContract.MachinePresenceState, online: [String])?
   private var restartLimitReached: Bool { phase == "failed" && reason == "restart_limit" }
@@ -180,6 +180,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   var probeBackgroundUpdates = 0
   private let observers = NotificationObservers()
   private let hasCustomBackend: Bool
+  private let rustClientFactory: RustRuntimeBackend.ClientFactory
   let modePins: WorkspaceModePins
   nonisolated static let isRustRuntimeLinked: Bool = {
     #if canImport(LodyMobileUniffi)
@@ -227,6 +228,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     sessionCacheDebounceNanoseconds: UInt64 = 15_000_000_000,
     backend: (any DataRuntimeBackend)? = nil,
     preferredBackend: DataRuntimeBackendKind? = nil,
+    rustClientFactory: @escaping RustRuntimeBackend.ClientFactory = { try MobileLodyClientFactory.makeClient(config: $0) },
     modePins: WorkspaceModePins = .shared,
     backgroundTaskManager: (any BackgroundTaskManaging)? = nil,
     sendDrainTimeoutNanoseconds: UInt64 = RuntimeLifecycleCoordinator.defaultSendDrainTimeoutNanoseconds,
@@ -236,6 +238,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     self.sessionCacheDebounceNanoseconds = sessionCacheDebounceNanoseconds
     self.hasCustomBackend = backend != nil || preferredBackend != nil
     self.modePins = modePins
+    self.rustClientFactory = rustClientFactory
     super.init()
     if let backend {
       self.activeBackend = backend
@@ -269,6 +272,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         if self.activeBackend.kind == .webview {
           self.resumeWebView(wasSuspended: false)
         } else {
+          self.resumeCatalogWait()
           self.emitStatus()
         }
       },
@@ -294,6 +298,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         guard let self else { return }
         self.backgrounded = false
         self.activeBackend.resume()
+        if self.backendKind == .rust { self.resumeCatalogWait() }
       },
       performTrimMemory: { [weak self] in
         self?.activeBackend.trimMemory()
@@ -323,6 +328,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     case .rust:
       return RustRuntimeBackend(
         modePins: modePins,
+        clientFactory: rustClientFactory,
         onStatePublish: { [weak self] state, reason in
           guard let self else { return }
           if state == "starting" {
@@ -330,12 +336,17 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
             self.contractReady = false
           } else if state == "live" {
             self.health.acknowledged(at: self.now)
+            let needsRestore = !self.contractReady &&
+              (!self.retainedSessions.isEmpty || self.sessionId != nil || !self.reservedSessions.isEmpty)
             self.contractReady = true
-          } else if state == "stopped" || state == "failed" {
+            if needsRestore { self.restoreSessions() }
+          } else if state == "stopped" || state == "failed" || state == "offline" {
+            self.resetCatalogDecoder()
             self.contractReady = false
           }
           self.publish(state, reason: reason)
         },
+        onRuntimeEvent: { [weak self] event in self?.handle(event) },
         onE2eeState: { [weak self] state in
           E2EESessionStore.shared.apply(state.toRuntimeEvent())
           if case .locked(let wsId) = state, WorkspaceModePins.shared.mode(wsId) == .e2ee {
@@ -387,6 +398,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
 
   func lockE2EE(reason: E2EELockReason) {
+    resetCatalogDecoder()
     clearE2EECredentialCaches()
     activeBackend.lockE2EE(reason: reason)
     KeychainKekCustody.shared.clearMemoryCache()
@@ -444,6 +456,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         clearE2EECredentialCaches()
         sessionId = nil; sessionHistoryStart = nil; sessionHistoryAnchorId = nil; sessionSnapshot = nil; retainedSessions = []; reservedSessions = []; externalReserveCounts = [:]; previewWatchers = [:]; previewReserved = []; recentPreviewPayloads = [:]; recentPreviewOrder = []; billing.clear()
       }
+      resetCatalogDecoder()
       self.generation += 1
       self.workspace = workspace
       self.workspaceGenesisHash = genesisHash
@@ -495,6 +508,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     guard matchesOwner else { return }
     lifecycleCoordinator.resetForStop(owner: owner, generation: generation)
     activeBackend.stop(owner: owner)
+    resetCatalogDecoder()
+    disarmTimer()
     dropPendingSessionWrites()
     clearE2EECredentialCaches()
     workspace = nil
@@ -707,7 +722,12 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     }
   }
   func status() -> [String: any Sendable] {
-    activeBackend.status()
+    var value = activeBackend.status()
+    if backendKind == .rust {
+      value["state"] = phase
+      value["reason"] = reason
+    }
+    return value
   }
 
   fileprivate func webViewStatus() -> [String: any Sendable] {
@@ -769,7 +789,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     } catch { disposeView(); publish("failed", reason: "missing_resource") }
   }
   private func armTimer() {
-    guard timer == nil, !backgrounded, webView != nil else { return }
+    guard timer == nil, !backgrounded, webView != nil || backendKind == .rust else { return }
     let timer = Timer(timeInterval: 2, repeats: true) { [weak self] timer in
       guard self != nil else { timer.invalidate(); return }
       MainActor.assumeIsolated { self?.tick() }
@@ -830,8 +850,14 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     if health.allowRestart(at: now) { build(reason: reason) }
     else { disposeView(); publish("failed", reason: "restart_limit") }
   }
+  private func resumeCatalogWait() {
+    guard catalogWait != .idle else { return }
+    armTimer()
+    tick()
+  }
+
   private func tick() {
-    guard !backgrounded, webView != nil else { return }
+    guard !backgrounded else { return }
     switch catalogWait {
     case .paused(let remaining): catalogWait = .receiving(until: now + remaining)
     case .deferred: requestCatalogBaseline()
@@ -840,6 +866,10 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       resetCatalogDecoder()
       publish("offline", reason: "catalog_refresh_timeout")
     default: break
+    }
+    guard webView != nil else {
+      if catalogWait == .idle { disarmTimer() }
+      return
     }
     if health.timedOut(at: now) { recover(health.ready ? "heartbeat_timeout" : "startup_timeout"); return }
     guard health.ready, contractReady, !pingPending, let channel else { return }
@@ -856,7 +886,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   func dispatch<C: RuntimeCall>(_ call: C.Type, _ params: C.Params) {
     if let rust = activeBackend as? RustRuntimeBackend {
       guard rust.isStarted else { return }
-      Task { @MainActor in _ = try? await rust.performRuntimeCall(call, params) }
+      rust.dispatchRuntimeCall(call, params)
       return
     }
     guard contractReady, let channel else { return }
@@ -1225,12 +1255,17 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       guard let self, let view, self.webView === view, self.channel === channel else { return }
       guard started else { self.recover("start_failed"); return }
       self.health.startupCompleted()
-      let current = self.sessionId.flatMap { $0.isEmpty ? nil : $0 }
-      self.dispatch(RuntimeContract.Calls.RestoreSessions.self, .init(
-        ids: self.retainedSessions, current: current, reserved: self.reservedSessions,
-        historyStart: self.sessionHistoryStart, historyAnchorId: self.sessionHistoryAnchorId))
+      self.restoreSessions()
     }
   }
+
+  private func restoreSessions() {
+    let current = sessionId.flatMap { $0.isEmpty ? nil : $0 }
+    dispatch(RuntimeContract.Calls.RestoreSessions.self, .init(
+      ids: retainedSessions, current: current, reserved: reservedSessions,
+      historyStart: sessionHistoryStart, historyAnchorId: sessionHistoryAnchorId))
+  }
+
   func resetCatalogDecoder() {
     catalogDecoder = CatalogDecoder()
     catalogWait = .idle
@@ -1238,7 +1273,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
 
   private func requestCatalogBaseline() {
     if case .refreshing = catalogWait { return }
-    guard let channel else { return }
+    guard channel != nil || backendKind == .rust else { return }
     guard !backgrounded else {
       catalogWait = .deferred
       return
@@ -1247,14 +1282,18 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     let decoder = CatalogDecoder()
     catalogDecoder = decoder
     catalogWait = .refreshing(until: now + 30)
+    armTimer()
     publish("syncing", reason: "catalog_revision_gap")
     Task { @MainActor [weak self] in
-      guard self?.catalogDecoder === decoder else { return }
-      do { _ = try await channel.call(RuntimeContract.Calls.RequestCatalog.self, .init()) }
+      guard let self, self.catalogDecoder === decoder else { return }
+      do { _ = try await self.perform(RuntimeContract.Calls.RequestCatalog.self, .init()) }
       catch {
-        guard let self, self.channel === channel, self.catalogDecoder === decoder,
+        guard self.catalogDecoder === decoder,
               case .refreshing = self.catalogWait else { return }
         self.resetCatalogDecoder()
+        if let rust = self.activeBackend as? RustRuntimeBackend {
+          rust.recordBackendError(operation: "request_catalog", error: error)
+        }
         self.publish("offline", reason: "catalog_refresh_failed")
       }
     }
@@ -1269,6 +1308,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       case .started:
         if self.catalogWait == .idle {
           self.catalogWait = self.backgrounded ? .paused(remaining: 30) : .receiving(until: self.now + 30)
+          self.armTimer()
         }
       case .gap:
         if epoch == self.catalogFailureEpoch { self.requestCatalogBaseline() }
