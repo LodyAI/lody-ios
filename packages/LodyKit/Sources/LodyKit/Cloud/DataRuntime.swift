@@ -91,7 +91,7 @@ final class WebViewRuntimeBackend: DataRuntimeBackend {
   }
 
   func lockE2EE(reason: E2EELockReason) {
-    _ = reason
+    if let workspace = runtime.workspace { E2EESessionStore.shared.invalidateAttachmentToken(for: workspace) }
     runtime.clearE2EECredentialCaches()
   }
 
@@ -574,7 +574,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   private func refreshE2EEWorkspace(_ wsId: String) async {
     guard workspace == wsId, !backgrounded else { return }
     if let rust = activeBackend as? RustRuntimeBackend {
-      if !rust.isStarted {
+      if !rust.isStarted, rust.lastLockReason == nil {
         rust.start(workspace: wsId, owner: owner, userId: userId, genesisHash: workspaceGenesisHash)
       }
       _ = try? await performE2EE(RuntimeContract.Calls.E2eeRefresh.self, .init(workspaceId: wsId), timeout: 60)

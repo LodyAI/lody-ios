@@ -576,7 +576,7 @@ final class TodayDayHeaderCell: UICollectionViewCell {
     let full = TodayDateHelper.displaySubtitle(for: date)
     titleLabel.text = heading
     subtitleLabel.textColor = TodayPalette.secondaryLabel
-    retry.isHidden = saveState == nil || saveState == .retrying
+    retry.isHidden = saveState == .retrying || (saveState == nil && syncState != .offline)
     retry.accessibilityIdentifier = "today-retry-" + date
     switch saveState {
     case .writeFailed:

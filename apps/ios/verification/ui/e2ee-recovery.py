@@ -148,4 +148,11 @@ assert 'Research' in banner and not any(name in banner for name in ['Design Team
 has_status('e2ee.recovery.workspaceNotBackedUp')
 assert present('e2ee-recovery-back-up-button')
 ui.capture('e2ee-recovery-abandoned')
+# Rust may show status, but cannot create a verified recovery file.
+close_sheet()
+ui.open_case('e2ee-recovery-rust-preview')
+has_status('e2ee.recovery.workspaceUnverified')
+assert catalog.text('e2ee.recovery.manageElsewhere') in label('e2ee-recovery-manage-elsewhere')
+assert not present('e2ee-recovery-back-up-button') and not present('e2ee-recovery-add-file')
+ui.capture('e2ee-recovery-rust')
 print('PASS: e2ee-recovery UI verification')

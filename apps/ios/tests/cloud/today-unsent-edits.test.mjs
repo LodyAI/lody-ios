@@ -152,6 +152,21 @@ async function withUnsentEdit(t) {
   return { server, phone };
 }
 
+test('reopening an offline page retries immediately and keeps unsent edits', async (t) => {
+  const server = makeServer(t);
+  const phone = server.device();
+  server.online = false;
+  phone.open();
+  await phone.add('offline');
+  await settle();
+  server.online = true;
+  assert.equal(phone.show().syncState, 'offline');
+  await settle();
+  assert.equal(phone.show().syncState, 'live');
+  assert.deepEqual(server.texts(), ['offline']);
+  assert.equal(server.frames.length, 1);
+});
+
 test('an offline edit is sent after the page was closed and opened again', async (t) => {
   const { server, phone } = await withUnsentEdit(t);
   phone.open();

@@ -1088,6 +1088,38 @@ final class TodayTests: XCTestCase {
     XCTAssertFalse(store.isPlaintext, "Revoked .e2ee workspace must dispose and block TodayStore")
   }
 
+  func testOfflinePageRetriesWithoutReportingAWriteRejection() async {
+    let date = "2026-12-07"
+    var service = TodayService.cloud
+    var opens = 0
+    service.workspaceMode = { _ in .plaintext }
+    service.readLocalSnapshot = { _, _, _, _ in nil }
+    service.closePage = { _, _, _ in }
+    service.openPage = { workspace, user, date, _ in
+      opens += 1
+      return TodayPageModel(workspaceId: workspace, userId: user, date: date, visible: [], isEmpty: true,
+                            canUndo: false, canRedo: false, syncState: opens == 1 ? .offline : .live, revision: opens)
+    }
+    let state = SessionListState(userId: "u", workspaceId: "w")
+    let store = TodayStore(workspaceId: "w", accountUserId: "u", ownerUserId: "u", anchorDate: date,
+      source: SessionSource(changes: [], read: { state }, write: { _, _, _ in }), service: service)
+    defer { store.dispose() }
+    store.ensureDateLoaded(date)
+    for _ in 0..<100 where store.pages[date] == nil { await Task.yield() }
+    XCTAssertEqual(store.pages[date]?.syncState, .offline)
+    XCTAssertNil(store.saveStates[date])
+    store.retrySync(date: date)
+    store.retrySync(date: date)
+    for _ in 0..<100 where store.saveStates[date] == .retrying { await Task.yield() }
+    XCTAssertEqual(opens, 2)
+    XCTAssertEqual(store.pages[date]?.syncState, .live)
+    XCTAssertNil(store.saveStates[date])
+    XCTAssertFalse(TodayStore.SaveState.datesFailed(code: "network_error").shouldShowErrorToast)
+    XCTAssertFalse(TodayStore.SaveState.syncFailed(code: "offline").shouldShowErrorToast)
+    XCTAssertTrue(TodayStore.SaveState.writeFailed(code: "WriterNotBound").shouldShowErrorToast)
+    XCTAssertTrue(TodayStore.SaveState.writeFailed(code: "Forbidden").shouldShowErrorToast)
+  }
+
   func testWriteFailureIsVisibleAndRetryReconcilesWithoutReplaying() async throws {
     let date = "2026-12-07"
     var service = TodayService.cloud

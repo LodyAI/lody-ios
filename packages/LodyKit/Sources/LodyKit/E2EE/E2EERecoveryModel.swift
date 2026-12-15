@@ -2,6 +2,11 @@ import Foundation
 import LodyCore
 import UIKit
 
+extension DataRuntimeBackendKind {
+  // Only WebView implements the save-and-read-back handshake for recovery files.
+  var canManageRecoveryVault: Bool { self == .webview }
+}
+
 extension DataRuntime {
   /// Recovery work gets its full contract deadline. Passkey work adds up to three system
   /// prompts (unlock, register, prove), each of which waits for a person for up to 120 s, and a
@@ -37,12 +42,18 @@ final class E2EERecoveryModel: ObservableObject {
   @Published private(set) var notice: Notice?
 
   let workspaceId: String?
+  private let backend: @MainActor () -> DataRuntimeBackendKind
+  var canManageVault: Bool { backend().canManageRecoveryVault }
   private let perform: Perform
   private let canOpen: @MainActor () -> Bool
   private var needsReload = false
   private var reading: Task<Void, Never>?
 
-  init(workspaceId: String?, canOpen: @escaping @MainActor () -> Bool, perform: @escaping Perform) {
+  init(
+    workspaceId: String?, backend: @escaping @MainActor () -> DataRuntimeBackendKind = { .webview },
+    canOpen: @escaping @MainActor () -> Bool, perform: @escaping Perform
+  ) {
+    self.backend = backend
     self.workspaceId = workspaceId
     self.canOpen = canOpen
     self.perform = perform
@@ -52,6 +63,7 @@ final class E2EERecoveryModel: ObservableObject {
   static func live(workspaceId: String?) -> E2EERecoveryModel {
     E2EERecoveryModel(
       workspaceId: workspaceId,
+      backend: { DataRuntime.current?.backendKind ?? DataRuntime.resolvedDefaultBackendKind() },
       canOpen: {
         guard let workspaceId else { return false }
         return E2EESessionStore.shared.isUnlocked(workspaceId)
@@ -90,7 +102,7 @@ final class E2EERecoveryModel: ObservableObject {
 
   /// Methods change only while this phone can open the workspace and nothing is being replaced.
   var canChangeMethods: Bool {
-    canOpenWorkspace && plan?.hasVault == true && plan?.replacing == false
+    canManageVault && canOpenWorkspace && plan?.hasVault == true && plan?.replacing == false
   }
 
   /// Returns once the page shows a read that started after this call.
@@ -139,7 +151,7 @@ final class E2EERecoveryModel: ObservableObject {
   }
 
   func abandonReplacement() async {
-    guard !isAbandoning else { return }
+    guard canManageVault, !isAbandoning else { return }
     isAbandoning = true
     notice = nil
     defer { isAbandoning = false }

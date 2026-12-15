@@ -15,9 +15,16 @@ enum StreamsGrantKeychain { static func clear() {} }
   static func call(_ kind: String, path: String, args: [String: Any]) async throws -> Any { throw URLError(.notConnectedToInternet) }
 }
 @MainActor enum E2EECloud { static func isValidWorkspaceId(_ id: String) -> Bool { !id.isEmpty } }
-final class E2EEKeychain: Sendable {
+@MainActor final class DiagnosticsStore {
+  static let shared = DiagnosticsStore()
+  func record(_ category: String, _ message: String) { preconditionFailure(message) }
+}
+@MainActor final class E2EEKeychain {
   static let shared = E2EEKeychain()
-  func clearScope(accountId: String, workspaceId: String?) throws {}
+  var cleared: [String] = []
+  func clearScope(accountId: String, workspaceId: String?) throws {
+    cleared.append(accountId + "/" + (workspaceId ?? "*"))
+  }
 }
 @MainActor final class E2EESessionStore {
   static let shared = E2EESessionStore()
@@ -55,7 +62,8 @@ final class LocalStore: @unchecked Sendable {
   var generation = 0
   var clearHook: (@Sendable () -> Void)?
   var writeHook: (@Sendable () -> Void)?
-  func startup() throws -> [String: String] { [:] }
+  var boot: [String: String] = [:]
+  func startup() throws -> [String: String] { boot }
   func clear() throws { clearHook?(); generation += 1 }
   func write(_ key: String, _ value: String, generation: Int?) throws { writeHook?() }
 }
@@ -246,6 +254,32 @@ actor ModeRefreshGate {
     await retrySession.refreshWorkspaceModes()
     precondition(retrySession.snapshot.account?.user.id == "mode-user" && !retrySession.snapshot.busy && retrySession.snapshot.account?.workspaces.first?.contentMode == .plaintext)
     print("PASS: mode refresh preserves login/credentials while pending and keeps plaintext admission after offline failure")
+    let cold = AuthSession()
+    cold.api.modePins = retryPins
+    let cached = AuthAccount(
+      user: AuthUser(id: "mode-user", name: "Tester", email: "mode@example.test", image: nil),
+      workspaces: [AuthWorkspace(id: "encrypted", name: "Private", slug: nil, image: nil, contentMode: .e2ee)]
+    )
+    LocalStore.shared.boot = ["account": cached.json, "workspace": "encrypted"]
+    cold.api.transport = { request in
+      switch request.url?.lastPathComponent {
+      case "get-session": return (Data(#"{"user":{"id":"mode-user","email":"mode@example.test"}}"#.utf8), 200)
+      case "list": return (Data("[]".utf8), 200)
+      case "token": return (Data(#"{"token":"jwt"}"#.utf8), 200)
+      case "query": return (Data(#"{"status":"success","value":[]}"#.utf8), 200)
+      case "leave": return (Data("{}".utf8), 200)
+      default: throw URLError(.badURL)
+      }
+    }
+    var locked: [String] = [], removed: [String] = []
+    cold.lockWorkspace = { locked.append($0 + "/" + $1) }
+    cold.removeWorkspaceStorage = { removed.append($0 + "/" + $1) }
+    await cold.restore()
+    precondition(cold.snapshot.account?.workspaces.isEmpty == true && locked == ["mode-user/encrypted"])
+    precondition(E2EEKeychain.shared.cleared.isEmpty && removed.isEmpty, "A list omission must preserve identity and data")
+    try await cold.leaveWorkspace(id: "encrypted")
+    precondition(E2EEKeychain.shared.cleared == ["mode-user/encrypted"] && removed == ["mode-user/encrypted"])
+    print("PASS: cold-start omission locks access but only confirmed leave removes identity and storage")
     print("PASS: AuthSession fences cancelled Keychain commits and recovers for later login/logout")
   }
 }

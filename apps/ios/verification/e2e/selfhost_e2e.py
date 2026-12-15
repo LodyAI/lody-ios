@@ -109,12 +109,13 @@ def resolve_run_config(args):
         or ready_data.get('url')
         or ready_data.get('baseUrl')
         or ready_data.get('origin')
+        or ready_data.get('convexUrl')
         or ready_data.get('convexSiteUrl')
         or ready_data.get('CONVEX_SITE_URL')
     )
     convex_url = args.convex_url or ready_data.get('convexUrl') or ready_data.get('CONVEX_URL') or backend
-    convex_site_url = args.convex_site_url or ready_data.get('convexSiteUrl') or ready_data.get('CONVEX_SITE_URL') or backend
-    cf_worker_url = args.cf_worker_url or ready_data.get('cfWorkerUrl') or ready_data.get('CF_WORKER_URL') or backend
+    convex_site_url = args.convex_site_url or ready_data.get('siteUrl') or ready_data.get('convexSiteUrl') or ready_data.get('CONVEX_SITE_URL') or backend
+    cf_worker_url = args.cf_worker_url or ready_data.get('workerUrl') or ready_data.get('cfWorkerUrl') or ready_data.get('CF_WORKER_URL') or backend
 
     if not backend:
         raise ValueError('Missing --backend (or ready-file backend/url)')

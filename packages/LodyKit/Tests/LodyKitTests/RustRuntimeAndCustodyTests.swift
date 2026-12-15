@@ -1268,7 +1268,13 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
       XCTAssertEqual(token, "grant-" + id)
       let wrong = await runtime.refreshE2EEAttachmentToken(for: "other")
       XCTAssertNil(wrong)
-      E2EESessionStore.shared.clearWorkspace(id)
+      let expiry = Date().addingTimeInterval(600)
+      runtime.cachedE2EEAttachmentToken = (id, "cached", expiry)
+      E2EESessionStore.shared.setAttachmentToken(workspaceId: id, token: "cached", expiresAt: expiry)
+      XCTAssertEqual(E2EESessionStore.shared.attachmentToken(for: id), "cached")
+      runtime.lockE2EE(reason: .userExplicitLock)
+      XCTAssertNil(runtime.cachedE2EEAttachmentToken)
+      XCTAssertNil(E2EESessionStore.shared.attachmentToken(for: id))
       let locked = await runtime.refreshE2EEAttachmentToken(for: id)
       XCTAssertNil(locked)
     }
@@ -1333,6 +1339,38 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     try await waitForBridge { removed == ["ws"] }
   }
 
+  func testRevocationDiscardsGrantOwnerButAllowsPairingOnAFreshLockedClient() async throws {
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let id = UUID().uuidString
+    let hash = String(repeating: "b", count: 64)
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    try pins.observe(id, mode: .e2ee, genesis: hash)
+    let old = MockMobileLodyClient(), fresh = MockMobileLodyClient()
+    fresh.runtimeReplies["e2eePairStart"] = #"{"pairingSessionId":"p","status":"pending","pairingCode":"123456"}"#
+    var clients = [old, fresh]
+    let runtime = DataRuntime(localStore: LocalStore(url: dir.appendingPathComponent("local.sqlite")),
+      preferredBackend: .rust, rustClientFactory: { _ in clients.removeFirst() }, modePins: pins)
+    defer { runtime.stop(); E2EESessionStore.shared.clearWorkspace(id) }
+    runtime.start(workspace: id, owner: "owner", userId: "u")
+    let stale = try XCTUnwrap(old.eventListener)
+    try await waitForBridge { old.commandActions.contains("set_active") }
+    try sendRuntimeEvent(stale, seq: 2, method: "e2eeStateChanged",
+      payload: RuntimeContract.E2eeStateEvent(workspaceId: id, state: .revoked), workspace: id)
+    try await waitForBridge { E2EESessionStore.shared.state(for: id)?.kind == .revoked }
+    XCTAssertFalse(old.started)
+    XCTAssertTrue(old.commandActions.contains("lock"))
+    _ = try await runtime.performE2EE(RuntimeContract.Calls.E2eePairStart.self,
+      .init(mode: .requester, workspaceId: id, deviceLabel: "iPhone"))
+    XCTAssertEqual(fresh.commandActions, ["pin_security_mode"])
+    try sendRuntimeEvent(stale, seq: 3, method: "e2eeStateChanged",
+      payload: RuntimeContract.E2eeStateEvent(workspaceId: id, state: .unlocked, genesisHash: hash), workspace: id)
+    await Task.yield()
+    XCTAssertFalse(E2EESessionStore.shared.isUnlocked(id))
+    let token = await runtime.refreshE2EEAttachmentToken(for: id)
+    XCTAssertNil(token)
+  }
+
   func testBackgroundRevocationDoesNotLockForeground() async throws {
     let dir = makeTempDirectory()
     defer { do { try FileManager.default.removeItem(at: dir) } catch { XCTFail("\(error)") } }
@@ -1341,9 +1379,16 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     let other = UUID().uuidString
     defer { runtime.stop(); E2EESessionStore.shared.clearWorkspace(other) }
     let backend = try XCTUnwrap(runtime.activeBackend as? RustRuntimeBackend)
+    let expiry = Date().addingTimeInterval(600)
+    E2EESessionStore.shared.apply(.init(workspaceId: other, state: .unlocked))
+    E2EESessionStore.shared.setAttachmentToken(workspaceId: other, token: "cached", expiresAt: expiry)
+    runtime.cachedE2EEAttachmentToken = (other, "cached", expiry)
     try sendRuntimeEvent(try XCTUnwrap(client.eventListener), seq: 4, method: "e2eeStateChanged",
       payload: RuntimeContract.E2eeStateEvent(workspaceId: other, state: .revoked), workspace: other)
     try await waitForBridge { E2EESessionStore.shared.state(for: other)?.kind == .revoked }
+    XCTAssertNil(runtime.cachedE2EEAttachmentToken)
+    E2EESessionStore.shared.apply(.init(workspaceId: other, state: .unlocked))
+    XCTAssertNil(E2EESessionStore.shared.attachmentToken(for: other))
     XCTAssertEqual(backend.lockCallCount, 0)
     XCTAssertEqual(backend.phase, "live")
     XCTAssertEqual(runtime.workspace, "ws")

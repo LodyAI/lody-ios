@@ -134,6 +134,19 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   }
 
   func start(workspace: String, owner: String, userId: String, genesisHash: String?) {
+    lastLockReason = nil
+    startClient(workspace: workspace, owner: owner, userId: userId, genesisHash: genesisHash, activate: true)
+  }
+
+  /// A revoked phone can still ask to pair. Never restore custody or attach
+  /// the old workspace just to send that request.
+  func prepareLockedClientIfNeeded() {
+    guard client == nil, let workspace, let reason = lastLockReason,
+          reason == .deviceRevoked || reason == .userExplicitLock || reason == .ledgerRejected else { return }
+    startClient(workspace: workspace, owner: owner, userId: userId, genesisHash: nil, activate: false)
+  }
+
+  private func startClient(workspace: String, owner: String, userId: String, genesisHash: String?, activate: Bool) {
     releaseClient()
     let mode = modePins.mode(workspace)
     guard mode != .unknown else {
@@ -162,7 +175,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       userId: userId
     )
     let scope = generation
-    publish("starting", reason: "rust_start")
+    if activate { publish("starting", reason: "rust_start") }
     do {
       let supplied = genesisHash.flatMap { $0.isEmpty ? nil : $0 }
       let pinned = modePins.genesisHash(workspace)
@@ -216,7 +229,8 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       let linked = MobileLodyClientFactory.isRustLinked ? 1 : 0
       let forbidden = DataRuntimeDiagnostics.webViewForbidden ? 1 : 0
       Self.logger.notice("Rust runtime linked=\(linked) forbidWebView=\(forbidden) webViews=\(DataRuntimeDiagnostics.webViewInstantiationCount) issuer=\(config.authIssuerUrl, privacy: .public) encrypted=\(genesis != nil)")
-      activateWorkspace(restoreCustody: genesis != nil)
+      activationBlocked = !activate
+      if activate { activateWorkspace(restoreCustody: genesis != nil) }
     } catch {
       releaseClient()
       recordBackendError(operation: "start", error: error)
@@ -433,12 +447,8 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   /// Refuse content without deleting device identity. Workspace retirement
   /// separately removes only its own cache key and replicated rows.
   func lockE2EE(reason: E2EELockReason) {
-    activationBlocked = true
-    activation?.cancel()
-    needsLedgerSync = false
-    cancelKeyExport()
     lastLockReason = reason
-    attachment = .detached
+    if let workspace { E2EESessionStore.shared.invalidateAttachmentToken(for: workspace) }
     lockCallCount += 1
     if let client {
       do {
@@ -447,6 +457,11 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         recordBackendError(operation: "e2ee_lock", error: error)
       }
     }
+    // UniFFI caches grants inside the production client and has no per-token
+    // eviction API. Retire that client and fence its outstanding callbacks.
+    generation &+= 1
+    releaseClient()
+    activationBlocked = true
     kekCustody.clearMemoryCache()
     DiagnosticsStore.shared.record("e2ee", "runtime_locked", fields: ["reason": reason.rawValue])
   }
