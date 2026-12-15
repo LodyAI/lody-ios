@@ -269,7 +269,10 @@ final class LocalStore: @unchecked Sendable {
       let parts = key.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
       return parts.count == 3 ? CacheScope(userId: String(parts[1]), workspaceId: String(parts[2])) : nil
     }
-    let jsonPrefixes = ["session:", "creation-options:v1:", "creation-roles:v1:", "creation-branches:v1:", "schedules:v1:", "create-draft:v1:"]
+    let jsonPrefixes = [
+      "session:", "session-views:", "workspace-members:v1:", "creation-options:v1:",
+      "creation-roles:v1:", "creation-branches:v1:", "schedules:v1:", "create-draft:v1:",
+    ]
     for prefix in jsonPrefixes where key.hasPrefix(prefix) {
       let raw = String(key.dropFirst(prefix.count))
       guard let array = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String],

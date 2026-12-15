@@ -700,6 +700,24 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertNil(runtime.channel)
   }
 
+  func testNewWorkspaceStateCannotUnlockCurrentCatalogOrChangeItsScope() async throws {
+    let dir = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let client = MockMobileLodyClient()
+    let runtime = try startCatalogRuntime(in: dir, client: client)
+    defer { runtime.stop() }
+    let backend = try XCTUnwrap(runtime.activeBackend as? RustRuntimeBackend)
+    let listener = try XCTUnwrap(client.eventListener)
+    try await waitForBridge { client.runtimeCalls.count == 1 }
+    let event = RuntimeContract.E2eeStateEvent(workspaceId: "new", state: .unlocked)
+    try sendRuntimeEvent(listener, seq: 4, method: "e2eeStateChanged", payload: event, workspace: "new")
+    try sendRuntimeEvent(listener, seq: 5, method: "e2eeStateChanged", payload: event, workspace: "ws")
+    try await waitForBridge { backend.errorCount == 1 }
+    XCTAssertEqual(backend.lastErrorCode, "runtime_scope_mismatch")
+    XCTAssertEqual(backend.workspace, "ws")
+    XCTAssertFalse(E2EESessionStore.shared.isUnlocked("new"))
+  }
+
   func testRustRuntimeReportsMalformedEventsAndRejectsOtherWorkspaces() async throws {
     let dir = makeTempDirectory()
     defer { try? FileManager.default.removeItem(at: dir) }

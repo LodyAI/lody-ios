@@ -475,16 +475,22 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     case .runtime(let eventJson):
       do {
         let envelope = try JSONDecoder().decode(RuntimeEventEnvelope.self, from: Data(eventJson.utf8))
-        guard envelope.workspaceId == nil || envelope.workspaceId == workspace else {
-          throw MobileClientError.failed(code: "runtime_scope_mismatch", message: "Inactive workspace")
-        }
-        // Lock and unlock transitions fence the catalog attachment itself.
         if case .e2eeStateChanged(let value) = envelope.event {
-          guard value.workspaceId == workspace else { return }
+          guard !value.workspaceId.isEmpty, envelope.workspaceId == nil || envelope.workspaceId == value.workspaceId else {
+            throw MobileClientError.failed(code: "runtime_scope_mismatch", message: "Conflicting workspace identities")
+          }
+          // Creation emits a state before the recovery sheet closes. The new
+          // workspace must verify its own ledger on selection before publishing.
+          guard value.workspaceId == workspace else {
+            if DataRuntimeDiagnostics.webViewForbidden {
+              Self.logger.notice("Rust e2eeStateChanged state=\(value.state.rawValue, privacy: .public) inactive=1")
+            }
+            return
+          }
           if DataRuntimeDiagnostics.webViewForbidden {
             Self.logger.notice("Rust e2eeStateChanged state=\(value.state.rawValue, privacy: .public)")
           }
-        } else if attachment == .detached {
+        } else if attachment == .detached || (envelope.workspaceId != nil && envelope.workspaceId != workspace) {
           throw MobileClientError.failed(code: "runtime_scope_mismatch", message: "Inactive workspace")
         }
         if DataRuntimeDiagnostics.webViewForbidden {
