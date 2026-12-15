@@ -211,6 +211,11 @@ extension RustRuntimeBackend {
     }
     do {
       let decoded = try Self.decodeReply(decodableType, from: replyData)
+      #if DEBUG
+      if let request = params as? NativeMachineOffer.Params, let offer = decoded as? NativeMachineOffer.Result {
+        traceMachineOffer(request, offer)
+      }
+      #endif
       return try castResult(decoded, as: C.self)
     } catch {
       throw DataRuntime.failure("command_failed", "invalid_reply: \(C.method)")
