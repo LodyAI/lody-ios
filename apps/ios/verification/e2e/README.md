@@ -28,8 +28,36 @@ pnpm e2e:selfhost -- \
 pnpm e2e:selfhost -- \
   --ready-file /tmp/selfhost-ready.json \
   --engine rust \
-  --scenario chat-roundtrip
+  --scenario chat-roundtrip --reset-app
 ```
+
+With `--reset-app`, the Rust round trip requires an email sign-in. Home must
+announce one online device. New chats use `sample-repo`. Pass `--session-id` to
+send into a specific existing session. Each run generates a fresh `[MARK:…]`
+prompt. The user bubble and exact scripted Echo must belong to one turn, and
+`/__state` must return both texts in the same session. After a successful
+`simctl terminate`, the driver reopens that session by ID and checks the same
+turn under a new PID. Both processes must independently pass the Rust gates.
+
+For a second run, POST to `/__reset` on the same local server, record its
+`resetMs`, then repeat the command with `--no-rebuild`. Compare the two
+`report.json` files, the daemon's scripted ACP prompt markers and the HTTP
+statuses in the server access log. Keep the ready file and raw artifacts private.
+
+#### Check turn controls on the scripted daemon
+
+In the restarted conversation, send `[MARK:<hex>] [SCRIPTED:PERMISSION:Confirm <hex>]`
+with a fresh marker. Tap **Allow once**. Check for `respondPermission` returning
+`accepted`, a matching ACP `permission-outcome` and the visible reply
+`Permission outcome: allow-once`.
+
+Send `[MARK:<hex>] [SCRIPTED:HOLD:<absolute temporary directory>]` with
+another marker and an empty directory on the daemon host. Wait for
+`Hold started.` and the daemon's `entered` file. Queue a second message,
+delete it from **Up next** and check that `manageMessageQueue` returned `ok`.
+Tap **Stop** and check both `controlTurn` returning `stopped` and the matching
+ACP `prompt-end` with `stop_reason=cancelled`. Check decoded results under
+the restarted PID in the Simulator log with `webViews=0`.
 
 ### 3. Read an existing scripted ACP turn through Rust
 

@@ -22,6 +22,7 @@ UI_DIR = VERIFICATION_DIR / 'ui'
 sys.path.insert(0, str(VERIFICATION_DIR))
 sys.path.insert(0, str(UI_DIR))
 
+import catalog  # noqa: E402
 import build as build_tool  # noqa: E402
 from driver import UI  # noqa: E402
 import simulator as sim_tool  # noqa: E402
@@ -266,9 +267,12 @@ def ensure_built_app(args, config, udid):
     }
 
 
-def launch_real_app(udid, engine, *, session_status=False):
+def launch_real_app(udid, engine, *, session_status=False, require_termination=False):
     """Launch Lody.app without --ui-verify and with real runtime/gate env variables."""
-    sim_tool.terminate_app(udid, BUNDLE_ID)
+    if require_termination:
+        sim_tool.run_simctl('terminate', udid, BUNDLE_ID)
+    else:
+        sim_tool.terminate_app(udid, BUNDLE_ID)
     launch_env = os.environ.copy()
     launch_env['SIMCTL_CHILD_LODY_USE_RUST_RUNTIME'] = '1' if engine == 'rust' else '0'
     launch_env.pop('SIMCTL_CHILD_LODY_E2E_SESSION_STATUS', None)
@@ -340,7 +344,8 @@ def rust_startup_evidence(lines):
     gates = False
     ready = False
     for line in lines:
-        if 'WKWebView instantiated count=' in line or 'LODY_E2E_FORBID_WEBVIEW=1:' in line:
+        if ('WKWebView instantiated count=' in line or 'LODY_E2E_FORBID_WEBVIEW=1:' in line
+                or (' webViews=' in line and 'webViews=0' not in line.split())):
             raise AssertionError('WebView construction attempted in Rust mode')
         if 'RustRuntimeBackend state=' in line:
             if 'state=failed ' in line:
@@ -447,14 +452,14 @@ def perform_login(ui, config, timeout=45.0):
         ui.screenshot('03-home-already-signed-in')
         return {'signedInViaUI': False, 'alreadyAuthenticated': True}
 
-    ui.screenshot('01-onboarding')
+    ui.capture('01-onboarding')
     ui.tap_id('auth-email-entry', tap_style='simulator', wait_timeout=5.0)
     ui.wait(
         lambda items: all(find_element(items, i) for i in ('auth.native.email', 'auth.native.password', 'auth-email-submit')),
         'Email sign-in form controls did not appear',
         timeout=15.0,
     )
-    ui.screenshot('02-email-form')
+    ui.capture('02-email-form')
     ui.fill_and_submit(
         [('auth.native.email', config['email']), ('auth.native.password', config['password'])],
         submit_id='auth-email-submit',
@@ -471,7 +476,7 @@ def perform_login(ui, config, timeout=45.0):
             ui.screenshot('login-error')
             raise AssertionError(f'Native email sign-in failed with auth-error: {err}')
         if is_home_visible(items):
-            ui.screenshot('03-home')
+            ui.capture('03-home')
             return {'signedInViaUI': True, 'alreadyAuthenticated': False}
         time.sleep(0.25)
 
@@ -500,39 +505,24 @@ def _first_session_row(items):
     return None
 
 
-def _matching_reply_nodes(items, nonce):
-    """Return transcript matches once the remote assistant reply containing nonce is visible."""
-    needle = nonce.casefold()
-    matches = []
-    seen = set()
-    for node in items:
-        uid = node.get('AXUniqueId') or ''
-        if uid in ('session-input', 'create-session-input', 'chat-navigation-title'):
-            continue
-        for key in ('AXLabel', 'AXValue', 'AXTitle'):
-            val = node.get(key)
-            if isinstance(val, str) and needle in val.casefold():
-                entry = (uid, val)
-                if entry not in seen:
-                    seen.add(entry)
-                    matches.append(entry)
-    has_assistant = any(uid.startswith('assistant-') for uid, _ in matches)
-    has_non_user = any(not uid.endswith(':user') for uid, _ in matches)
-    return matches if (has_assistant or (len(matches) >= 2 and has_non_user)) else None
+def matching_session(state, nonce, session_id=None):
+    """A title, queued prompt or reply from another session cannot prove a round trip."""
+    sessions = state.get('body', {}).get('sessions') or []
+    matches = [row for row in sessions if row.get('id') and (not session_id or row['id'] == session_id)
+               and row.get('latestUserText') == nonce and row.get('latestAssistantText') == f'Echo: {nonce}']
+    return matches[0]['id'] if len(matches) == 1 else None
 
 
-def _matching_session_id_from_state(state_snapshot, nonce):
-    needle = nonce.casefold()
-    body = state_snapshot.get('body') if isinstance(state_snapshot, dict) else None
-    sessions = body.get('sessions') if isinstance(body, dict) else None
-    if not isinstance(sessions, list):
-        return None
-    for session in sessions:
-        if isinstance(session, dict) and needle in json.dumps(session).casefold():
-            sid = session.get('id')
-            if isinstance(sid, str) and sid:
-                return sid
-    return None
+def wait_for_backend(config, nonce, session_id, timeout):
+    deadline = time.monotonic() + timeout
+    while True:
+        snapshot = fetch_backend_state(config['stateUrl'], ca_path=config['caPath'])
+        matched = matching_session(snapshot, nonce, session_id)
+        if matched:
+            return matched, snapshot
+        if time.monotonic() >= deadline:
+            raise AssertionError('Missing exact user and assistant messages in the same /__state session')
+        time.sleep(.5)
 
 
 def _wait_clearing_system_alerts(ui, predicate, message, timeout=30.0):
@@ -575,116 +565,122 @@ def perform_rust_history(ui, args, launch, start):
     _wait_clearing_system_alerts(ui, is_home_visible, 'Back did not return to Home')
     ui.capture('07-returned', reuse_state=True)
 
-    pid = int(launch['stdout'].rsplit(':', 1)[-1].strip())
+    markers = {'Rust openSession succeeded': opened_after, 'Rust session decoded synced=true ': opened_after,
+               'Rust sessionLiveStatus succeeded state=': opened_after, 'Rust closeSession succeeded': closed_after}
+    wait_for_rust_session(ui, launch, start, args.reply_timeout, markers)
+    return {'bubbles': bubbles, 'runtime': list(markers)}
+
+
+def wait_for_rust_session(ui, launch, start, timeout, markers):
+    """Check the entire process lifetime for errors, and each marker after its triggering action."""
+    pid = int(launch['stdout'].rsplit(':', 1)[-1])
     path = ui.output / 'simulator.log'
-    deadline = time.monotonic() + args.reply_timeout
-    required = ('Rust openSession succeeded', 'Rust session decoded synced=true ', 'Rust sessionLiveStatus succeeded state=',
-                'Rust closeSession succeeded')
+    deadline = time.monotonic() + timeout
     while True:
         collect_simulator_log(ui.udid, start, path)
         lines = [line for line in path.read_text().splitlines() if f'Lody[{pid}:' in line]
         if any('unsupported_method' in line or 'invalid_runtime_event' in line
                or ('RustRuntimeBackend' in line and ' failed [' in line) for line in lines):
-            raise AssertionError('Rust runtime error during history verification (see simulator.log)')
-        missing = []
-        for marker in required:
-            earliest = closed_after if marker == 'Rust closeSession succeeded' else opened_after
-            if not any(line[:23] >= earliest and marker in line for line in lines):
-                missing.append(marker)
+            raise AssertionError('Rust runtime error during session verification (see simulator.log)')
+        missing = [marker for marker, earliest in markers.items()
+                   if not any(line[:23] >= earliest and marker in line for line in lines)]
         if rust_startup_evidence(lines) and not missing:
-            return {'bubbles': bubbles, 'runtime': list(required)}
+            return {'pid': pid, 'markers': list(markers), 'webViews': 0}
         if time.monotonic() >= deadline:
-            raise AssertionError(f'Missing Rust session evidence {missing} or runtime readiness')
+            raise AssertionError(f'Missing Rust session evidence {missing} or runtime readiness for PID {pid}')
         time.sleep(.5)
 
 
-def perform_chat_roundtrip(ui, udid, engine, config, args):
-    """Send a runtime random nonce, verify reply in UI + backend /__state, then kill+relaunch to confirm persistence."""
-    nonce = f'e2e-nonce-{uuid.uuid4().hex[:12]}'
-    items = _wait_clearing_system_alerts(
-        ui,
-        lambda cur: cur if (
-            find_element(cur, 'home-new-session')
-            or find_element(cur, 'home-create')
-            or (args.session_id and find_element(cur, args.session_id))
-            or _first_session_row(cur)
-        ) else None,
-        'No create button or existing session row became visible on HomeController',
-        timeout=20.0,
-    )
+def verify_rust_chat(ui, launch, start, timeout, *, created=False, sent_after=None):
+    markers = {'Rust openSession succeeded': start, 'Rust session decoded synced=true ': sent_after or start}
+    if sent_after:
+        markers['Rust sendTurn decoded state=accepted webViews=0'] = sent_after
+        markers['Rust machinePresence state=live online=1'] = start
+        if created:
+            markers['Rust createSession decoded state=created webViews=0'] = sent_after
+    return wait_for_rust_session(ui, launch, start, timeout, markers)
 
-    entered_via = None
-    if args.session_id:
-        ui.tap_id(args.session_id, tap_style='simulator', wait_timeout=10.0)
-        entered_via = f'session:{args.session_id}'
-    elif find_element(items, 'home-new-session') or find_element(items, 'home-create'):
-        create_id = 'home-new-session' if find_element(items, 'home-new-session') else 'home-create'
-        ui.tap_id(create_id, tap_style='simulator', wait_timeout=5.0)
-        ui.element('create-session-input', timeout=15.0)
-        ui.fill_and_submit([('create-session-input', nonce)], submit_id='session-send', tap_style='simulator')
-        entered_via = create_id
-    else:
-        row = _first_session_row(items)
-        if row is None:
-            raise AssertionError('No create button or existing session row found on HomeController')
-        ui.tap_frame(row['frame'], tap_style='simulator')
-        ui.element('session-input', timeout=15.0)
-        ui.fill_and_submit([('session-input', nonce)], submit_id='session-send', tap_style='simulator')
-        entered_via = f"row:{row.get('AXUniqueId')}"
 
-    # If we started from CreateSession, confirm we transitioned or sent; if still on CreateSession, check session-input
-    if entered_via in ('home-new-session', 'home-create'):
+def select_sample_project(ui):
+    def button(items, title):
+        return next((item for item in items if item.get('type') == 'Button'
+                     and (item.get('AXLabel') or '').split(', ', 1)[0] == title), None)
+
+    project = 'sample-repo'
+    items = ui.wait(lambda cur: cur if button(cur, project) or button(cur, catalog.text('create.context.chat')) else None,
+                    'No project selector on the new chat page')
+    if not button(items, project):
+        ui.tap_frame(button(items, catalog.text('create.context.chat'))['frame'])
+        option = ui.wait(lambda cur: button(cur, project), 'Missing sample-repo project')
+        ui.capture('05-project-list', reuse_state=True)
+        ui.tap_frame(option['frame'])
+    ui.wait(lambda cur: button(cur, project) and not button(cur, catalog.text('create.context.chat')),
+            'sample-repo was not selected')
+    ui.capture('06-project', reuse_state=True)
+
+
+def perform_chat_roundtrip(ui, udid, engine, config, args, launch, start):
+    """Require one scripted turn in the transcript, the daemon store and the restarted app."""
+    nonce = f'[MARK:{uuid.uuid4().hex[:12]}]'
+    timeout = args.reply_timeout
+    rust = engine == 'rust'
+    if rust:
+        summary = catalog.text('devices.summary', count=1, total=1)
         _wait_clearing_system_alerts(
-            ui,
-            lambda cur: find_element(cur, 'session-input') or UI.find_text(cur, nonce),
-            'Message send did not enter active SessionController or show sent nonce',
-            timeout=20.0,
+            ui, lambda rows: is_home_visible(rows) and
+            ((find_element(rows, 'workspace-menu') or {}).get('AXLabel') or '').endswith(', ' + summary),
+            'Home did not show the online self-host device', timeout=timeout,
         )
-    ui.screenshot('04-message-sent')
+    entered_via = args.session_id
+    if not entered_via:
+        def entry(items):
+            if not is_home_visible(items):
+                return None
+            return (find_element(items, 'home-new-session') or find_element(items, 'home-create')
+                    or _first_session_row(items))
+        entered_via = _wait_clearing_system_alerts(ui, entry, 'No chat entry on Home')['AXUniqueId']
+    else:
+        ui.element(entered_via, timeout=timeout)
+    ui.capture('05-home', reuse_state=True)
+    ui.tap_id(entered_via)
+    created = entered_via in ('home-new-session', 'home-create')
+    field = 'create-session-input' if created else 'session-input'
+    ui.element(field, timeout=timeout)
+    if created and rust:
+        ui.capture('05-create')
+        select_sample_project(ui)
+    ui.fill_and_submit([(field, nonce)])
+    ui.wait(lambda cur: (find_element(cur, 'session-send') or {}).get('enabled'), 'Send is disabled')
+    ui.capture('07-draft', reuse_state=True)
+    sent_after = datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+    ui.tap_id('session-send', recover=False)
+    ui.capture('08-sent')
+    bubbles = _wait_clearing_system_alerts(ui, lambda cur: history_bubbles(cur, nonce),
+                                          'Missing matching user and Echo bubbles', timeout=timeout)
+    ui.capture('09-reply', reuse_state=True)
+    sid, snapshot = wait_for_backend(config, nonce, None if created else entered_via, timeout)
+    evidence = {}
+    if rust:
+        evidence['live'] = verify_rust_chat(ui, launch, start, timeout, created=created, sent_after=sent_after)
 
-    # Poll UI for assistant reply containing nonce (case-insensitive because iOS autocapitalizes first char)
-    _wait_clearing_system_alerts(
-        ui,
-        lambda cur: _matching_reply_nodes(cur, nonce),
-        f'Timed out waiting for remote reply containing nonce {nonce}',
-        timeout=args.reply_timeout,
-    )
-    ui.screenshot('05-reply-received')
-
-    state_snapshot = fetch_backend_state(config['stateUrl'], ca_path=config['caPath'])
-    if nonce.casefold() not in json.dumps(state_snapshot['body']).casefold():
-        raise AssertionError(f'Backend /__state did not record nonce {nonce}')
-    persisted_session_id = args.session_id or _matching_session_id_from_state(state_snapshot, nonce)
-
-    # Force kill & relaunch to verify persistence across process death
-    launch_real_app(udid, engine)
+    restart_start = local_log_timestamp()
+    restart = launch_real_app(udid, engine, require_termination=True)
     ui.invalidate_axe()
-    cur = _wait_clearing_system_alerts(
-        ui,
-        lambda cur: cur if (is_home_visible(cur) or find_element(cur, 'session-input')) else None,
-        'Home did not appear after relaunch',
-        timeout=30.0,
-    )
-    if not find_element(cur, 'session-input'):
-        target_row = _wait_clearing_system_alerts(
-            ui,
-            lambda items: (
-                find_element(items, persisted_session_id)
-                if persisted_session_id
-                else _first_session_row(items)
-            ),
-            f'Persisted session row {persisted_session_id or ""} did not appear on Home after relaunch',
-            timeout=30.0,
-        )
-        ui.tap_frame(target_row['frame'], tap_style='simulator')
-    _wait_clearing_system_alerts(
-        ui,
-        lambda items: _matching_reply_nodes(items, nonce),
-        f'Persisted reply containing nonce {nonce} did not render after relaunch',
-        timeout=30.0,
-    )
-    ui.screenshot('06-persisted-after-restart')
-    return {'nonce': nonce, 'sessionId': persisted_session_id, 'enteredVia': entered_via, 'backendState': state_snapshot}
+    if rust:
+        if restart['stdout'] == launch['stdout']:
+            raise AssertionError('Expected a new process after termination')
+        wait_for_rust_startup(udid, restart, restart_start, ui.output / 'restart.log', timeout)
+    _wait_clearing_system_alerts(ui, lambda cur: is_home_visible(cur) and find_element(cur, sid),
+                                 'Exact session row missing after relaunch', timeout=timeout)
+    ui.capture('10-restarted-home', reuse_state=True)
+    ui.tap_id(sid)
+    _wait_clearing_system_alerts(ui, lambda cur: history_bubbles(cur, nonce) == bubbles,
+                                 'Original turn did not persist after relaunch', timeout=timeout)
+    ui.capture('11-persisted', reuse_state=True)
+    if rust:
+        evidence['restarted'] = verify_rust_chat(ui, restart, restart_start, timeout)
+    return {'nonce': nonce, 'sessionId': sid, 'enteredVia': entered_via, 'bubbles': bubbles,
+            'runtime': evidence, 'backendState': snapshot}
 
 
 def _sign_out_via_settings(ui):
@@ -811,14 +807,16 @@ def main(argv=None):
 
             login_detail = run_step('login_smoke', lambda: perform_login(ui, config, timeout=args.login_timeout))
             if args.engine == 'rust':
+                if args.reset_app and args.scenario == 'chat-roundtrip' and not login_detail['signedInViaUI']:
+                    raise AssertionError('A reset Rust round trip must sign in through the email form')
                 run_step('rust_startup', lambda: wait_for_rust_startup(
                     udid, launch, launch_start_log, output_dir / 'simulator.log', args.login_timeout
                 ))
-                ui.screenshot('04-rust-ready')
+                ui.capture('04-rust-ready')
             if history:
                 run_step('rust_history', lambda: perform_rust_history(ui, args, launch, launch_start_log))
             elif args.scenario == 'chat-roundtrip':
-                roundtrip_detail = run_step('chat_roundtrip', lambda: perform_chat_roundtrip(ui, udid, args.engine, config, args))
+                roundtrip_detail = run_step('chat_roundtrip', lambda: perform_chat_roundtrip(ui, udid, args.engine, config, args, launch, launch_start_log))
                 report['nonce'] = roundtrip_detail['nonce']
                 report['backendStateSnapshot'] = roundtrip_detail['backendState']
             elif login_detail:
@@ -832,6 +830,11 @@ def main(argv=None):
     except Exception as error:
         if report['error'] is None:
             report['error'] = {'step': 'setup', 'type': type(error).__name__, 'message': str(error)}
+        if report['error']['step'] == 'chat_roundtrip':
+            try:
+                ui.capture('chat-failed')
+            except Exception as capture_error:
+                report['captureError'] = str(capture_error)
         print(f'[selfhost_e2e] FAILED at {report["error"]["step"]}: {report["error"]["message"]}', file=sys.stderr)
         return 1
     finally:

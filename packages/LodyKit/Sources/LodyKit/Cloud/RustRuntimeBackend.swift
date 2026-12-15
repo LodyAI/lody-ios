@@ -49,6 +49,33 @@ final class RustRuntimeBackend: DataRuntimeBackend {
 
   private static let logger = Logger(subsystem: "ai.lody.mobile", category: "RustRuntimeBackend")
 
+  #if DEBUG
+  // Only report contract discriminators after decoding. Never log prompts, IDs or reply bodies.
+  func traceWriteResult(_ method: String, _ result: Any) {
+    guard DataRuntimeDiagnostics.webViewForbidden else { return }
+    let state: String
+    switch result {
+    case let create as RuntimeContract.CreateSessionResult:
+      guard case .created = create else { return }
+      state = "created"
+    case let send as RuntimeContract.SendTurnResult:
+      switch send {
+      case .uploaded: state = "uploaded"
+      case .accepted: state = "accepted"
+      case .queued: state = "queued"
+      default: return
+      }
+    case let control as RuntimeContract.ControlTurnResult:
+      guard case .stopped = control else { return }
+      state = "stopped"
+    case let permission as RuntimeContract.RespondPermissionResult: state = permission.state.rawValue
+    case let queue as RuntimeContract.ManageMessageQueueResult: state = queue.state.rawValue
+    default: return
+    }
+    Self.logger.notice("Rust \(method, privacy: .public) decoded state=\(state, privacy: .public) webViews=\(DataRuntimeDiagnostics.webViewInstantiationCount)")
+  }
+  #endif
+
   init(
     rustRepoURL: URL = StorageProtection.rustRepoDirectory(),
     kekCustody: KeychainKekCustody = .shared,
