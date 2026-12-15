@@ -1088,6 +1088,46 @@ final class TodayTests: XCTestCase {
     XCTAssertFalse(store.isPlaintext, "Revoked .e2ee workspace must dispose and block TodayStore")
   }
 
+  func testWriteFailureIsVisibleAndRetryReconcilesWithoutReplaying() async throws {
+    let date = "2026-12-07"
+    var service = TodayService.cloud
+    var writes = 0
+    var opens = 0
+    service.workspaceMode = { _ in .plaintext }
+    service.readLocalSnapshot = { _, _, _, _ in nil }
+    service.closePage = { _, _, _ in }
+    service.openPage = { workspace, user, date, _ in
+      opens += 1
+      if opens == 2 { throw DataRuntime.failure("network_error", "offline") }
+      return TodayPageModel(workspaceId: workspace, userId: user, date: date, visible: [], isEmpty: true,
+                            canUndo: false, canRedo: false, syncState: .live, revision: opens)
+    }
+    service.runCommand = { _, _, _, _ in
+      writes += 1
+      throw DataRuntime.failure("command_failed", "unconfirmed", runtimeCode: "today_command")
+    }
+    let state = SessionListState(userId: "u", workspaceId: "w")
+    let store = TodayStore(workspaceId: "w", accountUserId: "u", ownerUserId: "u", anchorDate: date,
+      source: SessionSource(changes: [], read: { state }, write: { _, _, _ in }), service: service)
+    defer { store.dispose() }
+    var observed: [TodayStore.SaveState] = []
+    store.onChange = { [weak store] change in
+      if change.changedDates.contains(date), let state = store?.saveStates[date] { observed.append(state) }
+    }
+    let result = await store.runCommand(date: date, command: .insertFirst(.init(text: "once")))
+    XCTAssertNil(result)
+    XCTAssertEqual(observed.last, .writeFailed(code: "today_command"))
+    store.retrySync(date: date)
+    XCTAssertEqual(observed.last, .retrying)
+    for _ in 0..<100 where store.saveStates[date] == .retrying { await Task.yield() }
+    XCTAssertEqual(observed.last, .syncFailed(code: "network_error"))
+    store.retrySync(date: date)
+    for _ in 0..<100 where store.saveStates[date] != nil { await Task.yield() }
+    XCTAssertNil(store.saveStates[date])
+    XCTAssertEqual(opens, 3)
+    XCTAssertEqual(writes, 1)
+  }
+
   func testACommandReopensAPageTheRuntimeLost() async throws {
     let date = "2026-12-07"
     var opened = 0
@@ -1180,6 +1220,15 @@ final class TodayTests: XCTestCase {
     let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
     try pins.observe(ws, mode: .plaintext)
 
+    if !MobileLodyClientFactory.isRustLinked {
+      XCTAssertThrowsError(try MobileLodyClientFactory.makeClient(
+        config: MobileClientConfig(serverId: "", baseDataDir: dir.path, initialWorkspaceId: ws)
+      )) { error in
+        guard case MobileClientError.failed(let code, _) = error else { return XCTFail("Wrong failure") }
+        XCTAssertEqual(code, "capability_unavailable")
+      }
+      return
+    }
     let client = try MobileLodyClientFactory.makeClient(
       config: MobileClientConfig(serverId: "", baseDataDir: dir.appendingPathComponent("repo").path, initialWorkspaceId: ws)
     )
@@ -1198,26 +1247,17 @@ final class TodayTests: XCTestCase {
     XCTAssertNil(runtime.webView)
     XCTAssertEqual(runtime.backendKind, .rust)
 
-    if DataRuntime.isRustRuntimeLinked {
-      let page = try await runtime.todayOpenPage(userId: user, date: date)
-      XCTAssertEqual(page.date, date)
-      let res = try await runtime.todayCommand(userId: user, date: date, command: .insertFirst(.init(text: "Zero WebView Note")))
-      XCTAssertTrue(res.changed)
-      XCTAssertEqual(res.page.visible.first?.text, "Zero WebView Note")
-      let nodeId = try XCTUnwrap(res.page.visible.first?.id)
-      let cycled = try await runtime.todayCommand(userId: user, date: date, command: .cycleTodo(.init(ids: [nodeId])))
-      XCTAssertEqual(cycled.page.visible.first?.todo, .todo)
-      let dates = try await runtime.todayListDates(userId: user)
-      XCTAssertTrue(dates.dates.contains(date))
-      runtime.todayCloseAll()
-    } else {
-      do {
-        _ = try await runtime.todayOpenPage(userId: user, date: date)
-        XCTFail("Expected capability_unavailable when XCFramework is unlinked")
-      } catch let nsErr as NSError {
-        XCTAssertEqual(nsErr.userInfo[DataRuntime.failureCodeKey] as? String, "capability_unavailable")
-      }
-    }
+    let page = try await runtime.todayOpenPage(userId: user, date: date)
+    XCTAssertEqual(page.date, date)
+    let res = try await runtime.todayCommand(userId: user, date: date, command: .insertFirst(.init(text: "Zero WebView Note")))
+    XCTAssertTrue(res.changed)
+    XCTAssertEqual(res.page.visible.first?.text, "Zero WebView Note")
+    let nodeId = try XCTUnwrap(res.page.visible.first?.id)
+    let cycled = try await runtime.todayCommand(userId: user, date: date, command: .cycleTodo(.init(ids: [nodeId])))
+    XCTAssertEqual(cycled.page.visible.first?.todo, .todo)
+    let dates = try await runtime.todayListDates(userId: user)
+    XCTAssertTrue(dates.dates.contains(date))
+    runtime.todayCloseAll()
     runtime.stop()
   }
 }

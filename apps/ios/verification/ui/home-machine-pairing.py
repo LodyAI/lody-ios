@@ -132,7 +132,8 @@ ui.capture('encrypted-windows')
 ui.open_case('home-machine-pairing-step-claim')
 approve = 'home-machine-pairing-approve'
 ui.element(approve)
-assert 'demo-mac' in ui.element(STATUS)['AXLabel']
+review = ui.element(STATUS)['AXLabel']
+assert ' '.join(review.split()).endswith('Studio Mac demo-mac Studio 427 591'), review
 assert not visible(ui.state(), COMMAND)
 ui.capture('encrypted-review')
 tap(approve)

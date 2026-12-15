@@ -34,14 +34,18 @@ enum RuntimeStorageCleanup {
   }
 
   @MainActor
-  static func removeWorkspaceStorage(accountId: String, workspaceId: String) async {
-    await DataRuntime.removeWorkspaceStorage(accountId: accountId, workspaceId: workspaceId)
+  static func removeWorkspaceStorage(
+    accountId: String, workspaceId: String, localStore: LocalStore = .shared,
+    root: URL = StorageProtection.rustRepoDirectory(), custody: KeychainKekCustody = .shared
+  ) async {
+    guard !accountId.isEmpty, !workspaceId.isEmpty else { return }
+    await DataRuntime.removeWorkspaceStorage(accountId: accountId, workspaceId: workspaceId, localStore: localStore)
     await withCheckedContinuation { continuation in
       RepoSqliteStore.queue.async {
-        do { try removeRustWorkspace(workspaceId) }
+        do { try removeRustWorkspace(workspaceId, root: root) }
         catch { DiagnosticsStore.shared.record("runtime", "rust_workspace_remove_failed") }
         do {
-          try KeychainKekCustody.shared.deleteKek(
+          try custody.deleteKek(
             accountId: accountId, namespace: KeychainKekCustody.cacheNamespace, keyId: workspaceId
           )
         } catch { DiagnosticsStore.shared.record("runtime", "workspace_cache_key_remove_failed") }

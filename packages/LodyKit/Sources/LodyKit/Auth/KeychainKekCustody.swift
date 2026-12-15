@@ -29,7 +29,7 @@ final class KeychainKekCustody: @unchecked Sendable {
     func read(service: String, account: String) throws -> StoredItem?
     func write(service: String, account: String, item: StoredItem) throws
     func delete(service: String, account: String) throws
-    func deleteMatching(service: String, accountPrefix: String) throws
+    func deleteScopedItems(service: String, accountPrefix: String) throws
   }
 
   enum Status: Equatable, Sendable {
@@ -134,7 +134,7 @@ final class KeychainKekCustody: @unchecked Sendable {
       }
     }
 
-    func deleteMatching(service: String, accountPrefix: String) throws {
+    func deleteScopedItems(service: String, accountPrefix: String) throws {
       let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: service,
@@ -153,7 +153,7 @@ final class KeychainKekCustody: @unchecked Sendable {
       }
       for row in rows {
         guard let account = row[kSecAttrAccount as String] as? String,
-              account.hasPrefix(accountPrefix) else { continue }
+              account.hasPrefix(accountPrefix), account.split(separator: ":").count == 3 else { continue }
         try delete(service: service, account: account)
       }
     }
@@ -283,7 +283,7 @@ final class KeychainKekCustody: @unchecked Sendable {
     let scopedPrefix = "kek:\(digest):"
     try lock.withLock {
       try backend.delete(service: service, account: legacyAccount)
-      try backend.deleteMatching(service: service, accountPrefix: scopedPrefix)
+      try backend.deleteScopedItems(service: service, accountPrefix: scopedPrefix)
       cachedKeys.removeValue(forKey: legacyAccount)
       for key in cachedKeys.keys where key.hasPrefix(scopedPrefix) {
         cachedKeys.removeValue(forKey: key)
@@ -297,7 +297,13 @@ final class KeychainKekCustody: @unchecked Sendable {
 
   func cacheKey(accountId: String, workspaceId: String, create: Bool) throws -> SymmetricKey {
     let account = try keychainAccount(for: accountId, namespace: Self.cacheNamespace, keyId: workspaceId)
-    var key = try lock.withLock { try resolveStoredKey(forAccountKey: account) }
+    var key: SymmetricKey?
+    do {
+      key = try lock.withLock { try resolveStoredKey(forAccountKey: account) }
+    } catch CustodyError.installationMismatch where create {
+      // Provisioning below distinguishes a missing marker from a mismatch.
+      key = nil
+    }
     if key == nil, create {
       _ = try ensureKek(forAccountKey: account)
       key = try lock.withLock { try resolveStoredKey(forAccountKey: account) }
@@ -342,18 +348,31 @@ final class KeychainKekCustody: @unchecked Sendable {
 
   private func ensureKek(forAccountKey account: String) throws -> String {
     try lock.withLock {
-      if let item = try backend.read(service: service, account: account) {
-        guard item.kekData.count == Self.kekByteCount,
-              let fileInstallationId = readExistingInstallationId(),
-              item.installationId == fileInstallationId else {
-          cachedKeys.removeValue(forKey: account)
+      let item = try backend.read(service: service, account: account)
+      let installationId: String
+      do {
+        let data = try Data(contentsOf: installationIdURL)
+        guard let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              Self.isValidInstallationId(text) else { throw CustodyError.installationMismatch }
+        if let item {
+          guard item.kekData.count == Self.kekByteCount, item.installationId == text else {
+            cachedKeys.removeValue(forKey: account)
+            throw CustodyError.installationMismatch
+          }
+          cachedKeys[account] = (text, SymmetricKey(data: item.kekData))
+          return text
+        }
+        installationId = text
+      } catch CocoaError.fileReadNoSuchFile {
+        // Only confirmed absence on a provisioning path permits orphan cleanup.
+        // Preserve legacy account slots and never replace an unreadable marker.
+        guard item == nil || account.split(separator: ":").count == 3 else {
           throw CustodyError.installationMismatch
         }
-        cachedKeys[account] = (fileInstallationId, SymmetricKey(data: item.kekData))
-        return fileInstallationId
+        try backend.deleteScopedItems(service: service, accountPrefix: "kek:")
+        cachedKeys.removeAll()
+        installationId = try createInstallationId()
       }
-
-      let installationId = try readOrCreateInstallationId()
       var randomBytes = [UInt8](repeating: 0, count: Self.kekByteCount)
       defer {
         for index in randomBytes.indices {
@@ -480,10 +499,7 @@ final class KeychainKekCustody: @unchecked Sendable {
     return text
   }
 
-  private func readOrCreateInstallationId() throws -> String {
-    if let existing = readExistingInstallationId() {
-      return existing
-    }
+  private func createInstallationId() throws -> String {
     var bytes = [UInt8](repeating: 0, count: Self.installationIdByteCount)
     let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
     guard status == errSecSuccess else {

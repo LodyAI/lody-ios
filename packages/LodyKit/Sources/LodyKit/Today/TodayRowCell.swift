@@ -514,6 +514,8 @@ final class TodayDayHeaderCell: UICollectionViewCell {
   private let titleLabel = UILabel()
   private let subtitleLabel = UILabel()
   private let syncDot = UIView()
+  private let retry = UIButton(type: .system)
+  var onRetrySync: (() -> Void)?
   private let chevron = UIImageView()
   var onTapDay: (() -> Void)?
 
@@ -532,14 +534,24 @@ final class TodayDayHeaderCell: UICollectionViewCell {
     chevron.image = UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
     chevron.tintColor = TodayPalette.tertiaryLabel
 
+    retry.configuration = .plain()
+    retry.configuration?.image = UIImage(systemName: "arrow.clockwise")
+    retry.accessibilityLabel = String(localized: "today.retrySync", bundle: .lody)
+    retry.addAction(UIAction { [weak self] _ in self?.onRetrySync?() }, for: .primaryActionTriggered)
+    retry.isHidden = true
+    retry.heightAnchor.constraint(equalToConstant: 44).isActive = true
+    retry.setContentHuggingPriority(.required, for: .horizontal)
+    retry.configuration?.contentInsets = .init(top: 0, leading: 14, bottom: 0, trailing: 14)
     let topRow = UIStackView(arrangedSubviews: [titleLabel, syncDot, UIView(), chevron])
     topRow.axis = .horizontal
     topRow.alignment = .center
     topRow.spacing = 8
 
-    let stack = UIStackView(arrangedSubviews: [topRow, subtitleLabel])
-    stack.axis = .vertical
-    stack.spacing = 2
+    let labels = UIStackView(arrangedSubviews: [topRow, subtitleLabel])
+    labels.axis = .vertical
+    labels.spacing = 2
+    let stack = UIStackView(arrangedSubviews: [labels, retry])
+    stack.axis = .horizontal
     stack.translatesAutoresizingMaskIntoConstraints = false
     contentView.addSubview(stack)
 
@@ -559,11 +571,25 @@ final class TodayDayHeaderCell: UICollectionViewCell {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
 
-  func configure(date: String, syncState: TodaySyncStatus) {
+  func configure(date: String, syncState: TodaySyncStatus, saveState: TodayStore.SaveState? = nil) {
     let heading = TodayDateHelper.displayTitle(for: date)
     let full = TodayDateHelper.displaySubtitle(for: date)
     titleLabel.text = heading
-    subtitleLabel.text = heading == full ? date : full
+    subtitleLabel.textColor = TodayPalette.secondaryLabel
+    retry.isHidden = saveState == nil || saveState == .retrying
+    retry.accessibilityIdentifier = "today-retry-" + date
+    switch saveState {
+    case .writeFailed:
+      subtitleLabel.text = String(localized: "today.toast.editFailed", bundle: .lody)
+      subtitleLabel.textColor = .systemRed
+    case .syncFailed, .datesFailed:
+      subtitleLabel.text = String(localized: "today.toast.syncFailed", bundle: .lody)
+      subtitleLabel.textColor = .systemRed
+    case .retrying:
+      subtitleLabel.text = String(localized: "today.retrying", bundle: .lody)
+    case nil:
+      subtitleLabel.text = heading == full ? date : full
+    }
     switch syncState {
     case .live, .idle:
       syncDot.isHidden = true

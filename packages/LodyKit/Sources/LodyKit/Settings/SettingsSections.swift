@@ -83,7 +83,9 @@ enum SettingsSections {
     var rows = [toggleRow("developer-mode", text("developerMode"), image: "hammer", on: enabled)]
     if enabled {
       rows.append(toggleRow("roost-history", text("roostHistory"), image: "externaldrive", on: LodyPreferences.roostHistoryExperimentEnabled))
-      rows.append(toggleRow("rust-runtime", text("rustRuntime"), image: "cpu", on: LodyPreferences.rustRuntimeExperimentEnabled))
+      if MobileLodyClientFactory.isRustLinked {
+        rows.append(toggleRow("rust-runtime", text("rustRuntime"), image: "cpu", on: LodyPreferences.rustRuntimeExperimentEnabled))
+      }
     }
     return section("developer-mode", footer: enabled ? text("roostHistoryHint") : "", rows: rows)
   }

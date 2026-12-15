@@ -115,6 +115,14 @@ final class AppRoutingTests: XCTestCase {
       .unlockWorkspace("w-e2ee")
     )
 
+    var cold = lockedSelected
+    cold.pendingE2EEWorkspaceIds = ["w-e2ee"]
+    cold.sessionIds = ["s-9"]
+    XCTAssertEqual(NotificationNavigation.resolve(workspace: "secret", session: "s-9", recipient: "alice", context: cold), .wait)
+    cold.pendingE2EEWorkspaceIds = []
+    cold.unlockedE2EEWorkspaceIds = ["w-e2ee"]
+    XCTAssertEqual(NotificationNavigation.resolve(workspace: "secret", session: "s-9", recipient: "alice", context: cold), .session("s-9"))
+
     let unlockedSelected = NotificationNavigation.Context(
       ready: true,
       userId: "alice",

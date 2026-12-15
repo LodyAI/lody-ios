@@ -119,7 +119,7 @@ extension DataRuntime {
     callJSON(RuntimeContract.Calls.ControlTurn.self, payload: payload, sink: sink)
   }
   private func e2eeAttachmentToken(for workspaceId: String, forceRefresh: Bool = false) async throws -> String {
-    guard E2EESessionStore.shared.isUnlocked(workspaceId) else {
+    guard workspaceId == workspace, E2EESessionStore.shared.isUnlocked(workspaceId) else {
       throw SessionAttachments.E2EEAttachmentError("e2ee_attachment_unavailable")
     }
     if !forceRefresh,

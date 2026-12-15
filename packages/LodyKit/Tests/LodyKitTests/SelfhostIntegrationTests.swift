@@ -242,10 +242,10 @@ private final class InMemoryCustodyBackend: KeychainKekCustody.Backend, @uncheck
     lock.withLock { _ = items.removeValue(forKey: "\(service)|\(account)") }
   }
 
-  func deleteMatching(service: String, accountPrefix: String) throws {
+  func deleteScopedItems(service: String, accountPrefix: String) throws {
     lock.withLock {
       let prefix = "\(service)|\(accountPrefix)"
-      for key in items.keys where key.hasPrefix(prefix) {
+      for key in items.keys where key.hasPrefix(prefix) && key.split(separator: ":").count == 3 {
         items.removeValue(forKey: key)
       }
     }
@@ -253,6 +253,10 @@ private final class InMemoryCustodyBackend: KeychainKekCustody.Backend, @uncheck
 }
 
 private final class FailingMobileLodyClient: MobileLodyClientProtocol, @unchecked Sendable {
+  func e2eeAttachmentToken(workspaceId: String) throws -> String { throw WorkspaceContentError.blocked }
+  func exportNotificationKeys(workspaceId: String, count: UInt32?) throws -> [(epoch: UInt32, key: Data)] {
+    throw WorkspaceContentError.blocked
+  }
   func start(
     authBridge: any MobileAuthBridge,
     kekCustody: (any MobileKekCustodyBridge)?,

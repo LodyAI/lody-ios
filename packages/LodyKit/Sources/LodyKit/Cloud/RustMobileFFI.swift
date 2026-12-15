@@ -13,6 +13,7 @@ enum E2EELockReason: String, Sendable, Equatable {
   case deviceRevoked = "device_revoked"
   case memberRemoved = "member_removed"
   case userExplicitLock = "user_explicit_lock"
+  case ledgerRejected = "ledger_rejected"
 }
 
 public enum MobileClientError: Error, Equatable, Sendable {
@@ -473,6 +474,8 @@ public protocol MobileLodyClientProtocol: AnyObject, Sendable {
   func resume() throws
   func trimMemory() throws
   func stop() throws
+  func e2eeAttachmentToken(workspaceId: String) throws -> String
+  func exportNotificationKeys(workspaceId: String, count: UInt32?) throws -> [(epoch: UInt32, key: Data)]
   func executeJson(commandJson: String) throws -> String
   func runtimeCall(method: String, paramsJson: String) throws -> String
   func openExternalDoc(workspaceId: String, docId: String) throws -> MobileOpenedDoc
@@ -584,281 +587,20 @@ enum MobileLodyClientFactory {
     return try UniffiMobileLodyClientAdapter(config: config)
     #else
     enforceRustLinkedIfRequired(environment: environment)
-    return ContractPlaceholderMobileLodyClient(config: config)
+    throw MobileClientError.failed(code: "capability_unavailable", message: "Rust runtime is not linked")
     #endif
   }
 }
 
-/// Compile-time Swift contract placeholder used when the `LodyMobileUniffi` XCFramework
-/// is not linked yet. Enforces the #4148 lifecycle state machine without holding locks or files.
-private final class ContractPlaceholderMobileLodyClient: MobileLodyClientProtocol, @unchecked Sendable {
-  private let lock = NSLock()
-  private let resolvedServerId: String
-  private let dataDir: String
-  private var activeWorkspace: String?
-  private var currentStatus: MobileClientStatus = .stopped
-  private var active = false
-  private var nextSeq: UInt64 = 1
-  private weak var listener: (any MobileEventListener)?
-  private weak var todayListener: (any MobileTodayEventListener)?
-
-  init(config: MobileClientConfig) {
-    let trimmedServer = config.serverId.trimmingCharacters(in: .whitespacesAndNewlines)
-    self.resolvedServerId = trimmedServer.isEmpty ? "lody-cloud" : trimmedServer
-    self.dataDir = config.baseDataDir
-    let trimmedWorkspace = config.initialWorkspaceId?.trimmingCharacters(in: .whitespacesAndNewlines)
-    self.activeWorkspace = (trimmedWorkspace?.isEmpty == false) ? trimmedWorkspace : nil
-  }
-
-  func start(
-    authBridge: any MobileAuthBridge,
-    kekCustody: (any MobileKekCustodyBridge)?,
-    passkeyBridge: (any MobilePasskeyBridge)?,
-    eventListener: any MobileEventListener
-  ) throws {
-    _ = authBridge
-    _ = kekCustody
-    _ = passkeyBridge
-    let event: MobileClientEvent = try lock.withLock {
-      guard case .stopped = currentStatus else {
-        throw MobileClientError.failed(code: "conflict", message: "mobile client is already started")
-      }
-      let next = MobileClientStatus.ready(activeWorkspace: activeWorkspace)
-      currentStatus = next
-      active = true
-      listener = eventListener
-      return makeEventLocked(.status(status: next))
-    }
-    eventListener.onClientEvent(event: event)
-  }
-
-  func setActive(active: Bool) throws {
-    try lock.withLock {
-      if case .stopped = currentStatus {
-        throw MobileClientError.failed(code: "conflict", message: "mobile client is stopped; call start() first")
-      }
-      self.active = active
-    }
-  }
-
-  func suspend(drainTimeoutMs: UInt64) throws {
-    _ = drainTimeoutMs
-    let emission: (any MobileEventListener, MobileClientEvent)? = try lock.withLock {
-      switch currentStatus {
-      case .stopped:
-        throw MobileClientError.failed(code: "conflict", message: "mobile client is stopped; cannot suspend")
-      case .suspended:
-        return nil
-      default:
-        currentStatus = .suspended
-        active = false
-        guard let listener else { return nil }
-        return (listener, makeEventLocked(.status(status: .suspended)))
-      }
-    }
-    emission?.0.onClientEvent(event: emission!.1)
-  }
-
-  func resume() throws {
-    let emission: (any MobileEventListener, MobileClientEvent)? = try lock.withLock {
-      switch currentStatus {
-      case .stopped:
-        throw MobileClientError.failed(code: "conflict", message: "mobile client is stopped; call start() first")
-      case .ready:
-        return nil
-      default:
-        let next = MobileClientStatus.ready(activeWorkspace: activeWorkspace)
-        currentStatus = next
-        active = true
-        guard let listener else { return nil }
-        return (listener, makeEventLocked(.status(status: next)))
-      }
-    }
-    emission?.0.onClientEvent(event: emission!.1)
-  }
-
-  func trimMemory() throws {
-    try lock.withLock {
-      if case .stopped = currentStatus {
-        throw MobileClientError.failed(code: "conflict", message: "mobile client is stopped; cannot trim memory")
-      }
-    }
-  }
-
-  func stop() throws {
-    let emission: (any MobileEventListener, MobileClientEvent)? = lock.withLock {
-      if case .stopped = currentStatus { return nil }
-      currentStatus = .stopped
-      active = false
-      let currentListener = listener
-      listener = nil
-      guard let currentListener else { return nil }
-      return (currentListener, makeEventLocked(.status(status: .stopped)))
-    }
-    emission?.0.onClientEvent(event: emission!.1)
-  }
-
-  func runtimeCall(method: String, paramsJson: String) throws -> String {
-    throw MobileClientError.failed(
-      code: "capability_unavailable",
-      message: "LodyMobileUniffi XCFramework is not linked in this build"
-    )
-  }
-
-  func executeJson(commandJson: String) throws -> String {
-    _ = commandJson
-    try lock.withLock {
-      guard case .ready = currentStatus else {
-        throw MobileClientError.failed(code: "conflict", message: "mobile client is not ready")
-      }
-    }
-    throw MobileClientError.failed(
-      code: "capability_unavailable",
-      message: "LodyMobileUniffi XCFramework is not linked in this build"
-    )
-  }
-
-  func openExternalDoc(workspaceId: String, docId: String) throws -> MobileOpenedDoc {
-    _ = workspaceId
-    _ = docId
-    throw MobileClientError.failed(
-      code: "capability_unavailable",
-      message: "LodyMobileUniffi XCFramework is not linked in this build"
-    )
-  }
-
-  func applyExternalDocUpdate(handleId: String, updateBytes: Data) throws {
-    _ = handleId
-    _ = updateBytes
-    throw MobileClientError.failed(
-      code: "capability_unavailable",
-      message: "LodyMobileUniffi XCFramework is not linked in this build"
-    )
-  }
-
-  func closeExternalDoc(handleId: String) throws {
-    _ = handleId
-  }
-
-  func status() -> MobileClientStatus {
-    lock.withLock { currentStatus }
-  }
-
-  func isActive() -> Bool {
-    lock.withLock { active }
-  }
-
-  func serverId() -> String { resolvedServerId }
-  func officialCloudServerId() -> String { "lody-cloud" }
-  func baseDataDir() -> String { dataDir }
-
-  func verifyPlaintextWorkspace(workspaceId: String) throws {
-    try WorkspaceModePins.shared.observe(workspaceId, mode: .plaintext)
-  }
-
-  func setTodayEventListener(listener: (any MobileTodayEventListener)?) {
-    lock.withLock { todayListener = listener }
-  }
-
-  func todayListDates(workspaceId: String, userId: String) throws -> MobileTodayListDatesResult {
-    _ = workspaceId
-    _ = userId
-    throw Self.unlinkedTodayError()
-  }
-
-  func todayOpenPage(
-    workspaceId: String,
-    userId: String,
-    date: String,
-    cachedSnapshotBase64: String?
-  ) throws -> MobileTodayPageSnapshotPayload {
-    _ = workspaceId
-    _ = userId
-    _ = date
-    _ = cachedSnapshotBase64
-    throw Self.unlinkedTodayError()
-  }
-
-  func todayClosePage(workspaceId: String, userId: String, date: String) throws {
-    _ = workspaceId
-    _ = userId
-    _ = date
-    throw Self.unlinkedTodayError()
-  }
-
-  func todayCloseAll() throws {
-    throw Self.unlinkedTodayError()
-  }
-
-  func todayGetSubtree(
-    workspaceId: String,
-    userId: String,
-    date: String,
-    rootId: String
-  ) throws -> MobileTodaySubtreePayload {
-    _ = workspaceId
-    _ = userId
-    _ = date
-    _ = rootId
-    throw Self.unlinkedTodayError()
-  }
-
-  func todayCommand(
-    workspaceId: String,
-    userId: String,
-    date: String,
-    command: MobileTodayCommand
-  ) throws -> MobileTodayCommandResult {
-    _ = workspaceId
-    _ = userId
-    _ = date
-    _ = command
-    throw Self.unlinkedTodayError()
-  }
-
-  func todayExtract(
-    workspaceId: String,
-    userId: String,
-    date: String,
-    ids: [String],
-    includeAncestors: Bool
-  ) throws -> MobileTodayExtractResult {
-    _ = workspaceId
-    _ = userId
-    _ = date
-    _ = ids
-    _ = includeAncestors
-    throw Self.unlinkedTodayError()
-  }
-
-  func todayAppendSession(
-    workspaceId: String,
-    userId: String,
-    date: String,
-    sessionId: String,
-    cachedSnapshotBase64: String?
-  ) throws -> MobileTodayAppendSessionResult {
-    _ = workspaceId
-    _ = userId
-    _ = date
-    _ = sessionId
-    _ = cachedSnapshotBase64
-    throw Self.unlinkedTodayError()
-  }
-
-  private static func unlinkedTodayError() -> MobileClientError {
-    .failed(code: "capability_unavailable", message: "LodyMobileUniffi XCFramework is not linked in this build")
-  }
-
-  private func makeEventLocked(_ kind: MobileClientEventKind) -> MobileClientEvent {
-    let seq = nextSeq
-    nextSeq &+= 1
-    let ts = UInt64(Date().timeIntervalSince1970 * 1000)
-    return MobileClientEvent(seq: seq, timestampMs: ts, kind: kind)
+#if canImport(LodyMobileUniffi)
+// Older generated clients have no attachment export. A concrete UniFFI method
+// takes precedence over this protocol extension as soon as bindings are refreshed.
+private extension LodyMobileUniffi.MobileLodyClientProtocol {
+  func e2eeAttachmentToken(workspaceId: String) throws -> String {
+    throw MobileClientError.failed(code: "capability_unavailable", message: "Attachment token export unavailable")
   }
 }
 
-#if canImport(LodyMobileUniffi)
 private final class UniffiMobileLodyClientAdapter: MobileLodyClientProtocol, @unchecked Sendable {
   private let client: LodyMobileUniffi.MobileLodyClient
 
@@ -921,6 +663,21 @@ private final class UniffiMobileLodyClientAdapter: MobileLodyClientProtocol, @un
 
   func runtimeCall(method: String, paramsJson: String) throws -> String {
     try mapThrow { try client.runtimeCall(method: method, paramsJson: paramsJson) }
+  }
+
+  func e2eeAttachmentToken(workspaceId: String) throws -> String {
+    try mapThrow { try client.e2eeAttachmentToken(workspaceId: workspaceId) }
+  }
+
+  func exportNotificationKeys(workspaceId: String, count: UInt32?) throws -> [(epoch: UInt32, key: Data)] {
+    try mapThrow {
+      try client.exportNotificationKeys(workspaceId: workspaceId, count: count).map { item in
+        guard let bytes = SealedNotification.hexBytes(item.subkeyHex), bytes.count == 32 else {
+          throw MobileClientError.failed(code: "invalid_notification_key", message: "Invalid notification key")
+        }
+        return (item.epoch, Data(bytes))
+      }
+    }
   }
 
   func executeJson(commandJson: String) throws -> String {
