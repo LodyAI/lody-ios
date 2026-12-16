@@ -68,8 +68,7 @@ runtime server switch; reinstall/rebuild to select a different environment.
 ```sh
 node --test apps/ios/tests/native/project-generation.test.mjs
 python3 apps/ios/tests/backend-build_test.py
-pnpm verify:native --case auth
-pnpm verify:native --case auth-session
+pnpm e2e:selfhost -- --ready-file "$READY" --scenario login-smoke --reset-app
 ```
 
 Password reset is supported only when `CONVEX_SITE_URL` is exactly the canonical

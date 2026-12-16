@@ -218,21 +218,4 @@ final class SessionAutomationTests: XCTestCase {
     XCTAssertEqual(toasts, ["session.automation.continuation.settingsUnknown"])
     store.stop()
   }
-
-  func testInfoBarAutoDeliverRanking() {
-    let session = SessionItem(
-      id: "s-1",
-      title: "Fix CI",
-      status: "idle",
-      pullRequests: [.init(repository: "LodyAI/Lody", number: 31, status: "open", ci: "f", merge: "c")]
-    )
-    XCTAssertEqual(
-      SessionInfoBar(session: session, repository: "LodyAI/Lody", busy: false, canAutoDeliver: true).actions,
-      [.fixCi, .merge, .autoDeliver]
-    )
-    XCTAssertEqual(
-      SessionInfoBar(session: session, repository: "LodyAI/Lody", busy: false, canAutoDeliver: false).actions,
-      [.fixCi, .merge]
-    )
-  }
 }

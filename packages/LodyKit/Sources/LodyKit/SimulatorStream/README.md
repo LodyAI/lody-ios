@@ -32,9 +32,7 @@ The peer is libdatachannel, built by `packages/LodyKit/DataChannel/build.sh` fro
 into `packages/LodyKit/Vendor/LodyDataChannel.xcframework` during `pnpm prebuild` (needs `cmake`); notices ship in Settings. Its ICE agent,
 libjuice, relays through TURN over UDP only: `turn:?transport=tcp` and `turns:`
 servers are skipped, and a UDP-blocked network falls back to WebSocket.
-Run `pnpm verify:native --case simulator-transport` for native transport behavior
-and `pnpm verify:ui --app <app> --case simulator-preview` for both preview hosts.
-These offline checks do not prove real TURN service availability or WAN performance.
+Validate both preview hosts against a connected machine for TURN and WAN behavior.
 
 ## Android Emulator
 

@@ -52,7 +52,11 @@ let package = Package(
     .package(url: "https://github.com/onevcat/Kingfisher.git", exact: "8.17.1"),
   ],
   targets: [
-    .testTarget(name: "LodyKitTests", dependencies: ["LodyKit"]),
+    .testTarget(
+      name: "LodyKitTests",
+      dependencies: ["LodyKit", .product(name: "LodyCore", package: "lody-core")],
+      resources: [.copy("Fixtures")]
+    ),
     .binaryTarget(name: "LodyDataChannel", path: "Vendor/LodyDataChannel.xcframework"),
     .target(
       name: "LodyKit",

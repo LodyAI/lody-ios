@@ -2,7 +2,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 let source = FileManager.default.temporaryDirectory.appendingPathComponent("clipboard-fixture.txt")
-try Data("clipboard file".utf8).write(to: source)
+try Data(CommandLine.arguments[1].utf8).write(to: source)
 let provider = NSItemProvider()
 provider.suggestedName = source.lastPathComponent
 provider.registerFileRepresentation(forTypeIdentifier: UTType.data.identifier, fileOptions: [], visibility: .all) { completion in

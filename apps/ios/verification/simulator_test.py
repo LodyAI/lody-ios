@@ -603,7 +603,7 @@ class SimulatorLeaseTests(unittest.TestCase):
 class VerifyEntryPointTests(unittest.TestCase):
     def test_verify_commands_do_not_require_a_manually_supplied_udid(self):
         scripts = [
-            MODULE_PATH.with_name('native.py'),
+            MODULE_PATH.with_name('e2e') / 'selfhost_e2e.py',
             MODULE_PATH.with_name('ui') / 'run.py',
         ]
 

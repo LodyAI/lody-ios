@@ -260,50 +260,14 @@ class AcceptanceRoundTest(unittest.TestCase):
 
 
 class CaseSelectionTest(unittest.TestCase):
-    def test_default_phone_run_excludes_pad_device_cases(self):
-        source = Path(__file__).with_name('run.py').read_text()
-        self.assertIn('PHONE_CASES', source)
-        self.assertIn('selected = PHONE_CASES', source)
-        self.assertNotIn('selected = CASES', source)
-        self.assertIn('if args.case in PAD_CASES', source)
-
-    def test_core_suite_is_the_six_product_paths(self):
-        source = Path(__file__).with_name('run.py').read_text()
-        self.assertIn(
-            "'core': ['onboarding', 'home-settings', 'navigation', 'send', 'session-native', 'create-parity']",
-            source,
-        )
-        self.assertIn("'core-home': ['onboarding', 'home-settings', 'navigation']", source)
-        self.assertIn("'core-send': ['send', 'session-native', 'create-parity']", source)
-        self.assertIn("selection.add_argument('--suite', choices=SUITES", source)
-        self.assertIn('core_suite = args.suite in CORE_SUITES', source)
-        self.assertIn("appearances = ['light']", source)
-        self.assertIn("'--embedded'", source)
-        self.assertNotIn('managed_metro', source)
-        self.assertIn("ui.screenshot('failure')", source)
-        self.assertIn("elif case == 'navigation':", source)
-        self.assertIn("elif case == 'send':", source)
-        self.assertIn('check_timeout = 900', source)
-        self.assertIn("env['LODY_UI_LINKS_READY'] = '1'", source)
-        self.assertIn('accessibility automation', Path(__file__).with_name('driver.py').read_text())
-        self.assertIn("env['LODY_UI_NATIVE'] = '1'", source)
-        self.assertIn('except subprocess.TimeoutExpired as error:', source)
-        navigation = Path(__file__).with_name('navigation.py').read_text()
-        driver = Path(__file__).with_name('driver.py').read_text()
-        self.assertIn("for label in ('Open', '打开', '開啟'):", driver)
-        self.assertIn('def allow_custom_scheme', driver)
-        self.assertIn('allow_custom_scheme(ui)', source)
-        self.assertIn('allow_custom_scheme(ui)', navigation)
-        self.assertIn("os.environ.get('LODY_UI_LINKS_READY') == '1'", navigation)
-        self.assertIn('_scheme_allowed', navigation)
-        self.assertIn("range(2 if embedded else 3)", navigation)
-        self.assertIn("range(1 if embedded else 2)", navigation)
-        self.assertIn('recover=False', driver)
-        self.assertIn('got.casefold() == text.casefold()', Path(__file__).with_name('driver.py').read_text())
-        self.assertIn("if not os.environ.get('LODY_UI_NATIVE'):", Path(__file__).with_name('send-handoff.py').read_text())
-        native = Path(__file__).resolve().parents[1].joinpath('native.py').read_text()
-        self.assertIn('timeout=240', native)
-        self.assertIn("files.insert(0, 'LodyUIVerify.swift')", native)
+    def test_suites_resolve_to_runnable_phone_scripts(self):
+        import run
+        self.assertEqual(run.SUITES['core'], run.SUITES['core-home'] + run.SUITES['core-send'])
+        self.assertLessEqual(set(run.SUITES['core']), set(run.PHONE_CASES))
+        self.assertTrue(set(run.PHONE_CASES).isdisjoint(run.PAD_CASES))
+        self.assertEqual(set(run.CASES) - run.HOME_CASES, set(run.PREVIEW))
+        for case in run.CASES:
+            self.assertTrue(run.script_for(case).is_file(), case)
 
 
 class CaptureTest(unittest.TestCase):
@@ -515,7 +479,7 @@ class CatalogTest(unittest.TestCase):
         )
 
     def test_spoken_workspace_label_is_shared_by_home_hosts(self):
-        for name in ('navigation.py', 'home.py', 'licenses.py', 'ipad-sidebar.py'):
+        for name in ('navigation.py', 'ipad-sidebar.py'):
             source = Path(__file__).with_name(name).read_text()
             self.assertIn('catalog.workspace_switch(', source, name)
 

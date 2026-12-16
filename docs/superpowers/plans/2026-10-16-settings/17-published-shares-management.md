@@ -27,7 +27,6 @@
 - [packages/cloud-runtime/src/runtime/sharing/runtime.ts](../../../../packages/cloud-runtime/src/runtime/sharing/runtime.ts)
 - [packages/cloud-runtime/src/runtime/sharing/README.md](../../../../packages/cloud-runtime/src/runtime/sharing/README.md)
 - `apps/mobile/modules/lody-kit/ios/SessionShare/LodySessionShareView.swift`
-- `apps/mobile/verification/ui/session-share.py`
 - `apps/mobile/src/screens/SettingsScreen.tsx`
 
 ## 工作内容

@@ -147,7 +147,7 @@ protocol CreateSessionHosting: AnyObject {
 2. **列表回归**：`list`、`home`、`project-picker`、`model-memory`、`send-handoff`、`morph`、`composer`、`outbox` 全过。
 3. **原生确定性检查** `modules/lody-kit/verification/share`：ingest 各类型与上限、快照编解码无凭据字段、inbox 读写删与排队、每次新 UUID、drain 后附件位于 App temp、账号栅栏丢弃。
 4. **Debug 场景**：嵌同一原生表单，注入假快照与分享 payload；覆盖发送 → inbox → drain → outbox → 进会话，以及 agent 失效 → 预填表单。
-5. **系统分享面板**：沿用 #47 的 `share-probe.py`，App 停止、无凭据下检查表单出现、发送写 inbox、Lody 被唤起。本地执行，不作 CI 门槛。
+5. **系统分享面板**：在本地检查表单、分享写入与应用唤起，记录当时的登录状态。
 
 另：`pnpm check`、`pnpm test`、`pnpm bundle`、签名 `pnpm verify:build`。
 

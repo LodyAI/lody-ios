@@ -26,10 +26,10 @@ Read before any change under `apps/mobile/ios`. These rules bind every caller of
 
 - Do not nest ternary expressions. One `cond ? a : b` is fine; a `?` inside either branch is not. Map a closed set with a dictionary, and use `if` / `switch` for ordered or overlapping conditions. Optional chaining and `??` are not ternaries.
 
-- `pnpm test` checks cloud protocol and verification tooling. Use Node 22 LTS (22.13+) for TypeScript stripping and module mocks. `pnpm verify:native` checks native behavior; `swift test --package-path packages/lody-core` checks routing and protocol policy.
+- `pnpm test` checks cloud protocol and verification tooling. Use Node 22 LTS (22.13+) for TypeScript stripping and module mocks. `LodyKitTests` covers native algorithms, and `swift test --package-path packages/lody-core` checks routing and protocol policy.
 
 - Build-time backends are resolved by the shared `../backend-config.mjs`; see [backend configuration](../backend-configuration.md). Keep Swift and bundled runtime configuration identical; nonproduction storage must never reuse production credentials or caches. All configurations require public HTTPS origins; never relax TLS validation.
 
-- Generate native runtime assets before prebuild/build. Preserve dependency licenses beside generated resources. Native watchdog behavior has a deterministic Swift check in `verification/kit/watchdog`.
+- Generate native runtime assets before prebuild/build. Preserve dependency licenses beside generated resources. Watchdog deadlines are covered by `RuntimeBoundaryTests`.
 
 - Untrusted HTML previews must enforce `HTMLPreviewDocumentPolicy` before authored markup and block external navigation and popups. Keep this policy separate from the trusted cloud data runtime. Computer files, including authored `file://` URLs and website-root paths of an absolutely opened document, load only through the session's `readFile`. HTTPS static resources remain allowed with the [documented isolation limit](../../../../../.agents/notes/implemented/bug-fix/2026-11-12-local-ipc-and-native-preview-security.md).

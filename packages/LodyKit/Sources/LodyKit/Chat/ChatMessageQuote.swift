@@ -385,9 +385,7 @@ final class ChatQuoteViewerController: UIViewController {
   }
 }
 
-/// Shared layer identity and cleanup for transient quote-jump highlights so standalone
-/// cell compilation (`native.py` `chat-render` / `chat-subagent` / `chat-files`) stays
-/// decoupled from full search/Markdown highlighting (`ChatFindHighlight.swift`).
+/// Shared layer identity and cleanup for transient quote-jump highlights.
 @MainActor enum ChatQuoteHighlightLayer {
   static let name = "lody-quote-highlight"
 

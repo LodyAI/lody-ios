@@ -406,16 +406,10 @@ class UI:
         self.restore_software_keyboard()
         assert got.casefold() == text.casefold(), f'Typed text did not commit: {got!r}'
 
-    def paste_file(self, identifier):
-        return self._paste_provider(identifier, 'file-pasteboard.swift', ['clipboard-fixture.txt'])
+    def paste_file(self, identifier, content):
+        return self._paste_provider(identifier, 'file-pasteboard.swift', ['clipboard-fixture.txt'], content)
 
-    def paste_video(self, identifier):
-        return self._paste_provider(identifier, 'video-pasteboard.swift', ['IMG_3933.mov', 'IMG_3933.mp4'])
-
-    def paste_html(self, identifier):
-        return self._paste_provider(identifier, 'html-pasteboard.swift', None)
-
-    def _paste_provider(self, identifier, helper, names):
+    def _paste_provider(self, identifier, helper, names, content):
         import catalog
         with tempfile.TemporaryDirectory(prefix='lody-pasteboard-') as output:
             binary = Path(output) / Path(helper).stem
@@ -426,7 +420,7 @@ class UI:
                 str(Path(__file__).with_name(helper)), '-o', str(binary),
             ], check=True, timeout=60)
             provider = subprocess.Popen(
-                ['xcrun', 'simctl', 'spawn', self.udid, str(binary)],
+                ['xcrun', 'simctl', 'spawn', self.udid, str(binary), content],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
             try:

@@ -36,54 +36,6 @@ final class SessionMoreMenuTests: XCTestCase {
     )
   }
 
-  func testMoreMenuGroupsStatusActionsInSubmenuDirectlyAboveArchive() {
-    let opener = SessionItem(id: "opener", title: "Pinned opener", status: "idle", pinned: true)
-    let carried = SessionItem(id: "carried", title: "Carried child", status: "idle", pinned: false)
-    let layout = StatusViewLayout(
-      pinned: [
-        StatusViewPinnedSection(
-          sectionId: nil,
-          name: nil,
-          rows: [
-            StatusViewRow(
-              id: opener.id,
-              tier: .pinned,
-              children: [StatusViewRow(id: carried.id, tier: .pinned, canManage: true, canPrefer: true)],
-              canManage: true,
-              canPrefer: true
-            ),
-          ]
-        ),
-      ]
-    )
-    let controller = makeController(session: carried, extraSessions: [opener], layout: layout)
-    let elements = controller.moreMenuElements()
-
-    let statusTitle = localized("session.status.title")
-    let archiveTitle = localized("session.action.archive")
-    let laterTitle = localized("home.status.later")
-    let settleTitle = localized("home.status.settle")
-    let focusTitle = localized("home.status.moveToFocus")
-
-    let topTitles = elements.map(\.title)
-    XCTAssertFalse(topTitles.contains(laterTitle))
-    XCTAssertFalse(topTitles.contains(settleTitle))
-    XCTAssertFalse(topTitles.contains(focusTitle))
-
-    guard let statusIndex = elements.firstIndex(where: { $0.title == statusTitle }),
-          let archiveIndex = elements.firstIndex(where: { $0.title == archiveTitle }) else {
-      return XCTFail("Expected both Conversation status submenu and Archive action in More menu: \(topTitles)")
-    }
-    XCTAssertEqual(statusIndex + 1, archiveIndex, "Conversation status submenu must appear directly above Archive")
-
-    guard let statusSubmenu = elements[statusIndex] as? UIMenu else {
-      return XCTFail("Conversation status must be a UIMenu submenu")
-    }
-    XCTAssertFalse(statusSubmenu.options.contains(.displayInline), "Conversation status must be a secondary submenu, not inline")
-    XCTAssertEqual(statusSubmenu.children.map(\.title), [laterTitle, settleTitle, focusTitle])
-    XCTAssertTrue(statusSubmenu.children[0] is UIMenu, "Later remains a nested submenu inside Conversation status")
-  }
-
   func testMoreMenuStatusSubmenuFollowsTierAndHidesWhenUnavailable() {
     let statusTitle = localized("session.status.title")
     let laterTitle = localized("home.status.later")

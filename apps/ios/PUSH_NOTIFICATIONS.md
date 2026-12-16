@@ -88,11 +88,7 @@ In-app messages, email/SMS, and tags are not enabled by this integration.
 
 ## Verification
 
-`pnpm verify:native --case notifications` exercises the production lifecycle with a
-deterministic backend boundary: permission gating, exact capability decoding,
-Bundle-ID binding, provider transitions, retryable failures and a suspended old
-registration completing across logout and same-user re-login. The existing click
-buffer checks cover cold restoration, account replacement and stale acknowledgement.
+Check notification routing with `swift test --package-path packages/lody-core`.
 
 A simulator build checks SDK/delegate integration, not APNs delivery. Physical-device
 acceptance still requires both provider configurations, token rotation, cold clicks,

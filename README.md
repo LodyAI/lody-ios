@@ -240,9 +240,6 @@ groups keep their symbols. The opaque semantic
 background follows light/dark appearance. Entrance and exit use a short 12 pt slide
 and fade, with full opacity at rest. Dismissal disables touch targets immediately;
 Reduce Motion uses immediate visibility changes.
-`verify:native --case chat-list-scroll` covers hit bounds, direct navigation,
-48 pt target spacing, stable dense landmark taps, complete scrub/VoiceOver reach,
-deterministic linger cancellation and cached artwork.
 
 ### Native Schedules
 
@@ -354,7 +351,8 @@ apps/ios/Extensions/                # Share and notification service
 apps/ios/.generated/                # Generated plist, XcodeGen input and runtime assets
 apps/ios/runtime/decoder/           # Browser-safe decoding adapter
 apps/ios/scripts/                   # Asset generation and source checks
-apps/ios/verification/kit/          # Native behavior checks
+packages/LodyKit/Tests/             # Native unit tests
+apps/ios/verification/e2e/          # Real Self-Host scenarios
 apps/ios/verification/ui/           # Offline UI verification
 apps/ios/tests/                     # Protocol and tooling Node tests
 packages/LodyKit/Package.swift      # LodyKit library, dependencies and Metal resources
@@ -423,13 +421,23 @@ pnpm bundle           # Build bundled WebView protocol assets and native catalog
 pnpm licenses:build   # Regenerate the in-app notices after dependency changes
 ```
 
-### Offline UI Verification
+### Verification
+
+Tier 1 covers local algorithms, routing and protocol policy. Tier 2 uses the
+[Self-Host driver](apps/ios/verification/e2e/README.md) with real Simulator,
+daemon and storage, plus a small set of offline UIKit smoke checks.
+
+```sh
+swift test --package-path packages/lody-core
+pnpm verify:simulator --name 'Kit tests' -- bash -c 'cd packages/LodyKit && xcodebuild -scheme LodyKit -destination "id=$LODY_VERIFY_UDID" test'
+```
+
+#### Offline UIKit smoke checks
 
 UI baselines run without login, user credentials, cloud access, or a connected machine: the runner launches with `--ui-verify` and injects deterministic native data at the Auth/Catalog boundary, and every case starts from the development-only Debug page.
 
 ```sh
 pnpm verify:simulator --name '<current verify>' -- <command>   # Lease a Lody * Verify Simulator
-pnpm verify:native                                             # Swift behavior checks
 pnpm verify:ui --app /absolute/path/to/Lody.app                # Offline UI baselines
 pnpm verify:ui --suite core --app /absolute/path/to/Lody.app  # PR core paths, Release app
 ```
@@ -482,13 +490,8 @@ launch uses the matching dynamic `CanvasBackground` asset. The app icon is avail
 page; legacy `darkBackground` values are ignored, not migrated.
 This supersedes the optional pure-black background described in the historical
 Home design and settings migration documents. Masks, scrims, shadows, media
-content and foreground colors remain unchanged. The native `design` check tests
-legacy values, both themes and increased contrast, including text readability.
+content and foreground colors remain unchanged. Check both themes and increased contrast, including text readability.
 
 Conversation More → Archive returns to Home immediately while the write continues.
 Success is silent; a failed write shows a warning only while its original Home,
 account and workspace remain active. Unarchive stays on the conversation.
-The existing native session suite can isolate these menu actions with
-`LODY_VERIFY_SESSION_ARCHIVE_ONLY=1 pnpm verify:ui --case session-native --require-video --app /absolute/path/to/Lody.app`.
-The `session-info-bar` native check explicitly holds and releases archive writes
-to verify immediate navigation, silent delayed success and scoped delayed failure.

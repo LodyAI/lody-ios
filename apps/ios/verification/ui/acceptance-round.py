@@ -283,7 +283,7 @@ def main():
         '## 证据\n\n每条对齐的证据都在 `assets/` 下，按 case 与外观分组；`assets/run/` 保留原始 '
         '`results.json` 与 `environment.json` 作为审计轨迹。',
         '## 门禁（不是 acceptance check）\n\n仓库自己的程序化门禁（`pnpm check` / `pnpm test` / '
-        '`pnpm bundle` / `verify:native`）单独判定，不进入本轮。',
+        '`pnpm bundle` / `LodyKitTests`）单独判定，不进入本轮。',
         '## 限制\n\n模拟器 Debug 结果；不声称真机性能、触感或云端持久化。'
         f'本轮只覆盖语言 `{language}`；要主张双语覆盖需分别导出并对照两个语言的运行。',
     ]) + '\n')

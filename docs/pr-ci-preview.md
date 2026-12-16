@@ -48,6 +48,4 @@ iOS `data-runtime/project.ts` 仅投影单张 `image`，`image_group` 落入
 
 ## 验证
 
-`pnpm verify:ui --app <Debug.app> --case pull-request --language zh-Hans --output .artifacts/pr-ci`
-
-运行会捕获浅色 / 深色的会话入口、PR 详情、检查列表、单项检查，以及返回手势录像。
+在模拟器中分别用浅色和深色检查会话入口、PR 详情、检查列表、单项检查，并录制返回手势。

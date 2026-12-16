@@ -77,7 +77,7 @@ reconcilePinOrder(order, pinnedIds, activityAt) -> nextOrder
 
 - `inbox.test.mjs`：动态组顺序与成员资格；项目全部置顶上提；空组隐藏；新钉在前且不因 `lastMessageAt` 变化重排；取消置顶回原组；归档隐藏仍保留顺序；其它设备新钉视为未知并前置。
 - Debug Inbox 夹具加一条已读置顶，插在「需要你确认」和「进行中」之间。
-- `verification/ui/inbox.py` 更新 header 顺序；`home.py` 项目视图确认顶部 outline，项目卡片里不再出现该会话。
+- 检查分组标题顺序，以及项目卡片中已置顶会话的展示。
 
 ## 不做
 

@@ -1,6 +1,5 @@
 import UIKit
 
-// Tuned in verification/kit/chat/throw-tuner.html; keep both in sync.
 enum ChatThrowCurve {
   static let duration: CFTimeInterval = 0.300
   static let positionTiming: (Float, Float, Float, Float) = (0.49, 0.09, 0.41, 0.91)

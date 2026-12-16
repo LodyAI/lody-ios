@@ -132,7 +132,7 @@ fork 后的源码保留上游 MIT LICENSE。`NOTICE` 里记录上游 commit。fo
 
 ### 包级
 
-通过 `xcodebuild test` 在模拟器上跑，接入 `verify:native --case lexical-swift`。
+通过 `xcodebuild test` 在模拟器上跑。
 
 | 测试                 | 断言                                                                                                                                                                                                                                    |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -144,7 +144,7 @@ fork 后的源码保留上游 MIT LICENSE。`NOTICE` 里记录上游 commit。fo
 
 ### Lody 级
 
-1. 改动前，先从当前 build 采集 `verify:ui --case create-parity`；改动后用 `parity-diff.py` 对比，空 composer 的外观不能变。
+1. 改动前，先从当前 build 采集 `verify:ui --case create-parity`；改动后对比截图，空 composer 的外观不能变。
 2. 复用并按需扩展以下用例：`composer`、`mentions`、`mentions-production`、`user-mentions`、`paste-plain`、`quick-replies`、`send`、`send-handoff`、`send-queue`、`edit-message`、`outbox`、`share-probe`。
 3. 新增 `composer-rich` 用例，覆盖：
    - 快捷输入和 chip 的显示，以及发送出去的 Markdown 正文；

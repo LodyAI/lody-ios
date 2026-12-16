@@ -24,7 +24,6 @@
 - `apps/mobile/src/screens/AppIconScreen.tsx`
 - `apps/mobile/src/lib/theme/appearance.tsx`
 - `apps/mobile/modules/lody-kit/ios/LodyAppearanceView.swift`
-- `apps/mobile/verification/ui/appearance.py`
 - `apps/mobile/src/screens/debug/AppIconFailurePreviewScreen.tsx`
 
 ## 工作内容

@@ -176,8 +176,7 @@ The approved design is in `docs/superpowers/specs/2026-10-28-duo-ipad-native-lay
 ## Testing on the Duo simulator
 
 - Build with Xcode 27.1 or newer to compile the fold code. The Swift 6.4 guard
-  includes this SDK; older toolchains keep the ordinary split. Run
-  `pnpm verify:native --case fold-host` on an iOS 27.1 Simulator to check pane handoff.
+  includes this SDK; older toolchains keep the ordinary split. Check pane handoff manually on a Duo Simulator.
 - Screenshots: `xcrun simctl io <udid> screenshot --display 3` (inner) or `--display 1`
   (outer). A black image means that display is off in the current posture.
 - `axe` taps land transposed on the Duo, and `axe` has no display option. Folding,

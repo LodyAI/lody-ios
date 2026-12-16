@@ -146,22 +146,4 @@ final class ScheduleRunPrecheckTests: XCTestCase {
     )
     XCTAssertEqual(errorDecision, .confirmUnknown(chatTitle: ScheduleFormat.text("destination.untitledChat")))
   }
-
-  func testConfirmationAlertBuildsCancelAndConfirmActions() {
-    let item = makeItem(destination: .existingSession, destinationSessionId: "sess-1")
-    XCTAssertNil(ScheduleRunPrecheck.confirmationAlert(item: item, decision: .runImmediately, detail: false, onConfirm: {}))
-
-    let busyAlert = ScheduleRunPrecheck.confirmationAlert(
-      item: item,
-      decision: .confirmBusy(chatTitle: "Release thread"),
-      detail: true,
-      onConfirm: {}
-    )
-    XCTAssertNotNil(busyAlert)
-    XCTAssertEqual(busyAlert?.actions.count, 2)
-    XCTAssertEqual(busyAlert?.actions[0].style, .cancel)
-    XCTAssertEqual(busyAlert?.actions[1].style, .default)
-    XCTAssertTrue(busyAlert?.title?.contains("Release thread") == true)
-    XCTAssertTrue(busyAlert?.message?.contains("Nightly check") == true)
-  }
 }

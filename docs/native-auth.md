@@ -93,39 +93,17 @@ callback is needed. Deploy the matching native handoff backend before shipping. 
 Run from this independent iOS workspace:
 
 ```sh
-pnpm verify:native --case auth
-pnpm verify:native --case auth-session
+pnpm e2e:selfhost -- --ready-file "$READY" --scenario login-smoke --reset-app
 pnpm check
 pnpm bundle
 pnpm prebuild
 pnpm verify:build
 ```
 
-`auth` runs production HTTP/protocol logic on the macOS host with synthetic
-transport responses: standard email/ID-token payloads, raw-token selection and header-only credential rejection,
-error rejection, S256 and strict callback validation. `auth-session` compiles the
-production session owner and UIKit login form for the iOS simulator, with
-scripted storage/Keychain/provider boundaries. It cancels exactly during clear
-and save, asserts no stale credential, then verifies a later login/logout and
-secure form submission. Reset coverage checks the request uses HTTPS completion. Neither test claims real provider acceptance.
-
-The offline `onboarding` UI case uses production controls and a deterministic
-service. Full screenshot verification requires a successfully built app. Real
-Apple/Google consent, signed ID-token verification, deployed GitHub/Discord
+The Self-Host scenario checks email sign-in against a local HTTPS server.
+Real Apple/Google consent, signed ID-token verification, deployed GitHub/Discord
 callbacks, email verification policy and custom-link delivery require configured
 providers and an authorized test account.
-
-Offline validation covers the signed simulator app and the production onboarding
-Debug scene in English, light and dark: provider order and touch targets,
-email/create-account switching, cancellation, error recovery and account-owned
-completion. The provider visual yields from its preferred height toward 200 pt
-before the column scrolls, keeping legal copy visible without reducing 44 pt
-controls. UI checks assert legal visibility and capture email/create-account
-resting states after native keyboard dismissal. Screenshots and recordings exercise the runtime-compiled Metal dither
-and its entrance reveal; native session checks cover credential installation.
-These checks do not establish real-provider acceptance. The license inventory
-check includes the resolved SDK dependencies. `pnpm check` validates TypeScript,
-contracts, localization, native sources, licenses and repository formatting.
 
 Password reset is supported only when `CONVEX_SITE_URL` is exactly the canonical
 production origin `https://backend.lody.ai`. Other auth/site origins are rejected

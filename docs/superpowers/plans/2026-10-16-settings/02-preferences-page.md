@@ -26,9 +26,6 @@
 - `apps/mobile/src/features/settings/queued-message-behavior.tsx`
 - `apps/mobile/src/features/settings/quick-replies.tsx`
 - `apps/mobile/src/features/settings/quickReplies.ts`
-- `apps/mobile/verification/ui/notifications.py`
-- `apps/mobile/verification/ui/quick-replies.py`
-- `apps/mobile/verification/ui/queued-message-behavior.py`
 
 ## 工作内容
 
@@ -82,7 +79,6 @@
 
 ```sh
 pnpm verify:simulator --name 'SET-02 Preferences' -- pnpm verify:build --json
-pnpm verify:simulator --name 'SET-02 Preferences' -- pnpm verify:ui --app '<签名 Debug app 路径>' --case queued-message-behavior --require-video --fail-fast --output .artifacts/settings-set-02/preferences
 ```
 
 证据保留在 `.artifacts/settings-set-02/`：`build.json`、构建日志、`check.log`、`bundle.log`、`behavior-tests.log`、`runner-tests.log`，以及 UI 的 `environment.json`、`results.json`、截图／AX 树和每个 case 的 `run.mp4`。只跑英文 en／en_US，浅色和深色。

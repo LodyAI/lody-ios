@@ -38,7 +38,7 @@ Expected: every case PASS on the old build; screenshots saved for parity review.
 
 ### Task 1: Pill ↔ sheet surface
 
-- [ ] Rewrite `composer-glass.py` for the new geometry (RED on the old build): at rest Add is inside the capsule and no send is visible when empty; focused input spans the full composer width, sits on the keyboard, Add and Send share the toolbar baseline.
+- [ ] Check composer geometry at rest and with the keyboard visible. Add and Send share the toolbar baseline.
 - [ ] Replace `ChatComposerLiquidGlassSurfaceLayout` with a pill/sheet layout; remove the separate attach surface.
 - [ ] Send visibility rule at rest.
 
@@ -66,7 +66,7 @@ Test: `mentions` (and `mentions-production` if offline-capable) PASS.
 
 ### Task 5: Grabber → full screen
 
-- [ ] Rewrite `composer-fullscreen.py` for the grabber (drag up, release past snap → format bar visible; drag down → default; tap toggles; send collapses).
+- [ ] Check the fullscreen grabber manually by dragging past the snap point, collapsing and sending.
 - [ ] Grabber view + pan, progress-driven input height / format bar / dim; remove the expand button.
 
 Test: `composer-fullscreen` PASS light + dark, with video.

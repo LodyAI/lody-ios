@@ -200,7 +200,7 @@ UI（`verification/ui`，Home + Chat 预览，Inbox 与 iPad 侧栏都要跑到�
 - 会话内更多 → 查找：焦点在输入框；上/下一条；关闭清高亮
 - 只在已加载行计数
 
-`pnpm check` 覆盖改过的 TS；`pnpm verify:native --case local-store` 通过 SwiftPM 使用现有 MarkdownParser 版本验证抽取和 SQLite 行为。Simulator 构建走 `pnpm verify:build` / `pnpm verify:simulator`，不另开 DerivedData。
+用 SwiftPM 测试本地抽取和 SQLite 行为，并在模拟器上检查搜索交互。
 
 ## 相关
 

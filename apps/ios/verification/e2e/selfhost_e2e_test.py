@@ -1,5 +1,6 @@
 """Unit tests for the selfhost_e2e driver (config resolution, launch guardrails, AX predicates)."""
 
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -161,6 +162,10 @@ class SelfhostLaunchAndPredicatesTests(unittest.TestCase):
         self.assertFalse(e2e.rust_startup_evidence([gates]))
         self.assertFalse(e2e.rust_startup_evidence([gates, ready, 'RustRuntimeBackend state=offline reason=rust_degraded']))
         self.assertTrue(e2e.rust_startup_evidence([gates, ready]))
+        self.assertFalse(e2e.rust_startup_evidence([gates, ready, gates]))
+        for error in ('WriterNotBound', 'e2ee_attachment_unavailable', 'upstream_unavailable'):
+            with self.subTest(error=error), self.assertRaises(AssertionError):
+                e2e.rust_startup_evidence([gates, ready, error])
         with self.assertRaises(AssertionError):
             e2e.rust_startup_evidence([gates, ready, 'WKWebView instantiated count=1'])
         with self.assertRaises(AssertionError):
@@ -285,6 +290,80 @@ class SelfhostLaunchAndPredicatesTests(unittest.TestCase):
             {'AXUniqueId': 'sess-123', 'type': 'Button', 'frame': {'x': 16, 'y': 140, 'width': 370, 'height': 64}},
         ]
         self.assertEqual(e2e._first_session_row(loading_home_items)['AXUniqueId'], 'sess-123')
+
+
+class SelfhostEvidenceTests(unittest.TestCase):
+    def test_all_scenarios_parse_and_reject_incomplete_evidence_options(self):
+        e2e = load_e2e()
+        args = [sys.executable, str(E2E_PATH), '--', '--dry-run', '--engine', 'rust',
+                '--backend', 'https://127.0.0.1:8001', '--convex-site-url', 'https://127.0.0.1:8002',
+                '--cf-worker-url', 'https://127.0.0.1:8003', '--split-origins', '--audit-dir', '.',
+                '--email', 'test@example.org', '--password', 'secret']
+        extras = {'e2ee-create': ['--pair-cli', './test-cli'], 'e2ee-files': ['--session-id', 's'],
+                  'rust-history': ['--session-id', 's', '--nonce', 'prompt']}
+        for name in ('login-smoke', 'chat-roundtrip', *e2e.RUST_SCENARIOS):
+            with self.subTest(scenario=name):
+                result = subprocess.run(args + ['--scenario', name] + extras.get(name, []),
+                                        capture_output=True, text=True, check=True)
+                self.assertNotIn('secret', result.stdout + result.stderr)
+                self.assertEqual(json.loads(result.stdout)['resetApp'], name == 'plaintext')
+        for invalid in (['--engine', 'webview'], ['--cf-worker-url', 'https://127.0.0.1:8001'],
+                        ['--scenario', 'e2ee-files'], ['--scenario', 'e2ee-create'],
+                        ['--scenario', 'e2ee-chat', '--reset-app'], ['--reply-timeout', 'nan']):
+            with self.subTest(options=invalid):
+                self.assertEqual(subprocess.run(args + invalid, capture_output=True).returncode, 2)
+
+    def test_listener_evidence_excludes_health_checks_and_rejects_site_misrouting(self):
+        e2e = load_e2e()
+        config = dict(convexUrl='https://localhost:1', convexSiteUrl='https://localhost:2',
+                      cfWorkerUrl='https://localhost:3')
+        rows = [dict(port=i, path=path, status=200) for i, path in
+                enumerate(['/api/query', '/api/auth/token', '/ds/lody-ec/ws'], 1)]
+        self.assertEqual(e2e.check_listeners(rows, config)['siteE2EE'], 0)
+        with self.assertRaises(AssertionError):
+            e2e.check_listeners(rows[1:] + [dict(port=1, path='/__state', status=200)], config)
+        for path, status in [('/api/auth/token', 403), ('/api/auth/token', 410), ('/api/mutation', 200),
+                             ('/ds/lody-ec/ws', 200), ('/api/%652ee', 200)]:
+            with self.subTest(path=path, status=status), self.assertRaises(AssertionError):
+                e2e.check_listeners(rows + [dict(port=2, path=path, status=status)], config)
+
+    def test_file_download_must_match_worker_session_size_and_ciphertext(self):
+        e2e = load_e2e()
+        prefix = '/api/workspaces/w/session-encrypted-files/'
+        upload = dict(port=3, method='POST', status=200, path=prefix + 'upload', bytes=55, sha256='digest')
+        download = dict(upload, method='GET', path=prefix + 's/digest')
+        self.assertEqual(e2e.attachment_digest([upload, download], 3, 'w', 's', 39), 'digest')
+        for change in [dict(port=2), dict(bytes=39), dict(path=prefix + 'other/digest'), dict(sha256='other')]:
+            self.assertIsNone(e2e.attachment_digest([upload, dict(download, **change)], 3, 'w', 's', 39))
+
+    def test_canary_fails_on_plaintext_in_wal_body_or_missing_capture(self):
+        e2e = load_e2e()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = e2e.build_parser().parse_args(['--audit-dir', directory])
+            state = dict(canaryViolationCount=0, canaryViolations=[], agent=dict(acpEventLogPath=str(root / 'events')))
+            for name in ('riverrun.sqlite', 'mailbox-test.sqlite'):
+                (root / name).write_bytes(b'example')
+            log = root / 'access.jsonl'
+            def capture(data):
+                digest = hashlib.sha256(data).hexdigest()
+                log.write_text(json.dumps(dict(sha256=digest)) + '\n')
+                (root / (digest + '.bin')).write_bytes(data)
+            def scan():
+                return e2e.scan_wire(args, state, 0, ['secret'])
+            capture(b'ciphertext')
+            self.assertEqual(scan()['plaintextBytes'], 0)
+            wal = root / 'riverrun.sqlite-wal'
+            wal.write_bytes(b'\x00secret\xff')
+            with self.assertRaisesRegex(AssertionError, 'Plaintext'):
+                scan()
+            wal.unlink()
+            capture(b'secret')
+            with self.assertRaisesRegex(AssertionError, 'Plaintext'):
+                scan()
+            log.write_text(json.dumps(dict(sha256='a' * 64)))
+            with self.assertRaises(FileNotFoundError):
+                scan()
 
 
 if __name__ == '__main__':

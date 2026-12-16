@@ -23,6 +23,11 @@ its rules. These triggers bind callers outside the owning directory as well.
 - Push registration, the Notification Service Extension, notification navigation or Live Activities: read [Push notifications](docs/rules/push-notifications.md).
 - Repository identity, PR marks, the new-chat permission face, creation keyboard handling or the conversation Tab panel: read the [cross-platform rules](../docs/rules/cross-platform.md), shared with Android.
 
+## Test discipline
+
+- Tier 1 uses fast, deterministic unit tests in `packages/lody-core` and `packages/LodyKit/Tests/LodyKitTests`. Test real algorithms, policies and golden vectors without fake services. Do not restore manual Swift harnesses or add mock clients.
+- Tier 2 uses [Self-Host E2E](apps/ios/verification/e2e/README.md) for login, sync, encryption and recovery. Reserve [offline UIKit smoke tests](apps/ios/verification/ui/README.md) for gestures, keyboard and safe-area layout, scrolling and transitions. Extend an existing case when possible. Offline evidence cannot establish server behavior.
+
 ## Rust Engine & E2EE Hard Invariants
 
 - **Activation.** For encrypted workspaces complete `pin`, `unlock` and `syncLedger` in order before `setActive`. Require the matching verified security mode before accepting `Ready` or opening remote streams. Unknown modes fail closed. An offline retry must preserve a previously verified local unlock.

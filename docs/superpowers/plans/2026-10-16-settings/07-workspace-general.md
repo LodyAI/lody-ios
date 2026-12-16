@@ -23,7 +23,6 @@ WorkspaceEditorScreen 已有名称和图标修改，使用 AuthProvider 的更�
 - `apps/mobile/src/screens/WorkspaceEditorScreen.tsx`
 - `apps/mobile/src/cloud/auth/AuthProvider.tsx`
 - `apps/mobile/src/screens/SettingsScreen.tsx`
-- `apps/mobile/verification/ui/home.py`
 
 ## 工作内容
 

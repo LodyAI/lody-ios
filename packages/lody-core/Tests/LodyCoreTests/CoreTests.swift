@@ -2,6 +2,19 @@ import XCTest
 import LodyCore
 
 final class CoreTests: XCTestCase {
+  func testTitleRegenerationRequiresAnAdvertisedCapabilityEvenWhenOnline() {
+    typealias Policy = SessionTitleRegenerationPolicy
+    func availability(_ status: String, _ capabilities: [String: Int]?, archived: Bool = false) -> Policy.Availability {
+      Policy.availability(archived: archived, machineId: "m1", presenceStatus: status, capabilities: capabilities)
+    }
+    let supported = ["sessionTitleRegeneration": 1]
+    XCTAssertEqual(availability("online", supported, archived: true), .archived)
+    XCTAssertEqual(availability("offline", supported), .offline)
+    XCTAssertEqual(availability("unknown", supported), .available)
+    XCTAssertEqual(availability("online", ["messageQuotes": 1]), .unsupported)
+    XCTAssertEqual(availability("online", nil), .unsupported)
+  }
+
   func testSuspensionDoesNotConsumeHeartbeatDeadline() {
     var health = RuntimeHealth()
     health.started(at: 100)

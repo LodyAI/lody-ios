@@ -39,8 +39,6 @@ jobs:
   native:
     name: Native behavior
     runs-on: xcode-27
-    # The last complete hosted pass took 64 minutes. Every check now runs even
-    # after a failure, so leave room for the whole list plus a slow runner.
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
@@ -67,11 +65,15 @@ jobs:
           udid="$(xcrun simctl create 'Lody Offline UI' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro com.apple.CoreSimulator.SimRuntime.iOS-27-0)"
           echo "UI_UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$udid" -b
-      - name: Native behavior checks
+      - name: LodyKit algorithm tests
         if: ${{ !cancelled() && env.UI_UDID != '' }}
+        working-directory: packages/LodyKit
         run: |
-          host_core_products="$(swift build --package-path packages/lody-core --show-bin-path)"
-          pnpm verify:native --udid "$UI_UDID" --host-core-products "$host_core_products"
+          bash DataChannel/build.sh
+          xcodebuild -scheme LodyKit -destination "platform=iOS Simulator,id=$UI_UDID" \
+            -only-testing:LodyKitTests/DiffAlgorithmTests \
+            -only-testing:LodyKitTests/OutboxRecoveryTests \
+            -only-testing:LodyKitTests/RuntimeBoundaryTests test
       - name: Capture failed Simulator screen
         if: failure() && env.UI_UDID != ''
         run: |

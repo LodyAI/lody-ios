@@ -11,7 +11,7 @@ ui.axe('tap', '--id', 'send-connect')
 ui.element('running-reply:text')
 ui.capture('context-at-tail')
 viewport = ui.element('chat-transcript')['frame']
-ui.axe('swipe', '--start-x', '180', '--start-y', str(viewport['y'] + 100),
+ui.axe('drag', '--start-x', '180', '--start-y', str(viewport['y'] + 100),
        '--end-x', '180', '--end-y', str(viewport['y'] + 360), '--duration', '.5', '--post-delay', '.6')
 ui.capture('earlier-context')
 ui.axe('tap', '--id', 'chat-scroll-to-bottom', '--post-delay', '.6')
@@ -20,7 +20,7 @@ ui.axe('tap', '--id', 'session-input')
 ui.type_into('session-input', 'Keep the existing draft when the connection fails.')
 ui.axe('tap', '-x', '5', '-y', str(viewport['y'] + 10), '--post-delay', '.6')
 # Resume following after dismissing the keyboard through the transcript margin.
-ui.axe('swipe', '--start-x', '180', '--start-y', str(viewport['y'] + 180),
+ui.axe('drag', '--start-x', '180', '--start-y', str(viewport['y'] + 180),
        '--end-x', '180', '--end-y', str(viewport['y'] + 120), '--duration', '.3', '--post-delay', '.6')
 ui.capture('before-send')
 ui.axe('tap', '--id', 'session-send')

@@ -20,7 +20,7 @@
 
 以下是本轮确认的调查入口；开工前重新检查工作树、调用方、导出、fixture 和配置。新增文件及协议以实施时的证据为准。
 
-- `apps/mobile/verification/ui/README.md`
+- `apps/ios/verification/ui/README.md`
 - [docs/oss-alignment.md](../../../../docs/oss-alignment.md)
 - [AGENTS.md](../../../../AGENTS.md)
 

@@ -25,8 +25,6 @@
 - `apps/mobile/modules/lody-kit/ios/List/LodyGroupedList.swift`
 - `apps/mobile/src/screens/debug/HomePreviewScreen.tsx`
 - `apps/mobile/src/screens/debug/SettingsPreviewScreen.tsx`
-- `apps/mobile/verification/ui/home.py`
-- `apps/mobile/verification/ui/appearance.py`
 
 ## 工作内容
 
@@ -116,10 +114,8 @@
 
 - 生产宿主：InboxScreen、PadHomeScreen 的 Settings 按钮，均调用现有 present(SettingsScreen)。
 - Debug 宿主：appearance-preview、queued-message-behavior-preview、diagnostics-settings-preview，以及 QuickRepliesPreviewScreen 的设置入口。
-- `home.py` 依赖归档及机器入口、Settings 关闭和返回；`project-history-entry.py` 依赖历史入口。
-- `appearance.py`、`queued-message-behavior.py` 从当前首页定位具体菜单，迁移后必须先进入对应二级页。
-- `quick-replies.py`、`licenses.py`、`diagnostics.py` 与通知检查继续验证生产页面，并更新需要经过首页的路径。
-- `settings.py` 只覆盖远程列表及编辑，不可当成首页分组验收。
+- 检查归档、机器、历史入口及设置返回。外观和排队消息从对应二级页进入。
+- 检查快捷回复、许可、诊断、通知和远程设置页面的返回路径。
 - iPad 优先复查当前 `ipad-chrome`／`ipad-sidebar` 宿主；README 已指出旧 `ipad` 面板实验不是当前业务验收，SET-06 不应只跑旧 case。
 
 ## 持久化与作用域契约
@@ -160,7 +156,6 @@
 
 ```sh
 pnpm verify:simulator --name 'SET-01 Settings Baseline' -- pnpm verify:build --json
-pnpm verify:simulator --name 'SET-01 Settings Baseline' -- pnpm verify:ui --app '<上一步 app 路径>' --case settings-baseline --require-video --output .artifacts/settings-set-01/ui
 ```
 
 runner 先设定英文、默认字号和软件键盘，再通过 UI.open_case 深链进入场景；不滚动 Debug 菜单。单独场景也可用对应 verifyCase 重复进入。
