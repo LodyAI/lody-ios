@@ -154,7 +154,7 @@ final class GenuiTextView: GenuiBaseView {
 
   override func naturalWidth() -> CGFloat {
     guard !label.text.isNilOrEmpty else { return 0 }
-    return ceil(label.sizeThatFits(CGSize(width: 4000, height: .greatestFiniteMagnitude)).width)
+    return ceil(label.sizeThatFits(CGSize(width: 4000, height: CGFloat.greatestFiniteMagnitude)).width)
   }
 
   override var canShrink: Bool { true }
@@ -210,7 +210,7 @@ final class GenuiHeadingView: GenuiBaseView {
 
   override func naturalWidth() -> CGFloat {
     guard !label.text.isNilOrEmpty else { return 0 }
-    return ceil(label.sizeThatFits(CGSize(width: 4000, height: .greatestFiniteMagnitude)).width)
+    return ceil(label.sizeThatFits(CGSize(width: 4000, height: CGFloat.greatestFiniteMagnitude)).width)
   }
 
   override var canShrink: Bool { true }
@@ -255,7 +255,7 @@ final class GenuiUnknownView: GenuiBaseView {
 
   override func naturalWidth() -> CGFloat {
     guard !label.text.isNilOrEmpty else { return 0 }
-    return ceil(label.sizeThatFits(CGSize(width: 4000, height: .greatestFiniteMagnitude)).width)
+    return ceil(label.sizeThatFits(CGSize(width: 4000, height: CGFloat.greatestFiniteMagnitude)).width)
   }
 
   override var canShrink: Bool { true }

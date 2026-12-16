@@ -1,6 +1,7 @@
 import LodyDesignSystem
 import Litext
 import MarkdownParser
+import MarkdownView
 import UIKit
 
 // Leaf catalog tags (`Icon` and `Badge`) may appear directly in ordinary Markdown —
