@@ -177,11 +177,11 @@ final class SendPreviewFixture {
 
   private var services: OutboxServices {
     OutboxServices(
-      createSession: { [weak self] _ in try await self?.wait(nil) ?? #"{"state":"unknown"}"# },
+      createSession: { [weak self] _ in try await OutboxFixture.reply(self?.wait(nil) ?? #"{"state":"unknown"}"#) },
       ensureSession: { _ in },
       sendSessionTurn: { [weak self] payload in
         let args = SessionSender.object((try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]) ?? [:])
-        return try await self?.wait(args) ?? #"{"state":"unknown"}"#
+        return try await OutboxFixture.reply(self?.wait(args) ?? #"{"state":"unknown"}"#)
       },
       releaseReserve: { _ in },
       alert: { [weak self] title, message in

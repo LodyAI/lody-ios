@@ -186,9 +186,7 @@ class PromptShortcutsController: UIViewController {
   }
 
   static func cloud(_ request: PromptShortcutRequest) async throws -> RuntimeContract.PromptShortcutsResult {
-    guard let runtime = DataRuntime.current else {
-      throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-    }
+    let runtime = try DataRuntime.requireCurrent()
     return try await runtime.workspaceCall(RuntimeContract.Calls.PromptShortcuts.self) { workspaceId, userId in
       switch request {
       case .list:

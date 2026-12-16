@@ -11,7 +11,7 @@ extension DataRuntime {
         var grant = prefetchedGrant.value
         let elapsed = prefetchedGrant.requestedAt.duration(to: .now).components
         grant.expiresIn -= Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-        if grant.expiresIn > 30, let workspace, WorkspaceModePins.shared.allowsPlaintextOnlyFeature(workspace) {
+        if grant.expiresIn > 30, let workspace, self.modePins.allowsPlaintextOnlyFeature(workspace) {
           deliverGrant(grant)
           return
         }
@@ -85,7 +85,7 @@ extension DataRuntime {
       channel.fail(id: id, method: Call.method, code: "e2ee_cloud_busy", retryable: true)
       return
     }
-    let user = userId
+    let user = userId, scope = generation, activeWorkspace = workspace
     e2eeCloudTasks[id] = Task { [weak self] in
       let result = await E2EECloud.execute(params)
       guard !Task.isCancelled, let self, self.channel === channel else { return }
@@ -99,39 +99,12 @@ extension DataRuntime {
         channel.fail(id: id, method: Call.method, code: "account_changed")
         return
       }
-      if case .convex(let convex) = params,
-         convex.path == "e2eeContent:contentStreamsToken",
-         result.ok,
-         case .object(let obj)? = result.value,
-         case .string(let token)? = obj["attachmentToken"],
-         !token.isEmpty {
-        let wsId = convex.workspaceId ?? self.workspace ?? ""
-        let expiresIn: Double
-        if case .number(let seconds)? = obj["expiresIn"] {
-          expiresIn = seconds
-        } else {
-          expiresIn = 300
-        }
-        if !wsId.isEmpty {
-          if case .string(let credential)? = convex.args["credential"], !credential.isEmpty {
-            self.cachedE2EEContentTokenCredential = (
-              workspaceId: wsId,
-              userId: user,
-              credential: credential
-            )
-          }
-          let expiresAt = Date().addingTimeInterval(max(10, expiresIn - 15))
-          self.cachedE2EEAttachmentToken = (
-            workspaceId: wsId,
-            token: token,
-            expiresAt: expiresAt
-          )
-          E2EESessionStore.shared.setAttachmentToken(
-            workspaceId: wsId,
-            token: token,
-            expiresAt: expiresAt
-          )
-        }
+      if case .convex(let convex) = params, convex.path == "e2eeContent:contentStreamsToken",
+         let wsId = activeWorkspace, self.generation == scope, self.workspace == wsId,
+         convex.workspaceId == nil || convex.workspaceId == wsId,
+         E2EESessionStore.shared.cacheAttachmentGrant(result, for: wsId) != nil,
+         case .string(let credential)? = convex.args["credential"], !credential.isEmpty {
+        self.cachedE2EEContentTokenCredential = (wsId, user, credential)
       }
       channel.reply(Call.self, id: id, result)
     }
@@ -184,7 +157,7 @@ extension DataRuntime {
       channel.fail(id: id, method: Call.method, code: "workspace_changed")
       return
     }
-    guard WorkspaceModePins.shared.allowsRuntime(workspace) else {
+    guard self.modePins.allowsRuntime(workspace) else {
       channel.fail(id: id, method: Call.method, code: "workspace_blocked")
       return
     }
@@ -208,11 +181,7 @@ extension DataRuntime {
             mimeType: p.mimeType,
             attachmentToken: p.attachmentToken,
             refreshToken: {
-              await MainActor.run {
-                Task { @MainActor in
-                  await E2EESessionStore.shared.resolveAttachmentToken(for: p.workspaceId, forceRefresh: true)
-                }
-              }.value
+              await E2EESessionStore.shared.resolveAttachmentToken(for: p.workspaceId, forceRefresh: true)
             }
           )
         case .download(let p):
@@ -222,11 +191,7 @@ extension DataRuntime {
             manifest: p.manifest,
             attachmentToken: p.attachmentToken,
             refreshToken: {
-              await MainActor.run {
-                Task { @MainActor in
-                  await E2EESessionStore.shared.resolveAttachmentToken(for: p.workspaceId, forceRefresh: true)
-                }
-              }.value
+              await E2EESessionStore.shared.resolveAttachmentToken(for: p.workspaceId, forceRefresh: true)
             }
           )
         }
@@ -339,7 +304,7 @@ extension DataRuntime {
     guard let channel, shareTasks[id] == nil else { return }
     guard let workspace, let body = try? RuntimeJSON.object(params), body["workspaceId"] as? String == workspace,
           let operation = body["operation"] as? String, let args = body["args"] as? [String: Any],
-          WorkspaceModePins.shared.allowsPlaintextOnlyFeature(workspace),
+          self.modePins.allowsPlaintextOnlyFeature(workspace),
           shareTasks.count < 4 else {
       channel.fail(id: id, method: Call.method, code: "share_request_failed"); return
     }
@@ -357,7 +322,7 @@ extension DataRuntime {
   }
   func fetchGrant(allowCached: Bool = false) {
     guard grantTask == nil else { return }
-    guard let workspace, WorkspaceModePins.shared.allowsPlaintextOnlyFeature(workspace), let view = webView else { deliverGrant(nil); return }
+    guard let workspace, self.modePins.allowsPlaintextOnlyFeature(workspace), let view = webView else { deliverGrant(nil); return }
     let user = userId
     do {
       guard let authToken = try AuthKeychain.read() else { throw NSError(domain: "MissingAuth", code: 1) }
@@ -388,7 +353,7 @@ extension DataRuntime {
           guard let self, let view, self.webView === view else { return }
           self.grantTask = nil
           var grant: RuntimeContract.Grant?
-          if WorkspaceModePins.shared.allowsPlaintextOnlyFeature(workspace), error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let data,
+          if self.modePins.allowsPlaintextOnlyFeature(workspace), error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let data,
              let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
              let token = value["token"] as? String, !token.isEmpty,
              let address = value["gatewayBaseUrl"] as? String,

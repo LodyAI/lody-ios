@@ -4812,6 +4812,7 @@ extension RuntimeContract {
   public enum E2eeMachineOfferParamsOperation: String, Codable, Sendable, Equatable, CaseIterable {
     case create = "create"
     case poll = "poll"
+    case approve = "approve"
     case cancel = "cancel"
   }
 
@@ -4819,73 +4820,105 @@ extension RuntimeContract {
     public var operation: E2eeMachineOfferParamsOperation
     public var workspaceId: String
     public var offerId: String?
+    public var machineId: String?
+    public var ttlMs: Int?
     public var label: String?
     public var deploymentUrl: String?
     public var ingressUrl: String?
-    public init(operation: E2eeMachineOfferParamsOperation, workspaceId: String, offerId: String? = nil, label: String? = nil, deploymentUrl: String? = nil, ingressUrl: String? = nil) {
+    public var confirmationSummary: String?
+    public var machineLocation: String?
+    public init(operation: E2eeMachineOfferParamsOperation, workspaceId: String, offerId: String? = nil, machineId: String? = nil, ttlMs: Int? = nil, label: String? = nil, deploymentUrl: String? = nil, ingressUrl: String? = nil, confirmationSummary: String? = nil, machineLocation: String? = nil) {
       self.operation = operation
       self.workspaceId = workspaceId
       self.offerId = offerId
+      self.machineId = machineId
+      self.ttlMs = ttlMs
       self.label = label
       self.deploymentUrl = deploymentUrl
       self.ingressUrl = ingressUrl
+      self.confirmationSummary = confirmationSummary
+      self.machineLocation = machineLocation
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
       self.operation = try c.decode(E2eeMachineOfferParamsOperation.self, forKey: Key("operation"))
       self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
       self.offerId = try c.decodeIfPresent(String.self, forKey: Key("offerId"))
+      self.machineId = try c.decodeIfPresent(String.self, forKey: Key("machineId"))
+      self.ttlMs = try c.decodeIfPresent(Int.self, forKey: Key("ttlMs"))
       self.label = try c.decodeIfPresent(String.self, forKey: Key("label"))
       self.deploymentUrl = try c.decodeIfPresent(String.self, forKey: Key("deploymentUrl"))
       self.ingressUrl = try c.decodeIfPresent(String.self, forKey: Key("ingressUrl"))
+      self.confirmationSummary = try c.decodeIfPresent(String.self, forKey: Key("confirmationSummary"))
+      self.machineLocation = try c.decodeIfPresent(String.self, forKey: Key("machineLocation"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
       try c.encode(self.operation, forKey: Key("operation"))
       try c.encode(self.workspaceId, forKey: Key("workspaceId"))
       try c.encodeIfPresent(self.offerId, forKey: Key("offerId"))
+      try c.encodeIfPresent(self.machineId, forKey: Key("machineId"))
+      try c.encodeIfPresent(self.ttlMs, forKey: Key("ttlMs"))
       try c.encodeIfPresent(self.label, forKey: Key("label"))
       try c.encodeIfPresent(self.deploymentUrl, forKey: Key("deploymentUrl"))
       try c.encodeIfPresent(self.ingressUrl, forKey: Key("ingressUrl"))
+      try c.encodeIfPresent(self.confirmationSummary, forKey: Key("confirmationSummary"))
+      try c.encodeIfPresent(self.machineLocation, forKey: Key("machineLocation"))
     }
   }
 
   public struct E2eeMachineOfferResult: Codable, Sendable, Equatable {
+    public var status: String
     public var offerId: String?
     public var cliCommand: String?
+    public var offer: String?
+    public var expiresAt: Double?
     public var claimSecret: String?
-    public var status: String
     public var machineId: String?
     public var machineName: String?
     public var autoApproved: Bool?
-    public init(offerId: String? = nil, cliCommand: String? = nil, claimSecret: String? = nil, status: String, machineId: String? = nil, machineName: String? = nil, autoApproved: Bool? = nil) {
+    public var confirmationSummary: String?
+    public var machineLocation: String?
+    public init(status: String, offerId: String? = nil, cliCommand: String? = nil, offer: String? = nil, expiresAt: Double? = nil, claimSecret: String? = nil, machineId: String? = nil, machineName: String? = nil, autoApproved: Bool? = nil, confirmationSummary: String? = nil, machineLocation: String? = nil) {
+      self.status = status
       self.offerId = offerId
       self.cliCommand = cliCommand
+      self.offer = offer
+      self.expiresAt = expiresAt
       self.claimSecret = claimSecret
-      self.status = status
       self.machineId = machineId
       self.machineName = machineName
       self.autoApproved = autoApproved
+      self.confirmationSummary = confirmationSummary
+      self.machineLocation = machineLocation
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
+      self.status = try c.decode(String.self, forKey: Key("status"))
       self.offerId = try c.decodeIfPresent(String.self, forKey: Key("offerId"))
       self.cliCommand = try c.decodeIfPresent(String.self, forKey: Key("cliCommand"))
+      self.offer = try c.decodeIfPresent(String.self, forKey: Key("offer"))
+      self.expiresAt = try c.decodeIfPresent(Double.self, forKey: Key("expiresAt"))
       self.claimSecret = try c.decodeIfPresent(String.self, forKey: Key("claimSecret"))
-      self.status = try c.decode(String.self, forKey: Key("status"))
       self.machineId = try c.decodeIfPresent(String.self, forKey: Key("machineId"))
       self.machineName = try c.decodeIfPresent(String.self, forKey: Key("machineName"))
       self.autoApproved = try c.decodeIfPresent(Bool.self, forKey: Key("autoApproved"))
+      self.confirmationSummary = try c.decodeIfPresent(String.self, forKey: Key("confirmationSummary"))
+      self.machineLocation = try c.decodeIfPresent(String.self, forKey: Key("machineLocation"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.status, forKey: Key("status"))
       try c.encodeIfPresent(self.offerId, forKey: Key("offerId"))
       try c.encodeIfPresent(self.cliCommand, forKey: Key("cliCommand"))
+      try c.encodeIfPresent(self.offer, forKey: Key("offer"))
+      try c.encodeIfPresent(self.expiresAt, forKey: Key("expiresAt"))
       try c.encodeIfPresent(self.claimSecret, forKey: Key("claimSecret"))
-      try c.encode(self.status, forKey: Key("status"))
       try c.encodeIfPresent(self.machineId, forKey: Key("machineId"))
       try c.encodeIfPresent(self.machineName, forKey: Key("machineName"))
       try c.encodeIfPresent(self.autoApproved, forKey: Key("autoApproved"))
+      try c.encodeIfPresent(self.confirmationSummary, forKey: Key("confirmationSummary"))
+      try c.encodeIfPresent(self.machineLocation, forKey: Key("machineLocation"))
     }
   }
 

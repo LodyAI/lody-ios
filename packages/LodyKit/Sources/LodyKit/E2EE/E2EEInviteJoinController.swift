@@ -9,9 +9,7 @@ struct E2EEInviteJoinService {
   static var live: E2EEInviteJoinService {
     E2EEInviteJoinService(
       join: { params in
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent()
         return try await runtime.performE2EE(RuntimeContract.Calls.E2eeInviteJoin.self, params)
       }
     )

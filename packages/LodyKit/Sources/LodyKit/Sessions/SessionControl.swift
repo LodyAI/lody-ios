@@ -26,7 +26,7 @@ final class SessionControl {
 
   static let live: Request = { payload in
     guard let runtime = DataRuntime.current else { throw OutboxError.scopeExpired }
-    return try await withCheckedThrowingContinuation { runtime.controlTurn(payload, sink: .continuation($0)) }
+    return try await RuntimeJSON.string(runtime.controlTurn(payload))
   }
 
   func state(session: SessionItem, transcript: SessionTranscriptFacts, live: Bool, overflow: Bool, steerable: Bool) -> State {

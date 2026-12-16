@@ -419,6 +419,7 @@ function authenticateIncomingPairingRequest(
 }
 
 interface PendingMachineOfferState {
+  readonly accountId: string;
   readonly offerId: string;
   readonly pairingSessionId: string;
   readonly workspaceId: string;
@@ -2451,6 +2452,7 @@ export function createE2eeOnboardingController(
         const offerId = pairingSessionId;
 
         pendingMachineOffers.set(offerId, {
+          accountId,
           offerId,
           pairingSessionId,
           workspaceId: params.workspaceId,
@@ -2462,19 +2464,25 @@ export function createE2eeOnboardingController(
         return {
           offerId,
           cliCommand,
+          offer: encodedPayload,
+          expiresAt,
           claimSecret,
           status: 'pending',
         };
       }
 
-      // operation === 'poll'
+      // Poll and explicit approval both re-read and verify the claim.
       const offerId = params.offerId;
       if (!offerId) {
         throw new ContractError('e2ee_machine_offer_id_required', false);
       }
       const pending = pendingMachineOffers.get(offerId);
-      if (!pending || !pending.claimSecret) {
-        // Memory secret was lost (e.g. page closed/re-entered): refuse auto-approval fail-closed!
+      if (
+        !pending ||
+        !pending.claimSecret ||
+        pending.workspaceId !== params.workspaceId
+      ) {
+        // Without the in-memory secret we cannot authenticate a claim.
         return {
           offerId,
           status: 'claim_secret_lost',
@@ -2482,7 +2490,19 @@ export function createE2eeOnboardingController(
         };
       }
 
-      const material = deps.session.requireUnlocked(params.workspaceId);
+      const requireCurrentOffer = () => {
+        const current = deps.session.requireUnlocked(params.workspaceId);
+        if (
+          pendingMachineOffers.get(offerId) !== pending ||
+          pending.accountId !== deps.getAccountId() ||
+          current.genesisHash !== pending.genesisHash ||
+          Date.now() >= pending.expiresAt
+        ) {
+          throw new ContractError('e2ee_machine_offer_invalid', false);
+        }
+        return current;
+      };
+      const material = requireCurrentOffer();
       const statusReply = await deps.bridge.cloud({
         transport: 'convex',
         kind: 'query',
@@ -2494,6 +2514,7 @@ export function createE2eeOnboardingController(
           pairingSessionId: pending.pairingSessionId,
         },
       });
+      requireCurrentOffer();
       if (
         !statusReply.ok ||
         !statusReply.value ||
@@ -2518,21 +2539,21 @@ export function createE2eeOnboardingController(
       const admitted =
         remote.status === 'admitted' || remote.status === 'ready';
       if (admitted && !remote.material) {
-        // Admitted without material: nothing is left for this phone to check or send.
-        wipeMachineOffer(offerId);
+        if (params.operation === 'approve') wipeMachineOffer(offerId);
         return {
           offerId,
-          status: 'approved',
-          autoApproved: true,
+          status: params.operation === 'poll' ? 'registered' : 'approved',
+          autoApproved: false,
           ...(remote.machineId ? { machineId: remote.machineId } : {}),
           ...(remote.machineName ? { machineName: remote.machineName } : {}),
         };
       }
       if ((remote.status !== 'claimed' && !admitted) || !remote.material) {
         if (
-          remote.status === 'expired' ||
-          remote.status === 'cancelled' ||
-          remote.status === 'conflict'
+          params.operation === 'approve' &&
+          (remote.status === 'expired' ||
+            remote.status === 'cancelled' ||
+            remote.status === 'conflict')
         ) {
           wipeMachineOffer(offerId);
         }
@@ -2613,9 +2634,37 @@ export function createE2eeOnboardingController(
         throw new ContractError('e2ee_machine_binding_invalid', false);
       }
 
+      // Bind approval to the authenticated claim the user saw. Never sign, refresh
+      // the ledger or send keys from a poll, including after a lost reply.
+      requireCurrentOffer();
+      if (machineMaterial.pairingSessionId !== offerId) {
+        throw new ContractError('e2ee_machine_offer_invalid', false);
+      }
+      const confirmationSummary = bytesToHex(
+        sha256(new TextEncoder().encode(remote.claimMac)),
+      );
+      if (params.operation === 'poll') {
+        return {
+          offerId,
+          status: 'claimed',
+          machineId: machineMaterial.machineId,
+          confirmationSummary,
+          expiresAt: pending.expiresAt,
+          autoApproved: false,
+        };
+      }
+      if (
+        params.operation !== 'approve' ||
+        params.machineId !== machineMaterial.machineId ||
+        params.confirmationSummary !== confirmationSummary
+      ) {
+        throw new ContractError('e2ee_machine_claim_changed', false);
+      }
+
       // 2. Refresh verified ledger to latest head and verify machine possession evidence.
       const { material: freshMaterial } =
         await deps.session.refreshWorkspaceLedger(params.workspaceId);
+      requireCurrentOffer();
       const freshLedgerView = freshMaterial.verifiedLedger as any;
       const ledgerState = freshLedgerView.inspectState();
       const ownDevice = ledgerState.devices.get(
@@ -2674,6 +2723,7 @@ export function createE2eeOnboardingController(
         throw new ContractError('e2ee_machine_not_in_ledger', true);
       } else {
         await appendDueWriterPrefixes(deps.bridge, upstream, freshMaterial);
+        requireCurrentOffer();
         const latestState = (
           freshMaterial.verifiedLedger as any
         ).inspectState();
@@ -2713,6 +2763,7 @@ export function createE2eeOnboardingController(
             false,
           );
         }
+        requireCurrentOffer();
         const admitRecord: Uint8Array = await Effect.runPromise(
           Effect.scoped(
             Effect.gen(function* () {
@@ -2729,6 +2780,7 @@ export function createE2eeOnboardingController(
             }),
           ) as Effect.Effect<Uint8Array, unknown, never>,
         );
+        requireCurrentOffer();
         await appendLedgerRecord(
           deps.bridge,
           {
@@ -2741,6 +2793,7 @@ export function createE2eeOnboardingController(
           },
           'e2ee_machine_append_failed',
         );
+        requireCurrentOffer();
         // A machine's claim carries no name, so only the approval time is recorded; the
         // machine adds its own name once it is running.
         deps.notes?.remember(params.workspaceId, {
@@ -2812,10 +2865,12 @@ export function createE2eeOnboardingController(
       }
 
       // 4. Deliver current epoch key envelope to the newly admitted machine via e2eeMailbox:put.
+      requireCurrentOffer();
       const envelope = await sealEpochEnvelopeForRecipient(upstream, {
         material: freshMaterial,
         recipientDeviceIdHex: derivedMachineDeviceId,
       });
+      requireCurrentOffer();
       const mailboxReply = await deps.bridge.cloud({
         transport: 'convex',
         kind: 'mutation',
@@ -2829,7 +2884,7 @@ export function createE2eeOnboardingController(
         },
       });
       if (!mailboxReply.ok) {
-        // The offer stays, so the next poll sends the key again.
+        // The offer stays, so the next approval sends the key again.
         throw new ContractError(
           mailboxReply.errorCode ?? 'e2ee_machine_mailbox_failed',
           true,
@@ -2840,7 +2895,7 @@ export function createE2eeOnboardingController(
       return {
         offerId,
         status: 'approved',
-        autoApproved: true,
+        autoApproved: false,
         machineId: machineMaterial.machineId,
         ...(remote.machineName ? { machineName: remote.machineName } : {}),
       };

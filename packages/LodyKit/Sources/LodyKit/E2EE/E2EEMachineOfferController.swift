@@ -1,45 +1,6 @@
 import LodyCore
 import UIKit
 
-// The legacy WebView schema only has create/poll/cancel, and polling there can
-// approve a machine. Keep explicit approval strictly on the native RPC.
-enum NativeMachineOffer: RuntimeCall {
-  static let method = RuntimeContract.Calls.E2eeMachineOffer.method
-  static let timeout = RuntimeContract.Calls.E2eeMachineOffer.timeout
-
-  struct Params: Encodable, Sendable {
-    enum Operation: String, Encodable { case create, poll, approve, cancel }
-    let operation: Operation
-    let workspaceId: String
-    var offerId: String?
-    var machineId: String?
-    var ttlMs: Int?
-    var deploymentUrl: String?
-    var ingressUrl: String?
-    var confirmationSummary: String?
-    var machineLocation: String?
-  }
-
-  struct Result: Decodable, Sendable {
-    let status: String
-    var offerId: String?
-    var cliCommand: String?
-    var offer: String?
-    var expiresAt: Double?
-    var machineId: String?
-    var machineName: String?
-    var autoApproved: Bool?
-    var confirmationSummary: String?
-    var machineLocation: String?
-  }
-
-  static func result(_ value: RuntimeContract.CallResult) -> Result? {
-    guard let reply = RuntimeContract.Calls.E2eeMachineOffer.result(value) else { return nil }
-    return Result(status: reply.status, offerId: reply.offerId, cliCommand: reply.cliCommand,
-                  machineId: reply.machineId, machineName: reply.machineName, autoApproved: reply.autoApproved)
-  }
-}
-
 enum MachineOfferPollOutcome: String {
   case pending, claimed, registered, expired, cancelled
   case macMismatch = "mac_mismatch"
@@ -56,7 +17,7 @@ enum MachineOfferPollOutcome: String {
 
 @MainActor
 enum EncryptedMachinePairing {
-  typealias Call = @MainActor (NativeMachineOffer.Params) async throws -> NativeMachineOffer.Result
+  typealias Call = @MainActor (RuntimeContract.Calls.E2eeMachineOffer.Params) async throws -> RuntimeContract.Calls.E2eeMachineOffer.Result
   static let lifetime = 30 * 60
 
   static func live(userId: String, workspaceId: String) -> MachinePairingService {
@@ -65,7 +26,7 @@ enum EncryptedMachinePairing {
             runtime.userId == userId, runtime.workspace == workspaceId,
             AuthSession.shared.snapshot.account?.user.id == userId,
             E2EESessionStore.shared.isUnlocked(workspaceId) else { throw WorkspaceContentError.blocked }
-      return try await runtime.performE2EE(NativeMachineOffer.self, params)
+      return try await runtime.performE2EE(RuntimeContract.Calls.E2eeMachineOffer.self, params)
     }
   }
 
@@ -109,7 +70,7 @@ enum EncryptedMachinePairing {
     )
   }
 
-  static func pollRequest(id: String, reply: NativeMachineOffer.Result) throws -> MachinePairingService.Request? {
+  static func pollRequest(id: String, reply: RuntimeContract.Calls.E2eeMachineOffer.Result) throws -> MachinePairingService.Request? {
     guard reply.offerId == id, reply.autoApproved != true,
           let outcome = MachineOfferPollOutcome(status: reply.status) else {
       throw MachinePairingService.PollRejected()

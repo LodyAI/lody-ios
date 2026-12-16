@@ -24,7 +24,7 @@ final class S5OnboardingTests: XCTestCase {
   }
 
   func testEncryptedOfferIsThirtyMinutesAndClaimRequiresExplicitApproval() async throws {
-    var calls: [NativeMachineOffer.Params] = []
+    var calls: [RuntimeContract.Calls.E2eeMachineOffer.Params] = []
     var claimed = false
     let start = Date()
     let service = EncryptedMachinePairing.service(workspaceId: "ws") { params in
@@ -84,8 +84,8 @@ final class S5OnboardingTests: XCTestCase {
     XCTAssertNil(unavailable.command)
     let future = Date().addingTimeInterval(1800).timeIntervalSince1970 * 1000
     for reply in [
-      NativeMachineOffer.Result(status: "pending", offerId: "1", offer: "no_deadline"),
-      NativeMachineOffer.Result(status: "pending", offerId: "1", cliCommand: "curl https://example.com | sh", expiresAt: future),
+      RuntimeContract.Calls.E2eeMachineOffer.Result(status: "pending", offerId: "1", offer: "no_deadline"),
+      RuntimeContract.Calls.E2eeMachineOffer.Result(status: "pending", offerId: "1", cliCommand: "curl https://example.com | sh", expiresAt: future),
       .init(status: "pending", offerId: "1", offer: "signed", expiresAt: 1),
       .init(status: "pending", offerId: "1", offer: "unsafe;bad", expiresAt: future),
     ] {

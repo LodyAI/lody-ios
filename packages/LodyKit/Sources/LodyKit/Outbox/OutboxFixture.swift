@@ -1,7 +1,24 @@
 import Foundation
+import LodyCore
 
 @MainActor
 final class OutboxFixture {
+  // Preview replies specify just the fields under test. Complete the wire
+  // records at the fixture boundary, keeping production dispatch fully typed.
+  static func reply<T: Decodable>(_ json: String) throws -> T {
+    var fields = try JSONDecoder().decode([String: OutboxValue].self, from: Data(json.utf8))
+    if fields["id"] == nil { fields["id"] = .string("fixture") }
+    if var session = fields["session"]?.object {
+      session.merge([
+        "id": .string("fixture"), "machineId": .string("fixture"), "projectId": .string("fixture"),
+        "title": .string(""), "status": .string("idle"), "archived": .bool(false), "pinned": .bool(false),
+        "createdAt": .string("2026-09-07T00:00:00Z"),
+      ]) { value, _ in value }
+      fields["session"] = .object(session)
+    }
+    return try JSONDecoder().decode(T.self, from: JSONEncoder().encode(fields))
+  }
+
   static let user = "ui-outbox-preview"
   static let workspace = "fixture"
 
@@ -12,7 +29,7 @@ final class OutboxFixture {
   private var reserves = Set<String>()
   private var failNext = false
   private var quotaNext = false
-  private var requests: [CheckedContinuation<String, Error>] = []
+  private var requests: [CheckedContinuation<RuntimeContract.SendTurnResult, Error>] = []
   private lazy var dispatcher = OutboxDispatcher(services: services, inflight: OutboxInflight()) { String(localized: String.LocalizationValue($0), bundle: .lody) }
 
   init(store: OutboxStore, alert: @escaping (String, String) -> Void, notify: @escaping () -> Void) {
@@ -46,7 +63,7 @@ final class OutboxFixture {
   private func confirm(all: Bool) {
     let confirmed = all ? requests : Array(requests.prefix(1))
     requests.removeFirst(confirmed.count)
-    confirmed.forEach { $0.resume(returning: #"{"state":"accepted"}"#) }
+    confirmed.forEach { $0.resume(returning: .accepted(.init(id: "fixture"))) }
   }
 
   private var services: OutboxServices {
@@ -54,9 +71,9 @@ final class OutboxFixture {
       createSession: { [weak self] payload in
         if self?.quotaNext == true {
           self?.quotaNext = false
-          return #"{"state":"rejected","reason":"free_session_limit_reached"}"#
+          return .rejected(.init(reason: .freeSessionLimitReached))
         }
-        return #"{"state":"created","session":"# + payload + "}"
+        return try Self.reply(#"{"state":"created","session":"# + payload + "}")
       },
       ensureSession: { [weak self] id in
         guard let self else { throw CancellationError() }

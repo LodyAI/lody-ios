@@ -261,6 +261,16 @@ public final class E2EESessionStore {
     return value
   }
 
+  func cacheAttachmentGrant(_ result: RuntimeContract.E2eeCloudResult, for workspaceId: String) -> String? {
+    guard result.ok, case .object(let grant)? = result.value,
+          case .string(let token)? = grant["attachmentToken"], !token.isEmpty else { return nil }
+    let ttl: Double
+    if case .number(let seconds)? = grant["expiresIn"] { ttl = seconds }
+    else { ttl = 300 }
+    setAttachmentToken(workspaceId: workspaceId, token: token, expiresAt: Date().addingTimeInterval(max(0, ttl - 15)))
+    return token
+  }
+
   public func setAttachmentToken(workspaceId: String, token: String, expiresAt: Date) {
     guard !workspaceId.isEmpty, !token.isEmpty else { return }
     attachmentTokens[workspaceId] = (token: token, expiresAt: expiresAt)

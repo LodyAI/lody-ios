@@ -11,25 +11,19 @@ struct SessionCopyService {
   static var live: SessionCopyService {
     SessionCopyService(
       workspacePath: { workspaceId, sessionId in
-        try await scoped(workspaceId).workspaceCall(RuntimeContract.Calls.SessionWorkspacePath.self) { workspace, _ in
+        try await DataRuntime.requireCurrent(workspace: workspaceId).workspaceCall(RuntimeContract.Calls.SessionWorkspacePath.self) { workspace, _ in
           .init(workspaceId: workspace, sessionId: sessionId)
         }.path
       },
       markdown: { params in
-        try await scoped(params.workspaceId).perform(RuntimeContract.Calls.ConversationMarkdown.self, params)
+        try await DataRuntime.requireCurrent(workspace: params.workspaceId).perform(RuntimeContract.Calls.ConversationMarkdown.self, params)
       },
       shareMessages: { params in
-        try await scoped(params.workspaceId).perform(RuntimeContract.Calls.ConversationShareMessages.self, params)
+        try await DataRuntime.requireCurrent(workspace: params.workspaceId).perform(RuntimeContract.Calls.ConversationShareMessages.self, params)
       }
     )
   }
 
-  private static func scoped(_ workspaceId: String) throws -> DataRuntime {
-    guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
-      throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-    }
-    return runtime
-  }
 }
 
 /// The conversation More menu's session actions, as web `SessionHeaderMenu`: Rename,

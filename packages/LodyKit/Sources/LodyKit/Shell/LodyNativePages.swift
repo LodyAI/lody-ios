@@ -138,8 +138,8 @@ enum LodyNativePages {
     "today-preview": { params in TodayPreviewController.make(scenario: params["scenario"] as? String ?? "live") },
     "today-move-preview": { _ in TodayPreviewController.make(scenario: "move") },
     "today-e2ee-preview": { _ in TodayPreviewController.make(scenario: "e2ee") },
-    "e2ee-create-workspace": { _ in E2EECreateWorkspaceController() },
-    "e2ee-create-workspace-preview": { _ in E2EECreateWorkspaceController(previewMode: true) },
+    "e2ee-create-workspace": { _ in CreateWorkspaceController(initialKind: .encrypted, allowEncrypted: true) },
+    "e2ee-create-workspace-preview": { _ in CreateWorkspaceController(initialKind: .encrypted, allowEncrypted: true, previewMode: true) },
     "workspace-create": { _ in CreateWorkspaceController() },
     "workspace-create-preview": { params in
       let scenario = params["scenario"] as? String ?? "standard"

@@ -365,7 +365,7 @@ test('bidirectional 28-char Crockford / QR pairing (M1 requester & M2 approver) 
   assert.equal(requesterSlot?.genesisHash, ws.genesisHash);
 });
 
-test('remote machine --offer: never leaks claimSecret to Convex, auto-approves on valid claimMac, and refuses missing/tampered/lost secret', async () => {
+test('remote machine --offer: never leaks claimSecret to Convex, requires explicit approval after a valid claimMac, and refuses missing/tampered/lost secret', async () => {
   const upstream = await loadUpstreamE2ee();
   const { e2eeProtocol, e2eeRemotePairing, e2eeDeviceSignature } = upstream;
   let statusResponse = { status: 'pending', material: null, claimMac: null };
@@ -521,7 +521,7 @@ test('remote machine --offer: never leaks claimSecret to Convex, auto-approves o
     protection: 'keychain',
   };
 
-  // 2. Missing claimMac -> REFUSES auto-approval!
+  // 2. Missing claimMac -> rejects the claim
   statusResponse = {
     status: 'claimed',
     material: machineMaterial,
@@ -538,7 +538,7 @@ test('remote machine --offer: never leaks claimSecret to Convex, auto-approves o
   assert.equal(missingMac.autoApproved, false);
   assert.equal(admitCount, 0);
 
-  // 3. Forged / tampered claimMac -> REFUSES auto-approval!
+  // 3. Forged / tampered claimMac -> rejects the claim
   statusResponse = {
     status: 'claimed',
     material: machineMaterial,
@@ -555,7 +555,7 @@ test('remote machine --offer: never leaks claimSecret to Convex, auto-approves o
   assert.equal(badMac.autoApproved, false);
   assert.equal(admitCount, 0);
 
-  // 4. Genuine upstream `remoteMachineClaimMacV1` -> AUTO-APPROVES via Tag 4 + mailbox and wipes claimSecret!
+  // 4. Genuine upstream `remoteMachineClaimMacV1` -> explicit approval via Tag 4 + mailbox and wipes claimSecret!
   const validMac = await e2eeRemotePairing.remoteMachineClaimMacV1({
     claimSecret: created.claimSecret,
     pairingSessionId: offerId,
@@ -569,19 +569,41 @@ test('remote machine --offer: never leaks claimSecret to Convex, auto-approves o
     machineId: 'mach-studio-1',
     machineName: 'Mac Studio',
   };
-  const okPoll = await onboarding.handlers.e2eeMachineOffer({
+  const polledClaim = await onboarding.handlers.e2eeMachineOffer({
     operation: 'poll',
     workspaceId: ws.workspaceId,
     offerId,
   });
-  assert.equal(okPoll.status, 'approved');
-  assert.equal(okPoll.autoApproved, true);
-  assert.equal(okPoll.machineId, 'mach-studio-1');
+  assert.equal(polledClaim.status, 'claimed');
+  assert.equal(polledClaim.autoApproved, false);
+  assert.equal(admitCount, 0);
+  assert.equal(mailboxCount, 0);
+  await assert.rejects(
+    onboarding.handlers.e2eeMachineOffer({
+      operation: 'approve',
+      workspaceId: ws.workspaceId,
+      offerId,
+      machineId: polledClaim.machineId,
+      confirmationSummary: 'changed',
+    }),
+    { code: 'e2ee_machine_claim_changed' },
+  );
+  assert.equal(admitCount, 0);
+  const approvedOffer = await onboarding.handlers.e2eeMachineOffer({
+    operation: 'approve',
+    machineId: polledClaim.machineId,
+    confirmationSummary: polledClaim.confirmationSummary,
+    workspaceId: ws.workspaceId,
+    offerId,
+  });
+  assert.equal(approvedOffer.status, 'approved');
+  assert.equal(approvedOffer.autoApproved, false);
+  assert.equal(approvedOffer.machineId, 'mach-studio-1');
   assert.equal(admitCount, 1);
   assert.equal(mailboxCount, 1);
   assert.equal(onboarding.hasPendingMachineSecret(offerId), false);
 
-  // 5. Exit & re-enter (lost memory claimSecret) -> REFUSES auto-approval!
+  // 5. Exit & re-enter (lost memory claimSecret) -> rejects the claim
   const created2 = await onboarding.handlers.e2eeMachineOffer({
     operation: 'create',
     workspaceId: ws.workspaceId,

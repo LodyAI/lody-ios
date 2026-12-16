@@ -58,9 +58,7 @@ struct CreateSessionService {
         if let fixture = MentionFixture.response(json, options: true), let options = CreateJSON.decode(CreationOptions.self, fixture) {
           return options
         }
-        guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
         let cacheKey = optionsKey(userId: runtime.userId, workspaceId: workspaceId, projectId: projectId)
         let generation = LocalStore.shared.generation
         let result = try await runtime.workspaceCall(RuntimeContract.Calls.CreationOptions.self) { workspace, _ in
@@ -68,16 +66,14 @@ struct CreateSessionService {
         }
         let options = try JSONDecoder().decode(CreationOptions.self, from: JSONEncoder().encode(result))
         guard options.availability != "unknown" else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+          throw DataRuntime.notReady
         }
         let value = CreateJSON.encode(options)
         LocalStore.queue.async { try? LocalStore.shared.write(cacheKey, value, generation: generation) }
         return options
       },
       shareOptions: { workspaceId in
-        guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
         let result = try await runtime.workspaceCall(RuntimeContract.Calls.CreationOptions.self) { workspace, _ in
           RuntimeContract.CreationOptionsParams(workspaceId: workspace, projectId: nil, includeOffline: true)
         }
@@ -130,9 +126,7 @@ struct CreateSessionService {
       },
       roles: { workspaceId in
         guard !LodyUIVerify.enabled else { return [] }
-        guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
         let cacheKey = rolesKey(userId: runtime.userId, workspaceId: workspaceId)
         let generation = LocalStore.shared.generation
         let roles = try await runtime.workspaceCall(RuntimeContract.Calls.AgentRoles.self) { workspace, userId in
@@ -146,9 +140,7 @@ struct CreateSessionService {
       },
       mcpCatalog: { workspaceId in
         guard !LodyUIVerify.enabled else { return .init(servers: [], projectDefaults: [:], synced: true) }
-        guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
         return try await runtime.workspaceCall(RuntimeContract.Calls.McpCatalog.self) { workspace, _ in
           RuntimeContract.McpCatalogParams(workspaceId: workspace)
         }

@@ -461,34 +461,11 @@ public protocol MobileTodayEventListener: AnyObject, Sendable {
   func onTodayEvent(event: MobileTodayEvent)
 }
 
-// MARK: - E2EE 22-Action Command Surface
-
-public enum RustE2eeCommand: String, CaseIterable, Sendable {
-  case getState = "get_state"
-  case createGroup = "create_group"
+enum RustE2eeCommand: String, Sendable {
   case syncLedger = "sync_ledger"
-  case syncEnvelopes = "sync_envelopes"
-  case pairInitiate = "pair_initiate"
-  case pairApprove = "pair_approve"
-  case pairComplete = "pair_complete"
-  case inviteMember = "invite_member"
-  case admitMember = "admit_member"
-  case rotateEpoch = "rotate_epoch"
-  case resumePendingRotations = "resume_pending_rotations"
-  case revokeDevice = "revoke_device"
-  case removeMember = "remove_member"
-  case vaultCreate = "vault_create"
-  case vaultUnlock = "vault_unlock"
-  case vaultAddSlot = "vault_add_slot"
-  case vaultRemoveSlot = "vault_remove_slot"
-  case rewrapKek = "rewrap_kek"
-  case lock = "lock"
-  case unlock = "unlock"
-  case completePendingWipe = "complete_pending_wipe"
-  case securityCode = "security_code"
+  case lock
+  case unlock
 }
-
-// MARK: - Protocol Additions
 
 public protocol MobileLodyClientProtocol: AnyObject, Sendable {
   func start(
@@ -558,20 +535,6 @@ extension MobileLodyClientProtocol {
     let data = try JSONSerialization.data(withJSONObject: envelope, options: [])
     let json = String(decoding: data, as: UTF8.self)
     return try executeJson(commandJson: json)
-  }
-
-  static func unwrapJsonReplyData(_ replyJson: String) -> [String: Any] {
-    guard let data = replyJson.data(using: .utf8),
-          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-      return [:]
-    }
-    if let reply = root["reply"] as? [String: Any] {
-      if let payloadData = reply["data"] as? [String: Any] {
-        return payloadData
-      }
-      return reply
-    }
-    return root
   }
 }
 

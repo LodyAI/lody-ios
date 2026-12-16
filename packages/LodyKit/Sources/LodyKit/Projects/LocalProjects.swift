@@ -20,9 +20,7 @@ struct DirectoryService {
     func perform(
       _ build: (_ userId: String) -> RuntimeContract.LocalProjectsParams
     ) async throws -> RuntimeContract.LocalProjectsResult {
-      guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
-        throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-      }
+      let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
       return try await runtime.perform(RuntimeContract.Calls.LocalProjects.self, build(runtime.userId), timeout: 45)
     }
     return DirectoryService(
