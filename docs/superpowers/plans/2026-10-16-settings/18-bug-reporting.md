@@ -22,7 +22,7 @@ DiagnosticsScreen 已有时间范围、导出、清空和失败恢复；这还�
 
 - `apps/mobile/src/screens/DiagnosticsScreen.tsx`
 - `apps/mobile/src/features/diagnostics/service.ts`
-- `apps/mobile/verification/ui/diagnostics.py`
+- 旧版界面用例 `diagnostics`
 - `apps/mobile/src/screens/SettingsScreen.tsx`
 
 ## 工作内容

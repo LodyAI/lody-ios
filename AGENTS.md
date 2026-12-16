@@ -23,6 +23,12 @@ its rules. These triggers bind callers outside the owning directory as well.
 - Push registration, the Notification Service Extension, notification navigation or Live Activities: read [Push notifications](docs/rules/push-notifications.md).
 - Repository identity, PR marks, the new-chat permission face, creation keyboard handling or the conversation Tab panel: read the [cross-platform rules](../docs/rules/cross-platform.md), shared with Android.
 
+## Two test tiers
+
+- **Tier 1** covers algorithms, policy, protocol, security and recovery in the package test targets. Use XCTest or Swift Testing with deterministic inputs. Keep the protocol vectors and run the tooling tests with `pnpm test`.
+- **Tier 2** uses [the self-host driver](apps/ios/verification/e2e/README.md) for all live flows. Require the real signed app, daemon and transport. Keep [offline UIKit smokes](apps/ios/verification/ui/README.md) limited to gestures, keyboard and safe-area geometry, scrolling and transitions.
+- Do not recreate `verification/kit/`, standalone Swift test harnesses, hand-written fake services or offline copies of business flows. Missing runtime, network or canary evidence fails the relevant scenario.
+
 ## Rust Engine & E2EE Hard Invariants
 
 - **Activation.** For encrypted workspaces complete `pin`, `unlock` and `syncLedger` in order before `setActive`. Require the matching verified security mode before accepting `Ready` or opening remote streams. Unknown modes fail closed. An offline retry must preserve a previously verified local unlock.

@@ -1,0 +1,196 @@
+"""Read-only checks against the local mobile-selfhost-server and its real Riverrun database."""
+import base64
+import hashlib
+import json
+from pathlib import Path
+import re
+import sqlite3
+import ssl
+import time
+import urllib.request
+from urllib.parse import urlsplit
+import uuid
+
+
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def poll(read, timeout, message):
+    deadline = time.monotonic() + timeout
+    while True:
+        result = read()
+        if result:
+            return result
+        if time.monotonic() >= deadline:
+            raise AssertionError(message)
+        time.sleep(.4)
+
+
+def origins(config, split):
+    ports = {}
+    for key in ('convexUrl', 'convexSiteUrl', 'cfWorkerUrl'):
+        url = urlsplit(config[key])
+        require(url.hostname == '127.0.0.1' and url.port and config[key] == f'https://127.0.0.1:{url.port}',
+                f'Expected a local self-host HTTPS listener for {key}')
+        ports[key] = url.port
+    if split:
+        require(len(set(ports.values())) == 3, '--split-origins requires three distinct HTTPS listeners')
+    require(config['stateUrl'] == config['convexUrl'] + '/__state', 'State must come from the control listener')
+    return ports
+
+
+def verify_routes(events, ports, encrypted):
+    control, site, worker = (ports[k] for k in ('convexUrl', 'convexSiteUrl', 'cfWorkerUrl'))
+    counts = dict(controlRPC=0, siteRequests=0, workerStreams=0, encryptedRPC=0,
+                  siteE2EE=0, site410=0, site403=0)
+    for event in events:
+        path, port = event['path'], event['port']
+        code = event.get('code')
+        require(event['tls'] is True and port in ports.values() and isinstance(path, str) and path.startswith('/')
+                and (event.get('upgrade') is True or type(code) is int and 100 <= code <= 599),
+                'Incomplete or unexpected HTTPS request evidence')
+        rpc = event.get('rpc') or ''
+        if path in ('/api/action', '/api/query', '/api/mutation'):
+            require(isinstance(rpc, str) and rpc and not event.get('decodeError'), 'Undecodable RPC evidence')
+        if port == site:
+            counts['site410'] += code == 410
+            counts['site403'] += code == 403
+            counts['siteE2EE'] += rpc.startswith('e2ee') or path.startswith('/api/e2ee/')
+            counts['siteRequests'] += path.startswith('/api/') and code is not None and 200 <= code < 400
+        if path in ('/api/action', '/api/query', '/api/mutation') or rpc.startswith('e2ee'):
+            require(port == control, 'RPC outside the control listener')
+            if code == 200 and event.get('result') == 'success':
+                counts['controlRPC'] += 1
+                counts['encryptedRPC'] += rpc.startswith('e2ee')
+        if path.startswith('/ds/lody'):
+            require(port == worker, 'Streams traffic outside the worker listener')
+            counts['workerStreams'] += code is not None and 200 <= code < 300
+    require(all(counts[k] > 0 for k in ('controlRPC', 'siteRequests', 'workerStreams')), 'Missing listener activity')
+    require(not encrypted or counts['encryptedRPC'], 'Missing successful encrypted RPC')
+    require(not any(counts[k] for k in ('siteE2EE', 'site410', 'site403')), 'Forbidden Site traffic')
+    return counts
+
+
+def check_canaries(state, files, needles):
+    violations = state.get('canaryViolationCount')
+    require(type(violations) is int and violations == 0 and state.get('canaryViolations') == [],
+            'Missing or nonzero server canary evidence')
+    require(needles and all(needles), 'Missing wire canary')
+    size = 0
+    for path in files:
+        data = path.read_bytes()
+        size += len(data)
+        for value in needles:
+            raw = value.encode()
+            require(raw not in data and base64.b64encode(raw).rstrip(b'=') not in data,
+                    f'Plaintext canary found in {path.name}')
+    require(size > 0, 'Empty wire scan')
+    return dict(canaries=len(needles), plaintextBytes=0, scannedBytes=size, files=len(files), violations=violations)
+
+
+class Evidence:
+    def __init__(self, config, args, state):
+        self.ports = origins(config, args.split_origins)
+        self.config = config
+        self.log = args.access_log
+        if self.log:
+            info = self.log.stat()
+            self.start, self.identity = info.st_size, (info.st_dev, info.st_ino)
+        self.workspace = config.get('e2eeWorkspaceId')
+        self.needles = []
+        require(state['ready'] is True and state['httpsOrigin'] == config['convexUrl'], 'Wrong self-host instance')
+        data = Path(state['daemon']['dataDir']).resolve()
+        self.root = data.parent
+        require(self.root.parent == Path('/tmp').resolve() and self.root.name.startswith('le2-') and data.name == 'd',
+                'Expected the isolated mobile-selfhost-server sandbox')
+        self.acp = Path(state['agent']['acpEventLogPath']).resolve()
+        require(self.acp.parent == self.root, 'Unexpected ACP log location')
+        self.db = self.root / 'riverrun.sqlite'
+
+    def events(self):
+        with self.log.open('rb') as stream:
+            info = self.log.stat()
+            require((info.st_dev, info.st_ino) == self.identity and info.st_size >= self.start,
+                    'Access log was replaced or truncated')
+            stream.seek(self.start)
+            return [json.loads(line) for line in stream]
+
+    def routes(self, encrypted):
+        events = self.events()
+        require(any(e.get('path') == '/__state' and e.get('port') == self.ports['convexUrl']
+                    and e.get('code') == 200 for e in events), 'Missing current self-host state request')
+        return verify_routes(events, self.ports, encrypted)
+
+    def register(self, kind):
+        nonce = uuid.uuid4().hex[:16]
+        data = json.dumps(dict(label=f'ios-{kind}-{uuid.uuid4().hex}', text=nonce)).encode()
+        req = urllib.request.Request(self.config['convexUrl'] + '/__audit/canaries', data,
+                                     headers={'Content-Type': 'application/json'})
+        context = ssl.create_default_context(cafile=self.config['caPath'])
+        client = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
+        with client.open(req, timeout=10) as response:
+            require(response.status == 201 and json.load(response)['ok'] is True, 'Canary registration failed')
+        self.needles.append(nonce)
+        return nonce
+
+    def scan(self, state, sid):
+        require(state['workspaces']['e2ee'] == self.workspace, 'Wrong encrypted workspace')
+        require(self.db.stat().st_size > 0, 'Missing Riverrun database')
+        require(self.rows("SELECT 1 FROM streams WHERE bucket_id='lody-ec' AND stream_id=? AND next_offset>0",
+                          f'{self.workspace}:s:{sid}'), 'Missing encrypted session stream')
+        files = [*self.root.glob('riverrun.sqlite*'), *self.root.glob('mailbox-*.sqlite*')]
+        files.extend(p for p in (self.root / 'riverrun').rglob('*') if p.is_file())
+        if self.log:
+            files.append(self.log)
+        return check_canaries(state, files, self.needles)
+
+    def rows(self, query, *params):
+        with sqlite3.connect(self.db.as_uri() + '?mode=ro', uri=True) as db:
+            return list(db.execute(query, params))
+
+    def today_offset(self, day):
+        rows = self.rows("SELECT next_offset FROM streams WHERE bucket_id='lody-ec' AND stream_id=?",
+                         f"{self.workspace}:td:{self.config['userId']}:{day}")
+        return rows[0][0] if rows else 0
+
+    def last_entry(self):
+        return self.rows('SELECT coalesce(max(id),0) FROM entries')[0][0]
+
+    def rpc_pair(self, after):
+        requests = set()
+        for stream, body in self.rows(
+            """SELECT s.stream_id, e.body FROM entries e JOIN streams s ON s.id=e.stream_id_fk
+               WHERE s.bucket_id='lody-ec' AND e.id>? AND s.stream_id LIKE ? ORDER BY e.id""",
+            after, self.workspace + ':e2ee-rpc:%',
+        ):
+            frames = json.loads(body)
+            for frame in frames if isinstance(frames, list) else [frames]:
+                require(set(frame) == {'id', 'frame'} and re.fullmatch('[0-9a-f]{32}', frame['id'])
+                        and frame['frame'], 'Invalid encrypted Streams envelope')
+                if ':req:' in stream:
+                    requests.add(frame['id'])
+                if ':res:' in stream and frame['id'] in requests:
+                    return frame['id']
+
+    def attachment(self, sid, digest, size):
+        events = [e for e in self.events() if e['port'] == self.ports['cfWorkerUrl']
+                  and e['path'].startswith(f'/api/workspaces/{self.workspace}/session-encrypted-files/')
+                  and e.get('matchedIssuedToken') is True and e.get('code') == 200
+                  and e.get('sha256') == digest and e.get('cipherBytes') == size + 16]
+        require(any(e['method'] == 'POST' and e['path'].endswith('/upload') for e in events)
+                and any(e['method'] == 'GET' and e['path'].endswith(f'/{sid}/{digest}') for e in events),
+                'No matching authenticated encrypted upload and download')
+        payload = Path(str(self.log) + '.' + digest)
+        require(hashlib.sha256(payload.read_bytes()).hexdigest() == digest, 'Captured ciphertext digest mismatch')
+        require(all(n.encode() not in payload.read_bytes() for n in self.needles), 'Attachment leaked plaintext')
+        return dict(sha256=digest, cipherBytes=size + 16)
+
+    def acp_event(self, marker, event, **fields):
+        if self.acp.is_file():
+            for line in self.acp.read_bytes().splitlines():
+                row = json.loads(line)
+                if row.get('event') == event and row.get('marker') == marker and all(
+                        row.get(k) == v for k, v in fields.items()):
+                    return row

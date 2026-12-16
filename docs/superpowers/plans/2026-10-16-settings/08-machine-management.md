@@ -33,8 +33,8 @@
 - `apps/mobile/tests/native/settings.test.mjs`
 - `apps/mobile/tests/settings/remote-settings.test.mjs`
 - `apps/mobile/src/screens/debug/MachineSettingsPreviewScreen.tsx`
-- `apps/mobile/verification/ui/machine-settings.py`
-- `apps/mobile/verification/ui/settings-form-backgrounds.py`
+- 旧版界面用例 `machine-settings`
+- 旧版界面用例 `settings-form-backgrounds`
 
 ## 工作内容
 

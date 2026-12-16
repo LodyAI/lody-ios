@@ -138,9 +138,7 @@ Run `pnpm --filter @lody-ios/mobile pods` after adding Swift files.
 
 ## Verification
 
-- Update the existing cases in `apps/mobile/verification/ui`: `ai-usage.py`, `machine-settings.py`, `mcp-settings.py`, `github-settings.py`, `project-visibility.py`, `prompt-shortcuts.py`, `settings.py` and `settings-baseline.py` if they assert removed rows, text or the header refresh.
-- Add Debug fixture states for skeleton, unavailable and notice to the existing preview scenes (`src/screens/debug/*PreviewScreen.tsx`), injected at the service boundary. Each state needs a case that captures light and dark screenshots. The bar selection needs a check, made by touching a bar and reading the chart header's `accessibilityValue`. Also check that a single right header item is circular, by measuring the platter frame.
-- Update unit tests in `apps/mobile/tests/settings/` for changed section builders.
+- Check row visibility and section order in the package tests. Review the chart and header layout on the Simulator in both appearances.
 - Run `pnpm check`, `pnpm test`, `pnpm bundle`, and a simulator build via `pnpm verify:build`. Keep normal signing.
 
 ## Constraints

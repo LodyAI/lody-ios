@@ -32,9 +32,7 @@ The peer is libdatachannel, built by `packages/LodyKit/DataChannel/build.sh` fro
 into `packages/LodyKit/Vendor/LodyDataChannel.xcframework` during `pnpm prebuild` (needs `cmake`); notices ship in Settings. Its ICE agent,
 libjuice, relays through TURN over UDP only: `turn:?transport=tcp` and `turns:`
 servers are skipped, and a UDP-blocked network falls back to WebSocket.
-Run `pnpm verify:native --case simulator-transport` for native transport behavior
-and `pnpm verify:ui --app <app> --case simulator-preview` for both preview hosts.
-These offline checks do not prove real TURN service availability or WAN performance.
+Check both preview hosts against a connected machine. Offline tests cannot establish TURN availability or WAN performance.
 
 ## Android Emulator
 
@@ -59,5 +57,5 @@ Development builds also carry the upstream `expo-dev-menu` gesture fix from
 [PR #43338](https://github.com/expo/expo/pull/43338) for
 [issue #43253](https://github.com/expo/expo/issues/43253): window/scene notifications
 replace the window getter interception, and unrelated touch sequences fail early.
-Keep the held/cancelled/committed `simulator-preview` checks when updating or
+Check held, cancelled and committed preview gestures when updating or
 removing these patches; checking only the final route misses the regression.
