@@ -53,10 +53,8 @@ enum SettingsSections {
       row("prompt-shortcuts", text("shortcuts.title"), image: "doc.text"),
       row("project-visibility", text("projects.title"), image: "folder"),
     ]
-    var github = row("github-settings", text("github.title"))
-    github.imageAsset = "lody-mark-github"
     rows += [
-      github,
+      row("git-integrations", text("git.title"), image: "arrow.triangle.branch"),
       row("ai-usage", text("aiUsage.title"), image: "chart.bar.xaxis"),
     ]
     if workspace.resolvedMode == .e2ee {

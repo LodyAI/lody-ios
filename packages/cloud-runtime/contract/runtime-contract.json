@@ -226,6 +226,11 @@
       "result": "GenerateSessionTitleResult",
       "timeoutMs": 70000
     },
+    "gitHosts": {
+      "params": "GitHostsParams",
+      "result": "GitHostsResult",
+      "timeoutMs": 90000
+    },
     "hello": {
       "params": "HelloParams",
       "result": "HelloResult",
@@ -3845,6 +3850,179 @@
           "required": ["state", "code"]
         }
       ]
+    },
+    "GitHostAuthMode": {
+      "type": "string",
+      "enum": ["auto", "pat", "env", "cli"]
+    },
+    "GitHostCandidate": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "baseUrl": { "type": "string", "minLength": 1 },
+        "displayName": { "type": "string" },
+        "sshHosts": { "type": "array", "items": { "type": "string" } },
+        "sources": { "type": "array", "items": { "type": "string" } },
+        "projectNames": { "type": "array", "items": { "type": "string" } },
+        "hasCredential": { "type": "boolean" },
+        "probeStatus": { "type": "string" },
+        "account": { "type": "string" },
+        "alreadyConfigured": { "type": "boolean" }
+      },
+      "required": [
+        "id",
+        "baseUrl",
+        "sshHosts",
+        "sources",
+        "projectNames",
+        "hasCredential",
+        "probeStatus",
+        "alreadyConfigured"
+      ]
+    },
+    "GitHostInput": {
+      "type": "object",
+      "properties": {
+        "baseUrl": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "sshHosts": {
+          "maxItems": 32,
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+        },
+        "authMode": { "$ref": "GitHostAuthMode" },
+        "envVar": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "token": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "clearToken": { "type": "boolean" }
+      },
+      "required": ["baseUrl", "authMode"]
+    },
+    "GitHostMachine": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string" },
+        "os": { "type": "string" },
+        "online": { "type": "boolean" },
+        "outdated": { "type": "boolean" }
+      },
+      "required": ["id", "name", "os", "online", "outdated"]
+    },
+    "GitHostsParams": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "machines" }
+          },
+          "required": ["workspaceId", "userId", "action"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "list" },
+            "machineId": { "type": "string", "minLength": 1 }
+          },
+          "required": ["workspaceId", "userId", "action", "machineId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "upsert" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "input": { "$ref": "GitHostInput" }
+          },
+          "required": ["workspaceId", "userId", "action", "machineId", "input"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "test" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "instanceId": { "type": "string", "minLength": 1, "maxLength": 256 }
+          },
+          "required": [
+            "workspaceId",
+            "userId",
+            "action",
+            "machineId",
+            "instanceId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspaceId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string" },
+            "action": { "type": "string", "const": "remove" },
+            "machineId": { "type": "string", "minLength": 1 },
+            "instanceId": { "type": "string", "minLength": 1, "maxLength": 256 }
+          },
+          "required": [
+            "workspaceId",
+            "userId",
+            "action",
+            "machineId",
+            "instanceId"
+          ]
+        }
+      ]
+    },
+    "GitHostsResult": {
+      "type": "object",
+      "properties": {
+        "machines": { "type": "array", "items": { "$ref": "GitHostMachine" } },
+        "hosts": { "type": "array", "items": { "$ref": "GitHostSummary" } },
+        "discovered": {
+          "type": "array",
+          "items": { "$ref": "GitHostCandidate" }
+        },
+        "host": { "$ref": "GitHostSummary" },
+        "testResult": { "$ref": "GitHostTestResult" },
+        "error": { "type": "string" }
+      }
+    },
+    "GitHostSummary": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "baseUrl": { "type": "string", "minLength": 1 },
+        "displayName": { "type": "string" },
+        "sshHosts": { "type": "array", "items": { "type": "string" } },
+        "authMode": { "$ref": "GitHostAuthMode" },
+        "envVar": { "type": "string" },
+        "source": { "type": "string" },
+        "hasToken": { "type": "boolean" },
+        "status": { "type": "string" },
+        "account": { "type": "string" },
+        "serverVersion": { "type": "string" },
+        "lastError": { "type": "string" },
+        "checkedAtMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["id", "baseUrl", "authMode", "source", "hasToken", "status"]
+    },
+    "GitHostTestResult": {
+      "type": "object",
+      "properties": {
+        "ok": { "type": "boolean" },
+        "status": { "type": "string" },
+        "account": { "type": "string" },
+        "serverVersion": { "type": "string" },
+        "error": { "type": "string" }
+      },
+      "required": ["ok", "status"]
     },
     "GitHubMentionsParams": {
       "type": "object",

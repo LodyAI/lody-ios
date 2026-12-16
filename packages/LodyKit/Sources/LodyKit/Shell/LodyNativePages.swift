@@ -50,6 +50,7 @@ enum LodyNativePages {
     "ai-usage-preview": { _ in AIUsagePreviewController() },
     "project-visibility": { _ in ProjectVisibilityController() },
     "project-visibility-preview": { _ in ProjectVisibilityPreviewController() },
+    "git-integrations": { _ in GitIntegrationsController() },
     "github-settings": { _ in GitHubSettingsController() },
     "github-settings-preview": { _ in GitHubSettingsPreviewController() },
     "schedules": { _ in SchedulesController() },

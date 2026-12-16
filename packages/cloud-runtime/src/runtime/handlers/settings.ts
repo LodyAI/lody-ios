@@ -13,7 +13,16 @@ import {
   removeMachineMeta,
   renameMachineMeta,
 } from '../machine-settings';
-import { machineRpc } from '../machine-rpc';
+import { isEncryptedWorkspace, machineRpc } from '../machine-rpc';
+import {
+  candidateList,
+  gitHostControl,
+  gitHostMachines,
+  hostList,
+  hostSummary,
+  testSummary,
+  type GitHostOperation,
+} from '../git-hosts';
 import { agentProviders } from '../provider-settings';
 import {
   providerDetail,
@@ -146,6 +155,79 @@ export function registerSettings(ctx: RuntimeContext) {
     return {
       machines: listMachinesFromMeta(replica.flock, machineFlocks, presence),
       presenceState: presence.state,
+    };
+  });
+  const upsertInput = ({
+    clearToken,
+    token,
+    ...input
+  }: {
+    clearToken?: boolean;
+    token?: string;
+    [key: string]: unknown;
+  }) => ({
+    kind: 'gitlab',
+    ...input,
+    ...(token ? { token } : clearToken ? { token: null } : {}),
+  });
+  channel.handle('gitHosts', async (args) => {
+    if (args.action === 'machines')
+      await waitForMetaAndMachines(state, args.workspaceId);
+    const { flock, check, scopedGrant } = replicaScope(args);
+    // Mobile never sends machine requests for encrypted workspaces in plaintext.
+    if (await isEncryptedWorkspace(args.workspaceId, scopedGrant))
+      throw new Error('e2ee_feature_unavailable');
+    check();
+    const online =
+      state.presence.state === 'live' ? state.presence.onlineMachineIds : [];
+    const machines = gitHostMachines(flock, args.userId, online);
+    if (args.action === 'machines') return { machines };
+    const machine = machines.find((item) => item.id === args.machineId);
+    if (!machine || !machine.online) throw new Error('machine_unavailable');
+    if (machine.outdated) throw new Error('machine_outdated');
+    const signal = AbortSignal.timeout(80_000);
+    const run = (operation: GitHostOperation) =>
+      gitHostControl(
+        { workspaceId: args.workspaceId, machineId: machine.id },
+        operation,
+        (method, params, timeoutMs) =>
+          machineRpc(
+            args.workspaceId,
+            machine.id,
+            method,
+            params,
+            scopedGrant,
+            signal,
+            undefined,
+            timeoutMs,
+          ),
+      );
+    if (args.action === 'list') {
+      // Discovery may fail on its own (slow probes); the configured list still shows.
+      const [listed, found] = await Promise.all([
+        run({ action: 'list', probe: true }),
+        run({ action: 'discover', probe: true }).catch(() => undefined),
+      ]);
+      check();
+      if (!listed.ok) return { error: listed.error };
+      return {
+        hosts: hostList(listed.result.hosts),
+        discovered: found?.ok ? candidateList(found.result.discovered) : [],
+      };
+    }
+    const outcome = await run(
+      args.action === 'upsert'
+        ? { action: 'upsert', input: upsertInput(args.input) }
+        : { action: args.action, instanceId: args.instanceId },
+    );
+    check();
+    if (!outcome.ok) return { error: outcome.error };
+    const host = hostSummary(outcome.result.host);
+    const testResult = testSummary(outcome.result.testResult);
+    return {
+      hosts: hostList(outcome.result.hosts),
+      ...(host ? { host } : {}),
+      ...(testResult ? { testResult } : {}),
     };
   });
   const replicaScope = (args: { workspaceId: string; userId: string }) => {

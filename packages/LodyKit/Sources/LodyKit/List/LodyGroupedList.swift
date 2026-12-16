@@ -26,6 +26,44 @@ private final class RowSwitch: UISwitch {
   var rowID = ""
 }
 
+/// Flat rail rows set 15-point titles beside a 28-point system switch, which then reads oversized;
+/// the host draws the switch at the rows' scale and keeps a 44-point touch target around it.
+private final class RowSwitchHost: UIControl {
+  private let control: RowSwitch
+  private let scale: CGFloat
+
+  init(_ control: RowSwitch, scale: CGFloat) {
+    self.control = control
+    self.scale = scale
+    super.init(frame: .zero)
+    isAccessibilityElement = false
+    addSubview(control)
+    addTarget(self, action: #selector(tapMargin), for: .touchUpInside)
+    control.transform = CGAffineTransform(scaleX: scale, y: scale)
+    frame = CGRect(origin: .zero, size: intrinsicContentSize)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError() }
+
+  override var intrinsicContentSize: CGSize {
+    let size = control.sizeThatFits(.zero)
+    return CGSize(width: max(44, ceil(size.width * scale)), height: max(44, ceil(size.height * scale)))
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    control.center = CGPoint(x: bounds.midX, y: bounds.midY)
+  }
+
+  // UIKit handles touches on the switch. The host receives taps in the remaining margin.
+  @objc private func tapMargin() {
+    guard control.isEnabled else { return }
+    control.setOn(!control.isOn, animated: true)
+    control.sendActions(for: .valueChanged)
+  }
+}
+
 /// A list row's quiet, icon-only trailing button (a provider's Refresh): a 44-point target drawn
 /// in the row's secondary ink like its other accessories, never a filled button. While running it
 /// shows a small spinner in place of the glyph and cannot be tapped.
@@ -219,6 +257,8 @@ final class LodyGroupedList: LodyAppearanceView, UICollectionViewDelegate, UISea
   private var unreadHold = LodyUnreadNavigationHold()
   private var collapsedSessions = Set<String>()
   private var toggles: [String: RowSwitch] = [:]
+  private var toggleHosts: [String: RowSwitchHost] = [:]
+  private static let flatSwitchScale: CGFloat = 0.82
   private var dataSource: UICollectionViewDiffableDataSource<String, ListItemID>!
 
   private static let restingCard = UIColor.tertiarySystemGroupedBackground
@@ -505,7 +545,7 @@ final class LodyGroupedList: LodyAppearanceView, UICollectionViewDelegate, UISea
   private static func configureSystem(
     _ cell: UICollectionViewListCell,
     _ row: LodyListRow,
-    toggle: UISwitch? = nil,
+    toggle: UIView? = nil,
     flat: Bool = false
   ) {
     cell.accessibilityIdentifier = row.id
@@ -624,7 +664,7 @@ final class LodyGroupedList: LodyAppearanceView, UICollectionViewDelegate, UISea
     }
     if let toggle {
       accessories.append(
-        .customView(configuration: .init(customView: toggle, placement: .trailing()))
+        .customView(configuration: .init(customView: toggle, placement: .trailing(), maintainsFixedSize: toggle is RowSwitchHost))
       )
     }
     if row.selected { accessories.append(.checkmark()) }
@@ -1095,6 +1135,7 @@ final class LodyGroupedList: LodyAppearanceView, UICollectionViewDelegate, UISea
     }
     let live = Set(rowsByID.keys.map(\.row))
     toggles = toggles.filter { live.contains($0.key) }
+    toggleHosts = toggleHosts.filter { live.contains($0.key) }
     // Hierarchy belongs to the data, even when sections arrives before contentStyle.
     if hasHierarchy {
       applyOutline(value, previous: previous)
@@ -1376,7 +1417,7 @@ final class LodyGroupedList: LodyAppearanceView, UICollectionViewDelegate, UISea
 
   /// Reused per row id so a reconfigure keeps the live switch instead of swapping in a
   /// fresh one, which reads as a flicker mid-animation.
-  private func toggle(for row: LodyListRow) -> UISwitch? {
+  private func toggle(for row: LodyListRow) -> UIView? {
     guard let on = row.toggle else { return nil }
     let toggle = toggles[row.id] ?? {
       let created = RowSwitch()
@@ -1388,7 +1429,16 @@ final class LodyGroupedList: LodyAppearanceView, UICollectionViewDelegate, UISea
     toggle.setOn(on, animated: false)
     toggle.isEnabled = row.action
     toggle.accessibilityIdentifier = row.id + ":toggle"
-    return toggle
+    guard flatSystem else {
+      if toggleHosts.removeValue(forKey: row.id) != nil {
+        toggle.removeFromSuperview()
+        toggle.transform = .identity
+      }
+      return toggle
+    }
+    let host = toggleHosts[row.id] ?? RowSwitchHost(toggle, scale: Self.flatSwitchScale)
+    toggleHosts[row.id] = host
+    return host
   }
 
   private func decorate(_ cell: UICollectionViewListCell, row: LodyListRow) {
