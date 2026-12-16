@@ -30,9 +30,6 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   private let authTokenProvider: @Sendable (String) throws -> String?
   private let onStatePublish: (_ state: String, _ reason: String) -> Void
   private let onRuntimeEvent: (RuntimeContract.Event) -> Void
-  private let onE2eeState: (_ event: MobileE2eeState) -> Void
-  private let onTodayPageUpdated: (_ payload: RuntimeContract.TodayPageSnapshotPayload) -> Void
-  private let onTodayDatesChanged: (_ event: RuntimeContract.TodayDatesChangedEvent) -> Void
 
   private var client: (any MobileLodyClientProtocol)?
   private var activation: Task<Void, Never>?
@@ -45,7 +42,6 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   private var kekBridge: HostKekCustodyBridge?
   private var passkeyBridge: HostPasskeyBridge?
   private var eventListener: HostEventListener?
-  private var todayListener: HostTodayEventListener?
 
   private(set) var workspace: String?
   private(set) var owner = ""
@@ -151,10 +147,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     replaceKeys: @escaping (String, String, [(epoch: UInt32, key: Data)]) throws -> Void = SealedNotificationKeys.replace,
     removeKeys: @escaping (String) -> Void = SealedNotificationKeys.remove,
     onStatePublish: @escaping (_ state: String, _ reason: String) -> Void = { _, _ in },
-    onRuntimeEvent: @escaping (RuntimeContract.Event) -> Void = { _ in },
-    onE2eeState: @escaping (_ event: MobileE2eeState) -> Void = { _ in },
-    onTodayPageUpdated: @escaping (_ payload: RuntimeContract.TodayPageSnapshotPayload) -> Void = { _ in },
-    onTodayDatesChanged: @escaping (_ event: RuntimeContract.TodayDatesChangedEvent) -> Void = { _ in }
+    onRuntimeEvent: @escaping (RuntimeContract.Event) -> Void = { _ in }
   ) {
     MobileLodyClientFactory.enforceRustLinkedIfRequired()
     self.rustRepoURL = rustRepoURL
@@ -166,9 +159,6 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     self.removeKeys = removeKeys
     self.onStatePublish = onStatePublish
     self.onRuntimeEvent = onRuntimeEvent
-    self.onE2eeState = onE2eeState
-    self.onTodayPageUpdated = onTodayPageUpdated
-    self.onTodayDatesChanged = onTodayDatesChanged
   }
 
   var activeClient: (any MobileLodyClientProtocol)? { client }
@@ -249,13 +239,13 @@ final class RustRuntimeBackend: DataRuntimeBackend {
           self.handleClientEvent(event)
         }
       }
-      let todayEventListener = HostTodayEventListener { [weak self] event in
-        Task { @MainActor [weak self] in
-          guard let self, self.generation == scope, self.client != nil else { return }
-          self.handleTodayEvent(event)
+      nextClient.setTodayEventListener { [weak self] event in
+        DispatchQueue.main.async { [weak self] in
+          guard let self, self.generation == scope, self.state.attached,
+                let workspace = self.workspace, self.modePins.allowsRuntime(workspace) else { return }
+          self.onRuntimeEvent(event)
         }
       }
-      nextClient.setTodayEventListener(listener: todayEventListener)
       try nextClient.start(
         authBridge: auth,
         kekCustody: kek,
@@ -274,7 +264,6 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       self.kekBridge = kek
       self.passkeyBridge = passkey
       self.eventListener = listener
-      self.todayListener = todayEventListener
       let linked = MobileLodyClientFactory.isRustLinked ? 1 : 0
       let forbidden = DataRuntimeDiagnostics.webViewForbidden ? 1 : 0
       Self.logger.notice("Rust runtime linked=\(linked) forbidWebView=\(forbidden) webViews=\(DataRuntimeDiagnostics.webViewInstantiationCount) issuer=\(config.authIssuerUrl, privacy: .public) encrypted=\(genesis != nil)")
@@ -319,7 +308,6 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     kekBridge = nil
     passkeyBridge = nil
     eventListener = nil
-    todayListener = nil
   }
 
   // set_active attaches the namespace, configures RepoEngine and emits a workspace-scoped Ready.
@@ -487,7 +475,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     guard let client else { return }
     trimMemoryCallCount += 1
     do {
-      try client.trimMemory()
+      _ = try client.trimMemory(maxRooms: 0, maxBytes: 0)
     } catch {
       recordBackendError(operation: "trim_memory", error: error)
     }
@@ -713,26 +701,22 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         recordBackendError(operation: "status", error: MobileClientError.failed(code: code, message: reason))
         publish(.offline(ledger), reason: code)
       }
-    case .e2ee(let state):
-      let value = state.toRuntimeEvent()
-      guard !state.workspaceId.isEmpty,
-            state.workspaceId == workspace || value.state == .revoked || value.state == .upgradeRequired else { return }
+    case .e2ee(let value):
+      guard !value.workspaceId.isEmpty,
+            value.workspaceId == workspace || value.state == .revoked || value.state == .upgradeRequired else { return }
       updateNotificationKeys(value)
-      onE2eeState(state)
-      switch state {
-      case .pinRejected(let id, _) where id == workspace && E2EEWorkspaceState(event: value).isConnectionFailure:
-        // The transport reports its own liveness. Don't detach a verified workspace.
-        if !self.state.ready, let ledger = self.state.ledger { publish(.offline(ledger), reason: "rust_offline") }
-      case .pinRejected(let id, _) where id == workspace,
-           .upgradeBlocked(let id, _, _) where id == workspace:
+      onRuntimeEvent(.e2eeStateChanged(value))
+      guard value.workspaceId == workspace else { return }
+      switch value.state {
+      case .revoked, .upgradeRequired, .error:
         activation?.cancel()
         cancelKeyExport()
         publish(.securityBlocked, reason: "rust_security_blocked")
-      case .locked(let id) where id == workspace:
+      case .locked:
         activation?.cancel()
         activation = nil
         publish(.lockedForPairing, reason: "rust_locked")
-      case .unlocked(let id, _) where id == workspace && !self.state.ready:
+      case .unlocked where !state.ready:
         activateWorkspace()
       default: break
       }
@@ -761,18 +745,6 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       Self.logger.notice("RustRuntimeBackend event=workspace_attached generation=\(self.generation)")
     case .catalog, .session:
       break
-    }
-  }
-
-  private func handleTodayEvent(_ event: MobileTodayEvent) {
-    guard state.attached, let workspace, modePins.allowsRuntime(workspace) else { return }
-    switch event {
-    case .todayPageUpdated(let payload):
-      guard workspace == payload.workspaceId else { return }
-      onTodayPageUpdated(payload.toContract())
-    case .todayDatesChanged(let changed):
-      guard workspace == changed.workspaceId else { return }
-      onTodayDatesChanged(changed.toContract())
     }
   }
 }
@@ -853,8 +825,8 @@ final class HostKekCustodyBridge: MobileKekCustodyBridge, @unchecked Sendable {
 }
 
 final class HostPasskeyBridge: MobilePasskeyBridge, @unchecked Sendable {
-  typealias RegisterHandler = @Sendable (Data, String, String) async throws -> Data
-  typealias AssertHandler = @Sendable (Data, String, [Data]) async throws -> Data
+  typealias RegisterHandler = @Sendable (Data, String, String) async throws -> PasskeyRegistration
+  typealias AssertHandler = @Sendable (Data, String, [Data]) async throws -> PasskeyAssertion
 
   private let registerHandler: RegisterHandler
   private let assertHandler: AssertHandler
@@ -884,7 +856,7 @@ final class HostPasskeyBridge: MobilePasskeyBridge, @unchecked Sendable {
     self.assertHandler = assertHandler
   }
 
-  func createCredential(challenge: Data, rpId: String, userId: String) throws -> Data {
+  func createCredential(challenge: Data, rpId: String, userId: String) throws -> PasskeyRegistration {
     guard prfSupported() else {
       throw MobileClientError.failed(
         code: "capability_unavailable",
@@ -899,7 +871,7 @@ final class HostPasskeyBridge: MobilePasskeyBridge, @unchecked Sendable {
     }
   }
 
-  func getAssertion(challenge: Data, rpId: String, allowCredentialIds: [Data]) throws -> Data {
+  func getAssertion(challenge: Data, rpId: String, allowCredentialIds: [Data]) throws -> PasskeyAssertion {
     guard prfSupported() else {
       throw MobileClientError.failed(
         code: "capability_unavailable",
@@ -914,9 +886,9 @@ final class HostPasskeyBridge: MobilePasskeyBridge, @unchecked Sendable {
     }
   }
 
-  private static func awaitOffMainThread(
-    _ operation: @escaping @Sendable () async throws -> Data
-  ) throws -> Data {
+  private static func awaitOffMainThread<T: Sendable>(
+    _ operation: @escaping @Sendable () async throws -> T
+  ) throws -> T {
     guard !Thread.isMainThread else {
       throw MobileClientError.failed(
         code: "conflict",
@@ -924,7 +896,7 @@ final class HostPasskeyBridge: MobilePasskeyBridge, @unchecked Sendable {
       )
     }
     let semaphore = DispatchSemaphore(value: 0)
-    let box = ResultBox()
+    let box = ResultBox<T>()
     Task.detached(priority: .userInitiated) {
       do {
         box.result = .success(try await operation())
@@ -946,20 +918,8 @@ final class HostPasskeyBridge: MobilePasskeyBridge, @unchecked Sendable {
     }
   }
 
-  private final class ResultBox: @unchecked Sendable {
-    var result: Result<Data, any Error>?
-  }
-}
-
-private final class HostTodayEventListener: MobileTodayEventListener, @unchecked Sendable {
-  private let handler: @Sendable (MobileTodayEvent) -> Void
-
-  init(handler: @escaping @Sendable (MobileTodayEvent) -> Void) {
-    self.handler = handler
-  }
-
-  func onTodayEvent(event: MobileTodayEvent) {
-    handler(event)
+  private final class ResultBox<T>: @unchecked Sendable {
+    var result: Result<T, any Error>?
   }
 }
 
@@ -979,9 +939,5 @@ private final class HostEventListener: MobileEventListener, @unchecked Sendable 
       lastSeq = event.seq
       handler(event)
     }
-  }
-
-  func onExternalDocUpdate(update: MobileExternalDocUpdate) {
-    _ = update
   }
 }

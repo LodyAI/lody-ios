@@ -149,6 +149,17 @@ final class E2EEFoundationTests: XCTestCase {
     XCTAssertNil(E2EEPasskey.prfInput(base64: "not base64!"))
   }
 
+  func testRegistrationRequiresUVFromAuthenticatorData() {
+    let prefix = Data([0xa3, 0x63]) + Data("fmtdnonegattStmt".utf8) + Data([0xa0, 0x68])
+      + Data("authData".utf8) + Data([0x58, 37]) + Data(repeating: 0, count: 32)
+    let verified = prefix + Data([0x05, 0, 0, 0, 1])
+    XCTAssertTrue(E2EEPasskey.registrationUserVerified(verified))
+    XCTAssertFalse(E2EEPasskey.registrationUserVerified(prefix + Data([0x01, 0, 0, 0, 1])))
+    XCTAssertFalse(E2EEPasskey.registrationUserVerified(verified.dropLast()))
+    XCTAssertFalse(E2EEPasskey.registrationUserVerified(verified + Data([0])))
+    XCTAssertFalse(E2EEPasskey.registrationUserVerified(nil))
+  }
+
   func testPasskeyErrorsSeparateCancellationFromFailure() {
     XCTAssertEqual(E2EEPasskey.errorCode(for: ASAuthorizationError(.canceled)), "e2ee_passkey_cancelled")
     XCTAssertEqual(E2EEPasskey.errorCode(for: ASAuthorizationError(.failed)), "e2ee_passkey_failed")
