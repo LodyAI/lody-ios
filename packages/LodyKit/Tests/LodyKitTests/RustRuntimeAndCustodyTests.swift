@@ -1272,7 +1272,7 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
       runtime.cachedE2EEAttachmentToken = (id, "cached", expiry)
       E2EESessionStore.shared.setAttachmentToken(workspaceId: id, token: "cached", expiresAt: expiry)
       XCTAssertEqual(E2EESessionStore.shared.attachmentToken(for: id), "cached")
-      runtime.lockE2EE(reason: .userExplicitLock)
+      runtime.lockE2EE(.workspace(WorkspaceId(id), .userExplicitLock))
       XCTAssertNil(runtime.cachedE2EEAttachmentToken)
       XCTAssertNil(E2EESessionStore.shared.attachmentToken(for: id))
       let locked = await runtime.refreshE2EEAttachmentToken(for: id)
@@ -1392,7 +1392,7 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertEqual(backend.lockCallCount, 0)
     XCTAssertEqual(backend.phase, "live")
     XCTAssertEqual(runtime.workspace, "ws")
-    runtime.lockE2EE(workspaceId: "ws", reason: .memberRemoved)
+    runtime.lockE2EE(.workspace(WorkspaceId("ws"), .memberRemoved))
     XCTAssertEqual(backend.lockCallCount, 1)
   }
 
@@ -2014,9 +2014,14 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     )
     rustRuntime.start(workspace: "ws-d3", owner: "owner-1", userId: "user-d3")
 
-    for reason in [E2EELockReason.logout, .accountSwitch, .deviceRevoked, .memberRemoved, .userExplicitLock] {
-      rustRuntime.lockE2EE(reason: reason)
-      XCTAssertEqual(rustBackend.lastLockReason, reason)
+    let id = WorkspaceId("ws-d3")
+    let targets: [E2EELockTarget] = [
+      .allWorkspaces(.logout), .allWorkspaces(.accountSwitch), .workspace(id, .deviceRevoked),
+      .workspace(id, .memberRemoved), .workspace(id, .userExplicitLock), .workspace(id, .ledgerRejected),
+    ]
+    for target in targets {
+      rustRuntime.lockE2EE(target)
+      XCTAssertEqual(rustBackend.lastLockTarget, target)
     }
     XCTAssertEqual(backend.deleteCallCount, 0, "Logout / lock must NEVER call deleteKek")
     XCTAssertEqual(backend.items.count, 1)

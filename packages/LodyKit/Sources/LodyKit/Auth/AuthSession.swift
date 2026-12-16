@@ -41,7 +41,7 @@ final class AuthSession {
   private(set) var snapshot = AuthSnapshot()
   var api = AuthAPI()
   var presenter: (() -> UIViewController?)?
-  var lockRuntime: ((E2EELockReason) -> Void)?
+  var lockRuntime: ((GlobalLockReason) -> Void)?
   var stopRuntime: (() -> Void)?
   var clearRuntimeStorage: (() async -> Void)?
   var lockWorkspace: ((_ accountId: String, _ workspaceId: String) -> Void)?
@@ -399,7 +399,7 @@ final class AuthSession {
     return cleared
   }
 
-  private func clearLocal(lockReason: E2EELockReason = .logout) async throws {
+  private func clearLocal(lockReason: GlobalLockReason) async throws {
     // Stop producers before clearing their queued writes, including background Sessions.
     lockRuntime?(lockReason)
     stopRuntime?()

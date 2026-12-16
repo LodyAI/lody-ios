@@ -203,7 +203,7 @@ test('the copy is encrypted and useless once sign-out removed the Keychain', asy
   for (const record of server.recordsHex)
     assert.equal(bytes.includes(Buffer.from(record, 'hex')), false);
   disconnect(server);
-  // `DataRuntime.clearPersistentStorage` removes both; the rows alone must not be enough.
+  // Simulate lost device custody. The cached rows alone must not be enough.
   phone.custody.clear();
   const { opened } = await launch(server, phone, { t });
   assert.equal(opened.state, 'locked');

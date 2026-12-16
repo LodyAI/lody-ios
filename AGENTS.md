@@ -22,3 +22,11 @@ its rules. These triggers bind callers outside the owning directory as well.
 - The Share Extension or its App Group snapshot: read [Share Extension](docs/rules/share-extension.md).
 - Push registration, the Notification Service Extension, notification navigation or Live Activities: read [Push notifications](docs/rules/push-notifications.md).
 - Repository identity, PR marks, the new-chat permission face, creation keyboard handling or the conversation Tab panel: read the [cross-platform rules](../docs/rules/cross-platform.md), shared with Android.
+
+## Rust Engine & E2EE Hard Invariants
+
+- **Activation.** For encrypted workspaces complete `pin`, `unlock` and `syncLedger` in order before `setActive`. Require the matching verified security mode before accepting `Ready` or opening remote streams. Unknown modes fail closed. An offline retry must preserve a previously verified local unlock.
+- **Background suspension (0xdead10cc).** Drain outstanding work and suspend both Rust `RepoEngine` and `SqliteE2eeStore` before ending the iOS background task. Both must release SQLite WAL locks and `files.lock`, including on the expiration path.
+- **Custody (R46 / R31).** Quarantine damaged local pins and deny access. Never infer plaintext or reset identity from corruption. Only confirmed absence of the installation marker during provisioning permits the scoped orphan Keychain KEK cleanup after reinstall. Preserve legacy slots and fail closed on locked, unreadable or mismatched data. Use `RuntimeStorageCleanup` for sign-out and workspace deletion. Never remove the entire `rustRepoDir`, which also holds device identity in `e2ee.sqlite3` and its WAL.
+- **Lock scope (R20) and pairing.** Use `E2EELockTarget`. Only logout and account switch can lock all workspaces. Revocation, member removal, explicit lock and ledger rejection must identify the affected workspace and leave every other workspace usable. `e2eeMachineOffer(poll)` is read-only. Approval always requires an explicit user action.
+- **Async writes.** After each `await`, recheck the captured `(accountId, workspaceId, generation)` before writing to `WorkspaceCacheVault`, Keychain or notification subkeys, including the results of `exportNotificationKeys`. Discard stale completions.

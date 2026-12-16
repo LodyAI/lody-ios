@@ -40,6 +40,20 @@ enum NativeMachineOffer: RuntimeCall {
   }
 }
 
+enum MachineOfferPollOutcome: String {
+  case pending, claimed, registered, expired, cancelled
+  case macMismatch = "mac_mismatch"
+  case claimSecretLost = "claim_secret_lost"
+
+  init?(status: String) {
+    switch status {
+    case "offered": self = .pending
+    case "awaiting_approval": self = .claimed
+    default: self.init(rawValue: status)
+    }
+  }
+}
+
 @MainActor
 enum EncryptedMachinePairing {
   typealias Call = @MainActor (NativeMachineOffer.Params) async throws -> NativeMachineOffer.Result
@@ -78,18 +92,7 @@ enum EncryptedMachinePairing {
       },
       status: { id in
         let reply = try await call(.init(operation: .poll, workspaceId: workspaceId, offerId: id))
-        guard reply.offerId == id, reply.autoApproved != true else { return nil }
-        let deadline = reply.expiresAt.map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date.distantFuture
-        switch reply.status {
-        case "pending", "offered":
-          return .init(id: id, status: .pending, expiresAt: deadline)
-        case "claimed", "awaiting_approval":
-          return .init(id: id, status: .claimed, expiresAt: deadline,
-                       machineId: reply.machineId, machineName: reply.machineName,
-                       confirmationSummary: reply.confirmationSummary, machineLocation: reply.machineLocation)
-        case "expired", "cancelled": return nil
-        default: return .init(id: id, status: .registered, expiresAt: deadline)
-        }
+        return try pollRequest(id: id, reply: reply)
       },
       cancel: { id in
         _ = try? await call(.init(operation: .cancel, workspaceId: workspaceId, offerId: id))
@@ -104,6 +107,26 @@ enum EncryptedMachinePairing {
         return .init(id: id, status: .registered, expiresAt: .distantFuture, machineId: machine)
       }
     )
+  }
+
+  static func pollRequest(id: String, reply: NativeMachineOffer.Result) throws -> MachinePairingService.Request? {
+    guard reply.offerId == id, reply.autoApproved != true,
+          let outcome = MachineOfferPollOutcome(status: reply.status) else {
+      throw MachinePairingService.PollRejected()
+    }
+    let deadline = reply.expiresAt.map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date.distantFuture
+    switch outcome {
+    case .pending:
+      return .init(id: id, status: .pending, expiresAt: deadline)
+    case .claimed:
+      return .init(id: id, status: .claimed, expiresAt: deadline,
+                   machineId: reply.machineId, machineName: reply.machineName,
+                   confirmationSummary: reply.confirmationSummary, machineLocation: reply.machineLocation)
+    case .registered:
+      return .init(id: id, status: .registered, expiresAt: deadline)
+    case .expired, .cancelled: return nil
+    case .macMismatch, .claimSecretLost: throw MachinePairingService.PollRejected()
+    }
   }
 
   static func preview(workspaceId: String, claimed: @escaping () -> Bool) -> MachinePairingService {

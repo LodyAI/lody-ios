@@ -15,15 +15,19 @@ struct MachineSharingService {
   static let live = MachineSharingService(
     list: { user, workspace in
       let client = try runtime(user, workspace)
+      let generation = client.generation
       let reply = try await client.performE2EE(RuntimeContract.Calls.E2eeMachineSharingList.self,
                                               .init(workspaceId: workspace))
-      guard try runtime(user, workspace) === client, reply.workspaceId == workspace else { throw WorkspaceContentError.blocked }
+      guard try runtime(user, workspace) === client, client.generation == generation,
+            reply.workspaceId == workspace else { throw WorkspaceContentError.blocked }
       return reply.policies
     },
     update: { user, params in
       let client = try runtime(user, params.workspaceId)
+      let generation = client.generation
       let reply = try await client.performE2EE(RuntimeContract.Calls.E2eeMachineSharingUpdate.self, params)
-      guard reply.ok else { throw WorkspaceContentError.blocked }
+      guard try runtime(user, params.workspaceId) === client, client.generation == generation,
+            reply.ok else { throw WorkspaceContentError.blocked }
     }
   )
 

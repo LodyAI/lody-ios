@@ -39,9 +39,17 @@ enum RuntimeStorageCleanup {
     root: URL = StorageProtection.rustRepoDirectory(), custody: KeychainKekCustody = .shared
   ) async {
     guard !accountId.isEmpty, !workspaceId.isEmpty else { return }
-    await DataRuntime.removeWorkspaceStorage(accountId: accountId, workspaceId: workspaceId, localStore: localStore)
+    await withCheckedContinuation { continuation in
+      LocalStore.queue.async {
+        do { try localStore.removeWorkspace(userId: accountId, workspaceId: workspaceId) }
+        catch { DiagnosticsStore.shared.record("runtime", "workspace_cache_remove_failed") }
+        continuation.resume()
+      }
+    }
     await withCheckedContinuation { continuation in
       RepoSqliteStore.queue.async {
+        do { try RepoSqliteStore.shared.removeWorkspace(accountId: accountId, workspaceId: workspaceId) }
+        catch { DiagnosticsStore.shared.record("runtime", "workspace_repo_remove_failed") }
         do { try removeRustWorkspace(workspaceId, root: root) }
         catch { DiagnosticsStore.shared.record("runtime", "rust_workspace_remove_failed") }
         do {
