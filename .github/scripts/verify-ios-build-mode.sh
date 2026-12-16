@@ -16,3 +16,18 @@ if grep -Ei '(React[-./]|ReactAppDependencyProvider|RCTBridge|ExpoModules|Expo[.
   exit 1
 fi
 echo 'Standalone XcodeGen project verified.'
+
+if [[ "${LODY_REQUIRE_RUST_UNIFFI:-}" == 1 ]]; then
+  package="$ios_directory/../../packages/LodyKit"
+  if ! grep -q 'LodyKit in Frameworks' "$project" ||
+     [[ ! -s "$package/Vendor/lody_mobile_uniffiFFI.xcframework/ios-arm64/liblody_mobile_uniffi.a" ]]; then
+    echo "::error::Missing LodyKit app linkage or UniFFI arm64 device library" >&2
+    exit 1
+  fi
+  swift package --package-path "$package" dump-package | jq -e '
+    def depends($target; $dependency):
+      any(.targets[]; .name == $target and any(.dependencies[]; .byName[0] == $dependency));
+    depends("LodyKit"; "LodyMobileUniffi") and depends("LodyMobileUniffi"; "lody_mobile_uniffiFFI")
+  ' >/dev/null || { echo "::error::Missing SwiftPM Rust dependency"; exit 1; }
+  echo 'LodyKit SwiftPM dependency on LodyMobileUniffi verified.'
+fi

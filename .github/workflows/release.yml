@@ -3,12 +3,28 @@ name: TestFlight (iOS)
 on:
   workflow_call:
     inputs:
+      rust_uniffi_tag:
+        description: 'Override the locked mobile-uniffi-* release'
+        type: string
+        default: ''
+      require_rust_uniffi:
+        description: 'Fail if no Rust release is pinned or supplied'
+        type: boolean
+        default: false
       notes:
         required: false
         type: string
         default: ''
   workflow_dispatch:
     inputs:
+      rust_uniffi_tag:
+        description: 'Override the locked mobile-uniffi-* release'
+        type: string
+        default: ''
+      require_rust_uniffi:
+        description: 'Fail if no Rust release is pinned or supplied'
+        type: boolean
+        default: false
       notes:
         description: 'Optional notification notes'
         required: false
@@ -122,6 +138,25 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Building $marketing_version ($build_number)"
 
+      - name: Fetch & verify LodyMobileUniffi XCFramework
+        env:
+          GH_TOKEN: ${{ secrets.LODY_RELEASES_TOKEN || github.token }}
+          RUST_TAG: ${{ inputs.rust_uniffi_tag }}
+          REQUIRE_RUST: ${{ inputs.require_rust_uniffi }}
+        run: |
+          set -euo pipefail
+          lock=packages/LodyKit/rust-uniffi.lock.json
+          if [[ -z "$RUST_TAG" && "$REQUIRE_RUST" == false ]] && jq -e '
+            .status == "pending-first-release" and .repo == "LodyAI/Lody" and .uniffiVersion == "0.32.2" and
+            [.tag, .sourceSha, .cliRsTreeHash, .iosArchiveSha256, .iosArchiveBytes] == [null,null,null,null,null]
+          ' "$lock" >/dev/null; then
+            echo "::notice::Pending first mobile-uniffi release. Building WebView TestFlight."
+            exit 0
+          fi
+          command -v gh >/dev/null || brew install gh
+          apps/ios/scripts/fetch-rust-xcframework.sh --lockfile "$lock" --tag "$RUST_TAG"
+          echo 'LODY_REQUIRE_RUST_UNIFFI=1' >> "$GITHUB_ENV"
+
       - name: Generate native iOS project
         working-directory: ${{ env.IOS_DIR }}
         run: |
@@ -203,6 +238,10 @@ jobs:
         run: |
           set -o pipefail
           command -v xcbeautify >/dev/null || brew install xcbeautify
+          flags=()
+          if [[ "${LODY_REQUIRE_RUST_UNIFFI:-}" == 1 ]]; then
+            flags+=(LD_GENERATE_MAP_FILE=YES "LD_MAP_FILE_PATH=$RUNNER_TEMP/\$(TARGET_NAME)-\$(CURRENT_ARCH).map")
+          fi
           xcodebuild \
             -project Lody.xcodeproj \
             -scheme Lody \
@@ -210,6 +249,7 @@ jobs:
             -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/Lody.xcarchive" \
             archive \
+            ${flags[@]+"${flags[@]}"} \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             MARKETING_VERSION="$MARKETING_VERSION" \
@@ -220,6 +260,19 @@ jobs:
           set -euo pipefail
           APP="$RUNNER_TEMP/Lody.xcarchive/Products/Applications/Lody.app"
           test -d "$APP"
+          if [[ "${LODY_REQUIRE_RUST_UNIFFI:-}" == 1 ]]; then
+            # Link maps can contain non-UTF-8 bytes. Only accept a live definition in the app.
+            LC_ALL=C awk '
+              /^# Symbols:/ { live = 1 }
+              /^# Dead Stripped Symbols:/ { exit }
+              live && /][[:space:]]+_uniffi_lody_mobile_uniffi_fn_func_open_mobile_lody_client_production$/ {
+                found = 1
+                exit
+              }
+              END { exit !found }
+            ' "$RUNNER_TEMP/Lody-arm64.map" ||
+              { echo "::error::Missing Rust production client in Lody archive"; exit 1; }
+          fi
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = "$LODY_BUNDLE_ID"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")" = "$BUILD_NUMBER"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")" = "$MARKETING_VERSION"

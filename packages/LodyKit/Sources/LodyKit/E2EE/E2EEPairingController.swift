@@ -1139,7 +1139,7 @@ private struct E2EEPairingView: View {
 /// Native controller hosting bidirectional E2EE 0.21 28-character Crockford & QR device pairing.
 @MainActor
 final class E2EEPairingController: UIViewController {
-  private let model: E2EEPairingModel
+  let model: E2EEPairingModel
   private var hostingController: UIHostingController<E2EEPairingView>?
   private let previewMode: Bool
   /// Opened to join by scanning: the scanner comes up first and only joining is offered.
@@ -1157,8 +1157,8 @@ final class E2EEPairingController: UIViewController {
   ) {
     self.previewMode = previewMode
     self.scansToJoin = scansToJoin
-    // A code from a system-opened link stays out of the scan flow.
-    let pendingCode = initialCode ?? (scansToJoin ? nil : E2EESessionStore.shared.consumePendingPairing()?.code)
+    // A link only prefills the manual form. Never pass it to the auto-submit QR path.
+    let pendingCode = initialCode ?? (previewMode ? nil : E2EESessionStore.shared.consumePendingPairing()?.code)
     self.model = E2EEPairingModel(
       initialMode: initialMode,
       workspaceId: workspaceId,
@@ -1177,8 +1177,10 @@ final class E2EEPairingController: UIViewController {
 
   /// Without a workspace the request covers every encrypted workspace this device cannot open yet.
   static func presentScanner(workspaceId: String? = nil) {
+    let preview = NativeHomeFixture.active
+    let code = preview ? nil : LodyApplication.shared.consumePairingCode()
     LodyShell.shared.presentNative(
-      E2EEPairingController(workspaceId: workspaceId, scansToJoin: true, previewMode: NativeHomeFixture.active),
+      E2EEPairingController(workspaceId: workspaceId, initialCode: code, scansToJoin: true, previewMode: preview),
       title: String(localized: "e2ee.pairing.scanToJoin", bundle: .lody)
     )
   }
@@ -1231,7 +1233,7 @@ final class E2EEPairingController: UIViewController {
         self.navigationController?.isModalInPresentation = self.model.isJoining
       }
     }
-    model.scan(.requester)
+    if model.codeInput.isEmpty { model.scan(.requester) }
   }
 
   override func viewWillDisappear(_ animated: Bool) {

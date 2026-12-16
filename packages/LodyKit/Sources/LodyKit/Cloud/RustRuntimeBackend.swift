@@ -35,6 +35,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   private var activation: Task<Void, Never>?
   private var keyExport: Task<Void, Never>?
   private var exportedEpoch: Int?
+  private var requestedWipes = Set<String>()
   private let replaceKeys: (String, String, [(epoch: UInt32, key: Data)]) throws -> Void
   private let removeKeys: (String) -> Void
   private var sessionDispatch: Task<Void, Never>?
@@ -206,6 +207,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     self.userId = userId
 
     let config = MobileClientConfig(
+      // UniFFI maps empty to ServerId::official_cloud() ("lody-cloud"). Preserve existing custody and pins.
       serverId: "",
       baseDataDir: rustRepoURL.path,
       // A persisted mode can cause start() to attach immediately. Activate only after pinning.
@@ -289,6 +291,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
 
   private func releaseClient(entering next: RustBackendState) {
     generation &+= 1
+    requestedWipes.removeAll()
     state = next
     sessionDispatch?.cancel()
     sessionDispatch = nil
@@ -449,7 +452,14 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     resumeCallCount += 1
     do {
       try client.resume()
-      if case .suspended(let previous) = state { publish(previous, reason: "rust_resumed") }
+      if case .suspended(let previous) = state {
+        // A Ready(nil) facade can resume before set_active. Only restore a previously verified attachment.
+        if case .active(let ledger) = previous, !client.isActive() {
+          publish(.offline(ledger), reason: "rust_inactive")
+          return
+        }
+        publish(previous, reason: "rust_resumed")
+      }
       if !state.ready || needsLedgerSync { activateWorkspace() }
       if let workspace, state.ready { exportKeys(workspace, epoch: nil) }
     } catch {
@@ -637,6 +647,23 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     if ordered { sessionDispatch = task }
   }
 
+  private func completePendingWipe(_ id: String) {
+    // The command itself emits a state event. An inactive workspace can keep this
+    // client alive, so never recursively request another wipe on the same client.
+    guard let client, requestedWipes.insert(id).inserted else { return }
+    do {
+      let json = try client.executeE2eeCommand(.completePendingWipe, workspaceId: id)
+      let envelope = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+      let reply = envelope?["reply"] as? [String: Any]
+      let data = reply?["data"] as? [String: Any]
+      guard data?["workspaceId"] as? String == id, data?["wipeCompleted"] as? Bool == true else {
+        throw MobileClientError.failed(code: "wipe_incomplete", message: "Wipe not confirmed")
+      }
+    } catch {
+      recordBackendError(operation: "complete_pending_wipe", error: error)
+    }
+  }
+
   private func handleClientEvent(_ event: MobileClientEvent) {
     switch event.kind {
     case .runtime(let eventJson):
@@ -686,7 +713,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         if case .starting = state { publish(.starting, reason: "rust_starting") }
       case .ready(let active):
         // The facade also emits Ready(nil) before any mode pin and on resume.
-        guard state.attached, let ledger = state.ledger,
+        guard client?.isActive() == true, state.attached, let ledger = state.ledger,
               active == workspace || (active == nil && state.ready) else { return }
         let firstReady = !state.ready
         publish(.active(ledger), reason: "rust_ready")
@@ -701,10 +728,13 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         recordBackendError(operation: "status", error: MobileClientError.failed(code: code, message: reason))
         publish(.offline(ledger), reason: code)
       }
-    case .e2ee(let value):
+    case .e2ee(let value, let pendingWipe):
       guard !value.workspaceId.isEmpty,
             value.workspaceId == workspace || value.state == .revoked || value.state == .upgradeRequired else { return }
       updateNotificationKeys(value)
+      // DataRuntime retires the scoped client synchronously on revocation. Complete the
+      // local Rust wipe first, and still deny access and clear host caches if it fails.
+      if pendingWipe, value.state == .revoked { completePendingWipe(value.workspaceId) }
       onRuntimeEvent(.e2eeStateChanged(value))
       guard value.workspaceId == workspace else { return }
       switch value.state {

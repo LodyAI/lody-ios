@@ -69,8 +69,8 @@ enum StreamsGrantKeychain {
     kSecAttrAccount as String: "workspace-grant",
   ] }
 
-  static func read(workspaceId: String, userId: String, authToken: String, now: Date = Date()) -> CachedGrant? {
-    guard !workspaceId.isEmpty, !userId.isEmpty, !authToken.isEmpty else { return nil }
+  private static func storedGrant(workspaceId: String, userId: String) -> Record? {
+    guard !workspaceId.isEmpty, !userId.isEmpty else { return nil }
     var request = query
     request[kSecReturnData as String] = true
     request[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -81,7 +81,16 @@ enum StreamsGrantKeychain {
     else { return nil }
     guard record.site == BackendEnvironment.site,
           record.userId == userId,
-          record.workspaceId == workspaceId,
+          record.workspaceId == workspaceId else { return nil }
+    return record
+  }
+
+  static func clear(workspaceId: String, userId: String) {
+    if storedGrant(workspaceId: workspaceId, userId: userId) != nil { clear() }
+  }
+
+  static func read(workspaceId: String, userId: String, authToken: String, now: Date = Date()) -> CachedGrant? {
+    guard !authToken.isEmpty, let record = storedGrant(workspaceId: workspaceId, userId: userId),
           record.authDigest == digest(authToken),
           !record.token.isEmpty,
           let url = URL(string: record.gatewayBaseUrl),

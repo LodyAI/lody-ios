@@ -437,9 +437,27 @@ The runner captures screenshots for visual states and video for temporal behavio
 
 ### Releases
 
-The nested `.github/workflows/` files are retained upstream references and do
-not run from this subdirectory. This import does not configure signing,
-TestFlight publishing, or an official mobile release pipeline.
+In a standalone iOS checkout, [TestFlight](.github/workflows/release.yml) uses the WebView build while
+[`rust-uniffi.lock.json`](packages/LodyKit/rust-uniffi.lock.json) is pending. To pin a release, remove
+`status`, copy `tag`, `sourceSha`, `cliRsTreeHash` and `uniffiVersion` from its reviewed
+`manifest.json`, and copy `artifacts.ios.sha256` and `artifacts.ios.bytes` into
+`iosArchiveSha256` and `iosArchiveBytes`. Run the fetch before generating the project.
+
+```sh
+apps/ios/scripts/fetch-rust-xcframework.sh --lockfile packages/LodyKit/rust-uniffi.lock.json
+pnpm prebuild
+```
+
+For a one-off build, supply `rust_uniffi_tag` to use that release's manifest and verify its
+commit and tree against GitHub. `require_rust_uniffi=true` fails if no tag is available.
+Private releases require a read-only `LODY_RELEASES_TOKEN` with access to LodyAI/Lody.
+A Rust build checks the SwiftPM dependency graph and the production client symbol in the app link map.
+The engine remains opt-in under Developer Mode.
+
+For local arm64 Simulator development, run
+`apps/ios/scripts/build-rust-xcframework.sh --lody-repo /path/to/Lody --sim-only --profile dev-sim`.
+The packager uses the same static library layout as the release. Remove the two Rust paths in
+`packages/LodyKit/Vendor` to return to a WebView-only build.
 
 ---
 

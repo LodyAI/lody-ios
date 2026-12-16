@@ -465,7 +465,19 @@ final class E2EEFoundationTests: XCTestCase {
   }
 
   @MainActor
-  func testScanToJoinLeavesACodeFromASystemLinkAlone() {
+  func testScanToJoinConsumesPendingCodeOnceWithoutSubmitting() {
+    let code = "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
+    E2EESessionStore.shared.receivePendingPairing(code: code)
+    let scanner = E2EEPairingController(workspaceId: "ws", scansToJoin: true)
+    XCTAssertNil(E2EESessionStore.shared.pendingPairing)
+    XCTAssertEqual(scanner.model.codeInput, code)
+    XCTAssertEqual(scanner.model.status, "idle")
+    XCTAssertNil(scanner.model.pairingSessionId)
+    XCTAssertTrue(E2EEPairingController(scansToJoin: true).model.codeInput.isEmpty)
+  }
+
+  @MainActor
+  func testPreviewLeavesACodeFromASystemLinkAlone() {
     E2EESessionStore.shared.receivePendingPairing(code: "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8")
     defer { _ = E2EESessionStore.shared.consumePendingPairing() }
     _ = E2EEPairingController(scansToJoin: true, previewMode: true)
