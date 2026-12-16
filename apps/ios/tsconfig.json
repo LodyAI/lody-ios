@@ -7,7 +7,15 @@
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "skipLibCheck": true,
-    "lib": ["ES2023", "DOM"]
+    "lib": ["ES2023", "DOM"],
+    "paths": {
+      "@lody/genui": [
+        "../../../../../packages/genui/src/index.ts",
+        "../../../genui/src/index.ts"
+      ],
+      "acorn": ["../../node_modules/acorn"],
+      "acorn-jsx": ["../../node_modules/acorn-jsx"]
+    }
   },
-  "include": ["runtime/decoder/**/*.ts"]
+  "include": ["runtime/decoder/**/*.ts", "runtime/genui/**/*.ts"]
 }

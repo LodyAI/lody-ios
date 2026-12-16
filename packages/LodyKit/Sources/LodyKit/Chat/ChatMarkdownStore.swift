@@ -57,7 +57,7 @@ final class ChatMarkdownStore {
       views.removeAll()
       recent.removeAll()
       // Host-owned ```genui state is session-scoped: a new conversation starts fresh.
-      GenuiSurfaceStateStore.shared.reset()
+      GenuiBridge.shared.reset()
     }
   }
   var onRowLayoutChange: ((String) -> Void)?
@@ -105,7 +105,8 @@ final class ChatMarkdownStore {
     let blocks: [ChatMarkdownBlock]
     if !streaming, let first = parsed.document.first {
       // Completed messages keep one native selection range across paragraphs.
-      blocks = [ChatMarkdownBlock(node: first, content: FileMarkdownView.content(context))]
+      blocks = [ChatMarkdownBlock(node: first, content: FileMarkdownView.content(
+        context, genuiScope: MarkdownGenui.Scope(owner: id, firstBlock: 0)))]
     } else {
       blocks = parsed.document.enumerated().map { index, node -> ChatMarkdownBlock in
         if sameContext, let previous, previous.streaming == streaming,
@@ -113,7 +114,8 @@ final class ChatMarkdownStore {
           return previous.blocks[index]
         }
         let content = MarkdownContent(blocks: [node], rendered: context.rendered, highlightMaps: context.highlightMaps)
-        return ChatMarkdownBlock(node: node, content: FileMarkdownView.content(content, streaming: streaming))
+        return ChatMarkdownBlock(node: node, content: FileMarkdownView.content(
+          content, streaming: streaming, genuiScope: MarkdownGenui.Scope(owner: id, firstBlock: index)))
       }
     }
     entries[id] = Entry(text: text, secondary: secondary, streaming: streaming, context: context, math: parsed.mathContext, blocks: blocks)

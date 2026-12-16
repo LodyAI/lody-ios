@@ -20,26 +20,36 @@ enum MarkdownGenui {
     let streaming: Bool
   }
 
+  /// Where a surface sits, so its state survives streaming revisions and row reuse
+  /// without colliding with another message's surfaces (web `surfaceId`).
+  struct Scope {
+    /// The hosting message row.
+    let owner: String
+    /// Index of the first block passed in within the whole message: streaming rows
+    /// prepare one top-level block at a time.
+    let firstBlock: Int
+  }
+
   /// Rewrite each `genui` fence to a marker paragraph. A settled fence that cannot
   /// compile at all stays its original code block (the plain-code fallback).
-  static func blocks(_ nodes: [MarkdownBlockNode], streaming: Bool) -> [MarkdownBlockNode] {
-    var ordinal = 0
-    return nodes.rewrite { (node: MarkdownBlockNode) -> [MarkdownBlockNode] in
-      guard case let .codeBlock(language, source) = node,
-        language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "genui"
-      else { return [node] }
-      let id = "genui#\(ordinal)"
-      ordinal += 1
-      guard source.utf8.count <= maxSourceBytes else { return [node] }
-      if !streaming {
+  static func blocks(_ nodes: [MarkdownBlockNode], streaming: Bool, scope: Scope? = nil) -> [MarkdownBlockNode] {
+    nodes.enumerated().flatMap { offset, top -> [MarkdownBlockNode] in
+      var ordinal = 0
+      return [top].rewrite { (node: MarkdownBlockNode) -> [MarkdownBlockNode] in
+        guard case let .codeBlock(language, source) = node,
+          language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "genui"
+        else { return [node] }
+        // Without a host scope the source is the identity, as on web.
+        let id = scope.map { "\($0.owner)#\($0.firstBlock + offset).\(ordinal)" } ?? "code:\(source)"
+        ordinal += 1
+        guard source.utf8.count <= maxSourceBytes, GenuiBridge.shared.isAvailable else { return [node] }
         // An unparseable or empty settled surface degrades to its own fenced code.
-        let compiled = GenuiSurfaceCompiler.compile(source)
-        guard !compiled.view.isEmpty else { return [node] }
+        if !streaming, !GenuiBridge.shared.renderable(source) { return [node] }
+        let payload = (streaming ? "1" : "0")
+          + String(separator) + id
+          + String(separator) + source
+        return [.paragraph(content: [.text(marker + payload)])]
       }
-      let payload = (streaming ? "1" : "0")
-        + String(separator) + id
-        + String(separator) + source
-      return [.paragraph(content: [.text(marker + payload)])]
     }
   }
 

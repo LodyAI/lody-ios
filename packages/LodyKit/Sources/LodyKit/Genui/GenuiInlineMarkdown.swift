@@ -22,9 +22,7 @@ enum GenuiInlineMarkdown {
   }
 
   static func encode(_ tag: InlineTag) -> String {
-    var object: [String: GenuiValue] = [:]
-    for (key, value) in tag.props { object[key] = .string(value) }
-    let json = GenuiJSON.stringify(.object(object)) ?? "{}"
+    let json = (try? JSONEncoder().encode(tag.props)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     return marker + tag.tag + String(separator) + json + String(separator) + tag.text
   }
 
@@ -33,52 +31,31 @@ enum GenuiInlineMarkdown {
     let parts = String(text.dropFirst(marker.count))
       .split(separator: separator, maxSplits: 2, omittingEmptySubsequences: false)
     guard parts.count == 3 else { return nil }
-    var props: [String: String] = [:]
-    if case .object(let fields) = (try? GenuiJSON.parse(String(parts[1]))) ?? .undefined {
-      for (key, value) in fields { props[key] = value.jsString }
-    }
+    let props = (try? JSONDecoder().decode([String: String].self, from: Data(parts[1].utf8))) ?? [:]
     return InlineTag(tag: String(parts[0]), props: props, text: String(parts[2]))
   }
 
-  /// Parse one self-closing or opening inline tag from raw inline HTML. Rejects
-  /// expressions, spreads and element children (literal props only), matching the
-  /// inline contract.
-  static func parseTag(_ source: String) -> (tag: String, props: [String: String])? {
+  /// Parse one self-closing or opening inline tag from raw inline HTML with Lody's own
+  /// parser (web `remark-genui-inline` `tryParse`). Rejects expressions, spreads and
+  /// element children (literal props only), matching the inline contract.
+  static func parseTag(_ source: String) -> (tag: String, props: [String: String], selfClosing: Bool)? {
+    // Most inline HTML is not a catalog tag; skip the runtime for it.
     let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard trimmed.hasPrefix("<"), trimmed.hasSuffix(">") else { return nil }
-    let candidate: String
-    if trimmed.hasSuffix("/>") {
-      candidate = trimmed
-    } else {
-      candidate = String(trimmed.dropLast()) + "/>"
+    guard GenuiCatalog.inlineTags.contains(where: { trimmed.hasPrefix("<" + $0) }),
+      let parsed = GenuiBridge.shared.inlineTag(trimmed), GenuiCatalog.inlineTags.contains(parsed.tag)
+    else {
+      return nil
     }
-    guard let fragment = try? GenuiParser.parseView(candidate), fragment.children.count == 1,
-      case .element(let element) = fragment.children[0], GenuiCatalog.inlineTags.contains(element.tag)
-    else { return nil }
     var props: [String: String] = [:]
-    for prop in element.props {
-      switch prop {
-      case .spread:
-        return nil
-      case .attribute(let attribute):
-        switch attribute.value {
-        case .expression:
-          return nil
-        case .literal(let value):
-          switch value {
-          case .string(let text):
-            props[attribute.name] = text
-          case .number(let number):
-            props[attribute.name] = GenuiNumberFormat.string(number)
-          case .boolean(let flag):
-            props[attribute.name] = flag ? "true" : "false"
-          default:
-            return nil
-          }
-        }
+    for (name, value) in parsed.props {
+      switch value {
+      case .string(let text): props[name] = text
+      case .number(let number): props[name] = GenuiNumberFormat.string(number)
+      case .boolean(let flag): props[name] = flag ? "true" : "false"
+      default: return nil
       }
     }
-    return (element.tag, props)
+    return (parsed.tag, props, parsed.selfClosing)
   }
 
   /// The tag name of a closing inline HTML node (`</Badge>`), if any.

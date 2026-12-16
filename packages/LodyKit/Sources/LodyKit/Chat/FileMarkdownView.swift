@@ -16,10 +16,12 @@ final class FileMarkdownView: MarkdownTextView {
   /// `lody.sendPrompt` from a ```genui surface submits through the conversation's send path.
   var onGenuiPrompt: ((String) -> Void)?
 
-  static func content(_ source: MarkdownContent, streaming: Bool = false) -> MarkdownContent {
+  static func content(
+    _ source: MarkdownContent, streaming: Bool = false, genuiScope: MarkdownGenui.Scope? = nil
+  ) -> MarkdownContent {
     let ruby = MarkdownRuby.blocks(source.blocks)
     let withMermaid = streaming ? ruby : MarkdownMermaid.blocks(ruby)
-    let rendered = MarkdownGenui.blocks(withMermaid, streaming: streaming)
+    let rendered = MarkdownGenui.blocks(withMermaid, streaming: streaming, scope: genuiScope)
     let blocks = rewriteBlocks(rendered)
     return MarkdownContent(blocks: blocks, rendered: source.rendered, highlightMaps: source.highlightMaps, locale: source.locale)
   }
@@ -84,8 +86,7 @@ final class FileMarkdownView: MarkdownTextView {
         }
       case .html(let source):
         if let inline = GenuiInlineMarkdown.parseTag(source) {
-          let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
-          if trimmed.hasSuffix("/>") {
+          if inline.selfClosing {
             result.append(.text(GenuiInlineMarkdown.encode(GenuiInlineMarkdown.InlineTag(tag: inline.tag, props: inline.props, text: ""))))
           } else if let pair = genuiInlinePair(nodes, openingAt: index, tag: inline.tag) {
             let tag = GenuiInlineMarkdown.InlineTag(tag: inline.tag, props: inline.props, text: pair.text)

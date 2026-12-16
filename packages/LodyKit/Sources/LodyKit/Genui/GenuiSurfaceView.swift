@@ -12,11 +12,11 @@ import UIKit
 final class GenuiRenderContext {
   weak var runtime: GenuiSurfaceRuntime?
 
-  /// Invoke a callback prop (`onClick`, `onChange`, …) evaluated by this surface's
-  /// evaluator so budget and state stay shared with the program.
+  /// Invoke a callback prop (`onClick`, `onChange`, …) through the surface's runtime,
+  /// so budget and state stay shared with the program.
   func invoke(_ prop: GenuiValue?, arguments: [GenuiValue] = []) {
     guard let prop, let function = prop.asFunction, let runtime else { return }
-    _ = try? runtime.evaluator.callTopLevel(.function(function), arguments: arguments)
+    runtime.invoke(function, arguments: arguments)
   }
 }
 
@@ -1101,10 +1101,6 @@ final class GenuiSurfaceHost: GenuiBaseView {
     refresh()
   }
 
-  isolated deinit {
-    // The state store outlives surfaces; release the observer when this host goes.
-    runtime.onChange = nil
-  }
 
   func update(source: String, streaming: Bool) {
     if runtime.update(source: source, streaming: streaming) {

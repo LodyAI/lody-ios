@@ -75,7 +75,8 @@ enum GenuiRenderedTree {
       // `{cond && <Badge/>}` renders nothing when the condition is false.
       return []
     case .string(let text):
-      return [.text(text)]
+      // An empty text hole (`{false}` joined into text) renders nothing, as in React.
+      return text.isEmpty ? [] : [.text(text)]
     case .number(let number):
       return [.text(GenuiNumberFormat.string(number))]
     case .array(let items):
