@@ -6,7 +6,7 @@ UIKit iOS app in apps/ios; UI, state and coordinators live in LodyKit.
 
 ## 2. Environment
 
-Generate with `pnpm prebuild` and `pnpm --filter @lody-ios/ios pods`.
+Generate with `pnpm prebuild`.
 Use `pnpm verify:build` for a signed simulator build. `pnpm start` opens Xcode;
 there is no JavaScript development server. Runtime asset changes require
 `pnpm --filter @lody-ios/ios native:assets` before rebuilding.
@@ -19,7 +19,7 @@ lease a reusable `Lody * Verify` Simulator. For a build plus multiple checks, us
 `$LODY_VERIFY_UDID`; nested verify commands reuse that lease. Never call
 `simctl create` directly for local verification. Explicit `--udid` is reserved
 for a caller-owned device such as CI, which also owns its cleanup.
-For a local full run, `pnpm verify:ui --parallel --app <Lody.app>` leases separate
+For all offline phone smokes, `pnpm verify:ui --parallel --app <Lody.app>` leases separate
 Simulators for the native batches. Do not wrap parallel mode in a single-device
 lease. The runner launches with `--ui-verify`, disables account restoration and
 network access, and uses production controllers with deterministic services.
@@ -31,7 +31,7 @@ cache per checkout, and never copy the checkout into the temp directory to build
 credentials or connected machine is needed. See
 `apps/ios/verification/ui/README.md` for cases, evidence and CI setup.
 
-Official Lody Device Flow and simulator Keychain only. Inspect the simulator UI for existing login; never copy desktop credentials. No seeded account is provided. Unauthenticated checks must be reported separately from authenticated flows.
+For live regression use `apps/ios/verification/e2e/selfhost_e2e.py` with its isolated local self-host account. For production, use official Lody Device Flow and simulator Keychain only. Inspect the simulator UI for existing login; never copy desktop credentials. No seeded account is provided. Unauthenticated checks must be reported separately from authenticated flows.
 
 ## 4. Surfaces
 

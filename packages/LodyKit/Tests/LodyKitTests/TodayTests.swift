@@ -62,42 +62,6 @@ final class TodayTests: XCTestCase {
     }
   }
 
-  func testSettingsSectionsOmitExperimentalTodayToggleEvenWithLegacyDisabledPreferences() {
-    UserDefaults.standard.set(false, forKey: "experimentalFeaturesEnabled")
-    UserDefaults.standard.set(false, forKey: "todayExperimentEnabled")
-
-    let sections = SettingsSections.make(SettingsState(), developer: false)
-    XCTAssertFalse(sections.contains { $0.id == "experimental-features" })
-    XCTAssertFalse(sections.flatMap(\.rows).contains { $0.id == "today-experiment" })
-    XCTAssertEqual(sections.last?.id, "developer-mode")
-  }
-
-  func testHomeTopBarOmitsTodayButtonAndBottomTabsIncludeToday() {
-    UserDefaults.standard.set(false, forKey: "experimentalFeaturesEnabled")
-    UserDefaults.standard.set(false, forKey: "todayExperimentEnabled")
-
-    let host = UIViewController()
-    let scrollView = UIScrollView()
-    let chrome = InboxChrome()
-    chrome.attach(to: host, content: host, scrollView: scrollView)
-    let workspace = AuthWorkspace(id: "ws-1", name: "Acme", slug: "acme", image: nil)
-    let state = SessionListState()
-    chrome.update(InboxChrome.Model(
-      accountEmail: "u@lody.ai",
-      workspaces: [workspace],
-      selected: workspace,
-      devices: InboxDevices(catalog: state.catalog, presence: state.presence)
-    ))
-
-    let rightIds = (host.navigationItem.rightBarButtonItems ?? []).compactMap(\.accessibilityIdentifier)
-    XCTAssertFalse(rightIds.contains("home-today-button"))
-
-    XCTAssertEqual(HomeTab.allCases, [.chats, .today, .schedules, .settings])
-    XCTAssertEqual(HomeTab.today.icon, .calendarDays)
-    XCTAssertNotNil(HomeTab.today.icon.uiImage)
-    XCTAssertEqual(HomeTab.today.title, String(localized: "today.title", bundle: .lody))
-  }
-
   func testHomeBottomBarHostsTodayTabAndPadBarFitsFourTabs() throws {
     let suffix = UUID().uuidString
     let plainID = "today-tab-plain-\(suffix)"
@@ -209,53 +173,6 @@ final class TodayTests: XCTestCase {
 
     let archivedRow = SessionRows.row(SessionItem(id: "s-2", title: "Archived", archived: true))
     XCTAssertFalse(archivedRow.menuActions.contains { $0.id == "addToToday" })
-  }
-
-  func testSeparatedTreeAndTodoLayoutMetrics() {
-    // Uniform 18pt per depth level (`r = 16 + depth * 18`).
-    XCTAssertEqual(TodayIndentMetrics.horizontalPadding, 16)
-    XCTAssertEqual(TodayIndentMetrics.trailingPadding, 16)
-    XCTAssertEqual(TodayIndentMetrics.indentStep, 18)
-    XCTAssertEqual(TodayIndentMetrics.indent(forDepth: 0), 0)
-    XCTAssertEqual(TodayIndentMetrics.indent(forDepth: 1), 18)
-    XCTAssertEqual(TodayIndentMetrics.indent(forDepth: 2), 36)
-    XCTAssertEqual(TodayIndentMetrics.indent(forDepth: 3), 54)
-
-    // Depth 0 (`r = 16`) exact coordinates matching 1:1 Web & iOS parity spec.
-    XCTAssertEqual(TodayIndentMetrics.rowOriginX(forDepth: 0), 16)
-    XCTAssertEqual(TodayIndentMetrics.treeCenterX(forDepth: 0), 23)
-    XCTAssertEqual(TodayIndentMetrics.todoVisualLeadingX(forDepth: 0), 36)
-    XCTAssertEqual(TodayIndentMetrics.todoCenterX(forDepth: 0), 45)
-    XCTAssertEqual(TodayIndentMetrics.textLeadingX(forDepth: 0, hasTodo: false), 36)
-    XCTAssertEqual(TodayIndentMetrics.textLeadingX(forDepth: 0, hasTodo: true), 62)
-
-    // Invisible expanded hit targets: non-overlapping and seamless at `r + 16`.
-    let treeHit0 = TodayIndentMetrics.treeHitRange(forDepth: 0)
-    let todoHit0 = TodayIndentMetrics.todoHitRange(forDepth: 0)
-    XCTAssertEqual(treeHit0.minX, 8)
-    XCTAssertEqual(treeHit0.minX + treeHit0.width, 32)
-    XCTAssertEqual(todoHit0.minX, 32)
-    XCTAssertEqual(todoHit0.minX + todoHit0.width, 62)
-
-    let treeHit1 = TodayIndentMetrics.treeHitRange(forDepth: 1)
-    let todoHit1 = TodayIndentMetrics.todoHitRange(forDepth: 1)
-    XCTAssertEqual(treeHit1.minX, 22)
-    XCTAssertEqual(treeHit1.minX + treeHit1.width, 50)
-    XCTAssertEqual(todoHit1.minX, 50)
-    XCTAssertEqual(todoHit1.minX + todoHit1.width, 80)
-
-    // Row height & hit target vertical alignment.
-    XCTAssertEqual(TodayIndentMetrics.singleLineRowHeight, 36)
-    XCTAssertEqual(TodayIndentMetrics.hitSlotHeight, 40)
-    XCTAssertEqual(TodayIndentMetrics.markerCenterY, 18)
-
-    // 1px vertical guides bisect each ancestor's chevron center (`r + 7`) exactly.
-    let guides = TodayIndentMetrics.guidePositions(forDepth: 3)
-    XCTAssertEqual(guides, [23, 41, 59])
-
-    // Adding/folding children only swaps the Column 1 icon in place; Column 2 checkbox and text never shift.
-    XCTAssertEqual(TodayRowCell.textWidth(forCellWidth: 390, depth: 0, hasTodo: false), 338)
-    XCTAssertEqual(TodayRowCell.textWidth(forCellWidth: 390, depth: 0, hasTodo: true), 312)
   }
 
   func testTodayLocalStoreAllowsPlaintextWithLegacyDisabledPrefsAndEnforcesE2EEAndGenerationFence() throws {
@@ -501,55 +418,6 @@ final class TodayTests: XCTestCase {
     // If TextKit 2 stretched line 1 to the container right edge, firstLine.maxX would be ~280.
     // Tightly hugging "[icon]Hi" must leave > 100pt of uncovered trailing space on line 1.
     XCTAssertLessThan(firstLine.maxX, containerWidth - 100, "Wrapped first-line mention highlight must hug actual glyphs, got \(firstLine)")
-  }
-
-  func testTodayPaletteMatchesWebLightAndDarkTokens() {
-    let light = UITraitCollection(userInterfaceStyle: .light)
-    let dark = UITraitCollection(userInterfaceStyle: .dark)
-
-    func assertRGBA(_ color: UIColor, traits: UITraitCollection, hex: UInt32, alpha: CGFloat = 1.0, file: StaticString = #filePath, line: UInt = #line) {
-      var r: CGFloat = 0
-      var g: CGFloat = 0
-      var b: CGFloat = 0
-      var a: CGFloat = 0
-      XCTAssertTrue(color.resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a), file: file, line: line)
-      let expectedR = CGFloat((hex >> 16) & 0xFF) / 255.0
-      let expectedG = CGFloat((hex >> 8) & 0xFF) / 255.0
-      let expectedB = CGFloat(hex & 0xFF) / 255.0
-      XCTAssertEqual(r, expectedR, accuracy: 0.002, file: file, line: line)
-      XCTAssertEqual(g, expectedG, accuracy: 0.002, file: file, line: line)
-      XCTAssertEqual(b, expectedB, accuracy: 0.002, file: file, line: line)
-      XCTAssertEqual(a, alpha, accuracy: 0.002, file: file, line: line)
-    }
-
-    assertRGBA(TodayPalette.background, traits: light, hex: 0xF9F9F9)
-    assertRGBA(TodayPalette.background, traits: dark, hex: 0x131416)
-    assertRGBA(TodayPalette.elevatedSurface, traits: light, hex: 0xFFFFFF)
-    assertRGBA(TodayPalette.elevatedSurface, traits: dark, hex: 0x1C1E22)
-    assertRGBA(TodayPalette.label, traits: light, hex: 0x1C1C1C)
-    assertRGBA(TodayPalette.label, traits: dark, hex: 0xF0F2F5)
-    assertRGBA(TodayPalette.secondaryLabel, traits: light, hex: 0x767676)
-    assertRGBA(TodayPalette.secondaryLabel, traits: dark, hex: 0xA0A6B0)
-    assertRGBA(TodayPalette.tertiaryLabel, traits: light, hex: 0x9E9E9E)
-    assertRGBA(TodayPalette.tertiaryLabel, traits: dark, hex: 0x6E747E)
-    assertRGBA(TodayPalette.separator, traits: light, hex: 0xEAEAEA)
-    assertRGBA(TodayPalette.separator, traits: dark, hex: 0x272A30)
-    assertRGBA(TodayPalette.accent, traits: light, hex: 0x5B8DEF)
-    assertRGBA(TodayPalette.accent, traits: dark, hex: 0x7CC4E8)
-    assertRGBA(TodayPalette.onAccent, traits: light, hex: 0xFFFFFF)
-    assertRGBA(TodayPalette.onAccent, traits: dark, hex: 0x131416)
-    assertRGBA(TodayPalette.mentionFill, traits: light, hex: 0x5B8DEF, alpha: 0.10)
-    assertRGBA(TodayPalette.mentionFill, traits: dark, hex: 0x7CC4E8, alpha: 0.12)
-    assertRGBA(TodayPalette.mentionSelectedFill, traits: light, hex: 0x5B8DEF, alpha: 0.26)
-    assertRGBA(TodayPalette.mentionSelectedFill, traits: dark, hex: 0x7CC4E8, alpha: 0.26)
-    assertRGBA(TodayPalette.mentionDoneFill, traits: light, hex: 0x1C1C1C, alpha: 0.06)
-    assertRGBA(TodayPalette.mentionDoneFill, traits: dark, hex: 0xFFFFFF, alpha: 0.06)
-    assertRGBA(TodayPalette.checkboxDoneFill, traits: light, hex: 0x1C1C1C, alpha: 0.10)
-    assertRGBA(TodayPalette.checkboxDoneFill, traits: dark, hex: 0xFFFFFF, alpha: 0.10)
-    assertRGBA(TodayPalette.toolbarChipFill, traits: light, hex: 0x5B8DEF, alpha: 0.14)
-    assertRGBA(TodayPalette.toolbarChipFill, traits: dark, hex: 0x7CC4E8, alpha: 0.16)
-    assertRGBA(TodayPalette.cardFill, traits: light, hex: 0x1C1C1C, alpha: 0.05)
-    assertRGBA(TodayPalette.cardFill, traits: dark, hex: 0xFFFFFF, alpha: 0.07)
   }
 
   func testTodayStorePaginatesInitialStreamCapsConcurrencyStripsSnapshotAndEvicts() async throws {

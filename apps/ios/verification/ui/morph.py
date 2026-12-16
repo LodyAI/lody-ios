@@ -71,7 +71,7 @@ for action in ('close', 'backdrop', 'swipe', 'send'):
     if action == 'close':
         header = next(i['frame'] for i in ui.state() if i.get('AXLabel') == close)
         x, y = header['x'] + header['width'] / 2, header['y'] + header['height'] / 2
-        ui.axe('swipe', '--start-x', str(x), '--start-y', str(y),
+        ui.axe('drag', '--start-x', str(x), '--start-y', str(y),
                '--end-x', str(x), '--end-y', str(y + 45), '--duration', '1', '--post-delay', '1')
         ui.element('create-session-input')
         ui.capture('cancelled-drag')
@@ -81,7 +81,7 @@ for action in ('close', 'backdrop', 'swipe', 'send'):
         header = next(i['frame'] for i in ui.state() if i.get('AXLabel') == close)
         x, y = header['x'] + header['width'] / 2, header['y'] + header['height'] / 2
         mark('swipe-dismiss')
-        ui.axe('swipe', '--start-x', str(x), '--start-y', str(y),
+        ui.axe('drag', '--start-x', str(x), '--start-y', str(y),
                '--end-x', str(x), '--end-y', str(y + 450), '--duration', '.5', '--post-delay', '1')
     elif action == 'backdrop':
         mark('backdrop-dismiss')

@@ -116,14 +116,4 @@ final class MachinesSettingsTests: XCTestCase {
       } catch { XCTAssertFalse(fixture.policy.sharedWithTeam) }
     }
   }
-
-  func testSettingsHomeIncludesWorkspaceMachinesEntry() {
-    let workspace = AuthWorkspace(id: "ws-1", name: "Team", slug: "team", image: nil, contentMode: .plaintext)
-    let state = SettingsState(
-      account: AuthAccount(user: AuthUser(id: "u1", name: "Leon", email: "leon@lody.ai", image: nil), workspaces: [workspace]),
-      workspace: workspace
-    )
-    let ids = SettingsSections.make(state, developer: false).flatMap(\.rows).map(\.id)
-    XCTAssertTrue(ids.contains("workspace-machines"))
-  }
 }

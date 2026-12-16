@@ -98,7 +98,7 @@ All measurements are for the regular density at the default text size. Keep syst
 - Title is 14 pt regular, followed by the trailing time. My call: the model name follows the title after `·`, in `secondary`, when it fits.
 - **Tree line.** A 1 pt `rail` vertical line at x = 24 runs from below the parent's glyph down through the children. Each child gets an elbow into its glyph (a 12 pt horizontal run with a 7 pt bottom-leading corner radius). On the last child the vertical line stops at the elbow.
 - The parent's collapse/expand behavior stays. When collapsed, the parent shows its existing `collapsedValue` / urgent status, and no tree line is drawn.
-- **Collapse trigger (my call).** Keep UIKit's outline-disclosure accessory on parent rows, tinted `tertiary`, so VoiceOver and `home.py` keep working. It sits after the time. On a parent that is also an attention row, the Review capsule sits to the left of the disclosure. Board E omits the chevron only because the mock is static.
+- **Collapse trigger (my call).** Keep UIKit's outline-disclosure accessory on parent rows, tinted `tertiary`, to preserve VoiceOver navigation. It sits after the time. On a parent that is also an attention row, the Review capsule sits to the left of the disclosure. Board E omits the chevron only because the mock is static.
 
 **"More" row.** One line, about 40 pt, text at 46 pt, `secondary` color, no glyph.
 
@@ -183,7 +183,7 @@ Keep the existing rules that still hold: no green accent, native navigation and 
 
 - `pnpm check`, `pnpm bundle`, an iOS simulator build.
 - Before changing shared code, capture baselines for the inbox, project detail, archived, activity and an iPad sidebar, and for at least one settings page. The settings page must look unchanged afterward.
-- Update `apps/ios/verification/ui/inbox.py`, `home.py`, `home-workspace.py`, `appearance.py`, and the archived / activity / project cases, as needed: section order and row identity still hold. Add checks for:
+- Check section order and row identity in Home, archived, activity and project views. Cover the following details in the relevant package tests and UIKit review.
   - the header status line;
   - Ink as the default when no accent is stored;
   - an explicit accent choice that persists;

@@ -1,87 +1,86 @@
-# iOS Self-Host E2E Driver
+# Tier 2 on a local self-host
 
-Real-Simulator end-to-end verification against a local HTTPS self-host backend.
+Run the signed Simulator app without `--ui-verify`. The driver uses the real
+Lody CLI daemon, scripted ACP agent, HTTPS listeners and Riverrun store. Reserve
+[offline UIKit smokes](../ui/README.md) for geometry, gestures and transitions.
 
-Key guarantees:
+## Start an isolated run
 
-- **Zero test theater**: Launches the real `Lody.app` **without** `--ui-verify`. Rust runs set `SIMCTL_CHILD_LODY_E2E_REQUIRE_RUST_LINKED=1` and `SIMCTL_CHILD_LODY_E2E_FORBID_WEBVIEW=1`. The app aborts on missing UniFFI linkage or WebView construction. The `rust_startup` step requires both gates, a zero construction count and workspace Ready in the app log. Verify the token response separately in the server access log because Rust can defer token minting.
-- **Fast iteration**: Reuses a warm `Lody Selfhost E2E Verify` Simulator, caches trusted Root CA hashes across runs (no repeated reboots), uses APFS `cp -cR` snapshots for `<50ms` app container resets, enables Xcode 26/27 `COMPILATION_CACHE_ENABLE_CACHING=YES`, and batches AXe 1.8 interactions.
-- **Diagnostics-first**: Emits structured `report.json`, per-step timings, screenshots, Simulator unified logs (`simulator.log`), and backend `/__state` snapshots under `.artifacts/e2e-selfhost/<run-id>/`.
+Use a Mac with Xcode, AXe, mkcert, the iOS dependencies, and a linked Rust
+Simulator build. The companion Lody checkout needs its installed dependencies,
+Node 24, the connected dev-custody CLI and `lody-scripted-acp` in
+`apps/cli-rs/target/debug`. Use a version of `mobile-selfhost-server.mts` with
+`--split-origins`, `--no-seed-e2ee` and the canary audit endpoint.
 
-## Usage
-
-### 1. Explicit backend parameters
-
-```sh
-pnpm e2e:selfhost -- \
-  --backend https://127.0.0.1:18443 \
-  --ca /path/to/rootCA.pem \
-  --email e2e@lody.local \
-  --password 'secret' \
-  --engine webview \
-  --scenario login-smoke
-```
-
-### 2. Zero-copy integration with `mobile-selfhost-server.mts --ready-file`
+From the iOS repository, set `LODY_ROOT` to that checkout's absolute path.
+Run one scenario at a time per backend. Create a fresh backend for each
+encrypted run. Keep the terminal open until the driver exits.
 
 ```sh
-pnpm e2e:selfhost -- \
-  --ready-file /tmp/selfhost-ready.json \
-  --engine rust \
-  --scenario chat-roundtrip --reset-app
+umask 077
+IOS=$PWD
+RUN=$(mktemp -d)
+echo "$RUN"
+cd "$LODY_ROOT"
+LODY_E2E_ACCESS_LOG="$RUN/http.jsonl" node --no-use-env-proxy \
+  --require "$IOS/apps/ios/verification/e2e/observe.cjs" \
+  --import ./apps/electron/scripts/node-test-ts-resolve.mjs \
+  ./apps/cli-rs/parity-e2e/mobile-selfhost-server.mts \
+  --split-origins --no-seed-e2ee --port 0 \
+  --cert-dir "$RUN/certs" --ready-file "$RUN/ready.json"
 ```
 
-With `--reset-app`, the Rust round trip requires an email sign-in. Home must
-announce one online device. New chats use `sample-repo`. Pass `--session-id` to
-send into a specific existing session. Each run generates a fresh `[MARK:…]`
-prompt. The user bubble and exact scripted Echo must belong to one turn, and
-`/__state` must return both texts in the same session. After a successful
-`simctl terminate`, the driver reopens that session by ID and checks the same
-turn under a new PID. Both processes must independently pass the Rust gates.
-
-For a second run, POST to `/__reset` on the same local server, record its
-`resetMs`, then repeat the command with `--no-rebuild`. Compare the two
-`report.json` files, the daemon's scripted ACP prompt markers and the HTTP
-statuses in the server access log. Keep the ready file and raw artifacts private.
-
-#### Check turn controls on the scripted daemon
-
-In the restarted conversation, send `[MARK:<hex>] [SCRIPTED:PERMISSION:Confirm <hex>]`
-with a fresh marker. Tap **Allow once**. Check for `respondPermission` returning
-`accepted`, a matching ACP `permission-outcome` and the visible reply
-`Permission outcome: allow-once`.
-
-Send `[MARK:<hex>] [SCRIPTED:HOLD:<absolute temporary directory>]` with
-another marker and an empty directory on the daemon host. Wait for
-`Hold started.` and the daemon's `entered` file. Queue a second message,
-delete it from **Up next** and check that `manageMessageQueue` returned `ok`.
-Tap **Stop** and check both `controlTurn` returning `stopped` and the matching
-ACP `prompt-end` with `stop_reason=cancelled`. Check decoded results under
-the restarted PID in the Simulator log with `webViews=0`.
-
-### 3. Read an existing scripted ACP turn through Rust
-
-Use a completed daemon session with a unique prompt and a matching `Echo: <prompt>` reply.
-Confirm the title in Meta and read back both turns from the workspace's Roost
-`{ws}:sh:{sid}` stream before launching. The Loro message count in `/__state`
-does not establish Roost history.
+In another terminal at the iOS root, use the same `RUN` and `LODY_ROOT`.
+The driver leases a Simulator, trusts the test CA, builds for the three
+configured origins and resets the test app. Use only a disposable test device.
+Use Node 24 for the companion daemon. For a prebuilt signed product add
+`--no-rebuild --app /absolute/path/to/Lody.app`. The three origins must match.
 
 ```sh
-pnpm e2e:selfhost -- \
-  --ready-file /tmp/lody-s2-ready.json --reset-app \
-  --engine rust --scenario rust-history --session-id "$SESSION_ID" --nonce "$PROMPT"
+LODY_LORO_STREAMS_WS_ENABLED=1 pnpm e2e:selfhost -- \
+  --engine rust --scenario permission-recovery --split-origins \
+  --ready-file "$RUN/ready.json" --access-log "$RUN/http.jsonl"
+
+LODY_LORO_STREAMS_WS_ENABLED=1 pnpm e2e:selfhost -- \
+  --engine rust --scenario e2ee-all --split-origins \
+  --ready-file "$RUN/ready.json" --access-log "$RUN/http.jsonl" \
+  --lody-root "$LODY_ROOT"
 ```
 
-The driver taps the session row on Home, checks both AX identifiers against the
-same turn, captures `06-history.png` and returns to Home. The Debug build also
-queries `sessionLiveStatus` after opening. The driver checks the launch PID's log
-for the open, decoded session, status and close. Check HTTP statuses in the
-server access log separately. Keep raw logs, AX trees and credentials private.
+Stop the server after the run. Keep credentials, recovery exports, captures,
+logs and reports private. Remove the temporary directory and test exports
+when finished. The driver writes `report.json`, Simulator logs, AX snapshots
+and screenshots under `.artifacts/e2e-selfhost/<run-id>/` or `--output`.
 
-### Useful flags
+## Required evidence
 
-- `--no-rebuild`: Skip `prebuild` / `verify:build` and reuse the already-built `Lody.app` from DerivedData (or `--app <path>`).
-- `--reset-app`: Restore the clean App data container via APFS `cp -cR` before launching.
-- `--engine webview|rust`: Select `SIMCTL_CHILD_LODY_USE_RUST_RUNTIME=0|1`.
-- `--scenario login-smoke|chat-roundtrip|rust-history`: Sign in to Home, send and verify a new turn across relaunch, or open an existing scripted turn.
-- `--udid <udid>`: Run against a caller-owned Simulator instead of leasing a warm pool Simulator.
+| Scenario              | Checks                                                                                                                                                                                                                                                                     |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plaintext`           | Email sign-in, exact user and Echo bubbles in one turn, matching server session, cold restart under a new PID, Stop on a held turn, cancelled ACP result and successful follow-up.                                                                                         |
+| `permission-recovery` | The plaintext checks plus Reject and Allow once. Each choice needs the corresponding runtime result, ACP outcome and visible reply. Then force the scripted agent to exit, require a new failure row and verify a fresh Echo from another ACP process in the same session. |
+| `e2ee-chat`           | Create an encrypted workspace, save recovery material, verify unlock, check a matching machine claim and approve it explicitly. Require paired daemon unlock, remote Echo and the original turn after relaunch.                                                            |
+| `e2ee-today`          | Encrypted chat plus a new note, advancing encrypted day stream and exact row identity and text after another cold restart. Reject `WriterNotBound`.                                                                                                                        |
+| `e2ee-files`          | Encrypted chat plus authenticated upload and download, ciphertext digest and size, decrypted preview bytes, then a new project file visible via encrypted `file/list-dir` with a matched Streams request and response.                                                     |
+| `e2ee-all`            | Run chat, Today and files in one fresh encrypted workspace.                                                                                                                                                                                                                |
+
+Every live scenario requires Rust and UI sign-in. Each app process must report
+`linked=1 forbidWebView=1 webViews=0` and reach Ready for the active workspace.
+Encrypted scenarios register fresh canaries before sending. They require
+explicit zero server violations and scan local server storage and captured
+traffic for plaintext. The local observer records HTTPS metadata and
+encrypted file bytes. It neither serves requests nor stores bearer tokens.
+
+`--split-origins` additionally requires three distinct loopback HTTPS ports,
+successful control RPC, Site and Worker traffic, zero Site E2EE RPCs, zero
+Site 410 and 403 responses and correct RPC and Streams routing. A missing
+access log, absent traffic or missing canary evidence fails verification.
+The observer is required for split mode and all encrypted scenarios.
+
+## Targeted diagnostics
+
+Use `--scenario login-smoke` for sign-in only, `chat-roundtrip --reset-app`
+for the plaintext turn across restart, or `rust-history --engine rust
+--session-id "$SID" --nonce "$PROMPT"` for a pre-existing scripted ACP turn.
+The history check reads both bubbles, opens and closes the exact session,
+and requires the runtime's live status. See `--help` for explicit HTTPS
+configuration, timeouts and caller-owned Simulator options.

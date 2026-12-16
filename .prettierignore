@@ -7,7 +7,6 @@ apps/ios/.generated/
 node_modules/
 .expo/
 dist/
-apps/ios/verification/kit/chat/throw-tuner.html
 
 .acceptances/
 apps/ios/vendor

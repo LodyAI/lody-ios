@@ -27,8 +27,8 @@
 - `apps/mobile/src/cloud/catalog/CatalogProvider.tsx`
 - `apps/mobile/src/cloud/catalog/connection.ts`
 - `apps/mobile/modules/lody-kit/ios/List/LodyGroupedList.swift`
-- `apps/mobile/verification/ui/home.py`
-- `apps/mobile/verification/ui/project-history-entry.py`
+- 旧版界面用例 `home`
+- 旧版界面用例 `project-history-entry`
 
 ## 工作内容
 

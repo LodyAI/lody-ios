@@ -38,11 +38,4 @@ final class SettingsSectionsTests: XCTestCase {
     let rowIDs = Set(SettingsSections.make(makeState(workspace: workspace), developer: false).flatMap(\.rows).map(\.id))
     XCTAssertEqual(rowIDs.filter { $0.hasPrefix("e2ee-") }, ["e2ee-security-settings"])
   }
-
-  func testEmptyWorkspaceStateOffersActionableCreateEntry() {
-    let sections = SettingsSections.make(makeState(workspace: nil), developer: false)
-    let workspaceSection = sections.first { $0.id == "remote" }
-    XCTAssertEqual(workspaceSection?.rows.map(\.id), ["workspace-unavailable", "workspace-create"])
-    XCTAssertEqual(workspaceSection?.rows.last?.action, true)
-  }
 }

@@ -4,7 +4,7 @@ The runner installs a signed native `Lody.app`, launches it with `--ui-verify`,
 and opens independently resettable Debug scenes through `lody://debug` links.
 There is no Metro server, React inspector or JavaScript UI bundle. Auth restoration,
 OneSignal initialization and external networking are disabled in this mode.
-Production UIKit controllers receive deterministic catalog data or scripted services.
+These smokes cover native interaction and geometry only. Use the [self-host driver](../e2e/README.md) for end-to-end behavior.
 
 ## Run
 
@@ -14,12 +14,10 @@ Generate with `pnpm prebuild`.
 
 ```sh
 pnpm verify:simulator --name 'Native regression' -- bash -c '
-  pnpm verify:build
-  pnpm verify:ui --suite core --require-video --app /absolute/path/to/Lody.app
+  app=$(pnpm --silent verify:build) && pnpm verify:ui --suite core --require-video --app "$app"
 '
-pnpm verify:ui --case create-parity --app /absolute/path/to/Lody.app
+pnpm verify:ui --case create-keyboard --app /absolute/path/to/Lody.app
 pnpm verify:ui --parallel --app /absolute/path/to/Lody.app
-pnpm verify:native
 swift test --package-path packages/lody-core
 ```
 
@@ -36,48 +34,16 @@ simulators, including CI. Never create unmanaged local simulators.
 The runner establishes the English software keyboard and offline baseline once
 per batch, then launches a fresh app for each case. Run English only (`en`,
 `en_US`). Individual cases default to light and dark; core suites default to light.
-`--embedded` is accepted only for old callers and has no effect.
-
-`LODY_UI_PENDING_ONLY=1 pnpm verify:ui --case send --require-video --app /absolute/path/to/Lody.app`
-checks only the pending message's Check and continue / Remove locally actions,
-retained identity and delivery-only state. The full `send` case also exercises
-these actions after its offline send, failure and reply scenarios.
 
 ## Case inventory
 
-`run.py` owns the executable inventory; `--help` lists available cases and suites.
+`run.py --help` lists the cases in `smoke_cases.py`. CI runs the light-only
+`core-home` (navigation and grouping) and `core-send` (keyboard and normal send
+scroll) suites. Use `--case` for light and dark recordings.
 
-| Suite / batch                           | Coverage                                                                                                                                                |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `core`                                  | Onboarding, Home → Settings/Debug, navigation, sending, native session, create parity                                                                   |
-| `core-home` / `core-send`               | The corresponding halves of core                                                                                                                        |
-| `pages` batch                           | Home/workspaces, creation/model memory, project/branch/history/directory, activity, notifications, diagnostics and preferences (including the app icon) |
-| `send` batch                            | Text send, queued/guide/interrupt turns, rounds, scroll behavior, session tools, permissions, editing, sharing, agent errors and native diffs/files     |
-| `settings-workspace` / `settings` batch | Agents, prompt shortcuts, project visibility, GitHub, usage, agent roles and workspace members                                                          |
-| Individual iPad cases                   | Adaptive split, creation, chrome, sidebar, devices, search, deletion and wide panels                                                                    |
-| `toast`                                 | Archive/restore completion, archive failure, warning and copy notifications: localized accessibility labels, rendered glyph colors and dismissal        |
-
-`home-grouping-crash` (also in `pages`) launches the offline Home fixture with
-`--ui-verify-sticky-groups`: 54 conversations across three projects. It switches
-time/project/status grouping eight times while scrolled and checks that rows,
-semantic headings and the app process survive. Run it in light and dark with:
-
-```sh
-pnpm verify:ui --case home-grouping-crash --require-video --app /absolute/path/to/Lody.app
-```
-
-`home-status-drag` uses AXe 2.1 or newer for `drag --hold`. It checks a straight
-vertical drag within Focus, a drop onto an empty pin section, and the native menu
-on a stationary long press. Run it with `--case home-status-drag --require-video`.
-
-`home-status-parity` checks an eight-day idle conversation and two explicitly
-settled conversations across Status, Time and Project. It exercises pinned
-Settle, Undo, parent search, changing and detaching a parent, and the pinned
-conversation's status menu. `home-status-children` folds the same family after
-moving each child to a pin section, checks the remaining attention counts and
-verifies the notice and rollback for a refused drop. Both use the offline
-catalog. Run each separately with `--case home-status-parity --require-video`
-and `--case home-status-children --require-video`.
+- The `pages` batch covers edge navigation, pinned headers during regrouping, status drags, creation morphs and project sheet zoom.
+- The `send` batch covers keyboard dismissal, composer resizing and send-scroll landing for normal, guide and queue modes.
+- Run `ipad-sidebar`, `ipad-create`, `ipad-chrome`, `ipad-today-pin` and `pad-layout` individually to lease an iPad.
 
 `pad-layout` checks rotation and size-class changes with a retained conversation,
 its draft and sheets, and returns to Chats to exercise a row after each compact
@@ -91,10 +57,6 @@ process alone is insufficient: a detached list can leave an otherwise responsive
 tab bar above blank content. AXe 1.8 derives landscape touch mapping from the app
 window; use portrait hardware coordinates for this windowed check.
 
-The native boundaries are `LodyShell`, `AuthSession`, `CatalogSession`,
-`OutboxSession`, `LodyCore.AppRouting`, and feature preview controllers.
-Add checks to the runner inventory and exercise production controllers.
-
 ## Evidence and behavior
 
 Each run writes `results.json`, environment/readiness timings, AX snapshots,
@@ -107,11 +69,6 @@ text entry; tap individual keys only when testing the key itself. Prefer observa
 readiness over sleeps. Use `axe drag` for UIKit pan/edge gestures. Shared controls
 must be exercised in every affected host.
 
-Before changing the new-session form, capture `create-parity` from the previous
-build, then compare with `parity-diff.py`. Preserve both screenshots and video.
-Native policy checks cover persistence-before-dispatch, account/workspace routing,
-share inbox ingestion, watchdog recovery and no replay of uncertain writes.
-
 Offline fixtures do not establish deployed Cloud/CLI compatibility, real APNs,
 physical camera behavior or haptics. Those need separate app-authorized checks.
 No desktop credentials, real turns or private user data belong in fixtures.
@@ -119,31 +76,3 @@ No desktop credentials, real turns or private user data belong in fixtures.
 For visual/interaction requirement alignment only, export a finished run with
 `acceptance-round.py` and ingest its claims through the acceptance tool. Ordinary
 regression runs remain programmatic gates and are not ingested.
-
-### Conversation proposal and file cards
-
-`proposal-cards` uses Debug-only synthetic transcript scenes for Role creation,
-updates, owner-only actions, saved/dismissed receipts, schedule creation/Open,
-schedule edit proposals (current/proposed values, prompt diff, Apply, stale,
-deleted and owner-only states), system notices (fork origin, resumed history,
-agent warning, worktree script, a hidden unknown notice), failed and pending
-decisions, and agent-shared PDF/Markdown files. The runner
-captures light/dark appearances and exercises the fixture's decision transitions
-through production card controls. It does not verify cloud persistence or file downloads.
-
-```sh
-pnpm verify:ui --case proposal-cards --require-video --app /absolute/path/to/Lody.app
-```
-
-### Conversation usage
-
-`session-preview-usage` renders the production conversation with a synthetic 42%
-context ring beside Send. `session-preview-usage-popup` opens its native usage
-popover (84K / 200K, weekly and five-hour meters). The fixture clock is fixed;
-reset-time arrows independently toggle relative and concrete dates. These Debug
-scenes are reachable with `lody:///debug?verifyCase=<scene>` under `--ui-verify`.
-When AXe is unavailable, launch with `--ui-verify --ui-review-usage` or
-`--ui-verify --ui-review-usage-popup` using `simctl launch`; these bypass the
-Simulator's external-URL confirmation, not product navigation. Native `message-details` checks
-context normalization/window ordering/reset mode; `remote-settings` checks exact
-account, model and capability quota selection. Neither scene performs cloud I/O.

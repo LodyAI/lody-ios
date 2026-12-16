@@ -32,17 +32,17 @@ Active (first responder):
 
 - [ ] `git switch -c feat/composer-pill-sheet`
 - [ ] Build main's current state: `pnpm verify:build`
-- [ ] Capture before-evidence: `create-parity`, `composer-glass`, `composer-glass-chat`, `composer-fullscreen` into `.artifacts/before-<case>`.
+- [ ] Capture the creation and chat composers before changing their resting, focused and expanded states.
 
 Expected: every case PASS on the old build; screenshots saved for parity review.
 
 ### Task 1: Pill ↔ sheet surface
 
-- [ ] Rewrite `composer-glass.py` for the new geometry (RED on the old build): at rest Add is inside the capsule and no send is visible when empty; focused input spans the full composer width, sits on the keyboard, Add and Send share the toolbar baseline.
+- [ ] Check the new geometry on the Simulator. At rest Add is inside the capsule and no send is visible when empty; focused input spans the full composer width, sits on the keyboard, Add and Send share the toolbar baseline.
 - [ ] Replace `ChatComposerLiquidGlassSurfaceLayout` with a pill/sheet layout; remove the separate attach surface.
 - [ ] Send visibility rule at rest.
 
-Test: `composer-glass` and `composer-glass-chat` PASS light + dark.
+Review both composer surfaces in light and dark appearances.
 
 ### Task 2: Resting draft and attachments
 
@@ -66,10 +66,10 @@ Test: `mentions` (and `mentions-production` if offline-capable) PASS.
 
 ### Task 5: Grabber → full screen
 
-- [ ] Rewrite `composer-fullscreen.py` for the grabber (drag up, release past snap → format bar visible; drag down → default; tap toggles; send collapses).
+- [ ] Exercise the grabber (drag up, release past snap → format bar visible; drag down → default; tap toggles; send collapses).
 - [ ] Grabber view + pan, progress-driven input height / format bar / dim; remove the expand button.
 
-Test: `composer-fullscreen` PASS light + dark, with video.
+Review a recording of the expanded composer in both appearances.
 
 ### Task 6: Stack order above the capsule
 
@@ -79,10 +79,10 @@ Test: the existing queue / notice checks PASS; screenshot both states.
 
 ### Task 7: Other hosts
 
-- [ ] New-session form: sheet without grabber; `composer` and `create-parity` checks; compare with the before-baseline.
+- [ ] New-session form: sheet without grabber; run `create-composer-resize`; compare with the before-baseline.
 - [ ] Share Extension compiles and renders the same composer.
 
-Test: `composer`, `create-parity` PASS; Share Extension target builds.
+Verify `create-composer-resize` and build the Share Extension target.
 
 ### Task 8: Whole-branch verification
 
