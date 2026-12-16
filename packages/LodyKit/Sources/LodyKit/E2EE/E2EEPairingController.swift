@@ -146,9 +146,7 @@ final class E2EEPairingModel: ObservableObject {
       if !previewMode { Self.withdraw(attemptId: attemptId, pairingCode: pairingCode) }
     }
     performPairStart = { params in
-      guard let runtime = DataRuntime.current else {
-        throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-      }
+      let runtime = try DataRuntime.requireCurrent()
       return try await runtime.performE2EE(
         RuntimeContract.Calls.E2eePairStart.self,
         params,
@@ -438,9 +436,7 @@ final class E2EEPairingModel: ObservableObject {
         return
       }
       do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent()
         let result = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eeAutoPair.self,
           RuntimeContract.E2eeAutoPairParams(
@@ -551,9 +547,7 @@ final class E2EEPairingModel: ObservableObject {
         return
       }
       do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent()
         let result = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eePairStart.self,
           RuntimeContract.E2eePairStartParams(
@@ -596,9 +590,7 @@ final class E2EEPairingModel: ObservableObject {
         return
       }
       do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent()
         let result = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eePairStart.self,
           RuntimeContract.E2eePairStartParams(mode: .approver, workspaceId: workspaceId),
@@ -634,9 +626,7 @@ final class E2EEPairingModel: ObservableObject {
         return
       }
       do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent()
         let autoPairIdToComplete = params.autoPairId
         let result = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eePairApprove.self,

@@ -4,18 +4,20 @@ import XCTest
 
 @MainActor
 final class TodayTests: XCTestCase {
-  override func setUp() {
-    super.setUp()
-    UserDefaults.standard.removeObject(forKey: "experimentalFeaturesEnabled")
-    UserDefaults.standard.removeObject(forKey: "todayExperimentEnabled")
-    TodayPinnedPreferences.resetForTesting()
+  override func setUp() async throws {
+    try await super.setUp()
+    resetPreferences()
   }
 
-  override func tearDown() {
+  override func tearDown() async throws {
+    resetPreferences()
+    try await super.tearDown()
+  }
+
+  private func resetPreferences() {
     UserDefaults.standard.removeObject(forKey: "experimentalFeaturesEnabled")
     UserDefaults.standard.removeObject(forKey: "todayExperimentEnabled")
     TodayPinnedPreferences.resetForTesting()
-    super.tearDown()
   }
 
   func testAllNineBatchActionsFitIn360Points() {
@@ -616,7 +618,7 @@ final class TodayTests: XCTestCase {
     defer { store.dispose() }
 
     store.start()
-    for _ in 0..<40 where store.pages.count < 3 {
+    for _ in 0..<40 where store.loadedPageCount < 3 {
       try await Task.sleep(for: .milliseconds(15))
     }
 
@@ -629,7 +631,7 @@ final class TodayTests: XCTestCase {
     // Snapshot base64 is persisted to LocalStore and immediately stripped from in-memory pages.
     XCTAssertEqual(persistedSnapshots.count, 3)
     for date in store.streamDates {
-      XCTAssertNil(store.pages[date]?.snapshotBase64)
+      XCTAssertNil(store.page(for: date)?.snapshotBase64)
       XCTAssertEqual(store.row(date: date, nodeId: "row-\(date)")?.text, "Notes for \(date)")
     }
 
@@ -638,7 +640,7 @@ final class TodayTests: XCTestCase {
       let tail = store.streamDates.last!
       store.updateVisibleWindow(visibleDates: [tail])
       let expectedCount = min(allDates.count, 3 + (step + 1) * 3)
-      for _ in 0..<60 where store.pages.count < expectedCount && closedDates.isEmpty {
+      for _ in 0..<60 where store.loadedPageCount < expectedCount && closedDates.isEmpty {
         try await Task.sleep(for: .milliseconds(15))
       }
       if step == 0 {
@@ -651,7 +653,7 @@ final class TodayTests: XCTestCase {
     XCTAssertFalse(closedDates.isEmpty)
     for closed in closedDates {
       if let idx = allDates.firstIndex(of: closed), idx > 3 {
-        XCTAssertNil(store.pages[closed], "Closed page \(closed) below viewport should be evicted from memory")
+        XCTAssertNil(store.page(for: closed), "Closed page \(closed) below viewport should be evicted from memory")
       }
     }
   }
@@ -1105,15 +1107,15 @@ final class TodayTests: XCTestCase {
       source: SessionSource(changes: [], read: { state }, write: { _, _, _ in }), service: service)
     defer { store.dispose() }
     store.ensureDateLoaded(date)
-    for _ in 0..<100 where store.pages[date] == nil { await Task.yield() }
-    XCTAssertEqual(store.pages[date]?.syncState, .offline)
-    XCTAssertNil(store.saveStates[date])
+    for _ in 0..<100 where store.page(for: date) == nil { await Task.yield() }
+    XCTAssertEqual(store.page(for: date)?.syncState, .offline)
+    XCTAssertNil(store.saveState(for: date))
     store.retrySync(date: date)
     store.retrySync(date: date)
-    for _ in 0..<100 where store.saveStates[date] == .retrying { await Task.yield() }
+    for _ in 0..<100 where store.saveState(for: date) == .retrying { await Task.yield() }
     XCTAssertEqual(opens, 2)
-    XCTAssertEqual(store.pages[date]?.syncState, .live)
-    XCTAssertNil(store.saveStates[date])
+    XCTAssertEqual(store.page(for: date)?.syncState, .live)
+    XCTAssertNil(store.saveState(for: date))
     XCTAssertFalse(TodayStore.SaveState.datesFailed(code: "network_error").shouldShowErrorToast)
     XCTAssertFalse(TodayStore.SaveState.syncFailed(code: "offline").shouldShowErrorToast)
     XCTAssertTrue(TodayStore.SaveState.writeFailed(code: "WriterNotBound").shouldShowErrorToast)
@@ -1144,18 +1146,18 @@ final class TodayTests: XCTestCase {
     defer { store.dispose() }
     var observed: [TodayStore.SaveState] = []
     store.onChange = { [weak store] change in
-      if change.changedDates.contains(date), let state = store?.saveStates[date] { observed.append(state) }
+      if change.changedDates.contains(date), let state = store?.saveState(for: date) { observed.append(state) }
     }
     let result = await store.runCommand(date: date, command: .insertFirst(.init(text: "once")))
     XCTAssertNil(result)
     XCTAssertEqual(observed.last, .writeFailed(code: "today_command"))
     store.retrySync(date: date)
     XCTAssertEqual(observed.last, .retrying)
-    for _ in 0..<100 where store.saveStates[date] == .retrying { await Task.yield() }
+    for _ in 0..<100 where store.saveState(for: date) == .retrying { await Task.yield() }
     XCTAssertEqual(observed.last, .syncFailed(code: "network_error"))
     store.retrySync(date: date)
-    for _ in 0..<100 where store.saveStates[date] != nil { await Task.yield() }
-    XCTAssertNil(store.saveStates[date])
+    for _ in 0..<100 where store.saveState(for: date) != nil { await Task.yield() }
+    XCTAssertNil(store.saveState(for: date))
     XCTAssertEqual(opens, 3)
     XCTAssertEqual(writes, 1)
   }

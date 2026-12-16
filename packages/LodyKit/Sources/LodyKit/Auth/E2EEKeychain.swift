@@ -2,6 +2,69 @@ import CryptoKit
 import Foundation
 import Security
 
+/// Only a missing generic password is absence. All other read failures propagate.
+struct DeviceKeychain {
+  let service: String
+  let failure: (OSStatus) -> Error
+
+  private func query(_ account: String?) -> [String: Any] {
+    var values: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: service,
+      kSecAttrSynchronizable as String: false,
+    ]
+    values[kSecAttrAccount as String] = account
+    return values
+  }
+
+  func read(_ account: String) throws -> (data: Data, metadata: Data?)? {
+    var lookup = query(account)
+    lookup[kSecReturnData as String] = true
+    lookup[kSecReturnAttributes as String] = true
+    lookup[kSecMatchLimit as String] = kSecMatchLimitOne
+    var result: CFTypeRef?
+    let status = SecItemCopyMatching(lookup as CFDictionary, &result)
+    if status == errSecItemNotFound { return nil }
+    guard status == errSecSuccess else { throw failure(status) }
+    guard let row = result as? [String: Any], let data = row[kSecValueData as String] as? Data else {
+      throw failure(errSecDecode)
+    }
+    return (data, row[kSecAttrGeneric as String] as? Data)
+  }
+
+  func write(_ account: String, data: Data, metadata: Data? = nil) throws {
+    let base = query(account)
+    var values: [String: Any] = [kSecValueData as String: data]
+    values[kSecAttrGeneric as String] = metadata
+    var status = SecItemUpdate(base as CFDictionary, values as CFDictionary)
+    if status == errSecItemNotFound {
+      values[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+      status = SecItemAdd(base.merging(values) { _, value in value } as CFDictionary, nil)
+    }
+    guard status == errSecSuccess else { throw failure(status) }
+  }
+
+  func delete(_ account: String?) throws {
+    let status = SecItemDelete(query(account) as CFDictionary)
+    guard status == errSecSuccess || status == errSecItemNotFound else { throw failure(status) }
+  }
+
+  func deleteMatching(_ matches: (String) -> Bool) throws {
+    var lookup = query(nil)
+    lookup[kSecReturnAttributes as String] = true
+    lookup[kSecMatchLimit as String] = kSecMatchLimitAll
+    var result: CFTypeRef?
+    let status = SecItemCopyMatching(lookup as CFDictionary, &result)
+    if status == errSecItemNotFound { return }
+    guard status == errSecSuccess else { throw failure(status) }
+    guard let rows = result as? [[String: Any]] else { throw failure(errSecDecode) }
+    for row in rows {
+      guard let account = row[kSecAttrAccount as String] as? String else { throw failure(errSecDecode) }
+      if matches(account) { try delete(account) }
+    }
+  }
+}
+
 /// Device-bound Keychain custody for E2EE 0.21 key-encryption keys and sealed slots.
 /// Items use `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` and are scoped by
 /// `BackendEnvironment.storageSuffix` so nonproduction builds never share production keys.
@@ -32,83 +95,25 @@ final class E2EEKeychain: @unchecked Sendable {
   }
 
   struct SystemBackend: Backend {
+    private func store(_ service: String) -> DeviceKeychain {
+      DeviceKeychain(service: service, failure: CustodyError.keychainStatus)
+    }
+
     func read(service: String, account: String) throws -> Data? {
-      let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: service,
-        kSecAttrAccount as String: account,
-        kSecReturnData as String: true,
-        kSecMatchLimit as String: kSecMatchLimitOne,
-      ]
-      var result: CFTypeRef?
-      let status = SecItemCopyMatching(query as CFDictionary, &result)
-      if status == errSecItemNotFound { return nil }
-      guard status == errSecSuccess, let data = result as? Data else {
-        throw CustodyError.keychainStatus(status)
-      }
-      return data
+      try store(service).read(account)?.data
     }
 
     func write(service: String, account: String, data: Data) throws {
-      let base: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: service,
-        kSecAttrAccount as String: account,
-      ]
-      let values: [String: Any] = [kSecValueData as String: data]
-      var status = SecItemUpdate(base as CFDictionary, values as CFDictionary)
-      if status == errSecItemNotFound {
-        var item = base.merging(values) { _, value in value }
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        status = SecItemAdd(item as CFDictionary, nil)
-      }
-      guard status == errSecSuccess else {
-        throw CustodyError.keychainStatus(status)
-      }
+      try store(service).write(account, data: data)
     }
 
     func delete(service: String, account: String) throws {
-      let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: service,
-        kSecAttrAccount as String: account,
-      ]
-      let status = SecItemDelete(query as CFDictionary)
-      guard status == errSecSuccess || status == errSecItemNotFound else {
-        throw CustodyError.keychainStatus(status)
-      }
+      try store(service).delete(account)
     }
 
     func deleteMatching(service: String, accountPrefix: String?) throws {
-      if accountPrefix == nil {
-        let query: [String: Any] = [
-          kSecClass as String: kSecClassGenericPassword,
-          kSecAttrService as String: service,
-        ]
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-          throw CustodyError.keychainStatus(status)
-        }
-        return
-      }
-      let listQuery: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: service,
-        kSecReturnAttributes as String: true,
-        kSecMatchLimit as String: kSecMatchLimitAll,
-      ]
-      var result: CFTypeRef?
-      let status = SecItemCopyMatching(listQuery as CFDictionary, &result)
-      if status == errSecItemNotFound { return }
-      guard status == errSecSuccess, let rows = result as? [[String: Any]] else {
-        throw CustodyError.keychainStatus(status)
-      }
-      let prefix = accountPrefix ?? ""
-      for row in rows {
-        guard let account = row[kSecAttrAccount as String] as? String,
-              account.hasPrefix(prefix) else { continue }
-        try delete(service: service, account: account)
-      }
+      guard let accountPrefix else { return try store(service).delete(nil) }
+      try store(service).deleteMatching { $0.hasPrefix(accountPrefix) }
     }
   }
 

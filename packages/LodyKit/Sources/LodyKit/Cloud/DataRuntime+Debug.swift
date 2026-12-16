@@ -46,12 +46,3 @@ extension DataRuntime {
   func debugHang() { webView?.evaluateJavaScript("while (true) {}", completionHandler: nil) }
   func debugRestart() { recover("debug_process_loss") }
 }
-
-private struct ProbeReport: Encodable {
-  let report: RuntimeContract.ProbeSchemaReport
-  func encode(to encoder: any Encoder) throws {
-    var c = encoder.container(keyedBy: RuntimeContract.Key.self)
-    try c.encode(report.creationOptionsTrial, forKey: .init("creationOptionsTrial"))
-    for (machineId, machine) in report.machines { try c.encode(machine, forKey: .init(machineId)) }
-  }
-}

@@ -290,7 +290,7 @@ READY = {
     'home-machine-pairing': 'home-copy-install-command',
     'today': 'today-row-text-n-1',
     'today-move': 'today-row-text-n-1',
-    'e2ee-onboarding': 'e2ee-create-name-field',
+    'e2ee-onboarding': 'workspace-create-name-field',
     'e2ee-pairing': 'e2ee-pairing-revoked',
     'e2ee-pairing-scan': 'e2ee-scanner-type-code',
     'e2ee-recovery': 'e2ee-recovery-workspace-status',

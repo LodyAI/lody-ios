@@ -70,98 +70,27 @@ final class KeychainKekCustody: @unchecked Sendable {
   }
 
   struct SystemBackend: Backend {
+    private func store(_ service: String) -> DeviceKeychain {
+      DeviceKeychain(service: service) { status in
+        status == errSecInteractionNotAllowed ? CustodyError.lockedBeforeFirstUnlock : CustodyError.keychainStatus(status)
+      }
+    }
+
     func read(service: String, account: String) throws -> StoredItem? {
-      let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: service,
-        kSecAttrAccount as String: account,
-        kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
-        kSecReturnData as String: true,
-        kSecReturnAttributes as String: true,
-        kSecMatchLimit as String: kSecMatchLimitOne,
-      ]
-      var result: CFTypeRef?
-      let status = SecItemCopyMatching(query as CFDictionary, &result)
-      if status == errSecItemNotFound { return nil }
-      if status == errSecInteractionNotAllowed {
-        throw CustodyError.lockedBeforeFirstUnlock
-      }
-      guard status == errSecSuccess,
-            let attrs = result as? [String: Any],
-            let data = attrs[kSecValueData as String] as? Data else {
-        throw CustodyError.keychainStatus(status)
-      }
-      let generic = attrs[kSecAttrGeneric as String] as? Data
-      let installationId = generic.flatMap { String(data: $0, encoding: .utf8) }
-      return StoredItem(kekData: data, installationId: installationId)
+      guard let item = try store(service).read(account) else { return nil }
+      return StoredItem(kekData: item.data, installationId: item.metadata.flatMap { String(data: $0, encoding: .utf8) })
     }
 
     func write(service: String, account: String, item: StoredItem) throws {
-      let base: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: service,
-        kSecAttrAccount as String: account,
-        kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
-      ]
-      var values: [String: Any] = [
-        kSecValueData as String: item.kekData,
-      ]
-      if let installationId = item.installationId {
-        values[kSecAttrGeneric as String] = Data(installationId.utf8)
-      }
-      var status = SecItemUpdate(base as CFDictionary, values as CFDictionary)
-      if status == errSecItemNotFound {
-        var addItem = base.merging(values) { _, value in value }
-        addItem[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        addItem[kSecAttrSynchronizable as String] = kCFBooleanFalse as Any
-        status = SecItemAdd(addItem as CFDictionary, nil)
-      }
-      if status == errSecInteractionNotAllowed {
-        throw CustodyError.lockedBeforeFirstUnlock
-      }
-      guard status == errSecSuccess else {
-        throw CustodyError.keychainStatus(status)
-      }
+      try store(service).write(account, data: item.kekData, metadata: item.installationId.map { Data($0.utf8) })
     }
 
     func delete(service: String, account: String) throws {
-      let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: service,
-        kSecAttrAccount as String: account,
-        kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
-      ]
-      let status = SecItemDelete(query as CFDictionary)
-      if status == errSecInteractionNotAllowed {
-        throw CustodyError.lockedBeforeFirstUnlock
-      }
-      guard status == errSecSuccess || status == errSecItemNotFound else {
-        throw CustodyError.keychainStatus(status)
-      }
+      try store(service).delete(account)
     }
 
     func deleteScopedItems(service: String, accountPrefix: String) throws {
-      let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: service,
-        kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
-        kSecReturnAttributes as String: true,
-        kSecMatchLimit as String: kSecMatchLimitAll,
-      ]
-      var result: CFTypeRef?
-      let status = SecItemCopyMatching(query as CFDictionary, &result)
-      if status == errSecItemNotFound { return }
-      if status == errSecInteractionNotAllowed {
-        throw CustodyError.lockedBeforeFirstUnlock
-      }
-      guard status == errSecSuccess, let rows = result as? [[String: Any]] else {
-        throw CustodyError.keychainStatus(status)
-      }
-      for row in rows {
-        guard let account = row[kSecAttrAccount as String] as? String,
-              account.hasPrefix(accountPrefix), account.split(separator: ":").count == 3 else { continue }
-        try delete(service: service, account: account)
-      }
+      try store(service).deleteMatching { $0.hasPrefix(accountPrefix) && $0.split(separator: ":").count == 3 }
     }
   }
 
@@ -181,23 +110,10 @@ final class KeychainKekCustody: @unchecked Sendable {
     self.backend = backend
   }
 
-  /// Reports custody readiness without exporting KEK bytes.
-  func status(accountId: String) throws -> Status {
-    let account = try keychainAccount(for: accountId)
-    return try status(forAccountKey: account)
-  }
-
   /// Reports scoped custody readiness for `(accountId, namespace, keyId)` without exporting KEK bytes.
   func status(accountId: String, namespace: String, keyId: String) throws -> Status {
     let account = try keychainAccount(for: accountId, namespace: namespace, keyId: keyId)
     return try status(forAccountKey: account)
-  }
-
-  /// Ensures a device-bound KEK exists for `accountId` and returns the installation ID (never KEK bytes).
-  @discardableResult
-  func ensureKek(accountId: String) throws -> String {
-    let account = try keychainAccount(for: accountId)
-    return try ensureKek(forAccountKey: account)
   }
 
   /// Ensures a device-bound KEK exists for `(accountId, namespace, keyId)` and returns the installation ID.
@@ -207,41 +123,9 @@ final class KeychainKekCustody: @unchecked Sendable {
     return try ensureKek(forAccountKey: account)
   }
 
-  /// Wraps `plaintext` with the account's KEK into `0x01 || nonce[12] || ciphertext || tag[16]`.
-  func wrap(accountId: String, aad: Data, plaintext: Data) throws -> Data {
-    try wrap(accountId: accountId, aad: aad, plaintext: plaintext, nonce: AES.GCM.Nonce())
-  }
-
-  func wrap(accountId: String, aad: Data, plaintext: Data, nonce: AES.GCM.Nonce) throws -> Data {
-    let key = try resolveSymmetricKey(accountId: accountId)
-    return try seal(plaintext: plaintext, using: key, aad: aad, nonce: nonce)
-  }
-
-  /// Wraps `plaintext` with the scoped KEK for `(accountId, namespace, keyId)`.
   func wrap(
-    accountId: String,
-    namespace: String,
-    keyId: String,
-    aad: Data,
-    plaintext: Data
-  ) throws -> Data {
-    try wrap(
-      accountId: accountId,
-      namespace: namespace,
-      keyId: keyId,
-      aad: aad,
-      plaintext: plaintext,
-      nonce: AES.GCM.Nonce()
-    )
-  }
-
-  func wrap(
-    accountId: String,
-    namespace: String,
-    keyId: String,
-    aad: Data,
-    plaintext: Data,
-    nonce: AES.GCM.Nonce
+    accountId: String, namespace: String, keyId: String,
+    aad: Data, plaintext: Data, nonce: AES.GCM.Nonce = AES.GCM.Nonce()
   ) throws -> Data {
     let account = try keychainAccount(for: accountId, namespace: namespace, keyId: keyId)
     let key = try lock.withLock {
@@ -251,12 +135,6 @@ final class KeychainKekCustody: @unchecked Sendable {
       return resolved
     }
     return try seal(plaintext: plaintext, using: key, aad: aad, nonce: nonce)
-  }
-
-  /// Unwraps a local v1 envelope `0x01 || nonce[12] || ciphertext || tag[16]`.
-  func unwrap(accountId: String, aad: Data, wrapped: Data) throws -> Data {
-    let key = try resolveSymmetricKey(accountId: accountId)
-    return try open(wrapped: wrapped, using: key, aad: aad)
   }
 
   /// Unwraps a local v1 envelope for `(accountId, namespace, keyId)`, falling back read-only
@@ -279,21 +157,6 @@ final class KeychainKekCustody: @unchecked Sendable {
     try lock.withLock {
       try backend.delete(service: service, account: account)
       cachedKeys.removeValue(forKey: account)
-    }
-  }
-
-  /// Explicitly deletes all KEKs for `accountId` (e.g., device reset). Never called on logout.
-  func deleteKek(accountId: String) throws {
-    let digest = try accountDigest(for: accountId)
-    let legacyAccount = "kek:\(digest)"
-    let scopedPrefix = "kek:\(digest):"
-    try lock.withLock {
-      try backend.delete(service: service, account: legacyAccount)
-      try backend.deleteScopedItems(service: service, accountPrefix: scopedPrefix)
-      cachedKeys.removeValue(forKey: legacyAccount)
-      for key in cachedKeys.keys where key.hasPrefix(scopedPrefix) {
-        cachedKeys.removeValue(forKey: key)
-      }
     }
   }
 
@@ -441,16 +304,6 @@ final class KeychainKekCustody: @unchecked Sendable {
       throw custodyError
     } catch {
       throw CustodyError.cryptoFailure
-    }
-  }
-
-  private func resolveSymmetricKey(accountId: String) throws -> SymmetricKey {
-    let account = try keychainAccount(for: accountId)
-    return try lock.withLock {
-      guard let key = try resolveStoredKey(forAccountKey: account) else {
-        throw CustodyError.kekMissing
-      }
-      return key
     }
   }
 

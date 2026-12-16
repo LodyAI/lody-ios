@@ -72,12 +72,12 @@ import LodyCore
       reconciler = nil
     }
     return OutboxServices(
-      createSession: { payload in self.created.append(payload); return try await self.create(payload) },
+      createSession: { payload in self.created.append(payload); return try await OutboxFixture.reply(self.create(payload)) },
       ensureSession: { id in self.ensured.append(id); try await self.ensure(id) },
       sendSessionTurn: { payload in
         let args = try JSONDecoder().decode(OutboxValue.self, from: Data(payload.utf8)).object ?? [:]
         self.sent.append(args)
-        return try await self.send(args)
+        return try await OutboxFixture.reply(self.send(args))
       },
       reconcilePendingInput: reconciler,
       sleep: { ms in

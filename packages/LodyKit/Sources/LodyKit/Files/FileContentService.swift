@@ -12,9 +12,7 @@ struct FileContentService {
 
   static let live = FileContentService(
     read: { sessionId, path in
-      guard let runtime = DataRuntime.current else {
-        throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-      }
+      let runtime = try DataRuntime.requireCurrent()
       return parse(try await FilePreview.read(sessionId: sessionId, path: path, runtime: runtime))
     },
     quickLook: { sessionId, path, controller in

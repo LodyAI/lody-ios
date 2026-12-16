@@ -13,7 +13,7 @@ struct SessionSendEnvironment {
   var control: SessionControl.Request
   var manageQueue: @MainActor (_ payload: String) async throws -> String = { payload in
     guard let runtime = DataRuntime.current else { throw OutboxError.scopeExpired }
-    return try await withCheckedThrowingContinuation { runtime.manageMessageQueue(payload, sink: .continuation($0)) }
+    return try await RuntimeJSON.string(runtime.manageMessageQueue(payload))
   }
   var composer: SessionComposerService
   var retryInput: @MainActor (String, String, String, String) async throws -> RuntimeContract.RetryPendingInputResultState = { workspace, user, sessionId, inputId in
@@ -33,13 +33,11 @@ struct SessionSendEnvironment {
   }
   var turn: @MainActor (_ payload: String) async throws -> String = { payload in
     guard let runtime = DataRuntime.current else { throw OutboxError.scopeExpired }
-    return try await withCheckedThrowingContinuation { runtime.sendTurn(payload, sink: .continuation($0)) }
+    return try await RuntimeJSON.string(runtime.sendTurn(payload))
   }
   var readEdit: @MainActor (_ payload: String) async throws -> String = { payload in
     guard let runtime = DataRuntime.current else { throw OutboxError.scopeExpired }
-    return try await withCheckedThrowingContinuation {
-      runtime.dispatchTurn(payload, sink: .continuation($0), billing: nil, edit: true)
-    }
+    return try await RuntimeJSON.string(runtime.readEdit(payload))
   }
 
   static let live = SessionSendEnvironment(

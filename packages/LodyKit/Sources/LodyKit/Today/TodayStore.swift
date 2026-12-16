@@ -111,7 +111,40 @@ final class TodayStore {
     }
   }
 
-  private(set) var saveStates: [String: SaveState] = [:]
+  struct TodayDateSlot {
+    var page: TodayPageModel?
+    var rows: [String: TodayNodeRow] = [:]
+    var saveState: SaveState?
+    var load: Task<Void, Never>?
+    var registered = false
+    var open = false
+    var failed = false
+    var pinned = false
+    var linked = false
+    var moving = false
+    var retained: Bool { pinned || linked || moving }
+
+    mutating func evictPage() {
+      guard !open, !retained else { return }
+      page = nil
+      rows.removeAll()
+    }
+  }
+
+  private var slots: [String: TodayDateSlot] = [:]
+  private var openDates: [String] { slots.compactMap { $1.open ? $0 : nil } }
+  private var loadedDates: [String] { slots.compactMap { $1.page == nil ? nil : $0 } }
+  var registeredDates: Set<String> { Set(slots.compactMap { $1.registered ? $0 : nil }) }
+  func page(for date: String) -> TodayPageModel? { slots[date]?.page }
+  func saveState(for date: String) -> SaveState? { slots[date]?.saveState }
+  var loadedPageCount: Int { loadedDates.count }
+
+  private func setDates(_ dates: Set<String>, for flag: WritableKeyPath<TodayDateSlot, Bool>) {
+    for date in slots.keys where slots[date]?[keyPath: flag] == true && !dates.contains(date) {
+      slots[date]?[keyPath: flag] = false
+    }
+    for date in dates { slots[date, default: .init()][keyPath: flag] = true }
+  }
 
   struct Change: Equatable {
     var changedDates: Set<String> = []
@@ -141,12 +174,9 @@ final class TodayStore {
   private(set) var ownerUserId: String
   private(set) var anchorDate: String
   private(set) var localToday: String
-  private(set) var registeredDates: Set<String> = []
   private(set) var streamDates: [String] = []
-  private(set) var pages: [String: TodayPageModel] = [:]
   private(set) var members: [String: WorkspaceMember] = [:]
   private(set) var isPlaintext: Bool
-  private(set) var pinnedDates: Set<String> = []
   private(set) var sessionSnapshot: TodaySessionSnapshot
   private(set) var sessionSnapshotVersion: Int = 0
 
@@ -154,15 +184,9 @@ final class TodayStore {
   var onFocusIntent: ((String, TodayFocusTarget) -> Void)?
   var onDayRollover: ((String) -> Void)?
 
-  private var rowsByDate: [String: [String: TodayNodeRow]] = [:]
   private var allCandidateDates: [String] = []
   private var streamLimit: Int
-  private var linkedDates: Set<String> = []
-  private var movingDates: Set<String> = []
-  private var openDates: Set<String> = []
-  private var failedDates: Set<String> = []
   private var pendingLoadDates: [String] = []
-  private var inFlightLoads: [String: Task<Void, Never>] = [:]
   private var loadGeneration: Int = 0
   private var observers: [NSObjectProtocol] = []
   private var membersTask: Task<Void, Never>?
@@ -176,7 +200,7 @@ final class TodayStore {
   var isAnchoredAtToday: Bool { anchorDate == localToday }
   var hasMoreDates: Bool { streamDates.count < allCandidateDates.count }
   var hasUnsettledStreamDates: Bool {
-    streamDates.contains { !openDates.contains($0) && !failedDates.contains($0) }
+    streamDates.contains { slots[$0]?.open != true && slots[$0]?.failed != true }
   }
 
   init(
@@ -203,12 +227,12 @@ final class TodayStore {
 
   isolated deinit {
     membersTask?.cancel()
-    for task in inFlightLoads.values { task.cancel() }
+    for slot in slots.values { slot.load?.cancel() }
     observers.forEach(NotificationCenter.default.removeObserver)
   }
 
   func row(date: String, nodeId: String) -> TodayNodeRow? {
-    rowsByDate[date]?[nodeId]
+    slots[date]?.rows[nodeId]
   }
 
   func start() {
@@ -217,7 +241,7 @@ final class TodayStore {
       onChange?(.structure)
       return
     }
-    failedDates.removeAll()
+    setDates([], for: \.failed)
     loadMembers()
     rebuildStreamDates()
     Task { @MainActor [weak self] in
@@ -226,43 +250,28 @@ final class TodayStore {
   }
 
   func dispose() {
-    loadGeneration += 1
-    saveStates.removeAll()
     membersTask?.cancel()
-    for task in inFlightLoads.values { task.cancel() }
-    inFlightLoads.removeAll()
+    closeDates()
+  }
+
+  private func closeDates() {
+    loadGeneration += 1
     pendingLoadDates.removeAll()
-    for date in openDates {
-      service.closePage(workspaceId, ownerUserId, date)
+    let previous = slots
+    slots.removeAll()
+    for (date, slot) in previous {
+      slot.load?.cancel()
+      if slot.open { service.closePage(workspaceId, ownerUserId, date) }
     }
-    linkedDates.removeAll()
-    movingDates.removeAll()
-    openDates.removeAll()
-    failedDates.removeAll()
   }
 
   func pinDate(_ date: String, pinned: Bool) {
-    if pinned { pinnedDates.insert(date) }
-    else { pinnedDates.remove(date) }
+    slots[date, default: .init()].pinned = pinned
   }
 
   func switchOwner(to nextOwnerUserId: String) {
     guard nextOwnerUserId != ownerUserId else { return }
-    loadGeneration += 1
-    saveStates.removeAll()
-    for task in inFlightLoads.values { task.cancel() }
-    inFlightLoads.removeAll()
-    pendingLoadDates.removeAll()
-    for date in openDates {
-      service.closePage(workspaceId, ownerUserId, date)
-    }
-    linkedDates.removeAll()
-    movingDates.removeAll()
-    openDates.removeAll()
-    failedDates.removeAll()
-    pages.removeAll()
-    rowsByDate.removeAll()
-    registeredDates.removeAll()
+    closeDates()
     ownerUserId = nextOwnerUserId
     anchorDate = TodayDateHelper.localToday()
     localToday = anchorDate
@@ -278,15 +287,15 @@ final class TodayStore {
     guard AppLink.validTodayDate(date) != nil else { return }
     anchorDate = date
     streamLimit = initialStreamLimit
-    failedDates.removeAll()
+    setDates([], for: \.failed)
     pendingLoadDates.removeAll()
     rebuildStreamDates()
     let activeSet = Set(streamDates)
-    for open in openDates where !activeSet.contains(open) && !pinnedDates.contains(open) && !linkedDates.contains(open) && !movingDates.contains(open) {
+    for open in openDates where !activeSet.contains(open) && slots[open]?.retained != true {
       service.closePage(workspaceId, ownerUserId, open)
-      openDates.remove(open)
-      pages.removeValue(forKey: open)
-      rowsByDate.removeValue(forKey: open)
+      slots[open]?.open = false
+      slots[open]?.page = nil
+      slots[open]?.rows = [:]
     }
     onChange?(.structure)
     enqueueLoads(Array(streamDates.prefix(initialStreamLimit)), prioritize: true)
@@ -329,8 +338,8 @@ final class TodayStore {
   }
 
   func ensureDateLoaded(_ date: String) {
-    guard isPlaintext, !openDates.contains(date) else { return }
-    failedDates.remove(date)
+    guard isPlaintext, slots[date]?.open != true else { return }
+    slots[date]?.failed = false
     enqueueLoads([date], prioritize: true)
   }
 
@@ -358,7 +367,7 @@ final class TodayStore {
     let loadEnd = min(streamDates.count - 1, maxIdx + 1)
     if loadStart <= loadEnd {
       let toLoad = (loadStart...loadEnd).map { streamDates[$0] }.filter {
-        !openDates.contains($0) && !failedDates.contains($0)
+        slots[$0]?.open != true && slots[$0]?.failed != true
       }
       if !toLoad.isEmpty {
         enqueueLoads(toLoad)
@@ -370,20 +379,19 @@ final class TodayStore {
     let keepSet = Set((keepStart...keepEnd).map { streamDates[$0] })
 
     if openDates.count > maxRetainedPages {
-      pendingLoadDates.removeAll { !keepSet.contains($0) && $0 != anchorDate && !pinnedDates.contains($0) }
-      for date in openDates where date != anchorDate && !keepSet.contains(date) && !pinnedDates.contains(date) && !linkedDates.contains(date) && !movingDates.contains(date) {
+      pendingLoadDates.removeAll { !keepSet.contains($0) && $0 != anchorDate && slots[$0]?.pinned != true }
+      for date in openDates where date != anchorDate && !keepSet.contains(date) && slots[date]?.retained != true {
         service.closePage(workspaceId, ownerUserId, date)
-        openDates.remove(date)
+        slots[date]?.open = false
       }
     }
 
-    if pages.count > maxRetainedPages {
+    if loadedDates.count > maxRetainedPages {
       var evictedBelowViewport = false
-      for date in Array(pages.keys) where date != anchorDate && !openDates.contains(date) && !keepSet.contains(date) && !pinnedDates.contains(date) && !linkedDates.contains(date) && !movingDates.contains(date) {
+      for date in loadedDates where date != anchorDate && slots[date]?.open != true && !keepSet.contains(date) && slots[date]?.retained != true {
         let index = streamDates.firstIndex(of: date)
         if index == nil || index! > keepEnd {
-          pages.removeValue(forKey: date)
-          rowsByDate.removeValue(forKey: date)
+          slots[date]?.evictPage()
           evictedBelowViewport = true
         }
       }
@@ -402,17 +410,17 @@ final class TodayStore {
   private func commandOutcome(date: String, command: RuntimeContract.TodayCommand, notifyFocus: Bool = true) async -> (changed: Bool, page: TodayPageModel, otherPage: TodayPageModel?)? {
     guard isPlaintext else { return nil }
     let generation = loadGeneration
-    if !openDates.contains(date) {
+    if slots[date]?.open != true {
       await ensureLoadedNow(dates: [date])
     }
     guard loadGeneration == generation, isPlaintext, !Task.isCancelled else { return nil }
     let owner = ownerUserId
     do {
       let result = try await runReopening(date: date, owner: owner, generation: generation, command: command)
-      guard generation == loadGeneration, owner == ownerUserId, openDates.contains(date) else { return nil }
+      guard generation == loadGeneration, owner == ownerUserId, slots[date]?.open == true else { return nil }
       setSaveState(nil, date: date)
       if let other = result.otherPage {
-        linkedDates = [date, other.date]
+        setDates([date, other.date], for: \.linked)
         applyPageUpdate(result.page, notifyFocus: false)
         applyPageUpdate(other, notifyFocus: false)
         if notifyFocus, let focus = other.focusIntent ?? result.page.focusIntent {
@@ -438,14 +446,14 @@ final class TodayStore {
   }
 
   private func setSaveState(_ state: SaveState?, date: String) {
-    guard saveStates[date] != state else { return }
-    saveStates[date] = state
+    guard slots[date]?.saveState != state else { return }
+    slots[date, default: .init()].saveState = state
     onChange?(Change(changedDates: [date]))
   }
 
   private func reportFailure(_ state: SaveState, date: String) {
-    guard saveStates[date] != state else { return }
-    if case .writeFailed = saveStates[date], case .syncFailed = state { return }
+    guard slots[date]?.saveState != state else { return }
+    if case .writeFailed = slots[date]?.saveState, case .syncFailed = state { return }
     setSaveState(state, date: date)
     guard state.shouldShowErrorToast else { return }
     let message: String
@@ -465,23 +473,23 @@ final class TodayStore {
   // A failed write may already have committed. Reconcile with the document
   // on explicit retry without issuing a second insert, move or delete.
   func retrySync(date: String) {
-    let state = saveStates[date]
-    guard isPlaintext, state != .retrying, state != nil || pages[date]?.syncState == .offline else { return }
+    let state = slots[date]?.saveState
+    guard isPlaintext, state != .retrying, state != nil || slots[date]?.page?.syncState == .offline else { return }
     setSaveState(.retrying, date: date)
     if case .datesFailed = state {
       let generation = loadGeneration
       Task { [weak self] in
         guard let self, generation == self.loadGeneration else { return }
         await self.refreshDatesAndOpenInitial()
-        guard generation == self.loadGeneration, self.saveStates[date] == .retrying else { return }
+        guard generation == self.loadGeneration, self.slots[date]?.saveState == .retrying else { return }
         self.setSaveState(nil, date: date)
-        if self.pages[date]?.syncState == .offline { self.retrySync(date: date) }
+        if self.slots[date]?.page?.syncState == .offline { self.retrySync(date: date) }
       }
       return
     }
     // Reopening wakes the WebView reader immediately if it is waiting offline.
     // An asynchronous close could overtake the new open and drop its listener.
-    openDates.remove(date)
+    slots[date]?.open = false
     ensureDateLoaded(date)
   }
 
@@ -491,15 +499,15 @@ final class TodayStore {
   private func runReopening(
     date: String, owner: String, generation: Int, command: RuntimeContract.TodayCommand
   ) async throws -> (changed: Bool, page: TodayPageModel, otherPage: TodayPageModel?) {
-    let shown = Set(rowsByDate[date, default: [:]].keys)
+    let shown = Set((slots[date]?.rows ?? [:]).keys)
     do {
       return try await service.runCommand(workspaceId, owner, date, command)
     } catch {
       guard loadGeneration == generation, Self.isPageNotOpen(error) else { throw error }
-      openDates.remove(date)
+      slots[date]?.open = false
       await ensureLoadedNow(dates: [date])
-      guard loadGeneration == generation, openDates.contains(date),
-            shown.isSubset(of: rowsByDate[date, default: [:]].keys) else { throw error }
+      guard loadGeneration == generation, slots[date]?.open == true,
+            shown.isSubset(of: (slots[date]?.rows ?? [:]).keys) else { throw error }
       return try await service.runCommand(workspaceId, owner, date, command)
     }
   }
@@ -509,10 +517,10 @@ final class TodayStore {
   }
 
   func moveAcross(date: String, targetDate: String, ids: [String], parentId: String? = nil, index: Int? = nil, within: String? = nil, sourceRows: [TodayNodeRow]? = nil) async -> TodayPageModel? {
-    guard date != targetDate, movingDates.isEmpty else { return nil }
-    let owner = ownerUserId
+    guard date != targetDate, !slots.values.contains(where: \.moving) else { return nil }
+    let owner = ownerUserId, generation = loadGeneration
     let selected = Set(ids)
-    let rows = sourceRows ?? pages[date]?.visible ?? []
+    let rows = sourceRows ?? slots[date]?.page?.visible ?? []
     let parents = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
     let roots = rows.filter { row in
       guard row.id != within, selected.contains(row.id) else { return false }
@@ -524,17 +532,17 @@ final class TodayStore {
       return true
     }.map(\.id)
     guard !roots.isEmpty else { return nil }
-    movingDates = [date, targetDate]
-    defer { if owner == ownerUserId { movingDates.removeAll() } }
+    setDates([date, targetDate], for: \.moving)
+    defer { if generation == loadGeneration { setDates([], for: \.moving) } }
     await ensureLoadedNow(dates: [targetDate])
-    guard owner == ownerUserId, openDates.contains(date), openDates.contains(targetDate) else { return nil }
+    guard generation == loadGeneration, owner == ownerUserId, slots[date]?.open == true, slots[targetDate]?.open == true else { return nil }
     let outcome = await commandOutcome(date: date, command: .moveAcross(.init(ids: roots, targetDate: targetDate, parentId: parentId, index: index, within: within)), notifyFocus: false)
     return outcome?.otherPage
   }
 
   func getSubtree(date: String, rootId: String) async -> TodaySubtreeModel? {
     guard isPlaintext else { return nil }
-    if !openDates.contains(date) {
+    if slots[date]?.open != true {
       await ensureLoadedNow(dates: [date])
     }
     return try? await service.getSubtree(workspaceId, ownerUserId, date, rootId)
@@ -542,7 +550,7 @@ final class TodayStore {
 
   func extract(date: String, ids: [String], includeAncestors: Bool = false) async -> TodayExtractOutput? {
     guard isPlaintext else { return nil }
-    if !openDates.contains(date) {
+    if slots[date]?.open != true {
       await ensureLoadedNow(dates: [date])
     }
     return try? await service.extract(workspaceId, ownerUserId, date, ids, includeAncestors)
@@ -561,7 +569,7 @@ final class TodayStore {
       reportFailure(.datesFailed(code: Self.failureCode(error)), date: anchorDate)
     }
     guard ownerUserId == targetOwner, loadGeneration == generation else { return }
-    registeredDates = Set(localDates).union(remoteDates)
+    setDates(Set(localDates).union(remoteDates), for: \.registered)
     rebuildStreamDates()
     onChange?(.structure)
     enqueueLoads(Array(streamDates.prefix(initialStreamLimit)), prioritize: true)
@@ -571,7 +579,7 @@ final class TodayStore {
     guard isPlaintext else { return }
     var additions: [String] = []
     for date in dates {
-      guard !openDates.contains(date), inFlightLoads[date] == nil else { continue }
+      guard slots[date]?.open != true, slots[date]?.load == nil else { continue }
       if let existingIdx = pendingLoadDates.firstIndex(of: date) {
         if prioritize {
           pendingLoadDates.remove(at: existingIdx)
@@ -593,56 +601,51 @@ final class TodayStore {
 
   private func drainLoadQueue() {
     guard isPlaintext else { return }
-    while inFlightLoads.count < maxConcurrentLoads, !pendingLoadDates.isEmpty {
+    while slots.values.lazy.filter({ $0.load != nil }).count < maxConcurrentLoads, !pendingLoadDates.isEmpty {
       let date = pendingLoadDates.removeFirst()
-      guard !openDates.contains(date), inFlightLoads[date] == nil else { continue }
+      guard slots[date]?.open != true, slots[date]?.load == nil else { continue }
       startLoadTask(for: date)
     }
   }
 
   @discardableResult
   private func startLoadTask(for date: String) -> Task<Void, Never> {
-    if let existing = inFlightLoads[date] {
+    if let existing = slots[date]?.load {
       return existing
     }
     let targetOwner = ownerUserId
     let generation = loadGeneration
     let task = Task { @MainActor [weak self] in
       guard let self else { return }
-      let cached = await self.service.readLocalSnapshot(self.accountUserId, self.workspaceId, targetOwner, date)
-      guard !Task.isCancelled, self.ownerUserId == targetOwner, self.loadGeneration == generation else {
+      defer {
         if self.loadGeneration == generation {
-          self.inFlightLoads.removeValue(forKey: date)
+          self.slots[date]?.load = nil
           self.drainLoadQueue()
         }
-        return
       }
+      @MainActor func current() -> Bool {
+        !Task.isCancelled && self.ownerUserId == targetOwner && self.loadGeneration == generation
+      }
+      let cached = await self.service.readLocalSnapshot(self.accountUserId, self.workspaceId, targetOwner, date)
+      guard current() else { return }
       do {
         let model = try await self.service.openPage(self.workspaceId, targetOwner, date, cached)
-        if self.loadGeneration == generation {
-          self.inFlightLoads.removeValue(forKey: date)
-        }
-        guard !Task.isCancelled, self.ownerUserId == targetOwner, self.loadGeneration == generation else {
-          self.service.closePage(self.workspaceId, targetOwner, date)
+        guard current() else {
+          if self.ownerUserId != targetOwner || self.slots[date]?.open != true && self.slots[date]?.load == nil {
+            self.service.closePage(self.workspaceId, targetOwner, date)
+          }
           return
         }
-        self.failedDates.remove(date)
-        self.openDates.insert(date)
+        self.slots[date]?.failed = false
+        self.slots[date]?.open = true
         self.applyPageUpdate(model, notifyFocus: false)
       } catch {
-        if self.loadGeneration == generation {
-          self.inFlightLoads.removeValue(forKey: date)
-          self.failedDates.insert(date)
-          if !Task.isCancelled {
-            self.reportFailure(.syncFailed(code: Self.failureCode(error)), date: date)
-          }
-        }
-      }
-      if self.loadGeneration == generation {
-        self.drainLoadQueue()
+        guard current() else { return }
+        self.slots[date]?.failed = true
+        self.reportFailure(.syncFailed(code: Self.failureCode(error)), date: date)
       }
     }
-    inFlightLoads[date] = task
+    slots[date, default: .init()].load = task
     return task
   }
 
@@ -651,8 +654,8 @@ final class TodayStore {
     let generation = loadGeneration
     for date in dates {
       guard ownerUserId == targetOwner, loadGeneration == generation else { return }
-      if openDates.contains(date) { continue }
-      failedDates.remove(date)
+      if slots[date]?.open == true { continue }
+      slots[date]?.failed = false
       pendingLoadDates.removeAll { $0 == date }
       let task = startLoadTask(for: date)
       await task.value
@@ -670,7 +673,7 @@ final class TodayStore {
     stored.snapshotBase64 = nil
     stored.focusIntent = nil
 
-    let previous = pages[page.date]
+    let previous = slots[page.date]?.page
     let contentChanged = previous == nil
       || previous?.visible != stored.visible
       || previous?.isEmpty != stored.isEmpty
@@ -678,11 +681,11 @@ final class TodayStore {
       || previous?.canRedo != stored.canRedo
       || previous?.syncState != stored.syncState
 
-    pages[page.date] = stored
+    slots[page.date, default: .init()].page = stored
     // The day header already indicates offline and offers Retry. Preserve
     // actionable write failures even while the connection changes.
     if stored.syncState == .offline || stored.syncState == .live {
-      switch saveStates[page.date] {
+      switch slots[page.date]?.saveState {
       case .syncFailed, .retrying: setSaveState(nil, date: page.date)
       default: break
       }
@@ -693,11 +696,12 @@ final class TodayStore {
       for row in stored.visible {
         index[row.id] = row
       }
-      rowsByDate[page.date] = index
+      slots[page.date, default: .init()].rows = index
     }
 
     var structureChanged = false
-    if !stored.isEmpty, registeredDates.insert(page.date).inserted {
+    if !stored.isEmpty, slots[page.date]?.registered != true {
+      slots[page.date]?.registered = true
       structureChanged = true
     }
     if previous?.isEmpty != stored.isEmpty || previous?.syncState != stored.syncState {
@@ -725,7 +729,7 @@ final class TodayStore {
       .sorted(by: >)
     for date in candidates {
       // Skip registered dates that have been loaded and found to be empty (spec: don't show emptied dates, don't delete doc).
-      if let page = pages[date], page.isEmpty, page.syncState == .live {
+      if let page = slots[date]?.page, page.isEmpty, page.syncState == .live {
         continue
       }
       result.append(date)
@@ -760,10 +764,10 @@ final class TodayStore {
       guard let payload = note.object as? RuntimeContract.TodayDatesChangedEvent else { return }
       MainActor.assumeIsolated {
         guard let self, payload.workspaceId == self.workspaceId, payload.userId == self.ownerUserId else { return }
-        let before = self.registeredDates
-        self.registeredDates.formUnion(payload.dates)
-        guard self.registeredDates != before else { return }
-        self.failedDates.removeAll()
+        let additions = payload.dates.filter { self.slots[$0]?.registered != true }
+        guard !additions.isEmpty else { return }
+        for date in additions { self.slots[date, default: .init()].registered = true }
+        self.setDates([], for: \.failed)
         let oldStream = self.streamDates
         self.rebuildStreamDates()
         if oldStream != self.streamDates {
@@ -807,7 +811,7 @@ final class TodayStore {
           guard let self else { return }
           self.sessionSnapshot = TodaySessionSnapshot(source: self.source)
           self.sessionSnapshotVersion += 1
-          self.failedDates.removeAll()
+          self.setDates([], for: \.failed)
           self.onChange?(.sessions)
         }
       })
@@ -821,9 +825,6 @@ final class TodayStore {
       guard wasAllowed else { return }
       isPlaintext = false
       dispose()
-      pages.removeAll()
-      rowsByDate.removeAll()
-      registeredDates.removeAll()
       rebuildStreamDates()
       onChange?(.structure)
     } else if !wasAllowed {

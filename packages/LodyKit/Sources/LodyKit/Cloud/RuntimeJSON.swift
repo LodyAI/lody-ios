@@ -3,6 +3,10 @@ import Foundation
 enum RuntimeJSON {
   struct Invalid: Error {}
 
+  static func string(_ value: some Encodable) throws -> String {
+    String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+  }
+
   static func object(_ value: some Encodable) throws -> [String: Any] {
     guard let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any] else { throw Invalid() }
     return object

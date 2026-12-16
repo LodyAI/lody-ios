@@ -53,9 +53,7 @@ struct FileDiffService {
   )
 
   private static func runtime(_ sessionId: String) throws -> DataRuntime {
-    guard let runtime = DataRuntime.current, runtime.sessionId == sessionId else {
-      throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-    }
+    let runtime = try DataRuntime.requireCurrent(session: sessionId)
     return runtime
   }
 }

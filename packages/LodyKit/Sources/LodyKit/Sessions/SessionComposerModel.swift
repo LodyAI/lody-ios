@@ -23,11 +23,10 @@ struct SessionComposerService {
   static let live = SessionComposerService(
     options: { workspaceId, projectId in
       guard let runtime = DataRuntime.current else { throw OutboxError.scopeExpired }
-      var body: [String: Any] = ["workspaceId": workspaceId]
-      if let projectId { body["projectId"] = projectId }
-      let payload = SessionController.json(body)
-      let json: String = try await withCheckedThrowingContinuation { runtime.creationOptions(payload, sink: .continuation($0)) }
-      guard let options = CreateJSON.decode(CreationOptions.self, json) else { throw OutboxError.invalidRecord }
+      let result = try await runtime.creationOptions(.init(workspaceId: workspaceId, projectId: projectId))
+      guard let options = try? JSONDecoder().decode(CreationOptions.self, from: JSONEncoder().encode(result)) else {
+        throw OutboxError.invalidRecord
+      }
       return options
     },
     tier: { workspaceId, userId in
@@ -47,12 +46,7 @@ struct SessionComposerService {
     },
     probe: { workspaceId, projectId, agentConfigId in
       guard let runtime = DataRuntime.current else { return }
-      var body: [String: Any] = ["workspaceId": workspaceId, "agentConfigId": agentConfigId]
-      if let projectId { body["projectId"] = projectId }
-      let payload = SessionController.json(body)
-      _ = try? await withCheckedThrowingContinuation { (done: CheckedContinuation<String, Error>) in
-        runtime.creationOptions(payload, sink: .continuation(done))
-      }
+      _ = try? await runtime.creationOptions(.init(workspaceId: workspaceId, projectId: projectId, agentConfigId: agentConfigId))
     },
     configName: { machineId, agentConfigId in
       RemoteSettingsContext.current().agentUsage[machineId]?.configs.first { $0.id == agentConfigId }?.name

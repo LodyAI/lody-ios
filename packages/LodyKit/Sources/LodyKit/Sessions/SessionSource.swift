@@ -49,7 +49,7 @@ final class SessionSource {
     changes: [Notification.Name], read: @escaping @MainActor () -> SessionListState,
     raw: @escaping @MainActor (String) -> String? = { _ in nil }, write: @escaping SessionWriteService,
     statusCommand: @escaping StatusViewService = { _, _, _ in
-      throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+      throw DataRuntime.notReady
     }
   ) {
     self.changes = changes

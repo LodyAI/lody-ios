@@ -75,9 +75,7 @@ final class E2EESecuritySettingsModel: ObservableObject {
     Task { @MainActor in
       defer { isLoading = false }
       do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent()
         summary = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eeManageList.self,
           RuntimeContract.E2eeManageListParams(workspaceId: workspaceId)
@@ -111,9 +109,7 @@ final class E2EESecuritySettingsModel: ObservableObject {
         return
       }
       do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent()
         let result = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eeManageAction.self,
           RuntimeContract.E2eeManageActionParams(
@@ -155,9 +151,7 @@ final class E2EESecuritySettingsModel: ObservableObject {
         return
       }
       do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent()
         let result = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eeManageAction.self,
           RuntimeContract.E2eeManageActionParams(
@@ -193,9 +187,7 @@ final class E2EESecuritySettingsModel: ObservableObject {
         return
       }
       do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent()
         let result = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eeManageAction.self,
           RuntimeContract.E2eeManageActionParams(

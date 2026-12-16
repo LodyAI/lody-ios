@@ -498,19 +498,12 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
       backend: backend
     )
 
-    // Seed Keychain backend with the vector's KEK bound to `installationId`.
-    let digest = SHA256.hash(data: Data(accountId.utf8))
-      .prefix(16)
-      .map { String(format: "%02x", $0) }
-      .joined()
-    try backend.write(
-      service: custody.service,
-      account: "kek:\(digest)",
-      item: .init(kekData: try hexToData(kekHex), installationId: installationId)
-    )
-
-    XCTAssertEqual(try custody.status(accountId: accountId), .present(installationId: installationId))
-    XCTAssertEqual(try custody.ensureKek(accountId: accountId), installationId)
+    try custody.ensureKek(accountId: accountId, namespace: "test", keyId: "slot")
+    let slot = try XCTUnwrap(backend.items.keys.first)
+    backend.items[slot] = .init(kekData: try hexToData(kekHex), installationId: installationId)
+    custody.clearMemoryCache()
+    XCTAssertEqual(try custody.status(accountId: accountId, namespace: "test", keyId: "slot"), .present(installationId: installationId))
+    XCTAssertEqual(try custody.ensureKek(accountId: accountId, namespace: "test", keyId: "slot"), installationId)
 
     for vector in vectors {
       let purpose = vector["purpose"] as! String
@@ -519,25 +512,25 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
       let aad = try hexToData(vector["aadHex"] as! String)
       let expectedBlob = try hexToData(vector["blobHex"] as! String)
 
-      let wrapped = try custody.wrap(accountId: accountId, aad: aad, plaintext: plaintext, nonce: nonce)
+      let wrapped = try custody.wrap(accountId: accountId, namespace: "test", keyId: "slot", aad: aad, plaintext: plaintext, nonce: nonce)
       XCTAssertEqual(wrapped, expectedBlob, "wrap mismatch for \(purpose)")
 
-      let unwrapped = try custody.unwrap(accountId: accountId, aad: aad, wrapped: expectedBlob)
+      let unwrapped = try custody.unwrap(accountId: accountId, namespace: "test", keyId: "slot", aad: aad, wrapped: expectedBlob)
       XCTAssertEqual(unwrapped, plaintext, "unwrap mismatch for \(purpose)")
 
       // Wrong AAD must fail authentication.
-      XCTAssertThrowsError(try custody.unwrap(accountId: accountId, aad: Data("wrong-aad".utf8), wrapped: expectedBlob))
+      XCTAssertThrowsError(try custody.unwrap(accountId: accountId, namespace: "test", keyId: "slot", aad: Data("wrong-aad".utf8), wrapped: expectedBlob))
     }
 
     // Random-nonce wrap/unwrap round-trip produces distinct blobs with v1 0x01 header.
     let samplePlaintext = Data("e2ee-secret-seed".utf8)
     let sampleAad = Data("aad-v1".utf8)
-    let randomWrap1 = try custody.wrap(accountId: accountId, aad: sampleAad, plaintext: samplePlaintext)
-    let randomWrap2 = try custody.wrap(accountId: accountId, aad: sampleAad, plaintext: samplePlaintext)
+    let randomWrap1 = try custody.wrap(accountId: accountId, namespace: "test", keyId: "slot", aad: sampleAad, plaintext: samplePlaintext)
+    let randomWrap2 = try custody.wrap(accountId: accountId, namespace: "test", keyId: "slot", aad: sampleAad, plaintext: samplePlaintext)
     XCTAssertEqual(randomWrap1.first, 0x01)
     XCTAssertNotEqual(randomWrap1, randomWrap2)
-    XCTAssertEqual(try custody.unwrap(accountId: accountId, aad: sampleAad, wrapped: randomWrap1), samplePlaintext)
-    XCTAssertEqual(try custody.unwrap(accountId: accountId, aad: sampleAad, wrapped: randomWrap2), samplePlaintext)
+    XCTAssertEqual(try custody.unwrap(accountId: accountId, namespace: "test", keyId: "slot", aad: sampleAad, wrapped: randomWrap1), samplePlaintext)
+    XCTAssertEqual(try custody.unwrap(accountId: accountId, namespace: "test", keyId: "slot", aad: sampleAad, wrapped: randomWrap2), samplePlaintext)
   }
 
   func testScopedReinstallPurgesOnlyOrphansAndDoesNotRekeyCorruptOrLockedSlots() throws {
@@ -546,7 +539,9 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     let url = dir.appendingPathComponent("installation_id")
     let backend = MockCustodyBackend()
     let custody = KeychainKekCustody(installationIdURL: url, backend: backend)
-    let original = try custody.ensureKek(accountId: "legacy")
+    let original = String(repeating: "b", count: 64)
+    try StorageProtection.writeProtected(Data(original.utf8), to: url)
+    let legacy = try seedLegacySlot(custody, backend, "legacy")
     let bridge = HostKekCustodyBridge(accountId: "one", custody: custody)
     let seed = Data(repeating: 4, count: 32)
     let old = try bridge.wrapKek(namespace: "device", keyId: "slot", plaintextKek: seed)
@@ -563,7 +558,7 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     let new = try bridge.wrapKek(namespace: "device", keyId: "slot", plaintextKek: seed)
     XCTAssertNotEqual(custody.currentInstallationId(), original)
     XCTAssertEqual(backend.deleteCallCount, 2)
-    XCTAssertEqual(try custody.status(accountId: "legacy"), .installationMismatch)
+    XCTAssertNotNil(try backend.read(service: custody.service, account: legacy))
     XCTAssertEqual(try custody.status(accountId: "two", namespace: "other", keyId: "slot"), .missing)
     XCTAssertThrowsError(try bridge.unwrapKek(namespace: "device", keyId: "slot", wrappedKek: old))
     XCTAssertEqual(try bridge.unwrapKek(namespace: "device", keyId: "slot", wrappedKek: new), seed)
@@ -581,35 +576,32 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
       backend: backend
     )
 
-    let firstInstallId = try custody.ensureKek(accountId: "user-reinstall")
+    let firstInstallId = try custody.ensureKek(accountId: "user-reinstall", namespace: "test", keyId: "slot")
     XCTAssertEqual(firstInstallId.count, 64)
     XCTAssertTrue(try StorageProtection.isExcludedFromBackup(at: installURL))
 
-    let wrapped = try custody.wrap(accountId: "user-reinstall", aad: Data("aad".utf8), plaintext: Data("seed".utf8))
-    XCTAssertEqual(try custody.unwrap(accountId: "user-reinstall", aad: Data("aad".utf8), wrapped: wrapped), Data("seed".utf8))
+    let wrapped = try custody.wrap(accountId: "user-reinstall", namespace: "test", keyId: "slot", aad: Data("aad".utf8), plaintext: Data("seed".utf8))
+    XCTAssertEqual(try custody.unwrap(accountId: "user-reinstall", namespace: "test", keyId: "slot", aad: Data("aad".utf8), wrapped: wrapped), Data("seed".utf8))
 
     // Simulate app uninstall + reinstall: Application Support is wiped (`installation_id` gone),
     // while Keychain still holds the old KEK.
     try FileManager.default.removeItem(at: installURL)
     custody.clearMemoryCache()
 
-    XCTAssertEqual(try custody.status(accountId: "user-reinstall"), .installationMismatch)
-    XCTAssertThrowsError(try custody.ensureKek(accountId: "user-reinstall")) { error in
+    XCTAssertEqual(try custody.status(accountId: "user-reinstall", namespace: "test", keyId: "slot"), .installationMismatch)
+    XCTAssertThrowsError(try custody.wrap(accountId: "user-reinstall", namespace: "test", keyId: "slot", aad: Data("aad".utf8), plaintext: Data("seed".utf8))) { error in
       XCTAssertEqual(error as? KeychainKekCustody.CustodyError, .installationMismatch)
     }
-    XCTAssertThrowsError(try custody.wrap(accountId: "user-reinstall", aad: Data("aad".utf8), plaintext: Data("seed".utf8))) { error in
-      XCTAssertEqual(error as? KeychainKekCustody.CustodyError, .installationMismatch)
-    }
-    XCTAssertThrowsError(try custody.unwrap(accountId: "user-reinstall", aad: Data("aad".utf8), wrapped: wrapped)) { error in
+    XCTAssertThrowsError(try custody.unwrap(accountId: "user-reinstall", namespace: "test", keyId: "slot", aad: Data("aad".utf8), wrapped: wrapped)) { error in
       XCTAssertEqual(error as? KeychainKekCustody.CustodyError, .installationMismatch)
     }
 
     // Explicit deleteKek resets the stale entry so a fresh KEK can be provisioned.
-    try custody.deleteKek(accountId: "user-reinstall")
-    XCTAssertEqual(try custody.status(accountId: "user-reinstall"), .missing)
-    let secondInstallId = try custody.ensureKek(accountId: "user-reinstall")
+    try custody.deleteKek(accountId: "user-reinstall", namespace: "test", keyId: "slot")
+    XCTAssertEqual(try custody.status(accountId: "user-reinstall", namespace: "test", keyId: "slot"), .missing)
+    let secondInstallId = try custody.ensureKek(accountId: "user-reinstall", namespace: "test", keyId: "slot")
     XCTAssertNotEqual(secondInstallId, firstInstallId)
-    XCTAssertEqual(try custody.status(accountId: "user-reinstall"), .present(installationId: secondInstallId))
+    XCTAssertEqual(try custody.status(accountId: "user-reinstall", namespace: "test", keyId: "slot"), .present(installationId: secondInstallId))
   }
 
   func testKeychainKekCustodyReturnsLockedBeforeFirstUnlockWithoutDeletingKey() throws {
@@ -624,19 +616,19 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
       backend: backend
     )
 
-    let installId = try custody.ensureKek(accountId: "user-bfu")
-    let wrapped = try custody.wrap(accountId: "user-bfu", aad: Data("aad".utf8), plaintext: Data("seed".utf8))
+    let installId = try custody.ensureKek(accountId: "user-bfu", namespace: "test", keyId: "slot")
+    let wrapped = try custody.wrap(accountId: "user-bfu", namespace: "test", keyId: "slot", aad: Data("aad".utf8), plaintext: Data("seed".utf8))
     custody.clearMemoryCache()
 
     backend.lockedBeforeFirstUnlock = true
-    XCTAssertEqual(try custody.status(accountId: "user-bfu"), .lockedBeforeFirstUnlock)
-    XCTAssertThrowsError(try custody.ensureKek(accountId: "user-bfu")) { error in
+    XCTAssertEqual(try custody.status(accountId: "user-bfu", namespace: "test", keyId: "slot"), .lockedBeforeFirstUnlock)
+    XCTAssertThrowsError(try custody.ensureKek(accountId: "user-bfu", namespace: "test", keyId: "slot")) { error in
       XCTAssertEqual(error as? KeychainKekCustody.CustodyError, .lockedBeforeFirstUnlock)
     }
-    XCTAssertThrowsError(try custody.wrap(accountId: "user-bfu", aad: Data("aad".utf8), plaintext: Data("seed".utf8))) { error in
+    XCTAssertThrowsError(try custody.wrap(accountId: "user-bfu", namespace: "test", keyId: "slot", aad: Data("aad".utf8), plaintext: Data("seed".utf8))) { error in
       XCTAssertEqual(error as? KeychainKekCustody.CustodyError, .lockedBeforeFirstUnlock)
     }
-    XCTAssertThrowsError(try custody.unwrap(accountId: "user-bfu", aad: Data("aad".utf8), wrapped: wrapped)) { error in
+    XCTAssertThrowsError(try custody.unwrap(accountId: "user-bfu", namespace: "test", keyId: "slot", aad: Data("aad".utf8), wrapped: wrapped)) { error in
       XCTAssertEqual(error as? KeychainKekCustody.CustodyError, .lockedBeforeFirstUnlock)
     }
     XCTAssertEqual(backend.deleteCallCount, 0, "LockedBeforeFirstUnlock must never delete Keychain keys")
@@ -644,8 +636,8 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
 
     // Once device unlocks, the preserved key works again.
     backend.lockedBeforeFirstUnlock = false
-    XCTAssertEqual(try custody.status(accountId: "user-bfu"), .present(installationId: installId))
-    XCTAssertEqual(try custody.unwrap(accountId: "user-bfu", aad: Data("aad".utf8), wrapped: wrapped), Data("seed".utf8))
+    XCTAssertEqual(try custody.status(accountId: "user-bfu", namespace: "test", keyId: "slot"), .present(installationId: installId))
+    XCTAssertEqual(try custody.unwrap(accountId: "user-bfu", namespace: "test", keyId: "slot", aad: Data("aad".utf8), wrapped: wrapped), Data("seed".utf8))
   }
 
   // MARK: - 2. E2EEPasskey 18.4+ Gate Tests
@@ -943,26 +935,18 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertEqual(runtime.externalReserveCounts["s"], 1)
     runtime.loadOlderSession("s")
     try await waitForBridge { client.runtimeCalls.last?.method == "loadOlderSession" }
-    let send: String = try await withCheckedThrowingContinuation {
-      runtime.sendTurn(#"{"sessionId":"s","id":"turn","machineId":"m","text":"Hello","modelId":null}"#, sink: .continuation($0))
-    }
-    XCTAssertEqual(DataRuntime.scope(send)?["state"] as? String, "queued")
-    let control: String = try await withCheckedThrowingContinuation {
-      runtime.controlTurn(#"{"sessionId":"s","machineId":"m","turnId":"turn","action":"stop"}"#, sink: .continuation($0))
-    }
-    XCTAssertEqual(DataRuntime.scope(control)?["state"] as? String, "stopped")
+    let send = try await runtime.sendTurn(#"{"sessionId":"s","id":"turn","machineId":"m","text":"Hello","modelId":null}"#)
+    XCTAssertEqual(send, .queued(.init(id: "turn")))
+    let control = try await runtime.controlTurn(#"{"sessionId":"s","machineId":"m","turnId":"turn","action":"stop"}"#)
+    XCTAssertEqual(control, .stopped(.init()))
     let permission = RuntimeContract.RespondPermissionParams(
       sessionId: "s", entryId: "e", itemId: "i", requestId: "r", optionId: "allow")
     let response = try await runtime.perform(RuntimeContract.Calls.RespondPermission.self, permission)
     XCTAssertEqual(response.state, .accepted)
-    let quota: String = try await withCheckedThrowingContinuation {
-      runtime.sendTurn(#"{"sessionId":"s","machineId":"m","text":"File","attachments":[{"id":"file"}]}"#, sink: .continuation($0))
-    }
-    XCTAssertEqual(DataRuntime.scope(quota)?["reason"] as? String, "free_session_turn_limit_reached")
-    let creation: String = try await withCheckedThrowingContinuation {
-      runtime.createSession(#"{"workspaceId":"ws","sessionId":"new","machineId":"m","userId":"user","title":"New","agentConfigId":"cfg"}"#, sink: .continuation($0))
-    }
-    XCTAssertEqual(DataRuntime.scope(creation)?["reason"] as? String, "machine_not_ready")
+    let quota = try await runtime.sendTurn(#"{"sessionId":"s","machineId":"m","text":"File","attachments":[{"id":"file"}]}"#)
+    XCTAssertEqual(quota, .notSent(.init(reason: "free_session_turn_limit_reached")))
+    let creation = try await runtime.createSession(#"{"workspaceId":"ws","sessionId":"new","machineId":"m","userId":"user","title":"New","agentConfigId":"cfg"}"#)
+    XCTAssertEqual(creation, .rejected(.init(reason: .machineNotReady)))
     runtime.closeSession("s")
     try await waitForBridge { client.runtimeCalls.last?.method == "closeSession" }
     let calls = client.runtimeCalls
@@ -1069,10 +1053,8 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertEqual(chunk, .ok(.init(path: "doc", revision: "rev", sizeBytes: 4, offset: 0, data: "Ym9keQ==")))
     let diff = try await runtime.perform(RuntimeContract.Calls.FileDiff.self, .init(sessionId: "s", path: "doc"))
     XCTAssertEqual(diff, .unavailable(.init(base: .current, path: "doc", reason: "missing")))
-    let options: String = try await withCheckedThrowingContinuation {
-      runtime.creationOptions(#"{"workspaceId":"ws"}"#, sink: .continuation($0))
-    }
-    XCTAssertEqual(DataRuntime.scope(options)?["sessionId"] as? String, "new")
+    let options = try await runtime.creationOptions(.init(workspaceId: "ws"))
+    XCTAssertEqual(options.sessionId, "new")
     let machines = try await runtime.workspaceCall(RuntimeContract.Calls.MachineSettings.self) {
       .list(.init(workspaceId: $0, userId: $1))
     }
@@ -1137,14 +1119,10 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
       XCTAssertEqual(client.runtimeCalls.last?.method, method)
     }
     await expectUnsupported("sendTurn") {
-      let _: String = try await withCheckedThrowingContinuation {
-        runtime.sendTurn(#"{"sessionId":"s","machineId":"m","text":"Hello"}"#, sink: .continuation($0))
-      }
+      _ = try await runtime.sendTurn(#"{"sessionId":"s","machineId":"m","text":"Hello"}"#)
     }
     await expectUnsupported("controlTurn") {
-      let _: String = try await withCheckedThrowingContinuation {
-        runtime.controlTurn(#"{"sessionId":"s","machineId":"m","turnId":"t","action":"stop"}"#, sink: .continuation($0))
-      }
+      _ = try await runtime.controlTurn(#"{"sessionId":"s","machineId":"m","turnId":"t","action":"stop"}"#)
     }
     await expectUnsupported("respondPermission") {
       _ = try await runtime.perform(RuntimeContract.Calls.RespondPermission.self,
@@ -1226,6 +1204,7 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     await Task.yield()
     XCTAssertEqual(backend.phase, "syncing")
     runtime.recover("debug_process_loss")
+    try await waitForBridge { mock.commandActions.contains("set_active") }
     let listener = try XCTUnwrap(mock.eventListener)
     listener.onClientEvent(event: .init(seq: 2, timestampMs: 0, kind: .catalog(event:
       .workspaceAttached(workspaceId: "plain", securityMode: .encrypted(genesisHash: hash)))))
@@ -1269,11 +1248,9 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
       let wrong = await runtime.refreshE2EEAttachmentToken(for: "other")
       XCTAssertNil(wrong)
       let expiry = Date().addingTimeInterval(600)
-      runtime.cachedE2EEAttachmentToken = (id, "cached", expiry)
       E2EESessionStore.shared.setAttachmentToken(workspaceId: id, token: "cached", expiresAt: expiry)
       XCTAssertEqual(E2EESessionStore.shared.attachmentToken(for: id), "cached")
       runtime.lockE2EE(.workspace(WorkspaceId(id), .userExplicitLock))
-      XCTAssertNil(runtime.cachedE2EEAttachmentToken)
       XCTAssertNil(E2EESessionStore.shared.attachmentToken(for: id))
       let locked = await runtime.refreshE2EEAttachmentToken(for: id)
       XCTAssertNil(locked)
@@ -1306,7 +1283,9 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     client.jsonReplyProvider = nil
     backend.suspend(drainTimeoutMs: 0)
     backend.resume()
+    listener.onClientEvent(event: .init(seq: 4, timestampMs: 0, kind: .status(status: .suspended)))
     try await waitForBridge { !backend.needsLedgerSync }
+    XCTAssertEqual(backend.phase, "live")
     XCTAssertEqual(client.commandActions, ["pin_security_mode", "unlock", "sync_ledger", "set_active", "sync_ledger"])
   }
 
@@ -1382,11 +1361,9 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     let expiry = Date().addingTimeInterval(600)
     E2EESessionStore.shared.apply(.init(workspaceId: other, state: .unlocked))
     E2EESessionStore.shared.setAttachmentToken(workspaceId: other, token: "cached", expiresAt: expiry)
-    runtime.cachedE2EEAttachmentToken = (other, "cached", expiry)
     try sendRuntimeEvent(try XCTUnwrap(client.eventListener), seq: 4, method: "e2eeStateChanged",
       payload: RuntimeContract.E2eeStateEvent(workspaceId: other, state: .revoked), workspace: other)
     try await waitForBridge { E2EESessionStore.shared.state(for: other)?.kind == .revoked }
-    XCTAssertNil(runtime.cachedE2EEAttachmentToken)
     E2EESessionStore.shared.apply(.init(workspaceId: other, state: .unlocked))
     XCTAssertNil(E2EESessionStore.shared.attachmentToken(for: other))
     XCTAssertEqual(backend.lockCallCount, 0)
@@ -1447,38 +1424,29 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
 
   // MARK: - 3. Anti-0xdead10cc Background Suspend, Expiration, Resume, Memory Warning
 
-  func testLifecycleWillResignActiveDoesNotSuspendAndNormalBackgroundSuspendsImmediately() throws {
-    let bgManager = MockBackgroundTaskManager()
-    let mockClient = MockMobileLodyClient()
+  private func startLifecycleRuntime(
+    timeout: UInt64 = RuntimeLifecycleCoordinator.defaultSendDrainTimeoutNanoseconds,
+    inFlight: @escaping @MainActor () -> Bool
+  ) throws -> (DataRuntime, MockMobileLodyClient, MockBackgroundTaskManager, RustRuntimeBackend) {
     let dir = makeTempDirectory()
-    defer { try? FileManager.default.removeItem(at: dir) }
-
-    let ws = "ws-rust-lifecycle-\(UUID().uuidString)"
+    addTeardownBlock { try FileManager.default.removeItem(at: dir) }
+    let ws = "ws-lifecycle-\(UUID().uuidString)"
     let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
     try pins.observe(ws, mode: .plaintext)
-
-    let custody = KeychainKekCustody(
-      service: "ai.lody.test.lifecycle",
-      installationIdURL: dir.appendingPathComponent("installation_id"),
-      backend: MockCustodyBackend()
-    )
-    let rustBackend = RustRuntimeBackend(
-      rustRepoURL: dir.appendingPathComponent("rust-repo", isDirectory: true),
-      kekCustody: custody,
-      modePins: pins,
-      clientFactory: { _ in mockClient },
-      authTokenProvider: { _ in "tok" }
-    )
-    let store = LocalStore(url: dir.appendingPathComponent("catalog.sqlite"))
-    let runtime = DataRuntime(
-      localStore: store,
-      backend: rustBackend,
-      modePins: pins,
-      backgroundTaskManager: bgManager,
-      hasInFlightSends: { false }
-    )
-
+    let client = MockMobileLodyClient()
+    let manager = MockBackgroundTaskManager()
+    let custody = KeychainKekCustody(installationIdURL: dir.appendingPathComponent("installation_id"), backend: MockCustodyBackend())
+    let backend = RustRuntimeBackend(rustRepoURL: dir.appendingPathComponent("rust-repo"), kekCustody: custody,
+      modePins: pins, clientFactory: { _ in client }, authTokenProvider: { _ in "tok" })
+    let runtime = DataRuntime(localStore: LocalStore(url: dir.appendingPathComponent("catalog.sqlite")),
+      backend: backend, modePins: pins, backgroundTaskManager: manager,
+      sendDrainTimeoutNanoseconds: timeout, hasInFlightSends: inFlight)
     runtime.start(workspace: ws, owner: "owner-1", userId: "user-1")
+    return (runtime, client, manager, backend)
+  }
+
+  func testLifecycleWillResignActiveDoesNotSuspendAndNormalBackgroundSuspendsImmediately() throws {
+    let (runtime, mockClient, bgManager, rustBackend) = try startLifecycleRuntime { false }
     XCTAssertEqual(runtime.backendKind, .rust)
     XCTAssertTrue(mockClient.started)
 
@@ -1636,50 +1604,26 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
 
     // Backward-compatible read-only fallback: legacy account-level item serves pre-migration wraps,
     // and scoped deleteKek(namespace, keyId) NEVER deletes the legacy account-level item.
-    _ = try custody.ensureKek(accountId: accountId)
+    let legacy = try seedLegacySlot(custody, backend, accountId)
     let legacyAadB = Data("lody-mobile-custody/v1\0e2ee:legacy-b\0legacy-key-b".utf8)
-    let legacyWrappedB = try custody.wrap(accountId: accountId, aad: legacyAadB, plaintext: kekB)
+    let box = try AES.GCM.seal(kekB, using: SymmetricKey(data: Data(repeating: 42, count: 32)), authenticating: legacyAadB)
+    let legacyWrappedB = Data([1]) + (try XCTUnwrap(box.combined))
     try bridge.deleteKek(namespace: "e2ee:legacy-a", keyId: "legacy-old-a")
     XCTAssertEqual(try bridge.unwrapKek(namespace: "e2ee:legacy-b", keyId: "legacy-key-b", wrappedKek: legacyWrappedB), kekB)
 
-    // Explicit account-level reset removes both legacy and remaining scoped items.
-    try custody.deleteKek(accountId: accountId)
-    XCTAssertTrue(backend.items.isEmpty)
+    XCTAssertNotNil(try backend.read(service: custody.service, account: legacy))
+  }
+
+  private func seedLegacySlot(_ custody: KeychainKekCustody, _ backend: MockCustodyBackend, _ id: String) throws -> String {
+    let digest = SHA256.hash(data: Data(id.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+    let account = "kek:\(digest)"
+    try backend.write(service: custody.service, account: account,
+      item: .init(kekData: Data(repeating: 42, count: 32), installationId: try XCTUnwrap(custody.currentInstallationId())))
+    return account
   }
 
   func testLifecycleExpirationHandlerCancelsDrainAndForcesSuspendWith500Ms() async throws {
-    let bgManager = MockBackgroundTaskManager()
-    let mockClient = MockMobileLodyClient()
-    let dir = makeTempDirectory()
-    defer { try? FileManager.default.removeItem(at: dir) }
-
-    let ws = "ws-rust-expire-\(UUID().uuidString)"
-    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
-    try pins.observe(ws, mode: .plaintext)
-
-    let custody = KeychainKekCustody(
-      service: "ai.lody.test.expire",
-      installationIdURL: dir.appendingPathComponent("installation_id"),
-      backend: MockCustodyBackend()
-    )
-    let rustBackend = RustRuntimeBackend(
-      rustRepoURL: dir.appendingPathComponent("rust-repo", isDirectory: true),
-      kekCustody: custody,
-      modePins: pins,
-      clientFactory: { _ in mockClient },
-      authTokenProvider: { _ in "tok" }
-    )
-    let store = LocalStore(url: dir.appendingPathComponent("catalog.sqlite"))
-    let runtime = DataRuntime(
-      localStore: store,
-      backend: rustBackend,
-      modePins: pins,
-      backgroundTaskManager: bgManager,
-      sendDrainTimeoutNanoseconds: 12_000_000_000,
-      hasInFlightSends: { true }
-    )
-
-    runtime.start(workspace: ws, owner: "owner-1", userId: "user-1")
+    let (runtime, mockClient, bgManager, _) = try startLifecycleRuntime { true }
     runtime.enterBackground()
 
     // While waiting up to 12s for in-flight send, suspend hasn't fired yet and background task is still open.
@@ -1702,37 +1646,8 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
   }
 
   func testLifecycleWaitsForInFlightSendDrainThenSuspendsWith4000Ms() async throws {
-    let bgManager = MockBackgroundTaskManager()
-    let mockClient = MockMobileLodyClient()
-    let dir = makeTempDirectory()
-    defer { try? FileManager.default.removeItem(at: dir) }
-
-    let ws = "ws-rust-drain-\(UUID().uuidString)"
-    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
-    try pins.observe(ws, mode: .plaintext)
-
     var sendActive = true
-    let rustBackend = RustRuntimeBackend(
-      rustRepoURL: dir.appendingPathComponent("rust-repo", isDirectory: true),
-      kekCustody: KeychainKekCustody(
-        service: "ai.lody.test.drain",
-        installationIdURL: dir.appendingPathComponent("installation_id"),
-        backend: MockCustodyBackend()
-      ),
-      modePins: pins,
-      clientFactory: { _ in mockClient },
-      authTokenProvider: { _ in "tok" }
-    )
-    let runtime = DataRuntime(
-      localStore: LocalStore(url: dir.appendingPathComponent("catalog.sqlite")),
-      backend: rustBackend,
-      modePins: pins,
-      backgroundTaskManager: bgManager,
-      sendDrainTimeoutNanoseconds: 2_000_000_000,
-      hasInFlightSends: { sendActive }
-    )
-
-    runtime.start(workspace: ws, owner: "owner-1", userId: "user-1")
+    let (runtime, mockClient, bgManager, _) = try startLifecycleRuntime(timeout: 2_000_000_000) { sendActive }
     runtime.enterBackground()
     XCTAssertEqual(mockClient.suspendDrainTimeouts, [])
 
@@ -1758,7 +1673,6 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     let webBgManager = MockBackgroundTaskManager()
     let webWs = "ws-web-drain-fg-\(UUID().uuidString)"
     let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
-    try WorkspaceModePins.shared.observe(webWs, mode: .plaintext)
     try pins.observe(webWs, mode: .plaintext)
 
     let webRuntime = DataRuntime(
@@ -1799,32 +1713,7 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     webRuntime.stop()
 
     // 2. Rust path: returning from `draining` restores `backgrounded = false` without calling physical resume().
-    let rustBgManager = MockBackgroundTaskManager()
-    let mockClient = MockMobileLodyClient()
-    let rustWs = "ws-rust-drain-fg-\(UUID().uuidString)"
-    try pins.observe(rustWs, mode: .plaintext)
-
-    let rustBackend = RustRuntimeBackend(
-      rustRepoURL: dir.appendingPathComponent("rust-repo", isDirectory: true),
-      kekCustody: KeychainKekCustody(
-        service: "ai.lody.test.drain-fg",
-        installationIdURL: dir.appendingPathComponent("installation_id"),
-        backend: MockCustodyBackend()
-      ),
-      modePins: pins,
-      clientFactory: { _ in mockClient },
-      authTokenProvider: { _ in "tok" }
-    )
-    let rustRuntime = DataRuntime(
-      localStore: LocalStore(url: dir.appendingPathComponent("rust-drain.sqlite")),
-      backend: rustBackend,
-      modePins: pins,
-      backgroundTaskManager: rustBgManager,
-      sendDrainTimeoutNanoseconds: 120_000_000,
-      hasInFlightSends: { true }
-    )
-
-    rustRuntime.start(workspace: rustWs, owner: "owner-rust", userId: "user-1")
+    let (rustRuntime, mockClient, rustBgManager, _) = try startLifecycleRuntime(timeout: 120_000_000) { true }
     rustRuntime.enterBackground()
     XCTAssertTrue(rustRuntime.backgrounded)
     XCTAssertEqual(rustRuntime.lifecycleCoordinator.currentState, .draining)
@@ -1844,38 +1733,9 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
   }
 
   func testStaleOwnerStopDoesNotResetNewOwnerLifecycleOrState() throws {
-    let bgManager = MockBackgroundTaskManager()
-    let mockClient = MockMobileLodyClient()
-    let dir = makeTempDirectory()
-    defer { try? FileManager.default.removeItem(at: dir) }
-
-    let ws1 = "ws-owner-1-\(UUID().uuidString)"
     let ws2 = "ws-owner-2-\(UUID().uuidString)"
-    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
-    try pins.observe(ws1, mode: .plaintext)
-    try pins.observe(ws2, mode: .plaintext)
-
-    let rustBackend = RustRuntimeBackend(
-      rustRepoURL: dir.appendingPathComponent("rust-repo", isDirectory: true),
-      kekCustody: KeychainKekCustody(
-        service: "ai.lody.test.stale-owner",
-        installationIdURL: dir.appendingPathComponent("installation_id"),
-        backend: MockCustodyBackend()
-      ),
-      modePins: pins,
-      clientFactory: { _ in mockClient },
-      authTokenProvider: { _ in "tok" }
-    )
-    let runtime = DataRuntime(
-      localStore: LocalStore(url: dir.appendingPathComponent("stale-owner.sqlite")),
-      backend: rustBackend,
-      modePins: pins,
-      backgroundTaskManager: bgManager,
-      sendDrainTimeoutNanoseconds: 5_000_000_000,
-      hasInFlightSends: { true }
-    )
-
-    runtime.start(workspace: ws1, owner: "owner-1", userId: "user-1")
+    let (runtime, mockClient, _, _) = try startLifecycleRuntime(timeout: 5_000_000_000) { true }
+    try runtime.modePins.observe(ws2, mode: .plaintext)
     let firstGeneration = runtime.generation
     runtime.start(workspace: ws2, owner: "owner-2", userId: "user-1")
     XCTAssertGreaterThan(runtime.generation, firstGeneration)
@@ -1993,7 +1853,7 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
       installationIdURL: dir.appendingPathComponent("installation_id"),
       backend: backend
     )
-    _ = try custody.ensureKek(accountId: "user-d3")
+    _ = try custody.ensureKek(accountId: "user-d3", namespace: "test", keyId: "slot")
     XCTAssertEqual(backend.items.count, 1)
 
     let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
@@ -2042,7 +1902,7 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertTrue(identifiers.isEmpty, "D4 = 4A requires BGTaskSchedulerPermittedIdentifiers to remain empty")
   }
 
-  func testRustRuntimeAll22E2eeCommandsAndMobileE2eeStateMapping() async throws {
+  func testRustRuntimeTypedE2eeCommandsAndMobileE2eeStateMapping() async throws {
     let before = DataRuntimeDiagnostics.webViewInstantiationCount
     let dir = makeTempDirectory()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -2142,19 +2002,6 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     DataRuntime.current = runtime
     defer { DataRuntime.current = priorRuntime }
     XCTAssertTrue(CreateWorkspaceController.encryptionAvailable)
-
-    // Exercise all 22 RustE2eeCommand enum actions directly through RustRuntimeBackend.
-    for action in RustE2eeCommand.allCases {
-      _ = try await rustBackend.performE2EECommand(action, workspaceId: ws, payload: ["test": true])
-    }
-    let recordedActions = Set(mockClient.executedCommands.compactMap { json -> String? in
-      guard let obj = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
-            let cmd = obj["command"] as? [String: Any] else { return nil }
-      return cmd["action"] as? String
-    })
-    for expected in RustE2eeCommand.allCases {
-      XCTAssertTrue(recordedActions.contains(expected.rawValue), "Missing E2EE command dispatch for \(expected.rawValue)")
-    }
 
     // Exercise typed E2EE RuntimeContract calls across the 9 E2EE pages via DataRuntime.performE2EE / perform.
     let typedStart = mockClient.executedCommands.count
@@ -2390,15 +2237,6 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
       receivedDatesEvents.contains(where: { $0.dates.contains(date) }),
       "Real Rust MobileTodayEventListener should project TodayDatesChanged notifications"
     )
-
-    // Verify real Rust execute_json E2EE command reaches lody-mobile-uniffi parser & dispatcher.
-    do {
-      _ = try await rustBackend.performE2EECommand(.getState, workspaceId: ws)
-    } catch let nsErr as NSError {
-      // At Lody commit 9dc991c2 without attached LodyClientPort, Rust explicitly returns capability_unavailable.
-      let code = nsErr.userInfo[DataRuntime.failureCodeKey] as? String
-      XCTAssertTrue(code == "capability_unavailable" || code == "command_failed", "Unexpected FFI error code: \(nsErr)")
-    }
 
     runtime.todayClosePage(userId: user, date: date)
     runtime.todayCloseAll()

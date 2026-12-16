@@ -28,7 +28,7 @@ struct MentionService {
     }
     guard let runtime = DataRuntime.current, runtime.workspace == source.workspaceId,
           let kind = RuntimeContract.MentionCatalogParamsCategory(rawValue: category) else {
-      throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
+      throw DataRuntime.notReady
     }
     return try await runtime.workspaceCall(RuntimeContract.Calls.MentionCatalog.self) { workspaceId, userId in
       RuntimeContract.MentionCatalogParams(

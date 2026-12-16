@@ -225,9 +225,7 @@ final class SessionActions {
   }
 
   static func generateTitle(_ workspaceId: String, _ sessionId: String, requestId: String) async throws -> RuntimeContract.GenerateSessionTitleResult {
-    guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
-      throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-    }
+    let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
     return try await runtime.workspaceCall(RuntimeContract.Calls.GenerateSessionTitle.self) { workspace, _ in
       .generate(.init(workspaceId: workspace, sessionId: sessionId, requestId: requestId))
     }
@@ -241,9 +239,7 @@ final class SessionActions {
   }
 
   static func cloud(_ workspaceId: String, _ sessionId: String, _ write: SessionWrite) async throws {
-    guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
-      throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-    }
+    let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
     switch write {
     case .tabClosed(let closed):
       _ = try await runtime.workspaceCall(RuntimeContract.Calls.SetTabClosed.self) { workspace, _ in

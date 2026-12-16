@@ -2,9 +2,9 @@ import Foundation
 import LodyCore
 
 struct OutboxServices {
-  var createSession: @MainActor (String) async throws -> String
+  var createSession: @MainActor (String) async throws -> RuntimeContract.CreateSessionResult
   var ensureSession: @MainActor (String) async throws -> Void
-  var sendSessionTurn: @MainActor (String) async throws -> String
+  var sendSessionTurn: @MainActor (String) async throws -> RuntimeContract.SendTurnResult
   var reconcilePendingInput: (@MainActor (_ sessionId: String, _ inputId: String) async throws -> RuntimeContract.RetryPendingInputResultState)? = nil
   var sleep: @MainActor (_ milliseconds: Int) async throws -> Void = { milliseconds in
     try await Task.sleep(for: .milliseconds(milliseconds))
@@ -610,32 +610,34 @@ final class OutboxDispatcher {
 
   private func dispatchCreation(_ record: OutboxRecord, creation: String, store: OutboxStore) async {
     let id = record.sessionId
-    let result: [String: OutboxValue]
+    let result: RuntimeContract.CreateSessionResult
     do {
-      result = try Self.parse(await services.createSession(creation))
+      result = try await services.createSession(creation)
     } catch {
       creationRetries.clear(id)
       _ = await store.put(record.with(phase: "unknown")).result
       return
     }
-    switch result["state"]?.string {
-    case "created":
-      guard let session = result["session"]?.object else {
-        creationRetries.clear(id)
-        _ = await store.put(record.with(phase: "unknown")).result
-        return
-      }
+    switch result {
+    case .created(let value):
       creationRetries.clear(id)
       release(id)
       var created = record.with(phase: "waiting", dropCreation: true)
-      created.session = session
+      let session = value.session
+      created.session = [
+        "id": .string(session.id), "machineId": .string(session.machineId), "title": .string(session.title),
+        "status": .string(session.status), "archived": .bool(session.archived), "pinned": .bool(session.pinned),
+        "projectId": .string(session.projectId), "createdAt": .string(session.createdAt),
+      ]
+      created.session["parentSessionId"] = session.parentSessionId.map(OutboxValue.string)
+      created.session["cliType"] = session.cliType.map(OutboxValue.string)
+      created.session["agentType"] = session.agentType.map(OutboxValue.string)
       if case .failure = await store.put(created).result {
         _ = await store.put(record.with(phase: "unknown")).result
       }
-    case "rejected":
-      let reason = result["reason"]?.string
-      let typedReason = reason.flatMap(RuntimeContract.CreateSessionRejectReason.init(rawValue:))
-      if typedReason?.isRetryableCreation == true {
+    case .rejected(let value):
+      let reason = value.reason?.rawValue
+      if value.reason?.isRetryableCreation == true {
         do {
           if try await retryTransient(record, store: store, tracker: creationRetries, isReady: { self.inputs.connected }) {
             return
@@ -648,7 +650,7 @@ final class OutboxDispatcher {
       }
       creationRetries.clear(id)
       await fail(record, store: store, reason: quotaError(reason, fallback: "send.error.sessionNotCreated"), reasonCode: reason)
-    default:
+    case .unknown:
       creationRetries.clear(id)
       _ = await store.put(record.with(phase: "unknown")).result
     }
@@ -675,19 +677,20 @@ final class OutboxDispatcher {
       return
     }
 
-    let result: [String: OutboxValue]
+    let result: RuntimeContract.SendTurnResult
     do {
-      result = try Self.parse(await services.sendSessionTurn(Self.turn(record, userId: userId, plan: plan)))
+      result = try await services.sendSessionTurn(Self.turn(record, userId: userId, plan: plan))
     } catch {
       sendSyncRetries.clear(id)
       _ = await store.put(record.with(phase: "unknown")).result
       return
     }
 
-    let state = result["state"]?.string ?? ""
-    if state == "not_sent" {
-      let reason = result["reason"]?.string
-      if let reason, Self.retryableSendReasons.contains(reason) {
+    var next: OutboxRecord
+    switch result {
+    case .notSent(let refusal):
+      let reason = refusal.reason
+      if Self.retryableSendReasons.contains(reason) {
         do {
           if try await retryTransient(record, store: store, tracker: sendSyncRetries, isReady: { self.isSendReady }) {
             return
@@ -701,17 +704,18 @@ final class OutboxDispatcher {
       sendSyncRetries.clear(id)
       await fail(record, store: store, reason: quotaError(reason, fallback: "send.error.notSent"))
       return
+    case .accepted: next = record.with(phase: "accepted")
+    case .uploaded: next = record.with(phase: "uploaded")
+    case .queued:
+      next = record.with(phase: "queued")
+      next.send["queue"] = .bool(true)
+    case .unknown: next = record.with(phase: "unknown")
     }
-
     sendSyncRetries.clear(id)
-    var next = record.with(phase: ["accepted", "uploaded", "queued"].contains(state) ? state : "unknown")
-    if state == "accepted", result["rpcAccepted"] == .bool(false) {
+    if case .accepted(let receipt) = result, receipt.rpcAccepted == false {
       next.send["rpcAccepted"] = .bool(false)
     } else {
       next.send["rpcAccepted"] = nil
-    }
-    if state == "queued" {
-      next.send["queue"] = .bool(true)
     }
     if let plan { next.send["guide"] = .bool(plan.guide) }
     if case .failure = await store.put(next).result {
@@ -795,13 +799,6 @@ final class OutboxDispatcher {
     if let reason, let key = keys[reason] { return text(key) }
     if let reason, !reason.isEmpty { return reason }
     return text(fallback)
-  }
-
-  private static func parse(_ json: String) throws -> [String: OutboxValue] {
-    guard let value = try JSONDecoder().decode(OutboxValue.self, from: Data(json.utf8)).object else {
-      throw OutboxError.invalidRecord
-    }
-    return value
   }
 
   static func turn(_ record: OutboxRecord, userId: String, plan: (queue: Bool, guide: Bool)? = nil) -> String {

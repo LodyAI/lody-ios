@@ -2,7 +2,7 @@ import Foundation
 import LodyCore
 
 extension RustRuntimeBackend {
-  var callsReady: Bool { isStarted }
+  var callsReady: Bool { isStarted && state.ledger != nil }
 
   func performRuntimeCall<C: RuntimeCall>(
     _ call: C.Type, _ params: C.Params, timeout: Double? = nil, e2ee: Bool = false
@@ -19,63 +19,25 @@ extension RustRuntimeBackend {
     }
     // UniFFI owns its deadlines. Pairing may run before a workspace is attached.
     if e2ee { prepareLockedClientIfNeeded() }
-    if !e2ee, let todayResult: C.Result = try await tryPerformTodayCall(call, params) {
+    guard let client = activeClient else { throw DataRuntime.notReady }
+    if !e2ee {
+      guard callsReady, let workspace, modePins.allowsRuntime(workspace) else { throw DataRuntime.notReady }
+    }
+    if !e2ee, let todayResult: C.Result = try await tryPerformTodayCall(call, params, client: client) {
       return todayResult
     }
-    let result = try await performJsonBackedCall(call, params, allowWithoutActiveWorkspace: e2ee)
+    let result = try await performJsonBackedCall(call, params, client: client)
     #if DEBUG
     traceWriteResult(C.method, result)
     #endif
     return result
   }
 
-  func performE2EECommand(
-    _ action: RustE2eeCommand,
-    workspaceId: String? = nil,
-    payload: [String: any Sendable] = [:]
-  ) async throws -> Data {
-    guard let client = activeClient else {
-      throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-    }
-    let targetWorkspace = workspaceId ?? self.workspace ?? ""
-    let command: [String: Any] = [
-      "domain": "e2ee",
-      "action": action.rawValue,
-      "workspace_id": targetWorkspace,
-      "payload": payload,
-    ]
-    let envelope: [String: Any] = [
-      "schemaVersion": 1,
-      "command": command,
-    ]
-    guard JSONSerialization.isValidJSONObject(envelope),
-          let envelopeData = try? JSONSerialization.data(withJSONObject: envelope, options: []),
-          let commandJson = String(data: envelopeData, encoding: .utf8) else {
-      throw DataRuntime.failure("command_failed", "invalid_params: e2ee.\(action.rawValue)")
-    }
-    let replyJson: String
-    do {
-      replyJson = try await runClientBlocking {
-        try client.executeJson(commandJson: commandJson)
-      }
-    } catch let error as MobileClientError {
-      throw Self.mapClientError(error)
-    } catch {
-      throw DataRuntime.failure("command_failed", error.localizedDescription)
-    }
-    return Self.extractReplyData(replyJson)
-  }
-
   // MARK: - Today Native UniFFI Dispatch
 
-  private func tryPerformTodayCall<C: RuntimeCall>(_ call: C.Type, _ params: C.Params) async throws -> C.Result? {
-    guard let client = activeClient else {
-      if isTodayCall(call) {
-        throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-      }
-      return nil
-    }
-
+  private func tryPerformTodayCall<C: RuntimeCall>(
+    _ call: C.Type, _ params: C.Params, client: any MobileLodyClientProtocol
+  ) async throws -> C.Result? {
     switch params {
     case let p as RuntimeContract.TodayListDatesParams:
       let res = try await runClientCall {
@@ -159,22 +121,6 @@ extension RustRuntimeBackend {
     }
   }
 
-  private func isTodayCall<C: RuntimeCall>(_ call: C.Type) -> Bool {
-    switch C.method {
-    case RuntimeContract.Calls.TodayListDates.method,
-         RuntimeContract.Calls.TodayOpenPage.method,
-         RuntimeContract.Calls.TodayClosePage.method,
-         RuntimeContract.Calls.TodayCloseAll.method,
-         RuntimeContract.Calls.TodayGetSubtree.method,
-         RuntimeContract.Calls.TodayCommand.method,
-         RuntimeContract.Calls.TodayExtract.method,
-         RuntimeContract.Calls.TodayAppendSession.method:
-      return true
-    default:
-      return false
-    }
-  }
-
   private func runClientCall<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
     do {
       return try await runClientBlocking(work)
@@ -197,17 +143,8 @@ extension RustRuntimeBackend {
   private func performJsonBackedCall<C: RuntimeCall>(
     _ call: C.Type,
     _ params: C.Params,
-    allowWithoutActiveWorkspace: Bool
+    client: any MobileLodyClientProtocol
   ) async throws -> C.Result {
-    guard let client = activeClient else {
-      throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-    }
-    if !allowWithoutActiveWorkspace {
-      guard let workspace, modePins.allowsRuntime(workspace) else {
-        throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-      }
-    }
-
     // A typed method is the RPC identity. In particular decline, revoke and join
     // must never be inferred from a lower-level ledger command.
     let method = C.method
@@ -223,7 +160,7 @@ extension RustRuntimeBackend {
     do {
       let decoded = try Self.decodeReply(decodableType, from: replyData)
       #if DEBUG
-      if let request = params as? NativeMachineOffer.Params, let offer = decoded as? NativeMachineOffer.Result {
+      if let request = params as? RuntimeContract.Calls.E2eeMachineOffer.Params, let offer = decoded as? RuntimeContract.Calls.E2eeMachineOffer.Result {
         traceMachineOffer(request, offer)
       }
       #endif
@@ -235,24 +172,6 @@ extension RustRuntimeBackend {
 
   private static func decodeReply<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
     try JSONDecoder().decode(type, from: data)
-  }
-
-  private static func extractReplyData(_ replyJson: String) -> Data {
-    guard let raw = replyJson.data(using: .utf8),
-          let root = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
-      return Data("{}".utf8)
-    }
-    let payload: [String: Any]
-    if let reply = root["reply"] as? [String: Any] {
-      payload = (reply["data"] as? [String: Any]) ?? reply
-    } else {
-      payload = root
-    }
-    if JSONSerialization.isValidJSONObject(payload),
-       let data = try? JSONSerialization.data(withJSONObject: payload, options: []) {
-      return data
-    }
-    return Data("{}".utf8)
   }
 
   private static func mapClientError(_ error: MobileClientError) -> NSError {
