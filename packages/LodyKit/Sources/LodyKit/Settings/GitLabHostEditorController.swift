@@ -55,7 +55,7 @@ final class GitLabHostEditorController: LodyFormController, UIAdaptivePresentati
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
 
-  private var editing: Bool { host != nil }
+  private var editingExistingHost: Bool { host != nil }
   private var token: String { tokenField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
 
   private var hasUnsavedChanges: Bool {
@@ -69,8 +69,8 @@ final class GitLabHostEditorController: LodyFormController, UIAdaptivePresentati
     urlField.placeholder = "https://gitlab.example.com"
     urlField.keyboardType = .URL
     urlField.autocapitalizationType = .none
-    urlField.isEnabled = !editing
-    if editing { urlField.textColor = .lodySecondary }
+    urlField.isEnabled = !editingExistingHost
+    if editingExistingHost { urlField.textColor = .lodySecondary }
     nameField.placeholder = GitLabSettingsSections.text("optional")
     tokenField.isSecureTextEntry = true
     tokenField.textContentType = .password
@@ -95,7 +95,7 @@ final class GitLabHostEditorController: LodyFormController, UIAdaptivePresentati
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
-    if !editing { urlField.becomeFirstResponder() }
+    if !editingExistingHost { urlField.becomeFirstResponder() }
   }
 
   override func didMove(toParent parent: UIViewController?) {
@@ -144,7 +144,7 @@ final class GitLabHostEditorController: LodyFormController, UIAdaptivePresentati
     LodyFormGroup.setRow(clearToken, hidden: !tokenShown)
     hint.text = GitLabSettingsSections.text("authHint." + mode.rawValue)
     for view: UIControl in [urlField, nameField, tokenField, envField, authPicker, clearToken.toggle] {
-      view.isEnabled = !busy && (view !== urlField || !editing)
+      view.isEnabled = !busy && (view !== urlField || !editingExistingHost)
     }
     cancelItem.isEnabled = !busy
     saveItem.isEnabled = !busy && !urlField.trimmed.isEmpty && hasUnsavedChanges

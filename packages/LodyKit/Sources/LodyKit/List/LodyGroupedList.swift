@@ -28,15 +28,17 @@ private final class RowSwitch: UISwitch {
 
 /// Flat rail rows set 15-point titles beside a 28-point system switch, which then reads oversized;
 /// the host draws the switch at the rows' scale and keeps a 44-point touch target around it.
-private final class RowSwitchHost: UIView {
-  let control: RowSwitch
+private final class RowSwitchHost: UIControl {
+  private let control: RowSwitch
   private let scale: CGFloat
 
   init(_ control: RowSwitch, scale: CGFloat) {
     self.control = control
     self.scale = scale
     super.init(frame: .zero)
+    isAccessibilityElement = false
     addSubview(control)
+    addTarget(self, action: #selector(tapMargin), for: .touchUpInside)
     control.transform = CGAffineTransform(scaleX: scale, y: scale)
     frame = CGRect(origin: .zero, size: intrinsicContentSize)
   }
@@ -46,7 +48,7 @@ private final class RowSwitchHost: UIView {
 
   override var intrinsicContentSize: CGSize {
     let size = control.sizeThatFits(.zero)
-    return CGSize(width: ceil(size.width * scale), height: ceil(size.height * scale))
+    return CGSize(width: max(44, ceil(size.width * scale)), height: max(44, ceil(size.height * scale)))
   }
 
   override func layoutSubviews() {
@@ -54,14 +56,11 @@ private final class RowSwitchHost: UIView {
     control.center = CGPoint(x: bounds.midX, y: bounds.midY)
   }
 
-  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-    let height = max(bounds.height, 44)
-    return bounds.insetBy(dx: -8, dy: -(height - bounds.height) / 2).contains(point)
-  }
-
-  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-    guard isUserInteractionEnabled, !isHidden, self.point(inside: point, with: event) else { return nil }
-    return control
+  // UIKit handles touches on the switch. The host receives taps in the remaining margin.
+  @objc private func tapMargin() {
+    guard control.isEnabled else { return }
+    control.setOn(!control.isOn, animated: true)
+    control.sendActions(for: .valueChanged)
   }
 }
 
@@ -1430,7 +1429,13 @@ final class LodyGroupedList: LodyAppearanceView, UICollectionViewDelegate, UISea
     toggle.setOn(on, animated: false)
     toggle.isEnabled = row.action
     toggle.accessibilityIdentifier = row.id + ":toggle"
-    guard flatSystem else { return toggle }
+    guard flatSystem else {
+      if toggleHosts.removeValue(forKey: row.id) != nil {
+        toggle.removeFromSuperview()
+        toggle.transform = .identity
+      }
+      return toggle
+    }
     let host = toggleHosts[row.id] ?? RowSwitchHost(toggle, scale: Self.flatSwitchScale)
     toggleHosts[row.id] = host
     return host
