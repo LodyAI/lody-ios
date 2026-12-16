@@ -3,7 +3,7 @@ import Foundation
 
 extension RuntimeContract {
   public static let version = 1
-  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","machineSettings","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","parentConversationCandidates","ping","pinSession","probeSchema","projectGroups","projectSettings","promptShortcuts","readFile","readFileChunk","releaseReserve","remoteSettings","renameSession","requestCatalog","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionAutomation","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setCollaborationStopped","setParentConversation","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","turnDiff","unlinkPullRequest","workspaceChanges"]
+  public static let runtimeMethods: [String] = ["agentProviderAuth","agentProviderDetail","agentProviderOperation","agentProviderProbe","agentProviders","agentRoles","androidEmulatorControl","archiveSession","checkTurnQuota","closeSession","controlTurn","conversationMarkdown","conversationShareMessages","createSession","createTab","creationOptions","decideProposal","deleteSession","e2eeAutoPair","e2eeCreateWorkspace","e2eeInviteCreate","e2eeInviteDecide","e2eeInviteJoin","e2eeInviteListPending","e2eeInviteRevoke","e2eeMachineOffer","e2eeMachineSharingList","e2eeMachineSharingUpdate","e2eeManageAction","e2eeManageList","e2eeMemberRetire","e2eePairApprove","e2eePairListPending","e2eePairPoll","e2eePairStart","e2eeRecovery","e2eeRefresh","e2eeReplaceCheckpoint","e2eeStatus","editSession","ensureSession","fileDiff","forgetPendingInput","forkSession","generateSessionTitle","gitHosts","hello","inspectProposal","iosSimulatorControl","itemDetail","listDir","loadOlderSession","localProjects","machineSettings","manageMessageQueue","markSessionRead","markSessionUnread","mcpCatalog","mentionCatalog","openSession","parentConversationCandidates","ping","pinSession","probeSchema","projectGroups","projectSettings","promptShortcuts","readFile","readFileChunk","releaseReserve","remoteSettings","renameSession","requestCatalog","respondPermission","restoreSessions","retryPendingInput","scheduleCommand","scheduleDetail","schedules","sendTurn","sessionAutomation","sessionLiveStatus","sessionPreview","sessionSharing","sessionWorkspacePath","setActive","setCollaborationStopped","setParentConversation","setSessionOwner","setTabClosed","snoozePresets","start","statusViewCommand","todayAppendSession","todayCloseAll","todayClosePage","todayCommand","todayExtract","todayGetSubtree","todayListDates","todayOpenPage","turnDiff","unlinkPullRequest","workspaceChanges"]
 
   public struct AgentProviderAuthParamsStart: Codable, Sendable, Equatable {
     public var workspaceId: String
@@ -7003,6 +7003,426 @@ extension RuntimeContract {
         try c.encode("failed", forKey: Key("state"))
         try value.encode(to: encoder)
       }
+    }
+  }
+
+  public enum GitHostAuthMode: String, Codable, Sendable, Equatable, CaseIterable {
+    case auto = "auto"
+    case pat = "pat"
+    case env = "env"
+    case cli = "cli"
+  }
+
+  public struct GitHostCandidate: Codable, Sendable, Equatable {
+    public var id: String
+    public var baseUrl: String
+    public var displayName: String?
+    public var sshHosts: [String]
+    public var sources: [String]
+    public var projectNames: [String]
+    public var hasCredential: Bool
+    public var probeStatus: String
+    public var account: String?
+    public var alreadyConfigured: Bool
+    public init(id: String, baseUrl: String, displayName: String? = nil, sshHosts: [String], sources: [String], projectNames: [String], hasCredential: Bool, probeStatus: String, account: String? = nil, alreadyConfigured: Bool) {
+      self.id = id
+      self.baseUrl = baseUrl
+      self.displayName = displayName
+      self.sshHosts = sshHosts
+      self.sources = sources
+      self.projectNames = projectNames
+      self.hasCredential = hasCredential
+      self.probeStatus = probeStatus
+      self.account = account
+      self.alreadyConfigured = alreadyConfigured
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.id = try c.decode(String.self, forKey: Key("id"))
+      self.baseUrl = try c.decode(String.self, forKey: Key("baseUrl"))
+      self.displayName = try c.decodeIfPresent(String.self, forKey: Key("displayName"))
+      self.sshHosts = try c.decode([String].self, forKey: Key("sshHosts"))
+      self.sources = try c.decode([String].self, forKey: Key("sources"))
+      self.projectNames = try c.decode([String].self, forKey: Key("projectNames"))
+      self.hasCredential = try c.decode(Bool.self, forKey: Key("hasCredential"))
+      self.probeStatus = try c.decode(String.self, forKey: Key("probeStatus"))
+      self.account = try c.decodeIfPresent(String.self, forKey: Key("account"))
+      self.alreadyConfigured = try c.decode(Bool.self, forKey: Key("alreadyConfigured"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.id, forKey: Key("id"))
+      try c.encode(self.baseUrl, forKey: Key("baseUrl"))
+      try c.encodeIfPresent(self.displayName, forKey: Key("displayName"))
+      try c.encode(self.sshHosts, forKey: Key("sshHosts"))
+      try c.encode(self.sources, forKey: Key("sources"))
+      try c.encode(self.projectNames, forKey: Key("projectNames"))
+      try c.encode(self.hasCredential, forKey: Key("hasCredential"))
+      try c.encode(self.probeStatus, forKey: Key("probeStatus"))
+      try c.encodeIfPresent(self.account, forKey: Key("account"))
+      try c.encode(self.alreadyConfigured, forKey: Key("alreadyConfigured"))
+    }
+  }
+
+  public struct GitHostInput: Codable, Sendable, Equatable {
+    public var baseUrl: String
+    public var displayName: String?
+    public var sshHosts: [String]?
+    public var authMode: GitHostAuthMode
+    public var envVar: String?
+    public var token: String?
+    public var clearToken: Bool?
+    public init(baseUrl: String, displayName: String? = nil, sshHosts: [String]? = nil, authMode: GitHostAuthMode, envVar: String? = nil, token: String? = nil, clearToken: Bool? = nil) {
+      self.baseUrl = baseUrl
+      self.displayName = displayName
+      self.sshHosts = sshHosts
+      self.authMode = authMode
+      self.envVar = envVar
+      self.token = token
+      self.clearToken = clearToken
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.baseUrl = try c.decode(String.self, forKey: Key("baseUrl"))
+      self.displayName = try c.decodeIfPresent(String.self, forKey: Key("displayName"))
+      self.sshHosts = try c.decodeIfPresent([String].self, forKey: Key("sshHosts"))
+      self.authMode = try c.decode(GitHostAuthMode.self, forKey: Key("authMode"))
+      self.envVar = try c.decodeIfPresent(String.self, forKey: Key("envVar"))
+      self.token = try c.decodeIfPresent(String.self, forKey: Key("token"))
+      self.clearToken = try c.decodeIfPresent(Bool.self, forKey: Key("clearToken"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.baseUrl, forKey: Key("baseUrl"))
+      try c.encodeIfPresent(self.displayName, forKey: Key("displayName"))
+      try c.encodeIfPresent(self.sshHosts, forKey: Key("sshHosts"))
+      try c.encode(self.authMode, forKey: Key("authMode"))
+      try c.encodeIfPresent(self.envVar, forKey: Key("envVar"))
+      try c.encodeIfPresent(self.token, forKey: Key("token"))
+      try c.encodeIfPresent(self.clearToken, forKey: Key("clearToken"))
+    }
+  }
+
+  public struct GitHostMachine: Codable, Sendable, Equatable {
+    public var id: String
+    public var name: String
+    public var os: String
+    public var online: Bool
+    public var outdated: Bool
+    public init(id: String, name: String, os: String, online: Bool, outdated: Bool) {
+      self.id = id
+      self.name = name
+      self.os = os
+      self.online = online
+      self.outdated = outdated
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.id = try c.decode(String.self, forKey: Key("id"))
+      self.name = try c.decode(String.self, forKey: Key("name"))
+      self.os = try c.decode(String.self, forKey: Key("os"))
+      self.online = try c.decode(Bool.self, forKey: Key("online"))
+      self.outdated = try c.decode(Bool.self, forKey: Key("outdated"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.id, forKey: Key("id"))
+      try c.encode(self.name, forKey: Key("name"))
+      try c.encode(self.os, forKey: Key("os"))
+      try c.encode(self.online, forKey: Key("online"))
+      try c.encode(self.outdated, forKey: Key("outdated"))
+    }
+  }
+
+  public struct GitHostsParamsMachines: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public init(workspaceId: String, userId: String) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+    }
+  }
+
+  public struct GitHostsParamsList: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var machineId: String
+    public init(workspaceId: String, userId: String, machineId: String) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.machineId = machineId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+    }
+  }
+
+  public struct GitHostsParamsUpsert: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var machineId: String
+    public var input: GitHostInput
+    public init(workspaceId: String, userId: String, machineId: String, input: GitHostInput) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.machineId = machineId
+      self.input = input
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+      self.input = try c.decode(GitHostInput.self, forKey: Key("input"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.input, forKey: Key("input"))
+    }
+  }
+
+  public struct GitHostsParamsTest: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var machineId: String
+    public var instanceId: String
+    public init(workspaceId: String, userId: String, machineId: String, instanceId: String) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.machineId = machineId
+      self.instanceId = instanceId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+      self.instanceId = try c.decode(String.self, forKey: Key("instanceId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.instanceId, forKey: Key("instanceId"))
+    }
+  }
+
+  public struct GitHostsParamsRemove: Codable, Sendable, Equatable {
+    public var workspaceId: String
+    public var userId: String
+    public var machineId: String
+    public var instanceId: String
+    public init(workspaceId: String, userId: String, machineId: String, instanceId: String) {
+      self.workspaceId = workspaceId
+      self.userId = userId
+      self.machineId = machineId
+      self.instanceId = instanceId
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.workspaceId = try c.decode(String.self, forKey: Key("workspaceId"))
+      self.userId = try c.decode(String.self, forKey: Key("userId"))
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+      self.instanceId = try c.decode(String.self, forKey: Key("instanceId"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.workspaceId, forKey: Key("workspaceId"))
+      try c.encode(self.userId, forKey: Key("userId"))
+      try c.encode(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.instanceId, forKey: Key("instanceId"))
+    }
+  }
+
+  public enum GitHostsParams: Codable, Sendable, Equatable {
+    case machines(GitHostsParamsMachines)
+    case list(GitHostsParamsList)
+    case upsert(GitHostsParamsUpsert)
+    case test(GitHostsParamsTest)
+    case remove(GitHostsParamsRemove)
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      let tag = try c.decode(String.self, forKey: Key("action"))
+      switch tag {
+      case "machines": self = .machines(try GitHostsParamsMachines(from: decoder))
+      case "list": self = .list(try GitHostsParamsList(from: decoder))
+      case "upsert": self = .upsert(try GitHostsParamsUpsert(from: decoder))
+      case "test": self = .test(try GitHostsParamsTest(from: decoder))
+      case "remove": self = .remove(try GitHostsParamsRemove(from: decoder))
+      default: throw DecodingError.dataCorruptedError(forKey: Key("action"), in: c, debugDescription: "Unknown action \(tag)")
+      }
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      switch self {
+      case .machines(let value):
+        try c.encode("machines", forKey: Key("action"))
+        try value.encode(to: encoder)
+      case .list(let value):
+        try c.encode("list", forKey: Key("action"))
+        try value.encode(to: encoder)
+      case .upsert(let value):
+        try c.encode("upsert", forKey: Key("action"))
+        try value.encode(to: encoder)
+      case .test(let value):
+        try c.encode("test", forKey: Key("action"))
+        try value.encode(to: encoder)
+      case .remove(let value):
+        try c.encode("remove", forKey: Key("action"))
+        try value.encode(to: encoder)
+      }
+    }
+  }
+
+  public struct GitHostsResult: Codable, Sendable, Equatable {
+    public var machines: [GitHostMachine]?
+    public var hosts: [GitHostSummary]?
+    public var discovered: [GitHostCandidate]?
+    public var host: GitHostSummary?
+    public var testResult: GitHostTestResult?
+    public var error: String?
+    public init(machines: [GitHostMachine]? = nil, hosts: [GitHostSummary]? = nil, discovered: [GitHostCandidate]? = nil, host: GitHostSummary? = nil, testResult: GitHostTestResult? = nil, error: String? = nil) {
+      self.machines = machines
+      self.hosts = hosts
+      self.discovered = discovered
+      self.host = host
+      self.testResult = testResult
+      self.error = error
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.machines = try c.decodeIfPresent([GitHostMachine].self, forKey: Key("machines"))
+      self.hosts = try c.decodeIfPresent([GitHostSummary].self, forKey: Key("hosts"))
+      self.discovered = try c.decodeIfPresent([GitHostCandidate].self, forKey: Key("discovered"))
+      self.host = try c.decodeIfPresent(GitHostSummary.self, forKey: Key("host"))
+      self.testResult = try c.decodeIfPresent(GitHostTestResult.self, forKey: Key("testResult"))
+      self.error = try c.decodeIfPresent(String.self, forKey: Key("error"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encodeIfPresent(self.machines, forKey: Key("machines"))
+      try c.encodeIfPresent(self.hosts, forKey: Key("hosts"))
+      try c.encodeIfPresent(self.discovered, forKey: Key("discovered"))
+      try c.encodeIfPresent(self.host, forKey: Key("host"))
+      try c.encodeIfPresent(self.testResult, forKey: Key("testResult"))
+      try c.encodeIfPresent(self.error, forKey: Key("error"))
+    }
+  }
+
+  public struct GitHostSummary: Codable, Sendable, Equatable {
+    public var id: String
+    public var baseUrl: String
+    public var displayName: String?
+    public var sshHosts: [String]?
+    public var authMode: GitHostAuthMode
+    public var envVar: String?
+    public var source: String
+    public var hasToken: Bool
+    public var status: String
+    public var account: String?
+    public var serverVersion: String?
+    public var lastError: String?
+    public var checkedAtMs: Int?
+    public init(id: String, baseUrl: String, displayName: String? = nil, sshHosts: [String]? = nil, authMode: GitHostAuthMode, envVar: String? = nil, source: String, hasToken: Bool, status: String, account: String? = nil, serverVersion: String? = nil, lastError: String? = nil, checkedAtMs: Int? = nil) {
+      self.id = id
+      self.baseUrl = baseUrl
+      self.displayName = displayName
+      self.sshHosts = sshHosts
+      self.authMode = authMode
+      self.envVar = envVar
+      self.source = source
+      self.hasToken = hasToken
+      self.status = status
+      self.account = account
+      self.serverVersion = serverVersion
+      self.lastError = lastError
+      self.checkedAtMs = checkedAtMs
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.id = try c.decode(String.self, forKey: Key("id"))
+      self.baseUrl = try c.decode(String.self, forKey: Key("baseUrl"))
+      self.displayName = try c.decodeIfPresent(String.self, forKey: Key("displayName"))
+      self.sshHosts = try c.decodeIfPresent([String].self, forKey: Key("sshHosts"))
+      self.authMode = try c.decode(GitHostAuthMode.self, forKey: Key("authMode"))
+      self.envVar = try c.decodeIfPresent(String.self, forKey: Key("envVar"))
+      self.source = try c.decode(String.self, forKey: Key("source"))
+      self.hasToken = try c.decode(Bool.self, forKey: Key("hasToken"))
+      self.status = try c.decode(String.self, forKey: Key("status"))
+      self.account = try c.decodeIfPresent(String.self, forKey: Key("account"))
+      self.serverVersion = try c.decodeIfPresent(String.self, forKey: Key("serverVersion"))
+      self.lastError = try c.decodeIfPresent(String.self, forKey: Key("lastError"))
+      self.checkedAtMs = try c.decodeIfPresent(Int.self, forKey: Key("checkedAtMs"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.id, forKey: Key("id"))
+      try c.encode(self.baseUrl, forKey: Key("baseUrl"))
+      try c.encodeIfPresent(self.displayName, forKey: Key("displayName"))
+      try c.encodeIfPresent(self.sshHosts, forKey: Key("sshHosts"))
+      try c.encode(self.authMode, forKey: Key("authMode"))
+      try c.encodeIfPresent(self.envVar, forKey: Key("envVar"))
+      try c.encode(self.source, forKey: Key("source"))
+      try c.encode(self.hasToken, forKey: Key("hasToken"))
+      try c.encode(self.status, forKey: Key("status"))
+      try c.encodeIfPresent(self.account, forKey: Key("account"))
+      try c.encodeIfPresent(self.serverVersion, forKey: Key("serverVersion"))
+      try c.encodeIfPresent(self.lastError, forKey: Key("lastError"))
+      try c.encodeIfPresent(self.checkedAtMs, forKey: Key("checkedAtMs"))
+    }
+  }
+
+  public struct GitHostTestResult: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var status: String
+    public var account: String?
+    public var serverVersion: String?
+    public var error: String?
+    public init(ok: Bool, status: String, account: String? = nil, serverVersion: String? = nil, error: String? = nil) {
+      self.ok = ok
+      self.status = status
+      self.account = account
+      self.serverVersion = serverVersion
+      self.error = error
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.ok = try c.decode(Bool.self, forKey: Key("ok"))
+      self.status = try c.decode(String.self, forKey: Key("status"))
+      self.account = try c.decodeIfPresent(String.self, forKey: Key("account"))
+      self.serverVersion = try c.decodeIfPresent(String.self, forKey: Key("serverVersion"))
+      self.error = try c.decodeIfPresent(String.self, forKey: Key("error"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.ok, forKey: Key("ok"))
+      try c.encode(self.status, forKey: Key("status"))
+      try c.encodeIfPresent(self.account, forKey: Key("account"))
+      try c.encodeIfPresent(self.serverVersion, forKey: Key("serverVersion"))
+      try c.encodeIfPresent(self.error, forKey: Key("error"))
     }
   }
 
@@ -17217,6 +17637,16 @@ extension RuntimeContract {
         return nil
       }
     }
+    public enum GitHosts: RuntimeCall {
+      public typealias Params = RuntimeContract.GitHostsParams
+      public typealias Result = RuntimeContract.GitHostsResult
+      public static let method = "gitHosts"
+      public static let timeout: Double = 90
+      public static func result(_ value: RuntimeContract.CallResult) -> Result? {
+        if case .gitHosts(let result) = value { return result }
+        return nil
+      }
+    }
     public enum Hello: RuntimeCall {
       public typealias Params = RuntimeContract.HelloParams
       public typealias Result = RuntimeContract.HelloResult
@@ -17902,6 +18332,7 @@ extension RuntimeContract {
     case forgetPendingInput(RuntimeContract.Empty)
     case forkSession(RuntimeContract.ForkSessionResult)
     case generateSessionTitle(RuntimeContract.GenerateSessionTitleResult)
+    case gitHosts(RuntimeContract.GitHostsResult)
     case hello(RuntimeContract.HelloResult)
     case inspectProposal(RuntimeContract.InspectProposalResult)
     case iosSimulatorControl(RuntimeContract.IosSimulatorControlResult)
@@ -18092,6 +18523,7 @@ extension RuntimeContract {
         case "forgetPendingInput": message = .result(id: id, .forgetPendingInput(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
         case "forkSession": message = .result(id: id, .forkSession(try c.decode(RuntimeContract.ForkSessionResult.self, forKey: Key("payload"))))
         case "generateSessionTitle": message = .result(id: id, .generateSessionTitle(try c.decode(RuntimeContract.GenerateSessionTitleResult.self, forKey: Key("payload"))))
+        case "gitHosts": message = .result(id: id, .gitHosts(try c.decode(RuntimeContract.GitHostsResult.self, forKey: Key("payload"))))
         case "hello": message = .result(id: id, .hello(try c.decode(RuntimeContract.HelloResult.self, forKey: Key("payload"))))
         case "inspectProposal": message = .result(id: id, .inspectProposal(try c.decode(RuntimeContract.InspectProposalResult.self, forKey: Key("payload"))))
         case "iosSimulatorControl": message = .result(id: id, .iosSimulatorControl(try c.decode(RuntimeContract.IosSimulatorControlResult.self, forKey: Key("payload"))))

@@ -96,7 +96,7 @@ class SettingsController: UIViewController {
     ]
     let workspacePages = [
       "agent-roles": "agent-roles", "prompt-shortcuts": "prompt-shortcuts", "project-visibility": "project-visibility",
-      "github-settings": "github-settings", "ai-usage": "ai-usage",
+      "git-integrations": "git-integrations", "ai-usage": "ai-usage",
     ]
     let remote = ["remote-agent": "agent"]
     if let page = native[id] {
@@ -148,7 +148,7 @@ class SettingsController: UIViewController {
     let keys = [
       "preferences": "preferences.title", "about": "section.about",
       "agent-roles": "roles.title", "prompt-shortcuts": "shortcuts.title", "project-visibility": "projects.title",
-      "github-settings": "github.title", "ai-usage": "aiUsage.title",
+      "git-integrations": "git.title", "ai-usage": "aiUsage.title",
     ]
     return keys[id].map(text) ?? ""
   }

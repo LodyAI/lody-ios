@@ -74,6 +74,7 @@ import {
   E2eeStatusParams,
 } from './e2ee.ts';
 import { GitHubMentionsParams, GitHubMentionsResult } from './github.ts';
+import { GitHostsParams, GitHostsResult } from './git-hosts.ts';
 import { MentionCatalog, MentionCatalogParams } from './mentions.ts';
 import {
   SessionAutomationParams,
@@ -298,6 +299,11 @@ export const runtimeCalls = {
     params: MachineSettingsParams,
     result: MachineSettingsResult,
     timeoutMs: 45_000,
+  },
+  gitHosts: {
+    params: GitHostsParams,
+    result: GitHostsResult,
+    timeoutMs: 90_000,
   },
   agentProviderOperation: {
     params: AgentProviderOperationParams,
