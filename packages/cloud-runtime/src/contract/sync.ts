@@ -19,6 +19,30 @@ export const MachinePresence = z
   })
   .meta({ id: 'MachinePresence' });
 
+export const PROMPT_SUGGESTION_LIMITS = {
+  maxIdLength: 256,
+  maxTextLength: 16_384,
+  maxEntries: 512,
+} as const;
+
+export const PromptSuggestionEntry = z
+  .object({
+    machineId: z.string().min(1).max(PROMPT_SUGGESTION_LIMITS.maxIdLength),
+    sessionId: z.string().min(1).max(PROMPT_SUGGESTION_LIMITS.maxIdLength),
+    text: z.string().min(1).max(PROMPT_SUGGESTION_LIMITS.maxTextLength),
+  })
+  .meta({ id: 'PromptSuggestionEntry' });
+
+export type PromptSuggestionEntry = z.infer<typeof PromptSuggestionEntry>;
+
+export const PromptSuggestionsEvent = z
+  .object({
+    suggestions: z
+      .array(PromptSuggestionEntry)
+      .max(PROMPT_SUGGESTION_LIMITS.maxEntries),
+  })
+  .meta({ id: 'PromptSuggestionsEvent' });
+
 export const SyncedEvent = z
   .object({
     revision: z.number().int().nonnegative(),

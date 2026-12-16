@@ -83,6 +83,15 @@ extension SessionController {
         return
       }
       guard !self.composerModel.awaitingAgent else { return }
+      if let session = self.activeSession,
+         let shown = self.promptSuggestionText(for: session) {
+        PromptSuggestionsStore.shared.markAnswered(
+          workspaceId: self.source.state.workspaceId,
+          machineId: session.machineId,
+          sessionId: self.sessionId,
+          text: shown
+        )
+      }
       self.sender?.submit(
         body,
         choice: self.composerModel.sendChoice,
@@ -150,6 +159,26 @@ extension SessionController {
         self.composerModel.mcpCatalogChanged()
       }
     }
+  }
+
+  func observePromptSuggestions() -> NSObjectProtocol {
+    NotificationCenter.default.addObserver(forName: .lodyPromptSuggestionsChanged, object: nil, queue: .main) { [weak self] note in
+      let eventWorkspace = note.userInfo?["workspaceId"] as? String
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        if let eventWorkspace, eventWorkspace != self.source.state.workspaceId { return }
+        self.renderComposer()
+      }
+    }
+  }
+
+  func promptSuggestionText(for session: SessionItem) -> PromptSuggestionText? {
+    guard !isDraftTab, !session.archived else { return nil }
+    return PromptSuggestionsStore.shared.suggestion(
+      workspaceId: source.state.workspaceId,
+      machineId: session.machineId,
+      sessionId: sessionId
+    )
   }
 
   func observeCreationOptions() -> NSObjectProtocol {
@@ -435,10 +464,11 @@ extension SessionController {
       )
       && !state.userId.isEmpty && !state.workspaceId.isEmpty
       && (session.agentConfigId ?? composerModel.matchedAgentConfigId) != nil
+    let editable = !session.archived && !deleting && !locked
     var composer: [String: Any] = [
-      "editable": !session.archived && !deleting && !locked,
+      "editable": editable,
       "canSend": (draft ? draftReady : sender?.canSend == true && !composerModel.awaitingAgent) && !deleting && !locked && !planDecision.pending && !errorRetry.pending,
-      "canMutateQueue": !session.archived && !deleting && !locked && (feed.sendReady || feed.controlReady) && !queueEditState.busy,
+      "canMutateQueue": editable && (feed.sendReady || feed.controlReady) && !queueEditState.busy,
       "sending": sender?.sending == true,
       "running": control.running || sender?.awaitingReply == true,
       "canStop": control.canStop, "stopping": control.stopping, "controlling": control.controlling,
@@ -450,6 +480,9 @@ extension SessionController {
       "connection": draft ? "" : connection(feed),
       "placeholder": placeholder(session, locked: locked),
     ]
+    if editable, let suggestion = promptSuggestionText(for: session) {
+      composer["promptSuggestion"] = suggestion.rawValue
+    }
     let busy = control.running || sender?.awaitingReply == true || sender?.sending == true || OutboxDispatcher.busy.contains(session.status)
     composer["actionBar"] = draft ? [:] : actionBarState(session, busy: busy)
     composer["usage"] = sessionUsage(session, feed: feed)

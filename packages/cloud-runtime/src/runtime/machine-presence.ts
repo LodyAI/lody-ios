@@ -1,9 +1,9 @@
-import { EphemeralStore } from 'loro-crdt/base64';
 import {
-  EphemeralStoreAdaptor,
-  EphemeralStreamCrdt,
-} from '@loro-dev/streams-crdt/loro';
-import { streamsWebSocket, streamsWebSocketEnabled } from './live-read.ts';
+  CHANNEL_POLICY,
+  metaEphemeralURL,
+  watchMetaEphemeral,
+  type EphemeralGrant,
+} from './ephemeral-channel.ts';
 import type { MachinePresence, MachineResources } from '../models/machines.ts';
 import type { CreationOptions } from '../models/send.ts';
 import {
@@ -12,7 +12,7 @@ import {
 } from '../models/session.ts';
 
 // Official Lody presence protocol: durable machine metadata is not liveness.
-export const machinePresenceTTL = 90_000;
+export const machinePresenceTTL = CHANNEL_POLICY.presence.ttlMs;
 
 export type SessionPresenceDetail = 'running' | 'initializing' | 'waiting';
 export type SessionPresenceReader = (
@@ -213,43 +213,25 @@ export function activeSessionStatuses(
   return result;
 }
 
-import { resolveStreamsBucketId } from './streams-bucket.ts';
-
-type Grant = {
-  token: string;
-  gatewayBaseUrl: string;
-  shardHostSuffix?: string;
-  bucketId?: string;
-  attachmentToken?: string;
-  encrypted?: boolean;
-};
-
-export function presenceURL(grant: Grant, workspace: string) {
-  const base = new URL(grant.gatewayBaseUrl);
-  if (grant.shardHostSuffix && /^[a-z0-9.-]+$/i.test(grant.shardHostSuffix)) {
-    base.protocol = 'https:';
-    base.host = `presence.${grant.shardHostSuffix}`;
-    base.port = '';
-  }
-  const bucket = resolveStreamsBucketId(grant);
-  return `${base.toString().replace(/\/$/, '')}/ds/${encodeURIComponent(bucket)}/${encodeURIComponent(`${workspace}:meta`)}?ephemeral=presence`;
+export function presenceURL(grant: EphemeralGrant, workspace: string) {
+  return metaEphemeralURL('presence', grant, workspace);
 }
 
 export function watchMachinePresence(
   workspace: string,
-  getGrant: () => Promise<Grant>,
+  getGrant: () => Promise<EphemeralGrant>,
   publish: (value: MachinePresence) => void,
   onSessionReader?: (reader: SessionPresenceReader | undefined) => void,
   onLiveSessionStatuses?: (reader: LiveSessionStatusReader | undefined) => void,
 ) {
-  let stopped = false;
-  let generation = 0;
-  let close = () => {};
-  let retry: ReturnType<typeof setTimeout> | undefined;
-  let retryAttempt = 0;
   let last = '';
   let lastSessionStatuses = '';
   let hasLiveReader = false;
+  let live = false;
+  let cachedLiveEntries = new Map<
+    string,
+    { status: LiveSessionStatus; expiresAt: number }
+  >();
   const emit = (value: MachinePresence) => {
     const next = JSON.stringify(value);
     if (last === next) return;
@@ -268,7 +250,23 @@ export function watchMachinePresence(
     lastSessionStatuses = next;
     onLiveSessionStatuses?.(reader);
   };
+  const readLiveSessionStatus: LiveSessionStatusReader = (sessionId) => {
+    if (!live) return undefined;
+    const entry = cachedLiveEntries.get(sessionId);
+    if (!entry) return undefined;
+    if (Date.now() >= entry.expiresAt) {
+      cachedLiveEntries.delete(sessionId);
+      return undefined;
+    }
+    return entry.status;
+  };
+  const readSessionStatus: SessionPresenceReader = (sessionId) => {
+    const status = readLiveSessionStatus(sessionId);
+    return status ? sessionPresenceDetail(status) : undefined;
+  };
   const unknown = () => {
+    live = false;
+    cachedLiveEntries.clear();
     onSessionReader?.(undefined);
     if (hasLiveReader) {
       hasLiveReader = false;
@@ -277,129 +275,30 @@ export function watchMachinePresence(
     }
     emit({ state: 'unknown', onlineMachineIds: [] });
   };
-  const start = async () => {
-    const version = ++generation;
-    close();
-    unknown();
-    try {
-      const grant = await getGrant();
-      if (stopped || version !== generation) return;
-      const store = new EphemeralStore(machinePresenceTTL);
-      const room = new EphemeralStreamCrdt({
-        streamUrl: presenceURL(grant, workspace),
-        auth: async () => (await getGrant()).token,
-        // A shard presence URL still joins over the grant gateway's pooled socket.
-        ...(streamsWebSocketEnabled
-          ? {
-              webSocket: streamsWebSocket(
-                getGrant,
-                grant.gatewayBaseUrl,
-                workspace,
-              ),
-            }
+  return watchMetaEphemeral({
+    channel: 'presence',
+    workspace,
+    getGrant,
+    onDisconnect: unknown,
+    onSnapshot: (allStates, now) => {
+      const wasLive = live;
+      live = true;
+      const nextEntries = activeLiveSessionEntries(allStates, now);
+      cachedLiveEntries = nextEntries;
+      if (!wasLive) onSessionReader?.(readSessionStatus);
+      const nextStatuses = new Map<string, LiveSessionStatus>();
+      for (const [sessionId, entry] of nextEntries) {
+        nextStatuses.set(sessionId, entry.status);
+      }
+      const resources = machineResources(allStates, now);
+      emit({
+        state: 'live',
+        onlineMachineIds: onlineMachines(allStates, now),
+        ...(Object.keys(resources).length > 0
+          ? { machineResources: resources }
           : {}),
-        adaptor: EphemeralStoreAdaptor(store),
       });
-      let joined = false;
-      let disconnectedAt = Date.now();
-      let lastEmitAt = 0;
-      let cachedLiveEntries = new Map<
-        string,
-        { status: LiveSessionStatus; expiresAt: number }
-      >();
-      const readLiveSessionStatus: LiveSessionStatusReader = (sessionId) => {
-        if (stopped || version !== generation || !joined) return undefined;
-        const entry = cachedLiveEntries.get(sessionId);
-        if (!entry) return undefined;
-        if (Date.now() >= entry.expiresAt) {
-          cachedLiveEntries.delete(sessionId);
-          return undefined;
-        }
-        return entry.status;
-      };
-      const readSessionStatus: SessionPresenceReader = (sessionId) => {
-        const status = readLiveSessionStatus(sessionId);
-        return status ? sessionPresenceDetail(status) : undefined;
-      };
-      const emitSnapshot = () => {
-        if (stopped || version !== generation || !joined) return;
-        const allStates = store.getAllStates();
-        const now = Date.now();
-        lastEmitAt = now;
-        const nextEntries = activeLiveSessionEntries(allStates, now);
-        cachedLiveEntries = nextEntries;
-        const nextStatuses = new Map<string, LiveSessionStatus>();
-        for (const [sessionId, entry] of nextEntries) {
-          nextStatuses.set(sessionId, entry.status);
-        }
-        const resources = machineResources(allStates, now);
-        emit({
-          state: 'live',
-          onlineMachineIds: onlineMachines(allStates, now),
-          ...(Object.keys(resources).length > 0
-            ? { machineResources: resources }
-            : {}),
-        });
-        emitSessionStatuses(nextStatuses, readLiveSessionStatus);
-      };
-      const detach = store.subscribe(emitSnapshot);
-      const tick = setInterval(() => {
-        if (!joined) {
-          if (Date.now() - disconnectedAt >= 25_000) reconnect();
-          return;
-        }
-        if (Date.now() - lastEmitAt >= 15_000) emitSnapshot();
-      }, 5_000);
-      close = () => {
-        clearInterval(tick);
-        detach();
-        cachedLiveEntries.clear();
-        onSessionReader?.(undefined);
-        // Close transport before destroying its WASM store. Only dispose
-        // releases the pooled WebSocket lease; `close` alone keeps it open.
-        void (streamsWebSocketEnabled ? room.disposeLegacy() : room.close())
-          .catch(() => {})
-          .finally(() => store.destroy());
-      };
-      const result = await room.join({
-        onStatusChange: (status) => {
-          if (stopped || version !== generation) return;
-          if (joined && status !== 'joined') disconnectedAt = Date.now();
-          joined = status === 'joined';
-          if (joined) {
-            retryAttempt = 0;
-            onSessionReader?.(readSessionStatus);
-            emitSnapshot();
-          } else {
-            cachedLiveEntries.clear();
-            unknown();
-            if (status === 'error' || status === 'disconnected') reconnect();
-          }
-        },
-      });
-      if (!result.ok && version === generation) reconnect();
-    } catch {
-      if (version === generation) reconnect();
-    }
-  };
-  function reconnect() {
-    if (stopped || retry) return;
-    ++generation;
-    close();
-    close = () => {};
-    unknown();
-    const delayMs = Math.min(30_000, 3_000 * 2 ** Math.min(retryAttempt++, 4));
-    retry = setTimeout(() => {
-      retry = undefined;
-      void start();
-    }, delayMs);
-  }
-  void start();
-  return () => {
-    stopped = true;
-    ++generation;
-    clearTimeout(retry);
-    close();
-    unknown();
-  };
+      emitSessionStatuses(nextStatuses, readLiveSessionStatus);
+    },
+  });
 }

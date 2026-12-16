@@ -94,7 +94,9 @@ test('zero hardcoded /ds/lody/ URLs remain in cloud-runtime source files', () =>
   for (const name of [
     'index.ts',
     'workspace-repo.ts',
+    'ephemeral-channel.ts',
     'machine-presence.ts',
+    'prompt-suggestions.ts',
     'today.ts',
     'session.ts',
   ]) {
