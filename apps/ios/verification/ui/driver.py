@@ -1,11 +1,9 @@
 """Small shared AXe helpers; every command is bounded and uses an explicit device."""
 import json
 import os
-import select
 import shlex
 import subprocess
 import sys
-import tempfile
 import time
 from urllib.parse import urlencode
 from pathlib import Path
@@ -405,63 +403,6 @@ class UI:
             got = self.element(identifier).get('AXValue') or ''
         self.restore_software_keyboard()
         assert got.casefold() == text.casefold(), f'Typed text did not commit: {got!r}'
-
-    def paste_file(self, identifier):
-        return self._paste_provider(identifier, 'file-pasteboard.swift', ['clipboard-fixture.txt'])
-
-    def paste_video(self, identifier):
-        return self._paste_provider(identifier, 'video-pasteboard.swift', ['IMG_3933.mov', 'IMG_3933.mp4'])
-
-    def paste_html(self, identifier):
-        return self._paste_provider(identifier, 'html-pasteboard.swift', None)
-
-    def _paste_provider(self, identifier, helper, names):
-        import catalog
-        with tempfile.TemporaryDirectory(prefix='lody-pasteboard-') as output:
-            binary = Path(output) / Path(helper).stem
-            sdk = subprocess.check_output(['xcrun', '--sdk', 'iphonesimulator', '--show-sdk-path'], text=True).strip()
-            subprocess.run([
-                'xcrun', '--sdk', 'iphonesimulator', 'swiftc', '-sdk', sdk,
-                '-target', 'arm64-apple-ios18.0-simulator',
-                str(Path(__file__).with_name(helper)), '-o', str(binary),
-            ], check=True, timeout=60)
-            provider = subprocess.Popen(
-                ['xcrun', 'simctl', 'spawn', self.udid, str(binary)],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            )
-            try:
-                if not select.select([provider.stdout], [], [], 10)[0] or provider.stdout.readline().strip() != 'READY':
-                    raise RuntimeError(f'{helper} did not become ready')
-                self.axe('tap', '--id', identifier, '--post-delay', '.3')
-                frame = self.element(identifier)['frame']
-                self.axe('touch', '-x', str(frame['x'] + frame['width'] / 2), '-y', str(frame['y'] + frame['height'] / 2), '--down', '--up', '--delay', '.8')
-                paste = self.wait(
-                    lambda items: max(
-                        (item for item in items if item.get('AXLabel') == catalog.system('paste')),
-                        key=lambda item: item['frame']['width'] * item['frame']['height'], default=None,
-                    ), 'Paste did not appear in the edit menu', timeout=5,
-                )
-                frame = paste['frame']
-                self.axe('tap', '-x', str(frame['x'] + frame['width'] / 2), '-y', str(frame['y'] + frame['height'] / 2), '--post-delay', '.5')
-                if any(item.get('AXLabel') == 'Allow Paste' for item in self.state()):
-                    self.axe('tap', '--label', 'Allow Paste', '--post-delay', '.5')
-                if names is None:
-                    return None
-                labels = [catalog.text('native.chat.attachment.preview', name=name) for name in names]
-                found = self.wait(
-                    lambda items: next((label for label in labels if any(item.get('AXLabel') == label for item in items)), None),
-                    'Pasted attachment did not appear',
-                )
-                return found
-            finally:
-                provider.terminate()
-                try:
-                    provider.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    provider.kill()
-                    provider.wait()
-                provider.stdout.close()
-                provider.stderr.close()
 
     @staticmethod
     def _walk(node):

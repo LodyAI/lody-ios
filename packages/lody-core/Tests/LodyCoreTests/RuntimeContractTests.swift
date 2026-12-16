@@ -8,6 +8,19 @@ import WebKit
 final class RuntimeContractTests: XCTestCase {
   private typealias Contract = RuntimeContract
 
+  func testMachineOfferCarriesExplicitApproval() throws {
+    let claim = try JSONDecoder().decode(Contract.E2eeMachineOfferResult.self, from: Data(
+      #"{"status":"claimed","offer":"signed","expiresAt":1234,"machineId":"m","confirmationSummary":"123","machineLocation":"Studio"}"#.utf8))
+    XCTAssertEqual(claim.offer, "signed")
+    XCTAssertEqual(claim.expiresAt, 1234)
+    let approve = Contract.E2eeMachineOfferParams(operation: .approve, workspaceId: "w", offerId: "id",
+      machineId: claim.machineId, confirmationSummary: claim.confirmationSummary, machineLocation: claim.machineLocation)
+    let encoded = try JSONEncoder().encode(approve)
+    XCTAssertEqual(try JSONDecoder().decode(Contract.E2eeMachineOfferParams.self, from: encoded), approve)
+    XCTAssertEqual(approve.confirmationSummary, "123")
+    XCTAssertEqual(approve.machineLocation, "Studio")
+  }
+
   private func fixtures(_ name: String) throws -> [String] {
     let url = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

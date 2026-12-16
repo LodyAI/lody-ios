@@ -556,7 +556,7 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
       ?? WorkspaceCreationAvailability(canCreateFree: true, current: 1, limit: 2, hasPendingWorkspace: false)
 
     model = CreateWorkspaceModel(
-      requiresRecoveryPassword: !isPreview && DataRuntime.current?.backendKind == .rust,
+      requiresRecoveryPassword: isPreview ? initialKind == .encrypted : DataRuntime.current?.backendKind == .rust,
       initialKind: initialKind,
       allowEncrypted: allowEncrypted,
       initialAvailability: (isPreview || isHomeFixture) ? resolvedPreviewAvailability : nil,
@@ -600,9 +600,7 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
             recoveryFileName: "lody-recovery-\(name.lowercased().replacingOccurrences(of: " ", with: "-")).lodykey.json"
           )
         }
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent()
         return try await runtime.performE2EE(
           RuntimeContract.Calls.E2eeCreateWorkspace.self,
           RuntimeContract.E2eeCreateWorkspaceParams(name: name, recoveryPassword: password)
@@ -651,6 +649,10 @@ final class CreateWorkspaceController: UIViewController, UIDocumentPickerDelegat
     }
 
     if previewMode {
+      if model.requiresRecoveryPassword {
+        model.recoveryPassword = "preview-password"
+        model.confirmPassword = model.recoveryPassword
+      }
       model.workspaceName = (allowEncrypted && initialKind == .encrypted) ? "Quantum Team" : "Design Studio"
     }
 

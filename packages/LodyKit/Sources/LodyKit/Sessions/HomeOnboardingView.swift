@@ -314,8 +314,10 @@ final class HomeOnboardingView: UIView {
     case .expired: statusKey = "home.onboarding.pairing.expired"
     }
     pairingStatus.text = statusKey.map(Self.text)
-    if case .approval(let id, let name, _) = pairing.state {
-      pairingStatus.text = [pairingStatus.text ?? "", name, id].filter { !$0.isEmpty }.joined(separator: "\n")
+    if case .approval(let claim, _) = pairing.state {
+      pairingStatus.text = [pairingStatus.text, claim.machineName, claim.machineId,
+                            claim.machineLocation, claim.confirmationSummary]
+        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
     pairingStatus.isHidden = statusKey == nil
     signInHint.isHidden = pairing.state != .manual

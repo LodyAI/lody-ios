@@ -19,6 +19,19 @@ final class WorkspaceModeTests: XCTestCase {
     XCTAssertEqual(refreshed.workspaces.map(\.contentMode), [.e2ee, .plaintext, .plaintext])
   }
 
+  func testOnlyCompleteMembershipReadConfirmsEncryptedRemoval() async throws {
+    let prior = AuthWorkspace(id: "previous", name: "workspace", slug: nil, image: nil, contentMode: .e2ee)
+    for status in [503, 200] {
+      var api = AuthAPI()
+      api.transport = { request in
+        if request.url?.path.hasSuffix("convex/token") == true { return (Data(#"{"token":"test"}"#.utf8), 200) }
+        return (Data(#"{"status":"success","value":[]}"#.utf8), status)
+      }
+      let result = try await api.workspaceModes(token: "test", workspaces: [], previous: [prior])
+      XCTAssertEqual(result, status == 200 ? [] : [prior])
+    }
+  }
+
   func testLegacyAdmissionAndPartialDescriptors() async throws {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("pins.json")
     defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }

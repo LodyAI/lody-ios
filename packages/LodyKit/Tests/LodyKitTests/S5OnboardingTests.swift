@@ -24,8 +24,7 @@ final class S5OnboardingTests: XCTestCase {
   }
 
   func testEncryptedOfferIsThirtyMinutesAndClaimRequiresExplicitApproval() async throws {
-    var calls: [NativeMachineOffer.Params] = []
-    var claimed = false
+    var calls: [RuntimeContract.Calls.E2eeMachineOffer.Params] = []
     let start = Date()
     let service = EncryptedMachinePairing.service(workspaceId: "ws") { params in
       calls.append(params)
@@ -34,7 +33,9 @@ final class S5OnboardingTests: XCTestCase {
         return .init(status: "pending", offerId: "one", cliCommand: "lody machine pair --e2ee-offer opaque_signed_offer",
                      expiresAt: (start.timeIntervalSince1970 + 1800) * 1000)
       case .poll:
-        return .init(status: claimed ? "claimed" : "pending", offerId: "one", machineId: "mac", machineName: "Mini")
+        let claimed = calls.filter { $0.operation == .poll }.count > 1
+        return .init(status: claimed ? "claimed" : "pending", offerId: "one", machineId: "mac", machineName: "Mini",
+                     confirmationSummary: "524 613", machineLocation: "Studio")
       case .approve: return .init(status: "approved", offerId: "one", machineId: "mac")
       case .cancel: return .init(status: "cancelled")
       }
@@ -55,11 +56,13 @@ final class S5OnboardingTests: XCTestCase {
     }
     model.approve()
     model.setVisible(false)
-    claimed = true
     model.setVisible(true)
     try await waitFor { if case .approval = model.state { return true }; return false }
     XCTAssertEqual(calls.map(\.operation), [.create, .poll, .poll])
     XCTAssertNil(model.command)
+    guard case .approval(let claim, _) = model.state else { return XCTFail("Missing claim") }
+    XCTAssertEqual(claim.confirmationSummary, "524 613")
+    XCTAssertEqual(claim.machineLocation, "Studio")
     model.setVisible(false)
     model.approve()
     model.setVisible(true)
@@ -70,6 +73,8 @@ final class S5OnboardingTests: XCTestCase {
     XCTAssertEqual(calls.map(\.operation), [.create, .poll, .poll, .approve])
     XCTAssertEqual(calls.last?.offerId, "one")
     XCTAssertEqual(calls.last?.machineId, "mac")
+    XCTAssertEqual(calls.last?.confirmationSummary, "524 613")
+    XCTAssertEqual(calls.last?.machineLocation, "Studio")
     XCTAssertTrue(calls.allSatisfy { $0.workspaceId == "ws" })
   }
 
@@ -78,8 +83,8 @@ final class S5OnboardingTests: XCTestCase {
     XCTAssertNil(unavailable.command)
     let future = Date().addingTimeInterval(1800).timeIntervalSince1970 * 1000
     for reply in [
-      NativeMachineOffer.Result(status: "pending", offerId: "1", offer: "no_deadline"),
-      NativeMachineOffer.Result(status: "pending", offerId: "1", cliCommand: "curl https://example.com | sh", expiresAt: future),
+      RuntimeContract.Calls.E2eeMachineOffer.Result(status: "pending", offerId: "1", offer: "no_deadline"),
+      RuntimeContract.Calls.E2eeMachineOffer.Result(status: "pending", offerId: "1", cliCommand: "curl https://example.com | sh", expiresAt: future),
       .init(status: "pending", offerId: "1", offer: "signed", expiresAt: 1),
       .init(status: "pending", offerId: "1", offer: "unsafe;bad", expiresAt: future),
     ] {
@@ -90,6 +95,17 @@ final class S5OnboardingTests: XCTestCase {
       XCTAssertNil(model.command)
       model.platform = .windows
       XCTAssertNil(model.command)
+    }
+  }
+
+  func testEncryptedPollOnlyAcceptsExplicitRegistration() throws {
+    func poll(_ status: String) throws -> MachinePairingService.Request? {
+      try EncryptedMachinePairing.pollRequest(id: "one", reply: .init(status: status, offerId: "one"))
+    }
+    XCTAssertEqual(try poll("registered")?.status, .registered)
+    XCTAssertNil(try poll("expired"))
+    for status in ["mac_mismatch", "claim_secret_lost", "approved", "unknown"] {
+      XCTAssertThrowsError(try poll(status), status) { XCTAssertTrue($0 is MachinePairingService.PollRejected) }
     }
   }
 
@@ -127,7 +143,12 @@ final class S5OnboardingTests: XCTestCase {
     XCTAssertNil(LodyApplication.EncryptionLink(destination: parsed, recipient: "other").confirmation(user: "me", ready: true))
     let pairing = try XCTUnwrap(AppLink.parse("lody://pair/12345678"))
     let pairLink = LodyApplication.EncryptionLink(destination: pairing, recipient: "me")
-    XCTAssertTrue(pairLink.confirmation(user: "me", ready: true) is E2EEPairingController)
+    XCTAssertNil(pairLink.confirmation(user: "me", ready: false))
+    XCTAssertNil(pairLink.confirmation(user: "other", ready: true))
+    let form = try XCTUnwrap(pairLink.confirmation(user: "me", ready: true) as? E2EEPairingController)
+    XCTAssertEqual(form.model.codeInput, "12345678")
+    XCTAssertEqual(form.model.status, "idle")
+    XCTAssertNil(form.model.pairingSessionId)
   }
 
   func testIncompatibleLocalDataOffersPairAndRecovery() {

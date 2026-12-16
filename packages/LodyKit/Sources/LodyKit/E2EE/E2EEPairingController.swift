@@ -146,9 +146,7 @@ final class E2EEPairingModel: ObservableObject {
       if !previewMode { Self.withdraw(attemptId: attemptId, pairingCode: pairingCode) }
     }
     performPairStart = { params in
-      guard let runtime = DataRuntime.current else {
-        throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-      }
+      let runtime = try DataRuntime.requireCurrent()
       return try await runtime.performE2EE(
         RuntimeContract.Calls.E2eePairStart.self,
         params,
@@ -371,6 +369,7 @@ final class E2EEPairingModel: ObservableObject {
     self.outcome = outcome
     unfinished = nil
     if case .failed(_, canCheckAgain: true) = outcome { return }
+    activePairingCode = nil
     codeInput = ""
     approverCodeInput = ""
     generatedCode = nil
@@ -437,9 +436,7 @@ final class E2EEPairingModel: ObservableObject {
         return
       }
       do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent()
         let result = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eeAutoPair.self,
           RuntimeContract.E2eeAutoPairParams(
@@ -462,7 +459,7 @@ final class E2EEPairingModel: ObservableObject {
   }
 
   func startRequester() {
-    let trimmed = codeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = E2EEPairingQRPayload.code(in: codeInput) ?? codeInput.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, !isBusy else { return }
     begin(.requester, pairingCode: trimmed)
     let attemptId = activeAttempt?.id
@@ -524,8 +521,8 @@ final class E2EEPairingModel: ObservableObject {
         )
         pairingSessionId = result.pairingSessionId
         activeAttempt = nil
-        requesterGeneratedCode = result.pairingCode
-        requesterQrPayload = result.qrPayload
+        requesterGeneratedCode = result.pairingCode ?? result.qrPayload.flatMap(E2EEPairingQRPayload.code)
+        requesterQrPayload = E2EEPairingQRPayload.payload(for: requesterGeneratedCode)
         safetyNumber = result.safetyNumber
         status = result.status
         startPollLoop()
@@ -536,9 +533,10 @@ final class E2EEPairingModel: ObservableObject {
   }
 
   func startApproverWithCode() {
-    let trimmed = approverCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = E2EEPairingQRPayload.code(in: approverCodeInput) ?? approverCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, !isBusy else { return }
     begin(.approver)
+    activePairingCode = trimmed
     Task { @MainActor in
       defer { started() }
       if previewMode {
@@ -549,9 +547,7 @@ final class E2EEPairingModel: ObservableObject {
         return
       }
       do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent()
         let result = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eePairStart.self,
           RuntimeContract.E2eePairStartParams(
@@ -594,17 +590,15 @@ final class E2EEPairingModel: ObservableObject {
         return
       }
       do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent()
         let result = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eePairStart.self,
           RuntimeContract.E2eePairStartParams(mode: .approver, workspaceId: workspaceId),
           timeout: RuntimeContract.Calls.E2eePairStart.timeout
         )
         pairingSessionId = result.pairingSessionId
-        generatedCode = result.pairingCode
-        qrPayload = result.qrPayload
+        generatedCode = result.pairingCode ?? result.qrPayload.flatMap(E2EEPairingQRPayload.code)
+        qrPayload = E2EEPairingQRPayload.payload(for: generatedCode)
         status = result.status
         startPollLoop()
       } catch {
@@ -613,8 +607,14 @@ final class E2EEPairingModel: ObservableObject {
     }
   }
 
+  func decisionParams(sessionId: String, approve: Bool) -> RuntimeContract.E2eePairApproveParams {
+    .init(pairingSessionId: sessionId, pairingCode: activePairingCode ?? generatedCode,
+          workspaceId: workspaceId, approve: approve, autoPairId: approve ? pendingAutoPairId : nil)
+  }
+
   func decideApprover(approve: Bool) {
     guard let sessionId = pairingSessionId, !isBusy else { return }
+    let params = decisionParams(sessionId: sessionId, approve: approve)
     isBusy = true
     errorMessage = nil
     stopPolling()
@@ -626,18 +626,11 @@ final class E2EEPairingModel: ObservableObject {
         return
       }
       do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
-        let autoPairIdToComplete = approve ? pendingAutoPairId : nil
+        let runtime = try DataRuntime.requireCurrent()
+        let autoPairIdToComplete = params.autoPairId
         let result = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eePairApprove.self,
-          RuntimeContract.E2eePairApproveParams(
-            pairingSessionId: sessionId,
-            workspaceId: workspaceId,
-            approve: approve,
-            autoPairId: autoPairIdToComplete
-          ),
+          params,
           timeout: RuntimeContract.Calls.E2eePairApprove.timeout
         )
         status = result.status
@@ -1146,7 +1139,7 @@ private struct E2EEPairingView: View {
 /// Native controller hosting bidirectional E2EE 0.21 28-character Crockford & QR device pairing.
 @MainActor
 final class E2EEPairingController: UIViewController {
-  private let model: E2EEPairingModel
+  let model: E2EEPairingModel
   private var hostingController: UIHostingController<E2EEPairingView>?
   private let previewMode: Bool
   /// Opened to join by scanning: the scanner comes up first and only joining is offered.
@@ -1164,8 +1157,8 @@ final class E2EEPairingController: UIViewController {
   ) {
     self.previewMode = previewMode
     self.scansToJoin = scansToJoin
-    // A code from a system-opened link stays out of the scan flow.
-    let pendingCode = initialCode ?? (scansToJoin ? nil : E2EESessionStore.shared.consumePendingPairing()?.code)
+    // A link only prefills the manual form. Never pass it to the auto-submit QR path.
+    let pendingCode = initialCode ?? (previewMode ? nil : E2EESessionStore.shared.consumePendingPairing()?.code)
     self.model = E2EEPairingModel(
       initialMode: initialMode,
       workspaceId: workspaceId,
@@ -1184,8 +1177,10 @@ final class E2EEPairingController: UIViewController {
 
   /// Without a workspace the request covers every encrypted workspace this device cannot open yet.
   static func presentScanner(workspaceId: String? = nil) {
+    let preview = NativeHomeFixture.active
+    let code = preview ? nil : LodyApplication.shared.consumePairingCode()
     LodyShell.shared.presentNative(
-      E2EEPairingController(workspaceId: workspaceId, scansToJoin: true, previewMode: NativeHomeFixture.active),
+      E2EEPairingController(workspaceId: workspaceId, initialCode: code, scansToJoin: true, previewMode: preview),
       title: String(localized: "e2ee.pairing.scanToJoin", bundle: .lody)
     )
   }
@@ -1238,7 +1233,7 @@ final class E2EEPairingController: UIViewController {
         self.navigationController?.isModalInPresentation = self.model.isJoining
       }
     }
-    model.scan(.requester)
+    if model.codeInput.isEmpty { model.scan(.requester) }
   }
 
   override func viewWillDisappear(_ animated: Bool) {

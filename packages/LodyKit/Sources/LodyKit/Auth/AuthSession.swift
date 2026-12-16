@@ -41,15 +41,65 @@ final class AuthSession {
   private(set) var snapshot = AuthSnapshot()
   var api = AuthAPI()
   var presenter: (() -> UIViewController?)?
-  var lockRuntime: ((E2EELockReason) -> Void)?
+  var lockRuntime: ((GlobalLockReason) -> Void)?
   var stopRuntime: (() -> Void)?
   var clearRuntimeStorage: (() async -> Void)?
+  var lockWorkspace: ((_ accountId: String, _ workspaceId: String) -> Void)?
   var removeWorkspaceStorage: ((_ accountId: String, _ workspaceId: String) async -> Void)?
 
-  private var account: AuthAccount?
-  private var credential: String?
-  private var busy = true
-  private var localReady = false
+  struct Session {
+    var account: AuthAccount
+    let credential: String
+  }
+
+  enum AuthState {
+    case starting
+    case working(Session?, localReady: Bool)
+    case ready(Session?)
+
+    var session: Session? {
+      switch self {
+      case .starting: nil
+      case .working(let session, _), .ready(let session): session
+      }
+    }
+
+    var busy: Bool {
+      if case .ready = self { return false }
+      return true
+    }
+
+    var localReady: Bool {
+      switch self {
+      case .starting: false
+      case .working(_, let ready): ready
+      case .ready: true
+      }
+    }
+
+    mutating func replace(_ session: Session?) {
+      self = busy ? .working(session, localReady: true) : .ready(session)
+    }
+  }
+
+  struct SessionFence: Equatable {
+    let accountId: String
+    let credential: String
+    let generation: Int
+    let attempt: Int
+  }
+
+  private var state: AuthState = .starting
+  private var account: AuthAccount? { state.session?.account }
+  private var credential: String? { state.session?.credential }
+  private var busy: Bool { state.busy }
+  private var localReady: Bool { state.localReady }
+  private var fence: SessionFence? {
+    guard let session = state.session else { return nil }
+    return SessionFence(accountId: session.account.user.id, credential: session.credential,
+                        generation: LocalStore.shared.generation, attempt: attempt)
+  }
+
   private var initialWorkspace = ""
   private var initialCatalog: String?
   private var catalogRevision = 0
@@ -85,19 +135,18 @@ final class AuthSession {
     current?.cancel()
     attempt += 1
     providers.cancel()
-    busy = false
+    state = .ready(state.session)
     publish()
   }
 
   func refreshWorkspaceModes() async {
     if let modeRefresh { await modeRefresh.value; return }
-    guard let account, let credential else { return }
-    let identity = attempt, generation = LocalStore.shared.generation
+    guard let account, let fence else { return }
     let beforeModes = account.workspaces.map { api.modePins.mode($0.id) }
     let beforeIDs = account.workspaces.map(\.id)
     let task = Task { [self] in
-      guard let rows = try? await api.workspaceModes(token: credential, workspaces: account.workspaces),
-        active(identity), self.credential == credential, var current = self.account, current.user.id == account.user.id else { return }
+      guard let rows = try? await api.workspaceModes(token: fence.credential, workspaces: account.workspaces),
+        !Task.isCancelled, self.fence == fence, var current = self.account else { return }
       let modes = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
       current.workspaces = current.workspaces.map { row in
         guard let mode = modes[row.id] else { return row }
@@ -109,15 +158,15 @@ final class AuthSession {
         seenIDs.insert(row.id)
         current.workspaces.append(row)
       }
-      self.account = current
+      state.replace(Session(account: current, credential: fence.credential))
       let afterModes = current.workspaces.map { api.modePins.mode($0.id) }
       let afterIDs = current.workspaces.map(\.id)
       publish(force: afterModes != beforeModes || afterIDs != beforeIDs)
-      await save(current, generation: generation)
+      await save(current, generation: fence.generation)
     }
     modeRefresh = task
     await task.value
-    if attempt == identity { modeRefresh = nil }
+    if attempt == fence.attempt { modeRefresh = nil }
   }
 
   func logout() async {
@@ -125,38 +174,37 @@ final class AuthSession {
     await begin { id in await self.performLogout(id, token: token) }
   }
 
-  private func requireSignedIn() throws -> (account: AuthAccount, credential: String, generation: Int) {
-    guard let account, let credential else {
+  private func requireSignedIn() throws -> SessionFence {
+    guard let fence else {
       throw AuthFailure(message: String(localized: "workspace.edit.signedOut", bundle: .lody))
     }
-    return (account, credential, LocalStore.shared.generation)
+    return fence
   }
 
   /// Single authoritative mutation boundary for `account.workspaces`: fences by credential and
   /// account id so late completions after sign-out or account switch never corrupt the next account.
   private func commitWorkspaceChange(
-    accountId: String,
-    credential: String,
-    generation: Int,
+    _ fence: SessionFence,
     clearStreamsGrant: Bool = false,
     _ mutate: (inout [AuthWorkspace]) -> Void
   ) async {
-    guard self.credential == credential, var current = self.account, current.user.id == accountId else { return }
+    guard self.fence == fence, var current = account else { return }
     if clearStreamsGrant { StreamsGrantKeychain.clear() }
     mutate(&current.workspaces)
-    self.account = current
+    state.replace(Session(account: current, credential: fence.credential))
     publish(force: true)
-    await save(current, generation: generation)
+    await save(current, generation: fence.generation)
   }
 
   func createWorkspace(name: String) async throws -> AuthWorkspace {
-    let (account, credential, generation) = try requireSignedIn()
-    var created = try await api.createWorkspace(token: credential, name: name)
-    if let classified = try? await api.workspaceModes(token: credential, workspaces: [created]),
+    let fence = try requireSignedIn()
+    var created = try await api.createWorkspace(token: fence.credential, name: name)
+    guard self.fence == fence else { throw CancellationError() }
+    if let classified = try? await api.workspaceModes(token: fence.credential, workspaces: [created]),
        let matched = classified.first(where: { $0.id == created.id }) {
       created = matched
     }
-    await commitWorkspaceChange(accountId: account.user.id, credential: credential, generation: generation) { workspaces in
+    await commitWorkspaceChange(fence) { workspaces in
       if let existingIndex = workspaces.firstIndex(where: { $0.id == created.id }) {
         workspaces[existingIndex] = created
       } else {
@@ -167,18 +215,19 @@ final class AuthSession {
   }
 
   func updateWorkspace(id: String, name: String) async throws {
-    let (account, credential, generation) = try requireSignedIn()
-    let updated = try await api.updateWorkspace(token: credential, id: id, name: name)
-    await commitWorkspaceChange(accountId: account.user.id, credential: credential, generation: generation) { workspaces in
+    let fence = try requireSignedIn()
+    let updated = try await api.updateWorkspace(token: fence.credential, id: id, name: name)
+    await commitWorkspaceChange(fence) { workspaces in
       workspaces = workspaces.map { Self.mergeWorkspaceMetadata(existing: $0, updated: updated) }
     }
   }
 
   func updateWorkspaceIcon(id: String, file: WorkspaceIconFile) async throws -> String {
-    let (account, credential, generation) = try requireSignedIn()
-    let image = try await api.uploadWorkspaceIcon(token: credential, id: id, file: file)
-    let updated = try await api.updateWorkspaceIcon(token: credential, id: id, image: image)
-    await commitWorkspaceChange(accountId: account.user.id, credential: credential, generation: generation) { workspaces in
+    let fence = try requireSignedIn()
+    let image = try await api.uploadWorkspaceIcon(token: fence.credential, id: id, file: file)
+    guard self.fence == fence else { throw CancellationError() }
+    let updated = try await api.updateWorkspaceIcon(token: fence.credential, id: id, image: image)
+    await commitWorkspaceChange(fence) { workspaces in
       workspaces = workspaces.map { Self.mergeWorkspaceMetadata(existing: $0, updated: updated) }
     }
     return image
@@ -186,17 +235,34 @@ final class AuthSession {
 
   /// Member management with the signed-in credential (Settings › Members). Only `leaveWorkspace` changes the account.
   func team<T: Sendable>(_ body: @Sendable (AuthAPI, String) async throws -> T) async throws -> T {
-    let (_, credential, _) = try requireSignedIn()
-    return try await body(api, credential)
+    let fence = try requireSignedIn()
+    return try await body(api, fence.credential)
   }
 
   /// Leaves on the server, then drops the workspace from the account; the catalog falls back to another workspace.
   func leaveWorkspace(id: String) async throws {
-    let (account, credential, generation) = try requireSignedIn()
-    try await api.leave(token: credential, workspaceId: id)
-    await commitWorkspaceChange(accountId: account.user.id, credential: credential, generation: generation, clearStreamsGrant: true) { workspaces in
-      workspaces.removeAll { $0.id == id }
+    let fence = try requireSignedIn()
+    try await api.leave(token: fence.credential, workspaceId: id)
+    await removeMembership(id, fence: fence)
+  }
+
+  private func suspendWorkspaceAccess(accountId: String, id: String) {
+    lockWorkspace?(accountId, id)
+    SealedNotificationKeys.remove(workspaceId: id)
+    E2EESessionStore.shared.clearWorkspace(id)
+  }
+
+  private func removeMembership(_ id: String, fence: SessionFence) async {
+    guard self.fence == fence else { return }
+    let accountId = fence.accountId
+    suspendWorkspaceAccess(accountId: accountId, id: id)
+    do { try E2EEKeychain.shared.clearScope(accountId: accountId, workspaceId: id) }
+    catch { DiagnosticsStore.shared.record("e2ee", "workspace_custody_remove_failed") }
+    await commitWorkspaceChange(fence, clearStreamsGrant: true) {
+      $0.removeAll { $0.id == id }
     }
+    guard self.fence == fence else { return }
+    await removeWorkspaceStorage?(accountId, id)
   }
 
   /// Single deletion entry for both plaintext (Better Auth `/organization/delete`) and E2EE
@@ -211,22 +277,16 @@ final class AuthSession {
     guard E2EECloud.isValidWorkspaceId(id) else {
       throw AuthFailure(message: String(localized: "auth.error.invalidResponse", bundle: .lody))
     }
-    let (account, credential, generation) = try requireSignedIn()
+    let fence = try requireSignedIn()
     if encrypted {
       let result = try await ConvexCloud.call("action", path: "e2eeWorkspaces:deleteWorkspace", args: ["workspaceId": id])
       guard (result as? [String: Any])?["deleted"] as? Bool == true else {
         throw AuthFailure(message: String(localized: "auth.error.invalidResponse", bundle: .lody))
       }
-      try? E2EEKeychain.shared.clearScope(accountId: account.user.id, workspaceId: id)
-      SealedNotificationKeys.remove(workspaceId: id)
-      E2EESessionStore.shared.clearWorkspace(id)
     } else {
-      try await api.deleteWorkspace(token: credential, workspaceId: id)
+      try await api.deleteWorkspace(token: fence.credential, workspaceId: id)
     }
-    await commitWorkspaceChange(accountId: account.user.id, credential: credential, generation: generation, clearStreamsGrant: true) { workspaces in
-      workspaces.removeAll { $0.id == id }
-    }
-    await removeWorkspaceStorage?(account.user.id, id)
+    await removeMembership(id, fence: fence)
   }
 
   private static func mergeWorkspaceMetadata(existing: AuthWorkspace, updated: AuthWorkspace) -> AuthWorkspace {
@@ -269,20 +329,20 @@ final class AuthSession {
 
   private func performRestore(_ id: Int) async {
     if LodyUIVerify.enabled {
-      update(id) { busy = false; localReady = true }
+      update(id) { state = .ready(state.session) }
       return
     }
-    update(id) { busy = true; error = nil }
+    update(id) { state = .working(state.session, localReady: localReady); error = nil }
     do {
       try await hydrateAndRefresh(id)
     } catch {
       if (error as? AuthFailure)?.expired == true, active(id) {
-        update(id) { account = nil; credential = nil; setCatalog(nil) }
+        update(id) { state.replace(nil); setCatalog(nil) }
         if !(await clearLocalAndCredentials()) { toast("auth.toast.clearLocalFailed") }
       }
       update(id) { self.error = error.localizedDescription }
     }
-    update(id) { busy = false; localReady = true }
+    update(id) { state = .ready(state.session) }
   }
 
   private func hydrateAndRefresh(_ id: Int) async throws {
@@ -295,48 +355,54 @@ final class AuthSession {
       NSLog("LodyLocal hydrate_ms=%.2f", (ProcessInfo.processInfo.systemUptime - started) * 1000)
       #endif
       update(id) {
-        account = saved
-        credential = token
-        localReady = true
+        state.replace(Session(account: saved, credential: token))
         initialWorkspace = boot["workspace"] ?? ""
         setCatalog(boot["catalog"])
       }
     } else {
-      update(id) { localReady = true }
+      update(id) { state.replace(state.session) }
     }
     guard let token else {
-      update(id) { account = nil; credential = nil }
+      update(id) { state.replace(nil) }
       return
     }
     #if DEBUG
     // Match the native grant failure probe without changing product endpoints.
     if LodyUIVerify.offline { throw AuthFailure(message: "Network unavailable") }
     #endif
-    let fresh = try await api.account(token: token)
+    let previous = account
+    let fresh = try await api.account(token: token, previous: previous)
     guard active(id) else { return }
     if let saved = AuthAccount.userID(boot["account"]), saved != fresh.user.id {
       try await clearLocal(lockReason: .accountSwitch)
       update(id) { setCatalog(nil); initialWorkspace = "" }
     }
+    guard active(id) else { return }
+    // Even successful membership lists can be incomplete. Suspend access,
+    // but keep device identity and local data until removal is confirmed.
+    let missing = previous?.user.id == fresh.user.id
+      ? Set(previous?.workspaces.map(\.id) ?? []).subtracting(fresh.workspaces.map(\.id)) : []
+    if !missing.isEmpty { StreamsGrantKeychain.clear() }
+    for workspace in missing { suspendWorkspaceAccess(accountId: fresh.user.id, id: workspace) }
+    update(id) { state.replace(Session(account: fresh, credential: token)) }
     await save(fresh)
-    update(id) { account = fresh; credential = token }
   }
 
   private func performLogin(_ id: Int, method: NativeLoginMethod) async {
-    update(id) { busy = true; error = nil; verificationSent = false }
+    update(id) { state = .working(state.session, localReady: localReady); error = nil; verificationSent = false }
     do {
       let token: String
       switch method {
       case let .email(email, password): token = try await api.email(email: email, password: password)
       case let .register(name, email, password):
         guard let registered = try await api.register(name: name, email: email, password: password) else {
-          update(id) { busy = false; localReady = true; verificationSent = true }
+          update(id) { state = .ready(state.session); verificationSent = true }
           return
         }
         token = registered
       case let .resendVerification(email):
         try await api.resendVerification(email: email)
-        update(id) { busy = false; localReady = true; verificationSent = true }
+        update(id) { state = .ready(state.session); verificationSent = true }
         return
       case .apple, .google, .github, .discord:
         guard let controller = presenter?() else { throw CancellationError() }
@@ -352,25 +418,25 @@ final class AuthSession {
       guard active(id) else { return }
       try AuthKeychain.save(token)
       NativeLastLoginMethod(method)?.write()
-      update(id) { account = fresh; credential = token }
+      update(id) { state.replace(Session(account: fresh, credential: token)) }
     } catch is CancellationError {
       // Cancellation is not an authentication error.
     } catch {
       update(id) { self.error = error.localizedDescription }
     }
-    update(id) { busy = false; localReady = true }
+    update(id) { state = .ready(state.session) }
   }
 
   private func performLogout(_ id: Int, token: String?) async {
-    update(id) { busy = true; error = nil }
-    update(id) { account = nil; credential = nil; setCatalog(nil) }
+    update(id) { state = .working(state.session, localReady: localReady); error = nil }
+    update(id) { state.replace(nil); setCatalog(nil) }
     do {
       guard await clearLocalAndCredentials() else { throw AuthFailure(message: String(localized: "auth.error.signOutIncomplete", bundle: .lody)) }
       if let token { try await api.signOut(token: token) }
     } catch {
       update(id) { self.error = String(localized: "auth.error.signOutIncomplete", bundle: .lody) }
     }
-    update(id) { busy = false; localReady = true }
+    update(id) { state = .ready(state.session) }
   }
 
   private func clearLocalAndCredentials() async -> Bool {
@@ -380,7 +446,7 @@ final class AuthSession {
     return cleared
   }
 
-  private func clearLocal(lockReason: E2EELockReason = .logout) async throws {
+  private func clearLocal(lockReason: GlobalLockReason) async throws {
     // Stop producers before clearing their queued writes, including background Sessions.
     lockRuntime?(lockReason)
     stopRuntime?()

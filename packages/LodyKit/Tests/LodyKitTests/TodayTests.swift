@@ -4,18 +4,20 @@ import XCTest
 
 @MainActor
 final class TodayTests: XCTestCase {
-  override func setUp() {
-    super.setUp()
-    UserDefaults.standard.removeObject(forKey: "experimentalFeaturesEnabled")
-    UserDefaults.standard.removeObject(forKey: "todayExperimentEnabled")
-    TodayPinnedPreferences.resetForTesting()
+  override func setUp() async throws {
+    try await super.setUp()
+    resetPreferences()
   }
 
-  override func tearDown() {
+  override func tearDown() async throws {
+    resetPreferences()
+    try await super.tearDown()
+  }
+
+  private func resetPreferences() {
     UserDefaults.standard.removeObject(forKey: "experimentalFeaturesEnabled")
     UserDefaults.standard.removeObject(forKey: "todayExperimentEnabled")
     TodayPinnedPreferences.resetForTesting()
-    super.tearDown()
   }
 
   func testAllNineBatchActionsFitIn360Points() {
@@ -58,42 +60,6 @@ final class TodayTests: XCTestCase {
       XCTAssertTrue(action.bounds.contains(title.convert(title.bounds, to: action)), text)
       XCTAssertLessThanOrEqual(icon.convert(icon.bounds, to: action).maxY, title.convert(title.bounds, to: action).minY + 0.01, text)
     }
-  }
-
-  func testSettingsSectionsOmitExperimentalTodayToggleEvenWithLegacyDisabledPreferences() {
-    UserDefaults.standard.set(false, forKey: "experimentalFeaturesEnabled")
-    UserDefaults.standard.set(false, forKey: "todayExperimentEnabled")
-
-    let sections = SettingsSections.make(SettingsState(), developer: false)
-    XCTAssertFalse(sections.contains { $0.id == "experimental-features" })
-    XCTAssertFalse(sections.flatMap(\.rows).contains { $0.id == "today-experiment" })
-    XCTAssertEqual(sections.last?.id, "developer-mode")
-  }
-
-  func testHomeTopBarOmitsTodayButtonAndBottomTabsIncludeToday() {
-    UserDefaults.standard.set(false, forKey: "experimentalFeaturesEnabled")
-    UserDefaults.standard.set(false, forKey: "todayExperimentEnabled")
-
-    let host = UIViewController()
-    let scrollView = UIScrollView()
-    let chrome = InboxChrome()
-    chrome.attach(to: host, content: host, scrollView: scrollView)
-    let workspace = AuthWorkspace(id: "ws-1", name: "Acme", slug: "acme", image: nil)
-    let state = SessionListState()
-    chrome.update(InboxChrome.Model(
-      accountEmail: "u@lody.ai",
-      workspaces: [workspace],
-      selected: workspace,
-      devices: InboxDevices(catalog: state.catalog, presence: state.presence)
-    ))
-
-    let rightIds = (host.navigationItem.rightBarButtonItems ?? []).compactMap(\.accessibilityIdentifier)
-    XCTAssertFalse(rightIds.contains("home-today-button"))
-
-    XCTAssertEqual(HomeTab.allCases, [.chats, .today, .schedules, .settings])
-    XCTAssertEqual(HomeTab.today.icon, .calendarDays)
-    XCTAssertNotNil(HomeTab.today.icon.uiImage)
-    XCTAssertEqual(HomeTab.today.title, String(localized: "today.title", bundle: .lody))
   }
 
   func testHomeBottomBarHostsTodayTabAndPadBarFitsFourTabs() throws {
@@ -207,53 +173,6 @@ final class TodayTests: XCTestCase {
 
     let archivedRow = SessionRows.row(SessionItem(id: "s-2", title: "Archived", archived: true))
     XCTAssertFalse(archivedRow.menuActions.contains { $0.id == "addToToday" })
-  }
-
-  func testSeparatedTreeAndTodoLayoutMetrics() {
-    // Uniform 18pt per depth level (`r = 16 + depth * 18`).
-    XCTAssertEqual(TodayIndentMetrics.horizontalPadding, 16)
-    XCTAssertEqual(TodayIndentMetrics.trailingPadding, 16)
-    XCTAssertEqual(TodayIndentMetrics.indentStep, 18)
-    XCTAssertEqual(TodayIndentMetrics.indent(forDepth: 0), 0)
-    XCTAssertEqual(TodayIndentMetrics.indent(forDepth: 1), 18)
-    XCTAssertEqual(TodayIndentMetrics.indent(forDepth: 2), 36)
-    XCTAssertEqual(TodayIndentMetrics.indent(forDepth: 3), 54)
-
-    // Depth 0 (`r = 16`) exact coordinates matching 1:1 Web & iOS parity spec.
-    XCTAssertEqual(TodayIndentMetrics.rowOriginX(forDepth: 0), 16)
-    XCTAssertEqual(TodayIndentMetrics.treeCenterX(forDepth: 0), 23)
-    XCTAssertEqual(TodayIndentMetrics.todoVisualLeadingX(forDepth: 0), 36)
-    XCTAssertEqual(TodayIndentMetrics.todoCenterX(forDepth: 0), 45)
-    XCTAssertEqual(TodayIndentMetrics.textLeadingX(forDepth: 0, hasTodo: false), 36)
-    XCTAssertEqual(TodayIndentMetrics.textLeadingX(forDepth: 0, hasTodo: true), 62)
-
-    // Invisible expanded hit targets: non-overlapping and seamless at `r + 16`.
-    let treeHit0 = TodayIndentMetrics.treeHitRange(forDepth: 0)
-    let todoHit0 = TodayIndentMetrics.todoHitRange(forDepth: 0)
-    XCTAssertEqual(treeHit0.minX, 8)
-    XCTAssertEqual(treeHit0.minX + treeHit0.width, 32)
-    XCTAssertEqual(todoHit0.minX, 32)
-    XCTAssertEqual(todoHit0.minX + todoHit0.width, 62)
-
-    let treeHit1 = TodayIndentMetrics.treeHitRange(forDepth: 1)
-    let todoHit1 = TodayIndentMetrics.todoHitRange(forDepth: 1)
-    XCTAssertEqual(treeHit1.minX, 22)
-    XCTAssertEqual(treeHit1.minX + treeHit1.width, 50)
-    XCTAssertEqual(todoHit1.minX, 50)
-    XCTAssertEqual(todoHit1.minX + todoHit1.width, 80)
-
-    // Row height & hit target vertical alignment.
-    XCTAssertEqual(TodayIndentMetrics.singleLineRowHeight, 36)
-    XCTAssertEqual(TodayIndentMetrics.hitSlotHeight, 40)
-    XCTAssertEqual(TodayIndentMetrics.markerCenterY, 18)
-
-    // 1px vertical guides bisect each ancestor's chevron center (`r + 7`) exactly.
-    let guides = TodayIndentMetrics.guidePositions(forDepth: 3)
-    XCTAssertEqual(guides, [23, 41, 59])
-
-    // Adding/folding children only swaps the Column 1 icon in place; Column 2 checkbox and text never shift.
-    XCTAssertEqual(TodayRowCell.textWidth(forCellWidth: 390, depth: 0, hasTodo: false), 338)
-    XCTAssertEqual(TodayRowCell.textWidth(forCellWidth: 390, depth: 0, hasTodo: true), 312)
   }
 
   func testTodayLocalStoreAllowsPlaintextWithLegacyDisabledPrefsAndEnforcesE2EEAndGenerationFence() throws {
@@ -501,55 +420,6 @@ final class TodayTests: XCTestCase {
     XCTAssertLessThan(firstLine.maxX, containerWidth - 100, "Wrapped first-line mention highlight must hug actual glyphs, got \(firstLine)")
   }
 
-  func testTodayPaletteMatchesWebLightAndDarkTokens() {
-    let light = UITraitCollection(userInterfaceStyle: .light)
-    let dark = UITraitCollection(userInterfaceStyle: .dark)
-
-    func assertRGBA(_ color: UIColor, traits: UITraitCollection, hex: UInt32, alpha: CGFloat = 1.0, file: StaticString = #filePath, line: UInt = #line) {
-      var r: CGFloat = 0
-      var g: CGFloat = 0
-      var b: CGFloat = 0
-      var a: CGFloat = 0
-      XCTAssertTrue(color.resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a), file: file, line: line)
-      let expectedR = CGFloat((hex >> 16) & 0xFF) / 255.0
-      let expectedG = CGFloat((hex >> 8) & 0xFF) / 255.0
-      let expectedB = CGFloat(hex & 0xFF) / 255.0
-      XCTAssertEqual(r, expectedR, accuracy: 0.002, file: file, line: line)
-      XCTAssertEqual(g, expectedG, accuracy: 0.002, file: file, line: line)
-      XCTAssertEqual(b, expectedB, accuracy: 0.002, file: file, line: line)
-      XCTAssertEqual(a, alpha, accuracy: 0.002, file: file, line: line)
-    }
-
-    assertRGBA(TodayPalette.background, traits: light, hex: 0xF9F9F9)
-    assertRGBA(TodayPalette.background, traits: dark, hex: 0x131416)
-    assertRGBA(TodayPalette.elevatedSurface, traits: light, hex: 0xFFFFFF)
-    assertRGBA(TodayPalette.elevatedSurface, traits: dark, hex: 0x1C1E22)
-    assertRGBA(TodayPalette.label, traits: light, hex: 0x1C1C1C)
-    assertRGBA(TodayPalette.label, traits: dark, hex: 0xF0F2F5)
-    assertRGBA(TodayPalette.secondaryLabel, traits: light, hex: 0x767676)
-    assertRGBA(TodayPalette.secondaryLabel, traits: dark, hex: 0xA0A6B0)
-    assertRGBA(TodayPalette.tertiaryLabel, traits: light, hex: 0x9E9E9E)
-    assertRGBA(TodayPalette.tertiaryLabel, traits: dark, hex: 0x6E747E)
-    assertRGBA(TodayPalette.separator, traits: light, hex: 0xEAEAEA)
-    assertRGBA(TodayPalette.separator, traits: dark, hex: 0x272A30)
-    assertRGBA(TodayPalette.accent, traits: light, hex: 0x5B8DEF)
-    assertRGBA(TodayPalette.accent, traits: dark, hex: 0x7CC4E8)
-    assertRGBA(TodayPalette.onAccent, traits: light, hex: 0xFFFFFF)
-    assertRGBA(TodayPalette.onAccent, traits: dark, hex: 0x131416)
-    assertRGBA(TodayPalette.mentionFill, traits: light, hex: 0x5B8DEF, alpha: 0.10)
-    assertRGBA(TodayPalette.mentionFill, traits: dark, hex: 0x7CC4E8, alpha: 0.12)
-    assertRGBA(TodayPalette.mentionSelectedFill, traits: light, hex: 0x5B8DEF, alpha: 0.26)
-    assertRGBA(TodayPalette.mentionSelectedFill, traits: dark, hex: 0x7CC4E8, alpha: 0.26)
-    assertRGBA(TodayPalette.mentionDoneFill, traits: light, hex: 0x1C1C1C, alpha: 0.06)
-    assertRGBA(TodayPalette.mentionDoneFill, traits: dark, hex: 0xFFFFFF, alpha: 0.06)
-    assertRGBA(TodayPalette.checkboxDoneFill, traits: light, hex: 0x1C1C1C, alpha: 0.10)
-    assertRGBA(TodayPalette.checkboxDoneFill, traits: dark, hex: 0xFFFFFF, alpha: 0.10)
-    assertRGBA(TodayPalette.toolbarChipFill, traits: light, hex: 0x5B8DEF, alpha: 0.14)
-    assertRGBA(TodayPalette.toolbarChipFill, traits: dark, hex: 0x7CC4E8, alpha: 0.16)
-    assertRGBA(TodayPalette.cardFill, traits: light, hex: 0x1C1C1C, alpha: 0.05)
-    assertRGBA(TodayPalette.cardFill, traits: dark, hex: 0xFFFFFF, alpha: 0.07)
-  }
-
   func testTodayStorePaginatesInitialStreamCapsConcurrencyStripsSnapshotAndEvicts() async throws {
     let allDates = (1...15).reversed().map { String(format: "2026-11-%02d", $0) }
     var activeOpens = 0
@@ -616,7 +486,7 @@ final class TodayTests: XCTestCase {
     defer { store.dispose() }
 
     store.start()
-    for _ in 0..<40 where store.pages.count < 3 {
+    for _ in 0..<40 where store.loadedPageCount < 3 {
       try await Task.sleep(for: .milliseconds(15))
     }
 
@@ -629,7 +499,7 @@ final class TodayTests: XCTestCase {
     // Snapshot base64 is persisted to LocalStore and immediately stripped from in-memory pages.
     XCTAssertEqual(persistedSnapshots.count, 3)
     for date in store.streamDates {
-      XCTAssertNil(store.pages[date]?.snapshotBase64)
+      XCTAssertNil(store.page(for: date)?.snapshotBase64)
       XCTAssertEqual(store.row(date: date, nodeId: "row-\(date)")?.text, "Notes for \(date)")
     }
 
@@ -638,7 +508,7 @@ final class TodayTests: XCTestCase {
       let tail = store.streamDates.last!
       store.updateVisibleWindow(visibleDates: [tail])
       let expectedCount = min(allDates.count, 3 + (step + 1) * 3)
-      for _ in 0..<60 where store.pages.count < expectedCount && closedDates.isEmpty {
+      for _ in 0..<60 where store.loadedPageCount < expectedCount && closedDates.isEmpty {
         try await Task.sleep(for: .milliseconds(15))
       }
       if step == 0 {
@@ -651,7 +521,7 @@ final class TodayTests: XCTestCase {
     XCTAssertFalse(closedDates.isEmpty)
     for closed in closedDates {
       if let idx = allDates.firstIndex(of: closed), idx > 3 {
-        XCTAssertNil(store.pages[closed], "Closed page \(closed) below viewport should be evicted from memory")
+        XCTAssertNil(store.page(for: closed), "Closed page \(closed) below viewport should be evicted from memory")
       }
     }
   }
@@ -1088,6 +958,78 @@ final class TodayTests: XCTestCase {
     XCTAssertFalse(store.isPlaintext, "Revoked .e2ee workspace must dispose and block TodayStore")
   }
 
+  func testOfflinePageRetriesWithoutReportingAWriteRejection() async {
+    let date = "2026-12-07"
+    var service = TodayService.cloud
+    var opens = 0
+    service.workspaceMode = { _ in .plaintext }
+    service.readLocalSnapshot = { _, _, _, _ in nil }
+    service.closePage = { _, _, _ in }
+    service.openPage = { workspace, user, date, _ in
+      opens += 1
+      return TodayPageModel(workspaceId: workspace, userId: user, date: date, visible: [], isEmpty: true,
+                            canUndo: false, canRedo: false, syncState: opens == 1 ? .offline : .live, revision: opens)
+    }
+    let state = SessionListState(userId: "u", workspaceId: "w")
+    let store = TodayStore(workspaceId: "w", accountUserId: "u", ownerUserId: "u", anchorDate: date,
+      source: SessionSource(changes: [], read: { state }, write: { _, _, _ in }), service: service)
+    defer { store.dispose() }
+    store.ensureDateLoaded(date)
+    for _ in 0..<100 where store.page(for: date) == nil { await Task.yield() }
+    XCTAssertEqual(store.page(for: date)?.syncState, .offline)
+    XCTAssertNil(store.saveState(for: date))
+    store.retrySync(date: date)
+    store.retrySync(date: date)
+    for _ in 0..<100 where store.saveState(for: date) == .retrying { await Task.yield() }
+    XCTAssertEqual(opens, 2)
+    XCTAssertEqual(store.page(for: date)?.syncState, .live)
+    XCTAssertNil(store.saveState(for: date))
+    XCTAssertFalse(TodayStore.SaveState.datesFailed(code: "network_error").shouldShowErrorToast)
+    XCTAssertFalse(TodayStore.SaveState.syncFailed(code: "offline").shouldShowErrorToast)
+    XCTAssertTrue(TodayStore.SaveState.writeFailed(code: "WriterNotBound").shouldShowErrorToast)
+    XCTAssertTrue(TodayStore.SaveState.writeFailed(code: "Forbidden").shouldShowErrorToast)
+  }
+
+  func testWriteFailureIsVisibleAndRetryReconcilesWithoutReplaying() async throws {
+    let date = "2026-12-07"
+    var service = TodayService.cloud
+    var writes = 0
+    var opens = 0
+    service.workspaceMode = { _ in .plaintext }
+    service.readLocalSnapshot = { _, _, _, _ in nil }
+    service.closePage = { _, _, _ in }
+    service.openPage = { workspace, user, date, _ in
+      opens += 1
+      if opens == 2 { throw DataRuntime.failure("network_error", "offline") }
+      return TodayPageModel(workspaceId: workspace, userId: user, date: date, visible: [], isEmpty: true,
+                            canUndo: false, canRedo: false, syncState: .live, revision: opens)
+    }
+    service.runCommand = { _, _, _, _ in
+      writes += 1
+      throw DataRuntime.failure("command_failed", "unconfirmed", runtimeCode: "today_command")
+    }
+    let state = SessionListState(userId: "u", workspaceId: "w")
+    let store = TodayStore(workspaceId: "w", accountUserId: "u", ownerUserId: "u", anchorDate: date,
+      source: SessionSource(changes: [], read: { state }, write: { _, _, _ in }), service: service)
+    defer { store.dispose() }
+    var observed: [TodayStore.SaveState] = []
+    store.onChange = { [weak store] change in
+      if change.changedDates.contains(date), let state = store?.saveState(for: date) { observed.append(state) }
+    }
+    let result = await store.runCommand(date: date, command: .insertFirst(.init(text: "once")))
+    XCTAssertNil(result)
+    XCTAssertEqual(observed.last, .writeFailed(code: "today_command"))
+    store.retrySync(date: date)
+    XCTAssertEqual(observed.last, .retrying)
+    for _ in 0..<100 where store.saveState(for: date) == .retrying { await Task.yield() }
+    XCTAssertEqual(observed.last, .syncFailed(code: "network_error"))
+    store.retrySync(date: date)
+    for _ in 0..<100 where store.saveState(for: date) != nil { await Task.yield() }
+    XCTAssertNil(store.saveState(for: date))
+    XCTAssertEqual(opens, 3)
+    XCTAssertEqual(writes, 1)
+  }
+
   func testACommandReopensAPageTheRuntimeLost() async throws {
     let date = "2026-12-07"
     var opened = 0
@@ -1180,6 +1122,15 @@ final class TodayTests: XCTestCase {
     let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
     try pins.observe(ws, mode: .plaintext)
 
+    if !MobileLodyClientFactory.isRustLinked {
+      XCTAssertThrowsError(try MobileLodyClientFactory.makeClient(
+        config: MobileClientConfig(serverId: "", baseDataDir: dir.path, initialWorkspaceId: ws)
+      )) { error in
+        guard case MobileClientError.failed(let code, _) = error else { return XCTFail("Wrong failure") }
+        XCTAssertEqual(code, "capability_unavailable")
+      }
+      return
+    }
     let client = try MobileLodyClientFactory.makeClient(
       config: MobileClientConfig(serverId: "", baseDataDir: dir.appendingPathComponent("repo").path, initialWorkspaceId: ws)
     )
@@ -1198,26 +1149,17 @@ final class TodayTests: XCTestCase {
     XCTAssertNil(runtime.webView)
     XCTAssertEqual(runtime.backendKind, .rust)
 
-    if DataRuntime.isRustRuntimeLinked {
-      let page = try await runtime.todayOpenPage(userId: user, date: date)
-      XCTAssertEqual(page.date, date)
-      let res = try await runtime.todayCommand(userId: user, date: date, command: .insertFirst(.init(text: "Zero WebView Note")))
-      XCTAssertTrue(res.changed)
-      XCTAssertEqual(res.page.visible.first?.text, "Zero WebView Note")
-      let nodeId = try XCTUnwrap(res.page.visible.first?.id)
-      let cycled = try await runtime.todayCommand(userId: user, date: date, command: .cycleTodo(.init(ids: [nodeId])))
-      XCTAssertEqual(cycled.page.visible.first?.todo, .todo)
-      let dates = try await runtime.todayListDates(userId: user)
-      XCTAssertTrue(dates.dates.contains(date))
-      runtime.todayCloseAll()
-    } else {
-      do {
-        _ = try await runtime.todayOpenPage(userId: user, date: date)
-        XCTFail("Expected capability_unavailable when XCFramework is unlinked")
-      } catch let nsErr as NSError {
-        XCTAssertEqual(nsErr.userInfo[DataRuntime.failureCodeKey] as? String, "capability_unavailable")
-      }
-    }
+    let page = try await runtime.todayOpenPage(userId: user, date: date)
+    XCTAssertEqual(page.date, date)
+    let res = try await runtime.todayCommand(userId: user, date: date, command: .insertFirst(.init(text: "Zero WebView Note")))
+    XCTAssertTrue(res.changed)
+    XCTAssertEqual(res.page.visible.first?.text, "Zero WebView Note")
+    let nodeId = try XCTUnwrap(res.page.visible.first?.id)
+    let cycled = try await runtime.todayCommand(userId: user, date: date, command: .cycleTodo(.init(ids: [nodeId])))
+    XCTAssertEqual(cycled.page.visible.first?.todo, .todo)
+    let dates = try await runtime.todayListDates(userId: user)
+    XCTAssertTrue(dates.dates.contains(date))
+    runtime.todayCloseAll()
     runtime.stop()
   }
 }

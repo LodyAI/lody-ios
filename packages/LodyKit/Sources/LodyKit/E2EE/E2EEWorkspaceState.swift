@@ -1,6 +1,23 @@
 import Foundation
 import LodyCore
 
+/// Shared WebView and Rust connection policy. A refusal must never be retried as offline.
+enum RuntimeError {
+  static func isConnectionFailure(_ code: String) -> Bool {
+    switch code {
+    case "offline", "network", "network_error", "network_unavailable", "transport", "transport_error",
+         "timeout", "upstream_unavailable", "e2ee_cloud_unavailable", "e2ee_cloud_busy", "convex_token_failed":
+      return true
+    default: return code.hasPrefix("e2ee_network_") || code.hasPrefix("http_5")
+    }
+  }
+
+  static func isConnectionFailure(_ url: URLError) -> Bool {
+    [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost,
+     .cannotConnectToHost, .dnsLookupFailed].contains(url.code)
+  }
+}
+
 /// Per-workspace E2EE runtime state projected from `DataRuntime`'s `e2eeStateChanged` events.
 public struct E2EEWorkspaceState: Equatable, Sendable {
   public let workspaceId: String
@@ -16,9 +33,8 @@ public struct E2EEWorkspaceState: Equatable, Sendable {
 
   /// The server could not be reached, as opposed to a refusal or failed verification.
   var isConnectionFailure: Bool {
-    guard kind == .error, let reason else { return false }
-    return reason.hasPrefix("e2ee_network_") || reason.hasPrefix("http_5")
-      || ["e2ee_cloud_unavailable", "e2ee_cloud_busy", "convex_token_failed", "timeout"].contains(reason)
+    guard kind == .error, !requiresRecovery, let reason else { return false }
+    return RuntimeError.isConnectionFailure(reason)
   }
 
   /// Content already on screen must go. Waiting for a key or a connection keeps it.
@@ -243,6 +259,16 @@ public final class E2EESessionStore {
     let value = pendingUnlockWorkspaceId
     pendingUnlockWorkspaceId = nil
     return value
+  }
+
+  func cacheAttachmentGrant(_ result: RuntimeContract.E2eeCloudResult, for workspaceId: String) -> String? {
+    guard result.ok, case .object(let grant)? = result.value,
+          case .string(let token)? = grant["attachmentToken"], !token.isEmpty else { return nil }
+    let ttl: Double
+    if case .number(let seconds)? = grant["expiresIn"] { ttl = seconds }
+    else { ttl = 300 }
+    setAttachmentToken(workspaceId: workspaceId, token: token, expiresAt: Date().addingTimeInterval(max(0, ttl - 15)))
+    return token
   }
 
   public func setAttachmentToken(workspaceId: String, token: String, expiresAt: Date) {

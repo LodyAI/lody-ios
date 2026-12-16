@@ -388,15 +388,17 @@ public enum NotificationNavigation {
     public var sessionIds: Set<String>
     public var e2eeWorkspaceIds: Set<String>
     public var unlockedE2EEWorkspaceIds: Set<String>
+    public var pendingE2EEWorkspaceIds: Set<String>
 
     public init(ready: Bool, userId: String, workspaces: [(String, String?)], selectedId: String,
                 loading: Bool, connected: Bool, sessionIds: Set<String>,
                 e2eeWorkspaceIds: Set<String> = [],
-                unlockedE2EEWorkspaceIds: Set<String> = []) {
+                unlockedE2EEWorkspaceIds: Set<String> = [], pendingE2EEWorkspaceIds: Set<String> = []) {
       self.ready = ready; self.userId = userId; self.workspaces = workspaces; self.selectedId = selectedId
       self.loading = loading; self.connected = connected; self.sessionIds = sessionIds
       self.e2eeWorkspaceIds = e2eeWorkspaceIds
       self.unlockedE2EEWorkspaceIds = unlockedE2EEWorkspaceIds
+      self.pendingE2EEWorkspaceIds = pendingE2EEWorkspaceIds
     }
   }
 
@@ -425,6 +427,7 @@ public enum NotificationNavigation {
       targetWorkspaceId = context.selectedId
     }
     if targetWorkspaceId != context.selectedId { return .workspace(targetWorkspaceId) }
+    if context.pendingE2EEWorkspaceIds.contains(targetWorkspaceId) { return .wait }
     if context.e2eeWorkspaceIds.contains(targetWorkspaceId),
        !context.unlockedE2EEWorkspaceIds.contains(targetWorkspaceId) {
       return .unlockWorkspace(targetWorkspaceId)

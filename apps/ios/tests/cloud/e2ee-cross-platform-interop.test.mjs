@@ -1425,13 +1425,22 @@ test('remote machine --offer verifies offerV2 + claimMac + bindingV2 + Tag 4 Adm
   offerEntry.machineName = 'Mac Studio';
 
   // iOS polls -> verifies claimMac + bindingSignature + possess/v3 + appends Tag 4 AdmitDevice(kind:'machine') + puts mailbox envelope (never calls complete!)
-  const pollRes = await onboardingA.handlers.e2eeMachineOffer({
+  const polledClaim = await onboardingA.handlers.e2eeMachineOffer({
     operation: 'poll',
     workspaceId: created.workspaceId,
     offerId: offerRes.offerId,
   });
+  assert.equal(polledClaim.status, 'claimed');
+  assert.equal(polledClaim.autoApproved, false);
+  const pollRes = await onboardingA.handlers.e2eeMachineOffer({
+    operation: 'approve',
+    machineId: polledClaim.machineId,
+    confirmationSummary: polledClaim.confirmationSummary,
+    workspaceId: created.workspaceId,
+    offerId: offerRes.offerId,
+  });
   assert.equal(pollRes.status, 'approved');
-  assert.equal(pollRes.autoApproved, true);
+  assert.equal(pollRes.autoApproved, false);
   assert.equal(pollRes.machineId, machineId);
   assert.equal(onboardingA.hasPendingMachineSecret(offerRes.offerId), false);
   assert.equal(
@@ -2759,8 +2768,17 @@ test('E2EE machineRpc routes admitted feature RPCs (including session/edit-and-r
   offerEntry.claimMac = claimMac;
   offerEntry.machineId = machineId;
   offerEntry.machineName = 'Test RPC Machine';
-  const pollRes = await onboardingA.handlers.e2eeMachineOffer({
+  const polledClaim = await onboardingA.handlers.e2eeMachineOffer({
     operation: 'poll',
+    workspaceId,
+    offerId: offerRes.offerId,
+  });
+  assert.equal(polledClaim.status, 'claimed');
+  assert.equal(polledClaim.autoApproved, false);
+  const pollRes = await onboardingA.handlers.e2eeMachineOffer({
+    operation: 'approve',
+    machineId: polledClaim.machineId,
+    confirmationSummary: polledClaim.confirmationSummary,
     workspaceId,
     offerId: offerRes.offerId,
   });

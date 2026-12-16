@@ -150,7 +150,7 @@ let chat = ChatView(style: style)
 
 ## 验证要求
 
-优先复用现有 `apps/mobile/verification/ui` 下的 `markdown.py`、`chat-stream-performance.py`、`smooth-scroll.py`、`composer.py`、`composer-relay.py`、`send-handoff.py`、`send-transition.py` 和相关附件场景。具体场景覆盖需在实施时核对，不能仅凭脚本名称认定已经覆盖。
+流式展示逻辑由包内单测验证，发送落点与键盘布局由 UIKit 冒烟用例验证。
 
 新增行为覆盖重点：两个聊天实例互不干扰；流中修订文本；停止/失败时尾部正确收敛；上翻期间持续收流；历史插入保持锚点；发送失败后新输入与旧草稿并存；附件单独发送与删除；sheet 到聊天页交接取消。
 
@@ -174,7 +174,7 @@ let chat = ChatView(style: style)
 
 顺序调整：先迁移可独立验证且被现有 UI 直接消费的基础实现，确认 SwiftPM、访问控制和样式边界，再处理完整展示模型与发送交接作用域。当前尚未迁出 UICollectionView 容器、完整 Markdown renderer、完整 Composer 或 `ChatSendHandoff`；未宣称整库迁移完成。
 
-验证入口：`verify:native --case chat-kit` 使用公开模块验证下游样式与附件行为；原 chat、composer、chat-render、glass-transition 检查链接同一包源码；`verify:ui --suite chat-kit` 覆盖流式聊天、Composer sheet 和附件发送交接。包内另有流式展示逻辑的 Swift Testing 用例。构建、UI 结果应以本次实际运行记录为准。
+当前验证入口见仓库根目录 README 的 Verification 部分。
 
 ### 第一阶段验证结果（2026-09-22）
 

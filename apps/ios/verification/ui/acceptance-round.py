@@ -8,22 +8,22 @@ case, never imports ``run.py``, and never touches the network.
 
 Use it only for a visual or interaction requirement alignment — a delivery a
 reviewer decides item by item. An ordinary regression run stays a programmatic
-gate in CI and is never ingested (README.md, "Acceptance rounds").
+gate in CI and is never ingested (README.md, "Evidence and behavior").
 
     python3 acceptance-round.py \
-      --output .artifacts/ui-parallel/send \
-      --title '融合 Plus 的玻璃交互' \
-      --requirement '输入框融合后的 Plus 随玻璃按压同步缩放，展开时不出现独立圆形阴影。' \
+      --output .artifacts/ui/send \
+      --title '新建会话键盘交互' \
+      --requirement '轻触选项时收起键盘，聚焦搜索框时重新显示键盘。' \
       --claims /tmp/glass-claims.json
 
 The claims file is the plan: one entry per behavior this alignment claims.
 
     [
       {
-        "id": "glass-fusion",
-        "behavior": "聊天输入框融合后共用玻璃交互",
+        "id": "keyboard-focus",
+        "behavior": "新建会话选择器与搜索框切换焦点",
         "category": "输入框交互",
-        "cases": ["composer-glass-chat"],
+        "cases": ["create-keyboard"],
         "requiredEvidence": ["screenshot", "video"]
       }
     ]
@@ -39,6 +39,7 @@ evidence is missing; 2 unusable input.
 """
 import argparse
 import json
+import shlex
 import shutil
 import sys
 from datetime import datetime
@@ -207,8 +208,10 @@ def main():
     revision = str(environment.get('baseCommit', 'unknown'))[:12]
     dirty = '工作树有未提交改动' if environment.get('worktreeDirty') else '工作树干净'
     claimed_cases = sorted({case for claim in claims for case in claim['cases']})
-    case_flags = ' '.join(f'--case {case}' for case in claimed_cases)
-    command = f"pnpm verify:ui --app {environment.get('app', '<Debug.app>')} {case_flags} --language {language}"
+    command = ' && '.join(shlex.join([
+        'pnpm', 'verify:ui', '--app', environment.get('app', '<Debug.app>'),
+        '--case', case, '--language', language, '--output', f'.artifacts/ui/{case}',
+    ]) for case in claimed_cases)
 
     assets = round_dir / 'assets'
     run_assets = assets / 'run'
@@ -283,7 +286,7 @@ def main():
         '## 证据\n\n每条对齐的证据都在 `assets/` 下，按 case 与外观分组；`assets/run/` 保留原始 '
         '`results.json` 与 `environment.json` 作为审计轨迹。',
         '## 门禁（不是 acceptance check）\n\n仓库自己的程序化门禁（`pnpm check` / `pnpm test` / '
-        '`pnpm bundle` / `verify:native`）单独判定，不进入本轮。',
+        '`pnpm bundle` / `LodyKitTests`）单独判定，不进入本轮。',
         '## 限制\n\n模拟器 Debug 结果；不声称真机性能、触感或云端持久化。'
         f'本轮只覆盖语言 `{language}`；要主张双语覆盖需分别导出并对照两个语言的运行。',
     ]) + '\n')

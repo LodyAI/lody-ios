@@ -312,24 +312,32 @@ export const E2eePairApproveResult = z
 
 export const E2eeMachineOfferParams = z
   .object({
-    operation: z.enum(['create', 'poll', 'cancel']),
+    operation: z.enum(['create', 'poll', 'approve', 'cancel']),
     workspaceId: z.string().min(1),
     offerId: z.string().min(1).optional(),
+    machineId: z.string().min(1).optional(),
+    ttlMs: z.number().int().positive().optional(),
     label: z.string().optional(),
     deploymentUrl: z.string().optional(),
     ingressUrl: z.string().optional(),
+    confirmationSummary: z.string().optional(),
+    machineLocation: z.string().optional(),
   })
   .meta({ id: 'E2eeMachineOfferParams' });
 
 export const E2eeMachineOfferResult = z
   .object({
+    status: z.string().min(1),
     offerId: z.string().optional(),
     cliCommand: z.string().optional(),
+    offer: z.string().optional(),
+    expiresAt: z.number().optional(),
     claimSecret: z.string().optional(),
-    status: z.string().min(1),
     machineId: z.string().optional(),
     machineName: z.string().optional(),
     autoApproved: z.boolean().optional(),
+    confirmationSummary: z.string().optional(),
+    machineLocation: z.string().optional(),
   })
   .meta({ id: 'E2eeMachineOfferResult' });
 

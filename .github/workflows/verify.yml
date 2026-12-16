@@ -39,9 +39,7 @@ jobs:
   native:
     name: Native behavior
     runs-on: xcode-27
-    # The last complete hosted pass took 64 minutes. Every check now runs even
-    # after a failure, so leave room for the whole list plus a slow runner.
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
         with:
@@ -67,11 +65,13 @@ jobs:
           udid="$(xcrun simctl create 'Lody Offline UI' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro com.apple.CoreSimulator.SimRuntime.iOS-27-0)"
           echo "UI_UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$udid" -b
-      - name: Native behavior checks
+      - name: Run all LodyKit tests on Simulator
         if: ${{ !cancelled() && env.UI_UDID != '' }}
         run: |
-          host_core_products="$(swift build --package-path packages/lody-core --show-bin-path)"
-          pnpm verify:native --udid "$UI_UDID" --host-core-products "$host_core_products"
+          command -v xcodegen >/dev/null || brew install xcodegen
+          pnpm prebuild
+          cd packages/LodyKit
+          xcodebuild -scheme LodyKit -destination "id=$UI_UDID" -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES test
       - name: Capture failed Simulator screen
         if: failure() && env.UI_UDID != ''
         run: |
@@ -180,7 +180,7 @@ jobs:
           mkdir -p .artifacts/ui
           { sysctl -n hw.ncpu vm.loadavg; ps -Ao pcpu,pmem,etime,comm -r | head -30; } | tee .artifacts/ui/runner-load-start.txt
       - name: Core offline UI regression
-        run: python3 apps/ios/verification/ui/run.py --udid "$UI_UDID" --app "$RUNNER_TEMP/lody-app/Lody.app" --suite "${{ matrix.suite }}" --embedded
+        run: python3 apps/ios/verification/ui/run.py --udid "$UI_UDID" --app "$RUNNER_TEMP/lody-app/Lody.app" --suite "${{ matrix.suite }}"
       - name: Capture failed Simulator screen
         if: failure() && env.UI_UDID != ''
         run: |

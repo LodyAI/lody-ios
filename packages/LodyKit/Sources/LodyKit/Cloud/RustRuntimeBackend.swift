@@ -3,6 +3,20 @@ import LodyCore
 import LodyRuntime
 import os
 
+extension RuntimeError {
+  static func isConnectionFailure(_ error: Error) -> Bool {
+    if let url = error as? URLError { return isConnectionFailure(url) }
+    guard case let MobileClientError.failed(code, message) = error else { return false }
+    if code == "upstream_unavailable" && message == "e2ee workspace is locked" { return false }
+    return isConnectionFailure(code)
+  }
+}
+
+/// Pin the mode, unlock and syncLedger before set_active. Unknown modes cannot
+/// attach streams or publish Ready. A rejected ledger locks only this workspace.
+/// Polling e2eeMachineOffer is read-only. Approval requires an explicit action.
+/// Recheck account, workspace and generation after awaits before publishing
+/// exportNotificationKeys results or updating the vault or Keychain.
 @MainActor
 final class RustRuntimeBackend: DataRuntimeBackend {
   typealias ClientFactory = (MobileClientConfig) throws -> any MobileLodyClientProtocol
@@ -16,28 +30,66 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   private let authTokenProvider: @Sendable (String) throws -> String?
   private let onStatePublish: (_ state: String, _ reason: String) -> Void
   private let onRuntimeEvent: (RuntimeContract.Event) -> Void
-  private let onE2eeState: (_ event: MobileE2eeState) -> Void
-  private let onTodayPageUpdated: (_ payload: RuntimeContract.TodayPageSnapshotPayload) -> Void
-  private let onTodayDatesChanged: (_ event: RuntimeContract.TodayDatesChangedEvent) -> Void
 
   private var client: (any MobileLodyClientProtocol)?
   private var activation: Task<Void, Never>?
+  private var keyExport: Task<Void, Never>?
+  private var exportedEpoch: Int?
+  private var requestedWipes = Set<String>()
+  private let replaceKeys: (String, String, [(epoch: UInt32, key: Data)]) throws -> Void
+  private let removeKeys: (String) -> Void
   private var sessionDispatch: Task<Void, Never>?
-  private enum Attachment { case detached, verified, ready }
-  private var attachment: Attachment = .detached
   private var authBridge: HostAuthBridge?
   private var kekBridge: HostKekCustodyBridge?
   private var passkeyBridge: HostPasskeyBridge?
   private var eventListener: HostEventListener?
-  private var todayListener: HostTodayEventListener?
 
   private(set) var workspace: String?
   private(set) var owner = ""
   private(set) var userId = ""
   private(set) var generation = 0
-  private(set) var phase = "stopped"
+  enum Ledger { case unlocking, checking, retryOffline, current }
+
+  enum RustBackendState {
+    case stopped, starting, lockedForPairing, securityBlocked, failed
+    case activating(Ledger), offline(Ledger), verified(Ledger), active(Ledger)
+    indirect case suspended(RustBackendState)
+
+    var phase: String {
+      switch self {
+      case .stopped: "stopped"
+      case .starting: "starting"
+      case .lockedForPairing, .offline: "offline"
+      case .activating, .verified: "syncing"
+      case .active: "live"
+      case .suspended: "background"
+      case .securityBlocked, .failed: "failed"
+      }
+    }
+
+    var ledger: Ledger? {
+      switch self {
+      case .activating(let ledger), .verified(let ledger), .active(let ledger), .offline(let ledger): ledger
+      default: nil
+      }
+    }
+
+    var ready: Bool {
+      if case .active = self { return true }
+      return false
+    }
+
+    var attached: Bool {
+      if case .verified = self { return true }
+      return ready
+    }
+  }
+
+  private(set) var state: RustBackendState = .stopped
+  var phase: String { state.phase }
+  var needsLedgerSync: Bool { state.ledger == .retryOffline || state.ledger == .checking }
   private(set) var reason = ""
-  private(set) var lastLockReason: E2EELockReason?
+  private(set) var lastLockTarget: E2EELockTarget?
   private(set) var lockCallCount = 0
   private(set) var suspendCallCount = 0
   private(set) var resumeCallCount = 0
@@ -50,6 +102,17 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   private static let logger = Logger(subsystem: "ai.lody.mobile", category: "RustRuntimeBackend")
 
   #if DEBUG
+  func traceMachineOffer(_ params: RuntimeContract.Calls.E2eeMachineOffer.Params, _ reply: RuntimeContract.Calls.E2eeMachineOffer.Result) {
+    guard DataRuntimeDiagnostics.webViewForbidden else { return }
+    let known = ["pending", "claimed", "approved", "cancelled", "expired", "mac_mismatch"]
+    let status = known.contains(reply.status) ? reply.status : "other"
+    let token = reply.offer ?? ""
+    let commandMatches = !token.isEmpty && reply.cliCommand == "lody machine pair --e2ee-offer " + token
+    let remaining = (reply.expiresAt ?? 0) - Date().timeIntervalSince1970 * 1000
+    let approval = reply.autoApproved.map { $0 ? "true" : "false" } ?? "missing"
+    Self.logger.notice("Rust e2eeMachineOffer op=\(params.operation.rawValue, privacy: .public) status=\(status, privacy: .public) autoApproved=\(approval, privacy: .public) offerString=\(!token.isEmpty) commandMatches=\(commandMatches) remainingMs=\(remaining)")
+  }
+
   // Only report contract discriminators after decoding. Never log prompts, IDs or reply bodies.
   func traceWriteResult(_ method: String, _ result: Any) {
     guard DataRuntimeDiagnostics.webViewForbidden else { return }
@@ -82,11 +145,10 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     modePins: WorkspaceModePins = .shared,
     clientFactory: @escaping ClientFactory = { try MobileLodyClientFactory.makeClient(config: $0) },
     authTokenProvider: @escaping @Sendable (String) throws -> String? = { _ in try AuthKeychain.read() },
+    replaceKeys: @escaping (String, String, [(epoch: UInt32, key: Data)]) throws -> Void = SealedNotificationKeys.replace,
+    removeKeys: @escaping (String) -> Void = SealedNotificationKeys.remove,
     onStatePublish: @escaping (_ state: String, _ reason: String) -> Void = { _, _ in },
-    onRuntimeEvent: @escaping (RuntimeContract.Event) -> Void = { _ in },
-    onE2eeState: @escaping (_ event: MobileE2eeState) -> Void = { _ in },
-    onTodayPageUpdated: @escaping (_ payload: RuntimeContract.TodayPageSnapshotPayload) -> Void = { _ in },
-    onTodayDatesChanged: @escaping (_ event: RuntimeContract.TodayDatesChangedEvent) -> Void = { _ in }
+    onRuntimeEvent: @escaping (RuntimeContract.Event) -> Void = { _ in }
   ) {
     MobileLodyClientFactory.enforceRustLinkedIfRequired()
     self.rustRepoURL = rustRepoURL
@@ -94,11 +156,10 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     self.modePins = modePins
     self.clientFactory = clientFactory
     self.authTokenProvider = authTokenProvider
+    self.replaceKeys = replaceKeys
+    self.removeKeys = removeKeys
     self.onStatePublish = onStatePublish
     self.onRuntimeEvent = onRuntimeEvent
-    self.onE2eeState = onE2eeState
-    self.onTodayPageUpdated = onTodayPageUpdated
-    self.onTodayDatesChanged = onTodayDatesChanged
   }
 
   var activeClient: (any MobileLodyClientProtocol)? { client }
@@ -113,7 +174,21 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   }
 
   func start(workspace: String, owner: String, userId: String, genesisHash: String?) {
-    releaseClient()
+    lastLockTarget = nil
+    startClient(workspace: workspace, owner: owner, userId: userId, genesisHash: genesisHash, activate: true)
+  }
+
+  /// A revoked phone can still ask to pair. Never restore custody or attach
+  /// the old workspace just to send that request.
+  func prepareLockedClientIfNeeded() {
+    guard client == nil, let workspace, case .workspace(let id, let reason) = lastLockTarget,
+          id.rawValue == workspace,
+          reason == .deviceRevoked || reason == .userExplicitLock || reason == .ledgerRejected else { return }
+    startClient(workspace: workspace, owner: owner, userId: userId, genesisHash: nil, activate: false)
+  }
+
+  private func startClient(workspace: String, owner: String, userId: String, genesisHash: String?, activate: Bool) {
+    releaseClient(entering: activate ? .starting : .lockedForPairing)
     let mode = modePins.mode(workspace)
     guard mode != .unknown else {
       stop(owner: nil)
@@ -123,25 +198,25 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       try StorageProtection.ensureProtectedDirectory(at: rustRepoURL)
     } catch {
       recordBackendError(operation: "rust_storage", error: error)
-      publish("failed", reason: "rust_storage_unavailable")
+      publish(.failed, reason: "rust_storage_unavailable")
       return
     }
 
-    generation &+= 1
     self.workspace = workspace
     self.owner = owner
     self.userId = userId
 
     let config = MobileClientConfig(
+      // UniFFI maps empty to ServerId::official_cloud() ("lody-cloud"). Preserve existing custody and pins.
       serverId: "",
       baseDataDir: rustRepoURL.path,
       // A persisted mode can cause start() to attach immediately. Activate only after pinning.
       initialWorkspaceId: nil,
-      readOnlyOffline: WorkspaceMembers.readOnly(userId: userId, workspaceId: workspace) == true,
+      readOnlyOffline: false,
       userId: userId
     )
     let scope = generation
-    publish("starting", reason: "rust_start")
+    if activate { publish(.starting, reason: "rust_start") }
     do {
       let supplied = genesisHash.flatMap { $0.isEmpty ? nil : $0 }
       let pinned = modePins.genesisHash(workspace)
@@ -166,13 +241,13 @@ final class RustRuntimeBackend: DataRuntimeBackend {
           self.handleClientEvent(event)
         }
       }
-      let todayEventListener = HostTodayEventListener { [weak self] event in
-        Task { @MainActor [weak self] in
-          guard let self, self.generation == scope, self.client != nil else { return }
-          self.handleTodayEvent(event)
+      nextClient.setTodayEventListener { [weak self] event in
+        DispatchQueue.main.async { [weak self] in
+          guard let self, self.generation == scope, self.state.attached,
+                let workspace = self.workspace, self.modePins.allowsRuntime(workspace) else { return }
+          self.onRuntimeEvent(event)
         }
       }
-      nextClient.setTodayEventListener(listener: todayEventListener)
       try nextClient.start(
         authBridge: auth,
         kekCustody: kek,
@@ -191,33 +266,38 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       self.kekBridge = kek
       self.passkeyBridge = passkey
       self.eventListener = listener
-      self.todayListener = todayEventListener
       let linked = MobileLodyClientFactory.isRustLinked ? 1 : 0
       let forbidden = DataRuntimeDiagnostics.webViewForbidden ? 1 : 0
       Self.logger.notice("Rust runtime linked=\(linked) forbidWebView=\(forbidden) webViews=\(DataRuntimeDiagnostics.webViewInstantiationCount) issuer=\(config.authIssuerUrl, privacy: .public) encrypted=\(genesis != nil)")
-      activateWorkspace()
+      if activate {
+        state = .activating(genesis == nil ? .current : .unlocking)
+        activateWorkspace()
+      }
     } catch {
-      releaseClient()
+      releaseClient(entering: .failed)
       recordBackendError(operation: "start", error: error)
-      publish("failed", reason: lastErrorCode ?? "rust_start_failed")
+      publish(.failed, reason: lastErrorCode ?? "rust_start_failed")
     }
   }
 
   func stop(owner: String?) {
     if let owner, self.owner != owner { return }
-    releaseClient()
+    releaseClient(entering: .stopped)
     workspace = nil
     userId = ""
-    publish("stopped", reason: "unsubscribe")
+    publish(.stopped, reason: "unsubscribe")
     self.owner = ""
   }
 
-  private func releaseClient() {
+  private func releaseClient(entering next: RustBackendState) {
+    generation &+= 1
+    requestedWipes.removeAll()
+    state = next
     sessionDispatch?.cancel()
     sessionDispatch = nil
     activation?.cancel()
     activation = nil
-    attachment = .detached
+    cancelKeyExport()
     client?.setTodayEventListener(listener: nil)
     if let client {
       do {
@@ -231,27 +311,109 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     kekBridge = nil
     passkeyBridge = nil
     eventListener = nil
-    todayListener = nil
   }
 
   // set_active attaches the namespace, configures RepoEngine and emits a workspace-scoped Ready.
   // It can block on Streams token exchange, so keep it off the main actor.
   private func activateWorkspace() {
-    guard activation == nil, let client, let workspace else { return }
+    guard let ledger = state.ledger, activation == nil, let client, let workspace else { return }
     let scope = generation
-    publish("syncing", reason: "rust_attach")
+    if !state.attached { publish(.activating(ledger), reason: "rust_attach") }
     activation = Task { [weak self, weak client] in
       guard let self, let client, !Task.isCancelled else { return }
-      defer { if self.generation == scope { self.activation = nil } }
+      defer { if self.generation == scope, !Task.isCancelled { self.activation = nil } }
       do {
+        if ledger == .unlocking {
+          // A new client starts locked even when the device already has custody.
+          // Only startup may restore keys. Resume must respect an explicit lock.
+          try await self.runClientBlocking {
+            _ = try client.executeE2eeCommand(.unlock, workspaceId: workspace)
+          }
+          guard !Task.isCancelled, self.generation == scope else { return }
+          self.state = .activating(.checking)
+          self.exportKeys(workspace, epoch: nil)
+        }
+        if self.needsLedgerSync {
+          do {
+            try await self.runClientBlocking {
+              _ = try client.executeE2eeCommand(.syncLedger, workspaceId: workspace)
+            }
+            guard !Task.isCancelled, self.generation == scope else { return }
+            self.state = self.state.ready ? .active(.current) : .activating(.current)
+          } catch {
+            guard !Task.isCancelled, self.generation == scope else { return }
+            self.recordBackendError(operation: "sync_ledger", error: error)
+            guard RuntimeError.isConnectionFailure(error) else {
+              self.lockE2EE(.workspace(WorkspaceId(workspace), .ledgerRejected))
+              self.publish(.securityBlocked, reason: "rust_security_blocked")
+              return
+            }
+            self.state = self.state.ready ? .active(.retryOffline) : .activating(.retryOffline)
+            // A locally verified unlock remains valid offline. Retry on resume,
+            // including when set_active already produced Ready.
+          }
+        }
+        guard !self.state.attached, self.state.ledger != nil else { return }
         try await self.runClientBlocking {
           try client.executeWorkspaceCommand("set_active", workspaceId: workspace)
         }
       } catch {
         guard !Task.isCancelled, self.generation == scope else { return }
         self.recordBackendError(operation: "attach", error: error)
-        self.publish("offline", reason: self.lastErrorCode ?? "rust_attach_failed")
+        self.publish(.offline(self.state.ledger ?? ledger), reason: self.lastErrorCode ?? "rust_attach_failed")
       }
+    }
+  }
+
+  private func cancelKeyExport() {
+    keyExport?.cancel()
+    keyExport = nil
+    exportedEpoch = nil
+  }
+
+  private func exportKeys(_ id: String, epoch: Int?) {
+    guard id == workspace, state.ledger != nil, let client, let genesis = modePins.genesisHash(id) else { return }
+    if keyExport != nil && (epoch == nil || epoch == exportedEpoch) { return }
+    cancelKeyExport()
+    exportedEpoch = epoch
+    let scope = generation, account = userId
+    keyExport = Task { [weak self] in
+      guard let self, !Task.isCancelled else { return }
+      do {
+        let keys = try await self.runClientBlocking {
+          try client.exportNotificationKeys(workspaceId: id, count: 3)
+        }
+        guard !Task.isCancelled, self.generation == scope, self.client === client,
+              self.userId == account, self.workspace == id, self.state.ledger != nil else { return }
+        try self.replaceKeys(id, genesis, keys)
+      } catch {
+        guard !Task.isCancelled, self.generation == scope else { return }
+        self.cancelKeyExport()
+        self.recordBackendError(operation: "export_notification_keys", error: error)
+      }
+    }
+  }
+
+  private func updateNotificationKeys(_ state: RuntimeContract.E2eeStateEvent) {
+    let id = state.workspaceId
+    switch state.state {
+    case .revoked, .upgradeRequired:
+      if id == workspace {
+        cancelKeyExport()
+        activation?.cancel()
+        self.state = .securityBlocked
+      }
+      removeKeys(id)
+    case .unlocked where id == workspace:
+      guard state.genesisHash == nil || state.genesisHash == modePins.genesisHash(id) else { return }
+      if case .lockedForPairing = self.state {
+        self.state = .activating(.checking)
+        activateWorkspace()
+      }
+      exportKeys(id, epoch: state.epoch)
+    case .locked where id == workspace:
+      cancelKeyExport()
+    default: break
     }
   }
 
@@ -274,7 +436,15 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     } catch {
       recordBackendError(operation: "suspend", error: error)
     }
-    publish("background", reason: "suspended")
+    enterSuspended(reason: "suspended")
+  }
+
+  private func enterSuspended(reason: String) {
+    if case .suspended = state { return }
+    activation?.cancel()
+    activation = nil
+    cancelKeyExport()
+    publish(.suspended(state), reason: reason)
   }
 
   func resume() {
@@ -282,10 +452,32 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     resumeCallCount += 1
     do {
       try client.resume()
-      if attachment != .ready { activateWorkspace() }
+      if case .suspended(let previous) = state {
+        // A Ready(nil) facade can resume before set_active. Only restore a previously verified attachment.
+        if case .active(let ledger) = previous, !client.isActive() {
+          publish(.offline(ledger), reason: "rust_inactive")
+          return
+        }
+        publish(previous, reason: "rust_resumed")
+      }
+      if !state.ready || needsLedgerSync { activateWorkspace() }
+      if let workspace, state.ready { exportKeys(workspace, epoch: nil) }
     } catch {
       recordBackendError(operation: "resume", error: error)
-      publish("failed", reason: "rust_resume_failed")
+      publish(.failed, reason: "rust_resume_failed")
+    }
+  }
+
+  func refreshE2EEAttachmentToken(workspaceId: String) async -> String? {
+    guard workspaceId == workspace, state.ledger != nil, modePins.mode(workspaceId) == .e2ee, let client else { return nil }
+    let scope = generation
+    do {
+      let token = try await runClientBlocking { try client.e2eeAttachmentToken(workspaceId: workspaceId) }
+      guard generation == scope, state.ledger != nil, self.client === client, !Task.isCancelled, !token.isEmpty else { return nil }
+      return token
+    } catch {
+      if generation == scope { recordBackendError(operation: "attachment_token", error: error) }
+      return nil
     }
   }
 
@@ -293,27 +485,31 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     guard let client else { return }
     trimMemoryCallCount += 1
     do {
-      try client.trimMemory()
+      _ = try client.trimMemory(maxRooms: 0, maxBytes: 0)
     } catch {
       recordBackendError(operation: "trim_memory", error: error)
     }
   }
 
-  /// D3 = 3A: Only called on logout, account switch, device revocation, member removal, or explicit user lock.
-  /// Never calls `KeychainKekCustody.deleteKek`.
-  func lockE2EE(reason: E2EELockReason) {
-    lastLockReason = reason
-    attachment = .detached
+  /// Refuse content without deleting device identity. Workspace retirement
+  /// separately removes only its own cache key and replicated rows.
+  func lockE2EE(_ target: E2EELockTarget) {
+    guard target.applies(to: workspace) else { return }
+    lastLockTarget = target
+    if let workspace { E2EESessionStore.shared.invalidateAttachmentToken(for: workspace) }
     lockCallCount += 1
     if let client {
       do {
-        _ = try client.executeE2eeCommand(.lock, workspaceId: workspace, payload: ["reason": reason.rawValue])
+        _ = try client.executeE2eeCommand(.lock, workspaceId: workspace, payload: ["reason": target.reasonCode])
       } catch {
         recordBackendError(operation: "e2ee_lock", error: error)
       }
     }
+    // UniFFI caches grants inside the production client and has no per-token
+    // eviction API. Retire that client and fence its outstanding callbacks.
+    releaseClient(entering: .lockedForPairing)
     kekCustody.clearMemoryCache()
-    DiagnosticsStore.shared.record("e2ee", "runtime_locked", fields: ["reason": reason.rawValue])
+    DiagnosticsStore.shared.record("e2ee", "runtime_locked", fields: ["reason": target.reasonCode])
   }
 
   func recoverIfRestartLimitReached() {}
@@ -385,11 +581,12 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     )
   }
 
-  private func publish(_ state: String, reason: String) {
-    Self.logger.notice("RustRuntimeBackend state=\(state, privacy: .public) reason=\(reason, privacy: .public) generation=\(self.generation) webViews=\(DataRuntimeDiagnostics.webViewInstantiationCount)")
-    self.phase = state
+  private func publish(_ next: RustBackendState, reason: String) {
+    state = next
+    let phase = next.phase
+    Self.logger.notice("RustRuntimeBackend state=\(phase, privacy: .public) reason=\(reason, privacy: .public) generation=\(self.generation) webViews=\(DataRuntimeDiagnostics.webViewInstantiationCount)")
     self.reason = reason
-    onStatePublish(state, reason)
+    onStatePublish(phase, reason)
   }
 
   // Rust owns its wire generation. The scoped listener fences replaced clients.
@@ -419,7 +616,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       await previous?.value
       guard let self, !Task.isCancelled, self.generation == scope, self.isStarted else { return }
       let isCatalog = C.method == RuntimeContract.Calls.RequestCatalog.method
-      if isCatalog && self.attachment != .ready { return }
+      if isCatalog && !self.state.ready { return }
       do {
         _ = try await self.performRuntimeCall(call, params)
         guard DataRuntimeDiagnostics.webViewForbidden, self.generation == scope else { return }
@@ -450,12 +647,45 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     if ordered { sessionDispatch = task }
   }
 
+  private func completePendingWipe(_ id: String) {
+    // The command itself emits a state event. An inactive workspace can keep this
+    // client alive, so never recursively request another wipe on the same client.
+    guard let client, requestedWipes.insert(id).inserted else { return }
+    do {
+      let json = try client.executeE2eeCommand(.completePendingWipe, workspaceId: id)
+      let envelope = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+      let reply = envelope?["reply"] as? [String: Any]
+      let data = reply?["data"] as? [String: Any]
+      guard data?["workspaceId"] as? String == id, data?["wipeCompleted"] as? Bool == true else {
+        throw MobileClientError.failed(code: "wipe_incomplete", message: "Wipe not confirmed")
+      }
+    } catch {
+      recordBackendError(operation: "complete_pending_wipe", error: error)
+    }
+  }
+
   private func handleClientEvent(_ event: MobileClientEvent) {
     switch event.kind {
     case .runtime(let eventJson):
       do {
         let envelope = try JSONDecoder().decode(RuntimeEventEnvelope.self, from: Data(eventJson.utf8))
-        guard attachment != .detached, envelope.workspaceId == nil || envelope.workspaceId == workspace else {
+        if case .e2eeStateChanged(let value) = envelope.event {
+          guard !value.workspaceId.isEmpty, envelope.workspaceId == nil || envelope.workspaceId == value.workspaceId else {
+            throw MobileClientError.failed(code: "runtime_scope_mismatch", message: "Conflicting workspace identities")
+          }
+          // Creation emits a state before the recovery sheet closes. The new
+          // workspace must verify its own ledger on selection before publishing.
+          guard value.workspaceId == workspace || value.state == .revoked || value.state == .upgradeRequired else {
+            if DataRuntimeDiagnostics.webViewForbidden {
+              Self.logger.notice("Rust e2eeStateChanged state=\(value.state.rawValue, privacy: .public) inactive=1")
+            }
+            return
+          }
+          updateNotificationKeys(value)
+          if DataRuntimeDiagnostics.webViewForbidden {
+            Self.logger.notice("Rust e2eeStateChanged state=\(value.state.rawValue, privacy: .public)")
+          }
+        } else if !state.attached || (envelope.workspaceId != nil && envelope.workspaceId != workspace) {
           throw MobileClientError.failed(code: "runtime_scope_mismatch", message: "Inactive workspace")
         }
         if DataRuntimeDiagnostics.webViewForbidden {
@@ -478,43 +708,52 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     case .status(let status):
       switch status {
       case .stopped:
-        attachment = .detached
-        publish("stopped", reason: "rust_stopped")
+        publish(.stopped, reason: "rust_stopped")
       case .starting:
-        publish("starting", reason: "rust_starting")
+        if case .starting = state { publish(.starting, reason: "rust_starting") }
       case .ready(let active):
         // The facade also emits Ready(nil) before any mode pin and on resume.
-        guard attachment != .detached, active == workspace || (active == nil && attachment == .ready) else { return }
-        let firstReady = attachment != .ready
-        attachment = .ready
-        publish("live", reason: "rust_ready")
+        guard client?.isActive() == true, state.attached, let ledger = state.ledger,
+              active == workspace || (active == nil && state.ready) else { return }
+        let firstReady = !state.ready
+        publish(.active(ledger), reason: "rust_ready")
         if firstReady { dispatchRuntimeCall(RuntimeContract.Calls.RequestCatalog.self, .init()) }
       case .suspended:
-        publish("background", reason: "rust_suspended")
+        // A queued acknowledgement can arrive after synchronous resume().
+        guard case .suspended = client?.status() else { return }
+        enterSuspended(reason: "rust_suspended")
       case .degraded(let reason):
-        attachment = .detached
+        guard let ledger = state.ledger else { return }
         let code = DiagnosticsStore.syncCode(reason) ?? "rust_degraded"
         recordBackendError(operation: "status", error: MobileClientError.failed(code: code, message: reason))
-        publish("offline", reason: code)
+        publish(.offline(ledger), reason: code)
       }
-    case .e2ee(let state):
-      onE2eeState(state)
-      switch state {
-      case .pinRejected(let id, _) where id == workspace,
-           .upgradeBlocked(let id, _, _) where id == workspace:
-        attachment = .detached
-        publish("failed", reason: "rust_security_blocked")
-      case .locked(let id) where id == workspace:
-        attachment = .detached
-        publish("offline", reason: "rust_locked")
-      case .unlocked(let id, _) where id == workspace && attachment != .ready:
+    case .e2ee(let value, let pendingWipe):
+      guard !value.workspaceId.isEmpty,
+            value.workspaceId == workspace || value.state == .revoked || value.state == .upgradeRequired else { return }
+      updateNotificationKeys(value)
+      // DataRuntime retires the scoped client synchronously on revocation. Complete the
+      // local Rust wipe first, and still deny access and clear host caches if it fails.
+      if pendingWipe, value.state == .revoked { completePendingWipe(value.workspaceId) }
+      onRuntimeEvent(.e2eeStateChanged(value))
+      guard value.workspaceId == workspace else { return }
+      switch value.state {
+      case .revoked, .upgradeRequired, .error:
+        activation?.cancel()
+        cancelKeyExport()
+        publish(.securityBlocked, reason: "rust_security_blocked")
+      case .locked:
+        activation?.cancel()
+        activation = nil
+        publish(.lockedForPairing, reason: "rust_locked")
+      case .unlocked where !state.ready:
         activateWorkspace()
       default: break
       }
     case .catalog(.workspaceDetached(let id)) where id == workspace:
-      attachment = .detached
-      publish("offline", reason: "rust_detached")
+      if let ledger = state.ledger { publish(.offline(ledger), reason: "rust_detached") }
     case .catalog(.workspaceAttached(let id, let mode)) where id == workspace:
+      guard let ledger = state.ledger, ledger == .current || ledger == .retryOffline else { return }
       let verified: Bool
       switch mode {
       case .plaintext:
@@ -525,31 +764,17 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         verified = false
       }
       guard verified else {
-        attachment = .detached
+        activation?.cancel()
+        cancelKeyExport()
         recordBackendError(operation: "attach", error: MobileClientError.failed(
           code: "security_mode_mismatch", message: "Workspace security mode differs from pin"))
-        publish("failed", reason: "rust_security_blocked")
+        publish(.securityBlocked, reason: "rust_security_blocked")
         return
       }
-      if attachment == .detached { attachment = .verified }
+      if !state.attached { state = .verified(ledger) }
       Self.logger.notice("RustRuntimeBackend event=workspace_attached generation=\(self.generation)")
     case .catalog, .session:
       break
-    }
-  }
-
-  private func handleTodayEvent(_ event: MobileTodayEvent) {
-    switch event {
-    case .todayPageUpdated(let payload):
-      guard let workspace,
-            workspace == payload.workspaceId,
-            modePins.allowsRuntime(workspace) else { return }
-      onTodayPageUpdated(payload.toContract())
-    case .todayDatesChanged(let changed):
-      guard let workspace,
-            workspace == changed.workspaceId,
-            modePins.allowsRuntime(workspace) else { return }
-      onTodayDatesChanged(changed.toContract())
     }
   }
 }
@@ -584,16 +809,7 @@ final class HostKekCustodyBridge: MobileKekCustodyBridge, @unchecked Sendable {
   func wrapKek(namespace: String, keyId: String, plaintextKek: Data) throws -> Data {
     let aad = Self.makeAAD(namespace: namespace, keyId: keyId)
     do {
-      switch try custody.status(accountId: accountId, namespace: namespace, keyId: keyId) {
-      case .missing:
-        try custody.ensureKek(accountId: accountId, namespace: namespace, keyId: keyId)
-      case .present:
-        break
-      case .installationMismatch:
-        throw KeychainKekCustody.CustodyError.installationMismatch
-      case .lockedBeforeFirstUnlock:
-        throw KeychainKekCustody.CustodyError.lockedBeforeFirstUnlock
-      }
+      try custody.ensureKek(accountId: accountId, namespace: namespace, keyId: keyId)
       return try custody.wrap(
         accountId: accountId,
         namespace: namespace,
@@ -639,8 +855,8 @@ final class HostKekCustodyBridge: MobileKekCustodyBridge, @unchecked Sendable {
 }
 
 final class HostPasskeyBridge: MobilePasskeyBridge, @unchecked Sendable {
-  typealias RegisterHandler = @Sendable (Data, String, String) async throws -> Data
-  typealias AssertHandler = @Sendable (Data, String, [Data]) async throws -> Data
+  typealias RegisterHandler = @Sendable (Data, String, String) async throws -> PasskeyRegistration
+  typealias AssertHandler = @Sendable (Data, String, [Data]) async throws -> PasskeyAssertion
 
   private let registerHandler: RegisterHandler
   private let assertHandler: AssertHandler
@@ -670,7 +886,7 @@ final class HostPasskeyBridge: MobilePasskeyBridge, @unchecked Sendable {
     self.assertHandler = assertHandler
   }
 
-  func createCredential(challenge: Data, rpId: String, userId: String) throws -> Data {
+  func createCredential(challenge: Data, rpId: String, userId: String) throws -> PasskeyRegistration {
     guard prfSupported() else {
       throw MobileClientError.failed(
         code: "capability_unavailable",
@@ -685,7 +901,7 @@ final class HostPasskeyBridge: MobilePasskeyBridge, @unchecked Sendable {
     }
   }
 
-  func getAssertion(challenge: Data, rpId: String, allowCredentialIds: [Data]) throws -> Data {
+  func getAssertion(challenge: Data, rpId: String, allowCredentialIds: [Data]) throws -> PasskeyAssertion {
     guard prfSupported() else {
       throw MobileClientError.failed(
         code: "capability_unavailable",
@@ -700,9 +916,9 @@ final class HostPasskeyBridge: MobilePasskeyBridge, @unchecked Sendable {
     }
   }
 
-  private static func awaitOffMainThread(
-    _ operation: @escaping @Sendable () async throws -> Data
-  ) throws -> Data {
+  private static func awaitOffMainThread<T: Sendable>(
+    _ operation: @escaping @Sendable () async throws -> T
+  ) throws -> T {
     guard !Thread.isMainThread else {
       throw MobileClientError.failed(
         code: "conflict",
@@ -710,7 +926,7 @@ final class HostPasskeyBridge: MobilePasskeyBridge, @unchecked Sendable {
       )
     }
     let semaphore = DispatchSemaphore(value: 0)
-    let box = ResultBox()
+    let box = ResultBox<T>()
     Task.detached(priority: .userInitiated) {
       do {
         box.result = .success(try await operation())
@@ -732,20 +948,8 @@ final class HostPasskeyBridge: MobilePasskeyBridge, @unchecked Sendable {
     }
   }
 
-  private final class ResultBox: @unchecked Sendable {
-    var result: Result<Data, any Error>?
-  }
-}
-
-private final class HostTodayEventListener: MobileTodayEventListener, @unchecked Sendable {
-  private let handler: @Sendable (MobileTodayEvent) -> Void
-
-  init(handler: @escaping @Sendable (MobileTodayEvent) -> Void) {
-    self.handler = handler
-  }
-
-  func onTodayEvent(event: MobileTodayEvent) {
-    handler(event)
+  private final class ResultBox<T>: @unchecked Sendable {
+    var result: Result<T, any Error>?
   }
 }
 
@@ -765,9 +969,5 @@ private final class HostEventListener: MobileEventListener, @unchecked Sendable 
       lastSeq = event.seq
       handler(event)
     }
-  }
-
-  func onExternalDocUpdate(update: MobileExternalDocUpdate) {
-    _ = update
   }
 }

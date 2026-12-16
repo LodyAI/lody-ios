@@ -2,13 +2,16 @@
 """Real-Simulator E2E driver against a local HTTPS self-host backend (zero --ui-verify)."""
 
 import argparse
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from datetime import datetime, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
+import re
 import ssl
+import tempfile
 import subprocess
 import sys
 import time
@@ -22,6 +25,8 @@ UI_DIR = VERIFICATION_DIR / 'ui'
 sys.path.insert(0, str(VERIFICATION_DIR))
 sys.path.insert(0, str(UI_DIR))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from evidence import Evidence, origins, poll, require, verify_routes
 import catalog  # noqa: E402
 import build as build_tool  # noqa: E402
 from driver import UI  # noqa: E402
@@ -40,6 +45,10 @@ def local_log_timestamp():
     return datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
 
+ENCRYPTED = ('e2ee-chat', 'e2ee-today', 'e2ee-files', 'e2ee-all')
+LIVE = ('plaintext', 'permission-recovery', *ENCRYPTED)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--ready-file', type=Path, help='JSON ready file emitted by mobile-selfhost-server.mts')
@@ -53,7 +62,10 @@ def build_parser():
     parser.add_argument('--email', help='Login email address')
     parser.add_argument('--password', help='Login password')
     parser.add_argument('--engine', choices=['webview', 'rust'], default='webview', help='Data runtime engine (default webview)')
-    parser.add_argument('--scenario', choices=['login-smoke', 'chat-roundtrip', 'rust-history'], default='login-smoke', help='E2E scenario to execute')
+    parser.add_argument('--scenario', choices=['login-smoke', 'chat-roundtrip', 'rust-history', *LIVE], default='login-smoke', help='E2E scenario to execute')
+    parser.add_argument('--split-origins', action='store_true', help='Require separate control, Site and Worker evidence')
+    parser.add_argument('--access-log', type=Path, help='JSONL from observe.cjs in the local self-host process')
+    parser.add_argument('--lody-root', type=Path, help='Lody checkout with the connected dev-custody CLI and scripted ACP')
     parser.add_argument('--no-rebuild', action='store_true', help='Skip prebuild and xcodebuild; reuse built Lody.app')
     parser.add_argument('--reset-app', action='store_true', help='Restore clean App data container via APFS cp -cR before launch')
     parser.add_argument('--app', type=Path, help='Explicit Lody.app path (optional, resolves DerivedData product by default)')
@@ -109,12 +121,13 @@ def resolve_run_config(args):
         or ready_data.get('url')
         or ready_data.get('baseUrl')
         or ready_data.get('origin')
+        or ready_data.get('convexUrl')
         or ready_data.get('convexSiteUrl')
         or ready_data.get('CONVEX_SITE_URL')
     )
     convex_url = args.convex_url or ready_data.get('convexUrl') or ready_data.get('CONVEX_URL') or backend
-    convex_site_url = args.convex_site_url or ready_data.get('convexSiteUrl') or ready_data.get('CONVEX_SITE_URL') or backend
-    cf_worker_url = args.cf_worker_url or ready_data.get('cfWorkerUrl') or ready_data.get('CF_WORKER_URL') or backend
+    convex_site_url = args.convex_site_url or ready_data.get('siteUrl') or ready_data.get('convexSiteUrl') or ready_data.get('CONVEX_SITE_URL') or backend
+    cf_worker_url = args.cf_worker_url or ready_data.get('workerUrl') or ready_data.get('cfWorkerUrl') or ready_data.get('CF_WORKER_URL') or backend
 
     if not backend:
         raise ValueError('Missing --backend (or ready-file backend/url)')
@@ -169,6 +182,8 @@ def resolve_run_config(args):
         'caPath': str(ca_path) if ca_path else None,
         'email': email,
         'password': password,
+        'userId': test_account.get('userId'),
+        'e2eeWorkspaceId': ready_data.get('e2eeWorkspaceId'),
     }
 
 
@@ -335,6 +350,7 @@ def collect_simulator_log(udid, start_timestamp, output_path):
         text=True,
         timeout=30,
     )
+    result.check_returncode()
     output_path.write_text(result.stdout + ('\n' + result.stderr if result.stderr else ''), encoding='utf-8')
     return str(output_path)
 
@@ -347,12 +363,13 @@ def rust_startup_evidence(lines):
         if ('WKWebView instantiated count=' in line or 'LODY_E2E_FORBID_WEBVIEW=1:' in line
                 or (' webViews=' in line and 'webViews=0' not in line.split())):
             raise AssertionError('WebView construction attempted in Rust mode')
-        if 'RustRuntimeBackend state=' in line:
+        if 'Rust runtime linked=' in line:
+            gates = 'Rust runtime linked=1 forbidWebView=1 webViews=0 ' in line
+            ready = False
+        elif 'RustRuntimeBackend state=' in line:
             if 'state=failed ' in line:
                 raise AssertionError('Rust runtime failed during startup (see simulator.log)')
             ready = gates and 'state=live reason=rust_ready ' in line and line.rstrip().endswith('webViews=0')
-        elif 'Rust runtime linked=1 forbidWebView=1 webViews=0 ' in line:
-            gates = True
     return ready
 
 
@@ -460,11 +477,14 @@ def perform_login(ui, config, timeout=45.0):
         timeout=15.0,
     )
     ui.capture('02-email-form')
-    ui.fill_and_submit(
-        [('auth.native.email', config['email']), ('auth.native.password', config['password'])],
-        submit_id='auth-email-submit',
-        tap_style='simulator',
-    )
+    try:
+        ui.fill_and_submit(
+            [('auth.native.email', config['email']), ('auth.native.password', config['password'])],
+            submit_id='auth-email-submit',
+            tap_style='simulator',
+        )
+    except (subprocess.SubprocessError, RuntimeError):
+        raise AssertionError('Could not enter self-host credentials') from None
 
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -619,9 +639,11 @@ def select_sample_project(ui):
     ui.capture('06-project', reuse_state=True)
 
 
-def perform_chat_roundtrip(ui, udid, engine, config, args, launch, start):
+def perform_chat_roundtrip(ui, udid, engine, config, args, launch, start, audit=None):
     """Require one scripted turn in the transcript, the daemon store and the restarted app."""
-    nonce = f'[MARK:{uuid.uuid4().hex[:12]}]'
+    encrypted = args.scenario in ENCRYPTED
+    marker = audit.register('chat') if encrypted else uuid.uuid4().hex[:16]
+    nonce = f'[MARK:{marker}]'
     timeout = args.reply_timeout
     rust = engine == 'rust'
     if rust:
@@ -629,7 +651,7 @@ def perform_chat_roundtrip(ui, udid, engine, config, args, launch, start):
         _wait_clearing_system_alerts(
             ui, lambda rows: is_home_visible(rows) and
             ((find_element(rows, 'workspace-menu') or {}).get('AXLabel') or '').endswith(', ' + summary),
-            'Home did not show the online self-host device', timeout=timeout,
+            'Home did not show the online self-host device', timeout=max(105, timeout) if encrypted else timeout,
         )
     entered_via = args.session_id
     if not entered_via:
@@ -658,7 +680,18 @@ def perform_chat_roundtrip(ui, udid, engine, config, args, launch, start):
     bubbles = _wait_clearing_system_alerts(ui, lambda cur: history_bubbles(cur, nonce),
                                           'Missing matching user and Echo bubbles', timeout=timeout)
     ui.capture('09-reply', reuse_state=True)
-    sid, snapshot = wait_for_backend(config, nonce, None if created else entered_via, timeout)
+    if encrypted:
+        # The control service cannot decrypt this turn. Correlate the remote ACP marker
+        # and the exact AX turn across a fresh process instead of looking for plaintext.
+        poll(lambda: audit.acp_event(marker, 'prompt-end', stop_reason='end_turn'), timeout, 'Missing daemon Echo completion')
+        ui.tap_id('BackButton')
+        def only_session(items):
+            rows = [item['AXUniqueId'] for item in items if re.fullmatch(r'[a-f0-9-]{36}', item.get('AXUniqueId') or '')]
+            return rows[0] if len(rows) == 1 and is_home_visible(items) else None
+        sid = ui.wait(only_session, 'Expected one session in the fresh encrypted workspace', timeout=timeout)
+        snapshot = fetch_backend_state(config['stateUrl'], config['caPath'])
+    else:
+        sid, snapshot = wait_for_backend(config, nonce, None if created else entered_via, timeout)
     evidence = {}
     if rust:
         evidence['live'] = verify_rust_chat(ui, launch, start, timeout, created=created, sent_after=sent_after)
@@ -680,7 +713,321 @@ def perform_chat_roundtrip(ui, udid, engine, config, args, launch, start):
     if rust:
         evidence['restarted'] = verify_rust_chat(ui, restart, restart_start, timeout)
     return {'nonce': nonce, 'sessionId': sid, 'enteredVia': entered_via, 'bubbles': bubbles,
-            'runtime': evidence, 'backendState': snapshot}
+            'runtime': evidence, 'backendState': snapshot, 'restart': restart, 'restartStart': restart_start}
+
+
+def stop_child(process):
+    if process.stdin and not process.stdin.closed:
+        process.stdin.close()
+    try:
+        process.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def create_and_pair(ui, config, args, audit, resources, launch, start):
+    timeout = args.reply_timeout
+    root = args.lody_root.resolve()
+    binaries = root / 'apps/cli-rs/target/debug'
+    require(all((binaries / name).is_file() for name in ('lody', 'lody-scripted-acp')), 'Missing connected CLI or ACP')
+    ui.tap_id('workspace-menu')
+    ui.tap_id('workspace-create-row', post_delay='.55')
+    ui.element('workspace-create-name-field')
+    ui.axe('tap', '--label', 'Encrypted', '--post-delay', '.4')
+    name = 'Live' + uuid.uuid4().hex[:6]
+    password = os.urandom(14).hex()
+    ui.element('workspace-create-password-field')
+    # On first focus iOS may interrupt secure typing to offer a password.
+    # Refocusing the secure field replaces the incomplete value.
+    for key, value in [('name', name), ('password', password), ('confirm', password), ('password', password)]:
+        ui.tap_id('workspace-create-' + key + '-field', post_delay='.65')
+        try:
+            ui.axe('type', value, recover=False)
+        except (subprocess.SubprocessError, RuntimeError):
+            raise AssertionError('Could not enter workspace credentials') from None
+        time.sleep(.45)
+        if key == 'confirm' and ui.element('workspace-create-submit-button').get('enabled'):
+            break
+    ui.wait(lambda cur: (find_element(cur, 'workspace-create-submit-button') or {}).get('enabled'),
+            'Workspace form was not ready', timeout=timeout)
+    ui.tap_id('workspace-create-submit-button', recover=False)
+    ui.element('workspace-create-save-recovery-button', timeout=timeout)
+    ui.tap_id('workspace-create-save-recovery-button', post_delay='2')
+    # The out-of-process Files sheet can expose only Cancel to AXe. Its
+    # trailing navigation action is Save. The app reads the export back.
+    items = ui.state()
+    save = next((n for n in items if n.get('AXLabel') in ('Save', '存储', '保存')), None)
+    if save:
+        ui.tap_frame(save['frame'])
+    else:
+        width = items[0]['frame']['width']
+        ui.axe('tap', '-x', str(width - 42), '-y', '110', recover=False)
+    ui.wait(lambda cur: (find_element(cur, 'workspace-create-done-button') or {}).get('enabled'),
+            'Recovery export was not verified', timeout=timeout)
+    ui.tap_id('workspace-create-done-button', post_delay='1')
+    ui.wait(lambda cur: name in ((find_element(cur, 'workspace-menu') or {}).get('AXLabel') or ''),
+            'New workspace not selected', timeout=timeout)
+    check_mode(ui, launch, start, True, timeout)
+    require(any(e.get('rpc') == 'e2eeWorkspaces:create' and e.get('result') == 'success' for e in audit.events()),
+            'Missing workspace creation RPC')
+    ui.element('home-open-download', timeout=timeout)
+    if not find_element(ui.state(), 'home-copy-install-command'):
+        ui.tap_id('home-machine-pairing-generate')
+    ui.tap_id('home-copy-install-command')
+    command = ui.simctl('pbpaste', ui.udid).stdout
+    offer = re.search(r"--e2ee-offer\s+'?([a-zA-Z0-9_-]{200,})", command)
+    require(offer, 'No pairing offer copied')
+
+    # Use only the newly provisioned local test account, never desktop login state.
+    machine = Path(resources.enter_context(tempfile.TemporaryDirectory(dir='/tmp', prefix='ios-pair-')))
+    data, home = machine / 'data', machine / 'home'
+    data.mkdir()
+    home.mkdir()
+    machine_id = str(uuid.uuid4())
+    source = audit.root / 'd/credentials.json'
+    require(not source.is_symlink(), 'Unexpected test credential path')
+    creds = json.loads(source.read_text())
+    require(creds['user']['id'] == config['userId'], 'Self-host account mismatch')
+    creds['machine'] = dict(machineId=machine_id, machineName='Live-' + machine_id[:8])
+    (data / 'machine-id').write_text(machine_id + '\n')
+    (data / 'credentials.json').write_text(json.dumps(creds))
+    audit.acp = machine / 'acp.jsonl'
+    env = dict(HOME=str(home), PATH=os.environ['PATH'], LODY_HOME=str(home), LODY_DATA_DIR=str(data),
+               LODY_PLATFORM='cloud', LODY_E2E='1', LODY_E2EE_DEV_CUSTODY='1', LODY_AUTH_URL=config['convexUrl'],
+               LODY_AUTH_SITE_URL=config['convexSiteUrl'], LODY_SERVER_URL=config['convexUrl'],
+               LODY_LORO_STREAMS_BASE_URL=config['cfWorkerUrl'], LODY_CA_BUNDLE=config['caPath'],
+               LODY_LORO_STREAMS_WS_ENABLED='1', LODY_SCRIPTED_ACP_LOG=str(audit.acp),
+               ACP_BIN=str(binaries / 'lody-scripted-acp'))
+    pair = subprocess.Popen([binaries / 'lody', 'machine', 'pair', '--e2ee-offer', '-', '--json'],
+                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env=env, cwd=machine)
+    resources.callback(stop_child, pair)
+    pair.stdin.write(offer.group(1).encode())
+    pair.stdin.close()
+    ui.element('home-machine-pairing-approve', timeout=timeout)
+    require(machine_id in ui.element('home-machine-pairing-status')['AXLabel'], 'Unexpected pairing claimant')
+    wait_for_rust_session(ui, launch, start, timeout, {'op=poll status=claimed autoApproved=false': start})
+    before = audit.events()
+    begin = max(i for i, e in enumerate(before) if e.get('rpc') == 'e2eeMachinePairing:begin')
+    grants = {'e2eeMachinePairing:authorizeExisting', 'e2eeWorkspaces:appendRecord',
+              'e2eeMailbox:put', 'e2eeMachinePairing:complete'}
+    require(pair.poll() is None and not any(e.get('rpc') in grants for e in before[begin:]),
+            'Pairing granted access before approval')
+    ui.tap_id('home-machine-pairing-approve', recover=False)
+    require(pair.wait(timeout=timeout) == 0, 'CLI pairing failed')
+    ui.wait(lambda items: (find_element(items, 'home-machine-pairing-dismiss') or {}).get('AXLabel') == 'Done',
+            'Pairing did not finish', timeout=timeout)
+    ui.tap_id('home-machine-pairing-dismiss')
+    daemon = subprocess.Popen(['node', '--import', './apps/electron/scripts/node-test-ts-resolve.mjs',
+                               Path(__file__).with_name('paired-daemon.mjs').resolve(), machine, machine_id, audit.workspace],
+                              cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    resources.callback(stop_child, daemon)
+    def project_ready():
+        require(daemon.poll() is None, 'Paired daemon exited before project registration')
+        return (machine / 'project').is_file()
+    poll(project_ready, timeout, 'Missing registered sample project')
+    audit.repo = Path((machine / 'project').read_text()).resolve()
+    require(machine.resolve() in audit.repo.parents, 'Unexpected daemon project path')
+    return dict(workspace=audit.workspace, machineId=machine_id, grantsBeforeApproval=0)
+
+
+def today_roundtrip(ui, audit, args, launch, start):
+    nonce = 'Today' + audit.register('today')
+    day = datetime.now().date().isoformat()
+    def row(items):
+        for item in items:
+            identifier = item.get('AXUniqueId') or ''
+            if re.fullmatch('today-row-[^@]+@.+', identifier) and nonce in UI.visible_texts(UI._walk(item)):
+                return identifier
+    ui.tap_id('BackButton')
+    ui.tap_id('home-tab-today')
+    ui.tap_id('today-append-' + day, post_delay='.6')
+    ui.element('today-nav-done')
+    before = audit.today_offset(day)
+    ui.axe('type', nonce, recover=False)
+    ui.tap_id('today-nav-done')
+    saved = ui.wait(row, 'Missing exact saved Today row')
+    ui.capture('today-saved')
+    poll(lambda: audit.today_offset(day) > before, args.reply_timeout, 'Today stream did not advance')
+    check_mode(ui, launch, start, True, args.reply_timeout)
+    since = local_log_timestamp()
+    restart = launch_real_app(ui.udid, 'rust', require_termination=True)
+    require(restart['stdout'] != launch['stdout'], 'Today did not cold restart')
+    ui.invalidate_axe()
+    check_mode(ui, restart, since, True, args.reply_timeout)
+    ui.tap_id('home-tab-today')
+    ui.wait(lambda items: row(items) == saved, 'Restored Today row or note differs', timeout=args.reply_timeout)
+    ui.capture('today-restored')
+    return dict(row=saved, before=before, after=audit.today_offset(day), restart=restart, restartStart=since)
+
+
+def paste_attachment(ui, name, content):
+    import select
+    sdk = subprocess.check_output(['xcrun', '--sdk', 'iphonesimulator', '--show-sdk-path'], text=True).strip()
+    with tempfile.TemporaryDirectory() as path:
+        binary = Path(path) / 'attachment'
+        subprocess.run(['xcrun', '--sdk', 'iphonesimulator', 'swiftc', '-sdk', sdk, '-target', 'arm64-apple-ios16.4-simulator',
+                        Path(__file__).with_name('attachment.swift'), '-o', binary], timeout=90, check=True)
+        with subprocess.Popen(['xcrun', 'simctl', 'spawn', ui.udid, binary, name, content],
+                              stdout=subprocess.PIPE) as provider:
+            try:
+                require(select.select([provider.stdout], [], [], 15)[0] and provider.stdout.readline().strip() == b'READY',
+                        'Attachment provider did not start')
+                ui.tap_id('session-input')
+                frame = ui.element('session-input')['frame']
+                ui.axe('touch', '-x', str(frame['x'] + frame['width'] / 2), '-y', str(frame['y'] + frame['height'] / 2),
+                       '--down', '--up', '--delay', '.8')
+                paste = ui.wait(lambda items: max(
+                    (n for n in items if n.get('AXLabel') == catalog.system('paste')),
+                    key=lambda n: n['frame']['width'] * n['frame']['height'], default=None,
+                ), 'Missing Paste in edit menu')
+                ui.tap_frame(paste['frame'], post_delay='.5')
+                if UI.find_text(ui.state(), 'Allow Paste'):
+                    ui.axe('tap', '--label', 'Allow Paste')
+                ui.wait_for_text(name)
+            finally:
+                provider.terminate()
+
+
+def files_roundtrip(ui, audit, args, sid):
+    name = 'Live-' + uuid.uuid4().hex[:8] + '.txt'
+    content = 'ATTACH' + audit.register('attachment')
+    paste_attachment(ui, name, content)
+    send_text(ui, '[MARK:' + audit.register('caption') + ']')
+    def sent(items):
+        return next((n for n in items if ':attachment:' in (n.get('AXUniqueId') or '')
+                     and name in (n.get('AXLabel') or '')), None)
+    item = ui.wait(sent, 'Missing uploaded attachment', timeout=args.reply_timeout)
+    digest = item['AXUniqueId'].split(':')[-1]
+    require(re.fullmatch('[0-9a-f]{64}', digest), 'Missing uploaded ciphertext digest')
+    temp = Path(ui.simctl('get_app_container', ui.udid, BUNDLE_ID, 'data').stdout.strip()) / 'tmp'
+    original = set(temp.rglob(name))
+    ui.tap_frame(item['frame'])
+    ui.element('QLPreviewControllerView', timeout=args.reply_timeout)
+    poll(lambda: any(p.read_bytes() == content.encode() for p in set(temp.rglob(name)) - original),
+         args.reply_timeout, 'Downloaded file bytes differ')
+    evidence = audit.attachment(sid, digest, len(content.encode()))
+    ui.capture('decrypted-preview')
+    ui.tap_id('QLOverlayDoneButtonAccessibilityIdentifier', post_delay='.6')
+    filename = 'RPC' + audit.register('directory') + '.txt'
+    with (audit.repo / filename).open('x') as f:
+        f.write('directory probe')
+    ui.element('chat-more', timeout=args.reply_timeout)
+    ui.tap_id('chat-more', post_delay='.5')
+    last = audit.last_entry()
+    ui.axe('tap', '--label', 'Project Files')
+    expected = {'entry:' + filename, 'entry:README.md', 'entry:src'}
+    ui.wait(lambda items: expected <= {n.get('AXUniqueId') for n in items},
+            'Missing actual daemon directory entries', timeout=args.reply_timeout)
+    evidence['requestId'] = poll(lambda: audit.rpc_pair(last), args.reply_timeout,
+                                 'No encrypted list-dir request/response with matching ID')
+    ui.capture('project-files')
+    return evidence
+
+
+def check_mode(ui, launch, start, encrypted, timeout):
+    """Bind Ready to the most recent workspace activation in this process."""
+    path = ui.output / 'simulator.log'
+    pid = int(launch['stdout'].rsplit(':', 1)[-1])
+    def ready():
+        collect_simulator_log(ui.udid, start, path)
+        lines = [line for line in path.read_text().splitlines() if f'Lody[{pid}:' in line]
+        require(not any(re.search('WriterNotBound|e2ee_attachment_unavailable|upstream_unavailable', line)
+                        for line in lines), 'Runtime reported a failed write, attachment or upstream RPC')
+        if not rust_startup_evidence(lines):
+            return False
+        gates = [line for line in lines if 'Rust runtime linked=' in line]
+        return gates and gates[-1].endswith(' encrypted=' + str(encrypted).lower())
+    poll(ready, timeout, 'Missing Ready in the expected workspace mode')
+    return dict(pid=pid, encrypted=encrypted, webViews=0, WriterNotBound=0)
+
+
+def send_text(ui, prompt):
+    ui.fill_and_submit([('session-input', prompt)])
+    ui.wait(lambda cur: (find_element(cur, 'session-send') or {}).get('enabled'), 'Send is disabled')
+    sent = datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+    ui.tap_id('session-send', recover=False)
+    return sent
+
+
+def agent_failure(items, previous):
+    # Production notice IDs contain the history item index. Match the visible
+    # title and the exit reason on the same new notice, independent of its ID.
+    labels = {n['AXUniqueId']: n.get('AXLabel') or '' for n in items if n.get('AXUniqueId')}
+    return any(key.endswith(':title') and key not in previous and title == 'Reply interrupted'
+               and labels.get(key.removesuffix(':title') + ':summary', '').startswith('ACP process exited unexpectedly')
+               for key, title in labels.items())
+
+
+def turn_controls(ui, audit, args, launch, start, sid):
+    timeout = args.reply_timeout
+    if args.scenario == 'permission-recovery':
+        for choice, outcome in [('Reject', 'reject-once'), ('Allow once', 'allow-once')]:
+            marker = uuid.uuid4().hex[:12]
+            send_text(ui, f'[MARK:{marker}] [SCRIPTED:PERMISSION:Confirm {marker}]')
+            ui.wait_for_text('Confirm ' + marker, timeout=timeout)
+            ui.wait(lambda cur: any(node.get('AXLabel') == choice for node in cur), 'Permission choice absent')
+            tap = datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+            ui.axe('tap', '--label', choice, recover=False)
+            poll(lambda: audit.acp_event(marker, 'permission-outcome', outcome=outcome), timeout,
+                 'Daemon did not receive this permission choice')
+            ui.wait_for_text('Permission outcome: ' + outcome, timeout=timeout)
+            wait_for_rust_session(ui, launch, start, timeout, {'Rust respondPermission decoded state=accepted webViews=0': tap})
+            ui.capture(outcome)
+
+    with tempfile.TemporaryDirectory(dir='/tmp', prefix='ios-hold-') as barrier:
+        marker = uuid.uuid4().hex[:12]
+        send_text(ui, f'[MARK:{marker}] [SCRIPTED:HOLD:{barrier}]')
+        ui.wait_for_text('Hold started.', timeout=timeout)
+        poll(lambda: (Path(barrier) / 'entered').is_file(), timeout, 'Missing daemon hold barrier')
+        ui.element('session-stop', timeout=timeout)
+        tap = datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+        ui.tap_id('session-stop', recover=False)
+        poll(lambda: audit.acp_event(marker, 'prompt-end', stop_reason='cancelled'), timeout,
+             'Missing matching cancelled ACP turn')
+        wait_for_rust_session(ui, launch, start, timeout, {'Rust controlTurn decoded state=stopped webViews=0': tap})
+
+    def recovery_echo():
+        # While the previous turn is settling, sendTurn may queue the input.
+        # Neither its initial status nor a UI bubble alone proves delivery.
+        fresh = uuid.uuid4().hex[:16]
+        prompt = f'[MARK:{fresh}]'
+        sent = send_text(ui, prompt)
+        ui.wait(lambda items: history_bubbles(items, prompt), 'Missing recovery Echo', timeout=timeout)
+        completed = poll(lambda: audit.acp_event(fresh, 'prompt-end', stop_reason='end_turn'), timeout,
+                         'No matching remote completion for the recovery turn')
+        wait_for_backend(audit.config, prompt, sid, timeout)
+        runtime = wait_for_rust_session(ui, launch, start, timeout, {
+            'Rust session decoded synced=true ': sent, 'Rust sendTurn decoded state=': sent,
+            'Rust machinePresence state=live online=1': start,
+        })
+        states = [m[1] for line in (ui.output / 'simulator.log').read_text().splitlines()
+                  if line[:23] >= sent and f"Lody[{runtime['pid']}:" in line
+                  and (m := re.search(r'Rust sendTurn decoded state=(\w+) webViews=0', line))]
+        require(states and all(state in ('accepted', 'queued') for state in states),
+                'Recovery send was rejected or its receipt was missing')
+        return completed
+
+    recovery_echo()
+    ui.capture('after-cancel')
+    result = dict(cancelled=marker, recovered=True, permissionChecked=args.scenario == 'permission-recovery')
+    if args.scenario == 'permission-recovery':
+        # The disposable ACP exits. The daemon and the open session must survive.
+        ui.wait_absent('session-stop', timeout=timeout)
+        previous = {item.get('AXUniqueId') for item in ui.state()}
+        crash = uuid.uuid4().hex[:16]
+        send_text(ui, f'[MARK:{crash}] [SCRIPTED:CRASH]')
+        exited = poll(lambda: audit.acp_event(crash, 'process-crash'), timeout, 'No matching agent exit')
+        ui.wait(lambda items: agent_failure(items, previous),
+                'Missing new failure row after ACP exit', timeout=timeout)
+        ui.capture('agent-exited')
+        ui.wait_absent('session-stop', timeout=timeout)
+        completed = recovery_echo()
+        require(exited['pid'] != completed['pid'], 'Expected a new ACP process after failure')
+        ui.capture('agent-recovered')
+        result['agentRestarted'] = True
+    return result
 
 
 def _sign_out_via_settings(ui):
@@ -718,6 +1065,16 @@ def main(argv=None):
         argv = argv[1:]
     parser = build_parser()
     args = parser.parse_args(argv)
+    live = args.scenario in LIVE
+    encrypted = args.scenario in ENCRYPTED
+    if (live or args.split_origins) and args.engine != 'rust':
+        parser.error('live scenarios and --split-origins require --engine rust')
+    if (args.split_origins or encrypted) and not args.access_log:
+        parser.error('--split-origins and encrypted scenarios require --access-log')
+    if encrypted and (not args.lody_root or args.session_id):
+        parser.error('encrypted scenarios create their own session and require --lody-root')
+    if live:
+        args.reset_app = True
     history = args.scenario == 'rust-history'
     if history and (args.engine != 'rust' or not args.session_id or not args.nonce):
         parser.error('rust-history requires --engine rust, --session-id and --nonce')
@@ -763,7 +1120,16 @@ def main(argv=None):
         config = run_step('resolve_config', lambda: resolve_run_config(args))
         report['backend'] = config['backend']
 
-        with lease_cm as active_udid:
+        audit = None
+        if live or args.split_origins:
+            origins(config, args.split_origins)
+            initial = fetch_backend_state(config['stateUrl'], config['caPath'])['body']
+            audit = Evidence(config, args, initial)
+            if encrypted:
+                require(config['e2eeWorkspaceId'] and config['userId'] and initial['workspaces']['e2ee'] is None,
+                        'Start a fresh server with --no-seed-e2ee')
+
+        with lease_cm as active_udid, ExitStack() as resources:
             udid = active_udid
             report['udid'] = udid
             ui = UI(udid, output_dir)
@@ -776,6 +1142,10 @@ def main(argv=None):
             build_info = run_step('build_app', lambda: ensure_built_app(args, config, udid))
             app_path = Path(build_info['app'])
             report['appPath'] = str(app_path)
+            if audit:
+                built = plistlib.loads((app_path / 'Info.plist').read_bytes())['LodyBackends']
+                for key, field in [('CONVEX_URL', 'convexUrl'), ('CONVEX_SITE_URL', 'convexSiteUrl'), ('CF_WORKER_URL', 'cfWorkerUrl')]:
+                    require(built[key] == config[field], f'App built for another {key}')
 
             run_step('install_app', lambda: (ui.simctl('install', udid, str(app_path)), {'installed': str(app_path)})[1])
 
@@ -807,32 +1177,56 @@ def main(argv=None):
 
             login_detail = run_step('login_smoke', lambda: perform_login(ui, config, timeout=args.login_timeout))
             if args.engine == 'rust':
-                if args.reset_app and args.scenario == 'chat-roundtrip' and not login_detail['signedInViaUI']:
+                if args.reset_app and (live or args.scenario == 'chat-roundtrip') and not login_detail['signedInViaUI']:
                     raise AssertionError('A reset Rust round trip must sign in through the email form')
                 run_step('rust_startup', lambda: wait_for_rust_startup(
                     udid, launch, launch_start_log, output_dir / 'simulator.log', args.login_timeout
                 ))
                 ui.capture('04-rust-ready')
+            if encrypted:
+                run_step('create_unlock_pair', lambda: create_and_pair(ui, config, args, audit, resources, launch, launch_start_log))
             if history:
                 run_step('rust_history', lambda: perform_rust_history(ui, args, launch, launch_start_log))
-            elif args.scenario == 'chat-roundtrip':
-                roundtrip_detail = run_step('chat_roundtrip', lambda: perform_chat_roundtrip(ui, udid, args.engine, config, args, launch, launch_start_log))
+            elif live or args.scenario == 'chat-roundtrip':
+                roundtrip_detail = run_step('chat_roundtrip', lambda: perform_chat_roundtrip(ui, udid, args.engine, config, args, launch, launch_start_log, audit))
                 report['nonce'] = roundtrip_detail['nonce']
                 report['backendStateSnapshot'] = roundtrip_detail['backendState']
+                if live:
+                    restart, since = roundtrip_detail['restart'], roundtrip_detail['restartStart']
+                    sid = roundtrip_detail['sessionId']
+                    if encrypted:
+                        run_step('encrypted_restart', lambda: check_mode(ui, restart, since, True, args.reply_timeout))
+                        if args.scenario in ('e2ee-today', 'e2ee-all'):
+                            today = run_step('today', lambda: today_roundtrip(ui, audit, args, restart, since))
+                            restart, since = today['restart'], today['restartStart']
+                            ui.tap_id('home-tab-chats')
+                            ui.tap_id(sid)
+                        if args.scenario in ('e2ee-files', 'e2ee-all'):
+                            run_step('files', lambda: files_roundtrip(ui, audit, args, sid))
+                        run_step('encrypted_runtime', lambda: check_mode(ui, restart, since, True, args.reply_timeout))
+                        final = fetch_backend_state(config['stateUrl'], config['caPath'])
+                        report['backendStateSnapshot'] = final
+                        run_step('wire_canary', lambda: audit.scan(final['body'], sid))
+                    else:
+                        run_step('plaintext_runtime', lambda: check_mode(ui, restart, since, False, args.reply_timeout))
+                        run_step('controls', lambda: turn_controls(ui, audit, args, restart, since, sid))
             elif login_detail:
                 try:
                     report['backendStateSnapshot'] = fetch_backend_state(config['stateUrl'], ca_path=config['caPath'])
                 except (urllib.error.URLError, OSError, TimeoutError) as state_err:
                     report['backendStateError'] = str(state_err)
 
+            if args.split_origins:
+                fetch_backend_state(config['stateUrl'], config['caPath'])
+                run_step('split_origins', lambda: audit.routes(encrypted))
         report['status'] = 'passed'
         return 0
     except Exception as error:
         if report['error'] is None:
             report['error'] = {'step': 'setup', 'type': type(error).__name__, 'message': str(error)}
-        if report['error']['step'] == 'chat_roundtrip':
+        if report['error']['step'] in ('chat_roundtrip', 'controls', 'files', 'today', 'create_unlock_pair'):
             try:
-                ui.capture('chat-failed')
+                ui.screenshot('scenario-failed')
             except Exception as capture_error:
                 report['captureError'] = str(capture_error)
         print(f'[selfhost_e2e] FAILED at {report["error"]["step"]}: {report["error"]["message"]}', file=sys.stderr)

@@ -1,5 +1,6 @@
 """Unit tests for the selfhost_e2e driver (config resolution, launch guardrails, AX predicates)."""
 
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -72,6 +73,30 @@ class SelfhostE2EConfigTests(unittest.TestCase):
             self.assertEqual(cfg['caPath'], str(ca.resolve()))
             self.assertEqual(cfg['email'], 'e2e@lody.local')
             self.assertEqual(cfg['password'], 'pw-selfhost')
+
+    def test_mobile_server_origins_and_cli_precedence(self):
+        e2e = load_e2e()
+        with tempfile.TemporaryDirectory() as directory:
+            ready = Path(directory) / 'ready.json'
+            public = 'https://localhost:18443'
+            flags = ['--ready-file', str(ready), '--email', 'a@b.c', '--password', 'x']
+            for split in (False, True):
+                site = 'https://localhost:18444' if split else public
+                worker = 'https://localhost:18445' if split else public
+                ready.write_text(json.dumps({
+                    'ready': True, 'httpsOrigin': public, 'convexUrl': public,
+                    'siteUrl': site, 'workerUrl': worker,
+                }))
+                cfg = e2e.resolve_run_config(e2e.build_parser().parse_args(flags))
+                self.assertEqual((cfg['convexUrl'], cfg['convexSiteUrl'], cfg['cfWorkerUrl']), (public, site, worker))
+                self.assertEqual(cfg['stateUrl'], public + '/__state')
+
+            overrides = ['--convex-url', site, '--convex-site-url', worker, '--cf-worker-url', public]
+            cfg = e2e.resolve_run_config(e2e.build_parser().parse_args(flags + overrides))
+            self.assertEqual((cfg['convexUrl'], cfg['convexSiteUrl'], cfg['cfWorkerUrl']), (site, worker, public))
+            ready.write_text(json.dumps({'convexUrl': public, 'workerUrl': 'http://localhost:18445'}))
+            with self.assertRaisesRegex(ValueError, 'CF_WORKER_URL'):
+                e2e.resolve_run_config(e2e.build_parser().parse_args(flags))
 
     def test_rejects_non_https_backend(self):
         e2e = load_e2e()
@@ -261,6 +286,125 @@ class SelfhostLaunchAndPredicatesTests(unittest.TestCase):
             {'AXUniqueId': 'sess-123', 'type': 'Button', 'frame': {'x': 16, 'y': 140, 'width': 370, 'height': 64}},
         ]
         self.assertEqual(e2e._first_session_row(loading_home_items)['AXUniqueId'], 'sess-123')
+
+
+class EvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.driver = load_e2e()
+        self.ports = dict(convexUrl=1000, convexSiteUrl=1001, cfWorkerUrl=1002)
+        self.traffic = [
+            dict(tls=True, port=1000, path='/api/query', code=200, rpc='e2eeWorkspaces:history', result='success'),
+            dict(tls=True, port=1001, path='/api/auth/sign-in/email', code=200),
+            dict(tls=True, port=1002, path='/ds/lody-ec/w:meta', code=200),
+        ]
+
+    def test_split_origins_rejects_collapsed_or_unrelated_listeners(self):
+        config = {key: f'https://127.0.0.1:{port}' for key, port in self.ports.items()}
+        config['stateUrl'] = config['convexUrl'] + '/__state'
+        self.assertEqual(self.driver.origins(config, True), self.ports)
+        for invalid in (dict(cfWorkerUrl=config['convexUrl']), dict(stateUrl='https://example.org/__state'),
+                        dict(convexSiteUrl='https://127.0.0.1:1001/other')):
+            with self.assertRaises(AssertionError):
+                self.driver.origins({**config, **invalid}, True)
+
+    def test_split_requires_all_listeners_and_rejects_site_proxy_requests(self):
+        verify = lambda events: self.driver.verify_routes(events, self.ports, True)
+        self.assertEqual(verify(self.traffic)['encryptedRPC'], 1)
+        for i in range(3):
+            with self.assertRaises(AssertionError):
+                verify(self.traffic[:i] + self.traffic[i + 1:])
+        for change in (dict(code=410), dict(code=403), dict(code=None), dict(tls=False),
+                       dict(path='/api/query'), dict(rpc='e2eeWorkspaces:create'), dict(path='/ds/lody/w')):
+            with self.assertRaises(AssertionError):
+                verify(self.traffic + [{**self.traffic[1], **change}])
+
+    def test_missing_or_ambiguous_violation_counts_and_leaks_fail_closed(self):
+        from evidence import check_canaries
+        state = dict(canaryViolationCount=0, canaryViolations=[])
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / 'wire'
+            file.write_bytes(b'ciphertext')
+            self.assertEqual(check_canaries(state, [file], ['needle'])['plaintextBytes'], 0)
+            for invalid in ({}, {'canaryViolationCount': 0}, dict(state, canaryViolationCount=False),
+                            dict(state, canaryViolationCount=1), dict(state, canaryViolations=['leak'])):
+                with self.assertRaises(AssertionError):
+                    check_canaries(invalid, [file], ['needle'])
+            for data in (b'', b'needle', b'bmVlZGxl'):
+                file.write_bytes(data)
+                with self.assertRaises(AssertionError):
+                    check_canaries(state, [file], ['needle'])
+
+    def test_only_fresh_complete_access_logs_are_accepted(self):
+        with tempfile.TemporaryDirectory(dir='/tmp', prefix='le2-') as folder:
+            root = Path(folder)
+            config = {key: f'https://127.0.0.1:{port}' for key, port in self.ports.items()}
+            config['stateUrl'] = config['convexUrl'] + '/__state'
+            log = root / 'http'
+            log.write_text('stale data\n')
+            args = self.driver.build_parser().parse_args(['--access-log', str(log), '--split-origins'])
+            state = dict(ready=True, httpsOrigin=config['convexUrl'], daemon=dict(dataDir=str(root / 'd')),
+                         agent=dict(acpEventLogPath=str(root / 'acp')))
+            audit = self.driver.Evidence(config, args, state)
+            with log.open('a') as stream:
+                for row in self.traffic:
+                    print(json.dumps(row), file=stream)
+            with self.assertRaises(AssertionError):
+                audit.routes(True)
+            with log.open('a') as stream:
+                print(json.dumps(dict(tls=True, port=1000, path='/__state', code=200)), file=stream)
+            self.assertEqual(audit.routes(True)['workerStreams'], 1)
+            log.rename(root / 'previous')
+            log.write_bytes((root / 'previous').read_bytes())
+            with self.assertRaises(AssertionError):
+                audit.routes(True)
+
+    def test_attachment_requires_matching_authenticated_download_and_real_ciphertext(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / 'http'
+            payload = bytes(range(32))
+            digest = hashlib.sha256(payload).hexdigest()
+            captured = Path(str(log) + '.' + digest)
+            captured.write_bytes(payload)
+            audit = Mock(log=log, ports=self.ports, workspace='w', needles=['secret'])
+            base = '/api/workspaces/w/session-encrypted-files/'
+            upload = dict(method='POST', port=1002, path=base + 'upload', code=200, matchedIssuedToken=True,
+                          sha256=digest, cipherBytes=len(payload))
+            download = dict(upload, method='GET', path=base + 'sid/' + digest)
+            def verify(events):
+                audit.events.return_value = events
+                return self.driver.Evidence.attachment(audit, 'sid', digest, 16)
+            self.assertEqual(verify([upload, download])['sha256'], digest)
+            for rows in ([download], [upload], [upload, dict(download, matchedIssuedToken=False)],
+                         [upload, dict(download, port=1001)], [upload, dict(download, sha256='unrelated')]):
+                with self.assertRaises(AssertionError):
+                    verify(rows)
+            captured.write_bytes(b'wrong')
+            with self.assertRaises(AssertionError):
+                verify([upload, download])
+
+    def test_rpc_response_cannot_precede_its_request_or_use_another_id(self):
+        audit = Mock(workspace='w')
+        request = ('w:e2ee-rpc:req:x', json.dumps(dict(id='a' * 32, frame='ciphertext')))
+        response = ('w:e2ee-rpc:res:y', request[1])
+        for rows in ([response, request], [request, (response[0], json.dumps(dict(id='b' * 32, frame='x')))]):
+            audit.rows.return_value = rows
+            self.assertIsNone(self.driver.Evidence.rpc_pair(audit, 100))
+        audit.rows.return_value = [request, response]
+        self.assertEqual(self.driver.Evidence.rpc_pair(audit, 100), 'a' * 32)
+
+    def test_agent_failure_requires_a_fresh_notice_with_its_own_exit_reason(self):
+        title = dict(AXUniqueId='notice:idx:12:0:title', AXLabel='Reply interrupted')
+        reason = dict(AXUniqueId='notice:idx:12:0:summary', AXLabel='ACP process exited unexpectedly (code: Some(1))')
+        check = self.driver.agent_failure
+        self.assertTrue(check([title, reason], set()))
+        self.assertFalse(check([title, reason], {title['AXUniqueId']}))
+        self.assertFalse(check([title, dict(reason, AXUniqueId='other:summary')], set()))
+        self.assertFalse(check([title, dict(reason, AXLabel='Cancelled')], set()))
+
+    def test_second_activation_requires_its_own_ready(self):
+        gate = 'Rust runtime linked=1 forbidWebView=1 webViews=0 issuer=local encrypted='
+        ready = 'RustRuntimeBackend state=live reason=rust_ready generation=1 webViews=0'
+        self.assertFalse(self.driver.rust_startup_evidence([gate + 'false', ready, gate + 'true']))
 
 
 if __name__ == '__main__':

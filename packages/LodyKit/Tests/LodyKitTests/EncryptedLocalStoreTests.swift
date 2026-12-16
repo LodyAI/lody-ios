@@ -66,6 +66,21 @@ final class EncryptedLocalStoreTests: XCTestCase {
     sqlite3_close(handle)
   }
 
+  func testMembersAndSessionViewsRequireWorkspaceUnlock() throws {
+    let keys = [
+      WorkspaceMembers.key(userId: "user-a", workspaceId: workspace),
+      #"session-views:["user-a","\#(workspace)"]"#,
+    ]
+    report(.unlocked)
+    for key in keys { try store.write(key, "protected") }
+    relaunch()
+    for key in keys { XCTAssertNil(try store.read(key)) }
+    report(.unlocked)
+    for key in keys { XCTAssertEqual(try store.read(key), "protected") }
+    try store.removeWorkspace(userId: "user-a", workspaceId: workspace)
+    for key in keys { XCTAssertNil(try store.read(key)) }
+  }
+
   func testCachesOpenOnlyWhileUnlocked() throws {
     report(.unlocked)
     let large = String(repeating: "secret catalog ", count: 1000)

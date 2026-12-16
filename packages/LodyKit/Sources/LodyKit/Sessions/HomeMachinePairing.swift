@@ -2,7 +2,9 @@ import Foundation
 
 @MainActor
 struct MachinePairingService {
-  struct Request: Decodable {
+  struct PollRejected: Error {}
+
+  struct Request: Decodable, Equatable {
     enum Status: String, Decodable { case pending, claimed, registered, cancelled, expired }
 
     let id: String
@@ -10,6 +12,8 @@ struct MachinePairingService {
     let expiresAt: Date
     var machineId: String?
     var machineName: String?
+    var confirmationSummary: String?
+    var machineLocation: String?
   }
 
   struct Created: Decodable {
@@ -20,14 +24,14 @@ struct MachinePairingService {
   var create: () async throws -> Created
   var status: (String) async throws -> Request?
   var cancel: (String) async -> Void
-  var approve: ((_ id: String, _ machineId: String) async throws -> Request)?
+  var approve: ((_ claim: Request) async throws -> Request)?
 }
 
 @MainActor
 final class HomeMachinePairing {
   enum State: Equatable {
     case closed, creating, waiting(String, Date), signingIn(Date), connected, expired, manual, failed
-    case approval(String, String, Date), approving(Date)
+    case approval(MachinePairingService.Request, Date), approving(Date)
   }
 
   private static let installer = "curl -fsSL 'https://api.lody.ai/install.sh' | sh -s -- --channel 'stable'"
@@ -94,7 +98,7 @@ final class HomeMachinePairing {
 
   var deadline: Date? {
     switch state {
-    case .waiting(_, let expiresAt), .signingIn(let expiresAt), .approval(_, _, let expiresAt), .approving(let expiresAt):
+    case .waiting(_, let expiresAt), .signingIn(let expiresAt), .approval(_, let expiresAt), .approving(let expiresAt):
       return expiresAt
     default: return nil
     }
@@ -152,13 +156,14 @@ final class HomeMachinePairing {
   // screen until the user confirms that exact machine or cancels.
   func approve() {
     guard visible, let approve = service?.approve, let id = activeRequestId,
-          case .approval(let machineId, _, let deadline) = state, deadline > Date() else { return }
+          case .approval(let claim, let deadline) = state, claim.id == id,
+          let machineId = claim.machineId, deadline > Date() else { return }
     state = .approving(deadline)
     let attempt = generation
     Task { [weak self] in
       do {
         guard let self, self.generation == attempt, deadline > Date() else { return }
-        let request = try await approve(id, machineId)
+        let request = try await approve(claim)
         guard self.generation == attempt else { return }
         guard request.id == id, request.status == .registered, request.machineId == machineId else {
           self.stopRequest()
@@ -206,6 +211,10 @@ final class HomeMachinePairing {
           case nil: self.finish(.expired)
           default: break
           }
+        } catch is MachinePairingService.PollRejected {
+          guard !Task.isCancelled, let self, self.activeRequestId == id else { return }
+          self.finish(.failed)
+          return
         } catch {
           guard !Task.isCancelled else { return }
           if let self, self.state == .expired { self.finish(.expired); return }
@@ -232,7 +241,7 @@ final class HomeMachinePairing {
           state = .failed
           return
         }
-        state = .approval(machine, request.machineName ?? "", expiresAt)
+        state = .approval(request, expiresAt)
       } else { state = .signingIn(expiresAt) }
     case .registered: finish(encrypted ? .failed : .connected)
     case .expired, .cancelled: finish(.expired)

@@ -27,7 +27,7 @@
 - [packages/cloud-runtime/src/runtime/settings.ts](../../../../packages/cloud-runtime/src/runtime/settings.ts)
 - `apps/mobile/tests/native/settings.test.mjs`
 - `apps/mobile/tests/cloud/agent-usage.test.mjs`
-- `apps/mobile/verification/ui/settings.py`
+- 旧版界面用例 `settings`
 
 ## 工作内容
 

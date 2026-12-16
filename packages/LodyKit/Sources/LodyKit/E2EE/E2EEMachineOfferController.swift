@@ -1,44 +1,23 @@
 import LodyCore
 import UIKit
 
-// The legacy WebView schema only has create/poll/cancel, and polling there can
-// approve a machine. Keep explicit approval strictly on the native RPC.
-enum NativeMachineOffer: RuntimeCall {
-  static let method = RuntimeContract.Calls.E2eeMachineOffer.method
-  static let timeout = RuntimeContract.Calls.E2eeMachineOffer.timeout
+enum MachineOfferPollOutcome: String {
+  case pending, claimed, registered, expired, cancelled
+  case macMismatch = "mac_mismatch"
+  case claimSecretLost = "claim_secret_lost"
 
-  struct Params: Encodable, Sendable {
-    enum Operation: String, Encodable { case create, poll, approve, cancel }
-    let operation: Operation
-    let workspaceId: String
-    var offerId: String?
-    var machineId: String?
-    var ttlMs: Int?
-    var deploymentUrl: String?
-    var ingressUrl: String?
-  }
-
-  struct Result: Decodable, Sendable {
-    let status: String
-    var offerId: String?
-    var cliCommand: String?
-    var offer: String?
-    var expiresAt: Double?
-    var machineId: String?
-    var machineName: String?
-    var autoApproved: Bool?
-  }
-
-  static func result(_ value: RuntimeContract.CallResult) -> Result? {
-    guard let reply = RuntimeContract.Calls.E2eeMachineOffer.result(value) else { return nil }
-    return Result(status: reply.status, offerId: reply.offerId, cliCommand: reply.cliCommand,
-                  machineId: reply.machineId, machineName: reply.machineName, autoApproved: reply.autoApproved)
+  init?(status: String) {
+    switch status {
+    case "offered": self = .pending
+    case "awaiting_approval": self = .claimed
+    default: self.init(rawValue: status)
+    }
   }
 }
 
 @MainActor
 enum EncryptedMachinePairing {
-  typealias Call = @MainActor (NativeMachineOffer.Params) async throws -> NativeMachineOffer.Result
+  typealias Call = @MainActor (RuntimeContract.Calls.E2eeMachineOffer.Params) async throws -> RuntimeContract.Calls.E2eeMachineOffer.Result
   static let lifetime = 30 * 60
 
   static func live(userId: String, workspaceId: String) -> MachinePairingService {
@@ -47,7 +26,7 @@ enum EncryptedMachinePairing {
             runtime.userId == userId, runtime.workspace == workspaceId,
             AuthSession.shared.snapshot.account?.user.id == userId,
             E2EESessionStore.shared.isUnlocked(workspaceId) else { throw WorkspaceContentError.blocked }
-      return try await runtime.performE2EE(NativeMachineOffer.self, params)
+      return try await runtime.performE2EE(RuntimeContract.Calls.E2eeMachineOffer.self, params)
     }
   }
 
@@ -74,28 +53,41 @@ enum EncryptedMachinePairing {
       },
       status: { id in
         let reply = try await call(.init(operation: .poll, workspaceId: workspaceId, offerId: id))
-        guard reply.offerId == id, reply.autoApproved != true else { return nil }
-        let deadline = reply.expiresAt.map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date.distantFuture
-        switch reply.status {
-        case "pending", "offered":
-          return .init(id: id, status: .pending, expiresAt: deadline)
-        case "claimed", "awaiting_approval":
-          return .init(id: id, status: .claimed, expiresAt: deadline,
-                       machineId: reply.machineId, machineName: reply.machineName)
-        case "expired", "cancelled": return nil
-        default: return .init(id: id, status: .registered, expiresAt: deadline)
-        }
+        return try pollRequest(id: id, reply: reply)
       },
       cancel: { id in
         _ = try? await call(.init(operation: .cancel, workspaceId: workspaceId, offerId: id))
       },
-      approve: { id, machine in
-        let reply = try await call(.init(operation: .approve, workspaceId: workspaceId, offerId: id, machineId: machine))
+      approve: { claim in
+        guard let machine = claim.machineId else { throw WorkspaceContentError.blocked }
+        let id = claim.id
+        let reply = try await call(.init(operation: .approve, workspaceId: workspaceId, offerId: id, machineId: machine,
+                                         confirmationSummary: claim.confirmationSummary, machineLocation: claim.machineLocation))
         guard reply.status == "approved", reply.offerId == id, reply.machineId == machine,
               reply.autoApproved != true else { throw WorkspaceContentError.blocked }
         return .init(id: id, status: .registered, expiresAt: .distantFuture, machineId: machine)
       }
     )
+  }
+
+  static func pollRequest(id: String, reply: RuntimeContract.Calls.E2eeMachineOffer.Result) throws -> MachinePairingService.Request? {
+    guard reply.offerId == id, reply.autoApproved != true,
+          let outcome = MachineOfferPollOutcome(status: reply.status) else {
+      throw MachinePairingService.PollRejected()
+    }
+    let deadline = reply.expiresAt.map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date.distantFuture
+    switch outcome {
+    case .pending:
+      return .init(id: id, status: .pending, expiresAt: deadline)
+    case .claimed:
+      return .init(id: id, status: .claimed, expiresAt: deadline,
+                   machineId: reply.machineId, machineName: reply.machineName,
+                   confirmationSummary: reply.confirmationSummary, machineLocation: reply.machineLocation)
+    case .registered:
+      return .init(id: id, status: .registered, expiresAt: deadline)
+    case .expired, .cancelled: return nil
+    case .macMismatch, .claimSecretLost: throw MachinePairingService.PollRejected()
+    }
   }
 
   static func preview(workspaceId: String, claimed: @escaping () -> Bool) -> MachinePairingService {
@@ -105,7 +97,8 @@ enum EncryptedMachinePairing {
         return .init(status: "pending", offerId: "demo", cliCommand: "lody machine pair --e2ee-offer demo_offer",
                      expiresAt: Date().addingTimeInterval(TimeInterval(lifetime)).timeIntervalSince1970 * 1000)
       case .poll:
-        if claimed() { return .init(status: "claimed", offerId: "demo", machineId: "demo-mac", machineName: "Studio Mac") }
+        if claimed() { return .init(status: "claimed", offerId: "demo", machineId: "demo-mac", machineName: "Studio Mac",
+                                    confirmationSummary: "427 591", machineLocation: "Studio") }
         return .init(status: "pending", offerId: "demo")
       case .approve: return .init(status: "approved", offerId: "demo", machineId: params.machineId)
       case .cancel: return .init(status: "cancelled", offerId: "demo")

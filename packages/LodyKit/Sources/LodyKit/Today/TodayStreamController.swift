@@ -219,8 +219,9 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
       switch item {
       case .dayHeader(let date):
         let cell = cv.dequeueReusableCell(withReuseIdentifier: TodayDayHeaderCell.reuseId, for: indexPath) as! TodayDayHeaderCell
-        let syncState = self.store.pages[date]?.syncState ?? .idle
-        cell.configure(date: date, syncState: syncState)
+        let syncState = self.store.page(for: date)?.syncState ?? .idle
+        cell.configure(date: date, syncState: syncState, saveState: self.store.saveState(for: date))
+        cell.onRetrySync = { [weak self] in self?.store.retrySync(date: date) }
         cell.onTapDay = { [weak self] in self?.pushDayFocus(date: date) }
         return cell
 
@@ -277,7 +278,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
 
       case .appendArea(let date):
         let cell = cv.dequeueReusableCell(withReuseIdentifier: TodayAppendAreaCell.reuseId, for: indexPath) as! TodayAppendAreaCell
-        let isEmpty = self.store.pages[date]?.visible.isEmpty ?? true
+        let isEmpty = self.store.page(for: date)?.visible.isEmpty ?? true
         let key = isEmpty ? "today.placeholder.addNote" : "today.placeholder.appendNote"
         cell.configure(placeholder: String(localized: String.LocalizationValue(key), bundle: .lody), identifier: "today-append-\(date)")
         cell.onTapAppend = { [weak self] in self?.appendLine(in: date) }
@@ -302,7 +303,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
       }
     }
     dragController.visibleRowsForDate = { [weak self] date in
-      self?.store.pages[date]?.visible ?? []
+      self?.store.page(for: date)?.visible ?? []
     }
     dragController.frameForRow = { [weak self] date, nodeId in
       guard let self, let idx = self.dataSource.indexPath(for: .node(date: date, nodeId: nodeId)) else { return nil }
@@ -517,7 +518,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
 
   private func hasLoadedMentionRows() -> Bool {
     for date in store.streamDates {
-      if store.pages[date]?.visible.contains(where: { !$0.mentions.isEmpty }) == true {
+      if store.page(for: date)?.visible.contains(where: { !$0.mentions.isEmpty }) == true {
         return true
       }
     }
@@ -577,7 +578,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     for date in store.streamDates {
       snapshot.appendSections([date])
       var items: [Item] = [.dayHeader(date)]
-      let rows = store.pages[date]?.visible ?? []
+      let rows = store.page(for: date)?.visible ?? []
       items.append(contentsOf: rows.map { .node(date: date, nodeId: $0.id) })
       if date == store.anchorDate {
         items.append(.appendArea(date))
@@ -606,8 +607,8 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
       if let headerCell = cell as? TodayDayHeaderCell, case .dayHeader(let date) = item {
         if onlyWithMentions { continue }
         if let onlyDates, !onlyDates.contains(date) { continue }
-        let syncState = store.pages[date]?.syncState ?? .idle
-        headerCell.configure(date: date, syncState: syncState)
+        let syncState = store.page(for: date)?.syncState ?? .idle
+        headerCell.configure(date: date, syncState: syncState, saveState: store.saveState(for: date))
         continue
       }
       guard let rowCell = cell as? TodayRowCell,
@@ -654,7 +655,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
 
     // Spec 5A: Edit mode replaces trailing nav items with [Undo] [Redo] [Done].
     if let historyDate = editingTarget?.date ?? selectedDateForBatch {
-      let page = store.pages[historyDate]
+      let page = store.page(for: historyDate)
       let done = UIBarButtonItem(
         title: String(localized: "common.done", bundle: .lody),
         style: .plain,
@@ -723,10 +724,10 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
 
   private func buildMoreMenu() -> UIMenu {
     var actions: [UIMenuElement] = []
-    if store.pages[store.anchorDate]?.canUndo == true {
+    if store.page(for: store.anchorDate)?.canUndo == true {
       actions.append(UIAction(title: String(localized: "today.action.undo", bundle: .lody), image: UIImage(systemName: "arrow.uturn.backward")) { [weak self] _ in self?.performUndo() })
     }
-    if store.pages[store.anchorDate]?.canRedo == true {
+    if store.page(for: store.anchorDate)?.canRedo == true {
       actions.append(UIAction(title: String(localized: "today.action.redo", bundle: .lody), image: UIImage(systemName: "arrow.uturn.forward")) { [weak self] _ in self?.performRedo() })
     }
     let members = store.orderedMembers()
@@ -1187,7 +1188,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
   }
 
   private func copyDayMarkdown(date: String) {
-    let topIds = (store.pages[date]?.visible ?? []).filter { $0.depth == 0 }.map(\.id)
+    let topIds = (store.page(for: date)?.visible ?? []).filter { $0.depth == 0 }.map(\.id)
     guard !topIds.isEmpty else { return }
     Task { @MainActor [weak self] in
       guard let self, let extracted = await self.store.extract(date: date, ids: topIds) else { return }

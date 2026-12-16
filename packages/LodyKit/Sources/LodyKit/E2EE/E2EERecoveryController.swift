@@ -18,9 +18,15 @@ private struct E2EERecoveryView: View {
             .accessibilityIdentifier("e2ee-recovery-status-banner")
         }
       }
-      if model.canOpenWorkspace { workspaceSection } else { restoreSection }
+      if !model.canManageVault {
+        Section {
+          Text(String(localized: "e2ee.recovery.manageElsewhere", bundle: .lody))
+            .accessibilityIdentifier("e2ee-recovery-manage-elsewhere")
+        }
+      }
+      if model.canOpenWorkspace { workspaceSection } else if model.canManageVault { restoreSection }
       if let plan = model.plan {
-        if plan.replacing { replacingSection }
+        if model.canManageVault && plan.replacing { replacingSection }
         methodsSection(plan)
         othersSection
       } else if let error = model.loadError {
@@ -44,7 +50,7 @@ private struct E2EERecoveryView: View {
           .frame(minHeight: 44)
           .accessibilityElement(children: .combine)
           .accessibilityIdentifier("e2ee-recovery-workspace-status")
-        if status != .backedUp, model.plan?.replacing == false {
+        if model.canManageVault, status != .backedUp, model.plan?.replacing == false {
           Button { open(.backUp) } label: {
             Text(String(localized: "e2ee.recovery.backUpButton", bundle: .lody)).fontWeight(.semibold).frame(maxWidth: .infinity)
           }
@@ -238,10 +244,10 @@ final class E2EERecoveryController: UIViewController {
   private let model: E2EERecoveryModel
   private let previewMode: Bool
 
-  init(workspaceId: String? = nil, preview: E2EERecoveryPreview.Scenario? = nil) {
+  init(workspaceId: String? = nil, preview: E2EERecoveryPreview.Scenario? = nil, previewBackend: DataRuntimeBackendKind = .webview) {
     previewMode = preview != nil
     if let preview {
-      model = E2EERecoveryPreview(preview).makeModel()
+      model = E2EERecoveryPreview(preview).makeModel(backend: previewBackend)
     } else {
       model = E2EERecoveryModel.live(workspaceId: workspaceId)
     }
@@ -260,6 +266,7 @@ final class E2EERecoveryController: UIViewController {
   }
 
   private func open(_ action: E2EERecoveryDraft.Action) {
+    guard model.canManageVault else { return }
     LodyShell.shared.presentNative(
       E2EERecoveryActionController(model: model.makeAction(action), previewMode: previewMode),
       title: action.title

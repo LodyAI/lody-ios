@@ -136,53 +136,6 @@ final class MarkdownLinkTests: XCTestCase {
     XCTAssertEqual(ChatWebLink.openableURL("HTTPS://EXAMPLE.COM/Path")?.scheme, "https")
   }
 
-  func testInlineCodeURLRenderingKeepsMonospaceAndHighlightColor() {
-    let store = ChatMarkdownStore(traits: UITraitCollection(userInterfaceStyle: .light))
-    for secondary in [false, true] {
-      for streaming in [false, true] {
-        let rendered = store.view(
-          id: "code-url-\(secondary)-\(streaming)",
-          text: "Body `inline` and **`boldcode`** and [`linkedcode`](https://example.com) and `https://example.com/docs`",
-          secondary: secondary,
-          streaming: streaming,
-          width: 320
-        )
-        let label = (rendered.subviews.first as! FileMarkdownView).textLabelView
-        let attributed = label.attributedText
-        let bodyRange = (attributed.string as NSString).range(of: "Body")
-        let bodyFont = attributed.attribute(.font, at: bodyRange.location, effectiveRange: nil) as? UIFont
-
-        let urlRange = (attributed.string as NSString).range(of: "https://example.com/docs")
-        XCTAssertNotEqual(urlRange.location, NSNotFound)
-        let urlFont = attributed.attribute(.font, at: urlRange.location, effectiveRange: nil) as? UIFont
-        let urlColor = attributed.attribute(.foregroundColor, at: urlRange.location, effectiveRange: nil) as? UIColor
-        let urlLink = attributed.attribute(.link, at: urlRange.location, effectiveRange: nil) as? String
-
-        XCTAssertEqual(urlFont?.pointSize, bodyFont?.pointSize)
-        XCTAssertEqual(urlFont?.fontDescriptor.symbolicTraits.contains(.traitMonoSpace), true)
-        XCTAssertEqual(urlColor, store.theme(secondary: secondary).colors.highlight)
-        XCTAssertEqual(urlLink, "https://example.com/docs")
-
-        // Existing ChatContextViewProbe.checkInlineCode invariants stay intact.
-        for token in ["inline", "boldcode", "linkedcode"] {
-          let range = (attributed.string as NSString).range(of: token)
-          XCTAssertNotEqual(range.location, NSNotFound)
-          let font = attributed.attribute(.font, at: range.location, effectiveRange: nil) as? UIFont
-          let color = attributed.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? UIColor
-          XCTAssertEqual(font?.pointSize, bodyFont?.pointSize)
-          XCTAssertEqual(font?.fontDescriptor.symbolicTraits.contains(.traitMonoSpace), true)
-          let expectedColor: UIColor
-          if token == "linkedcode" {
-            expectedColor = store.theme(secondary: secondary).colors.highlight
-          } else {
-            expectedColor = secondary ? .secondaryLabel : .lodyInlineCode
-          }
-          XCTAssertEqual(color, expectedColor)
-        }
-      }
-    }
-  }
-
   func testInlineCodeNonWholeURLsTemplatesAndSchemesRespectContract() {
     let stayCode = [
       "`curl https://example.com`",

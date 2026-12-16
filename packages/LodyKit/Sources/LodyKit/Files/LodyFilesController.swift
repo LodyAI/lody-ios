@@ -6,9 +6,7 @@ struct FilesService {
   var list: @MainActor (RuntimeContract.ListDirParams) async throws -> RuntimeContract.DirectoryListing
   var open: @MainActor (String, String, UIViewController) async -> Void
   static let live = FilesService(list: { params in
-    guard let runtime = DataRuntime.current, runtime.workspace == params.workspaceId, runtime.userId == params.userId else {
-      throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-    }
+    let runtime = try DataRuntime.requireCurrent(workspace: params.workspaceId, user: params.userId)
     return try await runtime.perform(RuntimeContract.Calls.ListDir.self, params)
   }, open: { sessionId, path, controller in
     await FileContentController.open(sessionId: sessionId, path: path, feedback: .live(sessionId: sessionId), from: controller)

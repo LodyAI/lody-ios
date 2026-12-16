@@ -58,28 +58,17 @@ struct EditMessageService {
     prepare: { scope in
       let runtime = try Self.runtime(scope)
       let payload = String(decoding: try JSONEncoder().encode(scope), as: UTF8.self)
-      let json: String = try await withCheckedThrowingContinuation {
-        runtime.prepareSessionEdit(payload, sink: .continuation($0))
-      }
-      let draft = try JSONDecoder().decode(EditMessageDraft.self, from: Data(json.utf8))
-      guard draft.state == "ready" else { throw CocoaError(.coderReadCorrupt) }
-      return draft
+      return try await runtime.prepareSessionEdit(payload)
     },
     send: { scope, submission, originals in
       let runtime = try Self.runtime(scope)
       let payload = try submission.payload(scope: scope, originals: originals)
-      let json: String = try await withCheckedThrowingContinuation {
-        runtime.sendTurn(payload, sink: .continuation($0), edit: true)
-      }
-      return try JSONDecoder().decode(RuntimeContract.EditSessionResult.self, from: Data(json.utf8))
+      return try await runtime.sendEdit(payload)
     },
     read: { scope in
       let runtime = try Self.runtime(scope)
       let payload = String(decoding: try JSONEncoder().encode(scope), as: UTF8.self)
-      let json: String = try await withCheckedThrowingContinuation {
-        runtime.dispatchTurn(payload, sink: .continuation($0), billing: nil, edit: true)
-      }
-      return try JSONDecoder().decode(RuntimeContract.EditSessionResult.self, from: Data(json.utf8))
+      return try await runtime.readEdit(payload)
     }
   )
 

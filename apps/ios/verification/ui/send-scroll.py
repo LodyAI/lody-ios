@@ -11,16 +11,16 @@ ui.axe('tap', '--id', 'send-connect')
 ui.element('running-reply:text')
 ui.capture('context-at-tail')
 viewport = ui.element('chat-transcript')['frame']
-ui.axe('swipe', '--start-x', '180', '--start-y', str(viewport['y'] + 100),
+ui.axe('drag', '--start-x', '180', '--start-y', str(viewport['y'] + 100),
        '--end-x', '180', '--end-y', str(viewport['y'] + 360), '--duration', '.5', '--post-delay', '.6')
 ui.capture('earlier-context')
 ui.axe('tap', '--id', 'chat-scroll-to-bottom', '--post-delay', '.6')
 
 ui.axe('tap', '--id', 'session-input')
-ui.type_into('session-input', 'Keep the existing draft when the connection fails.')
+ui.type_into('session-input', 'keep the existing draft when the connection fails')
 ui.axe('tap', '-x', '5', '-y', str(viewport['y'] + 10), '--post-delay', '.6')
 # Resume following after dismissing the keyboard through the transcript margin.
-ui.axe('swipe', '--start-x', '180', '--start-y', str(viewport['y'] + 180),
+ui.axe('drag', '--start-x', '180', '--start-y', str(viewport['y'] + 180),
        '--end-x', '180', '--end-y', str(viewport['y'] + 120), '--duration', '.3', '--post-delay', '.6')
 ui.capture('before-send')
 ui.axe('tap', '--id', 'session-send')
@@ -42,7 +42,10 @@ gap = field['y'] - bubble['y'] - bubble['height']
 ui.wait(lambda _: trace.reserved_space() is not None, 'Native landing geometry missing')
 reserved = trace.reserved_space()
 if mode == 'normal':
-    assert bubble['y'] <= viewport['y'] + 24, 'Ordinary send did not land at the top'
+    # This preview owns a 56 pt page header. The AX frame includes that
+    # inset, while the pinned user row starts at the content edge.
+    expected_top = viewport['y'] + 56
+    assert abs(bubble['y'] - expected_top) <= 1, f"Expected pinned row at {expected_top}, got {bubble['y']}"
     assert gap > available * .4 and reserved > 100, 'Ordinary send did not reserve reply space'
 else:
     assert bubble['y'] > viewport['y'] + available * .45, 'Guidance was pushed toward the top'

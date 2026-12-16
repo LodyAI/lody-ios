@@ -106,9 +106,16 @@ const approvals = {
         material,
       }),
     });
+    const claim = await handlers.e2eeMachineOffer({
+      operation: 'poll',
+      workspaceId: WORKSPACE,
+      offerId: created.offerId,
+    });
     const approve = () =>
       handlers.e2eeMachineOffer({
-        operation: 'poll',
+        operation: 'approve',
+        machineId: claim.machineId,
+        confirmationSummary: claim.confirmationSummary,
         workspaceId: WORKSPACE,
         offerId: created.offerId,
       });
@@ -315,7 +322,7 @@ for (const status of ['admitted', 'ready']) {
     const sent = server.paths().length;
     const result = await approve();
     assert.equal(result.status, 'approved');
-    assert.equal(result.autoApproved, true);
+    assert.equal(result.autoApproved, false);
     assert.equal(result.machineId, 'machine-1');
     assert.equal(result.machineName, 'Mac');
     const paths = server.paths().slice(sent);

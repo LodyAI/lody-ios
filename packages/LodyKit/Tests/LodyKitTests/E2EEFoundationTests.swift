@@ -34,6 +34,28 @@ final class E2EEFoundationTests: XCTestCase {
     var count: Int { lock.withLock { storage.count } }
   }
 
+  func testWorkspaceLocksNeverMatchAnotherOrMissingWorkspace() {
+    for reason in [WorkspaceLockReason.deviceRevoked, .memberRemoved, .userExplicitLock, .ledgerRejected] {
+      let target = E2EELockTarget.workspace(WorkspaceId("a"), reason)
+      XCTAssertTrue(target.applies(to: "a"))
+      XCTAssertFalse(target.applies(to: "b"))
+      XCTAssertFalse(target.applies(to: nil))
+    }
+    XCTAssertFalse(E2EELockTarget.workspace(WorkspaceId(""), .memberRemoved).applies(to: ""))
+  }
+
+  func testConnectionFailuresKeepContentButSecurityRefusalsCloseIt() {
+    for code in ["offline", "transport_error", "upstream_unavailable", "network_unavailable",
+                 "e2ee_network_offline", "e2ee_cloud_busy", "convex_token_failed", "http_503"] {
+      XCTAssertFalse(E2EEWorkspaceState(workspaceId: "ws", kind: .error, reason: code).closesContent, code)
+      XCTAssertTrue(RuntimeError.isConnectionFailure(MobileClientError.failed(code: code, message: "")), code)
+    }
+    XCTAssertFalse(RuntimeError.isConnectionFailure(MobileClientError.failed(
+      code: "upstream_unavailable", message: "e2ee workspace is locked")))
+    XCTAssertTrue(E2EEWorkspaceState(workspaceId: "ws", kind: .error, reason: "e2ee_ledger_fork").closesContent)
+    XCTAssertTrue(E2EEWorkspaceState(workspaceId: "ws", kind: .revoked, reason: "offline").closesContent)
+  }
+
   func testKeychainKekIsStableAndScopedPerAccount() throws {
     let backend = MemoryKeychainBackend()
     let keychain = E2EEKeychain(service: "ai.lody.test.e2ee", backend: backend)
@@ -125,6 +147,17 @@ final class E2EEFoundationTests: XCTestCase {
     XCTAssertEqual(E2EEPasskey.prfInput(base64: constant.base64EncodedString()), constant)
     XCTAssertNil(E2EEPasskey.prfInput(base64: ""))
     XCTAssertNil(E2EEPasskey.prfInput(base64: "not base64!"))
+  }
+
+  func testRegistrationRequiresUVFromAuthenticatorData() {
+    let prefix = Data([0xa3, 0x63]) + Data("fmtdnonegattStmt".utf8) + Data([0xa0, 0x68])
+      + Data("authData".utf8) + Data([0x58, 37]) + Data(repeating: 0, count: 32)
+    let verified = prefix + Data([0x05, 0, 0, 0, 1])
+    XCTAssertTrue(E2EEPasskey.registrationUserVerified(verified))
+    XCTAssertFalse(E2EEPasskey.registrationUserVerified(prefix + Data([0x01, 0, 0, 0, 1])))
+    XCTAssertFalse(E2EEPasskey.registrationUserVerified(verified.dropLast()))
+    XCTAssertFalse(E2EEPasskey.registrationUserVerified(verified + Data([0])))
+    XCTAssertFalse(E2EEPasskey.registrationUserVerified(nil))
   }
 
   func testPasskeyErrorsSeparateCancellationFromFailure() {
@@ -270,6 +303,10 @@ final class E2EEFoundationTests: XCTestCase {
     await waitUntilIdle(approver)
     XCTAssertEqual(approver.status, "request_received")
     XCTAssertNil(approver.outcome)
+    let params = approver.decisionParams(sessionId: "lookup", approve: true)
+    XCTAssertEqual(params.pairingSessionId, "lookup")
+    XCTAssertEqual(params.pairingCode, "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8")
+    XCTAssertEqual(E2EEPairingQRPayload.payload(for: params.pairingCode), "lody://pair/7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8")
     approver.decideApprover(approve: true)
     await waitUntilIdle(approver)
     XCTAssertEqual(approver.outcome, .approved)
@@ -428,7 +465,19 @@ final class E2EEFoundationTests: XCTestCase {
   }
 
   @MainActor
-  func testScanToJoinLeavesACodeFromASystemLinkAlone() {
+  func testScanToJoinConsumesPendingCodeOnceWithoutSubmitting() {
+    let code = "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8"
+    E2EESessionStore.shared.receivePendingPairing(code: code)
+    let scanner = E2EEPairingController(workspaceId: "ws", scansToJoin: true)
+    XCTAssertNil(E2EESessionStore.shared.pendingPairing)
+    XCTAssertEqual(scanner.model.codeInput, code)
+    XCTAssertEqual(scanner.model.status, "idle")
+    XCTAssertNil(scanner.model.pairingSessionId)
+    XCTAssertTrue(E2EEPairingController(scansToJoin: true).model.codeInput.isEmpty)
+  }
+
+  @MainActor
+  func testPreviewLeavesACodeFromASystemLinkAlone() {
     E2EESessionStore.shared.receivePendingPairing(code: "7H4K9M2PQ8R5S3T6V1W4X9Y2Z5A8")
     defer { _ = E2EESessionStore.shared.consumePendingPairing() }
     _ = E2EEPairingController(scansToJoin: true, previewMode: true)

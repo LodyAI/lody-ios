@@ -24,6 +24,11 @@ enum E2EEPairingQRPayload {
   private static let prefix = "lody://pair/"
   private static let alphabet = Set("0123456789ABCDEFGHIJKLMNOPQRSTVWXYZ")
 
+  static func payload(for code: String?) -> String? {
+    guard let code, let normalized = self.code(in: prefix + code) else { return nil }
+    return prefix + normalized
+  }
+
   static func code(in payload: String) -> String? {
     let text = payload.trimmingCharacters(in: .whitespacesAndNewlines)
     guard text.lowercased().hasPrefix(prefix) else { return nil }

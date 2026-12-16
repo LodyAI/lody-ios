@@ -34,14 +34,26 @@ enum RuntimeStorageCleanup {
   }
 
   @MainActor
-  static func removeWorkspaceStorage(accountId: String, workspaceId: String) async {
-    await DataRuntime.removeWorkspaceStorage(accountId: accountId, workspaceId: workspaceId)
+  static func removeWorkspaceStorage(
+    accountId: String, workspaceId: String, localStore: LocalStore = .shared,
+    root: URL = StorageProtection.rustRepoDirectory(), custody: KeychainKekCustody = .shared
+  ) async {
+    guard !accountId.isEmpty, !workspaceId.isEmpty else { return }
+    await withCheckedContinuation { continuation in
+      LocalStore.queue.async {
+        do { try localStore.removeWorkspace(userId: accountId, workspaceId: workspaceId) }
+        catch { DiagnosticsStore.shared.record("runtime", "workspace_cache_remove_failed") }
+        continuation.resume()
+      }
+    }
     await withCheckedContinuation { continuation in
       RepoSqliteStore.queue.async {
-        do { try removeRustWorkspace(workspaceId) }
+        do { try RepoSqliteStore.shared.removeWorkspace(accountId: accountId, workspaceId: workspaceId) }
+        catch { DiagnosticsStore.shared.record("runtime", "workspace_repo_remove_failed") }
+        do { try removeRustWorkspace(workspaceId, root: root) }
         catch { DiagnosticsStore.shared.record("runtime", "rust_workspace_remove_failed") }
         do {
-          try KeychainKekCustody.shared.deleteKek(
+          try custody.deleteKek(
             accountId: accountId, namespace: KeychainKekCustody.cacheNamespace, keyId: workspaceId
           )
         } catch { DiagnosticsStore.shared.record("runtime", "workspace_cache_key_remove_failed") }

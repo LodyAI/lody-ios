@@ -138,8 +138,8 @@ enum LodyNativePages {
     "today-preview": { params in TodayPreviewController.make(scenario: params["scenario"] as? String ?? "live") },
     "today-move-preview": { _ in TodayPreviewController.make(scenario: "move") },
     "today-e2ee-preview": { _ in TodayPreviewController.make(scenario: "e2ee") },
-    "e2ee-create-workspace": { _ in E2EECreateWorkspaceController() },
-    "e2ee-create-workspace-preview": { _ in E2EECreateWorkspaceController(previewMode: true) },
+    "e2ee-create-workspace": { _ in CreateWorkspaceController(initialKind: .encrypted, allowEncrypted: true) },
+    "e2ee-create-workspace-preview": { _ in CreateWorkspaceController(initialKind: .encrypted, allowEncrypted: true, previewMode: true) },
     "workspace-create": { _ in CreateWorkspaceController() },
     "workspace-create-preview": { params in
       let scenario = params["scenario"] as? String ?? "standard"
@@ -185,6 +185,7 @@ enum LodyNativePages {
       E2EERecoveryController(workspaceId: params["workspaceId"] as? String)
     },
     "e2ee-recovery-preview": { _ in E2EERecoveryController(preview: .existing) },
+    "e2ee-recovery-rust-preview": { _ in E2EERecoveryController(preview: .existing, previewBackend: .rust) },
     "e2ee-recovery-empty-preview": { _ in E2EERecoveryController(preview: .empty) },
     "e2ee-recovery-replacing-preview": { _ in E2EERecoveryController(preview: .replacing) },
     "e2ee-recovery-locked-preview": { _ in E2EERecoveryController(preview: .locked) },

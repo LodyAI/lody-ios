@@ -11,24 +11,18 @@ struct E2EEApprovalService {
   static var live: E2EEApprovalService {
     E2EEApprovalService(
       listPending: { workspaceId in
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent()
         return try await runtime.perform(
           RuntimeContract.Calls.E2eeInviteListPending.self,
           .init(workspaceId: workspaceId)
         ).requests
       },
       createInvite: { params in
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent()
         return try await runtime.perform(RuntimeContract.Calls.E2eeInviteCreate.self, params)
       },
       decide: { params in
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent()
         return try await runtime.perform(RuntimeContract.Calls.E2eeInviteDecide.self, params)
       }
     )

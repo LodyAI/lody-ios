@@ -1,4 +1,5 @@
 import Foundation
+import LodyCore
 import Security
 import Testing
 @testable import LodyKit
@@ -49,14 +50,16 @@ struct SelfhostIntegrationTests {
     let pins = WorkspaceModePins(file: tempDir.appendingPathComponent("pins.json"))
     try pins.observe("ws-err", mode: .plaintext)
 
-    let failingClient = FailingMobileLodyClient()
+    let failingClient = RuntimeClientProbe()
+    failingClient.resumeError = .failed(code: "resume_failed", message: "injected resume error")
+    failingClient.callError = .failed(code: "session_open_failed", message: "injected open error")
     var states: [(String, String)] = []
     let backend = RustRuntimeBackend(
       rustRepoURL: tempDir.appendingPathComponent("rust-repo", isDirectory: true),
       kekCustody: KeychainKekCustody(
         service: "ai.lody.test.selfhost-err",
         installationIdURL: tempDir.appendingPathComponent("installation_id"),
-        backend: InMemoryCustodyBackend()
+        backend: MemoryKekBackend()
       ),
       modePins: pins,
       clientFactory: { _ in failingClient },
@@ -226,110 +229,97 @@ private final class CustomAnchorDelegate: NSObject, URLSessionDelegate, @uncheck
   }
 }
 
-private final class InMemoryCustodyBackend: KeychainKekCustody.Backend, @unchecked Sendable {
+/// Record the bridge boundary only. Live flows run against the signed app and daemon.
+final class RuntimeClientProbe: MobileLodyClientProtocol, @unchecked Sendable {
   private let lock = NSLock()
-  private var items: [String: KeychainKekCustody.StoredItem] = [:]
-
-  func read(service: String, account: String) throws -> KeychainKekCustody.StoredItem? {
-    lock.withLock { items["\(service)|\(account)"] }
-  }
-
-  func write(service: String, account: String, item: KeychainKekCustody.StoredItem) throws {
-    lock.withLock { items["\(service)|\(account)"] = item }
-  }
-
-  func delete(service: String, account: String) throws {
-    lock.withLock { _ = items.removeValue(forKey: "\(service)|\(account)") }
-  }
-
-  func deleteMatching(service: String, accountPrefix: String) throws {
-    lock.withLock {
-      let prefix = "\(service)|\(accountPrefix)"
-      for key in items.keys where key.hasPrefix(prefix) {
-        items.removeValue(forKey: key)
-      }
+  private var commands: [String] = []
+  private var calls: [(method: String, params: String)] = []
+  private var exports: UInt32 = 0
+  var providesKeys = false
+  var eventListener: (any MobileEventListener)?
+  var resumeError: MobileClientError?
+  var callError: MobileClientError?
+  var runtimeReplies: [String: String] = [:]
+  var jsonReplyProvider: ((String) throws -> String)?
+  var started = false
+  var suspendDrainTimeouts: [UInt64] = []
+  var resumeCount = 0
+  var trimMemoryCount = 0
+  var verifiedPlaintextWorkspaces: [String] = []
+  var runtimeCalls: [(method: String, params: String)] { lock.withLock { calls } }
+  var executedCommands: [String] { lock.withLock { commands } }
+  var commandActions: [String] {
+    executedCommands.compactMap {
+      let root = try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+      return (root?["command"] as? [String: Any])?["action"] as? String
     }
   }
-}
 
-private final class FailingMobileLodyClient: MobileLodyClientProtocol, @unchecked Sendable {
-  func start(
-    authBridge: any MobileAuthBridge,
-    kekCustody: (any MobileKekCustodyBridge)?,
-    passkeyBridge: (any MobilePasskeyBridge)?,
-    eventListener: any MobileEventListener
-  ) throws {
-    _ = (authBridge, kekCustody, passkeyBridge)
-    eventListener.onClientEvent(event: MobileClientEvent(
-      seq: 1,
-      timestampMs: 0,
-      kind: .status(status: .ready(activeWorkspace: "ws-err"))
-    ))
-  }
-
-  func setActive(active: Bool) throws { _ = active }
-  func suspend(drainTimeoutMs: UInt64) throws { _ = drainTimeoutMs }
-  func resume() throws {
-    throw MobileClientError.failed(code: "resume_failed", message: "injected resume error")
-  }
-  func trimMemory() throws {}
-  func stop() throws {}
-  func runtimeCall(method: String, paramsJson: String) throws -> String {
-    if method == "openSession" {
-      throw MobileClientError.failed(code: "session_open_failed", message: "injected open error")
-    }
-    throw MobileClientError.failed(code: "unsupported_method", message: method)
+  func start(authBridge: any MobileAuthBridge, kekCustody: (any MobileKekCustodyBridge)?,
+             passkeyBridge: (any MobilePasskeyBridge)?, eventListener: any MobileEventListener) {
+    self.eventListener = eventListener
+    started = true
   }
   func executeJson(commandJson: String) throws -> String {
-    return "{}"
+    let reply = lock.withLock {
+      commands.append(commandJson)
+      return jsonReplyProvider
+    }
+    return try reply?(commandJson) ?? "{}"
   }
-  func openExternalDoc(workspaceId: String, docId: String) throws -> MobileOpenedDoc {
-    MobileOpenedDoc(handleId: "h", workspaceId: workspaceId, docId: docId, snapshotBytes: Data())
+  func runtimeCall(method: String, paramsJson: String) throws -> String {
+    try lock.withLock {
+      calls.append((method, paramsJson))
+      if let callError { throw callError }
+      return runtimeReplies[method] ?? "{}"
+    }
   }
-  func applyExternalDocUpdate(handleId: String, updateBytes: Data) throws { _ = (handleId, updateBytes) }
-  func closeExternalDoc(handleId: String) throws { _ = handleId }
-  func status() -> MobileClientStatus { .ready(activeWorkspace: "ws-err") }
-  func isActive() -> Bool { true }
-  func serverId() -> String { "lody-cloud" }
-  func officialCloudServerId() -> String { "lody-cloud" }
-  func baseDataDir() -> String { "/tmp" }
-  func verifyPlaintextWorkspace(workspaceId: String) throws { _ = workspaceId }
-  func setTodayEventListener(listener: (any MobileTodayEventListener)?) { _ = listener }
-  func todayListDates(workspaceId: String, userId: String) throws -> MobileTodayListDatesResult {
-    MobileTodayListDatesResult(workspaceId: workspaceId, userId: userId, dates: [])
+  func exportNotificationKeys(workspaceId: String, count: UInt32?) throws -> [(epoch: UInt32, key: Data)] {
+    guard providesKeys else { return [] }
+    guard count == 3 else { throw WorkspaceContentError.blocked }
+    return lock.withLock {
+      exports += 1
+      return [(exports, Data(repeating: 42, count: 32))]
+    }
   }
-  func todayOpenPage(workspaceId: String, userId: String, date: String, cachedSnapshotBase64: String?) throws -> MobileTodayPageSnapshotPayload {
-    _ = cachedSnapshotBase64
-    return MobileTodayPageSnapshotPayload(
-      workspaceId: workspaceId, userId: userId, date: date, visible: [], isEmpty: true,
-      canUndo: false, canRedo: false, syncState: .idle, revision: 0, focusIntent: nil, snapshotBase64: nil
-    )
+  func e2eeAttachmentToken(workspaceId: String) -> String { "grant-" + workspaceId }
+  func verifyPlaintextWorkspace(workspaceId: String) { verifiedPlaintextWorkspaces.append(workspaceId) }
+  func stop() { started = false }
+  func status() -> MobileClientStatus { started ? .starting : .stopped }
+  func isActive() -> Bool { started }
+  func setActive(active: Bool) {}
+  func suspend(drainTimeoutMs: UInt64) { suspendDrainTimeouts.append(drainTimeoutMs) }
+  func resume() throws {
+    if let resumeError { throw resumeError }
+    resumeCount += 1
   }
-  func todayClosePage(workspaceId: String, userId: String, date: String) throws { _ = (workspaceId, userId, date) }
-  func todayCloseAll() throws {}
-  func todayGetSubtree(workspaceId: String, userId: String, date: String, rootId: String) throws -> MobileTodaySubtreePayload {
-    MobileTodaySubtreePayload(
-      workspaceId: workspaceId, userId: userId, date: date, rootId: rootId, exists: false, root: nil,
-      breadcrumbs: [], visible: [], isEmpty: true, canUndo: false, canRedo: false, syncState: .idle, revision: 0
-    )
+  func trimMemory(maxRooms: UInt32, maxBytes: UInt64) -> UInt64 {
+    trimMemoryCount += 1
+    return 0
   }
-  func todayCommand(workspaceId: String, userId: String, date: String, command: MobileTodayCommand) throws -> MobileTodayCommandResult {
-    _ = command
-    return MobileTodayCommandResult(
-      changed: false,
-      page: MobileTodayPageSnapshotPayload(
-        workspaceId: workspaceId, userId: userId, date: date, visible: [], isEmpty: true,
-        canUndo: false, canRedo: false, syncState: .idle, revision: 0, focusIntent: nil, snapshotBase64: nil
-      ),
-      otherPage: nil
-    )
+  func setTodayEventListener(listener: TodayEventHandler?) {}
+  func todayListDates(_ params: RuntimeContract.TodayListDatesParams) throws -> RuntimeContract.TodayListDatesResult {
+    throw WorkspaceContentError.blocked
   }
-  func todayExtract(workspaceId: String, userId: String, date: String, ids: [String], includeAncestors: Bool) throws -> MobileTodayExtractResult {
-    _ = (workspaceId, userId, date, ids, includeAncestors)
-    return MobileTodayExtractResult(fragmentsJson: "[]", markdown: "", markdownWithAncestors: nil)
+  func todayOpenPage(_ params: RuntimeContract.TodayOpenPageParams) throws -> RuntimeContract.TodayPageSnapshotPayload {
+    throw WorkspaceContentError.blocked
   }
-  func todayAppendSession(workspaceId: String, userId: String, date: String, sessionId: String, cachedSnapshotBase64: String?) throws -> MobileTodayAppendSessionResult {
-    _ = (workspaceId, userId, date, sessionId, cachedSnapshotBase64)
-    return MobileTodayAppendSessionResult(nodeId: "n", snapshotBase64: nil)
+  func todayClosePage(_ params: RuntimeContract.TodayClosePageParams) throws {
+    throw WorkspaceContentError.blocked
+  }
+  func todayCloseAll() throws {
+    throw WorkspaceContentError.blocked
+  }
+  func todayGetSubtree(_ params: RuntimeContract.TodayGetSubtreeParams) throws -> RuntimeContract.TodaySubtreePayload {
+    throw WorkspaceContentError.blocked
+  }
+  func todayCommand(_ params: RuntimeContract.TodayCommandParams) throws -> RuntimeContract.TodayCommandResult {
+    throw WorkspaceContentError.blocked
+  }
+  func todayExtract(_ params: RuntimeContract.TodayExtractParams) throws -> RuntimeContract.TodayExtractResult {
+    throw WorkspaceContentError.blocked
+  }
+  func todayAppendSession(_ params: RuntimeContract.TodayAppendSessionParams) throws -> RuntimeContract.TodayAppendSessionResult {
+    throw WorkspaceContentError.blocked
   }
 }

@@ -187,7 +187,7 @@ class AcceptanceRoundTest(unittest.TestCase):
         'id': 'glass-fusion',
         'behavior': '聊天输入框融合后共用玻璃交互',
         'category': '输入框交互',
-        'cases': ['composer-glass-chat'],
+        'cases': ['create-keyboard'],
         'requiredEvidence': ['screenshot', 'video'],
     }
 
@@ -201,13 +201,13 @@ class AcceptanceRoundTest(unittest.TestCase):
 
     def write_run(self, statuses, errors):
         for appearance, status, error in zip(('light', 'dark'), statuses, errors):
-            case = self.output / appearance / 'composer-glass-chat'
+            case = self.output / appearance / 'create-keyboard'
             case.mkdir(parents=True, exist_ok=True)
             (case / 'after.png').write_bytes(b'png ' + appearance.encode())
             (case / 'after.json').write_text('{}')
             (case / 'run.mp4').write_bytes(b'mp4')
         (self.output / 'results.json').write_text(json.dumps([
-            {'case': 'composer-glass-chat', 'appearance': appearance, 'language': 'en', 'status': status, 'error': error}
+            {'case': 'create-keyboard', 'appearance': appearance, 'language': 'en', 'status': status, 'error': error}
             for appearance, status, error in zip(('light', 'dark'), statuses, errors)
         ]))
         (self.output / 'environment.json').write_text(json.dumps({
@@ -233,7 +233,7 @@ class AcceptanceRoundTest(unittest.TestCase):
         self.assertEqual(len(evidence), len(set(evidence)), 'One appearance must not overwrite the other')
         self.assertTrue(all((round_dir / path).is_file() for path in evidence))
         for appearance in ('light', 'dark'):
-            self.assertIn(f'assets/composer-glass-chat/{appearance}/after.png', evidence)
+            self.assertIn(f'assets/create-keyboard/{appearance}/after.png', evidence)
 
     def test_missing_required_evidence_writes_no_round(self):
         self.write_run(('passed', 'passed'), (None, None))
@@ -260,50 +260,16 @@ class AcceptanceRoundTest(unittest.TestCase):
 
 
 class CaseSelectionTest(unittest.TestCase):
-    def test_default_phone_run_excludes_pad_device_cases(self):
-        source = Path(__file__).with_name('run.py').read_text()
-        self.assertIn('PHONE_CASES', source)
-        self.assertIn('selected = PHONE_CASES', source)
-        self.assertNotIn('selected = CASES', source)
-        self.assertIn('if args.case in PAD_CASES', source)
-
-    def test_core_suite_is_the_six_product_paths(self):
-        source = Path(__file__).with_name('run.py').read_text()
-        self.assertIn(
-            "'core': ['onboarding', 'home-settings', 'navigation', 'send', 'session-native', 'create-parity']",
-            source,
-        )
-        self.assertIn("'core-home': ['onboarding', 'home-settings', 'navigation']", source)
-        self.assertIn("'core-send': ['send', 'session-native', 'create-parity']", source)
-        self.assertIn("selection.add_argument('--suite', choices=SUITES", source)
-        self.assertIn('core_suite = args.suite in CORE_SUITES', source)
-        self.assertIn("appearances = ['light']", source)
-        self.assertIn("'--embedded'", source)
-        self.assertNotIn('managed_metro', source)
-        self.assertIn("ui.screenshot('failure')", source)
-        self.assertIn("elif case == 'navigation':", source)
-        self.assertIn("elif case == 'send':", source)
-        self.assertIn('check_timeout = 900', source)
-        self.assertIn("env['LODY_UI_LINKS_READY'] = '1'", source)
-        self.assertIn('accessibility automation', Path(__file__).with_name('driver.py').read_text())
-        self.assertIn("env['LODY_UI_NATIVE'] = '1'", source)
-        self.assertIn('except subprocess.TimeoutExpired as error:', source)
-        navigation = Path(__file__).with_name('navigation.py').read_text()
-        driver = Path(__file__).with_name('driver.py').read_text()
-        self.assertIn("for label in ('Open', '打开', '開啟'):", driver)
-        self.assertIn('def allow_custom_scheme', driver)
-        self.assertIn('allow_custom_scheme(ui)', source)
-        self.assertIn('allow_custom_scheme(ui)', navigation)
-        self.assertIn("os.environ.get('LODY_UI_LINKS_READY') == '1'", navigation)
-        self.assertIn('_scheme_allowed', navigation)
-        self.assertIn("range(2 if embedded else 3)", navigation)
-        self.assertIn("range(1 if embedded else 2)", navigation)
-        self.assertIn('recover=False', driver)
-        self.assertIn('got.casefold() == text.casefold()', Path(__file__).with_name('driver.py').read_text())
-        self.assertIn("if not os.environ.get('LODY_UI_NATIVE'):", Path(__file__).with_name('send-handoff.py').read_text())
-        native = Path(__file__).resolve().parents[1].joinpath('native.py').read_text()
-        self.assertIn('timeout=240', native)
-        self.assertIn("files.insert(0, 'LodyUIVerify.swift')", native)
+    def test_every_advertised_case_has_a_runner(self):
+        from smoke_cases import CASES, PHONE_CASES, SUITES, case_command
+        self.assertEqual(set(SUITES['core']), set(SUITES['core-home'] + SUITES['core-send']))
+        self.assertTrue(set(SUITES['core']) <= set(PHONE_CASES))
+        for case in CASES:
+            command = case_command(case, 'device', 'output')
+            self.assertTrue(Path(command[1]).is_file(), case)
+            self.assertEqual(command[2:4], ['device', 'output'])
+            if case.startswith('send-scroll-'):
+                self.assertEqual(command[4:], [case.removeprefix('send-scroll-')])
 
 
 class CaptureTest(unittest.TestCase):
@@ -513,12 +479,6 @@ class CatalogTest(unittest.TestCase):
             catalog.workspace_switch('2026'),
             'Switch workspace, 2026, 2 online / 3 devices',
         )
-
-    def test_spoken_workspace_label_is_shared_by_home_hosts(self):
-        for name in ('navigation.py', 'home.py', 'licenses.py', 'ipad-sidebar.py'):
-            source = Path(__file__).with_name(name).read_text()
-            self.assertIn('catalog.workspace_switch(', source, name)
-
 
 class SchemePermissionTest(unittest.TestCase):
     def test_allow_custom_scheme_taps_open_then_falls_back_to_coordinates(self):

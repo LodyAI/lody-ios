@@ -67,9 +67,10 @@ public final class LodyApplication {
     runtime.hostWindow = window
     DataRuntime.current = runtime
     configureCacheVault()
+    runtime.onRuntimeStart = { [weak self] in self?.configureCacheVault() }
     AuthSession.shared.presenter = { LodyShell.shared.presenter }
     AuthSession.shared.lockRuntime = { [weak self] reason in
-      self?.runtime.lockE2EE(reason: reason)
+      self?.runtime.lockE2EE(.allWorkspaces(reason))
     }
     AuthSession.shared.stopRuntime = { [weak self] in
       self?.clearPendingLinkTimeout()
@@ -85,6 +86,10 @@ public final class LodyApplication {
     AuthSession.shared.clearRuntimeStorage = {
       await RuntimeStorageCleanup.signOut()
     }
+    AuthSession.shared.lockWorkspace = { [weak self] accountId, workspaceId in
+      guard let runtime = self?.runtime, runtime.userId == accountId else { return }
+      runtime.lockE2EE(.workspace(WorkspaceId(workspaceId), .memberRemoved))
+    }
     AuthSession.shared.removeWorkspaceStorage = { accountId, workspaceId in
       await RuntimeStorageCleanup.removeWorkspaceStorage(accountId: accountId, workspaceId: workspaceId)
     }
@@ -97,7 +102,7 @@ public final class LodyApplication {
       self.runtime.billing.warm(workspace: workspaceId, user: userId)
     }
     CatalogSession.shared.attach(runtime)
-    for name in [Notification.Name.lodyAuthDidChange, .lodyCatalogDidChange, .lodyE2EESessionStoreDidChange, UIApplication.didBecomeActiveNotification] {
+    for name in [Notification.Name.lodyAuthDidChange, .lodyCatalogDidChange, .lodyE2EESessionStoreDidChange, .lodyE2EERefreshDidChange, UIApplication.didBecomeActiveNotification] {
       observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated { self?.reconcile() }
       })
@@ -113,7 +118,6 @@ public final class LodyApplication {
       }
     })
     observers.append(NotificationCenter.default.addObserver(forName: .lodyDataRuntimeEvent, object: nil, queue: .main) { [weak self] note in
-      MainActor.assumeIsolated { self?.configureCacheVault() }
       let optionsChanged = note.userInfo?["creationOptionsChanged"] as? Bool == true
       let live = note.userInfo?["state"] as? String == "live"
       guard optionsChanged || live else { return }
@@ -128,10 +132,10 @@ public final class LodyApplication {
         self?.shares.refreshSnapshot()
       }
     })
-    // The in-app switch only starts or ends the conversation Live Activity.
     observers.append(NotificationCenter.default.addObserver(forName: .lodyPreferencesDidChange, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated {
         guard !LodyUIVerify.enabled else { return }
+        self?.runtime.applyBackendPreference()
         self?.activities.refresh()
       }
     })
@@ -188,10 +192,15 @@ public final class LodyApplication {
   // login. A link received by an existing account cannot follow an account switch.
   struct EncryptionLink {
     let destination: AppLink
-    let recipient: String?
+    var recipient: String?
+
+    func canPresent(user: String?, ready: Bool) -> Bool {
+      guard ready, let user, !user.isEmpty else { return false }
+      return recipient == nil || recipient == user
+    }
 
     @MainActor func confirmation(user: String?, ready: Bool) -> UIViewController? {
-      guard ready, let user, !user.isEmpty, recipient == nil || recipient == user else { return nil }
+      guard canPresent(user: user, ready: ready) else { return nil }
       switch destination {
       case .e2eeInvite(let workspace, let id, let offer, let secret):
         return E2EEInviteJoinController(pendingInvite: .init(
@@ -203,13 +212,24 @@ public final class LodyApplication {
     }
   }
 
+  // A manual scanner entry can win the race with a deferred sheet transition.
+  func consumePairingCode() -> String? {
+    let auth = AuthSession.shared.snapshot
+    guard let pending = pendingEncryptionLink, case .e2eePairing(let code) = pending.destination,
+          pending.canPresent(user: auth.account?.user.id, ready: auth.localReady && !auth.busy) else { return nil }
+    pendingEncryptionLink = nil
+    return code
+  }
+
   private func presentEncryptionLink() {
-    guard let pending = pendingEncryptionLink, !LodyUIVerify.enabled, onboarding == nil, encryptionPage == nil,
-          UIApplication.shared.applicationState == .active,
-          let presenter = LodyShell.shared.presenter, presenter.viewIfLoaded?.window != nil else { return }
+    guard let pending = pendingEncryptionLink, !LodyUIVerify.enabled else { return }
     let auth = AuthSession.shared.snapshot
     guard auth.localReady, !auth.busy, let user = auth.account?.user.id else { return }
     if let recipient = pending.recipient, user != recipient { pendingEncryptionLink = nil; return }
+    // Bind cold links as soon as login resolves, even if presentation must wait.
+    pendingEncryptionLink?.recipient = user
+    guard onboarding == nil, encryptionPage == nil, UIApplication.shared.applicationState == .active,
+          let presenter = LodyShell.shared.presenter, presenter.viewIfLoaded?.window != nil else { return }
     if let transition = presenter.transitionCoordinator,
        transition.animate(alongsideTransition: nil, completion: { [weak self] _ in
          DispatchQueue.main.async { self?.presentEncryptionLink() }
@@ -265,6 +285,8 @@ public final class LodyApplication {
     shares.reconcile()
   }
 
+  private var unlockRequest: String?
+
   private func routeNotification() {
     let pending = PushNotifications.shared.readPending()
     let activeLink = link
@@ -285,7 +307,11 @@ public final class LodyApplication {
         connected: state.connected,
         sessionIds: Set(state.catalog.sessions.map(\.id)),
         e2eeWorkspaceIds: e2eeIds,
-        unlockedE2EEWorkspaceIds: E2EESessionStore.shared.unlockedWorkspaceIds
+        unlockedE2EEWorkspaceIds: E2EESessionStore.shared.unlockedWorkspaceIds,
+        pendingE2EEWorkspaceIds: e2eeIds.filter {
+          let store = E2EESessionStore.shared
+          return store.state(for: $0) == nil || store.refreshingWorkspaceIds.contains($0)
+        }
       )
     }
 
@@ -315,9 +341,13 @@ public final class LodyApplication {
       } else { CatalogSession.shared.selectWorkspace(id) }
       return
     case .unlockWorkspace(let id):
-      clearPendingLinkTimeout()
+      if let activeLink { schedulePendingLinkTimeout(for: activeLink) }
+      let request = activeLink?.id.description ?? pending?["id"]
+      guard let request, unlockRequest != request else { return }
+      unlockRequest = request
       DiagnosticsStore.shared.record("notification", "navigation_unlock_required", fields: [:])
       E2EESessionStore.shared.requestUnlock(workspaceId: id)
+      return
     case .session(let id):
       clearPendingLinkTimeout()
       DiagnosticsStore.shared.record("notification", "navigation_opened", fields: [:])
@@ -327,6 +357,7 @@ public final class LodyApplication {
       DiagnosticsStore.shared.record("notification", "navigation_rejected", fields: ["reason": failure.rawValue])
       showRouteFailureToast(failure, fallbackURL: activeLink?.fallbackURL)
     }
+    unlockRequest = nil
     if activeLink != nil { link = nil }
     else if let id = pending?["id"] { PushNotifications.shared.acknowledge(id) }
   }

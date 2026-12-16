@@ -21,6 +21,8 @@ enum E2EERecoveryMessage {
     switch code {
     case "e2ee_passkey_cancelled", "e2ee_recovery_file_cancelled":
       return nil
+    case "e2ee_recovery_manage_elsewhere":
+      return String(localized: "e2ee.recovery.manageElsewhere", bundle: .lody)
     case "e2ee_recovery_file_unreadable":
       return String(localized: "e2ee.recovery.error.fileUnreadable", bundle: .lody)
     case "e2ee_recovery_file_failed":

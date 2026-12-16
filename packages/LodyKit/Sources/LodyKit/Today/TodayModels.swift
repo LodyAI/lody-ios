@@ -484,15 +484,11 @@ struct TodayService {
 
   static let cloud = TodayService(
     listDates: { workspaceId, userId in
-      guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
-        throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-      }
+      let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
       return try await runtime.todayListDates(userId: userId).dates
     },
     openPage: { workspaceId, userId, date, cached in
-      guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
-        throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-      }
+      let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
       return TodayPageModel(try await runtime.todayOpenPage(userId: userId, date: date, cachedSnapshotBase64: cached))
     },
     closePage: { workspaceId, userId, date in
@@ -503,22 +499,16 @@ struct TodayService {
       DataRuntime.current?.todayCloseAll()
     },
     getSubtree: { workspaceId, userId, date, rootId in
-      guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
-        throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-      }
+      let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
       return TodaySubtreeModel(try await runtime.todayGetSubtree(userId: userId, date: date, rootId: rootId))
     },
     runCommand: { workspaceId, userId, date, command in
-      guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
-        throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-      }
+      let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
       let result = try await runtime.todayCommand(userId: userId, date: date, command: command)
       return (result.changed, TodayPageModel(result.page), result.otherPage.map(TodayPageModel.init))
     },
     extract: { workspaceId, userId, date, ids, includeAncestors in
-      guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
-        throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-      }
+      let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
       let result = try await runtime.todayExtract(userId: userId, date: date, ids: ids, includeAncestors: includeAncestors)
       return TodayExtractOutput(
         fragmentsJson: result.fragmentsJson,
@@ -527,9 +517,7 @@ struct TodayService {
       )
     },
     appendSession: { workspaceId, userId, date, sessionId, cached in
-      guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
-        throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-      }
+      let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
       let result = try await runtime.todayAppendSession(userId: userId, date: date, sessionId: sessionId, cachedSnapshotBase64: cached)
       return (result.nodeId, result.snapshotBase64)
     },

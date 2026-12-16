@@ -111,9 +111,7 @@ struct ScheduleService {
   }
 
   private static func runtime(_ workspaceId: String) throws -> DataRuntime {
-    guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
-      throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-    }
+    let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
     return runtime
   }
 

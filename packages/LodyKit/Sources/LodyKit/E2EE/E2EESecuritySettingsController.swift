@@ -11,10 +11,13 @@ final class E2EESecuritySettingsModel: ObservableObject {
   @Published var statusBanner: String?
   @Published var errorMessage: String?
 
+  private let userId: String
   private let workspaceId: String
+  private let sharing = MachineSharingService.live
   private let previewMode: Bool
 
   init(workspaceId: String, previewMode: Bool = false) {
+    self.userId = AuthSession.shared.snapshot.account?.user.id ?? ""
     self.workspaceId = workspaceId
     self.previewMode = previewMode
     if previewMode {
@@ -72,19 +75,12 @@ final class E2EESecuritySettingsModel: ObservableObject {
     Task { @MainActor in
       defer { isLoading = false }
       do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent()
         summary = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eeManageList.self,
           RuntimeContract.E2eeManageListParams(workspaceId: workspaceId)
         )
-        if let sharing = try? await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeMachineSharingList.self,
-          RuntimeContract.E2eeMachineSharingListParams(workspaceId: workspaceId)
-        ) {
-          machineSharingPolicies = sharing.policies
-        }
+        machineSharingPolicies = (try? await sharing.list(userId, workspaceId)) ?? []
       } catch {
         errorMessage = error.localizedDescription
       }
@@ -113,9 +109,7 @@ final class E2EESecuritySettingsModel: ObservableObject {
         return
       }
       do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent()
         let result = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eeManageAction.self,
           RuntimeContract.E2eeManageActionParams(
@@ -157,9 +151,7 @@ final class E2EESecuritySettingsModel: ObservableObject {
         return
       }
       do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent()
         let result = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eeManageAction.self,
           RuntimeContract.E2eeManageActionParams(
@@ -195,9 +187,7 @@ final class E2EESecuritySettingsModel: ObservableObject {
         return
       }
       do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
+        let runtime = try DataRuntime.requireCurrent()
         let result = try await runtime.performE2EE(
           RuntimeContract.Calls.E2eeManageAction.self,
           RuntimeContract.E2eeManageActionParams(
@@ -255,35 +245,19 @@ final class E2EESecuritySettingsModel: ObservableObject {
     }
   }
 
-  func updateMachineSharing(machineId: String, sharedWithTeam: Bool, projects: [String]) {
-    guard !isMutating else { return }
+  func updateMachineSharing(_ previous: MachineSharingService.Policy, sharedWithTeam: Bool) {
+    guard !previewMode, !isLoading, !isMutating else { return }
     isMutating = true
     errorMessage = nil
     statusBanner = nil
     Task { @MainActor in
       defer { isMutating = false }
-      if previewMode { return }
       do {
-        guard let runtime = DataRuntime.current else {
-          throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-        }
-        let result = try await runtime.performE2EE(
-          RuntimeContract.Calls.E2eeMachineSharingUpdate.self,
-          RuntimeContract.E2eeMachineSharingUpdateParams(
-            workspaceId: workspaceId,
-            machineId: machineId,
-            sharedWithTeam: sharedWithTeam,
-            projects: projects
-          )
-        )
-        if result.ok {
-          statusBanner = String(localized: "e2ee.security.machineSharingUpdatedBanner", bundle: .lody)
-          load()
-        } else {
-          errorMessage = result.errorCode ?? String(localized: "e2ee.security.machineSharingUpdateFailed", bundle: .lody)
-        }
+        try await sharing.change(user: userId, workspace: workspaceId, previous: previous, share: sharedWithTeam)
+        statusBanner = String(localized: "e2ee.security.machineSharingUpdatedBanner", bundle: .lody)
+        load()
       } catch {
-        errorMessage = error.localizedDescription
+        errorMessage = String(localized: "e2ee.security.machineSharingUpdateFailed", bundle: .lody)
       }
     }
   }
@@ -392,16 +366,12 @@ private struct E2EESecuritySettingsView: View {
                     isOn: Binding(
                       get: { policy.sharedWithTeam },
                       set: { next in
-                        model.updateMachineSharing(
-                          machineId: policy.machineId,
-                          sharedWithTeam: next,
-                          projects: policy.projects
-                        )
+                        model.updateMachineSharing(policy, sharedWithTeam: next)
                       }
                     )
                   )
                   .labelsHidden()
-                  .disabled(model.isMutating)
+                  .disabled(model.isLoading || model.isMutating)
                 } else {
                   Text(
                     policy.sharedWithTeam

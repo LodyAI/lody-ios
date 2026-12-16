@@ -5,6 +5,24 @@ import LodyCore
 import Security
 import UIKit
 
+struct PasskeyRegistration: Sendable {
+  let id: Data
+  let userVerified: Bool
+  let prfEnabled: Bool
+  let attestation: Data?
+  let clientData: Data
+}
+
+struct PasskeyAssertion: Sendable {
+  let id: Data
+  let userHandle: Data
+  let userVerified: Bool
+  let prfOutput: Data?
+  let authenticatorData: Data
+  let clientData: Data
+  let signature: Data
+}
+
 @MainActor
 public final class E2EEPasskey {
   public static let shared = E2EEPasskey()
@@ -41,6 +59,12 @@ public final class E2EEPasskey {
   }
 
   public func execute(_ params: RuntimeContract.E2eePasskeyParams) async -> RuntimeContract.E2eePasskeyResult {
+    do { return try await perform(params) }
+    catch MobileClientError.failed(_, let code) { return .init(ok: false, errorCode: code) }
+    catch { return .init(ok: false, errorCode: "e2ee_passkey_failed") }
+  }
+
+  private func perform(_ params: RuntimeContract.E2eePasskeyParams) async throws -> RuntimeContract.E2eePasskeyResult {
     switch params {
     case .available:
       if #available(iOS 18.4, *), isPRFAvailableOnCurrentOS {
@@ -64,13 +88,14 @@ public final class E2EEPasskey {
       guard let challenge = Self.randomChallenge() else {
         return .init(ok: false, errorCode: "e2ee_passkey_failed")
       }
-      return await performRegister(
+      let result = try await performRegister(
         rpId: p.rpId,
         challenge: challenge,
         userName: p.userName,
         userHandle: userHandle,
         excludeCredentialIds: p.excludeCredentialIds
       )
+      return .init(ok: true, credentialId: Self.base64URLEncode(result.id), prfEnabled: result.prfEnabled)
 
     case .authenticate(let p):
       guard p.rpId == Self.allowedRpId else {
@@ -85,16 +110,21 @@ public final class E2EEPasskey {
       guard let challenge = Self.randomChallenge() else {
         return .init(ok: false, errorCode: "e2ee_passkey_failed")
       }
-      return await performAuthenticate(
+      let result = try await performAuthenticate(
         rpId: p.rpId,
         challenge: challenge,
         prfInput: prfInput,
-        allowCredentialIds: p.allowCredentialIds
+        allowCredentialIds: p.allowCredentialIds.compactMap(Self.base64URLDecode)
+      )
+      return .init(
+        ok: true, credentialId: Self.base64URLEncode(result.id),
+        userHandleBase64: result.userHandle.isEmpty ? nil : result.userHandle.base64EncodedString(),
+        userVerified: result.userVerified, prfFirstBase64: result.prfOutput?.base64EncodedString()
       )
     }
   }
 
-  func registerCredentialForBridge(challenge: Data, rpId: String, userId: String) async throws -> Data {
+  func registerCredentialForBridge(challenge: Data, rpId: String, userId: String) async throws -> PasskeyRegistration {
     guard rpId == Self.allowedRpId else {
       throw MobileClientError.failed(code: "invalid_input", message: "e2ee_passkey_invalid_rp")
     }
@@ -102,37 +132,29 @@ public final class E2EEPasskey {
       throw MobileClientError.failed(code: "capability_unavailable", message: "e2ee_recovery_prf-unavailable")
     }
     let userHandle = Data(userId.utf8)
-    let result = await performRegister(
+    return try await performRegister(
       rpId: rpId,
       challenge: challenge,
       userName: userId,
       userHandle: userHandle,
       excludeCredentialIds: []
     )
-    guard result.ok, let encoded = try? JSONEncoder().encode(result) else {
-      throw MobileClientError.failed(code: "command_failed", message: result.errorCode ?? "e2ee_passkey_failed")
-    }
-    return encoded
   }
 
-  func getAssertionForBridge(challenge: Data, rpId: String, allowCredentialIds: [Data]) async throws -> Data {
+  func getAssertionForBridge(challenge: Data, rpId: String, allowCredentialIds: [Data]) async throws -> PasskeyAssertion {
     guard rpId == Self.allowedRpId else {
       throw MobileClientError.failed(code: "invalid_input", message: "e2ee_passkey_invalid_rp")
     }
     guard #available(iOS 18.4, *), isPRFAvailableOnCurrentOS else {
       throw MobileClientError.failed(code: "capability_unavailable", message: "e2ee_recovery_prf-unavailable")
     }
-    let encodedAllowIds = allowCredentialIds.map(Self.base64URLEncode)
-    let result = await performAuthenticate(
+    return try await performAuthenticate(
       rpId: rpId,
       challenge: challenge,
-      prfInput: challenge.isEmpty ? Data([0]) : challenge,
-      allowCredentialIds: encodedAllowIds
+      // The challenge changes on every ceremony. The vault salt must stay stable.
+      prfInput: Data("lody-e2ee/vault-v1/prf-input\0".utf8),
+      allowCredentialIds: allowCredentialIds
     )
-    guard result.ok, let encoded = try? JSONEncoder().encode(result) else {
-      throw MobileClientError.failed(code: "command_failed", message: result.errorCode ?? "e2ee_passkey_failed")
-    }
-    return encoded
   }
 
   /// The WebAuthn PRF input, unchanged. It may be any length (the vault constant is 29 bytes):
@@ -144,9 +166,48 @@ public final class E2EEPasskey {
   }
 
   /// Parses the WebAuthn User Verified (UV) flag (bit 2, mask 0x04) from byte 32 of `rawAuthenticatorData`.
-  public static func parseUserVerified(authenticatorData: Data?) -> Bool {
+  public nonisolated static func parseUserVerified(authenticatorData: Data?) -> Bool {
     guard let data = authenticatorData, data.count > 32 else { return false }
     return (data[32] & 0x04) != 0
+  }
+
+  /// Registration exposes the UV bit inside the CBOR attestation object. Accept only
+  /// the definite-length, "none" format requested for platform passkeys. A missing
+  /// or malformed response cannot prove user verification.
+  nonisolated static func registrationUserVerified(_ object: Data?) -> Bool {
+    guard let object, object.first == 0xa3 else { return false }
+    var bytes = object.dropFirst()
+    func read(_ major: UInt8) -> Data? {
+      guard let header = bytes.popFirst(), header >> 5 == major else { return nil }
+      let length: Int
+      switch header & 31 {
+      case 0...23: length = Int(header & 31)
+      case 24:
+        guard let n = bytes.popFirst() else { return nil }
+        length = Int(n)
+      case 25:
+        guard let hi = bytes.popFirst(), let lo = bytes.popFirst() else { return nil }
+        length = Int(hi) * 256 + Int(lo)
+      default: return nil
+      }
+      guard length <= bytes.count else { return nil }
+      defer { bytes = bytes.dropFirst(length) }
+      return Data(bytes.prefix(length))
+    }
+    var keys: Set<String> = []
+    var authData: Data?
+    for _ in 0..<3 {
+      guard let raw = read(3), let key = String(data: raw, encoding: .utf8), keys.insert(key).inserted else {
+        return false
+      }
+      switch key {
+      case "fmt": guard read(3) == Data("none".utf8) else { return false }
+      case "attStmt": guard bytes.popFirst() == 0xa0 else { return false }
+      case "authData": authData = read(2)
+      default: return false
+      }
+    }
+    return bytes.isEmpty && parseUserVerified(authenticatorData: authData)
   }
 
   public static func base64URLEncode(_ data: Data) -> String {
@@ -188,7 +249,7 @@ public final class E2EEPasskey {
     userName: String,
     userHandle: Data,
     excludeCredentialIds: [String]
-  ) async -> RuntimeContract.E2eePasskeyResult {
+  ) async throws -> PasskeyRegistration {
     let provider = ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: rpId)
     let request = provider.createCredentialRegistrationRequest(
       challenge: challenge,
@@ -209,17 +270,17 @@ public final class E2EEPasskey {
     switch await runAuthorization(requests: [request]) {
     case .success(let authorization):
       guard let registration = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialRegistration else {
-        return .init(ok: false, errorCode: "e2ee_passkey_failed")
+        throw MobileClientError.failed(code: "command_failed", message: "e2ee_passkey_failed")
       }
-      let credentialId = Self.base64URLEncode(registration.credentialID)
-      let prfEnabled = registration.prf?.isSupported ?? false
-      return .init(
-        ok: true,
-        credentialId: credentialId,
-        prfEnabled: prfEnabled
+      // Registration checks PRF support only. The assertion evaluates the salt.
+      return PasskeyRegistration(
+        id: registration.credentialID,
+        userVerified: Self.registrationUserVerified(registration.rawAttestationObject),
+        prfEnabled: registration.prf?.isSupported ?? false,
+        attestation: registration.rawAttestationObject, clientData: registration.rawClientDataJSON
       )
     case .failure(let code):
-      return .init(ok: false, errorCode: code)
+      throw MobileClientError.failed(code: "command_failed", message: code)
     }
   }
 
@@ -228,15 +289,14 @@ public final class E2EEPasskey {
     rpId: String,
     challenge: Data,
     prfInput: Data,
-    allowCredentialIds: [String]
-  ) async -> RuntimeContract.E2eePasskeyResult {
+    allowCredentialIds: [Data]
+  ) async throws -> PasskeyAssertion {
     let provider = ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: rpId)
     let request = provider.createCredentialAssertionRequest(challenge: challenge)
     request.userVerificationPreference = .required
     request.prf = .inputValues(.init(saltInput1: prfInput))
-    let allowed = allowCredentialIds.compactMap { id -> ASAuthorizationPlatformPublicKeyCredentialDescriptor? in
-      guard let data = Self.base64URLDecode(id), !data.isEmpty else { return nil }
-      return ASAuthorizationPlatformPublicKeyCredentialDescriptor(credentialID: data)
+    let allowed = allowCredentialIds.filter { !$0.isEmpty }.map {
+      ASAuthorizationPlatformPublicKeyCredentialDescriptor(credentialID: $0)
     }
     if !allowed.isEmpty {
       request.allowedCredentials = allowed
@@ -245,34 +305,18 @@ public final class E2EEPasskey {
     switch await runAuthorization(requests: [request]) {
     case .success(let authorization):
       guard let assertion = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialAssertion else {
-        return .init(ok: false, errorCode: "e2ee_passkey_failed")
+        throw MobileClientError.failed(code: "command_failed", message: "e2ee_passkey_failed")
       }
-      let credentialId = Self.base64URLEncode(assertion.credentialID)
-      let userHandleBase64: String? = assertion.userID.isEmpty ? nil : assertion.userID.base64EncodedString()
-      let userVerified = Self.parseUserVerified(authenticatorData: assertion.rawAuthenticatorData)
-
-      var prfFirstBase64: String? = nil
-      if let symmetricKey = assertion.prf?.first {
-        var bytes = symmetricKey.withUnsafeBytes { Array($0) }
-        defer {
-          for idx in bytes.indices {
-            bytes[idx] = 0
-          }
-        }
-        if bytes.count == 32 {
-          prfFirstBase64 = Data(bytes).base64EncodedString()
-        }
-      }
-
-      return .init(
-        ok: true,
-        credentialId: credentialId,
-        userHandleBase64: userHandleBase64,
-        userVerified: userVerified,
-        prfFirstBase64: prfFirstBase64
+      let key = assertion.prf?.first
+      let output = key.flatMap { $0.bitCount == 256 ? $0.withUnsafeBytes { Data($0) } : nil }
+      return PasskeyAssertion(
+        id: assertion.credentialID, userHandle: assertion.userID,
+        userVerified: Self.parseUserVerified(authenticatorData: assertion.rawAuthenticatorData),
+        prfOutput: output, authenticatorData: assertion.rawAuthenticatorData,
+        clientData: assertion.rawClientDataJSON, signature: assertion.signature
       )
     case .failure(let code):
-      return .init(ok: false, errorCode: code)
+      throw MobileClientError.failed(code: "command_failed", message: code)
     }
   }
 

@@ -416,6 +416,7 @@ type OpenTodayPage = {
   undo: TodayPageUndo;
   controller: AbortController;
   syncState: TodaySyncState;
+  retrySync?: () => void;
   initialSync: Promise<void>;
   resolveInitialSync: () => void;
   hasCachedSnapshot: boolean;
@@ -444,7 +445,11 @@ type OpenTodayPage = {
   client?: StreamsClient;
 };
 
-const delay = (ms: number, signal: AbortSignal) =>
+const delay = (
+  ms: number,
+  signal: AbortSignal,
+  onWaiting?: (wake: () => void) => void,
+) =>
   new Promise<void>((resolve, reject) => {
     if (signal.aborted) {
       reject(new Error('cancelled'));
@@ -454,11 +459,14 @@ const delay = (ms: number, signal: AbortSignal) =>
       clearTimeout(timer);
       reject(new Error('cancelled'));
     };
-    const timer = setTimeout(() => {
+    const wake = () => {
+      clearTimeout(timer);
       signal.removeEventListener('abort', abort);
       resolve();
-    }, ms);
+    };
+    const timer = setTimeout(wake, ms);
     signal.addEventListener('abort', abort, { once: true });
+    onWaiting?.(wake);
   });
 
 const yieldMacrotask = (signal: AbortSignal) =>
@@ -982,9 +990,13 @@ export function createTodayManager(env: TodayManagerEnv) {
             BASE_BACKOFF_MS * 2 ** Math.min(failures++, 8),
           );
           try {
-            await delay(waitMs, signal);
+            await delay(waitMs, signal, (wake) => {
+              page.retrySync = wake;
+            });
           } catch {
             return;
+          } finally {
+            page.retrySync = undefined;
           }
         } finally {
           tail?.close();
@@ -996,6 +1008,9 @@ export function createTodayManager(env: TodayManagerEnv) {
   function openPage(args: OpenPageArgs): TodayPageSnapshotPayload {
     const page = loadPage(args);
     page.hostOpen = true;
+    // A native retry reopens the same page. Wake its existing reader without
+    // replacing the document, losing pending edits or starting a second loop.
+    page.retrySync?.();
     return buildSnapshotPayload(page, false);
   }
 

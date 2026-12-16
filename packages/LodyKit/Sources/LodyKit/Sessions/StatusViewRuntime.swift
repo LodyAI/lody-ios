@@ -10,7 +10,7 @@ enum StatusViewRuntime {
   /// Returns how many rows the runtime wrote; 0 means the planner refused it or it was a no-op.
   static func command(_ workspaceId: String, _ command: StatusViewCommand, scope: HomeScope) async throws -> Int {
     if StatusViewPreview.matches(workspaceId) { return StatusViewPreview.apply(command) }
-    let runtime = try scoped(workspaceId)
+    let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
     let params = try RuntimeJSON.decode(
       RuntimeContract.Calls.StatusViewCommand.Params.self,
       from: ["workspaceId": workspaceId, "command": command.json, "scope": scope.rawValue] as [String: Any]
@@ -21,7 +21,7 @@ enum StatusViewRuntime {
   /// The four Later presets resolved on the server clock, and that clock's current instant.
   static func presets(_ workspaceId: String) async throws -> (nowMs: Double, presets: [StatusViewSnoozePreset]) {
     if StatusViewPreview.matches(workspaceId) { return StatusViewPreview.presets() }
-    let runtime = try scoped(workspaceId)
+    let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
     let result = try await runtime.perform(RuntimeContract.Calls.SnoozePresets.self, RuntimeContract.Empty())
     return (result.nowMs, result.presets.map { StatusViewSnoozePreset(id: $0.id.rawValue, timestamp: $0.until) })
   }
@@ -30,7 +30,7 @@ enum StatusViewRuntime {
   /// runtime validates as desktop does (no archived, Tab, self or cyclic parent) and throws its code.
   static func setParent(_ workspaceId: String, sessionId: String, parentId: String?) async throws -> Int {
     if StatusViewPreview.matches(workspaceId) { return StatusViewPreview.setParent(sessionId, to: parentId) }
-    let runtime = try scoped(workspaceId)
+    let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
     let params = RuntimeContract.SetParentConversationParams(workspaceId: workspaceId, sessionId: sessionId, parentConversationId: parentId)
     return try await runtime.perform(RuntimeContract.Calls.SetParentConversation.self, params).writes
   }
@@ -38,15 +38,9 @@ enum StatusViewRuntime {
   /// Open root conversations that may become `sessionId`'s parent without a cycle.
   static func parentCandidates(_ workspaceId: String, sessionId: String) async throws -> [String] {
     if StatusViewPreview.matches(workspaceId) { return StatusViewPreview.parentCandidates(sessionId) }
-    let runtime = try scoped(workspaceId)
+    let runtime = try DataRuntime.requireCurrent(workspace: workspaceId)
     let params = RuntimeContract.ParentConversationCandidatesParams(workspaceId: workspaceId, sessionId: sessionId)
     return try await runtime.perform(RuntimeContract.Calls.ParentConversationCandidates.self, params).ids
   }
 
-  private static func scoped(_ workspaceId: String) throws -> DataRuntime {
-    guard let runtime = DataRuntime.current, runtime.workspace == workspaceId else {
-      throw DataRuntime.failure("not_ready", String(localized: "native.runtime.sessionNotSynced", bundle: .lody))
-    }
-    return runtime
-  }
 }

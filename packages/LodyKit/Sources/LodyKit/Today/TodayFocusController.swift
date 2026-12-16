@@ -517,7 +517,7 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
     if rootNodeId != nil {
       return subtree?.visible ?? []
     }
-    return store.pages[date]?.visible ?? []
+    return store.page(for: date)?.visible ?? []
   }
 
   private func rowModel(_ nodeId: String) -> TodayNodeRow? {
@@ -537,7 +537,7 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
     }
 
     if editingNodeId != nil {
-      let page = store.pages[date]
+      let page = store.page(for: date)
       let done = UIBarButtonItem(title: String(localized: "common.done", bundle: .lody), style: .plain, target: self, action: #selector(tapDone))
       done.tintColor = TodayPalette.accent
       done.setTitleTextAttributes([

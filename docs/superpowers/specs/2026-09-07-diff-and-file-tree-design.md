@@ -128,7 +128,7 @@ Node（`pnpm test`）：
 - `tests/local-projects.test.mjs`：`projectControl` 仍校验 `request.type`、拒绝错误、可取消。
 - `tests/changes.test.mjs`：同 path 合并 add/del，忽略读取，保留删除。
 
-Swift（`verify:native` 的 `content-store`）：LRU 淘汰、按 session 清空、超限单体、kind 分类。
+Swift 内容缓存的验证目标：LRU 淘汰、按 session 清空、超限单体、kind 分类。
 
 模拟器行为验收（Acceptance 模拟器，axe 驱动）：
 

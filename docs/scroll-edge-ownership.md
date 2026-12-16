@@ -52,11 +52,9 @@ inline mention suggestions and context previews do not own page navigation chrom
 They are intentionally excluded from page-level scroll registration. Offscreen
 runtime WebViews are also excluded; the Diff host does not search outside itself.
 
-`verify:native --case scroll-edges` checks nested-page publication, replacement,
-and guarded cleanup. `verify:ui --case scroll-edge-pages` exercises the production
-paged form and shared composer in a resettable offline fixture.
+Use the `create-composer-resize` UIKit smoke for keyboard and header clearance.
 
-### Audit verification
+### Historical audit results
 
 - Signed Debug and Release Simulator builds pass on iOS 27. The final `pnpm check`,
   `pnpm bundle`, and `git diff --check` pass.
