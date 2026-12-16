@@ -99,6 +99,17 @@ final class S5OnboardingTests: XCTestCase {
     }
   }
 
+  func testEncryptedPollOnlyAcceptsExplicitRegistration() throws {
+    func poll(_ status: String) throws -> MachinePairingService.Request? {
+      try EncryptedMachinePairing.pollRequest(id: "one", reply: .init(status: status, offerId: "one"))
+    }
+    XCTAssertEqual(try poll("registered")?.status, .registered)
+    XCTAssertNil(try poll("expired"))
+    for status in ["mac_mismatch", "claim_secret_lost", "approved", "unknown"] {
+      XCTAssertThrowsError(try poll(status), status) { XCTAssertTrue($0 is MachinePairingService.PollRejected) }
+    }
+  }
+
   func testPollCannotExtendOfferOrConfirmAnotherMachine() async throws {
     let end = Date().addingTimeInterval(60)
     let service = EncryptedMachinePairing.service(workspaceId: "ws") { params in

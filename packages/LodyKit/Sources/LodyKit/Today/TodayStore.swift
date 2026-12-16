@@ -106,8 +106,7 @@ final class TodayStore {
       switch self {
       case .retrying: return false
       case .writeFailed(let code), .syncFailed(let code), .datesFailed(let code):
-        return !["offline", "network", "network_error", "network_unavailable", "transport_error",
-                 "timeout", "upstream_unavailable"].contains(code)
+        return !RuntimeError.isConnectionFailure(code)
       }
     }
   }
@@ -432,9 +431,7 @@ final class TodayStore {
   }
 
   private static func failureCode(_ error: Error) -> String {
-    if let url = error as? URLError,
-       [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost,
-        .cannotConnectToHost, .dnsLookupFailed].contains(url.code) { return "network_error" }
+    if let url = error as? URLError, RuntimeError.isConnectionFailure(url) { return "network_error" }
     let info = (error as NSError).userInfo
     let code = info[DataRuntime.runtimeCodeKey] as? String ?? info[DataRuntime.failureCodeKey] as? String
     return code ?? (error as? RuntimeFailure)?.code ?? "command_failed"

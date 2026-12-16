@@ -42,6 +42,9 @@ final class UIApplicationBackgroundTaskManager: BackgroundTaskManaging, @uncheck
 
 /// Coordinates anti-`0xdead10cc` background suspension, foreground resume serialization,
 /// and memory-pressure trimming independently of `"Session send"` background tasks.
+/// Before ending the background task, drain work and suspend Rust RepoEngine
+/// and SqliteE2eeStore so SQLite WAL locks and files.lock are released.
+/// Expiration shortens the drain budget but must preserve that ordering.
 final class RuntimeLifecycleCoordinator: @unchecked Sendable {
   enum State: String, Equatable, Sendable {
     case foreground

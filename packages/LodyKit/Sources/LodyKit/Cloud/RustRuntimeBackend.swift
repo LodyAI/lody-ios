@@ -3,6 +3,20 @@ import LodyCore
 import LodyRuntime
 import os
 
+extension RuntimeError {
+  static func isConnectionFailure(_ error: Error) -> Bool {
+    if let url = error as? URLError { return isConnectionFailure(url) }
+    guard case let MobileClientError.failed(code, message) = error else { return false }
+    if code == "upstream_unavailable" && message == "e2ee workspace is locked" { return false }
+    return isConnectionFailure(code)
+  }
+}
+
+/// Pin the mode, unlock and syncLedger before set_active. Unknown modes cannot
+/// attach streams or publish Ready. A rejected ledger locks only this workspace.
+/// Polling e2eeMachineOffer is read-only. Approval requires an explicit action.
+/// Recheck account, workspace and generation after awaits before publishing
+/// exportNotificationKeys results or updating the vault or Keychain.
 @MainActor
 final class RustRuntimeBackend: DataRuntimeBackend {
   typealias ClientFactory = (MobileClientConfig) throws -> any MobileLodyClientProtocol
@@ -43,7 +57,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   private(set) var generation = 0
   private(set) var phase = "stopped"
   private(set) var reason = ""
-  private(set) var lastLockReason: E2EELockReason?
+  private(set) var lastLockTarget: E2EELockTarget?
   private(set) var lockCallCount = 0
   private(set) var suspendCallCount = 0
   private(set) var resumeCallCount = 0
@@ -134,14 +148,15 @@ final class RustRuntimeBackend: DataRuntimeBackend {
   }
 
   func start(workspace: String, owner: String, userId: String, genesisHash: String?) {
-    lastLockReason = nil
+    lastLockTarget = nil
     startClient(workspace: workspace, owner: owner, userId: userId, genesisHash: genesisHash, activate: true)
   }
 
   /// A revoked phone can still ask to pair. Never restore custody or attach
   /// the old workspace just to send that request.
   func prepareLockedClientIfNeeded() {
-    guard client == nil, let workspace, let reason = lastLockReason,
+    guard client == nil, let workspace, case .workspace(let id, let reason) = lastLockTarget,
+          id.rawValue == workspace,
           reason == .deviceRevoked || reason == .userExplicitLock || reason == .ledgerRejected else { return }
     startClient(workspace: workspace, owner: owner, userId: userId, genesisHash: nil, activate: false)
   }
@@ -302,8 +317,8 @@ final class RustRuntimeBackend: DataRuntimeBackend {
           } catch {
             guard !Task.isCancelled, self.generation == scope else { return }
             self.recordBackendError(operation: "sync_ledger", error: error)
-            guard Self.isConnectionFailure(error) else {
-              self.lockE2EE(reason: .ledgerRejected)
+            guard RuntimeError.isConnectionFailure(error) else {
+              self.lockE2EE(.workspace(WorkspaceId(workspace), .ledgerRejected))
               self.publish("failed", reason: "rust_security_blocked")
               return
             }
@@ -324,18 +339,6 @@ final class RustRuntimeBackend: DataRuntimeBackend {
         self.publish("offline", reason: self.lastErrorCode ?? "rust_attach_failed")
       }
     }
-  }
-
-  private static func isConnectionFailure(_ error: Error) -> Bool {
-    if let url = error as? URLError {
-      return [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost,
-              .cannotConnectToHost, .dnsLookupFailed].contains(url.code)
-    }
-    guard case let MobileClientError.failed(code, message) = error else { return false }
-    if code == "upstream_unavailable" && message == "e2ee workspace is locked" { return false }
-    return ["offline", "network", "network_error", "transport", "transport_error", "timeout",
-            "upstream_unavailable", "network_unavailable", "e2ee_cloud_unavailable", "e2ee_cloud_busy"].contains(code)
-      || code.hasPrefix("e2ee_network_") || code.hasPrefix("http_5")
   }
 
   private func cancelKeyExport() {
@@ -446,13 +449,14 @@ final class RustRuntimeBackend: DataRuntimeBackend {
 
   /// Refuse content without deleting device identity. Workspace retirement
   /// separately removes only its own cache key and replicated rows.
-  func lockE2EE(reason: E2EELockReason) {
-    lastLockReason = reason
+  func lockE2EE(_ target: E2EELockTarget) {
+    guard target.applies(to: workspace) else { return }
+    lastLockTarget = target
     if let workspace { E2EESessionStore.shared.invalidateAttachmentToken(for: workspace) }
     lockCallCount += 1
     if let client {
       do {
-        _ = try client.executeE2eeCommand(.lock, workspaceId: workspace, payload: ["reason": reason.rawValue])
+        _ = try client.executeE2eeCommand(.lock, workspaceId: workspace, payload: ["reason": target.reasonCode])
       } catch {
         recordBackendError(operation: "e2ee_lock", error: error)
       }
@@ -463,7 +467,7 @@ final class RustRuntimeBackend: DataRuntimeBackend {
     releaseClient()
     activationBlocked = true
     kekCustody.clearMemoryCache()
-    DiagnosticsStore.shared.record("e2ee", "runtime_locked", fields: ["reason": reason.rawValue])
+    DiagnosticsStore.shared.record("e2ee", "runtime_locked", fields: ["reason": target.reasonCode])
   }
 
   func recoverIfRestartLimitReached() {}
@@ -670,6 +674,9 @@ final class RustRuntimeBackend: DataRuntimeBackend {
       updateNotificationKeys(value)
       onE2eeState(state)
       switch state {
+      case .pinRejected(let id, _) where id == workspace && E2EEWorkspaceState(event: value).isConnectionFailure:
+        // The transport reports its own liveness. Don't detach a verified workspace.
+        if attachment != .ready { publish("offline", reason: "rust_offline") }
       case .pinRejected(let id, _) where id == workspace,
            .upgradeBlocked(let id, _, _) where id == workspace:
         attachment = .detached

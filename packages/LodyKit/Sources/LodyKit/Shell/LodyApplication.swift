@@ -67,9 +67,10 @@ public final class LodyApplication {
     runtime.hostWindow = window
     DataRuntime.current = runtime
     configureCacheVault()
+    runtime.onRuntimeStart = { [weak self] in self?.configureCacheVault() }
     AuthSession.shared.presenter = { LodyShell.shared.presenter }
     AuthSession.shared.lockRuntime = { [weak self] reason in
-      self?.runtime.lockE2EE(reason: reason)
+      self?.runtime.lockE2EE(.allWorkspaces(reason))
     }
     AuthSession.shared.stopRuntime = { [weak self] in
       self?.clearPendingLinkTimeout()
@@ -87,7 +88,7 @@ public final class LodyApplication {
     }
     AuthSession.shared.lockWorkspace = { [weak self] accountId, workspaceId in
       guard let runtime = self?.runtime, runtime.userId == accountId else { return }
-      runtime.lockE2EE(workspaceId: workspaceId, reason: .memberRemoved)
+      runtime.lockE2EE(.workspace(WorkspaceId(workspaceId), .memberRemoved))
     }
     AuthSession.shared.removeWorkspaceStorage = { accountId, workspaceId in
       await RuntimeStorageCleanup.removeWorkspaceStorage(accountId: accountId, workspaceId: workspaceId)
@@ -117,7 +118,6 @@ public final class LodyApplication {
       }
     })
     observers.append(NotificationCenter.default.addObserver(forName: .lodyDataRuntimeEvent, object: nil, queue: .main) { [weak self] note in
-      MainActor.assumeIsolated { self?.configureCacheVault() }
       let optionsChanged = note.userInfo?["creationOptionsChanged"] as? Bool == true
       let live = note.userInfo?["state"] as? String == "live"
       guard optionsChanged || live else { return }

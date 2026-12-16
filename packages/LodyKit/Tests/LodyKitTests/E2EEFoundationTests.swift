@@ -34,6 +34,28 @@ final class E2EEFoundationTests: XCTestCase {
     var count: Int { lock.withLock { storage.count } }
   }
 
+  func testWorkspaceLocksNeverMatchAnotherOrMissingWorkspace() {
+    for reason in [WorkspaceLockReason.deviceRevoked, .memberRemoved, .userExplicitLock, .ledgerRejected] {
+      let target = E2EELockTarget.workspace(WorkspaceId("a"), reason)
+      XCTAssertTrue(target.applies(to: "a"))
+      XCTAssertFalse(target.applies(to: "b"))
+      XCTAssertFalse(target.applies(to: nil))
+    }
+    XCTAssertFalse(E2EELockTarget.workspace(WorkspaceId(""), .memberRemoved).applies(to: ""))
+  }
+
+  func testConnectionFailuresKeepContentButSecurityRefusalsCloseIt() {
+    for code in ["offline", "transport_error", "upstream_unavailable", "network_unavailable",
+                 "e2ee_network_offline", "e2ee_cloud_busy", "convex_token_failed", "http_503"] {
+      XCTAssertFalse(E2EEWorkspaceState(workspaceId: "ws", kind: .error, reason: code).closesContent, code)
+      XCTAssertTrue(RuntimeError.isConnectionFailure(MobileClientError.failed(code: code, message: "")), code)
+    }
+    XCTAssertFalse(RuntimeError.isConnectionFailure(MobileClientError.failed(
+      code: "upstream_unavailable", message: "e2ee workspace is locked")))
+    XCTAssertTrue(E2EEWorkspaceState(workspaceId: "ws", kind: .error, reason: "e2ee_ledger_fork").closesContent)
+    XCTAssertTrue(E2EEWorkspaceState(workspaceId: "ws", kind: .revoked, reason: "offline").closesContent)
+  }
+
   func testKeychainKekIsStableAndScopedPerAccount() throws {
     let backend = MemoryKeychainBackend()
     let keychain = E2EEKeychain(service: "ai.lody.test.e2ee", backend: backend)

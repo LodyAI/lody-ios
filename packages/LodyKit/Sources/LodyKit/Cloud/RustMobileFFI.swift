@@ -5,17 +5,45 @@ import LodyCore
 import LodyMobileUniffi
 #endif
 
-/// Swift contract layer matching `lody-mobile-uniffi` (#4148) exports so `LodyKit` compiles
-/// cleanly without prebuilt binary artifacts and binds directly when `LodyMobileUniffi` is linked.
-enum E2EELockReason: String, Sendable, Equatable {
+public struct WorkspaceId: Sendable, Equatable {
+  public let rawValue: String
+  public init(_ rawValue: String) { self.rawValue = rawValue }
+}
+
+public enum GlobalLockReason: String, Sendable, Equatable {
   case logout
   case accountSwitch = "account_switch"
+}
+
+public enum WorkspaceLockReason: String, Sendable, Equatable {
   case deviceRevoked = "device_revoked"
   case memberRemoved = "member_removed"
   case userExplicitLock = "user_explicit_lock"
   case ledgerRejected = "ledger_rejected"
 }
 
+/// R20. A workspace refusal can never be expressed as an account-wide lock.
+public enum E2EELockTarget: Sendable, Equatable {
+  case allWorkspaces(GlobalLockReason)
+  case workspace(WorkspaceId, WorkspaceLockReason)
+
+  func applies(to workspace: String?) -> Bool {
+    switch self {
+    case .allWorkspaces: return true
+    case .workspace(let id, _): return !id.rawValue.isEmpty && id.rawValue == workspace
+    }
+  }
+
+  var reasonCode: String {
+    switch self {
+    case .allWorkspaces(let reason): return reason.rawValue
+    case .workspace(_, let reason): return reason.rawValue
+    }
+  }
+}
+
+/// Swift contract layer matching `lody-mobile-uniffi` (#4148) exports so `LodyKit` compiles
+/// cleanly without prebuilt binary artifacts and binds directly when `LodyMobileUniffi` is linked.
 public enum MobileClientError: Error, Equatable, Sendable {
   case failed(code: String, message: String)
 }

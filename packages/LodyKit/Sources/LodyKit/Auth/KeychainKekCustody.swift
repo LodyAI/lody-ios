@@ -4,6 +4,12 @@ import Security
 
 /// Device-bound Keychain custody for Rust E2EE KEKs with zero raw KEK byte export.
 ///
+/// R46/R31. Quarantine damaged pins. Only confirmed marker absence during
+/// provisioning permits scoped orphan cleanup. A locked or unreadable Keychain
+/// must never trigger a reset. Sign-out and deletion go through RuntimeStorageCleanup
+/// to preserve rustRepoDir/e2ee.sqlite3. After an await, callers must recheck
+/// account, workspace and generation before writing Keychain or WorkspaceCacheVault.
+///
 /// KEKs are stored in Keychain with:
 /// - `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`
 /// - `kSecAttrSynchronizable = false`

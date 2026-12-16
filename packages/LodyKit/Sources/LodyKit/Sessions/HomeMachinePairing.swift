@@ -2,6 +2,8 @@ import Foundation
 
 @MainActor
 struct MachinePairingService {
+  struct PollRejected: Error {}
+
   struct Request: Decodable, Equatable {
     enum Status: String, Decodable { case pending, claimed, registered, cancelled, expired }
 
@@ -209,6 +211,10 @@ final class HomeMachinePairing {
           case nil: self.finish(.expired)
           default: break
           }
+        } catch is MachinePairingService.PollRejected {
+          guard !Task.isCancelled, let self, self.activeRequestId == id else { return }
+          self.finish(.failed)
+          return
         } catch {
           guard !Task.isCancelled else { return }
           if let self, self.state == .expired { self.finish(.expired); return }
