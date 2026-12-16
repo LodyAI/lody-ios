@@ -452,6 +452,7 @@ final class AuthSession {
     stopRuntime?()
     ShareStore.clear()
     SealedNotificationKeys.clear()
+    PromptSuggestionsStore.shared.clearAll()
     try await Self.onStore { try $0.clear() }
     await clearRuntimeStorage?()
   }

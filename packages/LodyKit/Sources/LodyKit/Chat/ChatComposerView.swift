@@ -35,6 +35,30 @@ private struct ChatComposerState: Decodable {
   var quotaNotice: String?
   var connection: String?
   var placeholder = String(localized: "native.chat.composer.placeholder", bundle: .lody)
+  var promptSuggestion: String?
+}
+
+/// Secondary capsule pill for accepting a prompt suggestion. Expands its vertical
+/// touch target to meet the 44 pt HIG minimum without stealing taps from the
+/// suggestion text to its trailing side.
+private final class PromptSuggestionApplyButton: UIButton {
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    guard isEnabled, !isHidden, alpha > 0.01 else { return false }
+    let verticalExtra = max(0, (44 - bounds.height) / 2)
+    let hitBounds = bounds.inset(by: UIEdgeInsets(top: -verticalExtra, left: -6, bottom: -verticalExtra, right: -4))
+    return hitBounds.contains(point)
+  }
+}
+
+/// Pass-through overlay matching web `pointer-events: none` except on the Apply pill.
+private final class PromptSuggestionOverlayView: UIView {
+  weak var applyButton: UIButton?
+
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    guard !isHidden, alpha > 0.01, let applyButton, !applyButton.isHidden else { return nil }
+    let converted = convert(point, to: applyButton)
+    return applyButton.point(inside: converted, with: event) ? applyButton : nil
+  }
 }
 
 struct ComposerPaste {
@@ -870,6 +894,15 @@ final class ChatComposerView: UIView, UITextViewDelegate {
   private var accessoryHeight: NSLayoutConstraint!
   private var hintLeading: NSLayoutConstraint!
   private var hintTop: NSLayoutConstraint!
+  private let suggestionOverlay = PromptSuggestionOverlayView()
+  private let suggestionApplyButton = PromptSuggestionApplyButton(type: .system)
+  private let suggestionLabel = UILabel()
+  private var suggestionLeading: NSLayoutConstraint!
+  private var suggestionTrailing: NSLayoutConstraint!
+  private var suggestionTop: NSLayoutConstraint!
+  private var suggestionApplyCenterY: NSLayoutConstraint!
+  private var currentVisiblePromptSuggestion: String?
+  private var hadMarkedTextForSuggestion = false
   private var noticeHeight: NSLayoutConstraint!
   private var quotaNoticeHeight: NSLayoutConstraint!
   private var quotaGap: NSLayoutConstraint!
@@ -1064,6 +1097,8 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     guard previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory else { return }
     input.font = .dynamic(of: 17, compatibleWith: traitCollection)
     hint.font = input.font
+    suggestionLabel.font = input.font
+    applyPromptSuggestionButtonStyle(compatibleWith: traitCollection)
     notice.titleLabel?.font = .dynamic(of: 13, compatibleWith: traitCollection)
     quotaNotice.font = .dynamic(of: 13, compatibleWith: traitCollection)
     updateComposer()
@@ -1093,6 +1128,35 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     hint.textColor = .placeholderText
     hint.isUserInteractionEnabled = false
     hint.isAccessibilityElement = false
+    suggestionOverlay.isHidden = true
+    suggestionOverlay.accessibilityIdentifier = "composer-prompt-suggestion"
+    suggestionOverlay.applyButton = suggestionApplyButton
+    applyPromptSuggestionButtonStyle()
+    suggestionApplyButton.accessibilityLabel = String(localized: "native.chat.composer.promptSuggestion.applyAria", bundle: .lody)
+    suggestionApplyButton.accessibilityIdentifier = "composer-prompt-suggestion-apply"
+    suggestionApplyButton.setContentHuggingPriority(.required, for: .horizontal)
+    suggestionApplyButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+    suggestionApplyButton.addTarget(self, action: #selector(applyPromptSuggestion), for: .touchUpInside)
+    suggestionLabel.font = input.font
+    suggestionLabel.textColor = .secondaryLabel
+    suggestionLabel.lineBreakMode = .byTruncatingTail
+    suggestionLabel.numberOfLines = 1
+    suggestionLabel.isUserInteractionEnabled = false
+    suggestionLabel.accessibilityIdentifier = "composer-prompt-suggestion-text"
+    suggestionOverlay.addSubview(suggestionApplyButton)
+    suggestionOverlay.addSubview(suggestionLabel)
+    suggestionApplyButton.translatesAutoresizingMaskIntoConstraints = false
+    suggestionLabel.translatesAutoresizingMaskIntoConstraints = false
+    suggestionApplyCenterY = suggestionApplyButton.centerYAnchor.constraint(equalTo: suggestionOverlay.topAnchor, constant: 11)
+    NSLayoutConstraint.activate([
+      suggestionApplyButton.leadingAnchor.constraint(equalTo: suggestionOverlay.leadingAnchor),
+      suggestionApplyCenterY,
+      suggestionLabel.leadingAnchor.constraint(equalTo: suggestionApplyButton.trailingAnchor, constant: 8),
+      suggestionLabel.topAnchor.constraint(equalTo: suggestionOverlay.topAnchor),
+      suggestionLabel.trailingAnchor.constraint(lessThanOrEqualTo: suggestionOverlay.trailingAnchor),
+      suggestionLabel.bottomAnchor.constraint(equalTo: suggestionOverlay.bottomAnchor),
+      suggestionOverlay.bottomAnchor.constraint(greaterThanOrEqualTo: suggestionApplyButton.bottomAnchor),
+    ])
     send.tintColor = .lodyAccent
     sendVisual.translatesAutoresizingMaskIntoConstraints = false
     send.addSubview(sendVisual)
@@ -1215,10 +1279,10 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     for view in [mentionButton, modelButton, permissionButton] { controls.addArrangedSubview(view) }
     // Above the composer's glass, on the keyboard: not part of the merged glass surface.
     addSubview(mentionPanel)
-    for view in [queueEditBanner, attachmentBar, editorView, hint, accessoryBar, attach, attachmentStack, controls, collapsedMark, switchWarning, usageButton, send, grabber] {
+    for view in [queueEditBanner, attachmentBar, editorView, hint, suggestionOverlay, accessoryBar, attach, attachmentStack, controls, collapsedMark, switchWarning, usageButton, send, grabber] {
       inputSurface.contentView.addSubview(view)
     }
-    for view in [composer, mentionPanel, mentionButton, permissionButton, queueView, queueEditBanner, actionBar, inputSurface, attachmentStack, notice, attachmentBar, quotaNotice, editorView, hint, accessoryBar, send, attach, modelButton, controls, collapsedMark, switchWarning, usageButton, grabber] {
+    for view in [composer, mentionPanel, mentionButton, permissionButton, queueView, queueEditBanner, actionBar, inputSurface, attachmentStack, notice, attachmentBar, quotaNotice, editorView, hint, suggestionOverlay, accessoryBar, send, attach, modelButton, controls, collapsedMark, switchWarning, usageButton, grabber] {
       view.translatesAutoresizingMaskIntoConstraints = false
     }
     switchWarning.setImage(UIImage(systemName: "exclamationmark.triangle.fill"), for: .normal)
@@ -1240,6 +1304,9 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     accessoryHeight = accessoryBar.heightAnchor.constraint(equalToConstant: 0)
     hintLeading = hint.leadingAnchor.constraint(equalTo: editorView.leadingAnchor, constant: 21)
     hintTop = hint.topAnchor.constraint(equalTo: editorView.topAnchor, constant: 13)
+    suggestionLeading = suggestionOverlay.leadingAnchor.constraint(equalTo: editorView.leadingAnchor, constant: 21)
+    suggestionTrailing = suggestionOverlay.trailingAnchor.constraint(equalTo: editorView.trailingAnchor, constant: -16)
+    suggestionTop = suggestionOverlay.topAnchor.constraint(equalTo: editorView.topAnchor, constant: 13)
     noticeHeight = notice.heightAnchor.constraint(equalToConstant: 0)
     quotaNoticeHeight = quotaNotice.heightAnchor.constraint(equalToConstant: 0)
     quotaGap = inputSurface.topAnchor.constraint(equalTo: quotaNotice.bottomAnchor)
@@ -1292,6 +1359,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       accessoryBar.bottomAnchor.constraint(equalTo: sheetContent.bottomAnchor), accessoryHeight,
       hintLeading, hintTop,
       hint.trailingAnchor.constraint(lessThanOrEqualTo: collapsedMark.leadingAnchor),
+      suggestionLeading, suggestionTrailing, suggestionTop,
       send.trailingAnchor.constraint(equalTo: inputSurface.contentView.trailingAnchor, constant: -2),
       send.bottomAnchor.constraint(equalTo: sheetContent.bottomAnchor, constant: -2),
       send.widthAnchor.constraint(equalToConstant: 44), send.heightAnchor.constraint(equalToConstant: 44),
@@ -2102,11 +2170,28 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     attachmentStack.render(attachments, quotes: quotes)
     attachmentStack.isHidden = expanded || (attachments.isEmpty && quotes.isEmpty)
     hint.text = attachments.isEmpty && quotes.isEmpty ? state.placeholder : String(localized: "native.chat.composer.addMessage", bundle: .lody)
-    hint.isHidden = !input.text.isEmpty
+    let isQueueEdit = queueEdit != nil
+    let hasMarkedText = input.markedTextRange != nil
+    hadMarkedTextForSuggestion = hasMarkedText
+    let visibleSuggestion: String?
+    if state.editable, !sending, !isQueueEdit, !dictator.isActive,
+       input.text.isEmpty, !hasMarkedText,
+       let rawSuggestion = state.promptSuggestion,
+       !rawSuggestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      visibleSuggestion = rawSuggestion
+    } else {
+      visibleSuggestion = nil
+    }
+    currentVisiblePromptSuggestion = visibleSuggestion
+    suggestionOverlay.isHidden = visibleSuggestion == nil
+    if let visibleSuggestion {
+      suggestionLabel.text = visibleSuggestion
+      suggestionLabel.numberOfLines = expanded ? 3 : 1
+    }
+    hint.isHidden = !input.text.isEmpty || visibleSuggestion != nil
     // A quote card alone is a message: Send is enabled without main text.
     let keptCount = queueEdit?.keptAttachments.count ?? 0
     let hasContent = !input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty || !quotes.isEmpty || keptCount > 0
-    let isQueueEdit = queueEdit != nil
     let stop = !isQueueEdit && !hasContent && state.running == true
     let loading = sending || state.stopping == true
     let blocked = failedDraft != nil || displayError != nil || !state.editable || state.controlling == true
@@ -2232,6 +2317,11 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     input.textContainerInset = UIEdgeInsets(top: topInset, left: leadingInset, bottom: verticalInset, right: trailingInset)
     hintLeading.constant = leadingInset + input.textContainer.lineFragmentPadding
     hintTop.constant = topInset
+    let caretRoom: CGFloat = input.isFirstResponder ? 4 : 0
+    suggestionLeading.constant = leadingInset + input.textContainer.lineFragmentPadding + caretRoom
+    suggestionTrailing.constant = -(trailingInset + input.textContainer.lineFragmentPadding)
+    suggestionTop.constant = topInset
+    suggestionApplyCenterY.constant = input.font!.lineHeight / 2
     let height = input.sizeThatFits(CGSize(width: max(1, input.bounds.width), height: .greatestFiniteMagnitude)).height
     let others = queueHeight.constant + queueGap.constant + actionBarHeight.constant + noticeHeight.constant + queueEditBannerHeight.constant + attachmentTop.constant + attachmentHeight.constant + quotaNoticeHeight.constant + accessoryHeight.constant + grabberHeight.constant + (expanded ? 8 : 16)
     // Attached media takes the third line's room so larger previews grow upward
@@ -2241,6 +2331,13 @@ final class ChatComposerView: UIView, UITextViewDelegate {
       var lines: CGFloat = 1
       if input.isFirstResponder { lines = showsAttachmentRow ? 2 : 3 }
       minimumHeight = topInset + verticalInset + lines * input.font!.lineHeight
+    }
+    if expanded, visibleSuggestion != nil {
+      let applyWidth = suggestionApplyButton.intrinsicContentSize.width
+      let textWidth = max(1, input.bounds.width - suggestionLeading.constant + suggestionTrailing.constant - applyWidth - 8)
+      let suggestionSize = suggestionLabel.sizeThatFits(CGSize(width: textWidth, height: .greatestFiniteMagnitude))
+      let clampedHeight = min(suggestionSize.height, 3 * input.font!.lineHeight)
+      minimumHeight = max(minimumHeight, topInset + verticalInset + clampedHeight)
     }
     // Below the page header: the docked panel gives up rows first (its lists scroll), then the
     // input stops growing and scrolls, down to one line.
@@ -2599,8 +2696,31 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     } else { focus() }
   }
   @objc private func openMentions() { mentionPanel.open(input: input) }
+  private func applyPromptSuggestionButtonStyle(compatibleWith traits: UITraitCollection? = nil) {
+    var config = UIButton.Configuration.filled()
+    config.cornerStyle = .capsule
+    config.baseBackgroundColor = .secondarySystemFill
+    config.baseForegroundColor = .label
+    config.contentInsets = NSDirectionalEdgeInsets(top: 3, leading: 9, bottom: 3, trailing: 9)
+    let font = UIFont.dynamic(of: 12, weight: .medium, compatibleWith: traits)
+    var title = AttributedString(String(localized: "native.chat.composer.promptSuggestion.apply", bundle: .lody))
+    title.font = font
+    config.attributedTitle = title
+    suggestionApplyButton.configuration = config
+  }
+  @objc func applyPromptSuggestion() {
+    guard let suggestion = currentVisiblePromptSuggestion, state.editable else { return }
+    input.text = suggestion
+    try? input.editor.update { _ = try getRoot()?.selectEnd() }
+    input.selectedRange = NSRange(location: (suggestion as NSString).length, length: 0)
+    _ = input.becomeFirstResponder()
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    updateComposer()
+    saveDraft()
+  }
   func textViewDidChangeSelection(_ textView: UITextView) {
-    guard activeMentionItems != nil else { return }
+    let markedNow = textView.markedTextRange != nil
+    guard activeMentionItems != nil || markedNow != hadMarkedTextForSuggestion else { return }
     updateComposer()
   }
   func textViewDidChange(_ textView: UITextView) {

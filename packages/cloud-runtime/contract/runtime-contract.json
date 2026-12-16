@@ -565,6 +565,7 @@
     "e2eeStateChanged": "E2eeStateEvent",
     "machinePresence": "MachinePresence",
     "mcpCatalogChanged": "Empty",
+    "promptSuggestions": "PromptSuggestionsEvent",
     "session": "SessionEvent",
     "sessionCache": "SessionCacheEvent",
     "sessionSubscriptions": "SessionSubscriptionsEvent",
@@ -5557,6 +5558,26 @@
           "required": ["kind", "repository", "number"]
         }
       ]
+    },
+    "PromptSuggestionEntry": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 16384 }
+      },
+      "required": ["machineId", "sessionId", "text"]
+    },
+    "PromptSuggestionsEvent": {
+      "type": "object",
+      "properties": {
+        "suggestions": {
+          "maxItems": 512,
+          "type": "array",
+          "items": { "$ref": "PromptSuggestionEntry" }
+        }
+      },
+      "required": ["suggestions"]
     },
     "ProviderAuthField": {
       "type": "object",

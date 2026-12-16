@@ -517,6 +517,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     recentPreviewPayloads = [:]
     recentPreviewOrder = []
     billing.clear()
+    PromptSuggestionsStore.shared.clearLatest()
   }
 
   private func cancelUploads() {
@@ -634,6 +635,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   }
   private func publishPresenceUnknown() {
     lastPresenceLiveness = nil
+    PromptSuggestionsStore.shared.clearLatest()
     emitStatus()
     onMachinePresence?(owner, nil)
   }
@@ -1225,6 +1227,10 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         emitStatus(["creationOptionsChanged": true])
       }
       onMachinePresence?(owner, value)
+    case .promptSuggestions(let value):
+      guard !backgrounded, let workspace, !workspace.isEmpty,
+            modePins.allowsPlaintextOnlyFeature(workspace) else { return }
+      PromptSuggestionsStore.shared.apply(workspaceId: workspace, entries: value.suggestions)
     case .creationOptionsChanged:
       emitStatus(["creationOptionsChanged": true])
     case .e2eeStateChanged(let value):

@@ -164,7 +164,14 @@ test('persistent runtime applies live increments to the existing replica and adv
             contents: `
               export const EphemeralStoreAdaptor = store => store;
               export class EphemeralStreamCrdt {
-                constructor({ adaptor }) { this.store = adaptor; globalThis.__runtimePresence = this; }
+                constructor({ streamUrl, adaptor }) {
+                  this.store = adaptor;
+                  if (!streamUrl || streamUrl.includes('ephemeral=presence')) {
+                    globalThis.__runtimePresence = this;
+                  } else if (streamUrl.includes('ephemeral=prompt-suggestions')) {
+                    globalThis.__runtimePromptSuggestions = this;
+                  }
+                }
                 async join({ onStatusChange }) {
                   onStatusChange('joined');
                   return { ok: true, value: { unsubscribe() {} } };
@@ -469,15 +476,31 @@ test('persistent runtime applies live increments to the existing replica and adv
     instanceId: 'test',
     updatedAt: Date.now(),
   });
+  globalThis.__runtimePromptSuggestions.store.set('m1:s1', {
+    machineId: 'm1',
+    sessionId: 's1',
+    result: { type: 'completed', text: 'Run the test suite' },
+  });
   await new Promise((resolve) => setTimeout(resolve, 0));
   const presence = () =>
     envelopes
       .filter((m) => m.kind === 'event' && m.method === 'machinePresence')
       .at(-1).payload;
+  const promptSuggestions = () =>
+    envelopes
+      .filter((m) => m.kind === 'event' && m.method === 'promptSuggestions')
+      .at(-1).payload;
   assert.deepEqual(presence(), { state: 'live', onlineMachineIds: ['m1'] });
+  assert.deepEqual(promptSuggestions(), {
+    suggestions: [
+      { machineId: 'm1', sessionId: 's1', text: 'Run the test suite' },
+    ],
+  });
   assert.equal((await call('setActive', { active: false })).kind, 'result');
   assert.equal(globalThis.__runtimePresence.closed, true);
+  assert.equal(globalThis.__runtimePromptSuggestions.closed, true);
   assert.equal(presence().state, 'unknown');
+  assert.deepEqual(promptSuggestions(), { suggestions: [] });
   assert.deepEqual(
     envelopes.filter(
       (m) =>
@@ -487,6 +510,7 @@ test('persistent runtime applies live increments to the existing replica and adv
     [],
   );
   delete globalThis.__runtimePresence;
+  delete globalThis.__runtimePromptSuggestions;
   delete globalThis.webkit;
   delete globalThis.__runtimeTestClient;
   delete globalThis.dataRuntime;

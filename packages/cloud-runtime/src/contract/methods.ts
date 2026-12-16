@@ -144,6 +144,7 @@ import { RepoStorageParams, RepoStorageResult } from './repo-storage.ts';
 import {
   DiagnosticEvent,
   MachinePresence,
+  PromptSuggestionsEvent,
   SyncErrorEvent,
   SyncedEvent,
 } from './sync.ts';
@@ -791,6 +792,7 @@ export const runtimeEvents = {
   creationOptionsChanged: Empty,
   e2eeStateChanged: E2eeStateEvent,
   machinePresence: MachinePresence,
+  promptSuggestions: PromptSuggestionsEvent,
   synced: SyncedEvent,
   syncError: SyncErrorEvent,
   sessionSubscriptions: SessionSubscriptionsEvent,

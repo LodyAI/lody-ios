@@ -10829,6 +10829,44 @@ extension RuntimeContract {
     }
   }
 
+  public struct PromptSuggestionEntry: Codable, Sendable, Equatable {
+    public var machineId: String
+    public var sessionId: String
+    public var text: String
+    public init(machineId: String, sessionId: String, text: String) {
+      self.machineId = machineId
+      self.sessionId = sessionId
+      self.text = text
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.machineId = try c.decode(String.self, forKey: Key("machineId"))
+      self.sessionId = try c.decode(String.self, forKey: Key("sessionId"))
+      self.text = try c.decode(String.self, forKey: Key("text"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.machineId, forKey: Key("machineId"))
+      try c.encode(self.sessionId, forKey: Key("sessionId"))
+      try c.encode(self.text, forKey: Key("text"))
+    }
+  }
+
+  public struct PromptSuggestionsEvent: Codable, Sendable, Equatable {
+    public var suggestions: [PromptSuggestionEntry]
+    public init(suggestions: [PromptSuggestionEntry]) {
+      self.suggestions = suggestions
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.suggestions = try c.decode([PromptSuggestionEntry].self, forKey: Key("suggestions"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.suggestions, forKey: Key("suggestions"))
+    }
+  }
+
   public enum ProviderAuthFieldType: String, Codable, Sendable, Equatable, CaseIterable {
     case text = "text"
     case secret = "secret"
@@ -17962,6 +18000,7 @@ extension RuntimeContract {
     case e2eeStateChanged(RuntimeContract.E2eeStateEvent)
     case machinePresence(RuntimeContract.MachinePresence)
     case mcpCatalogChanged(RuntimeContract.Empty)
+    case promptSuggestions(RuntimeContract.PromptSuggestionsEvent)
     case session(RuntimeContract.SessionEvent)
     case sessionCache(RuntimeContract.SessionCacheEvent)
     case sessionSubscriptions(RuntimeContract.SessionSubscriptionsEvent)
@@ -18129,6 +18168,7 @@ extension RuntimeContract {
         case "e2eeStateChanged": message = .event(.e2eeStateChanged(try c.decode(RuntimeContract.E2eeStateEvent.self, forKey: Key("payload"))))
         case "machinePresence": message = .event(.machinePresence(try c.decode(RuntimeContract.MachinePresence.self, forKey: Key("payload"))))
         case "mcpCatalogChanged": message = .event(.mcpCatalogChanged(try c.decode(RuntimeContract.Empty.self, forKey: Key("payload"))))
+        case "promptSuggestions": message = .event(.promptSuggestions(try c.decode(RuntimeContract.PromptSuggestionsEvent.self, forKey: Key("payload"))))
         case "session": message = .event(.session(try c.decode(RuntimeContract.SessionEvent.self, forKey: Key("payload"))))
         case "sessionCache": message = .event(.sessionCache(try c.decode(RuntimeContract.SessionCacheEvent.self, forKey: Key("payload"))))
         case "sessionSubscriptions": message = .event(.sessionSubscriptions(try c.decode(RuntimeContract.SessionSubscriptionsEvent.self, forKey: Key("payload"))))
