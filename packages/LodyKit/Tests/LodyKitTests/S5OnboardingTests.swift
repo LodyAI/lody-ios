@@ -25,7 +25,6 @@ final class S5OnboardingTests: XCTestCase {
 
   func testEncryptedOfferIsThirtyMinutesAndClaimRequiresExplicitApproval() async throws {
     var calls: [RuntimeContract.Calls.E2eeMachineOffer.Params] = []
-    var claimed = false
     let start = Date()
     let service = EncryptedMachinePairing.service(workspaceId: "ws") { params in
       calls.append(params)
@@ -34,6 +33,7 @@ final class S5OnboardingTests: XCTestCase {
         return .init(status: "pending", offerId: "one", cliCommand: "lody machine pair --e2ee-offer opaque_signed_offer",
                      expiresAt: (start.timeIntervalSince1970 + 1800) * 1000)
       case .poll:
+        let claimed = calls.filter { $0.operation == .poll }.count > 1
         return .init(status: claimed ? "claimed" : "pending", offerId: "one", machineId: "mac", machineName: "Mini",
                      confirmationSummary: "524 613", machineLocation: "Studio")
       case .approve: return .init(status: "approved", offerId: "one", machineId: "mac")
@@ -56,7 +56,6 @@ final class S5OnboardingTests: XCTestCase {
     }
     model.approve()
     model.setVisible(false)
-    claimed = true
     model.setVisible(true)
     try await waitFor { if case .approval = model.state { return true }; return false }
     XCTAssertEqual(calls.map(\.operation), [.create, .poll, .poll])
@@ -144,7 +143,12 @@ final class S5OnboardingTests: XCTestCase {
     XCTAssertNil(LodyApplication.EncryptionLink(destination: parsed, recipient: "other").confirmation(user: "me", ready: true))
     let pairing = try XCTUnwrap(AppLink.parse("lody://pair/12345678"))
     let pairLink = LodyApplication.EncryptionLink(destination: pairing, recipient: "me")
-    XCTAssertTrue(pairLink.confirmation(user: "me", ready: true) is E2EEPairingController)
+    XCTAssertNil(pairLink.confirmation(user: "me", ready: false))
+    XCTAssertNil(pairLink.confirmation(user: "other", ready: true))
+    let form = try XCTUnwrap(pairLink.confirmation(user: "me", ready: true) as? E2EEPairingController)
+    XCTAssertEqual(form.model.codeInput, "12345678")
+    XCTAssertEqual(form.model.status, "idle")
+    XCTAssertNil(form.model.pairingSessionId)
   }
 
   func testIncompatibleLocalDataOffersPairAndRecovery() {

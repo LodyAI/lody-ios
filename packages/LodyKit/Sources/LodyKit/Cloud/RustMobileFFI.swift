@@ -112,7 +112,7 @@ enum MobileClientEventKind: Equatable, Sendable {
   case runtime(eventJson: String)
   case catalog(event: MobileCatalogEvent)
   case session(event: MobileSessionEvent)
-  case e2ee(state: RuntimeContract.E2eeStateEvent)
+  case e2ee(state: RuntimeContract.E2eeStateEvent, pendingWipe: Bool = false)
   case status(status: MobileClientStatus)
 }
 
@@ -151,6 +151,7 @@ typealias TodayEventHandler = @Sendable (RuntimeContract.Event) -> Void
 
 enum RustE2eeCommand: String, Sendable {
   case syncLedger = "sync_ledger"
+  case completePendingWipe = "complete_pending_wipe"
   case lock
   case unlock
 }
@@ -497,7 +498,11 @@ private final class UniffiMobileLodyClientAdapter: MobileLodyClientProtocol, @un
         kind = .session(event: .historyAppended(workspaceId: workspaceId, sessionId: sessionId, revision: revision))
       }
     case .e2ee(let state):
-      kind = .e2ee(state: state.runtimeEvent)
+      if case .pendingWipe = state {
+        kind = .e2ee(state: state.runtimeEvent, pendingWipe: true)
+      } else {
+        kind = .e2ee(state: state.runtimeEvent)
+      }
     case .status(let status):
       kind = .status(status: mapStatus(status))
     }

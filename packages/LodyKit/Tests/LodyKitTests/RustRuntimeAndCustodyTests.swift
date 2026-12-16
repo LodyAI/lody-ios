@@ -484,6 +484,95 @@ final class RustRuntimeAndCustodyTests: XCTestCase {
     XCTAssertEqual(backend.lockCallCount, 1)
   }
 
+  func testPendingWipeCompletesBeforeClientRetirementAndWipedDoesNotRepeatIt() async throws {
+    for pending in [true, false] {
+      let dir = makeTempDirectory(), id = UUID().uuidString
+      let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+      try pins.observe(id, mode: .e2ee, genesis: String(repeating: "a", count: 64))
+      let client = RuntimeClientProbe()
+      client.jsonReplyProvider = { command in
+        if command.contains("complete_pending_wipe") {
+          return #"{"reply":{"kind":"json","data":{"workspaceId":"\#(id)","wipeCompleted":true}}}"#
+        }
+        return "{}"
+      }
+      let runtime = DataRuntime(localStore: LocalStore(url: dir.appendingPathComponent("local.sqlite")),
+        preferredBackend: .rust, rustClientFactory: { _ in client }, modePins: pins)
+      defer { runtime.stop(); E2EESessionStore.shared.clearWorkspace(id) }
+      runtime.start(workspace: id, owner: "owner", userId: "u")
+      try await waitForBridge { client.commandActions.contains("set_active") }
+      E2EESessionStore.shared.apply(.init(workspaceId: id, state: .unlocked))
+      E2EESessionStore.shared.setAttachmentToken(workspaceId: id, token: "cached", expiresAt: .distantFuture)
+      runtime.cachedE2EEContentTokenCredential = (id, "u", "credential")
+      let event = RuntimeContract.E2eeStateEvent(workspaceId: id, state: .revoked)
+      try XCTUnwrap(client.eventListener).onClientEvent(event: .init(seq: 4, timestampMs: 0,
+        kind: .e2ee(state: event, pendingWipe: pending)))
+      try await waitForBridge { !client.started }
+      XCTAssertEqual(Array(client.commandActions.dropFirst(4)), pending ? ["complete_pending_wipe", "lock"] : ["lock"])
+      XCTAssertNil(runtime.cachedE2EEContentTokenCredential)
+      XCTAssertEqual(E2EESessionStore.shared.state(for: id)?.kind, .revoked)
+      XCTAssertNil(E2EESessionStore.shared.attachmentToken(for: id))
+    }
+  }
+
+  func testResumeBeforeAttachmentAndDebugRestartCannotOpenWebViewOrReportLive() async throws {
+    let (runtime, client, _, backend) = try startLifecycleRuntime { false }
+    defer { runtime.stop() }
+    runtime.enterBackground()
+    runtime.resumeFromBackground()
+    let generation = backend.generation
+    runtime.debugRestart()
+    try XCTUnwrap(client.eventListener).onClientEvent(event: .init(seq: 1, timestampMs: 0,
+      kind: .status(status: .ready(activeWorkspace: nil))))
+    await Task.yield()
+    XCTAssertNotEqual(backend.phase, "live")
+    XCTAssertEqual(backend.generation, generation)
+    XCTAssertNil(runtime.webView)
+  }
+
+  #if canImport(LodyMobileUniffi)
+  func testDeveloperPreferenceRestartsTheSameSessionOnTheSelectedEngine() throws {
+    let developer = LodyPreferences.developerModeEnabled
+    let rust = LodyPreferences.rustRuntimeExperimentEnabled
+    let fallback = LodyPreferences.legacyWebViewFallbackExperimentEnabled
+    defer {
+      LodyPreferences.saveLegacyWebViewFallbackExperiment(fallback)
+      LodyPreferences.saveRustRuntimeExperiment(rust)
+      LodyPreferences.saveDeveloperMode(developer)
+    }
+    LodyPreferences.saveDeveloperMode(true)
+    LodyPreferences.saveLegacyWebViewFallbackExperiment(false)
+    LodyPreferences.saveRustRuntimeExperiment(true)
+    let dir = makeTempDirectory()
+    let pins = WorkspaceModePins(file: dir.appendingPathComponent("pins.json"))
+    try pins.observe("ws", mode: .plaintext)
+    let client = RuntimeClientProbe()
+    let runtime = DataRuntime(localStore: LocalStore(url: dir.appendingPathComponent("store.sqlite")),
+      rustClientFactory: { _ in client }, modePins: pins)
+    runtime.backgroundProbe = true
+    runtime.start(workspace: "ws", owner: "owner", userId: "u")
+    defer { runtime.stop() }
+    runtime.sessionId = "session"
+    let generation = runtime.generation
+    runtime.applyBackendPreference()
+    XCTAssertEqual(runtime.generation, generation)
+    LodyPreferences.saveRustRuntimeExperiment(false)
+    runtime.applyBackendPreference()
+    XCTAssertFalse(client.started)
+    XCTAssertNotNil(runtime.webView)
+    XCTAssertEqual(runtime.backendKind, .webview)
+    LodyPreferences.saveRustRuntimeExperiment(true)
+    runtime.applyBackendPreference()
+    XCTAssertTrue(client.started)
+    XCTAssertNil(runtime.webView)
+    XCTAssertEqual(runtime.backendKind, .rust)
+    XCTAssertEqual(runtime.sessionId, "session")
+    XCTAssertEqual(runtime.owner, "owner")
+    XCTAssertEqual(runtime.workspace, "ws")
+    XCTAssertEqual(runtime.userId, "u")
+  }
+  #endif
+
   func testRustIsOptInAndRequiresLinkedBindings() {
     let developer = LodyPreferences.developerModeEnabled
     let rust = LodyPreferences.rustRuntimeExperimentEnabled

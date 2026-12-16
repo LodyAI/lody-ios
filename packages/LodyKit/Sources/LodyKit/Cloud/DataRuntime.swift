@@ -365,6 +365,8 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
 
   func notifySendFinished() {
     lifecycleCoordinator.notifyInFlightSendsChanged()
+    // A send can finish during teardown. Resolve the latest preference after that stack unwinds.
+    DispatchQueue.main.async { [weak self] in self?.applyBackendPreference() }
   }
 
   func handleMemoryWarning() {
@@ -379,6 +381,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
   func resumeFromBackground() {
     guard workspace != nil, backgrounded else { return }
     lifecycleCoordinator.handleForegroundSignal(owner: owner, generation: generation)
+    applyBackendPreference()
   }
 
   func lockE2EE(_ target: E2EELockTarget) {
@@ -427,11 +430,23 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     tick()
   }
 
+  func applyBackendPreference() {
+    guard !hasCustomBackend, !backgrounded, let workspace, SessionBackgroundTasks.shared.debugCount == 0,
+          backendKind != Self.resolvedDefaultBackendKind() else { return }
+    start(workspace: workspace, owner: owner, userId: userId, genesisHash: workspaceGenesisHash)
+  }
+
   func start(workspace: String, owner: String, userId: String, genesisHash: String? = nil) {
     if !hasCustomBackend {
       let targetKind = Self.resolvedDefaultBackendKind()
       if activeBackend.kind != targetKind {
-        stop()
+        // Retire the engine, keeping the current session and subscriptions for restoreSessions.
+        lifecycleCoordinator.resetForStop()
+        flushPendingSessionWrites()
+        clearE2EECredentialCaches()
+        cancelUploads()
+        disarmTimer()
+        activeBackend.stop(owner: nil)
         activeBackend = makeBackend(for: targetKind)
       }
     }
@@ -1225,7 +1240,15 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
       if value.state == .revoked, !value.workspaceId.isEmpty {
         let account = userId
         let id = value.workspaceId
+        StreamsGrantKeychain.clear(workspaceId: id, userId: account)
         lockE2EE(.workspace(WorkspaceId(id), .deviceRevoked))
+        if workspace == id {
+          if let sessionId {
+            ContentStore.shared.clear(session: sessionId)
+            MarkdownInlineMediaCache.shared.clear(session: sessionId)
+          }
+          resetSessionState()
+        }
         if backendKind != .rust { SealedNotificationKeys.remove(workspaceId: id) }
         Task { [localStore] in
           await RuntimeStorageCleanup.removeWorkspaceStorage(accountId: account, workspaceId: id, localStore: localStore)

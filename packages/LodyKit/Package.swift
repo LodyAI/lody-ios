@@ -22,7 +22,6 @@ private let rustTargets: [Target] =
       name: "LodyMobileUniffi",
       dependencies: ["lody_mobile_uniffiFFI"],
       path: "Vendor/LodyMobileUniffi",
-      exclude: ["bindings"],
       sources: ["lody_mobile_uniffi.swift"]
     ),
   ]

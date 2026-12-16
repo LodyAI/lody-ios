@@ -132,10 +132,10 @@ public final class LodyApplication {
         self?.shares.refreshSnapshot()
       }
     })
-    // The in-app switch only starts or ends the conversation Live Activity.
     observers.append(NotificationCenter.default.addObserver(forName: .lodyPreferencesDidChange, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated {
         guard !LodyUIVerify.enabled else { return }
+        self?.runtime.applyBackendPreference()
         self?.activities.refresh()
       }
     })
@@ -192,10 +192,15 @@ public final class LodyApplication {
   // login. A link received by an existing account cannot follow an account switch.
   struct EncryptionLink {
     let destination: AppLink
-    let recipient: String?
+    var recipient: String?
+
+    func canPresent(user: String?, ready: Bool) -> Bool {
+      guard ready, let user, !user.isEmpty else { return false }
+      return recipient == nil || recipient == user
+    }
 
     @MainActor func confirmation(user: String?, ready: Bool) -> UIViewController? {
-      guard ready, let user, !user.isEmpty, recipient == nil || recipient == user else { return nil }
+      guard canPresent(user: user, ready: ready) else { return nil }
       switch destination {
       case .e2eeInvite(let workspace, let id, let offer, let secret):
         return E2EEInviteJoinController(pendingInvite: .init(
@@ -207,13 +212,24 @@ public final class LodyApplication {
     }
   }
 
+  // A manual scanner entry can win the race with a deferred sheet transition.
+  func consumePairingCode() -> String? {
+    let auth = AuthSession.shared.snapshot
+    guard let pending = pendingEncryptionLink, case .e2eePairing(let code) = pending.destination,
+          pending.canPresent(user: auth.account?.user.id, ready: auth.localReady && !auth.busy) else { return nil }
+    pendingEncryptionLink = nil
+    return code
+  }
+
   private func presentEncryptionLink() {
-    guard let pending = pendingEncryptionLink, !LodyUIVerify.enabled, onboarding == nil, encryptionPage == nil,
-          UIApplication.shared.applicationState == .active,
-          let presenter = LodyShell.shared.presenter, presenter.viewIfLoaded?.window != nil else { return }
+    guard let pending = pendingEncryptionLink, !LodyUIVerify.enabled else { return }
     let auth = AuthSession.shared.snapshot
     guard auth.localReady, !auth.busy, let user = auth.account?.user.id else { return }
     if let recipient = pending.recipient, user != recipient { pendingEncryptionLink = nil; return }
+    // Bind cold links as soon as login resolves, even if presentation must wait.
+    pendingEncryptionLink?.recipient = user
+    guard onboarding == nil, encryptionPage == nil, UIApplication.shared.applicationState == .active,
+          let presenter = LodyShell.shared.presenter, presenter.viewIfLoaded?.window != nil else { return }
     if let transition = presenter.transitionCoordinator,
        transition.animate(alongsideTransition: nil, completion: { [weak self] _ in
          DispatchQueue.main.async { self?.presentEncryptionLink() }
