@@ -1101,7 +1101,7 @@ final class GenuiSurfaceHost: GenuiBaseView {
     refresh()
   }
 
-  deinit {
+  isolated deinit {
     // The state store outlives surfaces; release the observer when this host goes.
     runtime.onChange = nil
   }
