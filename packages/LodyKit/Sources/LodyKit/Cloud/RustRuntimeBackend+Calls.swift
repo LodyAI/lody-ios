@@ -40,82 +40,29 @@ extension RustRuntimeBackend {
   ) async throws -> C.Result? {
     switch params {
     case let p as RuntimeContract.TodayListDatesParams:
-      let res = try await runClientCall {
-        try client.todayListDates(workspaceId: p.workspaceId, userId: p.userId).toContract()
-      }
-      return try castResult(res, as: C.self)
-
+      let result = try await runClientCall { try client.todayListDates(p) }
+      return try castResult(result, as: C.self)
     case let p as RuntimeContract.TodayOpenPageParams:
-      let res = try await runClientCall {
-        try client.todayOpenPage(
-          workspaceId: p.workspaceId,
-          userId: p.userId,
-          date: p.date,
-          cachedSnapshotBase64: p.cachedSnapshotBase64
-        ).toContract()
-      }
-      return try castResult(res, as: C.self)
-
+      let result = try await runClientCall { try client.todayOpenPage(p) }
+      return try castResult(result, as: C.self)
     case let p as RuntimeContract.TodayClosePageParams:
-      try await runClientCall {
-        try client.todayClosePage(workspaceId: p.workspaceId, userId: p.userId, date: p.date)
-      }
+      try await runClientCall { try client.todayClosePage(p) }
       return try castResult(RuntimeContract.Empty(), as: C.self)
-
     case _ as RuntimeContract.Empty where C.method == RuntimeContract.Calls.TodayCloseAll.method:
-      try await runClientCall {
-        try client.todayCloseAll()
-      }
+      try await runClientCall { try client.todayCloseAll() }
       return try castResult(RuntimeContract.Empty(), as: C.self)
-
     case let p as RuntimeContract.TodayGetSubtreeParams:
-      let res = try await runClientCall {
-        try client.todayGetSubtree(
-          workspaceId: p.workspaceId,
-          userId: p.userId,
-          date: p.date,
-          rootId: p.rootId
-        ).toContract()
-      }
-      return try castResult(res, as: C.self)
-
+      let result = try await runClientCall { try client.todayGetSubtree(p) }
+      return try castResult(result, as: C.self)
     case let p as RuntimeContract.TodayCommandParams:
-      let command = MobileTodayCommand.fromContract(p.command)
-      let res = try await runClientCall {
-        try client.todayCommand(
-          workspaceId: p.workspaceId,
-          userId: p.userId,
-          date: p.date,
-          command: command
-        ).toContract()
-      }
-      return try castResult(res, as: C.self)
-
+      let result = try await runClientCall { try client.todayCommand(p) }
+      return try castResult(result, as: C.self)
     case let p as RuntimeContract.TodayExtractParams:
-      let includeAncestors = p.includeAncestors ?? false
-      let res = try await runClientCall {
-        try client.todayExtract(
-          workspaceId: p.workspaceId,
-          userId: p.userId,
-          date: p.date,
-          ids: p.ids,
-          includeAncestors: includeAncestors
-        ).toContract()
-      }
-      return try castResult(res, as: C.self)
-
+      let result = try await runClientCall { try client.todayExtract(p) }
+      return try castResult(result, as: C.self)
     case let p as RuntimeContract.TodayAppendSessionParams:
-      let res = try await runClientCall {
-        try client.todayAppendSession(
-          workspaceId: p.workspaceId,
-          userId: p.userId,
-          date: p.date,
-          sessionId: p.sessionId,
-          cachedSnapshotBase64: p.cachedSnapshotBase64
-        ).toContract()
-      }
-      return try castResult(res, as: C.self)
-
+      let result = try await runClientCall { try client.todayAppendSession(p) }
+      return try castResult(result, as: C.self)
     default:
       return nil
     }

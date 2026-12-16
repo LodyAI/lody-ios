@@ -65,21 +65,13 @@ jobs:
           udid="$(xcrun simctl create 'Lody Offline UI' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro com.apple.CoreSimulator.SimRuntime.iOS-27-0)"
           echo "UI_UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$udid" -b
-      - name: Run migrated native suites on Simulator (full package on manual runs)
+      - name: Run all LodyKit tests on Simulator
         if: ${{ !cancelled() && env.UI_UDID != '' }}
         run: |
           command -v xcodegen >/dev/null || brew install xcodegen
           pnpm prebuild
           cd packages/LodyKit
-          # Cover the migrated checks on every PR. Manual verification also
-          # exercises the existing runtime and integration test targets.
-          selection=()
-          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
-            for suite in UnifiedPatch InlineDiff MarkdownRepair ChatStream OutboxRecovery SessionDecision RuntimeWatchdog LocalStoreCompression; do
-              selection+=("-only-testing:LodyKitTests/${suite}Tests")
-            done
-          fi
-          xcodebuild -scheme LodyKit -destination "id=$UI_UDID" -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES "${selection[@]}" test
+          xcodebuild -scheme LodyKit -destination "id=$UI_UDID" -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES test
       - name: Capture failed Simulator screen
         if: failure() && env.UI_UDID != ''
         run: |

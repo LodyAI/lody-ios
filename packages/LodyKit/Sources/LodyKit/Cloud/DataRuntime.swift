@@ -354,28 +354,7 @@ final class DataRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
           }
           self.publish(state, reason: reason)
         },
-        onRuntimeEvent: { [weak self] event in self?.handle(event) },
-        onE2eeState: { [weak self] state in
-          self?.handle(.e2eeStateChanged(state.toRuntimeEvent()))
-        },
-        onTodayPageUpdated: { [weak self] payload in
-          guard let self,
-                self.workspace == payload.workspaceId,
-                E2EESessionStore.shared.allowsWorkspaceContent(
-                  payload.workspaceId,
-                  mode: self.modePins.mode(payload.workspaceId)
-                ) else { return }
-          NotificationCenter.default.post(name: .lodyTodayPageUpdated, object: payload)
-        },
-        onTodayDatesChanged: { [weak self] event in
-          guard let self,
-                self.workspace == event.workspaceId,
-                E2EESessionStore.shared.allowsWorkspaceContent(
-                  event.workspaceId,
-                  mode: self.modePins.mode(event.workspaceId)
-                ) else { return }
-          NotificationCenter.default.post(name: .lodyTodayDatesChanged, object: event)
-        }
+        onRuntimeEvent: { [weak self] event in self?.handle(event) }
       )
     }
   }
