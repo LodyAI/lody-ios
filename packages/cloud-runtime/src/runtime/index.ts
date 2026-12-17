@@ -46,6 +46,7 @@ import {
   isStreamNotFoundError,
   isWorkspaceRepoAvailable,
   isWorkspaceRepoStorageError,
+  getLoroStreamsShardUrls,
   openWorkspaceRepo,
   workspaceRepoErrorCode,
   WorkspaceRepoStorageError,
@@ -154,7 +155,8 @@ const channel = createChannel(
 );
 setSessionTraceSink((event) => channel.emit('sessionTrace', event));
 const networkIngress = new NetworkIngressMeter();
-installFetchIngressMeter(networkIngress);
+const streamsOrigins = new Set<string>();
+installFetchIngressMeter(networkIngress, streamsOrigins);
 let networkIngressTimer: ReturnType<typeof setInterval> | undefined;
 function flushNetworkIngress(minBytesPerBucket = 64 * 1024) {
   for (const item of networkIngress.drain(minBytesPerBucket)) {
@@ -264,6 +266,22 @@ const getGrant = Object.assign(
         : channel.request('grant', {})
     )
       .then((value) => {
+        streamsOrigins.clear();
+        const shards = getLoroStreamsShardUrls(
+          value.gatewayBaseUrl,
+          value.shardHostSuffix,
+        );
+        for (const endpoint of [
+          value.gatewayBaseUrl,
+          ...Object.values(shards ?? {}).flat(),
+        ]) {
+          if (typeof endpoint !== 'string') continue;
+          try {
+            streamsOrigins.add(new URL(endpoint).origin);
+          } catch {
+            /* Invalid targets get no diagnostics. */
+          }
+        }
         grant = value;
         expiresAt = Date.now() + Math.max(1, value.expiresIn - 30) * 1000;
         return value;

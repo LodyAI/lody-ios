@@ -1,3 +1,4 @@
+import { setStreamsAppVersion } from '../network-ingress.ts';
 import { forgetSettings } from '../settings';
 import { forgetShortcuts } from '../prompt-shortcuts';
 import {
@@ -236,6 +237,7 @@ export function registerLifecycle(ctx: RuntimeContext) {
       deviceProfile,
       serviceLocator,
     }) => {
+      setStreamsAppVersion(deviceProfile?.appVersion);
       if (deviceProfile) {
         ctx.e2ee?.setDeviceProfile(deviceProfile);
       }
