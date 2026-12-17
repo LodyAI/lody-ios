@@ -18,6 +18,7 @@ extension SessionController {
       githubSettle = nil
     }
     let session = githubUpdates.apply(session)
+    for watch in pullRequestQueueWatches.values { watch.update(session) }
     let project = state.catalog.projects.first { $0.id == session.projectId }
     let repository = project?.repoFullName ?? (session.projectId.hasPrefix("github:") ? String(session.projectId.dropFirst(7)) : "")
     let canAutoDeliver = automationStore.supported
@@ -303,7 +304,13 @@ extension SessionController {
       title: "\(pr.repository) #\(pr.number)", preferred: MergeOptionsController.preferred,
       source: anchor.view, rect: anchor.rect
     ) { [weak self] method in
-      self?.writePullRequest("merge", method: method)
+      // Re-check at the confirmation: the PR may have entered the merge queue or closed while the
+      // sheet was open. The latest synced catalog decides; nothing is sent otherwise.
+      guard let self else { return }
+      let synced = source.state.catalog.session(sessionId).map { githubUpdates.apply($0) }
+      guard PullRequestQueue.mergeTarget(pr, synced: PullRequestQueue.synced(synced)) != nil,
+            let current = infoBar?.pullRequest, PullRequestQueue.same(current, pr) else { return }
+      writePullRequest("merge", method: method)
     }
     present(sheet, animated: true)
   }

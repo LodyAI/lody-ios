@@ -62,6 +62,8 @@ class SessionController: UIViewController, LodyPageOwnedHeader, UIPopoverPresent
   var openingFiles: Set<String> = []
   /// PR pages open from this conversation (`owner/repo#number`, lowercased) until their page closes.
   var openPullRequests: Set<String> = []
+  /// Merge-queue flags of those open PR pages, refreshed on every action-bar render.
+  var pullRequestQueueWatches: [String: PullRequestQueueWatch] = [:]
   var mentions: MentionCatalogStore?
   var mentionSequence = 0
   var editable = ""

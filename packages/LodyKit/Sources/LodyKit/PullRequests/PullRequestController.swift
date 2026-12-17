@@ -8,9 +8,16 @@ class PullRequestController: UIViewController {
   private let page: Page
   var investigate: ((String) async throws -> Void)?
   var external: (() -> Void)?
-  /// Whether the conversation's catalog currently shows this PR in GitHub's merge queue. GitHub's
-  /// REST read cannot tell, so the page asks the catalog; nil outside a conversation.
-  var catalogQueued: (@MainActor () -> Bool)?
+  /// The conversation catalog's merge-queue flag for this PR. GitHub's REST read cannot tell, so
+  /// the page follows the catalog and re-renders when it flips; nil outside a conversation.
+  var queueWatch: PullRequestQueueWatch? {
+    didSet {
+      queueWatch?.changed = { [weak self] in
+        guard let self, isViewLoaded else { return }
+        render()
+      }
+    }
+  }
   private weak var mergeItem: UIBarButtonItem?
   private let markdownRegistration = UICollectionView.CellRegistration<LodyMarkdownListCell, LodyMarkdownListCell.Content> { cell, _, content in
     cell.configure(content)
@@ -100,7 +107,18 @@ class PullRequestController: UIViewController {
 
   /// GitHub's state, or `queued` while the catalog shows the open PR in the merge queue.
   private func displayState(_ data: PullRequestSnapshot) -> String {
-    data.state == "open" && catalogQueued?() == true ? "queued" : data.state
+    Self.displayState(data.state, queued: queueWatch?.queued == true)
+  }
+
+  static func displayState(_ state: String, queued: Bool) -> String {
+    state == "open" && queued ? "queued" : state
+  }
+
+  /// Web's PR panel write: Merge while open and not queued (kept while a merge is in flight), else
+  /// Delete branch once merged while the head branch exists.
+  static func writeAction(_ data: PullRequestSnapshot, queued: Bool, writing: String?) -> String? {
+    if data.mergeable, displayState(data.state, queued: queued) != "queued" || writing == "merge" { return "merge" }
+    return data.canDeleteBranch || writing == "deleteBranch" ? "deleteBranch" : nil
   }
 
   private func markdownRow(_ id: String, body: String, empty: String, author: String = "") -> LodyListRow {
@@ -175,7 +193,8 @@ class PullRequestController: UIViewController {
     guard let data = store.data else { return nil }
     let enabled = store.valid && store.error == nil && store.writing == nil && !store.loading
     // A queued PR merges on its own; web hides Merge while it waits.
-    if data.mergeable, displayState(data) != "queued" || store.writing == "merge" {
+    let action = Self.writeAction(data, queued: queueWatch?.queued == true, writing: store.writing)
+    if action == "merge" {
       let merging = store.writing == "merge"
       let item = UIBarButtonItem(title: text(merging ? "merging" : "merge"), primaryAction: UIAction { [weak self] _ in self?.chooseMergeMethod() })
       mergeItem = item
@@ -184,7 +203,7 @@ class PullRequestController: UIViewController {
       item.accessibilityIdentifier = "pr-merge"
       return item
     }
-    guard data.canDeleteBranch || store.writing == "deleteBranch" else { return nil }
+    guard action == "deleteBranch" else { return nil }
     let deleting = store.writing == "deleteBranch"
     let item = UIBarButtonItem(title: text(deleting ? "deletingBranch" : "deleteBranch"), primaryAction: UIAction { [weak self] _ in self?.confirmDeleteBranch() })
     item.isEnabled = enabled
@@ -196,7 +215,10 @@ class PullRequestController: UIViewController {
   private func chooseMergeMethod() {
     guard store.writing == nil, let data = store.data, data.mergeable, displayState(data) != "queued", let item = mergeItem else { return }
     let sheet = MergeOptionsController(title: "\(store.repository) #\(store.number)", preferred: MergeOptionsController.preferred, item: item) { [weak self] method in
-      self?.write(String(localized: "bar.merge.done", bundle: .lody)) { store in try await store.merge(method) }
+      // Re-check at the confirmation: queued or no longer open since the sheet opened sends nothing.
+      guard let self, let data = store.data, store.writing == nil,
+            Self.writeAction(data, queued: queueWatch?.queued == true, writing: nil) == "merge" else { return }
+      write(String(localized: "bar.merge.done", bundle: .lody)) { store in try await store.merge(method) }
     }
     present(sheet, animated: true)
   }

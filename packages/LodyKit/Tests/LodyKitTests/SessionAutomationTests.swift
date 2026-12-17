@@ -263,4 +263,52 @@ final class SessionAutomationTests: XCTestCase {
     updates.confirm(session.pullRequests[1], merged: true)
     XCTAssertEqual(updates.apply(session).pullRequests[1].displayStatus, "merged")
   }
+
+  /// An open PR page follows the catalog's merge-queue flag: Open -> Queued -> Open flips its state
+  /// and toolbar each time, and repeated frames with the same flag do not re-render.
+  func testPullRequestPageFollowsTheCatalogMergeQueue() throws {
+    func session(_ merge: String?) -> SessionItem {
+      SessionItem(id: "s-1", title: "Ship", status: "idle",
+                  pullRequests: [.init(repository: "LodyAI/Lody", number: 31, status: "open", ci: "s", merge: merge)])
+    }
+    let watch = PullRequestQueueWatch(repository: "lodyai/lody", number: 31, session: session("c"))
+    var renders = 0
+    watch.changed = { renders += 1 }
+    let snapshot = try JSONDecoder().decode(PullRequestSnapshot.self, from: Data("""
+    {"state": "open", "author": "a", "repository": "LodyAI/Lody", "number": 31, "title": "t", "body": "",
+     "headRef": "feat", "baseRef": "main", "headSha": "abc", "additions": 1, "deletions": 0, "changedFiles": 1,
+     "commits": 1, "checks": [], "comments": [], "mergeState": "c"}
+    """.utf8))
+    func merge() -> String? { PullRequestController.writeAction(snapshot, queued: watch.queued, writing: nil) }
+
+    XCTAssertFalse(watch.queued)
+    XCTAssertEqual(merge(), "merge")
+    watch.update(session("q"))
+    XCTAssertEqual(renders, 1)
+    XCTAssertEqual(PullRequestController.displayState(snapshot.state, queued: watch.queued), "queued")
+    XCTAssertNil(merge())
+    watch.update(session("q"))
+    XCTAssertEqual(renders, 1)
+    watch.update(session("c"))
+    XCTAssertEqual(renders, 2)
+    XCTAssertEqual(PullRequestController.displayState(snapshot.state, queued: watch.queued), "open")
+    XCTAssertEqual(merge(), "merge")
+  }
+
+  /// The merge confirmation re-resolves its PR from the latest synced catalog: queued or no longer
+  /// open sends nothing.
+  func testMergeConfirmationRechecksTheLatestSyncedPullRequest() {
+    let confirmed = SessionPullRequest(repository: "LodyAI/Lody", number: 31, status: "open", ci: "s", merge: "c")
+    XCTAssertEqual(PullRequestQueue.mergeTarget(confirmed, synced: [confirmed]), confirmed)
+    var queued = confirmed
+    queued.merge = "q"
+    queued.repository = "lodyai/lody"
+    XCTAssertNil(PullRequestQueue.mergeTarget(confirmed, synced: [queued]))
+    var merged = confirmed
+    merged.status = "merged"
+    XCTAssertNil(PullRequestQueue.mergeTarget(confirmed, synced: [merged]))
+    var closed = confirmed
+    closed.status = "closed"
+    XCTAssertNil(PullRequestQueue.mergeTarget(confirmed, synced: [closed]))
+  }
 }
