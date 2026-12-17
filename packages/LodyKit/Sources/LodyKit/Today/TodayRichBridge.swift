@@ -33,7 +33,8 @@ enum TodayRichBridge {
       displayWidth: image.displayWidth,
       displayHeight: image.displayHeight,
       alt: image.alt,
-      encrypted: image.encrypted
+      encrypted: image.encrypted,
+      thumbhash: image.thumbhash
     )
     let box = LodyMobileUniffi.todayImageDisplayBoxFor(
       image: ffiImage,
@@ -71,6 +72,44 @@ enum TodayRichBridge {
       fullHeight: fullHeight,
       cropped: cropped
     )
+  }
+
+  /// Decodes a standard-base64 ThumbHash into RGBA pixels via `today_thumbhash_rgba` when Rust is linked.
+  /// Returns `nil` when Rust is not linked (WebView-only CI build).
+  static func thumbhashRGBA(for hash: String) throws -> TodayThumbHashBitmap? {
+    let trimmed = hash.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      throw MobileClientError.failed(code: "invalid_input", message: "thumbhash is not a valid ThumbHash")
+    }
+    #if canImport(LodyMobileUniffi)
+    do {
+      let decoded = try LodyMobileUniffi.todayThumbhashRgba(hash: trimmed)
+      return TodayThumbHashBitmap(
+        width: Int(decoded.width),
+        height: Int(decoded.height),
+        rgba: decoded.rgba
+      )
+    } catch let err as LodyMobileUniffi.MobileClientError {
+      switch err {
+      case .Failed(let code, let message):
+        throw MobileClientError.failed(code: code, message: message)
+      }
+    }
+    #else
+    return nil
+    #endif
+  }
+
+  /// Convenience helper converting an optional ThumbHash string into a `UIImage`, returning `nil`
+  /// when absent, invalid, or unavailable in WebView-only builds.
+  static func thumbhashImage(for hash: String?) -> UIImage? {
+    guard let hash, !hash.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      return nil
+    }
+    guard let bitmap = try? thumbhashRGBA(for: hash) else {
+      return nil
+    }
+    return TodayImageDecoder.makeRGBAImage(width: bitmap.width, height: bitmap.height, rgba: bitmap.rgba)
   }
 
   /// Builds the "Copy link" clipboard payload (§2). Pass `webOrigin` and `workspaceSlug`

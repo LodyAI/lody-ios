@@ -38,6 +38,7 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
     let hasTodo: Bool
     let kind: TodayNodeKind
     let lang: String?
+    let table: TodayTableData?
     let image: TodayImageRef?
     let isCodeExpanded: Bool
     let isImageExpanded: Bool
@@ -1193,6 +1194,7 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
          cached.hasTodo == hasTodo,
          cached.kind == row.kind,
          cached.lang == row.lang,
+         cached.table == row.table,
          cached.image == row.image,
          cached.isCodeExpanded == isCodeExpanded,
          cached.isImageExpanded == isImageExpanded,
@@ -1216,6 +1218,7 @@ final class TodayFocusController: UIViewController, UICollectionViewDelegateFlow
         hasTodo: hasTodo,
         kind: row.kind,
         lang: row.lang,
+        table: row.table,
         image: row.image,
         isCodeExpanded: isCodeExpanded,
         isImageExpanded: isImageExpanded,

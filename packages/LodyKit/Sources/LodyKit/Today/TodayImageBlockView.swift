@@ -43,6 +43,35 @@ enum TodayImageDecoder {
     }
     return UIImage(cgImage: cgImage)
   }
+
+  /// Builds a `UIImage` from raw non-premultiplied RGBA bytes (e.g. `today_thumbhash_rgba`).
+  static func makeRGBAImage(width: Int, height: Int, rgba: Data) -> UIImage? {
+    guard width > 0, height > 0 else { return nil }
+    let expectedBytes = width * height * 4
+    guard rgba.count == expectedBytes else { return nil }
+    let bytesPerRow = width * 4
+    let bitmapInfo = CGBitmapInfo(
+      rawValue: CGImageAlphaInfo.last.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+    )
+    guard let provider = CGDataProvider(data: rgba as CFData),
+          let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+          let cgImage = CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: bytesPerRow,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo,
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+          ) else {
+      return nil
+    }
+    return UIImage(cgImage: cgImage)
+  }
 }
 
 /// Isolated placeholder state for `TodayImagePlaceholderView`.
@@ -55,9 +84,6 @@ enum TodayImagePlaceholderState: Equatable, Sendable {
   case failed(retryable: Bool)
 
   static func immediateUnavailable(for image: TodayImageRef) -> TodayImagePlaceholderState? {
-    if image.encrypted {
-      return .unavailableEncrypted
-    }
     if image.transport == .local {
       return .unavailableLocal(machineId: image.machineId)
     }
@@ -65,9 +91,6 @@ enum TodayImagePlaceholderState: Equatable, Sendable {
   }
 
   static func fromError(_ error: Error, image: TodayImageRef) -> TodayImagePlaceholderState {
-    if image.encrypted {
-      return .unavailableEncrypted
-    }
     let nsError = error as NSError
     let code = (nsError.userInfo[DataRuntime.runtimeCodeKey] as? String)
       ?? (nsError.userInfo[DataRuntime.failureCodeKey] as? String)
@@ -77,6 +100,11 @@ enum TodayImagePlaceholderState: Equatable, Sendable {
       }
       ?? ""
     switch code.lowercased() {
+    case "forbidden", "unauthorized", "locked", "revoked", "e2ee_locked", "e2ee_revoked":
+      if image.encrypted {
+        return .unavailableEncrypted
+      }
+      return .failed(retryable: true)
     case "unavailable":
       if image.transport == .local || image.machineId != nil {
         return .unavailableLocal(machineId: image.machineId)
@@ -102,7 +130,28 @@ final class TodayImageCache {
     return cache
   }()
 
+  private let thumbhashCache: NSCache<NSString, UIImage> = {
+    let cache = NSCache<NSString, UIImage>()
+    cache.countLimit = 128
+    return cache
+  }()
+
   private var resolvedPaths: [String: URL] = [:]
+
+  func thumbhashImage(for hash: String?) -> UIImage? {
+    guard let trimmed = hash?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+      return nil
+    }
+    let key = trimmed as NSString
+    if let cached = thumbhashCache.object(forKey: key) {
+      return cached
+    }
+    guard let decoded = TodayRichBridge.thumbhashImage(for: trimmed) else {
+      return nil
+    }
+    thumbhashCache.setObject(decoded, forKey: key)
+    return decoded
+  }
 
   func cachedFileURL(assetId: String) -> URL? {
     guard let url = resolvedPaths[assetId],
@@ -128,25 +177,39 @@ final class TodayImageCache {
 
   func clearAll() {
     decodedCache.removeAllObjects()
+    thumbhashCache.removeAllObjects()
     resolvedPaths.removeAll()
   }
 }
 
-/// Isolated placeholder view for loading, encrypted, local-machine, and failed Today images.
-/// Future `thumbhash` support plugs directly into the `.loading` branch here.
+/// Isolated placeholder view for loading (with ThumbHash preview when available),
+/// encrypted, local-machine, and failed Today images.
 @MainActor
 final class TodayImagePlaceholderView: UIView {
+  private let thumbhashImageView = UIImageView()
   private let iconView = UIImageView()
   private let spinner = UIActivityIndicatorView(style: .medium)
   private let label = UILabel()
   private let retryButton = UIButton(type: .system)
   private let stack = UIStackView()
 
+  var displayedThumbHashImage: UIImage? {
+    thumbhashImageView.isHidden ? nil : thumbhashImageView.image
+  }
+
   var onRetry: (() -> Void)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     backgroundColor = TodayPalette.cardFill
+    clipsToBounds = true
+
+    thumbhashImageView.contentMode = .scaleAspectFill
+    thumbhashImageView.clipsToBounds = true
+    thumbhashImageView.isUserInteractionEnabled = false
+    thumbhashImageView.isHidden = true
+    thumbhashImageView.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(thumbhashImageView)
 
     iconView.contentMode = .scaleAspectFit
     iconView.tintColor = TodayPalette.secondaryLabel
@@ -181,6 +244,11 @@ final class TodayImagePlaceholderView: UIView {
     addSubview(stack)
 
     NSLayoutConstraint.activate([
+      thumbhashImageView.topAnchor.constraint(equalTo: topAnchor),
+      thumbhashImageView.bottomAnchor.constraint(equalTo: bottomAnchor),
+      thumbhashImageView.leadingAnchor.constraint(equalTo: leadingAnchor),
+      thumbhashImageView.trailingAnchor.constraint(equalTo: trailingAnchor),
+
       iconView.widthAnchor.constraint(equalToConstant: 24),
       iconView.heightAnchor.constraint(equalToConstant: 24),
       retryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
@@ -194,15 +262,33 @@ final class TodayImagePlaceholderView: UIView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
 
+  func reset() {
+    thumbhashImageView.image = nil
+    thumbhashImageView.isHidden = true
+    spinner.stopAnimating()
+    iconView.isHidden = true
+    label.isHidden = true
+    retryButton.isHidden = true
+  }
+
   func apply(_ state: TodayImagePlaceholderState) {
     switch state {
-    case .loading:
+    case .loading(let image):
+      if let preview = TodayImageCache.shared.thumbhashImage(for: image.thumbhash) {
+        thumbhashImageView.image = preview
+        thumbhashImageView.isHidden = false
+      } else {
+        thumbhashImageView.image = nil
+        thumbhashImageView.isHidden = true
+      }
       iconView.isHidden = true
       label.isHidden = true
       retryButton.isHidden = true
       spinner.startAnimating()
       accessibilityLabel = String(localized: "today.image.loading", bundle: .lody)
     case .unavailableLocal(let machineId):
+      thumbhashImageView.image = nil
+      thumbhashImageView.isHidden = true
       spinner.stopAnimating()
       iconView.isHidden = false
       iconView.image = UIImage(systemName: "desktopcomputer")
@@ -218,6 +304,8 @@ final class TodayImagePlaceholderView: UIView {
       retryButton.isHidden = true
       accessibilityLabel = label.text
     case .unavailableEncrypted:
+      thumbhashImageView.image = nil
+      thumbhashImageView.isHidden = true
       spinner.stopAnimating()
       iconView.isHidden = false
       iconView.image = UIImage(systemName: "lock.fill")
@@ -226,6 +314,8 @@ final class TodayImagePlaceholderView: UIView {
       retryButton.isHidden = true
       accessibilityLabel = label.text
     case .notFound:
+      thumbhashImageView.image = nil
+      thumbhashImageView.isHidden = true
       spinner.stopAnimating()
       iconView.isHidden = false
       iconView.image = UIImage(systemName: "photo")
@@ -234,6 +324,8 @@ final class TodayImagePlaceholderView: UIView {
       retryButton.isHidden = true
       accessibilityLabel = label.text
     case .failed(let retryable):
+      thumbhashImageView.image = nil
+      thumbhashImageView.isHidden = true
       spinner.stopAnimating()
       iconView.isHidden = false
       iconView.image = UIImage(systemName: "exclamationmark.triangle")
@@ -365,6 +457,7 @@ final class TodayImageBlockView: UIView {
     resolver = nil
     imageView.image = nil
     imageView.isHidden = true
+    placeholderView.reset()
     placeholderView.isHidden = false
     fadeOverlay.isHidden = true
     expandButton.isHidden = true
@@ -516,6 +609,7 @@ final class TodayImageBlockView: UIView {
     currentFileURL = nil
     imageView.image = nil
     imageView.isHidden = true
+    placeholderView.reset()
     placeholderView.isHidden = false
     placeholderView.apply(.loading(image))
     fadeOverlay.isHidden = true

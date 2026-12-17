@@ -16746,7 +16746,8 @@ extension RuntimeContract {
     public var displayHeight: Double?
     public var alt: String?
     public var encrypted: Bool
-    public init(assetId: String, transport: TodayImageTransport, machineId: String? = nil, mime: String, bytes: Int, width: Int, height: Int, displayWidth: Double? = nil, displayHeight: Double? = nil, alt: String? = nil, encrypted: Bool) {
+    public var thumbhash: String?
+    public init(assetId: String, transport: TodayImageTransport, machineId: String? = nil, mime: String, bytes: Int, width: Int, height: Int, displayWidth: Double? = nil, displayHeight: Double? = nil, alt: String? = nil, encrypted: Bool, thumbhash: String? = nil) {
       self.assetId = assetId
       self.transport = transport
       self.machineId = machineId
@@ -16758,6 +16759,7 @@ extension RuntimeContract {
       self.displayHeight = displayHeight
       self.alt = alt
       self.encrypted = encrypted
+      self.thumbhash = thumbhash
     }
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Key.self)
@@ -16772,6 +16774,7 @@ extension RuntimeContract {
       self.displayHeight = try c.decodeIfPresent(Double.self, forKey: Key("displayHeight"))
       self.alt = try c.decodeIfPresent(String.self, forKey: Key("alt"))
       self.encrypted = try c.decode(Bool.self, forKey: Key("encrypted"))
+      self.thumbhash = try c.decodeIfPresent(String.self, forKey: Key("thumbhash"))
     }
     public func encode(to encoder: any Encoder) throws {
       var c = encoder.container(keyedBy: Key.self)
@@ -16786,6 +16789,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.displayHeight, forKey: Key("displayHeight"))
       try c.encodeIfPresent(self.alt, forKey: Key("alt"))
       try c.encode(self.encrypted, forKey: Key("encrypted"))
+      try c.encodeIfPresent(self.thumbhash, forKey: Key("thumbhash"))
     }
   }
 
@@ -17008,8 +17012,9 @@ extension RuntimeContract {
     public var todo: TodayTodoState?
     public var kind: TodayNodeKind?
     public var lang: String?
+    public var table: TodayTable?
     public var image: TodayImage?
-    public init(id: String, parentId: String?, depth: Int, text: String, mentions: [TodayMention], collapsed: Bool, hasChildren: Bool, descendantCount: Int, todo: TodayTodoState? = nil, kind: TodayNodeKind? = nil, lang: String? = nil, image: TodayImage? = nil) {
+    public init(id: String, parentId: String?, depth: Int, text: String, mentions: [TodayMention], collapsed: Bool, hasChildren: Bool, descendantCount: Int, todo: TodayTodoState? = nil, kind: TodayNodeKind? = nil, lang: String? = nil, table: TodayTable? = nil, image: TodayImage? = nil) {
       self.id = id
       self.parentId = parentId
       self.depth = depth
@@ -17021,6 +17026,7 @@ extension RuntimeContract {
       self.todo = todo
       self.kind = kind
       self.lang = lang
+      self.table = table
       self.image = image
     }
     public init(from decoder: any Decoder) throws {
@@ -17036,6 +17042,7 @@ extension RuntimeContract {
       self.todo = try c.decodeIfPresent(TodayTodoState.self, forKey: Key("todo"))
       self.kind = try c.decodeIfPresent(TodayNodeKind.self, forKey: Key("kind"))
       self.lang = try c.decodeIfPresent(String.self, forKey: Key("lang"))
+      self.table = try c.decodeIfPresent(TodayTable.self, forKey: Key("table"))
       self.image = try c.decodeIfPresent(TodayImage.self, forKey: Key("image"))
     }
     public func encode(to encoder: any Encoder) throws {
@@ -17051,6 +17058,7 @@ extension RuntimeContract {
       try c.encodeIfPresent(self.todo, forKey: Key("todo"))
       try c.encodeIfPresent(self.kind, forKey: Key("kind"))
       try c.encodeIfPresent(self.lang, forKey: Key("lang"))
+      try c.encodeIfPresent(self.table, forKey: Key("table"))
       try c.encodeIfPresent(self.image, forKey: Key("image"))
     }
   }
@@ -17123,6 +17131,35 @@ extension RuntimeContract {
     case syncing = "syncing"
     case live = "live"
     case offline = "offline"
+  }
+
+  public struct TodayTable: Codable, Sendable, Equatable {
+    public var header: [String]
+    public var align: [TodayTableAlign?]
+    public var rows: [[String]]
+    public init(header: [String], align: [TodayTableAlign?], rows: [[String]]) {
+      self.header = header
+      self.align = align
+      self.rows = rows
+    }
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: Key.self)
+      self.header = try c.decode([String].self, forKey: Key("header"))
+      self.align = try c.decode([TodayTableAlign?].self, forKey: Key("align"))
+      self.rows = try c.decode([[String]].self, forKey: Key("rows"))
+    }
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Key.self)
+      try c.encode(self.header, forKey: Key("header"))
+      try c.encode(self.align, forKey: Key("align"))
+      try c.encode(self.rows, forKey: Key("rows"))
+    }
+  }
+
+  public enum TodayTableAlign: String, Codable, Sendable, Equatable, CaseIterable {
+    case left = "left"
+    case center = "center"
+    case right = "right"
   }
 
   public enum TodayTodoState: String, Codable, Sendable, Equatable, CaseIterable {

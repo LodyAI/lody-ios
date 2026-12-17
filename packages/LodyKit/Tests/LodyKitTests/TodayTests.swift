@@ -1299,6 +1299,176 @@ final class TodayTests: XCTestCase {
     XCTAssertLessThanOrEqual(decodedMaxSide, 512)
   }
 
+  func testTableDataSourcePrefersStructuredTableOverGfmTextAndKeepsFallback() {
+    let wireTable = RuntimeContract.TodayTable(
+      header: ["Surface", "Status", "Notes"],
+      align: [.left, nil, .right],
+      rows: [
+        ["iOS", "Ready", "a | b\nline 2"],
+        ["Android", "Ready", "42"],
+      ]
+    )
+    let structuredWireRow = RuntimeContract.TodayRow(
+      id: "t-struct",
+      parentId: nil,
+      depth: 0,
+      text: "stale or malformed projection without delimiter",
+      mentions: [],
+      collapsed: false,
+      hasChildren: false,
+      descendantCount: 0,
+      todo: nil,
+      kind: .table,
+      lang: nil,
+      table: wireTable,
+      image: nil
+    )
+    let structuredRow = TodayNodeRow(structuredWireRow)
+    let resolved = TodayTableDataSource.table(for: structuredRow)
+    XCTAssertEqual(
+      resolved,
+      TodayTableData(
+        headers: ["Surface", "Status", "Notes"],
+        alignments: [.left, nil, .right],
+        rows: [
+          ["iOS", "Ready", "a | b\nline 2"],
+          ["Android", "Ready", "42"],
+        ]
+      )
+    )
+
+    // Structured table wins even when text is a different valid GFM table (lagging text projection after CRDT merge).
+    let laggingRow = TodayNodeRow(
+      id: "t-lag",
+      parentId: nil,
+      depth: 0,
+      text: "| Old |\n| --- |\n| value |",
+      mentions: [],
+      collapsed: false,
+      hasChildren: false,
+      descendantCount: 0,
+      todo: nil,
+      kind: .table,
+      table: TodayTableData(headers: ["New"], alignments: [.center], rows: [["merged"]])
+    )
+    XCTAssertEqual(
+      TodayTableDataSource.table(for: laggingRow),
+      TodayTableData(headers: ["New"], alignments: [.center], rows: [["merged"]])
+    )
+
+    // When structured `table` is absent (WebView-only / legacy row), fall back to GFM `text`.
+    let legacyRow = TodayNodeRow(
+      id: "t-legacy",
+      parentId: nil,
+      depth: 0,
+      text: "| A | B |\n| :--- | ---: |\n| 1 | 2 |",
+      mentions: [],
+      collapsed: false,
+      hasChildren: false,
+      descendantCount: 0,
+      todo: nil,
+      kind: .table,
+      table: nil
+    )
+    XCTAssertEqual(
+      TodayTableDataSource.table(for: legacyRow),
+      TodayTableData(headers: ["A", "B"], alignments: [.left, .right], rows: [["1", "2"]])
+    )
+
+    // Non-table rows never resolve as tables even if structured data is attached.
+    let textRow = TodayNodeRow(
+      id: "t-text",
+      parentId: nil,
+      depth: 0,
+      text: "hello",
+      mentions: [],
+      collapsed: false,
+      hasChildren: false,
+      descendantCount: 0,
+      todo: nil,
+      kind: .text,
+      table: TodayTableData(headers: ["H"], alignments: [nil], rows: [["V"]])
+    )
+    XCTAssertNil(TodayTableDataSource.table(for: textRow))
+  }
+
+  func testThumbHashDecodingAndPlaceholderViewRendering() throws {
+    // 1. RGBA bitmap builder works on both Rust-linked and WebView-only builds.
+    let rgba = Data((0..<(4 * 2)).flatMap { idx -> [UInt8] in
+      [UInt8((idx * 30) & 0xFF), 120, 210, 255]
+    })
+    let bitmapImage = try XCTUnwrap(TodayImageDecoder.makeRGBAImage(width: 4, height: 2, rgba: rgba))
+    XCTAssertEqual(bitmapImage.cgImage?.width, 4)
+    XCTAssertEqual(bitmapImage.cgImage?.height, 2)
+    XCTAssertNil(TodayImageDecoder.makeRGBAImage(width: 4, height: 2, rgba: Data([1, 2, 3])))
+    XCTAssertNil(TodayImageDecoder.makeRGBAImage(width: 0, height: 2, rgba: Data()))
+
+    let validHash = "1QcSHQRnh493V4dIh4eXh1h4kJUI"
+    if MobileLodyClientFactory.isRustLinked {
+      let decoded = try XCTUnwrap(TodayRichBridge.thumbhashRGBA(for: validHash))
+      XCTAssertGreaterThan(decoded.width, 0)
+      XCTAssertLessThanOrEqual(decoded.width, 32)
+      XCTAssertGreaterThan(decoded.height, 0)
+      XCTAssertLessThanOrEqual(decoded.height, 32)
+      XCTAssertEqual(decoded.rgba.count, decoded.width * decoded.height * 4)
+
+      XCTAssertThrowsError(try TodayRichBridge.thumbhashRGBA(for: "%%")) { error in
+        guard case MobileClientError.failed(let code, _) = error else {
+          return XCTFail("Expected MobileClientError.failed, got \(error)")
+        }
+        XCTAssertEqual(code, "invalid_input")
+      }
+    }
+
+    let validImg = TodayImageRef(
+      assetId: "ta_01THUMBHASH0000000000001",
+      transport: .cloud,
+      mime: "image/png",
+      bytes: 1000,
+      width: 400,
+      height: 300,
+      thumbhash: validHash
+    )
+    let invalidImg = TodayImageRef(
+      assetId: "ta_01THUMBHASH0000000000002",
+      transport: .cloud,
+      mime: "image/png",
+      bytes: 1000,
+      width: 400,
+      height: 300,
+      thumbhash: "%%not-valid%%"
+    )
+    let absentImg = TodayImageRef(
+      assetId: "ta_01THUMBHASH0000000000003",
+      transport: .cloud,
+      mime: "image/png",
+      bytes: 1000,
+      width: 400,
+      height: 300,
+      thumbhash: nil
+    )
+
+    let placeholder = TodayImagePlaceholderView(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
+    placeholder.apply(.loading(validImg))
+    if MobileLodyClientFactory.isRustLinked {
+      XCTAssertNotNil(placeholder.displayedThumbHashImage, "Valid ThumbHash must render in loading placeholder")
+    } else {
+      XCTAssertNil(placeholder.displayedThumbHashImage)
+    }
+
+    // Invalid or absent ThumbHash falls back to plain fill without crashing.
+    placeholder.apply(.loading(invalidImg))
+    XCTAssertNil(placeholder.displayedThumbHashImage)
+
+    placeholder.apply(.loading(absentImg))
+    XCTAssertNil(placeholder.displayedThumbHashImage)
+
+    // Transitioning out of loading clears any previous ThumbHash image.
+    placeholder.apply(.loading(validImg))
+    placeholder.apply(.unavailableEncrypted)
+    XCTAssertNil(placeholder.displayedThumbHashImage)
+  }
+
   func testImagePlaceholderStatesForLocalAndEncryptedAssets() {
     let localImg = TodayImageRef(
       assetId: "ta_01LOCAL000000000000000001",
@@ -1314,6 +1484,8 @@ final class TodayTests: XCTestCase {
       .unavailableLocal(machineId: "MacBook Pro")
     )
 
+    // Encrypted cloud images are now resolved and decrypted by `today_resolve_image`,
+    // so they are NOT short-circuited before attempting resolution.
     let encryptedImg = TodayImageRef(
       assetId: "ta_01ENCR0000000000000000001",
       transport: .cloud,
@@ -1323,9 +1495,22 @@ final class TodayTests: XCTestCase {
       height: 300,
       encrypted: true
     )
+    XCTAssertNil(TodayImagePlaceholderState.immediateUnavailable(for: encryptedImg))
     XCTAssertEqual(
-      TodayImagePlaceholderState.immediateUnavailable(for: encryptedImg),
+      TodayImagePlaceholderState.fromError(DataRuntime.failure("forbidden", "workspace is locked or revoked"), image: encryptedImg),
       .unavailableEncrypted
+    )
+    XCTAssertEqual(
+      TodayImagePlaceholderState.fromError(DataRuntime.failure("unauthorized", "encrypted attachment grant unavailable"), image: encryptedImg),
+      .unavailableEncrypted
+    )
+    XCTAssertEqual(
+      TodayImagePlaceholderState.fromError(DataRuntime.failure("unavailable", "network error"), image: encryptedImg),
+      .failed(retryable: true)
+    )
+    XCTAssertEqual(
+      TodayImagePlaceholderState.fromError(DataRuntime.failure("not_found", "missing"), image: encryptedImg),
+      .notFound
     )
 
     let cloudImg = TodayImageRef(

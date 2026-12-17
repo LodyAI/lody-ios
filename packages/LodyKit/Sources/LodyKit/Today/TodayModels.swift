@@ -31,6 +31,7 @@ struct TodayImageRef: Codable, Equatable, Hashable, Sendable {
   let displayHeight: Double?
   let alt: String?
   let encrypted: Bool
+  let thumbhash: String?
 
   init(
     assetId: String,
@@ -43,7 +44,8 @@ struct TodayImageRef: Codable, Equatable, Hashable, Sendable {
     displayWidth: Double? = nil,
     displayHeight: Double? = nil,
     alt: String? = nil,
-    encrypted: Bool = false
+    encrypted: Bool = false,
+    thumbhash: String? = nil
   ) {
     self.assetId = assetId
     self.transport = transport
@@ -56,6 +58,7 @@ struct TodayImageRef: Codable, Equatable, Hashable, Sendable {
     self.displayHeight = displayHeight
     self.alt = alt
     self.encrypted = encrypted
+    self.thumbhash = thumbhash
   }
 
   init(_ wire: RuntimeContract.TodayImage) {
@@ -70,7 +73,14 @@ struct TodayImageRef: Codable, Equatable, Hashable, Sendable {
     self.displayHeight = wire.displayHeight
     self.alt = wire.alt
     self.encrypted = wire.encrypted
+    self.thumbhash = wire.thumbhash
   }
+}
+
+struct TodayThumbHashBitmap: Equatable, Hashable, Sendable {
+  let width: Int
+  let height: Int
+  let rgba: Data
 }
 
 struct TodayImageDisplayBox: Equatable, Hashable, Sendable {
@@ -114,6 +124,7 @@ struct TodayNodeRow: Codable, Equatable, Hashable, Sendable {
   let todo: TodayTodo?
   let kind: TodayNodeKind
   let lang: String?
+  let table: TodayTableData?
   let image: TodayImageRef?
 
   var isEmptyLeaf: Bool {
@@ -141,6 +152,7 @@ struct TodayNodeRow: Codable, Equatable, Hashable, Sendable {
     todo: TodayTodo?,
     kind: TodayNodeKind = .text,
     lang: String? = nil,
+    table: TodayTableData? = nil,
     image: TodayImageRef? = nil
   ) {
     self.id = id
@@ -154,6 +166,7 @@ struct TodayNodeRow: Codable, Equatable, Hashable, Sendable {
     self.todo = todo
     self.kind = kind
     self.lang = lang
+    self.table = table
     self.image = image
   }
 
@@ -169,6 +182,7 @@ struct TodayNodeRow: Codable, Equatable, Hashable, Sendable {
     self.todo = wire.todo.flatMap { TodayTodo(rawValue: $0.rawValue) }
     self.kind = wire.kind.flatMap { TodayNodeKind(rawValue: $0.rawValue) } ?? .text
     self.lang = wire.lang
+    self.table = wire.table.map(TodayTableData.init)
     self.image = wire.image.map(TodayImageRef.init)
   }
 }

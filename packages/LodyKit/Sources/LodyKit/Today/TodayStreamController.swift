@@ -43,6 +43,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
     let hasTodo: Bool
     let kind: TodayNodeKind
     let lang: String?
+    let table: TodayTableData?
     let image: TodayImageRef?
     let isCodeExpanded: Bool
     let isImageExpanded: Bool
@@ -1413,6 +1414,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
          cached.hasTodo == hasTodo,
          cached.kind == row.kind,
          cached.lang == row.lang,
+         cached.table == row.table,
          cached.image == row.image,
          cached.isCodeExpanded == isCodeExpanded,
          cached.isImageExpanded == isImageExpanded,
@@ -1436,6 +1438,7 @@ final class TodayStreamController: UIViewController, UICollectionViewDelegateFlo
         hasTodo: hasTodo,
         kind: row.kind,
         lang: row.lang,
+        table: row.table,
         image: row.image,
         isCodeExpanded: isCodeExpanded,
         isImageExpanded: isImageExpanded,

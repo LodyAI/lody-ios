@@ -160553,49 +160553,49 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Encrypted image — open on Desktop or Web"
+            "value": "Encrypted image — unlock workspace to view"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "加密图片 — 请在桌面端或网页端查看"
+            "value": "加密图片 — 解锁工作区后查看"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "加密圖片 — 請在桌面端或網頁端檢視"
+            "value": "加密圖片 — 解鎖工作區後檢視"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "暗号化された画像 — デスクトップまたは Web で開いてください"
+            "value": "暗号化された画像 — ワークスペースのロックを解除して表示"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "암호화된 이미지 — 데스크톱 또는 웹에서 열어주세요"
+            "value": "암호화된 이미지 — 워크스페이스 잠금을 해제해 보기"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Imagen cifrada — ábrela en escritorio o Web"
+            "value": "Imagen cifrada — desbloquea el espacio de trabajo para verla"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Image chiffrée — ouvrez sur ordinateur ou sur le Web"
+            "value": "Image chiffrée — déverrouillez l'espace de travail pour l'afficher"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Зашифрованное изображение — откройте на компьютере или в веб-версии"
+            "value": "Зашифрованное изображение — разблокируйте рабочее пространство для просмотра"
           }
         }
       }

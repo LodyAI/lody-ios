@@ -669,6 +669,26 @@ private extension LodyMobileUniffi.MobileTodayImageTransport {
   }
 }
 
+private extension LodyMobileUniffi.MobileTodayTableAlign {
+  func toContract() -> RuntimeContract.TodayTableAlign {
+    switch self {
+    case .left: return .left
+    case .center: return .center
+    case .right: return .right
+    }
+  }
+}
+
+private extension LodyMobileUniffi.MobileTodayTable {
+  func toContract() -> RuntimeContract.TodayTable {
+    .init(
+      header: header,
+      align: align.map { $0?.toContract() },
+      rows: rows
+    )
+  }
+}
+
 private extension LodyMobileUniffi.MobileTodayImage {
   func toContract() -> RuntimeContract.TodayImage {
     .init(
@@ -682,7 +702,8 @@ private extension LodyMobileUniffi.MobileTodayImage {
       displayWidth: displayWidth,
       displayHeight: displayHeight,
       alt: alt,
-      encrypted: encrypted
+      encrypted: encrypted,
+      thumbhash: thumbhash
     )
   }
 }
@@ -707,6 +728,7 @@ private extension LodyMobileUniffi.MobileTodayRow {
       todo: mappedTodo,
       kind: kind.toContract(),
       lang: lang,
+      table: table?.toContract(),
       image: image?.toContract()
     )
   }

@@ -29,6 +29,20 @@ export const TodayNodeKind = z
   .meta({ id: 'TodayNodeKind' });
 export type TodayNodeKind = z.infer<typeof TodayNodeKind>;
 
+export const TodayTableAlign = z
+  .enum(['left', 'center', 'right'])
+  .meta({ id: 'TodayTableAlign' });
+export type TodayTableAlign = z.infer<typeof TodayTableAlign>;
+
+export const TodayTable = z
+  .object({
+    header: z.array(z.string()),
+    align: z.array(TodayTableAlign.nullable()),
+    rows: z.array(z.array(z.string())),
+  })
+  .meta({ id: 'TodayTable' });
+export type TodayTable = z.infer<typeof TodayTable>;
+
 export const TodayImageTransport = z
   .enum(['cloud', 'local'])
   .meta({ id: 'TodayImageTransport' });
@@ -47,6 +61,7 @@ export const TodayImage = z
     displayHeight: z.number().positive().optional(),
     alt: z.string().optional(),
     encrypted: z.boolean(),
+    thumbhash: z.string().optional(),
   })
   .meta({ id: 'TodayImage' });
 export type TodayImage = z.infer<typeof TodayImage>;
@@ -64,6 +79,7 @@ export const TodayRow = z
     todo: TodayTodoState.optional(),
     kind: TodayNodeKind.optional(),
     lang: z.string().optional(),
+    table: TodayTable.optional(),
     image: TodayImage.optional(),
   })
   .meta({ id: 'TodayRow' });

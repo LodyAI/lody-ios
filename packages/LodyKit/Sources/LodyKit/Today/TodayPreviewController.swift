@@ -93,6 +93,7 @@ private final class TodayPreviewEngine {
     var todo: TodayTodo?
     var kind: TodayNodeKind = .text
     var lang: String? = nil
+    var table: TodayTableData? = nil
     var image: TodayImageRef? = nil
   }
 
@@ -135,15 +136,24 @@ private final class TodayPreviewEngine {
       pages[today] = [
         Node(id: "r-1", parentId: nil, text: "Code block (24 lines, folds at 20)", mentions: [], collapsed: false, todo: nil),
         Node(id: "r-code", parentId: "r-1", text: longSwiftCode, mentions: [], collapsed: false, todo: nil, kind: .code, lang: "swift"),
-        Node(id: "r-2", parentId: nil, text: "GFM Table (aligned, escaped pipe, horizontal scroll)", mentions: [], collapsed: false, todo: nil),
+        Node(id: "r-2", parentId: nil, text: "Structured Table (aligned, multiline cell, horizontal scroll)", mentions: [], collapsed: false, todo: nil),
         Node(
           id: "r-table",
           parentId: "r-2",
-          text: "| Surface | Status | Notes |\n| :--- | :---: | ---: |\n| iOS | Ready | Code \\| Table<br>Images + Links |\n| Android | In Progress | Parallel PR #295 |\n| Web / Desktop | Shipped | Full editor + image upload |",
+          text: "| Surface | Status | Notes |\n| :--- | :---: | ---: |\n| iOS | Ready | Code \\| Table<br>Images + Links |\n| Android | Ready | Parallel PR #295 |\n| Web / Desktop | Shipped | Full editor + image upload |",
           mentions: [],
           collapsed: false,
           todo: nil,
-          kind: .table
+          kind: .table,
+          table: TodayTableData(
+            headers: ["Surface", "Status", "Notes"],
+            alignments: [.left, .center, .right],
+            rows: [
+              ["iOS", "Ready", "Code | Table\nImages + Links"],
+              ["Android", "Ready", "Parallel PR #295"],
+              ["Web / Desktop", "Shipped", "Full editor + image upload"],
+            ]
+          )
         ),
         Node(
           id: "r-img-1",
@@ -197,9 +207,27 @@ private final class TodayPreviewEngine {
           )
         ),
         Node(
+          id: "r-img-thumbhash",
+          parentId: nil,
+          text: "ThumbHash placeholder (loading preview)",
+          mentions: [],
+          collapsed: false,
+          todo: nil,
+          image: TodayImageRef(
+            assetId: "ta_01PREVIEWTHUMBHASH000005",
+            transport: .cloud,
+            mime: "image/png",
+            bytes: 28_000,
+            width: 640,
+            height: 360,
+            alt: "ThumbHash Placeholder",
+            thumbhash: "1QcSHQRnh493V4dIh4eXh1h4kJUI"
+          )
+        ),
+        Node(
           id: "r-img-enc",
           parentId: nil,
-          text: "Encrypted workspace image",
+          text: "Encrypted workspace image (locked/revoked)",
           mentions: [],
           collapsed: false,
           todo: nil,
@@ -281,6 +309,13 @@ private final class TodayPreviewEngine {
         if let path = self.previewImagePaths[nodeId] {
           return path
         }
+        if nodeId == "r-img-thumbhash" {
+          try await Task.sleep(for: .seconds(600))
+          throw CancellationError()
+        }
+        if nodeId == "r-img-enc" {
+          throw DataRuntime.failure("forbidden", "Workspace is locked or revoked")
+        }
         throw DataRuntime.failure("unavailable", "Image unavailable in preview")
       }
     )
@@ -343,6 +378,7 @@ private final class TodayPreviewEngine {
           todo: node.todo,
           kind: node.kind,
           lang: node.lang,
+          table: node.table,
           image: node.image
         ))
         if !node.collapsed {
@@ -387,7 +423,7 @@ private final class TodayPreviewEngine {
       id: root.id, parentId: root.parentId, depth: 0, text: root.text, mentions: root.mentions,
       collapsed: root.collapsed, hasChildren: !childrenOf(root.id, in: nodes).isEmpty,
       descendantCount: descendantCount(root.id, in: nodes), todo: root.todo,
-      kind: root.kind, lang: root.lang, image: root.image
+      kind: root.kind, lang: root.lang, table: root.table, image: root.image
     )
     let visible = buildVisible(rootParent: root.id, in: nodes)
     return TodaySubtreeModel(

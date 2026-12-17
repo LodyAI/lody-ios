@@ -1,25 +1,43 @@
 import Foundation
+import LodyCore
 
-enum TodayTableAlignment: String, Equatable, Hashable, Sendable {
+enum TodayTableAlignment: String, Codable, Equatable, Hashable, Sendable {
   case left
   case center
   case right
 }
 
 /// View-model representation of a Today table, intentionally decoupled from the stored wire format
-/// so switching from GFM `text` parsing to structured `MobileTodayRow.table` only swaps `TodayTableDataSource`.
-struct TodayTableData: Equatable, Hashable, Sendable {
+/// so structured `MobileTodayRow.table` and GFM `text` fallback share one renderer.
+struct TodayTableData: Codable, Equatable, Hashable, Sendable {
   let headers: [String]
   let alignments: [TodayTableAlignment?]
   let rows: [[String]]
 
   var columnCount: Int { headers.count }
+
+  init(headers: [String], alignments: [TodayTableAlignment?], rows: [[String]]) {
+    self.headers = headers
+    self.alignments = alignments
+    self.rows = rows
+  }
+
+  init(_ wire: RuntimeContract.TodayTable) {
+    self.headers = wire.header
+    self.alignments = wire.align.map { $0.flatMap { TodayTableAlignment(rawValue: $0.rawValue) } }
+    self.rows = wire.rows
+  }
 }
 
 /// Single adapter seam between `TodayNodeRow` and `TodayTableBlockView`.
+/// Prefers structured `MobileTodayRow.table` when present and falls back to parsing GFM `text`
+/// for legacy rows or WebView-only builds.
 enum TodayTableDataSource {
   static func table(for row: TodayNodeRow) -> TodayTableData? {
     guard row.kind == .table else { return nil }
+    if let structured = row.table, !structured.headers.isEmpty {
+      return structured
+    }
     return TodayGfmTableParser.parse(row.text)
   }
 }
