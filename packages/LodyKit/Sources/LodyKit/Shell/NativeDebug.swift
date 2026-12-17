@@ -313,32 +313,63 @@ final class NativeDebugController: UIViewController {
         return LodyListRow.item(id, title, image: image, disclosure: id != "push-subscription-verify")
       })
     }
-    var hang = LodyListRow.item("runtime-hang", String(localized: "debug.native.hang.webview.javascript", bundle: .lody), image: "exclamationmark.triangle")
-    hang.destructive = true
-    sections.append(.group("runtime", header: String(localized: "debug.native.data.runtime", bundle: .lody),
-      footer: String(localized: "debug.native.faultExplanation", bundle: .lody), [
-        runtimeRow(),
-        hang,
-        .item("runtime-restart", String(localized: "debug.native.simulate.webcontent.process.loss", bundle: .lody), image: "arrow.clockwise"),
-      ]))
+    sections.append(Self.runtimeSection(status: DataRuntime.current?.status()))
     list.setSections(sections)
   }
 
-  private func runtimeRow() -> LodyListRow {
-    guard let status = DataRuntime.current?.status() else {
-      return .item("runtime-state", String(localized: "debug.native.runtime.status.unavailable", bundle: .lody), image: "cpu", action: false)
+  static func runtimeSection(
+    status: [String: any Sendable]?,
+    fallbackKind: DataRuntimeBackendKind = DataRuntime.resolvedDefaultBackendKind()
+  ) -> LodyListSection {
+    let resolvedKind = (status?["backend"] as? String).flatMap(DataRuntimeBackendKind.init(rawValue:)) ?? fallbackKind
+    var rows = [runtimeRow(status: status, backendKind: resolvedKind)]
+    let footer: String
+    if resolvedKind == .webview {
+      var hang = LodyListRow.item("runtime-hang", String(localized: "debug.native.hang.webview.javascript", bundle: .lody), image: "exclamationmark.triangle")
+      hang.destructive = true
+      rows.append(hang)
+      rows.append(.item("runtime-restart", String(localized: "debug.native.simulate.webcontent.process.loss", bundle: .lody), image: "arrow.clockwise"))
+      footer = String(localized: "debug.native.faultExplanation", bundle: .lody)
+    } else {
+      footer = ""
     }
+    return .group("runtime", header: String(localized: "debug.native.data.runtime", bundle: .lody), footer: footer, rows)
+  }
+
+  static func runtimeRow(status: [String: any Sendable]?, backendKind: DataRuntimeBackendKind) -> LodyListRow {
+    let backendLabel = backendKind == .rust ? "Rust" : "WebView"
+    guard let status else {
+      return .item(
+        "runtime-state",
+        String(localized: "debug.native.runtime.status.unavailable", bundle: .lody),
+        subtitle: backendLabel,
+        image: "cpu",
+        action: false,
+        subtitleMono: true
+      )
+    }
+    let state = status["state"] as? String ?? "unknown"
     let generation = (status["generation"] as? Int).map { "#\($0)" }
     let details = [generation, status["reason"] as? String, status["lastStartReason"] as? String]
       .compactMap { $0 }.filter { !$0.isEmpty }
-    return .item("runtime-state", status["state"] as? String ?? "unknown", subtitle: details.joined(separator: " · "),
-      image: "cpu", action: false, subtitleMono: true)
+    return .item(
+      "runtime-state",
+      "\(backendLabel) · \(state)",
+      subtitle: details.joined(separator: " · "),
+      image: "cpu",
+      action: false,
+      subtitleMono: true
+    )
   }
 
   private func press(_ id: String) {
     switch id {
-    case "runtime-hang": DataRuntime.current?.debugHang()
-    case "runtime-restart": DataRuntime.current?.debugRestart()
+    case "runtime-hang":
+      guard DataRuntime.current?.backendKind == .webview else { return }
+      DataRuntime.current?.debugHang()
+    case "runtime-restart":
+      guard DataRuntime.current?.backendKind == .webview else { return }
+      DataRuntime.current?.debugRestart()
     #if DEBUG
     case "push-subscription-verify":
       PushNotifications.shared.onRegistered = { [weak self] in

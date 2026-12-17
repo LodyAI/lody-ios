@@ -3,21 +3,15 @@ import { buildDataRuntime } from '../../../packages/cloud-runtime/scripts/build.
 import { buildUpstreamE2ee } from '../../../packages/cloud-runtime/scripts/build-upstream-e2ee.mjs';
 import { buildUpstreamRoost } from '../../../packages/cloud-runtime/scripts/build-upstream-roost.mjs';
 import { build } from 'esbuild';
-import { mkdir, writeFile, readFile, copyFile } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, copyFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 await buildUpstreamRoost();
 await buildUpstreamE2ee();
-const result = await build({
-  entryPoints: [root + 'runtime/decoder/index.ts'],
-  bundle: true,
-  format: 'esm',
-  platform: 'browser',
-  target: 'safari16.4',
-  write: false,
-});
 const output = root + '.generated/Resources';
 await mkdir(output, { recursive: true });
+await rm(output + '/FlockDecoder.html', { force: true });
+await rm(output + '/Flock-LICENSE.txt', { force: true });
 const markdownRepair = await build({
   // Shared with Android; see shared/markdown-repair/README.md.
   stdin: {
@@ -41,18 +35,6 @@ await copyFile(
   root + '../../node_modules/remend/LICENSE',
   output + '/Remend-LICENSE.txt',
 );
-await writeFile(
-  output + '/FlockDecoder.html',
-  '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\' \'wasm-unsafe-eval\'"><script type="module">' +
-    result.outputFiles[0].text.replaceAll('</script', '<\\/script') +
-    '</script>',
-);
-const license = await readFile(
-  root + '../../node_modules/@loro-dev/flock-wasm/LICENSE',
-  'utf8',
-);
-await writeFile(output + '/Flock-LICENSE.txt', license);
-console.log('Built isolated Flock decoder');
 
 const backends = loadBackendConfig();
 await buildDataRuntime(output, backends);

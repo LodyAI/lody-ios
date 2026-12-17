@@ -5786,7 +5786,9 @@ extension RuntimeContract {
     public var ok: Bool
     public var workspaceId: String?
     public var genesisHash: String?
+    public var vaultId: String?
     public var bundleJson: String?
+    public var recoveryFileB64: String?
     public var fileName: String?
     public var summary: String?
     public var errorCode: String?
@@ -5799,11 +5801,13 @@ extension RuntimeContract {
     public var securityEventsDisabled: Bool?
     public var replacementOutcome: String?
     public var missingWorkspaceNames: [String]?
-    public init(ok: Bool, workspaceId: String? = nil, genesisHash: String? = nil, bundleJson: String? = nil, fileName: String? = nil, summary: String? = nil, errorCode: String? = nil, vaultPlan: E2eeRecoveryVaultPlan? = nil, restoredWorkspaceIds: [String]? = nil, backedUpWorkspaceIds: [String]? = nil, passkeys: [E2eeRecoveryPasskeySummary]? = nil, pendingPasskeyRemovals: [E2eeRecoveryPasskeySummary]? = nil, securityEvents: [E2eeSecurityEventSummary]? = nil, securityEventsDisabled: Bool? = nil, replacementOutcome: String? = nil, missingWorkspaceNames: [String]? = nil) {
+    public init(ok: Bool, workspaceId: String? = nil, genesisHash: String? = nil, vaultId: String? = nil, bundleJson: String? = nil, recoveryFileB64: String? = nil, fileName: String? = nil, summary: String? = nil, errorCode: String? = nil, vaultPlan: E2eeRecoveryVaultPlan? = nil, restoredWorkspaceIds: [String]? = nil, backedUpWorkspaceIds: [String]? = nil, passkeys: [E2eeRecoveryPasskeySummary]? = nil, pendingPasskeyRemovals: [E2eeRecoveryPasskeySummary]? = nil, securityEvents: [E2eeSecurityEventSummary]? = nil, securityEventsDisabled: Bool? = nil, replacementOutcome: String? = nil, missingWorkspaceNames: [String]? = nil) {
       self.ok = ok
       self.workspaceId = workspaceId
       self.genesisHash = genesisHash
+      self.vaultId = vaultId
       self.bundleJson = bundleJson
+      self.recoveryFileB64 = recoveryFileB64
       self.fileName = fileName
       self.summary = summary
       self.errorCode = errorCode
@@ -5822,7 +5826,9 @@ extension RuntimeContract {
       self.ok = try c.decode(Bool.self, forKey: Key("ok"))
       self.workspaceId = try c.decodeIfPresent(String.self, forKey: Key("workspaceId"))
       self.genesisHash = try c.decodeIfPresent(String.self, forKey: Key("genesisHash"))
+      self.vaultId = try c.decodeIfPresent(String.self, forKey: Key("vaultId"))
       self.bundleJson = try c.decodeIfPresent(String.self, forKey: Key("bundleJson"))
+      self.recoveryFileB64 = try c.decodeIfPresent(String.self, forKey: Key("recoveryFileB64"))
       self.fileName = try c.decodeIfPresent(String.self, forKey: Key("fileName"))
       self.summary = try c.decodeIfPresent(String.self, forKey: Key("summary"))
       self.errorCode = try c.decodeIfPresent(String.self, forKey: Key("errorCode"))
@@ -5841,7 +5847,9 @@ extension RuntimeContract {
       try c.encode(self.ok, forKey: Key("ok"))
       try c.encodeIfPresent(self.workspaceId, forKey: Key("workspaceId"))
       try c.encodeIfPresent(self.genesisHash, forKey: Key("genesisHash"))
+      try c.encodeIfPresent(self.vaultId, forKey: Key("vaultId"))
       try c.encodeIfPresent(self.bundleJson, forKey: Key("bundleJson"))
+      try c.encodeIfPresent(self.recoveryFileB64, forKey: Key("recoveryFileB64"))
       try c.encodeIfPresent(self.fileName, forKey: Key("fileName"))
       try c.encodeIfPresent(self.summary, forKey: Key("summary"))
       try c.encodeIfPresent(self.errorCode, forKey: Key("errorCode"))

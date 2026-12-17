@@ -35,24 +35,14 @@ final class E2EERecoveryTests: XCTestCase {
     Draft(action: action, plan: plan, deviceName: "iPhone")
   }
 
-  func testRustVaultIsReadOnlyEvenForAPreviouslyOpenedSheet() async throws {
+  func testRustVaultCanManageAndRestoreInAllScenarios() async throws {
     for scenario in [E2EERecoveryPreview.Scenario.existing, .empty, .locked, .replacing] {
       let model = E2EERecoveryPreview(scenario).makeModel(backend: .rust)
       await model.load()
       XCTAssertNotNil(model.plan)
-      XCTAssertFalse(model.canManageVault)
-      XCTAssertFalse(model.canChangeMethods)
+      XCTAssertTrue(model.canManageVault)
+      XCTAssertEqual(model.canChangeMethods, scenario == .existing)
       XCTAssertTrue(E2EERecoveryPreview(scenario).makeModel(backend: .webview).canManageVault)
-    }
-    let backend = RustRuntimeBackend()
-    for operation in [RuntimeContract.E2eeRecoveryParamsOperation.vaultSetup, .vaultSaveFile, .vaultRestore, .restore, .vaultReplace] {
-      do {
-        _ = try await backend.performRuntimeCall(RuntimeContract.Calls.E2eeRecovery.self,
-          Params(operation: operation, method: .file), e2ee: true)
-        XCTFail("Rust accepted \(operation)")
-      } catch {
-        XCTAssertEqual((error as NSError).userInfo[DataRuntime.failureCodeKey] as? String, "e2ee_recovery_manage_elsewhere")
-      }
     }
   }
 
