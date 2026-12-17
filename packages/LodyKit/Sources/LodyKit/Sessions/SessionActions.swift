@@ -5,6 +5,10 @@ import UIKit
 final class SessionActions {
   private static var deleting: Set<String> = []
   private let source: SessionSource
+  /// Begins an optimistic archive/unarchive hold when wired (Home); nil writes directly.
+  var runArchive: (@MainActor (_ sessionId: String, _ archived: Bool) -> Void)?
+  /// Optimistic archive state override so rapid unarchive before catalog confirmation does not invert stale state.
+  var archivedState: (@MainActor (_ sessionId: String) -> Bool?)?
 
   init(source: SessionSource) {
     self.source = source
@@ -65,7 +69,11 @@ final class SessionActions {
     case "delete":
       confirmDeletion(session, in: state, from: controller)
     case "archive":
-      let archived = !session.archived
+      let archived = !(archivedState?(session.id) ?? session.archived)
+      if let runArchive {
+        runArchive(session.id, archived)
+        return
+      }
       write(workspace, session.id, .archive(archived)) { failed in
         let key = archived ? "archive" : "unarchive"
         Self.toast(failed ? "\(key)Failed" : "\(key)d", kind: failed ? .error : .neutral)
@@ -216,7 +224,7 @@ final class SessionActions {
     controller.present(alert, animated: true)
   }
 
-  private static func toast(_ key: String, kind: LodyToastKind) {
+  static func toast(_ key: String, kind: LodyToastKind) {
     LodyToastOverlay.shared.show(message: String(localized: String.LocalizationValue("session.toast." + key), bundle: .lody), kind: kind)
   }
 

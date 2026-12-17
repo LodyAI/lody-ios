@@ -9,8 +9,8 @@ import UIKit
 @MainActor
 final class StatusViewActions {
   private let source: SessionSource
-  /// Runs a move so the list can hold the dropped order (Home); nil runs moves directly.
-  var runMove: (@MainActor (StatusViewCommand) -> Void)?
+  /// Optimistic Home hold store; nil outside Home (e.g. Today or conversation More menus).
+  weak var holds: HomeHoldStore?
   private var presets: (at: Date, items: [StatusViewSnoozePreset], workspaceId: String)?
 
   /// The runtime's server clock; layouts, countdowns and presets are all on it.
@@ -29,11 +29,13 @@ final class StatusViewActions {
   /// The layout Home shows in the current scope.
   var layout: StatusViewLayout? {
     let state = source.state
+    if let held = holds?.layout(in: state.key, scope: HomeScope.stored) { return held }
     return state.catalog.statusView?.layout(team: HomeScope.stored == .team, readOnly: Self.readOnly(state))
   }
 
   func row(_ id: String) -> StatusViewRow? {
     let state = source.state
+    if let held = holds?.layout(in: state.key, scope: HomeScope.stored)?.index[id] { return held }
     return state.catalog.statusView?.row(id, team: HomeScope.stored == .team, readOnly: Self.readOnly(state))
   }
 
@@ -42,7 +44,9 @@ final class StatusViewActions {
   /// Whether the conversation itself is pinned. An opened child carried under a pinned opener renders
   /// in the Pinned area (`tier == .pinned`) without being pinned.
   private func isPinned(_ row: StatusViewRow) -> Bool {
-    row.tier == .pinned && source.state.catalog.session(row.id)?.pinned != false
+    let state = source.state
+    let flag = holds?.pinned(of: row.id, in: state.key, scope: HomeScope.stored) ?? state.catalog.session(row.id)?.pinned
+    return row.tier == .pinned && flag != false
   }
 
   /// A Home row's status menu, laid out cleanly below the conversation tail preview:
@@ -105,7 +109,7 @@ final class StatusViewActions {
 
     if reorders, let top = StatusViewPlanning.moveToTop(id, in: layout) {
       organizeItems.append(UIAction(title: text("home.status.moveToTop"), image: UIImage(systemName: "arrow.up.to.line")) { [weak self] _ in
-        self?.move(top)
+        self?.run(top)
       })
     }
     organizeItems += parentItems(row, from: controller)
@@ -202,7 +206,7 @@ final class StatusViewActions {
     var children: [UIMenuElement] = targets.filter { $0.0 != current }.map { area, name in
       UIAction(title: name) { [weak self] _ in
         let top = layout.rows(in: area).first { $0.id != id }?.id
-        self?.move(.move(sessionId: id, to: area, beforeId: top))
+        self?.run(.move(sessionId: id, to: area, beforeId: top))
       }
     }
     if layout.canManageSections {
@@ -212,7 +216,7 @@ final class StatusViewActions {
           let sectionId = UUID().uuidString.lowercased()
           Task { [weak self] in
             guard let self, (await self.perform(.createSection(sectionId: sectionId, name: name)) ?? 0) > 0 else { return }
-            self.move(.move(sessionId: id, to: .pinned(sectionId), beforeId: nil))
+            self.run(.move(sessionId: id, to: .pinned(sectionId), beforeId: nil))
           }
         }
       })
@@ -425,12 +429,10 @@ final class StatusViewActions {
 
   // MARK: Running commands
 
-  func run(_ command: StatusViewCommand) {
-    Task { _ = await perform(command) }
-  }
-
-  private func move(_ command: StatusViewCommand) {
-    if let runMove { runMove(command) } else { run(command) }
+  @discardableResult
+  func run(_ command: StatusViewCommand) -> Task<Int?, Never> {
+    if let holds { return holds.run(command) }
+    return Task { await perform(command) }
   }
 
   /// Runs `command` in the current Home scope; a failure warns once. Returns the rows the runtime
@@ -462,14 +464,19 @@ final class StatusViewActions {
     _ command: StatusViewCommand, previous: [StatusViewRow], message: String,
     pins: [String: (area: StatusViewArea, beforeId: String?)] = [:]
   ) {
-    Task {
+    let workspaceId = source.state.workspaceId
+    let task = run(command)
+    Task { [weak self] in
       // Nothing written (already settled, or refused) has nothing to undo.
-      guard (await perform(command) ?? 0) > 0 else { return }
-      LodyToastOverlay.shared.show(message: message, kind: .neutral, actionTitle: text("home.status.toast.undo")) { [weak self] in
+      guard let self, (await task.value ?? 0) > 0, self.source.state.workspaceId == workspaceId else { return }
+      LodyToastOverlay.shared.show(message: message, kind: .neutral, actionTitle: self.text("home.status.toast.undo")) { [weak self] in
         let undo = StatusViewPlanning.undo(previous, now: Self.now, pins: pins)
         // In order: a pinned row returns to Focus state before it is pinned back.
         Task { [weak self] in
-          for command in undo { _ = await self?.perform(command) }
+          for command in undo {
+            guard let self, self.source.state.workspaceId == workspaceId else { return }
+            _ = await self.run(command).value
+          }
         }
       }
     }
@@ -479,13 +486,7 @@ final class StatusViewActions {
   /// opened tree), Tabs excluded. A runtime older than `parents` falls back to direct openers.
   private func openedSessions(_ id: String) -> [SessionItem] {
     let catalog = source.state.catalog
-    guard let view = catalog.statusView, view.parents != nil else {
-      return catalog.sessions.filter { session in
-        !session.archived && !SessionRows.isTab(session) && session.id != id
-          && (session.openedBySessionId == id || session.openedByRootSessionId == id)
-      }
-    }
-    return view.descendants(of: id).compactMap { catalog.session($0) }.filter { !$0.archived && !SessionRows.isTab($0) }
+    return catalog.activeOpenedDescendants(of: id).compactMap { catalog.session($0) }
   }
 
   /// Desktop's "apply to opened sub-conversations too?" question, asked only when the conversation

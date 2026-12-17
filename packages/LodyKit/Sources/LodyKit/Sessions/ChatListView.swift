@@ -48,9 +48,15 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     }
   }
 
-  private struct Item: Hashable {
-    let section: String
-    let row: String
+  private enum Item: Hashable {
+    case session(String)
+    case scoped(section: String, row: String)
+
+    var row: String {
+      switch self {
+      case .session(let id), .scoped(_, let id): id
+      }
+    }
   }
 
   private struct Entry {
@@ -64,6 +70,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   /// fence UIKit geometry queries while an apply is in flight.
   private struct ListProjection {
     var entries: [Item: Entry] = [:]
+    var sectionByItem: [Item: String] = [:]
     var moveDirections: [String: StatusViewMoveDirections] = [:]
     var labels: [String: Header] = [:]
     var sectionIds: [String] = []
@@ -73,21 +80,29 @@ final class ChatListView: UIView, UICollectionViewDelegate {
 
     mutating func collapseSection(_ id: String) -> [Item] {
       var removed: [Item] = []
-      for item in itemIds where item.section == id {
+      for item in itemIds where sectionByItem[item] == id {
         entries[item] = nil
+        sectionByItem[item] = nil
         removed.append(item)
       }
       if !removed.isEmpty {
-        itemIds.removeAll { $0.section == id }
+        let removedSet = Set(removed)
+        itemIds.removeAll { removedSet.contains($0) }
       }
       return removed
     }
 
     mutating func expandSection(_ id: String, items inserted: [Item], entries addedEntries: [Item: Entry]) {
-      for (item, entry) in addedEntries { entries[item] = entry }
+      for (item, entry) in addedEntries {
+        entries[item] = entry
+        sectionByItem[item] = id
+      }
       guard !inserted.isEmpty, let sectionIndex = sectionIds.firstIndex(of: id) else { return }
       let priorSections = Set(sectionIds[..<sectionIndex])
-      let insertPos = itemIds.lastIndex(where: { priorSections.contains($0.section) }).map { $0 + 1 } ?? 0
+      let insertPos = itemIds.lastIndex(where: { item in
+        guard let section = sectionByItem[item] else { return false }
+        return priorSections.contains(section)
+      }).map { $0 + 1 } ?? 0
       itemIds.insert(contentsOf: inserted, at: insertPos)
     }
   }
@@ -207,6 +222,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   }
   private lazy var projectIndex = InboxProjectIndex(scroll: collection)
   private var applyingSections = false
+  private var isUpdatingTopFade = false
   private var sectionGeneration = 0
   private var detailsObserver: NSObjectProtocol?
   /// Status view hooks; nil leaves rows undraggable and the context menu flat.
@@ -326,15 +342,8 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     let header = UICollectionView.SupplementaryRegistration<ChatSectionHeaderCell>(
       elementKind: UICollectionView.elementKindSectionHeader
     ) { [weak self] view, _, path in
-      guard let self,
-            let id = self.dataSource.sectionIdentifier(for: path.section),
-            let model = self.headerModel(for: id) else { return }
-      view.configure(
-        model,
-        onToggle: { [weak self] in self?.toggleGroup(id) },
-        onAction: { [weak self] action in self?.forwarded?("sectionAction", ["id": id, "actionId": action]) }
-      )
-      view.layer.zPosition = 2
+      guard let self, let id = self.dataSource.sectionIdentifier(for: path.section) else { return }
+      self.configureHeaderView(view, id: id)
     }
     dataSource = UICollectionViewDiffableDataSource(collectionView: collection) { [weak self] view, path, item in
       guard let kind = self?.projection.entries[item]?.kind else {
@@ -395,13 +404,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       }
     }
     for case let header as ChatSectionHeaderCell in collection.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionHeader) {
-      if let model = headerModel(for: header.sectionId) {
-        header.configure(
-          model,
-          onToggle: { [weak self] in self?.toggleGroup(model.id) },
-          onAction: { [weak self] action in self?.forwarded?("sectionAction", ["id": model.id, "actionId": action]) }
-        )
-      }
+      configureHeaderView(header, id: header.sectionId)
     }
     collection.collectionViewLayout.invalidateLayout()
     updateTopFade()
@@ -471,13 +474,34 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     )
   }
 
-  private func projectRows(of section: LodyListSection, into map: inout [Item: Entry]) -> [Item] {
+  private func configureHeaderView(_ view: ChatSectionHeaderCell, id: String, animated: Bool = false) {
+    guard let model = headerModel(for: id) else { return }
+    view.configure(
+      model,
+      animated: animated,
+      onToggle: { [weak self] in self?.toggleGroup(id) },
+      onAction: { [weak self] action in self?.forwarded?("sectionAction", ["id": id, "actionId": action]) }
+    )
+    view.layer.zPosition = 2
+  }
+
+  private func updateVisibleHeaders(_ ids: Set<String>) {
+    for case let view as ChatSectionHeaderCell in collection.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionHeader)
+    where ids.contains(view.sectionId) {
+      configureHeaderView(view, id: view.sectionId)
+    }
+  }
+
+  private func projectRows(
+    of section: LodyListSection,
+    into map: inout [Item: Entry],
+    sectionByItem: inout [Item: String]
+  ) -> [Item] {
     let children = section.rows.contains { !$0.parent }
     var previous: String?
     var items: [Item] = []
     items.reserveCapacity(section.rows.count)
     for row in section.rows {
-      let item = Item(section: section.id, row: row.id)
       let kind: EntryKind
       if row.parent {
         kind = .header(expanded: section.headerExpanded, canToggle: section.headerExpanded != nil && children)
@@ -497,15 +521,27 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       } else {
         kind = .session(.standalone)
       }
+      let item: Item
+      if kind.isSession {
+        let candidate = Item.session(row.id)
+        item = map[candidate] == nil ? candidate : .scoped(section: section.id, row: row.id)
+      } else {
+        item = .scoped(section: section.id, row: row.id)
+      }
       guard map[item] == nil else { continue }
       map[item] = Entry(kind: kind, row: row)
+      sectionByItem[item] = section.id
       previous = row.id
       items.append(item)
     }
     return items
   }
 
-  private func applySnapshot(_ snapshot: NSDiffableDataSourceSnapshot<String, Item>, animated: Bool) {
+  private func applySnapshot(
+    _ snapshot: NSDiffableDataSourceSnapshot<String, Item>,
+    animated: Bool,
+    updateChrome: Bool = true
+  ) {
     chrome.dirty = true
     if projectIndexEnabled { projectIndex.cancel() }
     applyingSections = true
@@ -519,7 +555,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       self.updateTopFade()
       self.rebuildProjectIndex()
     }
-    if chrome.dirty { updateTopFade() }
+    if updateChrome && chrome.dirty { updateTopFade() }
   }
 
   private func apply(_ sections: [LodyListSection]) {
@@ -529,6 +565,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     lastSections = sections
     hasRows = sections.contains(where: \.hasContent)
     var nextEntries: [Item: Entry] = [:]
+    var nextSectionByItem: [Item: String] = [:]
     var nextLabels: [String: Header] = [:]
     let displayed = sections.filter { $0.hasContent || ($0.keepsEmpty && !$0.header.isEmpty) }
     var nextSectionIds: [String] = []
@@ -544,7 +581,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
         nextSectionItems.append((section.id, []))
         continue
       }
-      let sectionItems = projectRows(of: section, into: &nextEntries)
+      let sectionItems = projectRows(of: section, into: &nextEntries, sectionByItem: &nextSectionByItem)
       nextItemIds.append(contentsOf: sectionItems)
       nextSectionItems.append((section.id, sectionItems))
     }
@@ -567,17 +604,21 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     for (sectionId, label) in nextLabels where label != previous.labels[sectionId] {
       headersChanged.insert(sectionId)
     }
+    // Session items are section-independent so cross-section moves animate; compare section membership too.
     let structureUnchanged = nextSectionIds == previous.sectionIds
       && nextItemIds == previous.itemIds
+      && nextSectionByItem == previous.sectionByItem
       && actionsChanged.isEmpty
-      && headersChanged.isEmpty
-    // Item identity includes its section. Compare the flattened order once,
-    // without querying two arrays for every empty project or copying dataSource.snapshot().
     let unchanged = structureUnchanged
       && changed.isEmpty
+      && headersChanged.isEmpty
       && previous.moveDirections == nextMoveDirections
+    let oldSection0Title = previous.sectionIds.first.flatMap { previous.labels[$0]?.title } ?? ""
+    let newSection0Title = nextSectionIds.first.flatMap { nextLabels[$0]?.title } ?? ""
+    let section0VisibilityChanged = oldSection0Title.isEmpty != newSection0Title.isEmpty
     projection = ListProjection(
       entries: nextEntries,
+      sectionByItem: nextSectionByItem,
       moveDirections: nextMoveDirections,
       labels: nextLabels,
       sectionIds: nextSectionIds,
@@ -610,24 +651,27 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       updatePlaceholder()
       return
     }
-    // Fast path for live catalog updates that only mutate row content (timestamps, badges,
-    // unread state, PR/CI status, running state) without altering list structure or row heights:
-    // reconfigure visible cells directly in O(visible) without building a diffable snapshot.
-    // Offscreen prefetched cells catch up on `willDisplay` via `boundItemVersion`.
-    // Guard with `!applyingSections` so an in-flight structural diff finishes before direct updates.
-    if !applyingSections && structureUnchanged && !changed.isEmpty {
-      let heightsUnchanged = changed.allSatisfy { key in
+    // Fast path for live catalog updates that only mutate row content or header metadata
+    // without altering list structure or row heights: reconfigure visible views in O(visible)
+    // without building a diffable snapshot.
+    if !applyingSections && structureUnchanged {
+      let heightsUnchanged = changed.isEmpty || changed.allSatisfy { key in
         guard let old = previous.entries[key], let new = nextEntries[key] else { return false }
         return Self.sameLayoutGeometry(old, new, details: details)
       }
       if heightsUnchanged {
-        let changedSet = Set(changed)
-        for cell in collection.visibleCells {
-          guard let listCell = cell as? UICollectionViewListCell,
-                let path = collection.indexPath(for: cell),
-                let item = dataSource.itemIdentifier(for: path),
-                changedSet.contains(item) else { continue }
-          configure(listCell, item)
+        if !changed.isEmpty {
+          let changedSet = Set(changed)
+          for cell in collection.visibleCells {
+            guard let listCell = cell as? UICollectionViewListCell,
+                  let path = collection.indexPath(for: cell),
+                  let item = dataSource.itemIdentifier(for: path),
+                  changedSet.contains(item) else { continue }
+            configure(listCell, item)
+          }
+        }
+        if !headersChanged.isEmpty {
+          updateVisibleHeaders(headersChanged)
         }
         if projectIndexEnabled && (indexChanged || projectIndex.items.isEmpty) { rebuildProjectIndex() }
         updateTopFade()
@@ -640,12 +684,37 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     for (sectionId, sectionItems) in nextSectionItems where !sectionItems.isEmpty {
       snapshot.appendItems(sectionItems, toSection: sectionId)
     }
-    if !actionsChanged.isEmpty { snapshot.reloadItems(actionsChanged) }
-    if !changed.isEmpty { snapshot.reconfigureItems(changed) }
-    let reloadedHeaders = nextSectionIds.filter { previous.sectionIdSet.contains($0) && headersChanged.contains($0) }
-    if !reloadedHeaders.isEmpty { snapshot.reloadSections(reloadedHeaders) }
+    var sameSectionReloads: [Item] = []
+    var movedSectionReconfigures: [Item] = []
+    for item in actionsChanged {
+      if let oldSection = previous.sectionByItem[item], oldSection == nextSectionByItem[item] {
+        sameSectionReloads.append(item)
+      } else {
+        movedSectionReconfigures.append(item)
+      }
+    }
+    if !sameSectionReloads.isEmpty { snapshot.reloadItems(sameSectionReloads) }
+    let reloadSet = Set(sameSectionReloads)
+    var reconfigured = changed.filter { !reloadSet.contains($0) }
+    if !movedSectionReconfigures.isEmpty {
+      var seen = Set(reconfigured)
+      for item in movedSectionReconfigures where seen.insert(item).inserted {
+        reconfigured.append(item)
+      }
+    }
+    if !reconfigured.isEmpty { snapshot.reconfigureItems(reconfigured) }
     let shouldAnimate = !structureUnchanged && window != nil && !UIAccessibility.isReduceMotionEnabled
-    applySnapshot(snapshot, animated: shouldAnimate)
+    applySnapshot(snapshot, animated: shouldAnimate, updateChrome: false)
+    if !headersChanged.isEmpty {
+      let liveHeaders = headersChanged.intersection(nextSectionIds)
+      if !liveHeaders.isEmpty {
+        updateVisibleHeaders(liveHeaders)
+      }
+    }
+    if section0VisibilityChanged {
+      collection.collectionViewLayout.invalidateLayout()
+    }
+    updateTopFade(animateInsets: shouldAnimate)
     updatePlaceholder()
   }
 
@@ -680,7 +749,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   private func refreshProjectIndex() {
     guard projectIndexEnabled, !applyingSections else { return }
     let top = collection.contentOffset.y + collection.adjustedContentInset.top
-    let id = firstVisibleIndexPath(below: top).flatMap { dataSource.itemIdentifier(for: $0)?.section }
+    let id = firstVisibleIndexPath(below: top).flatMap { dataSource.sectionIdentifier(for: $0.section) }
     projectIndex.refresh(current: id)
   }
 
@@ -737,16 +806,9 @@ final class ChatListView: UIView, UICollectionViewDelegate {
   /// The label's chevron turns while the group's rows animate out of or into the list.
   func toggleGroup(_ id: String) {
     folds.toggleGroup(id)
-    if let model = headerModel(for: id) {
-      for case let header as ChatSectionHeaderCell in collection.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionHeader)
-      where header.sectionId == id {
-        header.configure(
-          model,
-          animated: true,
-          onToggle: { [weak self] in self?.toggleGroup(id) },
-          onAction: { [weak self] action in self?.forwarded?("sectionAction", ["id": id, "actionId": action]) }
-        )
-      }
+    for case let header as ChatSectionHeaderCell in collection.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionHeader)
+    where header.sectionId == id {
+      configureHeaderView(header, id: id, animated: true)
     }
     if projection.labels[id]?.isProject == true, let onProjectFoldChanged {
       // Only Home omits folded project rows. Expand against the latest catalog.
@@ -766,7 +828,8 @@ final class ChatListView: UIView, UICollectionViewDelegate {
         if !removed.isEmpty { snapshot.deleteItems(removed) }
       } else {
         var addedEntries: [Item: Entry] = [:]
-        let inserted = projectRows(of: section, into: &addedEntries)
+        var tempSections: [Item: String] = [:]
+        let inserted = projectRows(of: section, into: &addedEntries, sectionByItem: &tempSections)
         projection.expandSection(id, items: inserted, entries: addedEntries)
         if !inserted.isEmpty { snapshot.appendItems(inserted, toSection: id) }
       }
@@ -788,36 +851,54 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     return chrome.pinnedSlotHeight
   }
 
-  private func updateTopFadeFrame(insets: UIEdgeInsets, top: CGFloat) {
+  private func updateTopFadeFrame(insets: UIEdgeInsets, top: CGFloat, animate: Bool = false) {
     let tail = min(max(0, top), Self.topFadeTail)
     let topBottom = insets.top + tail
     let topHeight = max(100, topBottom)
     let nextFadeFrame = CGRect(x: 0, y: topBottom - topHeight, width: bounds.width, height: topHeight)
-    if nextFadeFrame != chrome.lastTopFadeFrame {
+    if animate || nextFadeFrame != chrome.lastTopFadeFrame {
       chrome.lastTopFadeFrame = nextFadeFrame
-      topFade.frame = nextFadeFrame
+      let applyFrame = { self.topFade.frame = nextFadeFrame }
+      if animate {
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: applyFrame)
+      } else {
+        applyFrame()
+      }
     }
   }
 
-  private func updateTopFade() {
+  private func updateTopFade(animateInsets: Bool = false) {
+    guard !isUpdatingTopFade else { return }
+    isUpdatingTopFade = true
+    defer { isUpdatingTopFade = false }
+
+    let shouldAnimate = animateInsets && applyingSections && window != nil && !UIAccessibility.isReduceMotionEnabled
     let input = ChromeLayoutCache.InputKey(
       offsetY: collection.contentOffset.y,
       adjustedTop: collection.adjustedContentInset.top,
       bounds: bounds
     )
-    if !chrome.dirty && chrome.lastInput == input {
+    if !shouldAnimate && !chrome.dirty && chrome.lastInput == input {
       return
     }
     chrome.dirty = false
     chrome.lastInput = input
 
     let slotHeight = measurePinnedSlotHeight()
-    if abs(collection.contentInset.top - slotHeight) > 0.5 {
+    let insetChanged = abs(collection.contentInset.top - slotHeight) > 0.5
+    if insetChanged {
       let wasAtTop = collection.contentOffset.y <= -collection.adjustedContentInset.top + 0.5
-      collection.contentInset.top = slotHeight
-      collection.verticalScrollIndicatorInsets.top = slotHeight
-      if wasAtTop {
-        collection.contentOffset.y = -collection.adjustedContentInset.top
+      let applyInset = {
+        self.collection.contentInset.top = slotHeight
+        self.collection.verticalScrollIndicatorInsets.top = slotHeight
+        if wasAtTop {
+          self.collection.contentOffset.y = -self.collection.adjustedContentInset.top
+        }
+      }
+      if shouldAnimate {
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: applyInset)
+      } else {
+        applyInset()
       }
     }
     let insets = collection.adjustedContentInset
@@ -832,7 +913,7 @@ final class ChatListView: UIView, UICollectionViewDelegate {
       }
       if !pinnedHeader.isHidden { pinnedHeader.isHidden = true }
       pinnedHeader.setContentVisible(false)
-      updateTopFadeFrame(insets: insets, top: top)
+      updateTopFadeFrame(insets: insets, top: top, animate: shouldAnimate && insetChanged)
       return
     }
 
@@ -920,7 +1001,8 @@ final class ChatListView: UIView, UICollectionViewDelegate {
         )
       }
       let bounceOffset = max(0, -top)
-      if pinnedHeader.isHidden { pinnedHeader.isHidden = false }
+      let wasHidden = pinnedHeader.isHidden
+      if wasHidden { pinnedHeader.isHidden = false }
       pinnedHeader.setContentVisible(true)
       let nextPinnedFrame = CGRect(
         x: 0,
@@ -928,21 +1010,33 @@ final class ChatListView: UIView, UICollectionViewDelegate {
         width: bounds.width,
         height: slotHeight
       )
-      if nextPinnedFrame != chrome.lastPinnedHeaderFrame {
-        chrome.lastPinnedHeaderFrame = nextPinnedFrame
-        pinnedHeader.frame = nextPinnedFrame
-      }
       let nextAlpha = max(0, 1 - pushOffset / max(1, slotHeight))
-      if abs(nextAlpha - chrome.lastPinnedHeaderAlpha) > 0.002 {
-        chrome.lastPinnedHeaderAlpha = nextAlpha
-        pinnedHeader.alpha = nextAlpha
+      let animate = shouldAnimate && (insetChanged || wasHidden)
+      let frameChanged = nextPinnedFrame != chrome.lastPinnedHeaderFrame
+      let alphaChanged = abs(nextAlpha - chrome.lastPinnedHeaderAlpha) > 0.002
+      if animate && wasHidden {
+        pinnedHeader.frame = nextPinnedFrame
+        pinnedHeader.alpha = 0
       }
+      chrome.lastPinnedHeaderFrame = nextPinnedFrame
+      chrome.lastPinnedHeaderAlpha = nextAlpha
+      let applyPinned = {
+        if frameChanged || animate { self.pinnedHeader.frame = nextPinnedFrame }
+        if alphaChanged || animate { self.pinnedHeader.alpha = nextAlpha }
+      }
+      if animate {
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: applyPinned)
+      } else {
+        applyPinned()
+      }
+      updateTopFadeFrame(insets: insets, top: top, animate: animate)
+      return
     } else {
       if !pinnedHeader.isHidden { pinnedHeader.isHidden = true }
       pinnedHeader.setContentVisible(false)
     }
 
-    updateTopFadeFrame(insets: insets, top: top)
+    updateTopFadeFrame(insets: insets, top: top, animate: shouldAnimate && insetChanged)
   }
 
   private static func sameLayoutGeometry(_ a: Entry, _ b: Entry, details: ChatRowDetails) -> Bool {
@@ -1172,13 +1266,25 @@ final class ChatListView: UIView, UICollectionViewDelegate {
     forwarded?("rowPress", ["id": id])
   }
 
+  private func sectionOf(_ item: Item) -> String? {
+    dataSource.indexPath(for: item).flatMap { dataSource.sectionIdentifier(for: $0.section) }
+  }
+
   private func swipe(_ path: IndexPath, leading: Bool) -> UISwipeActionsConfiguration? {
     guard !selectingArchive else { return nil }
     guard let item = dataSource.itemIdentifier(for: path), let entry = projection.entries[item], entry.kind.isSession else { return nil }
     let actions = (leading ? entry.row.leadingActions : entry.row.actions).map { action in
       let contextual = UIContextualAction(style: action.destructive ? .destructive : .normal, title: action.title) { [weak self] _, _, done in
-        self?.forwarded?("rowAction", ["id": entry.row.id, "actionId": action.id])
-        done(true)
+        guard let self else {
+          done(false)
+          return
+        }
+        let oldSection = self.sectionOf(item)
+        self.forwarded?("rowAction", ["id": entry.row.id, "actionId": action.id])
+        let movedOrRemoved = self.projection.entries[item] == nil || self.sectionOf(item) != oldSection
+        // Passing false keeps a presented sheet/alert from leaving the swipe stuck and stops
+        // UIKit's destructive delete animation from racing with diffable removal.
+        done(movedOrRemoved && !action.destructive)
       }
       contextual.image = UIImage(systemName: action.symbol)
       if !action.destructive { contextual.backgroundColor = Self.swipeTint(action.tint) }
@@ -1556,7 +1662,10 @@ extension ChatListView: UICollectionViewDragDelegate, UICollectionViewDropDelega
     dragging = nil
     liftedFamily = nil
     status.perform(command)
-    if let path = dataSource.indexPath(for: Item(section: area.sectionId, row: moving.row)) {
+    let droppedItem = projection.entries[.session(moving.row)] != nil
+      ? Item.session(moving.row)
+      : Item.scoped(section: area.sectionId, row: moving.row)
+    if let path = dataSource.indexPath(for: droppedItem) {
       coordinator.drop(drag, toItemAt: path)
     } else if let label = headerFrameInSelf(of: area.sectionId) {
       // A collapsed group has no cell for the row: settle the lifted copy into its label, never the
